@@ -72,8 +72,24 @@ test('a never-loaded target expires and cannot reappear when the map recovers [A
   await page.goto('/?missionHarness=1')
   await expect(page.getByTestId('app-title')).toBeVisible()
   await page.waitForFunction(() => window.__SARTRACKER_MAP__ !== undefined)
-  await page.evaluate(() => window.__SARTRACKER_MAP__!.setStyle(null))
+  // Let the basemap and the overlays it triggers load first, so overlay writes
+  // still in flight land after the style is removed (the ordering CI hit).
+  await expect.poll(() => page.evaluate(() => window.__SARTRACKER_MAP__!.isStyleLoaded())).toBe(true)
+  // A late overlay write (one already in flight when the style went) must fail
+  // instead of letting MapLibre recreate an overlay-only style on the bare map.
+  const lateWrite = await page.evaluate(() => {
+    const map = window.__SARTRACKER_MAP__!
+    map.setStyle(null)
+    try {
+      map.addSource('aud06-late-write', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } })
+      return 'written'
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error)
+    }
+  })
+  expect(lateWrite).toContain('no map style')
   await navigateTo(page, '52.179337', '-9.464944')
+  expect(await page.evaluate(() => window.__SARTRACKER_MAP__!.getStyle() === undefined)).toBe(true)
   // The style is gone, so the target is queued but cannot attach yet.
   expect(await pendingTarget(page)).toEqual({ latitude: 52.179337, longitude: -9.464944, attached: false })
   // Let its 30 s request lifetime run out.

@@ -23,6 +23,7 @@ vi.mock('../../src/features/map/map-style', () => ({ createRasterStyle: fake.cre
 vi.mock('maplibre-gl', () => ({ default: {
   Map: class {
     on(name: string, handler: (event: Record<string, unknown>) => void) { fake.handlers.set(name, handler) }
+    style = {}
     addControl() {} addSource() {} addLayer() {} remove() {} fitBounds() {}
     getSource() { return { setData() {} } }
     getLayer() { return {} }
