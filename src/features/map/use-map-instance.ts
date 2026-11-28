@@ -23,6 +23,7 @@ import { loadAppSettings } from '../../infrastructure/settings-store/tauri-setti
 import { resolveStartupMapRestore } from './startup-map-restore'
 import { createRasterStyle, IRELAND_MAX_BOUNDS } from './map-style'
 import { applyMapStylePreservingCamera } from './apply-map-style-preserving-camera'
+import { refuseStylelessMapWrites } from './refuse-styleless-map-writes'
 import { isTileErrorEvent } from './is-tile-error-event'
 import { reportTrackingSourceErrors } from './tracking-source-error-report'
 import { registerOfficialMapProtocol } from './official-map-protocol'
@@ -208,6 +209,7 @@ export function useMapInstance(): MapInstanceController {
       })
       return
     }
+    refuseStylelessMapWrites(map)
     // Before any source exists, so the WAR-06 probe misses none of the
     // tracking source's errors (DON-353). Write-only.
     const stopTrackingSourceErrorReport = reportTrackingSourceErrors(map)
