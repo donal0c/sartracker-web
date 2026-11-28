@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react'
 import maplibregl, { type GeoJSONSource } from 'maplibre-gl'
 import type { ReplayMapState } from './load-replay-map'
 import { createRasterStyle } from '../map/map-style'
-import { refuseStylelessMapWrites } from '../map/refuse-styleless-map-writes'
 import { ensureMarkerImages } from '../markers/sync-marker-overlay'
 import { registerOfficialMapProtocol } from '../map/official-map-protocol'
 import { loadAppSettings } from '../../infrastructure/settings-store/tauri-settings-store'
@@ -39,7 +38,6 @@ export function ReplayMapView({ evidence }: { readonly evidence: ReplayMapState 
     const style = createRasterStyle(basemap.mapId)
     const basemapSources = new Set(Object.keys(style.sources))
     const map = new maplibregl.Map({ container: container.current, style, center: [-9.7, 52], zoom: 10, attributionControl: {} })
-    refuseStylelessMapWrites(map)
     const abort = new AbortController()
     mapRef.current = map
     map.addControl(new maplibregl.NavigationControl())

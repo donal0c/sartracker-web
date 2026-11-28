@@ -35,4 +35,14 @@ describe('refuseStylelessMapWrites [AUD-06]', () => {
     expect(() => (map[write] as (...args: unknown[]) => unknown)('x', {})).toThrow('no map style')
     expect(originals[write]).not.toHaveBeenCalled()
   })
+
+  it('refuses writes while WebGL context loss leaves the style null, and allows them once it is restored', () => {
+    const { map, originals } = fakeMap()
+    refuseStylelessMapWrites(map as never)
+    map.style = null
+    expect(() => map.addLayer({ id: 'l' })).toThrow(StylelessMapWriteError)
+    map.style = {}
+    map.addLayer({ id: 'l' })
+    expect(originals.addLayer).toHaveBeenCalledTimes(1)
+  })
 })
