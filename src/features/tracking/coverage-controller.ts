@@ -357,9 +357,10 @@ export function createCoverageController(input: {
     const behind = state.status === 'loading' || state.status === 'partial'
     const deadlines: number[] = []
     if (behind && state.stalled !== true) deadlines.push(lastAdvanceAtMs + COVERAGE_CATCH_UP_STALL_MS)
-    for (const sinceMs of blockerSinceMs.values()) {
-      const dueMs = sinceMs + COVERAGE_INCOMPLETE_ATTENTION_MS
-      if (dueMs > monotonicNow()) deadlines.push(dueMs)
+    // Arms for every blocker the published state has not yet named overdue;
+    // one that fell due while publishing fires at once [DON-389].
+    for (const [blocker, sinceMs] of blockerSinceMs) {
+      if (state.overdueBlockers?.includes(blocker) !== true) deadlines.push(sinceMs + COVERAGE_INCOMPLETE_ATTENTION_MS)
     }
     if (deadlines.length === 0) return
     const delay = Math.max(0, Math.min(...deadlines) - monotonicNow())

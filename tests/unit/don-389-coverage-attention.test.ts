@@ -351,6 +351,46 @@ describe('history attention during live tracking [DON-389]', () => {
     mission.controller.stop()
   }, 60_000)
 
+  it('still names a blocker that falls due while a refresh is being published', async () => {
+    vi.useFakeTimers()
+    let clock = 0
+    const lagged: number[] = []
+    let manifestReads = 0
+    const published: CoverageState[] = []
+    const controller = createCoverageController({
+      monotonicNow: () => lagged.shift() ?? clock,
+      readManifest: async () => {
+        manifestReads += 1
+        if (manifestReads > 1) return new Promise<CoverageManifest>(() => undefined)
+        await sleep(10)
+        return manifest(1, { backfillIncomplete: true })
+      },
+      readChunk: async ({ expectedContentRev }) => ({ contentRev: expectedContentRev, nextCursor: null, positions: [] }) as never,
+      readClaim: async () => ({
+        changeSeq: 1, databaseReady: false, blockers: ['backfill_incomplete'],
+        chunkRevisions: KEYS.map((key) => ({ key, contentRev: 1 })),
+      }) as never,
+      applyChunk: async () => undefined,
+      publish: (state) => { published.push(state) },
+    })
+    void controller.updateContext({ missionId: 'mission-1', rendererGeneration: 'r1' })
+    await vi.advanceTimersByTimeAsync(1_000)
+    // The trail stalls first, as with stationary trackers.
+    clock = COVERAGE_INCOMPLETE_ATTENTION_MS - 30_000
+    await vi.advanceTimersByTimeAsync(COVERAGE_INCOMPLETE_ATTENTION_MS - 60_000)
+    expect(active(published.at(-1)!).stalled).toBe(true)
+    expect(active(published.at(-1)!).overdue).toBe(false)
+
+    // A refresh is published just before the deadline and armed just after it.
+    lagged.push(COVERAGE_INCOMPLETE_ATTENTION_MS - 1)
+    clock = COVERAGE_INCOMPLETE_ATTENTION_MS
+    void controller.refresh()
+    await vi.advanceTimersByTimeAsync(1_000)
+
+    expect(active(published.at(-1)!).overdueBlockers).toEqual(['backfill_incomplete'])
+    controller.stop()
+  }, 60_000)
+
   it('says which store check is overdue', async () => {
     vi.useFakeTimers()
     const mission = liveMission({

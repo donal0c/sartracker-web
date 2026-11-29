@@ -51,9 +51,8 @@ describe('coverage status panel [DON-275]', () => {
       ...state('partial', { blockers: ['history_reconciliation_incomplete'], updating: true, drawnFixCount: 100, totalFixCount: 100 }),
       overdue: true, overdueBlockers: ['history_reconciliation_incomplete'],
     })
-    const text = host.querySelector('[data-testid="coverage-overdue"]')?.textContent ?? ''
-    expect(text).toContain('not been verified')
-    expect(text).not.toContain('missing that stretch')
+    expect(host.querySelector('[data-testid="coverage-retrieval-warning"]')?.textContent).toContain('Completeness is not verified')
+    expect(host.textContent).not.toContain('rebuild')
     expect(host.querySelector('[data-testid="coverage-retry"]')).toBeNull()
   })
   it('keeps Fetch participant history beside a stall when trackers are stationary [DON-389]', () => {

@@ -362,16 +362,14 @@ type OverdueReason = {
 /** Says which store check has held history up, and what the operator can do about it [DON-389]. */
 function describeOverdue(blockers: readonly string[]): OverdueReason | null {
   const has = (blocker: string) => blockers.includes(blocker)
-  if (has('ingest_health_degraded') || has('ingest_outbox_pending')) return null
+  // Storage and reconciliation keep their own notices; a rebuild fixes neither.
+  if (has('ingest_health_degraded') || has('ingest_outbox_pending') || has('history_reconciliation_incomplete')) return null
   if (has('backfill_incomplete')) {
     return {
       what: 'participant history has not finished downloading',
       effect: 'Earlier positions may be missing.',
       instruction: 'Tracking keeps retrying.',
     }
-  }
-  if (has('history_reconciliation_incomplete')) {
-    return { what: 'saved history has not been verified', effect: '', instruction: '' }
   }
   return {
     what: 'the line has not finished rebuilding',
