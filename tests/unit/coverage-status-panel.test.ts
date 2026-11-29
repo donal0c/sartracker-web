@@ -73,6 +73,14 @@ describe('coverage status panel [DON-275]', () => {
     expect(host.textContent).not.toContain('rebuild')
     expect(host.querySelector('[data-testid="coverage-retry"]')).toBeNull()
   })
+  it('offers Fetch participant history beside a storage warning when both hold history up [DON-389]', () => {
+    render({
+      ...state('partial', { backfillIncomplete: true, blockers: ['backfill_incomplete', 'ingest_health_degraded'], updating: true, drawnFixCount: 100, totalFixCount: 100 }),
+      overdue: true, overdueBlockers: ['backfill_incomplete', 'ingest_health_degraded'],
+    }, { onFetchParticipantHistory: async () => ({ kind: 'complete' }) })
+    expect(host.querySelector('[data-testid="coverage-degraded"]')).not.toBeNull()
+    expect(host.querySelector('[data-testid="coverage-fetch-participant-history"]')).not.toBeNull()
+  })
   it('offers Retry when the saved line itself is overdue to rebuild [DON-389]', () => {
     render({
       ...state('partial', { pendingInvalidation: true, updating: true, drawnFixCount: 90, totalFixCount: 100 }),

@@ -62,7 +62,7 @@ export function CoverageStatusPanel(props: CoverageStatusPanelProps) {
   const fetchParticipantHistory = props.onFetchParticipantHistory
   // A participant download stays fetchable beside a stall or failure:
   // stationary trackers stall the line without fixing the download [DON-389].
-  const offerFetch = props.state.overdue === true && overdueReason?.action === 'fetch' &&
+  const offerFetch = (props.state.overdueBlockers ?? []).includes('backfill_incomplete') &&
     fetchParticipantHistory !== undefined
   // Retry re-reads saved history and, for a stalled map, re-stages the
   // catalog so the map reattaches and re-applies the filter.
@@ -72,7 +72,7 @@ export function CoverageStatusPanel(props: CoverageStatusPanelProps) {
   // saved are already covered by a stall or failure, so that alone is not repeated.
   const degradedShown = blockers.has('ingest_health_degraded') || (outboxPending && !stalled && !failed)
   const attentionShown = rendererEvidenceDegraded || degradedShown || historyUnreconciled
-  const showRetry = failed || stalled || (overdue && overdueReason?.action === 'rebuild') ||
+  const showRetry = failed || stalled || (overdue && overdueReason?.rebuild === true) ||
     (summary.kind === 'behind' && !stalled && !overdue &&
       !evidenceBlocked && !rendererDetached && !rendererFilterPending)
 
@@ -355,8 +355,8 @@ type OverdueReason = {
   readonly what: string
   readonly effect: string
   readonly instruction: string
-  /** What addresses it: fetching participant history, rebuilding from saved data, or neither. */
-  readonly action: 'fetch' | 'rebuild' | 'none'
+  /** True when rebuilding from saved positions addresses it; a participant download is fetched instead. */
+  readonly rebuild?: true
 }
 
 /** Says which store check has held history up, and what the operator can do about it [DON-389]. */
@@ -367,18 +367,17 @@ function describeOverdue(blockers: readonly string[]): OverdueReason | null {
     return {
       what: 'participant history has not finished downloading',
       effect: 'Earlier positions may be missing.',
-      instruction: 'Tracking keeps retrying; press Fetch participant history now.',
-      action: 'fetch',
+      instruction: 'Tracking keeps retrying.',
     }
   }
   if (has('history_reconciliation_incomplete')) {
-    return { what: 'saved history has not been verified', effect: '', instruction: '', action: 'none' }
+    return { what: 'saved history has not been verified', effect: '', instruction: '' }
   }
   return {
     what: 'the line has not finished rebuilding',
     effect: 'Part of it may be out of date.',
     instruction: 'Press Retry to rebuild it.',
-    action: 'rebuild',
+    rebuild: true,
   }
 }
 

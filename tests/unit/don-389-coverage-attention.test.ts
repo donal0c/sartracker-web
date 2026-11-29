@@ -120,6 +120,12 @@ function liveMission(options: {
   }
 }
 
+/** Narrows a published state to an active mission. */
+function active(state: CoverageState) {
+  if (state.status === 'inactive') throw new Error('Coverage unexpectedly inactive.')
+  return state
+}
+
 /** Longest stretch in which the operator would be told something is wrong. */
 function attentionShown(published: { atMs: number; state: CoverageState }[]) {
   return published.filter(({ state }) => summarizeCoverageStatus(state).needsAttention)
@@ -315,6 +321,33 @@ describe('history attention during live tracking [DON-389]', () => {
     const latest = mission.published.at(-1)!.state
     expect(latest.status === 'inactive' ? null : latest.lastErrorClass).toBe('timeout')
     expect(summarizeCoverageStatus(latest).kind).toBe('failed')
+    mission.controller.stop()
+  }, 60_000)
+
+  it('gives a new store blocker its own age instead of the age of the one before it', async () => {
+    vi.useFakeTimers()
+    const startedAt = Date.now()
+    const switchAtMs = COVERAGE_INCOMPLETE_ATTENTION_MS + 2 * POLL_MS
+    const mission = liveMission({
+      claimBlockers: () => Date.now() - startedAt < switchAtMs ? ['ingest_health_degraded'] : ['backfill_incomplete'],
+    })
+    void mission.controller.updateContext({ missionId: 'mission-1', rendererGeneration: 'r1' })
+    let poll = 1
+    const pollUntil = async (elapsedMs: number) => {
+      for (; poll * POLL_MS <= elapsedMs; poll += 1) {
+        await vi.advanceTimersByTimeAsync(startedAt + poll * POLL_MS + 200 - Date.now())
+        mission.poll()
+      }
+      await vi.advanceTimersByTimeAsync(5_000)
+    }
+    await pollUntil(switchAtMs - POLL_MS)
+    expect(active(mission.published.at(-1)!.state).overdueBlockers).toEqual(['ingest_health_degraded'])
+
+    await pollUntil(switchAtMs + POLL_MS)
+    expect(active(mission.published.at(-1)!.state).overdueBlockers ?? []).not.toContain('backfill_incomplete')
+
+    await pollUntil(switchAtMs + COVERAGE_INCOMPLETE_ATTENTION_MS + 2 * POLL_MS)
+    expect(active(mission.published.at(-1)!.state).overdueBlockers).toEqual(['backfill_incomplete'])
     mission.controller.stop()
   }, 60_000)
 

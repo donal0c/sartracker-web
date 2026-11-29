@@ -76,13 +76,13 @@ export type CoverageState =
       /** True when the line has been behind without any redraw for the stall interval. */
       readonly stalled?: boolean
       /**
-       * True when every store check for the whole attention interval found the
-       * history blocked (for example an earlier stretch still being fetched), even
+       * True when some store blocker has been reported by every check for the
+       * whole attention interval (for example participant history still downloading), even
        * if newer fixes keep being drawn, so a gap that is never filled is named.
        * Newer fixes alone never make the line overdue [DON-389, DON-338 REN-2].
        */
       readonly overdue?: boolean
-      /** The store blockers behind `overdue`, so the operator is told which check is held up [DON-389]. */
+      /** The store blockers each reported for the whole attention interval, so the operator is told what is held up [DON-389]. */
       readonly overdueBlockers?: readonly string[]
       /** True when a load failed and no complete line has been drawn since, including while a retry runs [DON-389]. */
       readonly failedSinceComplete?: boolean
@@ -238,12 +238,12 @@ export function createCoverageController(input: {
   /** Fix count recorded when the map accepted each chunk revision. */
   const drawnCounts = new Map<string, { readonly contentRev: number; readonly fixCount: number }>()
   let lastAdvanceAtMs = monotonicNow()
-  // Since when every store check has found the history blocked, and what went
-  // wrong since the line was last complete. A complete line clears them all;
-  // an unblocked store check clears the blocked time [DON-389].
-  let blockedSinceMs: number | null = null
+  // What has held history up, and what went wrong, since the line was last
+  // complete. A complete line clears them all; a store check that no longer
+  // reports a blocker clears its age [DON-389].
+  /** When each store blocker in the latest check was first seen, so each has its own age. */
+  const blockerSinceMs = new Map<string, number>()
   let lastClaimBlocked = false
-  let lastClaimHeldBy: readonly string[] = []
   let incompleteMissionId: string | null = null
   let failedSinceComplete = false
   const attentionBlockersSinceComplete = new Set<string>()
@@ -282,8 +282,6 @@ export function createCoverageController(input: {
       }
       if (incompleteMissionId !== next.missionId || status === 'complete') resetIncompleteTracking(next.missionId)
       if (status !== 'complete') {
-        if (lastClaimBlocked) blockedSinceMs ??= monotonicNow()
-        else blockedSinceMs = null
         if (status === 'error') failedSinceComplete = true
         // A retry publishes without the blockers its last check found; they stay
         // named until a later check or a complete line clears them [DON-389].
@@ -296,8 +294,10 @@ export function createCoverageController(input: {
         (status === 'error' || !failedSinceComplete)) {
         lastErrorClass = next.lastErrorClass
       }
-      const overdue = blockedSinceMs !== null &&
-        monotonicNow() - blockedSinceMs >= COVERAGE_INCOMPLETE_ATTENTION_MS
+      const overdueBlockers = status === 'complete' ? [] : [...blockerSinceMs]
+        .filter(([, sinceMs]) => monotonicNow() - sinceMs >= COVERAGE_INCOMPLETE_ATTENTION_MS)
+        .map(([blocker]) => blocker)
+      const overdue = overdueBlockers.length > 0
       state = {
         ...next,
         latestObservedChangeSeq,
@@ -314,7 +314,7 @@ export function createCoverageController(input: {
         stalled: (status === 'loading' || status === 'partial') &&
           monotonicNow() - lastAdvanceAtMs >= COVERAGE_CATCH_UP_STALL_MS,
         overdue,
-        overdueBlockers: overdue ? lastClaimHeldBy : [],
+        overdueBlockers,
         failedSinceComplete,
       }
     }
@@ -325,9 +325,8 @@ export function createCoverageController(input: {
   /** Starts incomplete-line tracking afresh for `missionId` (or none). */
   function resetIncompleteTracking(missionId: string | null): void {
     incompleteMissionId = missionId
-    blockedSinceMs = null
+    blockerSinceMs.clear()
     lastClaimBlocked = false
-    lastClaimHeldBy = []
     failedSinceComplete = false
     attentionBlockersSinceComplete.clear()
   }
@@ -358,7 +357,10 @@ export function createCoverageController(input: {
     const behind = state.status === 'loading' || state.status === 'partial'
     const deadlines: number[] = []
     if (behind && state.stalled !== true) deadlines.push(lastAdvanceAtMs + COVERAGE_CATCH_UP_STALL_MS)
-    if (blockedSinceMs !== null && state.overdue !== true) deadlines.push(blockedSinceMs + COVERAGE_INCOMPLETE_ATTENTION_MS)
+    for (const sinceMs of blockerSinceMs.values()) {
+      const dueMs = sinceMs + COVERAGE_INCOMPLETE_ATTENTION_MS
+      if (dueMs > monotonicNow()) deadlines.push(dueMs)
+    }
     if (deadlines.length === 0) return
     const delay = Math.max(0, Math.min(...deadlines) - monotonicNow())
     stallTimer = globalThis.setTimeout(() => {
@@ -705,8 +707,10 @@ export function createCoverageController(input: {
       if (!ownsOperation(operation, controller, missionId, rendererGeneration)) return
       requireCoverageSequence(claim.changeSeq, 'claim')
       // A chunk rebuilt after a fix landed mid-load is routine live tracking, not a gap [DON-389].
-      lastClaimHeldBy = [...new Set(claim.blockers.filter((blocker) => !ROUTINE_CLAIM_BLOCKERS.has(blocker)))]
-      lastClaimBlocked = lastClaimHeldBy.length > 0
+      const heldBy = new Set(claim.blockers.filter((blocker) => !ROUTINE_CLAIM_BLOCKERS.has(blocker)))
+      for (const blocker of blockerSinceMs.keys()) if (!heldBy.has(blocker)) blockerSinceMs.delete(blocker)
+      for (const blocker of heldBy) if (!blockerSinceMs.has(blocker)) blockerSinceMs.set(blocker, monotonicNow())
+      lastClaimBlocked = heldBy.size > 0
       const currentObservedSequence = state.status === 'inactive'
         ? claimSequence
         : state.latestObservedChangeSeq
