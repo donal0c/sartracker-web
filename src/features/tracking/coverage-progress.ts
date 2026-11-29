@@ -12,8 +12,17 @@ type CoverageDelivery = Readonly<Record<string, number>>
  */
 export const COVERAGE_CATCH_UP_STALL_MS = 120_000
 
+/**
+ * How long every store check may find the history blocked (for example an
+ * earlier stretch still being fetched) before the operator is warned, even
+ * while newer fixes keep being drawn. A blocked check that clears within six
+ * 30 s refresh cycles is routine; three minutes means a gap is not being
+ * filled [DON-389].
+ */
+export const COVERAGE_INCOMPLETE_ATTENTION_MS = 180_000
+
 /** Blockers that mean history cannot be trusted until someone acts or storage recovers. */
-const ATTENTION_BLOCKERS: ReadonlySet<string> = new Set([
+export const ATTENTION_BLOCKERS: ReadonlySet<string> = new Set([
   'history_reconciliation_incomplete',
   'ingest_health_degraded',
   'renderer_evidence_degraded',
@@ -125,13 +134,14 @@ export function summarizeCoverageStatus(state: CoverageState): CoverageStatusSum
     stalled: false,
   }
   if (state.status === 'complete') return { ...base, kind: 'up_to_date', needsAttention: false }
-  if (state.status === 'error') return { ...base, kind: 'failed', needsAttention: true }
+  // A retry does not clear a failure: it stays named until a complete line is drawn [DON-389].
+  if (state.status === 'error' || state.failedSinceComplete === true) return { ...base, kind: 'failed', needsAttention: true }
 
   const blockers = state.blockers ?? []
   // The stall is judged first: an attention blocker must never hide a line
   // that has stopped redrawing [DON-338].
   const stalled = state.stalled === true
-  if (stalled || blockers.some((blocker) => ATTENTION_BLOCKERS.has(blocker))) {
+  if (stalled || state.overdue === true || blockers.some((blocker) => ATTENTION_BLOCKERS.has(blocker))) {
     return { ...base, kind: 'behind', needsAttention: true, stalled }
   }
   const working = state.updating === true ||

@@ -1,0 +1,150 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import type { CoverageChunkKey, CoverageManifest } from '../../src/infrastructure/mission-store/tauri-mission-store'
+import { createCoverageController, type CoverageState } from '../../src/features/tracking/coverage-controller'
+import { COVERAGE_INCOMPLETE_ATTENTION_MS, summarizeCoverageStatus } from '../../src/features/tracking/coverage-progress'
+
+/**
+ * DON-389: drives the real coverage controller as live tracking does (a new-fix
+ * notification every 30 s, loads that take about a second) and records every
+ * published state the top bar and the map chip would read.
+ */
+
+const KEYS: CoverageChunkKey[] = ['a', 'b', 'c'].map((device) => ({
+  device_id: `walker-${device}`, period_kind: 'outing', period_id: 'outing-1',
+}))
+const POLL_MS = 30_000
+
+function manifest(seq: number, overrides: Partial<CoverageManifest> = {}): CoverageManifest {
+  return {
+    changeSeq: seq, enumerated: true, pendingInvalidation: false, backfillIncomplete: false,
+    outings: [{ id: 'outing-1', label: 'Outing 1', started_at: '2026-11-29T10:00:00Z', ended_at: null }],
+    chunks: KEYS.map((key) => ({ key, contentRev: seq, builtRev: seq, fixCount: seq, exactCount: seq, fixDigest: 'digest' })),
+    ...overrides,
+  } as CoverageManifest
+}
+
+const sleep = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms) })
+
+/** Starts a controller whose reads take `loadMs` in total and records each published state. */
+function liveMission(options: {
+  loadMs?: number
+  manifestFor?: (seq: number) => CoverageManifest
+  claimComplete?: () => boolean
+  readManifest?: (seq: number) => Promise<CoverageManifest>
+} = {}) {
+  const loadMs = options.loadMs ?? 1000
+  let seq = 1
+  let manifestReads = 0
+  const published: { atMs: number; state: CoverageState }[] = []
+  const controller = createCoverageController({
+    monotonicNow: () => Date.now(),
+    readManifest: async () => {
+      manifestReads += 1
+      if (options.readManifest !== undefined) return options.readManifest(seq)
+      // Alternating read latency covers the open-outing scheduler race.
+      await sleep(manifestReads % 2 === 1 ? 300 : 50)
+      return (options.manifestFor ?? manifest)(seq)
+    },
+    readChunk: async ({ expectedContentRev }) => {
+      await sleep(loadMs / 6)
+      return { contentRev: expectedContentRev, nextCursor: null, positions: [] } as never
+    },
+    readClaim: async () => {
+      await sleep(loadMs / 4)
+      const complete = options.claimComplete?.() ?? true
+      return {
+        changeSeq: seq, databaseReady: complete, blockers: complete ? [] : ['backfill_incomplete'],
+        chunkRevisions: KEYS.map((key) => ({ key, contentRev: seq })),
+      } as never
+    },
+    applyChunk: async () => undefined,
+    publish: (state) => { published.push({ atMs: Date.now(), state }) },
+  })
+  return {
+    controller,
+    published,
+    /** Sends the next poll's new-fix notification. */
+    poll: () => {
+      seq += 1
+      void controller.notifyChanged('mission-1', seq)
+    },
+  }
+}
+
+/** Longest stretch in which the operator would be told something is wrong. */
+function attentionShown(published: { atMs: number; state: CoverageState }[]) {
+  return published.filter(({ state }) => summarizeCoverageStatus(state).needsAttention)
+}
+
+afterEach(() => vi.useRealTimers())
+
+describe('history attention during live tracking [DON-389]', () => {
+  it('never warns during routine catch-up across 40 polls, including the refresh-cadence wrap', async () => {
+    vi.useFakeTimers()
+    const mission = liveMission()
+    const startedAt = Date.now()
+    void mission.controller.updateContext({ missionId: 'mission-1', rendererGeneration: 'r1' })
+    await vi.advanceTimersByTimeAsync(5_000)
+    for (let poll = 1; poll <= 40; poll += 1) {
+      await vi.advanceTimersByTimeAsync(startedAt + poll * POLL_MS + 200 - Date.now())
+      mission.poll()
+    }
+    await vi.advanceTimersByTimeAsync(2 * POLL_MS)
+
+    expect(attentionShown(mission.published)).toEqual([])
+    // The line really did fall behind after polls and caught up again.
+    expect(mission.published.some(({ state }) => state.status === 'partial')).toBe(true)
+    expect(mission.published.at(-1)?.state.status).toBe('complete')
+    mission.controller.stop()
+  }, 60_000)
+
+  it('names a backfill gap that is never filled while live redraws continue', async () => {
+    vi.useFakeTimers()
+    const mission = liveMission({
+      manifestFor: (seq) => manifest(seq, { backfillIncomplete: true }),
+      claimComplete: () => false,
+    })
+    const startedAt = Date.now()
+    void mission.controller.updateContext({ missionId: 'mission-1', rendererGeneration: 'r1' })
+    let firstWarningAtMs: number | null = null
+    for (let poll = 1; poll <= 12 && firstWarningAtMs === null; poll += 1) {
+      await vi.advanceTimersByTimeAsync(startedAt + poll * POLL_MS + 200 - Date.now())
+      mission.poll()
+      firstWarningAtMs = attentionShown(mission.published)[0]?.atMs ?? null
+    }
+
+    expect(firstWarningAtMs).not.toBeNull()
+    expect(firstWarningAtMs! - startedAt).toBeLessThanOrEqual(COVERAGE_INCOMPLETE_ATTENTION_MS + POLL_MS)
+    const latest = mission.published.at(-1)!.state
+    expect(summarizeCoverageStatus(latest)).toMatchObject({ kind: 'behind', needsAttention: true })
+    mission.controller.stop()
+  }, 60_000)
+
+  it('keeps a failed load named while its retry is still running', async () => {
+    vi.useFakeTimers()
+    let failNext = true
+    const mission = liveMission({
+      readManifest: async (seq) => {
+        await sleep(100)
+        if (failNext) {
+          failNext = false
+          throw new Error('Mission store unavailable.')
+        }
+        // The retry never returns.
+        return new Promise<CoverageManifest>(() => { void seq })
+      },
+    })
+    void mission.controller.updateContext({ missionId: 'mission-1', rendererGeneration: 'r1' })
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(summarizeCoverageStatus(mission.published.at(-1)!.state).kind).toBe('failed')
+
+    void mission.controller.refresh()
+    await vi.advanceTimersByTimeAsync(5_000)
+
+    const latest = mission.published.at(-1)!.state
+    expect(latest.status).not.toBe('error')
+    expect(summarizeCoverageStatus(latest)).toMatchObject({ kind: 'failed', needsAttention: true })
+    mission.controller.stop()
+  }, 60_000)
+})
