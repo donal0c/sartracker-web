@@ -23,6 +23,18 @@ afterEach(() => {
 })
 
 describe('coverage status panel [DON-275]', () => {
+  it('keeps a failure, its reason and Retry on screen while the retry is still running [DON-389]', () => {
+    render({ ...state('loading', { lastErrorClass: 'timeout', updating: true }), failedSinceComplete: true })
+    expect(host.querySelector('[data-testid="coverage-error"]')?.textContent).toContain('Reason:')
+    expect(host.querySelector('[data-testid="coverage-retry"]')).not.toBeNull()
+    expect(host.textContent).not.toContain('Loading complete mission history')
+  })
+  it('says an earlier stretch is held up once the gap is overdue, with Retry [DON-389]', () => {
+    render({ ...state('partial', { backfillIncomplete: true, updating: true, drawnFixCount: 90, totalFixCount: 100 }), overdue: true })
+    expect(host.querySelector('[data-testid="coverage-overdue"]')?.textContent).toContain('3 minutes')
+    expect(host.textContent).not.toContain('Participant history is still being added')
+    expect(host.querySelector('[data-testid="coverage-retry"]')).not.toBeNull()
+  })
   it('never calls current positions live while tracking is not live [DON-375]', () => {
     render(state('partial', { backfillIncomplete: true }))
     expect(host.textContent).toContain('Current positions remain live')

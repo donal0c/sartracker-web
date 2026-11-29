@@ -3,6 +3,7 @@ import type { CoverageErrorClass } from '../features/tracking/coverage-diagnosti
 import { describeCurrentPositionsFreshness } from '../features/tracking/current-positions-freshness'
 import {
   COVERAGE_CATCH_UP_STALL_MS,
+  COVERAGE_INCOMPLETE_ATTENTION_MS,
   summarizeCoverageStatus,
 } from '../features/tracking/coverage-progress'
 
@@ -46,8 +47,10 @@ export function CoverageStatusPanel(props: CoverageStatusPanelProps) {
   // A failure or a stall outranks every temporary waiting message: the
   // operator must not read "still working" when the line has stopped
   // [DON-338 REN-3].
-  const failed = props.state.status === 'error'
+  // A failure stays shown while its retry runs, until a complete line is drawn [DON-389].
+  const failed = summary.kind === 'failed'
   const stalled = !failed && summary.stalled
+  const overdue = !failed && !stalled && props.state.overdue === true
   // Retry re-reads saved history and, for a stalled map, re-stages the
   // catalog so the map reattaches and re-applies the filter.
   // Attention notices stand beside any failure, waiting or stall message,
@@ -56,7 +59,7 @@ export function CoverageStatusPanel(props: CoverageStatusPanelProps) {
   // saved are already covered by a stall or failure, so that alone is not repeated.
   const degradedShown = blockers.has('ingest_health_degraded') || (outboxPending && !stalled && !failed)
   const attentionShown = rendererEvidenceDegraded || degradedShown || historyUnreconciled
-  const showRetry = failed || stalled ||
+  const showRetry = failed || stalled || overdue ||
     (summary.kind === 'behind' && !stalled &&
       !evidenceBlocked && !rendererDetached && !rendererFilterPending)
 
@@ -78,6 +81,12 @@ export function CoverageStatusPanel(props: CoverageStatusPanelProps) {
               })}.
               {' '}The line may be missing recent positions or be out of date.
               {' '}{freshness} Press Retry.
+            </p>
+          ) : overdue ? (
+            <p className="mt-1 font-bold" data-testid="coverage-overdue">
+              History held up — an earlier stretch of saved history has not finished loading for over
+              {' '}{Math.round(COVERAGE_INCOMPLETE_ATTENTION_MS / 60_000)} minutes. The line is missing that
+              stretch. {freshness} Press Retry.
             </p>
           ) : rendererDetached ? (
             <p className="mt-1" data-testid="coverage-renderer-detached">
@@ -144,7 +153,7 @@ export function CoverageStatusPanel(props: CoverageStatusPanelProps) {
               ) : null}
             </>
           ) : null}
-          {props.state.status === 'error' ? (
+          {failed ? (
             <p className="mt-1" data-testid="coverage-error">
               History incomplete — {rendererDetached
                 ? 'coverage is not currently attached to the map.'

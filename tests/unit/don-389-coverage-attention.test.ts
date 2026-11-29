@@ -30,12 +30,19 @@ const sleep = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolv
 function liveMission(options: {
   loadMs?: number
   manifestFor?: (seq: number) => CoverageManifest
-  claimComplete?: () => boolean
+  /** Blockers the store's claim reports for the given claim number. */
+  claimBlockers?: (claimNumber: number) => string[]
+  /**
+   * A fix is saved while the claim is read, as in live tracking: the store
+   * reports that chunk as not yet rebuilt and sends a change notification.
+   */
+  fixLandsDuringClaim?: boolean
   readManifest?: (seq: number) => Promise<CoverageManifest>
 } = {}) {
   const loadMs = options.loadMs ?? 1000
   let seq = 1
   let manifestReads = 0
+  let claims = 0
   const published: { atMs: number; state: CoverageState }[] = []
   const controller = createCoverageController({
     monotonicNow: () => Date.now(),
@@ -52,9 +59,15 @@ function liveMission(options: {
     },
     readClaim: async () => {
       await sleep(loadMs / 4)
-      const complete = options.claimComplete?.() ?? true
+      claims += 1
+      const blockers = [...(options.claimBlockers?.(claims) ?? [])]
+      if (options.fixLandsDuringClaim === true) {
+        blockers.push('chunk_not_fresh')
+        seq += 1
+        void controller.notifyChanged('mission-1', seq)
+      }
       return {
-        changeSeq: seq, databaseReady: complete, blockers: complete ? [] : ['backfill_incomplete'],
+        changeSeq: seq, databaseReady: blockers.length === 0, blockers,
         chunkRevisions: KEYS.map((key) => ({ key, contentRev: seq })),
       } as never
     },
@@ -99,11 +112,54 @@ describe('history attention during live tracking [DON-389]', () => {
     mission.controller.stop()
   }, 60_000)
 
+  it('stays quiet when fixes keep landing mid-load and the store reports a chunk not yet rebuilt', async () => {
+    vi.useFakeTimers()
+    const mission = liveMission({ fixLandsDuringClaim: true })
+    const startedAt = Date.now()
+    void mission.controller.updateContext({ missionId: 'mission-1', rendererGeneration: 'r1' })
+    for (let poll = 1; poll <= 20; poll += 1) {
+      await vi.advanceTimersByTimeAsync(startedAt + poll * POLL_MS + 200 - Date.now())
+      mission.poll()
+    }
+    await vi.advanceTimersByTimeAsync(POLL_MS)
+
+    expect(mission.published.some(({ state }) => state.status === 'partial')).toBe(true)
+    expect(attentionShown(mission.published)).toEqual([])
+    mission.controller.stop()
+  }, 60_000)
+
+  it('clears a recovered store warning at the next check even while live fixes keep the line partial', async () => {
+    vi.useFakeTimers()
+    const mission = liveMission({
+      claimBlockers: (claim) => claim <= 2 ? ['history_reconciliation_incomplete'] : [],
+      fixLandsDuringClaim: true,
+    })
+    const startedAt = Date.now()
+    void mission.controller.updateContext({ missionId: 'mission-1', rendererGeneration: 'r1' })
+    await vi.advanceTimersByTimeAsync(startedAt + POLL_MS + 200 - Date.now())
+    mission.poll()
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(mission.published.at(-1)!.state.status === 'inactive' ? [] : mission.published.at(-1)!.state.blockers)
+      .toContain('history_reconciliation_incomplete')
+
+    for (let poll = 2; poll <= 5; poll += 1) {
+      await vi.advanceTimersByTimeAsync(startedAt + poll * POLL_MS + 200 - Date.now())
+      mission.poll()
+    }
+    await vi.advanceTimersByTimeAsync(5_000)
+
+    const latest = mission.published.at(-1)!.state
+    expect(latest.status).not.toBe('complete')
+    expect(latest.status === 'inactive' ? [] : latest.blockers).not.toContain('history_reconciliation_incomplete')
+    expect(summarizeCoverageStatus(latest).needsAttention).toBe(false)
+    mission.controller.stop()
+  }, 60_000)
+
   it('names a backfill gap that is never filled while live redraws continue', async () => {
     vi.useFakeTimers()
     const mission = liveMission({
       manifestFor: (seq) => manifest(seq, { backfillIncomplete: true }),
-      claimComplete: () => false,
+      claimBlockers: () => ['backfill_incomplete'],
     })
     const startedAt = Date.now()
     void mission.controller.updateContext({ missionId: 'mission-1', rendererGeneration: 'r1' })

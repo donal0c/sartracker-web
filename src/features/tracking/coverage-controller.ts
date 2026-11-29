@@ -38,6 +38,8 @@ import type {
 
 export const COVERAGE_CHUNK_PAGE_LIMIT = 10_000
 const AUTOMATIC_REFRESH_COOLDOWN_MS = 30_000
+/** Claim blockers that live tracking produces routinely and that never start the attention clock. */
+const ROUTINE_CLAIM_BLOCKERS: ReadonlySet<string> = new Set(['chunk_not_fresh'])
 /**
  * Automatic renderer recovery keeps trying while the failure stays visible,
  * backing off so a persistently failing map is not hammered [DON-338 REN-4].
@@ -284,7 +286,7 @@ export function createCoverageController(input: {
         else blockedSinceMs = null
         if (status === 'error') failedSinceComplete = true
         // A retry publishes without the blockers its last check found; they stay
-        // named until a complete line proves they are resolved [DON-389].
+        // named until a later check or a complete line clears them [DON-389].
         for (const blocker of blockers) if (ATTENTION_BLOCKERS.has(blocker)) attentionBlockersSinceComplete.add(blocker)
         for (const blocker of attentionBlockersSinceComplete) blockers.add(blocker)
       }
@@ -693,12 +695,19 @@ export function createCoverageController(input: {
       )
       if (!ownsOperation(operation, controller, missionId, rendererGeneration)) return
       requireCoverageSequence(claim.changeSeq, 'claim')
-      lastClaimBlocked = !claim.databaseReady || claim.blockers.length > 0
+      // A chunk rebuilt after a fix landed mid-load is routine live tracking, not a gap [DON-389].
+      lastClaimBlocked = claim.blockers.some((blocker) => !ROUTINE_CLAIM_BLOCKERS.has(blocker))
       const currentObservedSequence = state.status === 'inactive'
         ? claimSequence
         : state.latestObservedChangeSeq
       const finalSequence = Math.max(claimSequence, currentObservedSequence)
       const rendererBlockers = input.readCompletenessBlockers?.() ?? []
+      // Each check replaces what the last one found, so a verified recovery
+      // clears its warning even while live fixes keep the line partial [DON-389].
+      attentionBlockersSinceComplete.clear()
+      for (const blocker of [...claim.blockers, ...rendererBlockers]) {
+        if (ATTENTION_BLOCKERS.has(blocker)) attentionBlockersSinceComplete.add(blocker)
+      }
       const deferredRendererFailure = rendererFailureDuringFinalization
       const complete = deferredRendererFailure === null &&
         rendererRecoveryEpoch === null &&
