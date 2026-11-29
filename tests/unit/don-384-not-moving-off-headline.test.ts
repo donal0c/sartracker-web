@@ -7,7 +7,7 @@ import { describeTrackingHeadline } from '../../src/features/workspace/tracking-
 
 const base = {
   positions: [], ingestRejected: 0, evidenceState: 'healthy', evidenceLossAcknowledged: false, conflictCount: 0,
-  stationaryCount: 0, notedCount: 0, coverageStatus: 'complete', hiddenLocationCount: 0, allLocationsHidden: false,
+  stationaryCount: 0, notedCount: 0, coverage: { status: 'inactive' } as const, hiddenLocationCount: 0, allLocationsHidden: false,
   mapUpdateFailed: false,
 }
 const online: TrackingConnectionStatus = { mode: 'online', consecutiveFailures: 0, recovered: false, lastSuccessAt: null, warning: null }
