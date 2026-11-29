@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { CoverageStatusPanel } from '../../src/components/coverage-status-panel'
 import type { CoverageState } from '../../src/features/tracking/coverage-controller'
+import type { ParticipantHistoryRetryOutcome } from '../../src/features/tracking/participant-history-retry'
 
 let host: HTMLDivElement
 let root: Root
@@ -29,10 +30,38 @@ describe('coverage status panel [DON-275]', () => {
     expect(host.querySelector('[data-testid="coverage-retry"]')).not.toBeNull()
     expect(host.textContent).not.toContain('Loading complete mission history')
   })
-  it('says an earlier stretch is held up once the gap is overdue, with Retry [DON-389]', () => {
-    render({ ...state('partial', { backfillIncomplete: true, updating: true, drawnFixCount: 90, totalFixCount: 100 }), overdue: true })
-    expect(host.querySelector('[data-testid="coverage-overdue"]')?.textContent).toContain('3 minutes')
-    expect(host.textContent).not.toContain('Participant history is still being added')
+  it('names a participant download that is overdue and offers to fetch it, not to rebuild [DON-389]', () => {
+    const onFetchParticipantHistory = vi.fn(async () => ({ kind: 'started', unfetchableDeviceCount: 0 }) as const)
+    render({
+      ...state('partial', { backfillIncomplete: true, updating: true, drawnFixCount: 100, totalFixCount: 100 }),
+      overdue: true, overdueBlockers: ['backfill_incomplete'],
+    }, { onFetchParticipantHistory })
+    const text = host.querySelector('[data-testid="coverage-overdue"]')?.textContent ?? ''
+    expect(text).toContain('3 minutes')
+    expect(text).toContain('participant history has not finished downloading')
+    expect(text).not.toContain('missing that stretch')
+    expect(host.querySelector('[data-testid="coverage-retry"]')).toBeNull()
+    const fetch = host.querySelector<HTMLButtonElement>('[data-testid="coverage-fetch-participant-history"]')
+    expect(fetch).not.toBeNull()
+    act(() => fetch!.click())
+    expect(onFetchParticipantHistory).toHaveBeenCalledTimes(1)
+  })
+  it('says why an unreconciled history is overdue without claiming a stretch is missing [DON-389]', () => {
+    render({
+      ...state('partial', { blockers: ['history_reconciliation_incomplete'], updating: true, drawnFixCount: 100, totalFixCount: 100 }),
+      overdue: true, overdueBlockers: ['history_reconciliation_incomplete'],
+    })
+    const text = host.querySelector('[data-testid="coverage-overdue"]')?.textContent ?? ''
+    expect(text).toContain('not been verified')
+    expect(text).not.toContain('missing that stretch')
+    expect(host.querySelector('[data-testid="coverage-retry"]')).toBeNull()
+  })
+  it('offers Retry when the saved line itself is overdue to rebuild [DON-389]', () => {
+    render({
+      ...state('partial', { pendingInvalidation: true, updating: true, drawnFixCount: 90, totalFixCount: 100 }),
+      overdue: true, overdueBlockers: ['pending_invalidation'],
+    })
+    expect(host.querySelector('[data-testid="coverage-overdue"]')?.textContent).toContain('rebuild')
     expect(host.querySelector('[data-testid="coverage-retry"]')).not.toBeNull()
   })
   it('never calls current positions live while tracking is not live [DON-375]', () => {
@@ -307,6 +336,7 @@ function render(
     readonly unassignedOmitted?: boolean
     readonly onRetry?: () => void
     readonly trackingLive?: boolean
+    readonly onFetchParticipantHistory?: () => Promise<ParticipantHistoryRetryOutcome>
   } = {},
 ): void {
   act(() => {
@@ -318,6 +348,7 @@ function render(
       onRetry: props.onRetry ?? (() => undefined),
       onInspectExactFixes: () => undefined,
       ...(props.trackingLive === undefined ? {} : { trackingLive: props.trackingLive }),
+      ...(props.onFetchParticipantHistory === undefined ? {} : { onFetchParticipantHistory: props.onFetchParticipantHistory }),
     }))
   })
 }

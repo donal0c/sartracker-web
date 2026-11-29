@@ -82,6 +82,8 @@ export type CoverageState =
        * Newer fixes alone never make the line overdue [DON-389, DON-338 REN-2].
        */
       readonly overdue?: boolean
+      /** The store blockers behind `overdue`, so the operator is told which check is held up [DON-389]. */
+      readonly overdueBlockers?: readonly string[]
       /** True when a load failed and no complete line has been drawn since, including while a retry runs [DON-389]. */
       readonly failedSinceComplete?: boolean
     }
@@ -241,6 +243,7 @@ export function createCoverageController(input: {
   // an unblocked store check clears the blocked time [DON-389].
   let blockedSinceMs: number | null = null
   let lastClaimBlocked = false
+  let lastClaimHeldBy: readonly string[] = []
   let incompleteMissionId: string | null = null
   let failedSinceComplete = false
   const attentionBlockersSinceComplete = new Set<string>()
@@ -258,9 +261,6 @@ export function createCoverageController(input: {
       resetIncompleteTracking(null)
       state = next
     } else {
-      if (next.lastErrorClass !== undefined && next.lastErrorClass !== null) {
-        lastErrorClass = next.lastErrorClass
-      }
       const blockers = new Set(next.blockers ?? [])
       if (rendererDetached) blockers.add('renderer_detached')
       else blockers.delete('renderer_detached')
@@ -290,6 +290,14 @@ export function createCoverageController(input: {
         for (const blocker of blockers) if (ATTENTION_BLOCKERS.has(blocker)) attentionBlockersSinceComplete.add(blocker)
         for (const blocker of attentionBlockersSinceComplete) blockers.add(blocker)
       }
+      // A retry diagnostic (a stale race, say) never replaces the cause of a
+      // failure still on screen; a new failure does [DON-389].
+      if (next.lastErrorClass !== undefined && next.lastErrorClass !== null &&
+        (status === 'error' || !failedSinceComplete)) {
+        lastErrorClass = next.lastErrorClass
+      }
+      const overdue = blockedSinceMs !== null &&
+        monotonicNow() - blockedSinceMs >= COVERAGE_INCOMPLETE_ATTENTION_MS
       state = {
         ...next,
         latestObservedChangeSeq,
@@ -305,8 +313,8 @@ export function createCoverageController(input: {
         updating: isUpdating(),
         stalled: (status === 'loading' || status === 'partial') &&
           monotonicNow() - lastAdvanceAtMs >= COVERAGE_CATCH_UP_STALL_MS,
-        overdue: blockedSinceMs !== null &&
-          monotonicNow() - blockedSinceMs >= COVERAGE_INCOMPLETE_ATTENTION_MS,
+        overdue,
+        overdueBlockers: overdue ? lastClaimHeldBy : [],
         failedSinceComplete,
       }
     }
@@ -319,6 +327,7 @@ export function createCoverageController(input: {
     incompleteMissionId = missionId
     blockedSinceMs = null
     lastClaimBlocked = false
+    lastClaimHeldBy = []
     failedSinceComplete = false
     attentionBlockersSinceComplete.clear()
   }
@@ -696,7 +705,8 @@ export function createCoverageController(input: {
       if (!ownsOperation(operation, controller, missionId, rendererGeneration)) return
       requireCoverageSequence(claim.changeSeq, 'claim')
       // A chunk rebuilt after a fix landed mid-load is routine live tracking, not a gap [DON-389].
-      lastClaimBlocked = claim.blockers.some((blocker) => !ROUTINE_CLAIM_BLOCKERS.has(blocker))
+      lastClaimHeldBy = [...new Set(claim.blockers.filter((blocker) => !ROUTINE_CLAIM_BLOCKERS.has(blocker)))]
+      lastClaimBlocked = lastClaimHeldBy.length > 0
       const currentObservedSequence = state.status === 'inactive'
         ? claimSequence
         : state.latestObservedChangeSeq
@@ -720,6 +730,17 @@ export function createCoverageController(input: {
         claim.changeSeq === finalSequence &&
         claimCoversSelection(claim.chunkRevisions, activeSelected, delivered)
       if (complete) automaticRefreshRequested = false
+      // A load that drew every selected chunk it read and whose check found
+      // nothing but newer fixes has recovered from an earlier failure, even
+      // though live tracking keeps the line partial [DON-389].
+      if (
+        deferredRendererFailure === null &&
+        rendererRecoveryEpoch === null &&
+        !lastClaimBlocked &&
+        rendererBlockers.length === 0 &&
+        !rendererDetached &&
+        activeSelected.every((chunk) => delivered[coverageChunkIdentity(chunk.key)] === chunk.contentRev)
+      ) failedSinceComplete = false
       // A chunk revision that moved past what was drawn is caught up by the
       // normal cadence even when no further change notification arrives.
       else if (

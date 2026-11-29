@@ -203,4 +203,73 @@ describe('history attention during live tracking [DON-389]', () => {
     expect(summarizeCoverageStatus(latest)).toMatchObject({ kind: 'failed', needsAttention: true })
     mission.controller.stop()
   }, 60_000)
+  it('clears a load failure once a later load has drawn and verified the saved line, even while live fixes keep it partial', async () => {
+    vi.useFakeTimers()
+    let reads = 0
+    const mission = liveMission({
+      fixLandsDuringClaim: true,
+      readManifest: async (seq) => {
+        reads += 1
+        await sleep(100)
+        if (reads === 1) throw new Error('Mission store read timed out.')
+        return manifest(seq)
+      },
+    })
+    const startedAt = Date.now()
+    void mission.controller.updateContext({ missionId: 'mission-1', rendererGeneration: 'r1' })
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(summarizeCoverageStatus(mission.published.at(-1)!.state).kind).toBe('failed')
+    for (let poll = 1; poll <= 6; poll += 1) {
+      await vi.advanceTimersByTimeAsync(startedAt + poll * POLL_MS + 200 - Date.now())
+      mission.poll()
+    }
+    await vi.advanceTimersByTimeAsync(5_000)
+
+    const latest = mission.published.at(-1)!.state
+    expect(latest.status).not.toBe('complete')
+    expect(summarizeCoverageStatus(latest).kind).not.toBe('failed')
+    expect(attentionShown(mission.published.filter(({ atMs }) => atMs > startedAt + 3 * POLL_MS))).toEqual([])
+    mission.controller.stop()
+  }, 60_000)
+
+  it('keeps the cause of a failure when a retry is overtaken by a new fix', async () => {
+    vi.useFakeTimers()
+    let reads = 0
+    const mission = liveMission({
+      readManifest: async (seq) => {
+        reads += 1
+        await sleep(100)
+        if (reads === 1) throw new Error('Mission store read timed out.')
+        if (reads === 2) throw new Error('chunk-stale: a newer fix arrived')
+        return new Promise<CoverageManifest>(() => { void seq })
+      },
+    })
+    void mission.controller.updateContext({ missionId: 'mission-1', rendererGeneration: 'r1' })
+    await vi.advanceTimersByTimeAsync(1_000)
+    void mission.controller.refresh()
+    await vi.advanceTimersByTimeAsync(1_000)
+
+    const latest = mission.published.at(-1)!.state
+    expect(latest.status === 'inactive' ? null : latest.lastErrorClass).toBe('timeout')
+    expect(summarizeCoverageStatus(latest).kind).toBe('failed')
+    mission.controller.stop()
+  }, 60_000)
+
+  it('says which store check is overdue', async () => {
+    vi.useFakeTimers()
+    const mission = liveMission({
+      manifestFor: (seq) => manifest(seq, { backfillIncomplete: true }),
+      claimBlockers: () => ['backfill_incomplete'],
+    })
+    const startedAt = Date.now()
+    void mission.controller.updateContext({ missionId: 'mission-1', rendererGeneration: 'r1' })
+    for (let poll = 1; poll <= 10; poll += 1) {
+      await vi.advanceTimersByTimeAsync(startedAt + poll * POLL_MS + 200 - Date.now())
+      mission.poll()
+    }
+    const latest = mission.published.at(-1)!.state
+    expect(latest.status === 'inactive' ? null : latest.overdue).toBe(true)
+    expect(latest.status === 'inactive' ? [] : latest.overdueBlockers).toEqual(['backfill_incomplete'])
+    mission.controller.stop()
+  }, 60_000)
 })

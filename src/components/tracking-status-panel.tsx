@@ -21,6 +21,8 @@ import { useCoverageFilterStore } from '../features/tracking/coverage-filter-sto
 import { useLayerVisibilityStore } from '../features/layers/layer-visibility-store'
 import { getEffectiveTrackingVisible } from '../features/layers/effective-overlay-visibility'
 import { CoverageStatusPanel } from './coverage-status-panel'
+import { getAppRuntimeController } from '../features/runtime/app-runtime-controller'
+import { PARTICIPANT_HISTORY_RETRY_NOT_CONNECTED } from '../features/tracking/participant-history-retry'
 import { useMissionStore } from '../features/mission/mission-store'
 import { selectCoverageStateForMission } from '../features/tracking/mission-coverage-scope'
 import type { NormalizedTrackingPosition } from '../features/tracking/tracking-types'
@@ -310,6 +312,10 @@ export function TrackingStatusPanel(props: TrackingStatusPanelProps = {}) {
         onInspectExactFixes={() => setBreadcrumbTrailMode('dots')}
         {...(simplified ? { inspectLabel: 'Show recorded positions' } : {})}
         onRetry={() => void coverageController?.resume()}
+        onFetchParticipantHistory={async () => {
+          const runtime = getAppRuntimeController()
+          return runtime === null ? PARTICIPANT_HISTORY_RETRY_NOT_CONNECTED : runtime.retryParticipantHistory()
+        }}
         trackingLive={trackingLive}
       />
 

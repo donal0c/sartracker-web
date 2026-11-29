@@ -535,8 +535,11 @@
             After each tracking update the history line can take up to about a minute to add the newest
             positions; that is normal and shows no warning. <strong>History incomplete</strong> appears in
             the top bar when the line has stopped catching up, or has been held up for 3 minutes (for
-            example an earlier stretch of history that never finishes loading); <strong>History not loaded</strong> appears when loading failed, and stays until the
-            whole line has loaded again, even while it retries.
+            example participant history that never finishes downloading). The Tracking panel then says
+            what is held up and what to do: <strong>Fetch participant history</strong> for a download,
+            <strong>Retry</strong> for a line that has not finished rebuilding.
+            <strong>History not loaded</strong> appears when loading failed, and stays, with its reason,
+            until a later load has drawn and checked the saved line, even while it retries.
           </div>
         </section>
 

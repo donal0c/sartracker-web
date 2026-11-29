@@ -1,4 +1,6 @@
+import { useState } from 'react'
 import type { CoverageState } from '../features/tracking/coverage-controller'
+import type { ParticipantHistoryRetryOutcome } from '../features/tracking/participant-history-retry'
 import type { CoverageErrorClass } from '../features/tracking/coverage-diagnostics'
 import { describeCurrentPositionsFreshness } from '../features/tracking/current-positions-freshness'
 import {
@@ -17,10 +19,13 @@ type CoverageStatusPanelProps = {
   readonly inspectLabel?: string
   /** Whether the tracking feed is online; when false no message calls positions live [DON-375]. Defaults to true. */
   readonly trackingLive?: boolean
+  /** Asks tracking to fetch unfinished participant history now; offered when that download is overdue [DON-389]. */
+  readonly onFetchParticipantHistory?: () => Promise<ParticipantHistoryRetryOutcome>
 }
 
 /** Renders calm, database-backed mission-history progress and recovery controls. */
 export function CoverageStatusPanel(props: CoverageStatusPanelProps) {
+  const [fetchOutcome, setFetchOutcome] = useState<string | null>(null)
   if (props.state.status === 'inactive') return null
 
   const summary = summarizeCoverageStatus(props.state)
@@ -51,6 +56,9 @@ export function CoverageStatusPanel(props: CoverageStatusPanelProps) {
   const failed = summary.kind === 'failed'
   const stalled = !failed && summary.stalled
   const overdue = !failed && !stalled && props.state.overdue === true
+  const overdueReason = describeOverdue(props.state.overdueBlockers ?? [])
+  const fetchParticipantHistory = props.onFetchParticipantHistory
+  const offerFetch = overdue && overdueReason.action === 'fetch' && fetchParticipantHistory !== undefined
   // Retry re-reads saved history and, for a stalled map, re-stages the
   // catalog so the map reattaches and re-applies the filter.
   // Attention notices stand beside any failure, waiting or stall message,
@@ -59,8 +67,8 @@ export function CoverageStatusPanel(props: CoverageStatusPanelProps) {
   // saved are already covered by a stall or failure, so that alone is not repeated.
   const degradedShown = blockers.has('ingest_health_degraded') || (outboxPending && !stalled && !failed)
   const attentionShown = rendererEvidenceDegraded || degradedShown || historyUnreconciled
-  const showRetry = failed || stalled || overdue ||
-    (summary.kind === 'behind' && !stalled &&
+  const showRetry = failed || stalled || (overdue && overdueReason.action === 'rebuild') ||
+    (summary.kind === 'behind' && !stalled && !overdue &&
       !evidenceBlocked && !rendererDetached && !rendererFilterPending)
 
   return (
@@ -84,9 +92,9 @@ export function CoverageStatusPanel(props: CoverageStatusPanelProps) {
             </p>
           ) : overdue ? (
             <p className="mt-1 font-bold" data-testid="coverage-overdue">
-              History held up — an earlier stretch of saved history has not finished loading for over
-              {' '}{Math.round(COVERAGE_INCOMPLETE_ATTENTION_MS / 60_000)} minutes. The line is missing that
-              stretch. {freshness} Press Retry.
+              History held up — {overdueReason.what} for over
+              {' '}{Math.round(COVERAGE_INCOMPLETE_ATTENTION_MS / 60_000)} minutes. {overdueReason.effect}
+              {' '}{freshness} {overdueReason.instruction}
             </p>
           ) : rendererDetached ? (
             <p className="mt-1" data-testid="coverage-renderer-detached">
@@ -179,6 +187,25 @@ export function CoverageStatusPanel(props: CoverageStatusPanelProps) {
             </p>
           ) : null}
         </div>
+        {offerFetch ? (
+          <button
+            className="sar-button px-3 py-1.5 text-[11px] font-bold uppercase tracking-[0.08em]"
+            data-testid="coverage-fetch-participant-history"
+            onClick={() => {
+              setFetchOutcome(null)
+              void fetchParticipantHistory().then(
+                (outcome) => setFetchOutcome(describeFetchOutcome(outcome)),
+                (error: unknown) => setFetchOutcome(error instanceof Error ? error.message : String(error)),
+              )
+            }}
+            type="button"
+          >
+            Fetch participant history
+          </button>
+        ) : null}
+        {offerFetch && fetchOutcome !== null ? (
+          <p data-testid="coverage-fetch-outcome">{fetchOutcome}</p>
+        ) : null}
         {showRetry ? (
           <button
             className="sar-button px-3 py-1.5 text-[11px] font-bold uppercase tracking-[0.08em]"
@@ -317,4 +344,42 @@ function describeStallContext(waiting: {
 function formatStallMinutes(): string {
   const minutes = Math.round(COVERAGE_CATCH_UP_STALL_MS / 60_000)
   return `${minutes} minute${minutes === 1 ? '' : 's'}`
+}
+
+type OverdueReason = {
+  readonly what: string
+  readonly effect: string
+  readonly instruction: string
+  /** What addresses it: fetching participant history, rebuilding from saved data, or neither. */
+  readonly action: 'fetch' | 'rebuild' | 'none'
+}
+
+/** Says which store check has held history up, and what the operator can do about it [DON-389]. */
+function describeOverdue(blockers: readonly string[]): OverdueReason {
+  const has = (blocker: string) => blockers.includes(blocker)
+  if (has('backfill_incomplete')) {
+    return {
+      what: 'participant history has not finished downloading',
+      effect: 'Earlier positions may be missing.',
+      instruction: 'Tracking keeps retrying; press Fetch participant history now.',
+      action: 'fetch',
+    }
+  }
+  if (has('history_reconciliation_incomplete')) {
+    return { what: 'saved history has not been verified', effect: '', instruction: '', action: 'none' }
+  }
+  return {
+    what: 'the line has not finished rebuilding',
+    effect: 'Part of it may be out of date.',
+    instruction: 'Press Retry to rebuild it.',
+    action: 'rebuild',
+  }
+}
+
+/** Words for what asking tracking to fetch participant history achieved. */
+function describeFetchOutcome(outcome: ParticipantHistoryRetryOutcome): string {
+  if (outcome.kind === 'unavailable') return outcome.reason
+  if (outcome.kind === 'complete') return 'Participant history is complete.'
+  const unfetchable = outcome.unfetchableDeviceCount
+  return `Fetching participant history.${unfetchable > 0 ? ` ${unfetchable} device(s) cannot be fetched.` : ''}`
 }
