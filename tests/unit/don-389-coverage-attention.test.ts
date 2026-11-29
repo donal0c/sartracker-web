@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { CoverageChunkKey, CoverageManifest } from '../../src/infrastructure/mission-store/tauri-mission-store'
 import { createCoverageController, type CoverageState } from '../../src/features/tracking/coverage-controller'
 import { COVERAGE_INCOMPLETE_ATTENTION_MS, summarizeCoverageStatus } from '../../src/features/tracking/coverage-progress'
+import { selectCoverageChunkKeys } from '../../src/features/tracking/coverage-filter-selection'
 
 /**
  * DON-389: drives the real coverage controller as live tracking does (a new-fix
@@ -38,11 +39,17 @@ function liveMission(options: {
    */
   fixLandsDuringClaim?: boolean
   readManifest?: (seq: number) => Promise<CoverageManifest>
+  /** Draws through a staged tile catalog the map acknowledges, as the packaged app does. */
+  catalog?: boolean
+  /** A fix is saved while the catalog is being built. */
+  fixLandsDuringCatalog?: boolean
 } = {}) {
   const loadMs = options.loadMs ?? 1000
   let seq = 1
   let manifestReads = 0
   let claims = 0
+  let catalogs = 0
+  let lastAcked: unknown = null
   const published: { atMs: number; state: CoverageState }[] = []
   const controller = createCoverageController({
     monotonicNow: () => Date.now(),
@@ -72,7 +79,35 @@ function liveMission(options: {
       } as never
     },
     applyChunk: async () => undefined,
-    publish: (state) => { published.push({ atMs: Date.now(), state }) },
+    ...(options.catalog === true ? {
+      deliverSelection: async (request: { readonly chunks: readonly { readonly key: CoverageChunkKey; readonly contentRev: number }[] }) => {
+        await sleep(loadMs / 4)
+        catalogs += 1
+        if (options.fixLandsDuringCatalog === true) {
+          seq += 1
+          void controller.notifyChanged('mission-1', seq)
+        }
+        return {
+          missionId: 'mission-1', activationId: `stage-${catalogs}`,
+          periods: [{ periodKey: 'outing\u0000outing-1', revisionDigest: `stage-${catalogs}` }],
+          delivered: request.chunks.map((chunk) => ({ key: chunk.key, contentRev: chunk.contentRev })),
+        } as never
+      },
+    } : {}),
+    publish: (state) => {
+      published.push({ atMs: Date.now(), state })
+      if (options.catalog !== true || state.status === 'inactive') return
+      const catalog = state.tileCatalog
+      if (catalog === null || catalog === lastAcked) return
+      lastAcked = catalog
+      const keys = state.manifest === null ? [] : selectCoverageChunkKeys(state.manifest, { omittedDeviceIds: [], omittedPeriodKeys: [] })
+      queueMicrotask(() => {
+        void (async () => {
+          await controller.notifySelectionApplied(keys)
+          await controller.notifyCatalogApplied(catalog)
+        })().catch(() => undefined)
+      })
+    },
   })
   return {
     controller,
@@ -229,6 +264,34 @@ describe('history attention during live tracking [DON-389]', () => {
     expect(latest.status).not.toBe('complete')
     expect(summarizeCoverageStatus(latest).kind).not.toBe('failed')
     expect(attentionShown(mission.published.filter(({ atMs }) => atMs > startedAt + 3 * POLL_MS))).toEqual([])
+    mission.controller.stop()
+  }, 60_000)
+
+  it('clears a load failure when fixes land while the catalog is built, not only during the check', async () => {
+    vi.useFakeTimers()
+    let reads = 0
+    const mission = liveMission({
+      fixLandsDuringClaim: true,
+      readManifest: async (seq) => {
+        reads += 1
+        await sleep(100)
+        if (reads === 1) throw new Error('Mission store read timed out.')
+        return manifest(seq)
+      },
+      catalog: true,
+      fixLandsDuringCatalog: true,
+    })
+    const startedAt = Date.now()
+    void mission.controller.updateContext({ missionId: 'mission-1', rendererGeneration: 'r1' })
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(summarizeCoverageStatus(mission.published.at(-1)!.state).kind).toBe('failed')
+    for (let poll = 1; poll <= 6; poll += 1) {
+      await vi.advanceTimersByTimeAsync(startedAt + poll * POLL_MS + 200 - Date.now())
+      mission.poll()
+    }
+    await vi.advanceTimersByTimeAsync(5_000)
+
+    expect(summarizeCoverageStatus(mission.published.at(-1)!.state).kind).not.toBe('failed')
     mission.controller.stop()
   }, 60_000)
 

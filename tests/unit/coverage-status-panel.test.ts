@@ -56,6 +56,23 @@ describe('coverage status panel [DON-275]', () => {
     expect(text).not.toContain('missing that stretch')
     expect(host.querySelector('[data-testid="coverage-retry"]')).toBeNull()
   })
+  it('keeps Fetch participant history beside a stall when trackers are stationary [DON-389]', () => {
+    render({
+      ...state('partial', { backfillIncomplete: true, updating: false, stalled: true, drawnFixCount: 100, totalFixCount: 100 }),
+      overdue: true, overdueBlockers: ['backfill_incomplete'],
+    }, { onFetchParticipantHistory: async () => ({ kind: 'complete' }) })
+    expect(host.querySelector('[data-testid="coverage-stalled"]')).not.toBeNull()
+    expect(host.querySelector('[data-testid="coverage-fetch-participant-history"]')).not.toBeNull()
+  })
+  it('gives storage guidance, not rebuild advice, when saving evidence is what is overdue [DON-389]', () => {
+    render({
+      ...state('partial', { blockers: ['ingest_outbox_pending', 'ingest_health_degraded'], updating: true, drawnFixCount: 100, totalFixCount: 100 }),
+      overdue: true, overdueBlockers: ['ingest_outbox_pending', 'ingest_health_degraded'],
+    })
+    expect(host.querySelector('[data-testid="coverage-degraded"]')).not.toBeNull()
+    expect(host.textContent).not.toContain('rebuild')
+    expect(host.querySelector('[data-testid="coverage-retry"]')).toBeNull()
+  })
   it('offers Retry when the saved line itself is overdue to rebuild [DON-389]', () => {
     render({
       ...state('partial', { pendingInvalidation: true, updating: true, drawnFixCount: 90, totalFixCount: 100 }),

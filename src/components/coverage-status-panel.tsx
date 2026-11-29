@@ -55,10 +55,15 @@ export function CoverageStatusPanel(props: CoverageStatusPanelProps) {
   // A failure stays shown while its retry runs, until a complete line is drawn [DON-389].
   const failed = summary.kind === 'failed'
   const stalled = !failed && summary.stalled
-  const overdue = !failed && !stalled && props.state.overdue === true
+  const overdue = !failed && !stalled && props.state.overdue === true && !degraded
+  // Evidence storage that is overdue keeps its own warning and guidance; a
+  // rebuild cannot fix it, so no overdue rebuild advice is given [DON-389].
   const overdueReason = describeOverdue(props.state.overdueBlockers ?? [])
   const fetchParticipantHistory = props.onFetchParticipantHistory
-  const offerFetch = overdue && overdueReason.action === 'fetch' && fetchParticipantHistory !== undefined
+  // A participant download stays fetchable beside a stall or failure:
+  // stationary trackers stall the line without fixing the download [DON-389].
+  const offerFetch = props.state.overdue === true && overdueReason?.action === 'fetch' &&
+    fetchParticipantHistory !== undefined
   // Retry re-reads saved history and, for a stalled map, re-stages the
   // catalog so the map reattaches and re-applies the filter.
   // Attention notices stand beside any failure, waiting or stall message,
@@ -67,7 +72,7 @@ export function CoverageStatusPanel(props: CoverageStatusPanelProps) {
   // saved are already covered by a stall or failure, so that alone is not repeated.
   const degradedShown = blockers.has('ingest_health_degraded') || (outboxPending && !stalled && !failed)
   const attentionShown = rendererEvidenceDegraded || degradedShown || historyUnreconciled
-  const showRetry = failed || stalled || (overdue && overdueReason.action === 'rebuild') ||
+  const showRetry = failed || stalled || (overdue && overdueReason?.action === 'rebuild') ||
     (summary.kind === 'behind' && !stalled && !overdue &&
       !evidenceBlocked && !rendererDetached && !rendererFilterPending)
 
@@ -90,7 +95,7 @@ export function CoverageStatusPanel(props: CoverageStatusPanelProps) {
               {' '}The line may be missing recent positions or be out of date.
               {' '}{freshness} Press Retry.
             </p>
-          ) : overdue ? (
+          ) : overdue && overdueReason !== null ? (
             <p className="mt-1 font-bold" data-testid="coverage-overdue">
               History held up — {overdueReason.what} for over
               {' '}{Math.round(COVERAGE_INCOMPLETE_ATTENTION_MS / 60_000)} minutes. {overdueReason.effect}
@@ -355,8 +360,9 @@ type OverdueReason = {
 }
 
 /** Says which store check has held history up, and what the operator can do about it [DON-389]. */
-function describeOverdue(blockers: readonly string[]): OverdueReason {
+function describeOverdue(blockers: readonly string[]): OverdueReason | null {
   const has = (blocker: string) => blockers.includes(blocker)
+  if (has('ingest_health_degraded') || has('ingest_outbox_pending')) return null
   if (has('backfill_incomplete')) {
     return {
       what: 'participant history has not finished downloading',

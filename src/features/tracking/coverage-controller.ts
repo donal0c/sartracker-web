@@ -730,17 +730,6 @@ export function createCoverageController(input: {
         claim.changeSeq === finalSequence &&
         claimCoversSelection(claim.chunkRevisions, activeSelected, delivered)
       if (complete) automaticRefreshRequested = false
-      // A load that drew every selected chunk it read and whose check found
-      // nothing but newer fixes has recovered from an earlier failure, even
-      // though live tracking keeps the line partial [DON-389].
-      if (
-        deferredRendererFailure === null &&
-        rendererRecoveryEpoch === null &&
-        !lastClaimBlocked &&
-        rendererBlockers.length === 0 &&
-        !rendererDetached &&
-        activeSelected.every((chunk) => delivered[coverageChunkIdentity(chunk.key)] === chunk.contentRev)
-      ) failedSinceComplete = false
       // A chunk revision that moved past what was drawn is caught up by the
       // normal cadence even when no further change notification arrives.
       else if (
@@ -748,6 +737,18 @@ export function createCoverageController(input: {
         activeSelected.some((chunk) =>
           delivered[coverageChunkIdentity(chunk.key)] !== chunk.contentRev)
       ) automaticRefreshRequested = true
+      // A load that drew every chunk of the snapshot it built and whose check
+      // found nothing but newer fixes has recovered from an earlier failure,
+      // even though live tracking keeps the line partial. Fixes saved after
+      // that snapshot are judged by the catch-up rules, not as a failure [DON-389].
+      if (
+        deferredRendererFailure === null &&
+        rendererRecoveryEpoch === null &&
+        !lastClaimBlocked &&
+        rendererBlockers.length === 0 &&
+        !rendererDetached &&
+        selected.every((chunk) => delivered[coverageChunkIdentity(chunk.key)] === chunk.contentRev)
+      ) failedSinceComplete = false
       publish(createActiveState({
         status: deferredRendererFailure !== null
           ? 'error'
