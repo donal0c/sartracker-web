@@ -1,5 +1,5 @@
 import { createRequire } from 'node:module'
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 import { DEFAULT_APP_SETTINGS } from '../../src/features/settings/settings-types'
 
 const require = createRequire(import.meta.url)
@@ -11,7 +11,8 @@ const mapPackage = {id: 'synthetic-official-map', sourceType: 'mbtiles', mapId: 
     decoderPolicy: 'native-raster-256-or-512-opaque-v1', sha256: 'a'.repeat(64), identity: 'synthetic'},
 }
 
-test('official map readiness follows checked tiles, movement, and package removal', async ({page}) => {
+/** Opens the app with one synthetic official Discovery package that the native check reports as complete. */
+async function openWithOfficialPackage(page: Page): Promise<void> {
   await page.route(/^https?:\/\/(?!127\.0\.0\.1|localhost)/, route => route.fulfill({
     status: 200, contentType: 'image/png', body: Buffer.from(NO_COVERAGE_TILE_BASE64, 'base64'),
   }))
@@ -46,6 +47,10 @@ test('official map readiness follows checked tiles, movement, and package remova
     }})
     window.dispatchEvent(new Event('sartracker:settings-updated'))
   }, {defaults: DEFAULT_APP_SETTINGS, mapPackage, png: NO_COVERAGE_TILE_BASE64})
+}
+
+test('official map readiness follows checked tiles, movement, and package removal', async ({page}) => {
+  await openWithOfficialPackage(page)
   await page.getByTestId('basemap-menu-toggle').click()
   await page.getByTestId('basemap-btn-official_discovery_topo').click()
   await page.getByTestId('basemap-menu-toggle').click()
@@ -83,4 +88,33 @@ test('official map readiness follows checked tiles, movement, and package remova
   await page.getByTestId('check-offline-map-coverage').click()
   await expect(page.getByTestId('basemap-offline-coverage')).toContainText('Current view tiles verified')
   await expect(page.getByTestId('field-readiness-checklist')).toContainText('Field ready')
+  await page.screenshot({path: 'tmp/war-11/short-window-maps-menu-checked.png'})
+})
+
+// DON-392 (Codex review): on a short map the open Maps menu scrolls inside itself, so the official-map
+// verdict, the field checklist and Check View stay reachable above the coordinate bar.
+test('on a short window the open Maps menu scrolls, and Check View and the field checklist stay usable', async ({page}) => {
+  await page.setViewportSize({width: 1180, height: 640})
+  await openWithOfficialPackage(page)
+  await page.getByTestId('basemap-menu-toggle').click()
+  await page.getByTestId('basemap-btn-official_discovery_topo').click()
+  await page.getByTestId('basemap-menu-toggle').click()
+  await expect(page.getByTestId('field-readiness-checklist')).toBeAttached()
+  const layout = await page.evaluate(() => {
+    const panel = document.querySelector('[data-testid="basemap-switcher"]')?.getBoundingClientRect()
+    const bar = document.querySelector('[data-testid="coordinate-display"]')?.getBoundingClientRect()
+    return {panelBottom: panel?.bottom ?? Number.POSITIVE_INFINITY, barTop: bar?.top ?? 0}
+  })
+  expect(layout.panelBottom, 'the open Maps menu ends above the coordinate bar').toBeLessThanOrEqual(layout.barTop)
+  await page.screenshot({path: 'tmp/war-11/short-window-maps-menu-top.png'})
+  for (const testId of ['basemap-offline-readiness', 'field-readiness-checklist', 'check-offline-map-coverage']) {
+    await page.getByTestId(testId).scrollIntoViewIfNeeded()
+    await expect(page.getByTestId(testId), `${testId} can be scrolled into view`).toBeInViewport({ratio: 1})
+  }
+  await expect(page.getByTestId('basemap-offline-readiness')).toContainText('Official package validated')
+  await page.getByTestId('check-offline-map-coverage').click()
+  await expect(page.getByTestId('basemap-offline-coverage')).toContainText('Current view tiles verified')
+  await page.getByTestId('field-readiness-checklist').scrollIntoViewIfNeeded()
+  await expect(page.getByTestId('field-readiness-checklist')).toContainText('Field ready')
+  await page.screenshot({path: 'tmp/war-11/short-window-maps-menu-checked.png'})
 })
