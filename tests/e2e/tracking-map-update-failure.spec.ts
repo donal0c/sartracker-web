@@ -2,21 +2,32 @@ import { expect, test, type Page } from '@playwright/test'
 
 import { openMissionPanel } from './helpers/workspace-panels'
 
-type WorkerMessage = { readonly type: string }
-/** Controls the patched worker boundary. */
+type WorkerMessage = { readonly type: string; readonly data?: { readonly source?: unknown; readonly uid?: unknown } }
+/** A tracking tile answer held back, tagged with the newest fix the worker held when building it. */
+type HeldTile = { readonly builtFrom: string; readonly uid: number; readonly release: () => void }
+/** Controls the patched worker boundary, for the tracking source only. */
 type WorkerControl = {
   rejectData: boolean
   rejectTiles: boolean
   /** Tile requests still reach the worker, but their answers wait in `held`. */
   holdTiles: boolean
   rejectedTiles: number
-  held: Array<() => void>
+  /** The newest fix in the tracking data last sent to the worker. */
+  lastSentFix: string
+  held: HeldTile[]
+  /**
+   * For each tile, the newest fix in the data its last delivered answer was
+   * built from: what the map draws there. The worker builds a tile from the
+   * data it holds when the request reaches it, and handles messages in order.
+   */
+  delivered: Record<string, string>
 }
 type HarnessWindow = Window & {
   __SARTRACKER_BROWSER_HARNESS__?: {
     injectTrackingSnapshot: (snapshot: unknown) => Promise<void>
   }
   __SARTRACKER_MAP__?: {
+    style: { tileManagers: Record<string, { getIds: () => string[]; getTileByID: (id: string) => { uid: number } }> }
     getSource: (id: string) => ({ actor: { sendAsync: (message: WorkerMessage, ...rest: unknown[]) => Promise<unknown> } }) | undefined
     querySourceFeatures: (id: string) => Array<{ properties: Record<string, unknown> }>
     jumpTo: (options: { center: [number, number]; zoom: number }) => void
@@ -67,7 +78,8 @@ async function drawnPositionIds(page: Page): Promise<string[]> {
  * once the newest position is actually drawn, including after a tile errored,
  * which MapLibre's normal reload skips.
  */
-test('a rejected tracking map update raises the alarm until the newest position is drawn [DON-357]', async ({ page }) => {
+for (const order of ['older answers first', 'newer answers first'] as const) {
+test(`a rejected tracking map update raises the alarm until the newest position is drawn, ${order} [DON-357, DON-390]`, async ({ page }) => {
   await page.goto('/?missionHarness=1')
   await page.getByTestId('app-title').waitFor({ state: 'visible', timeout: 15_000 })
   await page.waitForSelector('canvas', { timeout: 15_000 })
@@ -87,28 +99,71 @@ test('a rejected tracking map update raises the alarm until the newest position 
   await page.evaluate(() => {
     const source = (window as HarnessWindow).__SARTRACKER_MAP__?.getSource('tracking')
     if (source === undefined) throw new Error('No tracking source')
-    const control: WorkerControl = { rejectData: true, rejectTiles: false, holdTiles: false, rejectedTiles: 0, held: [] }
+    const control: WorkerControl = {
+      rejectData: true, rejectTiles: false, holdTiles: false, rejectedTiles: 0, lastSentFix: 'alpha-0', held: [], delivered: {},
+    }
     ;(window as HarnessWindow).__DON357_WORKER__ = control
     const actor = source.actor
     const send = actor.sendAsync.bind(actor)
     actor.sendAsync = (message, ...rest) => {
-      if (control.rejectData && message.type === 'LD') return Promise.reject(new Error('worker rejected the update'))
+      // The actor is shared with other sources: touch only tracking messages.
+      if (message.data?.source !== 'tracking') return send(message, ...rest)
+      if (message.type === 'LD') {
+        if (control.rejectData) return Promise.reject(new Error('worker rejected the update'))
+        const sent = JSON.stringify(message.data)
+        const fixes = sent.match(/alpha-\d+/g) ?? []
+        control.lastSentFix = fixes.sort((a, b) => Number(a.slice(6)) - Number(b.slice(6))).at(-1) ?? control.lastSentFix
+        return send(message, ...rest)
+      }
       const tileRequest = message.type === 'LT' || message.type === 'RT'
       if (control.rejectTiles && tileRequest) {
         control.rejectedTiles += 1
         return Promise.reject(new Error('worker could not build the tile'))
       }
-      if (control.holdTiles && tileRequest) {
-        const answer = send(message, ...rest)
-        return new Promise((resolve, reject) => {
-          control.held.push(() => { answer.then(resolve, reject) })
-        })
+      if (!tileRequest) return send(message, ...rest)
+      // The worker handles messages in order, so this tile is built from the
+      // data of every update sent before it.
+      const builtFrom = control.lastSentFix
+      const uid = String(message.data?.uid)
+      const answer = send(message, ...rest)
+      const deliver = (result: unknown) => {
+        control.delivered[uid] = builtFrom
+        return result
       }
-      return send(message, ...rest)
+      if (!control.holdTiles) return answer.then(deliver)
+      return new Promise((resolve, reject) => {
+        control.held.push({ builtFrom, uid: Number(uid), release: () => { answer.then(deliver).then(resolve, reject) } })
+      })
     }
   })
   const rejectedTiles = () => page.evaluate(() => (window as HarnessWindow).__DON357_WORKER__!.rejectedTiles)
-  const heldTiles = () => page.evaluate(() => (window as HarnessWindow).__DON357_WORKER__!.held.length)
+  /** For each tile in view, the fix its last delivered answer was built from. */
+  const drawnFrom = () => page.evaluate(() => {
+    const control = (window as HarnessWindow).__DON357_WORKER__!
+    const tiles = (window as HarnessWindow).__SARTRACKER_MAP__!.style.tileManagers.tracking!
+    return [...new Set(tiles.getIds()
+      .map((id) => control.delivered[String(tiles.getTileByID(id).uid)] ?? 'none'))]
+  })
+  /** How many held answers were built from this fix, for tiles still in view. */
+  const heldTiles = (fix: string) => page.evaluate((builtFrom) => {
+    const tiles = (window as HarnessWindow).__SARTRACKER_MAP__!.style.tileManagers.tracking!
+    const inView = new Set(tiles.getIds().map((id) => tiles.getTileByID(id).uid))
+    return (window as HarnessWindow).__DON357_WORKER__!.held
+      .filter((tile) => tile.builtFrom === builtFrom && inView.has(tile.uid)).length
+  }, fix)
+  /** Lets the held answers built from this fix land; optionally stops holding new ones first. */
+  /**
+   * Lets the held answers built from this fix land, and stops holding new
+   * requests, so later answers land as they come. Answers built from other
+   * fixes stay held unless `all`.
+   */
+  const release = (fix: string, all: boolean) => page.evaluate(({ builtFrom, everything }) => {
+    const control = (window as HarnessWindow).__DON357_WORKER__!
+    control.holdTiles = false
+    const chosen = control.held.filter((tile) => everything || tile.builtFrom === builtFrom)
+    control.held = control.held.filter((tile) => !chosen.includes(tile))
+    for (const tile of chosen) tile.release()
+  }, { builtFrom: fix, everything: all })
 
   // 1. The worker rejects the update: the map still holds the old position.
   await injectFix(page, 1)
@@ -119,17 +174,18 @@ test('a rejected tracking map update raises the alarm until the newest position 
 
   // From here, record what the map holds, and whether every held tile answer
   // had been released, at the moment the alarm clears.
+  // `querySourceFeatures` is not used here: a tile rebuilt from data the
+  // worker already holds keeps the query data of its previous answer.
   const atClear = page.evaluate(() => new Promise<{ latest: string | undefined; drawn: string[]; released: boolean }>((resolve) => {
     const observer = new MutationObserver(() => {
       if (document.querySelector('[data-testid="ws-alarm"]') !== null) return
       observer.disconnect()
       const control = (window as HarnessWindow).__DON357_WORKER__!
-      const features = (window as HarnessWindow).__SARTRACKER_MAP__?.querySourceFeatures('tracking') ?? []
+      const tiles = (window as HarnessWindow).__SARTRACKER_MAP__!.style.tileManagers.tracking!
       resolve({
         latest: (window as HarnessWindow).__DON357_LATEST__,
-        drawn: [...new Set(features
-          .filter((feature) => feature.properties.featureKind === 'device')
-          .map((feature) => String(feature.properties.sourcePositionId)))],
+        drawn: [...new Set(tiles.getIds()
+          .map((id) => control.delivered[String(tiles.getTileByID(id).uid)] ?? 'none'))],
         released: !control.rejectTiles && !control.holdTiles && control.held.length === 0,
       })
     })
@@ -156,31 +212,38 @@ test('a rejected tracking map update raises the alarm until the newest position 
     control.holdTiles = true
     control.rejectTiles = false
   })
-  await expect.poll(heldTiles, { timeout: 10_000 }).toBeGreaterThan(0)
+  await expect.poll(() => heldTiles('alpha-2'), { timeout: 10_000 }).toBeGreaterThan(0)
   // A newer fix arrives and is applied; its tiles are built and held too.
-  const olderAnswers = await heldTiles()
   await injectFix(page, 3)
-  await expect.poll(heldTiles, { timeout: 10_000 }).toBeGreaterThan(olderAnswers)
+  await expect.poll(() => heldTiles('alpha-3'), { timeout: 10_000 }).toBeGreaterThan(0)
 
-  // 4. The older answers land first: the tiles read loaded but hold alpha-2,
-  //    which the app has replaced. The alarm must stay [DON-390].
-  await page.evaluate((count) => {
-    const control = (window as HarnessWindow).__DON357_WORKER__!
-    for (const release of control.held.splice(0, count)) release()
-  }, olderAnswers)
-  await expect.poll(() => drawnPositionIds(page), { timeout: 10_000 }).toContain('alpha-2')
-  await expect(alarm).toContainText('MAP NOT UPDATING')
+  if (order === 'older answers first') {
+    // 4. The older answers land first: the tiles read loaded but draw
+    //    alpha-2, which the app has replaced. The alarm must stay [DON-390].
+    await release('alpha-2', false)
+    await expect.poll(drawnFrom, { timeout: 10_000 }).toContain('alpha-2')
+    await expect(alarm).toContainText('MAP NOT UPDATING')
+    // 5. The newer answers land.
+    await release('alpha-3', true)
+  } else {
+    // 4. The newer answers land first and alpha-3 is drawn, and any further
+    //    tile answers land as they come, but older answers are still out and
+    //    would overwrite it. The alarm must stay [DON-390].
+    await release('alpha-3', false)
+    await expect.poll(drawnFrom, { timeout: 10_000 }).toContain('alpha-3')
+    // Long enough for a reload sent now to have landed and cleared it.
+    await page.waitForTimeout(1_000)
+    await expect(alarm).toContainText('MAP NOT UPDATING')
+    // 5. The older answers land and overwrite it with alpha-2.
+    await release('alpha-2', true)
+  }
 
-  // 5. The newer answers land: the alarm clears only once alpha-3, the newest
-  //    fix the app holds, is what the map draws.
-  await page.evaluate(() => {
-    const control = (window as HarnessWindow).__DON357_WORKER__!
-    control.holdTiles = false
-    for (const release of control.held.splice(0)) release()
-  })
+  // The alarm clears only once every answer is in and alpha-3, the newest
+  // fix the app holds, is what the map draws.
   await expect(alarm).toHaveCount(0)
   const cleared = await atClear
   expect(cleared.released).toBe(true)
   expect(cleared.latest).toBe('alpha-3')
   expect(cleared.drawn).toEqual(['alpha-3'])
 })
+}

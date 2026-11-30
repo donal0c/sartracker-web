@@ -1,0 +1,112 @@
+/**
+ * Counts the tile requests a map source has sent and not yet had answered
+ * (DON-390). MapLibre 5.22 can have two requests out for one tile, answering
+ * in any order, and announces only a tile's first request. An answer still
+ * out can overwrite what the map now draws, so the map-not-updating alarm
+ * must not clear while one is.
+ *
+ * MapLibre never settles a request it aborted, so a tile's requests stop
+ * counting once the tile is aborted or unloaded: nothing they bring back is
+ * drawn.
+ */
+
+type TileLoader = (tile: object) => Promise<unknown>
+type TileReleaser = (tile: object) => unknown
+
+/** The part of a MapLibre tile source this wraps. */
+export type TileRequestSource = {
+  loadTile?: unknown
+  abortTile?: unknown
+  unloadTile?: unknown
+}
+
+export type TileRequestCount = {
+  /** True while any counted request has not answered. */
+  readonly pending: () => boolean
+  /** Puts the source's own methods back. */
+  readonly stop: () => void
+}
+
+/** Shown when the source cannot be counted, so a late tile could go unseen. */
+export const UNCOUNTABLE_TILE_SOURCE_MESSAGE = 'the map tracking source cannot report tile loads'
+
+/**
+ * Starts counting a source's outstanding tile requests by wrapping its own
+ * `loadTile`, `abortTile` and `unloadTile` on this instance only.
+ *
+ * @param source the map's tracking GeoJSON source
+ * @param onSettled called after each counted request answers or fails
+ * @returns the count, or null when the source has no `loadTile` to wrap
+ */
+export function countTileRequests(
+  source: TileRequestSource,
+  onSettled: () => void,
+): TileRequestCount | null {
+  const load = source.loadTile
+  if (typeof load !== 'function') return null
+  const abort = source.abortTile
+  const unload = source.unloadTile
+  const hadOwn = {
+    loadTile: Object.prototype.hasOwnProperty.call(source, 'loadTile'),
+    abortTile: Object.prototype.hasOwnProperty.call(source, 'abortTile'),
+    unloadTile: Object.prototype.hasOwnProperty.call(source, 'unloadTile'),
+  }
+  const outstanding = new Map<object, Set<symbol>>()
+  let stopped = false
+
+  const forget = (tile: object) => {
+    outstanding.delete(tile)
+  }
+  const settle = (tile: object, request: symbol) => {
+    const requests = outstanding.get(tile)
+    if (requests === undefined || !requests.delete(request)) return
+    if (requests.size === 0) outstanding.delete(tile)
+    if (!stopped) onSettled()
+  }
+
+  const countedLoad: TileLoader = (tile) => {
+    const request = Symbol('tile request')
+    const requests = outstanding.get(tile) ?? new Set<symbol>()
+    requests.add(request)
+    outstanding.set(tile, requests)
+    let answer: Promise<unknown>
+    try {
+      answer = Promise.resolve((load as TileLoader).call(source, tile))
+    } catch (error) {
+      settle(tile, request)
+      throw error
+    }
+    // Registered before the caller's own handler, so the count is already
+    // down when MapLibre fires the tile's `data` event.
+    answer.then(() => settle(tile, request), () => settle(tile, request))
+    return answer
+  }
+  source.loadTile = countedLoad
+  if (typeof abort === 'function') {
+    source.abortTile = ((tile) => {
+      forget(tile)
+      return (abort as TileReleaser).call(source, tile)
+    }) satisfies TileReleaser
+  }
+  if (typeof unload === 'function') {
+    source.unloadTile = ((tile) => {
+      forget(tile)
+      return (unload as TileReleaser).call(source, tile)
+    }) satisfies TileReleaser
+  }
+
+  return {
+    pending: () => outstanding.size > 0,
+    stop: () => {
+      stopped = true
+      outstanding.clear()
+      const restore = (name: keyof typeof hadOwn, original: unknown) => {
+        if (hadOwn[name]) source[name] = original
+        else delete source[name]
+      }
+      restore('loadTile', load)
+      if (typeof abort === 'function') restore('abortTile', abort)
+      if (typeof unload === 'function') restore('unloadTile', unload)
+    },
+  }
+}

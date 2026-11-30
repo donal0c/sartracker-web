@@ -12,18 +12,17 @@
  * `dataloading` event, so counting those tells which dispatch a later `data`
  * event belongs to.
  *
- * Even then the worker holding the data is not the map drawing it. MapLibre's
- * own reload after a full replacement skips tiles that errored earlier, so a
- * tile that failed stays blank. Once the replacement is applied every visible
- * tile is reloaded, errored ones included, and the failure clears only when
- * none is still loading and none failed since. A tile that fails to load is
- * itself a failure: positions in it are not drawn.
- *
- * "Not loading" is not enough either. MapLibre 5.22 sends a tile reload as a
- * second request beside the first and marks the tile loaded when the older
- * one answers, so a tile can read loaded while it holds a fix the app has
- * since replaced (DON-390). Recovery also needs every drawn position to be
- * the newest one sent to the map.
+ * Even then the worker holding the data is not the map drawing it. MapLibre
+ * 5.22 can have two requests out for one tile, answering in any order, and a
+ * late answer built from older data overwrites a newer one; MapLibre's own
+ * reload after a full replacement also skips tiles that errored (DON-390).
+ * So once the replacement is applied, recovery waits until no tile request
+ * is still out, then reloads every visible tile once more, errored ones
+ * included. MapLibre's worker clears the tiles it holds whenever it applies
+ * new data, so every tile in that reload is built from the newest data. The
+ * failure clears when that reload has finished with no tile failing, and no
+ * newer data applied, since it was sent. A tile that fails to load is itself
+ * a failure: positions in it are not drawn.
  */
 
 type SourceListener = (event: unknown) => void
@@ -39,6 +38,8 @@ export type TrackingSourceUpdateWatch = {
   readonly needsFullResync: () => boolean
   /** Call immediately before sending the source its full data. */
   readonly noteFullResync: () => void
+  /** Call when a tracking tile request has answered or failed. */
+  readonly noteTileRequestSettled: () => void
   /** Stops listening to the source. */
   readonly stop: () => void
 }
@@ -49,11 +50,8 @@ export type TrackingSourceTiles = {
   readonly refresh: () => void
   /** True when no visible tile is still loading (`map.isSourceLoaded`). */
   readonly settled: () => boolean
-  /**
-   * True when every position the loaded tiles hold is the newest fix sent to
-   * the map for its device: none shows a fix since replaced [DON-390].
-   */
-  readonly drawnIsCurrent: () => boolean
+  /** True while any tile request for the source has not answered [DON-390]. */
+  readonly requestsPending: () => boolean
 }
 
 export type TrackingSourceUpdateWatchOptions = {
@@ -123,7 +121,7 @@ export function watchTrackingSourceUpdates(
   // watch quietly: report it, so the alarm says the map may be out of date.
   if (typeof source.on !== 'function' || typeof source.off !== 'function') {
     options.onFailure(UNWATCHABLE_SOURCE_MESSAGE)
-    return { needsFullResync: () => true, noteFullResync: () => {}, stop: () => {} }
+    return { needsFullResync: () => true, noteFullResync: () => {}, noteTileRequestSettled: () => {}, stop: () => {} }
   }
 
   let dispatches = 0
@@ -133,39 +131,50 @@ export function watchTrackingSourceUpdates(
   let resyncAfter: number | null = options.startFailed ? -1 : null
   // The replacement is applied; waiting for every visible tile to redraw it.
   let awaitingTiles = false
+  // Counts applied data updates, so a reload knows whether newer data came
+  // after it was sent.
+  let applied = 0
+  // `applied` when the final reload of every tile was sent; null if none.
+  let reloadedAt: number | null = null
+  // A final reload is queued and not yet sent.
+  let reloadQueued = false
   let stopped = false
 
   const fail = (message: string) => {
     failed = true
     resyncAfter = null
     awaitingTiles = false
+    reloadedAt = null
     options.onFailure(message)
   }
-  const drawnIsCurrent = (): boolean => {
-    try {
-      return options.tiles.drawnIsCurrent()
-    } catch (error) {
-      // Unable to check what is drawn: stay failed, visibly, rather than guess.
-      fail(describeError(error))
-      return false
-    }
-  }
   const recoverIfDrawn = () => {
-    if (!failed || !awaitingTiles || !options.tiles.settled()) return
-    if (!drawnIsCurrent()) return
+    if (stopped || !failed || !awaitingTiles) return
+    // A tile still loading, or an answer still out, can change what is drawn.
+    if (reloadQueued || !options.tiles.settled() || options.tiles.requestsPending()) return
+    if (reloadedAt !== applied) {
+      // Quiet now: reload every tile from the newest data, then check again.
+      // Deferred, so it never runs inside MapLibre's own event handling.
+      reloadQueued = true
+      queueMicrotask(reloadTiles)
+      return
+    }
     failed = false
     resyncAfter = null
     awaitingTiles = false
+    reloadedAt = null
     options.onRecovered()
   }
   const reloadTiles = () => {
-    if (stopped || !awaitingTiles) return
+    reloadQueued = false
+    if (stopped || !failed || !awaitingTiles) return
+    reloadedAt = applied
     try {
       options.tiles.refresh()
     } catch (error) {
       fail(describeError(error))
       return
     }
+    // With no visible tile there is nothing to reload or wait for.
     recoverIfDrawn()
   }
 
@@ -180,11 +189,13 @@ export function watchTrackingSourceUpdates(
       return
     }
     if (readField(event, 'sourceDataType') !== 'content') return
+    // Newer data: a reload sent before it no longer counts.
+    applied += 1
     if (!failed || awaitingTiles || resyncAfter === null || dispatches <= resyncAfter) return
     awaitingTiles = true
     // After MapLibre's own handler for this event has started its reload, so
-    // this reload of every tile is the one that counts.
-    queueMicrotask(reloadTiles)
+    // the wait covers those requests too.
+    queueMicrotask(recoverIfDrawn)
   }
   const onError: SourceListener = (event) => {
     fail(describeSourceError(event))
@@ -201,6 +212,8 @@ export function watchTrackingSourceUpdates(
     noteFullResync: () => {
       if (failed) resyncAfter = dispatches
     },
+    // After MapLibre's own handling of the answer, which runs first.
+    noteTileRequestSettled: () => { queueMicrotask(recoverIfDrawn) },
     stop: () => {
       stopped = true
       source.off('dataloading', onDataLoading)
