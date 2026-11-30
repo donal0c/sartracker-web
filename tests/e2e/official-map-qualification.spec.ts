@@ -107,6 +107,13 @@ test('on a short window the open Maps menu scrolls, and Check View and the field
   })
   expect(layout.panelBottom, 'the open Maps menu ends above the coordinate bar').toBeLessThanOrEqual(layout.barTop)
   await page.screenshot({path: 'tmp/war-11/short-window-maps-menu-top.png'})
+  // A volunteer scrolls with the mouse wheel, so the wheel must move the menu, not only a scripted scroll.
+  const menu = page.getByTestId('basemap-switcher').locator(':scope > div')
+  const menuBox = await menu.boundingBox()
+  expect(menuBox).not.toBeNull()
+  await page.mouse.move(menuBox!.x + menuBox!.width / 2, menuBox!.y + menuBox!.height / 2)
+  await page.mouse.wheel(0, 400)
+  await expect.poll(() => menu.evaluate((element) => element.scrollTop), {message: 'the mouse wheel scrolls the open Maps menu'}).toBeGreaterThan(0)
   for (const testId of ['basemap-offline-readiness', 'field-readiness-checklist', 'check-offline-map-coverage']) {
     await page.getByTestId(testId).scrollIntoViewIfNeeded()
     await expect(page.getByTestId(testId), `${testId} can be scrolled into view`).toBeInViewport({ratio: 1})
