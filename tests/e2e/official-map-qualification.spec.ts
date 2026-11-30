@@ -114,7 +114,12 @@ test('on a short window the open Maps menu scrolls, and Check View and the field
   await page.mouse.move(menuBox!.x + menuBox!.width / 2, menuBox!.y + menuBox!.height / 2)
   await page.mouse.wheel(0, 400)
   await expect.poll(() => menu.evaluate((element) => element.scrollTop), {message: 'the mouse wheel scrolls the open Maps menu'}).toBeGreaterThan(0)
-  for (const testId of ['basemap-offline-readiness', 'field-readiness-checklist', 'check-offline-map-coverage']) {
+  // The checklist can be taller than the visible part of the menu (Linux fonts wrap more), so each of its lines,
+  // not the whole box at once, must scroll fully into view.
+  const checklistLines = await page.getByTestId('field-readiness-checklist').locator('[data-testid]').evaluateAll(
+    (elements) => elements.map((element) => element.getAttribute('data-testid') ?? ''))
+  expect(checklistLines.filter((testId) => testId.startsWith('field-readiness-item-')).length, 'checklist rows found').toBeGreaterThan(0)
+  for (const testId of ['basemap-offline-readiness', 'field-readiness-verdict', ...checklistLines, 'check-offline-map-coverage']) {
     await page.getByTestId(testId).scrollIntoViewIfNeeded()
     await expect(page.getByTestId(testId), `${testId} can be scrolled into view`).toBeInViewport({ratio: 1})
   }
