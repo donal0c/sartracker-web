@@ -956,6 +956,10 @@ body {
 [data-panel-arrangement] .sar-tree-row span { font-size: 15px; }
 /* Maps and Map Tools side by side, so they take one row of the map instead of two. */
 [data-panel-arrangement] [data-testid='basemap-switcher'] { max-width: 13rem; }
+/* The open Maps menu fits that width: its rows wrap instead of running past the panel and under Map Tools. */
+[data-panel-arrangement] [data-testid='basemap-switcher'] > div { min-width: 0; }
+[data-panel-arrangement] [data-testid='basemap-switcher'] > div * { min-width: 0; overflow-wrap: break-word; }
+[data-panel-arrangement] [data-testid^='basemap-btn-'] > span + span { display: block; margin-left: 0; }
 [data-panel-arrangement] [data-testid='drawing-toolbar'] { --sar-map-tools-top: 1rem; left: 14.5rem; top: max(var(--sar-map-tools-top), var(--ws-map-tools-clearance, 0px)); }
 /* Rule 15 (DON-368): Map Tools starts below any warnings named on the map and stops above the coordinate bar, even with the alarm showing; its list scrolls inside. */
 /* Map Tools and the warnings both move down with the alarm, so the clearance below the warnings is alarm-free. */

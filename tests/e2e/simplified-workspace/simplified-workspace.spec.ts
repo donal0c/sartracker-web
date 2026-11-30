@@ -171,6 +171,32 @@ test.describe('Simplified workspace', () => {
       await shot(page, `2-running`)
     })
 
+    // Field report (13.8 hand check): the open Maps menu ran past its own panel and under Map Tools.
+    test('the open Maps menu stays inside its panel and clear of Map Tools', async ({ page }) => {
+      await open(page)
+      await page.getByTestId('drawing-toolbar-expand').click()
+      await page.getByTestId('basemap-menu-toggle').click()
+      await expect(page.getByTestId('check-offline-map-coverage')).toBeVisible()
+      await expect(page.getByTestId('basemap-switcher').getByText('Not configured').first()).toBeVisible()
+      const layout = await page.evaluate(() => {
+        const panel = document.querySelector('[data-testid="basemap-switcher"]')
+        const tools = document.querySelector('[data-testid="drawing-toolbar"]')
+        if (panel === null || tools === null) return null
+        const outer = panel.getBoundingClientRect()
+        const style = getComputedStyle(panel)
+        const innerRight = outer.right - Number.parseFloat(style.borderRightWidth)
+        const spill = [...panel.querySelectorAll('*')]
+          .map((element) => ({ element, right: element.getBoundingClientRect().right }))
+          .filter(({ right }) => right > innerRight + 0.5)
+          .map(({ element, right }) => `${element.getAttribute('data-testid') ?? element.tagName} ends ${Math.round(right - innerRight)} px past the panel`)
+        return { spill, panelRight: outer.right, toolsLeft: tools.getBoundingClientRect().left }
+      })
+      expect(layout).not.toBeNull()
+      expect(layout!.spill, 'every row of the Maps menu ends inside the panel').toEqual([])
+      expect(layout!.panelRight, 'the Maps panel ends before Map Tools begins').toBeLessThanOrEqual(layout!.toolsLeft)
+      await shot(page, '0-maps-menu-open')
+    })
+
     test('find a person, spot who has not moved, switch one off', async ({ page }) => {
       await open(page)
       await startMission(page)
