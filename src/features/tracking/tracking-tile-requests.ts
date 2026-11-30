@@ -23,6 +23,8 @@ export type TileRequestSource = {
 export type TileRequestCount = {
   /** True while any counted request has not answered. */
   readonly pending: () => boolean
+  /** How many requests have been sent since counting began. */
+  readonly sent: () => number
   /** Puts the source's own methods back. */
   readonly stop: () => void
 }
@@ -53,9 +55,11 @@ export function countTileRequests(
   }
   const outstanding = new Map<object, Set<symbol>>()
   let stopped = false
+  let sent = 0
 
+  // A dropped tile's requests no longer count, so the count may now be quiet.
   const forget = (tile: object) => {
-    outstanding.delete(tile)
+    if (outstanding.delete(tile) && !stopped) onSettled()
   }
   const settle = (tile: object, request: symbol) => {
     const requests = outstanding.get(tile)
@@ -66,6 +70,7 @@ export function countTileRequests(
 
   const countedLoad: TileLoader = (tile) => {
     const request = Symbol('tile request')
+    sent += 1
     const requests = outstanding.get(tile) ?? new Set<symbol>()
     requests.add(request)
     outstanding.set(tile, requests)
@@ -97,6 +102,7 @@ export function countTileRequests(
 
   return {
     pending: () => outstanding.size > 0,
+    sent: () => sent,
     stop: () => {
       stopped = true
       outstanding.clear()

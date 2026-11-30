@@ -74,19 +74,31 @@ describe('tracking tile request count [DON-390]', () => {
     expect(pendingWhenHandled).toBe(false)
   })
 
-  it('stops counting a tile MapLibre aborted, whose request never answers', () => {
+  it('stops counting a tile MapLibre aborted, whose request never answers, and says it settled', () => {
     const source = new FakeTileSource()
-    const count = countTileRequests(source, vi.fn())!
+    const onSettled = vi.fn()
+    const count = countTileRequests(source, onSettled)!
     const tile = {}
     void source.loadTile(tile)
     void source.abortTile(tile)
     expect(source.aborted).toEqual([tile])
     expect(count.pending()).toBe(false)
+    expect(onSettled).toHaveBeenCalledTimes(1)
   })
 
-  it('stops counting a tile that was unloaded', () => {
+  it('counts every request sent, answered or not', () => {
     const source = new FakeTileSource()
     const count = countTileRequests(source, vi.fn())!
+    const tile = {}
+    void source.loadTile(tile)
+    void source.loadTile(tile)
+    expect(count.sent()).toBe(2)
+  })
+
+  it('stops counting a tile that was unloaded, as on cache eviction, and says it settled', () => {
+    const source = new FakeTileSource()
+    const onSettled = vi.fn()
+    const count = countTileRequests(source, onSettled)!
     const kept = {}
     const dropped = {}
     void source.loadTile(kept)
@@ -94,6 +106,10 @@ describe('tracking tile request count [DON-390]', () => {
     void source.unloadTile(dropped)
     expect(source.unloaded).toEqual([dropped])
     expect(count.pending()).toBe(true)
+    expect(onSettled).toHaveBeenCalledTimes(1)
+    // Unloading a tile with nothing out changes nothing.
+    void source.unloadTile({})
+    expect(onSettled).toHaveBeenCalledTimes(1)
   })
 
   it('puts the source back when stopped', async () => {

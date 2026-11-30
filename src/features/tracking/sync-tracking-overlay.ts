@@ -100,6 +100,7 @@ function ensureTrackingSourceWatch(map: maplibregl.Map, source: GeoJSONSource): 
     startFailed: useTrackingMapUpdateStore.getState().failure !== null,
     tiles: {
       requestsPending: () => requests === null || requests.pending(),
+      requestsSent: () => requests?.sent() ?? 0,
       refresh: () => map.refreshTiles(TRACKING_SOURCE_ID),
       settled: () => map.isSourceLoaded(TRACKING_SOURCE_ID) === true,
     },

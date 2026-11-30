@@ -48,14 +48,18 @@ function createMockMap(options: { readonly missingLayerIds?: readonly string[] }
   const missingLayerIds = new Set(options.missingLayerIds ?? [])
   const sourceHandles = new Map<string, MockSourceHandle>()
   // Visible tracking tiles: refreshTiles starts reloading them all.
-  const tiles = { loading: false }
+  const tiles = { loading: false, visible: {} as object }
 
   return {
     layers,
     sources,
     sourceHandles,
     tiles,
-    refreshTiles: vi.fn(() => { tiles.loading = true }),
+    // Reloads the visible tile, sending its request at once as MapLibre does.
+    refreshTiles: vi.fn((id: string) => {
+      tiles.loading = true
+      void sourceHandles.get(id)?.loadTile(tiles.visible)
+    }),
     isSourceLoaded: vi.fn(() => !tiles.loading),
     getLayer: vi.fn((id: string) => (layers.has(id) ? { id } : undefined)),
     getSource: vi.fn((id: string) => {
@@ -835,7 +839,7 @@ describe('tracking source update failures [DON-357]', () => {
 
     // MapLibre reloads the tile for the resend, and sends a second request
     // beside the first, as 5.22 does [DON-390].
-    const tile = {}
+    const tile = map.tiles.visible
     void source.loadTile(tile)
     void source.loadTile(tile)
     map.tiles.loading = true
@@ -860,7 +864,6 @@ describe('tracking source update failures [DON-357]', () => {
     await answer(0)
     expect(map.refreshTiles).toHaveBeenCalledWith('tracking')
     expect(useTrackingMapUpdateStore.getState().failure).not.toBeNull()
-    void source.loadTile(tile)
     await answer(2)
     expect(useTrackingMapUpdateStore.getState().failure).toBeNull()
   })

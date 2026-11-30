@@ -23,6 +23,11 @@
  * failure clears when that reload has finished with no tile failing, and no
  * newer data applied, since it was sent. A tile that fails to load is itself
  * a failure: positions in it are not drawn.
+ *
+ * MapLibre sends a reload's requests as it is called, unless the source is
+ * paused (as while a layer filter changes); then it reloads later and skips
+ * errored tiles. A reload that sent no request is not counted, and is tried
+ * again the next time the tiles are quiet.
  */
 
 type SourceListener = (event: unknown) => void
@@ -52,6 +57,8 @@ export type TrackingSourceTiles = {
   readonly settled: () => boolean
   /** True while any tile request for the source has not answered [DON-390]. */
   readonly requestsPending: () => boolean
+  /** How many tile requests the source has sent so far [DON-390]. */
+  readonly requestsSent: () => number
 }
 
 export type TrackingSourceUpdateWatchOptions = {
@@ -167,15 +174,17 @@ export function watchTrackingSourceUpdates(
   const reloadTiles = () => {
     reloadQueued = false
     if (stopped || !failed || !awaitingTiles) return
-    reloadedAt = applied
+    const sentBefore = options.tiles.requestsSent()
     try {
       options.tiles.refresh()
     } catch (error) {
       fail(describeError(error))
       return
     }
-    // With no visible tile there is nothing to reload or wait for.
-    recoverIfDrawn()
+    // Paused, or no tile in view: nothing was reloaded, so nothing is proved.
+    // The alarm stays; the next quiet moment tries again.
+    if (options.tiles.requestsSent() === sentBefore) return
+    reloadedAt = applied
   }
 
   const onDataLoading: SourceListener = (event) => {
@@ -191,7 +200,12 @@ export function watchTrackingSourceUpdates(
     if (readField(event, 'sourceDataType') !== 'content') return
     // Newer data: a reload sent before it no longer counts.
     applied += 1
-    if (!failed || awaitingTiles || resyncAfter === null || dispatches <= resyncAfter) return
+    if (awaitingTiles) {
+      // It may bring no tile activity, so check whether a reload is due.
+      queueMicrotask(recoverIfDrawn)
+      return
+    }
+    if (!failed || resyncAfter === null || dispatches <= resyncAfter) return
     awaitingTiles = true
     // After MapLibre's own handler for this event has started its reload, so
     // the wait covers those requests too.
