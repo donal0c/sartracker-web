@@ -34,28 +34,54 @@ function createFakeSource() {
 
 /**
  * The map's visible tracking tiles. `refresh` reloads every one, errored ones
- * included, so they are loading until `loadAll` or `failOne` is called.
+ * included, sending one request; `request` is a request MapLibre sends itself.
+ * Each request is out until `answer`, `loadAll` or `failOne` [DON-390].
  */
 function createFakeTiles(source: ReturnType<typeof createFakeSource>) {
-  let loading = false
-  return {
-    refresh: vi.fn(() => { loading = true }),
-    settled: () => !loading,
-    /** Every visible tile finished loading the new data. */
+  let outstanding = 0
+  let sent = 0
+  let paused = false
+  const tiles = {
+    refresh: vi.fn(() => {
+      // A paused source defers the reload: no request goes out now.
+      if (paused) return
+      outstanding += 1
+      sent += 1
+    }),
+    settled: () => outstanding === 0,
+    requestsPending: () => outstanding > 0,
+    requestsSent: () => sent,
+    /** MapLibre pauses the source, as while a layer filter changes. */
+    pause() { paused = true },
+    resume() { paused = false },
+    /** MapLibre sends a tile request of its own, such as a reload beside one already out. */
+    request() {
+      outstanding += 1
+      sent += 1
+    },
+    /** One request answers and its tile reads loaded, whatever data it holds. */
+    answer() {
+      outstanding = Math.max(0, outstanding - 1)
+      source.fire('data', { dataType: 'source', tile: {} })
+    },
+    /** One request settles with no tile event, as for a tile MapLibre dropped. */
+    settleQuietly() { outstanding = Math.max(0, outstanding - 1) },
+    /** Every request out answers. */
     loadAll() {
-      loading = false
+      outstanding = 0
       source.fire('data', { dataType: 'source', tile: {} })
     },
     /** A tile failed to load; MapLibre fires the error on the source. */
     failOne(message = 'tile failed') {
-      loading = false
+      outstanding = 0
       source.fire('error', { error: new Error(message), tile: {} })
     },
   }
+  return tiles
 }
 
 /** Lets the deferred tile refresh run. */
-const flush = () => Promise.resolve()
+const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
 
 /** Starts a watch on a fake source with fake tiles. */
 function setup(startFailed = false) {
@@ -120,6 +146,124 @@ describe('tracking source update watch [DON-357]', () => {
     expect(onRecovered).not.toHaveBeenCalled()
 
     tiles.loadAll()
+    expect(onRecovered).toHaveBeenCalledTimes(1)
+  })
+
+  it('waits for every tile request still out, then reloads once more from the newest data [DON-390]', async () => {
+    const { source, tiles, onRecovered, watch } = setup()
+    source.startDispatch()
+    source.reject()
+    watch.noteFullResync()
+    source.startDispatch()
+    source.succeed()
+    await flush()
+    expect(tiles.refresh).toHaveBeenCalledTimes(1)
+    // A newer fix is applied as a diff while that reload is out, and MapLibre
+    // sends a second request beside it.
+    expect(watch.needsFullResync()).toBe(false)
+    source.startDispatch()
+    source.succeed()
+    tiles.request()
+    // One answer lands; the other is still out and could overwrite it.
+    tiles.answer()
+    await flush()
+    expect(onRecovered).not.toHaveBeenCalled()
+    // The last answer lands. The reload was sent before the newer fix, so it
+    // proves nothing: every tile is reloaded again from the newest data.
+    tiles.answer()
+    await flush()
+    expect(onRecovered).not.toHaveBeenCalled()
+    expect(tiles.refresh).toHaveBeenCalledTimes(2)
+    tiles.answer()
+    expect(onRecovered).toHaveBeenCalledTimes(1)
+  })
+
+  it('reloads only once quiet, never while a tile request is still out [DON-390]', async () => {
+    const { source, tiles, onRecovered, watch } = setup()
+    source.startDispatch()
+    source.reject()
+    watch.noteFullResync()
+    // MapLibre's own reload after the replacement is still out.
+    tiles.request()
+    source.startDispatch()
+    source.succeed()
+    await flush()
+    expect(tiles.refresh).not.toHaveBeenCalled()
+    tiles.answer()
+    await flush()
+    expect(tiles.refresh).toHaveBeenCalledTimes(1)
+    expect(onRecovered).not.toHaveBeenCalled()
+    tiles.answer()
+    expect(onRecovered).toHaveBeenCalledTimes(1)
+  })
+
+  it('rechecks when a tile request settles without a tile event [DON-390]', async () => {
+    const { source, tiles, onRecovered, watch } = setup()
+    source.startDispatch()
+    source.reject()
+    watch.noteFullResync()
+    source.startDispatch()
+    source.succeed()
+    await flush()
+    expect(tiles.refresh).toHaveBeenCalledTimes(1)
+    // The reload's request settles with no `data` event, for example on a
+    // tile MapLibre has since dropped.
+    tiles.settleQuietly()
+    expect(onRecovered).not.toHaveBeenCalled()
+    watch.noteTileRequestSettled()
+    await flush()
+    expect(onRecovered).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not count a reload that sent no request, as from a paused source [DON-390]', async () => {
+    const { source, tiles, onRecovered, watch } = setup()
+    tiles.pause()
+    source.startDispatch()
+    source.reject()
+    watch.noteFullResync()
+    source.startDispatch()
+    source.succeed()
+    await flush()
+    // The reload was deferred: the old tiles still read loaded, but nothing
+    // was rebuilt, so the alarm must stay.
+    expect(tiles.refresh).toHaveBeenCalledTimes(1)
+    tiles.loadAll()
+    await flush()
+    expect(onRecovered).not.toHaveBeenCalled()
+    // Resumed, MapLibre runs its deferred reload, which skips errored tiles.
+    // Once that is in, every tile is reloaded again, and that one counts.
+    tiles.resume()
+    tiles.request()
+    tiles.answer()
+    await flush()
+    expect(tiles.refresh).toHaveBeenCalledTimes(3)
+    expect(onRecovered).not.toHaveBeenCalled()
+    tiles.answer()
+    expect(onRecovered).toHaveBeenCalledTimes(1)
+  })
+
+  it('reloads again when newer data arrives with no tile activity [DON-390]', async () => {
+    const { source, tiles, onRecovered, watch } = setup()
+    source.startDispatch()
+    source.reject()
+    watch.noteFullResync()
+    // MapLibre's own reload for the resend is still out.
+    tiles.request()
+    source.startDispatch()
+    source.succeed()
+    await flush()
+    tiles.answer()
+    await flush()
+    expect(tiles.refresh).toHaveBeenCalledTimes(1)
+    // The final reload lands quietly (no tile event), then newer data is
+    // applied without any tile activity of its own.
+    tiles.settleQuietly()
+    source.startDispatch()
+    source.succeed()
+    await flush()
+    expect(onRecovered).not.toHaveBeenCalled()
+    expect(tiles.refresh).toHaveBeenCalledTimes(2)
+    tiles.answer()
     expect(onRecovered).toHaveBeenCalledTimes(1)
   })
 
@@ -213,7 +357,10 @@ describe('tracking source update watch [DON-357]', () => {
     const onRecovered = vi.fn()
     const unwatchable = {} as Parameters<typeof watchTrackingSourceUpdates>[0]
     const watch = watchTrackingSourceUpdates(unwatchable, {
-      startFailed: false, tiles: { refresh: vi.fn(), settled: () => true }, onFailure, onRecovered,
+      startFailed: false,
+      tiles: { refresh: vi.fn(), settled: () => true, requestsPending: () => false, requestsSent: () => 0 },
+      onFailure,
+      onRecovered,
     })
     expect(onFailure).toHaveBeenCalledWith(expect.stringContaining('cannot report failed updates'))
     expect(onRecovered).not.toHaveBeenCalled()

@@ -28,6 +28,7 @@ import {
 import type { TrackingSnapshot } from './tracking-types'
 import type { DeviceStationaryAttention } from './stationary-attention-store'
 import { watchTrackingSourceUpdates, type TrackingSourceUpdateWatch } from './tracking-source-update-watch'
+import { countTileRequests, UNCOUNTABLE_TILE_SOURCE_MESSAGE } from './tracking-tile-requests'
 import { useTrackingMapUpdateStore } from './tracking-map-update-store'
 import { recordDiagnosticEvent } from '../diagnostics/diagnostic-event-log'
 
@@ -92,23 +93,18 @@ function ensureTrackingSourceWatch(map: maplibregl.Map, source: GeoJSONSource): 
   const current = trackingSourceWatchByMap.get(map)
   if (current !== undefined && current.source === source) return current.watch
   current?.watch.stop()
+  // Late tile answers can overwrite what is drawn; recovery waits them out.
+  let noteSettled = () => {}
+  const requests = countTileRequests(source, () => noteSettled())
   const watch = watchTrackingSourceUpdates(source, {
     startFailed: useTrackingMapUpdateStore.getState().failure !== null,
     tiles: {
+      requestsPending: () => requests === null || requests.pending(),
+      requestsSent: () => requests?.sent() ?? 0,
       refresh: () => map.refreshTiles(TRACKING_SOURCE_ID),
       settled: () => map.isSourceLoaded(TRACKING_SOURCE_ID) === true,
     },
-    onFailure: (message) => {
-      const alreadyFailed = useTrackingMapUpdateStore.getState().failure !== null
-      useTrackingMapUpdateStore.getState().reportFailure(message)
-      if (alreadyFailed) return
-      void recordDiagnosticEvent({
-        level: 'error',
-        category: 'map',
-        event: 'tracking_source_update_failed',
-        fields: { reason: message },
-      })
-    },
+    onFailure: reportTrackingMapFailure,
     onRecovered: () => {
       useTrackingMapUpdateStore.getState().clearFailure()
       void recordDiagnosticEvent({
@@ -119,8 +115,32 @@ function ensureTrackingSourceWatch(map: maplibregl.Map, source: GeoJSONSource): 
       })
     },
   })
-  trackingSourceWatchByMap.set(map, { source, watch })
+  noteSettled = watch.noteTileRequestSettled
+  // Without the count the alarm could clear under a late tile: say so.
+  if (requests === null) reportTrackingMapFailure(UNCOUNTABLE_TILE_SOURCE_MESSAGE)
+  const stop = () => {
+    watch.stop()
+    requests?.stop()
+  }
+  trackingSourceWatchByMap.set(map, { source, watch: { ...watch, stop } })
   return watch
+}
+
+/**
+ * Raises the map-not-updating alarm and records the first failure.
+ *
+ * @param message why the map may be out of date
+ */
+function reportTrackingMapFailure(message: string): void {
+  const alreadyFailed = useTrackingMapUpdateStore.getState().failure !== null
+  useTrackingMapUpdateStore.getState().reportFailure(message)
+  if (alreadyFailed) return
+  void recordDiagnosticEvent({
+    level: 'error',
+    category: 'map',
+    event: 'tracking_source_update_failed',
+    fields: { reason: message },
+  })
 }
 
 /**

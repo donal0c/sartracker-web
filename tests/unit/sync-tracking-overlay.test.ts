@@ -25,10 +25,19 @@ type LayerSpec = {
 
 /** A GeoJSON source handle that also carries MapLibre's source events. */
 function createMockSourceHandle() {
+  // Tile request answers, released by the test in any order [DON-390].
+  const tileAnswers: Array<() => void> = []
   return {
     ...createFakeSourceEvents(),
     setData: vi.fn(),
     updateData: vi.fn(),
+    tileAnswers,
+    loadTile(tile: object): Promise<void> {
+      void tile
+      return new Promise<void>((resolve) => { tileAnswers.push(resolve) })
+    },
+    abortTile: (): Promise<void> => Promise.resolve(),
+    unloadTile: (): Promise<void> => Promise.resolve(),
   }
 }
 type MockSourceHandle = ReturnType<typeof createMockSourceHandle>
@@ -39,14 +48,18 @@ function createMockMap(options: { readonly missingLayerIds?: readonly string[] }
   const missingLayerIds = new Set(options.missingLayerIds ?? [])
   const sourceHandles = new Map<string, MockSourceHandle>()
   // Visible tracking tiles: refreshTiles starts reloading them all.
-  const tiles = { loading: false }
+  const tiles = { loading: false, visible: {} as object }
 
   return {
     layers,
     sources,
     sourceHandles,
     tiles,
-    refreshTiles: vi.fn(() => { tiles.loading = true }),
+    // Reloads the visible tile, sending its request at once as MapLibre does.
+    refreshTiles: vi.fn((id: string) => {
+      tiles.loading = true
+      void sourceHandles.get(id)?.loadTile(tiles.visible)
+    }),
     isSourceLoaded: vi.fn(() => !tiles.loading),
     getLayer: vi.fn((id: string) => (layers.has(id) ? { id } : undefined)),
     getSource: vi.fn((id: string) => {
@@ -824,18 +837,50 @@ describe('tracking source update failures [DON-357]', () => {
     expect(source.updateData).toHaveBeenCalledTimes(1)
     expect(useTrackingMapUpdateStore.getState().failure).not.toBeNull()
 
+    // MapLibre reloads the tile for the resend, and sends a second request
+    // beside the first, as 5.22 does [DON-390].
+    const tile = map.tiles.visible
+    void source.loadTile(tile)
+    void source.loadTile(tile)
+    map.tiles.loading = true
     source.fire('dataloading', { dataType: 'source' })
     source.fire('data', { dataType: 'source', sourceDataType: 'content' })
-    // Applied in the worker but not yet drawn: every visible tile is reloaded,
-    // errored ones included, and the alarm holds until they have.
-    await Promise.resolve()
-    expect(map.refreshTiles).toHaveBeenCalledWith('tracking')
+    const answer = async (index: number) => {
+      map.tiles.loading = false
+      source.tileAnswers[index]!()
+      await Promise.resolve()
+      source.fire('data', { dataType: 'source', tile })
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+
+    // One answer lands, but the other is still out and could overwrite it
+    // with older data: no reload yet, and the alarm holds.
+    await answer(1)
+    expect(map.refreshTiles).not.toHaveBeenCalled()
     expect(useTrackingMapUpdateStore.getState().failure).not.toBeNull()
 
-    map.tiles.loading = false
-    source.fire('data', { dataType: 'source', tile: {} })
+    // Both have landed: every visible tile is reloaded from the newest data,
+    // errored ones included, and the alarm holds until that reload is in.
+    await answer(0)
+    expect(map.refreshTiles).toHaveBeenCalledWith('tracking')
+    expect(useTrackingMapUpdateStore.getState().failure).not.toBeNull()
+    await answer(2)
     expect(useTrackingMapUpdateStore.getState().failure).toBeNull()
   })
+
+  it('raises a visible failure when the tracking source cannot report tile loads [DON-390]', async () => {
+    const map = createMockMap()
+    map.addSource('tracking', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } })
+    const source = map.sourceHandles.get('tracking')! as Partial<MockSourceHandle>
+    delete source.loadTile
+    const { syncTrackingOverlay } = await import('../../src/features/tracking/sync-tracking-overlay')
+    const { useTrackingMapUpdateStore } = await import('../../src/features/tracking/tracking-map-update-store')
+
+    syncTrackingOverlay(map as never, { devices, positions: [trackingFix('alpha', 'fix-0', 0)], breadcrumbs: [] }, [], [], true)
+
+    expect(useTrackingMapUpdateStore.getState().failure).toContain('cannot report tile loads')
+  })
+
 
   it('keeps the failure while the full resend is also rejected', async () => {
     const map = createMockMap()
