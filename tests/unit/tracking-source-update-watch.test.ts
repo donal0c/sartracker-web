@@ -38,12 +38,25 @@ function createFakeSource() {
  */
 function createFakeTiles(source: ReturnType<typeof createFakeSource>) {
   let loading = false
+  let current = true
   return {
     refresh: vi.fn(() => { loading = true }),
     settled: () => !loading,
+    drawnIsCurrent: () => current,
     /** Every visible tile finished loading the new data. */
     loadAll() {
       loading = false
+      current = true
+      source.fire('data', { dataType: 'source', tile: {} })
+    },
+    /**
+     * An older tile request answers last-but-one: MapLibre 5.22 marks the tile
+     * loaded although it holds a fix the app has since replaced, and the
+     * newer request is still out [DON-390].
+     */
+    loadSuperseded() {
+      loading = false
+      current = false
       source.fire('data', { dataType: 'source', tile: {} })
     },
     /** A tile failed to load; MapLibre fires the error on the source. */
@@ -119,6 +132,31 @@ describe('tracking source update watch [DON-357]', () => {
     expect(tiles.refresh).toHaveBeenCalledTimes(1)
     expect(onRecovered).not.toHaveBeenCalled()
 
+    tiles.loadAll()
+    expect(onRecovered).toHaveBeenCalledTimes(1)
+  })
+
+  it('stays failed while a loaded tile still shows a fix the app has since replaced [DON-390]', async () => {
+    const { source, tiles, onRecovered, watch } = setup()
+
+    source.startDispatch()
+    source.reject()
+    // The full resend of the older fix is applied and every tile reloads.
+    watch.noteFullResync()
+    source.startDispatch()
+    source.succeed()
+    await flush()
+    expect(tiles.refresh).toHaveBeenCalledTimes(1)
+    // A newer fix goes as a diff and is applied before the tiles answer.
+    expect(watch.needsFullResync()).toBe(false)
+    source.startDispatch()
+    source.succeed()
+    await flush()
+    // The tile request from before the newer fix answers first: every tile
+    // reads loaded, but the map shows the replaced fix.
+    tiles.loadSuperseded()
+    expect(onRecovered).not.toHaveBeenCalled()
+    // The newer request answers: now the newest fix is drawn.
     tiles.loadAll()
     expect(onRecovered).toHaveBeenCalledTimes(1)
   })

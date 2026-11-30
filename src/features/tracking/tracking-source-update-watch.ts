@@ -18,6 +18,12 @@
  * tile is reloaded, errored ones included, and the failure clears only when
  * none is still loading and none failed since. A tile that fails to load is
  * itself a failure: positions in it are not drawn.
+ *
+ * "Not loading" is not enough either. MapLibre 5.22 sends a tile reload as a
+ * second request beside the first and marks the tile loaded when the older
+ * one answers, so a tile can read loaded while it holds a fix the app has
+ * since replaced (DON-390). Recovery also needs every drawn position to be
+ * the newest one sent to the map.
  */
 
 type SourceListener = (event: unknown) => void
@@ -43,6 +49,11 @@ export type TrackingSourceTiles = {
   readonly refresh: () => void
   /** True when no visible tile is still loading (`map.isSourceLoaded`). */
   readonly settled: () => boolean
+  /**
+   * True when every position the loaded tiles hold is the newest fix sent to
+   * the map for its device: none shows a fix since replaced [DON-390].
+   */
+  readonly drawnIsCurrent: () => boolean
 }
 
 export type TrackingSourceUpdateWatchOptions = {
@@ -130,8 +141,18 @@ export function watchTrackingSourceUpdates(
     awaitingTiles = false
     options.onFailure(message)
   }
+  const drawnIsCurrent = (): boolean => {
+    try {
+      return options.tiles.drawnIsCurrent()
+    } catch (error) {
+      // Unable to check what is drawn: stay failed, visibly, rather than guess.
+      fail(describeError(error))
+      return false
+    }
+  }
   const recoverIfDrawn = () => {
     if (!failed || !awaitingTiles || !options.tiles.settled()) return
+    if (!drawnIsCurrent()) return
     failed = false
     resyncAfter = null
     awaitingTiles = false

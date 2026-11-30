@@ -28,6 +28,7 @@ import {
 import type { TrackingSnapshot } from './tracking-types'
 import type { DeviceStationaryAttention } from './stationary-attention-store'
 import { watchTrackingSourceUpdates, type TrackingSourceUpdateWatch } from './tracking-source-update-watch'
+import { drawnTrackingPositionsAreCurrent } from './tracking-drawn-positions'
 import { useTrackingMapUpdateStore } from './tracking-map-update-store'
 import { recordDiagnosticEvent } from '../diagnostics/diagnostic-event-log'
 
@@ -97,6 +98,16 @@ function ensureTrackingSourceWatch(map: maplibregl.Map, source: GeoJSONSource): 
     tiles: {
       refresh: () => map.refreshTiles(TRACKING_SOURCE_ID),
       settled: () => map.isSourceLoaded(TRACKING_SOURCE_ID) === true,
+      // The loaded tiles must show the newest fix sent for each person, not
+      // one since replaced that a slower tile request brought back [DON-390].
+      drawnIsCurrent: () => {
+        const sent = incrementalTrackingSourceStateByMap.get(map)
+        if (sent === undefined || sent.source !== source) return false
+        const drawn = map.querySourceFeatures(TRACKING_SOURCE_ID, {
+          filter: ['==', ['get', 'featureKind'], 'device'],
+        })
+        return drawnTrackingPositionsAreCurrent(drawn, sent.snapshot)
+      },
     },
     onFailure: (message) => {
       const alreadyFailed = useTrackingMapUpdateStore.getState().failure !== null
