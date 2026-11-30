@@ -21,8 +21,10 @@ import { createCoverageCatalogDeliveryBatches } from './coverage-catalog-deliver
 import { coverageChunkIdentity } from './coverage-identity'
 import {
   calculateCoverageProgress,
+  ATTENTION_BLOCKERS,
   calculateDrawnFixCount,
   COVERAGE_CATCH_UP_STALL_MS,
+  COVERAGE_INCOMPLETE_ATTENTION_MS,
   coverageChunkFixCount,
 } from './coverage-progress'
 import {
@@ -36,6 +38,8 @@ import type {
 
 export const COVERAGE_CHUNK_PAGE_LIMIT = 10_000
 const AUTOMATIC_REFRESH_COOLDOWN_MS = 30_000
+/** Claim blockers that live tracking produces routinely and that never start the attention clock. */
+const ROUTINE_CLAIM_BLOCKERS: ReadonlySet<string> = new Set(['chunk_not_fresh'])
 /**
  * Automatic renderer recovery keeps trying while the failure stays visible,
  * backing off so a persistently failing map is not hammered [DON-338 REN-4].
@@ -71,6 +75,17 @@ export type CoverageState =
       readonly updating?: boolean
       /** True when the line has been behind without any redraw for the stall interval. */
       readonly stalled?: boolean
+      /**
+       * True when some store blocker has been reported by every check for the
+       * whole attention interval (for example participant history still downloading), even
+       * if newer fixes keep being drawn, so a gap that is never filled is named.
+       * Newer fixes alone never make the line overdue [DON-389, DON-338 REN-2].
+       */
+      readonly overdue?: boolean
+      /** The store blockers each reported for the whole attention interval, so the operator is told what is held up [DON-389]. */
+      readonly overdueBlockers?: readonly string[]
+      /** True when a load failed and no complete line has been drawn since, including while a retry runs [DON-389]. */
+      readonly failedSinceComplete?: boolean
     }
 
 type CoverageContext = {
@@ -223,6 +238,15 @@ export function createCoverageController(input: {
   /** Fix count recorded when the map accepted each chunk revision. */
   const drawnCounts = new Map<string, { readonly contentRev: number; readonly fixCount: number }>()
   let lastAdvanceAtMs = monotonicNow()
+  // What has held history up, and what went wrong, since the line was last
+  // complete. A complete line clears them all; a store check that no longer
+  // reports a blocker clears its age [DON-389].
+  /** When each store blocker in the latest check was first seen, so each has its own age. */
+  const blockerSinceMs = new Map<string, number>()
+  let lastClaimBlocked = false
+  let incompleteMissionId: string | null = null
+  let failedSinceComplete = false
+  const attentionBlockersSinceComplete = new Set<string>()
   let stallTimer: ReturnType<typeof globalThis.setTimeout> | null = null
   const catalogActivation = createCoverageCatalogActivation()
   const scheduler = createCoverageScheduler({
@@ -234,11 +258,9 @@ export function createCoverageController(input: {
     if (next.status === 'inactive') {
       lastErrorClass = null
       retryableStaleCount = 0
+      resetIncompleteTracking(null)
       state = next
     } else {
-      if (next.lastErrorClass !== undefined && next.lastErrorClass !== null) {
-        lastErrorClass = next.lastErrorClass
-      }
       const blockers = new Set(next.blockers ?? [])
       if (rendererDetached) blockers.add('renderer_detached')
       else blockers.delete('renderer_detached')
@@ -258,6 +280,24 @@ export function createCoverageController(input: {
         lastAdvanceAtMs = monotonicNow()
         verifyAfterReapply = false
       }
+      if (incompleteMissionId !== next.missionId || status === 'complete') resetIncompleteTracking(next.missionId)
+      if (status !== 'complete') {
+        if (status === 'error') failedSinceComplete = true
+        // A retry publishes without the blockers its last check found; they stay
+        // named until a later check or a complete line clears them [DON-389].
+        for (const blocker of blockers) if (ATTENTION_BLOCKERS.has(blocker)) attentionBlockersSinceComplete.add(blocker)
+        for (const blocker of attentionBlockersSinceComplete) blockers.add(blocker)
+      }
+      // A retry diagnostic (a stale race, say) never replaces the cause of a
+      // failure still on screen; a new failure does [DON-389].
+      if (next.lastErrorClass !== undefined && next.lastErrorClass !== null &&
+        (status === 'error' || !failedSinceComplete)) {
+        lastErrorClass = next.lastErrorClass
+      }
+      const overdueBlockers = status === 'complete' ? [] : [...blockerSinceMs]
+        .filter(([, sinceMs]) => monotonicNow() - sinceMs >= COVERAGE_INCOMPLETE_ATTENTION_MS)
+        .map(([blocker]) => blocker)
+      const overdue = overdueBlockers.length > 0
       state = {
         ...next,
         latestObservedChangeSeq,
@@ -273,16 +313,29 @@ export function createCoverageController(input: {
         updating: isUpdating(),
         stalled: (status === 'loading' || status === 'partial') &&
           monotonicNow() - lastAdvanceAtMs >= COVERAGE_CATCH_UP_STALL_MS,
+        overdue,
+        overdueBlockers,
+        failedSinceComplete,
       }
     }
     armStallWatchdog()
     input.publish(state)
   }
 
+  /** Starts incomplete-line tracking afresh for `missionId` (or none). */
+  function resetIncompleteTracking(missionId: string | null): void {
+    incompleteMissionId = missionId
+    blockerSinceMs.clear()
+    lastClaimBlocked = false
+    failedSinceComplete = false
+    attentionBlockersSinceComplete.clear()
+  }
+
   /** Reports whether coverage work will continue without the operator. */
   function isUpdating(): boolean {
     return activeController !== null ||
       automaticRefreshTimer !== null ||
+      automaticRefreshRequested ||
       refreshRequested ||
       scheduledRendererRecovery !== null
   }
@@ -298,17 +351,22 @@ export function createCoverageController(input: {
    * redraw, so a stuck update becomes visible even when nothing else changes.
    */
   function armStallWatchdog(): void {
+    if (stallTimer !== null) globalThis.clearTimeout(stallTimer)
+    stallTimer = null
+    if (state.status === 'inactive' || state.status === 'complete' || stopped) return
     const behind = state.status === 'loading' || state.status === 'partial'
-    if (!behind || state.status === 'inactive' || state.stalled === true || stopped) {
-      if (stallTimer !== null) globalThis.clearTimeout(stallTimer)
-      stallTimer = null
-      return
+    const deadlines: number[] = []
+    if (behind && state.stalled !== true) deadlines.push(lastAdvanceAtMs + COVERAGE_CATCH_UP_STALL_MS)
+    // Arms for every blocker the published state has not yet named overdue;
+    // one that fell due while publishing fires at once [DON-389].
+    for (const [blocker, sinceMs] of blockerSinceMs) {
+      if (state.overdueBlockers?.includes(blocker) !== true) deadlines.push(sinceMs + COVERAGE_INCOMPLETE_ATTENTION_MS)
     }
-    if (stallTimer !== null) return
-    const delay = Math.max(0, lastAdvanceAtMs + COVERAGE_CATCH_UP_STALL_MS - monotonicNow())
+    if (deadlines.length === 0) return
+    const delay = Math.max(0, Math.min(...deadlines) - monotonicNow())
     stallTimer = globalThis.setTimeout(() => {
       stallTimer = null
-      if (state.status === 'loading' || state.status === 'partial') publish({ ...state })
+      if (state.status !== 'inactive' && state.status !== 'complete') publish({ ...state })
     }, delay)
   }
 
@@ -649,11 +707,22 @@ export function createCoverageController(input: {
       )
       if (!ownsOperation(operation, controller, missionId, rendererGeneration)) return
       requireCoverageSequence(claim.changeSeq, 'claim')
+      // A chunk rebuilt after a fix landed mid-load is routine live tracking, not a gap [DON-389].
+      const heldBy = new Set(claim.blockers.filter((blocker) => !ROUTINE_CLAIM_BLOCKERS.has(blocker)))
+      for (const blocker of blockerSinceMs.keys()) if (!heldBy.has(blocker)) blockerSinceMs.delete(blocker)
+      for (const blocker of heldBy) if (!blockerSinceMs.has(blocker)) blockerSinceMs.set(blocker, monotonicNow())
+      lastClaimBlocked = heldBy.size > 0
       const currentObservedSequence = state.status === 'inactive'
         ? claimSequence
         : state.latestObservedChangeSeq
       const finalSequence = Math.max(claimSequence, currentObservedSequence)
       const rendererBlockers = input.readCompletenessBlockers?.() ?? []
+      // Each check replaces what the last one found, so a verified recovery
+      // clears its warning even while live fixes keep the line partial [DON-389].
+      attentionBlockersSinceComplete.clear()
+      for (const blocker of [...claim.blockers, ...rendererBlockers]) {
+        if (ATTENTION_BLOCKERS.has(blocker)) attentionBlockersSinceComplete.add(blocker)
+      }
       const deferredRendererFailure = rendererFailureDuringFinalization
       const complete = deferredRendererFailure === null &&
         rendererRecoveryEpoch === null &&
@@ -673,6 +742,18 @@ export function createCoverageController(input: {
         activeSelected.some((chunk) =>
           delivered[coverageChunkIdentity(chunk.key)] !== chunk.contentRev)
       ) automaticRefreshRequested = true
+      // A load that drew every chunk of the snapshot it built and whose check
+      // found nothing but newer fixes has recovered from an earlier failure,
+      // even though live tracking keeps the line partial. Fixes saved after
+      // that snapshot are judged by the catch-up rules, not as a failure [DON-389].
+      if (
+        deferredRendererFailure === null &&
+        rendererRecoveryEpoch === null &&
+        !lastClaimBlocked &&
+        rendererBlockers.length === 0 &&
+        !rendererDetached &&
+        selected.every((chunk) => delivered[coverageChunkIdentity(chunk.key)] === chunk.contentRev)
+      ) failedSinceComplete = false
       publish(createActiveState({
         status: deferredRendererFailure !== null
           ? 'error'
@@ -1199,17 +1280,20 @@ export function createCoverageController(input: {
         changeSeq <= state.latestObservedChangeSeq
       ) return
       rendererDetachedCompleteCatalog = null
+      // Error recovery owns its retry timing and fresh renderer sources.
+      // A live fix is not evidence that the failed display/load recovered.
+      const failed = state.status === 'error'
+      // Owed before publishing, so the revoked line is never shown as behind
+      // with nothing working on it, not even for one render [DON-389].
+      if (!failed) automaticRefreshRequested = true
       publish({
         ...state,
         // New evidence revokes Complete but cannot clear a display/load failure
         // or disqualify the renderer's separate prompt recovery attempt.
-        status: state.status === 'error' ? 'error' : 'partial',
+        status: failed ? 'error' : 'partial',
         latestObservedChangeSeq: changeSeq,
       })
-      // Error recovery owns its retry timing and fresh renderer sources.
-      // A live fix is not evidence that the failed display/load recovered.
-      if (state.status === 'error') return
-      automaticRefreshRequested = true
+      if (failed) return
       scheduleAutomaticRefresh()
     },
     notifyCatalogApplied,

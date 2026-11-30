@@ -532,6 +532,14 @@
             Warnings are never hidden by closing a panel. Lost or stale tracking, a paused mission and
             storage problems always show in the top bar or the alarm bar; trail history problems show a
             <strong>History incomplete</strong> button over the map whenever the Tracking panel is closed.
+            After each tracking update the history line can take up to about a minute to add the newest
+            positions; that is normal and shows no warning. <strong>History incomplete</strong> appears in
+            the top bar when the line has stopped catching up, or has been held up for 3 minutes (for
+            example participant history that never finishes downloading). The Tracking panel then says
+            what is held up and what to do: <strong>Fetch participant history</strong> for a download,
+            <strong>Retry</strong> for a line that has not finished rebuilding.
+            <strong>History not loaded</strong> appears when loading failed, and stays, with its reason,
+            until a later load has drawn and checked the saved line, even while it retries.
           </div>
         </section>
 
@@ -916,7 +924,7 @@
               <tr><td><strong>All selected history shown</strong></td><td>Complete for what is ticked, but you have left some people or outings out (see Layers below).</td></tr>
               <tr><td><strong>Participant history is still being added</strong></td><td>Wait. Live positions are unaffected. Finish stays refused until it completes.</td></tr>
               <tr><td><strong>Updating — the newest positions are being added to the history line</strong></td><td>Normal while people are moving. The earlier line is drawn; the count shows how many fixes are drawn so far. Nothing to do.</td></tr>
-              <tr><td><strong>History incomplete — showing loaded coverage</strong></td><td>The line is missing fixes and is not catching up on its own (stopped, failed, or no update for over 2 minutes). What is drawn is real but not the whole record. Press <strong>Retry</strong>. Do not treat it as the full history. If it says it is retrying automatically, it will keep trying.</td></tr>
+              <tr><td><strong>History incomplete — showing loaded coverage</strong></td><td>The line is missing fixes and is not catching up on its own (stopped, failed, no update for over 2 minutes, or held up for 3 minutes). What is drawn is real but not the whole record. Press <strong>Retry</strong>. Do not treat it as the full history. If it says it is retrying automatically, it will keep trying.</td></tr>
               <tr><td><strong>Reason: the history builder ran out of memory</strong></td><td>This mission's history is too large for the part of the app that builds the whole-history line, so that line may stay missing. Saved positions are safe and current positions stay live. Use <strong>Inspect exact fixes</strong> to check saved positions, and report it.</td></tr>
               <tr><td><strong>Loaded history is shown, but completeness is not yet verified</strong></td><td>Everything may have loaded, but the final check has not passed. Press <strong>Retry</strong>.</td></tr>
             </tbody>

@@ -5,6 +5,8 @@ import { useMissionStore, type MissionRuntimePhase } from '../mission/mission-st
 import type { NormalizedTrackingPosition, TrackingConnectionStatus } from '../tracking/tracking-types'
 import type { TrackingWarningCode } from '../tracking/tracking-warnings'
 import { useCoverageStore } from '../tracking/coverage-store'
+import type { CoverageState } from '../tracking/coverage-controller'
+import { summarizeCoverageStatus } from '../tracking/coverage-progress'
 import { useIngestHealthStore } from '../tracking/ingest-health-store'
 import { selectCoverageStateForMission } from '../tracking/mission-coverage-scope'
 import { describeTrackingHealth } from '../tracking/persistent-tracking-health'
@@ -149,7 +151,8 @@ function decideTrackingHeadline(input: {
   readonly notedCount: number
   /** People whose not-moving warning is off because their trail is not being recorded [DON-384]. */
   readonly stationaryCheckOff?: StationaryCheckOffSummary
-  readonly coverageStatus: string
+  /** The whole-history line's state; only a line that is behind or failed is named [DON-389]. */
+  readonly coverage: CoverageState
   readonly hiddenLocationCount: number
   readonly allLocationsHidden: boolean
   /** The map rejected a tracking update and still draws older positions [DON-357]. */
@@ -179,8 +182,12 @@ function decideTrackingHeadline(input: {
   if (unverifiedCount > 0) issues.push(`${unverifiedCount} position ${unverifiedCount === 1 ? 'time' : 'times'} not verified`)
   if (input.ingestRejected > 0) issues.push(`${input.ingestRejected} position ${input.ingestRejected === 1 ? 'report' : 'reports'} rejected`)
   if (input.conflictCount > 0) issues.push(`${input.conflictCount} conflicting position ${input.conflictCount === 1 ? 'report' : 'reports'}`)
-  if (input.coverageStatus === 'error') issues.push('Mission history could not be fully loaded')
-  if (input.coverageStatus === 'loading' || input.coverageStatus === 'partial') issues.push('Mission history not complete yet')
+  // Routine catch-up after each poll is not a problem: only a line that failed,
+  // stalled, is blocked or has nothing working on it is named, using the same
+  // rule as the history chip on the map [DON-338 REN-6, DON-389].
+  const coverageKind = summarizeCoverageStatus(input.coverage).kind
+  if (coverageKind === 'failed') issues.push('Mission history could not be fully loaded')
+  if (coverageKind === 'behind') issues.push('Mission history not complete yet')
   // A filtered map must never be mistaken for everyone's whereabouts.
   if (allLocationsHidden) issues.push('All locations hidden on the map')
   else if (hiddenLocationCount > 0) issues.push(`${hiddenLocationCount} ${hiddenLocationCount === 1 ? "person's location" : "people's locations"} hidden on the map`)
@@ -205,8 +212,8 @@ function decideTrackingHeadline(input: {
   if (allLocationsHidden) name('All hidden', PROBLEM_RANK.hidden)
   else if (hiddenLocationCount > 0) name(`${hiddenLocationCount} hidden`, PROBLEM_RANK.hidden)
   if (notedCount > 0) name(`${notedCount} not moving (noted)`, PROBLEM_RANK.notMovingNoted)
-  if (input.coverageStatus === 'error') name('History not loaded', PROBLEM_RANK.history)
-  if (input.coverageStatus === 'partial') name('History incomplete', PROBLEM_RANK.history + 2)
+  if (coverageKind === 'failed') name('History not loaded', PROBLEM_RANK.history)
+  if (coverageKind === 'behind') name('History incomplete', PROBLEM_RANK.history + 2)
   if (input.evidenceState !== 'healthy' && input.evidenceLossAcknowledged) name('Record loss noted', PROBLEM_RANK.recordNoted)
   // Tracking that was never connected, in a mission: the fix is named with the
   // connection problems, after any person who needs a radio check [DON-375].
@@ -351,9 +358,9 @@ export function useTrackingHeadline(): TrackingHeadline {
   return useMemo(() => describeTrackingHeadline({
     status, phase, positions, ingestRejected: ingest.totalRejected, evidenceState: evidence.state,
     evidenceLossAcknowledged: evidence.acknowledgedLoss !== undefined, conflictCount: evidence.conflictCount,
-    stationaryCount, notedCount, stationaryCheckOff, coverageStatus: coverage.status, hiddenLocationCount, allLocationsHidden, mapUpdateFailed,
+    stationaryCount, notedCount, stationaryCheckOff, coverage, hiddenLocationCount, allLocationsHidden, mapUpdateFailed,
   }),
-  [allLocationsHidden, mapUpdateFailed, coverage.status, evidence.acknowledgedLoss, evidence.conflictCount, evidence.state, hiddenLocationCount, ingest.totalRejected, notedCount, phase, positions, stationaryCheckOff, stationaryCount, status])
+  [allLocationsHidden, mapUpdateFailed, coverage, evidence.acknowledgedLoss, evidence.conflictCount, evidence.state, hiddenLocationCount, ingest.totalRejected, notedCount, phase, positions, stationaryCheckOff, stationaryCount, status])
 }
 
 /**

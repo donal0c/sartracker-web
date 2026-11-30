@@ -39,7 +39,7 @@ describe('panel arrangement', () => {
 describe('tracking headline', () => {
   const base = {
     positions: [], ingestRejected: 0, evidenceState: 'healthy', evidenceLossAcknowledged: false, conflictCount: 0,
-    stationaryCount: 0, notedCount: 0, coverageStatus: 'complete', hiddenLocationCount: 0, allLocationsHidden: false,
+    stationaryCount: 0, notedCount: 0, coverage: { status: 'inactive' } as const, hiddenLocationCount: 0, allLocationsHidden: false,
     mapUpdateFailed: false,
   }
   const status = (overrides: Partial<TrackingConnectionStatus>): TrackingConnectionStatus => ({
