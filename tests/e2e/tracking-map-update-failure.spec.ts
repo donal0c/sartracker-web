@@ -14,16 +14,19 @@ type HarnessWindow = Window & {
   }
   /** What the patched worker boundary rejects. */
   __DON357_WORKER__?: { rejectData: boolean; rejectTiles: boolean }
-  /** The id of the newest fix sent to the app. */
+  /** The id of the newest fix the app has received. */
   __DON357_LATEST__?: string
 }
 
-/** Sends one fresh fix for one person through the harness, as a poll would. */
+/**
+ * Sends one fresh fix for one person through the harness, as a poll would.
+ * The fix counts as the newest only once the app has taken it in: until then
+ * the map is right to draw the fix before it [DON-390].
+ */
 async function injectFix(page: Page, minute: number) {
   await page.evaluate(async (fixMinute) => {
     const timestamp = new Date(Date.now() - 60_000 + fixMinute * 1_000).toISOString()
     const id = `alpha-${fixMinute}`
-    ;(window as HarnessWindow).__DON357_LATEST__ = id
     await (window as HarnessWindow).__SARTRACKER_BROWSER_HARNESS__?.injectTrackingSnapshot({
       devices: [{ device_id: 'alpha', name: 'Alpha Team', status: 'online', last_seen: timestamp, unique_id: null, category: null }],
       positions: [{
@@ -32,6 +35,7 @@ async function injectFix(page: Page, minute: number) {
       }],
       breadcrumbs: [],
     })
+    ;(window as HarnessWindow).__DON357_LATEST__ = id
   }, minute)
 }
 
@@ -118,9 +122,19 @@ test('a rejected tracking map update raises the alarm until the newest position 
   await expect(alarm).toContainText('MAP NOT UPDATING')
   expect(await drawnPositionIds(page)).not.toContain('alpha-2')
 
-  // 3. The worker recovers. The next poll is resent in full and every tile,
-  //    errored ones included, is rebuilt; the alarm clears only once the
-  //    newest position is in what the map draws.
+  // 3. A newer fix arrives while the tiles still fail: still nothing new is
+  //    drawn, so the alarm stays.
+  await injectFix(page, 3)
+  await page.waitForTimeout(1_000)
+  await expect(alarm).toContainText('MAP NOT UPDATING')
+  expect(await drawnPositionIds(page)).not.toContain('alpha-3')
+
+  // 4. The worker recovers. While the failure shows, every sync resends the
+  //    data in full, even with no new fix, so the alarm may clear before the
+  //    next poll; every tile, errored ones included, is rebuilt. The alarm
+  //    clears only once the newest fix the app holds is what the map draws.
+  //    (Recovering before alpha-3 arrived let it clear, rightly, on alpha-2:
+  //    the race behind DON-390.)
   await page.evaluate(() => { (window as HarnessWindow).__DON357_WORKER__!.rejectTiles = false })
   await injectFix(page, 3)
   await expect(alarm).toHaveCount(0)
