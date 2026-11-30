@@ -173,6 +173,12 @@ Verify downloads first: `sha256sum -c SHA256SUMS --ignore-missing` must say
   "Stationary check unavailable" on each row is gone [DON-384].
 - While paused, the People badge counts only people with a problem of their
   own; the red MISSION PAUSED strip covers everyone else [DON-356].
+- **History incomplete no longer flashes after every refresh.** Drawing each
+  refresh's new positions on the trail is routine and raises no warning. If
+  the same part of the history is held up for 3 minutes, the coverage panel
+  says what is held up and offers **Fetch participant history** or **Retry**.
+  **History not loaded** keeps its reason until a later load has drawn and
+  checked the trail [DON-389].
 
 ### People and finishing
 
@@ -272,9 +278,17 @@ Verify downloads first: `sha256sum -c SHA256SUMS --ignore-missing` must say
   grid is planned [DON-346].
 - **The online Premium Basemap may not load** (the server refuses it). Use
   Discovery or another map [DON-346].
+- **Replay can fall to the error screen if the map's graphics reset** while
+  it is loading a time or a layer is switched. This is rare and older than
+  13.8; mission data is not affected. Restart the app and reopen Replay
+  [DON-388].
 - **Replay does not show history at times before it was fetched**
   [DON-293]: history brought in by the roll back time, or by adding a device
   with "Mission start", appears in Replay only from the moment it was fetched.
+- **MAP NOT UPDATING can occasionally stay up after the map has caught up.**
+  If every position on the map looks current but the warning stays, pan or
+  zoom the map a little; it should clear. If it does not, treat it as real
+  and check people by radio [DON-391].
 - **Quitting can take 10–15 seconds**, longer if a backup is running. Wait
   for the window to close before starting it again.
 - **Hidden GPX tracks:** we still need the affected GPX files to find why
@@ -332,7 +346,32 @@ again there. Never delete mission data; capture diagnostics first.
 Also corrected before release: DON-367 (Regression). A diagnostics change made
 for DON-338 (d3c0f687, never in a released build) made late positions stall
 after a restart under heavy load; fixed in PR 101 and caught by the packaged
-soak. Not regressions: DON-339 (the scale has been wrong since it was added in
+soak. Also DON-389 (Regression, found in the 13.8 release smoke on the
+first 13.8 build, d277ed11, never given to the team): the DON-338 trail
+coverage reported "History incomplete" after every 30 s tracking refresh,
+on up to half the time, while the Mission panel said history complete. Root
+cause: routine catch-up of the newest positions was treated as missing
+history. Fixed in PR 120.
+Regression gate: unit `don-389-coverage-attention` and
+`coverage-status-panel`, and the history-warning measurement rerun on this
+build (results below). Also DON-390 (found by review of the DON-357 alarm
+test, which flaked in CI on that fix): MAP NOT UPDATING could clear while a
+map tile still showed a position the app had replaced, because a late tile
+answer built from older data overwrote a newer one. The alarm now clears only
+once no tile answer is still out and every visible tile has been reloaded from
+the newest data. Fixed in PR 121; the tag was moved to that build, 3ff98a3a. Also
+DON-392 (found in the 13.8 installed hand check on 3ff98a3a): the open Maps
+menu ran past its panel and under Map Tools. It came in with the 13.8
+simplified workspace (DON-341, d2598e1e), which no team build has had, so it
+is not a team-facing regression. CSS-only fix in PR 122; the tag was moved to
+5d088190. Gate: Chromium `simplified-workspace` (no menu row ends past the
+panel) and `official-map-qualification` (on a short window the menu scrolls
+and Check View stays reachable).
+Gate: unit `tracking-tile-requests` and `tracking-source-update-watch`, and
+the Chromium `tracking-map-update-failure` test, which holds older tile
+answers back in both orders. Known limit, DON-391: if MapLibre cancels a tile
+mid-parse, the alarm can stay up after the map has recovered; panning or
+zooming clears it. It fails loud, never silent. Not regressions: DON-339 (the scale has been wrong since it was added in
 0.1.0-beta.8, DON-195) and DON-337 (long-standing, per its Linear issue).
 
 The DON-371 screen fixes (DON-372 to DON-377 and DON-384) came from our own
@@ -351,40 +390,71 @@ row passes. Otherwise one row per FAIL or NOT TESTED check, with Donal's
 decision.
 
 Applies to: `electron-v0.1.0-beta.13.8`
-Approved AppImage SHA-256: `TODO`
-Approved .deb SHA-256: `TODO`
+Approved AppImage SHA-256: `d890c4261f1993ab2907d656ca70dcfbf9328b47e58ca0b046c5a7a5dbd6aa0e`
+Approved .deb SHA-256: `89c39f6fa01549eb00eb5d3ef631a7050d534a99dc5171fb17590e6b9ae5ecec`
 
 | Check | Result | Severity | Exposure and workaround | Approved by | Approval reference | Follow-up |
 | --- | --- | --- | --- | --- | --- | --- |
 
 ## Release checklist results
 
-**PLACEHOLDER — fill after the Ubuntu-box run.** Run on TODO against the exact
-CI artifacts from run TODO, team-smoke tool commit TODO. Results: PASS, FAIL
-or NOT TESTED. No row may be NOT APPLICABLE.
+Run on 30 Nov 2026 on the Ubuntu test box against the exact
+CI artifacts from run 46502021875 (tag moved to 5d088190), team-smoke tool
+commit d277ed11. Every run used `--ignore-gpu-blocklist` (test-box accommodation,
+DON-288), except `no-gpu-flag`. Results: PASS, FAIL or NOT TESTED. No row may
+be NOT APPLICABLE.
+
+The first build of this tag (d277ed11, run 46242381740) was withdrawn for
+DON-389 with Donal's approval to rebuild and retag. Its release run attempt 1
+failed the packaged soak at 202.35 ms main-loop maximum on launch 2, against
+the 200 ms limit; Donal approved a rerun and attempt 2 passed every job. It
+did not reproduce; recorded as a timing outlier (Backlog). The second build
+(3d09c254, run 46369502159) was withdrawn for DON-390 under the same
+approval ("Fix it in 13.8"); it was never given to the team. The third build
+(3ff98a3a, run 46412111196) passed the automated smoke and the hand checks;
+it was withdrawn for DON-392 with Donal's approval to fix, rebuild and move
+the tag. It was never given to the team.
+
+**Carried forward from 3ff98a3a (Donal, 30 Nov).** The fix is CSS only. A
+file-by-file package diff of the two .deb payloads and of every app.asar entry
+shows: 138 of 140 payload files identical; in app.asar, 3,965 entries identical,
+the stylesheet gains only the DON-392 rules, `index.html` changes only the two
+asset names, the entry script is byte-identical apart from the build ID
+(`…sha.3ff98a3a…` to `…sha.5d088190…`), and the package changelog changes
+only its date. Both AppImages carry the same app.asar as their .deb, and their
+other 143 files are identical. Hand-check results below were taken on
+3ff98a3a and carried forward on that evidence; the automated team-smoke is
+re-run on the 5d088190 artifacts.
+
+**History warning measurement [DON-389]: PASS.** 20-minute live mock mission (three walkers) on the installed build: "History incomplete" shown in 0 of 2,359 half-second samples (0%). On the withdrawn d277ed11 build it was on up to half the time.
+
+**Still to do on 5d088190 (1 Dec, Ubuntu box):** install the .deb, re-run the
+full automated team-smoke (until then the team-smoke evidence below is from
+the 3ff98a3a run), look at the open Maps menu by hand [DON-392], and do the
+large-mission hand check.
 
 | Check | Result | Evidence |
 | --- | --- | --- |
-| CI release run | TODO | TODO |
-| AppImage SHA-256 | TODO | TODO |
-| .deb SHA-256 | TODO | TODO |
-| Installed .deb payload | TODO | TODO |
-| Startup with bad stored credential | TODO | TODO |
-| Corrupt or newer database refused | TODO | TODO |
-| Unwritable profile shows an error | TODO | TODO |
-| Duplicate launch | TODO | TODO |
-| Upgrade from the team's current release | TODO | TODO |
-| Mission lifecycle and crash recovery | TODO | TODO |
-| Tracking matches provider exactly | TODO | TODO |
-| Provider outage warning and backfill | TODO | TODO |
-| Live Traccar | TODO | TODO |
-| Coordinate conversion and rejection | TODO | TODO |
-| Markers, attachments and GPX import | TODO | TODO |
-| Replay, basemaps and layers | TODO | TODO |
-| Encrypted archive create and reopen | TODO | TODO |
-| Settings, secrets and support bundle | TODO | TODO |
-| Team mission scenario | TODO | TODO |
-| Large mission opens responsive | TODO | TODO |
-| Packaged soak | TODO | TODO |
-| Strict responsiveness (<200 ms) | TODO | TODO |
-| Offline map package | TODO | TODO |
+| CI release run | PASS | Run 46502021875 on 5d088190: Gates, Bundle, Launch smoke, Draft + SHA256SUMS and Summary all green. |
+| AppImage SHA-256 | PASS | `d890c4261f1993ab2907d656ca70dcfbf9328b47e58ca0b046c5a7a5dbd6aa0e`, downloaded from the run 46502021875 draft; matches SHA256SUMS on the Mac and the test box. |
+| .deb SHA-256 | PASS | `89c39f6fa01549eb00eb5d3ef631a7050d534a99dc5171fb17590e6b9ae5ecec`, downloaded from the same draft; matches SHA256SUMS on the Mac and the test box. |
+| Installed .deb payload | PASS | team-smoke `installed-payload`: 0.1.0~beta.13.8 installed, `dpkg -V` clean, 140/140 payload files byte-identical. |
+| Startup with bad stored credential | PASS | team-smoke `bad-credential`: shell reached; Re-enter password, Open Settings and in-mission alarm shown. |
+| Corrupt or newer database refused | PASS | team-smoke `database-refusal`: newer schema refused with "SAR Tracker could not start". |
+| Unwritable profile shows an error | PASS | team-smoke `unwritable-profile`. |
+| Duplicate launch | PASS | team-smoke `duplicate-launch`: second instance exited without a window; first kept its active mission. |
+| Upgrade from the team's current release | PASS | team-smoke `upgrade` from a 13.7 profile: missions, markers, drawings and fixes row-for-row equal; active mission held paused for Resume. |
+| Mission lifecycle and crash recovery | PASS | team-smoke `lifecycle` automated steps passed (pause, SIGKILL, renderer crash, graceful quit). Hand: closing with the window X and reopening showed no false shutdown or history warning; after a renderer crash during a running mission the "SAR Tracker map window reopened" popup appeared and the mission resumed. |
+| Tracking matches provider exactly | PASS | team-smoke `tracking` (64 stored fixes, 0 differ) and `controls` (walkers kept recording live through every hide and view change). |
+| Provider outage warning and backfill | PASS | team-smoke `outage`: TRACKING LOST shown; held fixes arrived on release; the other walker kept recording. |
+| Live Traccar | PASS | team-smoke `live-traccar`: 3522/3522 provider positions for the approved device stored exactly (48 h roll back). |
+| Coordinate conversion and rejection | PASS | team-smoke `coordinates`: DD, DMS and Irish Grid round trips; bad input rejected. |
+| Markers, attachments and GPX import | PASS | team-smoke `markers-gpx` automated steps passed (markers stored, photo byte-identical). Hand: a 30-point GPX imported through the native file picker drew at once; a GPX dropped into a watched folder imported without a restart, and after relaunch the app said "Resumed watching 1 folder" with both tracks on the map [DON-319]. Found in passing, both Known issues: a typed grid reference shows its last figure 1 m low [DON-393]; an attached photo cannot be opened from the marker [DON-394]. |
+| Replay, basemaps and layers | PASS | team-smoke `replay-basemaps` automated steps passed; basemap and replay screenshots show rendered tiles. Hand: on Discovery, 10 km on the scale bar measured 9.94 km of Irish Grid (9.92 km great-circle), within 1% [DON-339]. |
+| Encrypted archive create and reopen | PASS | team-smoke `archive` and `crash-archive`: archived with passphrase and recovery code, reopened read-only, wrong passphrase refused. |
+| Settings, secrets and support bundle | PASS | team-smoke `settings-support`: settings persisted, secret empty after restart, support bundle clean. `don-343-settings-weather` automated steps passed; hand: a saved Met Éireann link opened met.ie in the system browser [DON-340]. |
+| Team mission scenario | NOT TESTED | team-smoke `team-mission` (9872 fixes across 19 devices equal the provider), `team-group-refresh` PASS and `team-workflow` automated steps passed; screenshots show tracks, stale and not-moving markers. Hand, wave-1 on the live server: the position bar never names a person and the device card leads with Irish Grid [DON-372, DON-377]; Finish while history loads is refused with "Can't finish yet… Try again" [DON-376]; Remove takes the dot off at once, keeps the trail and all 3,524 breadcrumbs in Review [DON-373, DON-374]. Not exercised: pressing Try again, because history completed within 20 s; the retry is covered by unit tests only. |
+| Large mission opens responsive | NOT TESTED | Hand check outstanding. Supporting: team-smoke `don-338-many-devices` PASS (156,960 fixes, 34 devices) and `don-338-whole-trail` PASS (25,000 fixes). |
+| Packaged soak | PASS | CI packaged soak in run 46502021875: 6/6 batches, 8664/8664 positions, main-loop max 47.1 ms. Overnight installed soak: not run for this build. |
+| Strict responsiveness (<200 ms) | PASS | Strict responsiveness step in the run 46502021875 Gates job. |
+| Offline map package | PASS | team-smoke `offline-map`: team package imported, ready and still the map after restart; Discovery Topo screenshots before and after restart show rendered tiles. |
