@@ -959,7 +959,7 @@ body {
 /* The open Maps menu fits that width: its rows wrap instead of running past the panel and under Map Tools (DON-392).
    It also stops above the coordinate bar and scrolls inside, so the map verdict and Check View stay reachable on a short window. */
 [data-panel-arrangement] [data-testid='basemap-switcher'] { display: flex; flex-direction: column; max-height: calc(100% - 1rem - var(--ws-alarm-height, 0px) - var(--sar-coordinate-bar-height, 72px) - 0.5rem); }
-[data-panel-arrangement] [data-testid='basemap-switcher'] > button { flex-shrink: 0; }
+[data-panel-arrangement] [data-testid='basemap-switcher'] > button { flex-shrink: 0; gap: 0.375rem; padding-inline: 0.25rem; }
 [data-panel-arrangement] [data-testid='basemap-switcher'] > div { min-width: 0; min-height: 0; overflow-y: auto; }
 [data-panel-arrangement] [data-testid='basemap-switcher'] > div * { min-width: 0; overflow-wrap: break-word; }
 [data-panel-arrangement] [data-testid^='basemap-btn-'] > span + span { display: block; margin-left: 0; }

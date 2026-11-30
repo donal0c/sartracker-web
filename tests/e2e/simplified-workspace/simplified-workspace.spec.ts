@@ -188,7 +188,7 @@ test.describe('Simplified workspace', () => {
         const spill = [...panel.querySelectorAll('*')]
           .map((element) => ({ element, right: element.getBoundingClientRect().right }))
           .filter(({ right }) => right > innerRight + 0.5)
-          .map(({ element, right }) => `${element.getAttribute('data-testid') ?? element.tagName} ends ${Math.round(right - innerRight)} px past the panel`)
+          .map(({ element, right }) => `${element.getAttribute('data-testid') ?? element.tagName} "${(element.textContent ?? '').trim().slice(0, 30)}" ends ${Math.round(right - innerRight)} px past the panel`)
         return { spill, panelRight: outer.right, toolsLeft: tools.getBoundingClientRect().left }
       })
       expect(layout).not.toBeNull()
