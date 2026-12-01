@@ -338,8 +338,8 @@ again there. Never delete mission data; capture diagnostics first.
   `don-338-field-scale-trails`, `don-338-many-device-dots`; team-smoke
   `don-338-whole-trail` and `don-338-many-devices`, which fail naming any
   stored stretch not on the drawn trail.
-- Remaining uncertainty: the team-smoke phases have not yet run on the
-  CI-built artifact (see the results below); not checked with field data; we
+- Remaining uncertainty: both phases PASS on the installed CI-built 5d088190
+  artifact (see the results below); not checked with field data; we
   have not confirmed the tester's screen was on Breadcrumb dots; open
   decisions are listed on DON-338.
 
@@ -385,9 +385,8 @@ register line.
 
 ## Owner-approved exceptions
 
-**PLACEHOLDER — fill after the Ubuntu-box run.** Delete this section if every
-row passes. Otherwise one row per FAIL or NOT TESTED check, with Donal's
-decision.
+**DRAFT — awaiting Donal's decision.** One row per NOT TESTED check. The
+Approved by and Approval reference columns stay empty until Donal decides.
 
 Applies to: `electron-v0.1.0-beta.13.8`
 Approved AppImage SHA-256: `d890c4261f1993ab2907d656ca70dcfbf9328b47e58ca0b046c5a7a5dbd6aa0e`
@@ -395,10 +394,11 @@ Approved .deb SHA-256: `89c39f6fa01549eb00eb5d3ef631a7050d534a99dc5171fb17590e6b
 
 | Check | Result | Severity | Exposure and workaround | Approved by | Approval reference | Follow-up |
 | --- | --- | --- | --- | --- | --- | --- |
+| Team mission scenario | NOT TESTED | Ship with known issue | Only the "Try again" button after "Can't finish yet" was not pressed in the packaged app, because history completed within 20 s; the refusal itself was seen, and the retry is covered by unit tests. If Try again does not work, wait for history to complete and press Finish again. | | | Exercise Try again on the next team build. |
 
 ## Release checklist results
 
-Run on 30 Nov 2026 on the Ubuntu test box against the exact
+Run on 30 Nov and 1 Dec 2026 on the Ubuntu test box against the exact
 CI artifacts from run 46502021875 (tag moved to 5d088190), team-smoke tool
 commit d277ed11. Every run used `--ignore-gpu-blocklist` (test-box accommodation,
 DON-288), except `no-gpu-flag`. Results: PASS, FAIL or NOT TESTED. No row may
@@ -428,10 +428,15 @@ re-run on the 5d088190 artifacts.
 
 **History warning measurement [DON-389]: PASS.** 20-minute live mock mission (three walkers) on the installed build: "History incomplete" shown in 0 of 2,359 half-second samples (0%). On the withdrawn d277ed11 build it was on up to half the time.
 
-**Still to do on 5d088190 (1 Dec, Ubuntu box):** install the .deb, re-run the
-full automated team-smoke (until then the team-smoke evidence below is from
-the 3ff98a3a run), look at the open Maps menu by hand [DON-392], and do the
-large-mission hand check.
+**Re-run on 5d088190 (1 Dec, Ubuntu box).** The .deb was installed (app.asar
+matches the 5d088190 package) and the full automated team-smoke re-run with
+tool d277ed11: row results identical to the 3ff98a3a run, 0 FAIL. The
+team-smoke evidence below is from this run.
+
+**Maps menu [DON-392]: PASS.** By hand on the installed 5d088190 build: the
+open Maps menu's rows, NOT CONFIGURED labels and Check View sit inside the
+panel, Map Tools sits beside it without overlap, and the menu ends above the
+coordinate bar.
 
 | Check | Result | Evidence |
 | --- | --- | --- |
@@ -447,14 +452,14 @@ large-mission hand check.
 | Mission lifecycle and crash recovery | PASS | team-smoke `lifecycle` automated steps passed (pause, SIGKILL, renderer crash, graceful quit). Hand: closing with the window X and reopening showed no false shutdown or history warning; after a renderer crash during a running mission the "SAR Tracker map window reopened" popup appeared and the mission resumed. |
 | Tracking matches provider exactly | PASS | team-smoke `tracking` (64 stored fixes, 0 differ) and `controls` (walkers kept recording live through every hide and view change). |
 | Provider outage warning and backfill | PASS | team-smoke `outage`: TRACKING LOST shown; held fixes arrived on release; the other walker kept recording. |
-| Live Traccar | PASS | team-smoke `live-traccar`: 3522/3522 provider positions for the approved device stored exactly (48 h roll back). |
+| Live Traccar | PASS | team-smoke `live-traccar`: 2676/2676 provider positions for the approved device stored exactly (48 h roll back). |
 | Coordinate conversion and rejection | PASS | team-smoke `coordinates`: DD, DMS and Irish Grid round trips; bad input rejected. |
 | Markers, attachments and GPX import | PASS | team-smoke `markers-gpx` automated steps passed (markers stored, photo byte-identical). Hand: a 30-point GPX imported through the native file picker drew at once; a GPX dropped into a watched folder imported without a restart, and after relaunch the app said "Resumed watching 1 folder" with both tracks on the map [DON-319]. Found in passing, both Known issues: a typed grid reference shows its last figure 1 m low [DON-393]; an attached photo cannot be opened from the marker [DON-394]. |
 | Replay, basemaps and layers | PASS | team-smoke `replay-basemaps` automated steps passed; basemap and replay screenshots show rendered tiles. Hand: on Discovery, 10 km on the scale bar measured 9.94 km of Irish Grid (9.92 km great-circle), within 1% [DON-339]. |
 | Encrypted archive create and reopen | PASS | team-smoke `archive` and `crash-archive`: archived with passphrase and recovery code, reopened read-only, wrong passphrase refused. |
 | Settings, secrets and support bundle | PASS | team-smoke `settings-support`: settings persisted, secret empty after restart, support bundle clean. `don-343-settings-weather` automated steps passed; hand: a saved Met Éireann link opened met.ie in the system browser [DON-340]. |
-| Team mission scenario | NOT TESTED | team-smoke `team-mission` (9872 fixes across 19 devices equal the provider), `team-group-refresh` PASS and `team-workflow` automated steps passed; screenshots show tracks, stale and not-moving markers. Hand, wave-1 on the live server: the position bar never names a person and the device card leads with Irish Grid [DON-372, DON-377]; Finish while history loads is refused with "Can't finish yet… Try again" [DON-376]; Remove takes the dot off at once, keeps the trail and all 3,524 breadcrumbs in Review [DON-373, DON-374]. Not exercised: pressing Try again, because history completed within 20 s; the retry is covered by unit tests only. |
-| Large mission opens responsive | NOT TESTED | Hand check outstanding. Supporting: team-smoke `don-338-many-devices` PASS (156,960 fixes, 34 devices) and `don-338-whole-trail` PASS (25,000 fixes). |
+| Team mission scenario | NOT TESTED | team-smoke `team-mission` (9788 fixes across 19 devices equal the provider), `team-group-refresh` PASS and `team-workflow` automated steps passed; screenshots show tracks, stale and not-moving markers. Hand, wave-1 on the live server: the position bar never names a person and the device card leads with Irish Grid [DON-372, DON-377]; Finish while history loads is refused with "Can't finish yet… Try again" [DON-376]; Remove takes the dot off at once, keeps the trail and all 3,524 breadcrumbs in Review [DON-373, DON-374]. Not exercised: pressing Try again, because history completed within 20 s; the retry is covered by unit tests only. |
+| Large mission opens responsive | PASS | Hand, installed 5d088190 build, synthetic 34-device mission (156,960 fixes): Resume reached the running map in about 3 s; mission history reached "All mission history shown" within a minute; the 34 trails drew; zoom and Breadcrumb dots Earlier responded at once. team-smoke `don-338-many-devices` PASS (all 156,960 fixes on the drawn trail) and `don-338-whole-trail` PASS (25,000 fixes). |
 | Packaged soak | PASS | CI packaged soak in run 46502021875: 6/6 batches, 8664/8664 positions, main-loop max 47.1 ms. Overnight installed soak: not run for this build. |
 | Strict responsiveness (<200 ms) | PASS | Strict responsiveness step in the run 46502021875 Gates job. |
 | Offline map package | PASS | team-smoke `offline-map`: team package imported, ready and still the map after restart; Discovery Topo screenshots before and after restart show rendered tiles. |
