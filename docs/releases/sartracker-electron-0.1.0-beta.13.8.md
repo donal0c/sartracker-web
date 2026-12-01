@@ -385,8 +385,7 @@ register line.
 
 ## Owner-approved exceptions
 
-**DRAFT — awaiting Donal's decision.** One row per NOT TESTED check. The
-Approved by and Approval reference columns stay empty until Donal decides.
+One row per NOT TESTED check, with Donal's decision.
 
 Applies to: `electron-v0.1.0-beta.13.8`
 Approved AppImage SHA-256: `d890c4261f1993ab2907d656ca70dcfbf9328b47e58ca0b046c5a7a5dbd6aa0e`
@@ -394,7 +393,7 @@ Approved .deb SHA-256: `89c39f6fa01549eb00eb5d3ef631a7050d534a99dc5171fb17590e6b
 
 | Check | Result | Severity | Exposure and workaround | Approved by | Approval reference | Follow-up |
 | --- | --- | --- | --- | --- | --- | --- |
-| Team mission scenario | NOT TESTED | Ship with known issue | Only the "Try again" button after "Can't finish yet" was not pressed in the packaged app, because history completed within 20 s; the refusal itself was seen, and the retry is covered by unit tests. If Try again does not work, wait for history to complete and press Finish again. | | | Exercise Try again on the next team build. |
+| Team mission scenario | NOT TESTED | Ship with known issue | Only the "Try again" button after "Can't finish yet" was not pressed in the packaged app, because history completed within 20 s; the refusal itself was seen, and the retry is covered by unit tests. If Try again does not work, wait for history to complete and press Finish again. | Donal | Chat approval, 1 Dec 2026: "Yes, approved, publish it." | Exercise Try again on the next team build. |
 
 ## Release checklist results
 
@@ -441,8 +440,8 @@ coordinate bar.
 | Check | Result | Evidence |
 | --- | --- | --- |
 | CI release run | PASS | Run 46502021875 on 5d088190: Gates, Bundle, Launch smoke, Draft + SHA256SUMS and Summary all green. |
-| AppImage SHA-256 | PASS | `d890c4261f1993ab2907d656ca70dcfbf9328b47e58ca0b046c5a7a5dbd6aa0e`, downloaded from the run 46502021875 draft; matches SHA256SUMS on the Mac and the test box. |
-| .deb SHA-256 | PASS | `89c39f6fa01549eb00eb5d3ef631a7050d534a99dc5171fb17590e6b9ae5ecec`, downloaded from the same draft; matches SHA256SUMS on the Mac and the test box. |
+| AppImage SHA-256 | PASS | `sartracker-electron-validation_0.1.0-beta.13.8_linux_x86_64.AppImage` `d890c4261f1993ab2907d656ca70dcfbf9328b47e58ca0b046c5a7a5dbd6aa0e`, downloaded from the run 46502021875 draft; matches SHA256SUMS on the Mac and the test box. |
+| .deb SHA-256 | PASS | `sartracker-electron-validation_0.1.0-beta.13.8_linux_amd64.deb` `89c39f6fa01549eb00eb5d3ef631a7050d534a99dc5171fb17590e6b9ae5ecec`, downloaded from the same draft; matches SHA256SUMS on the Mac and the test box. |
 | Installed .deb payload | PASS | team-smoke `installed-payload`: 0.1.0~beta.13.8 installed, `dpkg -V` clean, 140/140 payload files byte-identical. |
 | Startup with bad stored credential | PASS | team-smoke `bad-credential`: shell reached; Re-enter password, Open Settings and in-mission alarm shown. |
 | Corrupt or newer database refused | PASS | team-smoke `database-refusal`: newer schema refused with "SAR Tracker could not start". |
