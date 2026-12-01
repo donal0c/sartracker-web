@@ -297,6 +297,12 @@ Verify downloads first: `sha256sum -c SHA256SUMS --ignore-missing` must say
 - **In Breadcrumb dots mode, a removed person's saved dots can still show**
   on the live map, also after changing Traccar server. Use **People → All
   devices → Breadcrumb Display → Solid line** [DON-374].
+- **A typed grid reference can show its last figure 1 m low** on screen
+  (for example, you enter V 80962 80489 and it shows V 80961 80488). The
+  stored position is correct; only the display is affected [DON-393].
+- **A photo attached to a marker cannot be opened from the marker yet.** It
+  is saved with the mission [DON-394].
+- **Weather shows as "WX" in the More menu.** It works as normal [DON-397].
 - Most pictures in the Help manual still show the old dark screens.
 - Not yet tested on PCLinuxOS by us [DON-298]. AppImage on Ubuntu may need
   `--no-sandbox`.
