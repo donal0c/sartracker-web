@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { useMeasurementStore } from '../features/measurements/measurement-store'
 import { formatNumberedMeasurementLabel } from '../features/measurements/start-measurement-runtime'
 import { useDrawingStore } from '../features/drawings/drawing-store'
@@ -32,30 +32,59 @@ export function MeasurementPanel({
   const missionId = useMissionStore((state) => state.currentMission?.id ?? null)
   const missionPhase = useMissionStore((state) => state.phase)
 
-  const [clearConfirmationRequested, setClearConfirmationRequested] = useState(false)
+  // Clear all asks about the exact set of measurements on screen when it was
+  // pressed. Any change to that set (one removed, one finished) closes the
+  // question, so it never clears something the operator was not asked about.
+  const measurementSetKey = measurements.map((measurement) => measurement.id).join('|')
+  const [clearConfirmationFor, setClearConfirmationFor] = useState<string | null>(null)
   const [pendingRemovalId, setPendingRemovalId] = useState<string | null>(null)
   const panel = useRef<HTMLElement>(null)
   // The control to focus once the list has re-rendered, by its test id, so
   // focus never drops to the page when a row changes or disappears (DON-407).
   const focusAfterRender = useRef<string | null>(null)
+  const clearConfirmationWasVisible = useRef(false)
 
-  // Clear all never asks about zero measurements: with none left, a pending
-  // Clear all would only discard a measurement in progress (DON-407).
-  // Dropped during render (React's "adjust state on prop change" pattern) so a
-  // later measurement cannot bring a stale question back.
-  if (clearConfirmationRequested && measurements.length === 0) {
-    setClearConfirmationRequested(false)
-  }
-  const clearConfirmationVisible = clearConfirmationRequested && measurements.length > 0
+  const clearConfirmationVisible =
+    measurements.length > 0 && clearConfirmationFor === measurementSetKey
 
   useEffect(() => {
     const target = focusAfterRender.current
-    if (target === null) {
+    focusAfterRender.current = null
+    if (target !== null) {
+      panel.current?.querySelector<HTMLElement>(`[data-testid="${target}"]`)?.focus()
+    } else if (
+      clearConfirmationWasVisible.current &&
+      !clearConfirmationVisible &&
+      (document.activeElement === null || document.activeElement === document.body)
+    ) {
+      // The Clear all question closed under the operator's focus.
+      panel.current?.querySelector<HTMLElement>('[data-testid="measurement-clear-btn"]')?.focus()
+    }
+    clearConfirmationWasVisible.current = clearConfirmationVisible
+  })
+
+  // Clicking anywhere outside an open question closes it (DON-407).
+  const openQuestionTestId = pendingRemovalId !== null
+    ? `measurement-remove-confirmation-${pendingRemovalId}`
+    : clearConfirmationVisible
+      ? 'measurement-clear-confirmation'
+      : null
+  useEffect(() => {
+    if (openQuestionTestId === null) {
       return
     }
-    focusAfterRender.current = null
-    panel.current?.querySelector<HTMLElement>(`[data-testid="${target}"]`)?.focus()
-  })
+    const handlePointerDown = (event: PointerEvent) => {
+      const question = panel.current?.querySelector(`[data-testid="${openQuestionTestId}"]`)
+      if (question !== null && question !== undefined && event.target instanceof Node && question.contains(event.target)) {
+        return
+      }
+      setPendingRemovalId(null)
+      setClearConfirmationFor(null)
+    }
+    document.addEventListener('pointerdown', handlePointerDown, true)
+    return () => document.removeEventListener('pointerdown', handlePointerDown, true)
+  }, [openQuestionTestId])
+
   const disabled = controller === null || missionId === null || missionPhase === 'recovery'
   const statusMessage =
     mode === 'armed'
@@ -138,6 +167,12 @@ export function MeasurementPanel({
           <div
             className="col-span-full rounded-xl border border-rose-400/40 bg-rose-950/40 p-3 text-sm text-rose-100"
             data-testid="measurement-clear-confirmation"
+            onKeyDown={(event) => {
+              if (claimEscape(event)) {
+                focusAfterRender.current = 'measurement-clear-btn'
+                setClearConfirmationFor(null)
+              }
+            }}
           >
             <p className="font-semibold text-xs">Clear all {measurements.length} measurement{measurements.length !== 1 ? 's' : ''}?</p>
             <div className="mt-2 flex gap-2">
@@ -145,8 +180,9 @@ export function MeasurementPanel({
                 className="rounded-lg border border-rose-300/50 bg-rose-400/20 px-3 py-1.5 text-xs font-semibold text-rose-50"
                 data-testid="measurement-clear-confirm-btn"
                 onClick={() => {
+                  focusAfterRender.current = 'measurement-list-heading'
                   controller?.clearMeasurements()
-                  setClearConfirmationRequested(false)
+                  setClearConfirmationFor(null)
                   setPendingRemovalId(null)
                 }}
                 type="button"
@@ -156,7 +192,10 @@ export function MeasurementPanel({
               <button
                 className="rounded-lg border border-stone-600 bg-stone-950 px-3 py-1.5 text-xs font-semibold text-stone-200"
                 data-testid="measurement-clear-keep-btn"
-                onClick={() => setClearConfirmationRequested(false)}
+                onClick={() => {
+                  focusAfterRender.current = 'measurement-clear-btn'
+                  setClearConfirmationFor(null)
+                }}
                 type="button"
               >
                 Keep
@@ -168,7 +207,7 @@ export function MeasurementPanel({
             className="sar-button px-3 py-2.5 text-[13px] font-bold uppercase tracking-[0.08em]"
             data-testid="measurement-clear-btn"
             disabled={controller === null || measurements.length === 0}
-            onClick={() => setClearConfirmationRequested(true)}
+            onClick={() => setClearConfirmationFor(measurementSetKey)}
             type="button"
           >
             Clear Measurements
@@ -204,6 +243,12 @@ export function MeasurementPanel({
                     className="rounded-xl border border-rose-400/40 bg-rose-950/40 px-3 py-2 text-rose-100"
                     data-testid={`measurement-remove-confirmation-${measurement.id}`}
                     key={measurement.id}
+                    onKeyDown={(event) => {
+                      if (claimEscape(event)) {
+                        focusAfterRender.current = `measurement-remove-btn-${measurement.id}`
+                        setPendingRemovalId(null)
+                      }
+                    }}
                     role="group"
                     aria-label={`Remove measurement ${number}?`}
                   >
@@ -274,4 +319,18 @@ export function MeasurementPanel({
       </div>
     </section>
   )
+}
+
+/**
+ * Claims Escape for an open panel question so it closes only the question:
+ * the map's Escape handler sees it handled and keeps a measurement in
+ * progress (DON-407). Returns true when the key was Escape.
+ */
+function claimEscape(event: KeyboardEvent): boolean {
+  if (event.key !== 'Escape') {
+    return false
+  }
+  event.preventDefault()
+  event.stopPropagation()
+  return true
 }

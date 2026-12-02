@@ -187,6 +187,26 @@ describe('startMeasurementRuntime', () => {
     expect(measure(0.04)?.number).toBe(1)
   })
 
+  it('Clear all keeps a measurement in progress [DON-407]', () => {
+    const applyRuntime = vi.fn<(runtime: MeasurementRuntimeState) => void>()
+    const controller = startMeasurementRuntime({ applyRuntime })
+    controller.refreshMission('mission-1')
+    controller.armMeasurement()
+    controller.registerPoint(-9.7, 51.97)
+    controller.registerPoint(-9.68, 51.98)
+    controller.armMeasurement()
+    controller.registerPoint(-9.71, 51.96)
+
+    controller.clearMeasurements()
+
+    expect(latestRuntime(applyRuntime)).toMatchObject({
+      mode: 'armed',
+      measurements: [],
+      draftStart: [-9.71, 51.96],
+    })
+    expect(controller.registerPoint(-9.65, 51.99)?.number).toBe(1)
+  })
+
   it('rejects an invalid first point visibly without creating preview geometry', () => {
     const applyRuntime = vi.fn<(runtime: MeasurementRuntimeState) => void>()
     const controller = startMeasurementRuntime({ applyRuntime })

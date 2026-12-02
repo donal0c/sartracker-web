@@ -184,11 +184,10 @@ export function startMeasurementRuntime(
       publishRuntime()
     },
     clearMeasurements: () => {
+      // Clears completed measurements only: a measurement in progress is the
+      // operator's current work and stays, with its first point (DON-407).
       state.measurements = []
       state.nextNumber = 1
-      state.draftStart = null
-      state.hoverPoint = null
-      state.error = null
       publishRuntime()
     },
     removeMeasurement: (measurementId) => {

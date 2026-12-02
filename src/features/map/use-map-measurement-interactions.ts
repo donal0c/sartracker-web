@@ -2,6 +2,7 @@ import { useEffect, type RefObject } from 'react'
 import type maplibregl from 'maplibre-gl'
 
 import { useMeasurementStore } from '../measurements/measurement-store'
+import type { MeasurementMode } from '../measurements/measurement-types'
 import { useMissionStore } from '../mission/mission-store'
 import { isPointInsideMapContainer, shouldIgnoreMapInteraction } from './map-interaction-guards'
 import { createOperationalCrosshairCursor } from './map-cursors'
@@ -50,7 +51,7 @@ export function useMapMeasurementInteractions(
     }
 
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || mode !== 'armed') {
+      if (!shouldCancelMeasurementOnKey(event, mode)) {
         return
       }
 
@@ -147,4 +148,16 @@ export function useMapMeasurementInteractions(
     options.containerRef,
     options.mapRef,
   ])
+}
+
+/**
+ * Escape cancels an armed measurement unless something on screen (such as a
+ * panel question) already handled the key, so closing a question never
+ * discards the measurement in progress (DON-407).
+ */
+export function shouldCancelMeasurementOnKey(
+  event: Pick<KeyboardEvent, 'key' | 'defaultPrevented'>,
+  mode: MeasurementMode,
+): boolean {
+  return event.key === 'Escape' && !event.defaultPrevented && mode === 'armed'
 }

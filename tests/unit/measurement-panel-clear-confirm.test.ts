@@ -150,6 +150,85 @@ describe('MeasurementPanel two-stage clear confirmation', () => {
     return { clearMeasurements, removeMeasurement }
   }
 
+  it('Escape on the Remove question closes only the question and claims the key [DON-407]', () => {
+    const { removeMeasurement } = setupRemovable()
+    click('[data-testid="measurement-remove-btn-m-1"]')
+
+    const reachedMapUnhandled = pressEscapeOn('[data-testid="measurement-remove-keep-btn-m-1"]')
+
+    expect(reachedMapUnhandled).toBe(false)
+    expect(query('[data-testid="measurement-remove-confirmation-m-1"]')).toBeNull()
+    expect(removeMeasurement).not.toHaveBeenCalled()
+    expect(document.activeElement?.getAttribute('data-testid')).toBe('measurement-remove-btn-m-1')
+  })
+
+  it('clicking away closes the Remove question without removing anything [DON-407]', () => {
+    const { removeMeasurement } = setupRemovable()
+    click('[data-testid="measurement-remove-btn-m-1"]')
+
+    act(() => {
+      document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
+    })
+
+    expect(query('[data-testid="measurement-remove-confirmation-m-1"]')).toBeNull()
+    expect(removeMeasurement).not.toHaveBeenCalled()
+  })
+
+  it('a click inside the Remove question keeps it open [DON-407]', () => {
+    setupRemovable()
+    click('[data-testid="measurement-remove-btn-m-1"]')
+
+    const question = query('[data-testid="measurement-remove-confirmation-m-1"] p')
+    act(() => {
+      question?.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
+    })
+
+    expect(query('[data-testid="measurement-remove-confirmation-m-1"]')).not.toBeNull()
+  })
+
+  it('closes Clear all when a row is removed and keeps focus on Clear Measurements [DON-407]', () => {
+    const { clearMeasurements } = setupRemovable()
+    click('[data-testid="measurement-clear-btn"]')
+    expect(query('[data-testid="measurement-clear-confirmation"]')?.textContent).toContain('Clear all 2 measurements?')
+
+    click('[data-testid="measurement-remove-btn-m-1"]')
+    click('[data-testid="measurement-remove-confirm-btn-m-1"]')
+
+    expect(query('[data-testid="measurement-clear-confirmation"]')).toBeNull()
+    expect(clearMeasurements).not.toHaveBeenCalled()
+  })
+
+  it('closes Clear all when a measurement is finished, moving focus to Clear Measurements [DON-407]', () => {
+    const { clearMeasurements } = setupRemovable()
+    click('[data-testid="measurement-clear-btn"]')
+    ;(query('[data-testid="measurement-clear-keep-btn"]') as HTMLElement).focus()
+
+    act(() => useMeasurementStore.setState((state) => ({
+      measurements: [...state.measurements, { id: 'm-3', number: 3, label: '200 m 10°' } as never],
+    })))
+
+    expect(query('[data-testid="measurement-clear-confirmation"]')).toBeNull()
+    expect(clearMeasurements).not.toHaveBeenCalled()
+    expect(document.activeElement?.getAttribute('data-testid')).toBe('measurement-clear-btn')
+  })
+
+  it('Clear all question: Escape and Keep return focus to Clear Measurements; Clear All to the heading [DON-407]', () => {
+    const { clearMeasurements } = setupRemovable()
+    click('[data-testid="measurement-clear-btn"]')
+    expect(pressEscapeOn('[data-testid="measurement-clear-keep-btn"]')).toBe(false)
+    expect(query('[data-testid="measurement-clear-confirmation"]')).toBeNull()
+    expect(document.activeElement?.getAttribute('data-testid')).toBe('measurement-clear-btn')
+
+    click('[data-testid="measurement-clear-btn"]')
+    click('[data-testid="measurement-clear-keep-btn"]')
+    expect(document.activeElement?.getAttribute('data-testid')).toBe('measurement-clear-btn')
+
+    click('[data-testid="measurement-clear-btn"]')
+    click('[data-testid="measurement-clear-confirm-btn"]')
+    expect(clearMeasurements).toHaveBeenCalledTimes(1)
+    expect(document.activeElement?.getAttribute('data-testid')).toBe('measurement-list-heading')
+  })
+
   it('renders rejected-point errors as operator-visible alerts', () => {
     useMeasurementStore.setState({
       mode: 'armed',
@@ -201,6 +280,22 @@ describe('MeasurementPanel two-stage clear confirmation', () => {
 
 function query(selector: string): Element | null {
   return document.querySelector(selector)
+}
+
+/** Presses Escape on an element; returns whether the key reached the page unhandled. */
+function pressEscapeOn(selector: string): boolean {
+  const element = query(selector)
+  if (!(element instanceof HTMLElement)) {
+    throw new Error(`Expected ${selector} to be an HTMLElement.`)
+  }
+  let notHandled = true
+  act(() => {
+    element.focus()
+    notHandled = element.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+    )
+  })
+  return notHandled
 }
 
 function click(selector: string): void {

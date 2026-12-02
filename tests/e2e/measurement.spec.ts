@@ -92,6 +92,7 @@ test.describe('M9 measurement workflows', () => {
     await expect.poll(() => readRenderedMeasurements(page)).toEqual({
       lineLabels: [firstLabel, secondLabel],
       labelLabels: [firstLabel, secondLabel],
+      drawnMatchesSource: true,
     })
     const othersBefore = await readRenderedOtherFeatureCounts(page)
     expect(othersBefore.markers).toBeGreaterThan(0)
@@ -100,6 +101,14 @@ test.describe('M9 measurement workflows', () => {
     // A measurement in progress while one is removed.
     await page.getByTestId('drawing-tool-measure').click()
     await clickMap(page, { x: 600, y: 120 })
+    await expect(page.getByTestId('measurement-status')).toContainText('Click the second point')
+
+    // Escape on the Remove question closes only the question (DON-407 r3).
+    await items.nth(0).getByRole('button', { name: /^Remove measurement #1/ }).click()
+    await expect(page.getByRole('button', { name: 'Keep measurement #1' })).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(page.getByRole('button', { name: 'Keep measurement #1' })).toBeHidden()
+    await expect(page.getByTestId('measurement-mode')).toHaveText('armed')
     await expect(page.getByTestId('measurement-status')).toContainText('Click the second point')
 
     // Three quick clicks at one spot on #1's Remove: whatever moves under the
@@ -124,6 +133,7 @@ test.describe('M9 measurement workflows', () => {
     await expect.poll(() => readRenderedMeasurements(page)).toEqual({
       lineLabels: [secondLabel],
       labelLabels: [secondLabel],
+      drawnMatchesSource: true,
     })
     expect(await readRenderedOtherFeatureCounts(page)).toEqual(othersBefore)
     await expect(page.getByTestId('measurement-mode')).toHaveText('armed')
@@ -135,7 +145,11 @@ test.describe('M9 measurement workflows', () => {
     await page.getByTestId('measurement-clear-confirm-btn').click()
     await expect(page.getByTestId('measurement-count')).toHaveText('0')
     await expect(page.getByTestId('measurement-list')).toContainText('No active measurements.')
-    await expect.poll(() => readRenderedMeasurements(page)).toEqual({ lineLabels: [], labelLabels: [] })
+    await expect.poll(() => readRenderedMeasurements(page)).toEqual({
+      lineLabels: [],
+      labelLabels: [],
+      drawnMatchesSource: true,
+    })
     expect(await readRenderedOtherFeatureCounts(page)).toEqual(othersBefore)
   })
 
@@ -302,25 +316,50 @@ async function readRenderedFeatureCount(
 }
 
 /**
- * Reads the measurement lines and labels the map is actually drawing, one
- * entry per measurement (tiles can split one line into several features).
+ * Reads what the map holds and draws for measurements. The source data gives
+ * an exact count per measurement (one line, one label each), so a duplicate
+ * line carrying a surviving ID is caught; the drawn layers, where tiles may
+ * split one line into several features, must show exactly those IDs.
  */
 async function readRenderedMeasurements(page: import('@playwright/test').Page) {
-  return page.evaluate(() => {
+  return page.evaluate(async () => {
     const map = window.__SARTRACKER_MAP__
     if (map === undefined) {
       throw new Error('Map instance is unavailable.')
     }
-    const byMeasurement = (layer: string) => {
+    const source = map.getSource('mission-measurements') as
+      | { getData: () => Promise<GeoJSON.GeoJSON> }
+      | undefined
+    if (source === undefined) {
+      throw new Error('Measurement source is unavailable.')
+    }
+    const data = await source.getData()
+    const features = data.type === 'FeatureCollection' ? data.features : []
+    const sourceOf = (kind: string) =>
+      features
+        .filter((feature) => feature.properties?.featureKind === kind)
+        .map((feature) => `${String(feature.properties?.measurementId)}=${String(feature.properties?.label)}`)
+        .sort()
+    const drawnOf = (layer: string) => {
       const labels = new Map<string, string>()
       for (const feature of map.queryRenderedFeatures({ layers: [layer] })) {
         labels.set(String(feature.properties?.measurementId), String(feature.properties?.label ?? ''))
       }
-      return [...labels.values()].sort()
+      return [...labels.entries()].map(([id, label]) => `${id}=${label}`).sort()
     }
+    const sourceLines = sourceOf('line')
+    const sourceLabels = sourceOf('label')
+    const drawnLines = drawnOf('mission-measurements-line')
+    const drawnLabels = drawnOf('mission-measurements-label')
+    const strip = (entries: readonly string[]) => entries.map((entry) => entry.slice(entry.indexOf('=') + 1)).sort()
     return {
-      lineLabels: byMeasurement('mission-measurements-line'),
-      labelLabels: byMeasurement('mission-measurements-label'),
+      // Exact, one entry per feature in the map's data.
+      lineLabels: strip(sourceLines),
+      labelLabels: strip(sourceLabels),
+      // Drawn on screen: exactly the same measurements.
+      drawnMatchesSource:
+        JSON.stringify(drawnLines) === JSON.stringify(sourceLines) &&
+        JSON.stringify(drawnLabels) === JSON.stringify(sourceLabels),
     }
   })
 }
