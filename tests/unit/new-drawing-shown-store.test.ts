@@ -21,6 +21,8 @@ type Store = {
   readonly close: () => void
   readonly createMission: (input: { readonly name: string }) => Promise<{ readonly id: string }>
   readonly finishMission: (missionId: string) => Promise<unknown>
+  readonly finalizeMission: (missionId: string) => Promise<unknown>
+  readonly unlockFinalizedMission: (input: { readonly mission_id: string; readonly admin_name: string; readonly reason: string }) => Promise<unknown>
   readonly upsertDrawing: (input: Record<string, unknown>) => Promise<Drawing>
   readonly createDrawingShown: (input: unknown) => Promise<{ readonly drawing: Drawing; readonly catalogEntries: readonly Row[] }>
   readonly listDrawings: (missionId: string) => Promise<readonly Drawing[]>
@@ -29,7 +31,7 @@ type Store = {
   readonly listMissionEvents: (missionId: string) => Promise<readonly { readonly event_type: string; readonly details_json: string | null }[]>
 }
 const { createElectronMissionStore } = require('../../electron/mission-store.cjs') as {
-  readonly createElectronMissionStore: (options: { readonly userDataPath: string }) => Store
+  readonly createElectronMissionStore: (options: { readonly userDataPath: string; readonly readAdminRoster?: () => Promise<readonly string[]> }) => Store
 }
 const { registerNewDrawingSaveIpcHandler } = require('../../electron/new-drawing-save-ipc.cjs') as {
   readonly registerNewDrawingSaveIpcHandler: (input: {
@@ -50,7 +52,7 @@ let userDataPath: string | null = null
 
 async function createStore(): Promise<Store> {
   userDataPath = await mkdtemp(path.join(tmpdir(), 'sartracker-new-drawing-'))
-  store = createElectronMissionStore({ userDataPath })
+  store = createElectronMissionStore({ userDataPath, readAdminRoster: async () => ['Duty Admin'] })
   return store
 }
 
@@ -202,12 +204,33 @@ describe('saving a new drawing and showing its layer is one store transaction [D
     await missionStore.patchLayerCatalogMetadata({ missionId: missionB.id, patches: [hide(LINES, MAP_TOOLS_GROUP_NODE_ID, 'layer')] })
     const eventsB = await eventTypes(missionB.id)
 
-    await expect(missionStore.createDrawingShown(savedInA)).rejects.toThrow(/finished mission/u)
+    await expect(missionStore.createDrawingShown(savedInA)).rejects.toThrow(/not the mission that is running/u)
 
     expect(await missionStore.listDrawings(missionA.id)).toEqual([])
     expect(await missionStore.listDrawings(missionB.id)).toEqual([])
     expect(await saved(missionB.id)).toEqual({ [LINES]: false })
     expect(await eventTypes(missionB.id)).toEqual(eventsB)
+  })
+})
+
+describe('a new drawing is saved only into the mission that is running [DON-406 r6]', () => {
+  it('refuses a mission unlocked for correction: corrections never add drawings, and the running mission is untouched', async () => {
+    // Codex review round 6: with B running and A finished and unlocked, a save addressed to A drew in A.
+    const missionStore = await createStore()
+    const missionA = await missionStore.createMission({ name: 'Mission A' })
+    await missionStore.finishMission(missionA.id)
+    await missionStore.finalizeMission(missionA.id)
+    await missionStore.unlockFinalizedMission({ mission_id: missionA.id, admin_name: 'Duty Admin', reason: 'Correct a search pass.' })
+    const missionB = await missionStore.createMission({ name: 'Mission B' })
+    const eventsA = await eventTypes(missionA.id)
+
+    await expect(missionStore.createDrawingShown(line(missionA.id, 'Line for A'))).rejects.toThrow(/not the mission that is running/u)
+
+    expect(await missionStore.listDrawings(missionA.id)).toEqual([])
+    expect(await eventTypes(missionA.id)).toEqual(eventsA)
+    expect(await missionStore.listDrawings(missionB.id)).toEqual([])
+    // The running mission, paused or not, still takes new drawings.
+    expect((await missionStore.createDrawingShown(line(missionB.id, 'Line for B'))).drawing.name).toBe('Line for B')
   })
 })
 

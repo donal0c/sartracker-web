@@ -2317,7 +2317,10 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
     // The browser stand-in for the desktop store's single transaction [DON-406]:
     // everything is checked before the first write, and both writes are synchronous.
     createDrawingShown: async (input) => {
-      ensureMissionMutable(input.mission_id, state.missions)
+      const mission = ensureMissionMutable(input.mission_id, state.missions)
+      if (mission.status !== 'active' && mission.status !== 'paused') {
+        throw new Error(`Mission ${input.mission_id} is not the mission that is running, so the new drawing was not saved.`)
+      }
       if (input.id != null && state.drawings.some((drawing) => drawing.id === input.id)) {
         throw new Error(`Drawing ${input.id} already exists; only a new drawing can be saved this way.`)
       }

@@ -10088,9 +10088,10 @@ function upsertDrawingEvidence(db, versionStore, input) {
  * The drawing, the layer rows that make it visible and every audit event are
  * committed together or not at all, so a new drawing is never saved into a
  * hidden layer and a failure leaves nothing behind. Every row is keyed by the
- * drawing's own mission: a save made in one mission cannot change another, and
- * a save for a mission that has since been finished is refused like any other
- * write. Refuses a drawing that already exists; edits use the plain upsert and
+ * drawing's own mission, and that mission must be the one running (active or
+ * paused): a save made in one mission cannot change another, and a save that
+ * arrives after its mission was finished is refused, even if that mission was
+ * later unlocked for correction. Refuses a drawing that already exists; edits use the plain upsert and
  * never change what is shown. Returns the drawing and the layer rows changed.
  */
 function createDrawingShown(db, versionStore, input) {
@@ -10098,6 +10099,12 @@ function createDrawingShown(db, versionStore, input) {
     const id = typeof input?.id === 'string' ? input.id.trim() : ''
     if (id !== '' && db.prepare('SELECT 1 FROM drawings WHERE id = ?').get(id) !== undefined) {
       throw new Error(`Drawing ${id} already exists; only a new drawing can be saved this way.`)
+    }
+    // New drawings come only from the map of the running mission. A mission
+    // unlocked for correction takes corrections to its record, not new drawings.
+    const missionId = typeof input?.mission_id === 'string' ? input.mission_id.trim() : ''
+    if (missionId !== '' && getActiveMission(db)?.id !== missionId) {
+      throw new Error(`Mission ${missionId} is not the mission that is running, so the new drawing was not saved.`)
     }
     const drawing = upsertDrawingEvidence(db, versionStore, input)
     return { drawing, catalogEntries: showNewDrawingLayer(db, drawing) }
