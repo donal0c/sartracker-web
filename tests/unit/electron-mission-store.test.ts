@@ -496,6 +496,18 @@ type ElectronMissionStore = {
     readonly isVisible?: boolean
   }) => Promise<{ readonly missionId: string; readonly nodeId: string; readonly isVisible: boolean }>
   readonly clearLayerCatalogMetadata: (missionId: string) => Promise<void>
+  readonly patchLayerCatalogMetadata: (input: {
+    readonly missionId: string
+    readonly patches: readonly {
+      readonly nodeId: string
+      readonly parentNodeId: string | null
+      readonly nodeKind: string
+      readonly defaults: { readonly isVisible: boolean; readonly alias: string | null; readonly displayOrder: number }
+      readonly isVisible?: boolean
+      readonly alias?: string | null
+      readonly displayOrder?: number
+    }[]
+  }) => Promise<readonly { readonly nodeId: string; readonly isVisible: boolean; readonly alias: string | null; readonly displayOrder: number }[]>
 }
 
 type RejectionEnvelope = {
@@ -3589,6 +3601,83 @@ describe('electron mission store', () => {
     const eventTypes = (await store.listMissionEvents(mission.id)).map((event) => event.event_type)
     expect(eventTypes.filter((eventType) => eventType === 'layer_catalog_metadata_updated')).toHaveLength(1)
     expect(eventTypes).toContain('layer_catalog_repaired')
+  })
+
+  describe('one layer visibility change is one atomic write [DON-406]', () => {
+    const patch = (nodeId: string, parentNodeId: string | null, nodeKind: string, isVisible: boolean) => ({
+      nodeId, parentNodeId, nodeKind, isVisible, defaults: { isVisible: true, alias: null, displayOrder: 0 },
+    })
+    const layerEvents = async (missionId: string) => (await store!.listMissionEvents(missionId))
+      .filter((event) => event.event_type === 'layer_catalog_metadata_updated')
+
+    it('saves the layer and every area together, with an audit event for each, and returns what was saved', async () => {
+      store = await createStore()
+      const mission = await store.createMission({ name: 'Layer Batch Mission' })
+
+      const saved = await store.patchLayerCatalogMetadata({
+        missionId: mission.id,
+        patches: [
+          patch('feature:drawing:a', 'layer:drawings:search-area', 'feature_item', false),
+          patch('feature:drawing:b', 'layer:drawings:search-area', 'feature_item', true),
+          patch('layer:drawings:search-area', 'group:map-tools', 'layer', true),
+        ],
+      })
+
+      expect(saved.map((row) => [row.nodeId, row.isVisible])).toEqual([
+        ['feature:drawing:a', false], ['feature:drawing:b', true], ['layer:drawings:search-area', true],
+      ])
+      expect((await store.listLayerCatalogMetadata(mission.id)).map((row) => [row.nodeId, row.isVisible]).sort()).toEqual([
+        ['feature:drawing:a', false], ['feature:drawing:b', true], ['layer:drawings:search-area', true],
+      ])
+      expect(await layerEvents(mission.id)).toHaveLength(3)
+    })
+
+    it('saves nothing, and records nothing, when any row in the change fails', async () => {
+      store = await createStore()
+      const mission = await store.createMission({ name: 'Layer Batch Failure Mission' })
+      await store.patchLayerCatalogMetadata({ missionId: mission.id, patches: [
+        patch('layer:drawings:search-area', 'group:map-tools', 'layer', true),
+        patch('feature:drawing:a', 'layer:drawings:search-area', 'feature_item', true),
+      ] })
+      const eventsBefore = (await layerEvents(mission.id)).length
+
+      // The layer row is written first; the bad last row must undo it.
+      await expect(store.patchLayerCatalogMetadata({ missionId: mission.id, patches: [
+        patch('layer:drawings:search-area', 'group:map-tools', 'layer', false),
+        patch('feature:drawing:a', 'layer:drawings:search-area', 'not-a-kind', false),
+      ] })).rejects.toThrow(/node kind/i)
+
+      expect((await store.listLayerCatalogMetadata(mission.id)).map((row) => [row.nodeId, row.isVisible]).sort()).toEqual([
+        ['feature:drawing:a', true], ['layer:drawings:search-area', true],
+      ])
+      expect(await layerEvents(mission.id)).toHaveLength(eventsBefore)
+    })
+
+    it('an alias change keeps the saved visibility, and a visibility change keeps the saved alias', async () => {
+      store = await createStore()
+      const mission = await store.createMission({ name: 'Layer Alias Mission' })
+      const base = { nodeId: 'feature:marker:m1', parentNodeId: 'layer:markers:casualty', nodeKind: 'feature_item', defaults: { isVisible: true, alias: null, displayOrder: 4 } }
+
+      await store.patchLayerCatalogMetadata({ missionId: mission.id, patches: [{ ...base, isVisible: false }] })
+      // The alias is saved from a catalog that still thought the marker was shown.
+      await store.patchLayerCatalogMetadata({ missionId: mission.id, patches: [{ ...base, defaults: { ...base.defaults, isVisible: true }, alias: 'Walker' }] })
+      await store.patchLayerCatalogMetadata({ missionId: mission.id, patches: [{ ...base, isVisible: true }] })
+
+      expect(await store.listLayerCatalogMetadata(mission.id)).toMatchObject([
+        { nodeId: 'feature:marker:m1', isVisible: true, alias: 'Walker', displayOrder: 4 },
+      ])
+      await store.patchLayerCatalogMetadata({ missionId: mission.id, patches: [{ ...base, isVisible: false }] })
+      expect(await store.listLayerCatalogMetadata(mission.id)).toMatchObject([{ isVisible: false, alias: 'Walker' }])
+    })
+
+    it('refuses a change to a finished mission', async () => {
+      store = await createStore()
+      const mission = await store.createMission({ name: 'Layer Finished Mission' })
+      await store.finishMission(mission.id)
+      await expect(store.patchLayerCatalogMetadata({ missionId: mission.id, patches: [
+        patch('layer:drawings:search-area', 'group:map-tools', 'layer', false),
+      ] })).rejects.toThrow()
+    })
   })
 
   // --- DON-163 / DON-164: audit-event parity with Rust + harness ---

@@ -1,5 +1,7 @@
+import { applyLayerCatalogPatches } from '../layers/layer-catalog-patch'
 import type {
   LayerCatalogMetadataEntry,
+  PatchLayerCatalogMetadataInput,
   UpsertLayerCatalogMetadataInput,
 } from '../layers/layer-catalog-types'
 
@@ -14,6 +16,7 @@ export type BrowserHarnessLayerCatalogStore = {
     input: UpsertLayerCatalogMetadataInput,
   ) => Promise<LayerCatalogMetadataEntry>
   readonly clearMetadata: (missionId: string) => Promise<void>
+  readonly patchMetadata: (input: PatchLayerCatalogMetadataInput) => Promise<readonly LayerCatalogMetadataEntry[]>
 }
 
 /**
@@ -51,6 +54,13 @@ export function getBrowserHarnessLayerCatalogStore(): BrowserHarnessLayerCatalog
 
       writeState({ ...current, [input.missionId]: nextEntries })
       return nextEntry
+    },
+    patchMetadata: async (input) => {
+      ensureMissionMutable(input.missionId)
+      const current = readState()
+      const { entries, changed } = applyLayerCatalogPatches(current[input.missionId] ?? [], input, new Date().toISOString())
+      writeState({ ...current, [input.missionId]: entries })
+      return changed
     },
     clearMetadata: async (missionId) => {
       ensureMissionMutable(missionId)

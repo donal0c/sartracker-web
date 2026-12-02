@@ -168,6 +168,7 @@ const LAYER_CATALOG_STORE_CHANNELS = {
   listMetadata: 'sartracker:layer-catalog-store:list-metadata',
   upsertMetadata: 'sartracker:layer-catalog-store:upsert-metadata',
   clearMetadata: 'sartracker:layer-catalog-store:clear-metadata',
+  patchMetadata: 'sartracker:layer-catalog-store:patch-metadata',
 }
 
 const REPLAY_STORE_METHODS = new Set([

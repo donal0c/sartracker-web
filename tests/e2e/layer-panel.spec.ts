@@ -182,6 +182,8 @@ test.describe('M17 layer tree workflows', () => {
     const area = (id: string) => page.getByTestId(`layer-visibility-feature-drawing-${id}`)
     await expect(area('drawing-2')).toBeVisible()
     await centreMapOnSearchAreas(page)
+    // Baseline: all three are drawn before anything is switched off.
+    await expect.poll(() => readRenderedSearchAreaIds(page)).toEqual(['drawing-1', 'drawing-2', 'drawing-3'])
 
     await allAreas.click()
     await expect(allAreas).not.toBeChecked()
@@ -209,6 +211,70 @@ test.describe('M17 layer tree workflows', () => {
 
     await allAreas.click()
     await expect.poll(() => readRenderedSearchAreaIds(page)).toEqual([])
+  })
+
+  test('a Search Areas change that cannot be saved changes nothing, and says so after Layers is closed and reopened [DON-406]', async ({
+    page,
+  }) => {
+    await seedExtraSearchAreas(page)
+    await expandAllLayers(page)
+    await centreMapOnSearchAreas(page)
+    await expect.poll(() => readRenderedSearchAreaIds(page)).toEqual(['drawing-1', 'drawing-2', 'drawing-3'])
+    // The mission store refuses the next show or hide.
+    await page.evaluate(async () => {
+      const { useLayerCatalogStore } = await import('/src/features/layers/layer-catalog-store.ts')
+      const controller = useLayerCatalogStore.getState().controller
+      if (controller === null) throw new Error('Layer catalog is not running.')
+      useLayerCatalogStore.setState({ controller: { ...controller, setVisibilities: () => Promise.reject(new Error('disk unavailable')) } })
+    })
+    const allAreas = page.getByTestId('layer-visibility-layer-drawings-search-area')
+
+    await allAreas.click()
+    await expect(page.getByTestId('layer-visibility-error')).toContainText('could not be saved (disk unavailable)')
+    await expect(allAreas).toBeChecked()
+    await expect.poll(() => readRenderedSearchAreaIds(page)).toEqual(['drawing-1', 'drawing-2', 'drawing-3'])
+
+    await page.getByTestId('ws-toggle-layers').click()
+    await expect(page.getByTestId('ws-layers-panel')).toBeHidden()
+    await openWorkspacePanel(page, 'layers')
+    await expect(page.getByTestId('layer-visibility-error')).toContainText('disk unavailable')
+    await page.screenshot({ path: 'tmp/don406-save-failed.png' })
+  })
+
+  test('an area saved on under Search Areas saved off (a 13.8 mission) shows unticked, and ticking it draws only it [DON-406]', async ({
+    page,
+  }) => {
+    await seedExtraSearchAreas(page)
+    // The state 13.8 could leave behind: the layer saved off, one area saved on.
+    await page.evaluate(async () => {
+      const { useLayerCatalogStore } = await import('/src/features/layers/layer-catalog-store.ts')
+      const missionId = useLayerCatalogStore.getState().missionId
+      if (missionId === null) throw new Error('Mission id was unavailable.')
+      const row = (nodeId: string, parentNodeId: string, nodeKind: string, isVisible: boolean) => ({
+        missionId, nodeId, parentNodeId, nodeKind, alias: null, isFavorite: false, isVisible, displayOrder: 0, metadataJson: null, updatedAt: '2026-12-02T10:00:00.000Z',
+      })
+      const key = 'sartracker:browser-layer-catalog'
+      const state = JSON.parse(window.sessionStorage.getItem(key) ?? '{}') as Record<string, unknown[]>
+      state[missionId] = [
+        row('layer:drawings:search-area', 'group:map-tools', 'layer', false),
+        row('feature:drawing:drawing-1', 'layer:drawings:search-area', 'feature_item', false),
+        row('feature:drawing:drawing-2', 'layer:drawings:search-area', 'feature_item', true),
+        row('feature:drawing:drawing-3', 'layer:drawings:search-area', 'feature_item', false),
+      ]
+      window.sessionStorage.setItem(key, JSON.stringify(state))
+      await useLayerCatalogStore.getState().controller?.forceRefresh()
+    })
+    await expandAllLayers(page)
+    await centreMapOnSearchAreas(page)
+    const area2 = page.getByTestId('layer-visibility-feature-drawing-drawing-2')
+    await expect.poll(() => readRenderedSearchAreaIds(page)).toEqual([])
+    // Not drawn, so not ticked.
+    await expect(area2).not.toBeChecked()
+
+    await area2.click()
+    await expect(area2).toBeChecked()
+    await expect.poll(() => readRenderedSearchAreaIds(page)).toEqual(['drawing-2'])
+    await expect(page.getByTestId('layer-visibility-layer-drawings-search-area')).toHaveAttribute('aria-checked', 'mixed')
   })
 
   test('persists tree metadata and visibility across reload within the mission harness', async ({

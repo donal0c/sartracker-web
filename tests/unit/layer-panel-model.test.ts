@@ -8,12 +8,16 @@ import {
 } from '../../src/features/layers/layer-panel-model'
 import { buildLayerCatalogTree } from '../../src/features/layers/layer-catalog-builder'
 import {
+  GPX_TRACKS_GROUP_NODE_ID,
   getBreadcrumbDeviceFeatureNodeId,
   getDeviceFeatureNodeId,
+  getGpxImportFeatureNodeId,
+  getGpxImportLayerNodeId,
 } from '../../src/features/layers/layer-catalog-ids'
 import { findCatalogNode } from '../../src/features/layers/layer-catalog-tree'
 import type { NormalizedTrackingDevice } from '../../src/features/tracking/tracking-types'
-import type { Drawing, Marker } from '../../src/infrastructure/mission-store/tauri-mission-store'
+import type { LayerCatalogMetadataEntry } from '../../src/features/layers/layer-catalog-types'
+import type { Drawing, GpxTrackImport, Marker } from '../../src/infrastructure/mission-store/tauri-mission-store'
 
 describe('layer panel model', () => {
   it('shows mixed tracking visibility and derives all-off from children rather than the saved default', () => {
@@ -21,10 +25,10 @@ describe('layer panel model', () => {
     if (layer.kind !== 'layer') throw new Error('Expected tracking layer')
     expect(getLayerVisibilityCheckboxState({ ...layer, isVisible: false,
       children: layer.children.map((child, index) => ({ ...child, isVisible: index === 0 })),
-    })).toEqual({ checked: false, mixed: true })
+    }, createRoot())).toEqual({ checked: false, mixed: true })
     expect(getLayerVisibilityCheckboxState({ ...layer, isVisible: true,
       children: layer.children.map((child) => ({ ...child, isVisible: false })),
-    })).toEqual({ checked: false, mixed: false })
+    }, createRoot())).toEqual({ checked: false, mixed: false })
   })
   it('shows Search Areas as mixed when some areas are shown and some hidden, as Everyone does [DON-406]', () => {
     const layer = findCatalogNode(createRoot(), 'layer:drawings:search-area')!
@@ -33,13 +37,42 @@ describe('layer panel model', () => {
     const areas = [area, { ...area, id: 'feature:drawing:drawing-2' }, { ...area, id: 'feature:drawing:drawing-3' }]
     const withShown = (layerVisible: boolean, shown: readonly boolean[]) => getLayerVisibilityCheckboxState({
       ...layer, isVisible: layerVisible, children: areas.map((child, index) => ({ ...child, isVisible: shown[index]! })),
-    })
+    }, createRoot())
 
     expect(withShown(true, [false, true, false])).toEqual({ checked: false, mixed: true })
     expect(withShown(true, [true, true, true])).toEqual({ checked: true, mixed: false })
     expect(withShown(true, [false, false, false])).toEqual({ checked: false, mixed: false })
     // A hidden layer draws none of its areas, whatever each area says.
     expect(withShown(false, [true, true, true])).toEqual({ checked: false, mixed: false })
+  })
+  it('shows GPX Tracks with a dash when one track is shown and another hidden, so ticking it shows all [DON-406]', () => {
+    const root = buildLayerCatalogTree({
+      missionId: 'mission-1', devices: [], markers: [], drawings: [], measurements: [], helicopters: [],
+      gpxImports: [createTrack('a'), createTrack('b')],
+      metadataEntries: [saved(getGpxImportFeatureNodeId('b'), getGpxImportLayerNodeId('b'), 'feature_item', false)],
+    })
+    expect(getLayerVisibilityCheckboxState(findCatalogNode(root, GPX_TRACKS_GROUP_NODE_ID)!, root)).toEqual({ checked: false, mixed: true })
+    expect(getLayerVisibilityCheckboxState(findCatalogNode(root, getGpxImportLayerNodeId('b'))!, root)).toEqual({ checked: false, mixed: false })
+  })
+  it('shows an area saved on under a Search Areas layer saved off (13.8) as unticked, because it is not drawn [DON-406]', () => {
+    const root = buildLayerCatalogTree({
+      missionId: 'mission-1', devices: [], markers: [], drawings: [createDrawing()], gpxImports: [],
+      metadataEntries: [
+        saved('layer:drawings:search-area', 'group:map-tools', 'layer', false),
+        saved('feature:drawing:drawing-1', 'layer:drawings:search-area', 'feature_item', true),
+      ],
+    })
+    expect(getLayerVisibilityCheckboxState(findCatalogNode(root, 'feature:drawing:drawing-1')!, root)).toEqual({ checked: false, mixed: false })
+    expect(getLayerVisibilityCheckboxState(findCatalogNode(root, 'layer:drawings:search-area')!, root)).toEqual({ checked: false, mixed: false })
+    expect(getLayerVisibilityCheckboxState(findCatalogNode(root, 'group:map-tools')!, root)).toEqual({ checked: false, mixed: true })
+  })
+  it('keeps Mission History rows as filters: omitting one participant never unticks the outings [DON-406]', () => {
+    const root = buildLayerCatalogTree({
+      missionId: 'mission-1', devices: [], markers: [], drawings: [], gpxImports: [], metadataEntries: [],
+      coverage: { devices: [{ deviceId: 'alpha', label: 'Alpha', visible: false }], periods: [{ periodKey: 'p1', label: 'Outside outings', visible: true }] },
+    })
+    const period = root.children.flatMap((group) => group.children).flatMap((layer) => layer.children).find((item) => item.entity?.type === 'coverage_period')!
+    expect(getLayerVisibilityCheckboxState(period, root)).toEqual({ checked: true, mixed: false })
   })
   it('builds operator inspection rows for tracking, measurement, and feature nodes', () => {
     const root = createRoot()
@@ -184,4 +217,12 @@ function createDrawing(): Drawing {
     created_at: '2026-04-10T10:00:00.000Z',
     updated_at: '2026-04-10T10:00:00.000Z',
   }
+}
+
+function saved(nodeId: string, parentNodeId: string, nodeKind: LayerCatalogMetadataEntry['nodeKind'], isVisible: boolean): LayerCatalogMetadataEntry {
+  return { missionId: 'mission-1', nodeId, parentNodeId, nodeKind, alias: null, isFavorite: false, isVisible, displayOrder: 0, metadataJson: null, updatedAt: '2026-04-10T10:00:00.000Z' }
+}
+
+function createTrack(id: string): GpxTrackImport {
+  return { id, mission_id: 'mission-1', source_path: `/t/${id}.gpx`, file_name: `${id}.gpx`, display_name: `Track ${id}`, geometry_json: '{}', metadata_json: null } as GpxTrackImport
 }

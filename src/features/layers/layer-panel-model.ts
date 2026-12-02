@@ -1,9 +1,12 @@
 import {
+  isCoverageNodeId,
   MEASUREMENTS_LAYER_NODE_ID,
   TRACKING_BREADCRUMBS_LAYER_NODE_ID,
   TRACKING_DEVICES_LAYER_NODE_ID,
 } from './layer-catalog-ids'
 import type { LayerCatalogNode } from './layer-catalog-tree'
+import type { LayerCatalogRootNode } from './layer-catalog-types'
+import { isHiddenByAncestor, PER_PERSON_LAYER_NODE_IDS } from './layer-visibility-plan'
 import { formatOperatorLocalTimestamp } from '../tracking/operator-time'
 
 export type LayerInspectionCounts = {
@@ -22,21 +25,36 @@ export type LayerInspectionRow = {
   readonly value: string
 }
 
-/** The tick for a tree row: mixed when a layer shows some of its items but not all. */
-export function getLayerVisibilityCheckboxState(node: LayerCatalogNode): { checked: boolean; mixed: boolean } {
-  if (node.kind === 'layer' && (node.id === TRACKING_DEVICES_LAYER_NODE_ID
-    || node.id === TRACKING_BREADCRUMBS_LAYER_NODE_ID) && node.children.length > 0) {
+/**
+ * The tick for a tree row, as the map draws it [DON-406].
+ *
+ * - Anything under a group or layer that is off is unticked, whatever its own
+ *   saved tick says (a 13.8 mission can hold such rows), because it is not drawn.
+ * - A heading reads like Everyone in People: ticked when everything under it
+ *   shows, a dash when only some of it does, unticked when none does. Ticking
+ *   a dash shows everything under it.
+ * - Current Location and Breadcrumbs follow each person's own tick.
+ */
+export function getLayerVisibilityCheckboxState(node: LayerCatalogNode, root: LayerCatalogRootNode): { checked: boolean; mixed: boolean } {
+  // Mission History rows are history filters, not layers: a heading there is
+  // ticked only when nothing under it is omitted, and never hides its rows.
+  if (isCoverageNodeId(node.id)) return { checked: node.isVisible, mixed: false }
+  if (isHiddenByAncestor(root, node.id)) return { checked: false, mixed: false }
+  return getShownStateBelow(node)
+}
+
+function getShownStateBelow(node: LayerCatalogNode): { checked: boolean; mixed: boolean } {
+  if (node.kind === 'layer' && PER_PERSON_LAYER_NODE_IDS.has(node.id) && node.children.length > 0) {
     const visibleCount = node.children.filter((child) => child.isVisible).length
     return { checked: visibleCount === node.children.length, mixed: visibleCount > 0 && visibleCount < node.children.length }
   }
-  // Other layers draw their items only while the layer itself is on, so a hidden
-  // layer is unticked. When it is on, it reads like Everyone in People: ticked
-  // when every item shows, mixed when only some do [DON-406].
-  if (node.kind === 'layer' && node.isVisible && node.children.length > 0) {
-    const visibleCount = node.children.filter((child) => child.isVisible).length
-    return { checked: visibleCount === node.children.length, mixed: visibleCount > 0 && visibleCount < node.children.length }
-  }
-  return { checked: node.isVisible, mixed: false }
+  if (!node.isVisible) return { checked: false, mixed: false }
+  const children: readonly LayerCatalogNode[] = node.kind === 'feature_item' ? [] : node.children
+  if (children.length === 0) return { checked: true, mixed: false }
+  const states = children.map(getShownStateBelow)
+  const all = states.every((state) => state.checked)
+  const some = states.some((state) => state.checked || state.mixed)
+  return { checked: all, mixed: some && !all }
 }
 
 /**

@@ -3037,6 +3037,7 @@ function createElectronMissionStore(options) {
     ),
     upsertLayerCatalogMetadata: async (input) => upsertLayerCatalogMetadata(db, input),
     clearLayerCatalogMetadata: async (missionId) => clearLayerCatalogMetadata(db, missionId),
+    patchLayerCatalogMetadata: async (input) => patchLayerCatalogMetadata(db, input),
     getMission: async (missionId) => getMission(db, missionId),
     getCommittedArchiveCorrection: async (input) => readCommittedArchiveCorrection(input),
     listMissions: async () => all(db, 'SELECT * FROM missions ORDER BY start_time DESC')
@@ -12551,6 +12552,71 @@ function upsertLayerCatalogMetadata(db, input) {
       WHERE mission_id = ? AND node_id = ?`)
     .get(input.missionId, input.nodeId)
   return fromLayerCatalogRow(row)
+}
+
+const LAYER_CATALOG_NODE_KINDS = new Set(['group', 'layer', 'feature_item'])
+const MAX_LAYER_CATALOG_PATCHES = 5_000
+
+/**
+ * Applies several layer catalog changes as one SQLite transaction [DON-406].
+ * Each patch changes only the fields it names (visibility, alias, order) on
+ * the row as stored, so an alias save never overwrites a visibility change.
+ * A row that does not exist yet starts from the patch's defaults (the value
+ * the catalog showed). Every row gets its audit event in the same transaction;
+ * if any row fails, nothing is saved and nothing is recorded. Returns the
+ * committed rows in patch order.
+ */
+function patchLayerCatalogMetadata(db, input) {
+  const missionId = input?.missionId
+  if (typeof missionId !== 'string' || missionId === '') throw new Error('Layer catalog change needs a mission id.')
+  const patches = input.patches
+  if (!Array.isArray(patches) || patches.length === 0) throw new Error('Layer catalog change has no rows to save.')
+  if (patches.length > MAX_LAYER_CATALOG_PATCHES) throw new Error(`Layer catalog change has too many rows (${patches.length}).`)
+  ensureWritableMission(db, missionId)
+  const timestamp = now()
+  const select = db.prepare(`SELECT mission_id, node_id, parent_node_id, node_kind, alias, is_favorite,
+      is_visible, display_order, metadata_json, updated_at
+      FROM layer_catalog_entries
+      WHERE mission_id = ? AND node_id = ?`)
+  const write = db.prepare(`INSERT INTO layer_catalog_entries (
+      mission_id, node_id, parent_node_id, node_kind, alias, is_favorite, is_visible,
+      display_order, metadata_json, updated_at
+    )
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(mission_id, node_id) DO UPDATE SET
+      parent_node_id = excluded.parent_node_id,
+      node_kind = excluded.node_kind,
+      alias = excluded.alias,
+      is_visible = excluded.is_visible,
+      display_order = excluded.display_order,
+      updated_at = excluded.updated_at`)
+  const transaction = db.transaction(() => patches.map((patch, index) => {
+    const label = `Layer catalog row ${index + 1}`
+    if (typeof patch?.nodeId !== 'string' || patch.nodeId === '') throw new Error(`${label} has no node id.`)
+    if (!LAYER_CATALOG_NODE_KINDS.has(patch.nodeKind)) throw new Error(`${label} (${patch.nodeId}) has an unknown node kind: ${String(patch.nodeKind)}.`)
+    if (patch.parentNodeId !== null && typeof patch.parentNodeId !== 'string') throw new Error(`${label} (${patch.nodeId}) has an invalid parent.`)
+    if (patch.isVisible !== undefined && typeof patch.isVisible !== 'boolean') throw new Error(`${label} (${patch.nodeId}) has an invalid visibility.`)
+    if (patch.alias !== undefined && patch.alias !== null && typeof patch.alias !== 'string') throw new Error(`${label} (${patch.nodeId}) has an invalid alias.`)
+    if (patch.displayOrder !== undefined && !Number.isInteger(patch.displayOrder)) throw new Error(`${label} (${patch.nodeId}) has an invalid order.`)
+    const defaults = patch.defaults ?? {}
+    const stored = select.get(missionId, patch.nodeId)
+    const isVisible = patch.isVisible ?? (stored === undefined ? Boolean(defaults.isVisible ?? true) : Boolean(stored.is_visible))
+    const alias = patch.alias !== undefined ? patch.alias : (stored === undefined ? (defaults.alias ?? null) : stored.alias)
+    const displayOrder = patch.displayOrder ?? (stored === undefined ? (Number.isInteger(defaults.displayOrder) ? defaults.displayOrder : 0) : stored.display_order)
+    write.run(
+      missionId, patch.nodeId, patch.parentNodeId, patch.nodeKind, alias,
+      stored === undefined ? 0 : stored.is_favorite, Number(isVisible), displayOrder,
+      stored === undefined ? null : stored.metadata_json, timestamp,
+    )
+    insertEvent(db, missionId, 'layer_catalog_metadata_updated', timestamp, {
+      node_id: patch.nodeId,
+      parent_node_id: patch.parentNodeId,
+      node_kind: patch.nodeKind,
+      is_visible: isVisible,
+    })
+    return fromLayerCatalogRow(select.get(missionId, patch.nodeId))
+  }))
+  return transaction()
 }
 
 function clearLayerCatalogMetadata(db, missionId) {

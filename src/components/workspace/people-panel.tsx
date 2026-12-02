@@ -9,7 +9,8 @@ import {
 import { useLayerCatalogStore } from '../../features/layers/layer-catalog-store'
 import { findCatalogNode } from '../../features/layers/layer-catalog-tree'
 import { getLayerVisibilityCheckboxState } from '../../features/layers/layer-panel-model'
-import { queueLayerSubtreeVisibility, StaleLayerVisibilityChangeError } from '../../features/layers/layer-subtree-visibility'
+import { queueLayerSubtreeVisibility } from '../../features/layers/layer-subtree-visibility'
+import { useLayerVisibilitySaveStore } from '../../features/layers/layer-visibility-save-store'
 import { useLayerVisibilityStore } from '../../features/layers/layer-visibility-store'
 import type { PersonRow } from '../../features/workspace/people-model'
 import { useMapTargetStore } from '../../features/map/map-target-store'
@@ -44,12 +45,13 @@ export function PeoplePanel(props: { readonly people: readonly PersonRow[]; read
     return needle === '' ? props.people : props.people.filter((person) => person.name.toLowerCase().includes(needle))
   }, [props.people, query])
 
-  const [visibilityError, setVisibilityError] = useState<string | null>(null)
+  const visibilityError = useLayerVisibilitySaveStore((state) => state.error)
+  const saving = useLayerVisibilitySaveStore((state) => state.pending > 0)
   const setVisible = (nodeId: string, visible: boolean) => {
     // Tracking is not listed in Layers here, so switching on must also undo a hidden Tracking group.
-    // Changes are saved one at a time against the catalog as last saved; a failed
-    // save puts the ticks back to what was saved and says so here. The queue
-    // finishes changes in order, so the alert always reflects the latest one.
+    // Each change is one saved write, made one at a time against the catalog as
+    // last saved; the ticks are held still until it commits, and a failure is
+    // shown from the shared save store, which Layers shows too [DON-406].
     queueLayerSubtreeVisibility({
       readMissionId: () => useMissionStore.getState().currentMission?.id ?? null,
       readRoot: () => useLayerCatalogStore.getState().root,
@@ -57,16 +59,11 @@ export function PeoplePanel(props: { readonly people: readonly PersonRow[]; read
       nodeId,
       visible,
       revealAncestors: true,
-    }).then(() => setVisibilityError(null), (error: unknown) => {
-      // A change made in a mission that has since closed was not applied; nothing to fix here.
-      if (error instanceof StaleLayerVisibilityChangeError) return
-      const reason = error instanceof Error ? error.message : 'unknown error'
-      setVisibilityError(`Who is shown on the map could not be saved (${reason}). The ticks show what was saved. Try again; if it keeps failing, open More, then Diagnostics.`)
-    })
+    }).catch(() => undefined)
   }
   const allState = (nodeId: string) => {
     const node = findCatalogNode(root, nodeId)
-    return node === null ? { checked: true, mixed: false } : getLayerVisibilityCheckboxState(node)
+    return node === null ? { checked: true, mixed: false } : getLayerVisibilityCheckboxState(node, root)
   }
   const allPositions = allState(TRACKING_DEVICES_LAYER_NODE_ID)
   const allTrails = allState(TRACKING_BREADCRUMBS_LAYER_NODE_ID)
@@ -92,6 +89,7 @@ export function PeoplePanel(props: { readonly people: readonly PersonRow[]; read
               aria-checked={allPositions.mixed ? 'mixed' : allPositions.checked}
               checked={allPositions.checked}
               data-testid="ws-all-positions"
+              disabled={saving}
               onChange={(event) => setVisible(TRACKING_DEVICES_LAYER_NODE_ID, event.target.checked)}
               ref={(input) => { if (input !== null) input.indeterminate = allPositions.mixed }}
               type="checkbox"
@@ -105,6 +103,7 @@ export function PeoplePanel(props: { readonly people: readonly PersonRow[]; read
               aria-checked={allTrails.mixed ? 'mixed' : allTrails.checked}
               checked={allTrails.checked}
               data-testid="ws-all-trails"
+              disabled={saving}
               onChange={(event) => setVisible(TRACKING_BREADCRUMBS_LAYER_NODE_ID, event.target.checked)}
               ref={(input) => { if (input !== null) input.indeterminate = allTrails.mixed }}
               type="checkbox"
@@ -169,6 +168,7 @@ export function PeoplePanel(props: { readonly people: readonly PersonRow[]; read
                   aria-label={`Show ${person.name}'s current location`}
                   checked={!person.positionHidden}
                   data-testid={`ws-position-${person.deviceId}`}
+                  disabled={saving}
                   onChange={(event) => setVisible(getDeviceFeatureNodeId(person.deviceId), event.target.checked)}
                   type="checkbox"
                 />
@@ -178,6 +178,7 @@ export function PeoplePanel(props: { readonly people: readonly PersonRow[]; read
                   aria-label={`Show ${person.name}'s breadcrumb trail`}
                   checked={!hiddenBreadcrumbs.includes(person.deviceId)}
                   data-testid={`ws-trail-${person.deviceId}`}
+                  disabled={saving}
                   onChange={(event) => setVisible(getBreadcrumbDeviceFeatureNodeId(person.deviceId), event.target.checked)}
                   type="checkbox"
                 />

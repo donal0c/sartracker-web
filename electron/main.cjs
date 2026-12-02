@@ -257,6 +257,7 @@ const LAYER_CATALOG_STORE_CHANNELS = {
   listMetadata: 'sartracker:layer-catalog-store:list-metadata',
   upsertMetadata: 'sartracker:layer-catalog-store:upsert-metadata',
   clearMetadata: 'sartracker:layer-catalog-store:clear-metadata',
+  patchMetadata: 'sartracker:layer-catalog-store:patch-metadata',
 }
 
 const validationUserDataPath = process.env.SARTRACKER_ELECTRON_USER_DATA_PATH
@@ -1500,6 +1501,7 @@ function registerLayerCatalogStoreHandlers(missionStore) {
     listMetadata: missionStore.listLayerCatalogMetadata,
     upsertMetadata: missionStore.upsertLayerCatalogMetadata,
     clearMetadata: missionStore.clearLayerCatalogMetadata,
+    patchMetadata: missionStore.patchLayerCatalogMetadata,
   }
 
   for (const [methodName, channel] of Object.entries(LAYER_CATALOG_STORE_CHANNELS)) {

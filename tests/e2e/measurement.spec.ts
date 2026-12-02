@@ -179,6 +179,12 @@ async function hideMapToolsGroup(page: import('@playwright/test').Page) {
   await openWorkspacePanel(page, 'layers')
   const mapToolsGroup = page.getByTestId('layer-visibility-group-map-tools')
   await expect(mapToolsGroup).toBeVisible()
+  // A dash means only some of Map Tools is shown: ticking it shows everything,
+  // and a second click hides everything, as Everyone does in People (DON-406).
+  if (await mapToolsGroup.getAttribute('aria-checked') === 'mixed') {
+    await mapToolsGroup.click()
+    await expect(mapToolsGroup).toBeChecked()
+  }
   if (await mapToolsGroup.isChecked()) {
     await mapToolsGroup.click()
   }

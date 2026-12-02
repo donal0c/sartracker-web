@@ -1,8 +1,10 @@
 import { invoke } from '@tauri-apps/api/core'
 
 import { isTauriRuntimeAvailable } from '../../lib/tauri-runtime'
+import { applyLayerCatalogPatches } from '../../features/layers/layer-catalog-patch'
 import type {
   LayerCatalogMetadataEntry,
+  PatchLayerCatalogMetadataInput,
   UpsertLayerCatalogMetadataInput,
 } from '../../features/layers/layer-catalog-types'
 
@@ -28,6 +30,8 @@ export type LayerCatalogStore = {
     input: UpsertLayerCatalogMetadataInput,
   ) => Promise<LayerCatalogMetadataEntry>
   readonly clearMetadata: (missionId: string) => Promise<void>
+  /** Saves several rows as one all-or-nothing change; returns the saved rows [DON-406]. */
+  readonly patchMetadata: (input: PatchLayerCatalogMetadataInput) => Promise<readonly LayerCatalogMetadataEntry[]>
 }
 
 export function createTauriLayerCatalogStore(): LayerCatalogStore {
@@ -35,7 +39,26 @@ export function createTauriLayerCatalogStore(): LayerCatalogStore {
     listMetadata: listLayerCatalogMetadata,
     upsertMetadata: upsertLayerCatalogMetadata,
     clearMetadata: clearLayerCatalogMetadata,
+    patchMetadata: patchLayerCatalogMetadata,
   }
+}
+
+/**
+ * Saves several layer rows as one all-or-nothing change. The legacy Tauri
+ * backend has no transaction for this, so it refuses loudly rather than save
+ * part of a change [DON-406].
+ */
+export async function patchLayerCatalogMetadata(
+  input: PatchLayerCatalogMetadataInput,
+): Promise<readonly LayerCatalogMetadataEntry[]> {
+  if (isTauriRuntimeAvailable()) {
+    throw new Error('Showing or hiding layers is not supported in the legacy Tauri build; use the desktop (Electron) app.')
+  }
+  ensureBrowserMissionMutable(input.missionId)
+  const current = readBrowserCatalogState()
+  const { entries, changed } = applyLayerCatalogPatches(current[input.missionId] ?? [], input, new Date().toISOString())
+  writeBrowserCatalogState({ ...current, [input.missionId]: entries })
+  return changed
 }
 
 export async function listLayerCatalogMetadata(
