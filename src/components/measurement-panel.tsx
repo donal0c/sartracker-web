@@ -27,8 +27,8 @@ export function MeasurementPanel({
   const drawingTool = useDrawingStore((state) => state.activeTool)
   const missionId = useMissionStore((state) => state.currentMission?.id ?? null)
   const missionPhase = useMissionStore((state) => state.phase)
-  // Measuring changes nothing in Layers. With Measurements off there, lines show
-  // only while Measure is armed, so say so plainly rather than switch them on [DON-406].
+  // Measuring changes nothing in Layers. With Measurements off there, only the
+  // line in hand is drawn, so say so plainly rather than switch them on [DON-406].
   const measurementsDrawn = useLayerVisibilityStore((state) => getEffectiveMeasurementsVisible(state.groupVisibility, state.measurementsVisible))
 
   // Clear all asks about the exact set of measurements on screen when it was
@@ -125,7 +125,7 @@ export function MeasurementPanel({
           data-testid="measurement-hidden-hint"
           role="status"
         >
-          Measurements are switched off in Layers. A measurement shows while you measure, then leaves the map; its distance and bearing stay here. Tick Measurements in Layers to keep the lines on the map.
+          Measurements are switched off in Layers. The line shows while you measure, then leaves the map; its distance and bearing stay here. Tick Measurements in Layers to keep the lines on the map.
         </p>
       )}
 

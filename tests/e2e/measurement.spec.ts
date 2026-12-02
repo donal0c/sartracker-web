@@ -232,12 +232,10 @@ test.describe('M9 measurement workflows', () => {
     await expect
       .poll(async () => readRenderedFeatureCount(page, ['mission-measurements-line', 'mission-measurements-label']))
       .toBe(0)
-    // Armed again, the measurements made show while it is in use.
+    // Armed again, measurements already made still follow Layers: none comes back.
     await page.getByTestId('drawing-tool-measure').click({ force: true })
     await expect(page.getByTestId('measurement-mode')).toHaveText('armed')
-    await expect
-      .poll(async () => readRenderedFeatureCount(page, ['mission-measurements-line', 'mission-measurements-label']))
-      .toBeGreaterThan(0)
+    expect(await readRenderedFeatureCount(page, ['mission-measurements-line', 'mission-measurements-label'])).toBe(0)
     await page.getByTestId('drawing-tool-measure').click({ force: true })
     await expect(page.getByTestId('measurement-mode')).toHaveText('idle')
 

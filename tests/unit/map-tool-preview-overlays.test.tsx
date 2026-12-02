@@ -105,17 +105,32 @@ describe('a tool in use draws on the map whatever Layers says [DON-406 r7]', () 
     expect(map.featureCount(DRAWING_PREVIEW_SOURCE_ID)).toBeGreaterThan(0)
   })
 
-  it('while Measure is armed its preview and the measurements made show with Measurements off; once it is put down, Layers decides again', () => {
+  it('while Measure is armed the line in hand shows with Measurements off, and measurements already made still follow Layers', () => {
     const map = createRecordingMap()
     mapToolsOff()
-    useLayerVisibilityStore.setState({ measurementsVisible: false, hiddenMeasurementIds: ['m-1'] })
+    useLayerVisibilityStore.setState({ measurementsVisible: false })
     useMeasurementStore.setState({ mode: 'armed', measurements: [measurement('m-1')] as never, draftStart: [-9.7, 52], hoverPoint: [-9.69, 52.01] })
     mount(map)
     expect(map.featureCount(MEASUREMENT_PREVIEW_SOURCE_ID)).toBeGreaterThan(0)
-    expect(map.featureCount(MEASUREMENT_SOURCE_ID)).toBeGreaterThan(0)
+    expect(map.featureCount(MEASUREMENT_SOURCE_ID)).toBe(0)
 
     act(() => useMeasurementStore.setState({ mode: 'idle', draftStart: null, hoverPoint: null }))
     expect(map.featureCount(MEASUREMENT_PREVIEW_SOURCE_ID)).toBe(0)
     expect(map.featureCount(MEASUREMENT_SOURCE_ID)).toBe(0)
+  })
+
+  it('arming Measure never brings back a measurement hidden by its own tick [DON-406 r8]', () => {
+    // Codex review round 8: with Measurements on and one measurement unticked,
+    // arming Measure redrew its line and label. Master keeps it off the map.
+    const map = createRecordingMap()
+    useLayerVisibilityStore.setState({ hiddenMeasurementIds: ['m-hidden'] })
+    useMeasurementStore.setState({ mode: 'idle', measurements: [measurement('m-hidden'), measurement('m-shown')] as never })
+    mount(map)
+    const shownBefore = map.featureCount(MEASUREMENT_SOURCE_ID)
+    expect(shownBefore).toBeGreaterThan(0)
+
+    act(() => useMeasurementStore.setState({ mode: 'armed', draftStart: [-9.7, 52], hoverPoint: [-9.69, 52.01] }))
+    expect(map.featureCount(MEASUREMENT_SOURCE_ID)).toBe(shownBefore)
+    expect(map.featureCount(MEASUREMENT_PREVIEW_SOURCE_ID)).toBeGreaterThan(0)
   })
 })

@@ -24,7 +24,6 @@ export function useMapMeasurementOverlays(
   options: UseMapMeasurementOverlaysOptions,
 ): void {
   const measurements = useMeasurementStore((state) => state.measurements)
-  const mode = useMeasurementStore((state) => state.mode)
   const draftStart = useMeasurementStore((state) => state.draftStart)
   const hoverPoint = useMeasurementStore((state) => state.hoverPoint)
   const groupVisibility = useLayerVisibilityStore((state) => state.groupVisibility)
@@ -37,14 +36,9 @@ export function useMapMeasurementOverlays(
       return
     }
 
-    // While Measure is armed every measurement shows, whatever Layers says,
-    // so the operator sees what the tool has made. Once it is put down,
-    // Layers decides again [DON-406].
+    // Measurements already made follow Layers, each by its own tick, whether
+    // or not Measure is armed [DON-406].
     const synchronizeOverlay = () => {
-      if (mode === 'armed') {
-        syncMeasurementOverlay(map, measurements, [])
-        return
-      }
       syncMeasurementOverlay(
         map,
         getEffectiveMeasurementsVisible(groupVisibility, measurementsVisible) ? measurements : [],
@@ -58,7 +52,6 @@ export function useMapMeasurementOverlays(
     hiddenMeasurementIds,
     measurements,
     measurementsVisible,
-    mode,
     options.activeBasemapId,
     options.mapReadyVersion,
     options.mapRef,
@@ -70,7 +63,8 @@ export function useMapMeasurementOverlays(
       return
     }
 
-    // The line being measured always shows [DON-406].
+    // The line being measured always shows, so the operator never measures
+    // blind; it is the only thing arming Measure draws [DON-406].
     const synchronizePreview = () => {
       syncMeasurementPreviewOverlay(map, { draftStart, hoverPoint })
     }
