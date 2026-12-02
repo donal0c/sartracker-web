@@ -71,3 +71,42 @@ it('a roster discarded by the Finish fence never makes stale radios eligible for
     .rejects.toThrow()
   expect(await store.listParticipantBackfillCheckpoints(second.id)).toEqual([])
 })
+
+it('a returning default is not ticked from a roster held while the open finished mission cannot be read [DON-402]', async () => {
+  directory = await mkdtemp(path.join(tmpdir(), 'sartracker-held-roster-'))
+  store = createElectronMissionStore({ userDataPath: directory })
+  const HILL = { group_id: '101', name: 'Hill Team', parent_group_id: null }
+  const OTHER = { group_id: '102', name: 'Other Team', parent_group_id: null }
+  // The participant read for the finished mission fails while this is set.
+  let failingMissionId: string | null = null
+  const realStore = store
+  const flakyStore = {
+    ...Object.fromEntries(Object.entries(realStore as unknown as Record<string, unknown>)),
+    listMissionParticipants: async (missionId: string) => {
+      if (missionId === failingMissionId) throw new Error('disk busy')
+      return realStore.listMissionParticipants(missionId)
+    },
+  } as unknown as RealStore
+  const runtime = await startParticipantRuntime({ participantStore: flakyStore, applyRuntime: () => undefined })
+  runtime.applyGroups([OTHER], { readStartedAt: 100 })
+  await runtime.applyRoster([radio('old', HILL.group_id)], '2026-12-02T09:00:00.000Z', { complete: true, readStartedAt: 100 })
+  runtime.setDefaultGroup(HILL.group_id, 'Hill Team')
+
+  // A finished mission is open for review, and its participant read fails.
+  const finished = await realStore.createMission({ name: 'Finished Mission', start_time: '2026-12-02T09:00:00.000Z' })
+  await realStore.finishMission(finished.id)
+  failingMissionId = finished.id
+  await runtime.refreshMission(finished.id).catch(() => undefined)
+
+  // The default's group returns; a fresh roster arrives while the read still fails.
+  runtime.applyGroups([HILL, OTHER], { readStartedAt: 200 })
+  await runtime.applyRoster([radio('current', HILL.group_id)], '2026-12-02T10:30:00.000Z', { complete: true, readStartedAt: 200 })
+
+  expect(runtime.takeDraftSnapshot().groupIds).toEqual([])
+
+  // Start: the old radio must never be enrolled.
+  const next = await realStore.createMission({ name: 'Next Mission', start_time: '2026-12-02T10:31:00.000Z' })
+  await runtime.selectInitialParticipants(next.id, 'Mission coordinator', runtime.takeDraftSnapshot()).catch(() => undefined)
+  const checkpoints = await realStore.listParticipantBackfillCheckpoints(next.id)
+  expect(checkpoints.map((checkpoint) => checkpoint.traccar_device_id)).not.toContain('old')
+})

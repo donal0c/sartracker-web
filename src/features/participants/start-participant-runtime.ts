@@ -384,21 +384,9 @@ export async function startParticipantRuntime(
       }
     },
     applyRoster: async (devices, observedAt = now().toISOString(), options = { complete: true }) => {
-      /**
-       * Records this roster's read time and freshness. Only for a roster that
-       * is actually used: one the Finish fence discards must never make the
-       * old list look newer than the group list [DON-402].
-       */
-      const recordRosterRead = (): void => {
-        const couldSelect = canSelectGroups()
-        if (options.complete) rosterReadStartedAt = options.readStartedAt ?? null
-        const lastKnown = options.lastKnown === true
-        const lastKnownChanged = lastKnown !== rosterLastKnown
-        rosterLastKnown = lastKnown
-        // Groups selectable again: an unchanged roster skips the roster path,
-        // so the default is offered here, as before the age check [DON-402].
-        if (!couldSelect && canSelectGroups()) applyDefaultGroupToDraft()
-        if (lastKnownChanged || couldSelect !== canSelectGroups()) publishRuntime()
+      const read: RosterReadInfo = {
+        ...(options.readStartedAt === undefined ? {} : { readStartedAt: options.readStartedAt }),
+        lastKnown: options.lastKnown === true,
       }
       const fence = membershipFinishFence
       if (
@@ -407,7 +395,8 @@ export async function startParticipantRuntime(
         missionGeneration === fence.missionGeneration
       ) {
         if (fence.status !== 'finished') {
-          recordRosterRead()
+          // Accepted into the device list now (replayed later only if Finish fails).
+          recordAcceptedRosterRead(options.complete, read)
           updateAvailableRoster(devices, options.complete)
           fencedRosterObservations.push({
             missionId: fence.missionId,
@@ -420,10 +409,9 @@ export async function startParticipantRuntime(
         }
         return
       }
-      recordRosterRead()
       inFlightRosterApplicationCount += 1
       try {
-        await applyRosterObservation(devices, observedAt, options.complete, false, options.rosterObservationId ?? null)
+        await applyRosterObservation(devices, observedAt, options.complete, false, options.rosterObservationId ?? null, read)
       } finally {
         inFlightRosterApplicationCount -= 1
         notifyRosterReconciliationWaiters()
@@ -952,6 +940,7 @@ export async function startParticipantRuntime(
     complete: boolean,
     forceReconciliation = false,
     rosterObservationId: string | null = null,
+    read?: RosterReadInfo,
   ): Promise<void> {
     const missionIdBeforeRefresh = activeMissionId
     if (error !== null && missionIdBeforeRefresh !== null) {
@@ -965,6 +954,8 @@ export async function startParticipantRuntime(
           observedAt,
           complete,
           rosterObservationId,
+          // Held, not accepted: its read time applies only when it is [DON-402].
+          ...(read === undefined ? {} : { read }),
         })
         return
       }
@@ -982,9 +973,10 @@ export async function startParticipantRuntime(
         observation.complete,
         false,
         observation.rosterObservationId,
+        observation.read,
       )
     }
-    await acceptRosterObservation(devices, observedAt, complete, forceReconciliation, rosterObservationId)
+    await acceptRosterObservation(devices, observedAt, complete, forceReconciliation, rosterObservationId, read)
   }
 
   /** Publishes and queues one roster observation after participant scope is available. */
@@ -994,7 +986,11 @@ export async function startParticipantRuntime(
     complete: boolean,
     forceReconciliation = false,
     rosterObservationId: string | null = null,
+    read?: RosterReadInfo,
   ): Promise<void> {
+    // The roster is accepted here: only now may its read time count, or the
+    // team default be offered from it [DON-402].
+    if (read !== undefined) recordAcceptedRosterRead(complete, read)
     const rosterChanged = !areRostersEquivalent(availableDevices, devices)
     const completenessChanged = complete !== availableRosterComplete
     const readErrorCleared = rosterReadError !== null
@@ -1448,6 +1444,24 @@ export async function startParticipantRuntime(
       ?? `Traccar group ${groupId}`
   }
 
+  /**
+   * Records an accepted roster's read time and freshness. Called only when
+   * the roster is accepted into the device list, never for one held by a read
+   * failure or discarded by the Finish fence, so such a roster can neither
+   * make an older list look current nor tick the team default [DON-402].
+   * Groups selectable again offer the default here too, because an unchanged
+   * roster skips the roster path that would otherwise do it.
+   */
+  function recordAcceptedRosterRead(complete: boolean, read: RosterReadInfo): void {
+    const couldSelect = canSelectGroups()
+    if (complete) rosterReadStartedAt = read.readStartedAt ?? null
+    const lastKnown = read.lastKnown === true
+    const lastKnownChanged = lastKnown !== rosterLastKnown
+    rosterLastKnown = lastKnown
+    if (!couldSelect && canSelectGroups()) applyDefaultGroupToDraft()
+    if (lastKnownChanged || couldSelect !== canSelectGroups()) publishRuntime()
+  }
+
   /** Starts a fresh Start selection that again receives the team default. */
   function resetDraftDefault(): void {
     draftTouched = false
@@ -1546,6 +1560,14 @@ type FencedRosterObservation = {
   readonly observedAt: string
   readonly complete: boolean
   readonly rosterObservationId: string | null
+  /** The read time and freshness to record if a held roster is later accepted [DON-402]. */
+  readonly read?: RosterReadInfo
+}
+
+/** When a roster's read started, and whether it is the tracker's previous roster [DON-402]. */
+type RosterReadInfo = {
+  readonly readStartedAt?: number
+  readonly lastKnown?: boolean
 }
 
 type MembershipFinishFence = {
