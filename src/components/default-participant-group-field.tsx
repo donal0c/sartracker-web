@@ -60,11 +60,14 @@ export function DefaultParticipantGroupField({ value, groups, gap, refreshing = 
         {groups.map((group) => <option key={group.group_id} value={group.group_id}>{group.name}</option>)}
         {savedMissing ? <option value={shown.groupId}>{`${shown.name} (not on the tracking server now)`}</option> : null}
       </select>
-      <span className="block text-xs text-stone-400">
-        {groups.length === 0
-          ? 'Connect to Traccar to list its groups, then choose your team here.'
-          : 'This group is ticked at Start for every new mission. The coordinator can untick it.'}
-      </span>
+      {/* With a token login the notice below is the only instruction [DON-402]. */}
+      {tokenLogin ? null : (
+        <span className="block text-xs text-stone-400">
+          {groups.length === 0
+            ? 'Connect to Traccar to list its groups, then choose your team here.'
+            : 'This group is ticked at Start for every new mission. The coordinator can untick it.'}
+        </span>
+      )}
       {tokenLogin ? (
         <span
           className="sar-inline-alert block px-3 py-2 text-xs leading-relaxed"

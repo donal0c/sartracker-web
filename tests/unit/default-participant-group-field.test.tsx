@@ -111,4 +111,6 @@ it('says the team default only applies to username logins, and cannot be chosen,
   expect(host.querySelector('[data-testid="settings-default-group-token-login"]')?.textContent)
     .toContain('only applies to username logins')
   expect(host.querySelector('[data-testid="settings-default-group-other-connection"]')).toBeNull()
+  // One consistent message: nothing says it is ticked for every mission.
+  expect(host.textContent).not.toContain('ticked at Start for every new mission')
 })

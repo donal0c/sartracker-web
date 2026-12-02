@@ -43,7 +43,7 @@ export function TrackingSourcesSection(props: TrackingSourcesSectionProps) {
     <>
       <SettingsGroup
         title="Team default group"
-        description="Set your team's Traccar group once. It is ticked automatically when a new mission starts."
+        description="Set your team's Traccar group once. With a username login it is ticked automatically when a new mission starts."
       >
         <DefaultParticipantGroupField
           gap={props.traccarGroupListGap}
