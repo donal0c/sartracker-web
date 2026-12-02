@@ -79,6 +79,12 @@ let visibilityQueue: Promise<void> = Promise.resolve()
  * as pending, so the panels hold their ticks still [DON-406]. A failed save is
  * recorded there in plain words and the promise rejects; a later successful
  * save clears it. A change dropped because its mission closed is not an error.
+ *
+ * A reveal (showing something and opening what is above it) saves hidden
+ * whatever else was under those, so it must know everything already saved:
+ * it waits for any catalog refresh, and is refused, with the shared note, if
+ * the catalog could not be read. A hide needs no such knowledge and is sent
+ * at once, so it reaches the store before anything the operator does next.
  */
 export function queueLayerSubtreeVisibility(input: {
   /** The open mission's id; captured when the change is queued and checked before every step. */
@@ -99,10 +105,11 @@ export function queueLayerSubtreeVisibility(input: {
   useLayerVisibilitySaveStore.setState((state) => ({ pending: state.pending + 1 }))
   const run = visibilityQueue.then(async () => {
     assertCurrent()
-    // Plan from the latest catalog: wait for any refresh still loading, so
-    // everything present when the save is sent is in the plan [DON-406].
-    await input.controller?.whenSettled()
-    assertCurrent()
+    if (input.visible && input.revealAncestors === true && input.controller !== null && !isCoverageNodeId(input.nodeId)) {
+      const unread = await input.controller.whenRead()
+      assertCurrent()
+      if (unread !== null) throw new Error(unread)
+    }
     return setLayerSubtreeVisibility({ ...input, root: input.readRoot(), assertCurrent })
   }).then(
     () => useLayerVisibilitySaveStore.setState((state) => ({ pending: state.pending - 1, error: null })),

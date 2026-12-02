@@ -73,7 +73,8 @@ async function heldCatalog(options: {
   const devices = (options.devices ?? ['1', '2']).map(device)
   const gpx = (options.gpx ?? []).map(gpxTrack)
   let holdReads = false
-  const heldReads: Array<() => void> = []
+  const heldReads: Array<{ readonly resolve: () => void; readonly reject: (error: Error) => void }> = []
+  let catalogError: string | null = null
   let root = null as unknown as Parameters<typeof setLayerSubtreeVisibility>[0]['root']
   const patchMetadata = vi.fn((input: PatchLayerCatalogMetadataInput) => new Promise<readonly LayerCatalogMetadataEntry[]>((resolve, reject) => {
     pending.push(() => {
@@ -86,12 +87,13 @@ async function heldCatalog(options: {
   const controller = await startLayerCatalogRuntime({
     layerCatalogStore: {
       listMetadata: () => holdReads
-        ? new Promise<readonly LayerCatalogMetadataEntry[]>((resolve) => { heldReads.push(() => resolve(entries)) })
+        ? new Promise<readonly LayerCatalogMetadataEntry[]>((resolve, reject) => { heldReads.push({ resolve: () => resolve(entries), reject }) })
         : Promise.resolve(entries),
       patchMetadata,
     },
     applyRuntime: (runtime) => {
       root = runtime.root
+      catalogError = runtime.error
       useLayerVisibilityStore.getState().hydrateCatalogVisibility(runtime.missionId, runtime.root)
     },
   })
@@ -110,6 +112,8 @@ async function heldCatalog(options: {
   const saved = () => new Map(entries.map((entry) => [entry.nodeId, entry.isVisible]))
   return {
     controller, patchMetadata, readRoot: () => root, saved, releaseAll,
+    /** The catalog's own error, as Layers shows it. */
+    catalogError: () => catalogError,
     /** A device joins; the catalog is rebuilt as the runtime does on the next tracking poll. */
     join: async (id: string) => { devices.push(device(id)); await refresh() },
     /** A GPX track arrives from a watched folder. */
@@ -120,7 +124,11 @@ async function heldCatalog(options: {
       gpx.push(gpxTrack(id))
       const refreshing = refresh()
       holdReads = false
-      return { refreshing, releaseRead: () => { heldReads.shift()?.() } }
+      return {
+        refreshing,
+        releaseRead: () => { heldReads.shift()?.resolve() },
+        failRead: () => { heldReads.shift()?.reject(new Error('database is locked')) },
+      }
     },
   }
 }
@@ -363,6 +371,79 @@ describe('one show or hide is one atomic save [DON-406]', () => {
     expect(catalog.patchMetadata).toHaveBeenCalledTimes(1)
     expect(catalog.saved().get(getGpxImportLayerNodeId('present'))).toBe(false)
     expect(useLayerVisibilityStore.getState().hiddenGpxImportIds).toEqual(['present'])
+  })
+
+  it('refuses a reveal when the catalog could not be read: nothing is saved, the note says so, and the catalog error stays [DON-406 r5]', async () => {
+    // Codex review round 5: the refresh carrying an imported track failed, and
+    // the reveal went ahead from the older tree, drew that track too, and
+    // cleared the catalog's error.
+    const catalog = await heldCatalog({ gpx: ['old'], initial: [
+      [GPX_TRACKS_GROUP_NODE_ID, false], [getGpxImportLayerNodeId('old'), false], [getGpxImportFeatureNodeId('old'), false],
+    ] })
+    const arrival = catalog.importTrackHeld('present')
+    const reveal = change(catalog, getGpxImportFeatureNodeId('old'), true).then(() => 'saved', (error: unknown) => error instanceof Error ? error.message : 'failed')
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    arrival.failRead()
+    await arrival.refreshing.catch(() => undefined)
+    await catalog.releaseAll()
+
+    expect(await reveal).toMatch(/layer list could not be read: database is locked/u)
+    expect(catalog.patchMetadata).not.toHaveBeenCalled()
+    expect(catalog.saved().get(GPX_TRACKS_GROUP_NODE_ID)).toBe(false)
+    expect(useLayerVisibilityStore.getState().groupVisibility.gpxTracks).toBe(false)
+    expect(currentVisibilitySaveError('mission-1')).toMatch(/could not be saved.*layer list could not be read.*Nothing was changed/u)
+    expect(catalog.catalogError()).toBe('database is locked')
+
+    // Still refused on the next try while the catalog is unread, and still reported.
+    const again = change(catalog, getGpxImportFeatureNodeId('old'), true).then(() => 'saved', () => 'refused')
+    await catalog.releaseAll()
+    expect(await again).toBe('refused')
+    expect(catalog.catalogError()).toBe('database is locked')
+  })
+
+  it('a save that succeeds never clears a catalog read error [DON-406 r5]', async () => {
+    const catalog = await heldCatalog({ gpx: ['old'], initial: [[GPX_TRACKS_GROUP_NODE_ID, true]] })
+    const arrival = catalog.importTrackHeld('present')
+    arrival.failRead()
+    await arrival.refreshing.catch(() => undefined)
+    expect(catalog.catalogError()).toBe('database is locked')
+
+    const hide = change(catalog, GPX_TRACKS_GROUP_NODE_ID, false)
+    await catalog.releaseAll()
+    await hide
+
+    expect(catalog.saved().get(GPX_TRACKS_GROUP_NODE_ID)).toBe(false)
+    expect(catalog.catalogError()).toBe('database is locked')
+  })
+
+  it('a hide is sent at once, even while the catalog is refreshing, so it reaches the store before what the operator does next [DON-406 r5]', async () => {
+    // Codex review round 5: a held hide of Lines was overtaken by a new line's
+    // save, and the line ended up saved into a hidden layer. A hide needs no
+    // knowledge of the latest catalog, so it never waits behind a refresh.
+    const catalog = await heldCatalog({ drawings: ['a'], initial: [[SEARCH_AREAS, true]] })
+    const arrival = catalog.importTrackHeld('slow')
+    const hide = change(catalog, SEARCH_AREAS, false)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(catalog.patchMetadata).toHaveBeenCalledTimes(1)
+    arrival.releaseRead()
+    await arrival.refreshing
+    await catalog.releaseAll()
+    await hide
+    expect(catalog.saved().get(SEARCH_AREAS)).toBe(false)
+  })
+
+  it('takes layer rows committed with a new drawing, and ignores rows for a mission that is not open', async () => {
+    const catalog = await heldCatalog({ drawings: ['a'], initial: [[SEARCH_AREAS, false]] })
+    expect(useLayerVisibilityStore.getState().drawingTypeVisibility.search_area).toBe(false)
+
+    catalog.controller.applyCommittedEntries('mission-2', [savedRow(SEARCH_AREAS, true)])
+    expect(useLayerVisibilityStore.getState().drawingTypeVisibility.search_area).toBe(false)
+
+    catalog.controller.applyCommittedEntries('mission-1', [savedRow(SEARCH_AREAS, true), savedRow(area('a'), false)])
+    const state = useLayerVisibilityStore.getState()
+    expect(state.drawingTypeVisibility.search_area).toBe(true)
+    expect(state.hiddenDrawingIds).toEqual(['a'])
   })
 
   it('a save from a mission that has since closed never shows its failure in the next mission [DON-406 r2]', async () => {
