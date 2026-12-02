@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useMeasurementStore } from '../features/measurements/measurement-store'
 import { useDrawingStore } from '../features/drawings/drawing-store'
 import { MEASUREMENTS_LAYER_NODE_ID } from '../features/layers/layer-catalog-ids'
-import { cancelPendingToolReveal, revealLayerForTool } from '../features/layers/reveal-layer-for-tool'
+import { startToolLayerReveal } from '../features/layers/tool-layer-reveal'
 import { useMissionStore } from '../features/mission/mission-store'
 
 type MeasurementPanelProps = {
@@ -83,7 +83,6 @@ export function MeasurementPanel({
                 return
               }
 
-              cancelPendingToolReveal()
               if (mode === 'armed') {
                 controller.cancelMeasurement()
                 return
@@ -93,10 +92,9 @@ export function MeasurementPanel({
                 drawingController.cancelActiveTool()
               }
 
-              // Arm only once Measurements is saved shown [DON-406].
-              void revealLayerForTool(MEASUREMENTS_LAYER_NODE_ID).then((shown) => {
-                if (shown) controller.armMeasurement()
-              })
+              // Measure saves nothing: arm at once and show Measurements in the background [DON-406].
+              controller.armMeasurement()
+              startToolLayerReveal(MEASUREMENTS_LAYER_NODE_ID)
             }}
             type="button"
           >

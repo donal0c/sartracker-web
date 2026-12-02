@@ -5,7 +5,7 @@ import { MeasurementPanel } from './measurement-panel'
 import { useDrawingStore } from '../features/drawings/drawing-store'
 import { LPB_CATEGORIES } from '../features/drawings/lpb-data'
 import { getDrawingLayerNodeId, MEASUREMENTS_LAYER_NODE_ID } from '../features/layers/layer-catalog-ids'
-import { cancelPendingToolReveal, revealLayerForTool } from '../features/layers/reveal-layer-for-tool'
+import { startToolLayerReveal } from '../features/layers/tool-layer-reveal'
 import { selectVisibilitySaveError, useLayerVisibilitySaveStore } from '../features/layers/layer-visibility-save-store'
 import { useMeasurementStore } from '../features/measurements/measurement-store'
 import { useMissionStore } from '../features/mission/mission-store'
@@ -112,8 +112,6 @@ export function DrawingToolbar() {
                         return
                       }
 
-                      // Latest click wins: a tool still waiting for its layer is dropped [DON-406].
-                      cancelPendingToolReveal()
                       if (measurementController !== null && measurementMode === 'armed') {
                         measurementController.cancelMeasurement()
                       }
@@ -124,11 +122,10 @@ export function DrawingToolbar() {
                         return
                       }
 
-                      // Arm only once the layer is saved shown; if it cannot be, the
-                      // shared note says so and the tool stays off [DON-406].
-                      void revealLayerForTool(getDrawingLayerNodeId(option.value)).then((shown) => {
-                        if (shown) controller.setActiveTool(option.value)
-                      })
+                      // Armed at once, as before; its layer is saved shown in the
+                      // background, and a new drawing waits for that [DON-406].
+                      controller.setActiveTool(option.value)
+                      startToolLayerReveal(getDrawingLayerNodeId(option.value))
                     }}
                     type="button"
                   >
@@ -149,7 +146,6 @@ export function DrawingToolbar() {
                     return
                   }
 
-                  cancelPendingToolReveal()
                   setActivePanel('measurements')
                   if (measurementMode === 'armed') {
                     measurementController.cancelMeasurement()
@@ -157,9 +153,8 @@ export function DrawingToolbar() {
                   }
 
                   controller.cancelActiveTool()
-                  void revealLayerForTool(MEASUREMENTS_LAYER_NODE_ID).then((shown) => {
-                    if (shown) measurementController.armMeasurement()
-                  })
+                  measurementController.armMeasurement()
+                  startToolLayerReveal(MEASUREMENTS_LAYER_NODE_ID)
                 }}
                 type="button"
               >
@@ -178,7 +173,6 @@ export function DrawingToolbar() {
                     return
                   }
 
-                  cancelPendingToolReveal()
                   if (measurementController !== null && measurementMode === 'armed') {
                     measurementController.cancelMeasurement()
                   }

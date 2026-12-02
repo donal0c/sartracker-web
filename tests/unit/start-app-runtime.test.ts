@@ -775,6 +775,8 @@ describe('app runtime startup', () => {
     expect(startDrawingRuntime).toHaveBeenCalledWith({
       drawingStore: store,
       applyRuntime: expect.any(Function),
+      // New drawings wait for their layer to be shown [DON-406].
+      ensureLayerShown: expect.any(Function),
     })
     expect(startTrackingRuntime).toHaveBeenCalledTimes(1)
     expect(startTrackingRuntime).toHaveBeenCalledWith(

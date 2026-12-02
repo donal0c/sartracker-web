@@ -6,6 +6,8 @@ import {
   applyDrawingRuntime,
 } from '../drawings/drawing-store'
 import { startDrawingRuntime } from '../drawings/start-drawing-runtime'
+import { getDrawingLayerNodeId } from '../layers/layer-catalog-ids'
+import { ensureToolLayerShown } from '../layers/tool-layer-reveal'
 import { applyGpxController, applyGpxRuntime } from '../gpx/gpx-store'
 import {
   startGpxRuntime,
@@ -253,6 +255,8 @@ export async function startCoreFeatureRuntimes(
   const drawingRuntimeController = await startDrawing({
     drawingStore: options.missionStore,
     applyRuntime: applyDrawingRuntime,
+    // A new drawing is saved only once its layer is saved as shown [DON-406].
+    ensureLayerShown: (type) => ensureToolLayerShown(getDrawingLayerNodeId(type)),
   })
   applyDrawingController(drawingRuntimeController)
   cleanups.push(() => undefined)

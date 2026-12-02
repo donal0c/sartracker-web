@@ -39,6 +39,12 @@ type DrawingStoreBoundary = Pick<
 type StartDrawingRuntimeDependencies = {
   readonly drawingStore: DrawingStoreBoundary
   readonly applyRuntime: (runtime: DrawingRuntimeState) => void
+  /**
+   * Resolves null once the layer for this drawing type is saved as shown, or
+   * the reason it could not be. A new drawing is saved only after this, so it
+   * never lands in a hidden layer [DON-406].
+   */
+  readonly ensureLayerShown?: (type: Drawing['type']) => Promise<string | null>
 }
 
 export type DrawingRuntimeController = {
@@ -131,6 +137,25 @@ export async function startDrawingRuntime(
 
       beginDrawingSave(state)
       publishRuntime()
+
+      if (state.dialog.mode === 'create' && dependencies.ensureLayerShown !== undefined) {
+        const dialog = state.dialog
+        const missionId = state.activeMissionId
+        const refusal = await dependencies.ensureLayerShown(dialog.draft.type)
+        // The operator closed the dialog or the mission changed meanwhile: nothing to save.
+        if (state.dialog !== dialog || state.activeMissionId !== missionId) return null
+        if (refusal !== null) {
+          // Kept, not discarded: the drawn shape and details stay in the dialog
+          // so nothing typed during an incident is lost. The tool is cancelled so
+          // map clicks stop adding points, and nothing is saved until the layer
+          // can be shown.
+          state.activeTool = 'select'
+          state.sketch = null
+          applyDrawingSaveFailure(state, `Not saved: ${refusal}. Your drawing and details are kept; press Save again to try once more, or Cancel.`)
+          publishRuntime()
+          return null
+        }
+      }
 
       try {
         const drawing = await dependencies.drawingStore.upsertDrawing(

@@ -98,6 +98,63 @@ describe('startDrawingRuntime', () => {
     )
   })
 
+  it('saves a new drawing only once its layer is shown; if it cannot be, nothing is saved and the details are kept [DON-406 r4]', async () => {
+    const upsertDrawing = vi.fn().mockResolvedValue({ ...createDrawing(), type: 'line', name: 'Track line' })
+    let answer: (refusal: string | null) => void = () => undefined
+    const ensureLayerShown = vi.fn(() => new Promise<string | null>((resolve) => { answer = resolve }))
+    const applyRuntime = vi.fn()
+    const runtime = await startDrawingRuntime({
+      drawingStore: { listDrawings: vi.fn().mockResolvedValue([]), upsertDrawing, deleteDrawing: vi.fn() },
+      applyRuntime,
+      ensureLayerShown,
+    })
+    await runtime.refreshMission('mission-1')
+    runtime.setActiveTool('line')
+    runtime.appendSketchPoint(-9.744, 51.999)
+    runtime.appendSketchPoint(-9.734, 52.009)
+    runtime.completeSketch()
+    runtime.updateDraft((draft) => ({ ...draft, name: 'Track line' }))
+
+    // Held: the drawing waits for its layer and is not saved yet.
+    const first = runtime.saveDialog()
+    await Promise.resolve()
+    expect(ensureLayerShown).toHaveBeenCalledWith('line')
+    expect(upsertDrawing).not.toHaveBeenCalled()
+
+    // The layer could not be shown: nothing saved, the tool is off, the details stay for another try.
+    answer('Lines could not be shown on the map (disk unavailable)')
+    expect(await first).toBeNull()
+    expect(upsertDrawing).not.toHaveBeenCalled()
+    const refused = applyRuntime.mock.lastCall?.[0]
+    expect(refused.activeTool).toBe('select')
+    expect(refused.saving).toBe(false)
+    expect(refused.dialog?.draft).toMatchObject({ type: 'line', name: 'Track line' })
+    expect(refused.error).toMatch(/not saved.*Lines could not be shown.*disk unavailable.*Save again/iu)
+
+    // Save again once the layer can be shown.
+    const second = runtime.saveDialog()
+    answer(null)
+    await second
+    expect(upsertDrawing).toHaveBeenCalledTimes(1)
+    expect(applyRuntime.mock.lastCall?.[0].dialog).toBeNull()
+  })
+
+  it('does not check the layer when an existing drawing is edited', async () => {
+    const drawing = { ...createDrawing(), type: 'line' as const, name: 'Track line', geometry_json: JSON.stringify({ type: 'LineString', coordinates: [[-9.744, 51.999], [-9.734, 52.009]] }) }
+    const upsertDrawing = vi.fn().mockResolvedValue(drawing)
+    const ensureLayerShown = vi.fn().mockResolvedValue('should not be asked')
+    const runtime = await startDrawingRuntime({
+      drawingStore: { listDrawings: vi.fn().mockResolvedValue([drawing]), upsertDrawing, deleteDrawing: vi.fn() },
+      applyRuntime: vi.fn(),
+      ensureLayerShown,
+    })
+    await runtime.refreshMission('mission-1')
+    runtime.beginEdit(drawing.id)
+    await runtime.saveDialog()
+    expect(ensureLayerShown).not.toHaveBeenCalled()
+    expect(upsertDrawing).toHaveBeenCalledTimes(1)
+  })
+
   it('surfaces blank drawing names without rejecting after the dialog handles the error', async () => {
     const applyRuntime = vi.fn()
     const upsertDrawing = vi.fn()
