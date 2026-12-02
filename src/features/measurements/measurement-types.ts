@@ -5,6 +5,8 @@ export type MeasurementMode = 'idle' | 'armed'
 export type Measurement = {
   readonly id: string
   readonly missionId: string
+  /** Stable number shown on the map label and in the list (#1, #2…); never reused until Clear all. */
+  readonly number: number
   readonly start: LonLat
   readonly end: LonLat
   readonly midpoint: LonLat
