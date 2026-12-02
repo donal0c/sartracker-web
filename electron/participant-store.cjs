@@ -1,5 +1,6 @@
 const { randomUUID } = require('node:crypto')
 const { normalizeLegacyRosterAttestation, readLegacyRosterAttestation } = require('../shared/legacy-roster-attestation.mjs')
+const { describeStaleStartSelection, normalizeStartSelectionBasis } = require('../shared/start-selection-basis.mjs')
 const {
   evaluateParticipantBackfill,
   parseStartingMemberDeviceIds,
@@ -12,8 +13,29 @@ function createParticipantStore(options) {
   const readNow = options.now ?? (() => new Date().toISOString())
   const faultInjection = options.faultInjection ?? {}
   const recordCoverageChange = options.recordCoverageChange ?? (() => undefined)
+  // What the Start screen's ticks currently stand on, as last reported by
+  // the participant runtime: the tracking connection and the version of the
+  // resolved selection. Held in memory only; Start is refused until it has
+  // been reported in this run [DON-402].
+  let currentStartSelectionBasis = null
 
   return {
+    /** Records what the Start screen's ticks currently stand on [DON-402]. */
+    noteStartSelectionBasis(basis) {
+      currentStartSelectionBasis = normalizeStartSelectionBasis(basis)
+    },
+
+    /**
+     * The one check Start enrolment depends on: the selection captured at the
+     * click is written only if the connection and the selection it was
+     * resolved from are still the current ones. Otherwise Start is refused as
+     * a whole, in words the coordinator can act on [DON-402].
+     */
+    assertStartSelectionCurrent(basis) {
+      const refusal = describeStaleStartSelection(currentStartSelectionBasis, normalizeStartSelectionBasis(basis))
+      if (refusal !== null) throw new Error(refusal)
+    },
+
     selectMissionParticipants(input) {
       const mission = requireMutableMission(db, input?.mission_id)
       const groups = normalizeArray(input?.groups, 'Participant groups')

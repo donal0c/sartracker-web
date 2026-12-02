@@ -2254,7 +2254,28 @@ function createElectronMissionStore(options) {
     },
     createMission: async (input) => {
       await preemptArchiveCorrectionForOperationalStart()
-      const mission = createMission(db, input)
+      const { initial_participants: selection, ...missionInput } = input ?? {}
+      // Start with participants is one synchronous transaction after every
+      // await: the mission exists only together with exactly the selection
+      // captured at the click, and only if that selection is still current.
+      // A refusal leaves no mission behind [DON-402].
+      const mission = selection === undefined
+        ? createMission(db, missionInput)
+        : db.transaction(() => {
+          participantStore.assertStartSelectionCurrent(selection?.basis)
+          const created = createMission(db, missionInput)
+          participantStore.selectMissionParticipants({
+            mission_id: created.id,
+            groups: selection.groups,
+            devices: selection.devices,
+            selected_by: selection.selected_by,
+          })
+          return created
+        })()
+      if (selection !== undefined) {
+        const changeSeq = readCoverageChangeSequence(mission.id)
+        if (changeSeq > 0) onCoverageChanged(mission.id, changeSeq)
+      }
       await safeStorageDiagnostic(() =>
         storageDiagnostics?.startMission({ startedAt: mission.start_time }),
       )
@@ -2311,6 +2332,7 @@ function createElectronMissionStore(options) {
     ),
     listParticipantBackfillCheckpoints: async (missionId) =>
       participantStore.listParticipantBackfillCheckpoints(missionId),
+    noteStartSelectionBasis: async (basis) => participantStore.noteStartSelectionBasis(basis),
     readStartEnrolmentGap: async (missionId) => participantStore.readStartEnrolmentGap(missionId),
     acknowledgeStartEnrolmentGap: async (input) => participantStore.acknowledgeStartEnrolmentGap(input),
     readOutingFixSummary: async (input, requestId) => {

@@ -1,3 +1,4 @@
+import type { StartSelectionBasis } from '../../../shared/start-selection-basis.mjs'
 import { invoke } from '@tauri-apps/api/core'
 import type { LegacyRosterAttestationInput } from '../../../shared/legacy-roster-attestation.mjs'
 import type {
@@ -926,6 +927,19 @@ export type CreateMissionInput = {
   readonly name: string
   readonly start_time?: string
   readonly notes?: string | null
+  /**
+   * Who to add as the mission is created, in the same transaction. The store
+   * refuses the whole Start, leaving no mission, unless the selection's basis
+   * is still the current one [DON-402].
+   */
+  readonly initial_participants?: InitialMissionParticipants
+}
+
+export type { StartSelectionBasis }
+
+/** The selection captured at the Start click, with the radios each group had then [DON-402]. */
+export type InitialMissionParticipants = Pick<SelectMissionParticipantsInput, 'groups' | 'devices' | 'selected_by'> & {
+  readonly basis: StartSelectionBasis
 }
 
 export type UpsertDeviceInput = {
@@ -1118,6 +1132,8 @@ export type MissionStore = {
     requestId?: string,
   ) => Promise<OutingFixSummary>
   readonly cancelOutingFixSummary?: (requestId: string) => Promise<boolean>
+  /** Reports what the Start screen's ticks currently stand on, for the Start check [DON-402]. */
+  readonly noteStartSelectionBasis?: (basis: StartSelectionBasis) => Promise<void>
   readonly selectMissionParticipants?: (
     input: SelectMissionParticipantsInput,
   ) => Promise<readonly MissionParticipant[]>
