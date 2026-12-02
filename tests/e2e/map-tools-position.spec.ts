@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
 import { openMissionPanel, openMissionReview } from './helpers/workspace-panels'
+import { compareMapToolsPlace, readMapToolsPlace } from '../../scripts/team-smoke/lib/map-tools-place.mjs'
 
 /**
  * DON-381 (13.8 team report): Map Tools dropped into the middle of the map
@@ -183,8 +184,95 @@ test.describe('Map Tools opens and closes the same way as Maps [DON-381]', () =>
     await startMission(page)
     await expectOpensAndClosesInPlace(page, 'Maps')
     await expectOpensAndClosesInPlace(page, 'Map Tools')
+    // One menu at a time: opening either closes the other.
     await page.getByTestId('basemap-menu-toggle').click()
     await mapToolsToggle(page).click()
-    await page.screenshot({ path: test.info().outputPath('both-menus-open.png') })
+    await expect(page.getByTestId('basemap-menu-toggle')).toHaveAttribute('aria-expanded', 'false')
+    await expect(mapToolsToggle(page)).toHaveAttribute('aria-expanded', 'true')
+    await page.getByTestId('basemap-menu-toggle').click()
+    await expect(mapToolsToggle(page)).toHaveAttribute('aria-expanded', 'false')
+    await expect(page.getByTestId('basemap-menu-toggle')).toHaveAttribute('aria-expanded', 'true')
+    await page.screenshot({ path: test.info().outputPath('maps-open.png') })
+  })
+})
+
+/** Hit-tests the middle of an element: 'uncovered' when nothing else is drawn over it. */
+async function uncovered(page: Page, testId: string): Promise<string> {
+  return page.getByTestId(testId).evaluate((element) => {
+    const box = element.getBoundingClientRect()
+    const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+    return hit !== null && element.contains(hit) ? 'uncovered' : `covered by ${hit?.closest('[data-testid]')?.getAttribute('data-testid') ?? hit?.tagName ?? 'nothing'}`
+  })
+}
+
+test.describe('Map Tools on the narrow map beside docked Review, with the warnings showing [DON-381]', () => {
+  test.use({ viewport: { width: 1180, height: 768 } })
+
+  test.beforeEach(async ({ page }) => {
+    await startMission(page)
+    await openMissionReview(page)
+    await expect(page.getByTestId('mission-review-docked-readonly-note')).toBeVisible()
+    await raiseTrackingWarnings(page)
+  })
+
+  test('brings the Marker at GR and Measure panes into view, focused, with no sideways scrolling', async ({ page }) => {
+    await mapToolsToggle(page).click()
+    const body = page.locator('.sar-map-tools-body')
+
+    await page.getByTestId('drawing-tool-marker_at_grid').click()
+    // The form drops below the tool list here; focus moves to its first field.
+    await expect(page.getByTestId('marker-at-grid-type-input')).toBeFocused()
+    await expect(page.getByTestId('marker-at-grid-type-input')).toBeInViewport()
+    await expect.poll(() => body.evaluate((element) => element.scrollWidth - element.clientWidth), { message: 'sideways scrolling' }).toBeLessThanOrEqual(1)
+    await expect.poll(() => page.getByTestId('marker-at-grid-panel').evaluate((panel) => {
+      const pane = panel.getBoundingClientRect()
+      const box = panel.closest('.sar-map-tools-body')?.getBoundingClientRect()
+      return box !== undefined && pane.left >= box.left - 1 && pane.right <= box.right + 1 ? 'fits' : `pane ${Math.round(pane.left)}-${Math.round(pane.right)} outside ${Math.round(box?.left ?? 0)}-${Math.round(box?.right ?? 0)}`
+    })).toBe('fits')
+    await page.getByTestId('marker-at-grid-type-input').selectOption('hazard')
+    await page.getByTestId('marker-at-grid-reference-input').fill('V 80 84')
+    await page.getByTestId('marker-at-grid-create-btn').scrollIntoViewIfNeeded()
+    await expect.poll(() => uncovered(page, 'marker-at-grid-create-btn')).toBe('uncovered')
+    await page.getByTestId('marker-at-grid-create-btn').click()
+    await expect(page.getByTestId('marker-dialog')).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(page.getByTestId('marker-dialog')).toBeHidden()
+
+    await page.getByTestId('drawing-tool-measure').click()
+    await expect(page.getByTestId('measurement-list')).toBeInViewport()
+    await expect.poll(() => page.evaluate(() => document.activeElement?.querySelector('[data-testid="measurement-list"]') !== null)).toBe(true)
+    await expect.poll(() => body.evaluate((element) => element.scrollWidth - element.clientWidth), { message: 'sideways scrolling' }).toBeLessThanOrEqual(1)
+    await page.screenshot({ path: test.info().outputPath('narrow-measure.png') })
+  })
+
+  test('opening Maps closes Map Tools, and Maps closes from its own toggle to give Map Tools back', async ({ page }) => {
+    await mapToolsToggle(page).click()
+    await page.getByTestId('drawing-tool-measure').click()
+    await page.getByTestId('basemap-menu-toggle').click()
+    await expect(page.getByTestId('basemap-menu-toggle')).toHaveAttribute('aria-expanded', 'true')
+    await expect(mapToolsToggle(page)).toHaveAttribute('aria-expanded', 'false')
+    await expect(page.locator('.sar-map-tools-body')).toHaveCount(0)
+    await page.screenshot({ path: test.info().outputPath('narrow-maps-open.png') })
+    await page.getByTestId('basemap-menu-toggle').click()
+    await expect(page.getByTestId('basemap-menu-toggle')).toHaveAttribute('aria-expanded', 'false')
+    await expect.poll(() => uncovered(page, 'drawing-toolbar-expand')).toBe('uncovered')
+    await mapToolsToggle(page).click()
+    await expect(mapToolsToggle(page)).toHaveAttribute('aria-expanded', 'true')
+    await expect(page.getByTestId('basemap-menu-toggle')).toHaveAttribute('aria-expanded', 'false')
+  })
+})
+
+test.describe('team-smoke Map Tools reader on the real map [DON-381]', () => {
+  test('reads the place before the warnings and passes with them showing', async ({ page }) => {
+    await startMission(page)
+    const before = await readMapToolsPlace(page)
+    expect(before.warnings).toEqual([])
+    await raiseTrackingWarnings(page)
+    const during = await readMapToolsPlace(page)
+    expect(during.warnings.length).toBeGreaterThan(0)
+    expect(compareMapToolsPlace(before, during, 'closed')).toEqual({ findings: [], notTested: null })
+    await mapToolsToggle(page).click()
+    await page.getByTestId('drawing-tool-measure').click()
+    expect(compareMapToolsPlace(before, await readMapToolsPlace(page), 'open')).toEqual({ findings: [], notTested: null })
   })
 })

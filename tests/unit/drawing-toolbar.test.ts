@@ -7,6 +7,8 @@ import { buildLayerCatalogTree } from '../../src/features/layers/layer-catalog-b
 import { MAP_TOOLS_GROUP_NODE_ID, MEASUREMENTS_LAYER_NODE_ID, getDrawingLayerNodeId } from '../../src/features/layers/layer-catalog-ids'
 import { useLayerCatalogStore } from '../../src/features/layers/layer-catalog-store'
 import { useLayerVisibilityStore } from '../../src/features/layers/layer-visibility-store'
+import { useMapMenuStore } from '../../src/features/map/map-menu-store'
+import { useMarkerStore } from '../../src/features/markers/marker-store'
 import { useMeasurementStore } from '../../src/features/measurements/measurement-store'
 import { useMissionStore } from '../../src/features/mission/mission-store'
 
@@ -46,6 +48,8 @@ describe('DrawingToolbar', () => {
     useLayerVisibilityStore.setState(useLayerVisibilityStore.getInitialState())
     useMeasurementStore.setState(useMeasurementStore.getInitialState())
     useMissionStore.setState(useMissionStore.getInitialState())
+    useMapMenuStore.setState(useMapMenuStore.getInitialState())
+    useMarkerStore.setState(useMarkerStore.getInitialState())
   })
 
   it('tells the operator how to finish an armed Search Area [DON-300]', async () => {
@@ -105,6 +109,35 @@ describe('DrawingToolbar', () => {
     expect(document.querySelector('[data-testid="drawing-toolbar-expand"]')).toBe(toggle)
     expect(toggle?.getAttribute('aria-expanded')).toBe('false')
     expect(document.querySelector('.sar-map-tools-body')).toBeNull()
+  })
+
+  it('keeps one map menu open at a time: opening Maps closes Map Tools and back [DON-381]', async () => {
+    const { DrawingToolbar } = await import('../../src/components/drawing-toolbar')
+    const { BasemapSwitcher } = await import('../../src/components/basemap-switcher')
+    render(React.createElement(React.Fragment, null,
+      React.createElement(BasemapSwitcher, { activeBasemapId: 'opentopomap', onBasemapChange: vi.fn() }),
+      React.createElement(DrawingToolbar)))
+    const mapsToggle = () => document.querySelector('[data-testid="basemap-menu-toggle"]')?.getAttribute('aria-expanded')
+    const toolsToggle = () => document.querySelector('[data-testid="drawing-toolbar"] > button[aria-expanded]')?.getAttribute('aria-expanded')
+
+    click('[data-testid="drawing-toolbar-expand"]')
+    expect([mapsToggle(), toolsToggle()]).toEqual(['false', 'true'])
+    click('[data-testid="basemap-menu-toggle"]')
+    expect([mapsToggle(), toolsToggle()]).toEqual(['true', 'false'])
+    click('[data-testid="drawing-toolbar-expand"]')
+    expect([mapsToggle(), toolsToggle()]).toEqual(['false', 'true'])
+  })
+
+  it('moves focus to the Marker at GR form when it opens, and to the Measure pane, which has no field [DON-381]', async () => {
+    const { DrawingToolbar } = await import('../../src/components/drawing-toolbar')
+    useMeasurementStore.setState({ controller: { armMeasurement: vi.fn(), cancelMeasurement: vi.fn() } as never })
+    useMarkerStore.setState({ controller: {} as never })
+    render(React.createElement(DrawingToolbar))
+    click('[data-testid="drawing-toolbar-expand"]')
+    click('[data-testid="drawing-tool-marker_at_grid"]')
+    expect(document.activeElement?.getAttribute('data-testid')).toBe('marker-at-grid-type-input')
+    click('[data-testid="drawing-tool-measure"]')
+    expect(document.activeElement?.querySelector('[data-testid="measurement-list"]')).not.toBeNull()
   })
 
   it('shows drawing input failures even when no dialog is open', async () => {

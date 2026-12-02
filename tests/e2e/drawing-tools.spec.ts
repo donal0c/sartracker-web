@@ -136,6 +136,8 @@ test.describe('M8 drawing workflows', () => {
     await page.getByTestId('drawing-tool-line').click({ force: true })
     await page.keyboard.press('Escape')
     await expect(page.getByTestId('drawing-toolbar-active-mode')).toHaveCount(0)
+    // Escape disarmed the tool and left Map Tools open (DON-381).
+    await expect(page.getByTestId('drawing-toolbar-collapse')).toHaveAttribute('aria-expanded', 'true')
 
     const drawings = await readMissionDrawings(page)
     expect(drawings.some((drawing) => drawing.name === 'Sector North' && drawing.type === 'search_sector')).toBe(true)
