@@ -250,3 +250,63 @@ describe('People visibility writes [DON-341]', () => {
     expect(useLayerVisibilityStore.getState().hiddenDeviceIds).toEqual(['1'])
   })
 })
+
+describe('Search Areas: all off, then one area on [DON-406]', () => {
+  const SEARCH_AREAS = 'layer:drawings:search-area'
+  const area = (id: string) => `feature:drawing:${id}`
+  const drawing = (id: string) => ({
+    id, mission_id: 'mission-1', type: 'search_area', name: `Sector ${id}`, description: null, color: null,
+    geometry_json: '{"type":"Polygon","coordinates":[]}', display_order: 1, created_at: '2026-04-10T10:00:00.000Z',
+    updated_at: '2026-04-10T10:00:00.000Z',
+  })
+  const savedCatalog = (initial: ReadonlyArray<readonly [string, boolean]>) => {
+    const saved = new Map<string, boolean>(initial)
+    const build = () => buildLayerCatalogTree({
+      missionId: 'mission-1', devices: [], markers: [], drawings: ['a', 'b', 'c'].map(drawing), helicopters: [],
+      gpxImports: [], measurements: [],
+      metadataEntries: [...saved].map(([nodeId, isVisible]) => ({
+        missionId: 'mission-1', nodeId, parentNodeId: nodeId === SEARCH_AREAS ? 'group:map-tools' : SEARCH_AREAS,
+        nodeKind: nodeId === SEARCH_AREAS ? 'layer' : 'feature', alias: null, isFavorite: false, isVisible,
+        displayOrder: 10, metadataJson: null, updatedAt: '2026-04-10T10:00:00.000Z',
+      })),
+      coverage: { devices: [], periods: [] },
+    } as never)
+    let root = build()
+    const calls: Array<[readonly string[], boolean]> = []
+    const setNodeVisibilities = vi.fn(async (ids: readonly string[], visible: boolean) => {
+      calls.push([ids, visible])
+      for (const id of ids) saved.set(id, visible)
+      root = build()
+    })
+    return { controller: { setNodeVisibilities } as never, readRoot: () => root, saved, calls }
+  }
+
+  afterEach(() => {
+    useLayerVisibilityStore.getState().setDrawingTypeVisibility('search_area', true)
+    useLayerVisibilityStore.setState({ hiddenDrawingIds: [] })
+  })
+
+  it('shows only that area, now and when the mission is reopened, and never shows the others on the way', async () => {
+    const catalog = savedCatalog([[SEARCH_AREAS, false], [area('a'), false], [area('b'), false], [area('c'), false]])
+    useLayerVisibilityStore.getState().hydrateCatalogVisibility('mission-1', catalog.readRoot())
+
+    await queueLayerSubtreeVisibility({
+      readMissionId: () => 'mission-1', readRoot: catalog.readRoot, controller: catalog.controller,
+      nodeId: area('b'), visible: true, revealAncestors: true,
+    })
+
+    expect(Object.fromEntries(catalog.saved)).toEqual({
+      [SEARCH_AREAS]: true, [area('a')]: false, [area('b')]: true, [area('c')]: false,
+    })
+    // The others are saved hidden before the Search Areas layer is switched on.
+    const layerOn = catalog.calls.findIndex(([ids, visible]) => visible && ids.includes(SEARCH_AREAS))
+    const othersOff = catalog.calls.findIndex(([ids, visible]) => !visible && ids.includes(area('a')) && ids.includes(area('c')))
+    expect(othersOff).toBeGreaterThanOrEqual(0)
+    expect(othersOff).toBeLessThan(layerOn)
+
+    useLayerVisibilityStore.getState().hydrateCatalogVisibility('mission-1', catalog.readRoot())
+    const state = useLayerVisibilityStore.getState()
+    expect(state.drawingTypeVisibility.search_area).toBe(true)
+    expect([...state.hiddenDrawingIds].sort()).toEqual(['a', 'c'])
+  })
+})

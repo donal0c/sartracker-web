@@ -22,10 +22,17 @@ export type LayerInspectionRow = {
   readonly value: string
 }
 
-/** Describes whether a tracking category contains explicit visibility exceptions. */
+/** The tick for a tree row: mixed when a layer shows some of its items but not all. */
 export function getLayerVisibilityCheckboxState(node: LayerCatalogNode): { checked: boolean; mixed: boolean } {
   if (node.kind === 'layer' && (node.id === TRACKING_DEVICES_LAYER_NODE_ID
     || node.id === TRACKING_BREADCRUMBS_LAYER_NODE_ID) && node.children.length > 0) {
+    const visibleCount = node.children.filter((child) => child.isVisible).length
+    return { checked: visibleCount === node.children.length, mixed: visibleCount > 0 && visibleCount < node.children.length }
+  }
+  // Other layers draw their items only while the layer itself is on, so a hidden
+  // layer is unticked. When it is on, it reads like Everyone in People: ticked
+  // when every item shows, mixed when only some do [DON-406].
+  if (node.kind === 'layer' && node.isVisible && node.children.length > 0) {
     const visibleCount = node.children.filter((child) => child.isVisible).length
     return { checked: visibleCount === node.children.length, mixed: visibleCount > 0 && visibleCount < node.children.length }
   }

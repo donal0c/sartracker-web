@@ -18,9 +18,10 @@ import {
   toLayerTreeTestId,
 } from '../features/layers/layer-panel-model'
 import { useLayerTreeUiStore } from '../features/layers/layer-tree-ui-store'
-import { setLayerSubtreeVisibility } from '../features/layers/layer-subtree-visibility'
+import { queueLayerSubtreeVisibility, StaleLayerVisibilityChangeError } from '../features/layers/layer-subtree-visibility'
 import { useDrawingStore } from '../features/drawings/drawing-store'
 import { useMeasurementStore } from '../features/measurements/measurement-store'
+import { useMissionStore } from '../features/mission/mission-store'
 import { useTrackingStore } from '../features/tracking/tracking-store'
 import { COVERAGE_GROUP_NODE_ID, isCoverageNodeId, TRACKING_GROUP_NODE_ID } from '../features/layers/layer-catalog-ids'
 
@@ -46,6 +47,29 @@ export function LayerFilterPanel({ onCollapseWorkspace, collapseDisabledReason =
   const setShowHidden = useLayerTreeUiStore((state) => state.setShowHidden)
   const trackingSnapshot = useTrackingStore((state) => state.snapshot)
   const measurements = useMeasurementStore((state) => state.measurements)
+  const [visibilityError, setVisibilityError] = useState<string | null>(null)
+
+  /**
+   * Shows or hides a tree node the same way People does: one change at a time,
+   * and switching an item on also switches on the hidden layer above it, so
+   * after all areas off one area can be shown on its own [DON-406]. A failed
+   * save puts the ticks back to what was saved and says so.
+   */
+  const setNodeVisible = (nodeId: string, visible: boolean) => {
+    queueLayerSubtreeVisibility({
+      readMissionId: () => useMissionStore.getState().currentMission?.id ?? null,
+      readRoot: () => useLayerCatalogStore.getState().root,
+      controller: catalogController,
+      nodeId,
+      visible,
+      revealAncestors: true,
+    }).then(() => setVisibilityError(null), (error: unknown) => {
+      // A change made in a mission that has since closed was not applied; nothing to fix here.
+      if (error instanceof StaleLayerVisibilityChangeError) return
+      const reason = error instanceof Error ? error.message : 'unknown error'
+      setVisibilityError(`What is shown on the map could not be saved (${reason}). The ticks show what was saved. Try again; if it keeps failing, open More, then Diagnostics.`)
+    })
+  }
 
   const filteredRoot = useMemo(() => {
     const searched = filterCatalogTree(root, searchQuery)
@@ -149,6 +173,12 @@ export function LayerFilterPanel({ onCollapseWorkspace, collapseDisabledReason =
             </button>
           </div>}
 
+          {visibilityError === null ? null : (
+            <p className="sar-inline-alert p-2 text-[13px] text-amber-100" data-testid="layer-visibility-error" role="alert">
+              {visibilityError}
+            </p>
+          )}
+
           {catalogError ? (
             <EmptyState message={catalogError} testId="layer-tree-error" />
           ) : null}
@@ -183,6 +213,7 @@ export function LayerFilterPanel({ onCollapseWorkspace, collapseDisabledReason =
                       key={node.id}
                       measurementCount={measurements.length}
                       onSelect={catalogController?.selectNode ?? (() => undefined)}
+                      onSetVisible={setNodeVisible}
                       simplified={simplified}
                       root={root}
                       selectedNodeId={selectedNodeId}
@@ -222,6 +253,7 @@ function TreeNodeRow(props: {
   readonly depth: number
   readonly toggleNodeExpanded: (nodeId: string) => void
   readonly onSelect: (nodeId: string | null) => void
+  readonly onSetVisible: (nodeId: string, visible: boolean) => void
   readonly trackingBreadcrumbCount: number
   readonly measurementCount: number
   readonly simplified?: boolean
@@ -267,14 +299,7 @@ function TreeNodeRow(props: {
             ref={(input) => { if (input !== null) input.indeterminate = visibilityCheckbox.mixed }}
             className="h-5 w-5 flex-shrink-0 rounded border-stone-600 bg-stone-950 text-amber-500 focus:ring-amber-500/30"
             data-testid={`layer-visibility-${toLayerTreeTestId(props.node.id)}`}
-            onChange={(event) =>
-              void setLayerSubtreeVisibility({
-                root: props.root,
-                controller: props.controller,
-                nodeId: props.node.id,
-                visible: event.target.checked,
-              })
-            }
+            onChange={(event) => props.onSetVisible(props.node.id, event.target.checked)}
             type="checkbox"
           />
         ) : null}
@@ -307,6 +332,7 @@ function TreeNodeRow(props: {
               measurementCount={props.measurementCount}
               node={child}
               onSelect={props.onSelect}
+              onSetVisible={props.onSetVisible}
               root={props.root}
               selectedNodeId={props.selectedNodeId}
               toggleNodeExpanded={props.toggleNodeExpanded}

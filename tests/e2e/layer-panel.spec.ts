@@ -171,6 +171,46 @@ test.describe('M17 layer tree workflows', () => {
     await page.screenshot({ path: 'test-results/don187-layer-tree-after-refresh.png' })
   })
 
+  test('Search Areas off, then one area on, draws only that area; all on and off still work [DON-406]', async ({
+    page,
+  }) => {
+    // Team report, 13.8: all areas could be switched off, but no single area
+    // could then be switched back on by itself. People already works this way.
+    await seedExtraSearchAreas(page)
+    await expandAllLayers(page)
+    const allAreas = page.getByTestId('layer-visibility-layer-drawings-search-area')
+    const area = (id: string) => page.getByTestId(`layer-visibility-feature-drawing-${id}`)
+    await expect(area('drawing-2')).toBeVisible()
+    await centreMapOnSearchAreas(page)
+
+    await allAreas.click()
+    await expect(allAreas).not.toBeChecked()
+    for (const id of ['drawing-1', 'drawing-2', 'drawing-3']) await expect(area(id)).not.toBeChecked()
+    await expect.poll(() => readRenderedSearchAreaIds(page)).toEqual([])
+
+    await area('drawing-2').click()
+    await expect(area('drawing-2')).toBeChecked()
+    await expect(area('drawing-1')).not.toBeChecked()
+    await expect(area('drawing-3')).not.toBeChecked()
+    await expect.poll(() => readRenderedSearchAreaIds(page)).toEqual(['drawing-2'])
+    // Some areas shown, some hidden: the all-areas switch says so, as Everyone does.
+    await expect(allAreas).toHaveAttribute('aria-checked', 'mixed')
+    const filter = await page.evaluate(() => window.__SARTRACKER_MAP__?.getFilter('mission-drawings-fill') ?? null)
+    expect(JSON.stringify(filter)).toContain('search_area')
+    expect(JSON.stringify(filter)).toContain('drawing-1')
+    expect(JSON.stringify(filter)).toContain('drawing-3')
+    expect(JSON.stringify(filter)).not.toContain('drawing-2')
+    await page.screenshot({ path: 'tmp/don406-one-search-area-on.png' })
+
+    await allAreas.click()
+    await expect(allAreas).toBeChecked()
+    for (const id of ['drawing-1', 'drawing-2', 'drawing-3']) await expect(area(id)).toBeChecked()
+    await expect.poll(() => readRenderedSearchAreaIds(page)).toEqual(['drawing-1', 'drawing-2', 'drawing-3'])
+
+    await allAreas.click()
+    await expect.poll(() => readRenderedSearchAreaIds(page)).toEqual([])
+  })
+
   test('persists tree metadata and visibility across reload within the mission harness', async ({
     page,
   }) => {
@@ -204,6 +244,45 @@ async function waitForShell(page: import('@playwright/test').Page) {
   await title.waitFor({ state: 'visible', timeout: 10000 })
   await expect(title).toContainText('SAR Tracker')
   await page.waitForSelector('canvas', { timeout: 15000 })
+}
+
+/** Adds two more search areas beside Sector Alpha, so one can be shown on its own. */
+async function seedExtraSearchAreas(page: import('@playwright/test').Page) {
+  await page.evaluate(async () => {
+    const [{ getBrowserHarnessStore }, { applyDrawingRuntime, useDrawingStore }] = await Promise.all([
+      import('/src/features/browser-validation/browser-harness-store.ts'),
+      import('/src/features/drawings/drawing-store.ts'),
+    ])
+    const missionId = useDrawingStore.getState().activeMissionId
+    if (missionId === null) throw new Error('Mission id was unavailable.')
+    const harnessStore = getBrowserHarnessStore()
+    const square = (west: number) => JSON.stringify({
+      type: 'Polygon',
+      coordinates: [[[west, 52], [west + 0.008, 52], [west + 0.008, 52.008], [west, 52.008], [west, 52]]],
+    })
+    await harnessStore.upsertDrawing({ id: 'drawing-2', mission_id: missionId, type: 'search_area', name: 'Sector Bravo', display_order: 2, geometry_json: square(-9.68) })
+    await harnessStore.upsertDrawing({ id: 'drawing-3', mission_id: missionId, type: 'search_area', name: 'Sector Charlie', display_order: 3, geometry_json: square(-9.665) })
+    applyDrawingRuntime({ ...useDrawingStore.getState(), drawings: await harnessStore.listDrawings(missionId) })
+  })
+}
+
+async function centreMapOnSearchAreas(page: import('@playwright/test').Page) {
+  await page.evaluate(() => {
+    const map = window.__SARTRACKER_MAP__
+    if (map === undefined) throw new Error('Map instance is unavailable.')
+    map.jumpTo({ center: [-9.68, 52.005], zoom: 13 })
+  })
+}
+
+/** The search areas MapLibre actually drew, read from the rendered fill layer. */
+async function readRenderedSearchAreaIds(page: import('@playwright/test').Page): Promise<readonly string[]> {
+  return page.evaluate(() => {
+    const map = window.__SARTRACKER_MAP__
+    if (map === undefined) throw new Error('Map instance is unavailable.')
+    const ids = map.queryRenderedFeatures(undefined, { layers: ['mission-drawings-fill'] })
+      .map((feature) => String(feature.properties?.drawingId))
+    return [...new Set(ids)].sort()
+  })
 }
 
 async function seedLayerPanelData(page: import('@playwright/test').Page, retries = 1) {

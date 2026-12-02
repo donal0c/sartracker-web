@@ -26,6 +26,21 @@ describe('layer panel model', () => {
       children: layer.children.map((child) => ({ ...child, isVisible: false })),
     })).toEqual({ checked: false, mixed: false })
   })
+  it('shows Search Areas as mixed when some areas are shown and some hidden, as Everyone does [DON-406]', () => {
+    const layer = findCatalogNode(createRoot(), 'layer:drawings:search-area')!
+    if (layer.kind !== 'layer') throw new Error('Expected search area layer')
+    const area = layer.children[0]!
+    const areas = [area, { ...area, id: 'feature:drawing:drawing-2' }, { ...area, id: 'feature:drawing:drawing-3' }]
+    const withShown = (layerVisible: boolean, shown: readonly boolean[]) => getLayerVisibilityCheckboxState({
+      ...layer, isVisible: layerVisible, children: areas.map((child, index) => ({ ...child, isVisible: shown[index]! })),
+    })
+
+    expect(withShown(true, [false, true, false])).toEqual({ checked: false, mixed: true })
+    expect(withShown(true, [true, true, true])).toEqual({ checked: true, mixed: false })
+    expect(withShown(true, [false, false, false])).toEqual({ checked: false, mixed: false })
+    // A hidden layer draws none of its areas, whatever each area says.
+    expect(withShown(false, [true, true, true])).toEqual({ checked: false, mixed: false })
+  })
   it('builds operator inspection rows for tracking, measurement, and feature nodes', () => {
     const root = createRoot()
 
