@@ -54,7 +54,8 @@ export function DrawingToolbar() {
 
   // A pane that opens below the tool list on a narrow map is scrolled into view
   // inside Map Tools, and focus moves to its first field, or the pane itself
-  // when it has none (Measure), so it is never left out of sight (DON-381).
+  // when it has none (Measure), so it is never left out of sight. The same
+  // happens when Map Tools reopens with a pane still selected (DON-381).
   useEffect(() => {
     const body = bodyRef.current
     const pane = paneRef.current
@@ -65,7 +66,7 @@ export function DrawingToolbar() {
     }
     const field = pane.querySelector<HTMLElement>('input:enabled, select:enabled, textarea:enabled')
     ;(field ?? pane).focus({ preventScroll: true })
-  }, [activePanel])
+  }, [activePanel, expanded])
 
   // One chip in both states, like the Maps toggle: the active tool, or why the tools are off.
   const chipLabel = disabled ? 'Mission required' : activeDefinition?.label ?? null

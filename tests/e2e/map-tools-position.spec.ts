@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
 import { openMissionPanel, openMissionReview } from './helpers/workspace-panels'
-import { compareMapToolsPlace, readMapToolsPlace } from '../../scripts/team-smoke/lib/map-tools-place.mjs'
+import { clearMapForReading, compareMapToolsPlace, readMapToolsPlace } from '../../scripts/team-smoke/lib/map-tools-place.mjs'
 
 /**
  * DON-381 (13.8 team report): Map Tools dropped into the middle of the map
@@ -245,6 +245,26 @@ test.describe('Map Tools on the narrow map beside docked Review, with the warnin
     await page.screenshot({ path: test.info().outputPath('narrow-measure.png') })
   })
 
+  test('brings the selected form back into view, focused, when Map Tools reopens (Codex round 2)', async ({ page }) => {
+    await mapToolsToggle(page).click()
+    await page.getByTestId('drawing-tool-marker_at_grid').click()
+    await expect(page.getByTestId('marker-at-grid-type-input')).toBeFocused()
+    for (const close of ['its own toggle', 'opening Maps'] as const) {
+      if (close === 'its own toggle') await mapToolsToggle(page).click()
+      else await page.getByTestId('basemap-menu-toggle').click()
+      await expect(page.locator('.sar-map-tools-body')).toHaveCount(0)
+      if (close === 'opening Maps') await page.getByTestId('basemap-menu-toggle').click()
+      await mapToolsToggle(page).click()
+      await expect(page.getByTestId('marker-at-grid-type-input'), `reopened after ${close}`).toBeFocused()
+      await expect(page.getByTestId('marker-at-grid-type-input'), `reopened after ${close}`).toBeInViewport()
+      await expect.poll(() => page.getByTestId('marker-at-grid-type-input').evaluate((field) => {
+        const box = field.getBoundingClientRect()
+        const body = field.closest('.sar-map-tools-body')?.getBoundingClientRect()
+        return body !== undefined && box.top >= body.top - 1 && box.bottom <= body.bottom + 1 ? 'in view' : 'scrolled out of Map Tools'
+      }), { message: `reopened after ${close}` }).toBe('in view')
+    }
+  })
+
   test('opening Maps closes Map Tools, and Maps closes from its own toggle to give Map Tools back', async ({ page }) => {
     await mapToolsToggle(page).click()
     await page.getByTestId('drawing-tool-measure').click()
@@ -265,9 +285,15 @@ test.describe('Map Tools on the narrow map beside docked Review, with the warnin
 test.describe('team-smoke Map Tools reader on the real map [DON-381]', () => {
   test('reads the place before the warnings and passes with them showing', async ({ page }) => {
     await startMission(page)
+    await clearMapForReading(page)
     const before = await readMapToolsPlace(page)
     expect(before.warnings).toEqual([])
     await raiseTrackingWarnings(page)
+    // As on day two of the smoke: the Mission panel is docked, and is closed before the reading.
+    await openMissionPanel(page)
+    await expect(page.getByTestId('ws-side')).toHaveAttribute('data-empty', 'false')
+    await clearMapForReading(page)
+    await expect(page.getByTestId('ws-side')).toHaveAttribute('data-empty', 'true')
     const during = await readMapToolsPlace(page)
     expect(during.warnings.length).toBeGreaterThan(0)
     expect(compareMapToolsPlace(before, during, 'closed')).toEqual({ findings: [], notTested: null })
