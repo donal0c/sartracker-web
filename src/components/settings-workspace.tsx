@@ -33,6 +33,7 @@ import {
 } from '../lib/coordinate-preferences'
 import { isTauriRuntimeAvailable } from '../lib/tauri-runtime'
 import { useGroupListGap } from '../features/participants/use-group-list-gap'
+import { trackingConnectionKeyOf, type TrackingConnectionKey } from '../features/settings/tracking-connection-key'
 import { useParticipantStore } from '../features/participants/participant-store'
 import { AdvancedSection } from './settings/advanced-section'
 import { MappingSection } from './settings/mapping-section'
@@ -73,6 +74,9 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
   const [coordinateDisplayMode, setCoordinateDisplayMode] = useState(readCoordinateDisplayMode)
   const availableTraccarGroups = useParticipantStore((state) => state.availableGroups)
   const traccarGroupListGap = useGroupListGap()
+  // The saved (running) server and account the listed groups come from; a
+  // default is saved with it [DON-402]. Never includes a secret.
+  const [listedGroupsConnection, setListedGroupsConnection] = useState<TrackingConnectionKey | null>(null)
   const traccarGroupsRefreshing = useParticipantStore((state) => state.catalogueRefreshing)
   const traccarGroupsRefreshError = useParticipantStore((state) => state.catalogueError)
   const [coordinatorRosterText, setCoordinatorRosterText] = useState('')
@@ -124,6 +128,7 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
           const loadedDraft = createSettingsDraft(settings)
           const loadedCoordinateDisplayMode = readCoordinateDisplayMode()
           setRecoveryNotice(settings.settingsRecoveryNotice ?? null)
+          setListedGroupsConnection(trackingConnectionKeyOf(settings.dataSource))
           setDraft(loadedDraft)
           setCoordinatorRosterText(formatRosterInput(settings.missionDefaults.coordinatorRoster))
           setAdminRosterText(formatRosterInput(settings.missionDefaults.adminRoster))
@@ -368,6 +373,7 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
             availableTraccarGroups={availableTraccarGroups}
             draft={currentDraft}
             traccarGroupListGap={traccarGroupListGap}
+            traccarGroupsConnection={listedGroupsConnection}
             traccarGroupsRefreshError={traccarGroupsRefreshError}
             traccarGroupsRefreshing={traccarGroupsRefreshing}
             setDraft={setDraft}

@@ -62,6 +62,18 @@ export type ParticipantDraftSnapshot = {
 /** How complete one observed Traccar group list was [DON-402]. */
 export type GroupListObservationOptions = {
   readonly rejectedCount?: number
+  /**
+   * True when the same read could not get the device list, so no group's
+   * members are known from it; groups cannot be ticked until a complete
+   * roster arrives [DON-402].
+   */
+  readonly devicesUnread?: boolean
+}
+
+/** How the saved team default relates to the tracking connection [DON-402]. */
+export type DefaultGroupOptions = {
+  /** True when the default was chosen on another server or account. */
+  readonly chosenOnOtherConnection?: boolean
 }
 
 export type ParticipantRuntimeController = {
@@ -112,7 +124,7 @@ export type ParticipantRuntimeController = {
    * for none [DON-296]. `name` is the name saved in Settings, used to name the
    * group when the server no longer lists it [DON-402].
    */
-  readonly setDefaultGroup: (groupId: string | null, name?: string | null) => void
+  readonly setDefaultGroup: (groupId: string | null, name?: string | null, options?: DefaultGroupOptions) => void
   /**
    * Returns the operator's pre-start selection as it stands now. The Start
    * handler captures it before creating the mission, because the mission
@@ -185,6 +197,13 @@ export async function startParticipantRuntime(
   // Set when the server stopped listing the default group, so its return
   // without a tick is said out loud rather than silently [DON-402].
   let defaultGroupWentMissing = false
+  // The default was chosen on another server or account: its ID may be a
+  // different team here, so it is never ticked or labelled [DON-402].
+  let defaultOnOtherConnection = false
+  // The automatic default tick was dropped by a disconnect and will return
+  // when the same server answers, if the draft is not changed [DON-402].
+  let defaultAwaitingServer = false
+  const knownDeviceNames = new Map<string, string>()
   // Who could not be added at Start, for that mission, until dismissed [DON-402].
   let enrolmentNotice: { readonly missionId: string, readonly text: string } | null = null
   let rosterLastKnown = false
@@ -348,6 +367,7 @@ export async function startParticipantRuntime(
       }
     },
     applyGroups: (groups, options) => {
+      if (options?.devicesUnread === true) markDevicesUnread()
       replaceAvailableGroups(groups, options?.rejectedCount ?? 0)
       publishRuntime()
     },
@@ -361,9 +381,17 @@ export async function startParticipantRuntime(
       const dropped = draftGroupIds
       if (dropped.length > 0) {
         draftGroupIds = []
-        if (defaultGroupId !== null && dropped.includes(defaultGroupId)) defaultGroupWentMissing = true
+        // An untouched automatic default comes back on its own; it gets its
+        // own message so nothing contradicts it when it is ticked again.
+        const returningDefault = !draftTouched && autoTickedGroupId !== null && dropped.includes(autoTickedGroupId)
+          ? autoTickedGroupId : null
+        if (returningDefault !== null) defaultAwaitingServer = true
+        else if (defaultGroupId !== null && dropped.includes(defaultGroupId)) defaultGroupWentMissing = true
         autoTickedGroupId = null
-        draftNotice = `${quotedGroupList(dropped)} ${dropped.length === 1 ? 'was' : 'were'} unticked because the tracking server can't be reached. Add people one at a time, or start with nobody and add them later.`
+        const named = dropped.filter((groupId) => groupId !== returningDefault)
+        if (named.length > 0) {
+          draftNotice = `${quotedGroupList(named)} ${named.length === 1 ? 'was' : 'were'} unticked because the tracking server can't be reached. Add people one at a time, or start with nobody and add them later.`
+        }
       }
       publishRuntime()
     },
@@ -384,6 +412,8 @@ export async function startParticipantRuntime(
         ...(droppedDeviceCount === 0 ? [] : [`${droppedDeviceCount} device${droppedDeviceCount === 1 ? '' : 's'}`]),
       ]
       knownGroupNames.clear()
+      knownDeviceNames.clear()
+      defaultAwaitingServer = false
       draftGroupIds = []
       draftDeviceIds = []
       draftTouched = false
@@ -427,6 +457,7 @@ export async function startParticipantRuntime(
           publishRuntime()
           return
         }
+        if (catalogue.devices === null) markDevicesUnread()
         replaceAvailableGroups(catalogue.groups, catalogue.groupsRejectedCount ?? 0)
         // Before a mission exists the roster is only a catalogue, so it can be
         // refreshed with the groups. In a running mission the poll owns the
@@ -457,14 +488,14 @@ export async function startParticipantRuntime(
         draftGroupIds.includes(device.group_id)
       ) return
       draftDeviceIds = toggleId(draftDeviceIds, deviceId)
-      draftTouched = true
+      markDraftTouched()
       draftNotice = null
       publishRuntime()
     },
     toggleDraftGroup: (groupId) => {
       if (groupId === defaultGroupId) defaultGroupWentMissing = false
       toggleDraftGroupSelection(groupId)
-      draftTouched = true
+      markDraftTouched()
       draftNotice = null
       publishRuntime()
     },
@@ -475,14 +506,20 @@ export async function startParticipantRuntime(
       resetDraftDefault()
       publishRuntime()
     },
-    setDefaultGroup: (groupId, name) => {
+    setDefaultGroup: (groupId, name, options) => {
+      const otherConnection = groupId !== null && options?.chosenOnOtherConnection === true
       // A changed or cleared default replaces only the automatic tick, and
       // only while the coordinator has not changed the selection themselves.
-      if (!draftTouched && autoTickedGroupId !== null && autoTickedGroupId !== groupId) {
+      // A default from another connection never keeps a tick [DON-402].
+      if (!draftTouched && autoTickedGroupId !== null && (autoTickedGroupId !== groupId || otherConnection)) {
         draftGroupIds = draftGroupIds.filter((id) => id !== autoTickedGroupId)
         autoTickedGroupId = null
       }
-      if (groupId !== defaultGroupId) defaultGroupWentMissing = false
+      if (groupId !== defaultGroupId || otherConnection) {
+        defaultGroupWentMissing = false
+        defaultAwaitingServer = false
+      }
+      defaultOnOtherConnection = otherConnection
       defaultGroupId = groupId
       defaultGroupName = groupId === null ? null : name ?? null
       applyDefaultGroupToDraft()
@@ -547,7 +584,8 @@ export async function startParticipantRuntime(
           .map((groupId) => ({
             traccar_group_id: groupId,
             name: groupLabel(groupId),
-            reason: 'not_on_tracking_server' as const,
+            // Without a list the app cannot say the group is gone [DON-402].
+            reason: groupsObserved ? 'not_on_tracking_server' as const : 'group_list_unavailable' as const,
           }))
         const selected = await dependencies.participantStore.selectMissionParticipants({
           mission_id: missionId,
@@ -563,8 +601,10 @@ export async function startParticipantRuntime(
           enrolmentNotice = {
             missionId,
             text: enrolledGroups.length + selectedDeviceIds.length === 0
-              ? `The mission started with nobody added: ${names} ${was} no longer on the tracking server. ${how}`
-              : `The mission started, but ${names} ${was} not added: ${skippedGroups.length === 1 ? 'it was' : 'they were'} no longer on the tracking server. Everyone else ticked was added. ${how}`,
+              ? `The mission started with nobody added: ${names} ${groupsObserved ? `${was} no longer on the tracking server` : 'could not be checked because the tracking server could not be reached'}. ${how}`
+              : `The mission started, but ${names} ${was} not added: ${groupsObserved
+                ? `${skippedGroups.length === 1 ? 'it was' : 'they were'} no longer on the tracking server`
+                : 'the tracking server could not be reached to check it'}. Everyone else ticked was added. ${how}`,
           }
         }
         if (enrolledGroups.length + selectedDeviceIds.length > 0 && selected.length === 0) {
@@ -777,7 +817,11 @@ export async function startParticipantRuntime(
       rosterComplete: rosterObservationReceived && availableRosterComplete,
       draftDeviceIds,
       draftGroupIds,
-      defaultGroupId,
+      // A default from another connection is not this server's group [DON-402].
+      defaultGroupId: defaultOnOtherConnection ? null : defaultGroupId,
+      unlistedDraftDevices: draftDeviceIds
+        .filter((deviceId) => !availableDevices.some((device) => device.device_id === deviceId))
+        .map((deviceId) => ({ deviceId, name: knownDeviceNames.get(deviceId) ?? `Device ${deviceId}` })),
       defaultGroupMissing: isDefaultGroupMissing(),
       defaultGroupMissingMessage: defaultGroupMessage(),
       draftNotice,
@@ -1204,12 +1248,13 @@ export async function startParticipantRuntime(
    * Finish, when this runtime still points at the finished mission.
    */
   function applyDefaultGroupToDraft(): void {
-    if (defaultGroupId === null || draftTouched) return
+    if (defaultGroupId === null || draftTouched || defaultOnOtherConnection) return
     if (draftGroupIds.includes(defaultGroupId) || !canSelectGroups()) return
     if (!availableGroups.some((group) => group.group_id === defaultGroupId)) return
     toggleDraftGroupSelection(defaultGroupId)
     autoTickedGroupId = defaultGroupId
     defaultGroupWentMissing = false
+    defaultAwaitingServer = false
   }
 
   /**
@@ -1243,6 +1288,13 @@ export async function startParticipantRuntime(
    */
   function defaultGroupMessage(): string | null {
     if (defaultGroupId === null) return null
+    if (defaultOnOtherConnection) {
+      // Named from Settings: this server's group with that ID may be another team.
+      return `Your team's default group '${defaultGroupName ?? `Traccar group ${defaultGroupId}`}' was chosen for a different tracking server or account, so nothing was pre-ticked. Choose the team default again in Settings → Tracking sources.`
+    }
+    if (defaultAwaitingServer && !groupsObserved) {
+      return `Your team's default group '${groupLabel(defaultGroupId)}' was unticked because the tracking server can't be reached. It will be ticked again when the server answers, unless you change who is taking part.`
+    }
     if (isDefaultGroupMissing()) {
       return `Your team's default group '${groupLabel(defaultGroupId)}' (set in Settings) isn't on the tracking server any more, so nothing was pre-ticked. Choose the groups taking part below, or tick people one by one.`
     }
@@ -1252,6 +1304,28 @@ export async function startParticipantRuntime(
     return null
   }
 
+  /**
+   * Records a draft change by the coordinator. A default waiting for the
+   * server will then not be ticked again on its own, so it is reported as
+   * returning unticked instead [DON-402].
+   */
+  function markDraftTouched(): void {
+    draftTouched = true
+    if (defaultAwaitingServer) {
+      defaultAwaitingServer = false
+      defaultGroupWentMissing = true
+    }
+  }
+
+  /**
+   * A read listed groups but not their devices: before a mission, no group's
+   * members are known from it, so group ticks wait for a complete roster
+   * rather than starting a group with unknown members [DON-402].
+   */
+  function markDevicesUnread(): void {
+    if (activeMissionId === null) availableRosterComplete = false
+  }
+
   /** "'Hill Team'", "'Hill Team', 'Valley Team'". */
   function quotedGroupList(groupIds: readonly string[]): string {
     return groupIds.map((groupId) => `'${groupLabel(groupId)}'`).join(', ')
@@ -1259,7 +1333,7 @@ export async function startParticipantRuntime(
 
   /** True when a default group is set but the observed group list lacks it. */
   function isDefaultGroupMissing(): boolean {
-    return defaultGroupId !== null && groupsObserved
+    return defaultGroupId !== null && !defaultOnOtherConnection && groupsObserved
       && !availableGroups.some((group) => group.group_id === defaultGroupId)
   }
 
@@ -1303,9 +1377,20 @@ export async function startParticipantRuntime(
     availableRosterComplete = complete
     rosterObservationReceived = true
     rosterReadError = null
+    for (const device of devices) knownDeviceNames.set(device.device_id, device.name)
     const draftBefore = draftGroupIds
+    const devicesBefore = draftDeviceIds
+    // A complete roster that no longer lists a ticked radio unticks it by
+    // name; an incomplete one keeps it as a visible row [DON-402].
+    if (complete) {
+      const gone = draftDeviceIds.filter((deviceId) => !devices.some((device) => device.device_id === deviceId))
+      if (gone.length > 0) {
+        draftDeviceIds = draftDeviceIds.filter((deviceId) => !gone.includes(deviceId))
+        draftNotice = `${gone.map((deviceId) => `'${knownDeviceNames.get(deviceId) ?? `Device ${deviceId}`}'`).join(', ')} ${gone.length === 1 ? "isn't" : "aren't"} in the tracking server's device list any more, so ${gone.length === 1 ? 'it was' : 'they were'} unticked.`
+      }
+    }
     applyDefaultGroupToDraft()
-    if (rosterChanged || completenessChanged || readErrorCleared || draftBefore !== draftGroupIds) publishRuntime()
+    if (rosterChanged || completenessChanged || readErrorCleared || draftBefore !== draftGroupIds || devicesBefore !== draftDeviceIds) publishRuntime()
   }
 }
 

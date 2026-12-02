@@ -2,6 +2,7 @@ import type { AppSettingsDraft } from '../../features/settings/settings-types'
 import type { SettingsValidationContext } from '../../features/settings/settings-validation'
 import type { NormalizedTraccarGroup } from '../../features/tracking/tracking-types'
 import { DefaultParticipantGroupField } from '../default-participant-group-field'
+import type { TrackingConnectionKey } from '../../features/settings/tracking-connection-key'
 import {
   ChoiceButton,
   NumberField,
@@ -27,6 +28,8 @@ type TrackingSourcesSectionProps = {
   readonly traccarGroupsRefreshing: boolean
   /** Why the last group re-read failed, or null [DON-402]. */
   readonly traccarGroupsRefreshError: string | null
+  /** The saved server and account the listed groups come from [DON-402]. */
+  readonly traccarGroupsConnection: TrackingConnectionKey | null
   readonly validationContext: SettingsValidationContext | undefined
 }
 
@@ -44,6 +47,7 @@ export function TrackingSourcesSection(props: TrackingSourcesSectionProps) {
       >
         <DefaultParticipantGroupField
           gap={props.traccarGroupListGap}
+          {...(props.traccarGroupsConnection === null ? {} : { currentConnection: props.traccarGroupsConnection })}
           refreshError={props.traccarGroupsRefreshError}
           refreshing={props.traccarGroupsRefreshing}
           groups={props.availableTraccarGroups}

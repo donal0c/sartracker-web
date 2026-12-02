@@ -953,7 +953,7 @@ export type SelectMissionParticipantsInput = {
   readonly skipped_groups?: readonly {
     readonly traccar_group_id: string
     readonly name: string
-    readonly reason: 'not_on_tracking_server'
+    readonly reason: 'not_on_tracking_server' | 'group_list_unavailable'
   }[]
 }
 

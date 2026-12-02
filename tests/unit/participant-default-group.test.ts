@@ -220,7 +220,7 @@ describe('team default group pre-ticked at Start [DON-296]', () => {
 
     runtime.clearCatalogue()
     expect(latest().draftGroupIds).toEqual([])
-    expect(latest().draftNotice).toContain("'KMRT' was unticked because the tracking server can't be reached")
+    expect(latest().defaultGroupMissingMessage).toContain("'KMRT' was unticked because the tracking server can't be reached")
 
     runtime.applyGroups([KMRT, OTHER])
     expect(latest().draftGroupIds).toEqual([KMRT.group_id])
@@ -316,4 +316,87 @@ describe('team default group pre-ticked at Start [DON-296]', () => {
     })
     expect(latest().rosterLastKnown).toBe(false)
   })
+
+  it('never auto-ticks a default chosen on another server or account, and asks for it to be chosen again [DON-402]', async () => {
+    const { runtime, latest } = await idleRuntime()
+    runtime.setDefaultGroup(KMRT.group_id, 'Hill Team', { chosenOnOtherConnection: true })
+
+    expect(latest().draftGroupIds).toEqual([])
+    // Not labelled "team default" in the picker: the ID belongs to this server's group.
+    expect(latest().defaultGroupId).toBeNull()
+    expect(latest().defaultGroupMissing).toBe(false)
+    expect(latest().defaultGroupMissingMessage).toBe(
+      "Your team's default group 'Hill Team' was chosen for a different tracking server or account, so nothing was pre-ticked. Choose the team default again in Settings → Tracking sources.",
+    )
+  })
+
+  it('says the default is waiting for the server, not unticked, while disconnected, and drops that once it is ticked again [DON-402]', async () => {
+    const { runtime, latest } = await idleRuntime()
+    runtime.setDefaultGroup(KMRT.group_id, 'KMRT')
+
+    runtime.clearCatalogue()
+    expect(latest().draftNotice).toBeNull()
+    expect(latest().defaultGroupMissingMessage).toBe(
+      "Your team's default group 'KMRT' was unticked because the tracking server can't be reached. It will be ticked again when the server answers, unless you change who is taking part.",
+    )
+
+    runtime.applyGroups([KMRT, OTHER])
+    expect(latest().draftGroupIds).toEqual([KMRT.group_id])
+    expect(latest().draftNotice).toBeNull()
+    expect(latest().defaultGroupMissingMessage).toBeNull()
+  })
+
+  it('unticks a radio that a complete roster no longer lists, and names it [DON-402]', async () => {
+    const { runtime, latest } = await idleRuntime()
+    runtime.toggleDraftDevice('solo-1')
+
+    await runtime.applyRoster([device('kmrt-1', KMRT.group_id)], '2026-10-01T11:08:00.000Z')
+
+    expect(latest().draftDeviceIds).toEqual([])
+    expect(latest().draftNotice).toBe("'solo-1' isn't in the tracking server's device list any more, so it was unticked.")
+    expect(runtime.takeDraftSnapshot().deviceIds).toEqual([])
+  })
+
+  it('keeps a ticked radio missing from an incomplete roster visible so it can be unticked [DON-402]', async () => {
+    const { runtime, latest } = await idleRuntime()
+    runtime.toggleDraftDevice('solo-1')
+
+    await runtime.applyRoster([device('kmrt-1', KMRT.group_id)], '2026-10-01T11:08:00.000Z', { complete: false })
+
+    expect(latest().draftDeviceIds).toEqual(['solo-1'])
+    expect(latest().unlistedDraftDevices).toEqual([{ deviceId: 'solo-1', name: 'solo-1' }])
+    runtime.toggleDraftDevice('solo-1')
+    expect(latest().draftDeviceIds).toEqual([])
+    expect(latest().unlistedDraftDevices).toEqual([])
+  })
+
+  it('refuses group ticks when a refresh could not read the devices, so a group never starts with unknown members [DON-402]', async () => {
+    const { runtime, latest } = await idleRuntime()
+    const NEW = { group_id: 'group-new', name: 'New team', parent_group_id: null }
+
+    runtime.applyGroups([KMRT, OTHER, NEW], { devicesUnread: true })
+    runtime.toggleDraftGroup(NEW.group_id)
+
+    expect(runtime.checkDraftStartable(runtime.takeDraftSnapshot())).toMatch(/roster is incomplete/iu)
+    expect(latest().rosterComplete).toBe(false)
+  })
+
+  it('records a group skipped while no list could be read as unavailable, not as gone from the server [DON-402]', async () => {
+    const store = createStore()
+    store.selectMissionParticipants.mockResolvedValue([{ id: 'participant-solo-1' }])
+    const { runtime } = await idleRuntime([KMRT, OTHER], store)
+    runtime.toggleDraftGroup(KMRT.group_id)
+    runtime.toggleDraftDevice('solo-1')
+    const snapshot = runtime.takeDraftSnapshot()
+
+    runtime.clearCatalogue()
+    await runtime.selectInitialParticipants('mission-1', 'Coordinator', snapshot)
+
+    expect(store.selectMissionParticipants).toHaveBeenCalledWith(expect.objectContaining({
+      groups: [],
+      devices: [{ traccar_device_id: 'solo-1' }],
+      skipped_groups: [{ traccar_group_id: KMRT.group_id, name: 'KMRT', reason: 'group_list_unavailable' }],
+    }))
+  })
 })
+

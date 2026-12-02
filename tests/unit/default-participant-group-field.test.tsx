@@ -81,3 +81,21 @@ it('says when the group list is being re-read, and when the re-read failed [DON-
   expect(host.querySelector('[data-testid="settings-default-group-refreshing"]')?.textContent).toContain('Checking the tracking server')
   expect(host.querySelector('[data-testid="settings-default-group-refresh-error"]')?.getAttribute('role')).toBe('alert')
 })
+
+it('saves a chosen default with the current connection, and asks again for one chosen elsewhere [DON-402]', () => {
+  const current = { baseUrl: 'https://a.example.test', authMode: 'basic' as const, account: 'coordinator' }
+  const onChange = vi.fn()
+  const host = mount({
+    value: { groupId: '7', name: 'KMRT', connection: { ...current, baseUrl: 'https://b.example.test' } },
+    groups: GROUPS, gap: null, currentConnection: current, onChange,
+  })
+  const select = host.querySelector<HTMLSelectElement>('[data-testid="settings-default-participant-group"]')!
+  expect(select.value).toBe('')
+  expect(host.querySelector('[data-testid="settings-default-group-other-connection"]')?.textContent)
+    .toContain("'KMRT' was chosen for a different tracking server or account")
+  act(() => {
+    select.value = '9'
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  expect(onChange).toHaveBeenLastCalledWith({ groupId: '9', name: 'Other team', connection: current })
+})

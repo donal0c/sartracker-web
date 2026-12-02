@@ -150,6 +150,40 @@ describe('electron settings store', () => {
     expect(saved.missionDefaults.defaultParticipantGroup).toBeNull()
   })
 
+  it('stores the team default with the server and account it was chosen on, never a secret [DON-402]', async () => {
+    const store = await createStore({ backend: 'gnome_libsecret' })
+    const draft = createSettingsDraft(DEFAULT_APP_SETTINGS)
+    const connection = { baseUrl: ' https://tracking.example.test ', authMode: 'basic', account: ' Coordinator@Example.test ' }
+    const saved = await store.saveAppSettings({
+      ...draft,
+      missionDefaults: {
+        ...draft.missionDefaults,
+        defaultParticipantGroup: { groupId: '7', name: 'Hill Team', connection, password: 'nope' } as never,
+      },
+    })
+    const expected = {
+      groupId: '7', name: 'Hill Team',
+      connection: { baseUrl: 'https://tracking.example.test', authMode: 'basic', account: 'coordinator@example.test' },
+    }
+    expect(saved.missionDefaults.defaultParticipantGroup).toEqual(expected)
+    expect((await store.loadAppSettings()).missionDefaults.defaultParticipantGroup).toEqual(expected)
+    const raw = await readFile(path.join(userDataPath!, 'settings.json'), 'utf8')
+    expect(raw).not.toContain('nope')
+  })
+
+  it('keeps the default but drops a malformed connection, so it is treated as chosen elsewhere [DON-402]', async () => {
+    const store = await createStore({ backend: 'gnome_libsecret' })
+    const draft = createSettingsDraft(DEFAULT_APP_SETTINGS)
+    const saved = await store.saveAppSettings({
+      ...draft,
+      missionDefaults: {
+        ...draft.missionDefaults,
+        defaultParticipantGroup: { groupId: '7', name: 'Hill Team', connection: { baseUrl: 'x', authMode: 'magic', account: '' } } as never,
+      },
+    })
+    expect(saved.missionDefaults.defaultParticipantGroup).toEqual({ groupId: '7', name: 'Hill Team' })
+  })
+
   it('atomically retains administrator roster changes across concurrent settings saves', async () => {
     const store = await createStore({ backend: 'gnome_libsecret' })
     const first = createSettingsDraft(DEFAULT_APP_SETTINGS)

@@ -791,6 +791,45 @@ describe('Electron participant store [DON-271]', () => {
     expect((await store.listMissionEvents(mission.id)).map((event) => event.event_type)).not.toContain('participants_selected')
   })
 
+  it.each([
+    ['a duplicate skip', {
+      groups: [],
+      skipped_groups: [
+        { traccar_group_id: '101', name: 'Hill Team', reason: 'not_on_tracking_server' },
+        { traccar_group_id: '101', name: 'Hill Team', reason: 'not_on_tracking_server' },
+      ],
+    }, /skipped more than once/iu],
+    ['a group both enrolled and skipped', {
+      groups: [{ traccar_group_id: '101', name: 'Hill Team', member_device_ids: [] }],
+      skipped_groups: [{ traccar_group_id: '101', name: 'Hill Team', reason: 'not_on_tracking_server' }],
+    }, /both added and skipped/iu],
+    ['an unknown reason', {
+      groups: [],
+      skipped_groups: [{ traccar_group_id: '101', name: 'Hill Team', reason: 'gone' }],
+    }, /reason is invalid/iu],
+  ] as const)('refuses %s in the skipped groups [DON-402]', async (_label, input, message) => {
+    const store = await createStore()
+    const mission = await store.createMission({ name: 'Bad Skip Mission 2', start_time: '2026-08-20T08:00:00.000Z' })
+    await expect(store.selectMissionParticipants({
+      mission_id: mission.id, devices: [], selected_by: 'Coordinator', ...input,
+    })).rejects.toThrow(message)
+    expect(await store.listMissionParticipants(mission.id)).toEqual([])
+  })
+
+  it('records a group skipped because no list could be read with that reason [DON-402]', async () => {
+    const store = await createStore()
+    const mission = await store.createMission({ name: 'Unavailable Skip Mission', start_time: '2026-08-20T08:00:00.000Z' })
+    await store.selectMissionParticipants({
+      mission_id: mission.id, groups: [], devices: [], selected_by: 'Coordinator',
+      skipped_groups: [{ traccar_group_id: '101', name: 'Hill Team', reason: 'group_list_unavailable' }],
+    })
+    const audit = (await store.listMissionEvents(mission.id) as readonly { event_type: string; details_json: string }[])
+      .find((event) => event.event_type === 'participants_selected')
+    expect(JSON.parse(audit!.details_json).skipped_groups).toEqual([
+      { traccar_group_id: '101', name: 'Hill Team', reason: 'group_list_unavailable' },
+    ])
+  })
+
   it('rolls back selection and its audit event on an injected failure', async () => {
     const store = await createStore({ failAfterMutation: true })
     const mission = await store.createMission({

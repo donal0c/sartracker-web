@@ -839,7 +839,23 @@ function normalizeDefaultParticipantGroup(input) {
   const printable = (value, maximum) =>
     value !== '' && value.length <= maximum && !/[\u0000-\u001f\u007f]/u.test(value)
   if (!printable(groupId, 64) || !printable(name, 200)) return null
-  return { groupId, name }
+  const connection = normalizeDefaultGroupConnection(input.connection, printable)
+  return connection === null ? { groupId, name } : { groupId, name, connection }
+}
+
+/**
+ * Keeps only the server URL, sign-in mode and sign-in name a default group
+ * was chosen with; never a secret. Malformed input stores none, so the
+ * default is treated as chosen elsewhere and is not ticked [DON-402].
+ */
+function normalizeDefaultGroupConnection(input, printable) {
+  if (input === null || typeof input !== 'object') return null
+  const baseUrl = typeof input.baseUrl === 'string' ? input.baseUrl.trim().replace(/\/+$/u, '') : ''
+  const authMode = input.authMode === 'basic' || input.authMode === 'bearer' ? input.authMode : null
+  const account = typeof input.account === 'string' ? input.account.trim().toLowerCase() : ''
+  if (authMode === null || !/^https?:\/\/./iu.test(baseUrl) || !printable(baseUrl, 2048)) return null
+  if (authMode === 'basic' ? !printable(account, 320) : account !== '') return null
+  return { baseUrl, authMode, account }
 }
 
 function normalizeBoundedNumber(value, minimum, maximum, fallback) {

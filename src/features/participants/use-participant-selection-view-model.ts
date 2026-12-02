@@ -13,6 +13,8 @@ type ParticipantSelectionSourceState = {
   readonly draftDeviceIds: readonly string[]
   readonly draftGroupIds: readonly string[]
   readonly rosterError: string | null
+  /** Ticked radios the latest roster does not list [DON-402]. */
+  readonly unlistedDraftDevices?: readonly { readonly deviceId: string, readonly name: string }[]
 }
 
 export type ParticipantSelectionViewModel = {
@@ -65,7 +67,16 @@ export function createParticipantSelectionViewModel(
         selected: coveredBySelectedGroup || state.draftDeviceIds.includes(device.device_id),
         coveredBySelectedGroup,
       }
-    }),
+    }).concat((state.unlistedDraftDevices ?? []).map((device) => ({
+      // Never a hidden tick: a ticked radio missing from an incomplete roster
+      // stays visible so the coordinator can untick it [DON-402].
+      deviceId: device.deviceId,
+      name: `${device.name} (not in the latest device list)`,
+      uniqueId: null,
+      reportingNow: false,
+      selected: true,
+      coveredBySelectedGroup: false,
+    }))),
     availableGroups: state.availableGroups.map((group) => ({
       groupId: group.group_id,
       name: group.name,

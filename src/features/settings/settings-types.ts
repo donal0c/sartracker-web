@@ -33,6 +33,15 @@ export type MissionDefaultsSettings = {
 export type DefaultParticipantGroup = {
   readonly groupId: string
   readonly name: string
+  /**
+   * The server and account the group was chosen on. A default without one,
+   * or from another connection, is never ticked automatically [DON-402].
+   */
+  readonly connection?: {
+    readonly baseUrl: string
+    readonly authMode: TrackingAuthMode
+    readonly account: string
+  }
 }
 
 export type DataSourceSettings = {

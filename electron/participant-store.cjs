@@ -19,7 +19,7 @@ function createParticipantStore(options) {
       const groups = normalizeArray(input?.groups, 'Participant groups')
       const devices = normalizeArray(input?.devices, 'Participant devices')
       const selectedBy = normalizeActor(input?.selected_by, 'Participant selector')
-      const skippedGroups = normalizeSkippedGroups(input?.skipped_groups)
+      const skippedGroups = normalizeSkippedGroups(input?.skipped_groups, groups)
       assertNoInitialSelectionOverlap(groups, devices)
       const timestamp = readNow()
       const transaction = db.transaction(() => {
@@ -848,16 +848,26 @@ function normalizeArray(value, label) {
  * Validates the groups ticked at Start but not enrolled because the tracking
  * server no longer listed them. Absent means none [DON-402].
  */
-function normalizeSkippedGroups(value) {
+function normalizeSkippedGroups(value, enrolledGroups) {
   if (value === undefined) return []
-  return normalizeArray(value, 'Skipped groups').map((group) => {
-    if (group?.reason !== 'not_on_tracking_server') throw new Error('Skipped group reason is invalid.')
+  const skipped = normalizeArray(value, 'Skipped groups').map((group) => {
+    if (group?.reason !== 'not_on_tracking_server' && group?.reason !== 'group_list_unavailable') {
+      throw new Error('Skipped group reason is invalid.')
+    }
     return {
       traccar_group_id: normalizeIdentifier(group?.traccar_group_id, 'Skipped group Traccar group id'),
       name: normalizeLabel(group?.name, 'Skipped group name'),
       reason: group.reason,
     }
   })
+  // The audit must say exactly who was not added: once each, and never a
+  // group that was also added [DON-402].
+  const duplicate = firstDuplicate(skipped.map((group) => group.traccar_group_id))
+  if (duplicate !== null) throw new Error(`Skipped group ${duplicate} is skipped more than once.`)
+  const enrolledIds = new Set(enrolledGroups.map((group) => String(group?.traccar_group_id ?? '').trim()))
+  const both = skipped.find((group) => enrolledIds.has(group.traccar_group_id))
+  if (both !== undefined) throw new Error(`Group ${both.traccar_group_id} is both added and skipped.`)
+  return skipped
 }
 
 function normalizeDeviceIdArray(value) {
