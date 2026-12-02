@@ -208,27 +208,63 @@ test.describe('M9 measurement workflows', () => {
     await expect(page.getByTestId('measurement-list')).toContainText('°')
   })
 
-  test('with Map Tools off, Measure says its line will not show and changes nothing; a saved drawing shows its own layer [DON-406]', async ({
+  test('with Map Tools off, what a tool is drawing still shows; choosing a tool changes nothing in Layers; a saved drawing shows its own layer [DON-406]', async ({
     page,
   }) => {
-    // Choosing a tool no longer switches anything on (DON-406 round 6). Measure
-    // says plainly that Measurements are off; saving a new drawing shows its
-    // layer in the same save and leaves everything else as it was.
+    // Choosing a tool switches nothing on (DON-406 round 6), and the operator
+    // never draws blind (round 7): the sketch and the measurement in hand show
+    // whatever Layers says. Layers governs only what has been saved.
     await hideMapToolsGroup(page)
 
     await page.getByTestId('drawing-tool-measure').click({ force: true })
     await expect(page.getByTestId('measurement-hidden-hint')).toContainText('Measurements are switched off in Layers')
     await clickMap(page, { x: 680, y: 240 })
+    // The first point of the measurement in hand is on the map.
+    await expect
+      .poll(async () => readRenderedFeatureCount(page, ['mission-measurement-preview-point', 'mission-measurement-preview-line']))
+      .toBeGreaterThan(0)
     await clickMap(page, { x: 820, y: 300 })
     await expect(page.getByTestId('measurement-count')).toHaveText('1')
     await expect(page.getByTestId('measurement-list')).toContainText('°')
+    await expect(page.getByTestId('measurement-mode')).toHaveText('idle')
     expect((await readVisibilityState(page)).groupVisibility.mapTools).toBe(false)
-    expect(await readRenderedFeatureCount(page, ['mission-measurements-line', 'mission-measurements-label'])).toBe(0)
+    // Measure is put down: with Measurements off, the finished line leaves the map.
+    await expect
+      .poll(async () => readRenderedFeatureCount(page, ['mission-measurements-line', 'mission-measurements-label']))
+      .toBe(0)
+    // Armed again, the measurements made show while it is in use.
+    await page.getByTestId('drawing-tool-measure').click({ force: true })
+    await expect(page.getByTestId('measurement-mode')).toHaveText('armed')
+    await expect
+      .poll(async () => readRenderedFeatureCount(page, ['mission-measurements-line', 'mission-measurements-label']))
+      .toBeGreaterThan(0)
+    await page.getByTestId('drawing-tool-measure').click({ force: true })
+    await expect(page.getByTestId('measurement-mode')).toHaveText('idle')
+
+    // Three Search Area corners with Map Tools off give a visible sketch.
+    await armMapTool(page, 'search_area')
+    expect((await readVisibilityState(page)).groupVisibility.mapTools).toBe(false)
+    await clickMap(page, { x: 440, y: 180 })
+    await clickMap(page, { x: 620, y: 180 })
+    await clickMap(page, { x: 540, y: 340 })
+    await expect
+      .poll(async () => readRenderedFeatureCount(page, ['mission-drawing-preview-fill']))
+      .toBeGreaterThan(0)
+    await expect
+      .poll(async () => readRenderedFeatureCount(page, ['mission-drawing-preview-point']))
+      .toBeGreaterThanOrEqual(3)
+    await page.screenshot({ path: 'tmp/don406-sketch-with-map-tools-off.png' })
+    await page.keyboard.press('Escape')
 
     await armMapTool(page, 'line')
     expect((await readVisibilityState(page)).groupVisibility.mapTools).toBe(false)
     await clickMap(page, { x: 440, y: 260 })
     await clickMap(page, { x: 600, y: 320 })
+    // The line being drawn is on the map before Save, with Map Tools still off.
+    await expect
+      .poll(async () => readRenderedFeatureCount(page, ['mission-drawing-preview-line']))
+      .toBeGreaterThan(0)
+    expect((await readVisibilityState(page)).groupVisibility.mapTools).toBe(false)
     await rightClickMap(page, { x: 600, y: 320 })
     await page.getByTestId('drawing-dialog').waitFor({ state: 'visible', timeout: 5000 })
     await page.getByTestId('drawing-name-input').fill('Visible line after hidden catalog')
