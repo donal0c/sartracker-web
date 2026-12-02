@@ -56,6 +56,12 @@ type RefreshCatalogInput = {
 export type LayerCatalogController = {
   readonly refreshCatalog: (input: RefreshCatalogInput) => Promise<void>
   readonly forceRefresh: () => Promise<void>
+  /**
+   * Resolves once no catalog refresh is running, so a show or hide is planned
+   * from the latest catalog (a track handed to the catalog but still loading
+   * would otherwise be missed) [DON-406].
+   */
+  readonly whenSettled: () => Promise<void>
   readonly selectNode: (nodeId: string | null) => void
   readonly renameNode: (nodeId: string, alias: string | null) => Promise<void>
   readonly setNodeVisibility: (nodeId: string, visible: boolean) => Promise<void>
@@ -94,11 +100,18 @@ export async function startLayerCatalogRuntime(
   // Bumped whenever the catalog moves to another mission; writes started before
   // a bump must not merge into or rebuild the new mission's catalog [DON-341].
   let missionGeneration = 0
+  const refreshesInFlight = new Set<Promise<void>>()
+  /** Remembers a refresh while it runs, so a show or hide can wait for the latest catalog. */
+  const track = (refresh: Promise<void>): Promise<void> => {
+    refreshesInFlight.add(refresh)
+    void refresh.then(() => refreshesInFlight.delete(refresh), () => refreshesInFlight.delete(refresh))
+    return refresh
+  }
 
   publishRuntime()
 
   return {
-    refreshCatalog: async (input) => {
+    refreshCatalog: (input) => track((async () => {
       if (missionId !== input.missionId) {
         missionGeneration += 1
         latestRefreshRequestId += 1
@@ -156,8 +169,8 @@ export async function startLayerCatalogRuntime(
         publishRuntime()
         throw runtimeError
       }
-    },
-    forceRefresh: async () => {
+    })()),
+    forceRefresh: () => track((async () => {
       if (missionId === null) {
         return
       }
@@ -192,6 +205,12 @@ export async function startLayerCatalogRuntime(
         loading = false
         error = toErrorMessage(runtimeError)
         publishRuntime()
+      }
+    })()),
+    whenSettled: async () => {
+      // A refresh can start another; stop after a few rounds rather than wait forever.
+      for (let round = 0; round < 5 && refreshesInFlight.size > 0; round += 1) {
+        await Promise.allSettled([...refreshesInFlight])
       }
     },
     selectNode: (nodeId) => {

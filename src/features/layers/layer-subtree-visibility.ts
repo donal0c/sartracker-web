@@ -97,7 +97,11 @@ export function queueLayerSubtreeVisibility(input: {
     if (input.readMissionId() !== missionId) throw new StaleLayerVisibilityChangeError()
   }
   useLayerVisibilitySaveStore.setState((state) => ({ pending: state.pending + 1 }))
-  const run = visibilityQueue.then(() => {
+  const run = visibilityQueue.then(async () => {
+    assertCurrent()
+    // Plan from the latest catalog: wait for any refresh still loading, so
+    // everything present when the save is sent is in the plan [DON-406].
+    await input.controller?.whenSettled()
     assertCurrent()
     return setLayerSubtreeVisibility({ ...input, root: input.readRoot(), assertCurrent })
   }).then(

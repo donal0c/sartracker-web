@@ -72,6 +72,8 @@ async function heldCatalog(options: {
   const pending: Array<() => void> = []
   const devices = (options.devices ?? ['1', '2']).map(device)
   const gpx = (options.gpx ?? []).map(gpxTrack)
+  let holdReads = false
+  const heldReads: Array<() => void> = []
   let root = null as unknown as Parameters<typeof setLayerSubtreeVisibility>[0]['root']
   const patchMetadata = vi.fn((input: PatchLayerCatalogMetadataInput) => new Promise<readonly LayerCatalogMetadataEntry[]>((resolve, reject) => {
     pending.push(() => {
@@ -82,7 +84,12 @@ async function heldCatalog(options: {
     })
   }))
   const controller = await startLayerCatalogRuntime({
-    layerCatalogStore: { listMetadata: async () => entries, patchMetadata },
+    layerCatalogStore: {
+      listMetadata: () => holdReads
+        ? new Promise<readonly LayerCatalogMetadataEntry[]>((resolve) => { heldReads.push(() => resolve(entries)) })
+        : Promise.resolve(entries),
+      patchMetadata,
+    },
     applyRuntime: (runtime) => {
       root = runtime.root
       useLayerVisibilityStore.getState().hydrateCatalogVisibility(runtime.missionId, runtime.root)
@@ -107,6 +114,14 @@ async function heldCatalog(options: {
     join: async (id: string) => { devices.push(device(id)); await refresh() },
     /** A GPX track arrives from a watched folder. */
     importTrack: async (id: string) => { gpx.push(gpxTrack(id)); await refresh() },
+    /** A track arrives and its catalog refresh is held while reading the saved rows. */
+    importTrackHeld: (id: string) => {
+      holdReads = true
+      gpx.push(gpxTrack(id))
+      const refreshing = refresh()
+      holdReads = false
+      return { refreshing, releaseRead: () => { heldReads.shift()?.() } }
+    },
   }
 }
 
@@ -326,6 +341,28 @@ describe('one show or hide is one atomic save [DON-406]', () => {
     // The tree says the same as the map: "new" is shown, by the open group's default.
     const newLayer = catalog.readRoot().children.flatMap((group) => group.children).find((layer) => layer.id === getGpxImportLayerNodeId('new'))
     expect(newLayer?.isVisible).toBe(true)
+  })
+
+  it('plans a reveal from the catalog after a refresh in flight, so a track already imported stays hidden [DON-406 r4]', async () => {
+    // Codex review round 4: the track was committed and handed to the catalog,
+    // but its refresh was still reading saved rows; the reveal planned from the
+    // older tree and drew it.
+    const catalog = await heldCatalog({ gpx: ['old'], initial: [
+      [GPX_TRACKS_GROUP_NODE_ID, false], [getGpxImportLayerNodeId('old'), false], [getGpxImportFeatureNodeId('old'), false],
+    ] })
+    const arrival = catalog.importTrackHeld('present')
+    const reveal = change(catalog, getGpxImportFeatureNodeId('old'), true)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    // The reveal must not be planned, let alone saved, while the refresh is reading.
+    expect(catalog.patchMetadata).not.toHaveBeenCalled()
+    arrival.releaseRead()
+    await arrival.refreshing
+    await catalog.releaseAll()
+    await reveal
+
+    expect(catalog.patchMetadata).toHaveBeenCalledTimes(1)
+    expect(catalog.saved().get(getGpxImportLayerNodeId('present'))).toBe(false)
+    expect(useLayerVisibilityStore.getState().hiddenGpxImportIds).toEqual(['present'])
   })
 
   it('a save from a mission that has since closed never shows its failure in the next mission [DON-406 r2]', async () => {
