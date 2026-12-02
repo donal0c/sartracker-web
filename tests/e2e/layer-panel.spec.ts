@@ -277,7 +277,7 @@ test.describe('M17 layer tree workflows', () => {
     await expect(page.getByTestId('layer-visibility-layer-drawings-search-area')).toHaveAttribute('aria-checked', 'mixed')
   })
 
-  test('a search area saved while Search Areas is off is drawn at once and the others stay off, even when choosing the tool could not show the layer [DON-406]', async ({
+  test('choosing the Search Area tool leaves Search Areas off; saving the new area shows it at once and the others stay off [DON-406]', async ({
     page,
   }) => {
     await seedExtraSearchAreas(page)
@@ -288,17 +288,11 @@ test.describe('M17 layer tree workflows', () => {
     await allAreas.click()
     await expect(allAreas).not.toBeChecked()
     await expect.poll(() => readRenderedSearchAreaIds(page)).toEqual([])
-    // Choosing the tool cannot show the layer: the catalog reports it could not be read.
-    await page.evaluate(async () => {
-      const { useLayerCatalogStore } = await import('/src/features/layers/layer-catalog-store.ts')
-      const controller = useLayerCatalogStore.getState().controller
-      if (controller === null) throw new Error('Layer catalog is not running.')
-      useLayerCatalogStore.setState({ controller: { ...controller, whenRead: async () => 'the layer list could not be read: database is locked' } })
-    })
-
+    // Choosing a tool changes nothing that is shown.
     await armSearchAreaTool(page)
-    await expect(page.getByTestId('map-tools-visibility-error')).toContainText('layer list could not be read')
+    await expect(page.getByTestId('drawing-tool-hint')).toBeVisible()
     await expect(allAreas).not.toBeChecked()
+    await expect(page.getByTestId('map-tools-visibility-error')).toBeHidden()
     await sketchSearchArea(page)
     await expect(page.getByTestId('drawing-dialog')).toBeVisible()
     await page.getByTestId('drawing-name-input').fill('Sector Delta')
@@ -344,7 +338,7 @@ test.describe('M17 layer tree workflows', () => {
     await expect(page.getByTestId('drawing-dialog')).toBeVisible()
     await expect(page.getByTestId('drawing-name-input')).toHaveValue('Sector Delta')
     await expect(page.getByTestId('drawing-save-btn')).toBeEnabled()
-    await expect(page.getByTestId('map-tools-visibility-error')).toContainText('new drawing could not be saved (disk unavailable)')
+    await expect(page.getByTestId('map-tools-visibility-error')).toContainText('could not be saved (disk unavailable)')
     expect(await readDrawingIdByName(page, 'Sector Delta')).toBeNull()
     await page.screenshot({ path: 'tmp/don406-new-area-not-saved.png' })
 

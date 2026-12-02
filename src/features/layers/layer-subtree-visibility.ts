@@ -14,8 +14,7 @@ import { type LayerCatalogController, LayerCatalogMissionChangedError } from './
  *
  * `revealAncestors` also switches on any hidden group or layer above the node
  * when showing it, and keeps everything else under those hidden [DON-341,
- * DON-406]. See {@link planLayerVisibilityChange}. `nodeOnly` shows the node itself
- * and leaves what is under it as saved (opening a layer for a drawing tool).
+ * DON-406]. See {@link planLayerVisibilityChange}.
  *
  * The whole change is one all-or-nothing save. The map is not touched first:
  * it changes when the catalog publishes the committed rows, so a failed or
@@ -27,7 +26,6 @@ export async function setLayerSubtreeVisibility(input: {
   readonly nodeId: string
   readonly visible: boolean
   readonly revealAncestors?: boolean
-  readonly nodeOnly?: boolean
   /** Throws when this change no longer belongs to the open mission; run before and after the save. */
   readonly assertCurrent?: () => void
 }): Promise<void> {
@@ -46,7 +44,6 @@ export async function setLayerSubtreeVisibility(input: {
   if (input.controller === null) return
   const changes = planLayerVisibilityChange(input.root, node.id, input.visible, {
     revealAncestors: input.revealAncestors === true,
-    nodeOnly: input.nodeOnly === true,
   })
   // Nothing to change (a tool opening a layer that is already shown): no save.
   if (changes.every((change) => findCatalogNode(input.root, change.nodeId)?.isVisible === change.visible)) return
@@ -94,7 +91,6 @@ export function queueLayerSubtreeVisibility(input: {
   readonly nodeId: string
   readonly visible: boolean
   readonly revealAncestors?: boolean
-  readonly nodeOnly?: boolean
 }): Promise<void> {
   // The queue outlives the panel, and the runtime follows whichever mission is
   // open, so a slow save must never let this change land in a later mission.

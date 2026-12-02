@@ -2,8 +2,8 @@ import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { useMeasurementStore } from '../features/measurements/measurement-store'
 import { formatNumberedMeasurementLabel } from '../features/measurements/start-measurement-runtime'
 import { useDrawingStore } from '../features/drawings/drawing-store'
-import { MEASUREMENTS_LAYER_NODE_ID } from '../features/layers/layer-catalog-ids'
-import { startToolLayerReveal } from '../features/layers/tool-layer-reveal'
+import { getEffectiveMeasurementsVisible } from '../features/layers/effective-overlay-visibility'
+import { useLayerVisibilityStore } from '../features/layers/layer-visibility-store'
 import { useMissionStore } from '../features/mission/mission-store'
 
 type MeasurementPanelProps = {
@@ -27,6 +27,9 @@ export function MeasurementPanel({
   const drawingTool = useDrawingStore((state) => state.activeTool)
   const missionId = useMissionStore((state) => state.currentMission?.id ?? null)
   const missionPhase = useMissionStore((state) => state.phase)
+  // Measuring changes nothing in Layers. If Measurements are off there, the
+  // line is not drawn, so say so plainly rather than switch them on [DON-406].
+  const measurementsDrawn = useLayerVisibilityStore((state) => getEffectiveMeasurementsVisible(state.groupVisibility, state.measurementsVisible))
 
   // Clear all asks about the exact set of measurements on screen when it was
   // pressed. Any change to that set (one removed, one finished) closes the
@@ -116,6 +119,16 @@ export function MeasurementPanel({
         {statusMessage}
       </p>
 
+      {measurementsDrawn ? null : (
+        <p
+          className="sar-inline-alert mt-3 p-2 text-[13px] text-amber-100"
+          data-testid="measurement-hidden-hint"
+          role="status"
+        >
+          Measurements are switched off in Layers, so the line will not show on the map. The distance and bearing still show here. Tick Measurements in Layers to see it.
+        </p>
+      )}
+
       {error !== null ? (
         <p
           className="mt-3 rounded-xl border border-rose-400/40 bg-rose-950/40 px-3 py-2 text-sm text-rose-200"
@@ -146,9 +159,7 @@ export function MeasurementPanel({
                 drawingController.cancelActiveTool()
               }
 
-              // Measure saves nothing: arm at once and show Measurements in the background [DON-406].
               controller.armMeasurement()
-              startToolLayerReveal(MEASUREMENTS_LAYER_NODE_ID)
             }}
             type="button"
           >

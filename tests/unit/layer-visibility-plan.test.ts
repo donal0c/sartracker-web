@@ -108,20 +108,6 @@ describe('one show or hide is planned as one change [DON-406]', () => {
     })
   })
 
-  it('a tool reveal shows the layer and the groups above it, but not the hidden items in that layer', () => {
-    const root = catalog({
-      drawings: ['a', 'b'],
-      saved: [[MAP_TOOLS_GROUP_NODE_ID, null, 'group', false], [SEARCH_AREAS, MAP_TOOLS_GROUP_NODE_ID, 'layer', false], [area('a'), SEARCH_AREAS, 'feature_item', false]],
-    })
-    const plan = asRecord(planLayerVisibilityChange(root, SEARCH_AREAS, true, { revealAncestors: true, nodeOnly: true }))
-    expect(plan[MAP_TOOLS_GROUP_NODE_ID]).toBe(true)
-    expect(plan[SEARCH_AREAS]).toBe(true)
-    // Already saved hidden: nothing to write.
-    expect(plan[area('a')]).toBeUndefined()
-    // Hidden only because Search Areas was off: stays hidden when the tool opens the layer.
-    expect(plan[area('b')]).toBe(false)
-  })
-
   it('hiding a layer hides it and everything under it; showing without reveal leaves the layer above alone', () => {
     const root = catalog({ drawings: ['a', 'b'], saved: [[SEARCH_AREAS, MAP_TOOLS_GROUP_NODE_ID, 'layer', false]] })
     expect(asRecord(planLayerVisibilityChange(root, SEARCH_AREAS, false))).toEqual({ [SEARCH_AREAS]: false, [area('a')]: false, [area('b')]: false })

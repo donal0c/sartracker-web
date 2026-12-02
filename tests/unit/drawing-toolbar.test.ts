@@ -98,64 +98,34 @@ describe('DrawingToolbar', () => {
     )
   })
 
-  it('arms a drawing tool at once, as before, and shows its hidden layer in the same moment [DON-406]', async () => {
-    const { DrawingToolbar } = await import('../../src/components/drawing-toolbar')
-    const setActiveTool = vi.fn()
-    useDrawingStore.setState({ controller: { setActiveTool, cancelActiveTool: vi.fn() } as never, activeTool: 'select' })
-    const catalog = await installHiddenMapToolsCatalog()
-
-    render(React.createElement(DrawingToolbar))
-    click('[data-testid="drawing-toolbar-expand"]')
-    click('[data-testid="drawing-tool-line"]')
-    // Armed straight away; Escape and map clicks work exactly as before.
-    expect(setActiveTool).toHaveBeenCalledWith('line')
-    await catalog.release()
-
-    const visibility = useLayerVisibilityStore.getState()
-    expect(visibility.groupVisibility.mapTools).toBe(true)
-    expect(visibility.drawingTypeVisibility.line).toBe(true)
-    expect(catalog.saved().get(MAP_TOOLS_GROUP_NODE_ID)).toBe(true)
-    expect(catalog.saved().get(getDrawingLayerNodeId('line'))).toBe(true)
-    // Other Map Tools layers hidden only by the group stay hidden.
-    expect(catalog.saved().get(getDrawingLayerNodeId('search_area'))).toBe(false)
-  })
-
-  it('switching tools arms the new one at once; a late reveal never re-arms anything [DON-406 r4]', async () => {
-    // Codex review round 4: with arming deferred, the old tool kept taking clicks during a switch.
+  it('choosing a drawing tool arms it and changes nothing that is shown: no save is sent and no tick waits [DON-406 r6]', async () => {
+    // Codex review round 6: a reveal started by a tool click ran after the
+    // drawing was saved and hid it. Arming now touches no visibility at all;
+    // a new drawing's layer is shown only inside its own save.
     const { DrawingToolbar } = await import('../../src/components/drawing-toolbar')
     const setActiveTool = vi.fn((tool: string) => useDrawingStore.setState({ activeTool: tool as never }))
     useDrawingStore.setState({ controller: { setActiveTool, cancelActiveTool: vi.fn() } as never, activeTool: 'select' })
     const catalog = await installHiddenMapToolsCatalog()
+    const savedBefore = [...catalog.saved()]
 
     render(React.createElement(DrawingToolbar))
     click('[data-testid="drawing-toolbar-expand"]')
     click('[data-testid="drawing-tool-search_area"]')
     click('[data-testid="drawing-tool-line"]')
     expect(setActiveTool.mock.calls.map(([tool]) => tool)).toEqual(['search_area', 'line'])
+    expect(useLayerVisibilitySaveStore.getState().pending).toBe(0)
     await catalog.release()
+
+    expect(catalog.saves()).toBe(0)
+    expect([...catalog.saved()]).toEqual(savedBefore)
+    expect(useLayerVisibilityStore.getState().groupVisibility.mapTools).toBe(false)
     expect(setActiveTool.mock.calls.map(([tool]) => tool)).toEqual(['search_area', 'line'])
+    expect(document.querySelector('[data-testid="map-tools-visibility-error"]')).toBeNull()
   })
 
-  it('when the layer cannot be shown, the tool stays as chosen and Map Tools says so [DON-406]', async () => {
+  it('choosing Measure arms it, changes nothing that is shown, and says plainly when Measurements are switched off [DON-406 r6]', async () => {
     const { DrawingToolbar } = await import('../../src/components/drawing-toolbar')
-    const setActiveTool = vi.fn()
-    useDrawingStore.setState({ controller: { setActiveTool, cancelActiveTool: vi.fn() } as never, activeTool: 'select' })
-    const catalog = await installHiddenMapToolsCatalog({ fail: true })
-
-    render(React.createElement(DrawingToolbar))
-    click('[data-testid="drawing-toolbar-expand"]')
-    click('[data-testid="drawing-tool-search_area"]')
-    await catalog.release()
-
-    expect(setActiveTool).toHaveBeenCalledWith('search_area')
-    expect(useLayerVisibilityStore.getState().drawingTypeVisibility.search_area).toBe(false)
-    expect(document.querySelector('[data-testid="map-tools-visibility-error"]')?.textContent)
-      .toMatch(/could not be saved \(disk unavailable\)/u)
-  })
-
-  it('arms Measure at once and shows Measurements in the same moment', async () => {
-    const { DrawingToolbar } = await import('../../src/components/drawing-toolbar')
-    const armMeasurement = vi.fn()
+    const armMeasurement = vi.fn(() => useMeasurementStore.setState({ mode: 'armed' as never }))
     useMeasurementStore.setState({
       controller: { armMeasurement, cancelMeasurement: vi.fn(), registerPoint: vi.fn(), setHoverPoint: vi.fn(), clearMeasurements: vi.fn(), removeMeasurement: vi.fn() } as never,
       mode: 'idle' as never,
@@ -168,27 +138,23 @@ describe('DrawingToolbar', () => {
     expect(armMeasurement).toHaveBeenCalledTimes(1)
     await catalog.release()
 
-    const visibility = useLayerVisibilityStore.getState()
-    expect(visibility.groupVisibility.mapTools).toBe(true)
-    expect(visibility.measurementsVisible).toBe(true)
+    expect(catalog.saves()).toBe(0)
+    expect(useLayerVisibilityStore.getState().measurementsVisible).toBe(false)
+    expect(document.querySelector('[data-testid="measurement-hidden-hint"]')?.textContent)
+      .toBe('Measurements are switched off in Layers, so the line will not show on the map. The distance and bearing still show here. Tick Measurements in Layers to see it.')
   })
 
-  it('Measure saves nothing, so a failed reveal only shows the note [DON-406]', async () => {
+  it('says nothing about Layers when Measurements are shown', async () => {
     const { DrawingToolbar } = await import('../../src/components/drawing-toolbar')
-    const armMeasurement = vi.fn()
     useMeasurementStore.setState({
-      controller: { armMeasurement, cancelMeasurement: vi.fn(), registerPoint: vi.fn(), setHoverPoint: vi.fn(), clearMeasurements: vi.fn(), removeMeasurement: vi.fn() } as never,
+      controller: { armMeasurement: vi.fn(), cancelMeasurement: vi.fn(), registerPoint: vi.fn(), setHoverPoint: vi.fn(), clearMeasurements: vi.fn(), removeMeasurement: vi.fn() } as never,
       mode: 'idle' as never,
     })
-    const catalog = await installHiddenMapToolsCatalog({ fail: true })
-
     render(React.createElement(DrawingToolbar))
     click('[data-testid="drawing-toolbar-expand"]')
     click('[data-testid="drawing-tool-measure"]')
-    await catalog.release()
-
-    expect(armMeasurement).toHaveBeenCalledTimes(1)
-    expect(document.querySelector('[data-testid="map-tools-visibility-error"]')).not.toBeNull()
+    expect(document.querySelector('[data-testid="measurement-panel"]')).not.toBeNull()
+    expect(document.querySelector('[data-testid="measurement-hidden-hint"]')).toBeNull()
   })
 
   it('hosts the Marker at GR workflow inside expanded Map Tools', async () => {
@@ -251,10 +217,12 @@ async function installHiddenMapToolsCatalog(options: { readonly fail?: boolean }
     hiddenEntry(MEASUREMENTS_LAYER_NODE_ID, MAP_TOOLS_GROUP_NODE_ID, 'layer', 110),
   ]
   const held: Array<() => void> = []
+  let saves = 0
   const controller = await startLayerCatalogRuntime({
     layerCatalogStore: {
       listMetadata: async () => entries,
       patchMetadata: (input: PatchLayerCatalogMetadataInput) => new Promise<readonly LayerCatalogMetadataEntry[]>((resolve, reject) => {
+        saves += 1
         held.push(() => {
           if (options.fail === true) { reject(new Error('disk unavailable')); return }
           const result = applyLayerCatalogPatches(entries, input, '2026-04-10T11:00:00.000Z')
@@ -269,6 +237,8 @@ async function installHiddenMapToolsCatalog(options: { readonly fail?: boolean }
   await controller.refreshCatalog({ missionId: 'mission-1', devices: [], markers: [], drawings: [], helicopters: [], gpxImports: [], measurements: [] })
   return {
     saved: () => new Map(entries.map((entry) => [entry.nodeId, entry.isVisible])),
+    /** How many visibility saves were sent to the store. */
+    saves: () => saves,
     release: async () => {
       for (let round = 0; round < 10; round += 1) {
         await flush()

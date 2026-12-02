@@ -208,32 +208,25 @@ test.describe('M9 measurement workflows', () => {
     await expect(page.getByTestId('measurement-list')).toContainText('°')
   })
 
-  test('reveals hidden Map Tools layers before creating measurement and drawings', async ({
+  test('with Map Tools off, Measure says its line will not show and changes nothing; a saved drawing shows its own layer [DON-406]', async ({
     page,
   }) => {
+    // Choosing a tool no longer switches anything on (DON-406 round 6). Measure
+    // says plainly that Measurements are off; saving a new drawing shows its
+    // layer in the same save and leaves everything else as it was.
     await hideMapToolsGroup(page)
 
     await page.getByTestId('drawing-tool-measure').click({ force: true })
-    await expect
-      .poll(async () => (await readVisibilityState(page)).measurementsVisible)
-      .toBe(true)
+    await expect(page.getByTestId('measurement-hidden-hint')).toContainText('Measurements are switched off in Layers')
     await clickMap(page, { x: 680, y: 240 })
     await clickMap(page, { x: 820, y: 300 })
     await expect(page.getByTestId('measurement-count')).toHaveText('1')
-    await expect
-      .poll(async () => readRenderedFeatureCount(page, [
-        'mission-measurements-line',
-        'mission-measurements-label',
-      ]))
-      .toBeGreaterThan(0)
+    await expect(page.getByTestId('measurement-list')).toContainText('°')
+    expect((await readVisibilityState(page)).groupVisibility.mapTools).toBe(false)
+    expect(await readRenderedFeatureCount(page, ['mission-measurements-line', 'mission-measurements-label'])).toBe(0)
 
-    await hideMapToolsGroup(page)
-    await openWorkspacePanel(page, 'tools')
-    await backToFullMap(page)
     await armMapTool(page, 'line')
-    await expect
-      .poll(async () => (await readVisibilityState(page)).drawingTypeVisibility.line)
-      .toBe(true)
+    expect((await readVisibilityState(page)).groupVisibility.mapTools).toBe(false)
     await clickMap(page, { x: 440, y: 260 })
     await clickMap(page, { x: 600, y: 320 })
     await rightClickMap(page, { x: 600, y: 320 })
@@ -247,6 +240,12 @@ test.describe('M9 measurement workflows', () => {
         'mission-drawings-label',
       ]))
       .toBeGreaterThan(0)
+    // Saving the line opened Map Tools for the line only: Measurements stay off.
+    const visibility = await readVisibilityState(page)
+    expect(visibility.groupVisibility.mapTools).toBe(true)
+    expect(visibility.drawingTypeVisibility.line).toBe(true)
+    expect(visibility.measurementsVisible).toBe(false)
+    expect(await readRenderedFeatureCount(page, ['mission-measurements-line', 'mission-measurements-label'])).toBe(0)
   })
 })
 

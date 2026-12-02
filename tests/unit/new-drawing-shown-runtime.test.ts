@@ -14,7 +14,6 @@ import { currentVisibilitySaveError, useLayerVisibilitySaveStore } from '../../s
 import { useLayerVisibilityStore } from '../../src/features/layers/layer-visibility-store'
 import { saveNewDrawingShown } from '../../src/features/layers/new-drawing-save'
 import { startLayerCatalogRuntime } from '../../src/features/layers/start-layer-catalog-runtime'
-import { startToolLayerReveal } from '../../src/features/layers/tool-layer-reveal'
 import { useMissionStore } from '../../src/features/mission/mission-store'
 
 /**
@@ -257,8 +256,6 @@ describe('saving a new drawing shows its layer, with nothing ordered in the rend
     await settle()
     // The hide is already on the wire, ahead of anything done next.
     expect(app.held()).toBe(1)
-    app.drawings.setActiveTool('line')
-    startToolLayerReveal(LINES)
     app.drawLine('New line')
     const saving = app.drawings.saveDialog()
     await settle()
@@ -296,7 +293,7 @@ describe('saving a new drawing shows its layer, with nothing ordered in the rend
     expect(app.state().saving).toBe(false)
     expect(app.state().dialog?.draft).toMatchObject({ type: 'line', name: 'New line' })
     expect(app.state().error).toMatch(/^Not saved \(disk unavailable\)\. Your drawing and details are kept; press Save to try again, or Cancel\.$/u)
-    expect(currentVisibilitySaveError(mission.id)).toMatch(/new drawing could not be saved \(disk unavailable\)\. Nothing was changed/u)
+    expect(currentVisibilitySaveError(mission.id)).toMatch(/new drawing "New line" could not be saved \(disk unavailable\)\. Nothing was changed/u)
 
     const repairStore = new Database(databasePath)
     repairStore.exec('DROP TRIGGER refuse_lines_reveal')
@@ -310,30 +307,34 @@ describe('saving a new drawing shows its layer, with nothing ordered in the rend
     expect(currentVisibilitySaveError(mission.id)).toBeNull()
   })
 
-  it('choosing a tool when the layer list cannot be read still saves the drawing shown: the reveal is refused, the save does the showing', async () => {
+  it('with Map Tools off and the catalog still reading, switching tools and saving leaves the new line shown: nothing queued by a tool click can hide it [DON-406 r6]', async () => {
+    // Codex review round 6: Map Tools hidden, a catalog read held, Search Area
+    // chosen, then Line, then Save. The earlier tool reveals ran after the
+    // save and hid the new line. Tools no longer start any reveal.
     const app = await startApp()
-    const mission = await app.missionStore.createMission({ name: 'Unread Catalog' } as never) as { id: string }
-    await app.missionStore.patchLayerCatalogMetadata({ missionId: mission.id, patches: [hide(LINES, MAP_TOOLS_GROUP_NODE_ID, 'layer')] } as never)
+    const mission = await app.missionStore.createMission({ name: 'Hidden Map Tools' } as never) as { id: string }
+    await app.missionStore.patchLayerCatalogMetadata({ missionId: mission.id, patches: [hide(MAP_TOOLS_GROUP_NODE_ID, 'root:mission-catalog', 'group')] } as never)
     await app.openMission(mission.id)
-    const controller = useLayerCatalogStore.getState().controller!
-    const patched: unknown[] = []
-    useLayerCatalogStore.setState({ controller: {
-      ...controller,
-      whenRead: async () => 'the layer list could not be read: database is locked',
-      setVisibilities: async (changes) => { patched.push(changes) },
-    } })
+    expect(app.shown()).toMatchObject({ linesDrawn: false })
 
-    app.drawings.setActiveTool('line')
-    startToolLayerReveal(LINES)
+    app.hold()
+    void useLayerCatalogStore.getState().controller!.forceRefresh()
     await settle()
-    expect(patched).toEqual([])
-    expect(currentVisibilitySaveError(mission.id)).toMatch(/layer list could not be read/u)
-    expect(app.state().activeTool).toBe('line')
-
+    expect(app.held()).toBe(1)
+    app.drawings.setActiveTool('search_area')
     app.drawLine('New line')
-    await app.drawings.saveDialog()
+    const saving = app.drawings.saveDialog()
     await settle()
-    expect(await app.saved(mission.id)).toEqual({ [LINES]: true })
-    expect(app.shown()).toMatchObject({ linesTicked: true, linesDrawn: true })
+    // Only the read and the save are on the wire.
+    expect(app.held()).toBe(2)
+    expect(useLayerVisibilitySaveStore.getState().pending).toBe(0)
+    await app.release()
+    const drawing = await saving
+    await settle()
+
+    expect(await app.saved(mission.id)).toMatchObject({ [MAP_TOOLS_GROUP_NODE_ID]: true, 'layer:drawings:search-area': false })
+    expect((await app.saved(mission.id))[item((drawing as { id: string }).id)]).not.toBe(false)
+    expect((await app.saved(mission.id))[LINES]).not.toBe(false)
+    expect(app.shown()).toEqual({ linesTicked: true, linesDrawn: true, hiddenDrawingIds: [] })
   })
 })

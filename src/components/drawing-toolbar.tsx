@@ -4,8 +4,6 @@ import { MarkerAtGridPanel } from './marker-at-grid-panel'
 import { MeasurementPanel } from './measurement-panel'
 import { useDrawingStore } from '../features/drawings/drawing-store'
 import { LPB_CATEGORIES } from '../features/drawings/lpb-data'
-import { getDrawingLayerNodeId, MEASUREMENTS_LAYER_NODE_ID } from '../features/layers/layer-catalog-ids'
-import { startToolLayerReveal } from '../features/layers/tool-layer-reveal'
 import { selectVisibilitySaveError, useLayerVisibilitySaveStore } from '../features/layers/layer-visibility-save-store'
 import { useMeasurementStore } from '../features/measurements/measurement-store'
 import { useMissionStore } from '../features/mission/mission-store'
@@ -122,10 +120,9 @@ export function DrawingToolbar() {
                         return
                       }
 
-                      // Armed at once, as before. Showing its layer here is only so the
-                      // operator sees it; saving the drawing shows it for certain [DON-406].
+                      // Arming changes nothing that is shown. The sketch draws on its
+                      // own overlay, and saving the drawing shows its layer [DON-406].
                       controller.setActiveTool(option.value)
-                      startToolLayerReveal(getDrawingLayerNodeId(option.value))
                     }}
                     type="button"
                   >
@@ -154,7 +151,6 @@ export function DrawingToolbar() {
 
                   controller.cancelActiveTool()
                   measurementController.armMeasurement()
-                  startToolLayerReveal(MEASUREMENTS_LAYER_NODE_ID)
                 }}
                 type="button"
               >

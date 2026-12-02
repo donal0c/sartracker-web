@@ -49,10 +49,9 @@ export function isHiddenByAncestor(root: LayerCatalogRootNode, nodeId: string): 
  * Works out every saved row one show or hide changes, so it can be saved as
  * one all-or-nothing write [DON-406].
  *
- * Hiding or showing sets the node and everything under it (`nodeOnly`: the
- * node itself, leaving what is under it as saved; used to open a layer for a
- * drawing tool). With `revealAncestors`, showing also switches on each hidden
- * group or layer above it. Everything under something being opened, other
+ * Hiding or showing sets the node and everything under it. With
+ * `revealAncestors`, showing also switches on each hidden group or layer
+ * above it. Everything under something being opened, other
  * than the path to the node, was hidden only because that was off, so it is
  * saved hidden in the same write: one person, area or track shown never
  * brings back others. Per-person layers are never switched on for one person
@@ -74,20 +73,18 @@ export function planLayerVisibilityChange(
   root: LayerCatalogRootNode,
   nodeId: string,
   visible: boolean,
-  options: { readonly revealAncestors?: boolean; readonly nodeOnly?: boolean } = {},
+  options: { readonly revealAncestors?: boolean } = {},
 ): readonly LayerVisibilityChange[] {
   const node = findCatalogNode(root, nodeId)
   if (node === null) return []
   const changes = new Map<string, boolean>()
-  const nodeOnly = options.nodeOnly === true
-  const targetIds = nodeOnly ? [nodeId] : collectSubtreeNodeIds(root, nodeId)
+  const targetIds = collectSubtreeNodeIds(root, nodeId)
   if (visible && options.revealAncestors === true) {
     const ancestors = findAncestorNodeIds(root, nodeId)
     const keep = new Set([...ancestors, ...targetIds])
     const openedIds = ancestors
       .filter((id) => !PER_PERSON_LAYER_NODE_IDS.has(id))
       .filter((id) => findCatalogNode(root, id)?.isVisible === false)
-    if (nodeOnly && node.isVisible === false && !PER_PERSON_LAYER_NODE_IDS.has(nodeId)) openedIds.push(nodeId)
     for (const openedId of openedIds) {
       for (const id of collectSubtreeNodeIds(root, openedId)) {
         if (id === openedId || keep.has(id)) continue
