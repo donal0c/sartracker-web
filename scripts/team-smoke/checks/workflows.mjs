@@ -380,6 +380,7 @@ export default [
     manualSteps: [
       'Inspect the basemap screenshots for rendered tiles; verify layer toggles and the reconstructed replay on the map.',
       'Map scale [DON-339]: on online Discovery Topo, map flat (not tilted or rotated), compare the distance marked on the scale bar with a known 1 km grid interval near the map centre. Record NOT TESTED if Discovery Topo or its grid is unavailable.',
+      'Search Areas one at a time [DON-406]: draw three search areas, then in Layers untick Search Areas (none drawn), tick one area (only that area drawn, Search Areas shows a dash), and tick Search Areas again (all three drawn).',
     ],
     async run(ctx) {
       const mock = await startMockTraccar()
