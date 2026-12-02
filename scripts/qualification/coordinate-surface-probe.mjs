@@ -112,7 +112,10 @@ export async function runCoordinateSurface({ appPath, evidencePath, developmentT
     for (const [x, y] of measurementPoints) await canvas.click({ position: { x, y } })
     await page.getByTestId('measurement-count').filter({ hasText: /^1$/u }).waitFor({ timeout: 10_000 })
       .catch(() => undefined)
-    const measurement = { count: await page.getByTestId('measurement-count').innerText(), text: await page.getByTestId('measurement-list').innerText(), coordinates: measurementCoordinates }
+    // Read each row's readout only, never its Remove control (DON-407).
+    const readouts = await page.locator('[data-testid^="measurement-readout-"]').allInnerTexts()
+    const measurement = { count: await page.getByTestId('measurement-count').innerText(), text: measurementReadoutText(readouts),
+      rows: readouts, coordinates: measurementCoordinates }
     report.facts = { conversions, rejected, conversionLabel, geometry: stored.geometry.geometry ?? stored.geometry,
       persistedDrawingId: stored.id, ...rendered, measurement }
     validateCoordinateSurface(report.facts)
@@ -151,6 +154,20 @@ async function uncoveredMapPoints(canvas) {
   })
   if (points === null) throw new Error('No uncovered map area was found for the measurement.')
   return points
+}
+
+/**
+ * The distance and bearing of the one measurement this probe makes. Measure
+ * numbers its rows ("#1 1.79 km 113°", DON-407); only exactly one row numbered
+ * #1 has that prefix removed. Anything else is passed through unchanged so the
+ * oracle rejects it rather than the collector hiding it.
+ * @param {readonly string[]} rows
+ * @returns {string}
+ */
+export function measurementReadoutText(rows) {
+  const lines = rows.map(row => row.trim())
+  const single = lines.length === 1 ? /^#1 (.+)$/u.exec(lines[0]) : null
+  return single === null ? lines.join('\n') : single[1]
 }
 
 /** Read only the visible value beneath a converter card label, excluding its Copy control. */

@@ -5,6 +5,7 @@ import type {
   Marker,
 } from '../../infrastructure/mission-store/tauri-mission-store'
 import type { Measurement } from '../measurements/measurement-types'
+import { formatNumberedMeasurementLabel } from '../measurements/start-measurement-runtime'
 import type { NormalizedTrackingDevice } from '../tracking/tracking-types'
 import { buildLayerCatalogTree } from './layer-catalog-builder'
 import type { LayerCatalogNode } from './layer-catalog-tree'
@@ -384,7 +385,7 @@ function buildRefreshInputSignature(input: RefreshCatalogInput): string {
     })),
     measurements: (input.measurements ?? []).map((measurement) => ({
       id: measurement.id,
-      label: measurement.label,
+      label: formatNumberedMeasurementLabel(measurement),
     })),
     coverage: input.coverage,
   })

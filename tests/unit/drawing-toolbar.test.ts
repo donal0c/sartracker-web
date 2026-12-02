@@ -157,7 +157,7 @@ describe('DrawingToolbar', () => {
     const { DrawingToolbar } = await import('../../src/components/drawing-toolbar')
     const armMeasurement = vi.fn()
     useMeasurementStore.setState({
-      controller: { armMeasurement, cancelMeasurement: vi.fn(), registerPoint: vi.fn(), setHoverPoint: vi.fn(), clearMeasurements: vi.fn() } as never,
+      controller: { armMeasurement, cancelMeasurement: vi.fn(), registerPoint: vi.fn(), setHoverPoint: vi.fn(), clearMeasurements: vi.fn(), removeMeasurement: vi.fn() } as never,
       mode: 'idle' as never,
     })
     const catalog = await installHiddenMapToolsCatalog()
@@ -177,7 +177,7 @@ describe('DrawingToolbar', () => {
     const { DrawingToolbar } = await import('../../src/components/drawing-toolbar')
     const armMeasurement = vi.fn()
     useMeasurementStore.setState({
-      controller: { armMeasurement, cancelMeasurement: vi.fn(), registerPoint: vi.fn(), setHoverPoint: vi.fn(), clearMeasurements: vi.fn() } as never,
+      controller: { armMeasurement, cancelMeasurement: vi.fn(), registerPoint: vi.fn(), setHoverPoint: vi.fn(), clearMeasurements: vi.fn(), removeMeasurement: vi.fn() } as never,
       mode: 'idle' as never,
     })
     const catalog = await installHiddenMapToolsCatalog({ fail: true })
@@ -213,6 +213,7 @@ describe('DrawingToolbar', () => {
         registerPoint: vi.fn(),
         setHoverPoint: vi.fn(),
         clearMeasurements: vi.fn(),
+        removeMeasurement: vi.fn(),
       } as never,
       measurements: [{ id: 'm-1', label: '350m 045°' }] as never,
       mode: 'idle' as never,

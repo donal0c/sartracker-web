@@ -5,6 +5,7 @@ import type {
   Marker,
 } from '../../infrastructure/mission-store/tauri-mission-store'
 import type { Measurement } from '../measurements/measurement-types'
+import { formatNumberedMeasurementLabel } from '../measurements/start-measurement-runtime'
 import type { NormalizedTrackingDevice } from '../tracking/tracking-types'
 import {
   type LayerCatalogBuildInput,
@@ -423,7 +424,7 @@ function addMeasurementItems(
     createFeatureItem({
       id: getMeasurementFeatureNodeId(measurement.id),
       parentId: layerId,
-      label: measurement.label,
+      label: formatNumberedMeasurementLabel(measurement),
       fallbackOrder: index,
       metadataIndex,
       entity: { type: 'measurement', measurement },
