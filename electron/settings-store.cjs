@@ -1,6 +1,6 @@
 const fs = require('node:fs/promises')
 const path = require('node:path')
-const { createHash, randomUUID } = require('node:crypto')
+const { createHash, createHmac, randomBytes, randomUUID } = require('node:crypto')
 
 const { syncDirectoryDurably, writeFileDurably } = require('./durable-file.cjs')
 const { isPackageIdentityCurrent } = require('./official-map-package.cjs')
@@ -22,6 +22,8 @@ const LEGACY_SECRETS_FILE_NAME = 'secrets.json'
 // entry is authoritative: it suppresses legacy migration so clearing a secret
 // cannot be resurrected from an old secrets.json on the next boot.
 const CREDENTIALS_FILE_NAME = 'credentials.json'
+// Install-local key for the one-way bearer-account fingerprint [DON-402].
+const ACCOUNT_FINGERPRINT_KEY_FILE_NAME = 'account-fingerprint.key'
 const CREDENTIALS_FILE_VERSION = 2
 const CREDENTIAL_FILE_MODE = 0o600
 const UNDECRYPTABLE_SECRET_MESSAGE =
@@ -94,6 +96,8 @@ function createElectronSettingsStore(options) {
   const settingsPath = path.join(userDataPath, SETTINGS_FILE_NAME)
   const legacySecretsPath = path.join(userDataPath, LEGACY_SECRETS_FILE_NAME)
   const credentialsPath = path.join(userDataPath, CREDENTIALS_FILE_NAME)
+  // The install-local fingerprint key, read or created once per process [DON-402].
+  let fingerprintKeyRead = null
   const safeStorage = options.safeStorage
   const fetchFn = options.fetchFn ?? fetch
   const platform = options.platform ?? process.platform
@@ -178,7 +182,50 @@ function createElectronSettingsStore(options) {
     return toView(
       persisted,
       await hasSecret(persisted.dataSource.authMode, persisted.credentialGeneration),
+      await readAccountFingerprint(persisted),
     )
+  }
+
+  /**
+   * Tells bearer-token accounts apart without storing or exposing the token:
+   * an HMAC-SHA256 of the saved token under a random key kept only on this
+   * machine, truncated to 128 bits. Traccar reports no account identity
+   * without a network call, so this is the identity used to bind the team
+   * default to its account; a new token reads as a new account [DON-402].
+   * Basic auth uses the sign-in name instead, so this returns undefined.
+   */
+  async function readAccountFingerprint(persisted) {
+    if (persisted.dataSource.authMode !== 'bearer') return undefined
+    const secret = await readSecret('bearer', persisted.credentialGeneration)
+    if (typeof secret.value !== 'string' || secret.value === '') return undefined
+    const key = await readOrCreateFingerprintKey()
+    return `hmac-sha256:${createHmac('sha256', key).update(secret.value, 'utf8').digest('hex').slice(0, 32)}`
+  }
+
+  /** Reads the install-local fingerprint key once per process, creating it with owner-only access. */
+  function readOrCreateFingerprintKey() {
+    fingerprintKeyRead ??= loadOrCreateFingerprintKey().catch((error) => {
+      fingerprintKeyRead = null
+      throw error
+    })
+    return fingerprintKeyRead
+  }
+
+  async function loadOrCreateFingerprintKey() {
+    const keyPath = path.join(userDataPath, ACCOUNT_FINGERPRINT_KEY_FILE_NAME)
+    try {
+      const existing = (await fs.readFile(keyPath, 'utf8')).trim()
+      if (/^[0-9a-f]{64}$/u.test(existing)) return Buffer.from(existing, 'hex')
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error
+    }
+    const key = randomBytes(32)
+    await fs.mkdir(userDataPath, { recursive: true })
+    await writeFileDurably(keyPath, `${key.toString('hex')}\n`, {
+      mode: 0o600,
+      createTemporarySuffix: () => `${process.pid}.${randomUUID()}`,
+    })
+    return key
   }
 
   /** Serializes atomic settings replacements so roster history cannot be lost by concurrent saves. */
@@ -255,6 +302,7 @@ function createElectronSettingsStore(options) {
       return toView(
         next,
         await hasSecret(next.dataSource.authMode, next.credentialGeneration),
+        await readAccountFingerprint(next),
       )
     }
 
@@ -769,12 +817,13 @@ async function writeJsonAtomically(filePath, payload, options = {}) {
   })
 }
 
-function toView(persisted, secretPresent) {
+function toView(persisted, secretPresent, accountFingerprint) {
   return {
     missionDefaults: persisted.missionDefaults,
     dataSource: {
       ...persisted.dataSource,
       secretPresent,
+      ...(accountFingerprint === undefined ? {} : { accountFingerprint }),
     },
     officialMaps: persisted.officialMaps,
     weather: persisted.weather,
@@ -788,6 +837,11 @@ function toView(persisted, secretPresent) {
 }
 
 function validateSettingsDraft(input, existingSecretPresent) {
+  // The default's connection URL is refused exactly as the provider URL is [DON-402].
+  const defaultConnectionUrl = input.missionDefaults?.defaultParticipantGroup?.connection?.baseUrl
+  if (typeof defaultConnectionUrl === 'string' && baseUrlIncludesCredentials(defaultConnectionUrl)) {
+    throw new Error(PROVIDER_URL_CREDENTIALS_ERROR)
+  }
   if (input.dataSource.providerType === 'traccar_http') {
     if (normalizeBaseUrl(input.dataSource.baseUrl) === '') {
       throw new Error('Enter a Traccar base URL first.')
@@ -854,7 +908,10 @@ function normalizeDefaultGroupConnection(input, printable) {
   const authMode = input.authMode === 'basic' || input.authMode === 'bearer' ? input.authMode : null
   const account = typeof input.account === 'string' ? input.account.trim().toLowerCase() : ''
   if (authMode === null || !/^https?:\/\/./iu.test(baseUrl) || !printable(baseUrl, 2048)) return null
-  if (authMode === 'basic' ? !printable(account, 320) : account !== '') return null
+  // Never keep a URL with embedded credentials, as for the provider URL.
+  if (baseUrlIncludesCredentials(baseUrl)) return null
+  // Basic: the sign-in name. Bearer: the token fingerprint, never the token.
+  if (authMode === 'basic' ? !printable(account, 320) : !/^hmac-sha256:[0-9a-f]{32}$/u.test(account)) return null
   return { baseUrl, authMode, account }
 }
 

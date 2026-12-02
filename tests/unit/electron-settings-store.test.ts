@@ -171,6 +171,60 @@ describe('electron settings store', () => {
     expect(raw).not.toContain('nope')
   })
 
+  it('tells bearer accounts apart by a salted one-way token fingerprint, never storing the token [DON-402]', async () => {
+    const store = await createStore({ backend: 'gnome_libsecret' })
+    /** Saves bearer settings with the given synthetic token. */
+    const saveToken = async (token: string) => {
+      const draft = createSettingsDraft(DEFAULT_APP_SETTINGS)
+      draft.dataSource.providerType = 'traccar_http'
+      draft.dataSource.baseUrl = 'https://tracking.example.test'
+      draft.dataSource.authMode = 'bearer'
+      draft.dataSource.secretInput = token
+      return store.saveAppSettings(draft)
+    }
+    const first = (await saveToken('synthetic-token-account-a')).dataSource.accountFingerprint
+    expect(first).toMatch(/^hmac-sha256:[0-9a-f]{32}$/u)
+    expect((await store.loadAppSettings()).dataSource.accountFingerprint).toBe(first)
+
+    const second = (await saveToken('synthetic-token-account-b')).dataSource.accountFingerprint
+    expect(second).toMatch(/^hmac-sha256:[0-9a-f]{32}$/u)
+    expect(second).not.toBe(first)
+    expect((await saveToken('synthetic-token-account-a')).dataSource.accountFingerprint).toBe(first)
+
+    const raw = await readFile(path.join(userDataPath!, 'settings.json'), 'utf8')
+    expect(raw).not.toContain('synthetic-token')
+    expect(raw).not.toContain('hmac-sha256')
+  })
+
+  it('refuses a default whose connection URL embeds credentials, exactly as the provider URL is refused [DON-402]', async () => {
+    const store = await createStore({ backend: 'gnome_libsecret' })
+    const draft = createSettingsDraft(DEFAULT_APP_SETTINGS)
+    for (const baseUrl of ['https://someone:synthetic@tracking.example.test', 'https://tracking.example.test/?token=synthetic']) {
+      await expect(store.saveAppSettings({
+        ...draft,
+        missionDefaults: {
+          ...draft.missionDefaults,
+          defaultParticipantGroup: { groupId: '7', name: 'Hill Team', connection: { baseUrl, authMode: 'basic', account: 'coordinator' } },
+        },
+      })).rejects.toThrow('Provider URL must not include embedded credentials')
+    }
+    const raw = await readFile(path.join(userDataPath!, 'settings.json'), 'utf8').catch(() => '')
+    expect(raw).not.toContain('synthetic')
+  })
+
+  it('drops a stored default connection URL that embeds credentials when loading [DON-402]', async () => {
+    const store = await createStore({ backend: 'gnome_libsecret' })
+    await store.saveAppSettings(createSettingsDraft(DEFAULT_APP_SETTINGS))
+    const settingsPath = path.join(userDataPath!, 'settings.json')
+    const persisted = JSON.parse(await readFile(settingsPath, 'utf8'))
+    persisted.missionDefaults.defaultParticipantGroup = {
+      groupId: '7', name: 'Hill Team',
+      connection: { baseUrl: 'https://someone:synthetic@tracking.example.test', authMode: 'basic', account: 'coordinator' },
+    }
+    await writeFile(settingsPath, JSON.stringify(persisted))
+    expect((await store.loadAppSettings()).missionDefaults.defaultParticipantGroup).toEqual({ groupId: '7', name: 'Hill Team' })
+  })
+
   it('keeps the default but drops a malformed connection, so it is treated as chosen elsewhere [DON-402]', async () => {
     const store = await createStore({ backend: 'gnome_libsecret' })
     const draft = createSettingsDraft(DEFAULT_APP_SETTINGS)

@@ -55,5 +55,31 @@ describe('team default group follows Settings [DON-296]', () => {
       await vi.waitFor(() => expect(setDefaultGroup).toHaveBeenCalledWith('7', 'Hill Team', { chosenOnOtherConnection: otherConnection }))
     }
   })
+
+  it('binds a bearer default to the token fingerprint, and never treats an unidentified bearer account as the same [DON-402]', async () => {
+    /** Bearer settings whose saved token has the given fingerprint, with a default chosen under `chosen`. */
+    const bearer = (fingerprint: string | undefined, chosen: string) => ({
+      ...DEFAULT_APP_SETTINGS,
+      dataSource: {
+        ...DEFAULT_APP_SETTINGS.dataSource, providerType: 'traccar_http' as const, baseUrl: 'https://a.example.test',
+        authMode: 'bearer' as const, email: '', ...(fingerprint === undefined ? {} : { accountFingerprint: fingerprint }),
+      },
+      missionDefaults: {
+        ...DEFAULT_APP_SETTINGS.missionDefaults,
+        defaultParticipantGroup: { groupId: '7', name: 'Hill Team', connection: { baseUrl: 'https://a.example.test', authMode: 'bearer' as const, account: chosen } },
+      },
+    }) as AppSettings
+    const A = 'hmac-sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+    const B = 'hmac-sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
+    for (const [settingsValue, otherConnection] of [
+      [bearer(A, A), false],
+      [bearer(B, A), true],
+      [bearer(undefined, ''), true],
+    ] as const) {
+      const setDefaultGroup = vi.fn()
+      syncDefaultParticipantGroup({ setDefaultGroup }, async () => settingsValue, new EventTarget())
+      await vi.waitFor(() => expect(setDefaultGroup).toHaveBeenCalledWith('7', 'Hill Team', { chosenOnOtherConnection: otherConnection }))
+    }
+  })
 })
 

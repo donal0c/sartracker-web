@@ -55,6 +55,12 @@ export type DataSourceSettings = {
   readonly replayStart: string
   readonly replayDurationHours: number
   readonly secretPresent: boolean
+  /**
+   * For a bearer token: a salted one-way fingerprint of the saved token,
+   * telling accounts apart without the token. Set by the settings store only
+   * [DON-402].
+   */
+  readonly accountFingerprint?: string
 }
 
 export type AdvancedSettings = {
