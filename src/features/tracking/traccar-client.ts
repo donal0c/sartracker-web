@@ -359,6 +359,9 @@ export function createTraccarClient(
       emptyMessage: 'No valid Traccar group rows were returned from /api/groups.',
       warningMessage: 'Dropped malformed Traccar group row.',
       logger,
+      // An all-unreadable answer keeps its count so the operator is told the
+      // list is incomplete, rather than the read failing without one [DON-402].
+      allowAllRejected: true,
       normalize: (group) => normalizeTraccarGroup(group as RawGroupInput),
     })
     return { accepted: result.accepted, rejectedCount: result.droppedCount }

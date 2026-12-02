@@ -80,6 +80,13 @@ export type ParticipantRuntimeController = {
     groups: readonly NormalizedTraccarGroup[],
     options?: GroupListObservationOptions,
   ) => void
+  /**
+   * Forgets the group list when tracking disconnects or moves to another
+   * server, so a list from an old connection is never shown as current.
+   * The Start draft is kept; Start refuses ticked groups until a list is
+   * read again, and that read drops any group it no longer lists [DON-402].
+   */
+  readonly clearCatalogue: () => void
   readonly reportRosterError: (message: string | null) => void
   /**
    * Re-reads the authorised Traccar groups (and, before a mission exists,
@@ -325,6 +332,13 @@ export async function startParticipantRuntime(
       replaceAvailableGroups(groups, options?.rejectedCount ?? 0)
       publishRuntime()
     },
+    clearCatalogue: () => {
+      invalidateCatalogueRefresh()
+      availableGroups = []
+      groupsRejectedCount = 0
+      groupsObserved = false
+      publishRuntime()
+    },
     reportRosterError: (message) => {
       rosterReadError = message
       publishRuntime()
@@ -413,6 +427,9 @@ export async function startParticipantRuntime(
     takeDraftSnapshot: () => ({ groupIds: [...draftGroupIds], deviceIds: [...draftDeviceIds] }),
     checkDraftStartable: (draft) => {
       if (draft.groupIds.length === 0) return null
+      if (!groupsObserved) {
+        return 'The Traccar group list is not loaded, so ticked groups cannot be added. Check the tracking connection, or untick the groups, then Start again.'
+      }
       if (!canSelectGroups()) return incompleteRosterSelectionError().message
       const missing = draft.groupIds.filter((groupId) =>
         !availableGroups.some((group) => group.group_id === groupId))
@@ -669,6 +686,8 @@ export async function startParticipantRuntime(
       availableDevices,
       availableGroups,
       groupsRejectedCount,
+      groupsObserved,
+      rosterComplete: rosterObservationReceived && availableRosterComplete,
       draftDeviceIds,
       draftGroupIds,
       defaultGroupId,

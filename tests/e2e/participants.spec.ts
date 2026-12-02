@@ -96,6 +96,61 @@ test.describe('mission participants [DON-271]', () => {
     await expect(startGap).toBeVisible()
     await expect(startGap).toContainText('added one by one as devices')
     await page.getByTestId('participant-selection-step').screenshot({ path: 'tmp/don-402/start-group-list-gap.png' })
+
+    // The administrator grants the account the second group: reopening
+    // Settings re-reads the server, lists it and clears the warning.
+    await page.evaluate(async (devices) => {
+      await window.__SARTRACKER_BROWSER_HARNESS__?.setParticipantCatalogueServer({
+        groups: [
+          { group_id: '101', name: 'Hill Team', parent_group_id: null },
+          { group_id: '102', name: 'Valley Team', parent_group_id: null },
+        ],
+        devices,
+      } as never)
+    }, [device('1', 'Alpha Team', '101'), device('2', 'Bravo Team', '102')])
+    await page.getByTestId('open-settings-workspace').click()
+    await expect(field.locator('option')).toHaveText(['None (nothing pre-ticked)', 'Hill Team', 'Valley Team'])
+    await expect(settingsGap).toHaveCount(0)
+  })
+
+  test('drops a vanished default group at Start, names it, and starts with its people ticked one by one [DON-402]', async ({ page }) => {
+    const device = (deviceId: string, name: string, groupId: string) => ({
+      device_id: deviceId, name, status: 'online', last_seen: new Date().toISOString(),
+      unique_id: `radio-${deviceId}`, category: null, group_id: groupId,
+    })
+    const hill = { group_id: '101', name: 'Hill Team', parent_group_id: null }
+    const valley = { group_id: '102', name: 'Valley Team', parent_group_id: null }
+    await page.evaluate(async ({ groups, devices }) => {
+      await window.__SARTRACKER_BROWSER_HARNESS__?.setParticipantDiscovery({ groups, devices })
+    }, { groups: [hill, valley], devices: [device('1', 'Alpha Team', '101'), device('2', 'Bravo Team', '102')] })
+    await page.getByTestId('open-settings-workspace').click()
+    await page.getByTestId('settings-default-participant-group').selectOption({ label: 'Valley Team' })
+    await page.getByTestId('settings-save').click()
+    await page.keyboard.press('Escape')
+
+    await openParticipantPickers(page)
+    await expect(page.getByTestId('participant-group-picker').getByRole('checkbox', { name: /Valley Team/u })).toBeChecked()
+
+    // The server stops listing Valley Team while its radio is still visible.
+    const vanished = { groups: [hill], devices: [device('1', 'Alpha Team', '101'), device('2', 'Bravo Team', '102')] }
+    await page.evaluate(async (server) => {
+      await window.__SARTRACKER_BROWSER_HARNESS__?.setParticipantCatalogueServer(server as never)
+      await window.__SARTRACKER_BROWSER_HARNESS__?.setParticipantDiscovery(server as never)
+    }, vanished)
+    await expect(page.getByTestId('participant-default-group-missing'))
+      .toContainText("Your team's default group 'Valley Team' (set in Settings) isn't on the tracking server any more, so nothing was pre-ticked.")
+    await openParticipantPickers(page)
+    const bravo = page.getByTestId('participant-device-picker').getByRole('checkbox', { name: /Bravo Team/u })
+    await expect(bravo).toBeEnabled()
+    await bravo.check()
+    await expect(bravo).toBeChecked()
+    await page.getByTestId('participant-selection-step').screenshot({ path: 'tmp/don-402/start-default-group-dropped.png' })
+
+    await openMissionPanel(page)
+    await page.getByTestId('mission-name-input').fill('Vanished Default Mission')
+    await page.getByTestId('mission-start-btn').click()
+    await expect(page.getByTestId('mission-control')).toHaveAttribute('data-mission-phase', 'active')
+    await expect(page.getByTestId('mission-participants-section-summary')).toContainText('1 device')
   })
 
   test('keeps pre-start selections for a mission started after finishing an earlier one [DON-292]', async ({ page }) => {

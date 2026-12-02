@@ -243,6 +243,16 @@ describe('traccar client', () => {
     })
   })
 
+  it('keeps the count when every group row is unreadable, instead of failing the whole read [DON-402]', async () => {
+    const fetchFn: TraccarFetch = vi.fn(async () => createJsonResponse([
+      { id: 'broken', name: 'Malformed' },
+      { id: 7, name: 'Bad parent', groupId: 'x' },
+    ]))
+    const client = createTraccarClient({ baseUrl: 'http://test:8082', logger: { warn: vi.fn() } }, fetchFn)
+
+    await expect(client.getGroupsWithReport()).resolves.toEqual({ accepted: [], rejectedCount: 2 })
+  })
+
   it('preserves valid devices while warning about malformed device rows [DON-206]', async () => {
     const logger = { warn: vi.fn() }
     const fetchFn: TraccarFetch = vi.fn(async () =>

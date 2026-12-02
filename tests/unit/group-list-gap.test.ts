@@ -20,6 +20,8 @@ describe('describeGroupListGap [DON-402]', () => {
       groups: [HILL, VALLEY],
       devices: [device('1', '7'), device('2', '9'), device('3', null)],
       rejectedGroupCount: 0,
+      groupsObserved: true,
+      devicesCurrent: true,
     })).toBeNull()
   })
 
@@ -28,15 +30,35 @@ describe('describeGroupListGap [DON-402]', () => {
       groups: [HILL],
       devices: [device('1', '7'), device('2', '9'), device('3', '9'), device('4', '12')],
       rejectedGroupCount: 0,
+      groupsObserved: true,
+      devicesCurrent: true,
     })
     expect(gap).toContain('3 devices belong to 2 Traccar groups this tracking account cannot list (group IDs 9, 12)')
     expect(gap).toContain('Ask your Traccar administrator')
     expect(gap).toContain('one by one')
   })
 
-  it('says the list may be missing groups when group rows could not be read', () => {
-    const gap = describeGroupListGap({ groups: [HILL], devices: [], rejectedGroupCount: 1 })
-    expect(gap).toContain('1 group from the tracking server could not be read')
-    expect(gap).toContain('may be missing groups')
+  it('says the list may be missing groups when group rows could not be read, without access advice [DON-402]', () => {
+    const gap = describeGroupListGap({
+      groups: [HILL], devices: [device('1', '9')], rejectedGroupCount: 1, groupsObserved: true, devicesCurrent: true,
+    })
+    expect(gap).toContain('1 group from the tracking server could not be read, so this list may be missing groups')
+    expect(gap).toContain('1 device belongs to a group not listed (group ID 9)')
+    expect(gap).toContain('one by one')
+    expect(gap).not.toContain('administrator')
+    expect(gap).toContain('diagnostics report')
+  })
+
+  it('says the device list is last-known when it is not a fresh complete roster [DON-402]', () => {
+    const gap = describeGroupListGap({
+      groups: [HILL], devices: [device('2', '9')], rejectedGroupCount: 0, groupsObserved: true, devicesCurrent: false,
+    })
+    expect(gap).toMatch(/^From the last device list SAR Tracker could read \(it may be out of date or incomplete\), 1 device belongs/u)
+  })
+
+  it('says nothing about device groups before any group list has been read [DON-402]', () => {
+    expect(describeGroupListGap({
+      groups: [], devices: [device('2', '9')], rejectedGroupCount: 0, groupsObserved: false, devicesCurrent: true,
+    })).toBeNull()
   })
 })

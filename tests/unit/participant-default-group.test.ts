@@ -196,4 +196,23 @@ describe('team default group pre-ticked at Start [DON-296]', () => {
 
     expect(runtime.checkDraftStartable(runtime.takeDraftSnapshot())).toMatch(/complete.*roster|roster.*complete/i)
   })
+
+  it('forgets the group list on disconnect without claiming the default vanished, and refuses Start with groups until reloaded [DON-402]', async () => {
+    const { runtime, latest } = await idleRuntime()
+    runtime.setDefaultGroup(KMRT.group_id, 'KMRT')
+    runtime.applyGroups([KMRT, OTHER], { rejectedCount: 1 })
+
+    runtime.clearCatalogue()
+
+    expect(latest()).toMatchObject({
+      availableGroups: [], groupsObserved: false, groupsRejectedCount: 0,
+      defaultGroupMissing: false, defaultGroupMissingMessage: null,
+    })
+    expect(runtime.checkDraftStartable(runtime.takeDraftSnapshot()))
+      .toBe('The Traccar group list is not loaded, so ticked groups cannot be added. Check the tracking connection, or untick the groups, then Start again.')
+
+    runtime.applyGroups([KMRT, OTHER])
+    expect(latest().draftGroupIds).toEqual([KMRT.group_id])
+    expect(runtime.checkDraftStartable(runtime.takeDraftSnapshot())).toBeNull()
+  })
 })

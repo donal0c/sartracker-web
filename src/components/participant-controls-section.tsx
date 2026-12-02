@@ -7,7 +7,7 @@ import {
   resolveParticipantEffectiveFrom,
   type ParticipantHistoryStart,
 } from '../features/participants/participant-history-start'
-import { describeGroupListGap } from '../features/participants/group-list-gap'
+import { useGroupListGap } from '../features/participants/use-group-list-gap'
 import { useParticipantStore } from '../features/participants/participant-store'
 import { useTrackingStore } from '../features/tracking/tracking-store'
 import { useParticipantSelectionViewModel } from '../features/participants/use-participant-selection-view-model'
@@ -52,12 +52,7 @@ export function ParticipantControlsSection({ phase, lookbackRequested = false, v
   const error = useParticipantStore((state) => state.error)
   const catalogueRefreshing = useParticipantStore((state) => state.catalogueRefreshing)
   const catalogueError = useParticipantStore((state) => state.catalogueError)
-  const groupsRejectedCount = useParticipantStore((state) => state.groupsRejectedCount)
-  const groupListGap = useMemo(() => describeGroupListGap({
-    groups: availableGroups,
-    devices: availableDevices,
-    rejectedGroupCount: groupsRejectedCount,
-  }), [availableGroups, availableDevices, groupsRejectedCount])
+  const groupListGap = useGroupListGap()
   const [addKind, setAddKind] = useState<'device' | 'group'>('device')
   const [addRef, setAddRef] = useState('')
   const [effectiveFrom, setEffectiveFrom] = useState('')

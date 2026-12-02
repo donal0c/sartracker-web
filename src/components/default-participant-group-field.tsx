@@ -6,6 +6,10 @@ type DefaultParticipantGroupFieldProps = {
   readonly groups: readonly NormalizedTraccarGroup[]
   /** Why the listed groups may be incomplete, or null when nothing suggests a gap [DON-402]. */
   readonly gap: string | null
+  /** True while the group list is being re-read from the server [DON-402]. */
+  readonly refreshing?: boolean
+  /** Why the last re-read failed; the list shown is then the previous one [DON-402]. */
+  readonly refreshError?: string | null
   readonly onChange: (value: DefaultParticipantGroup | null) => void
 }
 
@@ -16,7 +20,7 @@ type DefaultParticipantGroupFieldProps = {
  * account lists is offered; when the list is known to be short the field says
  * so instead of presenting it as complete [DON-402].
  */
-export function DefaultParticipantGroupField({ value, groups, gap, onChange }: DefaultParticipantGroupFieldProps) {
+export function DefaultParticipantGroupField({ value, groups, gap, refreshing = false, refreshError = null, onChange }: DefaultParticipantGroupFieldProps) {
   const savedMissing = value !== null && !groups.some((group) => group.group_id === value.groupId)
   return (
     <label className="block space-y-2">
@@ -40,6 +44,20 @@ export function DefaultParticipantGroupField({ value, groups, gap, onChange }: D
           ? 'Connect to Traccar to list its groups, then choose your team here.'
           : 'This group is ticked at Start for every new mission. The coordinator can untick it.'}
       </span>
+      {refreshing ? (
+        <span className="block text-xs text-stone-400" data-testid="settings-default-group-refreshing">
+          Checking the tracking server for groups…
+        </span>
+      ) : null}
+      {refreshError === null ? null : (
+        <span
+          className="sar-inline-alert block px-3 py-2 text-xs leading-relaxed"
+          data-testid="settings-default-group-refresh-error"
+          role="alert"
+        >
+          {refreshError}
+        </span>
+      )}
       {gap === null ? null : (
         <span
           className="sar-inline-alert block px-3 py-2 text-xs leading-relaxed"

@@ -23,6 +23,10 @@ type TrackingSourcesSectionProps = {
   readonly availableTraccarGroups: readonly NormalizedTraccarGroup[]
   /** Why the Traccar group list may be incomplete, or null [DON-402]. */
   readonly traccarGroupListGap: string | null
+  /** True while the group list is being re-read [DON-402]. */
+  readonly traccarGroupsRefreshing: boolean
+  /** Why the last group re-read failed, or null [DON-402]. */
+  readonly traccarGroupsRefreshError: string | null
   readonly validationContext: SettingsValidationContext | undefined
 }
 
@@ -40,6 +44,8 @@ export function TrackingSourcesSection(props: TrackingSourcesSectionProps) {
       >
         <DefaultParticipantGroupField
           gap={props.traccarGroupListGap}
+          refreshError={props.traccarGroupsRefreshError}
+          refreshing={props.traccarGroupsRefreshing}
           groups={props.availableTraccarGroups}
           onChange={(value) =>
             updateDraft(setDraft, (current) => ({

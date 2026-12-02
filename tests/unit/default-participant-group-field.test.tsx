@@ -71,3 +71,13 @@ it('shows no warning when the list is complete [DON-402]', () => {
   const host = mount({ value: null, groups: GROUPS, gap: null, onChange: vi.fn() })
   expect(host.querySelector('[data-testid="settings-default-group-list-gap"]')).toBeNull()
 })
+
+it('says when the group list is being re-read, and when the re-read failed [DON-402]', () => {
+  const host = mount({
+    value: null, groups: GROUPS, gap: null, refreshing: true,
+    refreshError: 'Traccar groups could not be refreshed. The groups already listed are unchanged. Retry.',
+    onChange: vi.fn(),
+  })
+  expect(host.querySelector('[data-testid="settings-default-group-refreshing"]')?.textContent).toContain('Checking the tracking server')
+  expect(host.querySelector('[data-testid="settings-default-group-refresh-error"]')?.getAttribute('role')).toBe('alert')
+})

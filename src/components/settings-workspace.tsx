@@ -32,7 +32,7 @@ import {
   readCoordinateDisplayMode,
 } from '../lib/coordinate-preferences'
 import { isTauriRuntimeAvailable } from '../lib/tauri-runtime'
-import { describeGroupListGap } from '../features/participants/group-list-gap'
+import { useGroupListGap } from '../features/participants/use-group-list-gap'
 import { useParticipantStore } from '../features/participants/participant-store'
 import { AdvancedSection } from './settings/advanced-section'
 import { MappingSection } from './settings/mapping-section'
@@ -72,13 +72,9 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
   const [recoveryNotice, setRecoveryNotice] = useState<string | null>(null)
   const [coordinateDisplayMode, setCoordinateDisplayMode] = useState(readCoordinateDisplayMode)
   const availableTraccarGroups = useParticipantStore((state) => state.availableGroups)
-  const availableTraccarDevices = useParticipantStore((state) => state.availableDevices)
-  const traccarGroupsRejectedCount = useParticipantStore((state) => state.groupsRejectedCount)
-  const traccarGroupListGap = useMemo(() => describeGroupListGap({
-    groups: availableTraccarGroups,
-    devices: availableTraccarDevices,
-    rejectedGroupCount: traccarGroupsRejectedCount,
-  }), [availableTraccarGroups, availableTraccarDevices, traccarGroupsRejectedCount])
+  const traccarGroupListGap = useGroupListGap()
+  const traccarGroupsRefreshing = useParticipantStore((state) => state.catalogueRefreshing)
+  const traccarGroupsRefreshError = useParticipantStore((state) => state.catalogueError)
   const [coordinatorRosterText, setCoordinatorRosterText] = useState('')
   const [adminRosterText, setAdminRosterText] = useState('')
   const [baselineCloseSnapshot, setBaselineCloseSnapshot] = useState<string | null>(null)
@@ -104,6 +100,12 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
     field?.scrollIntoView({ block: 'center' })
     field?.focus()
   }, [settingsLoaded, focusTarget])
+
+  // Re-read the Traccar groups each time Settings opens, so access granted on
+  // the server since the last read shows here without a restart [DON-402].
+  useEffect(() => {
+    if (open) void useParticipantStore.getState().controller?.refreshCatalogue()
+  }, [open])
 
   useEffect(() => {
     if (!open) {
@@ -366,6 +368,8 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
             availableTraccarGroups={availableTraccarGroups}
             draft={currentDraft}
             traccarGroupListGap={traccarGroupListGap}
+            traccarGroupsRefreshError={traccarGroupsRefreshError}
+            traccarGroupsRefreshing={traccarGroupsRefreshing}
             setDraft={setDraft}
             validationContext={settingsValidationContext}
             validationErrors={validationErrors}

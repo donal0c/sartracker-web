@@ -29,6 +29,10 @@ export type ParticipantRuntimeState = {
   readonly availableGroups: readonly NormalizedTraccarGroup[]
   /** Group rows the tracking server sent that could not be read [DON-402]. */
   readonly groupsRejectedCount: number
+  /** False until a group list is read, and again after a disconnect [DON-402]. */
+  readonly groupsObserved: boolean
+  /** True when the device list is a fresh, complete roster, not last-known or partial [DON-402]. */
+  readonly rosterComplete: boolean
   readonly draftDeviceIds: readonly string[]
   readonly draftGroupIds: readonly string[]
   /** The team's default group from Settings, pre-ticked at Start [DON-296]. */
@@ -68,6 +72,8 @@ const EMPTY_PARTICIPANT_RUNTIME: ParticipantRuntimeState = {
   availableDevices: [],
   availableGroups: [],
   groupsRejectedCount: 0,
+  groupsObserved: false,
+  rosterComplete: false,
   draftDeviceIds: [],
   draftGroupIds: [],
   defaultGroupId: null,

@@ -423,6 +423,8 @@ export type StartTrackingRuntimeDependencies = {
     groups: readonly NormalizedTraccarGroup[],
     options?: { readonly rejectedCount?: number },
   ) => void | Promise<void>
+  /** Forgets the participant group list when tracking disconnects or changes server [DON-402]. */
+  readonly clearParticipantCatalogue?: () => void
   readonly applyParticipantRosterError?: (message: string | null) => void
   /**
    * Registers the on-demand Traccar catalogue reader used when mission setup
@@ -720,6 +722,10 @@ export async function startTrackingRuntime(
   const retiringPollers = new Map<TrackingRuntimePoller, Promise<void>>()
   const initialClient = client
   let unregisterCatalogueSource: () => void = () => undefined
+  // Every participant catalogue read (startup preload or on-demand refresh)
+  // takes the next number; a preload publishes only if no later read has
+  // started, so an older answer never overwrites a newer one [DON-402].
+  let catalogueReadSequence = 0
   /** Replaces the registered catalogue reader with one bound to the current client. */
   function registerCatalogueSourceForCurrentClient(): void {
     unregisterCatalogueSource()
@@ -732,17 +738,19 @@ export async function startTrackingRuntime(
       const isCurrent = (): boolean => acceptingRuntimeUpdates &&
         runtimeGeneration === activeTrackingRuntimeGeneration && client === sourceClient
       if (!isCurrent()) return null
+      catalogueReadSequence += 1
       const discovery = await fetchParticipantCatalogue(sourceClient)
       return isCurrent() ? discovery : null
     })
   }
   registerCatalogueSourceForCurrentClient()
   if (dependencies.missionModelEnabled === true) {
+    const readSequence = ++catalogueReadSequence
     void preloadParticipantDiscovery(
       client,
       dependencies,
       logger,
-      () => acceptingRuntimeUpdates &&
+      () => acceptingRuntimeUpdates && readSequence === catalogueReadSequence &&
         runtimeGeneration === activeTrackingRuntimeGeneration && client === initialClient,
     )
   }
@@ -1502,6 +1510,11 @@ export async function startTrackingRuntime(
       ? { start: () => undefined, stop: async () => undefined }
       : createOwnedPoller(next, nextClient)
     const serverChanged = dependencies.config?.baseUrl !== next.config?.baseUrl
+    // Traccar lists groups per account, so a new account is a new list [DON-402].
+    const accountChanged = serverChanged ||
+      dependencies.config?.email !== next.config?.email ||
+      dependencies.config?.password !== next.config?.password ||
+      dependencies.config?.token !== next.config?.token
     if (serverChanged) {
       // Provider-local device ids are not identities across different servers.
       operationalPositionRetention.reset()
@@ -1529,6 +1542,12 @@ export async function startTrackingRuntime(
     if (nextClient === null) {
       pollerGeneration++
     }
+    if ((accountChanged || nextClient === null) && runtimeGeneration === activeTrackingRuntimeGeneration) {
+      // A group list read over the old connection or account is not this
+      // account's list and must not stay on screen as current [DON-402].
+      catalogueReadSequence += 1
+      next.clearParticipantCatalogue?.()
+    }
     poller = candidate
     registerCatalogueSourceForCurrentClient()
     for (const failed of retirementFailures.keys()) retirePoller(failed)
@@ -1544,8 +1563,9 @@ export async function startTrackingRuntime(
     try {
       poller.start()
       if (nextClient !== null && next.missionModelEnabled === true) {
+        const readSequence = ++catalogueReadSequence
         void preloadParticipantDiscovery(nextClient, next, logger, () =>
-          acceptingRuntimeUpdates && client === nextClient &&
+          acceptingRuntimeUpdates && client === nextClient && readSequence === catalogueReadSequence &&
           runtimeGeneration === activeTrackingRuntimeGeneration)
       }
     } catch (error) {
@@ -2698,8 +2718,11 @@ async function preloadParticipantDiscovery(
       })),
       readGroupList(client),
       // Current fixes stay on the same bulk GET path. They are intentionally
-      // not published to the operational map until participation is known.
-      client.getCurrentPositions(),
+      // not published to the operational map until participation is known, so
+      // their failure must not discard a usable roster and group list [DON-402].
+      client.getCurrentPositions().catch((error: unknown) => {
+        logger.warn('Participant discovery current-position read failed; groups and devices are still applied.', error)
+      }),
     ])
     if (!isCurrent()) return
     await Promise.all([

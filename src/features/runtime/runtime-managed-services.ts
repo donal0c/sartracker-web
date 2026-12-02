@@ -142,6 +142,7 @@ type CreateManagedRuntimeServicesDependencies = {
       groups: readonly import('../tracking/tracking-types').NormalizedTraccarGroup[],
       options?: { readonly rejectedCount?: number },
     ) => void | Promise<void>
+    readonly clearParticipantCatalogue?: () => void
     readonly applyParticipantRosterError?: (message: string | null) => void
     readonly registerParticipantCatalogueSource?: (
       source: import('../participants/participant-catalogue').ParticipantCatalogueSource,
@@ -225,6 +226,7 @@ type CreateManagedRuntimeServicesDependencies = {
     groups: readonly import('../tracking/tracking-types').NormalizedTraccarGroup[],
     options?: { readonly rejectedCount?: number },
   ) => void | Promise<void>
+  readonly clearParticipantCatalogue?: () => void
   readonly applyParticipantRosterError?: (message: string | null) => void
   readonly registerParticipantCatalogueSource?: (
     source: import('../participants/participant-catalogue').ParticipantCatalogueSource,
@@ -323,6 +325,9 @@ export async function createManagedRuntimeServices(
       ...(dependencies.applyParticipantGroups === undefined
         ? {}
         : { applyParticipantGroups: dependencies.applyParticipantGroups }),
+      ...(dependencies.clearParticipantCatalogue === undefined
+        ? {}
+        : { clearParticipantCatalogue: dependencies.clearParticipantCatalogue }),
       ...(dependencies.applyParticipantRosterError === undefined
         ? {}
         : { applyParticipantRosterError: dependencies.applyParticipantRosterError }),
