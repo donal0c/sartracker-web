@@ -1,3 +1,4 @@
+import { describeStartEnrolmentGap, type StartEnrolmentGap } from './start-enrolment-gap'
 import type { LegacyRosterAttestationInput } from '../../../shared/legacy-roster-attestation.mjs'
 import type {
   AddMissionParticipantInput,
@@ -43,6 +44,14 @@ type ParticipantStoreBoundary = {
   readonly listParticipantBackfillCheckpoints: (
     missionId: string,
   ) => Promise<readonly ParticipantBackfillCheckpoint[]>
+  /** Groups not added at Start and not yet acknowledged, from the saved audit [DON-402]. */
+  readonly readStartEnrolmentGap?: (missionId: string) => Promise<StartEnrolmentGap | null>
+  /** Records the coordinator's acknowledgement as an audited event [DON-402]. */
+  readonly acknowledgeStartEnrolmentGap?: (input: {
+    readonly mission_id: string
+    readonly selection_event_id: string
+    readonly acknowledged_by: string
+  }) => Promise<void>
 }
 
 type StartParticipantRuntimeDependencies = {
@@ -105,8 +114,11 @@ export type ParticipantRuntimeController = {
    * device from the old connection is forgotten, with a notice [DON-402].
    */
   readonly resetConnection: () => void
-  /** Hides the after-Start message about who could not be added [DON-402]. */
-  readonly dismissEnrolmentNotice: () => void
+  /**
+   * Acknowledges the after-Start message about who could not be added,
+   * recording it as an audited event; the message stays if that fails [DON-402].
+   */
+  readonly dismissEnrolmentNotice: () => Promise<void>
   readonly reportRosterError: (message: string | null) => void
   /**
    * Re-reads the authorised Traccar groups (and, before a mission exists,
@@ -205,7 +217,7 @@ export async function startParticipantRuntime(
   let defaultAwaitingServer = false
   const knownDeviceNames = new Map<string, string>()
   // Who could not be added at Start, for that mission, until dismissed [DON-402].
-  let enrolmentNotice: { readonly missionId: string, readonly text: string } | null = null
+  let enrolmentGap: { readonly missionId: string, readonly gap: StartEnrolmentGap } | null = null
   let rosterLastKnown = false
   // A member missing from one complete roster may be a provider glitch; it
   // leaves only when the next complete roster agrees, dated at that
@@ -285,15 +297,20 @@ export async function startParticipantRuntime(
       loading = true
       publishRuntime()
       try {
-        const [nextParticipants, nextEvents, nextCheckpoints] = await Promise.all([
+        const readGap = dependencies.participantStore.readStartEnrolmentGap
+        const [nextParticipants, nextEvents, nextCheckpoints, nextGap] = await Promise.all([
           dependencies.participantStore.listMissionParticipants(missionId),
           dependencies.participantStore.listGroupMembershipEvents(missionId),
           dependencies.participantStore.listParticipantBackfillCheckpoints(missionId),
+          // The after-Start notice comes from the saved audit, so a restart
+          // cannot hide who was not added [DON-402].
+          readGap === undefined ? Promise.resolve(undefined) : readGap(missionId),
         ])
         if (token !== refreshToken || activeMissionId !== missionId) return
         participants = nextParticipants
         membershipEvents = nextEvents
         backfillCheckpoints = nextCheckpoints
+        if (nextGap !== undefined) enrolmentGap = nextGap === null ? null : { missionId, gap: nextGap }
       } catch (runtimeError) {
         if (token === refreshToken && activeMissionId === missionId) {
           participants = []
@@ -424,8 +441,24 @@ export async function startParticipantRuntime(
         : `The tracking server or account changed, so the Start ticks from the old one were cleared (${cleared.join(' and ')}). Tick who is taking part again.`
       publishRuntime()
     },
-    dismissEnrolmentNotice: () => {
-      enrolmentNotice = null
+    dismissEnrolmentNotice: async () => {
+      const current = enrolmentGap
+      if (current === null) return
+      const acknowledge = dependencies.participantStore.acknowledgeStartEnrolmentGap
+      if (current.gap.selection_event_id !== null && acknowledge !== undefined) {
+        try {
+          await acknowledge({
+            mission_id: current.missionId,
+            selection_event_id: current.gap.selection_event_id,
+            acknowledged_by: 'Mission coordinator',
+          })
+        } catch (acknowledgeError) {
+          error = `The notice about who was not added could not be marked as seen, so it stays. Try again. (${toErrorMessage(acknowledgeError)})`
+          publishRuntime()
+          return
+        }
+      }
+      if (enrolmentGap === current) enrolmentGap = null
       publishRuntime()
     },
     reportRosterError: (message) => {
@@ -595,16 +628,14 @@ export async function startParticipantRuntime(
           ...(skippedGroups.length === 0 ? {} : { skipped_groups: skippedGroups }),
         })
         if (skippedGroups.length > 0) {
-          const names = quotedGroupList(skippedGroups.map((group) => group.traccar_group_id))
-          const how = "To add its people, open Participants, choose Change who's taking part, add them one by one, and pick Mission start so their earlier positions are fetched."
-          const was = skippedGroups.length === 1 ? 'was' : 'were'
-          enrolmentNotice = {
+          // Shown at once; replaced by the saved audit's copy on the refresh below.
+          enrolmentGap = {
             missionId,
-            text: enrolledGroups.length + selectedDeviceIds.length === 0
-              ? `The mission started with nobody added: ${names} ${groupsObserved ? `${was} no longer on the tracking server` : 'could not be checked because the tracking server could not be reached'}. ${how}`
-              : `The mission started, but ${names} ${was} not added: ${groupsObserved
-                ? `${skippedGroups.length === 1 ? 'it was' : 'they were'} no longer on the tracking server`
-                : 'the tracking server could not be reached to check it'}. Everyone else ticked was added. ${how}`,
+            gap: {
+              selection_event_id: null,
+              skipped_groups: skippedGroups,
+              enrolled_count: enrolledGroups.length + selectedDeviceIds.length,
+            },
           }
         }
         if (enrolledGroups.length + selectedDeviceIds.length > 0 && selected.length === 0) {
@@ -825,8 +856,8 @@ export async function startParticipantRuntime(
       defaultGroupMissing: isDefaultGroupMissing(),
       defaultGroupMissingMessage: defaultGroupMessage(),
       draftNotice,
-      enrolmentNotice: enrolmentNotice !== null && enrolmentNotice.missionId === activeMissionId
-        ? enrolmentNotice.text
+      enrolmentNotice: enrolmentGap !== null && enrolmentGap.missionId === activeMissionId
+        ? describeStartEnrolmentGap(enrolmentGap.gap)
         : null,
       rosterLastKnown,
       membershipNotices,

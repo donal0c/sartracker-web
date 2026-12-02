@@ -256,7 +256,7 @@ export function ParticipantControlsSection({ phase, lookbackRequested = false, v
           <button
             className="sar-button px-2 py-1 text-xs"
             data-testid="participant-enrolment-notice-ack"
-            onClick={() => controller?.dismissEnrolmentNotice()}
+            onClick={() => { void controller?.dismissEnrolmentNotice() }}
             type="button"
           >
             Got it — I will add them

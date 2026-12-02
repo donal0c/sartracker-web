@@ -377,7 +377,68 @@ function createParticipantStore(options) {
       return db.prepare(`SELECT * FROM participant_backfill_checkpoints
         WHERE mission_id = ? ORDER BY traccar_device_id ASC, window_from ASC`).all(missionId)
     },
+
+    /**
+     * Groups ticked at Start but not added, from the mission's selection
+     * audit, until the coordinator acknowledges them. Derived from the saved
+     * audit so a restart cannot hide them; null once acknowledged, when none
+     * were skipped, or once the mission is finished [DON-402].
+     */
+    readStartEnrolmentGap(missionId) {
+      const mission = requireMission(db, missionId)
+      if (mission.status === 'finished' || mission.status === 'finalized') return null
+      const selection = latestSelectionEvent(db, missionId)
+      if (selection === null || selection.skippedGroups.length === 0) return null
+      if (isStartEnrolmentGapAcknowledged(db, missionId, selection.id)) return null
+      return {
+        selection_event_id: selection.id,
+        skipped_groups: selection.skippedGroups,
+        enrolled_count: selection.enrolledCount,
+      }
+    },
+
+    /** Records, as an audited event, that the coordinator has seen who was not added at Start [DON-402]. */
+    acknowledgeStartEnrolmentGap(input) {
+      const mission = requireMutableMission(db, input?.mission_id)
+      const selectionEventId = normalizeIdentifier(input?.selection_event_id, 'Selection event id')
+      const acknowledgedBy = normalizeActor(input?.acknowledged_by, 'Acknowledging coordinator')
+      const transaction = db.transaction(() => {
+        const selection = latestSelectionEvent(db, mission.id)
+        if (selection === null || selection.id !== selectionEventId || selection.skippedGroups.length === 0) {
+          throw new Error('There is no unacknowledged Start enrolment gap with that id.')
+        }
+        if (isStartEnrolmentGapAcknowledged(db, mission.id, selection.id)) return
+        insertAudit(db, mission.id, 'participants_skip_acknowledged', readNow(), {
+          selection_event_id: selection.id,
+          acknowledged_by: acknowledgedBy,
+          skipped_group_ids: selection.skippedGroups.map((group) => group.traccar_group_id),
+        })
+      })
+      transaction()
+    },
   }
+}
+
+/** The mission's latest participants_selected audit, with its skipped groups. */
+function latestSelectionEvent(db, missionId) {
+  const row = db.prepare(`SELECT id, details_json FROM mission_events
+    WHERE mission_id = ? AND event_type = 'participants_selected'
+    ORDER BY timestamp DESC, rowid DESC LIMIT 1`).get(missionId)
+  if (row === undefined) return null
+  const details = JSON.parse(row.details_json ?? '{}')
+  const skippedGroups = Array.isArray(details.skipped_groups) ? details.skipped_groups : []
+  return {
+    id: row.id,
+    skippedGroups,
+    enrolledCount: Number(details.group_count ?? 0) + Number(details.device_count ?? 0),
+  }
+}
+
+/** True when an acknowledgement event names this selection event. */
+function isStartEnrolmentGapAcknowledged(db, missionId, selectionEventId) {
+  return db.prepare(`SELECT details_json FROM mission_events
+    WHERE mission_id = ? AND event_type = 'participants_skip_acknowledged'`).all(missionId)
+    .some((row) => JSON.parse(row.details_json ?? '{}').selection_event_id === selectionEventId)
 }
 
 function insertParticipant(db, input) {

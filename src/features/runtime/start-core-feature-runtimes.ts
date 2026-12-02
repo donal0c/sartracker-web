@@ -81,6 +81,8 @@ export type CoreFeatureRuntimeMissionStore = Pick<
   | 'recordGroupMembershipEvents'
   | 'listGroupMembershipEvents'
   | 'listParticipantBackfillCheckpoints'
+  | 'readStartEnrolmentGap'
+  | 'acknowledgeStartEnrolmentGap'
   | 'finalizeMission'
   | 'listMissionArchives'
   | 'getMissionCleanupEligibility'

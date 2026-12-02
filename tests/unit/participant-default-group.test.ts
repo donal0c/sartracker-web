@@ -398,5 +398,28 @@ describe('team default group pre-ticked at Start [DON-296]', () => {
       skipped_groups: [{ traccar_group_id: KMRT.group_id, name: 'KMRT', reason: 'group_list_unavailable' }],
     }))
   })
+
+  it('keeps the after-Start notice and says so when its acknowledgement cannot be saved [DON-402]', async () => {
+    const store = {
+      ...createStore(),
+      readStartEnrolmentGap: vi.fn().mockResolvedValue({
+        selection_event_id: 'event-1',
+        skipped_groups: [{ traccar_group_id: KMRT.group_id, name: 'KMRT', reason: 'not_on_tracking_server' }],
+        enrolled_count: 0,
+      }),
+      acknowledgeStartEnrolmentGap: vi.fn().mockRejectedValue(new Error('disk busy')),
+    }
+    const { runtime, latest } = await idleRuntime([KMRT, OTHER], store)
+    await runtime.refreshMission('mission-1')
+    expect(latest().enrolmentNotice).toContain("The mission started with nobody added: 'KMRT'")
+
+    await runtime.dismissEnrolmentNotice()
+
+    expect(store.acknowledgeStartEnrolmentGap).toHaveBeenCalledWith({
+      mission_id: 'mission-1', selection_event_id: 'event-1', acknowledged_by: 'Mission coordinator',
+    })
+    expect(latest().enrolmentNotice).toContain("'KMRT'")
+    expect(latest().error).toContain('could not be marked as seen, so it stays')
+  })
 })
 

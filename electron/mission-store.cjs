@@ -2311,6 +2311,8 @@ function createElectronMissionStore(options) {
     ),
     listParticipantBackfillCheckpoints: async (missionId) =>
       participantStore.listParticipantBackfillCheckpoints(missionId),
+    readStartEnrolmentGap: async (missionId) => participantStore.readStartEnrolmentGap(missionId),
+    acknowledgeStartEnrolmentGap: async (input) => participantStore.acknowledgeStartEnrolmentGap(input),
     readOutingFixSummary: async (input, requestId) => {
       const normalizedRequestId = normalizeOutingFixSummaryRequestId(requestId, false)
       if (

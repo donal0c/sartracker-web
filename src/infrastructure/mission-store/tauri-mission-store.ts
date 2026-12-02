@@ -950,11 +950,23 @@ export type SelectMissionParticipantsInput = {
   readonly devices: readonly { readonly traccar_device_id: string }[]
   readonly selected_by: string
   /** Ticked groups not enrolled because the server no longer listed them; recorded in the audit [DON-402]. */
-  readonly skipped_groups?: readonly {
-    readonly traccar_group_id: string
-    readonly name: string
-    readonly reason: 'not_on_tracking_server' | 'group_list_unavailable'
-  }[]
+  readonly skipped_groups?: readonly SkippedStartGroup[]
+}
+
+/** One group ticked at Start that was not added, and why [DON-402]. */
+export type SkippedStartGroup = {
+  readonly traccar_group_id: string
+  readonly name: string
+  readonly reason: 'not_on_tracking_server' | 'group_list_unavailable'
+}
+
+/** Groups not added at Start, as saved in the selection audit [DON-402]. */
+export type StartEnrolmentGap = {
+  /** The audit event the gap was read from; null before it is saved. */
+  readonly selection_event_id: string | null
+  readonly skipped_groups: readonly SkippedStartGroup[]
+  /** How many groups and devices were added. */
+  readonly enrolled_count: number
 }
 
 export type AddMissionParticipantInput = {
@@ -1138,6 +1150,14 @@ export type MissionStore = {
   readonly listParticipantBackfillCheckpoints?: (
     missionId: string,
   ) => Promise<readonly ParticipantBackfillCheckpoint[]>
+  /** Groups not added at Start and not yet acknowledged, from the saved audit [DON-402]. */
+  readonly readStartEnrolmentGap?: (missionId: string) => Promise<StartEnrolmentGap | null>
+  /** Records the coordinator's acknowledgement of that gap as an audited event [DON-402]. */
+  readonly acknowledgeStartEnrolmentGap?: (input: {
+    readonly mission_id: string
+    readonly selection_event_id: string
+    readonly acknowledged_by: string
+  }) => Promise<void>
   readonly upsertDevice: (input: UpsertDeviceInput) => Promise<Device>
   readonly upsertDevicesBulk?: (input: {
     readonly mission_id: string
