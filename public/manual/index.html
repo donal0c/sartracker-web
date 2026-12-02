@@ -579,17 +579,20 @@
             comes back after you changed who is ticked, the Start step says it is back but not ticked.
           </p>
           <p>
-            <strong>What Start adds.</strong> When you press Start, SAR Tracker checks who is ticked
-            and holds that selection, showing <em>Starting…</em>, until the mission is created: exactly
-            the groups and people you saw ticked are added. Changes from the tracking server that arrive
-            meanwhile are applied once Start has finished. If the tracking server or account is changed
-            while Start is running, Start stops and adds nobody, and says so. A ticked group with no radios
-            in the latest device list cannot be started; untick it or tick its people one by one. A ticked
-            radio that disappears from the server's device list before you press Start is unticked with a
-            message naming it. If the group list was read more recently than the device list, groups cannot
-            be ticked until a newer device list arrives, and the Start step says so. Missions started with an
-            earlier build that recorded a group as not added still show a red notice at the top of
-            Participants until you press <em>Got it</em>.
+            <strong>What Start adds.</strong> When you press Start, SAR Tracker notes exactly who is
+            ticked at that moment, with the radios each ticked group has, and creates the mission and
+            adds those people in one step: either the mission starts with exactly who you saw ticked,
+            or nothing is started. If anything behind those ticks changes in the moment between pressing
+            Start and the mission being saved (a ticked radio leaves the tracking server's device list, a
+            ticked group's radios change, the device list can no longer be read, a tick is changed, or the
+            tracking server or account is switched), Start stops with a message, no mission is created and
+            nobody is added. The Start step already shows the change: check who is ticked, then press
+            Start again. A ticked group with no radios in the latest device list cannot be started; untick
+            it or tick its people one by one. A ticked radio that disappears from the server's device list
+            is unticked with a message naming it. If the group list was read more recently than the device
+            list, groups cannot be ticked until a newer device list arrives, and the Start step says so.
+            Missions started with an earlier build that recorded a group as not added still show a red
+            notice at the top of Participants until you press <em>Got it</em>.
           </p>
           <p>
             <strong>Only some of your groups listed?</strong> Traccar shows SAR Tracker only the groups
