@@ -122,8 +122,8 @@ export function DrawingToolbar() {
                         return
                       }
 
-                      // Armed at once, as before; its layer is saved shown in the
-                      // background, and a new drawing waits for that [DON-406].
+                      // Armed at once, as before. Showing its layer here is only so the
+                      // operator sees it; saving the drawing shows it for certain [DON-406].
                       controller.setActiveTool(option.value)
                       startToolLayerReveal(getDrawingLayerNodeId(option.value))
                     }}

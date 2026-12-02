@@ -16,6 +16,8 @@ export function beginDrawingMissionRefresh(
 ): void {
   state.activeMissionId = missionId
   state.error = null
+  // A save still in flight belongs to the mission being left, not this one [DON-406].
+  state.saving = false
   state.dialog = null
   state.sketch = null
   state.selectedDrawingId = null
@@ -92,16 +94,21 @@ export function beginDrawingDelete(state: DrawingRuntimeMutableState): void {
 }
 
 /**
- * Applies a successful save and restores the editor to select mode.
+ * Applies a successful save. The dialog it was saved from closes and the
+ * editor returns to select mode; if the operator cancelled meanwhile and has
+ * started something else, that is left alone.
  */
 export function applyDrawingSaveSuccess(
   state: DrawingRuntimeMutableState,
   drawing: Drawing,
+  savedFrom: DrawingRuntimeMutableState['dialog'] = state.dialog,
 ): void {
   state.drawings = upsertDrawing(state.drawings, drawing)
   state.selectedDrawingId = drawing.id
-  state.dialog = null
-  state.activeTool = 'select'
+  if (state.dialog === savedFrom) {
+    state.dialog = null
+    state.activeTool = 'select'
+  }
   state.saving = false
 }
 

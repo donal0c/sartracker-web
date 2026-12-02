@@ -1,7 +1,13 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import type { Drawing } from '../../src/infrastructure/mission-store/tauri-mission-store'
-import { startDrawingRuntime } from '../../src/features/drawings/start-drawing-runtime'
+import { startDrawingRuntime as startRuntime } from '../../src/features/drawings/start-drawing-runtime'
+
+type RuntimeDependencies = Parameters<typeof startRuntime>[0]
+/** Unless a case says otherwise, a new drawing is saved through the same mock as an edit. */
+const startDrawingRuntime = (
+  dependencies: Omit<RuntimeDependencies, 'saveNewDrawing'> & Partial<Pick<RuntimeDependencies, 'saveNewDrawing'>>,
+) => startRuntime({ saveNewDrawing: dependencies.drawingStore.upsertDrawing, ...dependencies })
 
 describe('startDrawingRuntime', () => {
   it('loads drawings for the active mission', async () => {
@@ -98,61 +104,130 @@ describe('startDrawingRuntime', () => {
     )
   })
 
-  it('saves a new drawing only once its layer is shown; if it cannot be, nothing is saved and the details are kept [DON-406 r4]', async () => {
-    const upsertDrawing = vi.fn().mockResolvedValue({ ...createDrawing(), type: 'line', name: 'Track line' })
-    let answer: (refusal: string | null) => void = () => undefined
-    const ensureLayerShown = vi.fn(() => new Promise<string | null>((resolve) => { answer = resolve }))
-    const applyRuntime = vi.fn()
-    const runtime = await startDrawingRuntime({
-      drawingStore: { listDrawings: vi.fn().mockResolvedValue([]), upsertDrawing, deleteDrawing: vi.fn() },
-      applyRuntime,
-      ensureLayerShown,
+  describe('saving a new drawing is one store call, never a reveal followed by a save [DON-406]', () => {
+    const saved = { ...createDrawing(), type: 'line' as const, name: 'Track line' }
+    /** A runtime with a line drawn and its dialog open; the new-drawing save is held until answered. */
+    async function withLineDialog() {
+      const answers: Array<{ readonly resolve: (drawing: Drawing) => void; readonly reject: (error: Error) => void }> = []
+      const saveNewDrawing = vi.fn(() => new Promise<Drawing>((resolve, reject) => { answers.push({ resolve, reject }) }))
+      const upsertDrawing = vi.fn()
+      const applyRuntime = vi.fn()
+      const runtime = await startRuntime({
+        drawingStore: { listDrawings: vi.fn().mockResolvedValue([]), upsertDrawing, deleteDrawing: vi.fn() },
+        saveNewDrawing,
+        applyRuntime,
+      })
+      await runtime.refreshMission('mission-1')
+      const drawLine = (name: string) => {
+        runtime.setActiveTool('line')
+        runtime.appendSketchPoint(-9.744, 51.999)
+        runtime.appendSketchPoint(-9.734, 52.009)
+        runtime.completeSketch()
+        runtime.updateDraft((draft) => ({ ...draft, name }))
+      }
+      drawLine('Track line')
+      return { runtime, saveNewDrawing, upsertDrawing, answers, drawLine, state: () => applyRuntime.mock.lastCall?.[0] }
+    }
+
+    it('sends a new drawing at once, in one call, for the mission it was drawn in', async () => {
+      const { runtime, saveNewDrawing, upsertDrawing, answers, state } = await withLineDialog()
+      const saving = runtime.saveDialog()
+      // Sent in the same turn as the press: nothing is waited for first.
+      expect(saveNewDrawing).toHaveBeenCalledTimes(1)
+      expect(saveNewDrawing).toHaveBeenCalledWith(expect.objectContaining({ mission_id: 'mission-1', type: 'line', name: 'Track line' }))
+      answers[0].resolve(saved)
+      expect(await saving).toBe(saved)
+      expect(upsertDrawing).not.toHaveBeenCalled()
+      expect(state()).toMatchObject({ dialog: null, saving: false, drawings: [saved], activeTool: 'select' })
     })
-    await runtime.refreshMission('mission-1')
-    runtime.setActiveTool('line')
-    runtime.appendSketchPoint(-9.744, 51.999)
-    runtime.appendSketchPoint(-9.734, 52.009)
-    runtime.completeSketch()
-    runtime.updateDraft((draft) => ({ ...draft, name: 'Track line' }))
 
-    // Held: the drawing waits for its layer and is not saved yet.
-    const first = runtime.saveDialog()
-    await Promise.resolve()
-    expect(ensureLayerShown).toHaveBeenCalledWith('line')
-    expect(upsertDrawing).not.toHaveBeenCalled()
-
-    // The layer could not be shown: nothing saved, the tool is off, the details stay for another try.
-    answer('Lines could not be shown on the map (disk unavailable)')
-    expect(await first).toBeNull()
-    expect(upsertDrawing).not.toHaveBeenCalled()
-    const refused = applyRuntime.mock.lastCall?.[0]
-    expect(refused.activeTool).toBe('select')
-    expect(refused.saving).toBe(false)
-    expect(refused.dialog?.draft).toMatchObject({ type: 'line', name: 'Track line' })
-    expect(refused.error).toMatch(/not saved.*Lines could not be shown.*disk unavailable.*Save again/iu)
-
-    // Save again once the layer can be shown.
-    const second = runtime.saveDialog()
-    answer(null)
-    await second
-    expect(upsertDrawing).toHaveBeenCalledTimes(1)
-    expect(applyRuntime.mock.lastCall?.[0].dialog).toBeNull()
-  })
-
-  it('does not check the layer when an existing drawing is edited', async () => {
-    const drawing = { ...createDrawing(), type: 'line' as const, name: 'Track line', geometry_json: JSON.stringify({ type: 'LineString', coordinates: [[-9.744, 51.999], [-9.734, 52.009]] }) }
-    const upsertDrawing = vi.fn().mockResolvedValue(drawing)
-    const ensureLayerShown = vi.fn().mockResolvedValue('should not be asked')
-    const runtime = await startDrawingRuntime({
-      drawingStore: { listDrawings: vi.fn().mockResolvedValue([drawing]), upsertDrawing, deleteDrawing: vi.fn() },
-      applyRuntime: vi.fn(),
-      ensureLayerShown,
+    it('saves an edit through the plain upsert, which never changes what is shown', async () => {
+      const drawing = { ...saved, geometry_json: JSON.stringify({ type: 'LineString', coordinates: [[-9.744, 51.999], [-9.734, 52.009]] }) }
+      const upsertDrawing = vi.fn().mockResolvedValue(drawing)
+      const saveNewDrawing = vi.fn()
+      const runtime = await startRuntime({
+        drawingStore: { listDrawings: vi.fn().mockResolvedValue([drawing]), upsertDrawing, deleteDrawing: vi.fn() },
+        saveNewDrawing,
+        applyRuntime: vi.fn(),
+      })
+      await runtime.refreshMission('mission-1')
+      runtime.beginEdit(drawing.id)
+      await runtime.saveDialog()
+      expect(saveNewDrawing).not.toHaveBeenCalled()
+      expect(upsertDrawing).toHaveBeenCalledTimes(1)
     })
-    await runtime.refreshMission('mission-1')
-    runtime.beginEdit(drawing.id)
-    await runtime.saveDialog()
-    expect(ensureLayerShown).not.toHaveBeenCalled()
-    expect(upsertDrawing).toHaveBeenCalledTimes(1)
+
+    it('a failed save keeps the drawn shape in the dialog with a plain message, and Save works again', async () => {
+      const { runtime, saveNewDrawing, answers, state } = await withLineDialog()
+      const first = runtime.saveDialog().catch((error: unknown) => error)
+      answers[0].reject(new Error('disk unavailable'))
+      expect(await first).toBeInstanceOf(Error)
+      expect(state().saving).toBe(false)
+      expect(state().dialog?.draft).toMatchObject({ type: 'line', name: 'Track line' })
+      expect(state().error).toMatch(/^Not saved \(disk unavailable\)\. Your drawing and details are kept; press Save to try again, or Cancel\.$/u)
+
+      const second = runtime.saveDialog()
+      answers[1].resolve(saved)
+      await second
+      expect(saveNewDrawing).toHaveBeenCalledTimes(2)
+      expect(state()).toMatchObject({ dialog: null, saving: false, error: null })
+    })
+
+    it('editing while a save is in flight never leaves Save disabled, and what closes is what was saved [DON-406 r5]', async () => {
+      // Codex review round 5: an edit during the wait left the dialog on "Saving...".
+      const { runtime, saveNewDrawing, answers, state } = await withLineDialog()
+      const saving = runtime.saveDialog()
+      runtime.updateDraft((draft) => ({ ...draft, description: 'typed during the save' }))
+      // A second press while the first is in flight sends nothing more.
+      expect(await runtime.saveDialog()).toBeNull()
+      answers[0].resolve(saved)
+      await saving
+      expect(saveNewDrawing).toHaveBeenCalledTimes(1)
+      expect(state()).toMatchObject({ dialog: null, saving: false })
+    })
+
+    it('cancelling while a save is in flight never leaves Save disabled for the next drawing [DON-406 r5]', async () => {
+      const { runtime, saveNewDrawing, answers, drawLine, state } = await withLineDialog()
+      const saving = runtime.saveDialog()
+      runtime.closeDialog()
+      answers[0].resolve(saved)
+      await saving
+      // The save had already been sent, so the drawing exists and is listed.
+      expect(state()).toMatchObject({ saving: false, dialog: null, drawings: [saved] })
+
+      drawLine('Second line')
+      expect(state().saving).toBe(false)
+      const next = runtime.saveDialog()
+      expect(saveNewDrawing).toHaveBeenCalledTimes(2)
+      answers[1].resolve({ ...saved, id: 'drawing-2', name: 'Second line' })
+      await next
+      expect(state()).toMatchObject({ saving: false, dialog: null })
+    })
+
+    it('a drawing begun after cancelling is not closed by the earlier save finishing', async () => {
+      const { runtime, answers, drawLine, state } = await withLineDialog()
+      const saving = runtime.saveDialog()
+      runtime.closeDialog()
+      drawLine('Second line')
+      answers[0].resolve(saved)
+      await saving
+      expect(state().dialog?.draft).toMatchObject({ type: 'line' })
+      expect(state().saving).toBe(false)
+    })
+
+    it('an answer that arrives after the mission changed touches nothing in the open mission [DON-406 r5]', async () => {
+      for (const outcome of ['saved', 'failed'] as const) {
+        const { runtime, answers, state } = await withLineDialog()
+        const saving = runtime.saveDialog()
+        await runtime.refreshMission('mission-2')
+        // Save is usable in the new mission although the old save has not answered.
+        expect(state()).toMatchObject({ activeMissionId: 'mission-2', saving: false })
+        if (outcome === 'saved') answers[0].resolve(saved)
+        else answers[0].reject(new Error('Cannot write data to finished mission mission-1'))
+        expect(await saving).toBeNull()
+        expect(state()).toMatchObject({ activeMissionId: 'mission-2', drawings: [], saving: false, error: null, dialog: null })
+      }
+    })
   })
 
   it('surfaces blank drawing names without rejecting after the dialog handles the error', async () => {

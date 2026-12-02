@@ -1,0 +1,339 @@
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { createRequire } from 'node:module'
+
+import { afterEach, describe, expect, it } from 'vitest'
+
+import type { DrawingRuntimeState } from '../../src/features/drawings/drawing-store'
+import { startDrawingRuntime } from '../../src/features/drawings/start-drawing-runtime'
+import { MAP_TOOLS_GROUP_NODE_ID } from '../../src/features/layers/layer-catalog-ids'
+import { applyLayerCatalogController, applyLayerCatalogRuntime, useLayerCatalogStore } from '../../src/features/layers/layer-catalog-store'
+import { queueLayerSubtreeVisibility } from '../../src/features/layers/layer-subtree-visibility'
+import { currentVisibilitySaveError, useLayerVisibilitySaveStore } from '../../src/features/layers/layer-visibility-save-store'
+import { useLayerVisibilityStore } from '../../src/features/layers/layer-visibility-store'
+import { saveNewDrawingShown } from '../../src/features/layers/new-drawing-save'
+import { startLayerCatalogRuntime } from '../../src/features/layers/start-layer-catalog-runtime'
+import { startToolLayerReveal } from '../../src/features/layers/tool-layer-reveal'
+import { useMissionStore } from '../../src/features/mission/mission-store'
+
+/**
+ * The whole path for saving a new drawing [DON-406]: the real drawing runtime
+ * and catalog runtime, over the real IPC handler and the real SQLite store.
+ * The only stand-in is the wire between renderer and main: calls are cloned
+ * and delivered in the order sent, as Electron does, and can be held there.
+ */
+
+const require = createRequire(import.meta.url)
+const Database = require('better-sqlite3')
+type Handler = (event: unknown, ...args: readonly unknown[]) => unknown
+type Store = Record<string, (...args: readonly never[]) => Promise<never>> & { readonly close: () => void }
+const { createElectronMissionStore } = require('../../electron/mission-store.cjs') as {
+  readonly createElectronMissionStore: (options: { readonly userDataPath: string }) => Store
+}
+const { registerNewDrawingSaveIpcHandler } = require('../../electron/new-drawing-save-ipc.cjs') as {
+  readonly registerNewDrawingSaveIpcHandler: (input: {
+    readonly ipcMain: { readonly handle: (channel: string, handler: Handler) => void }
+    readonly channel: string
+    readonly missionStore: Store
+    readonly validateIpcSender: (event: unknown) => void
+  }) => void
+}
+
+const SAVE_NEW_DRAWING = 'sartracker:mission-store:create-drawing-shown'
+const LIST_METADATA = 'sartracker:layer-catalog-store:list-metadata'
+const PATCH_METADATA = 'sartracker:layer-catalog-store:patch-metadata'
+const LINES = 'layer:drawings:line'
+const LINE_GEOMETRY = '{"type":"LineString","coordinates":[[-6.3,53.1],[-6.2,53.2]]}'
+const item = (id: string) => `feature:drawing:${id}`
+const hide = (nodeId: string, parentNodeId: string | null, nodeKind: string) => ({
+  nodeId, parentNodeId, nodeKind, isVisible: false, defaults: { isVisible: true, alias: null, displayOrder: 0 },
+})
+const settle = async () => { for (let round = 0; round < 20; round += 1) await new Promise((resolve) => setTimeout(resolve, 0)) }
+
+let store: Store | null = null
+let userDataPath: string | null = null
+
+afterEach(async () => {
+  store?.close()
+  store = null
+  if (userDataPath !== null) await rm(userDataPath, { recursive: true, force: true })
+  userDataPath = null
+  useLayerVisibilitySaveStore.setState({ pending: 0, error: null })
+  useLayerCatalogStore.setState(useLayerCatalogStore.getInitialState())
+  useMissionStore.setState({ currentMission: null })
+})
+
+/** The app's drawing and layer runtimes over the real store, with the wire to main under test control. */
+async function startApp() {
+  userDataPath = await mkdtemp(path.join(tmpdir(), 'sartracker-new-drawing-runtime-'))
+  const missionStore = createElectronMissionStore({ userDataPath })
+  store = missionStore
+
+  const handlers = new Map<string, Handler>()
+  const ipcMain = { handle: (channel: string, handler: Handler) => { handlers.set(channel, handler) } }
+  const trusted = { senderFrame: { url: 'file:///app/index.html' } }
+  const validateIpcSender = (event: unknown) => { if (event !== trusted) throw new Error('Blocked Electron IPC request from an unknown renderer.') }
+  registerNewDrawingSaveIpcHandler({ ipcMain, channel: SAVE_NEW_DRAWING, missionStore, validateIpcSender })
+  // As main.cjs registers the layer catalog store: sender check, then the store method.
+  ipcMain.handle(LIST_METADATA, (event, ...args) => { validateIpcSender(event); return missionStore.listLayerCatalogMetadata(...args as never[]) })
+  ipcMain.handle(PATCH_METADATA, (event, ...args) => { validateIpcSender(event); return missionStore.patchLayerCatalogMetadata(...args as never[]) })
+
+  // The wire: one queue, delivered and answered strictly in the order sent.
+  let holding = false
+  const waiting: Array<() => Promise<void>> = []
+  let delivery: Promise<void> = Promise.resolve()
+  const invoke = <T>(channel: string, ...args: readonly unknown[]): Promise<T> => new Promise<T>((resolve, reject) => {
+    const cloned = structuredClone(args)
+    const deliver = async () => {
+      try { resolve(structuredClone(await handlers.get(channel)!(trusted, ...cloned)) as T) } catch (error) { reject(error as Error) }
+    }
+    if (holding) waiting.push(deliver)
+    else delivery = delivery.then(deliver)
+  })
+
+  const catalog = await startLayerCatalogRuntime({
+    layerCatalogStore: {
+      listMetadata: (missionId) => invoke(LIST_METADATA, missionId),
+      patchMetadata: (input) => invoke(PATCH_METADATA, input),
+    },
+    applyRuntime: applyLayerCatalogRuntime,
+  })
+  applyLayerCatalogController(catalog)
+
+  let drawingState = null as unknown as DrawingRuntimeState
+  let listed: DrawingRuntimeState['drawings'] | null = null
+  const drawings = await startDrawingRuntime({
+    drawingStore: {
+      listDrawings: (missionId) => missionStore.listDrawings(missionId as never),
+      upsertDrawing: (input) => missionStore.upsertDrawing(input as never),
+      deleteDrawing: (drawingId) => missionStore.deleteDrawing(drawingId as never),
+    },
+    saveNewDrawing: (input) => saveNewDrawingShown({ createDrawingShown: (drawing) => invoke(SAVE_NEW_DRAWING, drawing) }, input),
+    applyRuntime: (runtime) => {
+      drawingState = runtime
+      // As the catalog bridge does: a changed drawing list refreshes the catalog.
+      if (runtime.drawings !== listed && !runtime.loading) {
+        listed = runtime.drawings
+        void catalog.refreshCatalog({ missionId: runtime.activeMissionId, devices: [], markers: [], drawings: runtime.drawings, helicopters: [], gpxImports: [], measurements: [] }).catch(() => undefined)
+      }
+    },
+  })
+
+  const openMission = async (missionId: string) => {
+    useMissionStore.setState({ currentMission: { id: missionId } as never })
+    await drawings.refreshMission(missionId)
+    await settle()
+  }
+  const drawLine = (name: string) => {
+    drawings.setActiveTool('line')
+    drawings.appendSketchPoint(-6.3, 53.1)
+    drawings.appendSketchPoint(-6.2, 53.2)
+    drawings.completeSketch()
+    drawings.updateDraft((draft) => ({ ...draft, name }))
+  }
+  return {
+    missionStore, drawings, openMission, drawLine,
+    state: () => drawingState,
+    hold: () => { holding = true },
+    /** Delivers everything held, in the order it was sent. */
+    release: async () => {
+      holding = false
+      for (const deliver of waiting.splice(0)) delivery = delivery.then(deliver)
+      await settle()
+    },
+    held: () => waiting.length,
+    saved: async (missionId: string) => Object.fromEntries(
+      (await missionStore.listLayerCatalogMetadata(missionId as never) as readonly { nodeId: string; isVisible: boolean }[]).map((row) => [row.nodeId, row.isVisible]),
+    ),
+    names: async (missionId: string) => (await missionStore.listDrawings(missionId as never) as readonly { name: string }[]).map((drawing) => drawing.name).sort(),
+    /** What Layers ticks and the map draws, from the catalog the app publishes. */
+    shown: () => {
+      const root = useLayerCatalogStore.getState().root
+      const visibility = useLayerVisibilityStore.getState()
+      return {
+        linesTicked: root.children.flatMap((group) => group.children).find((layer) => layer.id === LINES)?.isVisible,
+        linesDrawn: visibility.groupVisibility.mapTools && visibility.drawingTypeVisibility.line,
+        hiddenDrawingIds: [...visibility.hiddenDrawingIds].sort(),
+      }
+    },
+  }
+}
+
+describe('saving a new drawing shows its layer, with nothing ordered in the renderer [DON-406]', () => {
+  it('a new line saved while Lines is off is drawn, and the lines hidden with the layer stay hidden: store, ticks and map agree', async () => {
+    const app = await startApp()
+    const mission = await app.missionStore.createMission({ name: 'Hidden Lines' } as never) as { id: string }
+    await app.missionStore.upsertDrawing({ id: 'old-line', mission_id: mission.id, type: 'line', name: 'Old line', display_order: 1, geometry_json: LINE_GEOMETRY } as never)
+    await app.missionStore.patchLayerCatalogMetadata({ missionId: mission.id, patches: [hide(LINES, MAP_TOOLS_GROUP_NODE_ID, 'layer')] } as never)
+    await app.openMission(mission.id)
+    expect(app.shown()).toMatchObject({ linesTicked: false, linesDrawn: false })
+
+    // The tool is armed without any reveal: the save alone must be enough.
+    app.drawLine('New line')
+    const drawing = await app.drawings.saveDialog()
+    await settle()
+
+    expect(drawing).toMatchObject({ name: 'New line' })
+    expect(await app.names(mission.id)).toEqual(['New line', 'Old line'])
+    expect(await app.saved(mission.id)).toEqual({ [LINES]: true, [item('old-line')]: false })
+    expect(app.shown()).toEqual({ linesTicked: true, linesDrawn: true, hiddenDrawingIds: ['old-line'] })
+    expect(app.state()).toMatchObject({ dialog: null, saving: false, error: null })
+    expect(currentVisibilitySaveError(mission.id)).toBeNull()
+  })
+
+  it('a save held on its way to the store while the mission is switched is refused, and the next mission is untouched [DON-406 r5]', async () => {
+    // Codex review round 5: a save pressed in mission A made Lines visible in mission B.
+    const app = await startApp()
+    const missionA = await app.missionStore.createMission({ name: 'Mission A' } as never) as { id: string }
+    await app.openMission(missionA.id)
+    app.drawLine('Line for A')
+    app.hold()
+    const saving = app.drawings.saveDialog()
+    await settle()
+    expect(app.held()).toBe(1)
+
+    // The operator finishes A and starts B, where Lines is off, before the save arrives.
+    await app.missionStore.finishMission(missionA.id as never)
+    const missionB = await app.missionStore.createMission({ name: 'Mission B' } as never) as { id: string }
+    await app.missionStore.patchLayerCatalogMetadata({ missionId: missionB.id, patches: [hide(LINES, MAP_TOOLS_GROUP_NODE_ID, 'layer')] } as never)
+    const eventsB = (await app.missionStore.listMissionEvents(missionB.id as never) as readonly unknown[]).length
+    const opening = app.openMission(missionB.id)
+    await app.release()
+    await opening
+
+    expect(await saving).toBeNull()
+    expect(await app.names(missionA.id)).toEqual([])
+    expect(await app.names(missionB.id)).toEqual([])
+    expect(await app.saved(missionB.id)).toEqual({ [LINES]: false })
+    expect(await app.missionStore.listMissionEvents(missionB.id as never)).toHaveLength(eventsB)
+    expect(app.shown()).toMatchObject({ linesTicked: false, linesDrawn: false })
+    // Nothing from A is reported in B, and B can draw and save.
+    expect(app.state()).toMatchObject({ activeMissionId: missionB.id, saving: false, error: null, drawings: [] })
+    expect(currentVisibilitySaveError(missionB.id)).toBeNull()
+
+    app.drawLine('Line for B')
+    await app.drawings.saveDialog()
+    await settle()
+    expect(await app.names(missionB.id)).toEqual(['Line for B'])
+    expect(app.shown()).toMatchObject({ linesTicked: true, linesDrawn: true })
+  })
+
+  it('a save answered after the mission was switched leaves its drawing in its own mission and changes nothing in the next', async () => {
+    const app = await startApp()
+    const missionA = await app.missionStore.createMission({ name: 'Mission A' } as never) as { id: string }
+    await app.missionStore.patchLayerCatalogMetadata({ missionId: missionA.id, patches: [hide(LINES, MAP_TOOLS_GROUP_NODE_ID, 'layer')] } as never)
+    await app.openMission(missionA.id)
+    app.drawLine('Line for A')
+    const saving = app.drawings.saveDialog()
+    // Sent and on its way; the renderer moves to another mission before the answer.
+    useMissionStore.setState({ currentMission: { id: 'mission-elsewhere' } as never })
+    const leaving = app.drawings.refreshMission(null)
+    expect(await saving).toBeNull()
+    await leaving
+    await settle()
+
+    expect(await app.names(missionA.id)).toEqual(['Line for A'])
+    expect(await app.saved(missionA.id)).toEqual({ [LINES]: true })
+    expect(app.state()).toMatchObject({ activeMissionId: null, drawings: [], saving: false, error: null })
+  })
+
+  it('a hide sent before the save is undone for the layer by the save, in the order the operator acted [DON-406 r5]', async () => {
+    // Codex review round 5: a held hide of Lines, then the Line tool and Save:
+    // the hide committed, the line saved, and Lines stayed hidden.
+    const app = await startApp()
+    const mission = await app.missionStore.createMission({ name: 'Hide Then Draw' } as never) as { id: string }
+    await app.missionStore.upsertDrawing({ id: 'old-line', mission_id: mission.id, type: 'line', name: 'Old line', display_order: 1, geometry_json: LINE_GEOMETRY } as never)
+    await app.openMission(mission.id)
+    expect(app.shown()).toMatchObject({ linesTicked: true, linesDrawn: true })
+
+    app.hold()
+    const hiding = queueLayerSubtreeVisibility({
+      readMissionId: () => useMissionStore.getState().currentMission?.id ?? null,
+      readRoot: () => useLayerCatalogStore.getState().root,
+      controller: useLayerCatalogStore.getState().controller,
+      nodeId: LINES, visible: false, revealAncestors: true,
+    })
+    await settle()
+    // The hide is already on the wire, ahead of anything done next.
+    expect(app.held()).toBe(1)
+    app.drawings.setActiveTool('line')
+    startToolLayerReveal(LINES)
+    app.drawLine('New line')
+    const saving = app.drawings.saveDialog()
+    await settle()
+    expect(app.held()).toBe(2)
+    await app.release()
+    await hiding
+    await saving
+    await settle()
+
+    expect(await app.names(mission.id)).toEqual(['New line', 'Old line'])
+    expect(await app.saved(mission.id)).toMatchObject({ [LINES]: true, [item('old-line')]: false })
+    expect(app.shown()).toEqual({ linesTicked: true, linesDrawn: true, hiddenDrawingIds: ['old-line'] })
+    expect(useLayerVisibilitySaveStore.getState().pending).toBe(0)
+  })
+
+  it('when the store cannot save, nothing is saved, the shape stays in the dialog, Save works again, and the shared note shows', async () => {
+    const app = await startApp()
+    const mission = await app.missionStore.createMission({ name: 'Failing Save' } as never) as { id: string }
+    await app.missionStore.patchLayerCatalogMetadata({ missionId: mission.id, patches: [hide(LINES, MAP_TOOLS_GROUP_NODE_ID, 'layer')] } as never)
+    await app.openMission(mission.id)
+    const databasePath = path.join(userDataPath!, 'mission-store.sqlite')
+    const breakStore = new Database(databasePath)
+    breakStore.exec(`CREATE TRIGGER refuse_lines_reveal BEFORE UPDATE ON layer_catalog_entries
+      WHEN NEW.node_id = '${LINES}' AND NEW.is_visible = 1 BEGIN SELECT RAISE(ABORT, 'disk unavailable'); END`)
+    breakStore.close()
+
+    app.drawLine('New line')
+    const failed = await app.drawings.saveDialog().then(() => null, (error: unknown) => error)
+    await settle()
+
+    expect(failed).toBeInstanceOf(Error)
+    expect(await app.names(mission.id)).toEqual([])
+    expect(await app.saved(mission.id)).toEqual({ [LINES]: false })
+    expect(app.shown()).toMatchObject({ linesTicked: false, linesDrawn: false })
+    expect(app.state().saving).toBe(false)
+    expect(app.state().dialog?.draft).toMatchObject({ type: 'line', name: 'New line' })
+    expect(app.state().error).toMatch(/^Not saved \(disk unavailable\)\. Your drawing and details are kept; press Save to try again, or Cancel\.$/u)
+    expect(currentVisibilitySaveError(mission.id)).toMatch(/new drawing could not be saved \(disk unavailable\)\. Nothing was changed/u)
+
+    const repairStore = new Database(databasePath)
+    repairStore.exec('DROP TRIGGER refuse_lines_reveal')
+    repairStore.close()
+    await app.drawings.saveDialog()
+    await settle()
+
+    expect(await app.names(mission.id)).toEqual(['New line'])
+    expect(app.shown()).toMatchObject({ linesTicked: true, linesDrawn: true })
+    expect(app.state()).toMatchObject({ dialog: null, saving: false, error: null })
+    expect(currentVisibilitySaveError(mission.id)).toBeNull()
+  })
+
+  it('choosing a tool when the layer list cannot be read still saves the drawing shown: the reveal is refused, the save does the showing', async () => {
+    const app = await startApp()
+    const mission = await app.missionStore.createMission({ name: 'Unread Catalog' } as never) as { id: string }
+    await app.missionStore.patchLayerCatalogMetadata({ missionId: mission.id, patches: [hide(LINES, MAP_TOOLS_GROUP_NODE_ID, 'layer')] } as never)
+    await app.openMission(mission.id)
+    const controller = useLayerCatalogStore.getState().controller!
+    const patched: unknown[] = []
+    useLayerCatalogStore.setState({ controller: {
+      ...controller,
+      whenRead: async () => 'the layer list could not be read: database is locked',
+      setVisibilities: async (changes) => { patched.push(changes) },
+    } })
+
+    app.drawings.setActiveTool('line')
+    startToolLayerReveal(LINES)
+    await settle()
+    expect(patched).toEqual([])
+    expect(currentVisibilitySaveError(mission.id)).toMatch(/layer list could not be read/u)
+    expect(app.state().activeTool).toBe('line')
+
+    app.drawLine('New line')
+    await app.drawings.saveDialog()
+    await settle()
+    expect(await app.saved(mission.id)).toEqual({ [LINES]: true })
+    expect(app.shown()).toMatchObject({ linesTicked: true, linesDrawn: true })
+  })
+})

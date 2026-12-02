@@ -81,6 +81,11 @@ const LAYER_DEFINITIONS: readonly {
   { key: 'measurement', id: MEASUREMENTS_LAYER_NODE_ID, parentId: MAP_TOOLS_GROUP_NODE_ID, label: 'Measurements', displayOrder: 110 },
 ]
 
+/** Each Map Tools layer with the order it is listed in before any saved reorder. */
+export const MAP_TOOLS_LAYER_ORDER: ReadonlyMap<string, number> = new Map(
+  LAYER_DEFINITIONS.filter((layer) => layer.parentId === MAP_TOOLS_GROUP_NODE_ID).map((layer) => [layer.id, layer.displayOrder]),
+)
+
 export function buildLayerCatalogTree(input: LayerCatalogBuildInput): LayerCatalogRootNode {
   const metadataIndex = new Map(input.metadataEntries.map((entry) => [entry.nodeId, entry]))
 

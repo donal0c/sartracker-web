@@ -1,4 +1,6 @@
+import type { Drawing } from '../../infrastructure/mission-store/tauri-mission-store'
 import { applyLayerCatalogPatches } from '../layers/layer-catalog-patch'
+import { planNewDrawingLayerRows } from '../layers/new-drawing-layer-rows'
 import type {
   LayerCatalogMetadataEntry,
   PatchLayerCatalogMetadataInput,
@@ -74,6 +76,24 @@ export function getBrowserHarnessLayerCatalogStore(): BrowserHarnessLayerCatalog
       writeState(next)
     },
   }
+}
+
+/**
+ * Shows the layer of a drawing the browser store has just saved, by the same
+ * rule as the desktop store's transaction [DON-406]. Returns the rows changed.
+ */
+export function showNewDrawingLayerInBrowser(
+  drawing: Pick<Drawing, 'id' | 'mission_id' | 'type' | 'display_order'>,
+  siblings: readonly Pick<Drawing, 'id' | 'type' | 'display_order'>[],
+): readonly LayerCatalogMetadataEntry[] {
+  const current = readState()
+  const patches = planNewDrawingLayerRows(current[drawing.mission_id] ?? [], drawing, siblings)
+  if (patches.length === 0) return []
+  const { entries, changed } = applyLayerCatalogPatches(
+    current[drawing.mission_id] ?? [], { missionId: drawing.mission_id, patches }, new Date().toISOString(),
+  )
+  writeState({ ...current, [drawing.mission_id]: entries })
+  return changed
 }
 
 function readState(): BrowserLayerCatalogState {

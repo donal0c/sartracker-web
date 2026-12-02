@@ -1,4 +1,4 @@
-import type { Drawing, MissionStore } from '../../infrastructure/mission-store/tauri-mission-store'
+import type { Drawing, MissionStore, UpsertDrawingInput } from '../../infrastructure/mission-store/tauri-mission-store'
 import { buildDrawingInput } from './drawing-builders'
 import { buildMovedTextLabelDrawingInput } from './drawing-persistence/text-label-drawing-persistence'
 import {
@@ -40,11 +40,11 @@ type StartDrawingRuntimeDependencies = {
   readonly drawingStore: DrawingStoreBoundary
   readonly applyRuntime: (runtime: DrawingRuntimeState) => void
   /**
-   * Resolves null once the layer for this drawing type is saved as shown, or
-   * the reason it could not be. A new drawing is saved only after this, so it
-   * never lands in a hidden layer [DON-406].
+   * Saves a new drawing and shows its layer as one store transaction, so a new
+   * drawing never lands in a hidden layer and the runtime never orders a
+   * reveal before a save [DON-406]. Edits use `drawingStore.upsertDrawing`.
    */
-  readonly ensureLayerShown?: (type: Drawing['type']) => Promise<string | null>
+  readonly saveNewDrawing: (input: UpsertDrawingInput) => Promise<Drawing>
 }
 
 export type DrawingRuntimeController = {
@@ -131,46 +131,37 @@ export async function startDrawingRuntime(
       publishRuntime()
     },
     saveDialog: async () => {
-      if (state.activeMissionId === null || state.dialog === null) {
+      if (state.activeMissionId === null || state.dialog === null || state.saving) {
         return null
       }
 
+      const missionId = state.activeMissionId
+      const dialog = state.dialog
       beginDrawingSave(state)
       publishRuntime()
 
-      if (state.dialog.mode === 'create' && dependencies.ensureLayerShown !== undefined) {
-        const dialog = state.dialog
-        const missionId = state.activeMissionId
-        const refusal = await dependencies.ensureLayerShown(dialog.draft.type)
-        // The operator closed the dialog or the mission changed meanwhile: nothing to save.
-        if (state.dialog !== dialog || state.activeMissionId !== missionId) return null
-        if (refusal !== null) {
-          // Kept, not discarded: the drawn shape and details stay in the dialog
-          // so nothing typed during an incident is lost. The tool is cancelled so
-          // map clicks stop adding points, and nothing is saved until the layer
-          // can be shown.
-          state.activeTool = 'select'
-          state.sketch = null
-          applyDrawingSaveFailure(state, `Not saved: ${refusal}. Your drawing and details are kept; press Save again to try once more, or Cancel.`)
-          publishRuntime()
-          return null
-        }
-      }
-
       try {
-        const drawing = await dependencies.drawingStore.upsertDrawing(
-          buildDrawingInput({
-            missionId: state.activeMissionId,
-            displayOrder: getNextDrawingDisplayOrder(state, state.dialog.draft.id),
-            draft: state.dialog.draft,
-          }),
-        )
+        const input = buildDrawingInput({
+          missionId,
+          displayOrder: getNextDrawingDisplayOrder(state, dialog.draft.id),
+          draft: dialog.draft,
+        })
+        const drawing = dialog.mode === 'create'
+          ? await dependencies.saveNewDrawing(input)
+          : await dependencies.drawingStore.upsertDrawing(input)
+        // Answered after its mission closed: the open mission is not touched.
+        if (state.activeMissionId !== missionId) return null
 
-        applyDrawingSaveSuccess(state, drawing)
+        applyDrawingSaveSuccess(state, drawing, dialog)
         publishRuntime()
         return drawing
       } catch (runtimeError) {
-        applyDrawingSaveFailure(state, toErrorMessage(runtimeError))
+        if (state.activeMissionId !== missionId) return null
+        // Nothing was saved. The drawn shape and details stay in the dialog and
+        // Save works again, so nothing drawn during an incident is lost [DON-406].
+        applyDrawingSaveFailure(state, dialog.mode === 'create' && !isExpectedDrawingValidationError(runtimeError)
+          ? `Not saved (${toErrorMessage(runtimeError)}). Your drawing and details are kept; press Save to try again, or Cancel.`
+          : toErrorMessage(runtimeError))
         publishRuntime()
         if (isExpectedDrawingValidationError(runtimeError)) {
           return null

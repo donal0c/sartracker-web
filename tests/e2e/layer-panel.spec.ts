@@ -277,6 +277,84 @@ test.describe('M17 layer tree workflows', () => {
     await expect(page.getByTestId('layer-visibility-layer-drawings-search-area')).toHaveAttribute('aria-checked', 'mixed')
   })
 
+  test('a search area saved while Search Areas is off is drawn at once and the others stay off, even when choosing the tool could not show the layer [DON-406]', async ({
+    page,
+  }) => {
+    await seedExtraSearchAreas(page)
+    await reloadDrawingsFromStore(page)
+    await expandAllLayers(page)
+    await centreMapOnSearchAreas(page)
+    const allAreas = page.getByTestId('layer-visibility-layer-drawings-search-area')
+    await allAreas.click()
+    await expect(allAreas).not.toBeChecked()
+    await expect.poll(() => readRenderedSearchAreaIds(page)).toEqual([])
+    // Choosing the tool cannot show the layer: the catalog reports it could not be read.
+    await page.evaluate(async () => {
+      const { useLayerCatalogStore } = await import('/src/features/layers/layer-catalog-store.ts')
+      const controller = useLayerCatalogStore.getState().controller
+      if (controller === null) throw new Error('Layer catalog is not running.')
+      useLayerCatalogStore.setState({ controller: { ...controller, whenRead: async () => 'the layer list could not be read: database is locked' } })
+    })
+
+    await armSearchAreaTool(page)
+    await expect(page.getByTestId('map-tools-visibility-error')).toContainText('layer list could not be read')
+    await expect(allAreas).not.toBeChecked()
+    await sketchSearchArea(page)
+    await expect(page.getByTestId('drawing-dialog')).toBeVisible()
+    await page.getByTestId('drawing-name-input').fill('Sector Delta')
+    await page.getByTestId('drawing-save-btn').click()
+    await expect(page.getByTestId('drawing-dialog')).toBeHidden()
+
+    // Saving showed the layer in the same save: only the new area is drawn.
+    const delta = await readDrawingIdByName(page, 'Sector Delta')
+    await expect.poll(() => readRenderedSearchAreaIds(page)).toEqual([delta])
+    await expect(allAreas).toHaveAttribute('aria-checked', 'mixed')
+    await expect(page.getByTestId(`layer-visibility-feature-drawing-${delta}`)).toBeChecked()
+    for (const id of ['drawing-1', 'drawing-2', 'drawing-3']) {
+      await expect(page.getByTestId(`layer-visibility-feature-drawing-${id}`)).not.toBeChecked()
+    }
+    await expect(page.getByTestId('map-tools-visibility-error')).toBeHidden()
+    await page.screenshot({ path: 'tmp/don406-new-area-shown.png' })
+  })
+
+  test('a new search area that cannot be saved stays in its dialog with a plain message, and Save works again [DON-406]', async ({
+    page,
+  }) => {
+    await seedExtraSearchAreas(page)
+    await reloadDrawingsFromStore(page)
+    await expandAllLayers(page)
+    await centreMapOnSearchAreas(page)
+    const allAreas = page.getByTestId('layer-visibility-layer-drawings-search-area')
+    await allAreas.click()
+    await expect.poll(() => readRenderedSearchAreaIds(page)).toEqual([])
+    // The store refuses the next new-drawing save, once.
+    await page.evaluate(async () => {
+      const { getBrowserHarnessStore } = await import('/src/features/browser-validation/browser-harness-store.ts')
+      const store = getBrowserHarnessStore() as { createDrawingShown: (input: never) => Promise<unknown> }
+      const save = store.createDrawingShown
+      store.createDrawingShown = () => { store.createDrawingShown = save; return Promise.reject(new Error('disk unavailable')) }
+    })
+
+    await armSearchAreaTool(page)
+    await sketchSearchArea(page)
+    await page.getByTestId('drawing-name-input').fill('Sector Delta')
+    await page.getByTestId('drawing-save-btn').click()
+
+    await expect(page.getByTestId('drawing-dialog-error')).toContainText('Not saved (disk unavailable). Your drawing and details are kept')
+    await expect(page.getByTestId('drawing-dialog')).toBeVisible()
+    await expect(page.getByTestId('drawing-name-input')).toHaveValue('Sector Delta')
+    await expect(page.getByTestId('drawing-save-btn')).toBeEnabled()
+    await expect(page.getByTestId('map-tools-visibility-error')).toContainText('new drawing could not be saved (disk unavailable)')
+    expect(await readDrawingIdByName(page, 'Sector Delta')).toBeNull()
+    await page.screenshot({ path: 'tmp/don406-new-area-not-saved.png' })
+
+    await page.getByTestId('drawing-save-btn').click()
+    await expect(page.getByTestId('drawing-dialog')).toBeHidden()
+    const delta = await readDrawingIdByName(page, 'Sector Delta')
+    await expect.poll(() => readRenderedSearchAreaIds(page)).toEqual([delta])
+    await expect(page.getByTestId('map-tools-visibility-error')).toBeHidden()
+  })
+
   test('the smoke tick helper treats a dash as not off, and reports a refused save instead of timing out [DON-406 r4]', async ({
     page,
   }) => {
@@ -358,6 +436,49 @@ async function seedExtraSearchAreas(page: import('@playwright/test').Page) {
     await harnessStore.upsertDrawing({ id: 'drawing-3', mission_id: missionId, type: 'search_area', name: 'Sector Charlie', display_order: 3, geometry_json: square(-9.665) })
     applyDrawingRuntime({ ...useDrawingStore.getState(), drawings: await harnessStore.listDrawings(missionId) })
   })
+}
+
+/**
+ * Makes the drawing runtime read the seeded areas from the store. The seed
+ * only places them in the UI store, which the runtime replaces on its next save.
+ */
+async function reloadDrawingsFromStore(page: import('@playwright/test').Page) {
+  await page.evaluate(async () => {
+    const { useDrawingStore } = await import('/src/features/drawings/drawing-store.ts')
+    const { controller, activeMissionId } = useDrawingStore.getState()
+    if (controller === null || activeMissionId === null) throw new Error('Drawing runtime controller was not ready.')
+    await controller.refreshMission(activeMissionId)
+  })
+  await expect(page.getByTestId('layer-visibility-feature-drawing-drawing-3')).toBeVisible()
+}
+
+/** Chooses the Search Area tool, leaving Map Tools open so its note can be read. */
+async function armSearchAreaTool(page: import('@playwright/test').Page) {
+  const expand = page.getByTestId('drawing-toolbar-expand')
+  if (await expand.isVisible()) await expand.click()
+  await page.getByTestId('drawing-tool-search_area').click({ force: true })
+}
+
+/** Draws a search area north of the seeded ones through the drawing runtime; its dialog opens. */
+async function sketchSearchArea(page: import('@playwright/test').Page) {
+  await page.evaluate(async () => {
+    const { useDrawingStore } = await import('/src/features/drawings/drawing-store.ts')
+    const controller = useDrawingStore.getState().controller
+    if (controller === null) throw new Error('Drawing runtime controller was not ready.')
+    controller.appendSketchPoint(-9.69, 52.012)
+    controller.appendSketchPoint(-9.68, 52.012)
+    controller.appendSketchPoint(-9.685, 52.018)
+    controller.completeSketch()
+  })
+}
+
+/** The saved id of the mission drawing with this name, or null when none was saved. */
+async function readDrawingIdByName(page: import('@playwright/test').Page, name: string): Promise<string | null> {
+  return page.evaluate((drawingName) => {
+    const raw = window.sessionStorage.getItem('sartracker:browser-harness')
+    const drawings = raw === null ? [] : (JSON.parse(raw) as { drawings?: { id: string; name: string }[] }).drawings ?? []
+    return drawings.find((drawing) => drawing.name === drawingName)?.id ?? null
+  }, name)
 }
 
 async function centreMapOnSearchAreas(page: import('@playwright/test').Page) {
