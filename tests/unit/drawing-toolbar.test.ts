@@ -177,6 +177,52 @@ describe('DrawingToolbar', () => {
     expect(armMeasurement).toHaveBeenCalled()
   })
 
+  it('latest click wins: a Search Area reveal that finishes after Measure was chosen never arms Search Area [DON-406 r3]', async () => {
+    // Codex review round 3: both armed; the toolbar said Measure while map clicks drew a Search Area.
+    const { DrawingToolbar } = await import('../../src/components/drawing-toolbar')
+    const setActiveTool = vi.fn()
+    const armMeasurement = vi.fn()
+    useDrawingStore.setState({ controller: { setActiveTool, cancelActiveTool: vi.fn() } as never, activeTool: 'select' })
+    useMeasurementStore.setState({
+      controller: { armMeasurement, cancelMeasurement: vi.fn(), registerPoint: vi.fn(), setHoverPoint: vi.fn(), clearMeasurements: vi.fn() } as never,
+      mode: 'idle' as never,
+    })
+    const catalog = await installHiddenMapToolsCatalog()
+
+    render(React.createElement(DrawingToolbar))
+    click('[data-testid="drawing-toolbar-expand"]')
+    click('[data-testid="drawing-tool-search_area"]')
+    await flush()
+    click('[data-testid="drawing-tool-measure"]')
+    await catalog.release()
+
+    expect(setActiveTool).not.toHaveBeenCalledWith('search_area')
+    expect(armMeasurement).toHaveBeenCalledTimes(1)
+  })
+
+  it('latest click wins the other way round: Measure then Search Area arms only Search Area [DON-406 r3]', async () => {
+    const { DrawingToolbar } = await import('../../src/components/drawing-toolbar')
+    const setActiveTool = vi.fn()
+    const armMeasurement = vi.fn()
+    useDrawingStore.setState({ controller: { setActiveTool, cancelActiveTool: vi.fn() } as never, activeTool: 'select' })
+    useMeasurementStore.setState({
+      controller: { armMeasurement, cancelMeasurement: vi.fn(), registerPoint: vi.fn(), setHoverPoint: vi.fn(), clearMeasurements: vi.fn() } as never,
+      mode: 'idle' as never,
+    })
+    const catalog = await installHiddenMapToolsCatalog()
+
+    render(React.createElement(DrawingToolbar))
+    click('[data-testid="drawing-toolbar-expand"]')
+    click('[data-testid="drawing-tool-measure"]')
+    await flush()
+    click('[data-testid="drawing-tool-search_area"]')
+    await catalog.release()
+
+    expect(armMeasurement).not.toHaveBeenCalled()
+    expect(setActiveTool).toHaveBeenCalledTimes(1)
+    expect(setActiveTool).toHaveBeenCalledWith('search_area')
+  })
+
   it('does not arm Measure when Measurements cannot be shown [DON-406]', async () => {
     const { DrawingToolbar } = await import('../../src/components/drawing-toolbar')
     const armMeasurement = vi.fn()

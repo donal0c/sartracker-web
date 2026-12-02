@@ -7,7 +7,7 @@ import type {
 import type { Measurement } from '../measurements/measurement-types'
 import type { NormalizedTrackingDevice } from '../tracking/tracking-types'
 import { buildLayerCatalogTree } from './layer-catalog-builder'
-import { getDescendantNodeIds, type LayerCatalogNode } from './layer-catalog-tree'
+import type { LayerCatalogNode } from './layer-catalog-tree'
 import { createEmptyLayerCatalogTree } from './layer-catalog-types'
 import type {
   LayerCatalogMetadataEntry,
@@ -27,14 +27,6 @@ type LayerCatalogStoreBoundary = {
 
 /** One node's wanted visibility within a single saved change. */
 export type LayerVisibilityChange = { readonly nodeId: string; readonly visible: boolean }
-
-/**
- * A group or layer a change switches on, with every node that was under it
- * when the change was planned. Anything else found under it once the change
- * is committed arrived during the save; it is saved hidden before the catalog
- * is shown, so it is never drawn by inheriting the newly opened group [DON-406].
- */
-export type LayerVisibilityOpened = { readonly nodeId: string; readonly knownNodeIds: readonly string[] }
 
 export type LayerCatalogRuntimeState = {
   readonly missionId: string | null
@@ -72,10 +64,7 @@ export type LayerCatalogController = {
    * Saves every change as one all-or-nothing write. The catalog (and so the
    * map) changes only after it is committed, and only to what was committed.
    */
-  readonly setVisibilities: (
-    changes: readonly LayerVisibilityChange[],
-    options?: { readonly opened?: readonly LayerVisibilityOpened[] },
-  ) => Promise<void>
+  readonly setVisibilities: (changes: readonly LayerVisibilityChange[]) => Promise<void>
   readonly reorderNode: (
     parentNodeId: string,
     orderedNodeIds: readonly string[],
@@ -219,8 +208,8 @@ export async function startLayerCatalogRuntime(
     setNodeVisibilities: async (nodeIds, visible) => {
       await persistPatches(nodeIds.map((nodeId) => ({ nodeId, change: { isVisible: visible } })))
     },
-    setVisibilities: async (changes, options = {}) => {
-      await persistPatches(changes.map(({ nodeId, visible }) => ({ nodeId, change: { isVisible: visible } })), options.opened ?? [])
+    setVisibilities: async (changes) => {
+      await persistPatches(changes.map(({ nodeId, visible }) => ({ nodeId, change: { isVisible: visible } })))
     },
     reorderNode: async (parentNodeId, orderedNodeIds) => {
       const parent = requireNode(parentNodeId)
@@ -232,74 +221,36 @@ export async function startLayerCatalogRuntime(
   /**
    * Saves the changes as one all-or-nothing store write, then rebuilds the
    * catalog from the rows the store committed. Nothing is published before the
-   * write commits, so a failed write leaves the catalog and map as saved.
-   *
-   * For each node in `opened`, anything now under it that was not there when
-   * the change was planned (a track or person that arrived during the save) is
-   * saved hidden in a second all-or-nothing write before anything is published.
-   * If that second write fails, the catalog shows what is committed and the
-   * failure is thrown, so the operator is told.
+   * write commits, so a failed write leaves the catalog and map as saved, and
+   * a write that ends after the mission changed never touches the new one.
    */
   async function persistPatches(
     changes: readonly {
       readonly nodeId: string
       readonly change: Pick<LayerCatalogMetadataPatch, 'isVisible' | 'alias' | 'displayOrder'>
     }[],
-    opened: readonly LayerVisibilityOpened[] = [],
   ): Promise<void> {
     if (changes.length === 0) return
     refreshInvalidationVersion += 1
     const missionId = assertMissionId()
     const generationAtStart = missionGeneration
-    const write = async (
-      lookup: (nodeId: string) => LayerCatalogNode,
-      rows: typeof changes,
-    ): Promise<void> => {
-      const patches = rows.map(({ nodeId, change }): LayerCatalogMetadataPatch => {
-        const node = lookup(nodeId)
-        return {
-          nodeId,
-          parentNodeId: node.parentId,
-          nodeKind: assertMutableNodeKind(node.kind),
-          defaults: { isVisible: node.isVisible, alias: node.alias ?? null, displayOrder: node.displayOrder },
-          ...change,
-        }
-      })
-      const committed = await dependencies.layerCatalogStore.patchMetadata({ missionId, patches })
-      if (generationAtStart !== missionGeneration) throw new LayerCatalogMissionChangedError()
-      metadataEntries = committed.reduce(
-        (currentEntries, nextEntry) => upsertMetadataEntry(currentEntries, nextEntry),
-        metadataEntries,
-      )
-    }
-    await write(requireNode, changes)
-
-    let arrivalFailure: unknown = null
-    const seen = opened.map((item) => ({ nodeId: item.nodeId, known: new Set(item.knownNodeIds) }))
-    for (let round = 0; round < 3 && seen.length > 0; round += 1) {
-      const candidateIndex = buildNodeIndex(buildRoot())
-      const arrivals = [...new Set(seen.flatMap(({ nodeId, known }) => {
-        const node = candidateIndex.get(nodeId)
-        if (node === undefined) return []
-        return getDescendantNodeIds(node).filter((id) => !known.has(id) && candidateIndex.get(id)?.isVisible === true)
-      }))]
-      if (arrivals.length === 0) break
-      for (const item of seen) for (const id of arrivals) item.known.add(id)
-      try {
-        await write(
-          (nodeId) => candidateIndex.get(nodeId) ?? requireNode(nodeId),
-          arrivals.map((nodeId) => ({ nodeId, change: { isVisible: false } })),
-        )
-      } catch (arrivalError) {
-        if (arrivalError instanceof LayerCatalogMissionChangedError) throw arrivalError
-        arrivalFailure = arrivalError
-        break
+    const patches = changes.map(({ nodeId, change }): LayerCatalogMetadataPatch => {
+      const node = requireNode(nodeId)
+      return {
+        nodeId,
+        parentNodeId: node.parentId,
+        nodeKind: assertMutableNodeKind(node.kind),
+        defaults: { isVisible: node.isVisible, alias: node.alias ?? null, displayOrder: node.displayOrder },
+        ...change,
       }
-    }
+    })
+    const committed = await dependencies.layerCatalogStore.patchMetadata({ missionId, patches })
+    if (generationAtStart !== missionGeneration) throw new LayerCatalogMissionChangedError()
+    metadataEntries = committed.reduce(
+      (currentEntries, nextEntry) => upsertMetadataEntry(currentEntries, nextEntry),
+      metadataEntries,
+    )
     rebuild()
-    if (arrivalFailure !== null) {
-      throw new Error(`Something added to the map while this was saving could not be kept hidden, so it is shown (${toErrorMessage(arrivalFailure)})`)
-    }
   }
 
   function buildRoot(): LayerCatalogRootNode {

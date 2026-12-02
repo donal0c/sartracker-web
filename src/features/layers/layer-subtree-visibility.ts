@@ -3,7 +3,7 @@ import { applyCoverageVisibilityForNodeIds } from './coverage-layer-visibility'
 import { isCoverageNodeId } from './layer-catalog-ids'
 import { findCatalogNode } from './layer-catalog-tree'
 import type { LayerCatalogRootNode } from './layer-catalog-types'
-import { planLayerVisibility } from './layer-visibility-plan'
+import { planLayerVisibilityChange } from './layer-visibility-plan'
 import { describeVisibilitySaveFailure, useLayerVisibilitySaveStore } from './layer-visibility-save-store'
 import { collectSubtreeNodeIds } from './layer-visibility-service'
 import { type LayerCatalogController, LayerCatalogMissionChangedError } from './start-layer-catalog-runtime'
@@ -14,7 +14,7 @@ import { type LayerCatalogController, LayerCatalogMissionChangedError } from './
  *
  * `revealAncestors` also switches on any hidden group or layer above the node
  * when showing it, and keeps everything else under those hidden [DON-341,
- * DON-406]. See {@link planLayerVisibility}. `nodeOnly` shows the node itself
+ * DON-406]. See {@link planLayerVisibilityChange}. `nodeOnly` shows the node itself
  * and leaves what is under it as saved (opening a layer for a drawing tool).
  *
  * The whole change is one all-or-nothing save. The map is not touched first:
@@ -44,17 +44,15 @@ export async function setLayerSubtreeVisibility(input: {
     return
   }
   if (input.controller === null) return
-  const plan = planLayerVisibility(input.root, node.id, input.visible, {
+  const changes = planLayerVisibilityChange(input.root, node.id, input.visible, {
     revealAncestors: input.revealAncestors === true,
     nodeOnly: input.nodeOnly === true,
   })
   // Nothing to change (a tool opening a layer that is already shown): no save.
-  const unchanged = plan.opened.length === 0
-    && plan.changes.every((change) => findCatalogNode(input.root, change.nodeId)?.isVisible === change.visible)
-  if (unchanged) return
+  if (changes.every((change) => findCatalogNode(input.root, change.nodeId)?.isVisible === change.visible)) return
   input.assertCurrent?.()
   try {
-    await input.controller.setVisibilities(plan.changes, { opened: plan.opened })
+    await input.controller.setVisibilities(changes)
   } catch (error) {
     if (error instanceof LayerCatalogMissionChangedError) throw new StaleLayerVisibilityChangeError()
     throw error

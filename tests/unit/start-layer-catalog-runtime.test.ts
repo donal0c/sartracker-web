@@ -48,6 +48,29 @@ describe('startLayerCatalogRuntime', () => {
     expect(applyRuntime.mock.calls).toHaveLength(published)
     expect(applyRuntime.mock.lastCall?.[0]).toMatchObject({ missionId: 'mission-2', metadataEntries: [] })
   })
+  it('a visibility write that fails after the mission changed never rebuilds or publishes the next mission [DON-406]', async () => {
+    const applyRuntime = vi.fn()
+    let failWrite: () => void = () => { throw new Error('Write not started') }
+    const patchMetadata = vi.fn().mockImplementation(() => new Promise((_resolve, reject) => {
+      failWrite = () => reject(new Error('disk unavailable'))
+    }))
+    let finishRead: (entries: readonly LayerCatalogMetadataEntry[]) => void = () => { throw new Error('Read not started') }
+    const listMetadata = vi.fn().mockResolvedValueOnce([]).mockImplementationOnce(() =>
+      new Promise<readonly LayerCatalogMetadataEntry[]>((resolve) => { finishRead = resolve }))
+    const runtime = await startLayerCatalogRuntime({ layerCatalogStore: { listMetadata, patchMetadata }, applyRuntime })
+    const input = { devices: [], markers: [createMarker()], drawings: [], helicopters: [], gpxImports: [], measurements: [] }
+    await runtime.refreshCatalog({ ...input, missionId: 'mission-1' })
+    const write = runtime.setVisibilities([{ nodeId: 'feature:marker:marker-1', visible: false }]).then(() => 'saved', (error: unknown) => error)
+    const opening = runtime.refreshCatalog({ ...input, missionId: 'mission-2' })
+    const published = applyRuntime.mock.calls.length
+    // Mission 1's write fails while mission 2's saved rows are still loading.
+    failWrite()
+    expect(await write).toBeInstanceOf(Error)
+    expect(applyRuntime.mock.calls).toHaveLength(published)
+    finishRead([])
+    await opening
+    expect(applyRuntime.mock.lastCall?.[0]).toMatchObject({ missionId: 'mission-2', loading: false })
+  })
   it('does not publish the old mission tree under a new mission while metadata loads', async () => {
     const applyRuntime = vi.fn()
     let finishRead: (entries: readonly LayerCatalogMetadataEntry[]) => void = () => { throw new Error('Read not started') }

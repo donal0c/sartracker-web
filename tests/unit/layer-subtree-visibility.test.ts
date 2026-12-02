@@ -303,28 +303,29 @@ describe('one show or hide is one atomic save [DON-406]', () => {
     expect(state.hiddenGpxImportIds).toEqual(['new'])
   })
 
-  it('a GPX track that arrives while a reveal is saving stays hidden, and is never drawn in between [DON-406 r2]', async () => {
-    // Codex review round 2: "new" reached the catalog during the save, missed the plan and drew.
-    const catalog = await heldCatalog({ gpx: ['old'], initial: [
-      [GPX_TRACKS_GROUP_NODE_ID, false], [getGpxImportLayerNodeId('old'), false], [getGpxImportFeatureNodeId('old'), false],
+  it('a reveal is one save; a GPX track that arrives during it follows the open group, with map and tree agreeing [DON-406 r4]', async () => {
+    // Coordinator ruling, round 4: this supersedes the round 2 arrival finding.
+    // The siblings known when the save is sent are hidden in that one save;
+    // something that arrives later follows the normal rule for an open group.
+    const catalog = await heldCatalog({ gpx: ['old', 'other'], initial: [
+      [GPX_TRACKS_GROUP_NODE_ID, false],
+      [getGpxImportLayerNodeId('old'), false], [getGpxImportFeatureNodeId('old'), false],
     ] })
-    const drawnNew: boolean[] = []
-    const unsubscribe = useLayerVisibilityStore.subscribe((state) => {
-      drawnNew.push(state.groupVisibility.gpxTracks && !state.hiddenGpxImportIds.includes('new'))
-    })
     const reveal = change(catalog, getGpxImportFeatureNodeId('old'), true)
     await new Promise((resolve) => setTimeout(resolve, 0))
     await catalog.importTrack('new')
     await catalog.releaseAll()
     await reveal
-    unsubscribe()
 
+    expect(catalog.patchMetadata).toHaveBeenCalledTimes(1)
+    // "other" was in the catalog when the save was sent, so it stays hidden.
+    expect(catalog.saved().get(getGpxImportLayerNodeId('other'))).toBe(false)
     const state = useLayerVisibilityStore.getState()
     expect(state.groupVisibility.gpxTracks).toBe(true)
-    expect(state.hiddenGpxImportIds).toContain('new')
-    expect(state.hiddenGpxImportIds).not.toContain('old')
-    expect(catalog.saved().get(getGpxImportLayerNodeId('new'))).toBe(false)
-    expect(drawnNew).not.toContain(true)
+    expect([...state.hiddenGpxImportIds].sort()).toEqual(['other'])
+    // The tree says the same as the map: "new" is shown, by the open group's default.
+    const newLayer = catalog.readRoot().children.flatMap((group) => group.children).find((layer) => layer.id === getGpxImportLayerNodeId('new'))
+    expect(newLayer?.isVisible).toBe(true)
   })
 
   it('a save from a mission that has since closed never shows its failure in the next mission [DON-406 r2]', async () => {

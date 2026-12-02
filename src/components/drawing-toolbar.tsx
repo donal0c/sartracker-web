@@ -5,7 +5,7 @@ import { MeasurementPanel } from './measurement-panel'
 import { useDrawingStore } from '../features/drawings/drawing-store'
 import { LPB_CATEGORIES } from '../features/drawings/lpb-data'
 import { getDrawingLayerNodeId, MEASUREMENTS_LAYER_NODE_ID } from '../features/layers/layer-catalog-ids'
-import { revealLayerForTool } from '../features/layers/reveal-layer-for-tool'
+import { cancelPendingToolReveal, revealLayerForTool } from '../features/layers/reveal-layer-for-tool'
 import { selectVisibilitySaveError, useLayerVisibilitySaveStore } from '../features/layers/layer-visibility-save-store'
 import { useMeasurementStore } from '../features/measurements/measurement-store'
 import { useMissionStore } from '../features/mission/mission-store'
@@ -112,6 +112,8 @@ export function DrawingToolbar() {
                         return
                       }
 
+                      // Latest click wins: a tool still waiting for its layer is dropped [DON-406].
+                      cancelPendingToolReveal()
                       if (measurementController !== null && measurementMode === 'armed') {
                         measurementController.cancelMeasurement()
                       }
@@ -147,6 +149,7 @@ export function DrawingToolbar() {
                     return
                   }
 
+                  cancelPendingToolReveal()
                   setActivePanel('measurements')
                   if (measurementMode === 'armed') {
                     measurementController.cancelMeasurement()
@@ -175,6 +178,7 @@ export function DrawingToolbar() {
                     return
                   }
 
+                  cancelPendingToolReveal()
                   if (measurementController !== null && measurementMode === 'armed') {
                     measurementController.cancelMeasurement()
                   }

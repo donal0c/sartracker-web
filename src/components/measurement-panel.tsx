@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useMeasurementStore } from '../features/measurements/measurement-store'
 import { useDrawingStore } from '../features/drawings/drawing-store'
 import { MEASUREMENTS_LAYER_NODE_ID } from '../features/layers/layer-catalog-ids'
-import { revealLayerForTool } from '../features/layers/reveal-layer-for-tool'
+import { cancelPendingToolReveal, revealLayerForTool } from '../features/layers/reveal-layer-for-tool'
 import { useMissionStore } from '../features/mission/mission-store'
 
 type MeasurementPanelProps = {
@@ -83,6 +83,7 @@ export function MeasurementPanel({
                 return
               }
 
+              cancelPendingToolReveal()
               if (mode === 'armed') {
                 controller.cancelMeasurement()
                 return
