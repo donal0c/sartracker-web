@@ -395,6 +395,9 @@ export async function startParticipantRuntime(
         const lastKnown = options.lastKnown === true
         const lastKnownChanged = lastKnown !== rosterLastKnown
         rosterLastKnown = lastKnown
+        // Groups selectable again: an unchanged roster skips the roster path,
+        // so the default is offered here, as before the age check [DON-402].
+        if (!couldSelect && canSelectGroups()) applyDefaultGroupToDraft()
         if (lastKnownChanged || couldSelect !== canSelectGroups()) publishRuntime()
       }
       const fence = membershipFinishFence

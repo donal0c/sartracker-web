@@ -544,6 +544,20 @@ describe('team default group pre-ticked at Start [DON-296]', () => {
     runtime.setDefaultGroup(null, null, { tokenLogin: true })
     expect(latest().defaultGroupMissingMessage).toContain('only applies to username logins')
   })
+
+  it('ticks a returning default again when an unchanged roster from the same read arrives, as before the age check [DON-402]', async () => {
+    const { runtime, latest } = await idleRuntime()
+    const radios = [device('kmrt-1', KMRT.group_id), device('solo-1', null)]
+    await runtime.applyRoster(radios, '2026-10-01T11:20:00.000Z', { complete: true, readStartedAt: 100 })
+    runtime.applyGroups([OTHER], { readStartedAt: 100 })
+    runtime.setDefaultGroup(KMRT.group_id, 'KMRT')
+    expect(latest().defaultGroupMissing).toBe(true)
+
+    runtime.applyGroups([KMRT, OTHER], { readStartedAt: 200 })
+    await runtime.applyRoster(radios, '2026-10-01T11:21:00.000Z', { complete: true, readStartedAt: 200 })
+
+    expect(latest().draftGroupIds).toEqual([KMRT.group_id])
+  })
 })
 
 /** A deferred Start-gap read. */
