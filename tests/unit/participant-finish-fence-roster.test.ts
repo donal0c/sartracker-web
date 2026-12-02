@@ -1,0 +1,73 @@
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { createRequire } from 'node:module'
+
+import { afterEach, expect, it } from 'vitest'
+
+import { startParticipantRuntime } from '../../src/features/participants/start-participant-runtime'
+
+const require = createRequire(import.meta.url)
+const { createElectronMissionStore } = require('../../electron/mission-store.cjs') as {
+  readonly createElectronMissionStore: (options: { readonly userDataPath: string }) => RealStore
+}
+
+type RealStore = Parameters<typeof startParticipantRuntime>[0]['participantStore'] & {
+  readonly createMission: (input: { readonly name: string; readonly start_time: string }) => Promise<{ readonly id: string }>
+  readonly finishMission: (missionId: string) => Promise<unknown>
+  readonly upsertParticipantBackfillCheckpoint: (input: unknown) => Promise<unknown>
+  readonly prepareClose: () => Promise<void>
+  readonly close: () => void
+}
+
+let directory: string | null = null
+let store: RealStore | null = null
+
+afterEach(async () => {
+  if (store !== null) {
+    await store.prepareClose()
+    store.close()
+  }
+  store = null
+  if (directory !== null) await rm(directory, { recursive: true, force: true })
+  directory = null
+})
+
+/** An invented radio in the given group. */
+function radio(deviceId: string, groupId: string | null) {
+  return {
+    device_id: deviceId, name: `Radio ${deviceId}`, status: 'online' as const, last_seen: '2026-12-02T10:00:00.000Z',
+    unique_id: `radio-${deviceId}`, category: null, group_id: groupId,
+  }
+}
+
+it('a roster discarded by the Finish fence never makes stale radios eligible for the next Start [DON-402]', async () => {
+  directory = await mkdtemp(path.join(tmpdir(), 'sartracker-finish-fence-'))
+  store = createElectronMissionStore({ userDataPath: directory })
+  const HILL = { group_id: '101', name: 'Hill Team', parent_group_id: null }
+  const runtime = await startParticipantRuntime({ participantStore: store, applyRuntime: () => undefined })
+  runtime.applyGroups([HILL], { readStartedAt: 100 })
+  await runtime.applyRoster([radio('old', HILL.group_id), radio('solo', null)], '2026-12-02T09:00:00.000Z', { complete: true, readStartedAt: 100 })
+
+  const first = await store.createMission({ name: 'First Mission', start_time: '2026-12-02T09:00:00.000Z' })
+  runtime.toggleDraftDevice('solo')
+  await runtime.selectInitialParticipants(first.id, 'Mission coordinator', runtime.takeDraftSnapshot())
+  // The first mission's history is complete, so it can finish.
+  for (const checkpoint of await store.listParticipantBackfillCheckpoints(first.id)) {
+    await store.upsertParticipantBackfillCheckpoint({ ...checkpoint, reconciled_until: checkpoint.window_to, completed: true })
+  }
+  await runtime.runWithMembershipFinishFence(first.id, () => store!.finishMission(first.id))
+
+  // With the finished mission still open: a group refresh whose device read
+  // failed, then a complete roster the Finish fence discards.
+  runtime.applyGroups([HILL], { readStartedAt: 200, devicesUnread: true })
+  await runtime.applyRoster([radio('current', HILL.group_id)], '2026-12-02T10:30:00.000Z', { complete: true, readStartedAt: 300 })
+
+  runtime.toggleDraftGroup(HILL.group_id)
+  expect(runtime.checkDraftStartable(runtime.takeDraftSnapshot())).not.toBeNull()
+
+  const second = await store.createMission({ name: 'Second Mission', start_time: '2026-12-02T10:31:00.000Z' })
+  await expect(runtime.selectInitialParticipants(second.id, 'Mission coordinator', runtime.takeDraftSnapshot()))
+    .rejects.toThrow()
+  expect(await store.listParticipantBackfillCheckpoints(second.id)).toEqual([])
+})

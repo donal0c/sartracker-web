@@ -378,15 +378,18 @@ export async function startParticipantRuntime(
       }
     },
     applyRoster: async (devices, observedAt = now().toISOString(), options = { complete: true }) => {
-      if (options.complete) {
+      /**
+       * Records this roster's read time and freshness. Only for a roster that
+       * is actually used: one the Finish fence discards must never make the
+       * old list look newer than the group list [DON-402].
+       */
+      const recordRosterRead = (): void => {
         const couldSelect = canSelectGroups()
-        rosterReadStartedAt = options.readStartedAt ?? null
-        if (couldSelect !== canSelectGroups()) publishRuntime()
-      }
-      const lastKnown = options.lastKnown === true
-      if (lastKnown !== rosterLastKnown) {
+        if (options.complete) rosterReadStartedAt = options.readStartedAt ?? null
+        const lastKnown = options.lastKnown === true
+        const lastKnownChanged = lastKnown !== rosterLastKnown
         rosterLastKnown = lastKnown
-        publishRuntime()
+        if (lastKnownChanged || couldSelect !== canSelectGroups()) publishRuntime()
       }
       const fence = membershipFinishFence
       if (
@@ -395,6 +398,7 @@ export async function startParticipantRuntime(
         missionGeneration === fence.missionGeneration
       ) {
         if (fence.status !== 'finished') {
+          recordRosterRead()
           updateAvailableRoster(devices, options.complete)
           fencedRosterObservations.push({
             missionId: fence.missionId,
@@ -407,6 +411,7 @@ export async function startParticipantRuntime(
         }
         return
       }
+      recordRosterRead()
       inFlightRosterApplicationCount += 1
       try {
         await applyRosterObservation(devices, observedAt, options.complete, false, options.rosterObservationId ?? null)
