@@ -44,8 +44,9 @@ export function MapDegradedAlert({ mapHealth, offlineReadiness }: MapDegradedAle
       tabIndex={0}
     >
       {drawingError === null ? null : (
+        // Sticky at the top of the list, so it is in view however far the warnings have been scrolled (DON-381).
         <p
-          className="pointer-events-auto border border-rose-300/75 bg-stone-950/95 px-3 py-1.5 text-left text-xs font-bold text-rose-50 shadow-lg shadow-black/40"
+          className="pointer-events-auto sticky top-0 z-10 shrink-0 border border-rose-300/75 bg-stone-950 px-3 py-1.5 text-left text-xs font-bold text-rose-50 shadow-lg shadow-black/40"
           data-testid="drawing-error"
           role="alert"
         >

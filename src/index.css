@@ -960,7 +960,7 @@ body {
    It also stops above the coordinate bar and scrolls inside, so the map verdict and Check View stay reachable on a short window. */
 /* DON-381 round 3: like Map Tools, open Maps stops above the map scale, any GPX notice and the map warnings, down to
    its toggle alone, and scrolls inside, so it never covers a safety alert; the alerts are also drawn above it. */
-[data-panel-arrangement] [data-testid='basemap-switcher'] { display: flex; flex-direction: column; overflow: hidden; max-height: max(var(--sar-map-tools-floor, 3.5rem), calc(100% - 1rem - var(--ws-alarm-height, 0px) - var(--sar-coordinate-bar-height, 72px) - var(--sar-map-scale-gap) - var(--sar-map-scale-height) - var(--sar-gpx-notice-reserve, 0px) - 0.5rem - var(--sar-map-alerts-height, 0px) - 0.5rem)); }
+[data-panel-arrangement] [data-testid='basemap-switcher'] { display: flex; flex-direction: column; overflow: hidden; max-height: max(var(--sar-map-menu-open-floor, 8.5rem), calc(100% - 1rem - var(--ws-alarm-height, 0px) - var(--sar-coordinate-bar-height, 72px) - var(--sar-map-scale-gap) - var(--sar-map-scale-height) - var(--sar-gpx-notice-reserve, 0px) - 0.5rem - var(--sar-map-alerts-height, 0px) - 0.5rem)); }
 [data-panel-arrangement] [data-testid='basemap-switcher'] > button { flex-shrink: 0; gap: 0.375rem; padding-inline: 0.25rem; }
 [data-panel-arrangement] [data-testid='basemap-switcher'] > div { min-width: 0; min-height: 0; overflow-y: auto; }
 [data-panel-arrangement] [data-testid='basemap-switcher'] > div * { min-width: 0; overflow-wrap: break-word; }
@@ -969,7 +969,7 @@ body {
    the alarm and the banners above the map move both together. The warnings named on the map keep their own column
    at the right, as wide as they may grow: Map Tools never reaches into it, and the column never takes the room
    Map Tools needs for its toggle (16rem). The top and left are set on the whole map so the map warnings can read them. */
-.ws-map-area { --sar-map-tools-left: 14.5rem; --sar-map-tools-top: 1rem; --sar-map-tools-floor: 3.5rem; }
+.ws-map-area { --sar-map-tools-left: 14.5rem; --sar-map-tools-top: 1rem; --sar-map-tools-floor: 3.5rem; --sar-map-menu-open-floor: 8.5rem; }
 [data-panel-arrangement] [data-testid='drawing-toolbar'], .ws-exceptions { --ws-exceptions-max-width: min(24rem, 60%, calc(100% - var(--sar-map-tools-left) - 16rem - 1.25rem)); }
 [data-panel-arrangement] [data-testid='drawing-toolbar'] { left: var(--sar-map-tools-left); top: var(--sar-map-tools-top); }
 .ws-exceptions { max-width: var(--ws-exceptions-max-width); }
@@ -981,15 +981,21 @@ body {
    (z 31-33 against 20 and 30) if a map is too short even for that. */
 [data-panel-arrangement] [data-testid='drawing-toolbar'] { display: flex; flex-direction: column; max-height: max(var(--sar-map-tools-floor), calc(100% - var(--sar-map-tools-top) - var(--ws-alarm-height, 0px) - var(--sar-coordinate-bar-height, 72px) - var(--sar-map-scale-gap) - var(--sar-map-scale-height) - var(--sar-gpx-notice-reserve, 0px) - 0.5rem - var(--sar-map-alerts-height, 0px) - 0.5rem)); }
 [data-panel-arrangement] [data-testid='drawing-toolbar'] { overflow: hidden; }
+/* DON-381 round 4: an open menu always has room for its toggle and at least one choice (the open floor); while
+   one is open the map warnings below shrink first to leave that room, and they scroll inside. */
+[data-panel-arrangement] [data-testid='drawing-toolbar']:has(> button[aria-expanded='true']) { max-height: max(var(--sar-map-menu-open-floor), calc(100% - var(--sar-map-tools-top) - var(--ws-alarm-height, 0px) - var(--sar-coordinate-bar-height, 72px) - var(--sar-map-scale-gap) - var(--sar-map-scale-height) - var(--sar-gpx-notice-reserve, 0px) - 0.5rem - var(--sar-map-alerts-height, 0px) - 0.5rem)); }
+[data-panel-arrangement] [data-testid='map-degraded-alert'] { --sar-map-menu-reserve: calc(var(--sar-map-tools-top) + var(--sar-map-tools-floor)); }
+[data-panel-arrangement] .ws-map-area:has([data-testid='basemap-menu-toggle'][aria-expanded='true']) [data-testid='map-degraded-alert'] { --sar-map-menu-reserve: max(calc(var(--sar-map-tools-top) + var(--sar-map-tools-floor)), calc(1rem + var(--sar-map-menu-open-floor))); }
+[data-panel-arrangement] .ws-map-area:has([data-testid='drawing-toolbar'] > button[aria-expanded='true']) [data-testid='map-degraded-alert'] { --sar-map-menu-reserve: calc(var(--sar-map-tools-top) + var(--sar-map-menu-open-floor)); }
 [data-panel-arrangement] [data-testid='drawing-toolbar'] > button { flex-shrink: 0; }
 [data-panel-arrangement] [data-testid='drawing-toolbar'] > .sar-map-tools-body { max-height: none; min-height: 0; max-width: 100%; flex: 0 1 auto; }
-[data-panel-arrangement] [data-testid='map-degraded-alert'] { z-index: 31; max-height: max(6rem, min(50%, calc(100% - var(--sar-coordinate-bar-height, 72px) - var(--sar-map-scale-gap) - var(--sar-map-scale-height) - var(--sar-gpx-notice-reserve, 0px) - 0.5rem - var(--sar-map-tools-top) - var(--ws-alarm-height, 0px) - var(--sar-map-tools-floor) - 0.5rem))); }
+[data-panel-arrangement] [data-testid='map-degraded-alert'] { z-index: 31; max-height: max(6rem, min(50%, calc(100% - var(--sar-coordinate-bar-height, 72px) - var(--sar-map-scale-gap) - var(--sar-map-scale-height) - var(--sar-gpx-notice-reserve, 0px) - 0.5rem - var(--sar-map-menu-reserve) - var(--ws-alarm-height, 0px) - 0.5rem))); }
 [data-panel-arrangement] [data-testid='gpx-map-coverage-notice'] { z-index: 32; }
 /* The names of people who need a look stay above both menus and the map warnings (DON-381 round 3). */
 [data-panel-arrangement] .ws-exceptions { z-index: 33; }
 /* DON-369 (Codex r3): the map warnings also stop below the tracking shortcuts named on the map and scroll inside, so neither covers the other.
    They never shrink below 6rem, so a warning is always shown; on a map too short for both, the shortcuts (z-25) are drawn on top, as before DON-369. */
-[data-panel-arrangement] .ws-map-area:has(.ws-exceptions) [data-testid='map-degraded-alert'] { max-height: max(6rem, min(50%, calc(100% - var(--sar-coordinate-bar-height, 72px) - var(--sar-map-scale-gap) - var(--sar-map-scale-height) - var(--sar-gpx-notice-reserve, 0px) - 0.5rem - max(var(--ws-exceptions-top) + var(--ws-exceptions-height, 0px), var(--sar-map-tools-top) + var(--sar-map-tools-floor)) - var(--ws-alarm-height, 0px) - 0.5rem))); }
+[data-panel-arrangement] .ws-map-area:has(.ws-exceptions) [data-testid='map-degraded-alert'] { max-height: max(6rem, min(50%, calc(100% - var(--sar-coordinate-bar-height, 72px) - var(--sar-map-scale-gap) - var(--sar-map-scale-height) - var(--sar-gpx-notice-reserve, 0px) - 0.5rem - max(var(--ws-exceptions-top) + var(--ws-exceptions-height, 0px), var(--sar-map-menu-reserve)) - var(--ws-alarm-height, 0px) - 0.5rem))); }
 @container (max-width: 820px) {
   /* Under Maps and clear of the zoom buttons at the right; short of any warnings' column (above). */
   .ws-map-area > * { --sar-map-tools-left: 1rem; --sar-map-tools-top: 5.25rem; }

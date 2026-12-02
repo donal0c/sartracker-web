@@ -1625,6 +1625,12 @@ test.describe('Review docked with the alarm, a GPX notice and overlay failures a
     const canvas = page.locator('.maplibregl-canvas').first()
     await canvas.click({ position: points![0] })
     await canvas.click({ position: points![1] })
+    // Codex round 3: the operator has scrolled the warnings to the bottom before finishing the drawing.
+    const scrolled = await page.getByTestId('map-degraded-alert').evaluate((list) => {
+      list.scrollTop = list.scrollHeight
+      return list.scrollTop
+    })
+    expect(scrolled, 'the warning list scrolls on this map').toBeGreaterThan(0)
     await canvas.click({ position: points![1], button: 'right' })
     const error = page.getByTestId('drawing-error')
     await expect(error).toContainText('Search areas require at least three points.')
@@ -1637,12 +1643,49 @@ test.describe('Review docked with the alarm, a GPX notice and overlay failures a
       }
       return 'readable'
     }), { timeout: 10_000 }).toBe('readable')
+    // The same error raised again after the operator scrolls away is still in view.
+    await page.getByTestId('map-degraded-alert').evaluate((list) => { list.scrollTop = list.scrollHeight })
+    await canvas.click({ position: points![1], button: 'right' })
+    await expect(error).toBeInViewport({ ratio: 1 })
     await page.screenshot({ path: test.info().outputPath('short-map-search-area-error.png') })
   })
 })
 
-/** Starts a mission at 1180x768 with Review docked (and People, if asked), the alarm, a GPX notice and three overlay failures. */
-async function raiseShortMapAlerts(page: import('@playwright/test').Page, people: boolean): Promise<void> {
+test.describe('People docked on a short map wider than 820 px, warnings filled [DON-381]', () => {
+  test.use({ viewport: { width: 1280, height: 600 } })
+
+  // Codex round 3: an open menu always shows at least one choice, never only its toggle.
+  test('opens Maps and Map Tools with at least one choice showing, clear of every alert', async ({ page }) => {
+    await raiseShortMapAlerts(page, true, false)
+    await expect.poll(() => page.evaluate(() => Math.round(document.querySelector('.ws-map-area')?.getBoundingClientRect().width ?? 0))).toBeGreaterThan(820)
+    const firstChoiceShows = (menu: string, choice: string) => page.evaluate(([menuSelector, choiceSelector]) => {
+      const box = document.querySelector(menuSelector)?.getBoundingClientRect()
+      const item = document.querySelector(choiceSelector)
+      if (box === undefined || item === null) return 'missing'
+      const r = item.getBoundingClientRect()
+      if (r.top < box.top - 1 || r.bottom > box.bottom + 1) return `first choice ${Math.round(r.top)}-${Math.round(r.bottom)} clipped by the menu ${Math.round(box.top)}-${Math.round(box.bottom)}`
+      const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)
+      return hit !== null && item.contains(hit) ? 'shows' : `covered by ${hit?.closest('[data-testid]')?.getAttribute('data-testid') ?? 'nothing'}`
+    }, [menu, choice])
+
+    await page.getByTestId('basemap-menu-toggle').click()
+    await expect(page.getByTestId('basemap-menu-toggle')).toHaveAttribute('aria-expanded', 'true')
+    await expect.poll(() => firstChoiceShows('[data-testid="basemap-switcher"]', '[data-testid^="basemap-btn-"]'), { timeout: 10_000 }).toBe('shows')
+    await expectMapToolsApartFromAlerts(page, 'Maps open', '[data-testid="basemap-switcher"]')
+    await expectMapWarningsOnTop(page, 'Maps open')
+    await page.screenshot({ path: test.info().outputPath('wide-short-maps-open.png') })
+
+    await page.getByTestId('drawing-toolbar-expand').click()
+    await expect(page.getByTestId('basemap-menu-toggle')).toHaveAttribute('aria-expanded', 'false')
+    await expect.poll(() => firstChoiceShows('[data-testid="drawing-toolbar"]', '[data-testid="drawing-tool-line"]'), { timeout: 10_000 }).toBe('shows')
+    await expectMapToolsApartFromAlerts(page, 'Map Tools open')
+    await expectMapWarningsOnTop(page, 'Map Tools open')
+    await page.screenshot({ path: test.info().outputPath('wide-short-map-tools-open.png') })
+  })
+})
+
+/** Starts a mission with Review docked (unless told not to) and People (if asked), the alarm, a GPX notice and three overlay failures. */
+async function raiseShortMapAlerts(page: import('@playwright/test').Page, people: boolean, review = true): Promise<void> {
     await serveBlankTiles(page)
     await page.goto('/?missionHarness=1')
     await page.getByTestId('app-title').waitFor({ state: 'visible', timeout: 10000 })
@@ -1670,7 +1713,7 @@ async function raiseShortMapAlerts(page: import('@playwright/test').Page, people
       useGpxStore.setState({ mapCoverageNotice: 'Layout fixture: 2 of 5 GPX tracks are not shown on the map.' })
     })
     if (people) await openWorkspacePanel(page, 'people')
-    await openMissionReview(page)
+    if (review) await openMissionReview(page)
     await expect(page.getByTestId('ws-alarm')).toContainText('MAP NOT UPDATING')
     // With People open the names are in People, not on the map.
     await expect(page.getByTestId('ws-exceptions-more')).toHaveCount(people ? 0 : 1)
