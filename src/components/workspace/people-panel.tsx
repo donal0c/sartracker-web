@@ -9,8 +9,9 @@ import {
 import { useLayerCatalogStore } from '../../features/layers/layer-catalog-store'
 import { findCatalogNode } from '../../features/layers/layer-catalog-tree'
 import { getLayerVisibilityCheckboxState } from '../../features/layers/layer-panel-model'
+import { isHiddenByAncestor } from '../../features/layers/layer-visibility-plan'
 import { queueLayerSubtreeVisibility } from '../../features/layers/layer-subtree-visibility'
-import { useLayerVisibilitySaveStore } from '../../features/layers/layer-visibility-save-store'
+import { selectVisibilitySaveError, useLayerVisibilitySaveStore } from '../../features/layers/layer-visibility-save-store'
 import { useLayerVisibilityStore } from '../../features/layers/layer-visibility-store'
 import type { PersonRow } from '../../features/workspace/people-model'
 import { useMapTargetStore } from '../../features/map/map-target-store'
@@ -45,7 +46,8 @@ export function PeoplePanel(props: { readonly people: readonly PersonRow[]; read
     return needle === '' ? props.people : props.people.filter((person) => person.name.toLowerCase().includes(needle))
   }, [props.people, query])
 
-  const visibilityError = useLayerVisibilitySaveStore((state) => state.error)
+  const openMissionId = useMissionStore((state) => state.currentMission?.id ?? null)
+  const visibilityError = useLayerVisibilitySaveStore(selectVisibilitySaveError(openMissionId))
   const saving = useLayerVisibilitySaveStore((state) => state.pending > 0)
   const setVisible = (nodeId: string, visible: boolean) => {
     // Tracking is not listed in Layers here, so switching on must also undo a hidden Tracking group.
@@ -166,7 +168,7 @@ export function PeoplePanel(props: { readonly people: readonly PersonRow[]; read
               <span className="ws-tick-column">
                 <input
                   aria-label={`Show ${person.name}'s current location`}
-                  checked={!person.positionHidden}
+                  checked={!person.positionHidden && !isHiddenByAncestor(root, getDeviceFeatureNodeId(person.deviceId))}
                   data-testid={`ws-position-${person.deviceId}`}
                   disabled={saving}
                   onChange={(event) => setVisible(getDeviceFeatureNodeId(person.deviceId), event.target.checked)}
@@ -176,7 +178,7 @@ export function PeoplePanel(props: { readonly people: readonly PersonRow[]; read
               <span className="ws-tick-column">
                 <input
                   aria-label={`Show ${person.name}'s breadcrumb trail`}
-                  checked={!hiddenBreadcrumbs.includes(person.deviceId)}
+                  checked={!hiddenBreadcrumbs.includes(person.deviceId) && !isHiddenByAncestor(root, getBreadcrumbDeviceFeatureNodeId(person.deviceId))}
                   data-testid={`ws-trail-${person.deviceId}`}
                   disabled={saving}
                   onChange={(event) => setVisible(getBreadcrumbDeviceFeatureNodeId(person.deviceId), event.target.checked)}

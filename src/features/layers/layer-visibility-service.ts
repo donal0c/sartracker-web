@@ -80,21 +80,6 @@ export type LayerVisibilityStoreAdapter = {
 }
 
 /**
- * Reveals the Map Tools group and one operational child layer before arming a
- * map tool, so operators cannot create invisible measurements or drawings.
- */
-export function revealMapToolLayerForOperation(
-  root: LayerCatalogRootNode,
-  controller: LayerCatalogController | null,
-  childLayerNodeId: string,
-  store: LayerVisibilityStoreAdapter,
-): void {
-  const nodeIds = [MAP_TOOLS_GROUP_NODE_ID, childLayerNodeId]
-  applyVisibilityForNodeIds(root, nodeIds, true, store)
-  void controller?.setNodeVisibilities(nodeIds, true)
-}
-
-/**
  * Shows one imported GPX track on the map at once (group, layer and feature),
  * then saves that choice like the Map Tools reveal (DON-118). The group node
  * always exists. Track nodes are saved only when Layers lists them: a track

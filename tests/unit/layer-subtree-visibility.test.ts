@@ -14,7 +14,7 @@ import {
 import { applyLayerCatalogPatches } from '../../src/features/layers/layer-catalog-patch'
 import type { LayerCatalogMetadataEntry, PatchLayerCatalogMetadataInput } from '../../src/features/layers/layer-catalog-types'
 import { queueLayerSubtreeVisibility, setLayerSubtreeVisibility, StaleLayerVisibilityChangeError } from '../../src/features/layers/layer-subtree-visibility'
-import { useLayerVisibilitySaveStore } from '../../src/features/layers/layer-visibility-save-store'
+import { currentVisibilitySaveError, useLayerVisibilitySaveStore } from '../../src/features/layers/layer-visibility-save-store'
 import { useLayerVisibilityStore } from '../../src/features/layers/layer-visibility-store'
 import { startLayerCatalogRuntime } from '../../src/features/layers/start-layer-catalog-runtime'
 
@@ -208,7 +208,7 @@ describe('People visibility writes [DON-341]', () => {
 
     expect(await outcome).toBe('disk unavailable')
     expect(useLayerVisibilityStore.getState().hiddenDeviceIds.slice().sort()).toEqual(['1', '2'])
-    expect(useLayerVisibilitySaveStore.getState().error).toMatch(/could not be saved.*disk unavailable/u)
+    expect(currentVisibilitySaveError('mission-1')).toMatch(/could not be saved.*disk unavailable/u)
   })
 
   it('a failed hide under Everyone off leaves the person shown, as saved', async () => {
@@ -273,7 +273,7 @@ describe('one show or hide is one atomic save [DON-406]', () => {
     const node = catalog.readRoot().children.flatMap((group) => group.children).flatMap((layer) => layer.children).find((item) => item.id === area('b'))
     expect(node?.isVisible).toBe(false)
     expect(useLayerVisibilityStore.getState().drawingTypeVisibility.search_area).toBe(false)
-    expect(useLayerVisibilitySaveStore.getState().error).toMatch(/could not be saved/u)
+    expect(currentVisibilitySaveError('mission-1')).toMatch(/could not be saved/u)
   })
 
   it('a failed Search Areas off leaves every area as it was; nothing is half saved', async () => {
@@ -301,6 +301,52 @@ describe('one show or hide is one atomic save [DON-406]', () => {
     const state = useLayerVisibilityStore.getState()
     expect(state.groupVisibility.gpxTracks).toBe(true)
     expect(state.hiddenGpxImportIds).toEqual(['new'])
+  })
+
+  it('a GPX track that arrives while a reveal is saving stays hidden, and is never drawn in between [DON-406 r2]', async () => {
+    // Codex review round 2: "new" reached the catalog during the save, missed the plan and drew.
+    const catalog = await heldCatalog({ gpx: ['old'], initial: [
+      [GPX_TRACKS_GROUP_NODE_ID, false], [getGpxImportLayerNodeId('old'), false], [getGpxImportFeatureNodeId('old'), false],
+    ] })
+    const drawnNew: boolean[] = []
+    const unsubscribe = useLayerVisibilityStore.subscribe((state) => {
+      drawnNew.push(state.groupVisibility.gpxTracks && !state.hiddenGpxImportIds.includes('new'))
+    })
+    const reveal = change(catalog, getGpxImportFeatureNodeId('old'), true)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    await catalog.importTrack('new')
+    await catalog.releaseAll()
+    await reveal
+    unsubscribe()
+
+    const state = useLayerVisibilityStore.getState()
+    expect(state.groupVisibility.gpxTracks).toBe(true)
+    expect(state.hiddenGpxImportIds).toContain('new')
+    expect(state.hiddenGpxImportIds).not.toContain('old')
+    expect(catalog.saved().get(getGpxImportLayerNodeId('new'))).toBe(false)
+    expect(drawnNew).not.toContain(true)
+  })
+
+  it('a save from a mission that has since closed never shows its failure in the next mission [DON-406 r2]', async () => {
+    const catalog = await heldCatalog({ drawings: ['a'], initial: [[SEARCH_AREAS, true]], failWhen: () => true })
+    let missionId = 'mission-1'
+    const hide = change(catalog, SEARCH_AREAS, false, () => missionId).then(() => 'saved', (error: unknown) => error)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    missionId = 'mission-2'
+    await catalog.releaseAll()
+
+    expect(await hide).toBeInstanceOf(StaleLayerVisibilityChangeError)
+    expect(useLayerVisibilitySaveStore.getState().error).toBeNull()
+  })
+
+  it('keeps a failure note with the mission it belongs to', async () => {
+    const catalog = await heldCatalog({ drawings: ['a'], initial: [[SEARCH_AREAS, true]], failWhen: () => true })
+    const hide = change(catalog, SEARCH_AREAS, false).catch(() => undefined)
+    await catalog.releaseAll()
+    await hide
+    expect(useLayerVisibilitySaveStore.getState().error).toMatchObject({ missionId: 'mission-1' })
+    expect(currentVisibilitySaveError('mission-1')).toMatch(/could not be saved/u)
+    expect(currentVisibilitySaveError('mission-2')).toBeNull()
   })
 
   it('showing one person under a hidden Tracking group does not bring back trails hidden only by the group', async () => {

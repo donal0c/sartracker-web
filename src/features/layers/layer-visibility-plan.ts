@@ -3,7 +3,7 @@ import {
   TRACKING_BREADCRUMBS_LAYER_NODE_ID,
   TRACKING_DEVICES_LAYER_NODE_ID,
 } from './layer-catalog-ids'
-import { findCatalogNode, getNodeChildren } from './layer-catalog-tree'
+import { findCatalogNode } from './layer-catalog-tree'
 import type { LayerCatalogRootNode } from './layer-catalog-types'
 import { collectSubtreeNodeIds } from './layer-visibility-service'
 import type { LayerVisibilityChange } from './start-layer-catalog-runtime'
@@ -49,39 +49,67 @@ export function isHiddenByAncestor(root: LayerCatalogRootNode, nodeId: string): 
  * Works out every saved row one show or hide changes, so it can be saved as
  * one all-or-nothing write [DON-406].
  *
- * Hiding or showing sets the node and everything under it. With
- * `revealAncestors`, showing also switches on each hidden group or layer above
- * it, and first hides everything else under those, groups included: a thing
- * that was hidden only because its group or layer was off must stay hidden when
- * one item is shown, now and after the mission reopens. Per-person layers are
- * never switched on for one person (see {@link PER_PERSON_LAYER_NODE_IDS}).
+ * Hiding or showing sets the node and everything under it (`nodeOnly`: the
+ * node itself, leaving what is under it as saved; used to open a layer for a
+ * drawing tool). With `revealAncestors`, showing also switches on each hidden
+ * group or layer above it. Everything under something being opened, other
+ * than the path to the node, was hidden only because that was off, so it is
+ * saved hidden first: one person, area or track shown never brings back
+ * others, now or after the mission reopens. Per-person layers are never
+ * switched on for one person (see {@link PER_PERSON_LAYER_NODE_IDS}), but
+ * people under a group being opened stay hidden like everything else.
+ *
+ * `opened` lists what is being switched on, with everything under it seen
+ * now, so the runtime can hide anything that arrives while the save runs.
  */
 export function planLayerVisibilityChange(
   root: LayerCatalogRootNode,
   nodeId: string,
   visible: boolean,
-  options: { readonly revealAncestors?: boolean } = {},
+  options: { readonly revealAncestors?: boolean; readonly nodeOnly?: boolean } = {},
 ): readonly LayerVisibilityChange[] {
+  return planLayerVisibility(root, nodeId, visible, options).changes
+}
+
+/** {@link planLayerVisibilityChange}, plus what is being opened and what was under it when planned. */
+export function planLayerVisibility(
+  root: LayerCatalogRootNode,
+  nodeId: string,
+  visible: boolean,
+  options: { readonly revealAncestors?: boolean; readonly nodeOnly?: boolean } = {},
+): { readonly changes: readonly LayerVisibilityChange[]; readonly opened: readonly OpenedNode[] } {
+  const node = findCatalogNode(root, nodeId)
+  if (node === null) return { changes: [], opened: [] }
   const changes = new Map<string, boolean>()
-  if (findCatalogNode(root, nodeId) === null) return []
+  const nodeOnly = options.nodeOnly === true
+  const targetIds = nodeOnly ? [nodeId] : collectSubtreeNodeIds(root, nodeId)
+  const opened: OpenedNode[] = []
   if (visible && options.revealAncestors === true) {
     const ancestors = findAncestorNodeIds(root, nodeId)
-    const path = new Set([...ancestors, nodeId])
-    const hidden = ancestors
+    const keep = new Set([...ancestors, ...targetIds])
+    const openedIds = ancestors
       .filter((id) => !PER_PERSON_LAYER_NODE_IDS.has(id))
       .filter((id) => findCatalogNode(root, id)?.isVisible === false)
-    for (const ancestorId of hidden) {
-      const ancestor = findCatalogNode(root, ancestorId)
-      if (ancestor === null) continue
-      for (const child of getNodeChildren(ancestor)) {
-        if (path.has(child.id)) continue
-        for (const id of collectSubtreeNodeIds(root, child.id)) changes.set(id, false)
+    if (nodeOnly && node.isVisible === false && !PER_PERSON_LAYER_NODE_IDS.has(nodeId)) openedIds.push(nodeId)
+    for (const openedId of openedIds) {
+      const below = collectSubtreeNodeIds(root, openedId).filter((id) => id !== openedId)
+      opened.push({ nodeId: openedId, knownNodeIds: below })
+      for (const id of below) {
+        if (keep.has(id)) continue
+        if (findCatalogNode(root, id)?.isVisible === false) continue
+        changes.set(id, false)
       }
     }
-    for (const id of hidden) changes.set(id, true)
+    for (const id of openedIds) changes.set(id, true)
   }
-  for (const id of collectSubtreeNodeIds(root, nodeId)) changes.set(id, visible)
-  return [...changes]
-    .filter(([id]) => !isCoverageNodeId(id))
-    .map(([id, isVisible]) => ({ nodeId: id, visible: isVisible }))
+  for (const id of targetIds) changes.set(id, visible)
+  return {
+    changes: [...changes]
+      .filter(([id]) => !isCoverageNodeId(id))
+      .map(([id, isVisible]) => ({ nodeId: id, visible: isVisible })),
+    opened,
+  }
 }
+
+/** Something a show switches on, with every node under it when the change was planned. */
+export type OpenedNode = { readonly nodeId: string; readonly knownNodeIds: readonly string[] }

@@ -19,7 +19,7 @@ import {
 } from '../features/layers/layer-panel-model'
 import { useLayerTreeUiStore } from '../features/layers/layer-tree-ui-store'
 import { queueLayerSubtreeVisibility } from '../features/layers/layer-subtree-visibility'
-import { useLayerVisibilitySaveStore } from '../features/layers/layer-visibility-save-store'
+import { selectVisibilitySaveError, useLayerVisibilitySaveStore } from '../features/layers/layer-visibility-save-store'
 import { useDrawingStore } from '../features/drawings/drawing-store'
 import { useMeasurementStore } from '../features/measurements/measurement-store'
 import { useMissionStore } from '../features/mission/mission-store'
@@ -48,7 +48,8 @@ export function LayerFilterPanel({ onCollapseWorkspace, collapseDisabledReason =
   const setShowHidden = useLayerTreeUiStore((state) => state.setShowHidden)
   const trackingSnapshot = useTrackingStore((state) => state.snapshot)
   const measurements = useMeasurementStore((state) => state.measurements)
-  const visibilityError = useLayerVisibilitySaveStore((state) => state.error)
+  const openMissionId = useMissionStore((state) => state.currentMission?.id ?? null)
+  const visibilityError = useLayerVisibilitySaveStore(selectVisibilitySaveError(openMissionId))
   const visibilitySaving = useLayerVisibilitySaveStore((state) => state.pending > 0)
 
   /**

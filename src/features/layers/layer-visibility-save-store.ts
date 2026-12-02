@@ -10,7 +10,8 @@ import { create } from 'zustand'
  */
 export type LayerVisibilitySaveState = {
   readonly pending: number
-  readonly error: string | null
+  /** The last failed save, with the mission it was made in; shown only while that mission is open. */
+  readonly error: { readonly missionId: string | null; readonly message: string } | null
 }
 
 export const useLayerVisibilitySaveStore = create<LayerVisibilitySaveState>(() => ({
@@ -22,4 +23,15 @@ export const useLayerVisibilitySaveStore = create<LayerVisibilitySaveState>(() =
 export function describeVisibilitySaveFailure(error: unknown): string {
   const reason = error instanceof Error ? error.message : 'unknown error'
   return `What is shown on the map could not be saved (${reason}). Nothing was changed: the map and ticks show what was saved. Try again; if it keeps failing, open More, then Diagnostics.`
+}
+
+/** The failure note to show for the open mission, or null; a note from another mission is never shown. */
+export function currentVisibilitySaveError(missionId: string | null): string | null {
+  const error = useLayerVisibilitySaveStore.getState().error
+  return error !== null && error.missionId === missionId ? error.message : null
+}
+
+/** React selector form of {@link currentVisibilitySaveError}. */
+export function selectVisibilitySaveError(missionId: string | null): (state: LayerVisibilitySaveState) => string | null {
+  return (state) => state.error !== null && state.error.missionId === missionId ? state.error.message : null
 }

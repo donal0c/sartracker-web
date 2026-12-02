@@ -27,4 +27,14 @@ describe('browser layer catalog change, all or nothing [DON-406]', () => {
     ] }, '2026-04-10T11:00:00.000Z')).toThrow(/unknown node kind/u)
     expect(stored[0]?.isVisible).toBe(false)
   })
+
+  it('a cleared alias stays cleared, and a stored row keeps its parent and kind, as on the desktop [DON-406 r2]', () => {
+    const cleared = applyLayerCatalogPatches(stored, { missionId: 'mission-1', patches: [
+      { nodeId: 'feature:marker:m1', parentNodeId: 'layer:markers:casualty', nodeKind: 'feature_item', defaults, alias: null },
+    ] }, '2026-04-10T11:00:00.000Z').entries
+    const { changed } = applyLayerCatalogPatches(cleared, { missionId: 'mission-1', patches: [
+      { nodeId: 'feature:marker:m1', parentNodeId: 'layer:markers:other', nodeKind: 'layer', defaults: { ...defaults, alias: 'Walker' }, isVisible: true },
+    ] }, '2026-04-10T12:00:00.000Z')
+    expect(changed[0]).toMatchObject({ alias: null, isVisible: true, parentNodeId: 'layer:markers:casualty', nodeKind: 'feature_item' })
+  })
 })

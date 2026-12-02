@@ -2,9 +2,7 @@ import { useState } from 'react'
 import { useMeasurementStore } from '../features/measurements/measurement-store'
 import { useDrawingStore } from '../features/drawings/drawing-store'
 import { MEASUREMENTS_LAYER_NODE_ID } from '../features/layers/layer-catalog-ids'
-import { useLayerCatalogStore } from '../features/layers/layer-catalog-store'
-import { useLayerVisibilityStore } from '../features/layers/layer-visibility-store'
-import { revealMapToolLayerForOperation } from '../features/layers/layer-visibility-service'
+import { revealLayerForTool } from '../features/layers/reveal-layer-for-tool'
 import { useMissionStore } from '../features/mission/mission-store'
 
 type MeasurementPanelProps = {
@@ -26,8 +24,6 @@ export function MeasurementPanel({
   const error = useMeasurementStore((state) => state.error)
   const drawingController = useDrawingStore((state) => state.controller)
   const drawingTool = useDrawingStore((state) => state.activeTool)
-  const layerCatalogRoot = useLayerCatalogStore((state) => state.root)
-  const layerCatalogController = useLayerCatalogStore((state) => state.controller)
   const missionId = useMissionStore((state) => state.currentMission?.id ?? null)
   const missionPhase = useMissionStore((state) => state.phase)
 
@@ -96,13 +92,10 @@ export function MeasurementPanel({
                 drawingController.cancelActiveTool()
               }
 
-              revealMapToolLayerForOperation(
-                layerCatalogRoot,
-                layerCatalogController,
-                MEASUREMENTS_LAYER_NODE_ID,
-                useLayerVisibilityStore.getState(),
-              )
-              controller.armMeasurement()
+              // Arm only once Measurements is saved shown [DON-406].
+              void revealLayerForTool(MEASUREMENTS_LAYER_NODE_ID).then((shown) => {
+                if (shown) controller.armMeasurement()
+              })
             }}
             type="button"
           >

@@ -47,8 +47,9 @@ describe('one show or hide is planned as one change [DON-406]', () => {
       drawings: ['a', 'b', 'c'],
       saved: [[SEARCH_AREAS, MAP_TOOLS_GROUP_NODE_ID, 'layer', false], ...['a', 'b', 'c'].map((id) => [area(id), SEARCH_AREAS, 'feature_item', false] as const)],
     })
+    // a and c are already saved hidden, so the change only writes b and the layer.
     expect(asRecord(planLayerVisibilityChange(root, area('b'), true, { revealAncestors: true }))).toEqual({
-      [area('a')]: false, [area('b')]: true, [area('c')]: false, [SEARCH_AREAS]: true,
+      [area('b')]: true, [SEARCH_AREAS]: true,
     })
   })
 
@@ -79,8 +80,46 @@ describe('one show or hide is planned as one change [DON-406]', () => {
     expect(plan[TRACKING_GROUP_NODE_ID]).toBe(true)
     expect(plan[getDeviceFeatureNodeId('1')]).toBe(true)
     expect(plan[TRACKING_DEVICES_LAYER_NODE_ID]).toBeUndefined()
-    expect(plan[getDeviceFeatureNodeId('2')]).toBeUndefined()
+    // Person 2 already inherits hidden from Current Location, so nothing is written for them.
+    expect(plan[getDeviceFeatureNodeId('2')]).not.toBe(true)
     expect(plan[TRACKING_BREADCRUMBS_LAYER_NODE_ID]).toBe(false)
+  })
+
+  it('Tracking saved off with each person on: showing one person keeps the other hidden (13.8 People state)', () => {
+    const root = catalog({
+      devices: ['1', '2'],
+      saved: [
+        [TRACKING_GROUP_NODE_ID, null, 'group', false],
+        [getDeviceFeatureNodeId('1'), TRACKING_DEVICES_LAYER_NODE_ID, 'feature_item', true],
+        [getDeviceFeatureNodeId('2'), TRACKING_DEVICES_LAYER_NODE_ID, 'feature_item', true],
+      ],
+    })
+    const plan = asRecord(planLayerVisibilityChange(root, getDeviceFeatureNodeId('1'), true, { revealAncestors: true }))
+    expect(plan).toMatchObject({ [TRACKING_GROUP_NODE_ID]: true, [getDeviceFeatureNodeId('1')]: true, [getDeviceFeatureNodeId('2')]: false })
+  })
+
+  it('Map Tools off with Search Areas on: showing one area keeps the other areas hidden', () => {
+    const root = catalog({
+      drawings: ['a', 'b'],
+      saved: [[MAP_TOOLS_GROUP_NODE_ID, null, 'group', false], [SEARCH_AREAS, MAP_TOOLS_GROUP_NODE_ID, 'layer', true]],
+    })
+    expect(asRecord(planLayerVisibilityChange(root, area('a'), true, { revealAncestors: true }))).toMatchObject({
+      [MAP_TOOLS_GROUP_NODE_ID]: true, [area('a')]: true, [area('b')]: false,
+    })
+  })
+
+  it('a tool reveal shows the layer and the groups above it, but not the hidden items in that layer', () => {
+    const root = catalog({
+      drawings: ['a', 'b'],
+      saved: [[MAP_TOOLS_GROUP_NODE_ID, null, 'group', false], [SEARCH_AREAS, MAP_TOOLS_GROUP_NODE_ID, 'layer', false], [area('a'), SEARCH_AREAS, 'feature_item', false]],
+    })
+    const plan = asRecord(planLayerVisibilityChange(root, SEARCH_AREAS, true, { revealAncestors: true, nodeOnly: true }))
+    expect(plan[MAP_TOOLS_GROUP_NODE_ID]).toBe(true)
+    expect(plan[SEARCH_AREAS]).toBe(true)
+    // Already saved hidden: nothing to write.
+    expect(plan[area('a')]).toBeUndefined()
+    // Hidden only because Search Areas was off: stays hidden when the tool opens the layer.
+    expect(plan[area('b')]).toBe(false)
   })
 
   it('hiding a layer hides it and everything under it; showing without reveal leaves the layer above alone', () => {

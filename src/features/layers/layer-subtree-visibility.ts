@@ -3,7 +3,7 @@ import { applyCoverageVisibilityForNodeIds } from './coverage-layer-visibility'
 import { isCoverageNodeId } from './layer-catalog-ids'
 import { findCatalogNode } from './layer-catalog-tree'
 import type { LayerCatalogRootNode } from './layer-catalog-types'
-import { planLayerVisibilityChange } from './layer-visibility-plan'
+import { planLayerVisibility } from './layer-visibility-plan'
 import { describeVisibilitySaveFailure, useLayerVisibilitySaveStore } from './layer-visibility-save-store'
 import { collectSubtreeNodeIds } from './layer-visibility-service'
 import { type LayerCatalogController, LayerCatalogMissionChangedError } from './start-layer-catalog-runtime'
@@ -14,7 +14,8 @@ import { type LayerCatalogController, LayerCatalogMissionChangedError } from './
  *
  * `revealAncestors` also switches on any hidden group or layer above the node
  * when showing it, and keeps everything else under those hidden [DON-341,
- * DON-406]. See {@link planLayerVisibilityChange}.
+ * DON-406]. See {@link planLayerVisibility}. `nodeOnly` shows the node itself
+ * and leaves what is under it as saved (opening a layer for a drawing tool).
  *
  * The whole change is one all-or-nothing save. The map is not touched first:
  * it changes when the catalog publishes the committed rows, so a failed or
@@ -26,6 +27,7 @@ export async function setLayerSubtreeVisibility(input: {
   readonly nodeId: string
   readonly visible: boolean
   readonly revealAncestors?: boolean
+  readonly nodeOnly?: boolean
   /** Throws when this change no longer belongs to the open mission; run before and after the save. */
   readonly assertCurrent?: () => void
 }): Promise<void> {
@@ -42,12 +44,17 @@ export async function setLayerSubtreeVisibility(input: {
     return
   }
   if (input.controller === null) return
-  const changes = planLayerVisibilityChange(input.root, node.id, input.visible, {
+  const plan = planLayerVisibility(input.root, node.id, input.visible, {
     revealAncestors: input.revealAncestors === true,
+    nodeOnly: input.nodeOnly === true,
   })
+  // Nothing to change (a tool opening a layer that is already shown): no save.
+  const unchanged = plan.opened.length === 0
+    && plan.changes.every((change) => findCatalogNode(input.root, change.nodeId)?.isVisible === change.visible)
+  if (unchanged) return
   input.assertCurrent?.()
   try {
-    await input.controller.setVisibilities(changes)
+    await input.controller.setVisibilities(plan.changes, { opened: plan.opened })
   } catch (error) {
     if (error instanceof LayerCatalogMissionChangedError) throw new StaleLayerVisibilityChangeError()
     throw error
@@ -83,6 +90,7 @@ export function queueLayerSubtreeVisibility(input: {
   readonly nodeId: string
   readonly visible: boolean
   readonly revealAncestors?: boolean
+  readonly nodeOnly?: boolean
 }): Promise<void> {
   // The queue outlives the panel, and the runtime follows whichever mission is
   // open, so a slow save must never let this change land in a later mission.
@@ -97,10 +105,13 @@ export function queueLayerSubtreeVisibility(input: {
   }).then(
     () => useLayerVisibilitySaveStore.setState((state) => ({ pending: state.pending - 1, error: null })),
     (error: unknown) => {
-      useLayerVisibilitySaveStore.setState((state) => error instanceof StaleLayerVisibilityChangeError
+      // A save that ends after its mission closed belongs to no open mission:
+      // nothing to report here, and nothing changed in the open one [DON-406].
+      const stale = error instanceof StaleLayerVisibilityChangeError || input.readMissionId() !== missionId
+      useLayerVisibilitySaveStore.setState((state) => stale
         ? { pending: state.pending - 1 }
-        : { pending: state.pending - 1, error: describeVisibilitySaveFailure(error) })
-      throw error
+        : { pending: state.pending - 1, error: { missionId, message: describeVisibilitySaveFailure(error) } })
+      throw stale && !(error instanceof StaleLayerVisibilityChangeError) ? new StaleLayerVisibilityChangeError() : error
     },
   )
   visibilityQueue = run.catch(() => undefined)

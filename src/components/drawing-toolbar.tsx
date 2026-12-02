@@ -5,9 +5,8 @@ import { MeasurementPanel } from './measurement-panel'
 import { useDrawingStore } from '../features/drawings/drawing-store'
 import { LPB_CATEGORIES } from '../features/drawings/lpb-data'
 import { getDrawingLayerNodeId, MEASUREMENTS_LAYER_NODE_ID } from '../features/layers/layer-catalog-ids'
-import { useLayerCatalogStore } from '../features/layers/layer-catalog-store'
-import { useLayerVisibilityStore } from '../features/layers/layer-visibility-store'
-import { revealMapToolLayerForOperation } from '../features/layers/layer-visibility-service'
+import { revealLayerForTool } from '../features/layers/reveal-layer-for-tool'
+import { selectVisibilitySaveError, useLayerVisibilitySaveStore } from '../features/layers/layer-visibility-save-store'
 import { useMeasurementStore } from '../features/measurements/measurement-store'
 import { useMissionStore } from '../features/mission/mission-store'
 
@@ -36,9 +35,8 @@ export function DrawingToolbar() {
   const error = useDrawingStore((state) => state.error)
   const measurementController = useMeasurementStore((state) => state.controller)
   const measurementMode = useMeasurementStore((state) => state.mode)
-  const layerCatalogRoot = useLayerCatalogStore((state) => state.root)
-  const layerCatalogController = useLayerCatalogStore((state) => state.controller)
   const missionId = useMissionStore((state) => state.currentMission?.id ?? null)
+  const visibilityError = useLayerVisibilitySaveStore(selectVisibilitySaveError(missionId))
   const missionPhase = useMissionStore((state) => state.phase)
 
   const disabled = controller === null || missionId === null || missionPhase === 'recovery'
@@ -62,6 +60,11 @@ export function DrawingToolbar() {
           role="alert"
         >
           Error: {error}
+        </p>
+      ) : null}
+      {visibilityError !== null ? (
+        <p className="sar-inline-alert mb-2 w-72 max-w-full p-2 text-[13px] text-amber-100" data-testid="map-tools-visibility-error" role="alert">
+          {visibilityError}
         </p>
       ) : null}
       {activeDefinition !== undefined && 'hint' in activeDefinition && !disabled ? (
@@ -119,13 +122,11 @@ export function DrawingToolbar() {
                         return
                       }
 
-                      revealMapToolLayerForOperation(
-                        layerCatalogRoot,
-                        layerCatalogController,
-                        getDrawingLayerNodeId(option.value),
-                        useLayerVisibilityStore.getState(),
-                      )
-                      controller.setActiveTool(option.value)
+                      // Arm only once the layer is saved shown; if it cannot be, the
+                      // shared note says so and the tool stays off [DON-406].
+                      void revealLayerForTool(getDrawingLayerNodeId(option.value)).then((shown) => {
+                        if (shown) controller.setActiveTool(option.value)
+                      })
                     }}
                     type="button"
                   >
@@ -153,13 +154,9 @@ export function DrawingToolbar() {
                   }
 
                   controller.cancelActiveTool()
-                  revealMapToolLayerForOperation(
-                    layerCatalogRoot,
-                    layerCatalogController,
-                    MEASUREMENTS_LAYER_NODE_ID,
-                    useLayerVisibilityStore.getState(),
-                  )
-                  measurementController.armMeasurement()
+                  void revealLayerForTool(MEASUREMENTS_LAYER_NODE_ID).then((shown) => {
+                    if (shown) measurementController.armMeasurement()
+                  })
                 }}
                 type="button"
               >
