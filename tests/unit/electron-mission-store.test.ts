@@ -3734,6 +3734,22 @@ describe('electron mission store', () => {
       ] }, /belongs under group:map-tools/i)
     })
 
+    it('checks only what a change writes: a stored alias over the limit does not block showing, hiding or clearing it [DON-406 r3]', async () => {
+      store = await createStore()
+      const mission = await store.createMission({ name: 'Layer Legacy Alias Mission' })
+      const longAlias = 'x'.repeat(501)
+      // Written by the older full-row save, which had no length limit.
+      await store.upsertLayerCatalogMetadata({ missionId: mission.id, nodeId: searchAreas.nodeId, parentNodeId: 'group:map-tools', nodeKind: 'layer', isVisible: true, alias: longAlias } as never)
+      const legacyDefaults = { isVisible: true, alias: longAlias, displayOrder: 0 }
+
+      await store.patchLayerCatalogMetadata({ missionId: mission.id, patches: [{ ...searchAreas, defaults: legacyDefaults, isVisible: false }] })
+      expect(await store.listLayerCatalogMetadata(mission.id)).toMatchObject([{ isVisible: false, alias: longAlias }])
+      await store.patchLayerCatalogMetadata({ missionId: mission.id, patches: [{ ...searchAreas, defaults: legacyDefaults, alias: null }] })
+      expect(await store.listLayerCatalogMetadata(mission.id)).toMatchObject([{ isVisible: false, alias: null }])
+      // A new alias that is too long is still refused.
+      await expectRefused(mission.id, { missionId: mission.id, patches: [{ ...searchAreas, alias: longAlias }] }, /longer than 500/i)
+    })
+
     it('an alias or visibility change never moves an existing row to another parent or kind', async () => {
       store = await createStore()
       const mission = await store.createMission({ name: 'Layer Parent Mission' })

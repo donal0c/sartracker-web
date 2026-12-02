@@ -12685,9 +12685,6 @@ function patchLayerCatalogMetadata(db, input) {
     }
     assertOnlyFields(patch.defaults, LAYER_CATALOG_DEFAULT_FIELDS, `${rowLabel} defaults`)
     const defaults = patch.defaults
-    if (typeof defaults.isVisible !== 'boolean') throw new Error(`${rowLabel} has an invalid default visibility: it must be true or false.`)
-    assertLayerCatalogAlias(defaults.alias, `${rowLabel} defaults`)
-    if (!Number.isInteger(defaults.displayOrder)) throw new Error(`${rowLabel} has an invalid default order: it must be a whole number.`)
 
     const place = expectedLayerCatalogPlace(db, missionId, patch.nodeId)
     if (patch.nodeKind !== place.nodeKind) throw new Error(`${rowLabel} is a ${place.nodeKind}; a change cannot make it a ${patch.nodeKind}.`)
@@ -12696,6 +12693,14 @@ function patchLayerCatalogMetadata(db, input) {
     }
 
     const stored = select.get(missionId, patch.nodeId)
+    // Only what is written is checked: the defaults are written only when the
+    // row is new. A stored value the change keeps (an older alias over the
+    // limit) never blocks showing, hiding or clearing it [DON-406].
+    if (stored === undefined) {
+      if (typeof defaults.isVisible !== 'boolean') throw new Error(`${rowLabel} has an invalid default visibility: it must be true or false.`)
+      assertLayerCatalogAlias(defaults.alias, `${rowLabel} defaults`)
+      if (!Number.isInteger(defaults.displayOrder)) throw new Error(`${rowLabel} has an invalid default order: it must be a whole number.`)
+    }
     const isVisible = patch.isVisible ?? (stored === undefined ? defaults.isVisible : Boolean(stored.is_visible))
     const alias = patch.alias !== undefined ? patch.alias : (stored === undefined ? defaults.alias : stored.alias)
     const displayOrder = patch.displayOrder ?? (stored === undefined ? defaults.displayOrder : stored.display_order)
