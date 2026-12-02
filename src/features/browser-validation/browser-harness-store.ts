@@ -736,6 +736,9 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
             group_count: teams.length,
             device_count: deviceParticipants.length,
             effective_from: mission.start_time,
+            ...(input.skipped_groups === undefined || input.skipped_groups.length === 0
+              ? {}
+              : { skipped_groups: input.skipped_groups }),
           },
         ),
       }

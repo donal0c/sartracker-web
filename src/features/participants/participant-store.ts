@@ -43,6 +43,10 @@ export type ParticipantRuntimeState = {
   readonly defaultGroupMissingMessage: string | null
   /** Why a ticked group was taken out of the Start draft, or null [DON-402]. */
   readonly draftNotice: string | null
+  /** After Start: who could not be added and how to add them, until dismissed [DON-402]. */
+  readonly enrolmentNotice: string | null
+  /** True when the device list is the tracker's previous roster, not a fresh answer [DON-402]. */
+  readonly rosterLastKnown: boolean
   readonly membershipNotices: readonly string[]
   readonly scope: ParticipationScope
   readonly envelope: ParticipantEnvelopeAssessment
@@ -80,6 +84,8 @@ const EMPTY_PARTICIPANT_RUNTIME: ParticipantRuntimeState = {
   defaultGroupMissing: false,
   defaultGroupMissingMessage: null,
   draftNotice: null,
+  enrolmentNotice: null,
+  rosterLastKnown: false,
   membershipNotices: [],
   scope: EMPTY_PARTICIPATION_SCOPE,
   envelope: assessParticipantEnvelope([]),

@@ -49,6 +49,7 @@ export function ParticipantControlsSection({ phase, lookbackRequested = false, v
   const defaultGroupId = useParticipantStore((state) => state.defaultGroupId)
   const defaultGroupMissingMessage = useParticipantStore((state) => state.defaultGroupMissingMessage)
   const draftNotice = useParticipantStore((state) => state.draftNotice)
+  const enrolmentNotice = useParticipantStore((state) => state.enrolmentNotice)
   const error = useParticipantStore((state) => state.error)
   const catalogueRefreshing = useParticipantStore((state) => state.catalogueRefreshing)
   const catalogueError = useParticipantStore((state) => state.catalogueError)
@@ -249,6 +250,19 @@ export function ParticipantControlsSection({ phase, lookbackRequested = false, v
 
   const warnings = (
     <>
+      {enrolmentNotice !== null ? (
+        <div className="space-y-2 border border-rose-400/50 bg-rose-950/40 p-2" data-testid="participant-enrolment-notice" role="alert">
+          <p className="text-xs font-semibold text-rose-100">{enrolmentNotice}</p>
+          <button
+            className="sar-button px-2 py-1 text-xs"
+            data-testid="participant-enrolment-notice-ack"
+            onClick={() => controller?.dismissEnrolmentNotice()}
+            type="button"
+          >
+            Got it — I will add them
+          </button>
+        </div>
+      ) : null}
       {envelope.warning !== null ? (
         <p className="border border-rose-400/50 bg-rose-950/40 p-2 text-xs font-semibold text-rose-100" data-testid="participant-envelope-warning">
           {envelope.warning}
@@ -291,7 +305,7 @@ export function ParticipantControlsSection({ phase, lookbackRequested = false, v
   )
 
   if (part === 'warnings') {
-    const anyWarning = envelope.warning !== null || rosterError !== null || membershipNotices.length > 0
+    const anyWarning = enrolmentNotice !== null || envelope.warning !== null || rosterError !== null || membershipNotices.length > 0
       || error !== null || groupHistoryProblems.length > 0 || legacyRosters.length > 0 || removedGroupHistory.length > 0
     return anyWarning ? <div className="space-y-2" data-testid="participant-warnings">{warnings}</div> : null
   }

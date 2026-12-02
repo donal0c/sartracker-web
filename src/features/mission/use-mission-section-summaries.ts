@@ -15,9 +15,10 @@ export function useParticipantSectionSummary(): MissionSectionSummary {
   const envelopeWarning = useParticipantStore((state) => state.envelope.warning)
   const rosterError = useParticipantStore((state) => state.rosterError)
   const error = useParticipantStore((state) => state.error)
+  const enrolmentNotice = useParticipantStore((state) => state.enrolmentNotice)
   return useMemo(() => describeParticipantSection({
-    participants, membershipNotices, envelopeWarning, rosterError, error,
-  }), [participants, membershipNotices, envelopeWarning, rosterError, error])
+    participants, membershipNotices, envelopeWarning, rosterError, error, enrolmentNotice,
+  }), [participants, membershipNotices, envelopeWarning, rosterError, error, enrolmentNotice])
 }
 
 /** Reads the outing view model into the collapsed Outings summary. */

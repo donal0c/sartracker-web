@@ -949,6 +949,12 @@ export type SelectMissionParticipantsInput = {
   }[]
   readonly devices: readonly { readonly traccar_device_id: string }[]
   readonly selected_by: string
+  /** Ticked groups not enrolled because the server no longer listed them; recorded in the audit [DON-402]. */
+  readonly skipped_groups?: readonly {
+    readonly traccar_group_id: string
+    readonly name: string
+    readonly reason: 'not_on_tracking_server'
+  }[]
 }
 
 export type AddMissionParticipantInput = {

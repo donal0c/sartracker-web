@@ -760,6 +760,37 @@ describe('Electron participant store [DON-271]', () => {
     database.close()
   })
 
+  it('records groups skipped at Start in the selection audit, with no participant for them [DON-402]', async () => {
+    const store = await createStore()
+    const mission = await store.createMission({ name: 'Skipped Group Mission', start_time: '2026-08-20T08:00:00.000Z' })
+
+    await expect(store.selectMissionParticipants({
+      mission_id: mission.id,
+      groups: [],
+      devices: [{ traccar_device_id: '20' }],
+      selected_by: 'Coordinator',
+      skipped_groups: [{ traccar_group_id: '101', name: 'Hill Team', reason: 'not_on_tracking_server' }],
+    })).resolves.toEqual([expect.objectContaining({ kind: 'device', traccar_device_id: '20' })])
+
+    const audit = (await store.listMissionEvents(mission.id) as readonly { event_type: string; details_json: string }[])
+      .find((event) => event.event_type === 'participants_selected')
+    expect(JSON.parse(audit!.details_json)).toMatchObject({
+      group_count: 0,
+      device_count: 1,
+      skipped_groups: [{ traccar_group_id: '101', name: 'Hill Team', reason: 'not_on_tracking_server' }],
+    })
+  })
+
+  it('refuses a malformed skipped-group record rather than writing an unclear audit [DON-402]', async () => {
+    const store = await createStore()
+    const mission = await store.createMission({ name: 'Bad Skip Mission', start_time: '2026-08-20T08:00:00.000Z' })
+    await expect(store.selectMissionParticipants({
+      mission_id: mission.id, groups: [], devices: [], selected_by: 'Coordinator',
+      skipped_groups: [{ traccar_group_id: '', name: 'Hill Team', reason: 'not_on_tracking_server' }],
+    })).rejects.toThrow(/skipped group/iu)
+    expect((await store.listMissionEvents(mission.id)).map((event) => event.event_type)).not.toContain('participants_selected')
+  })
+
   it('rolls back selection and its audit event on an injected failure', async () => {
     const store = await createStore({ failAfterMutation: true })
     const mission = await store.createMission({

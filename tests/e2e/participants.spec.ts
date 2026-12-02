@@ -153,6 +153,29 @@ test.describe('mission participants [DON-271]', () => {
     await expect(page.getByTestId('mission-participants-section-summary')).toContainText('1 device')
   })
 
+  test('a ticked group is unticked and named when tracking disconnects, and Start still works with nobody [DON-402]', async ({ page }) => {
+    await openParticipantPickers(page)
+    const hillTeam = page.getByTestId('participant-group-picker').getByRole('checkbox', { name: /Hill Team/u })
+    await hillTeam.check()
+    await expect(hillTeam).toBeChecked()
+
+    await page.evaluate(async () => {
+      await window.__SARTRACKER_BROWSER_HARNESS__?.disconnectParticipantCatalogue()
+    })
+
+    await expect(page.getByTestId('participant-draft-notice')).toHaveText(
+      "'Hill Team' was unticked because the tracking server can't be reached. Add people one at a time, or start with nobody and add them later.",
+    )
+    await expect(page.getByTestId('participant-group-picker').getByRole('checkbox')).toHaveCount(0)
+    await page.getByTestId('participant-selection-step').screenshot({ path: 'tmp/don-402/start-disconnected-unticked.png' })
+
+    await openMissionPanel(page)
+    await page.getByTestId('mission-name-input').fill('Disconnected Start Mission')
+    await page.getByTestId('mission-start-btn').click()
+    await expect(page.getByTestId('mission-control')).toHaveAttribute('data-mission-phase', 'active')
+    await expect(page.getByTestId('mission-participants-section-summary')).toContainText('No participants selected')
+  })
+
   test('keeps pre-start selections for a mission started after finishing an earlier one [DON-292]', async ({ page }) => {
     await openMissionPanel(page)
     await page.getByTestId('mission-name-input').fill('Earlier Mission')

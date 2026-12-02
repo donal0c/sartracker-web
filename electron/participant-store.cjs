@@ -19,6 +19,7 @@ function createParticipantStore(options) {
       const groups = normalizeArray(input?.groups, 'Participant groups')
       const devices = normalizeArray(input?.devices, 'Participant devices')
       const selectedBy = normalizeActor(input?.selected_by, 'Participant selector')
+      const skippedGroups = normalizeSkippedGroups(input?.skipped_groups)
       assertNoInitialSelectionOverlap(groups, devices)
       const timestamp = readNow()
       const transaction = db.transaction(() => {
@@ -91,6 +92,8 @@ function createParticipantStore(options) {
           group_count: groups.length,
           device_count: devices.length,
           effective_from: mission.start_time,
+          // Ticked at Start but not enrolled; recorded, never invented [DON-402].
+          ...(skippedGroups.length === 0 ? {} : { skipped_groups: skippedGroups }),
         })
         return selected
       })
@@ -839,6 +842,22 @@ function validateBackfillWindow(mission, windowFrom, windowTo, reconciledUntil) 
 function normalizeArray(value, label) {
   if (!Array.isArray(value)) throw new Error(`${label} must be an array.`)
   return value
+}
+
+/**
+ * Validates the groups ticked at Start but not enrolled because the tracking
+ * server no longer listed them. Absent means none [DON-402].
+ */
+function normalizeSkippedGroups(value) {
+  if (value === undefined) return []
+  return normalizeArray(value, 'Skipped groups').map((group) => {
+    if (group?.reason !== 'not_on_tracking_server') throw new Error('Skipped group reason is invalid.')
+    return {
+      traccar_group_id: normalizeIdentifier(group?.traccar_group_id, 'Skipped group Traccar group id'),
+      name: normalizeLabel(group?.name, 'Skipped group name'),
+      reason: group.reason,
+    }
+  })
 }
 
 function normalizeDeviceIdArray(value) {

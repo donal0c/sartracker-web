@@ -87,6 +87,14 @@ export type ParticipantRuntimeController = {
    * read again, and that read drops any group it no longer lists [DON-402].
    */
   readonly clearCatalogue: () => void
+  /**
+   * Called when tracking moves to a different server or account. Provider
+   * IDs are not identities across servers, so every Start tick, group and
+   * device from the old connection is forgotten, with a notice [DON-402].
+   */
+  readonly resetConnection: () => void
+  /** Hides the after-Start message about who could not be added [DON-402]. */
+  readonly dismissEnrolmentNotice: () => void
   readonly reportRosterError: (message: string | null) => void
   /**
    * Re-reads the authorised Traccar groups (and, before a mission exists,
@@ -174,6 +182,12 @@ export async function startParticipantRuntime(
   let defaultGroupName: string | null = null
   // Why a ticked group was taken out of the Start draft, until the draft changes.
   let draftNotice: string | null = null
+  // Set when the server stopped listing the default group, so its return
+  // without a tick is said out loud rather than silently [DON-402].
+  let defaultGroupWentMissing = false
+  // Who could not be added at Start, for that mission, until dismissed [DON-402].
+  let enrolmentNotice: { readonly missionId: string, readonly text: string } | null = null
+  let rosterLastKnown = false
   // A member missing from one complete roster may be a provider glitch; it
   // leaves only when the next complete roster agrees, dated at that
   // confirming roster (Donal, 1 Oct) [DON-300]. Key: team id + device id.
@@ -301,6 +315,11 @@ export async function startParticipantRuntime(
       }
     },
     applyRoster: async (devices, observedAt = now().toISOString(), options = { complete: true }) => {
+      const lastKnown = options.lastKnown === true
+      if (lastKnown !== rosterLastKnown) {
+        rosterLastKnown = lastKnown
+        publishRuntime()
+      }
       const fence = membershipFinishFence
       if (
         fence !== null &&
@@ -337,6 +356,46 @@ export async function startParticipantRuntime(
       availableGroups = []
       groupsRejectedCount = 0
       groupsObserved = false
+      // No ticked group can be added without a list: untick them by name so
+      // nothing hidden blocks Start or covers their devices [DON-402].
+      const dropped = draftGroupIds
+      if (dropped.length > 0) {
+        draftGroupIds = []
+        if (defaultGroupId !== null && dropped.includes(defaultGroupId)) defaultGroupWentMissing = true
+        autoTickedGroupId = null
+        draftNotice = `${quotedGroupList(dropped)} ${dropped.length === 1 ? 'was' : 'were'} unticked because the tracking server can't be reached. Add people one at a time, or start with nobody and add them later.`
+      }
+      publishRuntime()
+    },
+    resetConnection: () => {
+      invalidateCatalogueRefresh()
+      const droppedGroups = draftGroupIds
+      const droppedDeviceCount = draftDeviceIds.length
+      availableGroups = []
+      groupsRejectedCount = 0
+      groupsObserved = false
+      availableDevices = []
+      availableRosterComplete = false
+      rosterObservationReceived = false
+      rosterLastKnown = false
+      // Name the old ticks before forgetting the old server's group names.
+      const cleared = [
+        ...(droppedGroups.length === 0 ? [] : [quotedGroupList(droppedGroups)]),
+        ...(droppedDeviceCount === 0 ? [] : [`${droppedDeviceCount} device${droppedDeviceCount === 1 ? '' : 's'}`]),
+      ]
+      knownGroupNames.clear()
+      draftGroupIds = []
+      draftDeviceIds = []
+      draftTouched = false
+      autoTickedGroupId = null
+      defaultGroupWentMissing = false
+      draftNotice = cleared.length === 0
+        ? null
+        : `The tracking server or account changed, so the Start ticks from the old one were cleared (${cleared.join(' and ')}). Tick who is taking part again.`
+      publishRuntime()
+    },
+    dismissEnrolmentNotice: () => {
+      enrolmentNotice = null
       publishRuntime()
     },
     reportRosterError: (message) => {
@@ -373,12 +432,15 @@ export async function startParticipantRuntime(
         // refreshed with the groups. In a running mission the poll owns the
         // roster and its durable membership reconciliation; a group-list
         // refresh must not reconcile or enrol anyone on its own.
-        if (activeMissionId === null) {
+        if (activeMissionId === null && catalogue.devices !== null) {
           await controller.applyRoster(catalogue.devices, undefined, { complete: catalogue.rosterComplete })
           if (!isCurrent()) return
         }
         catalogueRefreshing = false
-        catalogueError = null
+        // Groups were refreshed even when the device read failed [DON-402].
+        catalogueError = catalogue.devices === null
+          ? `Traccar groups were refreshed, but the device list could not be read, so the devices shown are the last known. Retry. (${catalogue.deviceReadError ?? 'unknown error'})`
+          : null
         publishRuntime()
       } catch (refreshError) {
         if (!isCurrent()) return
@@ -400,6 +462,7 @@ export async function startParticipantRuntime(
       publishRuntime()
     },
     toggleDraftGroup: (groupId) => {
+      if (groupId === defaultGroupId) defaultGroupWentMissing = false
       toggleDraftGroupSelection(groupId)
       draftTouched = true
       draftNotice = null
@@ -419,6 +482,7 @@ export async function startParticipantRuntime(
         draftGroupIds = draftGroupIds.filter((id) => id !== autoTickedGroupId)
         autoTickedGroupId = null
       }
+      if (groupId !== defaultGroupId) defaultGroupWentMissing = false
       defaultGroupId = groupId
       defaultGroupName = groupId === null ? null : name ?? null
       applyDefaultGroupToDraft()
@@ -434,7 +498,7 @@ export async function startParticipantRuntime(
       const missing = draft.groupIds.filter((groupId) =>
         !availableGroups.some((group) => group.group_id === groupId))
       if (missing.length === 0) return null
-      return `${missing.map((groupId) => `'${groupLabel(groupId)}'`).join(', ')} ${missing.length === 1 ? "isn't" : "aren't"} on the tracking server any more. Check who is ticked, then Start again.`
+      return `${quotedGroupList(missing)} ${missing.length === 1 ? "isn't" : "aren't"} on the tracking server any more. Check who is ticked, then Start again.`
     },
     selectInitialParticipants: async (missionId, selectedBy, draft) => {
       const selectedGroupIds = draft?.groupIds ?? draftGroupIds
@@ -465,22 +529,45 @@ export async function startParticipantRuntime(
       activeMissionId = missionId
       publishRuntime()
       try {
+        // A group can vanish between the Start check and here. Enrol everyone
+        // still valid, skip only that group, record the skip in the audit and
+        // say so after Start; one missing group must not drop the rest [DON-402].
+        const enrolledGroups = selectedGroupIds.flatMap((groupId) => {
+          const group = availableGroups.find((candidate) => candidate.group_id === groupId)
+          return group === undefined ? [] : [{
+            traccar_group_id: group.group_id,
+            name: group.name,
+            member_device_ids: availableDevices
+              .filter((device) => device.group_id === groupId)
+              .map((device) => device.device_id),
+          }]
+        })
+        const skippedGroups = selectedGroupIds
+          .filter((groupId) => !availableGroups.some((group) => group.group_id === groupId))
+          .map((groupId) => ({
+            traccar_group_id: groupId,
+            name: groupLabel(groupId),
+            reason: 'not_on_tracking_server' as const,
+          }))
         const selected = await dependencies.participantStore.selectMissionParticipants({
           mission_id: missionId,
-          groups: selectedGroupIds.map((groupId) => {
-            const group = requireGroup(availableGroups, groupId)
-            return {
-              traccar_group_id: group.group_id,
-              name: group.name,
-              member_device_ids: availableDevices
-                .filter((device) => device.group_id === groupId)
-                .map((device) => device.device_id),
-            }
-          }),
+          groups: enrolledGroups,
           devices: selectedDeviceIds.map((deviceId) => ({ traccar_device_id: deviceId })),
           selected_by: selectedBy,
+          ...(skippedGroups.length === 0 ? {} : { skipped_groups: skippedGroups }),
         })
-        if (selectedGroupIds.length + selectedDeviceIds.length > 0 && selected.length === 0) {
+        if (skippedGroups.length > 0) {
+          const names = quotedGroupList(skippedGroups.map((group) => group.traccar_group_id))
+          const how = "To add its people, open Participants, choose Change who's taking part, add them one by one, and pick Mission start so their earlier positions are fetched."
+          const was = skippedGroups.length === 1 ? 'was' : 'were'
+          enrolmentNotice = {
+            missionId,
+            text: enrolledGroups.length + selectedDeviceIds.length === 0
+              ? `The mission started with nobody added: ${names} ${was} no longer on the tracking server. ${how}`
+              : `The mission started, but ${names} ${was} not added: ${skippedGroups.length === 1 ? 'it was' : 'they were'} no longer on the tracking server. Everyone else ticked was added. ${how}`,
+          }
+        }
+        if (enrolledGroups.length + selectedDeviceIds.length > 0 && selected.length === 0) {
           throw new Error(
             'The mission started, but no participants were recorded from the pre-start selection. '
               + 'Add the groups and devices under Participants, choosing History from: Mission start.',
@@ -692,10 +779,12 @@ export async function startParticipantRuntime(
       draftGroupIds,
       defaultGroupId,
       defaultGroupMissing: isDefaultGroupMissing(),
-      defaultGroupMissingMessage: isDefaultGroupMissing() && defaultGroupId !== null
-        ? `Your team's default group '${groupLabel(defaultGroupId)}' (set in Settings) isn't on the tracking server any more, so nothing was pre-ticked. Choose the groups taking part below, or tick people one by one.`
-        : null,
+      defaultGroupMissingMessage: defaultGroupMessage(),
       draftNotice,
+      enrolmentNotice: enrolmentNotice !== null && enrolmentNotice.missionId === activeMissionId
+        ? enrolmentNotice.text
+        : null,
+      rosterLastKnown,
       membershipNotices,
       scope,
       envelope: assessParticipantEnvelope(scope.operationalDeviceIdsAt(now().toISOString())),
@@ -1120,6 +1209,7 @@ export async function startParticipantRuntime(
     if (!availableGroups.some((group) => group.group_id === defaultGroupId)) return
     toggleDraftGroupSelection(defaultGroupId)
     autoTickedGroupId = defaultGroupId
+    defaultGroupWentMissing = false
   }
 
   /**
@@ -1132,6 +1222,7 @@ export async function startParticipantRuntime(
     groupsRejectedCount = rejectedCount
     groupsObserved = true
     for (const group of groups) knownGroupNames.set(group.group_id, group.name)
+    if (isDefaultGroupMissing()) defaultGroupWentMissing = true
     const dropped = draftGroupIds.filter((groupId) =>
       !availableGroups.some((group) => group.group_id === groupId))
     if (dropped.length > 0) {
@@ -1141,9 +1232,29 @@ export async function startParticipantRuntime(
       const named = dropped.filter((groupId) => groupId !== defaultGroupId)
       draftNotice = named.length === 0
         ? draftNotice
-        : `${named.map((groupId) => `'${groupLabel(groupId)}'`).join(', ')} ${named.length === 1 ? "isn't" : "aren't"} on the tracking server any more, so ${named.length === 1 ? 'it was' : 'they were'} unticked.`
+        : `${quotedGroupList(named)} ${named.length === 1 ? "isn't" : "aren't"} on the tracking server any more, so ${named.length === 1 ? 'it was' : 'they were'} unticked.`
     }
     applyDefaultGroupToDraft()
+  }
+
+  /**
+   * The default group's message: missing from the server, or back on it but
+   * not ticked because the coordinator had changed the selection [DON-402].
+   */
+  function defaultGroupMessage(): string | null {
+    if (defaultGroupId === null) return null
+    if (isDefaultGroupMissing()) {
+      return `Your team's default group '${groupLabel(defaultGroupId)}' (set in Settings) isn't on the tracking server any more, so nothing was pre-ticked. Choose the groups taking part below, or tick people one by one.`
+    }
+    if (defaultGroupWentMissing && groupsObserved && !draftGroupIds.includes(defaultGroupId)) {
+      return `Your team's default group '${groupLabel(defaultGroupId)}' is back on the tracking server but is not ticked, because who is taking part was changed. Tick it if your team is taking part.`
+    }
+    return null
+  }
+
+  /** "'Hill Team'", "'Hill Team', 'Valley Team'". */
+  function quotedGroupList(groupIds: readonly string[]): string {
+    return groupIds.map((groupId) => `'${groupLabel(groupId)}'`).join(', ')
   }
 
   /** True when a default group is set but the observed group list lacks it. */
@@ -1163,6 +1274,7 @@ export async function startParticipantRuntime(
   function resetDraftDefault(): void {
     draftTouched = false
     autoTickedGroupId = null
+    defaultGroupWentMissing = false
     applyDefaultGroupToDraft()
   }
 
@@ -1214,6 +1326,8 @@ type RosterObservation = {
 export type RosterObservationOptions = {
   readonly complete: boolean
   readonly rosterObservationId?: string
+  /** True when the tracker passed on its previous roster, not a fresh answer [DON-402]. */
+  readonly lastKnown?: boolean
 }
 
 type PendingMembershipWrite = {
@@ -1394,15 +1508,6 @@ function membershipNotice(
   )?.team_name ?? 'selected group'
   const direction = event.change === 'member' ? 'joined' : 'left'
   return `${event.traccar_device_id} ${direction} ${teamName}; mission participation changed from ${event.observed_at}. No earlier evidence was invented.`
-}
-
-function requireGroup(
-  groups: readonly NormalizedTraccarGroup[],
-  groupId: string,
-): NormalizedTraccarGroup {
-  const group = groups.find((candidate) => candidate.group_id === groupId)
-  if (group === undefined) throw new Error(`Selected Traccar group is unavailable: ${groupId}`)
-  return group
 }
 
 function toggleId(values: readonly string[], id: string): readonly string[] {

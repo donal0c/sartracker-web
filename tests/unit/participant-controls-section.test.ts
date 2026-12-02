@@ -220,6 +220,21 @@ describe('ParticipantControlsSection [DON-271]', () => {
       expect(document.querySelector('[data-testid="participant-active-list"]')).toBeNull()
     })
 
+    it('keeps the after-Start enrolment notice above the fold until the coordinator acknowledges it [DON-402]', () => {
+      let dismissed = 0
+      useParticipantStore.setState({
+        participants: [],
+        enrolmentNotice: "The mission started with nobody added: 'Hill Team' was no longer on the tracking server.",
+        controller: { dismissEnrolmentNotice: () => { dismissed += 1 } } as never,
+      })
+      render(React.createElement(ParticipantControlsSection, { phase: 'active', variant: 'simplified', part: 'warnings' }))
+      const notice = document.querySelector('[data-testid="participant-enrolment-notice"]')
+      expect(notice?.getAttribute('role')).toBe('alert')
+      expect(notice?.textContent).toContain("'Hill Team' was no longer on the tracking server")
+      act(() => { document.querySelector<HTMLButtonElement>('[data-testid="participant-enrolment-notice-ack"]')?.click() })
+      expect(dismissed).toBe(1)
+    })
+
     it('renders nothing when there is nothing to warn about', () => {
       useParticipantStore.setState({ participants: [group] })
       render(React.createElement(ParticipantControlsSection, { phase: 'active', variant: 'simplified', part: 'warnings' }))
