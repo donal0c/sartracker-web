@@ -110,3 +110,65 @@ it('a returning default is not ticked from a roster held while the open finished
   const checkpoints = await realStore.listParticipantBackfillCheckpoints(next.id)
   expect(checkpoints.map((checkpoint) => checkpoint.traccar_device_id)).not.toContain('old')
 })
+
+it('a refused Finish replays a cached roster whole, so it never looks current or ticks a returning default [DON-402]', async () => {
+  directory = await mkdtemp(path.join(tmpdir(), 'sartracker-refused-finish-'))
+  store = createElectronMissionStore({ userDataPath: directory })
+  const realStore = store
+  const HILL = { group_id: '101', name: 'Hill Team', parent_group_id: null }
+  const OTHER = { group_id: '102', name: 'Other Team', parent_group_id: null }
+  // Controls the participant read of the running mission.
+  let participantRead: 'ok' | 'fail' | Promise<void> = 'ok'
+  const flakyStore = {
+    ...Object.fromEntries(Object.entries(realStore as unknown as Record<string, unknown>)),
+    listMissionParticipants: async (missionId: string) => {
+      const mode = participantRead
+      if (mode === 'fail') throw new Error('disk busy')
+      if (mode !== 'ok') await mode
+      return realStore.listMissionParticipants(missionId)
+    },
+  } as unknown as RealStore
+  const runtime = await startParticipantRuntime({ participantStore: flakyStore, applyRuntime: () => undefined })
+  runtime.applyGroups([OTHER], { readStartedAt: 100 })
+  await runtime.applyRoster([radio('old', HILL.group_id), radio('solo', null)], '2026-12-02T09:00:00.000Z', { complete: true, readStartedAt: 100 })
+  runtime.setDefaultGroup(HILL.group_id, 'Hill Team')
+
+  const mission = await realStore.createMission({ name: 'Running Mission', start_time: '2026-12-02T09:00:00.000Z' })
+  runtime.toggleDraftDevice('solo')
+  await runtime.selectInitialParticipants(mission.id, 'Mission coordinator', runtime.takeDraftSnapshot())
+
+  // The participant read fails, then its retry hangs.
+  participantRead = 'fail'
+  await runtime.refreshMission(mission.id).catch(() => undefined)
+  let releaseRead!: () => void
+  participantRead = new Promise<void>((resolve) => { releaseRead = resolve })
+
+  // The default's group returns; a fresh roster is held while the read retries.
+  runtime.applyGroups([HILL, OTHER], { readStartedAt: 200 })
+  const fresh = runtime.applyRoster([radio('current', HILL.group_id), radio('solo', null)], '2026-12-02T10:00:00.000Z', { complete: true, readStartedAt: 300 })
+
+  // Finish is pending while an older cached roster arrives; then Finish is refused.
+  const finishing = runtime.runWithMembershipFinishFence(mission.id, async () => {
+    throw new Error('Finish refused')
+  }).catch(() => undefined)
+  await runtime.applyRoster([radio('old', HILL.group_id), radio('solo', null)], '2026-12-02T10:01:00.000Z', {
+    complete: true, readStartedAt: 100, lastKnown: true,
+  })
+  participantRead = 'ok'
+  releaseRead()
+  await fresh
+  await finishing
+
+  // The coordinator finishes the mission properly this time.
+  for (const checkpoint of await realStore.listParticipantBackfillCheckpoints(mission.id)) {
+    await realStore.upsertParticipantBackfillCheckpoint({ ...checkpoint, reconciled_until: checkpoint.window_to, completed: true })
+  }
+  await runtime.runWithMembershipFinishFence(mission.id, () => realStore.finishMission(mission.id))
+
+  // Start the next mission: the cached radio must never be enrolled.
+  const snapshot = runtime.takeDraftSnapshot()
+  const next = await realStore.createMission({ name: 'Next Mission', start_time: '2026-12-02T10:31:00.000Z' })
+  await runtime.selectInitialParticipants(next.id, 'Mission coordinator', snapshot).catch(() => undefined)
+  const checkpoints = await realStore.listParticipantBackfillCheckpoints(next.id)
+  expect(checkpoints.map((checkpoint) => checkpoint.traccar_device_id)).not.toContain('old')
+})

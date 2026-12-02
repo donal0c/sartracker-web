@@ -204,16 +204,21 @@ export async function startParticipantRuntime(
   let participants: readonly MissionParticipant[] = []
   let membershipEvents: readonly GroupMembershipEvent[] = []
   let backfillCheckpoints: readonly ParticipantBackfillCheckpoint[] = []
-  let availableDevices: readonly NormalizedTrackingDevice[] = []
-  let availableRosterComplete = false
-  let rosterObservationReceived = false
+  // The accepted device roster, as one value: its devices, completeness, read
+  // time and last-known flag always change together, and only when a roster
+  // is accepted. A held or discarded roster never touches it; a replay
+  // restores the whole value it was accepted with. Null until the first
+  // roster is accepted [DON-402].
+  let acceptedRoster: AcceptedRoster | null = null
+  let rosterAcceptSequence = 0
   let availableGroups: readonly NormalizedTraccarGroup[] = []
   let draftDeviceIds: readonly string[] = []
   let draftGroupIds: readonly string[] = []
   // The team's default group is pre-ticked until the coordinator changes the
   // Start selection; it is never forced back after they untick it [DON-296].
+  // The pre-tick is derived (see defaultOffered), not written into the draft,
+  // until the coordinator first changes the selection [DON-402].
   let defaultGroupId: string | null = null
-  let autoTickedGroupId: string | null = null
   let draftTouched = false
   let groupsObserved = false
   let groupsRejectedCount = 0
@@ -230,23 +235,24 @@ export async function startParticipantRuntime(
   // different team here, so it is never ticked or labelled [DON-402].
   let defaultOnOtherConnection = false
   let tokenLogin = false
-  // The automatic default tick was dropped by a disconnect and will return
-  // when the same server answers, if the draft is not changed [DON-402].
-  let defaultAwaitingServer = false
+  // True once any group list has been read on this connection, so a
+  // disconnect can say the default will return [DON-402].
+  let groupsEverObserved = false
+  // A group list read without its devices blocks group ticks until a roster
+  // accepted after it: the acceptance number current when it arrived [DON-402].
+  let groupsUnreadDevicesSequence: number | null = null
   const knownDeviceNames = new Map<string, string>()
   // When the reads behind the current group list and device list started.
   // Groups can be ticked only when the device list is no older than the
   // group list, so a stale device answer can never make a newly listed group
   // startable with no known members. Null means the source gave no time [DON-402].
   let groupsReadStartedAt: number | null = null
-  let rosterReadStartedAt: number | null = null
   // Start gaps already acknowledged, so a read that began before Got it
   // cannot bring the notice back; and the failure message to clear on retry.
   const acknowledgedGapIds = new Set<string>()
   let acknowledgementError: string | null = null
   // Who could not be added at Start, for that mission, until dismissed [DON-402].
   let enrolmentGap: { readonly missionId: string, readonly gap: StartEnrolmentGap } | null = null
-  let rosterLastKnown = false
   // A member missing from one complete roster may be a provider glitch; it
   // leaves only when the next complete roster agrees, dated at that
   // confirming roster (Donal, 1 Oct) [DON-300]. Key: team id + device id.
@@ -308,7 +314,7 @@ export async function startParticipantRuntime(
         if (previousMissionId !== null) {
           draftDeviceIds = []
           draftGroupIds = []
-          resetDraftDefault()
+          draftTouched = false
         }
       }
       const token = ++refreshToken
@@ -384,8 +390,10 @@ export async function startParticipantRuntime(
       }
     },
     applyRoster: async (devices, observedAt = now().toISOString(), options = { complete: true }) => {
-      const read: RosterReadInfo = {
-        ...(options.readStartedAt === undefined ? {} : { readStartedAt: options.readStartedAt }),
+      const roster: RosterValue = {
+        devices: [...devices],
+        complete: options.complete,
+        readStartedAt: options.readStartedAt ?? null,
         lastKnown: options.lastKnown === true,
       }
       const fence = membershipFinishFence
@@ -395,15 +403,14 @@ export async function startParticipantRuntime(
         missionGeneration === fence.missionGeneration
       ) {
         if (fence.status !== 'finished') {
-          // Accepted into the device list now (replayed later only if Finish fails).
-          recordAcceptedRosterRead(options.complete, read)
-          updateAvailableRoster(devices, options.complete)
+          // Accepted whole now; replayed whole, with its own read time and
+          // flag, only if the persisted Finish is refused [DON-402].
+          acceptRosterValue(roster)
           fencedRosterObservations.push({
             missionId: fence.missionId,
             missionGeneration: fence.missionGeneration,
-            devices: [...devices],
+            roster,
             observedAt,
-            complete: options.complete,
             rosterObservationId: options.rosterObservationId ?? null,
           })
         }
@@ -411,15 +418,14 @@ export async function startParticipantRuntime(
       }
       inFlightRosterApplicationCount += 1
       try {
-        await applyRosterObservation(devices, observedAt, options.complete, false, options.rosterObservationId ?? null, read)
+        await applyRosterObservation(roster, observedAt, false, options.rosterObservationId ?? null)
       } finally {
         inFlightRosterApplicationCount -= 1
         notifyRosterReconciliationWaiters()
       }
     },
     applyGroups: (groups, options) => {
-      if (options?.devicesUnread === true) markDevicesUnread()
-      replaceAvailableGroups(groups, options?.rejectedCount ?? 0, options?.readStartedAt)
+      replaceAvailableGroups(groups, options?.rejectedCount ?? 0, options?.readStartedAt, options?.devicesUnread === true)
       publishRuntime()
     },
     clearCatalogue: () => {
@@ -429,20 +435,13 @@ export async function startParticipantRuntime(
       groupsObserved = false
       // No ticked group can be added without a list: untick them by name so
       // nothing hidden blocks Start or covers their devices [DON-402].
+      // The derived default tick disappears on its own (and its message says
+      // it returns); explicit ticks are dropped by name.
       const dropped = draftGroupIds
       if (dropped.length > 0) {
         draftGroupIds = []
-        // An untouched automatic default comes back on its own; it gets its
-        // own message so nothing contradicts it when it is ticked again.
-        const returningDefault = !draftTouched && autoTickedGroupId !== null && dropped.includes(autoTickedGroupId)
-          ? autoTickedGroupId : null
-        if (returningDefault !== null) defaultAwaitingServer = true
-        else if (defaultGroupId !== null && dropped.includes(defaultGroupId)) defaultGroupWentMissing = true
-        autoTickedGroupId = null
-        const named = dropped.filter((groupId) => groupId !== returningDefault)
-        if (named.length > 0) {
-          draftNotice = `${quotedGroupList(named)} ${named.length === 1 ? 'was' : 'were'} unticked because the tracking server can't be reached. Add people one at a time, or start with nobody and add them later.`
-        }
+        if (defaultGroupId !== null && dropped.includes(defaultGroupId)) defaultGroupWentMissing = true
+        draftNotice = `${quotedGroupList(dropped)} ${dropped.length === 1 ? 'was' : 'were'} unticked because the tracking server can't be reached. Add people one at a time, or start with nobody and add them later.`
       }
       publishRuntime()
     },
@@ -453,10 +452,8 @@ export async function startParticipantRuntime(
       availableGroups = []
       groupsRejectedCount = 0
       groupsObserved = false
-      availableDevices = []
-      availableRosterComplete = false
-      rosterObservationReceived = false
-      rosterLastKnown = false
+      acceptedRoster = null
+      groupsUnreadDevicesSequence = null
       // Name the old ticks before forgetting the old server's group names.
       const cleared = [
         ...(droppedGroups.length === 0 ? [] : [quotedGroupList(droppedGroups)]),
@@ -464,11 +461,10 @@ export async function startParticipantRuntime(
       ]
       knownGroupNames.clear()
       knownDeviceNames.clear()
-      defaultAwaitingServer = false
+      groupsEverObserved = false
       draftGroupIds = []
       draftDeviceIds = []
       draftTouched = false
-      autoTickedGroupId = null
       defaultGroupWentMissing = false
       draftNotice = cleared.length === 0
         ? null
@@ -529,8 +525,7 @@ export async function startParticipantRuntime(
           publishRuntime()
           return
         }
-        if (catalogue.devices === null) markDevicesUnread()
-        replaceAvailableGroups(catalogue.groups, catalogue.groupsRejectedCount ?? 0, catalogue.readStartedAt)
+        replaceAvailableGroups(catalogue.groups, catalogue.groupsRejectedCount ?? 0, catalogue.readStartedAt, catalogue.devices === null)
         // Before a mission exists the roster is only a catalogue, so it can be
         // refreshed with the groups. In a running mission the poll owns the
         // roster and its durable membership reconciliation; a group-list
@@ -543,8 +538,12 @@ export async function startParticipantRuntime(
           // No mission is running (a finished one may be open for review): the
           // list is only for the next Start, so it is refreshed without any
           // membership reconciliation of the open mission [DON-402].
-          if (catalogue.rosterComplete) rosterReadStartedAt = catalogue.readStartedAt ?? null
-          updateAvailableRoster(catalogue.devices, catalogue.rosterComplete)
+          acceptRosterValue({
+            devices: catalogue.devices,
+            complete: catalogue.rosterComplete,
+            readStartedAt: catalogue.readStartedAt ?? null,
+            lastKnown: false,
+          })
         }
         catalogueRefreshing = false
         // Groups were refreshed even when the device read failed [DON-402].
@@ -560,21 +559,21 @@ export async function startParticipantRuntime(
       }
     },
     toggleDraftDevice: (deviceId) => {
-      const device = availableDevices.find((candidate) => candidate.device_id === deviceId)
+      const device = rosterDevices().find((candidate) => candidate.device_id === deviceId)
       if (
         device?.group_id !== null &&
         device?.group_id !== undefined &&
-        draftGroupIds.includes(device.group_id)
+        effectiveDraftGroupIds().includes(device.group_id)
       ) return
-      draftDeviceIds = toggleId(draftDeviceIds, deviceId)
       markDraftTouched()
+      draftDeviceIds = toggleId(draftDeviceIds, deviceId)
       draftNotice = null
       publishRuntime()
     },
     toggleDraftGroup: (groupId) => {
       if (groupId === defaultGroupId) defaultGroupWentMissing = false
-      toggleDraftGroupSelection(groupId)
       markDraftTouched()
+      toggleDraftGroupSelection(groupId)
       draftNotice = null
       publishRuntime()
     },
@@ -582,7 +581,7 @@ export async function startParticipantRuntime(
       draftDeviceIds = []
       draftGroupIds = []
       draftNotice = null
-      resetDraftDefault()
+      draftTouched = false
       publishRuntime()
     },
     setDefaultGroup: (groupId, name, options) => {
@@ -590,24 +589,15 @@ export async function startParticipantRuntime(
       const otherConnection = groupId !== null &&
         (options?.chosenOnOtherConnection === true || options?.tokenLogin === true)
       tokenLogin = options?.tokenLogin === true
-      // A changed or cleared default replaces only the automatic tick, and
-      // only while the coordinator has not changed the selection themselves.
-      // A default from another connection never keeps a tick [DON-402].
-      if (!draftTouched && autoTickedGroupId !== null && (autoTickedGroupId !== groupId || otherConnection)) {
-        draftGroupIds = draftGroupIds.filter((id) => id !== autoTickedGroupId)
-        autoTickedGroupId = null
-      }
-      if (groupId !== defaultGroupId || otherConnection) {
-        defaultGroupWentMissing = false
-        defaultAwaitingServer = false
-      }
+      // The automatic tick is derived from the default, so a changed or
+      // cleared default changes it at once; a tick the coordinator made stays.
+      if (groupId !== defaultGroupId || otherConnection) defaultGroupWentMissing = false
       defaultOnOtherConnection = otherConnection
       defaultGroupId = groupId
       defaultGroupName = groupId === null ? null : name ?? null
-      applyDefaultGroupToDraft()
       publishRuntime()
     },
-    takeDraftSnapshot: () => ({ groupIds: [...draftGroupIds], deviceIds: [...draftDeviceIds] }),
+    takeDraftSnapshot: () => ({ groupIds: [...effectiveDraftGroupIds()], deviceIds: [...draftDeviceIds] }),
     checkDraftStartable: (draft) => {
       if (draft.groupIds.length === 0) return null
       if (!groupsObserved) {
@@ -620,7 +610,7 @@ export async function startParticipantRuntime(
       return `${quotedGroupList(missing)} ${missing.length === 1 ? "isn't" : "aren't"} on the tracking server any more. Check who is ticked, then Start again.`
     },
     selectInitialParticipants: async (missionId, selectedBy, draft) => {
-      const selectedGroupIds = draft?.groupIds ?? draftGroupIds
+      const selectedGroupIds = draft?.groupIds ?? effectiveDraftGroupIds()
       const selectedDeviceIds = draft?.deviceIds ?? draftDeviceIds
       if (selectedGroupIds.length > 0 && !canSelectGroups()) {
         const selectionError = new Error(groupSelectionBlockedMessage())
@@ -664,7 +654,7 @@ export async function startParticipantRuntime(
             })
             continue
           }
-          const memberDeviceIds = availableDevices
+          const memberDeviceIds = rosterDevices()
             .filter((device) => device.group_id === groupId)
             .map((device) => device.device_id)
           // An empty membership is never accepted silently: it is skipped and
@@ -705,7 +695,8 @@ export async function startParticipantRuntime(
         draftDeviceIds = []
         draftGroupIds = []
         draftNotice = null
-        resetDraftDefault()
+        draftTouched = false
+        defaultGroupWentMissing = false
         await controller.refreshMission(missionId)
         return selected
       } catch (runtimeError) {
@@ -732,7 +723,7 @@ export async function startParticipantRuntime(
             ...input,
             ref: {
               ...participantRef,
-              member_device_ids: availableDevices
+              member_device_ids: rosterDevices()
                 .filter((device) => device.group_id === participantRef.traccar_group_id)
                 .map((device) => device.device_id),
             },
@@ -885,9 +876,9 @@ export async function startParticipantRuntime(
       backfillCheckpoints,
       observedCurrentDeviceIds: collectObservedCurrentGroupMembers(
         participants,
-        availableDevices,
+        rosterDevices(),
         now().toISOString(),
-        rosterObservationReceived,
+        acceptedRoster !== null,
         pendingMembershipWrite?.events ?? [],
       ),
     })
@@ -896,17 +887,18 @@ export async function startParticipantRuntime(
       participants,
       membershipEvents,
       backfillCheckpoints,
-      availableDevices,
+      availableDevices: rosterDevices(),
       availableGroups,
       groupsRejectedCount,
       groupsObserved,
-      rosterComplete: rosterObservationReceived && availableRosterComplete,
+      rosterComplete: rosterCompleteForGroups(),
       draftDeviceIds,
-      draftGroupIds,
+      // As shown and enrolled: the derived default tick included [DON-402].
+      draftGroupIds: effectiveDraftGroupIds(),
       // A default from another connection is not this server's group [DON-402].
       defaultGroupId: defaultOnOtherConnection ? null : defaultGroupId,
       unlistedDraftDevices: draftDeviceIds
-        .filter((deviceId) => !availableDevices.some((device) => device.device_id === deviceId))
+        .filter((deviceId) => !rosterDevices().some((device) => device.device_id === deviceId))
         .map((deviceId) => ({ deviceId, name: knownDeviceNames.get(deviceId) ?? `Device ${deviceId}` })),
       defaultGroupMissing: isDefaultGroupMissing(),
       defaultGroupMissingMessage: defaultGroupMessage(),
@@ -914,7 +906,7 @@ export async function startParticipantRuntime(
       enrolmentNotice: enrolmentGap !== null && enrolmentGap.missionId === activeMissionId
         ? describeStartEnrolmentGap(enrolmentGap.gap)
         : null,
-      rosterLastKnown,
+      rosterLastKnown: acceptedRoster?.lastKnown ?? false,
       membershipNotices,
       scope,
       envelope: assessParticipantEnvelope(scope.operationalDeviceIdsAt(now().toISOString())),
@@ -935,27 +927,23 @@ export async function startParticipantRuntime(
 
   /** Applies one accepted roster observation without crossing the finish cutoff again. */
   async function applyRosterObservation(
-    devices: readonly NormalizedTrackingDevice[],
+    roster: RosterValue,
     observedAt: string,
-    complete: boolean,
     forceReconciliation = false,
     rosterObservationId: string | null = null,
-    read?: RosterReadInfo,
   ): Promise<void> {
     const missionIdBeforeRefresh = activeMissionId
     if (error !== null && missionIdBeforeRefresh !== null) {
       await controller.refreshMission(missionIdBeforeRefresh)
       if (activeMissionId !== missionIdBeforeRefresh) return
       if (error !== null) {
+        // Held, not accepted: the accepted roster is untouched until it is [DON-402].
         hydrationBlockedRosterObservations.push({
           missionId: missionIdBeforeRefresh,
           missionGeneration,
-          devices: [...devices],
+          roster,
           observedAt,
-          complete,
           rosterObservationId,
-          // Held, not accepted: its read time applies only when it is [DON-402].
-          ...(read === undefined ? {} : { read }),
         })
         return
       }
@@ -967,33 +955,24 @@ export async function startParticipantRuntime(
       (observation) => !recoveredObservations.includes(observation),
     )
     for (const observation of recoveredObservations) {
-      await acceptRosterObservation(
-        observation.devices,
-        observation.observedAt,
-        observation.complete,
-        false,
-        observation.rosterObservationId,
-        observation.read,
-      )
+      await acceptRosterObservation(observation.roster, observation.observedAt, false, observation.rosterObservationId)
     }
-    await acceptRosterObservation(devices, observedAt, complete, forceReconciliation, rosterObservationId, read)
+    await acceptRosterObservation(roster, observedAt, forceReconciliation, rosterObservationId)
   }
 
   /** Publishes and queues one roster observation after participant scope is available. */
   async function acceptRosterObservation(
-    devices: readonly NormalizedTrackingDevice[],
+    roster: RosterValue,
     observedAt: string,
-    complete: boolean,
     forceReconciliation = false,
     rosterObservationId: string | null = null,
-    read?: RosterReadInfo,
   ): Promise<void> {
-    // The roster is accepted here: only now may its read time count, or the
-    // team default be offered from it [DON-402].
-    if (read !== undefined) recordAcceptedRosterRead(complete, read)
-    const rosterChanged = !areRostersEquivalent(availableDevices, devices)
-    const completenessChanged = complete !== availableRosterComplete
+    const { devices, complete } = roster
+    const rosterChanged = !areRostersEquivalent(rosterDevices(), devices)
+    const completenessChanged = complete !== (acceptedRoster?.complete ?? false)
     const readErrorCleared = rosterReadError !== null
+    // Accepted here, whole: the devices, read time and flag change together [DON-402].
+    acceptRosterValue(roster)
     const retryRequired = membershipWriteError !== null
     const missionNeedsReconciliation =
       activeMissionId !== null && lastReconciledMissionGeneration !== missionGeneration
@@ -1008,7 +987,6 @@ export async function startParticipantRuntime(
       !missionNeedsReconciliation &&
       !absenceAwaitingConfirmation
     ) return
-    updateAvailableRoster(devices, complete)
     const missionId = activeMissionId
     if (missionId === null) return
     const version = ++nextRosterObservationVersion
@@ -1016,7 +994,7 @@ export async function startParticipantRuntime(
       version,
       missionId,
       missionGeneration,
-      devices: [...availableDevices],
+      devices: [...devices],
       observedAt,
       complete,
       rosterObservationId,
@@ -1041,13 +1019,8 @@ export async function startParticipantRuntime(
       }
       const [observation] = fencedRosterObservations.splice(observationIndex, 1)
       if (observation === undefined) continue
-      await applyRosterObservation(
-        observation.devices,
-        observation.observedAt,
-        observation.complete,
-        true,
-        observation.rosterObservationId,
-      )
+      // The whole value it was accepted with: its own devices, read time and flag [DON-402].
+      await applyRosterObservation(observation.roster, observation.observedAt, true, observation.rosterObservationId)
     }
   }
 
@@ -1326,7 +1299,7 @@ export async function startParticipantRuntime(
     const selectingGroup = !draftGroupIds.includes(groupId)
     draftGroupIds = toggleId(draftGroupIds, groupId)
     if (selectingGroup) {
-      const coveredDeviceIds = new Set(availableDevices
+      const coveredDeviceIds = new Set(rosterDevices()
         .filter((device) => device.group_id === groupId)
         .map((device) => device.device_id))
       draftDeviceIds = draftDeviceIds.filter((deviceId) =>
@@ -1335,20 +1308,58 @@ export async function startParticipantRuntime(
   }
 
   /**
-   * Pre-ticks the team's default group in an untouched Start selection, only
-   * when the roster is complete (Start refuses a group from an incomplete
-   * roster). The draft is read only by the Start step, so ticking it while a
-   * mission runs enrols no one; it prepares the next Start, including after
-   * Finish, when this runtime still points at the finished mission.
+   * Whether the team default is pre-ticked right now. Derived, never stored:
+   * from the default, an untouched Start selection, the listed groups and the
+   * accepted roster (Start refuses a group from an incomplete or older
+   * roster). So a held, discarded or replayed roster can only change it by
+   * changing the accepted value as a whole [DON-296] [DON-402]. The Start
+   * selection is read only by the Start step, so this enrols no one while a
+   * mission runs; it prepares the next Start, including after Finish.
    */
-  function applyDefaultGroupToDraft(): void {
-    if (defaultGroupId === null || draftTouched || defaultOnOtherConnection) return
-    if (draftGroupIds.includes(defaultGroupId) || !canSelectGroups()) return
-    if (!availableGroups.some((group) => group.group_id === defaultGroupId)) return
-    toggleDraftGroupSelection(defaultGroupId)
-    autoTickedGroupId = defaultGroupId
-    defaultGroupWentMissing = false
-    defaultAwaitingServer = false
+  function defaultOffered(): boolean {
+    return defaultGroupId !== null && !draftTouched && !defaultOnOtherConnection &&
+      !draftGroupIds.includes(defaultGroupId) && canSelectGroups() &&
+      availableGroups.some((group) => group.group_id === defaultGroupId)
+  }
+
+  /** The Start selection's groups as shown and enrolled: the derived default first. */
+  function effectiveDraftGroupIds(): readonly string[] {
+    return defaultOffered() && defaultGroupId !== null ? [defaultGroupId, ...draftGroupIds] : draftGroupIds
+  }
+
+  /** The accepted roster's devices, or none before the first is accepted. */
+  function rosterDevices(): readonly NormalizedTrackingDevice[] {
+    return acceptedRoster?.devices ?? []
+  }
+
+  /**
+   * Accepts a roster: replaces the accepted value whole, so its devices,
+   * completeness, read time and last-known flag always change together
+   * [DON-402]. A complete roster that no longer lists a ticked radio unticks
+   * it by name; an incomplete one keeps it as a visible row.
+   */
+  function acceptRosterValue(roster: RosterValue): void {
+    const previous = acceptedRoster
+    const couldSelect = canSelectGroups()
+    const readErrorCleared = rosterReadError !== null
+    const devicesBefore = draftDeviceIds
+    acceptedRoster = { ...roster, devices: [...roster.devices], acceptedSequence: ++rosterAcceptSequence }
+    rosterReadError = null
+    for (const device of roster.devices) knownDeviceNames.set(device.device_id, device.name)
+    if (roster.complete) {
+      const gone = draftDeviceIds.filter((deviceId) => !roster.devices.some((device) => device.device_id === deviceId))
+      if (gone.length > 0) {
+        draftDeviceIds = draftDeviceIds.filter((deviceId) => !gone.includes(deviceId))
+        draftNotice = `${gone.map((deviceId) => `'${knownDeviceNames.get(deviceId) ?? `Device ${deviceId}`}'`).join(', ')} ${gone.length === 1 ? "isn't" : "aren't"} in the tracking server's device list any more, so ${gone.length === 1 ? 'it was' : 'they were'} unticked.`
+      }
+    }
+    // A semantically unchanged roster publishes nothing new.
+    const unchanged = previous !== null && areRostersEquivalent(previous.devices, roster.devices) &&
+      previous.complete === roster.complete && previous.readStartedAt === roster.readStartedAt &&
+      previous.lastKnown === roster.lastKnown
+    if (!unchanged || readErrorCleared || devicesBefore !== draftDeviceIds || couldSelect !== canSelectGroups()) {
+      publishRuntime()
+    }
   }
 
   /**
@@ -1360,8 +1371,13 @@ export async function startParticipantRuntime(
     groups: readonly NormalizedTraccarGroup[],
     rejectedCount: number,
     readStartedAt?: number,
+    devicesUnread = false,
   ): void {
     groupsReadStartedAt = readStartedAt ?? null
+    // Read without its devices: before a mission, no group's members are
+    // known from it, so group ticks wait for a roster accepted after it [DON-402].
+    groupsUnreadDevicesSequence = devicesUnread && activeMissionId === null ? rosterAcceptSequence : null
+    groupsEverObserved = true
     availableGroups = [...groups]
     groupsRejectedCount = rejectedCount
     groupsObserved = true
@@ -1371,14 +1387,12 @@ export async function startParticipantRuntime(
       !availableGroups.some((group) => group.group_id === groupId))
     if (dropped.length > 0) {
       draftGroupIds = draftGroupIds.filter((groupId) => !dropped.includes(groupId))
-      if (autoTickedGroupId !== null && dropped.includes(autoTickedGroupId)) autoTickedGroupId = null
       // The default group's own message covers it; name only the others.
       const named = dropped.filter((groupId) => groupId !== defaultGroupId)
       draftNotice = named.length === 0
         ? draftNotice
         : `${quotedGroupList(named)} ${named.length === 1 ? "isn't" : "aren't"} on the tracking server any more, so ${named.length === 1 ? 'it was' : 'they were'} unticked.`
     }
-    applyDefaultGroupToDraft()
   }
 
   /**
@@ -1392,38 +1406,38 @@ export async function startParticipantRuntime(
       // Named from Settings: this server's group with that ID may be another team.
       return `Your team's default group '${defaultGroupName ?? `Traccar group ${defaultGroupId}`}' was chosen for a different tracking server or account, so nothing was pre-ticked. Choose the team default again in Settings → Tracking sources.`
     }
-    if (defaultAwaitingServer && !groupsObserved) {
+    if (defaultAwaitingServer()) {
       return `Your team's default group '${groupLabel(defaultGroupId)}' was unticked because the tracking server can't be reached. It will be ticked again when the server answers, unless you change who is taking part.`
     }
     if (isDefaultGroupMissing()) {
       return `Your team's default group '${groupLabel(defaultGroupId)}' (set in Settings) isn't on the tracking server any more, so nothing was pre-ticked. Choose the groups taking part below, or tick people one by one.`
     }
-    if (defaultGroupWentMissing && groupsObserved && !draftGroupIds.includes(defaultGroupId)) {
+    if (defaultGroupWentMissing && groupsObserved && !effectiveDraftGroupIds().includes(defaultGroupId)) {
       return `Your team's default group '${groupLabel(defaultGroupId)}' is back on the tracking server but is not ticked, because who is taking part was changed. Tick it if your team is taking part.`
     }
     return null
   }
 
   /**
-   * Records a draft change by the coordinator. A default waiting for the
-   * server will then not be ticked again on its own, so it is reported as
-   * returning unticked instead [DON-402].
+   * True while a disconnect hides the derived default tick, which returns
+   * when the same server answers unless the selection is changed [DON-402].
    */
-  function markDraftTouched(): void {
-    draftTouched = true
-    if (defaultAwaitingServer) {
-      defaultAwaitingServer = false
-      defaultGroupWentMissing = true
-    }
+  function defaultAwaitingServer(): boolean {
+    return defaultGroupId !== null && !draftTouched && !defaultOnOtherConnection &&
+      !groupsObserved && groupsEverObserved
   }
 
   /**
-   * A read listed groups but not their devices: before a mission, no group's
-   * members are known from it, so group ticks wait for a complete roster
-   * rather than starting a group with unknown members [DON-402].
+   * Records the coordinator's first change to the Start selection: the
+   * derived default tick, if shown, becomes an explicit tick at that moment,
+   * so what they see stays ticked. A default waiting for the server will then
+   * not return on its own, so it is reported as returning unticked [DON-402].
    */
-  function markDevicesUnread(): void {
-    if (activeMissionId === null) availableRosterComplete = false
+  function markDraftTouched(): void {
+    if (draftTouched) return
+    if (defaultOffered() && defaultGroupId !== null) draftGroupIds = [defaultGroupId, ...draftGroupIds]
+    if (defaultAwaitingServer()) defaultGroupWentMissing = true
+    draftTouched = true
   }
 
   /** "'Hill Team'", "'Hill Team', 'Valley Team'". */
@@ -1444,44 +1458,29 @@ export async function startParticipantRuntime(
       ?? `Traccar group ${groupId}`
   }
 
-  /**
-   * Records an accepted roster's read time and freshness. Called only when
-   * the roster is accepted into the device list, never for one held by a read
-   * failure or discarded by the Finish fence, so such a roster can neither
-   * make an older list look current nor tick the team default [DON-402].
-   * Groups selectable again offer the default here too, because an unchanged
-   * roster skips the roster path that would otherwise do it.
-   */
-  function recordAcceptedRosterRead(complete: boolean, read: RosterReadInfo): void {
-    const couldSelect = canSelectGroups()
-    if (complete) rosterReadStartedAt = read.readStartedAt ?? null
-    const lastKnown = read.lastKnown === true
-    const lastKnownChanged = lastKnown !== rosterLastKnown
-    rosterLastKnown = lastKnown
-    if (!couldSelect && canSelectGroups()) applyDefaultGroupToDraft()
-    if (lastKnownChanged || couldSelect !== canSelectGroups()) publishRuntime()
-  }
-
-  /** Starts a fresh Start selection that again receives the team default. */
-  function resetDraftDefault(): void {
-    draftTouched = false
-    autoTickedGroupId = null
-    defaultGroupWentMissing = false
-    applyDefaultGroupToDraft()
-  }
-
+  /** Groups can be ticked: the accepted roster is complete for the listed groups and no older than them. */
   function canSelectGroups(): boolean {
-    return rosterObservationReceived && availableRosterComplete && !rosterOlderThanGroups()
+    return rosterCompleteForGroups() && !rosterOlderThanGroups()
   }
 
-  /** True when the device list was read before the group list that is shown [DON-402]. */
+  /**
+   * The accepted roster is complete, and was accepted after any group list
+   * read without its devices, so every listed group's members are known [DON-402].
+   */
+  function rosterCompleteForGroups(): boolean {
+    return acceptedRoster !== null && acceptedRoster.complete &&
+      (groupsUnreadDevicesSequence === null || acceptedRoster.acceptedSequence > groupsUnreadDevicesSequence)
+  }
+
+  /** True when the accepted device list was read before the group list that is shown [DON-402]. */
   function rosterOlderThanGroups(): boolean {
+    const rosterReadStartedAt = acceptedRoster?.readStartedAt ?? null
     return groupsReadStartedAt !== null && rosterReadStartedAt !== null && rosterReadStartedAt < groupsReadStartedAt
   }
 
   /** Why groups cannot be ticked right now, in words a coordinator can act on. */
   function groupSelectionBlockedMessage(): string {
-    return rosterObservationReceived && availableRosterComplete && rosterOlderThanGroups()
+    return rosterCompleteForGroups() && rosterOlderThanGroups()
       ? STALE_ROSTER_SELECTION_MESSAGE
       : incompleteRosterSelectionError().message
   }
@@ -1489,39 +1488,12 @@ export async function startParticipantRuntime(
   /** Combines roster read/completeness and durable reconciliation failures for the operator. */
   function currentRosterError(): string | null {
     return rosterReadError ?? membershipWriteError ?? (
-      rosterObservationReceived && (!availableRosterComplete || rosterOlderThanGroups())
+      acceptedRoster !== null && !canSelectGroups()
         ? groupSelectionBlockedMessage()
         : null
     )
   }
 
-  /** Updates roster discovery immediately without treating it as durable evidence. */
-  function updateAvailableRoster(
-    devices: readonly NormalizedTrackingDevice[],
-    complete: boolean,
-  ): void {
-    const rosterChanged = !areRostersEquivalent(availableDevices, devices)
-    const completenessChanged = complete !== availableRosterComplete
-    const readErrorCleared = rosterReadError !== null
-    if (rosterChanged) availableDevices = [...devices]
-    availableRosterComplete = complete
-    rosterObservationReceived = true
-    rosterReadError = null
-    for (const device of devices) knownDeviceNames.set(device.device_id, device.name)
-    const draftBefore = draftGroupIds
-    const devicesBefore = draftDeviceIds
-    // A complete roster that no longer lists a ticked radio unticks it by
-    // name; an incomplete one keeps it as a visible row [DON-402].
-    if (complete) {
-      const gone = draftDeviceIds.filter((deviceId) => !devices.some((device) => device.device_id === deviceId))
-      if (gone.length > 0) {
-        draftDeviceIds = draftDeviceIds.filter((deviceId) => !gone.includes(deviceId))
-        draftNotice = `${gone.map((deviceId) => `'${knownDeviceNames.get(deviceId) ?? `Device ${deviceId}`}'`).join(', ')} ${gone.length === 1 ? "isn't" : "aren't"} in the tracking server's device list any more, so ${gone.length === 1 ? 'it was' : 'they were'} unticked.`
-      }
-    }
-    applyDefaultGroupToDraft()
-    if (rosterChanged || completenessChanged || readErrorCleared || draftBefore !== draftGroupIds || devicesBefore !== draftDeviceIds) publishRuntime()
-  }
 }
 
 type RosterObservation = {
@@ -1556,18 +1528,27 @@ type PendingMembershipWrite = {
 type FencedRosterObservation = {
   readonly missionId: string
   readonly missionGeneration: number
-  readonly devices: readonly NormalizedTrackingDevice[]
+  /** The whole roster, accepted or restored as one value [DON-402]. */
+  readonly roster: RosterValue
   readonly observedAt: string
-  readonly complete: boolean
   readonly rosterObservationId: string | null
-  /** The read time and freshness to record if a held roster is later accepted [DON-402]. */
-  readonly read?: RosterReadInfo
 }
 
-/** When a roster's read started, and whether it is the tracker's previous roster [DON-402]. */
-type RosterReadInfo = {
-  readonly readStartedAt?: number
-  readonly lastKnown?: boolean
+/**
+ * One roster as read: its devices, whether the read was complete, when it
+ * started (null when the source gave no time), and whether it is the
+ * tracker's previous roster. Always stored and replaced whole [DON-402].
+ */
+type RosterValue = {
+  readonly devices: readonly NormalizedTrackingDevice[]
+  readonly complete: boolean
+  readonly readStartedAt: number | null
+  readonly lastKnown: boolean
+}
+
+/** The accepted roster, numbered in acceptance order [DON-402]. */
+type AcceptedRoster = RosterValue & {
+  readonly acceptedSequence: number
 }
 
 type MembershipFinishFence = {
