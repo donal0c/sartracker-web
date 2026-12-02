@@ -334,3 +334,26 @@ export async function returnReplayToLive(page, { timeoutMs = 10_000 } = {}) {
   }
   return 'live'
 }
+
+/**
+ * Sets a Layers or People visibility tick and waits until it shows the saved
+ * state: ticked as wanted and no show/hide save under way. The tick follows
+ * only what was saved and is held still while a save runs (DON-406), so
+ * Playwright's check()/uncheck() cannot be used: they assert the new state
+ * straight after the click. Returns false if the saved state does not appear
+ * within the budget; the caller records that as a finding or a tool failure.
+ */
+export async function setSavedTick(tick, checked, timeoutMs = 15_000) {
+  const isSaved = async () => await tick.isEnabled().catch(() => false) && await tick.isChecked().catch(() => !checked) === checked
+  if (await isSaved()) return true
+  // Wait for any save already under way before pressing.
+  const ready = Date.now() + timeoutMs
+  while (!await tick.isEnabled().catch(() => false) && Date.now() < ready) await delay(200)
+  if (await tick.isChecked() !== checked) await tick.click()
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (await isSaved()) return true
+    await delay(200)
+  }
+  return false
+}
