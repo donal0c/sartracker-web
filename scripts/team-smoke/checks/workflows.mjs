@@ -343,9 +343,8 @@ export default [
       await openWorkspacePanel(app.page, 'layers')
       // The map changes only once the hide is saved (DON-406): click, then wait
       // for the saved state (tick off, no save under way) before reading the map.
-      if (!await setSavedTick(app.page.getByTestId('layer-visibility-group-gpx-tracks'), false)) {
-        findings.push('hiding GPX Tracks in Layers was not saved within 15 s (DON-406)')
-      }
+      const gpxHidden = await setSavedTick(app.page.getByTestId('layer-visibility-group-gpx-tracks'), false)
+      if (!gpxHidden.ok) findings.push(`hiding GPX Tracks in Layers: ${gpxHidden.reason} (DON-406)`)
       const hiddenDrawn = await drawnGpxSegments(app.page)
       await openWorkspacePanel(app.page, 'tools')
       await delay(1500)

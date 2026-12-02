@@ -336,24 +336,60 @@ export async function returnReplayToLive(page, { timeoutMs = 10_000 } = {}) {
 }
 
 /**
- * Sets a Layers or People visibility tick and waits until it shows the saved
- * state: ticked as wanted and no show/hide save under way. The tick follows
- * only what was saved and is held still while a save runs (DON-406), so
- * Playwright's check()/uncheck() cannot be used: they assert the new state
- * straight after the click. Returns false if the saved state does not appear
- * within the budget; the caller records that as a finding or a tool failure.
+ * Sets a Layers or People visibility tick and waits until the saved state
+ * shows (DON-406). The tick follows only what was saved and is held still
+ * while a save runs, so Playwright's check()/uncheck() cannot be used: they
+ * assert the new state straight after the click.
+ *
+ * "Saved" means: the tick is enabled (no save under way), its own state is
+ * exactly on or off (a dash means only some of it shows, which is neither),
+ * and, for a Layers heading, every tick listed under it agrees. A dash is
+ * pressed until it reads as wanted (a dash shows all; a second press hides).
+ *
+ * Never throws and never waits on Playwright's own timeouts: returns
+ * `{ ok: true }` or `{ ok: false, reason }` so the caller records it.
  */
 export async function setSavedTick(tick, checked, timeoutMs = 15_000) {
-  const isSaved = async () => await tick.isEnabled().catch(() => false) && await tick.isChecked().catch(() => !checked) === checked
-  if (await isSaved()) return true
-  // Wait for any save already under way before pressing.
-  const ready = Date.now() + timeoutMs
-  while (!await tick.isEnabled().catch(() => false) && Date.now() < ready) await delay(200)
-  if (await tick.isChecked() !== checked) await tick.click()
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    if (await isSaved()) return true
-    await delay(200)
+  const want = checked ? 'true' : 'false'
+  const readState = async () => {
+    try {
+      const enabled = await tick.isEnabled({ timeout: 1000 })
+      const own = await tick.getAttribute('aria-checked', { timeout: 1000 }) ?? String(await tick.isChecked({ timeout: 1000 }))
+      const testId = await tick.getAttribute('data-testid', { timeout: 1000 })
+      const disagreeing = []
+      if (testId?.startsWith('layer-visibility-')) {
+        const below = tick.page().getByTestId(testId.replace('layer-visibility-', 'layer-branch-')).locator('[data-testid^="layer-visibility-"]')
+        const count = await below.count()
+        for (let index = 0; index < count; index += 1) {
+          const child = below.nth(index)
+          const state = await child.getAttribute('aria-checked', { timeout: 1000 }) ?? String(await child.isChecked({ timeout: 1000 }))
+          if (state !== want) disagreeing.push(`${await child.getAttribute('data-testid', { timeout: 1000 })}=${state}`)
+        }
+      }
+      return { enabled, own, disagreeing, error: null }
+    } catch (error) {
+      return { enabled: false, own: 'unknown', disagreeing: [], error: error instanceof Error ? error.message : String(error) }
+    }
   }
-  return false
+  const saved = (state) => state.error === null && state.enabled && state.own === want && state.disagreeing.length === 0
+  const deadline = Date.now() + timeoutMs
+  let state = await readState()
+  for (let presses = 0; !saved(state) && Date.now() < deadline;) {
+    if (state.error === null && state.enabled && state.own !== want && presses < 3) {
+      try {
+        await tick.click({ timeout: Math.max(1000, Math.min(5000, deadline - Date.now())) })
+      } catch (error) {
+        return { ok: false, reason: `the tick could not be pressed (${error instanceof Error ? error.message.split('\n')[0] : String(error)})` }
+      }
+      presses += 1
+    }
+    await delay(200)
+    state = await readState()
+  }
+  if (saved(state)) return { ok: true }
+  const detail = state.error !== null ? `it could not be read (${state.error.split('\n')[0]})`
+    : !state.enabled ? 'a save was still under way'
+      : state.own !== want ? `it read ${state.own}`
+        : `ticks under it disagreed: ${state.disagreeing.join(', ')}`
+  return { ok: false, reason: `the tick did not show as saved ${checked ? 'on' : 'off'} within ${Math.round(timeoutMs / 1000)} s: ${detail}` }
 }

@@ -35,14 +35,16 @@ export async function seedLivedInProfile(ctx, profile, { providerUrl } = {}) {
   // breadcrumb layer as the old Layers tick (DON-341).
   const hidden = []
   await openWorkspacePanel(app.page, 'people')
-  if (!await setSavedTick(t('ws-all-trails'), false)) throw new Error('Seeding the lived-in profile: hiding all trails in People was not saved within 15 s.')
+  const trailsHidden = await setSavedTick(t('ws-all-trails'), false)
+  if (!trailsHidden.ok) throw new Error(`Seeding the lived-in profile, hiding all trails in People: ${trailsHidden.reason}.`)
   hidden.push('layer-tracking-breadcrumbs')
   await openWorkspacePanel(app.page, 'layers')
   for (const node of HIDDEN_LAYER_NODES) {
     if (node === 'layer-tracking-breadcrumbs') continue
     const toggle = t(`layer-visibility-${node}`)
     if (await toggle.count() === 0) continue
-    if (!await setSavedTick(toggle, false)) throw new Error(`Seeding the lived-in profile: hiding ${node} in Layers was not saved within 15 s.`)
+    const layerHidden = await setSavedTick(toggle, false)
+    if (!layerHidden.ok) throw new Error(`Seeding the lived-in profile, hiding ${node} in Layers: ${layerHidden.reason}.`)
     hidden.push(node)
   }
   if (hidden.length === 0) throw new Error('No layer could be hidden in the earlier mission while seeding the lived-in profile.')

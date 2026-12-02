@@ -278,13 +278,15 @@ export function midMissionControls(page) {
     async press() {
       await openWorkspacePanel(page, 'people')
       for (const id of ids) {
-        if (!await setSavedTick(t(id), false)) throw new Error(`The People tick ${id} did not show as saved off within 15 s.`)
+        const result = await setSavedTick(t(id), false)
+        if (!result.ok) throw new Error(`The People tick ${id}: ${result.reason}.`)
       }
     },
     async undo() {
       await openWorkspacePanel(page, 'people')
       for (const id of ids) {
-        if (!await setSavedTick(t(id), true)) throw new Error(`The People tick ${id} did not show as saved on within 15 s.`)
+        const result = await setSavedTick(t(id), true)
+        if (!result.ok) throw new Error(`The People tick ${id}: ${result.reason}.`)
       }
     },
   })

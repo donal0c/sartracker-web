@@ -277,6 +277,34 @@ test.describe('M17 layer tree workflows', () => {
     await expect(page.getByTestId('layer-visibility-layer-drawings-search-area')).toHaveAttribute('aria-checked', 'mixed')
   })
 
+  test('the smoke tick helper treats a dash as not off, and reports a refused save instead of timing out [DON-406 r4]', async ({
+    page,
+  }) => {
+    const { setSavedTick } = await import('../../scripts/team-smoke/lib/operator.mjs')
+    await seedExtraSearchAreas(page)
+    await expandAllLayers(page)
+    const allAreas = page.getByTestId('layer-visibility-layer-drawings-search-area')
+    await page.getByTestId('layer-visibility-feature-drawing-drawing-2').click()
+    await expect(allAreas).toHaveAttribute('aria-checked', 'mixed')
+
+    // A dash is not "off": the helper presses until every area is off.
+    expect(await setSavedTick(allAreas, false)).toEqual({ ok: true })
+    for (const id of ['drawing-1', 'drawing-2', 'drawing-3']) {
+      await expect(page.getByTestId(`layer-visibility-feature-drawing-${id}`)).not.toBeChecked()
+    }
+
+    // The store refuses the next show: a recorded failure, not a thrown timeout.
+    await page.evaluate(async () => {
+      const { useLayerCatalogStore } = await import('/src/features/layers/layer-catalog-store.ts')
+      const controller = useLayerCatalogStore.getState().controller
+      if (controller === null) throw new Error('Layer catalog is not running.')
+      useLayerCatalogStore.setState({ controller: { ...controller, setVisibilities: () => Promise.reject(new Error('disk unavailable')) } })
+    })
+    const refused = await setSavedTick(allAreas, true, 3000)
+    expect(refused.ok).toBe(false)
+    expect(refused.reason).toMatch(/did not show as saved on within 3 s/u)
+  })
+
   test('persists tree metadata and visibility across reload within the mission harness', async ({
     page,
   }) => {
