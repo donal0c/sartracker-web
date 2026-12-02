@@ -174,6 +174,29 @@ async function findClearMapPair(page) {
   return pair
 }
 
+/**
+ * Where Map Tools sits against Maps and the warnings named on the map
+ * (DON-381): its top no lower than just under Maps, and apart from the
+ * warnings. Map Tools or Maps that cannot be read is missing evidence.
+ */
+async function mapToolsPlacement(page) {
+  const placement = await page.evaluate(() => {
+    const box = (id) => document.querySelector(`[data-testid="${id}"]`)?.getBoundingClientRect() ?? null
+    const maps = box('basemap-switcher')
+    const tools = box('drawing-toolbar')
+    if (maps === null || tools === null) return null
+    // Beside Maps on a wide map; just under it (about 1rem gap) on a narrow one.
+    if (tools.top > maps.bottom + 24) return `top ${Math.round(tools.top)} is below Maps (bottom ${Math.round(maps.bottom)})`
+    const warnings = box('ws-exceptions')
+    if (warnings !== null && tools.left < warnings.right && warnings.left < tools.right && tools.top < warnings.bottom && warnings.top < tools.bottom) {
+      return `Map Tools ${Math.round(tools.left)}-${Math.round(tools.right)} meets the warnings ${Math.round(warnings.left)}-${Math.round(warnings.right)}`
+    }
+    return 'beside Maps'
+  })
+  if (placement === null) throw new NotTested('Maps or Map Tools could not be read on the map')
+  return placement
+}
+
 /** Draws a three-point search area and saves it with a name. */
 async function drawSearchArea(page, name) {
   await page.getByTestId('drawing-toolbar-expand').click().catch(() => {})
@@ -565,6 +588,11 @@ export default [
       await startOuting(app.page, 'Day 2 line search')
       await delay(45_000)
 
+      // DON-381 (13.8): Map Tools stays beside (or just under) Maps while the
+      // warnings list shows, and open Map Tools never reaches into the warnings.
+      const toolsPlacement = await mapToolsPlacement(app.page)
+      if (toolsPlacement !== 'beside Maps') findings.push(`Map Tools moved with the warnings showing: ${toolsPlacement}`)
+
       // Map Tools after a relaunch on a lived-in catalog (DON-118): Measure must work.
       // Measure points are found, not fixed: the warnings list stacks down the
       // right-hand side as people stop moving, and the Measure panel opens too.
@@ -581,6 +609,8 @@ export default [
         throw new NotTested(`the Measure count could not be read after relaunch: ${error.message.split('\n')[0]}`)
       })).trim()
       if (measured !== '1') findings.push(`Measure after relaunch recorded ${measured} measurements, expected 1`)
+      const openToolsPlacement = await mapToolsPlacement(app.page)
+      if (openToolsPlacement !== 'beside Maps') findings.push(`open Map Tools with the warnings showing: ${openToolsPlacement}`)
       await app.shot('measure-after-relaunch')
       await app.page.getByTestId('drawing-toolbar-collapse').click().catch(() => {})
       await delay(500)
