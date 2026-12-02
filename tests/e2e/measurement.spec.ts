@@ -34,7 +34,7 @@ test.describe('M9 measurement workflows', () => {
     await clickMap(page, { x: 820, y: 300 })
 
     await expect(page.getByTestId('measurement-mode')).toHaveText('idle')
-    await expect(page.getByTestId('drawing-toolbar-active-mode')).toContainText('Open')
+    await expect(page.getByTestId('drawing-toolbar-active-mode')).toHaveCount(0)
     await expect(page.getByTestId('measurement-count')).toHaveText('1')
     await expect(page.getByTestId('measurement-list')).toContainText(/km|m/)
     await expect(page.getByTestId('measurement-list')).toContainText('°')

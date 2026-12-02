@@ -61,7 +61,7 @@ export function BasemapSwitcher({
         <span className="border border-stone-500 bg-[var(--sar-panel-raised)] px-2 py-1 text-[12px] font-bold text-stone-50">
           {getRenderableMapLabel(activeBasemapId)}
         </span>
-        <span aria-hidden="true" className="text-stone-200">
+        <span aria-hidden="true" className="text-stone-200" data-menu-chevron="">
           {menuOpen ? '^' : 'v'}
         </span>
       </button>

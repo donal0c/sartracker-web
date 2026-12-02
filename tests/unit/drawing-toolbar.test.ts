@@ -78,9 +78,33 @@ describe('DrawingToolbar', () => {
     render(React.createElement(DrawingToolbar))
 
     const chip = document.querySelector('[data-testid="drawing-toolbar-active-mode"]')
-    // Collapsed, there is no mode chip at all; expanded, the header says Open.
+    // No tool is active, so there is no mode chip, open or closed (DON-381).
     expect(chip).toBeNull()
     expect(document.body.textContent).not.toContain('Select')
+  })
+
+  it('opens and closes from one toggle like Maps, keeping the active tool chip in both states [DON-381]', async () => {
+    const { DrawingToolbar } = await import('../../src/components/drawing-toolbar')
+    useDrawingStore.setState({ activeTool: 'line' })
+    render(React.createElement(DrawingToolbar))
+
+    const toggle = document.querySelector('[data-testid="drawing-toolbar"] > button[aria-expanded]')
+    expect(toggle?.getAttribute('aria-expanded')).toBe('false')
+    expect(toggle?.querySelector('[data-menu-chevron]')?.textContent).toBe('v')
+    expect(toggle?.querySelector('[data-testid="drawing-toolbar-active-mode"]')?.textContent).toBe('Line')
+
+    click('[data-testid="drawing-toolbar-expand"]')
+    // The same button element, now the collapse control.
+    expect(document.querySelector('[data-testid="drawing-toolbar-collapse"]')).toBe(toggle)
+    expect(toggle?.getAttribute('aria-expanded')).toBe('true')
+    expect(toggle?.querySelector('[data-menu-chevron]')?.textContent).toBe('^')
+    expect(toggle?.querySelector('[data-testid="drawing-toolbar-active-mode"]')?.textContent).toBe('Line')
+    expect(document.querySelector('.sar-map-tools-body')).not.toBeNull()
+
+    click('[data-testid="drawing-toolbar-collapse"]')
+    expect(document.querySelector('[data-testid="drawing-toolbar-expand"]')).toBe(toggle)
+    expect(toggle?.getAttribute('aria-expanded')).toBe('false')
+    expect(document.querySelector('.sar-map-tools-body')).toBeNull()
   })
 
   it('shows drawing input failures even when no dialog is open', async () => {

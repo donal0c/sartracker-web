@@ -135,7 +135,7 @@ test.describe('M8 drawing workflows', () => {
     await page.getByTestId('drawing-toolbar-expand').click()
     await page.getByTestId('drawing-tool-line').click({ force: true })
     await page.keyboard.press('Escape')
-    await expect(page.getByTestId('drawing-toolbar-active-mode')).toContainText('Open')
+    await expect(page.getByTestId('drawing-toolbar-active-mode')).toHaveCount(0)
 
     const drawings = await readMissionDrawings(page)
     expect(drawings.some((drawing) => drawing.name === 'Sector North' && drawing.type === 'search_sector')).toBe(true)
@@ -391,7 +391,7 @@ test.describe('M8 drawing workflows', () => {
     await expect(page.getByTestId('marker-dialog')).toBeHidden()
 
     await page.getByTestId('drawing-toolbar-collapse').click()
-    await toolbar.locator('svg').click()
+    await toolbar.locator('[data-menu-chevron]').click()
     await expect(page.getByTestId('drawing-tool-line')).toBeVisible()
     await expect(page.getByRole('dialog', { name: 'Marker Details' })).toBeHidden()
     await expect(page.getByTestId('marker-dialog')).toBeHidden()

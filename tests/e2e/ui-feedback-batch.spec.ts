@@ -84,10 +84,11 @@ test('Full map returns the map width and Show panel keeps the layer search', asy
 })
 
 test('Map Tools chevron changes expansion without opening marker placement', async ({ page }) => {
-  await page.getByTestId('drawing-toolbar-expand').locator('svg').click()
+  await page.getByTestId('drawing-toolbar-expand').locator('[data-menu-chevron]').click()
   await expect(page.getByTestId('drawing-toolbar-collapse')).toBeVisible()
   await expect(page.getByTestId('marker-dialog')).toBeHidden()
-  await expect(page.getByTestId('drawing-toolbar-active-mode')).toHaveText('Open')
+  // No tool is active, so there is no mode chip, open or closed, as on Maps (DON-381).
+  await expect(page.getByTestId('drawing-toolbar-active-mode')).toHaveCount(0)
   await page.getByTestId('drawing-toolbar-collapse').click()
   await expect(page.getByTestId('drawing-toolbar-expand')).toBeVisible()
   await expect(page.getByTestId('marker-dialog')).toBeHidden()
