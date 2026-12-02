@@ -963,27 +963,33 @@ body {
 [data-panel-arrangement] [data-testid='basemap-switcher'] > div { min-width: 0; min-height: 0; overflow-y: auto; }
 [data-panel-arrangement] [data-testid='basemap-switcher'] > div * { min-width: 0; overflow-wrap: break-word; }
 [data-panel-arrangement] [data-testid^='basemap-btn-'] > span + span { display: block; margin-left: 0; }
-/* DON-381: Map Tools stays in one place beside Maps (under it on a narrow map), whatever warnings or banners show.
-   The warnings named on the map keep their own column at the right, as wide as they may grow: Map Tools never
-   reaches into it, and the column never takes the room Map Tools needs for its toggle (16rem). */
-.ws-map-area { --sar-map-tools-left: 14.5rem; }
+/* DON-381: Map Tools stays in one place beside Maps (under it on a narrow map), whatever warnings or banners show;
+   the alarm and the banners above the map move both together. The warnings named on the map keep their own column
+   at the right, as wide as they may grow: Map Tools never reaches into it, and the column never takes the room
+   Map Tools needs for its toggle (16rem). The top and left are set on the whole map so the map warnings can read them. */
+.ws-map-area { --sar-map-tools-left: 14.5rem; --sar-map-tools-top: 1rem; --sar-map-tools-floor: 3.5rem; }
 [data-panel-arrangement] [data-testid='drawing-toolbar'], .ws-exceptions { --ws-exceptions-max-width: min(24rem, 60%, calc(100% - var(--sar-map-tools-left) - 16rem - 1.25rem)); }
-[data-panel-arrangement] [data-testid='drawing-toolbar'] { --sar-map-tools-top: 1rem; left: var(--sar-map-tools-left); top: var(--sar-map-tools-top); }
+[data-panel-arrangement] [data-testid='drawing-toolbar'] { left: var(--sar-map-tools-left); top: var(--sar-map-tools-top); }
 .ws-exceptions { max-width: var(--ws-exceptions-max-width); }
 [data-panel-arrangement] .ws-map-area:has(.ws-exceptions) [data-testid='drawing-toolbar'] { max-width: calc(100% - var(--sar-map-tools-left) - var(--ws-exceptions-max-width) - 1.25rem); }
 /* DON-369: the bottom of the map is one column of bands, bottom to top: coordinate bar, map scale, any GPX
-   notice, then the map warnings. Map Tools stops above all of them, so Map Tools and the warnings each keep their own space.
-   It never shrinks below 9rem, so its header and collapse control stay reachable and its body scrolls;
-   where that minimum meets a tall warning stack, open Map Tools (z-20) is drawn over the warnings (z-15), as before DON-369, so its controls work. */
-[data-panel-arrangement] [data-testid='drawing-toolbar'] { display: flex; flex-direction: column; max-height: max(9rem, calc(100% - var(--sar-map-tools-top) - var(--ws-alarm-height, 0px) - var(--sar-coordinate-bar-height, 72px) - var(--sar-map-scale-gap) - var(--sar-map-scale-height) - var(--sar-gpx-notice-reserve, 0px) - 0.5rem - var(--sar-map-alerts-height, 0px) - 0.5rem)); }
+   notice, then the map warnings. Map Tools stops above all of them and scrolls inside, so Map Tools and the warnings each keep their own space.
+   DON-381 round 2: safety alerts are never covered by Map Tools. Map Tools yields down to its toggle alone (the floor),
+   the map warnings stop below that closed toggle, and the warnings and GPX notice are drawn above Map Tools if a map is
+   too short even for that. */
+[data-panel-arrangement] [data-testid='drawing-toolbar'] { display: flex; flex-direction: column; max-height: max(var(--sar-map-tools-floor), calc(100% - var(--sar-map-tools-top) - var(--ws-alarm-height, 0px) - var(--sar-coordinate-bar-height, 72px) - var(--sar-map-scale-gap) - var(--sar-map-scale-height) - var(--sar-gpx-notice-reserve, 0px) - 0.5rem - var(--sar-map-alerts-height, 0px) - 0.5rem)); }
+[data-panel-arrangement] [data-testid='drawing-toolbar'] { overflow: hidden; }
+[data-panel-arrangement] [data-testid='drawing-toolbar'] > button { flex-shrink: 0; }
 [data-panel-arrangement] [data-testid='drawing-toolbar'] > .sar-map-tools-body { max-height: none; min-height: 0; max-width: 100%; flex: 0 1 auto; }
-/* DON-369 (Codex r3): the map warnings stop below the tracking shortcuts named on the map and scroll inside, so neither covers the other.
+[data-panel-arrangement] [data-testid='map-degraded-alert'] { z-index: 21; max-height: max(6rem, min(50%, calc(100% - var(--sar-coordinate-bar-height, 72px) - var(--sar-map-scale-gap) - var(--sar-map-scale-height) - var(--sar-gpx-notice-reserve, 0px) - 0.5rem - var(--sar-map-tools-top) - var(--ws-alarm-height, 0px) - var(--sar-map-tools-floor) - 0.5rem))); }
+[data-panel-arrangement] [data-testid='gpx-map-coverage-notice'] { z-index: 22; }
+/* DON-369 (Codex r3): the map warnings also stop below the tracking shortcuts named on the map and scroll inside, so neither covers the other.
    They never shrink below 6rem, so a warning is always shown; on a map too short for both, the shortcuts (z-25) are drawn on top, as before DON-369. */
-[data-panel-arrangement] .ws-map-area:has(.ws-exceptions) [data-testid='map-degraded-alert'] { max-height: max(6rem, min(50%, calc(100% - var(--sar-coordinate-bar-height, 72px) - var(--sar-map-scale-gap) - var(--sar-map-scale-height) - var(--sar-gpx-notice-reserve, 0px) - 0.5rem - var(--ws-exceptions-top) - var(--ws-alarm-height, 0px) - var(--ws-exceptions-height, 0px) - 0.5rem))); }
+[data-panel-arrangement] .ws-map-area:has(.ws-exceptions) [data-testid='map-degraded-alert'] { max-height: max(6rem, min(50%, calc(100% - var(--sar-coordinate-bar-height, 72px) - var(--sar-map-scale-gap) - var(--sar-map-scale-height) - var(--sar-gpx-notice-reserve, 0px) - 0.5rem - max(var(--ws-exceptions-top) + var(--ws-exceptions-height, 0px), var(--sar-map-tools-top) + var(--sar-map-tools-floor)) - var(--ws-alarm-height, 0px) - 0.5rem))); }
 @container (max-width: 820px) {
   /* Under Maps and clear of the zoom buttons at the right; short of any warnings' column (above). */
-  [data-panel-arrangement] [data-testid='drawing-toolbar'], .ws-exceptions { --sar-map-tools-left: 1rem; }
-  [data-panel-arrangement] [data-testid='drawing-toolbar'] { --sar-map-tools-top: 5.25rem; max-width: calc(100% - 5rem); }
+  .ws-map-area > * { --sar-map-tools-left: 1rem; --sar-map-tools-top: 5.25rem; }
+  [data-panel-arrangement] [data-testid='drawing-toolbar'] { max-width: calc(100% - 5rem); }
 }
 
 [data-testid='ws-mission-host'].ws-panel-section { position: relative; overflow-y: auto; }
