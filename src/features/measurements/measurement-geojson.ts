@@ -1,6 +1,7 @@
 import type { GeoJsonProperties, Position } from 'geojson'
 
 import type { Measurement, MeasurementRuntimeState } from './measurement-types'
+import { formatNumberedMeasurementLabel } from './start-measurement-runtime'
 
 /**
  * Builds map features for persisted in-memory measurements and their permanent labels.
@@ -23,7 +24,7 @@ export function createMeasurementFeatureCollection(
         properties: {
           featureKind: 'line',
           measurementId: measurement.id,
-          label: measurement.label,
+          label: formatNumberedMeasurementLabel(measurement),
         },
       },
       {
@@ -35,7 +36,7 @@ export function createMeasurementFeatureCollection(
         properties: {
           featureKind: 'label',
           measurementId: measurement.id,
-          label: measurement.label,
+          label: formatNumberedMeasurementLabel(measurement),
         },
       },
     ]),

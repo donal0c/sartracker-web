@@ -1,5 +1,6 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useMeasurementStore } from '../features/measurements/measurement-store'
+import { formatNumberedMeasurementLabel } from '../features/measurements/start-measurement-runtime'
 import { useDrawingStore } from '../features/drawings/drawing-store'
 import { MEASUREMENTS_LAYER_NODE_ID } from '../features/layers/layer-catalog-ids'
 import { useLayerCatalogStore } from '../features/layers/layer-catalog-store'
@@ -31,7 +32,30 @@ export function MeasurementPanel({
   const missionId = useMissionStore((state) => state.currentMission?.id ?? null)
   const missionPhase = useMissionStore((state) => state.phase)
 
-  const [clearConfirmationVisible, setClearConfirmationVisible] = useState(false)
+  const [clearConfirmationRequested, setClearConfirmationRequested] = useState(false)
+  const [pendingRemovalId, setPendingRemovalId] = useState<string | null>(null)
+  const panel = useRef<HTMLElement>(null)
+  // The control to focus once the list has re-rendered, by its test id, so
+  // focus never drops to the page when a row changes or disappears (DON-407).
+  const focusAfterRender = useRef<string | null>(null)
+
+  // Clear all never asks about zero measurements: with none left, a pending
+  // Clear all would only discard a measurement in progress (DON-407).
+  // Dropped during render (React's "adjust state on prop change" pattern) so a
+  // later measurement cannot bring a stale question back.
+  if (clearConfirmationRequested && measurements.length === 0) {
+    setClearConfirmationRequested(false)
+  }
+  const clearConfirmationVisible = clearConfirmationRequested && measurements.length > 0
+
+  useEffect(() => {
+    const target = focusAfterRender.current
+    if (target === null) {
+      return
+    }
+    focusAfterRender.current = null
+    panel.current?.querySelector<HTMLElement>(`[data-testid="${target}"]`)?.focus()
+  })
   const disabled = controller === null || missionId === null || missionPhase === 'recovery'
   const statusMessage =
     mode === 'armed'
@@ -44,6 +68,7 @@ export function MeasurementPanel({
     <section
       className={`sar-module p-4 text-sm ${className}`}
       data-testid="measurement-panel"
+      ref={panel}
     >
       <div className="mb-4 flex items-center justify-between">
         <span className="text-[13px] font-semibold uppercase tracking-wider text-stone-100">
@@ -121,7 +146,8 @@ export function MeasurementPanel({
                 data-testid="measurement-clear-confirm-btn"
                 onClick={() => {
                   controller?.clearMeasurements()
-                  setClearConfirmationVisible(false)
+                  setClearConfirmationRequested(false)
+                  setPendingRemovalId(null)
                 }}
                 type="button"
               >
@@ -130,7 +156,7 @@ export function MeasurementPanel({
               <button
                 className="rounded-lg border border-stone-600 bg-stone-950 px-3 py-1.5 text-xs font-semibold text-stone-200"
                 data-testid="measurement-clear-keep-btn"
-                onClick={() => setClearConfirmationVisible(false)}
+                onClick={() => setClearConfirmationRequested(false)}
                 type="button"
               >
                 Keep
@@ -142,7 +168,7 @@ export function MeasurementPanel({
             className="sar-button px-3 py-2.5 text-[13px] font-bold uppercase tracking-[0.08em]"
             data-testid="measurement-clear-btn"
             disabled={controller === null || measurements.length === 0}
-            onClick={() => setClearConfirmationVisible(true)}
+            onClick={() => setClearConfirmationRequested(true)}
             type="button"
           >
             Clear Measurements
@@ -152,7 +178,13 @@ export function MeasurementPanel({
 
       <div className="mt-4 border-t border-[var(--sar-line)] pt-4">
         <div className="mb-2 flex items-center justify-between text-[13px] font-semibold uppercase tracking-wider text-stone-200">
-          <span>Active Measurements</span>
+          <span
+            className="outline-none focus-visible:ring-2 focus-visible:ring-cyan-300"
+            data-testid="measurement-list-heading"
+            tabIndex={-1}
+          >
+            Active Measurements
+          </span>
           <span data-testid="measurement-count">{measurements.length}</span>
         </div>
         <div className="space-y-2" data-testid="measurement-list">
@@ -163,25 +195,80 @@ export function MeasurementPanel({
                 : 'No active measurements. Use Measure in Map Tools to start.'}
             </div>
           ) : (
-            measurements.map((measurement) => (
-              <div
-                className="flex items-center justify-between gap-2 rounded-xl border border-stone-700 bg-stone-900/40 px-3 py-2"
-                data-testid={`measurement-item-${measurement.id}`}
-                key={measurement.id}
-              >
-                <p className="font-mono text-[12px] font-semibold text-cyan-100">{measurement.label}</p>
-                <button
-                  aria-label={`Remove measurement ${measurement.label}`}
-                  className="shrink-0 rounded-lg border border-rose-300/50 bg-rose-400/15 px-2.5 py-1 text-xs font-semibold text-rose-50 transition hover:bg-rose-400/30 disabled:cursor-not-allowed disabled:opacity-45"
-                  data-testid={`measurement-remove-btn-${measurement.id}`}
-                  disabled={controller === null}
-                  onClick={() => controller?.removeMeasurement(measurement.id)}
-                  type="button"
+            measurements.map((measurement, index) => {
+              const name = formatNumberedMeasurementLabel(measurement)
+              const number = `#${measurement.number}`
+              if (pendingRemovalId === measurement.id) {
+                return (
+                  <div
+                    className="rounded-xl border border-rose-400/40 bg-rose-950/40 px-3 py-2 text-rose-100"
+                    data-testid={`measurement-remove-confirmation-${measurement.id}`}
+                    key={measurement.id}
+                    role="group"
+                    aria-label={`Remove measurement ${number}?`}
+                  >
+                    <p className="text-xs font-semibold">
+                      Remove measurement {number} ({measurement.label})?
+                    </p>
+                    <div className="mt-2 flex gap-2">
+                      <button
+                        aria-label={`Yes, remove measurement ${number}`}
+                        className="rounded-lg border border-rose-300/50 bg-rose-400/20 px-3 py-1.5 text-xs font-semibold text-rose-50"
+                        data-testid={`measurement-remove-confirm-btn-${measurement.id}`}
+                        disabled={controller === null}
+                        onClick={() => {
+                          const survivor = measurements[index + 1] ?? measurements[index - 1] ?? null
+                          focusAfterRender.current = survivor === null
+                            ? 'measurement-list-heading'
+                            : `measurement-remove-btn-${survivor.id}`
+                          setPendingRemovalId(null)
+                          controller?.removeMeasurement(measurement.id)
+                        }}
+                        type="button"
+                      >
+                        Remove
+                      </button>
+                      <button
+                        aria-label={`Keep measurement ${number}`}
+                        className="rounded-lg border border-stone-600 bg-stone-950 px-3 py-1.5 text-xs font-semibold text-stone-200"
+                        data-testid={`measurement-remove-keep-btn-${measurement.id}`}
+                        onClick={() => {
+                          focusAfterRender.current = `measurement-remove-btn-${measurement.id}`
+                          setPendingRemovalId(null)
+                        }}
+                        type="button"
+                      >
+                        Keep
+                      </button>
+                    </div>
+                  </div>
+                )
+              }
+
+              return (
+                <div
+                  className="flex items-center justify-between gap-2 rounded-xl border border-stone-700 bg-stone-900/40 px-3 py-2"
+                  data-testid={`measurement-item-${measurement.id}`}
+                  key={measurement.id}
                 >
-                  Remove
-                </button>
-              </div>
-            ))
+                  <p className="font-mono text-[12px] font-semibold text-cyan-100">{name}</p>
+                  <button
+                    aria-label={`Remove measurement ${number}, ${measurement.label}`}
+                    className="shrink-0 rounded-lg border border-rose-300/50 bg-rose-400/15 px-2.5 py-1 text-xs font-semibold text-rose-50 transition hover:bg-rose-400/30 disabled:cursor-not-allowed disabled:opacity-45"
+                    data-testid={`measurement-remove-btn-${measurement.id}`}
+                    disabled={controller === null}
+                    onClick={() => {
+                      // The question opens on Keep, the safe choice.
+                      focusAfterRender.current = `measurement-remove-keep-btn-${measurement.id}`
+                      setPendingRemovalId(measurement.id)
+                    }}
+                    type="button"
+                  >
+                    Remove
+                  </button>
+                </div>
+              )
+            })
           )}
         </div>
       </div>

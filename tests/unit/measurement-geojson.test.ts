@@ -8,13 +8,14 @@ import { createMeasurement, formatMeasurementLabel } from '../../src/features/me
 
 describe('measurement geojson', () => {
   it('creates line and label features for completed measurements', () => {
-    const measurement = createMeasurement('mission-1', [-9.7, 51.97], [-9.68, 51.98])
+    const measurement = createMeasurement('mission-1', [-9.7, 51.97], [-9.68, 51.98], 2)
 
     const collection = createMeasurementFeatureCollection([measurement])
     expect(collection.features).toHaveLength(2)
     expect(collection.features[0]?.geometry.type).toBe('LineString')
     expect(collection.features[1]?.geometry.type).toBe('Point')
-    expect(collection.features[1]?.properties?.label).toBe(measurement.label)
+    expect(collection.features[1]?.properties?.label).toBe(`#2 ${measurement.label}`)
+    expect(collection.features[0]?.properties?.label).toBe(`#2 ${measurement.label}`)
   })
 
   it('creates start-point and preview-line features while a measurement is in progress', () => {

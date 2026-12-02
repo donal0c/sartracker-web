@@ -18,6 +18,7 @@ type MutableMeasurementState = {
   draftStart: LonLat | null
   hoverPoint: LonLat | null
   error: string | null
+  nextNumber: number
 }
 
 export type MeasurementRuntimeController = {
@@ -49,6 +50,7 @@ export function startMeasurementRuntime(
     draftStart: null,
     hoverPoint: null,
     error: null,
+    nextNumber: 1,
   }
 
   publishRuntime()
@@ -62,6 +64,7 @@ export function startMeasurementRuntime(
       state.activeMissionId = missionId
       state.mode = 'idle'
       state.measurements = []
+      state.nextNumber = 1
       state.draftStart = null
       state.hoverPoint = null
       state.error = null
@@ -123,6 +126,7 @@ export function startMeasurementRuntime(
           state.activeMissionId,
           state.draftStart,
           nextPoint,
+          state.nextNumber,
         )
       } catch (runtimeError) {
         state.error = toErrorMessage(runtimeError)
@@ -131,6 +135,7 @@ export function startMeasurementRuntime(
       }
 
       state.measurements = [...state.measurements, measurement]
+      state.nextNumber += 1
       void dependencies.recordDiagnosticEvent?.({
         level: 'info',
         category: 'measurement',
@@ -180,6 +185,7 @@ export function startMeasurementRuntime(
     },
     clearMeasurements: () => {
       state.measurements = []
+      state.nextNumber = 1
       state.draftStart = null
       state.hoverPoint = null
       state.error = null
@@ -219,7 +225,11 @@ export function createMeasurement(
   missionId: string,
   start: LonLat,
   end: LonLat,
+  number: number,
 ): Measurement {
+  if (!Number.isSafeInteger(number) || number < 1) {
+    throw new Error(`Measurement number must be a whole number from 1, got ${String(number)}.`)
+  }
   const distanceM = geodesicDistance(start[0], start[1], end[0], end[1])
   const trueBearing = geodesicBearing(start[0], start[1], end[0], end[1])
   if (trueBearing === null) {
@@ -231,6 +241,7 @@ export function createMeasurement(
   return {
     id: crypto.randomUUID(),
     missionId,
+    number,
     start,
     end,
     midpoint,
@@ -250,6 +261,16 @@ export function formatMeasurementLabel(
 ): string {
   assertValidBearing(trueBearing, 'measure')
   return `${formatDistance(distanceM)} ${Math.round(trueBearing)}°`
+}
+
+/**
+ * Formats the numbered label shown both on the map and in the measurement
+ * list, so a volunteer can match a row to its line even when readouts repeat.
+ */
+export function formatNumberedMeasurementLabel(
+  measurement: Pick<Measurement, 'number' | 'label'>,
+): string {
+  return `#${measurement.number} ${measurement.label}`
 }
 
 /** Converts a runtime failure into a concise operator-visible message. */

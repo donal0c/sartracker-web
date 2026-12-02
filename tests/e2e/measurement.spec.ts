@@ -53,9 +53,28 @@ test.describe('M9 measurement workflows', () => {
     await expect(page.getByTestId('measurement-list')).toContainText('No active measurements.')
   })
 
-  test('removes one measurement and keeps the other with its distance label, then clears all [DON-407]', async ({
+  test('removes one numbered measurement; a fast repeat click never removes another; search area, marker and draft untouched; then clears all [DON-407]', async ({
     page,
   }) => {
+    test.setTimeout(60_000)
+    // A marker and a search area that removing a measurement must leave alone.
+    await page.getByTestId('drawing-toolbar-collapse').click()
+    await clickMap(page, { x: 520, y: 470 })
+    await expect(page.getByTestId('marker-dialog')).toBeVisible()
+    await page.getByTestId('marker-name-input').fill('Test Cairn')
+    await page.getByTestId('marker-save-btn').click()
+    await expect(page.getByTestId('marker-dialog')).toBeHidden()
+    await armMapTool(page, 'search_area')
+    await clickMap(page, { x: 420, y: 160 })
+    await clickMap(page, { x: 560, y: 160 })
+    await clickMap(page, { x: 490, y: 260 })
+    await rightClickMap(page, { x: 490, y: 260 })
+    await expect(page.getByTestId('drawing-dialog')).toBeVisible()
+    await page.getByTestId('drawing-name-input').fill('Sector Test')
+    await page.getByTestId('drawing-save-btn').click()
+    await expect(page.getByTestId('drawing-dialog')).toBeHidden()
+    await page.getByTestId('drawing-toolbar-expand').click()
+
     await page.getByTestId('drawing-tool-measure').click()
     await clickMap(page, { x: 680, y: 240 })
     await clickMap(page, { x: 820, y: 300 })
@@ -63,35 +82,61 @@ test.describe('M9 measurement workflows', () => {
     await clickMap(page, { x: 650, y: 380 })
     await clickMap(page, { x: 900, y: 420 })
     await expect(page.getByTestId('measurement-count')).toHaveText('2')
-    await expect
-      .poll(async () => (await readRenderedMeasurementLabels(page)).length)
-      .toBe(2)
 
     const items = page.getByTestId('measurement-list').locator('[data-testid^="measurement-item-"]')
     await expect(items).toHaveCount(2)
-    const removedLabel = (await items.nth(0).locator('p').textContent())?.trim() ?? ''
-    const keptLabel = (await items.nth(1).locator('p').textContent())?.trim() ?? ''
-    expect(removedLabel).toMatch(/\d.*(km|m) \d+°/)
-    expect(keptLabel).toMatch(/\d.*(km|m) \d+°/)
-    expect(keptLabel).not.toBe(removedLabel)
+    const firstLabel = (await items.nth(0).locator('p').textContent())?.trim() ?? ''
+    const secondLabel = (await items.nth(1).locator('p').textContent())?.trim() ?? ''
+    expect(firstLabel).toMatch(/^#1 \d.*(km|m) \d+°$/)
+    expect(secondLabel).toMatch(/^#2 \d.*(km|m) \d+°$/)
+    await expect.poll(() => readRenderedMeasurements(page)).toEqual({
+      lineLabels: [firstLabel, secondLabel],
+      labelLabels: [firstLabel, secondLabel],
+    })
+    const othersBefore = await readRenderedOtherFeatureCounts(page)
+    expect(othersBefore.markers).toBeGreaterThan(0)
+    expect(othersBefore.drawings).toBeGreaterThan(0)
 
-    await items.nth(0).getByRole('button', { name: `Remove measurement ${removedLabel}` }).click()
+    // A measurement in progress while one is removed.
+    await page.getByTestId('drawing-tool-measure').click()
+    await clickMap(page, { x: 600, y: 120 })
+    await expect(page.getByTestId('measurement-status')).toContainText('Click the second point')
+
+    // Three quick clicks at one spot on #1's Remove: whatever moves under the
+    // pointer, #2 must never be removed.
+    const removeFirst = items.nth(0).getByRole('button', { name: `Remove measurement ${firstLabel.replace(' ', ', ')}` })
+    const box = await removeFirst.boundingBox()
+    if (box === null) throw new Error('Remove button for #1 has no box.')
+    const spot = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+    await page.mouse.dblclick(spot.x, spot.y)
+    await page.mouse.click(spot.x, spot.y)
+    await expect(page.getByTestId('measurement-list')).toContainText(secondLabel)
+
+    // Remove #1 deliberately if the quick clicks only opened its question.
+    const confirmFirst = page.getByRole('button', { name: `Yes, remove measurement ${firstLabel.split(' ')[0]}` })
+    if (await confirmFirst.isVisible()) await confirmFirst.click()
+    const keepOpen = page.getByRole('button', { name: /^Keep measurement/ })
+    if (await keepOpen.isVisible()) await keepOpen.click()
 
     await expect(page.getByTestId('measurement-count')).toHaveText('1')
     await expect(items).toHaveCount(1)
-    await expect(items.nth(0)).toContainText(keptLabel)
-    await expect
-      .poll(async () => readRenderedMeasurementLabels(page))
-      .toEqual([keptLabel])
+    await expect(items.nth(0).locator('p')).toHaveText(secondLabel)
+    await expect.poll(() => readRenderedMeasurements(page)).toEqual({
+      lineLabels: [secondLabel],
+      labelLabels: [secondLabel],
+    })
+    expect(await readRenderedOtherFeatureCounts(page)).toEqual(othersBefore)
+    await expect(page.getByTestId('measurement-mode')).toHaveText('armed')
+    await expect(page.getByTestId('measurement-status')).toContainText('Click the second point')
     await page.screenshot({ path: 'tmp/don-407/after-remove-one.png' })
+    await page.keyboard.press('Escape')
 
     await page.getByTestId('measurement-clear-btn').click()
     await page.getByTestId('measurement-clear-confirm-btn').click()
     await expect(page.getByTestId('measurement-count')).toHaveText('0')
     await expect(page.getByTestId('measurement-list')).toContainText('No active measurements.')
-    await expect
-      .poll(async () => (await readRenderedMeasurementLabels(page)).length)
-      .toBe(0)
+    await expect.poll(() => readRenderedMeasurements(page)).toEqual({ lineLabels: [], labelLabels: [] })
+    expect(await readRenderedOtherFeatureCounts(page)).toEqual(othersBefore)
   })
 
   test('cancels measurement mode with escape and clears measurements on mission finish', async ({
@@ -256,16 +301,44 @@ async function readRenderedFeatureCount(
   }, layers)
 }
 
-/** Reads the distance labels the map is actually drawing for measurements. */
-async function readRenderedMeasurementLabels(page: import('@playwright/test').Page) {
+/**
+ * Reads the measurement lines and labels the map is actually drawing, one
+ * entry per measurement (tiles can split one line into several features).
+ */
+async function readRenderedMeasurements(page: import('@playwright/test').Page) {
   return page.evaluate(() => {
     const map = window.__SARTRACKER_MAP__
     if (map === undefined) {
       throw new Error('Map instance is unavailable.')
     }
-    const labels = map
-      .queryRenderedFeatures({ layers: ['mission-measurements-label'] })
-      .map((feature) => String(feature.properties?.label ?? ''))
-    return [...new Set(labels)].sort()
+    const byMeasurement = (layer: string) => {
+      const labels = new Map<string, string>()
+      for (const feature of map.queryRenderedFeatures({ layers: [layer] })) {
+        labels.set(String(feature.properties?.measurementId), String(feature.properties?.label ?? ''))
+      }
+      return [...labels.values()].sort()
+    }
+    return {
+      lineLabels: byMeasurement('mission-measurements-line'),
+      labelLabels: byMeasurement('mission-measurements-label'),
+    }
+  })
+}
+
+/** Counts drawn marker and drawing features, which removing a measurement must not change. */
+async function readRenderedOtherFeatureCounts(page: import('@playwright/test').Page) {
+  return page.evaluate(() => {
+    const map = window.__SARTRACKER_MAP__
+    if (map === undefined) {
+      throw new Error('Map instance is unavailable.')
+    }
+    const layersOf = (source: string) =>
+      (map.getStyle().layers ?? [])
+        .filter((layer) => 'source' in layer && layer.source === source)
+        .map((layer) => layer.id)
+    return {
+      markers: map.queryRenderedFeatures({ layers: layersOf('mission-markers') }).length,
+      drawings: map.queryRenderedFeatures({ layers: layersOf('mission-drawings') }).length,
+    }
   })
 }
