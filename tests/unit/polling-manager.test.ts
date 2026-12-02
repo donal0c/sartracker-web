@@ -791,6 +791,30 @@ describe('polling manager', () => {
     poller.stop()
   })
 
+  it('marks the last-good roster as last known when the whole poll fails [DON-402]', async () => {
+    const client = createClient()
+    const onSnapshot = vi.fn()
+    const poller = createPollingManager(client, {
+      intervalMs: 5_000,
+      staleThresholdMs: 60 * 60 * 1000,
+      onSnapshot,
+      onStatusChange: vi.fn(),
+      now: () => new Date('2026-04-06T10:35:00.000Z'),
+    })
+    poller.start()
+    await vi.advanceTimersByTimeAsync(0)
+    const afterGoodPoll = onSnapshot.mock.calls.length
+
+    vi.mocked(client.getCurrentPositions).mockRejectedValueOnce(new Error('network down'))
+    vi.mocked(client.getDevices).mockRejectedValueOnce(new Error('network down'))
+    await vi.advanceTimersByTimeAsync(5_000)
+
+    const fallback = onSnapshot.mock.calls.slice(afterGoodPoll).filter((call) => call[0].devices.length > 0)
+    expect(fallback.length).toBeGreaterThan(0)
+    expect(fallback.every((call) => call[1]?.participantRosterLastKnown === true)).toBe(true)
+    poller.stop()
+  })
+
   it('publishes current fixes before a slow roster request settles [DON-267]', async () => {
     const roster = createDeferred<readonly NormalizedTrackingDevice[]>()
     const client = createClient({

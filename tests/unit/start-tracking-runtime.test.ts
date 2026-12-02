@@ -725,7 +725,7 @@ describe('startTrackingRuntime', () => {
     } as Parameters<typeof startTrackingRuntime>[0])
 
     await vi.waitFor(() => {
-      expect(applyParticipantGroups).toHaveBeenCalledWith(groups.accepted, { rejectedCount: 1 })
+      expect(applyParticipantGroups).toHaveBeenCalledWith(groups.accepted, { rejectedCount: 1, devicesUnread: true })
       expect(applyParticipantRosterError).toHaveBeenCalledWith(expect.stringMatching(/HTTP 500 from \/api\/devices/u))
     })
     expect(applyParticipantRoster).not.toHaveBeenCalled()
@@ -737,6 +737,49 @@ describe('startTrackingRuntime', () => {
       rosterComplete: false,
       deviceReadError: 'HTTP 500 from /api/devices',
     })
+  })
+
+  it('keeps an older preload\'s devices when a newer refresh reads groups but not devices [DON-402]', async () => {
+    type CatalogueSource = () => Promise<unknown>
+    let registered: CatalogueSource | null = null
+    const applyParticipantGroups = vi.fn()
+    const applyParticipantRoster = vi.fn()
+    const preloadDevices = createDeferred<readonly unknown[]>()
+    const groups = { accepted: [{ group_id: '101', name: 'Hill Team', parent_group_id: null }], rejectedCount: 0 }
+    const client = {
+      authenticate: vi.fn().mockResolvedValue(undefined),
+      getDevices: vi.fn()
+        .mockImplementationOnce(() => preloadDevices.promise)
+        .mockRejectedValue(new Error('HTTP 500 from /api/devices')),
+      getGroups: vi.fn(),
+      getGroupsWithReport: vi.fn().mockResolvedValue(groups),
+      getCurrentPositions: vi.fn().mockResolvedValue(SNAPSHOT.positions),
+    }
+    await startTrackingRuntime({
+      config: { baseUrl: 'http://test:8082' },
+      createClient: vi.fn().mockReturnValue(client),
+      createPoller: vi.fn().mockReturnValue({ start: vi.fn(), stop: vi.fn() }),
+      cache: { read: vi.fn().mockResolvedValue(null), write: vi.fn() },
+      missionStore: createMissionStoreStub(),
+      applySnapshot: vi.fn(),
+      applyStatus: vi.fn(),
+      missionModelEnabled: true,
+      applyParticipantRoster,
+      applyParticipantGroups,
+      applyParticipantRosterError: vi.fn(),
+      registerParticipantCatalogueSource: (source: CatalogueSource) => {
+        registered = source
+        return () => undefined
+      },
+    } as Parameters<typeof startTrackingRuntime>[0])
+    await vi.waitFor(() => expect(client.getDevices).toHaveBeenCalledTimes(1))
+
+    await expect((registered as unknown as CatalogueSource)()).resolves.toMatchObject({ devices: null })
+    preloadDevices.resolve(SNAPSHOT.devices)
+
+    await vi.waitFor(() => expect(applyParticipantRoster).toHaveBeenCalledWith(SNAPSHOT.devices))
+    // The newer refresh already supplied the groups.
+    expect(applyParticipantGroups).not.toHaveBeenCalled()
   })
 
   it('tells the participant runtime when the roster it passes on is last known [DON-402]', async () => {

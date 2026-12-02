@@ -1967,6 +1967,8 @@ export function createPollingManager(
         return
       }
       consecutiveFailures += 1
+      // Whatever roster is republished now is the previous one [DON-402].
+      latestDevicesFresh = false
       const completedAt = now().toISOString()
       const failure = unwrapPollPhaseError(error, pollPhase)
       if (firstFailureAt === null) {

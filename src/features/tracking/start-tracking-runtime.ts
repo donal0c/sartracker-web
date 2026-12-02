@@ -422,7 +422,7 @@ export type StartTrackingRuntimeDependencies = {
   ) => void | Promise<void>
   readonly applyParticipantGroups?: (
     groups: readonly NormalizedTraccarGroup[],
-    options?: { readonly rejectedCount?: number },
+    options?: { readonly rejectedCount?: number, readonly devicesUnread?: boolean },
   ) => void | Promise<void>
   /** Forgets the participant group list when tracking disconnects [DON-402]. */
   readonly clearParticipantCatalogue?: () => void
@@ -726,11 +726,21 @@ export async function startTrackingRuntime(
   const initialClient = client
   let unregisterCatalogueSource: () => void = () => undefined
   // Every participant catalogue read (startup preload or on-demand refresh)
-  // takes the next number. A preload publishes only if no later read has
-  // been applied, so an older answer never overwrites a newer one, and a
-  // newer read that fails does not discard a usable older one [DON-402].
+  // takes the next number. Groups and devices are tracked apart: a preload
+  // publishes each part only if no later read has supplied that part, so an
+  // older answer never overwrites a newer one, and a newer read that fails
+  // (wholly or for one part) does not discard a usable older one [DON-402].
   let catalogueReadSequence = 0
-  let lastAppliedCatalogueRead = 0
+  const lastAppliedCatalogueRead = { groups: 0, devices: 0 }
+  /** The newest-read guard a preload with this sequence uses for each part. */
+  const catalogueReadGuard = (readSequence: number): CatalogueReadGuard => ({
+    isNewest: (part) => readSequence > lastAppliedCatalogueRead[part],
+    claim: (part) => {
+      if (readSequence <= lastAppliedCatalogueRead[part]) return false
+      lastAppliedCatalogueRead[part] = readSequence
+      return true
+    },
+  })
   // The server and account the participant draft was built against; a new
   // one resets the draft, because provider IDs are not identities across
   // servers or accounts [DON-402]. Kept in memory only.
@@ -750,7 +760,10 @@ export async function startTrackingRuntime(
       const readSequence = ++catalogueReadSequence
       const discovery = await fetchParticipantCatalogue(sourceClient)
       if (!isCurrent()) return null
-      lastAppliedCatalogueRead = Math.max(lastAppliedCatalogueRead, readSequence)
+      lastAppliedCatalogueRead.groups = Math.max(lastAppliedCatalogueRead.groups, readSequence)
+      if (discovery.devices !== null) {
+        lastAppliedCatalogueRead.devices = Math.max(lastAppliedCatalogueRead.devices, readSequence)
+      }
       return discovery
     })
   }
@@ -761,9 +774,9 @@ export async function startTrackingRuntime(
       client,
       dependencies,
       logger,
-      () => acceptingRuntimeUpdates && readSequence > lastAppliedCatalogueRead &&
+      () => acceptingRuntimeUpdates &&
         runtimeGeneration === activeTrackingRuntimeGeneration && client === initialClient,
-      () => { lastAppliedCatalogueRead = Math.max(lastAppliedCatalogueRead, readSequence) },
+      catalogueReadGuard(readSequence),
     )
   }
   const hooks: Parameters<TrackingRuntimePollerFactory>[1] = {
@@ -1555,7 +1568,9 @@ export async function startTrackingRuntime(
     }
     if ((connectionReplaced || nextClient === null) && runtimeGeneration === activeTrackingRuntimeGeneration) {
       // Answers already in flight belong to the old connection [DON-402].
-      lastAppliedCatalogueRead = ++catalogueReadSequence
+      const invalidated = ++catalogueReadSequence
+      lastAppliedCatalogueRead.groups = invalidated
+      lastAppliedCatalogueRead.devices = invalidated
       if (connectionReplaced) next.resetParticipantConnection?.()
       else next.clearParticipantCatalogue?.()
     }
@@ -1577,9 +1592,9 @@ export async function startTrackingRuntime(
       if (nextClient !== null && next.missionModelEnabled === true) {
         const readSequence = ++catalogueReadSequence
         void preloadParticipantDiscovery(nextClient, next, logger, () =>
-          acceptingRuntimeUpdates && client === nextClient && readSequence > lastAppliedCatalogueRead &&
+          acceptingRuntimeUpdates && client === nextClient &&
           runtimeGeneration === activeTrackingRuntimeGeneration,
-        () => { lastAppliedCatalogueRead = Math.max(lastAppliedCatalogueRead, readSequence) })
+        catalogueReadGuard(readSequence))
       }
     } catch (error) {
       cacheReadActive = false
@@ -2717,7 +2732,7 @@ async function preloadParticipantDiscovery(
   >,
   logger: TrackingRuntimeLogger,
   isCurrent: () => boolean,
-  markApplied?: () => void,
+  guard?: CatalogueReadGuard,
 ): Promise<void> {
   if (!isParticipantRosterClient(client)) {
     if (isCurrent()) {
@@ -2742,30 +2757,40 @@ async function preloadParticipantDiscovery(
       }),
     ])
     if (!isCurrent()) return
-    markApplied?.()
+    // Each part is published, or its failure reported, only if no newer read
+    // already supplied that part.
+    const newestDevices = guard?.isNewest('devices') ?? true
+    const newestGroups = guard?.isNewest('groups') ?? true
+    const applyRoster = roster.status === 'fulfilled' && (guard?.claim('devices') ?? true)
+    const applyGroups = groups.status === 'fulfilled' && (guard?.claim('groups') ?? true)
+    const groupOptions = groups.status === 'fulfilled' ? {
+      ...(groups.value.rejectedCount > 0 ? { rejectedCount: groups.value.rejectedCount } : {}),
+      // Groups without their devices: no group's members are known [DON-402].
+      ...(roster.status === 'rejected' ? { devicesUnread: true } : {}),
+    } : {}
     await Promise.all([
-      roster.status === 'rejected'
+      !applyRoster || roster.status !== 'fulfilled'
         ? undefined
         : roster.value.complete
           ? dependencies.applyParticipantRoster?.(roster.value.accepted)
           : dependencies.applyParticipantRoster?.(roster.value.accepted, { complete: false }),
-      groups.status === 'rejected'
+      !applyGroups || groups.status !== 'fulfilled'
         ? undefined
-        : groups.value.rejectedCount > 0
-          ? dependencies.applyParticipantGroups?.(groups.value.accepted, { rejectedCount: groups.value.rejectedCount })
+        : Object.keys(groupOptions).length > 0
+          ? dependencies.applyParticipantGroups?.(groups.value.accepted, groupOptions)
           : dependencies.applyParticipantGroups?.(groups.value.accepted),
     ])
-    if (roster.status === 'rejected') {
+    if (roster.status === 'rejected' && newestDevices) {
       logger.warn('Participant roster preload failed.', roster.reason)
       dependencies.applyParticipantRosterError?.(
         `Participant roster could not be loaded. Device-level fallback remains available after tracking reconnects: ${errorText(roster.reason)}`,
       )
-    } else if (groups.status === 'rejected') {
+    } else if (groups.status === 'rejected' && newestGroups) {
       logger.warn('Participant group preload failed.', groups.reason)
       dependencies.applyParticipantRosterError?.(
         `Traccar groups could not be loaded, so groups cannot be ticked yet. Individual devices remain available: ${errorText(groups.reason)}`,
       )
-    } else {
+    } else if (applyRoster || applyGroups) {
       dependencies.applyParticipantRosterError?.(null)
     }
   } catch (error) {
@@ -2806,6 +2831,12 @@ async function fetchParticipantCatalogue(client: unknown): Promise<ParticipantCa
     rosterComplete: roster.value.complete,
     groupsRejectedCount: groups.value.rejectedCount,
   }
+}
+
+/** Lets a preload publish groups and devices only while no newer read has supplied them [DON-402]. */
+type CatalogueReadGuard = {
+  readonly isNewest: (part: 'groups' | 'devices') => boolean
+  readonly claim: (part: 'groups' | 'devices') => boolean
 }
 
 /** Reads the device roster with its completeness. */
