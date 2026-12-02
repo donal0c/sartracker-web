@@ -108,6 +108,20 @@ async function drawnGpxSegments(page, importId) {
   return drawn
 }
 
+/**
+ * Waits until a Layers or People tick shows the saved state: ticked as wanted
+ * and no show/hide save under way (ticks are held while one is) [DON-406].
+ * Returns false if that does not happen within the budget.
+ */
+async function waitForSavedTick(tick, checked, timeoutMs = 15_000) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (await tick.isEnabled().catch(() => false) && await tick.isChecked().catch(() => !checked) === checked) return true
+    await delay(200)
+  }
+  return false
+}
+
 // A graceful quit drains or cancels the archive; it must not hang the operator.
 const FINALIZE_QUIT_BUDGET_MS = 60_000
 
@@ -340,7 +354,11 @@ export default [
       const basemap = await switchBasemap(app.page)
       if (await drawnGpxSegments(app.page, importId) === 0) findings.push(`the GPX track was not drawn after switching the basemap to ${basemap} (DON-319)`)
       await openWorkspacePanel(app.page, 'layers')
-      await app.page.getByTestId('layer-visibility-group-gpx-tracks').uncheck()
+      const gpxGroupTick = app.page.getByTestId('layer-visibility-group-gpx-tracks')
+      await gpxGroupTick.uncheck()
+      // The map changes only once the hide is saved (DON-406): wait for the saved
+      // state (tick off and no save under way) before reading what is drawn.
+      if (!await waitForSavedTick(gpxGroupTick, false)) findings.push('hiding GPX Tracks in Layers was not saved within 15 s (DON-406)')
       const hiddenDrawn = await drawnGpxSegments(app.page)
       await openWorkspacePanel(app.page, 'tools')
       await delay(1500)
