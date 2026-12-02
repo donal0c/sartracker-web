@@ -484,4 +484,50 @@ describe('a reply changes only what its own request asked for [DON-406 r7]', () 
 
     expect(await stored()).toEqual({ point: [-6.25, 53.15], text: 'Forward Command' })
   })
+
+  it.each([
+    { order: 'the first move saves and the second fails', failing: 1, expected: [-6.25, 53.15] },
+    { order: 'the first move fails and the second saves', failing: 0, expected: [-6.2, 53.2] },
+  ])('a label dragged twice before either move is answered, then edited: when $order, the new text is saved at the place the store holds [DON-406 r9]', async ({ failing, expected }) => {
+    // Codex review round 9: with the first move saved and the second failed,
+    // the editor unlocked holding the point it copied before either drag, and
+    // a text-only save wrote that old point back.
+    const app = await startApp()
+    const mission = await app.createMission('Two Drags')
+    await app.missionStore.upsertDrawing({ ...LABEL, mission_id: mission.id } as never)
+    await app.openMission(mission.id)
+    const stored = async () => {
+      const [label] = await app.missionStore.listDrawings(mission.id as never) as readonly { geometry_json: string; metadata_json: string }[]
+      return { point: JSON.parse(label.geometry_json).coordinates, text: JSON.parse(label.metadata_json).text }
+    }
+
+    app.heldUpserts.holding = true
+    const moves = [
+      app.drawings.moveTextLabel('label-1', -6.25, 53.15),
+      app.drawings.moveTextLabel('label-1', -6.2, 53.2),
+    ].map((move) => move.then(() => 'moved', () => 'failed'))
+    await settle()
+    app.drawings.beginEdit('label-1')
+    expect(app.state().saving).toBe(true)
+
+    // Answered in the order sent; the editor stays held until both are.
+    app.heldUpserts.holding = false
+    const [first, second] = app.heldUpserts.waiting.splice(0)
+    if (failing === 0) first.fail(new Error('disk unavailable'))
+    else first.go()
+    await moves[0]
+    await settle()
+    expect(app.state().saving).toBe(true)
+    expect(await app.drawings.saveDialog()).toBeNull()
+    if (failing === 1) second.fail(new Error('disk unavailable'))
+    else second.go()
+    await moves[1]
+    await settle()
+    expect(app.state().saving).toBe(false)
+    expect((await stored()).point).toEqual(expected)
+
+    app.drawings.updateDraft((draft) => ({ ...draft, text: 'Forward Command' } as never))
+    await app.drawings.saveDialog()
+    expect(await stored()).toEqual({ point: expected, text: 'Forward Command' })
+  })
 })

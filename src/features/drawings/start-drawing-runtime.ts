@@ -225,9 +225,8 @@ export async function startDrawingRuntime(
       moving.set(drawingId, (moving.get(drawingId) ?? 0) + 1)
       holdEditorOfMovingLabel()
       publishRuntime()
-      let moved: Drawing | null = null
       try {
-        moved = await dependencies.drawingStore.upsertDrawing(
+        const moved = await dependencies.drawingStore.upsertDrawing(
           buildMovedTextLabelDrawingInput(target, lon, lat),
         )
         dependencies.clearFailure?.(failureKey)
@@ -243,7 +242,7 @@ export async function startDrawingRuntime(
         if (remaining > 0) moving.set(drawingId, remaining)
         else moving.delete(drawingId)
         if (state.activeMissionId === missionId) {
-          releaseEditorOfMovedLabel(drawingId, moved)
+          releaseEditorOfMovedLabel(drawingId)
           publishRuntime()
         }
       }
@@ -336,11 +335,17 @@ export async function startDrawingRuntime(
     if (owner === null && draft !== null && draft.id !== null && moving.has(draft.id)) state.saving = true
   }
 
-  /** The move is answered: an editor held for it takes the label as now saved and can be used. */
-  function releaseEditorOfMovedLabel(drawingId: string, moved: Drawing | null): void {
+  /**
+   * Every move of this label is answered: an editor held for them takes the
+   * label as last saved and can be used. It never keeps a place copied when
+   * it was opened, whichever of the moves saved or failed: each move that
+   * saved is already in the list, so the list holds what the store holds.
+   */
+  function releaseEditorOfMovedLabel(drawingId: string): void {
     if (owner !== null || moving.has(drawingId)) return
     if (state.dialog?.mode !== 'edit' || state.dialog.draft.id !== drawingId) return
-    if (moved !== null) state.dialog = { mode: 'edit', draft: createDraftFromDrawing(moved) }
+    const saved = state.drawings.find((candidate) => candidate.id === drawingId)
+    if (saved !== undefined) state.dialog = { mode: 'edit', draft: createDraftFromDrawing(saved) }
     state.saving = false
   }
 
