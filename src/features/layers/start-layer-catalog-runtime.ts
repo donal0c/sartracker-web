@@ -156,66 +156,22 @@ export async function startLayerCatalogRuntime(
         return
       }
 
-      const requestId = ++latestRefreshRequestId
-      const invalidationVersionAtStart = refreshInvalidationVersion
-      loading = true
-      publishRuntime()
-      try {
-        const nextMetadataEntries = await dependencies.layerCatalogStore.listMetadata(missionId)
-        if (
-          requestId !== latestRefreshRequestId ||
-          invalidationVersionAtStart !== refreshInvalidationVersion
-        ) {
-          return
-        }
-        metadataEntries = nextMetadataEntries
-        lastPublishedInputSignature = inputSignature
-        error = null
-        rebuild()
-      } catch (runtimeError) {
-        if (requestId !== latestRefreshRequestId || invalidationVersionAtStart !== refreshInvalidationVersion) return
-        loading = false
-        error = toErrorMessage(runtimeError)
-        publishRuntime()
-        throw runtimeError
-      }
+      await readSavedRows(missionId, () => inputSignature)
     })()),
     forceRefresh: () => track((async () => {
       if (missionId === null) {
         return
       }
-
-      loading = true
-      publishRuntime()
-      const requestId = ++latestRefreshRequestId
-      const invalidationVersionAtStart = refreshInvalidationVersion
-      try {
-        const nextMetadataEntries = await dependencies.layerCatalogStore.listMetadata(missionId)
-        if (
-          requestId !== latestRefreshRequestId ||
-          invalidationVersionAtStart !== refreshInvalidationVersion
-        ) {
-          return
-        }
-        metadataEntries = nextMetadataEntries
-        lastPublishedInputSignature = buildRefreshInputSignature({
-          missionId,
-          devices: lastDevices,
-          markers: lastMarkers,
-          drawings: lastDrawings,
-          helicopters: lastHelicopters,
-          gpxImports: lastGpxImports,
-          measurements: lastMeasurements,
-          ...(lastCoverage === undefined ? {} : { coverage: lastCoverage }),
-        })
-        error = null
-        rebuild()
-      } catch (runtimeError) {
-        if (requestId !== latestRefreshRequestId || invalidationVersionAtStart !== refreshInvalidationVersion) return
-        loading = false
-        error = toErrorMessage(runtimeError)
-        publishRuntime()
-      }
+      await readSavedRows(missionId, () => buildRefreshInputSignature({
+        missionId,
+        devices: lastDevices,
+        markers: lastMarkers,
+        drawings: lastDrawings,
+        helicopters: lastHelicopters,
+        gpxImports: lastGpxImports,
+        measurements: lastMeasurements,
+        ...(lastCoverage === undefined ? {} : { coverage: lastCoverage }),
+      })).catch(() => undefined)
     })()),
     whenRead: async () => {
       // A refresh can start another; after a few rounds say so rather than wait forever.
@@ -282,6 +238,43 @@ export async function startLayerCatalogRuntime(
     const committed = await dependencies.layerCatalogStore.patchMetadata({ missionId, patches })
     if (generationAtStart !== missionGeneration) throw new LayerCatalogMissionChangedError()
     mergeCommitted(committed)
+  }
+
+  /**
+   * Reads the saved rows and rebuilds the catalog from them. A read that a
+   * save overtook (the save was sent after the read) may miss that save, so
+   * its answer, good or bad, is not used and is not counted as a read: the
+   * rows are read again. Only a newer read, or a change of mission, replaces
+   * this one. Resolves once the rows are applied; a failed read is reported
+   * in the catalog and rejects [DON-406].
+   */
+  async function readSavedRows(readMissionId: string, signature: () => string): Promise<void> {
+    const requestId = ++latestRefreshRequestId
+    loading = true
+    publishRuntime()
+    for (;;) {
+      const invalidationVersionAtStart = refreshInvalidationVersion
+      let nextMetadataEntries: readonly LayerCatalogMetadataEntry[] = []
+      let failure: { readonly error: unknown } | null = null
+      try {
+        nextMetadataEntries = await dependencies.layerCatalogStore.listMetadata(readMissionId)
+      } catch (runtimeError) {
+        failure = { error: runtimeError }
+      }
+      if (requestId !== latestRefreshRequestId) return
+      if (invalidationVersionAtStart !== refreshInvalidationVersion) continue
+      if (failure !== null) {
+        loading = false
+        error = toErrorMessage(failure.error)
+        publishRuntime()
+        throw failure.error
+      }
+      metadataEntries = nextMetadataEntries
+      lastPublishedInputSignature = signature()
+      error = null
+      rebuild()
+      return
+    }
   }
 
   /**

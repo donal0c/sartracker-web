@@ -73,6 +73,7 @@ async function heldCatalog(options: {
   const devices = (options.devices ?? ['1', '2']).map(device)
   const gpx = (options.gpx ?? []).map(gpxTrack)
   let holdReads = false
+  let failReads = false
   const heldReads: Array<{ readonly resolve: () => void; readonly reject: (error: Error) => void }> = []
   let catalogError: string | null = null
   let root = null as unknown as Parameters<typeof setLayerSubtreeVisibility>[0]['root']
@@ -88,7 +89,7 @@ async function heldCatalog(options: {
     layerCatalogStore: {
       listMetadata: () => holdReads
         ? new Promise<readonly LayerCatalogMetadataEntry[]>((resolve, reject) => { heldReads.push({ resolve: () => resolve(entries), reject }) })
-        : Promise.resolve(entries),
+        : failReads ? Promise.reject(new Error('database is locked')) : Promise.resolve(entries),
       patchMetadata,
     },
     applyRuntime: (runtime) => {
@@ -112,6 +113,8 @@ async function heldCatalog(options: {
   const saved = () => new Map(entries.map((entry) => [entry.nodeId, entry.isVisible]))
   return {
     controller, patchMetadata, readRoot: () => root, saved, releaseAll,
+    /** Every read of the saved rows fails from now on, or works again. */
+    setReadsFailing: (failing: boolean) => { failReads = failing },
     /** The catalog's own error, as Layers shows it. */
     catalogError: () => catalogError,
     /** A device joins; the catalog is rebuilt as the runtime does on the next tracking poll. */
@@ -399,6 +402,57 @@ describe('one show or hide is one atomic save [DON-406]', () => {
     await catalog.releaseAll()
     expect(await again).toBe('refused')
     expect(catalog.catalogError()).toBe('database is locked')
+  })
+
+  it('a read overtaken by a save is read again, never counted as read: its failure still refuses a reveal [DON-406 r6]', async () => {
+    // Codex review round 6: a hide sent while the catalog was reading an
+    // imported track invalidated that read; both failed, the read's error was
+    // dropped, and a reveal then opened GPX Tracks from the older tree.
+    const catalog = await heldCatalog({ gpx: ['old'], drawings: ['a'], failWhen: () => true, initial: [
+      [GPX_TRACKS_GROUP_NODE_ID, false], [getGpxImportLayerNodeId('old'), false], [getGpxImportFeatureNodeId('old'), false], [SEARCH_AREAS, true],
+    ] })
+    const arrival = catalog.importTrackHeld('present')
+    const hide = change(catalog, SEARCH_AREAS, false).catch(() => undefined)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(catalog.patchMetadata).toHaveBeenCalledTimes(1)
+    catalog.setReadsFailing(true)
+    arrival.failRead()
+    await catalog.releaseAll()
+    await hide
+    await arrival.refreshing.catch(() => undefined)
+    expect(catalog.catalogError()).toBe('database is locked')
+
+    const reveal = change(catalog, getGpxImportFeatureNodeId('old'), true).then(() => 'saved', () => 'refused')
+    await catalog.releaseAll()
+
+    expect(await reveal).toBe('refused')
+    expect(catalog.patchMetadata).toHaveBeenCalledTimes(1)
+    expect(useLayerVisibilityStore.getState().groupVisibility.gpxTracks).toBe(false)
+    expect(catalog.catalogError()).toBe('database is locked')
+    expect(currentVisibilitySaveError('mission-1')).toMatch(/layer list could not be read/u)
+  })
+
+  it('a read overtaken by a save is read again, and a reveal then plans from it: the imported track stays hidden [DON-406 r6]', async () => {
+    const catalog = await heldCatalog({ gpx: ['old'], drawings: ['a'], initial: [
+      [GPX_TRACKS_GROUP_NODE_ID, false], [getGpxImportLayerNodeId('old'), false], [getGpxImportFeatureNodeId('old'), false], [SEARCH_AREAS, true],
+    ] })
+    const arrival = catalog.importTrackHeld('present')
+    const hide = change(catalog, SEARCH_AREAS, false)
+    await Promise.resolve()
+    await Promise.resolve()
+    arrival.failRead()
+    await catalog.releaseAll()
+    await hide
+    await arrival.refreshing.catch(() => undefined)
+    // The overtaken read failed, but the read made again in its place succeeded.
+    expect(catalog.catalogError()).toBeNull()
+
+    const reveal = change(catalog, getGpxImportFeatureNodeId('old'), true)
+    await catalog.releaseAll()
+    await reveal
+    expect(catalog.saved().get(getGpxImportLayerNodeId('present'))).toBe(false)
+    expect(useLayerVisibilityStore.getState().hiddenGpxImportIds).toEqual(['present'])
   })
 
   it('a save that succeeds never clears a catalog read error [DON-406 r5]', async () => {
