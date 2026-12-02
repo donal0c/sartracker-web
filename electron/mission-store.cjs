@@ -2911,6 +2911,7 @@ function createElectronMissionStore(options) {
       ),
     ),
     upsertDrawing: async (input) => upsertDrawingEvidence(db, evidenceVersionStore, input),
+    createDrawingShown: async (input) => createDrawingShown(db, evidenceVersionStore, input),
     getDrawing: async (drawingId) => getById(db, 'drawings', drawingId, 'Drawing'),
     listDrawings: async (missionId) => readLiveMissionReviewFacet(
       missionId,
@@ -10081,6 +10082,29 @@ function upsertDrawingEvidence(db, versionStore, input) {
   return transaction()
 }
 
+/**
+ * Saves a new drawing and shows its layer in one SQLite transaction [DON-406].
+ *
+ * The drawing, the layer rows that make it visible and every audit event are
+ * committed together or not at all, so a new drawing is never saved into a
+ * hidden layer and a failure leaves nothing behind. Every row is keyed by the
+ * drawing's own mission: a save made in one mission cannot change another, and
+ * a save for a mission that has since been finished is refused like any other
+ * write. Refuses a drawing that already exists; edits use the plain upsert and
+ * never change what is shown. Returns the drawing and the layer rows changed.
+ */
+function createDrawingShown(db, versionStore, input) {
+  const transaction = db.transaction(() => {
+    const id = typeof input?.id === 'string' ? input.id.trim() : ''
+    if (id !== '' && db.prepare('SELECT 1 FROM drawings WHERE id = ?').get(id) !== undefined) {
+      throw new Error(`Drawing ${id} already exists; only a new drawing can be saved this way.`)
+    }
+    const drawing = upsertDrawingEvidence(db, versionStore, input)
+    return { drawing, catalogEntries: showNewDrawingLayer(db, drawing) }
+  })
+  return transaction.immediate()
+}
+
 function retireDrawingEvidence(db, versionStore, drawingId) {
   const normalizedDrawingId = normalizeBoundedRequiredText(
     drawingId,
@@ -12577,6 +12601,14 @@ const LAYER_CATALOG_STATIC_LAYER_PARENTS = new Map([
   ...Object.values(DRAWING_LAYER_BY_TYPE).map((id) => [id, 'group:map-tools']),
   ...Object.values(HELICOPTER_LAYER_BY_SLOT).map((id) => [id, 'group:helicopters']),
 ])
+const MAP_TOOLS_GROUP_ID = 'group:map-tools'
+/** Each Map Tools layer with the order the catalog lists it in; used when a row is first written. */
+const MAP_TOOLS_LAYER_ORDER = new Map([
+  ['layer:markers:ipp-lkp', 10], ['layer:markers:clues', 20], ['layer:markers:hazards', 30], ['layer:markers:casualties', 40],
+  ['layer:drawings:line', 50], ['layer:drawings:search-area', 60], ['layer:drawings:range-ring', 70],
+  ['layer:drawings:bearing-line', 80], ['layer:drawings:search-sector', 90], ['layer:drawings:text-label', 100],
+  ['layer:map-tools:measurements', 110],
+])
 const LAYER_CATALOG_CHANGE_FIELDS = new Set(['missionId', 'patches'])
 const LAYER_CATALOG_PATCH_FIELDS = new Set(['nodeId', 'parentNodeId', 'nodeKind', 'defaults', 'isVisible', 'alias', 'displayOrder'])
 const LAYER_CATALOG_DEFAULT_FIELDS = new Set(['isVisible', 'alias', 'displayOrder'])
@@ -12629,6 +12661,71 @@ function expectedLayerCatalogPlace(db, missionId, nodeId) {
     }
   }
   throw new Error(`${nodeId} is not a layer catalog node that can be saved.`)
+}
+
+/**
+ * Makes a newly saved drawing visible: switches on its layer and the Map Tools
+ * group if either is saved off, and saves hidden whatever was hidden only by
+ * them (the layer's other drawings; under the group, the other layers), so
+ * showing the new drawing never brings anything else back. Runs inside the
+ * caller's transaction and writes one audit event per row. Changes nothing
+ * when the layer is already shown. Returns the rows written.
+ */
+function showNewDrawingLayer(db, drawing) {
+  const missionId = drawing.mission_id
+  const layerId = DRAWING_LAYER_BY_TYPE[drawing.type]
+  if (layerId === undefined) throw new Error(`Drawing type ${drawing.type} has no layer to show it in.`)
+  const select = db.prepare(`SELECT mission_id, node_id, parent_node_id, node_kind, alias, is_favorite,
+      is_visible, display_order, metadata_json, updated_at
+      FROM layer_catalog_entries
+      WHERE mission_id = ? AND node_id = ?`)
+  const isSavedHidden = (nodeId) => select.get(missionId, nodeId)?.is_visible === 0
+  const groupHidden = isSavedHidden(MAP_TOOLS_GROUP_ID)
+  const layerHidden = isSavedHidden(layerId)
+  const ownNodeId = `feature:drawing:${drawing.id}`
+  const changes = []
+  if (groupHidden || layerHidden) {
+    const siblings = db.prepare(`SELECT id, display_order FROM drawings
+      WHERE mission_id = ? AND type = ? AND retired_at IS NULL AND id <> ?`).all(missionId, drawing.type, drawing.id)
+    for (const sibling of siblings) {
+      changes.push({ nodeId: `feature:drawing:${sibling.id}`, parentNodeId: layerId, nodeKind: 'feature_item', isVisible: false, displayOrder: sibling.display_order })
+    }
+  }
+  if (groupHidden) {
+    for (const [otherLayerId, order] of MAP_TOOLS_LAYER_ORDER) {
+      if (otherLayerId !== layerId) changes.push({ nodeId: otherLayerId, parentNodeId: MAP_TOOLS_GROUP_ID, nodeKind: 'layer', isVisible: false, displayOrder: order })
+    }
+    changes.push({ nodeId: MAP_TOOLS_GROUP_ID, parentNodeId: LAYER_CATALOG_ROOT_NODE_ID, nodeKind: 'group', isVisible: true, displayOrder: 30 })
+  }
+  if (layerHidden) changes.push({ nodeId: layerId, parentNodeId: MAP_TOOLS_GROUP_ID, nodeKind: 'layer', isVisible: true, displayOrder: MAP_TOOLS_LAYER_ORDER.get(layerId) })
+  changes.push({ nodeId: ownNodeId, parentNodeId: layerId, nodeKind: 'feature_item', isVisible: true, displayOrder: drawing.display_order })
+
+  const timestamp = now()
+  const write = db.prepare(`INSERT INTO layer_catalog_entries (
+      mission_id, node_id, parent_node_id, node_kind, alias, is_favorite, is_visible,
+      display_order, metadata_json, updated_at
+    )
+    VALUES (?, ?, ?, ?, NULL, 0, ?, ?, NULL, ?)
+    ON CONFLICT(mission_id, node_id) DO UPDATE SET
+      is_visible = excluded.is_visible,
+      updated_at = excluded.updated_at`)
+  const written = []
+  for (const change of changes) {
+    // A row that already says so is left alone; one with no row yet is shown by default.
+    const stored = select.get(missionId, change.nodeId)
+    if (stored === undefined ? change.isVisible : Boolean(stored.is_visible) === change.isVisible) continue
+    write.run(missionId, change.nodeId, change.parentNodeId, change.nodeKind, Number(change.isVisible), change.displayOrder, timestamp)
+    insertEvent(db, missionId, 'layer_catalog_metadata_updated', timestamp, {
+      node_id: change.nodeId,
+      parent_node_id: stored?.parent_node_id ?? change.parentNodeId,
+      node_kind: change.nodeKind,
+      is_visible: change.isVisible,
+      reason: 'new_drawing_shown',
+      drawing_id: drawing.id,
+    })
+    written.push(fromLayerCatalogRow(select.get(missionId, change.nodeId)))
+  }
+  return written
 }
 
 /**
