@@ -74,6 +74,8 @@ async function heldCatalog(options: {
   const gpx = (options.gpx ?? []).map(gpxTrack)
   let holdReads = false
   let failReads = false
+  let reads = 0
+  let catalogLoading = false
   const heldReads: Array<{ readonly resolve: () => void; readonly reject: (error: Error) => void }> = []
   let catalogError: string | null = null
   let root = null as unknown as Parameters<typeof setLayerSubtreeVisibility>[0]['root']
@@ -87,7 +89,7 @@ async function heldCatalog(options: {
   }))
   const controller = await startLayerCatalogRuntime({
     layerCatalogStore: {
-      listMetadata: () => holdReads
+      listMetadata: () => (reads += 1, holdReads)
         ? new Promise<readonly LayerCatalogMetadataEntry[]>((resolve, reject) => { heldReads.push({ resolve: () => resolve(entries), reject }) })
         : failReads ? Promise.reject(new Error('database is locked')) : Promise.resolve(entries),
       patchMetadata,
@@ -95,6 +97,7 @@ async function heldCatalog(options: {
     applyRuntime: (runtime) => {
       root = runtime.root
       catalogError = runtime.error
+      catalogLoading = runtime.loading
       useLayerVisibilityStore.getState().hydrateCatalogVisibility(runtime.missionId, runtime.root)
     },
   })
@@ -113,6 +116,13 @@ async function heldCatalog(options: {
   const saved = () => new Map(entries.map((entry) => [entry.nodeId, entry.isVisible]))
   return {
     controller, patchMetadata, readRoot: () => root, saved, releaseAll,
+    /** Every read of the saved rows is held until released, from now on. */
+    setReadsHeld: (held: boolean) => { holdReads = held },
+    releaseRead: () => { heldReads.shift()?.resolve() },
+    /** How many times the saved rows have been read. */
+    reads: () => reads,
+    catalogLoading: () => catalogLoading,
+    refresh: () => refresh(),
     /** Every read of the saved rows fails from now on, or works again. */
     setReadsFailing: (failing: boolean) => { failReads = failing },
     /** The catalog's own error, as Layers shows it. */
@@ -453,6 +463,45 @@ describe('one show or hide is one atomic save [DON-406]', () => {
     await reveal
     expect(catalog.saved().get(getGpxImportLayerNodeId('present'))).toBe(false)
     expect(useLayerVisibilityStore.getState().hiddenGpxImportIds).toEqual(['present'])
+  })
+
+  it('reads again at most once after an overtaken read; overtaken twice, it stops and says Layers could not be refreshed [DON-406 r7]', async () => {
+    // Codex review round 7: twelve reads each overtaken by a write kept the
+    // catalog retrying, with whenRead() pending and neither loading nor an error shown.
+    const catalog = await heldCatalog({ gpx: ['old'], drawings: ['a'], initial: [[SEARCH_AREAS, true], [GPX_TRACKS_GROUP_NODE_ID, true]] })
+    const readsBefore = catalog.reads()
+    catalog.setReadsHeld(true)
+    const refreshing = catalog.controller.forceRefresh()
+    await Promise.resolve()
+    expect(catalog.catalogLoading()).toBe(true)
+
+    // Each read is overtaken by a hide sent while it is still out.
+    const firstHide = change(catalog, SEARCH_AREAS, false)
+    await catalog.releaseAll()
+    await firstHide
+    catalog.releaseRead()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(catalog.reads() - readsBefore).toBe(2)
+    const secondHide = change(catalog, GPX_TRACKS_GROUP_NODE_ID, false)
+    await catalog.releaseAll()
+    await secondHide
+    catalog.releaseRead()
+    await refreshing
+
+    // No third read: it stops, visibly, and nothing is left pending.
+    expect(catalog.reads() - readsBefore).toBe(2)
+    expect(catalog.catalogLoading()).toBe(false)
+    expect(catalog.catalogError()).toMatch(/^Layers could not be refreshed/u)
+    expect(await catalog.controller.whenRead()).toMatch(/Layers could not be refreshed/u)
+    // Both hides were saved and are shown; only reveals wait for a good read.
+    expect(catalog.saved().get(SEARCH_AREAS)).toBe(false)
+    expect(useLayerVisibilityStore.getState().groupVisibility.gpxTracks).toBe(false)
+
+    // Retry reads once more and clears the error.
+    catalog.setReadsHeld(false)
+    await catalog.controller.forceRefresh()
+    expect(catalog.catalogError()).toBeNull()
+    expect(await catalog.controller.whenRead()).toBeNull()
   })
 
   it('a save that succeeds never clears a catalog read error [DON-406 r5]', async () => {

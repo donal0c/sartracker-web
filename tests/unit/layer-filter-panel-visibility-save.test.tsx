@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { LayerFilterPanel } from '../../src/components/layer-filter-panel'
 import { applyLayerCatalogPatches } from '../../src/features/layers/layer-catalog-patch'
-import { applyLayerCatalogController, applyLayerCatalogRuntime } from '../../src/features/layers/layer-catalog-store'
+import { applyLayerCatalogController, applyLayerCatalogRuntime, useLayerCatalogStore } from '../../src/features/layers/layer-catalog-store'
 import type { LayerCatalogMetadataEntry, PatchLayerCatalogMetadataInput } from '../../src/features/layers/layer-catalog-types'
 import { useLayerTreeUiStore } from '../../src/features/layers/layer-tree-ui-store'
 import { useLayerVisibilitySaveStore } from '../../src/features/layers/layer-visibility-save-store'
@@ -110,5 +110,18 @@ describe('Layers panel holds the ticks while a show or hide is saved [DON-406]',
     render()
     expect(host.querySelector('[data-testid="layer-visibility-error"]')?.textContent).toMatch(/could not be saved \(disk unavailable\)/u)
     expect(tick('feature:drawing:a').disabled).toBe(false)
+  })
+
+  it('a layer list that could not be refreshed says so and offers Retry, which reads it again [DON-406 r7]', async () => {
+    await startCatalog()
+    const controller = useLayerCatalogStore.getState().controller!
+    const forceRefresh = vi.fn(async () => { useLayerCatalogStore.setState({ error: null }) })
+    useLayerCatalogStore.setState({ controller: { ...controller, forceRefresh }, error: 'Layers could not be refreshed because changes were being saved at the same time. Your changes were saved. Press Retry.' })
+    render()
+
+    expect(host.querySelector('[data-testid="layer-tree-error"] p')?.textContent).toMatch(/^Layers could not be refreshed/u)
+    await act(async () => { host.querySelector<HTMLButtonElement>('[data-testid="layer-tree-retry-btn"]')!.click() })
+    expect(forceRefresh).toHaveBeenCalledTimes(1)
+    expect(host.querySelector('[data-testid="layer-tree-error"]')).toBeNull()
   })
 })

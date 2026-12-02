@@ -244,15 +244,17 @@ export async function startLayerCatalogRuntime(
    * Reads the saved rows and rebuilds the catalog from them. A read that a
    * save overtook (the save was sent after the read) may miss that save, so
    * its answer, good or bad, is not used and is not counted as a read: the
-   * rows are read again. Only a newer read, or a change of mission, replaces
-   * this one. Resolves once the rows are applied; a failed read is reported
-   * in the catalog and rejects [DON-406].
+   * rows are read once more. If that read is overtaken too it stops and
+   * reports that Layers could not be refreshed, which the operator can
+   * retry; it never keeps reading unseen. Only a newer read, or a change of
+   * mission, replaces this one. Resolves once the rows are applied; a failed
+   * read is reported in the catalog and rejects [DON-406].
    */
   async function readSavedRows(readMissionId: string, signature: () => string): Promise<void> {
     const requestId = ++latestRefreshRequestId
     loading = true
     publishRuntime()
-    for (;;) {
+    for (let attempt = 1; ; attempt += 1) {
       const invalidationVersionAtStart = refreshInvalidationVersion
       let nextMetadataEntries: readonly LayerCatalogMetadataEntry[] = []
       let failure: { readonly error: unknown } | null = null
@@ -262,7 +264,10 @@ export async function startLayerCatalogRuntime(
         failure = { error: runtimeError }
       }
       if (requestId !== latestRefreshRequestId) return
-      if (invalidationVersionAtStart !== refreshInvalidationVersion) continue
+      if (invalidationVersionAtStart !== refreshInvalidationVersion) {
+        if (attempt === 1) continue
+        failure = { error: new Error(LAYERS_NOT_REFRESHED) }
+      }
       if (failure !== null) {
         loading = false
         error = toErrorMessage(failure.error)
@@ -343,6 +348,9 @@ export async function startLayerCatalogRuntime(
     return node
   }
 }
+
+/** Shown when two reads in a row were each overtaken by a save. What was saved is shown; only the re-read is missing. */
+const LAYERS_NOT_REFRESHED = 'Layers could not be refreshed because changes were being saved at the same time. Your changes were saved. Press Retry.'
 
 function buildRefreshInputSignature(input: RefreshCatalogInput): string {
   if (input.missionId === null) {

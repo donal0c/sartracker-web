@@ -178,8 +178,19 @@ export function LayerFilterPanel({ onCollapseWorkspace, collapseDisabledReason =
             </p>
           )}
 
+          {/* A failed read of the layer list stays on screen with a way to try again [DON-406]. */}
           {catalogError ? (
-            <EmptyState message={catalogError} testId="layer-tree-error" />
+            <div className="sar-inline-alert p-2 text-[13px] text-amber-100" data-testid="layer-tree-error" role="alert">
+              <p>{catalogError}</p>
+              <button
+                className="sar-button mt-2 px-2 py-1 text-[11px] font-semibold"
+                data-testid="layer-tree-retry-btn"
+                onClick={() => void catalogController?.forceRefresh()}
+                type="button"
+              >
+                Retry
+              </button>
+            </div>
           ) : null}
 
           <div className={simplified ? 'flex min-h-[6rem] flex-1 flex-col' : 'sar-module flex min-h-[12rem] flex-1 flex-col'}>
