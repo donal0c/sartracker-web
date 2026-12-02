@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 
 import { buildLayerCatalogTree } from '../../src/features/layers/layer-catalog-builder'
+import { MEASUREMENTS_LAYER_NODE_ID } from '../../src/features/layers/layer-catalog-ids'
+import { createMeasurement } from '../../src/features/measurements/start-measurement-runtime'
 import { useLayerVisibilityStore } from '../../src/features/layers/layer-visibility-store'
 import type { LayerCatalogMetadataEntry } from '../../src/features/layers/layer-catalog-types'
 import type {
@@ -30,6 +32,27 @@ describe('layer catalog builder', () => {
     useLayerVisibilityStore.getState().hydrateCatalogVisibility('mission-1', root)
     expect(useLayerVisibilityStore.getState().hiddenBreadcrumbDeviceIds).toEqual(['new'])
     expect(useLayerVisibilityStore.getState().breadcrumbsVisible).toBe(true)
+  })
+
+  it('names measurement rows with the same #N as the map and the list [DON-407]', () => {
+    const root = buildLayerCatalogTree({
+      missionId: 'mission-1',
+      devices: [], markers: [], drawings: [], helicopters: [], gpxImports: [],
+      measurements: [
+        createMeasurement('mission-1', [-9.7, 51.97], [-9.68, 51.98], 1),
+        createMeasurement('mission-1', [-9.6, 51.97], [-9.58, 51.98], 2),
+      ],
+      metadataEntries: [],
+    })
+
+    const layer = root.children.flatMap((group) => group.children)
+      .find((node) => node.id === MEASUREMENTS_LAYER_NODE_ID)
+    const labels = layer?.children.map((node) => node.displayLabel) ?? []
+    expect(labels).toHaveLength(2)
+    expect(labels[0]).toMatch(/^#1 \S+ (m|km) \d+°$/)
+    expect(labels[1]).toMatch(/^#2 \S+ (m|km) \d+°$/)
+    // Same readout, still two different names.
+    expect(labels[0]?.slice(3)).toBe(labels[1]?.slice(3))
   })
 
   it('adds renderer-only mission-history device and period rows including Outside outings', () => {

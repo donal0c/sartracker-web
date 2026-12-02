@@ -18,6 +18,7 @@ type MutableMeasurementState = {
   draftStart: LonLat | null
   hoverPoint: LonLat | null
   error: string | null
+  nextNumber: number
 }
 
 export type MeasurementRuntimeController = {
@@ -27,6 +28,8 @@ export type MeasurementRuntimeController = {
   readonly registerPoint: (lon: number, lat: number) => Measurement | null
   readonly setHoverPoint: (lon: number | null, lat: number | null) => void
   readonly clearMeasurements: () => void
+  /** Removes one measurement by id and keeps the others and any measurement in progress. */
+  readonly removeMeasurement: (measurementId: string) => void
 }
 
 type StartMeasurementRuntimeDependencies = {
@@ -47,6 +50,7 @@ export function startMeasurementRuntime(
     draftStart: null,
     hoverPoint: null,
     error: null,
+    nextNumber: 1,
   }
 
   publishRuntime()
@@ -60,6 +64,7 @@ export function startMeasurementRuntime(
       state.activeMissionId = missionId
       state.mode = 'idle'
       state.measurements = []
+      state.nextNumber = 1
       state.draftStart = null
       state.hoverPoint = null
       state.error = null
@@ -121,6 +126,7 @@ export function startMeasurementRuntime(
           state.activeMissionId,
           state.draftStart,
           nextPoint,
+          state.nextNumber,
         )
       } catch (runtimeError) {
         state.error = toErrorMessage(runtimeError)
@@ -129,6 +135,7 @@ export function startMeasurementRuntime(
       }
 
       state.measurements = [...state.measurements, measurement]
+      state.nextNumber += 1
       void dependencies.recordDiagnosticEvent?.({
         level: 'info',
         category: 'measurement',
@@ -177,10 +184,23 @@ export function startMeasurementRuntime(
       publishRuntime()
     },
     clearMeasurements: () => {
+      // Clears completed measurements only: a measurement in progress is the
+      // operator's current work and stays, with its first point (DON-407).
       state.measurements = []
-      state.draftStart = null
-      state.hoverPoint = null
-      state.error = null
+      state.nextNumber = 1
+      publishRuntime()
+    },
+    removeMeasurement: (measurementId) => {
+      const remaining = state.measurements.filter(
+        (measurement) => measurement.id !== measurementId,
+      )
+      // Already gone (for example a double click): the operator's intent is met,
+      // so leave every other measurement and any draft untouched.
+      if (remaining.length === state.measurements.length) {
+        return
+      }
+
+      state.measurements = remaining
       publishRuntime()
     },
   }
@@ -204,7 +224,11 @@ export function createMeasurement(
   missionId: string,
   start: LonLat,
   end: LonLat,
+  number: number,
 ): Measurement {
+  if (!Number.isSafeInteger(number) || number < 1) {
+    throw new Error(`Measurement number must be a whole number from 1, got ${String(number)}.`)
+  }
   const distanceM = geodesicDistance(start[0], start[1], end[0], end[1])
   const trueBearing = geodesicBearing(start[0], start[1], end[0], end[1])
   if (trueBearing === null) {
@@ -216,6 +240,7 @@ export function createMeasurement(
   return {
     id: crypto.randomUUID(),
     missionId,
+    number,
     start,
     end,
     midpoint,
@@ -235,6 +260,16 @@ export function formatMeasurementLabel(
 ): string {
   assertValidBearing(trueBearing, 'measure')
   return `${formatDistance(distanceM)} ${Math.round(trueBearing)}°`
+}
+
+/**
+ * Formats the numbered label shown both on the map and in the measurement
+ * list, so a volunteer can match a row to its line even when readouts repeat.
+ */
+export function formatNumberedMeasurementLabel(
+  measurement: Pick<Measurement, 'number' | 'label'>,
+): string {
+  return `#${measurement.number} ${measurement.label}`
 }
 
 /** Converts a runtime failure into a concise operator-visible message. */
