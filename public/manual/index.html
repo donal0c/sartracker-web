@@ -568,8 +568,19 @@
             SAR Tracker will not tick it again for that mission. Nothing else is ever selected
             automatically. If the group is no longer on the tracking server, the Start step names it, says
             nothing was pre-ticked, and its people can still be ticked one by one. Any other ticked group
-            that disappears from the server is unticked with a message naming it, and Start will not create
-            a mission with a group it cannot add.
+            that disappears from the server is unticked with a message naming it. If tracking disconnects,
+            ticked groups are unticked by name; you can still tick people one at a time, or start with
+            nobody and add them later. Changing the Traccar server or account clears everything ticked for
+            Start, because the same number can be a different team on another server. If the default group
+            comes back after you changed who is ticked, the Start step says it is back but not ticked.
+          </p>
+          <p>
+            <strong>Someone ticked was not added at Start?</strong> If a ticked group disappears from the
+            server in the moment you press Start, everyone else ticked is still added, and a red notice at
+            the top of Participants names the group that was not. Open <strong>Participants</strong>,
+            choose <strong>Change who's taking part</strong>, add its people one by one, and pick
+            <strong>Mission start</strong> so their earlier positions are fetched. The notice stays until you
+            press <em>Got it</em>.
           </p>
           <p>
             <strong>Only some of your groups listed?</strong> Traccar shows SAR Tracker only the groups
@@ -579,8 +590,9 @@
             opens. When SAR Tracker can tell the list is short, Settings and the Start step show an amber
             warning: either a device belongs to a group the account cannot list, or a group from the server
             could not be read (then export a diagnostics report rather than asking for access). People in a
-            missing group can still be added one by one as devices. Changing the Traccar server or account,
-            or disconnecting, clears the list until it is read again.
+            missing group can still be added one by one as devices. If the device list could not be
+            refreshed, the warning says it is the last known list. Disconnecting clears the group list until
+            it is read again.
           </p>
           <div class="note">
             <strong>Earlier history is only fetched for people you tick before Start.</strong> If you
