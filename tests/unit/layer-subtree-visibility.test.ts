@@ -492,6 +492,8 @@ describe('one show or hide is one atomic save [DON-406]', () => {
     expect(catalog.reads() - readsBefore).toBe(2)
     expect(catalog.catalogLoading()).toBe(false)
     expect(catalog.catalogError()).toMatch(/^Layers could not be refreshed/u)
+    // It makes no claim about the saves: each of those reports its own result [DON-406 r8].
+    expect(catalog.catalogError()).not.toMatch(/saved/u)
     expect(await catalog.controller.whenRead()).toMatch(/Layers could not be refreshed/u)
     // Both hides were saved and are shown; only reveals wait for a good read.
     expect(catalog.saved().get(SEARCH_AREAS)).toBe(false)

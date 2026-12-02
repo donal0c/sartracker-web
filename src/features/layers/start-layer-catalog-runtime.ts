@@ -349,8 +349,8 @@ export async function startLayerCatalogRuntime(
   }
 }
 
-/** Shown when two reads in a row were each overtaken by a save. What was saved is shown; only the re-read is missing. */
-const LAYERS_NOT_REFRESHED = 'Layers could not be refreshed because changes were being saved at the same time. Your changes were saved. Press Retry.'
+/** Shown when two reads in a row were each overtaken by a save. It says nothing about those saves: each reports its own result. */
+const LAYERS_NOT_REFRESHED = 'Layers could not be refreshed because changes were being made at the same time. Press Retry.'
 
 function buildRefreshInputSignature(input: RefreshCatalogInput): string {
   if (input.missionId === null) {

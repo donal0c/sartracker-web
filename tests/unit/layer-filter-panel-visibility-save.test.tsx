@@ -116,7 +116,7 @@ describe('Layers panel holds the ticks while a show or hide is saved [DON-406]',
     await startCatalog()
     const controller = useLayerCatalogStore.getState().controller!
     const forceRefresh = vi.fn(async () => { useLayerCatalogStore.setState({ error: null }) })
-    useLayerCatalogStore.setState({ controller: { ...controller, forceRefresh }, error: 'Layers could not be refreshed because changes were being saved at the same time. Your changes were saved. Press Retry.' })
+    useLayerCatalogStore.setState({ controller: { ...controller, forceRefresh }, error: 'Layers could not be refreshed because changes were being made at the same time. Press Retry.' })
     render()
 
     expect(host.querySelector('[data-testid="layer-tree-error"] p')?.textContent).toMatch(/^Layers could not be refreshed/u)
