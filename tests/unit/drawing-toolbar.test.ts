@@ -186,6 +186,7 @@ describe('DrawingToolbar', () => {
         registerPoint: vi.fn(),
         setHoverPoint: vi.fn(),
         clearMeasurements: vi.fn(),
+        removeMeasurement: vi.fn(),
       } as never,
       mode: 'idle' as never,
     })
@@ -229,6 +230,7 @@ describe('DrawingToolbar', () => {
         registerPoint: vi.fn(),
         setHoverPoint: vi.fn(),
         clearMeasurements: vi.fn(),
+        removeMeasurement: vi.fn(),
       } as never,
       measurements: [{ id: 'm-1', label: '350m 045°' }] as never,
       mode: 'idle' as never,
