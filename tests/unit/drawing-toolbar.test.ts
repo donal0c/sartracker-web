@@ -140,15 +140,13 @@ describe('DrawingToolbar', () => {
     expect(document.activeElement?.querySelector('[data-testid="measurement-list"]')).not.toBeNull()
   })
 
-  it('shows drawing input failures even when no dialog is open', async () => {
+  it('leaves drawing errors to the map alerts, where Map Tools cannot clip them [DON-381]', async () => {
     const { DrawingToolbar } = await import('../../src/components/drawing-toolbar')
     useDrawingStore.setState({ error: 'drawing sketch point: longitude must be finite' })
 
     render(React.createElement(DrawingToolbar))
 
-    expect(document.querySelector('[data-testid="drawing-error"]')?.textContent).toContain(
-      'longitude must be finite',
-    )
+    expect(document.querySelector('[data-testid="drawing-toolbar"] [data-testid="drawing-error"]')).toBeNull()
   })
 
   it('reveals Map Tools and the selected drawing layer before arming a drawing tool', async () => {

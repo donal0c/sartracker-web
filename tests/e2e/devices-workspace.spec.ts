@@ -1571,6 +1571,78 @@ test.describe('Review docked with the alarm, a GPX notice and overlay failures a
   test.use({ viewport: { width: 1180, height: 768 } })
 
   for (const people of [false, true]) test(`never draws Map Tools, open or closed, over a safety alert${people ? ', with People docked too' : ''}`, async ({ page }) => {
+    await raiseShortMapAlerts(page, people)
+    await expectMapToolsApartFromAlerts(page, 'Map Tools closed')
+    await page.getByTestId('drawing-toolbar-expand').click()
+    await expectMapToolsApartFromAlerts(page, 'Map Tools open')
+    for (const tool of ['measure', 'marker_at_grid']) {
+      await page.getByTestId(`drawing-tool-${tool}`).click()
+      await expect(page.locator('.sar-map-tools-body')).toHaveAttribute('data-panel-open', 'true')
+      await expectMapToolsApartFromAlerts(page, `${tool} open`)
+      await expectMapWarningsOnTop(page, `${tool} open`)
+      await expect.poll(() => uncovered(page, 'gpx-map-coverage-notice'), { timeout: 10_000 }).toBe('uncovered')
+      if (!people) await expect.poll(() => uncovered(page, 'ws-exceptions-more'), { timeout: 10_000 }).toBe('uncovered')
+    }
+    // Map Tools closes from the same button, which nothing covers.
+    await expect.poll(() => uncovered(page, 'drawing-toolbar-collapse'), { timeout: 10_000 }).toBe('uncovered')
+    await page.getByTestId('drawing-toolbar-collapse').click()
+    await expect(page.getByTestId('drawing-toolbar-expand')).toHaveAttribute('aria-expanded', 'false')
+    await page.screenshot({ path: test.info().outputPath('short-map-alerts.png') })
+  })
+
+  // Codex round 2 (DON-381): an open Maps list never covers a safety alert either.
+  for (const people of [false, true]) test(`never draws the open Maps list over a safety alert${people ? ', with People docked too' : ''}`, async ({ page }) => {
+    await raiseShortMapAlerts(page, people)
+    await page.getByTestId('basemap-menu-toggle').click()
+    await expect(page.getByTestId('basemap-menu-toggle')).toHaveAttribute('aria-expanded', 'true')
+    await expectMapToolsApartFromAlerts(page, 'Maps open', '[data-testid="basemap-switcher"]')
+    await expectMapWarningsOnTop(page, 'Maps open')
+    await expect.poll(() => uncovered(page, 'gpx-map-coverage-notice'), { timeout: 10_000 }).toBe('uncovered')
+    if (!people) await expect.poll(() => uncovered(page, 'ws-exceptions-more'), { timeout: 10_000 }).toBe('uncovered')
+    // The list scrolls inside, so every map can still be reached.
+    await page.getByTestId('basemap-btn-esri_satellite').scrollIntoViewIfNeeded()
+    await expect.poll(() => uncovered(page, 'basemap-btn-esri_satellite'), { timeout: 10_000 }).toBe('uncovered')
+    await page.screenshot({ path: test.info().outputPath('short-map-maps-open.png') })
+  })
+
+  // Codex round 2 (DON-381): a drawing error stays readable however far Map Tools has shrunk.
+  test('shows a Search Area error in full on the short map', async ({ page }) => {
+    await raiseShortMapAlerts(page, true)
+    await page.getByTestId('drawing-toolbar-expand').click()
+    await page.getByTestId('drawing-tool-search_area').click()
+    await page.getByTestId('drawing-toolbar-collapse').click()
+    const points = await page.locator('.maplibregl-canvas').first().evaluate((canvas) => {
+      const box = canvas.getBoundingClientRect()
+      const clear = (x: number, y: number) => document.elementFromPoint(box.left + x, box.top + y) === canvas
+      for (let y = Math.round(box.height * 0.2); y < box.height * 0.8; y += 20) {
+        for (let x = Math.round(box.width * 0.2); x < box.width * 0.8; x += 20) {
+          if (clear(x, y) && clear(x + 60, y + 30)) return [{ x, y }, { x: x + 60, y: y + 30 }]
+        }
+      }
+      return null
+    })
+    expect(points, 'two clear map points').not.toBeNull()
+    const canvas = page.locator('.maplibregl-canvas').first()
+    await canvas.click({ position: points![0] })
+    await canvas.click({ position: points![1] })
+    await canvas.click({ position: points![1], button: 'right' })
+    const error = page.getByTestId('drawing-error')
+    await expect(error).toContainText('Search areas require at least three points.')
+    await expect(error).toBeInViewport({ ratio: 1 })
+    await expect.poll(() => error.evaluate((element) => {
+      const box = element.getBoundingClientRect()
+      for (const [x, y] of [[box.left + 4, box.top + box.height / 2], [box.left + box.width / 2, box.top + box.height / 2], [box.right - 4, box.top + box.height / 2]]) {
+        const hit = document.elementFromPoint(x, y)
+        if (hit === null || !element.contains(hit)) return `covered or clipped at ${Math.round(x)},${Math.round(y)} by ${hit?.closest('[data-testid]')?.getAttribute('data-testid') ?? 'nothing'}`
+      }
+      return 'readable'
+    }), { timeout: 10_000 }).toBe('readable')
+    await page.screenshot({ path: test.info().outputPath('short-map-search-area-error.png') })
+  })
+})
+
+/** Starts a mission at 1180x768 with Review docked (and People, if asked), the alarm, a GPX notice and three overlay failures. */
+async function raiseShortMapAlerts(page: import('@playwright/test').Page, people: boolean): Promise<void> {
     await serveBlankTiles(page)
     await page.goto('/?missionHarness=1')
     await page.getByTestId('app-title').waitFor({ state: 'visible', timeout: 10000 })
@@ -1606,24 +1678,7 @@ test.describe('Review docked with the alarm, a GPX notice and overlay failures a
     await raiseTrackingOverlayWarning(page, ['tracking', 'measurements', 'drawings'])
     await expect(page.getByTestId('map-degraded-alert').locator('[data-testid^="map-overlay-warning-layout-fixture"]')).toHaveCount(3)
 
-    await expectMapToolsApartFromAlerts(page, 'Map Tools closed')
-    await page.getByTestId('drawing-toolbar-expand').click()
-    await expectMapToolsApartFromAlerts(page, 'Map Tools open')
-    for (const tool of ['measure', 'marker_at_grid']) {
-      await page.getByTestId(`drawing-tool-${tool}`).click()
-      await expect(page.locator('.sar-map-tools-body')).toHaveAttribute('data-panel-open', 'true')
-      await expectMapToolsApartFromAlerts(page, `${tool} open`)
-      await expectMapWarningsOnTop(page, `${tool} open`)
-      await expect.poll(() => uncovered(page, 'gpx-map-coverage-notice'), { timeout: 10_000 }).toBe('uncovered')
-      if (!people) await expect.poll(() => uncovered(page, 'ws-exceptions-more'), { timeout: 10_000 }).toBe('uncovered')
-    }
-    // Map Tools closes from the same button, which nothing covers.
-    await expect.poll(() => uncovered(page, 'drawing-toolbar-collapse'), { timeout: 10_000 }).toBe('uncovered')
-    await page.getByTestId('drawing-toolbar-collapse').click()
-    await expect(page.getByTestId('drawing-toolbar-expand')).toHaveAttribute('aria-expanded', 'false')
-    await page.screenshot({ path: test.info().outputPath('short-map-alerts.png') })
-  })
-})
+}
 
 test.describe('Long GPX notice with the alarm and team shortcuts at 1180x760 [DON-369]', () => {
   test.use({ viewport: { width: 1180, height: 760 } })
@@ -1804,23 +1859,23 @@ async function raiseTrackingOverlayWarning(
 }
 
 /**
- * Codex r2 (DON-369), tightened in DON-381 round 2: Map Tools, open or closed,
- * never meets a safety alert (the map warnings, the GPX notice, the yellow
+ * Codex r2 (DON-369), tightened in DON-381 round 2: Map Tools (or, given its
+ * selector, the Maps menu), open or closed, never meets a safety alert (the map warnings, the GPX notice, the yellow
  * names or the red alarm). There is no floor at which it may draw over them.
  */
-async function expectMapToolsApartFromAlerts(page: import('@playwright/test').Page, label: string): Promise<void> {
-  await expect.poll(() => page.evaluate(() => {
-    const tools = document.querySelector('[data-testid="drawing-toolbar"]')?.getBoundingClientRect()
+async function expectMapToolsApartFromAlerts(page: import('@playwright/test').Page, label: string, selector = '[data-testid="drawing-toolbar"]'): Promise<void> {
+  await expect.poll(() => page.evaluate((menuSelector) => {
+    const tools = document.querySelector(menuSelector)?.getBoundingClientRect()
     if (tools === undefined) return 'missing Map Tools'
     for (const id of ['map-degraded-alert', 'gpx-map-coverage-notice', 'ws-exceptions', 'ws-alarm']) {
       const alert = document.querySelector(`[data-testid="${id}"]`)?.getBoundingClientRect()
       if (alert === undefined || alert.width === 0 || alert.height === 0) continue
       if (tools.left < alert.right && alert.left < tools.right && tools.top < alert.bottom && alert.top < tools.bottom) {
-        return `Map Tools ${Math.round(tools.top)}-${Math.round(tools.bottom)} (${Math.round(tools.height)} px) meets ${id} ${Math.round(alert.top)}-${Math.round(alert.bottom)}`
+        return `${menuSelector} ${Math.round(tools.top)}-${Math.round(tools.bottom)} (${Math.round(tools.height)} px) meets ${id} ${Math.round(alert.top)}-${Math.round(alert.bottom)}`
       }
     }
     return 'apart'
-  }), { timeout: 10_000, message: label }).toBe('apart')
+  }, selector), { timeout: 10_000, message: label }).toBe('apart')
 }
 
 /** 'uncovered' when the element's centre is not drawn over by anything else. */

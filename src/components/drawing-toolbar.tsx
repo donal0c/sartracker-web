@@ -34,7 +34,6 @@ export function DrawingToolbar() {
   const controller = useDrawingStore((state) => state.controller)
   const activeTool = useDrawingStore((state) => state.activeTool)
   const dialog = useDrawingStore((state) => state.dialog)
-  const error = useDrawingStore((state) => state.error)
   const measurementController = useMeasurementStore((state) => state.controller)
   const measurementMode = useMeasurementStore((state) => state.mode)
   const layerCatalogRoot = useLayerCatalogStore((state) => state.root)
@@ -99,15 +98,7 @@ export function DrawingToolbar() {
           {expanded ? '^' : 'v'}
         </span>
       </button>
-      {error !== null ? (
-        <p
-          className="mt-2 border border-rose-400/40 px-3 py-2 text-sm text-rose-200"
-          data-testid="drawing-error"
-          role="alert"
-        >
-          Error: {error}
-        </p>
-      ) : null}
+      {/* Drawing errors show in the map alerts, which nothing covers or clips, however far Map Tools has shrunk (DON-381). */}
       {activeDefinition !== undefined && 'hint' in activeDefinition && !disabled ? (
         <p className="mt-2 w-72 max-w-full border-t border-stone-700 px-2 py-2 text-xs text-amber-100" data-testid="drawing-tool-hint" role="status">
           {activeDefinition.hint}

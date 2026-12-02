@@ -2,6 +2,7 @@ import { useRef } from 'react'
 
 import type { MapHealth } from '../lib/map-health'
 import type { OfflineMapReadiness } from '../features/map/offline-map-readiness'
+import { useDrawingStore } from '../features/drawings/drawing-store'
 import { MAP_ALERTS_HEIGHT_VAR, usePublishMapOverlayHeight } from './map-overlay-space'
 
 type MapDegradedAlertProps = {
@@ -22,12 +23,14 @@ export function MapDegradedAlert({ mapHealth, offlineReadiness }: MapDegradedAle
   const showOfflineWarning = offlineReadiness.tone === 'danger' || offlineReadiness.tone === 'warning'
   const overlayWarnings = mapHealth.overlayWarnings ?? []
   const startupMapNotice = mapHealth.startupMapNotice ?? null
+  // A drawing or validation error from Map Tools, shown here so it is never covered or clipped (DON-381).
+  const drawingError = useDrawingStore((state) => state.error)
   const overlayWarningCountLabel = overlayWarnings.length === 1
     ? '1 overlay warning'
     : `${overlayWarnings.length} overlay warnings`
 
   if (!showMapDegraded && !showOfflineWarning && overlayWarnings.length === 0
-    && startupMapNotice === null) {
+    && startupMapNotice === null && drawingError === null) {
     return null
   }
 
@@ -40,6 +43,15 @@ export function MapDegradedAlert({ mapHealth, offlineReadiness }: MapDegradedAle
       role="region"
       tabIndex={0}
     >
+      {drawingError === null ? null : (
+        <p
+          className="pointer-events-auto border border-rose-300/75 bg-stone-950/95 px-3 py-1.5 text-left text-xs font-bold text-rose-50 shadow-lg shadow-black/40"
+          data-testid="drawing-error"
+          role="alert"
+        >
+          Map Tools error: {drawingError}
+        </p>
+      )}
       {startupMapNotice === null ? null : (
         <div
           aria-live="assertive"
