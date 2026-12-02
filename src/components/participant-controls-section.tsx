@@ -136,7 +136,7 @@ export function ParticipantControlsSection({ phase, lookbackRequested = false, v
 
         <CatalogueRefreshStatus
           error={catalogueError}
-          onRetry={() => void controller?.refreshCatalogue()}
+          onRetry={() => void controller?.refreshCatalogue({ startStep: true })}
           refreshing={catalogueRefreshing}
         />
         {selection.rosterError !== null ? (
@@ -170,7 +170,7 @@ export function ParticipantControlsSection({ phase, lookbackRequested = false, v
             {groupListGap}
           </p>
         ) : null}
-        {simplified && !defaultGroupTicked && defaultGroupId === null ? (
+        {simplified && !defaultGroupTicked && defaultGroupId === null && defaultGroupMissingMessage === null ? (
           <p className="text-[13px] text-stone-300" data-testid="ws-no-default-group">
             Tick your team below. To have it ticked each time, set your team&apos;s group in Settings.
           </p>

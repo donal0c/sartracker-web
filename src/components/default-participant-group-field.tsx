@@ -30,9 +30,11 @@ type DefaultParticipantGroupFieldProps = {
 export function DefaultParticipantGroupField({ value, groups, gap, refreshing = false, refreshError = null, currentConnection, onChange }: DefaultParticipantGroupFieldProps) {
   // A default chosen on another server or account is not one of these groups,
   // even when an ID matches; it is never shown as selected here [DON-402].
-  const chosenElsewhere = value !== null && currentConnection !== undefined &&
+  // A token login never auto-ticks the team default (Donal, 2 Dec).
+  const tokenLogin = currentConnection?.authMode === 'bearer'
+  const chosenElsewhere = !tokenLogin && value !== null && currentConnection !== undefined &&
     (value.connection === undefined || !isSameTrackingConnection(value.connection, currentConnection))
-  const shown = chosenElsewhere ? null : value
+  const shown = chosenElsewhere || tokenLogin ? null : value
   const savedMissing = shown !== null && !groups.some((group) => group.group_id === shown.groupId)
   return (
     <label className="block space-y-2">
@@ -40,6 +42,7 @@ export function DefaultParticipantGroupField({ value, groups, gap, refreshing = 
       <select
         className="sar-input w-full px-3 py-2 text-sm"
         data-testid="settings-default-participant-group"
+        disabled={tokenLogin}
         onChange={(event) => {
           const chosen = groups.find((group) => group.group_id === event.target.value)
           if (chosen !== undefined) {
@@ -62,6 +65,14 @@ export function DefaultParticipantGroupField({ value, groups, gap, refreshing = 
           ? 'Connect to Traccar to list its groups, then choose your team here.'
           : 'This group is ticked at Start for every new mission. The coordinator can untick it.'}
       </span>
+      {tokenLogin ? (
+        <span
+          className="sar-inline-alert block px-3 py-2 text-xs leading-relaxed"
+          data-testid="settings-default-group-token-login"
+        >
+          The team default only applies to username logins. With a token login, tick your team&apos;s group at Start each time.
+        </span>
+      ) : null}
       {chosenElsewhere ? (
         <span
           className="sar-inline-alert block px-3 py-2 text-xs leading-relaxed"

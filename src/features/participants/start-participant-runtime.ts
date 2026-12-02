@@ -93,8 +93,13 @@ export type CatalogueRefreshOptions = {
 
 /** How the saved team default relates to the tracking connection [DON-402]. */
 export type DefaultGroupOptions = {
-  /** True when the default was chosen on another server or account. */
+  /** True when the default was chosen on another server or username login. */
   readonly chosenOnOtherConnection?: boolean
+  /**
+   * True for a token (bearer) login: the team default never auto-ticks, and
+   * the Start step says to tick the group there (Donal, 2 Dec) [DON-402].
+   */
+  readonly tokenLogin?: boolean
 }
 
 export type ParticipantRuntimeController = {
@@ -224,6 +229,7 @@ export async function startParticipantRuntime(
   // The default was chosen on another server or account: its ID may be a
   // different team here, so it is never ticked or labelled [DON-402].
   let defaultOnOtherConnection = false
+  let tokenLogin = false
   // The automatic default tick was dropped by a disconnect and will return
   // when the same server answers, if the draft is not changed [DON-402].
   let defaultAwaitingServer = false
@@ -589,7 +595,10 @@ export async function startParticipantRuntime(
       publishRuntime()
     },
     setDefaultGroup: (groupId, name, options) => {
-      const otherConnection = groupId !== null && options?.chosenOnOtherConnection === true
+      // Neither a default from another connection nor any token login ticks.
+      const otherConnection = groupId !== null &&
+        (options?.chosenOnOtherConnection === true || options?.tokenLogin === true)
+      tokenLogin = options?.tokenLogin === true
       // A changed or cleared default replaces only the automatic tick, and
       // only while the coordinator has not changed the selection themselves.
       // A default from another connection never keeps a tick [DON-402].
@@ -1378,6 +1387,7 @@ export async function startParticipantRuntime(
    * not ticked because the coordinator had changed the selection [DON-402].
    */
   function defaultGroupMessage(): string | null {
+    if (tokenLogin) return TOKEN_LOGIN_DEFAULT_MESSAGE
     if (defaultGroupId === null) return null
     if (defaultOnOtherConnection) {
       // Named from Settings: this server's group with that ID may be another team.
@@ -1649,6 +1659,9 @@ function collectObservedCurrentGroupMembers(
 }
 
 /** Creates the stable fail-closed message used by start and later group selection. */
+const TOKEN_LOGIN_DEFAULT_MESSAGE =
+  "The team default group only applies to username logins. With a token login, tick your team's group here at Start."
+
 const STALE_ROSTER_SELECTION_MESSAGE =
   'The device list is older than the group list, so ticked groups cannot be added until a newer device list is read. Individual devices remain available.'
 

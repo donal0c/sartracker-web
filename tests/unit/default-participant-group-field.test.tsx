@@ -99,3 +99,16 @@ it('saves a chosen default with the current connection, and asks again for one c
   })
   expect(onChange).toHaveBeenLastCalledWith({ groupId: '9', name: 'Other team', connection: current })
 })
+
+it('says the team default only applies to username logins, and cannot be chosen, with a token login [DON-402]', () => {
+  const host = mount({
+    value: { groupId: '7', name: 'KMRT' }, groups: GROUPS, gap: null,
+    currentConnection: { baseUrl: 'https://a.example.test', authMode: 'bearer', account: '' }, onChange: vi.fn(),
+  })
+  const select = host.querySelector<HTMLSelectElement>('[data-testid="settings-default-participant-group"]')!
+  expect(select.disabled).toBe(true)
+  expect(select.value).toBe('')
+  expect(host.querySelector('[data-testid="settings-default-group-token-login"]')?.textContent)
+    .toContain('only applies to username logins')
+  expect(host.querySelector('[data-testid="settings-default-group-other-connection"]')).toBeNull()
+})

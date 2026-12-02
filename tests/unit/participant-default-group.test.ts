@@ -529,6 +529,21 @@ describe('team default group pre-ticked at Start [DON-296]', () => {
     expect(latest().error).toBeNull()
     expect(latest().enrolmentNotice).toBeNull()
   })
+
+  it('never ticks or labels the default for a token login, and says to tick the group at Start [DON-402]', async () => {
+    const { runtime, latest } = await idleRuntime()
+    runtime.setDefaultGroup(KMRT.group_id, 'KMRT')
+    expect(latest().draftGroupIds).toEqual([KMRT.group_id])
+
+    runtime.setDefaultGroup(KMRT.group_id, 'KMRT', { tokenLogin: true })
+    expect(latest().draftGroupIds).toEqual([])
+    expect(latest().defaultGroupId).toBeNull()
+    expect(latest().defaultGroupMissingMessage)
+      .toBe("The team default group only applies to username logins. With a token login, tick your team's group here at Start.")
+
+    runtime.setDefaultGroup(null, null, { tokenLogin: true })
+    expect(latest().defaultGroupMissingMessage).toContain('only applies to username logins')
+  })
 })
 
 /** A deferred Start-gap read. */
@@ -537,4 +552,3 @@ function createDeferredGap() {
   const promise = new Promise((next) => { resolve = next })
   return { promise, resolve }
 }
-

@@ -20,16 +20,20 @@ export function syncDefaultParticipantGroup(
     void loadSettings()
       .then((settings) => {
         const group = settings.missionDefaults.defaultParticipantGroup ?? null
+        // A token login never auto-ticks the team default (Donal, 2 Dec) [DON-402].
+        if (settings.dataSource.providerType === 'traccar_http' && settings.dataSource.authMode === 'bearer') {
+          return { group, options: { tokenLogin: true } }
+        }
         if (group === null) return null
-        // Ticked only on the server and account it was chosen on [DON-402].
+        // Ticked only for the username login and server URL it was chosen on [DON-402].
         const sameConnection = group.connection !== undefined &&
           isSameTrackingConnection(group.connection, trackingConnectionKeyOf(settings.dataSource))
-        return { group, chosenOnOtherConnection: !sameConnection }
+        return { group, options: { chosenOnOtherConnection: !sameConnection } }
       }, () => null)
       .then((resolved) => {
         if (current !== generation) return
         if (resolved === null) runtime.setDefaultGroup(null, null)
-        else runtime.setDefaultGroup(resolved.group.groupId, resolved.group.name, { chosenOnOtherConnection: resolved.chosenOnOtherConnection })
+        else runtime.setDefaultGroup(resolved.group?.groupId ?? null, resolved.group?.name ?? null, resolved.options)
       })
   }
   refresh()

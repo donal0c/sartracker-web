@@ -1,37 +1,34 @@
 import type { DataSourceSettings, TrackingAuthMode } from './settings-types'
 
 /**
- * Which tracking server and account a choice was made on, without any
+ * Which tracking server and username login a choice was made on, without any
  * secret: Traccar group and device IDs are only meaningful there [DON-402].
- * Basic accounts are told apart by sign-in name; bearer accounts by a salted
- * one-way fingerprint of the token, computed in the settings store.
+ * Only a username (basic) login can bind the team default; a token (bearer)
+ * login never auto-ticks it (Donal, 2 Dec).
  */
 export type TrackingConnectionKey = {
   readonly baseUrl: string
   readonly authMode: TrackingAuthMode
-  /** The sign-in name for basic auth, lower-cased; the token fingerprint for bearer, or empty when unknown. */
+  /** The sign-in name for a username login, lower-cased; empty for a token login. */
   readonly account: string
 }
 
 /** The connection key for saved tracking settings. */
 export function trackingConnectionKeyOf(
-  dataSource: Pick<DataSourceSettings, 'baseUrl' | 'authMode' | 'email' | 'accountFingerprint'>,
+  dataSource: Pick<DataSourceSettings, 'baseUrl' | 'authMode' | 'email'>,
 ): TrackingConnectionKey {
   return {
     baseUrl: dataSource.baseUrl.trim().replace(/\/+$/u, ''),
     authMode: dataSource.authMode,
-    account: dataSource.authMode === 'basic'
-      ? dataSource.email.trim().toLowerCase()
-      : dataSource.accountFingerprint ?? '',
+    account: dataSource.authMode === 'basic' ? dataSource.email.trim().toLowerCase() : '',
   }
 }
 
 /**
- * True when two keys name the same server and account. A bearer account
- * without a token fingerprint cannot be identified, so it is never the same
- * as anything [DON-402].
+ * True when two keys name the same server URL and the same username login.
+ * A token login is never the same as anything, so it never auto-ticks [DON-402].
  */
 export function isSameTrackingConnection(a: TrackingConnectionKey, b: TrackingConnectionKey): boolean {
-  if (a.authMode === 'bearer' && a.account === '') return false
-  return a.baseUrl === b.baseUrl && a.authMode === b.authMode && a.account === b.account
+  if (a.authMode !== 'basic' || b.authMode !== 'basic') return false
+  return a.baseUrl === b.baseUrl && a.account === b.account
 }

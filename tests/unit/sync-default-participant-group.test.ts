@@ -56,30 +56,23 @@ describe('team default group follows Settings [DON-296]', () => {
     }
   })
 
-  it('binds a bearer default to the token fingerprint, and never treats an unidentified bearer account as the same [DON-402]', async () => {
-    /** Bearer settings whose saved token has the given fingerprint, with a default chosen under `chosen`. */
-    const bearer = (fingerprint: string | undefined, chosen: string) => ({
+  it('never auto-ticks the default for a token login, with or without a default saved [DON-402]', async () => {
+    /** Token-login settings, with or without a saved default. */
+    const bearer = (withDefault: boolean) => ({
       ...DEFAULT_APP_SETTINGS,
       dataSource: {
         ...DEFAULT_APP_SETTINGS.dataSource, providerType: 'traccar_http' as const, baseUrl: 'https://a.example.test',
-        authMode: 'bearer' as const, email: '', ...(fingerprint === undefined ? {} : { accountFingerprint: fingerprint }),
+        authMode: 'bearer' as const, email: '',
       },
       missionDefaults: {
         ...DEFAULT_APP_SETTINGS.missionDefaults,
-        defaultParticipantGroup: { groupId: '7', name: 'Hill Team', connection: { baseUrl: 'https://a.example.test', authMode: 'bearer' as const, account: chosen } },
+        defaultParticipantGroup: withDefault ? { groupId: '7', name: 'Hill Team' } : null,
       },
     }) as AppSettings
-    const A = 'hmac-sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
-    const B = 'hmac-sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
-    for (const [settingsValue, otherConnection] of [
-      [bearer(A, A), false],
-      [bearer(B, A), true],
-      [bearer(undefined, ''), true],
-    ] as const) {
+    for (const [settingsValue, groupId, name] of [[bearer(true), '7', 'Hill Team'], [bearer(false), null, null]] as const) {
       const setDefaultGroup = vi.fn()
       syncDefaultParticipantGroup({ setDefaultGroup }, async () => settingsValue, new EventTarget())
-      await vi.waitFor(() => expect(setDefaultGroup).toHaveBeenCalledWith('7', 'Hill Team', { chosenOnOtherConnection: otherConnection }))
+      await vi.waitFor(() => expect(setDefaultGroup).toHaveBeenCalledWith(groupId, name, { tokenLogin: true }))
     }
   })
 })
-

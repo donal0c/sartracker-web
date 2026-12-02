@@ -119,6 +119,18 @@ describe('ParticipantControlsSection [DON-271]', () => {
     })
   })
 
+  it('retries a failed Start-step refresh as a Start-step refresh, so the device list is refreshed too [DON-402]', () => {
+    const calls: unknown[] = []
+    useParticipantStore.setState({
+      catalogueError: 'Traccar groups could not be refreshed. Retry.',
+      controller: { refreshCatalogue: async (options?: unknown) => { calls.push(options) } } as never,
+    })
+    render(React.createElement(ParticipantControlsSection, { phase: 'idle' }))
+    calls.length = 0
+    act(() => { document.querySelector<HTMLButtonElement>('[data-testid="participant-catalogue-retry"]')?.click() })
+    expect(calls).toEqual([{ startStep: true }])
+  })
+
   describe('history start for participants added after Start [DON-291]', () => {
     const missionStart = '2026-09-27T06:10:39.479Z'
 
