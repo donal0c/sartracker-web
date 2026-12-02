@@ -35,6 +35,8 @@ export type ParticipantRuntimeState = {
   readonly rosterComplete: boolean
   readonly draftDeviceIds: readonly string[]
   readonly draftGroupIds: readonly string[]
+  /** True from the Start click until Start finishes; the selection is frozen meanwhile [DON-402]. */
+  readonly starting: boolean
   /** The team's default group from Settings, pre-ticked at Start [DON-296]. */
   readonly defaultGroupId: string | null
   /** True when the default group is set but the tracking server has no such group. */
@@ -82,6 +84,7 @@ const EMPTY_PARTICIPANT_RUNTIME: ParticipantRuntimeState = {
   rosterComplete: false,
   draftDeviceIds: [],
   draftGroupIds: [],
+  starting: false,
   defaultGroupId: null,
   defaultGroupMissing: false,
   defaultGroupMissingMessage: null,

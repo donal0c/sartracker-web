@@ -247,42 +247,42 @@ export function useMissionControlViewModel(): MissionControlViewModel {
 
     setStartError(null)
     setActionError(null)
-    // What the coordinator sees ticked at the click, captured before any
-    // await: Start enrols exactly this, or refuses before the mission exists
+    // Validate what the coordinator sees ticked, once, at the click, and
+    // freeze it until Start finishes: Start enrols exactly that or refuses
     // (DON-292) [DON-402].
-    const participantDraft = isMissionModelEnabled()
-      ? participantController?.takeDraftSnapshot()
-      : undefined
-
-    const normalizedName = missionName.trim()
-    if (normalizedName === '') {
-      setStartError('Mission name is required.')
-      return
-    }
-
-    const parsedOffset = Number(startOffsetHours)
-    if (!Number.isFinite(parsedOffset) || parsedOffset < 0 || parsedOffset > MAX_START_OFFSET_HOURS) {
-      setStartError(`Start offset must be between 0 and ${MAX_START_OFFSET_HOURS} hours.`)
-      return
-    }
-
-    const hasConflict = await controller.hasMissionNameConflict(normalizedName)
-    if (hasConflict && !duplicateAcknowledged) {
-      setDuplicateWarning(
-        'Mission name already exists. Starting anyway will create a separate mission record.',
-      )
-      setDuplicateAcknowledged(true)
+    const participants = isMissionModelEnabled() ? participantController : null
+    const participantRefusal = participants?.beginStart() ?? null
+    if (participantRefusal !== null) {
+      setStartError(participantRefusal)
       return
     }
 
     try {
-      // Refuse before the mission exists if the clicked selection can no
-      // longer be enrolled faithfully [DON-402].
-      const draftProblem = participantDraft === undefined
-        ? null
-        : participantController?.checkDraftStartable(participantDraft) ?? null
-      if (draftProblem !== null) {
-        setStartError(draftProblem)
+      const normalizedName = missionName.trim()
+      if (normalizedName === '') {
+        setStartError('Mission name is required.')
+        return
+      }
+
+      const parsedOffset = Number(startOffsetHours)
+      if (!Number.isFinite(parsedOffset) || parsedOffset < 0 || parsedOffset > MAX_START_OFFSET_HOURS) {
+        setStartError(`Start offset must be between 0 and ${MAX_START_OFFSET_HOURS} hours.`)
+        return
+      }
+
+      const hasConflict = await controller.hasMissionNameConflict(normalizedName)
+      if (hasConflict && !duplicateAcknowledged) {
+        setDuplicateWarning(
+          'Mission name already exists. Starting anyway will create a separate mission record.',
+        )
+        setDuplicateAcknowledged(true)
+        return
+      }
+
+      // A server or account switch requested during Start: refuse before the mission exists.
+      const connectionRefusal = participants?.startRefusal() ?? null
+      if (connectionRefusal !== null) {
+        setStartError(connectionRefusal)
         return
       }
       const mission = await controller.startMission({
@@ -291,13 +291,7 @@ export function useMissionControlViewModel(): MissionControlViewModel {
           ? {}
           : { startTime: new Date(Date.now() - parsedOffset * 60 * 60 * 1000).toISOString() }),
       })
-      if (isMissionModelEnabled()) {
-        await participantController?.selectInitialParticipants(
-          mission.id,
-          'Mission coordinator',
-          participantDraft,
-        )
-      }
+      await participants?.selectInitialParticipants(mission.id, 'Mission coordinator')
 
       setMissionNameState('')
       setStartOffsetHours('0')
@@ -306,6 +300,9 @@ export function useMissionControlViewModel(): MissionControlViewModel {
       setDuplicateAcknowledged(false)
     } catch (error) {
       setStartError(toErrorMessage(error))
+    } finally {
+      // Ends a Start that did not reach enrolment; held changes then apply.
+      participants?.cancelStart()
     }
   }
 

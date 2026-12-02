@@ -1,4 +1,4 @@
-import { describeStartEnrolmentGap, type SkippedStartGroup, type StartEnrolmentGap } from './start-enrolment-gap'
+import { describeStartEnrolmentGap, type StartEnrolmentGap } from './start-enrolment-gap'
 import type { LegacyRosterAttestationInput } from '../../../shared/legacy-roster-attestation.mjs'
 import type {
   AddMissionParticipantInput,
@@ -62,16 +62,18 @@ type StartParticipantRuntimeDependencies = {
   readonly readCatalogueSource?: () => ParticipantCatalogueSource | null
 }
 
-/** The groups and devices ticked in the pre-start picker. */
-export type ParticipantDraftSnapshot = {
-  readonly groupIds: readonly string[]
+/**
+ * What Start enrols: every ticked group with its radios, and every ticked
+ * radio, as shown at the click, on the connection it was read from [DON-402].
+ */
+type StartSnapshot = {
+  readonly groups: readonly {
+    readonly traccar_group_id: string
+    readonly name: string
+    readonly member_device_ids: readonly string[]
+  }[]
   readonly deviceIds: readonly string[]
-  /**
-   * Each ticked group's radios as shown when the snapshot was taken, the
-   * derived default included. Start enrols these, and refuses before the
-   * mission exists if the current list no longer matches them [DON-402].
-   */
-  readonly groupMembers?: Readonly<Record<string, readonly string[]>>
+  readonly connectionGeneration: number
 }
 
 /** How complete one observed Traccar group list was [DON-402]. */
@@ -161,22 +163,29 @@ export type ParticipantRuntimeController = {
    */
   readonly setDefaultGroup: (groupId: string | null, name?: string | null, options?: DefaultGroupOptions) => void
   /**
-   * Returns the operator's pre-start selection as it stands now. The Start
-   * handler captures it before creating the mission, because the mission
-   * change that follows may clear the live draft (DON-292).
+   * Called synchronously at the Start click. Validates the selection once
+   * and, if it can be enrolled, freezes it: every roster, group list,
+   * catalogue refresh, default change, disconnect and server switch is held
+   * until Start finishes, then applied through the normal path. The picker
+   * shows the frozen selection meanwhile. Returns why Start is refused, or
+   * null [DON-402].
    */
-  readonly takeDraftSnapshot: () => ParticipantDraftSnapshot
+  readonly beginStart: () => string | null
   /**
-   * Says why a captured Start draft cannot be enrolled (a ticked group the
-   * server no longer lists, or groups while the roster is incomplete), or
-   * null when it can. Start checks this before creating the mission, so a
-   * mission is never created whose enrolment is bound to fail [DON-402].
+   * Checked just before the mission is written: refuses Start if a server or
+   * account switch was requested during it, because the frozen radios belong
+   * to the old connection [DON-402].
    */
-  readonly checkDraftStartable: (draft: ParticipantDraftSnapshot) => string | null
+  readonly startRefusal: () => string | null
+  /** Ends a Start that will not enrol (refused, or the mission was not created). No-op otherwise. */
+  readonly cancelStart: () => void
+  /**
+   * Writes exactly the frozen Start selection to the mission and ends the
+   * freeze. Without a freeze it begins one first (and throws a refusal).
+   */
   readonly selectInitialParticipants: (
     missionId: string,
     selectedBy: string,
-    draft?: ParticipantDraftSnapshot,
   ) => Promise<readonly MissionParticipant[]>
   readonly addParticipant: (input: Omit<AddMissionParticipantInput, 'mission_id' | 'ref' | 'kind'> & (
     | { readonly kind: 'device'; readonly ref: string }
@@ -217,6 +226,15 @@ export async function startParticipantRuntime(
   // roster is accepted [DON-402].
   let acceptedRoster: AcceptedRoster | null = null
   let rosterAcceptSequence = 0
+  // The frozen Start: its snapshot, the changes held until it finishes, and
+  // whether a server or account switch was requested meanwhile [DON-402].
+  let startFreeze: {
+    readonly snapshot: StartSnapshot
+    readonly held: (() => unknown)[]
+    connectionChanged: boolean
+  } | null = null
+  // Changes whenever the connection the roster belongs to changes.
+  let connectionGeneration = 0
   let availableGroups: readonly NormalizedTraccarGroup[] = []
   let draftDeviceIds: readonly string[] = []
   let draftGroupIds: readonly string[] = []
@@ -399,6 +417,7 @@ export async function startParticipantRuntime(
       }
     },
     applyRoster: async (devices, observedAt = now().toISOString(), options = { complete: true }) => {
+      if (holdDuringStart(() => controller.applyRoster(devices, observedAt, options))) return
       const roster: RosterValue = {
         devices: [...devices],
         complete: options.complete,
@@ -434,13 +453,19 @@ export async function startParticipantRuntime(
       }
     },
     applyGroups: (groups, options) => {
+      if (holdDuringStart(() => controller.applyGroups(groups, options))) return
       replaceAvailableGroups(groups, options?.rejectedCount ?? 0, options?.readStartedAt, options?.devicesUnread === true)
       publishRuntime()
     },
     clearCatalogue: () => {
+      if (holdDuringStart(() => controller.clearCatalogue())) return
       invalidateCatalogueRefresh()
-      defaultShownAtDisconnect = defaultOffered() ||
-        (defaultGroupId !== null && draftGroupIds.includes(defaultGroupId))
+      connectionGeneration += 1
+      // A second clear in the same outage keeps what the first one saw [DON-402].
+      if (groupsObserved) {
+        defaultShownAtDisconnect = defaultOffered() ||
+          (defaultGroupId !== null && draftGroupIds.includes(defaultGroupId))
+      }
       availableGroups = []
       groupsRejectedCount = 0
       groupsObserved = false
@@ -457,7 +482,14 @@ export async function startParticipantRuntime(
       publishRuntime()
     },
     resetConnection: () => {
+      if (startFreeze !== null) {
+        // The frozen radios belong to the old connection: Start refuses.
+        startFreeze.connectionChanged = true
+        startFreeze.held.push(() => controller.resetConnection())
+        return
+      }
       invalidateCatalogueRefresh()
+      connectionGeneration += 1
       const droppedGroups = draftGroupIds
       const droppedDeviceCount = draftDeviceIds.length
       availableGroups = []
@@ -513,6 +545,7 @@ export async function startParticipantRuntime(
       publishRuntime()
     },
     refreshCatalogue: async (refreshOptions) => {
+      if (holdDuringStart(() => controller.refreshCatalogue(refreshOptions))) return
       const token = ++catalogueRefreshToken
       const operationMissionGeneration = missionGeneration
       const source = dependencies.readCatalogueSource?.() ?? null
@@ -530,6 +563,11 @@ export async function startParticipantRuntime(
         missionGeneration === operationMissionGeneration
       try {
         const catalogue = await source()
+        // An answer arriving during Start is read again once Start finishes.
+        if (holdDuringStart(() => controller.refreshCatalogue(refreshOptions))) {
+          catalogueRefreshing = false
+          return
+        }
         if (!isCurrent()) return
         if (catalogue === null || (dependencies.readCatalogueSource?.() ?? null) !== source) {
           catalogueRefreshing = false
@@ -571,6 +609,7 @@ export async function startParticipantRuntime(
       }
     },
     toggleDraftDevice: (deviceId) => {
+      if (startFreeze !== null) return
       const device = rosterDevices().find((candidate) => candidate.device_id === deviceId)
       if (
         device?.group_id !== null &&
@@ -583,6 +622,7 @@ export async function startParticipantRuntime(
       publishRuntime()
     },
     toggleDraftGroup: (groupId) => {
+      if (startFreeze !== null) return
       if (groupId === defaultGroupId) defaultGroupWentMissing = false
       markDraftTouched()
       toggleDraftGroupSelection(groupId)
@@ -590,6 +630,7 @@ export async function startParticipantRuntime(
       publishRuntime()
     },
     clearDraft: () => {
+      if (startFreeze !== null) return
       draftDeviceIds = []
       draftGroupIds = []
       draftNotice = null
@@ -597,6 +638,7 @@ export async function startParticipantRuntime(
       publishRuntime()
     },
     setDefaultGroup: (groupId, name, options) => {
+      if (holdDuringStart(() => controller.setDefaultGroup(groupId, name, options))) return
       // Neither a default from another connection nor any token login ticks.
       const otherConnection = groupId !== null &&
         (options?.chosenOnOtherConnection === true || options?.tokenLogin === true)
@@ -609,136 +651,48 @@ export async function startParticipantRuntime(
       defaultGroupName = groupId === null ? null : name ?? null
       publishRuntime()
     },
-    takeDraftSnapshot: () => {
-      const groupIds = [...effectiveDraftGroupIds()]
-      return {
-        groupIds,
-        deviceIds: [...draftDeviceIds],
-        groupMembers: Object.fromEntries(groupIds.map((groupId) => [groupId, currentGroupMembers(groupId)])),
+    beginStart: () => {
+      if (startFreeze !== null) return 'Start is already in progress.'
+      const refusal = startSelectionRefusal()
+      if (refusal !== null) return refusal
+      // Validated once, here, and frozen until Start finishes [DON-402].
+      startFreeze = {
+        snapshot: {
+          groups: effectiveDraftGroupIds().map((groupId) => ({
+            traccar_group_id: groupId,
+            name: groupLabel(groupId),
+            member_device_ids: currentGroupMembers(groupId),
+          })),
+          deviceIds: [...draftDeviceIds],
+          connectionGeneration,
+        },
+        held: [],
+        connectionChanged: false,
       }
-    },
-    checkDraftStartable: (draft) => {
-      if (draft.groupIds.length === 0) return null
-      if (!groupsObserved) {
-        return 'The Traccar group list is not loaded, so ticked groups cannot be added. Check the tracking connection, or untick the groups, then Start again.'
-      }
-      if (!canSelectGroups()) return groupSelectionBlockedMessage()
-      const missing = draft.groupIds.filter((groupId) =>
-        !availableGroups.some((group) => group.group_id === groupId))
-      if (missing.length > 0) {
-        return `${quotedGroupList(missing)} ${missing.length === 1 ? "isn't" : "aren't"} on the tracking server any more. Check who is ticked, then Start again.`
-      }
-      // What was shown at the click must still be what is enrolled [DON-402].
-      const changed = draft.groupIds.filter((groupId) => {
-        const seen = draft.groupMembers?.[groupId]
-        if (seen === undefined) return false
-        const now = currentGroupMembers(groupId)
-        return now.length !== seen.length || now.some((deviceId) => !seen.includes(deviceId))
-      })
-      if (changed.length === 0) return null
-      return `Who is in ${quotedGroupList(changed)} changed while Start was being pressed. Check who is ticked, then Start again.`
-    },
-    selectInitialParticipants: async (missionId, selectedBy, draft) => {
-      const selectedGroupIds = draft?.groupIds ?? effectiveDraftGroupIds()
-      const selectedDeviceIds = draft?.deviceIds ?? draftDeviceIds
-      if (selectedGroupIds.length > 0 && !canSelectGroups()) {
-        const selectionError = new Error(groupSelectionBlockedMessage())
-        rosterReadError = selectionError.message
-        error = selectionError.message
-        publishRuntime()
-        throw selectionError
-      }
-      const operationGeneration = ++selectionGeneration
-      if (activeMissionId !== missionId) {
-        invalidateCatalogueRefresh()
-        missionGeneration += 1
-        lastReconciledMissionGeneration = -1
-        pendingMembershipWrite = null
-        hydrationBlockedRosterObservations = []
-        membershipWriteError = null
-        participants = []
-        membershipEvents = []
-        backfillCheckpoints = []
-        membershipNotices = []
-        loading = true
-      }
-      saving = true
-      error = null
-      activeMissionId = missionId
       publishRuntime()
+      return null
+    },
+    startRefusal: () => startFreeze?.connectionChanged === true
+      ? 'The tracking server or account changed while Start was being pressed, so nobody was added and no mission was started. Check who is ticked, then Start again.'
+      : null,
+    cancelStart: () => {
+      if (startFreeze !== null) void endStart()
+    },
+    selectInitialParticipants: async (missionId, selectedBy) => {
+      if (startFreeze === null) {
+        const refusal = controller.beginStart()
+        if (refusal !== null) {
+          error = refusal
+          publishRuntime()
+          throw new Error(refusal)
+        }
+      }
+      const freeze = startFreeze
+      if (freeze === null) throw new Error('Start selection was not captured.')
       try {
-        // A group can vanish between the Start check and here. Enrol everyone
-        // still valid, skip only that group, record the skip in the audit and
-        // say so after Start; one missing group must not drop the rest [DON-402].
-        const enrolledGroups: { traccar_group_id: string, name: string, member_device_ids: string[] }[] = []
-        const skippedGroups: SkippedStartGroup[] = []
-        for (const groupId of selectedGroupIds) {
-          const group = availableGroups.find((candidate) => candidate.group_id === groupId)
-          if (group === undefined) {
-            // Without a list the app cannot say the group is gone [DON-402].
-            skippedGroups.push({
-              traccar_group_id: groupId,
-              name: groupLabel(groupId),
-              reason: groupsObserved ? 'not_on_tracking_server' : 'group_list_unavailable',
-            })
-            continue
-          }
-          // The radios shown when Start was pressed, when the snapshot has them [DON-402].
-          const memberDeviceIds = [...(draft?.groupMembers?.[groupId] ?? currentGroupMembers(groupId))]
-          // An empty membership is never accepted silently: it is skipped and
-          // said, so a group is not started with nobody known in it [DON-402].
-          if (memberDeviceIds.length === 0) {
-            skippedGroups.push({ traccar_group_id: groupId, name: group.name, reason: 'no_members_known' })
-            continue
-          }
-          enrolledGroups.push({ traccar_group_id: group.group_id, name: group.name, member_device_ids: memberDeviceIds })
-        }
-        const selected = await dependencies.participantStore.selectMissionParticipants({
-          mission_id: missionId,
-          groups: enrolledGroups,
-          devices: selectedDeviceIds.map((deviceId) => ({ traccar_device_id: deviceId })),
-          selected_by: selectedBy,
-          ...(skippedGroups.length === 0 ? {} : { skipped_groups: skippedGroups }),
-        })
-        if (skippedGroups.length > 0) {
-          // Shown at once; replaced by the saved audit's copy on the refresh below.
-          enrolmentGap = {
-            missionId,
-            gap: {
-              selection_event_id: null,
-              skipped_groups: skippedGroups,
-              enrolled_count: enrolledGroups.length + selectedDeviceIds.length,
-            },
-          }
-        }
-        if (enrolledGroups.length + selectedDeviceIds.length > 0 && selected.length === 0) {
-          throw new Error(
-            'The mission started, but no participants were recorded from the pre-start selection. '
-              + 'Add the groups and devices under Participants, choosing History from: Mission start.',
-          )
-        }
-        if (activeMissionId !== missionId || selectionGeneration !== operationGeneration) {
-          return selected
-        }
-        draftDeviceIds = []
-        draftGroupIds = []
-        draftNotice = null
-        draftTouched = false
-        defaultGroupWentMissing = false
-        await controller.refreshMission(missionId)
-        return selected
-      } catch (runtimeError) {
-        if (activeMissionId === missionId && selectionGeneration === operationGeneration) {
-          loading = false
-          error = toErrorMessage(runtimeError)
-          publishRuntime()
-        }
-        throw runtimeError
+        return await enrolStartSnapshot(missionId, selectedBy, freeze)
       } finally {
-        if (activeMissionId === missionId && selectionGeneration === operationGeneration) {
-          saving = false
-          publishRuntime()
-        }
+        await endStart()
       }
     },
     addParticipant: async (input) => mutate(async (missionId) => {
@@ -920,9 +874,13 @@ export async function startParticipantRuntime(
       groupsRejectedCount,
       groupsObserved,
       rosterComplete: rosterCompleteForGroups(),
-      draftDeviceIds,
-      // As shown and enrolled: the derived default tick included [DON-402].
-      draftGroupIds: effectiveDraftGroupIds(),
+      // As shown and enrolled: the derived default tick included, and during
+      // Start exactly the frozen selection Start will write [DON-402].
+      draftDeviceIds: startFreeze === null ? draftDeviceIds : startFreeze.snapshot.deviceIds,
+      draftGroupIds: startFreeze === null
+        ? effectiveDraftGroupIds()
+        : startFreeze.snapshot.groups.map((group) => group.traccar_group_id),
+      starting: startFreeze !== null,
       // A default from another connection is not this server's group [DON-402].
       defaultGroupId: defaultOnOtherConnection ? null : defaultGroupId,
       unlistedDraftDevices: draftDeviceIds
@@ -1353,6 +1311,125 @@ export async function startParticipantRuntime(
   /** The Start selection's groups as shown and enrolled: the derived default first. */
   function effectiveDraftGroupIds(): readonly string[] {
     return defaultOffered() && defaultGroupId !== null ? [defaultGroupId, ...draftGroupIds] : draftGroupIds
+  }
+
+
+  /** Writes a frozen Start snapshot to the new mission [DON-402]. */
+  async function enrolStartSnapshot(
+    missionId: string,
+    selectedBy: string,
+    freeze: NonNullable<typeof startFreeze>,
+  ): Promise<readonly MissionParticipant[]> {
+    const operationGeneration = ++selectionGeneration
+    if (activeMissionId !== missionId) {
+      invalidateCatalogueRefresh()
+      missionGeneration += 1
+      lastReconciledMissionGeneration = -1
+      pendingMembershipWrite = null
+      hydrationBlockedRosterObservations = []
+      membershipWriteError = null
+      participants = []
+      membershipEvents = []
+      backfillCheckpoints = []
+      membershipNotices = []
+      loading = true
+    }
+    saving = true
+    error = null
+    activeMissionId = missionId
+    publishRuntime()
+    try {
+      // The frozen radios belong to the connection they were read on: a
+      // switch requested during Start adds nobody, and says so [DON-402].
+      if (freeze.connectionChanged || freeze.snapshot.connectionGeneration !== connectionGeneration) {
+        throw new Error(
+          "The mission started, but nobody was added: the tracking server or account changed while Start was in progress. Add participants under Participants, choosing Change who's taking part and Mission start for their earlier positions.",
+        )
+      }
+      // Exactly what was shown at the click; nothing could change it since.
+      const { groups, deviceIds } = freeze.snapshot
+      const selected = await dependencies.participantStore.selectMissionParticipants({
+        mission_id: missionId,
+        groups: groups.map((group) => ({ ...group, member_device_ids: [...group.member_device_ids] })),
+        devices: deviceIds.map((deviceId) => ({ traccar_device_id: deviceId })),
+        selected_by: selectedBy,
+      })
+      if (groups.length + deviceIds.length > 0 && selected.length === 0) {
+        throw new Error(
+          'The mission started, but no participants were recorded from the pre-start selection. '
+            + 'Add the groups and devices under Participants, choosing History from: Mission start.',
+        )
+      }
+      if (activeMissionId !== missionId || selectionGeneration !== operationGeneration) {
+        return selected
+      }
+      draftDeviceIds = []
+      draftGroupIds = []
+      draftNotice = null
+      draftTouched = false
+      defaultGroupWentMissing = false
+      await controller.refreshMission(missionId)
+      return selected
+    } catch (runtimeError) {
+      if (activeMissionId === missionId && selectionGeneration === operationGeneration) {
+        loading = false
+        error = toErrorMessage(runtimeError)
+        publishRuntime()
+      }
+      throw runtimeError
+    } finally {
+      if (activeMissionId === missionId && selectionGeneration === operationGeneration) {
+        saving = false
+        publishRuntime()
+      }
+    }
+  }
+
+  /**
+   * Ends the Start freeze and applies, in order and through the normal path,
+   * every change held while it was on [DON-402].
+   */
+  async function endStart(): Promise<void> {
+    const freeze = startFreeze
+    if (freeze === null) return
+    startFreeze = null
+    publishRuntime()
+    for (const apply of freeze.held) {
+      try {
+        await apply()
+      } catch (heldError) {
+        error = toErrorMessage(heldError)
+        publishRuntime()
+      }
+    }
+  }
+
+  /** Holds a change while Start is frozen; true when held [DON-402]. */
+  function holdDuringStart(apply: () => unknown): boolean {
+    if (startFreeze === null) return false
+    startFreeze.held.push(apply)
+    return true
+  }
+
+  /** Why the current selection cannot be started, checked once at the click [DON-402]. */
+  function startSelectionRefusal(): string | null {
+    const groupIds = effectiveDraftGroupIds()
+    if (groupIds.length === 0) return null
+    if (!groupsObserved) {
+      return 'The Traccar group list is not loaded, so ticked groups cannot be added. Check the tracking connection, or untick the groups, then Start again.'
+    }
+    if (!canSelectGroups()) return groupSelectionBlockedMessage()
+    const missing = groupIds.filter((groupId) => !availableGroups.some((group) => group.group_id === groupId))
+    if (missing.length > 0) {
+      return `${quotedGroupList(missing)} ${missing.length === 1 ? "isn't" : "aren't"} on the tracking server any more. Check who is ticked, then Start again.`
+    }
+    // A group is never started with nobody known in it.
+    const empty = groupIds.filter((groupId) => currentGroupMembers(groupId).length === 0)
+    if (empty.length > 0) {
+      const one = empty.length === 1
+      return `${quotedGroupList(empty)} ${one ? 'has' : 'have'} no radios in the device list SAR Tracker last read, so ${one ? 'it' : 'they'} can't be added. Untick ${one ? 'it' : 'them'}, or tick people one by one.`
+    }
+    return null
   }
 
   /** A group's radios in the accepted roster. */

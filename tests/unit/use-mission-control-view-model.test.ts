@@ -275,13 +275,18 @@ describe('useMissionControlViewModel', () => {
     expect(getModel().pauseResumeLabel).toBe('Pause')
   })
 
-  it('commits the draft captured before mission creation [DON-271] [DON-292]', async () => {
+  it('freezes the selection at the click, before any await, and ends the freeze after Start [DON-271] [DON-292] [DON-402]', async () => {
     const controller = createController()
-    const draft = { groupIds: ['group-1'], deviceIds: ['device-2'] }
     const calls: string[] = []
-    const takeDraftSnapshot = vi.fn(() => {
-      calls.push('snapshot')
-      return draft
+    const beginStart = vi.fn(() => {
+      calls.push('freeze')
+      return null
+    })
+    const cancelStart = vi.fn(() => { calls.push('end') })
+    const hasMissionNameConflict = controller.hasMissionNameConflict
+    controller.hasMissionNameConflict = vi.fn(async (name: string) => {
+      calls.push('name check')
+      return hasMissionNameConflict(name)
     })
     const startMission = controller.startMission
     controller.startMission = vi.fn(async (input) => {
@@ -292,8 +297,9 @@ describe('useMissionControlViewModel', () => {
     useMissionStore.setState({ controller, phase: 'idle' })
     useParticipantStore.setState({
       controller: {
-        takeDraftSnapshot,
-        checkDraftStartable: () => null,
+        beginStart,
+        startRefusal: () => null,
+        cancelStart,
         selectInitialParticipants,
       } as never,
     })
@@ -302,18 +308,19 @@ describe('useMissionControlViewModel', () => {
 
     await act(async () => getModel().startMission())
 
-    expect(calls).toEqual(['snapshot', 'create'])
-    expect(selectInitialParticipants).toHaveBeenCalledWith('mission-1', 'Mission coordinator', draft)
+    expect(calls).toEqual(['freeze', 'name check', 'create', 'end'])
+    expect(selectInitialParticipants).toHaveBeenCalledWith('mission-1', 'Mission coordinator')
   })
 
-  it('refuses Start before creating a mission when the captured draft cannot be enrolled [DON-402]', async () => {
+  it('refuses Start at the click, before any await or mission, when the selection cannot be enrolled [DON-402]', async () => {
     const controller = createController()
     const selectInitialParticipants = vi.fn()
     useMissionStore.setState({ controller, phase: 'idle' })
     useParticipantStore.setState({
       controller: {
-        takeDraftSnapshot: () => ({ groupIds: ['group-gone'], deviceIds: [] }),
-        checkDraftStartable: () => "'Valley Team' isn't on the tracking server any more. Check who is ticked, then Start again.",
+        beginStart: () => "'Valley Team' isn't on the tracking server any more. Check who is ticked, then Start again.",
+        startRefusal: () => null,
+        cancelStart: vi.fn(),
         selectInitialParticipants,
       } as never,
     })
@@ -322,6 +329,7 @@ describe('useMissionControlViewModel', () => {
 
     await act(async () => getModel().startMission())
 
+    expect(controller.hasMissionNameConflict).not.toHaveBeenCalled()
     expect(controller.startMission).not.toHaveBeenCalled()
     expect(selectInitialParticipants).not.toHaveBeenCalled()
     expect(getModel().startError).toContain("'Valley Team' isn't on the tracking server any more")
@@ -351,7 +359,7 @@ describe('useMissionControlViewModel', () => {
     )
     useMissionStore.setState({ controller, phase: 'idle' })
     useParticipantStore.setState({
-      controller: { selectInitialParticipants, takeDraftSnapshot: () => ({ groupIds: [], deviceIds: [] }), checkDraftStartable: () => null } as never,
+      controller: { selectInitialParticipants, beginStart: () => null, startRefusal: () => null, cancelStart: () => undefined } as never,
     })
     const { getModel } = renderHook()
     act(() => {

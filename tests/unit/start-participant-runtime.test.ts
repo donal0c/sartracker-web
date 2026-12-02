@@ -812,10 +812,11 @@ describe('startParticipantRuntime [DON-271]', () => {
     await runtime.refreshMission('mission-earlier')
     runtime.toggleDraftGroup('group-1')
     runtime.toggleDraftDevice('device-2')
-    const draft = runtime.takeDraftSnapshot()
+    // The click freezes the selection; the mission change that follows clears the live draft.
+    expect(runtime.beginStart()).toBeNull()
 
     await runtime.refreshMission('mission-next')
-    await runtime.selectInitialParticipants('mission-next', 'Coordinator', draft)
+    await runtime.selectInitialParticipants('mission-next', 'Coordinator')
 
     expect(store.selectMissionParticipants).toHaveBeenCalledWith(expect.objectContaining({
       mission_id: 'mission-next',
@@ -833,7 +834,7 @@ describe('startParticipantRuntime [DON-271]', () => {
     await runtime.applyRoster([device('device-2', null)])
     runtime.toggleDraftDevice('device-2')
 
-    await expect(runtime.selectInitialParticipants('mission-1', 'Coordinator', runtime.takeDraftSnapshot()))
+    await expect(runtime.selectInitialParticipants('mission-1', 'Coordinator'))
       .rejects.toThrow(/no participants were recorded/i)
   })
 

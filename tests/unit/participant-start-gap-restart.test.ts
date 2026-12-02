@@ -21,7 +21,6 @@ type RealStore = Parameters<typeof startParticipantRuntime>[0]['participantStore
 }
 
 const HILL = { group_id: '101', name: 'Hill Team', parent_group_id: null }
-const VALLEY = { group_id: '102', name: 'Valley Team', parent_group_id: null }
 let directory: string | null = null
 const open: RealStore[] = []
 
@@ -33,14 +32,6 @@ afterEach(async () => {
   if (directory !== null) await rm(directory, { recursive: true, force: true })
   directory = null
 })
-
-/** An invented radio in the given group. */
-function radio(deviceId: string, groupId: string | null) {
-  return {
-    device_id: deviceId, name: `Radio ${deviceId}`, status: 'online' as const, last_seen: '2026-12-02T10:00:00.000Z',
-    unique_id: `radio-${deviceId}`, category: null, group_id: groupId,
-  }
-}
 
 /** Opens the real SQLite mission store in the test directory. */
 function openStore(): RealStore {
@@ -61,14 +52,18 @@ describe('a group skipped at Start stays visible across a restart until acknowle
     directory = await mkdtemp(path.join(tmpdir(), 'sartracker-start-gap-'))
     const first = openStore()
     const mission = await first.createMission({ name: 'Skipped Group Mission', start_time: '2026-12-02T09:00:00.000Z' })
+    // A selection saved with a skipped group, as earlier builds of this
+    // branch recorded it. Start now freezes its selection, so it no longer
+    // skips groups, but a saved skip must still be shown until acknowledged.
+    await first.selectMissionParticipants({
+      mission_id: mission.id,
+      groups: [],
+      devices: [{ traccar_device_id: '2' }],
+      selected_by: 'Mission coordinator',
+      skipped_groups: [{ traccar_group_id: HILL.group_id, name: 'Hill Team', reason: 'not_on_tracking_server' }],
+    })
     const before = await runtimeOn(first)
-    before.runtime.applyGroups([HILL, VALLEY])
-    await before.runtime.applyRoster([radio('1', HILL.group_id), radio('2', null)], '2026-12-02T09:00:00.000Z')
-    before.runtime.toggleDraftGroup(HILL.group_id)
-    before.runtime.toggleDraftDevice('2')
-    const snapshot = before.runtime.takeDraftSnapshot()
-    before.runtime.applyGroups([VALLEY])
-    await before.runtime.selectInitialParticipants(mission.id, 'Mission coordinator', snapshot)
+    await before.runtime.refreshMission(mission.id)
     expect(before.latest().enrolmentNotice).toContain("'Hill Team' was not added")
 
     // Restart: a new store and runtime on the same database.
