@@ -1,4 +1,4 @@
-import React, { act } from 'react'
+import React, { act, useEffect } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -82,18 +82,14 @@ async function startScreen() {
   })
 
   let model: MissionControlViewModel | null = null
-  /** Exposes the real Start handler. */
-  function Probe(): null {
-    model = useMissionControlViewModel()
-    return null
-  }
+  const onModel = (next: MissionControlViewModel): void => { model = next }
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
   act(() => {
     root?.render(React.createElement(React.Fragment, null,
       React.createElement(ParticipantControlsSection, { phase: 'idle' }),
-      React.createElement(Probe)))
+      React.createElement(ModelProbe, { onModel })))
   })
   act(() => model!.setMissionName('Start Click Mission'))
   const hillBox = () => [...host!.querySelectorAll<HTMLInputElement>('[data-testid="participant-group-picker"] input[type="checkbox"]')]
@@ -151,3 +147,10 @@ describe('Start enrols what was ticked when it was clicked [DON-402]', () => {
     expect(screen.model().startError).toBe("Who is in 'Hill Team' changed while Start was being pressed. Check who is ticked, then Start again.")
   })
 })
+
+/** Exposes the real Start handler's model after each render. */
+function ModelProbe({ onModel }: { readonly onModel: (model: MissionControlViewModel) => void }): null {
+  const model = useMissionControlViewModel()
+  useEffect(() => { onModel(model) })
+  return null
+}
