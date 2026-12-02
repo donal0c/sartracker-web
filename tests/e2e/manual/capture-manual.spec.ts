@@ -329,7 +329,7 @@ test.describe('manual screenshots: map, coordinates, markers and drawings', () =
     await page.keyboard.press('Escape')
 
     await page.getByTestId('drawing-toolbar-expand').click()
-    await shot(page, 'map-tools', await mapArea(page, 520, 640))
+    await shot(page, 'map-tools', await mapArea(page, 560, 640))
 
     // Search area: three clicks to draw, then the form.
     await armMapTool(page, 'search_area')
@@ -675,7 +675,7 @@ test.describe('manual screenshots: GPX, helicopters, measuring, grid references,
     })
     await page.getByTestId('marker-at-grid-panel').waitFor()
     await page.getByTestId('marker-at-grid-reference-input').fill('V 80962 80489')
-    await shot(page, 'marker-at-grid', await mapArea(page, 700, 660))
+    await shot(page, 'marker-at-grid', await mapArea(page, 800, 660))
     await foldMapTools(page)
     // The minimised Mission Control strip was retired (DON-341); the top bar names the mission.
   })
