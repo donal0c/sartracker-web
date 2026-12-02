@@ -9,7 +9,9 @@ export function useGroupListGap(): string | null {
   const devices = useParticipantStore((state) => state.availableDevices)
   const rejectedGroupCount = useParticipantStore((state) => state.groupsRejectedCount)
   const groupsObserved = useParticipantStore((state) => state.groupsObserved)
-  const devicesCurrent = useParticipantStore((state) => state.rosterComplete)
+  const rosterComplete = useParticipantStore((state) => state.rosterComplete)
+  const rosterLastKnown = useParticipantStore((state) => state.rosterLastKnown)
+  const devicesCurrent = rosterComplete && !rosterLastKnown
   return useMemo(
     () => describeGroupListGap({ groups, devices, rejectedGroupCount, groupsObserved, devicesCurrent }),
     [groups, devices, rejectedGroupCount, groupsObserved, devicesCurrent],

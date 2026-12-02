@@ -53,7 +53,7 @@ describe('describeGroupListGap [DON-402]', () => {
     const gap = describeGroupListGap({
       groups: [HILL], devices: [device('2', '9')], rejectedGroupCount: 0, groupsObserved: true, devicesCurrent: false,
     })
-    expect(gap).toMatch(/^From the last device list SAR Tracker could read \(it may be out of date or incomplete\), 1 device belongs/u)
+    expect(gap).toMatch(/^From the last known device list \(it may be out of date or incomplete\), 1 device belongs/u)
   })
 
   it('says nothing about device groups before any group list has been read [DON-402]', () => {

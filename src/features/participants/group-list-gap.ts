@@ -49,7 +49,7 @@ export function describeGroupListGap(input: GroupListGapInput): string | null {
   if (unlistedGroupIds.length > 0) {
     const source = input.devicesCurrent
       ? ''
-      : 'From the last device list SAR Tracker could read (it may be out of date or incomplete), '
+      : 'From the last known device list (it may be out of date or incomplete), '
     const verb = unlistedDeviceCount === 1 ? 'belongs' : 'belong'
     const ids = `(group ${unlistedGroupIds.length === 1 ? 'ID' : 'IDs'} ${unlistedGroupIds.join(', ')})`
     const where = unreadable

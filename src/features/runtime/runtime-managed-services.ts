@@ -136,13 +136,14 @@ type CreateManagedRuntimeServicesDependencies = {
     ) => () => void
     readonly applyParticipantRoster?: (
       devices: readonly import('../tracking/tracking-types').NormalizedTrackingDevice[],
-      options?: { readonly complete: boolean, readonly rosterObservationId?: string },
+      options?: { readonly complete: boolean, readonly rosterObservationId?: string, readonly lastKnown?: boolean },
     ) => void | Promise<void>
     readonly applyParticipantGroups?: (
       groups: readonly import('../tracking/tracking-types').NormalizedTraccarGroup[],
       options?: { readonly rejectedCount?: number },
     ) => void | Promise<void>
     readonly clearParticipantCatalogue?: () => void
+    readonly resetParticipantConnection?: () => void
     readonly applyParticipantRosterError?: (message: string | null) => void
     readonly registerParticipantCatalogueSource?: (
       source: import('../participants/participant-catalogue').ParticipantCatalogueSource,
@@ -220,13 +221,14 @@ type CreateManagedRuntimeServicesDependencies = {
   ) => () => void
   readonly applyParticipantRoster?: (
     devices: readonly import('../tracking/tracking-types').NormalizedTrackingDevice[],
-    options?: { readonly complete: boolean, readonly rosterObservationId?: string },
+    options?: { readonly complete: boolean, readonly rosterObservationId?: string, readonly lastKnown?: boolean },
   ) => void | Promise<void>
   readonly applyParticipantGroups?: (
     groups: readonly import('../tracking/tracking-types').NormalizedTraccarGroup[],
     options?: { readonly rejectedCount?: number },
   ) => void | Promise<void>
   readonly clearParticipantCatalogue?: () => void
+  readonly resetParticipantConnection?: () => void
   readonly applyParticipantRosterError?: (message: string | null) => void
   readonly registerParticipantCatalogueSource?: (
     source: import('../participants/participant-catalogue').ParticipantCatalogueSource,
@@ -328,6 +330,9 @@ export async function createManagedRuntimeServices(
       ...(dependencies.clearParticipantCatalogue === undefined
         ? {}
         : { clearParticipantCatalogue: dependencies.clearParticipantCatalogue }),
+      ...(dependencies.resetParticipantConnection === undefined
+        ? {}
+        : { resetParticipantConnection: dependencies.resetParticipantConnection }),
       ...(dependencies.applyParticipantRosterError === undefined
         ? {}
         : { applyParticipantRosterError: dependencies.applyParticipantRosterError }),

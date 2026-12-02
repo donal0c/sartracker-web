@@ -1,3 +1,4 @@
+import type { ParticipantCatalogue } from '../participants/participant-catalogue'
 import { createDeviceColor } from './tracking-color'
 import { createRuntimeCleanup } from '../runtime/runtime-cleanup'
 import { createCurrentTransportFreshness } from './current-transport-freshness'
@@ -417,14 +418,16 @@ export type StartTrackingRuntimeDependencies = {
   ) => () => void
   readonly applyParticipantRoster?: (
     devices: readonly TrackingSnapshot['devices'][number][],
-    options?: { readonly complete: boolean, readonly rosterObservationId?: string },
+    options?: { readonly complete: boolean, readonly rosterObservationId?: string, readonly lastKnown?: boolean },
   ) => void | Promise<void>
   readonly applyParticipantGroups?: (
     groups: readonly NormalizedTraccarGroup[],
     options?: { readonly rejectedCount?: number },
   ) => void | Promise<void>
-  /** Forgets the participant group list when tracking disconnects or changes server [DON-402]. */
+  /** Forgets the participant group list when tracking disconnects [DON-402]. */
   readonly clearParticipantCatalogue?: () => void
+  /** Resets the participant draft and catalogue for a different server or account [DON-402]. */
+  readonly resetParticipantConnection?: () => void
   readonly applyParticipantRosterError?: (message: string | null) => void
   /**
    * Registers the on-demand Traccar catalogue reader used when mission setup
@@ -723,9 +726,15 @@ export async function startTrackingRuntime(
   const initialClient = client
   let unregisterCatalogueSource: () => void = () => undefined
   // Every participant catalogue read (startup preload or on-demand refresh)
-  // takes the next number; a preload publishes only if no later read has
-  // started, so an older answer never overwrites a newer one [DON-402].
+  // takes the next number. A preload publishes only if no later read has
+  // been applied, so an older answer never overwrites a newer one, and a
+  // newer read that fails does not discard a usable older one [DON-402].
   let catalogueReadSequence = 0
+  let lastAppliedCatalogueRead = 0
+  // The server and account the participant draft was built against; a new
+  // one resets the draft, because provider IDs are not identities across
+  // servers or accounts [DON-402]. Kept in memory only.
+  let lastConnection: TrackingRuntimeConfig | null = dependencies.config
   /** Replaces the registered catalogue reader with one bound to the current client. */
   function registerCatalogueSourceForCurrentClient(): void {
     unregisterCatalogueSource()
@@ -738,9 +747,11 @@ export async function startTrackingRuntime(
       const isCurrent = (): boolean => acceptingRuntimeUpdates &&
         runtimeGeneration === activeTrackingRuntimeGeneration && client === sourceClient
       if (!isCurrent()) return null
-      catalogueReadSequence += 1
+      const readSequence = ++catalogueReadSequence
       const discovery = await fetchParticipantCatalogue(sourceClient)
-      return isCurrent() ? discovery : null
+      if (!isCurrent()) return null
+      lastAppliedCatalogueRead = Math.max(lastAppliedCatalogueRead, readSequence)
+      return discovery
     })
   }
   registerCatalogueSourceForCurrentClient()
@@ -750,8 +761,9 @@ export async function startTrackingRuntime(
       client,
       dependencies,
       logger,
-      () => acceptingRuntimeUpdates && readSequence === catalogueReadSequence &&
+      () => acceptingRuntimeUpdates && readSequence > lastAppliedCatalogueRead &&
         runtimeGeneration === activeTrackingRuntimeGeneration && client === initialClient,
+      () => { lastAppliedCatalogueRead = Math.max(lastAppliedCatalogueRead, readSequence) },
     )
   }
   const hooks: Parameters<TrackingRuntimePollerFactory>[1] = {
@@ -1510,11 +1522,10 @@ export async function startTrackingRuntime(
       ? { start: () => undefined, stop: async () => undefined }
       : createOwnedPoller(next, nextClient)
     const serverChanged = dependencies.config?.baseUrl !== next.config?.baseUrl
-    // Traccar lists groups per account, so a new account is a new list [DON-402].
-    const accountChanged = serverChanged ||
-      dependencies.config?.email !== next.config?.email ||
-      dependencies.config?.password !== next.config?.password ||
-      dependencies.config?.token !== next.config?.token
+    // Traccar lists groups and devices per account, so a different server or
+    // account than the draft was built against is a different list [DON-402].
+    const connectionReplaced = next.config !== null && lastConnection !== null &&
+      !isSameConnection(lastConnection, next.config)
     if (serverChanged) {
       // Provider-local device ids are not identities across different servers.
       operationalPositionRetention.reset()
@@ -1542,12 +1553,13 @@ export async function startTrackingRuntime(
     if (nextClient === null) {
       pollerGeneration++
     }
-    if ((accountChanged || nextClient === null) && runtimeGeneration === activeTrackingRuntimeGeneration) {
-      // A group list read over the old connection or account is not this
-      // account's list and must not stay on screen as current [DON-402].
-      catalogueReadSequence += 1
-      next.clearParticipantCatalogue?.()
+    if ((connectionReplaced || nextClient === null) && runtimeGeneration === activeTrackingRuntimeGeneration) {
+      // Answers already in flight belong to the old connection [DON-402].
+      lastAppliedCatalogueRead = ++catalogueReadSequence
+      if (connectionReplaced) next.resetParticipantConnection?.()
+      else next.clearParticipantCatalogue?.()
     }
+    if (next.config !== null) lastConnection = next.config
     poller = candidate
     registerCatalogueSourceForCurrentClient()
     for (const failed of retirementFailures.keys()) retirePoller(failed)
@@ -1565,8 +1577,9 @@ export async function startTrackingRuntime(
       if (nextClient !== null && next.missionModelEnabled === true) {
         const readSequence = ++catalogueReadSequence
         void preloadParticipantDiscovery(nextClient, next, logger, () =>
-          acceptingRuntimeUpdates && client === nextClient && readSequence === catalogueReadSequence &&
-          runtimeGeneration === activeTrackingRuntimeGeneration)
+          acceptingRuntimeUpdates && client === nextClient && readSequence > lastAppliedCatalogueRead &&
+          runtimeGeneration === activeTrackingRuntimeGeneration,
+        () => { lastAppliedCatalogueRead = Math.max(lastAppliedCatalogueRead, readSequence) })
       }
     } catch (error) {
       cacheReadActive = false
@@ -2678,11 +2691,15 @@ export async function startTrackingRuntime(
     try {
       // The fetch id lets the participant runtime tell a repeat delivery of
       // one roster from a second roster (DON-300 item 8, box run 5a).
+      // The poller says when it passed on its previous roster [DON-402].
+      const lastKnown = context?.participantRosterLastKnown === true ? { lastKnown: true } : {}
       const update = context?.participantRosterAuthoritative === false
-        ? dependencies.applyParticipantRoster?.(devices, { complete: false })
+        ? dependencies.applyParticipantRoster?.(devices, { complete: false, ...lastKnown })
         : context?.rosterObservationId === undefined
-          ? dependencies.applyParticipantRoster?.(devices)
-          : dependencies.applyParticipantRoster?.(devices, { complete: true, rosterObservationId: context.rosterObservationId })
+          ? context?.participantRosterLastKnown === true
+            ? dependencies.applyParticipantRoster?.(devices, { complete: true, lastKnown: true })
+            : dependencies.applyParticipantRoster?.(devices)
+          : dependencies.applyParticipantRoster?.(devices, { complete: true, rosterObservationId: context.rosterObservationId, ...lastKnown })
       void Promise.resolve(update).catch((error) => {
         logger.warn('Participant roster reconciliation failed.', error)
       })
@@ -2700,6 +2717,7 @@ async function preloadParticipantDiscovery(
   >,
   logger: TrackingRuntimeLogger,
   isCurrent: () => boolean,
+  markApplied?: () => void,
 ): Promise<void> {
   if (!isParticipantRosterClient(client)) {
     if (isCurrent()) {
@@ -2711,11 +2729,10 @@ async function preloadParticipantDiscovery(
   }
   try {
     await client.authenticate()
-    const [roster, groups] = await Promise.all([
-      client.getDevicesWithReport?.() ?? client.getDevices().then((accepted) => ({
-        accepted,
-        complete: true,
-      })),
+    // Devices and groups are read independently: either failing must not
+    // discard the other, or its rejected-row warning [DON-402].
+    const [roster, groups] = await Promise.allSettled([
+      readRoster(client),
       readGroupList(client),
       // Current fixes stay on the same bulk GET path. They are intentionally
       // not published to the operational map until participation is known, so
@@ -2725,20 +2742,37 @@ async function preloadParticipantDiscovery(
       }),
     ])
     if (!isCurrent()) return
+    markApplied?.()
     await Promise.all([
-      roster.complete
-        ? dependencies.applyParticipantRoster?.(roster.accepted)
-        : dependencies.applyParticipantRoster?.(roster.accepted, { complete: false }),
-      groups.rejectedCount > 0
-        ? dependencies.applyParticipantGroups?.(groups.accepted, { rejectedCount: groups.rejectedCount })
-        : dependencies.applyParticipantGroups?.(groups.accepted),
+      roster.status === 'rejected'
+        ? undefined
+        : roster.value.complete
+          ? dependencies.applyParticipantRoster?.(roster.value.accepted)
+          : dependencies.applyParticipantRoster?.(roster.value.accepted, { complete: false }),
+      groups.status === 'rejected'
+        ? undefined
+        : groups.value.rejectedCount > 0
+          ? dependencies.applyParticipantGroups?.(groups.value.accepted, { rejectedCount: groups.value.rejectedCount })
+          : dependencies.applyParticipantGroups?.(groups.value.accepted),
     ])
-    if (isCurrent()) dependencies.applyParticipantRosterError?.(null)
+    if (roster.status === 'rejected') {
+      logger.warn('Participant roster preload failed.', roster.reason)
+      dependencies.applyParticipantRosterError?.(
+        `Participant roster could not be loaded. Device-level fallback remains available after tracking reconnects: ${errorText(roster.reason)}`,
+      )
+    } else if (groups.status === 'rejected') {
+      logger.warn('Participant group preload failed.', groups.reason)
+      dependencies.applyParticipantRosterError?.(
+        `Traccar groups could not be loaded, so groups cannot be ticked yet. Individual devices remain available: ${errorText(groups.reason)}`,
+      )
+    } else {
+      dependencies.applyParticipantRosterError?.(null)
+    }
   } catch (error) {
     logger.warn('Participant roster preload failed.', error)
     if (isCurrent()) {
       dependencies.applyParticipantRosterError?.(
-        `Participant roster could not be loaded. Device-level fallback remains available after tracking reconnects: ${error instanceof Error ? error.message : String(error)}`,
+        `Participant roster could not be loaded. Device-level fallback remains available after tracking reconnects: ${errorText(error)}`,
       )
     }
   }
@@ -2748,29 +2782,49 @@ async function preloadParticipantDiscovery(
  * Reads the authorised groups and devices once, without publishing or
  * enrolling anything. Throws a volunteer-readable error when it cannot.
  */
-async function fetchParticipantCatalogue(client: unknown): Promise<{
-  readonly groups: readonly NormalizedTraccarGroup[]
-  readonly devices: readonly NormalizedTrackingDevice[]
-  readonly rosterComplete: boolean
-  readonly groupsRejectedCount: number
-}> {
+async function fetchParticipantCatalogue(client: unknown): Promise<ParticipantCatalogue> {
   if (!isParticipantRosterClient(client)) {
     throw new Error('The tracking client cannot read the Traccar groups.')
   }
   await client.authenticate()
-  const [roster, groups] = await Promise.all([
-    client.getDevicesWithReport?.() ?? client.getDevices().then((accepted) => ({
-      accepted,
-      complete: true,
-    })),
-    readGroupList(client),
-  ])
-  return {
-    groups: groups.accepted,
-    devices: roster.accepted,
-    rosterComplete: roster.complete,
-    groupsRejectedCount: groups.rejectedCount,
+  // A failed device read must not discard the group list and its warning;
+  // a failed group read fails the refresh, keeping the previous list [DON-402].
+  const [roster, groups] = await Promise.allSettled([readRoster(client), readGroupList(client)])
+  if (groups.status === 'rejected') throw groups.reason
+  if (roster.status === 'rejected') {
+    return {
+      groups: groups.value.accepted,
+      groupsRejectedCount: groups.value.rejectedCount,
+      devices: null,
+      rosterComplete: false,
+      deviceReadError: errorText(roster.reason),
+    }
   }
+  return {
+    groups: groups.value.accepted,
+    devices: roster.value.accepted,
+    rosterComplete: roster.value.complete,
+    groupsRejectedCount: groups.value.rejectedCount,
+  }
+}
+
+/** Reads the device roster with its completeness. */
+async function readRoster(client: ParticipantRosterClient): Promise<{
+  readonly accepted: readonly NormalizedTrackingDevice[]
+  readonly complete: boolean
+}> {
+  return client.getDevicesWithReport?.() ?? client.getDevices().then((accepted) => ({ accepted, complete: true }))
+}
+
+/** An error's message, for an operator-facing sentence. */
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+/** True when two tracking configurations name the same server and account [DON-402]. */
+function isSameConnection(previous: TrackingRuntimeConfig, next: TrackingRuntimeConfig): boolean {
+  return previous.baseUrl === next.baseUrl && previous.email === next.email &&
+    previous.password === next.password && previous.token === next.token
 }
 
 /** Reads the group list with its unreadable-row count when the client reports one [DON-402]. */

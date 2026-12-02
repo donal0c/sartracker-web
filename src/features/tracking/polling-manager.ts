@@ -202,6 +202,12 @@ export type TrackingSnapshotContext = {
    * second roster (DON-300 item 8, box run 5a).
    */
   readonly rosterObservationId?: string
+  /**
+   * True when the devices are the previous roster, reused because the latest
+   * roster answer was empty or failed; the participant list then says
+   * "last known" rather than presenting it as fresh [DON-402].
+   */
+  readonly participantRosterLastKnown?: boolean
 }
 
 export type BreadcrumbHistoryCheckpointSeed = {
@@ -406,6 +412,10 @@ export function createPollingManager(
   // complete. Only such a list is carried into the next mission; an
   // incomplete one was warned about in its own mission only [DON-338].
   let latestDevicesFromCompleteRoster = false
+  // True only while latestDevices is the list the latest roster answer
+  // returned, not the previous one reused after an empty, failed or
+  // still-pending answer [DON-402].
+  let latestDevicesFresh = false
   let latestCurrentPositions: readonly NormalizedTrackingPosition[] = []
   const pendingHistoryRenderPositions: NormalizedTrackingPosition[] = []
   const pendingHistoryMissionPersistencePositions: NormalizedTrackingPosition[] = []
@@ -1492,10 +1502,12 @@ export function createPollingManager(
   function rosterAuthorityContext(
     devices: readonly NormalizedTrackingDevice[],
     authoritative: boolean,
-  ): Pick<TrackingSnapshotContext, 'participantRosterAuthoritative' | 'rosterObservationId'> {
+  ): Pick<TrackingSnapshotContext, 'participantRosterAuthoritative' | 'rosterObservationId' | 'participantRosterLastKnown'> {
     const fetch = rosterFetchByDevices.get(devices)
-    if (!authoritative || fetch === undefined || !fetch.complete) return { participantRosterAuthoritative: false }
-    return { rosterObservationId: fetch.rosterObservationId }
+    const lastKnown = devices.length > 0 && (devices !== latestDevices || !latestDevicesFresh)
+      ? { participantRosterLastKnown: true } : {}
+    if (!authoritative || fetch === undefined || !fetch.complete) return { participantRosterAuthoritative: false, ...lastKnown }
+    return { rosterObservationId: fetch.rosterObservationId, ...lastKnown }
   }
 
   /**
@@ -1606,6 +1618,7 @@ export function createPollingManager(
     complete: boolean,
   ): void {
     const resolved = resolveCurrentPositionDevices(accepted, latestCurrentPositions, latestDevices)
+    latestDevicesFresh = resolved === accepted
     if (resolved === accepted) latestDevicesFromCompleteRoster = complete
     else if (resolved !== latestDevices) latestDevicesFromCompleteRoster = false
     latestDevices = resolved
@@ -1832,6 +1845,7 @@ export function createPollingManager(
       } else if (devices !== rosterBaseline) {
         latestDevicesFromCompleteRoster = false
       }
+      latestDevicesFresh = currentPositionResult.rosterFresh && devices === currentPositionResult.devices
       latestDevices = devices
       latestCurrentPositions = positions
       latestParticipantRosterAuthoritative = currentPositionResult.rosterComplete

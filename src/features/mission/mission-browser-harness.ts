@@ -187,6 +187,8 @@ export async function startMissionBrowserHarness(): Promise<void> {
         useParticipantStore.getState().controller?.applyGroups(groups, options),
       clearParticipantCatalogue: () =>
         useParticipantStore.getState().controller?.clearCatalogue(),
+      resetParticipantConnection: () =>
+        useParticipantStore.getState().controller?.resetConnection(),
       applyParticipantRosterError: (message) =>
         useParticipantStore.getState().controller?.reportRosterError(message),
       registerParticipantCatalogueSource,
