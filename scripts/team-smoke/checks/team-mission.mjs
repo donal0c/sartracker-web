@@ -28,7 +28,7 @@ import {
 import { openMissionReview, openParticipantPickers, openWorkspacePanel } from '../../workspace-panels.mjs'
 import { assessDiagnosticsReport, exportDiagnosticsReport, parseDiagnosticsReport } from '../lib/diagnostics-report.mjs'
 import { historyLoaded, historySettled, historyStillLoading, noEarlierHistoryAsked } from '../lib/history-status.mjs'
-import { compareMapToolsPlace, readMapToolsPlace } from '../lib/map-tools-place.mjs'
+import { clearMapForReading, compareMapToolsPlace, readMapToolsPlace } from '../lib/map-tools-place.mjs'
 import { expectProduct, keepFindings, NotTested } from '../lib/results.mjs'
 import { missionFixes, withStore } from '../lib/store.mjs'
 import { TEAM_DEVICES, TEAM_GROUPS, startTeamTraccar } from '../lib/team-traccar.mjs'
@@ -282,7 +282,9 @@ export default [
       let app = await launchApp(ctx, { profile, label: 'team-1-previous-mission' })
       await connectProvider(app.page, mock.url)
       await startMission(app.page, 'Yesterday Training', [])
-      // DON-381: where Map Tools sits before any warning is named on the map (nobody is tracked yet).
+      // DON-381: where Map Tools sits before any warning is named on the map (nobody is tracked yet),
+      // on the full map, as the day-two readings are.
+      await clearMapForReading(app.page)
       const toolsBeforeWarnings = await readMapToolsPlace(app.page)
       await placeMarker(app.page, { name: 'Training IPP', x: 500, y: 300 })
       await finishMission(app.page)
@@ -575,6 +577,8 @@ export default [
       // DON-381 (13.8): with the warnings named on the map, Map Tools is where
       // it was before any warning showed, apart from them, and every warning
       // is readable. No warnings, or a different map width, is NOT TESTED.
+      // Starting the outing left the Mission panel docked: close it so both readings use the full map.
+      await clearMapForReading(app.page)
       const placeChecks = []
       placeChecks.push(compareMapToolsPlace(toolsBeforeWarnings, await readMapToolsPlace(app.page), 'Map Tools closed'))
 
@@ -602,6 +606,9 @@ export default [
       await app.shot('measure-after-relaunch')
       await app.page.getByTestId('drawing-toolbar-collapse').click().catch(() => {})
       await delay(500)
+      // Dock the Mission panel again, as starting the outing left it, so the clue
+      // placed on day one at (360, 460) is at the same canvas point for the delete below.
+      await openMissionSection(app.page, 'outings')
 
       // Two-stage delete of the clue.
       const deletion = await deleteMarkerAt(app.page, { x: 360, y: 460 })

@@ -17,6 +17,29 @@ import { NotTested } from './results.mjs'
  */
 
 /**
+ * Closes the docked side panel (Mission, or any other with a Close button) so
+ * every Map Tools reading is taken on the full map: the baseline and the
+ * day-two readings must share one panel state and width to be compared.
+ * A panel that will not close leaves the widths different, which the
+ * comparison then reports as NOT TESTED.
+ * @param {import('playwright').Page} page
+ */
+export async function clearMapForReading(page) {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (await page.getByTestId('ws-side').getAttribute('data-empty').catch(() => null) === 'true') return
+    const missionClose = page.getByTestId('ws-mission-close')
+    if (await missionClose.isVisible().catch(() => false) && await missionClose.isEnabled().catch(() => false)) {
+      await missionClose.click()
+    } else {
+      const panelClose = page.getByTestId('ws-panel-close').first()
+      if (!(await panelClose.isVisible().catch(() => false))) return
+      await panelClose.click()
+    }
+    await page.waitForTimeout(500)
+  }
+}
+
+/**
  * Reads Map Tools' place against Maps and the warnings named on the map.
  * A Maps or Map Tools that cannot be read is missing evidence (NOT TESTED).
  * @param {import('playwright').Page} page
