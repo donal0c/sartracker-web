@@ -66,6 +66,12 @@ type StartParticipantRuntimeDependencies = {
 export type ParticipantDraftSnapshot = {
   readonly groupIds: readonly string[]
   readonly deviceIds: readonly string[]
+  /**
+   * Each ticked group's radios as shown when the snapshot was taken, the
+   * derived default included. Start enrols these, and refuses before the
+   * mission exists if the current list no longer matches them [DON-402].
+   */
+  readonly groupMembers?: Readonly<Record<string, readonly string[]>>
 }
 
 /** How complete one observed Traccar group list was [DON-402]. */
@@ -597,7 +603,14 @@ export async function startParticipantRuntime(
       defaultGroupName = groupId === null ? null : name ?? null
       publishRuntime()
     },
-    takeDraftSnapshot: () => ({ groupIds: [...effectiveDraftGroupIds()], deviceIds: [...draftDeviceIds] }),
+    takeDraftSnapshot: () => {
+      const groupIds = [...effectiveDraftGroupIds()]
+      return {
+        groupIds,
+        deviceIds: [...draftDeviceIds],
+        groupMembers: Object.fromEntries(groupIds.map((groupId) => [groupId, currentGroupMembers(groupId)])),
+      }
+    },
     checkDraftStartable: (draft) => {
       if (draft.groupIds.length === 0) return null
       if (!groupsObserved) {
@@ -606,8 +619,18 @@ export async function startParticipantRuntime(
       if (!canSelectGroups()) return groupSelectionBlockedMessage()
       const missing = draft.groupIds.filter((groupId) =>
         !availableGroups.some((group) => group.group_id === groupId))
-      if (missing.length === 0) return null
-      return `${quotedGroupList(missing)} ${missing.length === 1 ? "isn't" : "aren't"} on the tracking server any more. Check who is ticked, then Start again.`
+      if (missing.length > 0) {
+        return `${quotedGroupList(missing)} ${missing.length === 1 ? "isn't" : "aren't"} on the tracking server any more. Check who is ticked, then Start again.`
+      }
+      // What was shown at the click must still be what is enrolled [DON-402].
+      const changed = draft.groupIds.filter((groupId) => {
+        const seen = draft.groupMembers?.[groupId]
+        if (seen === undefined) return false
+        const now = currentGroupMembers(groupId)
+        return now.length !== seen.length || now.some((deviceId) => !seen.includes(deviceId))
+      })
+      if (changed.length === 0) return null
+      return `Who is in ${quotedGroupList(changed)} changed while Start was being pressed. Check who is ticked, then Start again.`
     },
     selectInitialParticipants: async (missionId, selectedBy, draft) => {
       const selectedGroupIds = draft?.groupIds ?? effectiveDraftGroupIds()
@@ -654,9 +677,8 @@ export async function startParticipantRuntime(
             })
             continue
           }
-          const memberDeviceIds = rosterDevices()
-            .filter((device) => device.group_id === groupId)
-            .map((device) => device.device_id)
+          // The radios shown when Start was pressed, when the snapshot has them [DON-402].
+          const memberDeviceIds = [...(draft?.groupMembers?.[groupId] ?? currentGroupMembers(groupId))]
           // An empty membership is never accepted silently: it is skipped and
           // said, so a group is not started with nobody known in it [DON-402].
           if (memberDeviceIds.length === 0) {
@@ -1325,6 +1347,11 @@ export async function startParticipantRuntime(
   /** The Start selection's groups as shown and enrolled: the derived default first. */
   function effectiveDraftGroupIds(): readonly string[] {
     return defaultOffered() && defaultGroupId !== null ? [defaultGroupId, ...draftGroupIds] : draftGroupIds
+  }
+
+  /** A group's radios in the accepted roster. */
+  function currentGroupMembers(groupId: string): readonly string[] {
+    return rosterDevices().filter((device) => device.group_id === groupId).map((device) => device.device_id)
   }
 
   /** The accepted roster's devices, or none before the first is accepted. */

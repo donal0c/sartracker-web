@@ -247,6 +247,12 @@ export function useMissionControlViewModel(): MissionControlViewModel {
 
     setStartError(null)
     setActionError(null)
+    // What the coordinator sees ticked at the click, captured before any
+    // await: Start enrols exactly this, or refuses before the mission exists
+    // (DON-292) [DON-402].
+    const participantDraft = isMissionModelEnabled()
+      ? participantController?.takeDraftSnapshot()
+      : undefined
 
     const normalizedName = missionName.trim()
     if (normalizedName === '') {
@@ -270,12 +276,8 @@ export function useMissionControlViewModel(): MissionControlViewModel {
     }
 
     try {
-      // Capture the pre-start selection before the mission exists: the mission
-      // change that follows refreshes the participant runtime (DON-292).
-      const participantDraft = isMissionModelEnabled()
-        ? participantController?.takeDraftSnapshot()
-        : undefined
-      // Refuse before the mission exists if this draft cannot be enrolled [DON-402].
+      // Refuse before the mission exists if the clicked selection can no
+      // longer be enrolled faithfully [DON-402].
       const draftProblem = participantDraft === undefined
         ? null
         : participantController?.checkDraftStartable(participantDraft) ?? null
