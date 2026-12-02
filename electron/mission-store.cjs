@@ -12556,9 +12556,90 @@ function upsertLayerCatalogMetadata(db, input) {
 
 const LAYER_CATALOG_NODE_KINDS = new Set(['group', 'layer', 'feature_item'])
 const MAX_LAYER_CATALOG_PATCHES = 5_000
+const MAX_LAYER_CATALOG_ALIAS_LENGTH = 500
+const LAYER_CATALOG_ROOT_NODE_ID = 'root:mission-catalog'
+const LAYER_CATALOG_GROUP_IDS = new Set(['group:tracking', 'group:helicopters', 'group:map-tools', 'group:gpx-tracks'])
+const MARKER_LAYER_BY_TYPE = {
+  ipp_lkp: 'layer:markers:ipp-lkp', clue: 'layer:markers:clues', hazard: 'layer:markers:hazards', casualty: 'layer:markers:casualties',
+}
+const DRAWING_LAYER_BY_TYPE = {
+  line: 'layer:drawings:line', search_area: 'layer:drawings:search-area', range_ring: 'layer:drawings:range-ring',
+  bearing_line: 'layer:drawings:bearing-line', search_sector: 'layer:drawings:search-sector', text_label: 'layer:drawings:text-label',
+}
+const HELICOPTER_LAYER_BY_SLOT = {
+  slot_1: 'layer:helicopters:slot-1', slot_2: 'layer:helicopters:slot-2', slot_3: 'layer:helicopters:slot-3', slot_4: 'layer:helicopters:slot-4',
+}
+const LAYER_CATALOG_STATIC_LAYER_PARENTS = new Map([
+  ['layer:tracking:devices', 'group:tracking'],
+  ['layer:tracking:breadcrumbs', 'group:tracking'],
+  ['layer:map-tools:measurements', 'group:map-tools'],
+  ...Object.values(MARKER_LAYER_BY_TYPE).map((id) => [id, 'group:map-tools']),
+  ...Object.values(DRAWING_LAYER_BY_TYPE).map((id) => [id, 'group:map-tools']),
+  ...Object.values(HELICOPTER_LAYER_BY_SLOT).map((id) => [id, 'group:helicopters']),
+])
+const LAYER_CATALOG_CHANGE_FIELDS = new Set(['missionId', 'patches'])
+const LAYER_CATALOG_PATCH_FIELDS = new Set(['nodeId', 'parentNodeId', 'nodeKind', 'defaults', 'isVisible', 'alias', 'displayOrder'])
+const LAYER_CATALOG_DEFAULT_FIELDS = new Set(['isVisible', 'alias', 'displayOrder'])
+
+function assertOnlyFields(value, allowed, label) {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new Error(`${label} must be an object.`)
+  for (const key of Object.keys(value)) {
+    if (!allowed.has(key)) throw new Error(`${label} has an unknown field: ${key}.`)
+  }
+}
+
+function assertLayerCatalogAlias(value, label) {
+  if (value === null) return
+  if (typeof value !== 'string') throw new Error(`${label} has an invalid alias: it must be text or empty.`)
+  if (value.length > MAX_LAYER_CATALOG_ALIAS_LENGTH) throw new Error(`${label} has an alias longer than ${MAX_LAYER_CATALOG_ALIAS_LENGTH} characters.`)
+}
+
+/**
+ * Where a node belongs in the layer catalog: its kind and allowed parents. A
+ * mission item must exist in this mission and sit under the layer for its
+ * type. Anything else is not a node the catalog can hold [DON-406].
+ */
+function expectedLayerCatalogPlace(db, missionId, nodeId) {
+  if (LAYER_CATALOG_GROUP_IDS.has(nodeId)) return { nodeKind: 'group', parents: [null, LAYER_CATALOG_ROOT_NODE_ID] }
+  const staticParent = LAYER_CATALOG_STATIC_LAYER_PARENTS.get(nodeId)
+  if (staticParent !== undefined) return { nodeKind: 'layer', parents: [staticParent] }
+  const [scope, kind, ...rest] = nodeId.split(':')
+  const id = rest.join(':')
+  const entity = (table, label, column = 'id') => {
+    const row = db.prepare(`SELECT * FROM ${table} WHERE ${column} = ? AND mission_id = ?`).get(id, missionId)
+    if (row === undefined) throw new Error(`Layer catalog node ${nodeId} refers to no ${label} ${id} in this mission.`)
+    return row
+  }
+  if (id !== '' && scope === 'layer' && kind === 'gpx') {
+    entity('gpx_track_imports', 'GPX track')
+    return { nodeKind: 'layer', parents: ['group:gpx-tracks'] }
+  }
+  if (id !== '' && scope === 'feature') {
+    switch (kind) {
+      case 'device': return { nodeKind: 'feature_item', parents: ['layer:tracking:devices'] }
+      case 'tracking-breadcrumb': return { nodeKind: 'feature_item', parents: ['layer:tracking:breadcrumbs'] }
+      case 'measurement': return { nodeKind: 'feature_item', parents: ['layer:map-tools:measurements'] }
+      case 'marker': return { nodeKind: 'feature_item', parents: [MARKER_LAYER_BY_TYPE[entity('markers', 'marker').type]] }
+      case 'drawing': return { nodeKind: 'feature_item', parents: [DRAWING_LAYER_BY_TYPE[entity('drawings', 'drawing').type]] }
+      case 'helicopter': return { nodeKind: 'feature_item', parents: [HELICOPTER_LAYER_BY_SLOT[entity('helicopters', 'helicopter').slot_key]] }
+      case 'gpx':
+        entity('gpx_track_imports', 'GPX track')
+        return { nodeKind: 'feature_item', parents: [`layer:gpx:${id}`] }
+      default: break
+    }
+  }
+  throw new Error(`${nodeId} is not a layer catalog node that can be saved.`)
+}
 
 /**
  * Applies several layer catalog changes as one SQLite transaction [DON-406].
+ *
+ * Input is checked strictly before anything is written: only known fields,
+ * values of the right type (nothing is converted), and every row must be a
+ * node the catalog can hold, in its proper place. A row for a drawing, marker,
+ * helicopter or GPX track must refer to one in this mission. A change never
+ * moves a row to another parent or kind.
+ *
  * Each patch changes only the fields it names (visibility, alias, order) on
  * the row as stored, so an alias save never overwrites a visibility change.
  * A row that does not exist yet starts from the patch's defaults (the value
@@ -12567,7 +12648,8 @@ const MAX_LAYER_CATALOG_PATCHES = 5_000
  * committed rows in patch order.
  */
 function patchLayerCatalogMetadata(db, input) {
-  const missionId = input?.missionId
+  assertOnlyFields(input, LAYER_CATALOG_CHANGE_FIELDS, 'Layer catalog change')
+  const missionId = input.missionId
   if (typeof missionId !== 'string' || missionId === '') throw new Error('Layer catalog change needs a mission id.')
   const patches = input.patches
   if (!Array.isArray(patches) || patches.length === 0) throw new Error('Layer catalog change has no rows to save.')
@@ -12584,25 +12666,39 @@ function patchLayerCatalogMetadata(db, input) {
     )
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(mission_id, node_id) DO UPDATE SET
-      parent_node_id = excluded.parent_node_id,
-      node_kind = excluded.node_kind,
       alias = excluded.alias,
       is_visible = excluded.is_visible,
       display_order = excluded.display_order,
       updated_at = excluded.updated_at`)
   const transaction = db.transaction(() => patches.map((patch, index) => {
     const label = `Layer catalog row ${index + 1}`
-    if (typeof patch?.nodeId !== 'string' || patch.nodeId === '') throw new Error(`${label} has no node id.`)
-    if (!LAYER_CATALOG_NODE_KINDS.has(patch.nodeKind)) throw new Error(`${label} (${patch.nodeId}) has an unknown node kind: ${String(patch.nodeKind)}.`)
-    if (patch.parentNodeId !== null && typeof patch.parentNodeId !== 'string') throw new Error(`${label} (${patch.nodeId}) has an invalid parent.`)
-    if (patch.isVisible !== undefined && typeof patch.isVisible !== 'boolean') throw new Error(`${label} (${patch.nodeId}) has an invalid visibility.`)
-    if (patch.alias !== undefined && patch.alias !== null && typeof patch.alias !== 'string') throw new Error(`${label} (${patch.nodeId}) has an invalid alias.`)
-    if (patch.displayOrder !== undefined && !Number.isInteger(patch.displayOrder)) throw new Error(`${label} (${patch.nodeId}) has an invalid order.`)
-    const defaults = patch.defaults ?? {}
+    assertOnlyFields(patch, LAYER_CATALOG_PATCH_FIELDS, label)
+    if (typeof patch.nodeId !== 'string' || patch.nodeId === '') throw new Error(`${label} has no node id.`)
+    const rowLabel = `${label} (${patch.nodeId})`
+    if (!LAYER_CATALOG_NODE_KINDS.has(patch.nodeKind)) throw new Error(`${rowLabel} has an unknown node kind: ${String(patch.nodeKind)}.`)
+    if (patch.parentNodeId !== null && typeof patch.parentNodeId !== 'string') throw new Error(`${rowLabel} has an invalid parent.`)
+    if (patch.isVisible !== undefined && typeof patch.isVisible !== 'boolean') throw new Error(`${rowLabel} has an invalid visibility: it must be true or false.`)
+    if (patch.alias !== undefined) assertLayerCatalogAlias(patch.alias, rowLabel)
+    if (patch.displayOrder !== undefined && !Number.isInteger(patch.displayOrder)) throw new Error(`${rowLabel} has an invalid order: it must be a whole number.`)
+    if (patch.isVisible === undefined && patch.alias === undefined && patch.displayOrder === undefined) {
+      throw new Error(`${rowLabel} has nothing to change.`)
+    }
+    assertOnlyFields(patch.defaults, LAYER_CATALOG_DEFAULT_FIELDS, `${rowLabel} defaults`)
+    const defaults = patch.defaults
+    if (typeof defaults.isVisible !== 'boolean') throw new Error(`${rowLabel} has an invalid default visibility: it must be true or false.`)
+    assertLayerCatalogAlias(defaults.alias, `${rowLabel} defaults`)
+    if (!Number.isInteger(defaults.displayOrder)) throw new Error(`${rowLabel} has an invalid default order: it must be a whole number.`)
+
+    const place = expectedLayerCatalogPlace(db, missionId, patch.nodeId)
+    if (patch.nodeKind !== place.nodeKind) throw new Error(`${rowLabel} is a ${place.nodeKind}; a change cannot make it a ${patch.nodeKind}.`)
+    if (!place.parents.includes(patch.parentNodeId)) {
+      throw new Error(`${rowLabel} belongs under ${place.parents.filter((parent) => parent !== null).join(' or ')}, not ${String(patch.parentNodeId)}.`)
+    }
+
     const stored = select.get(missionId, patch.nodeId)
-    const isVisible = patch.isVisible ?? (stored === undefined ? Boolean(defaults.isVisible ?? true) : Boolean(stored.is_visible))
-    const alias = patch.alias !== undefined ? patch.alias : (stored === undefined ? (defaults.alias ?? null) : stored.alias)
-    const displayOrder = patch.displayOrder ?? (stored === undefined ? (Number.isInteger(defaults.displayOrder) ? defaults.displayOrder : 0) : stored.display_order)
+    const isVisible = patch.isVisible ?? (stored === undefined ? defaults.isVisible : Boolean(stored.is_visible))
+    const alias = patch.alias !== undefined ? patch.alias : (stored === undefined ? defaults.alias : stored.alias)
+    const displayOrder = patch.displayOrder ?? (stored === undefined ? defaults.displayOrder : stored.display_order)
     write.run(
       missionId, patch.nodeId, patch.parentNodeId, patch.nodeKind, alias,
       stored === undefined ? 0 : stored.is_favorite, Number(isVisible), displayOrder,

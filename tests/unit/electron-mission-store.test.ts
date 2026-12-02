@@ -3609,10 +3609,19 @@ describe('electron mission store', () => {
     })
     const layerEvents = async (missionId: string) => (await store!.listMissionEvents(missionId))
       .filter((event) => event.event_type === 'layer_catalog_metadata_updated')
+    const missionWithAreas = async (name: string) => {
+      const mission = await store!.createMission({ name })
+      for (const id of ['a', 'b']) {
+        await store!.upsertDrawing({ id, mission_id: mission.id, type: 'search_area', name: `Sector ${id}`, display_order: 0, geometry_json: '{"type":"Polygon","coordinates":[]}' })
+      }
+      return mission
+    }
+    const rows = async (missionId: string) => (await store!.listLayerCatalogMetadata(missionId))
+      .map((row) => [row.nodeId, row.isVisible]).sort()
 
     it('saves the layer and every area together, with an audit event for each, and returns what was saved', async () => {
       store = await createStore()
-      const mission = await store.createMission({ name: 'Layer Batch Mission' })
+      const mission = await missionWithAreas('Layer Batch Mission')
 
       const saved = await store.patchLayerCatalogMetadata({
         missionId: mission.id,
@@ -3626,7 +3635,7 @@ describe('electron mission store', () => {
       expect(saved.map((row) => [row.nodeId, row.isVisible])).toEqual([
         ['feature:drawing:a', false], ['feature:drawing:b', true], ['layer:drawings:search-area', true],
       ])
-      expect((await store.listLayerCatalogMetadata(mission.id)).map((row) => [row.nodeId, row.isVisible]).sort()).toEqual([
+      expect(await rows(mission.id)).toEqual([
         ['feature:drawing:a', false], ['feature:drawing:b', true], ['layer:drawings:search-area', true],
       ])
       expect(await layerEvents(mission.id)).toHaveLength(3)
@@ -3634,7 +3643,7 @@ describe('electron mission store', () => {
 
     it('saves nothing, and records nothing, when any row in the change fails', async () => {
       store = await createStore()
-      const mission = await store.createMission({ name: 'Layer Batch Failure Mission' })
+      const mission = await missionWithAreas('Layer Batch Failure Mission')
       await store.patchLayerCatalogMetadata({ missionId: mission.id, patches: [
         patch('layer:drawings:search-area', 'group:map-tools', 'layer', true),
         patch('feature:drawing:a', 'layer:drawings:search-area', 'feature_item', true),
@@ -3644,27 +3653,26 @@ describe('electron mission store', () => {
       // The layer row is written first; the bad last row must undo it.
       await expect(store.patchLayerCatalogMetadata({ missionId: mission.id, patches: [
         patch('layer:drawings:search-area', 'group:map-tools', 'layer', false),
-        patch('feature:drawing:a', 'layer:drawings:search-area', 'not-a-kind', false),
+        patch('feature:drawing:b', 'layer:drawings:search-area', 'not-a-kind', false),
       ] })).rejects.toThrow(/node kind/i)
 
-      expect((await store.listLayerCatalogMetadata(mission.id)).map((row) => [row.nodeId, row.isVisible]).sort()).toEqual([
-        ['feature:drawing:a', true], ['layer:drawings:search-area', true],
-      ])
+      expect(await rows(mission.id)).toEqual([['feature:drawing:a', true], ['layer:drawings:search-area', true]])
       expect(await layerEvents(mission.id)).toHaveLength(eventsBefore)
     })
 
     it('an alias change keeps the saved visibility, and a visibility change keeps the saved alias', async () => {
       store = await createStore()
       const mission = await store.createMission({ name: 'Layer Alias Mission' })
-      const base = { nodeId: 'feature:marker:m1', parentNodeId: 'layer:markers:casualty', nodeKind: 'feature_item', defaults: { isVisible: true, alias: null, displayOrder: 4 } }
+      const marker = await store.upsertMarker({ mission_id: mission.id, ...SAMPLE_MARKER, type: 'casualty' })
+      const base = { nodeId: `feature:marker:${marker.id}`, parentNodeId: 'layer:markers:casualties', nodeKind: 'feature_item', defaults: { isVisible: true, alias: null, displayOrder: 4 } }
 
       await store.patchLayerCatalogMetadata({ missionId: mission.id, patches: [{ ...base, isVisible: false }] })
       // The alias is saved from a catalog that still thought the marker was shown.
-      await store.patchLayerCatalogMetadata({ missionId: mission.id, patches: [{ ...base, defaults: { ...base.defaults, isVisible: true }, alias: 'Walker' }] })
+      await store.patchLayerCatalogMetadata({ missionId: mission.id, patches: [{ ...base, alias: 'Walker' }] })
       await store.patchLayerCatalogMetadata({ missionId: mission.id, patches: [{ ...base, isVisible: true }] })
 
       expect(await store.listLayerCatalogMetadata(mission.id)).toMatchObject([
-        { nodeId: 'feature:marker:m1', isVisible: true, alias: 'Walker', displayOrder: 4 },
+        { nodeId: base.nodeId, isVisible: true, alias: 'Walker', displayOrder: 4 },
       ])
       await store.patchLayerCatalogMetadata({ missionId: mission.id, patches: [{ ...base, isVisible: false }] })
       expect(await store.listLayerCatalogMetadata(mission.id)).toMatchObject([{ isVisible: false, alias: 'Walker' }])
@@ -3677,6 +3685,66 @@ describe('electron mission store', () => {
       await expect(store.patchLayerCatalogMetadata({ missionId: mission.id, patches: [
         patch('layer:drawings:search-area', 'group:map-tools', 'layer', false),
       ] })).rejects.toThrow()
+    })
+  })
+
+  describe('the layer catalog change refuses anything malformed, and saves nothing [DON-406 r2]', () => {
+    const defaults = { isVisible: true, alias: null, displayOrder: 0 }
+    const searchAreas = { nodeId: 'layer:drawings:search-area', parentNodeId: 'group:map-tools', nodeKind: 'layer', defaults }
+
+    async function expectRefused(missionId: string, input: unknown, message: RegExp) {
+      const before = await store!.listLayerCatalogMetadata(missionId)
+      await expect(store!.patchLayerCatalogMetadata(input as never)).rejects.toThrow(message)
+      expect(await store!.listLayerCatalogMetadata(missionId)).toEqual(before)
+    }
+
+    it('refuses unknown fields on the change, a row, or its defaults', async () => {
+      store = await createStore()
+      const mission = await store.createMission({ name: 'Layer Unknown Fields Mission' })
+      await expectRefused(mission.id, { missionId: mission.id, patches: [{ ...searchAreas, isVisible: false }], extra: 1 }, /unknown field.*extra/i)
+      await expectRefused(mission.id, { missionId: mission.id, patches: [{ ...searchAreas, isVisible: false, isFavorite: true }] }, /unknown field.*isFavorite/i)
+      await expectRefused(mission.id, { missionId: mission.id, patches: [{ ...searchAreas, defaults: { ...defaults, colour: 'red' }, isVisible: false }] }, /unknown field.*colour/i)
+    })
+
+    it('refuses values of the wrong type instead of converting them', async () => {
+      store = await createStore()
+      const mission = await store.createMission({ name: 'Layer Types Mission' })
+      await expectRefused(mission.id, { missionId: mission.id, patches: [{ ...searchAreas, isVisible: 'false' }] }, /visibility/i)
+      await expectRefused(mission.id, { missionId: mission.id, patches: [{ ...searchAreas, alias: 5 }] }, /alias/i)
+      await expectRefused(mission.id, { missionId: mission.id, patches: [{ ...searchAreas, defaults: { ...defaults, isVisible: 'false' }, alias: 'x' }] }, /default visibility/i)
+      await expectRefused(mission.id, { missionId: mission.id, patches: [{ ...searchAreas, displayOrder: 1.5 }] }, /order/i)
+      await expectRefused(mission.id, { missionId: mission.id, patches: [{ ...searchAreas }] }, /nothing to change/i)
+    })
+
+    it('refuses to create a row for a drawing that does not exist, or under the wrong layer', async () => {
+      store = await createStore()
+      const mission = await store.createMission({ name: 'Layer Missing Drawing Mission' })
+      await store.upsertDrawing({ id: 'line-1', mission_id: mission.id, type: 'line', name: 'Line', display_order: 0, geometry_json: '{"type":"LineString","coordinates":[]}' })
+      await expectRefused(mission.id, { missionId: mission.id, patches: [
+        { nodeId: 'feature:drawing:ghost', parentNodeId: 'layer:drawings:search-area', nodeKind: 'feature_item', defaults, isVisible: false },
+      ] }, /no drawing ghost/i)
+      await expectRefused(mission.id, { missionId: mission.id, patches: [
+        { nodeId: 'feature:drawing:line-1', parentNodeId: 'layer:drawings:search-area', nodeKind: 'feature_item', defaults, isVisible: false },
+      ] }, /belongs under layer:drawings:line/i)
+      await expectRefused(mission.id, { missionId: mission.id, patches: [
+        { nodeId: 'layer:drawings:made-up', parentNodeId: 'group:map-tools', nodeKind: 'layer', defaults, isVisible: false },
+      ] }, /not a layer catalog node/i)
+      await expectRefused(mission.id, { missionId: mission.id, patches: [
+        { ...searchAreas, parentNodeId: 'group:tracking', isVisible: false },
+      ] }, /belongs under group:map-tools/i)
+    })
+
+    it('an alias or visibility change never moves an existing row to another parent or kind', async () => {
+      store = await createStore()
+      const mission = await store.createMission({ name: 'Layer Parent Mission' })
+      await store.patchLayerCatalogMetadata({ missionId: mission.id, patches: [{ ...searchAreas, isVisible: false }] })
+      await expectRefused(mission.id, { missionId: mission.id, patches: [
+        { ...searchAreas, parentNodeId: 'group:tracking', nodeKind: 'group', alias: 'Areas' },
+      ] }, /cannot make it a group|belongs under/i)
+      await store.patchLayerCatalogMetadata({ missionId: mission.id, patches: [{ ...searchAreas, alias: 'Areas' }] })
+      expect(await store.listLayerCatalogMetadata(mission.id)).toMatchObject([
+        { nodeId: searchAreas.nodeId, parentNodeId: 'group:map-tools', nodeKind: 'layer', alias: 'Areas', isVisible: false },
+      ])
     })
   })
 
