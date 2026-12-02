@@ -102,7 +102,9 @@ export function ParticipantControlsSection({ phase, lookbackRequested = false, v
   // Mission setup opening re-reads the Traccar groups, so a group created
   // since startup is selectable without restarting [DON-330].
   useEffect(() => {
-    if (phase === 'idle' && controller !== null) void controller.refreshCatalogue()
+    // The Start step: no mission is running, so the device list is refreshed
+    // for the next Start too, even while a finished mission is open [DON-402].
+    if (phase === 'idle' && controller !== null) void controller.refreshCatalogue({ startStep: true })
   }, [phase, controller])
 
   if (!isMissionModelEnabled()) return null

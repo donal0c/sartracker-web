@@ -618,6 +618,8 @@ describe('polling manager', () => {
       missionEvidenceId: null,
       // An authoritative roster names the fetch it came from [DON-300].
       rosterObservationId: 'roster-1',
+      // ...and when that read started, to order it against group reads [DON-402].
+      participantRosterReadStartedAt: expect.any(Number),
     })
 
     persistedBreadcrumbs.resolve(NORMALIZED_BREADCRUMBS)

@@ -912,7 +912,7 @@ function normalizeArray(value, label) {
 function normalizeSkippedGroups(value, enrolledGroups) {
   if (value === undefined) return []
   const skipped = normalizeArray(value, 'Skipped groups').map((group) => {
-    if (group?.reason !== 'not_on_tracking_server' && group?.reason !== 'group_list_unavailable') {
+    if (!['not_on_tracking_server', 'group_list_unavailable', 'no_members_known'].includes(group?.reason)) {
       throw new Error('Skipped group reason is invalid.')
     }
     return {

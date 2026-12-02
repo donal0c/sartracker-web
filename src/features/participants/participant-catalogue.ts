@@ -12,6 +12,8 @@ export type ParticipantCatalogue = {
   readonly rosterComplete: boolean
   /** Why the device read failed, when `devices` is null [DON-402]. */
   readonly deviceReadError?: string
+  /** When this read started (ms), to order it against other reads [DON-402]. */
+  readonly readStartedAt?: number
   /** Group rows the server sent that could not be read; absent means none [DON-402]. */
   readonly groupsRejectedCount?: number
 }

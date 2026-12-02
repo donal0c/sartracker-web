@@ -482,10 +482,10 @@ describe('startTrackingRuntime', () => {
     expect(client.authenticate).toHaveBeenCalledOnce()
     expect(client.getCurrentPositions).toHaveBeenCalledOnce()
     await vi.waitFor(() => {
-      expect(applyParticipantRoster).toHaveBeenCalledWith(SNAPSHOT.devices)
+      expect(applyParticipantRoster).toHaveBeenCalledWith(SNAPSHOT.devices, { complete: true, readStartedAt: expect.any(Number) })
       expect(applyParticipantGroups).toHaveBeenCalledWith([
         { group_id: '101', name: 'Hill Team', parent_group_id: null },
-      ])
+      ], { readStartedAt: expect.any(Number) })
     })
 
     await pollerHooks?.onSnapshot(
@@ -523,7 +523,7 @@ describe('startTrackingRuntime', () => {
     })
 
     await vi.waitFor(() => {
-      expect(applyParticipantGroups).toHaveBeenCalledWith(groups, { rejectedCount: 1 })
+      expect(applyParticipantGroups).toHaveBeenCalledWith(groups, { rejectedCount: 1, readStartedAt: expect.any(Number) })
     })
   })
 
@@ -548,7 +548,7 @@ describe('startTrackingRuntime', () => {
       applyParticipantRoster: vi.fn(),
       applyParticipantGroups,
     })
-    await vi.waitFor(() => expect(applyParticipantGroups).toHaveBeenCalledWith(groups))
+    await vi.waitFor(() => expect(applyParticipantGroups).toHaveBeenCalledWith(groups, { readStartedAt: expect.any(Number) }))
   })
 
   it('does not let an older preload answer overwrite a newer group refresh [DON-402]', async () => {
@@ -684,7 +684,7 @@ describe('startTrackingRuntime', () => {
 
     await expect((registered as unknown as CatalogueSource)()).rejects.toThrow(/503/u)
     heldPreload.resolve(partial)
-    await vi.waitFor(() => expect(applyParticipantGroups).toHaveBeenCalledWith(partial.accepted, { rejectedCount: 1 }))
+    await vi.waitFor(() => expect(applyParticipantGroups).toHaveBeenCalledWith(partial.accepted, { rejectedCount: 1, readStartedAt: expect.any(Number) }))
   })
 
   it('applies groups and reports the roster error when the device read fails, in preload and refresh [DON-402]', async () => {
@@ -725,7 +725,7 @@ describe('startTrackingRuntime', () => {
     } as Parameters<typeof startTrackingRuntime>[0])
 
     await vi.waitFor(() => {
-      expect(applyParticipantGroups).toHaveBeenCalledWith(groups.accepted, { rejectedCount: 1, devicesUnread: true })
+      expect(applyParticipantGroups).toHaveBeenCalledWith(groups.accepted, { rejectedCount: 1, devicesUnread: true, readStartedAt: expect.any(Number) })
       expect(applyParticipantRosterError).toHaveBeenCalledWith(expect.stringMatching(/HTTP 500 from \/api\/devices/u))
     })
     expect(applyParticipantRoster).not.toHaveBeenCalled()
@@ -736,6 +736,7 @@ describe('startTrackingRuntime', () => {
       devices: null,
       rosterComplete: false,
       deviceReadError: 'HTTP 500 from /api/devices',
+      readStartedAt: expect.any(Number),
     })
   })
 
@@ -774,10 +775,14 @@ describe('startTrackingRuntime', () => {
     } as Parameters<typeof startTrackingRuntime>[0])
     await vi.waitFor(() => expect(client.getDevices).toHaveBeenCalledTimes(1))
 
-    await expect((registered as unknown as CatalogueSource)()).resolves.toMatchObject({ devices: null })
+    const refreshed = await (registered as unknown as CatalogueSource)() as { devices: unknown, readStartedAt: number }
+    expect(refreshed).toMatchObject({ devices: null })
     preloadDevices.resolve(SNAPSHOT.devices)
 
-    await vi.waitFor(() => expect(applyParticipantRoster).toHaveBeenCalledWith(SNAPSHOT.devices))
+    await vi.waitFor(() => expect(applyParticipantRoster).toHaveBeenCalledWith(SNAPSHOT.devices, { complete: true, readStartedAt: expect.any(Number) }))
+    // The late devices keep their own, older read time, so they cannot make
+    // a group listed by the newer refresh startable [DON-402].
+    expect(applyParticipantRoster.mock.calls[0]?.[1].readStartedAt).toBeLessThanOrEqual(refreshed.readStartedAt)
     // The newer refresh already supplied the groups.
     expect(applyParticipantGroups).not.toHaveBeenCalled()
   })
@@ -805,6 +810,13 @@ describe('startTrackingRuntime', () => {
     )
     expect(applyParticipantRoster).toHaveBeenCalledWith(SNAPSHOT.devices, {
       complete: true, rosterObservationId: 'roster-1', lastKnown: true,
+    })
+    await pollerHooks?.onSnapshot(
+      { ...SNAPSHOT, rawBreadcrumbsForPersistence: [] } as TrackingSnapshot,
+      { historyResetKey: null, rosterObservationId: 'roster-2', participantRosterReadStartedAt: 1234 },
+    )
+    expect(applyParticipantRoster).toHaveBeenLastCalledWith(SNAPSHOT.devices, {
+      complete: true, rosterObservationId: 'roster-2', readStartedAt: 1234,
     })
   })
 

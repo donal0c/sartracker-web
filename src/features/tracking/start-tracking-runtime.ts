@@ -418,11 +418,11 @@ export type StartTrackingRuntimeDependencies = {
   ) => () => void
   readonly applyParticipantRoster?: (
     devices: readonly TrackingSnapshot['devices'][number][],
-    options?: { readonly complete: boolean, readonly rosterObservationId?: string, readonly lastKnown?: boolean },
+    options?: { readonly complete: boolean, readonly rosterObservationId?: string, readonly lastKnown?: boolean, readonly readStartedAt?: number },
   ) => void | Promise<void>
   readonly applyParticipantGroups?: (
     groups: readonly NormalizedTraccarGroup[],
-    options?: { readonly rejectedCount?: number, readonly devicesUnread?: boolean },
+    options?: { readonly rejectedCount?: number, readonly devicesUnread?: boolean, readonly readStartedAt?: number },
   ) => void | Promise<void>
   /** Forgets the participant group list when tracking disconnects [DON-402]. */
   readonly clearParticipantCatalogue?: () => void
@@ -2707,12 +2707,16 @@ export async function startTrackingRuntime(
       // The fetch id lets the participant runtime tell a repeat delivery of
       // one roster from a second roster (DON-300 item 8, box run 5a).
       // The poller says when it passed on its previous roster [DON-402].
-      const lastKnown = context?.participantRosterLastKnown === true ? { lastKnown: true } : {}
+      const lastKnown = {
+        ...(context?.participantRosterLastKnown === true ? { lastKnown: true } : {}),
+        // When the read started, to order it against group reads [DON-402].
+        ...(context?.participantRosterReadStartedAt === undefined ? {} : { readStartedAt: context.participantRosterReadStartedAt }),
+      }
       const update = context?.participantRosterAuthoritative === false
         ? dependencies.applyParticipantRoster?.(devices, { complete: false, ...lastKnown })
         : context?.rosterObservationId === undefined
-          ? context?.participantRosterLastKnown === true
-            ? dependencies.applyParticipantRoster?.(devices, { complete: true, lastKnown: true })
+          ? Object.keys(lastKnown).length > 0
+            ? dependencies.applyParticipantRoster?.(devices, { complete: true, ...lastKnown })
             : dependencies.applyParticipantRoster?.(devices)
           : dependencies.applyParticipantRoster?.(devices, { complete: true, rosterObservationId: context.rosterObservationId, ...lastKnown })
       void Promise.resolve(update).catch((error) => {
@@ -2743,6 +2747,8 @@ async function preloadParticipantDiscovery(
     return
   }
   try {
+    // One start time for both reads, so their answers order against later reads [DON-402].
+    const readStartedAt = Date.now()
     await client.authenticate()
     // Devices and groups are read independently: either failing must not
     // discard the other, or its rejected-row warning [DON-402].
@@ -2767,13 +2773,12 @@ async function preloadParticipantDiscovery(
       ...(groups.value.rejectedCount > 0 ? { rejectedCount: groups.value.rejectedCount } : {}),
       // Groups without their devices: no group's members are known [DON-402].
       ...(roster.status === 'rejected' ? { devicesUnread: true } : {}),
+      readStartedAt,
     } : {}
     await Promise.all([
       !applyRoster || roster.status !== 'fulfilled'
         ? undefined
-        : roster.value.complete
-          ? dependencies.applyParticipantRoster?.(roster.value.accepted)
-          : dependencies.applyParticipantRoster?.(roster.value.accepted, { complete: false }),
+        : dependencies.applyParticipantRoster?.(roster.value.accepted, { complete: roster.value.complete, readStartedAt }),
       !applyGroups || groups.status !== 'fulfilled'
         ? undefined
         : Object.keys(groupOptions).length > 0
@@ -2811,6 +2816,7 @@ async function fetchParticipantCatalogue(client: unknown): Promise<ParticipantCa
   if (!isParticipantRosterClient(client)) {
     throw new Error('The tracking client cannot read the Traccar groups.')
   }
+  const readStartedAt = Date.now()
   await client.authenticate()
   // A failed device read must not discard the group list and its warning;
   // a failed group read fails the refresh, keeping the previous list [DON-402].
@@ -2823,6 +2829,7 @@ async function fetchParticipantCatalogue(client: unknown): Promise<ParticipantCa
       devices: null,
       rosterComplete: false,
       deviceReadError: errorText(roster.reason),
+      readStartedAt,
     }
   }
   return {
@@ -2830,6 +2837,7 @@ async function fetchParticipantCatalogue(client: unknown): Promise<ParticipantCa
     devices: roster.value.accepted,
     rosterComplete: roster.value.complete,
     groupsRejectedCount: groups.value.rejectedCount,
+    readStartedAt,
   }
 }
 

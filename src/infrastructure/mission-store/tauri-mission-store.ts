@@ -957,7 +957,7 @@ export type SelectMissionParticipantsInput = {
 export type SkippedStartGroup = {
   readonly traccar_group_id: string
   readonly name: string
-  readonly reason: 'not_on_tracking_server' | 'group_list_unavailable'
+  readonly reason: 'not_on_tracking_server' | 'group_list_unavailable' | 'no_members_known'
 }
 
 /** Groups not added at Start, as saved in the selection audit [DON-402]. */

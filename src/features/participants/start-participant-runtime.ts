@@ -1,4 +1,4 @@
-import { describeStartEnrolmentGap, type StartEnrolmentGap } from './start-enrolment-gap'
+import { describeStartEnrolmentGap, type SkippedStartGroup, type StartEnrolmentGap } from './start-enrolment-gap'
 import type { LegacyRosterAttestationInput } from '../../../shared/legacy-roster-attestation.mjs'
 import type {
   AddMissionParticipantInput,
@@ -77,6 +77,18 @@ export type GroupListObservationOptions = {
    * roster arrives [DON-402].
    */
   readonly devicesUnread?: boolean
+  /** When the read that listed these groups started (ms); used to order it against device reads [DON-402]. */
+  readonly readStartedAt?: number
+}
+
+/** Where a catalogue refresh was asked for [DON-402]. */
+export type CatalogueRefreshOptions = {
+  /**
+   * True from the Start step, where no mission is running. The device list
+   * is then refreshed for the next Start even while a finished mission is
+   * open, without touching that mission's membership.
+   */
+  readonly startStep?: boolean
 }
 
 /** How the saved team default relates to the tracking connection [DON-402]. */
@@ -127,7 +139,7 @@ export type ParticipantRuntimeController = {
    * participants or their windows. Failure and staleness are published as
    * `catalogueError`; a stale answer is discarded.
    */
-  readonly refreshCatalogue: () => Promise<void>
+  readonly refreshCatalogue: (options?: CatalogueRefreshOptions) => Promise<void>
   readonly toggleDraftDevice: (deviceId: string) => void
   readonly toggleDraftGroup: (groupId: string) => void
   readonly clearDraft: () => void
@@ -216,6 +228,16 @@ export async function startParticipantRuntime(
   // when the same server answers, if the draft is not changed [DON-402].
   let defaultAwaitingServer = false
   const knownDeviceNames = new Map<string, string>()
+  // When the reads behind the current group list and device list started.
+  // Groups can be ticked only when the device list is no older than the
+  // group list, so a stale device answer can never make a newly listed group
+  // startable with no known members. Null means the source gave no time [DON-402].
+  let groupsReadStartedAt: number | null = null
+  let rosterReadStartedAt: number | null = null
+  // Start gaps already acknowledged, so a read that began before Got it
+  // cannot bring the notice back; and the failure message to clear on retry.
+  const acknowledgedGapIds = new Set<string>()
+  let acknowledgementError: string | null = null
   // Who could not be added at Start, for that mission, until dismissed [DON-402].
   let enrolmentGap: { readonly missionId: string, readonly gap: StartEnrolmentGap } | null = null
   let rosterLastKnown = false
@@ -310,7 +332,12 @@ export async function startParticipantRuntime(
         participants = nextParticipants
         membershipEvents = nextEvents
         backfillCheckpoints = nextCheckpoints
-        if (nextGap !== undefined) enrolmentGap = nextGap === null ? null : { missionId, gap: nextGap }
+        if (nextGap !== undefined) {
+          enrolmentGap = nextGap === null ||
+            (nextGap.selection_event_id !== null && acknowledgedGapIds.has(nextGap.selection_event_id))
+            ? null
+            : { missionId, gap: nextGap }
+        }
       } catch (runtimeError) {
         if (token === refreshToken && activeMissionId === missionId) {
           participants = []
@@ -351,6 +378,11 @@ export async function startParticipantRuntime(
       }
     },
     applyRoster: async (devices, observedAt = now().toISOString(), options = { complete: true }) => {
+      if (options.complete) {
+        const couldSelect = canSelectGroups()
+        rosterReadStartedAt = options.readStartedAt ?? null
+        if (couldSelect !== canSelectGroups()) publishRuntime()
+      }
       const lastKnown = options.lastKnown === true
       if (lastKnown !== rosterLastKnown) {
         rosterLastKnown = lastKnown
@@ -385,7 +417,7 @@ export async function startParticipantRuntime(
     },
     applyGroups: (groups, options) => {
       if (options?.devicesUnread === true) markDevicesUnread()
-      replaceAvailableGroups(groups, options?.rejectedCount ?? 0)
+      replaceAvailableGroups(groups, options?.rejectedCount ?? 0, options?.readStartedAt)
       publishRuntime()
     },
     clearCatalogue: () => {
@@ -453,11 +485,16 @@ export async function startParticipantRuntime(
             acknowledged_by: 'Mission coordinator',
           })
         } catch (acknowledgeError) {
-          error = `The notice about who was not added could not be marked as seen, so it stays. Try again. (${toErrorMessage(acknowledgeError)})`
+          acknowledgementError = `The notice about who was not added could not be marked as seen, so it stays. Try again. (${toErrorMessage(acknowledgeError)})`
+          error = acknowledgementError
           publishRuntime()
           return
         }
+        // A read that began before this cannot bring the notice back [DON-402].
+        acknowledgedGapIds.add(current.gap.selection_event_id)
       }
+      if (acknowledgementError !== null && error === acknowledgementError) error = null
+      acknowledgementError = null
       if (enrolmentGap === current) enrolmentGap = null
       publishRuntime()
     },
@@ -465,7 +502,7 @@ export async function startParticipantRuntime(
       rosterReadError = message
       publishRuntime()
     },
-    refreshCatalogue: async () => {
+    refreshCatalogue: async (refreshOptions) => {
       const token = ++catalogueRefreshToken
       const operationMissionGeneration = missionGeneration
       const source = dependencies.readCatalogueSource?.() ?? null
@@ -491,14 +528,21 @@ export async function startParticipantRuntime(
           return
         }
         if (catalogue.devices === null) markDevicesUnread()
-        replaceAvailableGroups(catalogue.groups, catalogue.groupsRejectedCount ?? 0)
+        replaceAvailableGroups(catalogue.groups, catalogue.groupsRejectedCount ?? 0, catalogue.readStartedAt)
         // Before a mission exists the roster is only a catalogue, so it can be
         // refreshed with the groups. In a running mission the poll owns the
         // roster and its durable membership reconciliation; a group-list
         // refresh must not reconcile or enrol anyone on its own.
+        const stamp = catalogue.readStartedAt === undefined ? {} : { readStartedAt: catalogue.readStartedAt }
         if (activeMissionId === null && catalogue.devices !== null) {
-          await controller.applyRoster(catalogue.devices, undefined, { complete: catalogue.rosterComplete })
+          await controller.applyRoster(catalogue.devices, undefined, { complete: catalogue.rosterComplete, ...stamp })
           if (!isCurrent()) return
+        } else if (refreshOptions?.startStep === true && catalogue.devices !== null) {
+          // No mission is running (a finished one may be open for review): the
+          // list is only for the next Start, so it is refreshed without any
+          // membership reconciliation of the open mission [DON-402].
+          if (catalogue.rosterComplete) rosterReadStartedAt = catalogue.readStartedAt ?? null
+          updateAvailableRoster(catalogue.devices, catalogue.rosterComplete)
         }
         catalogueRefreshing = false
         // Groups were refreshed even when the device read failed [DON-402].
@@ -564,7 +608,7 @@ export async function startParticipantRuntime(
       if (!groupsObserved) {
         return 'The Traccar group list is not loaded, so ticked groups cannot be added. Check the tracking connection, or untick the groups, then Start again.'
       }
-      if (!canSelectGroups()) return incompleteRosterSelectionError().message
+      if (!canSelectGroups()) return groupSelectionBlockedMessage()
       const missing = draft.groupIds.filter((groupId) =>
         !availableGroups.some((group) => group.group_id === groupId))
       if (missing.length === 0) return null
@@ -574,7 +618,7 @@ export async function startParticipantRuntime(
       const selectedGroupIds = draft?.groupIds ?? draftGroupIds
       const selectedDeviceIds = draft?.deviceIds ?? draftDeviceIds
       if (selectedGroupIds.length > 0 && !canSelectGroups()) {
-        const selectionError = incompleteRosterSelectionError()
+        const selectionError = new Error(groupSelectionBlockedMessage())
         rosterReadError = selectionError.message
         error = selectionError.message
         publishRuntime()
@@ -602,24 +646,30 @@ export async function startParticipantRuntime(
         // A group can vanish between the Start check and here. Enrol everyone
         // still valid, skip only that group, record the skip in the audit and
         // say so after Start; one missing group must not drop the rest [DON-402].
-        const enrolledGroups = selectedGroupIds.flatMap((groupId) => {
+        const enrolledGroups: { traccar_group_id: string, name: string, member_device_ids: string[] }[] = []
+        const skippedGroups: SkippedStartGroup[] = []
+        for (const groupId of selectedGroupIds) {
           const group = availableGroups.find((candidate) => candidate.group_id === groupId)
-          return group === undefined ? [] : [{
-            traccar_group_id: group.group_id,
-            name: group.name,
-            member_device_ids: availableDevices
-              .filter((device) => device.group_id === groupId)
-              .map((device) => device.device_id),
-          }]
-        })
-        const skippedGroups = selectedGroupIds
-          .filter((groupId) => !availableGroups.some((group) => group.group_id === groupId))
-          .map((groupId) => ({
-            traccar_group_id: groupId,
-            name: groupLabel(groupId),
+          if (group === undefined) {
             // Without a list the app cannot say the group is gone [DON-402].
-            reason: groupsObserved ? 'not_on_tracking_server' as const : 'group_list_unavailable' as const,
-          }))
+            skippedGroups.push({
+              traccar_group_id: groupId,
+              name: groupLabel(groupId),
+              reason: groupsObserved ? 'not_on_tracking_server' : 'group_list_unavailable',
+            })
+            continue
+          }
+          const memberDeviceIds = availableDevices
+            .filter((device) => device.group_id === groupId)
+            .map((device) => device.device_id)
+          // An empty membership is never accepted silently: it is skipped and
+          // said, so a group is not started with nobody known in it [DON-402].
+          if (memberDeviceIds.length === 0) {
+            skippedGroups.push({ traccar_group_id: groupId, name: group.name, reason: 'no_members_known' })
+            continue
+          }
+          enrolledGroups.push({ traccar_group_id: group.group_id, name: group.name, member_device_ids: memberDeviceIds })
+        }
         const selected = await dependencies.participantStore.selectMissionParticipants({
           mission_id: missionId,
           groups: enrolledGroups,
@@ -1293,7 +1343,12 @@ export async function startParticipantRuntime(
    * out of the Start draft, so it can neither hide its devices from
    * one-by-one selection nor fail enrolment after the mission exists [DON-402].
    */
-  function replaceAvailableGroups(groups: readonly NormalizedTraccarGroup[], rejectedCount: number): void {
+  function replaceAvailableGroups(
+    groups: readonly NormalizedTraccarGroup[],
+    rejectedCount: number,
+    readStartedAt?: number,
+  ): void {
+    groupsReadStartedAt = readStartedAt ?? null
     availableGroups = [...groups]
     groupsRejectedCount = rejectedCount
     groupsObserved = true
@@ -1384,14 +1439,26 @@ export async function startParticipantRuntime(
   }
 
   function canSelectGroups(): boolean {
-    return rosterObservationReceived && availableRosterComplete
+    return rosterObservationReceived && availableRosterComplete && !rosterOlderThanGroups()
+  }
+
+  /** True when the device list was read before the group list that is shown [DON-402]. */
+  function rosterOlderThanGroups(): boolean {
+    return groupsReadStartedAt !== null && rosterReadStartedAt !== null && rosterReadStartedAt < groupsReadStartedAt
+  }
+
+  /** Why groups cannot be ticked right now, in words a coordinator can act on. */
+  function groupSelectionBlockedMessage(): string {
+    return rosterObservationReceived && availableRosterComplete && rosterOlderThanGroups()
+      ? STALE_ROSTER_SELECTION_MESSAGE
+      : incompleteRosterSelectionError().message
   }
 
   /** Combines roster read/completeness and durable reconciliation failures for the operator. */
   function currentRosterError(): string | null {
     return rosterReadError ?? membershipWriteError ?? (
-      rosterObservationReceived && !availableRosterComplete
-        ? incompleteRosterSelectionError().message
+      rosterObservationReceived && (!availableRosterComplete || rosterOlderThanGroups())
+        ? groupSelectionBlockedMessage()
         : null
     )
   }
@@ -1442,6 +1509,8 @@ type RosterObservation = {
 export type RosterObservationOptions = {
   readonly complete: boolean
   readonly rosterObservationId?: string
+  /** When the read behind this roster started (ms); a reused roster keeps its original time [DON-402]. */
+  readonly readStartedAt?: number
   /** True when the tracker passed on its previous roster, not a fresh answer [DON-402]. */
   readonly lastKnown?: boolean
 }
@@ -1575,6 +1644,9 @@ function collectObservedCurrentGroupMembers(
 }
 
 /** Creates the stable fail-closed message used by start and later group selection. */
+const STALE_ROSTER_SELECTION_MESSAGE =
+  'The device list is older than the group list, so ticked groups cannot be added until a newer device list is read. Individual devices remain available.'
+
 function incompleteRosterSelectionError(): Error {
   return new Error(
     'Traccar roster is incomplete. Group selection is unavailable until a complete roster is received; individual device selection remains available.',

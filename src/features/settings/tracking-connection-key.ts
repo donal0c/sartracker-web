@@ -27,9 +27,11 @@ export function trackingConnectionKeyOf(
 }
 
 /**
- * True when two keys name the same server and account. An account that
- * cannot be identified (empty) is never the same as anything [DON-402].
+ * True when two keys name the same server and account. A bearer account
+ * without a token fingerprint cannot be identified, so it is never the same
+ * as anything [DON-402].
  */
 export function isSameTrackingConnection(a: TrackingConnectionKey, b: TrackingConnectionKey): boolean {
-  return a.account !== '' && a.baseUrl === b.baseUrl && a.authMode === b.authMode && a.account === b.account
+  if (a.authMode === 'bearer' && a.account === '') return false
+  return a.baseUrl === b.baseUrl && a.authMode === b.authMode && a.account === b.account
 }

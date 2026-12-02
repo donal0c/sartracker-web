@@ -421,5 +421,120 @@ describe('team default group pre-ticked at Start [DON-296]', () => {
     expect(latest().enrolmentNotice).toContain("'KMRT'")
     expect(latest().error).toContain('could not be marked as seen, so it stays')
   })
+
+  it('refuses group ticks until the device list was read no earlier than the group list that listed them [DON-402]', async () => {
+    const { runtime, latest } = await idleRuntime()
+    const NEW = { group_id: 'group-new', name: 'New team', parent_group_id: null }
+    await runtime.applyRoster([device('kmrt-1', KMRT.group_id)], '2026-10-01T11:10:00.000Z', { complete: true, readStartedAt: 100 })
+    runtime.applyGroups([KMRT, OTHER, NEW], { readStartedAt: 200 })
+    runtime.toggleDraftGroup(NEW.group_id)
+
+    const waiting = runtime.checkDraftStartable(runtime.takeDraftSnapshot())
+    expect(waiting).toBe('The device list is older than the group list, so ticked groups cannot be added until a newer device list is read. Individual devices remain available.')
+    expect(latest().rosterError).toBe(waiting)
+
+    // A stale device answer that arrives late does not make it startable.
+    await runtime.applyRoster([device('kmrt-1', KMRT.group_id)], '2026-10-01T11:11:00.000Z', { complete: true, readStartedAt: 150 })
+    expect(runtime.checkDraftStartable(runtime.takeDraftSnapshot())).toBe(waiting)
+
+    // The same read, or a newer one, does.
+    await runtime.applyRoster([device('kmrt-1', KMRT.group_id), device('new-1', NEW.group_id)], '2026-10-01T11:12:00.000Z', { complete: true, readStartedAt: 200 })
+    expect(runtime.checkDraftStartable(runtime.takeDraftSnapshot())).toBeNull()
+  })
+
+  it('refreshes the device list for the Start step while a finished mission is open, without touching its membership [DON-402]', async () => {
+    const store = createStore()
+    const NEW = { group_id: 'group-new', name: 'New team', parent_group_id: null }
+    const catalogue = {
+      groups: [KMRT, OTHER, NEW],
+      devices: [device('kmrt-1', KMRT.group_id), device('new-1', NEW.group_id)],
+      rosterComplete: true,
+      readStartedAt: 500,
+    }
+    const source = async () => catalogue
+    const states: ParticipantRuntimeState[] = []
+    const runtime = await startParticipantRuntime({
+      participantStore: store,
+      applyRuntime: (state) => states.push(state),
+      readCatalogueSource: () => source,
+    })
+    await runtime.applyRoster([device('kmrt-1', KMRT.group_id)], '2026-10-01T11:00:00.000Z', { complete: true, readStartedAt: 100 })
+    await runtime.refreshMission('finished-mission')
+
+    await runtime.refreshCatalogue({ startStep: true })
+
+    expect(states.at(-1)!.availableDevices.map((radio) => radio.device_id)).toEqual(['kmrt-1', 'new-1'])
+    runtime.toggleDraftGroup(NEW.group_id)
+    expect(runtime.checkDraftStartable(runtime.takeDraftSnapshot())).toBeNull()
+    expect(store.recordGroupMembershipEvents).not.toHaveBeenCalled()
+  })
+
+  it('skips a ticked group with no known radios at enrolment and says so, rather than adding an empty group [DON-402]', async () => {
+    const store = createStore()
+    store.selectMissionParticipants.mockResolvedValue([{ id: 'participant-solo-1' }])
+    const { runtime, latest } = await idleRuntime([KMRT, OTHER], store)
+    runtime.toggleDraftGroup(OTHER.group_id)
+    runtime.toggleDraftDevice('solo-1')
+
+    await runtime.selectInitialParticipants('mission-1', 'Coordinator', runtime.takeDraftSnapshot())
+
+    expect(store.selectMissionParticipants).toHaveBeenCalledWith(expect.objectContaining({
+      groups: [],
+      devices: [{ traccar_device_id: 'solo-1' }],
+      skipped_groups: [{ traccar_group_id: OTHER.group_id, name: 'Other team', reason: 'no_members_known' }],
+    }))
+    expect(latest().enrolmentNotice).toContain("'Other team' was not added: it had no radios in the device list SAR Tracker last read")
+  })
+
+  it('does not bring the notice back when a refresh that began before Got it finishes after it [DON-402]', async () => {
+    const pendingRead = createDeferredGap()
+    const gap = {
+      selection_event_id: 'event-1',
+      skipped_groups: [{ traccar_group_id: KMRT.group_id, name: 'KMRT', reason: 'not_on_tracking_server' as const }],
+      enrolled_count: 0,
+    }
+    const store = {
+      ...createStore(),
+      readStartEnrolmentGap: vi.fn().mockResolvedValueOnce(gap).mockImplementationOnce(() => pendingRead.promise),
+      acknowledgeStartEnrolmentGap: vi.fn().mockResolvedValue(undefined),
+    }
+    const { runtime, latest } = await idleRuntime([KMRT, OTHER], store)
+    await runtime.refreshMission('mission-1')
+    expect(latest().enrolmentNotice).not.toBeNull()
+
+    const refreshing = runtime.refreshMission('mission-1')
+    await runtime.dismissEnrolmentNotice()
+    pendingRead.resolve(gap)
+    await refreshing
+
+    expect(latest().enrolmentNotice).toBeNull()
+  })
+
+  it('clears the earlier failure message when a retried acknowledgement succeeds [DON-402]', async () => {
+    const store = {
+      ...createStore(),
+      readStartEnrolmentGap: vi.fn().mockResolvedValue({
+        selection_event_id: 'event-1',
+        skipped_groups: [{ traccar_group_id: KMRT.group_id, name: 'KMRT', reason: 'not_on_tracking_server' }],
+        enrolled_count: 0,
+      }),
+      acknowledgeStartEnrolmentGap: vi.fn().mockRejectedValueOnce(new Error('disk busy')).mockResolvedValue(undefined),
+    }
+    const { runtime, latest } = await idleRuntime([KMRT, OTHER], store)
+    await runtime.refreshMission('mission-1')
+    await runtime.dismissEnrolmentNotice()
+    expect(latest().error).toContain('could not be marked as seen')
+
+    await runtime.dismissEnrolmentNotice()
+    expect(latest().error).toBeNull()
+    expect(latest().enrolmentNotice).toBeNull()
+  })
 })
+
+/** A deferred Start-gap read. */
+function createDeferredGap() {
+  let resolve!: (value: unknown) => void
+  const promise = new Promise((next) => { resolve = next })
+  return { promise, resolve }
+}
 

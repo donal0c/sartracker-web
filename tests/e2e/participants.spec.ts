@@ -24,6 +24,7 @@ test.describe('mission participants [DON-271]', () => {
   })
 
   test('pre-ticks the team default group chosen in Settings, and lets the coordinator untick it [DON-296]', async ({ page }) => {
+    await giveHillTeamARadio(page)
     await page.getByTestId('open-settings-workspace').click()
     const field = page.getByTestId('settings-default-participant-group')
     await field.selectOption({ label: 'Hill Team' })
@@ -177,6 +178,7 @@ test.describe('mission participants [DON-271]', () => {
   })
 
   test('keeps pre-start selections for a mission started after finishing an earlier one [DON-292]', async ({ page }) => {
+    await giveHillTeamARadio(page)
     await openMissionPanel(page)
     await page.getByTestId('mission-name-input').fill('Earlier Mission')
     await page.getByTestId('mission-start-btn').click()
@@ -577,4 +579,26 @@ async function expectShown(
 ): Promise<void> {
   await expect(locator).toBeVisible()
   await expect(locator).toContainText(text)
+}
+
+/**
+ * Puts Bravo Team's radio in Hill Team, so starting Hill Team enrols a known
+ * member: a ticked group with no known radios is skipped at Start [DON-402].
+ */
+async function giveHillTeamARadio(page: import('@playwright/test').Page): Promise<void> {
+  await page.evaluate(async () => {
+    await window.__SARTRACKER_BROWSER_HARNESS__?.setParticipantDiscovery({
+      groups: [{ group_id: '101', name: 'Hill Team', parent_group_id: null }],
+      devices: [
+        {
+          device_id: '1', name: 'Alpha Team', status: 'online',
+          last_seen: new Date().toISOString(), unique_id: 'alpha-1', category: null, group_id: null,
+        },
+        {
+          device_id: '2', name: 'Bravo Team', status: 'online',
+          last_seen: new Date().toISOString(), unique_id: 'bravo-2', category: null, group_id: '101',
+        },
+      ],
+    })
+  })
 }

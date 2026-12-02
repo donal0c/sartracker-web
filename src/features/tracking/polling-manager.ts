@@ -208,6 +208,8 @@ export type TrackingSnapshotContext = {
    * "last known" rather than presenting it as fresh [DON-402].
    */
   readonly participantRosterLastKnown?: boolean
+  /** When the read behind an authoritative roster started (ms); a reused roster keeps it [DON-402]. */
+  readonly participantRosterReadStartedAt?: number
 }
 
 export type BreadcrumbHistoryCheckpointSeed = {
@@ -386,7 +388,7 @@ export function createPollingManager(
   // taken for a second roster (DON-300 item 8, box run 5a).
   const rosterFetchByDevices = new WeakMap<
     readonly NormalizedTrackingDevice[],
-    { readonly rosterObservationId: string, readonly complete: boolean }
+    { readonly rosterObservationId: string, readonly complete: boolean, readonly readStartedAt: number }
   >()
   let rosterFetchSequence = 0
   // Roster progress for the latest poll: refreshing, unavailable, or the
@@ -1502,12 +1504,12 @@ export function createPollingManager(
   function rosterAuthorityContext(
     devices: readonly NormalizedTrackingDevice[],
     authoritative: boolean,
-  ): Pick<TrackingSnapshotContext, 'participantRosterAuthoritative' | 'rosterObservationId' | 'participantRosterLastKnown'> {
+  ): Pick<TrackingSnapshotContext, 'participantRosterAuthoritative' | 'rosterObservationId' | 'participantRosterLastKnown' | 'participantRosterReadStartedAt'> {
     const fetch = rosterFetchByDevices.get(devices)
     const lastKnown = devices.length > 0 && (devices !== latestDevices || !latestDevicesFresh)
       ? { participantRosterLastKnown: true } : {}
     if (!authoritative || fetch === undefined || !fetch.complete) return { participantRosterAuthoritative: false, ...lastKnown }
-    return { rosterObservationId: fetch.rosterObservationId, ...lastKnown }
+    return { rosterObservationId: fetch.rosterObservationId, participantRosterReadStartedAt: fetch.readStartedAt, ...lastKnown }
   }
 
   /**
@@ -1572,12 +1574,15 @@ export function createPollingManager(
       rosterRefreshInFlight.historyResetKey === activeHistoryResetKey
     ) return rosterRefreshInFlight.request
     const rosterObservationId = `roster-${++rosterFetchSequence}`
+    // When this read started, so a late answer is never taken as newer than
+    // a group list read after it [DON-402].
+    const readStartedAt = now().getTime()
     const request = (client.getDevicesWithReport?.() ?? client.getDevices().then(
       (accepted) => ({ accepted, complete: true }),
     )).then((result): DeviceRosterNormalizationResult => {
       // A fresh list per fetch, so the fetch it came from is unambiguous.
       const accepted = [...result.accepted]
-      rosterFetchByDevices.set(accepted, { rosterObservationId, complete: result.complete })
+      rosterFetchByDevices.set(accepted, { rosterObservationId, complete: result.complete, readStartedAt })
       return { ...result, accepted }
     })
     const requestGeneration = lifecycleGeneration

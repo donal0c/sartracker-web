@@ -136,11 +136,11 @@ type CreateManagedRuntimeServicesDependencies = {
     ) => () => void
     readonly applyParticipantRoster?: (
       devices: readonly import('../tracking/tracking-types').NormalizedTrackingDevice[],
-      options?: { readonly complete: boolean, readonly rosterObservationId?: string, readonly lastKnown?: boolean },
+      options?: { readonly complete: boolean, readonly rosterObservationId?: string, readonly lastKnown?: boolean, readonly readStartedAt?: number },
     ) => void | Promise<void>
     readonly applyParticipantGroups?: (
       groups: readonly import('../tracking/tracking-types').NormalizedTraccarGroup[],
-      options?: { readonly rejectedCount?: number, readonly devicesUnread?: boolean },
+      options?: { readonly rejectedCount?: number, readonly devicesUnread?: boolean, readonly readStartedAt?: number },
     ) => void | Promise<void>
     readonly clearParticipantCatalogue?: () => void
     readonly resetParticipantConnection?: () => void
@@ -221,11 +221,11 @@ type CreateManagedRuntimeServicesDependencies = {
   ) => () => void
   readonly applyParticipantRoster?: (
     devices: readonly import('../tracking/tracking-types').NormalizedTrackingDevice[],
-    options?: { readonly complete: boolean, readonly rosterObservationId?: string, readonly lastKnown?: boolean },
+    options?: { readonly complete: boolean, readonly rosterObservationId?: string, readonly lastKnown?: boolean, readonly readStartedAt?: number },
   ) => void | Promise<void>
   readonly applyParticipantGroups?: (
     groups: readonly import('../tracking/tracking-types').NormalizedTraccarGroup[],
-    options?: { readonly rejectedCount?: number, readonly devicesUnread?: boolean },
+    options?: { readonly rejectedCount?: number, readonly devicesUnread?: boolean, readonly readStartedAt?: number },
   ) => void | Promise<void>
   readonly clearParticipantCatalogue?: () => void
   readonly resetParticipantConnection?: () => void
