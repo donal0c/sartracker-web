@@ -1347,15 +1347,12 @@ test.describe('Review docked at the narrowest supported width [DON-368]', () => 
     await expect(page.locator('.sar-map-tools-body')).toHaveAttribute('data-panel-open', 'true')
     await expectMapToolsApartFromAlerts(page, 'Measure open')
 
-    // Two map clicks in the strip of map right of Map Tools and above the warnings.
-    const area = await page.locator('.ws-map-area').boundingBox()
-    const tools = await page.getByTestId('drawing-toolbar').boundingBox()
-    expect(area).not.toBeNull()
-    expect(tools).not.toBeNull()
-    const x = (tools!.x + tools!.width + area!.x + area!.width) / 2 - 10
-    const y = area!.y + area!.height * 0.42
-    await page.mouse.click(x, y)
-    await page.mouse.click(x, y + 50)
+    // Two map clicks where the map itself is on top, once Measure is armed (CI on PR #127).
+    await expect(page.getByTestId('measurement-status')).toContainText('Click the first point')
+    const [first, second] = await clearMapPoints(page, 2, 50)
+    await page.mouse.click(first.x, first.y)
+    await expect(page.getByTestId('measurement-status')).toContainText('Click the second point')
+    await page.mouse.click(second.x, second.y)
     await expect(page.getByTestId('measurement-count')).toHaveText('1')
 
     // The result can be read: it is on screen and nothing is drawn over it.
@@ -1471,14 +1468,13 @@ test.describe('Review docked with People closed at 1180x760 [DON-369]', () => {
     const toolsHeight = () => page.evaluate(() => Math.round(document.querySelector('[data-testid="drawing-toolbar"]')?.getBoundingClientRect().height ?? 0))
     const roomyHeight = await toolsHeight()
     // One measurement, made while the map is clear, gives the right-hand pane its Clear control.
-    const area = await page.locator('.ws-map-area').boundingBox()
-    const tools = await page.getByTestId('drawing-toolbar').boundingBox()
-    expect(area).not.toBeNull()
-    expect(tools).not.toBeNull()
-    const x = (tools!.x + tools!.width + area!.x + area!.width) / 2 - 10
-    const y = area!.y + area!.height * 0.42
-    await page.mouse.click(x, y)
-    await page.mouse.click(x, y + 50)
+    // Measure is armed, and both clicks go where the map itself is on top: fixed points can fall
+    // under the warning cards, which are taller on Linux fonts (CI on PR #127).
+    await expect(page.getByTestId('measurement-status')).toContainText('Click the first point')
+    const [first, second] = await clearMapPoints(page, 2, 50)
+    await page.mouse.click(first.x, first.y)
+    await expect(page.getByTestId('measurement-status')).toContainText('Click the second point')
+    await page.mouse.click(second.x, second.y)
     await expect(page.getByTestId('measurement-count')).toHaveText('1')
 
     // The alarm, the tracking rows with "more", and every overlay warning family arrive after Map Tools opened.
@@ -1919,6 +1915,26 @@ async function expectMapToolsApartFromAlerts(page: import('@playwright/test').Pa
     }
     return 'apart'
   }, selector), { timeout: 10_000, message: label }).toBe('apart')
+}
+
+/**
+ * Finds points, `spacing` px apart down the map, where the map canvas itself is on top
+ * (no card, menu or panel), searching from the right of the map.
+ */
+async function clearMapPoints(page: import('@playwright/test').Page, count: number, spacing: number): Promise<{ x: number, y: number }[]> {
+  const points = await page.locator('.maplibregl-canvas').first().evaluate((canvas, [wanted, gap]) => {
+    const box = canvas.getBoundingClientRect()
+    const clear = (x: number, y: number) => document.elementFromPoint(x, y) === canvas
+    for (let x = box.right - 60; x > box.left + 20; x -= 20) {
+      for (let y = box.top + box.height * 0.2; y + gap * (wanted - 1) < box.bottom - 40; y += 10) {
+        const run = Array.from({ length: wanted }, (_, index) => ({ x, y: y + index * gap }))
+        if (run.every((point) => clear(point.x, point.y))) return run
+      }
+    }
+    return null
+  }, [count, spacing] as const)
+  expect(points, 'clear map points for Measure').not.toBeNull()
+  return points!
 }
 
 /** 'uncovered' when the element's centre is not drawn over by anything else. */

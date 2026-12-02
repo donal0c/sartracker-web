@@ -265,6 +265,41 @@ test.describe('Map Tools on the narrow map beside docked Review, with the warnin
     }
   })
 
+  // CI on PR #127: on Linux fonts the warning list reached a fixed Measure click, which landed in the
+  // transparent space beside a narrower card. That space belongs to the map: only the cards take clicks.
+  test('lets Measure clicks through the empty space between the warning cards', async ({ page }) => {
+    const gap = await page.getByTestId('ws-exceptions').evaluate((list) => {
+      const box = list.getBoundingClientRect()
+      const cards = [...list.querySelectorAll('button')].map((card) => card.getBoundingClientRect())
+      const onCard = (x: number, y: number) => cards.some((r) => x >= r.left - 2 && x <= r.right + 2 && y >= r.top - 2 && y <= r.bottom + 2)
+      for (let y = box.top + 2; y < box.bottom - 2; y += 2) {
+        for (let x = box.left + 2; x < box.right - 2; x += 4) {
+          if (!onCard(x, y)) return { x, y }
+        }
+      }
+      return null
+    })
+    expect(gap, 'the cards differ in width, so the list has empty space beside the narrower ones').not.toBeNull()
+    await mapToolsToggle(page).click()
+    await page.getByTestId('drawing-tool-measure').click()
+    await expect(page.getByTestId('measurement-status')).toContainText('Click the first point')
+    await page.mouse.click(gap!.x, gap!.y)
+    await expect(page.getByTestId('measurement-status')).toContainText('Click the second point')
+    // The second point: a spot where the map itself is on top.
+    const second = await page.locator('.maplibregl-canvas').first().evaluate((canvas) => {
+      const box = canvas.getBoundingClientRect()
+      for (let y = box.top + box.height * 0.5; y < box.bottom - 120; y += 20) {
+        for (let x = box.right - 40; x > box.left + box.width * 0.5; x -= 20) {
+          if (document.elementFromPoint(x, y) === canvas) return { x, y }
+        }
+      }
+      return null
+    })
+    expect(second, 'a clear map point').not.toBeNull()
+    await page.mouse.click(second!.x, second!.y)
+    await expect(page.getByTestId('measurement-count')).toHaveText('1')
+  })
+
   test('opening Maps closes Map Tools, and Maps closes from its own toggle to give Map Tools back', async ({ page }) => {
     await mapToolsToggle(page).click()
     await page.getByTestId('drawing-tool-measure').click()
