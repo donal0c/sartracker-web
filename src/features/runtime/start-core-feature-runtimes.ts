@@ -6,7 +6,7 @@ import {
   applyDrawingRuntime,
 } from '../drawings/drawing-store'
 import { startDrawingRuntime } from '../drawings/start-drawing-runtime'
-import { saveNewDrawingShown } from '../layers/new-drawing-save'
+import { reportDrawingFailure, saveNewDrawingShown } from '../layers/new-drawing-save'
 import { applyGpxController, applyGpxRuntime } from '../gpx/gpx-store'
 import {
   startGpxRuntime,
@@ -257,6 +257,7 @@ export async function startCoreFeatureRuntimes(
     applyRuntime: applyDrawingRuntime,
     // A new drawing and its layer being shown are one store transaction [DON-406].
     saveNewDrawing: (input) => saveNewDrawingShown(options.missionStore, input),
+    reportFailure: reportDrawingFailure,
   })
   applyDrawingController(drawingRuntimeController)
   cleanups.push(() => undefined)

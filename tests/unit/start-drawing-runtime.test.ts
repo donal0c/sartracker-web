@@ -215,6 +215,125 @@ describe('startDrawingRuntime', () => {
       expect(state().saving).toBe(false)
     })
 
+    it('a save answered after another drawing was opened never changes what Retire acts on [DON-406 r6]', async () => {
+      // Codex review round 6: save A, close, open B; A's answer made A the
+      // selected drawing, and Retire in B's dialog retired A.
+      const existing = { ...saved, id: 'drawing-b', name: 'Existing B', geometry_json: JSON.stringify({ type: 'LineString', coordinates: [[-9.744, 51.999], [-9.734, 52.009]] }) }
+      const answers: Array<(drawing: Drawing) => void> = []
+      const deleteDrawing = vi.fn().mockResolvedValue(true)
+      const applyRuntime = vi.fn()
+      const runtime = await startRuntime({
+        drawingStore: { listDrawings: vi.fn().mockResolvedValue([existing]), upsertDrawing: vi.fn(), deleteDrawing },
+        saveNewDrawing: vi.fn(() => new Promise<Drawing>((resolve) => { answers.push(resolve) })),
+        applyRuntime,
+      })
+      const state = () => applyRuntime.mock.lastCall?.[0]
+      await runtime.refreshMission('mission-1')
+      runtime.setActiveTool('line')
+      runtime.appendSketchPoint(-9.744, 51.999)
+      runtime.appendSketchPoint(-9.734, 52.009)
+      runtime.completeSketch()
+      runtime.updateDraft((draft) => ({ ...draft, name: 'New A' }))
+      const savingA = runtime.saveDialog()
+      runtime.closeDialog()
+      runtime.beginEdit(existing.id)
+      expect(state().selectedDrawingId).toBe(existing.id)
+
+      answers[0]({ ...saved, id: 'drawing-a', name: 'New A' })
+      await savingA
+
+      // A is listed; B's dialog and selection are untouched.
+      expect(state().drawings.map((drawing: Drawing) => drawing.id).sort()).toEqual(['drawing-a', 'drawing-b'])
+      expect(state().selectedDrawingId).toBe(existing.id)
+      expect(state().dialog?.draft).toMatchObject({ id: existing.id })
+      expect(await runtime.deleteSelectedDrawing()).toBe(true)
+      expect(deleteDrawing).toHaveBeenCalledTimes(1)
+      expect(deleteDrawing).toHaveBeenCalledWith(existing.id)
+    })
+
+    it('a retire answered after another drawing was opened removes only the retired drawing and leaves the open dialog alone [DON-406 r6]', async () => {
+      const geometry = JSON.stringify({ type: 'LineString', coordinates: [[-9.744, 51.999], [-9.734, 52.009]] })
+      const drawingB = { ...saved, id: 'drawing-b', name: 'B', geometry_json: geometry }
+      const drawingC = { ...saved, id: 'drawing-c', name: 'C', geometry_json: geometry }
+      let answer: (deleted: boolean) => void = () => undefined
+      const applyRuntime = vi.fn()
+      const runtime = await startRuntime({
+        drawingStore: {
+          listDrawings: vi.fn().mockResolvedValue([drawingB, drawingC]), upsertDrawing: vi.fn(),
+          deleteDrawing: vi.fn(() => new Promise<boolean>((resolve) => { answer = resolve })),
+        },
+        saveNewDrawing: vi.fn(),
+        applyRuntime,
+      })
+      const state = () => applyRuntime.mock.lastCall?.[0]
+      await runtime.refreshMission('mission-1')
+      runtime.beginEdit(drawingB.id)
+      const retiring = runtime.deleteSelectedDrawing()
+      runtime.closeDialog()
+      runtime.beginEdit(drawingC.id)
+
+      answer(true)
+      expect(await retiring).toBe(true)
+      expect(state().drawings.map((drawing: Drawing) => drawing.id)).toEqual(['drawing-c'])
+      expect(state().selectedDrawingId).toBe(drawingC.id)
+      expect(state().dialog?.draft).toMatchObject({ id: drawingC.id })
+      expect(state().saving).toBe(false)
+    })
+
+    it('an edit that fails after its dialog was closed is reported by name, never in another drawing\'s dialog [DON-406 r6]', async () => {
+      const geometry = JSON.stringify({ type: 'LineString', coordinates: [[-9.744, 51.999], [-9.734, 52.009]] })
+      const drawingB = { ...saved, id: 'drawing-b', name: 'B', geometry_json: geometry }
+      const drawingC = { ...saved, id: 'drawing-c', name: 'C', geometry_json: geometry }
+      let fail: (error: Error) => void = () => undefined
+      const reportFailure = vi.fn()
+      const applyRuntime = vi.fn()
+      const runtime = await startRuntime({
+        drawingStore: {
+          listDrawings: vi.fn().mockResolvedValue([drawingB, drawingC]), deleteDrawing: vi.fn(),
+          upsertDrawing: vi.fn(() => new Promise<Drawing>((_resolve, reject) => { fail = reject })),
+        },
+        saveNewDrawing: vi.fn(),
+        reportFailure,
+        applyRuntime,
+      })
+      await runtime.refreshMission('mission-1')
+      runtime.beginEdit(drawingB.id)
+      const saving = runtime.saveDialog().catch(() => undefined)
+      runtime.closeDialog()
+      runtime.beginEdit(drawingC.id)
+      fail(new Error('disk unavailable'))
+      await saving
+
+      expect(applyRuntime.mock.lastCall?.[0]).toMatchObject({ error: null, saving: false })
+      expect(applyRuntime.mock.lastCall?.[0].dialog?.draft).toMatchObject({ id: drawingC.id })
+      expect(reportFailure).toHaveBeenCalledWith('mission-1', 'The change to "B" could not be saved (disk unavailable). Nothing was changed.')
+    })
+
+    it('a second drawing opened while the first is still saving takes edits and can be saved; the first one failing says nothing in it [DON-406 r6]', async () => {
+      // Codex review round 6: the second dialog dropped typing and then showed
+      // the first drawing's failure and retry instructions.
+      const { runtime, saveNewDrawing, answers, drawLine, state } = await withLineDialog()
+      const first = runtime.saveDialog().catch((error: unknown) => error)
+      // The dialog being saved holds its fields still.
+      expect(state().saving).toBe(true)
+      runtime.closeDialog()
+      drawLine('Second line')
+      expect(state().saving).toBe(false)
+      expect(state().dialog?.draft).toMatchObject({ name: 'Second line' })
+
+      answers[0].reject(new Error('disk unavailable'))
+      await first
+      expect(state().error).toBeNull()
+      expect(state().dialog?.draft).toMatchObject({ name: 'Second line' })
+
+      const second = runtime.saveDialog()
+      expect(saveNewDrawing).toHaveBeenCalledTimes(2)
+      expect(saveNewDrawing).toHaveBeenLastCalledWith(expect.objectContaining({ name: 'Second line' }))
+      answers[1].resolve({ ...saved, id: 'drawing-2', name: 'Second line' })
+      await second
+      expect(state()).toMatchObject({ dialog: null, saving: false, error: null })
+    })
+
     it('an answer that arrives after the mission changed touches nothing in the open mission [DON-406 r5]', async () => {
       for (const outcome of ['saved', 'failed'] as const) {
         const { runtime, answers, state } = await withLineDialog()

@@ -182,8 +182,8 @@ export function updateDrawingDraft(
   state: DrawingRuntimeMutableState,
   draft: DrawingDraft | ((current: DrawingDraft) => DrawingDraft),
 ): void {
-  // While a save is in flight the dialog holds what was sent; an edit made in
-  // that moment is not taken, so what closes is exactly what was saved [DON-406].
+  // While its save is in flight the dialog holds what was sent, and its
+  // fields are disabled, so what closes is exactly what was saved [DON-406].
   if (state.dialog === null || state.saving) {
     return
   }

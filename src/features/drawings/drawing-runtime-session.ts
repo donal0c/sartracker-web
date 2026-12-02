@@ -94,9 +94,11 @@ export function beginDrawingDelete(state: DrawingRuntimeMutableState): void {
 }
 
 /**
- * Applies a successful save. The dialog it was saved from closes and the
- * editor returns to select mode; if the operator cancelled meanwhile and has
- * started something else, that is left alone.
+ * Applies a successful save. The drawing is listed. Only if the dialog it was
+ * saved from is still the open one does anything else change: that dialog
+ * closes, the drawing becomes the selection and the editor returns to select
+ * mode. A dialog opened since, its selection (what Retire acts on) and its
+ * Save are left exactly as they are [DON-406].
  */
 export function applyDrawingSaveSuccess(
   state: DrawingRuntimeMutableState,
@@ -104,11 +106,10 @@ export function applyDrawingSaveSuccess(
   savedFrom: DrawingRuntimeMutableState['dialog'] = state.dialog,
 ): void {
   state.drawings = upsertDrawing(state.drawings, drawing)
+  if (state.dialog !== savedFrom) return
   state.selectedDrawingId = drawing.id
-  if (state.dialog === savedFrom) {
-    state.dialog = null
-    state.activeTool = 'select'
-  }
+  state.dialog = null
+  state.activeTool = 'select'
   state.saving = false
 }
 
@@ -124,15 +125,22 @@ export function applyDrawingSaveFailure(
 }
 
 /**
- * Applies a successful delete for the currently selected drawing.
+ * Applies a successful delete of one drawing: it leaves the list, and the
+ * selection if it was selected. The dialog it was retired from closes only if
+ * it is still the open one; a dialog opened since is left alone [DON-406].
  */
-export function applyDrawingDeleteSuccess(state: DrawingRuntimeMutableState): void {
-  if (state.selectedDrawingId === null) {
+export function applyDrawingDeleteSuccess(
+  state: DrawingRuntimeMutableState,
+  drawingId: string | null = state.selectedDrawingId,
+  deletedFrom: DrawingRuntimeMutableState['dialog'] = state.dialog,
+): void {
+  if (drawingId === null) {
     return
   }
 
-  state.drawings = state.drawings.filter((drawing) => drawing.id !== state.selectedDrawingId)
-  state.selectedDrawingId = null
+  state.drawings = state.drawings.filter((drawing) => drawing.id !== drawingId)
+  if (state.selectedDrawingId === drawingId) state.selectedDrawingId = null
+  if (state.dialog !== deletedFrom) return
   state.dialog = null
   state.activeTool = 'select'
   state.saving = false

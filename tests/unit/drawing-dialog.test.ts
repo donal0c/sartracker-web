@@ -130,6 +130,24 @@ describe('DrawingDialog vertices readout', () => {
     expect(document.querySelector('[data-testid="drawing-line-distance-readout"]')).not.toBeNull()
   })
 
+  it('holds its fields still while its save is in flight, keeps Cancel usable, and shows a failure beside Save [DON-406 r6]', async () => {
+    useDrawingStore.setState({ dialog: { mode: 'create', draft: SEARCH_AREA_DRAFT }, saving: true })
+    await renderDialog()
+    const fields = document.querySelector<HTMLFieldSetElement>('[data-testid="drawing-dialog-fields"]')
+    expect(fields?.disabled).toBe(true)
+    expect(fields?.querySelector('[data-testid="drawing-name-input"]')).not.toBeNull()
+    expect(document.querySelector<HTMLButtonElement>('[data-testid="drawing-save-btn"]')?.disabled).toBe(true)
+    const cancel = [...document.querySelectorAll('button')].find((button) => button.textContent === 'Cancel')
+    expect(cancel?.disabled).toBe(false)
+    expect(fields?.contains(cancel ?? null)).toBe(false)
+
+    act(() => useDrawingStore.setState({ saving: false, error: 'Not saved (disk unavailable).' }))
+    expect(fields?.disabled).toBe(false)
+    const message = document.querySelector('[data-testid="drawing-dialog-error"]')
+    expect(message?.textContent).toBe('Not saved (disk unavailable).')
+    expect(fields?.contains(message)).toBe(false)
+  })
+
   it('does not render a Vertices readout for search area drawings', async () => {
     useDrawingStore.setState({ dialog: { mode: 'create', draft: SEARCH_AREA_DRAFT } })
     await renderDialog()
