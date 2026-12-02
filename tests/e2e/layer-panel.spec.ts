@@ -338,7 +338,7 @@ test.describe('M17 layer tree workflows', () => {
     await expect(page.getByTestId('drawing-dialog')).toBeVisible()
     await expect(page.getByTestId('drawing-name-input')).toHaveValue('Sector Delta')
     await expect(page.getByTestId('drawing-save-btn')).toBeEnabled()
-    await expect(page.getByTestId('map-tools-visibility-error')).toContainText('could not be saved (disk unavailable)')
+    await expect(page.getByTestId('map-tools-drawing-failure')).toContainText('The new drawing "Sector Delta" could not be saved (disk unavailable)')
     expect(await readDrawingIdByName(page, 'Sector Delta')).toBeNull()
     await page.screenshot({ path: 'tmp/don406-new-area-not-saved.png' })
 
@@ -346,7 +346,8 @@ test.describe('M17 layer tree workflows', () => {
     await expect(page.getByTestId('drawing-dialog')).toBeHidden()
     const delta = await readDrawingIdByName(page, 'Sector Delta')
     await expect.poll(() => readRenderedSearchAreaIds(page)).toEqual([delta])
-    await expect(page.getByTestId('map-tools-visibility-error')).toBeHidden()
+    // Saving that same drawing removes its warning.
+    await expect(page.getByTestId('map-tools-drawing-failure')).toBeHidden()
   })
 
   test('the smoke tick helper treats a dash as not off, and reports a refused save instead of timing out [DON-406 r4]', async ({

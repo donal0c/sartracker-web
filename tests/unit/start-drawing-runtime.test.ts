@@ -306,7 +306,85 @@ describe('startDrawingRuntime', () => {
 
       expect(applyRuntime.mock.lastCall?.[0]).toMatchObject({ error: null, saving: false })
       expect(applyRuntime.mock.lastCall?.[0].dialog?.draft).toMatchObject({ id: drawingC.id })
-      expect(reportFailure).toHaveBeenCalledWith('mission-1', 'The change to "B" could not be saved (disk unavailable). Nothing was changed.')
+      expect(reportFailure).toHaveBeenCalledTimes(1)
+      expect(reportFailure.mock.calls[0]).toEqual(['mission-1', expect.stringMatching(/^save:/u), 'The change to "B" could not be saved (disk unavailable). Nothing was changed.'])
+    })
+
+    it('each request reports and clears under its own key: one drawing succeeding never clears another\'s failure [DON-406 r7]', async () => {
+      const reportFailure = vi.fn()
+      const clearFailure = vi.fn()
+      const applyRuntime = vi.fn()
+      const pending: Array<{ readonly resolve: (drawing: Drawing) => void; readonly reject: (error: Error) => void }> = []
+      const keyed = await startRuntime({
+        drawingStore: { listDrawings: vi.fn().mockResolvedValue([]), upsertDrawing: vi.fn(), deleteDrawing: vi.fn() },
+        saveNewDrawing: vi.fn(() => new Promise<Drawing>((resolve, reject) => { pending.push({ resolve, reject }) })),
+        reportFailure, clearFailure, applyRuntime,
+      })
+      await keyed.refreshMission('mission-1')
+      const draw = (name: string) => {
+        keyed.setActiveTool('line')
+        keyed.appendSketchPoint(-9.744, 51.999)
+        keyed.appendSketchPoint(-9.734, 52.009)
+        keyed.completeSketch()
+        keyed.updateDraft((draft) => ({ ...draft, name }))
+      }
+      draw('Line A')
+      const savingA = keyed.saveDialog().catch(() => undefined)
+      keyed.closeDialog()
+      draw('Line B')
+      const savingB = keyed.saveDialog()
+      pending[0].reject(new Error('disk unavailable'))
+      await savingA
+      pending[1].resolve({ ...saved, id: 'drawing-b', name: 'Line B' })
+      await savingB
+
+      const [, keyA, messageA] = reportFailure.mock.calls[0]
+      expect(reportFailure).toHaveBeenCalledTimes(1)
+      expect(messageA).toBe('The new drawing "Line A" could not be saved (disk unavailable). Nothing was changed.')
+      // B's success clears B's key only; A's key is never cleared after its failure.
+      const clearedAfterFailure = clearFailure.mock.calls.slice(clearFailure.mock.invocationCallOrder.findIndex((order) => order > reportFailure.mock.invocationCallOrder[0])).map(([key]) => key)
+      expect(clearedAfterFailure).not.toContain(keyA)
+      expect(clearedAfterFailure.length).toBeGreaterThan(0)
+    })
+
+    it('a label move that fails while a dialog is saving never touches that dialog: Save stays held and no second save can be sent [DON-406 r7]', async () => {
+      const label = { ...saved, id: 'label-1', type: 'text_label' as const, name: 'Command Post',
+        geometry_json: JSON.stringify({ type: 'Point', coordinates: [-9.7, 52.0] }),
+        metadata_json: JSON.stringify({ kind: 'text_label', text: 'Command Post', fontSize: 14, color: '#FFCC00', rotation: 0, point: [-9.7, 52.0] }) }
+      let failMove: (error: Error) => void = () => undefined
+      const answers: Array<(drawing: Drawing) => void> = []
+      const saveNewDrawing = vi.fn(() => new Promise<Drawing>((resolve) => { answers.push(resolve) }))
+      const reportFailure = vi.fn()
+      const applyRuntime = vi.fn()
+      const runtime = await startRuntime({
+        drawingStore: {
+          listDrawings: vi.fn().mockResolvedValue([label]), deleteDrawing: vi.fn(),
+          upsertDrawing: vi.fn(() => new Promise<Drawing>((_resolve, reject) => { failMove = reject })),
+        },
+        saveNewDrawing, reportFailure, applyRuntime,
+      })
+      const state = () => applyRuntime.mock.lastCall?.[0]
+      await runtime.refreshMission('mission-1')
+      const moving = runtime.moveTextLabel('label-1', -9.65, 52.05).catch(() => undefined)
+      // A move holds nothing: the editor is not "saving".
+      expect(state().saving).toBe(false)
+      runtime.setActiveTool('line')
+      runtime.appendSketchPoint(-9.744, 51.999)
+      runtime.appendSketchPoint(-9.734, 52.009)
+      runtime.completeSketch()
+      runtime.updateDraft((draft) => ({ ...draft, name: 'Only line' }))
+      const saving = runtime.saveDialog()
+
+      failMove(new Error('disk unavailable'))
+      await moving
+      expect(state()).toMatchObject({ saving: true, error: null })
+      expect(await runtime.saveDialog()).toBeNull()
+      expect(saveNewDrawing).toHaveBeenCalledTimes(1)
+      expect(reportFailure).toHaveBeenCalledWith('mission-1', 'move:label-1', 'The text label "Command Post" could not be moved (disk unavailable). It is still where it was saved.')
+
+      answers[0]({ ...saved, name: 'Only line' })
+      await saving
+      expect(state()).toMatchObject({ saving: false, dialog: null })
     })
 
     it('a second drawing opened while the first is still saving takes edits and can be saved; the first one failing says nothing in it [DON-406 r6]', async () => {

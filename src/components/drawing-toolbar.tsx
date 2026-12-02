@@ -4,7 +4,7 @@ import { MarkerAtGridPanel } from './marker-at-grid-panel'
 import { MeasurementPanel } from './measurement-panel'
 import { useDrawingStore } from '../features/drawings/drawing-store'
 import { LPB_CATEGORIES } from '../features/drawings/lpb-data'
-import { selectVisibilitySaveError, useLayerVisibilitySaveStore } from '../features/layers/layer-visibility-save-store'
+import { clearDrawingFailure, useLayerVisibilitySaveStore } from '../features/layers/layer-visibility-save-store'
 import { useMeasurementStore } from '../features/measurements/measurement-store'
 import { useMissionStore } from '../features/mission/mission-store'
 
@@ -34,7 +34,9 @@ export function DrawingToolbar() {
   const measurementController = useMeasurementStore((state) => state.controller)
   const measurementMode = useMeasurementStore((state) => state.mode)
   const missionId = useMissionStore((state) => state.currentMission?.id ?? null)
-  const visibilityError = useLayerVisibilitySaveStore(selectVisibilitySaveError(missionId))
+  const visibilityError = useLayerVisibilitySaveStore((state) => state.error !== null && state.error.missionId === missionId ? state.error.message : null)
+  const allDrawingFailures = useLayerVisibilitySaveStore((state) => state.drawingFailures)
+  const drawingFailures = allDrawingFailures.filter((failure) => failure.missionId === missionId)
   const missionPhase = useMissionStore((state) => state.phase)
 
   const disabled = controller === null || missionId === null || missionPhase === 'recovery'
@@ -65,6 +67,20 @@ export function DrawingToolbar() {
           {visibilityError}
         </p>
       ) : null}
+      {/* One note per drawing that could not be saved; each stays until that drawing saves or it is dismissed [DON-406]. */}
+      {drawingFailures.map((failure) => (
+        <div className="sar-inline-alert mb-2 w-72 max-w-full p-2 text-[13px] text-amber-100" data-testid="map-tools-drawing-failure" key={failure.key} role="alert">
+          <p>{failure.message}</p>
+          <button
+            className="sar-button mt-2 px-2 py-1 text-[11px] font-semibold"
+            data-testid="map-tools-drawing-failure-dismiss"
+            onClick={() => clearDrawingFailure(failure.key)}
+            type="button"
+          >
+            Dismiss
+          </button>
+        </div>
+      ))}
       {activeDefinition !== undefined && 'hint' in activeDefinition && !disabled ? (
         <p className="w-72 max-w-full border-b border-stone-700 px-3 py-2 text-xs text-amber-100" data-testid="drawing-tool-hint" role="status">
           {activeDefinition.hint}

@@ -10,7 +10,7 @@ import { startDrawingRuntime } from '../../src/features/drawings/start-drawing-r
 import { MAP_TOOLS_GROUP_NODE_ID } from '../../src/features/layers/layer-catalog-ids'
 import { applyLayerCatalogController, applyLayerCatalogRuntime, useLayerCatalogStore } from '../../src/features/layers/layer-catalog-store'
 import { queueLayerSubtreeVisibility } from '../../src/features/layers/layer-subtree-visibility'
-import { currentVisibilitySaveError, useLayerVisibilitySaveStore } from '../../src/features/layers/layer-visibility-save-store'
+import { clearDrawingFailure, currentVisibilitySaveError, reportDrawingFailure, useLayerVisibilitySaveStore } from '../../src/features/layers/layer-visibility-save-store'
 import { useLayerVisibilityStore } from '../../src/features/layers/layer-visibility-store'
 import { saveNewDrawingShown } from '../../src/features/layers/new-drawing-save'
 import { startLayerCatalogRuntime } from '../../src/features/layers/start-layer-catalog-runtime'
@@ -58,7 +58,7 @@ afterEach(async () => {
   store = null
   if (userDataPath !== null) await rm(userDataPath, { recursive: true, force: true })
   userDataPath = null
-  useLayerVisibilitySaveStore.setState({ pending: 0, error: null })
+  useLayerVisibilitySaveStore.setState(useLayerVisibilitySaveStore.getInitialState())
   useLayerCatalogStore.setState(useLayerCatalogStore.getInitialState())
   useMissionStore.setState({ currentMission: null })
 })
@@ -100,15 +100,28 @@ async function startApp() {
   })
   applyLayerCatalogController(catalog)
 
+  // An edit or label move can be held before it reaches the store, then let through or failed.
+  const heldUpserts = {
+    holding: false,
+    waiting: [] as Array<{ readonly go: () => void; readonly fail: (error: Error) => void }>,
+    wait(): Promise<void> {
+      return this.holding ? new Promise<void>((go, fail) => { this.waiting.push({ go, fail }) }) : Promise.resolve()
+    },
+  }
   let drawingState = null as unknown as DrawingRuntimeState
   let listed: DrawingRuntimeState['drawings'] | null = null
   const drawings = await startDrawingRuntime({
     drawingStore: {
       listDrawings: (missionId) => missionStore.listDrawings(missionId as never),
-      upsertDrawing: (input) => missionStore.upsertDrawing(input as never),
+      upsertDrawing: async (input) => {
+        await heldUpserts.wait()
+        return missionStore.upsertDrawing(input as never)
+      },
       deleteDrawing: (drawingId) => missionStore.deleteDrawing(drawingId as never),
     },
     saveNewDrawing: (input) => saveNewDrawingShown({ createDrawingShown: (drawing) => invoke(SAVE_NEW_DRAWING, drawing) }, input),
+    reportFailure: reportDrawingFailure,
+    clearFailure: clearDrawingFailure,
     applyRuntime: (runtime) => {
       drawingState = runtime
       // As the catalog bridge does: a changed drawing list refreshes the catalog.
@@ -132,7 +145,7 @@ async function startApp() {
     drawings.updateDraft((draft) => ({ ...draft, name }))
   }
   return {
-    missionStore, drawings, openMission, drawLine,
+    missionStore, drawings, openMission, drawLine, heldUpserts,
     state: () => drawingState,
     hold: () => { holding = true },
     /** Delivers everything held, in the order it was sent. */
@@ -336,5 +349,96 @@ describe('saving a new drawing shows its layer, with nothing ordered in the rend
     expect((await app.saved(mission.id))[item((drawing as { id: string }).id)]).not.toBe(false)
     expect((await app.saved(mission.id))[LINES]).not.toBe(false)
     expect(app.shown()).toEqual({ linesTicked: true, linesDrawn: true, hiddenDrawingIds: [] })
+  })
+})
+describe('a reply changes only what its own request asked for [DON-406 r7]', () => {
+  const LABEL = { id: 'label-1', type: 'text_label', name: 'Command Post', color: '#FFCC00', display_order: 1,
+    geometry_json: JSON.stringify({ type: 'Point', coordinates: [-6.3, 53.1] }),
+    metadata_json: JSON.stringify({ kind: 'text_label', text: 'Command Post', fontSize: 14, color: '#FFCC00', rotation: 0, point: [-6.3, 53.1] }) }
+
+  it('a label drag that fails while a new line is being saved leaves that save alone: one line is saved, not two', async () => {
+    // Codex review round 7: the drag's failure landed in the area dialog and
+    // re-enabled Save while the first save was pending; a second press saved a duplicate.
+    const app = await startApp()
+    const mission = await app.missionStore.createMission({ name: 'Drag Then Save' } as never) as { id: string }
+    await app.missionStore.upsertDrawing({ ...LABEL, mission_id: mission.id } as never)
+    await app.openMission(mission.id)
+
+    app.heldUpserts.holding = true
+    const dragging = app.drawings.moveTextLabel('label-1', -6.25, 53.15).then(() => 'moved', () => 'failed')
+    await settle()
+    app.drawLine('Only line')
+    app.hold()
+    const saving = app.drawings.saveDialog()
+    await settle()
+    expect(app.state().saving).toBe(true)
+
+    app.heldUpserts.waiting.shift()!.fail(new Error('disk unavailable'))
+    expect(await dragging).toBe('failed')
+    await settle()
+    // The line's dialog is exactly as it was: still saving, no error from the drag.
+    expect(app.state().saving).toBe(true)
+    expect(app.state().error).toBeNull()
+    expect(app.state().dialog?.draft).toMatchObject({ name: 'Only line' })
+    // A second press sends nothing.
+    expect(await app.drawings.saveDialog()).toBeNull()
+    expect(app.held()).toBe(1)
+
+    await app.release()
+    await saving
+    expect(await app.names(mission.id)).toEqual(['Command Post', 'Only line'])
+    expect(app.state()).toMatchObject({ dialog: null, saving: false })
+    // The drag's failure is reported where it cannot be mistaken for the line's.
+    expect(currentVisibilitySaveError(mission.id)).toMatch(/"Command Post" could not be moved \(disk unavailable\)/u)
+  })
+
+  it('line A fails after its dialog was closed, line B then saves: the warning that A was not saved stays', async () => {
+    // Codex review round 7: B's success cleared the only warning that A was missing.
+    const app = await startApp()
+    const mission = await app.missionStore.createMission({ name: 'A Fails B Saves' } as never) as { id: string }
+    await app.openMission(mission.id)
+    const breakStore = new Database(path.join(userDataPath!, 'mission-store.sqlite'))
+    breakStore.exec("CREATE TRIGGER refuse_line_a BEFORE INSERT ON drawings WHEN NEW.name = 'Line A' BEGIN SELECT RAISE(ABORT, 'disk unavailable'); END")
+    breakStore.close()
+
+    app.hold()
+    app.drawLine('Line A')
+    const savingA = app.drawings.saveDialog().then(() => 'saved', () => 'failed')
+    app.drawings.closeDialog()
+    app.drawLine('Line B')
+    const savingB = app.drawings.saveDialog()
+    await settle()
+    expect(app.held()).toBe(2)
+    await app.release()
+
+    expect(await savingA).toBe('failed')
+    expect(await savingB).toMatchObject({ name: 'Line B' })
+    await settle()
+    expect(await app.names(mission.id)).toEqual(['Line B'])
+    expect(app.state()).toMatchObject({ dialog: null, saving: false, error: null })
+    expect(currentVisibilitySaveError(mission.id)).toMatch(/"Line A" could not be saved \(disk unavailable\)/u)
+    expect(currentVisibilitySaveError(mission.id)).not.toMatch(/Line B/u)
+    // Never shown in another mission.
+    expect(currentVisibilitySaveError('another-mission')).toBeNull()
+  })
+
+  it('a failed save clears from the warning when the same drawing is saved from its dialog', async () => {
+    const app = await startApp()
+    const mission = await app.missionStore.createMission({ name: 'Retry Clears' } as never) as { id: string }
+    await app.openMission(mission.id)
+    const databasePath = path.join(userDataPath!, 'mission-store.sqlite')
+    const breakStore = new Database(databasePath)
+    breakStore.exec("CREATE TRIGGER refuse_line_a BEFORE INSERT ON drawings WHEN NEW.name = 'Line A' BEGIN SELECT RAISE(ABORT, 'disk unavailable'); END")
+    breakStore.close()
+    app.drawLine('Line A')
+    await app.drawings.saveDialog().catch(() => undefined)
+    expect(currentVisibilitySaveError(mission.id)).toMatch(/"Line A" could not be saved/u)
+
+    const repairStore = new Database(databasePath)
+    repairStore.exec('DROP TRIGGER refuse_line_a')
+    repairStore.close()
+    await app.drawings.saveDialog()
+    expect(await app.names(mission.id)).toEqual(['Line A'])
+    expect(currentVisibilitySaveError(mission.id)).toBeNull()
   })
 })

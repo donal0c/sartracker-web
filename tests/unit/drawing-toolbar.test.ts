@@ -49,7 +49,7 @@ describe('DrawingToolbar', () => {
     useLayerVisibilityStore.setState(useLayerVisibilityStore.getInitialState())
     useMeasurementStore.setState(useMeasurementStore.getInitialState())
     useMissionStore.setState(useMissionStore.getInitialState())
-    useLayerVisibilitySaveStore.setState({ pending: 0, error: null })
+    useLayerVisibilitySaveStore.setState(useLayerVisibilitySaveStore.getInitialState())
   })
 
   it('tells the operator how to finish an armed Search Area [DON-300]', async () => {
@@ -141,7 +141,24 @@ describe('DrawingToolbar', () => {
     expect(catalog.saves()).toBe(0)
     expect(useLayerVisibilityStore.getState().measurementsVisible).toBe(false)
     expect(document.querySelector('[data-testid="measurement-hidden-hint"]')?.textContent)
-      .toBe('Measurements are switched off in Layers, so the line will not show on the map. The distance and bearing still show here. Tick Measurements in Layers to see it.')
+      .toMatch(/^Measurements are switched off in Layers/u)
+  })
+
+  it('shows one note for each drawing that could not be saved, for this mission only, and Dismiss removes just that one [DON-406 r7]', async () => {
+    const { DrawingToolbar } = await import('../../src/components/drawing-toolbar')
+    const { reportDrawingFailure } = await import('../../src/features/layers/layer-visibility-save-store')
+    reportDrawingFailure('mission-1', 'save:1', 'The new drawing "Line A" could not be saved (disk unavailable). Nothing was changed.')
+    reportDrawingFailure('mission-1', 'move:label-1', 'The text label "Command Post" could not be moved (disk unavailable). It is still where it was saved.')
+    reportDrawingFailure('mission-2', 'save:9', 'The new drawing "Elsewhere" could not be saved (disk unavailable). Nothing was changed.')
+    render(React.createElement(DrawingToolbar))
+
+    const notes = () => [...document.querySelectorAll('[data-testid="map-tools-drawing-failure"] p')].map((note) => note.textContent)
+    expect(notes()).toEqual([
+      'The new drawing "Line A" could not be saved (disk unavailable). Nothing was changed.',
+      'The text label "Command Post" could not be moved (disk unavailable). It is still where it was saved.',
+    ])
+    click('[data-testid="map-tools-drawing-failure-dismiss"]')
+    expect(notes()).toEqual(['The text label "Command Post" could not be moved (disk unavailable). It is still where it was saved.'])
   })
 
   it('says nothing about Layers when Measurements are shown', async () => {

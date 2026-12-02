@@ -94,19 +94,20 @@ export function beginDrawingDelete(state: DrawingRuntimeMutableState): void {
 }
 
 /**
- * Applies a successful save. The drawing is listed. Only if the dialog it was
- * saved from is still the open one does anything else change: that dialog
- * closes, the drawing becomes the selection and the editor returns to select
- * mode. A dialog opened since, its selection (what Retire acts on) and its
- * Save are left exactly as they are [DON-406].
+ * Applies a successful save: the drawing is listed. `closesDialog` is true
+ * only when the dialog it was saved from is still the open one and is
+ * waiting on this save; then that dialog closes, the drawing becomes the
+ * selection and the editor returns to select mode. Otherwise nothing else
+ * changes: another dialog, its selection (what Retire acts on) and its Save
+ * are left exactly as they are [DON-406].
  */
 export function applyDrawingSaveSuccess(
   state: DrawingRuntimeMutableState,
   drawing: Drawing,
-  savedFrom: DrawingRuntimeMutableState['dialog'] = state.dialog,
+  closesDialog = true,
 ): void {
   state.drawings = upsertDrawing(state.drawings, drawing)
-  if (state.dialog !== savedFrom) return
+  if (!closesDialog) return
   state.selectedDrawingId = drawing.id
   state.dialog = null
   state.activeTool = 'select'
@@ -126,13 +127,14 @@ export function applyDrawingSaveFailure(
 
 /**
  * Applies a successful delete of one drawing: it leaves the list, and the
- * selection if it was selected. The dialog it was retired from closes only if
- * it is still the open one; a dialog opened since is left alone [DON-406].
+ * selection if it was selected. `closesDialog` is true only when what was
+ * open when it was retired is still open and waiting on it; a dialog opened
+ * since is left alone [DON-406].
  */
 export function applyDrawingDeleteSuccess(
   state: DrawingRuntimeMutableState,
   drawingId: string | null = state.selectedDrawingId,
-  deletedFrom: DrawingRuntimeMutableState['dialog'] = state.dialog,
+  closesDialog = true,
 ): void {
   if (drawingId === null) {
     return
@@ -140,7 +142,7 @@ export function applyDrawingDeleteSuccess(
 
   state.drawings = state.drawings.filter((drawing) => drawing.id !== drawingId)
   if (state.selectedDrawingId === drawingId) state.selectedDrawingId = null
-  if (state.dialog !== deletedFrom) return
+  if (!closesDialog) return
   state.dialog = null
   state.activeTool = 'select'
   state.saving = false
