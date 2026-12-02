@@ -1,236 +1,307 @@
-import React, { act, useEffect } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import path from 'node:path'
-import { createRequire } from 'node:module'
-
+import { act } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { ParticipantControlsSection } from '../../src/components/participant-controls-section'
-import { useMissionStore } from '../../src/features/mission/mission-store'
+import { useParticipantStore } from '../../src/features/participants/participant-store'
 import {
-  useMissionControlViewModel,
-  type MissionControlViewModel,
-} from '../../src/features/mission/use-mission-control-view-model'
-import { applyParticipantRuntime, useParticipantStore } from '../../src/features/participants/participant-store'
-import { startParticipantRuntime } from '../../src/features/participants/start-participant-runtime'
+  closeStartScreen, HILL, openStartScreen, radio, SERVER_B, VALLEY,
+} from './support/start-screen-over-ipc'
 
 vi.mock('../../src/features/runtime/app-runtime-controller', () => ({ getAppRuntimeController: () => null }))
 
-const require = createRequire(import.meta.url)
-const { createElectronMissionStore } = require('../../electron/mission-store.cjs') as {
-  readonly createElectronMissionStore: (options: { readonly userDataPath: string }) => RealStore
+const SERVER_CHANGED = 'The tracking connection changed while Start was being pressed (a different server or account, or tracking was disconnected), so no mission was started and nobody was added. Check who is ticked, then press Start again.'
+const SELECTION_CHANGED = "Who is ticked, or the tracking server's list behind those ticks, changed while Start was being pressed, so no mission was started and nobody was added. Check who is ticked, then press Start again."
+
+afterEach(closeStartScreen)
+
+/** The Start screen on server A: Hill Team (the team default) with one radio, and one radio in no group. */
+async function hillTeamScreen(hillRadios: readonly string[] = ['hill-1']) {
+  const screen = await openStartScreen()
+  act(() => { screen.runtime.applyGroups([HILL], { readStartedAt: 100 }) })
+  await act(async () => {
+    await screen.runtime.applyRoster(
+      [...hillRadios.map((id) => radio(id, HILL.group_id)), radio('solo', null)],
+      '2026-12-02T09:00:00.000Z', { complete: true, readStartedAt: 100 },
+    )
+  })
+  act(() => { screen.runtime.setDefaultGroup(HILL.group_id, 'Hill Team') })
+  await screen.settle()
+  return screen
 }
 
-type RealStore = Parameters<typeof startParticipantRuntime>[0]['participantStore'] & {
-  readonly createMission: (input: { readonly name: string; readonly start_time: string }) => Promise<{ readonly id: string; readonly start_time: string }>
-  readonly listMissions: () => Promise<readonly { readonly id: string }[]>
-  readonly prepareClose: () => Promise<void>
-  readonly close: () => void
+type Screen = Awaited<ReturnType<typeof openStartScreen>>
+
+/** Presses Start and waits until the store step that writes the selection is being held. */
+async function pressStartAndHoldTheWrite(screen: Screen): Promise<{ readonly started: Promise<void> }> {
+  screen.startWrite.hold()
+  const started = screen.pressStart()
+  await screen.settle()
+  expect(screen.startWrite.waiting()).toBe(true)
+  // Wrapped, so awaiting this helper does not wait for Start itself.
+  return { started }
 }
 
-const HILL = { group_id: '101', name: 'Hill Team', parent_group_id: null }
-let directory: string | null = null
-let store: RealStore | null = null
-let root: Root | null = null
-let host: HTMLDivElement | null = null
-
-afterEach(async () => {
-  if (root !== null) act(() => root?.unmount())
-  host?.remove()
-  root = null
-  host = null
-  useParticipantStore.setState(useParticipantStore.getInitialState())
-  useMissionStore.setState({ phase: 'idle', currentMission: null, controller: null })
-  if (store !== null) {
-    await store.prepareClose()
-    store.close()
-  }
-  store = null
-  if (directory !== null) await rm(directory, { recursive: true, force: true })
-  directory = null
-})
-
-/** An invented radio in the given group. */
-function radio(deviceId: string, groupId: string | null) {
-  return {
-    device_id: deviceId, name: `Radio ${deviceId}`, status: 'online' as const, last_seen: '2026-12-02T10:00:00.000Z',
-    unique_id: `radio-${deviceId}`, category: null, group_id: groupId,
-  }
+/** Moves tracking to server B, whose Valley Team uses Hill Team's group ID. */
+async function switchToServerB(screen: Screen, valleyRadios: readonly string[]): Promise<void> {
+  await act(async () => {
+    screen.runtime.resetConnection()
+    screen.connect(SERVER_B)
+    screen.runtime.applyGroups([VALLEY], { readStartedAt: 300 })
+    await screen.runtime.applyRoster(
+      valleyRadios.map((id) => radio(id, VALLEY.group_id)),
+      new Date().toISOString(), { complete: true, readStartedAt: 300 },
+    )
+  })
 }
 
-/** Renders the Start picker and the real Start handler over a real runtime and SQLite store. */
-async function startScreen(options: { readonly holdCreation?: boolean } = {}) {
-  directory = await mkdtemp(path.join(tmpdir(), 'sartracker-start-click-'))
-  store = createElectronMissionStore({ userDataPath: directory })
-  const realStore = store
-  const runtime = await startParticipantRuntime({ participantStore: realStore, applyRuntime: applyParticipantRuntime })
-  useParticipantStore.setState({ controller: runtime })
-  runtime.applyGroups([HILL], { readStartedAt: 100 })
-  await runtime.applyRoster([radio('hill-1', HILL.group_id), radio('solo', null)], '2026-12-02T09:00:00.000Z', { complete: true, readStartedAt: 100 })
-  runtime.setDefaultGroup(HILL.group_id, 'Hill Team')
+describe('Start creates the mission with exactly what was ticked at the click, or not at all [DON-402]', () => {
+  it('adds the default group shown at the click, with its radios, in the same write as the mission', async () => {
+    const screen = await hillTeamScreen()
+    expect(screen.groupBox('Hill Team')?.checked).toBe(true)
 
-  // The mission-name check, and optionally the mission write, are held until released.
-  let releaseNameCheck!: () => void
-  const nameCheck = new Promise<boolean>((resolve) => { releaseNameCheck = () => resolve(false) })
-  let releaseCreation: () => void = () => undefined
-  const creation = options.holdCreation === true
-    ? new Promise<void>((resolve) => { releaseCreation = resolve })
-    : Promise.resolve()
-  let creationStarted = false
-  const startMission = vi.fn(async (input: { readonly name: string }) => {
-    creationStarted = true
-    await creation
-    return realStore.createMission({ name: input.name, start_time: '2026-12-02T10:00:00.000Z' })
-  })
-  useMissionStore.setState({
-    phase: 'idle',
-    controller: { hasMissionNameConflict: () => nameCheck, startMission } as never,
+    await act(async () => { await screen.pressStart() })
+    await screen.settle()
+
+    expect(screen.startError()).toBeNull()
+    const [mission] = await screen.saved.listMissions()
+    expect(await screen.savedMission(mission!.id)).toEqual({
+      participants: ['group:Hill Team'],
+      historyCheckpoints: ['hill-1'],
+      membership: ['hill-1:member'],
+    })
+    // The Start ticks are spent, and the runtime has the new mission.
+    expect(useParticipantStore.getState().activeMissionId).toBe(mission!.id)
+    expect(useParticipantStore.getState().participants).toHaveLength(1)
   })
 
-  let model: MissionControlViewModel | null = null
-  const onModel = (next: MissionControlViewModel): void => { model = next }
-  host = document.createElement('div')
-  document.body.append(host)
-  root = createRoot(host)
-  act(() => {
-    root?.render(React.createElement(React.Fragment, null,
-      React.createElement(ParticipantControlsSection, { phase: 'idle' }),
-      React.createElement(ModelProbe, { onModel })))
-  })
-  act(() => model!.setMissionName('Start Click Mission'))
-  const hillBox = () => [...host!.querySelectorAll<HTMLInputElement>('[data-testid="participant-group-picker"] input[type="checkbox"]')]
-    .find((box) => box.closest('label')?.textContent?.includes('Hill Team'))
-  const deviceBox = (name: string) => [...host!.querySelectorAll<HTMLInputElement>('[data-testid="participant-device-picker"] input[type="checkbox"]')]
-    .find((box) => box.closest('label')?.textContent?.includes(name))
-  return {
-    runtime, realStore, startMission, releaseNameCheck, releaseCreation: () => releaseCreation(),
-    creationStarted: () => creationStarted, hillBox, deviceBox, model: () => model!,
-    text: () => host!.textContent ?? '',
-  }
-}
+  it('starts with nobody when nobody is ticked', async () => {
+    const screen = await hillTeamScreen()
+    act(() => { screen.groupBox('Hill Team')?.click() })
 
-describe('Start enrols what was ticked when it was clicked [DON-402]', () => {
-  it('enrols the default group shown at the click, with its radios', async () => {
-    const screen = await startScreen()
-    expect(screen.hillBox()?.checked).toBe(true)
+    await act(async () => { await screen.pressStart() })
 
-    let started!: Promise<void>
-    act(() => { started = screen.model().startMission() })
-    screen.releaseNameCheck()
-    await act(async () => { await started })
-
-    const [mission] = await screen.realStore.listMissions()
-    expect((await screen.realStore.listParticipantBackfillCheckpoints(mission!.id)).map((checkpoint) => checkpoint.traccar_device_id))
-      .toEqual(['hill-1'])
+    expect(screen.startError()).toBeNull()
+    const [mission] = await screen.saved.listMissions()
+    expect((await screen.savedMission(mission!.id)).participants).toEqual([])
   })
 
-  it('holds a refresh that fails its device read during Start, and enrols the default as shown', async () => {
-    const screen = await startScreen()
-
-    let started!: Promise<void>
-    act(() => { started = screen.model().startMission() })
+  it('refuses the whole Start when a device read fails during the name check and hides the tick [r8 P1]', async () => {
+    const screen = await hillTeamScreen()
+    screen.holdNameCheck()
+    const started = screen.pressStart()
     act(() => { screen.runtime.applyGroups([HILL], { readStartedAt: 200, devicesUnread: true }) })
-    // The picker keeps showing what Start will enrol.
-    expect(screen.hillBox()?.checked).toBe(true)
-    expect(screen.text()).toContain('Starting…')
+    // Nothing is held: the picker shows the change at once.
+    expect(screen.groupBox('Hill Team')?.checked).toBe(false)
     screen.releaseNameCheck()
     await act(async () => { await started })
 
-    expect(screen.model().startError).toBeNull()
-    const [mission] = await screen.realStore.listMissions()
-    expect((await screen.realStore.listParticipantBackfillCheckpoints(mission!.id)).map((checkpoint) => checkpoint.traccar_device_id))
-      .toEqual(['hill-1'])
+    expect(screen.startError()).toBe(SELECTION_CHANGED)
+    expect(await screen.saved.listMissions()).toEqual([])
   })
 
-  it('enrols an individually ticked radio that a refresh removes during the name check, exactly as shown [Codex r9 repro 1]', async () => {
-    const screen = await startScreen()
+  it('refuses the whole Start when an individually ticked radio is removed during the name check [r9 P1 1]', async () => {
+    const screen = await hillTeamScreen()
     act(() => { screen.deviceBox('Radio solo')?.click() })
-    expect(screen.deviceBox('Radio solo')?.checked).toBe(true)
-
-    let started!: Promise<void>
-    act(() => { started = screen.model().startMission() })
+    screen.holdNameCheck()
+    const started = screen.pressStart()
     await act(async () => {
       await screen.runtime.applyRoster([radio('hill-1', HILL.group_id)], '2026-12-02T09:30:00.000Z', { complete: true, readStartedAt: 150 })
     })
-    expect(screen.deviceBox('Radio solo')?.checked).toBe(true)
     screen.releaseNameCheck()
     await act(async () => { await started })
 
-    expect(screen.model().startError).toBeNull()
-    const [mission] = await screen.realStore.listMissions()
-    expect((await screen.realStore.listParticipantBackfillCheckpoints(mission!.id)).map((checkpoint) => checkpoint.traccar_device_id).sort())
-      .toEqual(['hill-1', 'solo'])
-    // The held refresh is applied once Start has finished.
-    expect(useParticipantStore.getState().availableDevices.map((device) => device.device_id)).toEqual(['hill-1'])
+    expect(screen.startError()).toBe(SELECTION_CHANGED)
+    expect(await screen.saved.listMissions()).toEqual([])
+    // The picker says which radio went, so the coordinator can check and press Start again.
+    expect(screen.text()).toContain("'Radio solo' isn't in the tracking server's device list any more, so it was unticked.")
+
+    await act(async () => { await screen.pressStart() })
+    const [mission] = await screen.saved.listMissions()
+    expect((await screen.savedMission(mission!.id)).historyCheckpoints).toEqual(['hill-1'])
   })
 
-  it('refuses Start, creating no mission, when the server is switched during the name check with the same IDs [Codex r9 repro 2]', async () => {
-    const screen = await startScreen()
-
-    let started!: Promise<void>
-    act(() => { started = screen.model().startMission() })
-    await act(async () => {
-      screen.runtime.resetConnection()
-      screen.runtime.applyGroups([{ group_id: HILL.group_id, name: 'Valley Team', parent_group_id: null }], { readStartedAt: 300 })
-      await screen.runtime.applyRoster([radio('hill-1', HILL.group_id)], '2026-12-02T09:40:00.000Z', { complete: true, readStartedAt: 300 })
-    })
+  it('refuses the whole Start when the server is switched during the name check, even with the same IDs [r9 P1 2]', async () => {
+    const screen = await hillTeamScreen()
+    screen.holdNameCheck()
+    const started = screen.pressStart()
+    await switchToServerB(screen, ['hill-1'])
     screen.releaseNameCheck()
     await act(async () => { await started })
 
-    expect(screen.startMission).not.toHaveBeenCalled()
-    expect(await screen.realStore.listMissions()).toEqual([])
-    expect(screen.model().startError).toBe('The tracking server or account changed while Start was being pressed, so nobody was added and no mission was started. Check who is ticked, then Start again.')
+    expect(screen.startError()).toBe(SERVER_CHANGED)
+    expect(await screen.saved.listMissions()).toEqual([])
   })
 
-  it('writes the radios captured at the click when a member changes after the check and before the write, then applies the change [Codex r9 repro 3]', async () => {
-    const screen = await startScreen({ holdCreation: true })
+  it('refuses the whole Start when a ticked group\'s radios change after the name check, before the write: the stale version is never written [r9 P1 3]', async () => {
+    const screen = await hillTeamScreen(['10', '11'])
+    const { started } = await pressStartAndHoldTheWrite(screen)
     await act(async () => {
-      await screen.runtime.applyRoster([radio('10', HILL.group_id), radio('11', HILL.group_id)], '2026-12-02T09:10:00.000Z', { complete: true, readStartedAt: 110 })
+      await screen.runtime.applyRoster([radio('10', HILL.group_id), radio('12', HILL.group_id), radio('solo', null)], '2026-12-02T09:50:00.000Z', { complete: true, readStartedAt: 400 })
     })
-
-    let started!: Promise<void>
-    act(() => { started = screen.model().startMission() })
-    screen.releaseNameCheck()
-    await act(async () => { await vi.waitFor(() => expect(screen.creationStarted()).toBe(true)) })
-    await act(async () => {
-      await screen.runtime.applyRoster([radio('10', HILL.group_id), radio('12', HILL.group_id)], '2026-12-02T09:50:00.000Z', { complete: true, readStartedAt: 400 })
-    })
-    screen.releaseCreation()
+    await screen.settle()
+    screen.startWrite.release()
     await act(async () => { await started })
 
-    expect(screen.model().startError).toBeNull()
-    const [mission] = await screen.realStore.listMissions()
-    const checkpointIds = (await screen.realStore.listParticipantBackfillCheckpoints(mission!.id)).map((checkpoint) => checkpoint.traccar_device_id).sort()
-    expect(checkpointIds.slice(0, 2)).toEqual(['10', '11'])
-    // The held roster then reaches the mission through the normal path: 12 joins.
-    await vi.waitFor(async () => {
-      const events = await screen.realStore.listGroupMembershipEvents(mission!.id)
-      expect(events.some((event) => event.traccar_device_id === '12' && event.change === 'member')).toBe(true)
+    expect(screen.startError()).toBe(SELECTION_CHANGED)
+    expect(await screen.saved.listMissions()).toEqual([])
+
+    // Pressing Start again adds the radios now shown.
+    await act(async () => { await screen.pressStart() })
+    const [mission] = await screen.saved.listMissions()
+    expect((await screen.savedMission(mission!.id)).historyCheckpoints).toEqual(['10', '12'])
+  })
+
+  it('lets Start through when the same radios are re-listed in another order, or someone not ticked changes', async () => {
+    const screen = await hillTeamScreen(['10', '11'])
+    const { started } = await pressStartAndHoldTheWrite(screen)
+    await act(async () => {
+      await screen.runtime.applyRoster(
+        [{ ...radio('11', HILL.group_id), status: 'offline' as const }, radio('10', HILL.group_id), radio('newcomer', null)],
+        '2026-12-02T09:50:00.000Z', { complete: true, readStartedAt: 400 },
+      )
+    })
+    await screen.settle()
+    screen.startWrite.release()
+    await act(async () => { await started })
+
+    expect(screen.startError()).toBeNull()
+    const [mission] = await screen.saved.listMissions()
+    expect((await screen.savedMission(mission!.id)).historyCheckpoints).toEqual(['10', '11'])
+  })
+
+  it('refuses the whole Start when the server is switched while the write is waiting: no foreign radio reaches mission history [r10 P1 1]', async () => {
+    const screen = await hillTeamScreen(['h1'])
+    const { started } = await pressStartAndHoldTheWrite(screen)
+    await switchToServerB(screen, ['v1'])
+    await screen.settle()
+    screen.startWrite.release()
+    await act(async () => { await started })
+    // Server B keeps answering.
+    await act(async () => { await screen.runtime.applyRoster([radio('v1', VALLEY.group_id)], new Date(Date.now() + 1000).toISOString(), { complete: true, readStartedAt: 500 }) })
+    await act(async () => { await screen.runtime.applyRoster([radio('v1', VALLEY.group_id)], new Date(Date.now() + 2000).toISOString(), { complete: true, readStartedAt: 600 }) })
+
+    expect(screen.startError()).toBe(SERVER_CHANGED)
+    expect(await screen.saved.listMissions()).toEqual([])
+    expect(useParticipantStore.getState().scope.operationalDeviceIdsAt(new Date(Date.now() + 3000).toISOString())).toEqual([])
+  })
+
+  it('refuses the whole Start when a radio joins the ticked group while the write is waiting, then adds it with the rest [r10 P1 3]', async () => {
+    const screen = await hillTeamScreen(['a', 'b'])
+    const { started } = await pressStartAndHoldTheWrite(screen)
+    const joined = [radio('a', HILL.group_id), radio('b', HILL.group_id), radio('c', HILL.group_id), radio('solo', null)]
+    await act(async () => { await screen.runtime.applyRoster(joined, new Date().toISOString(), { complete: true, readStartedAt: 400 }) })
+    await screen.settle()
+    screen.startWrite.release()
+    await act(async () => { await started })
+
+    expect(screen.startError()).toBe(SELECTION_CHANGED)
+    expect(await screen.saved.listMissions()).toEqual([])
+
+    // Start again: c starts with the team, with its history download scheduled like the others.
+    await act(async () => { await screen.pressStart() })
+    await screen.settle()
+    const [mission] = await screen.saved.listMissions()
+    expect(await screen.savedMission(mission!.id)).toEqual({
+      participants: ['group:Hill Team'],
+      historyCheckpoints: ['a', 'b', 'c'],
+      membership: ['a:member', 'b:member', 'c:member'],
     })
   })
 
-  it('starts the mission but adds nobody, and says so, when the server is switched after the mission is created', async () => {
-    const screen = await startScreen({ holdCreation: true })
+  it('records a radio that joins while the new mission is still loading, on the next roster [r10 P1 4]', async () => {
+    const screen = await hillTeamScreen(['a', 'b'])
+    // The mission is written; reading its participants back is held.
+    screen.participantRead.hold()
+    const started = screen.pressStart()
+    await screen.settle()
+    expect(screen.participantRead.waiting()).toBe(true)
+    const joined = [radio('a', HILL.group_id), radio('b', HILL.group_id), radio('c', HILL.group_id), radio('solo', null)]
+    let duringLoad!: Promise<void>
+    act(() => { duringLoad = screen.runtime.applyRoster(joined, new Date(Date.now() + 1000).toISOString(), { complete: true, readStartedAt: 400 }) })
+    await screen.settle()
+    screen.participantRead.release()
+    await act(async () => { await started; await duringLoad })
+    await act(async () => { await screen.runtime.applyRoster(joined, new Date(Date.now() + 2000).toISOString(), { complete: true, readStartedAt: 500 }) })
 
-    let started!: Promise<void>
-    act(() => { started = screen.model().startMission() })
-    screen.releaseNameCheck()
-    await act(async () => { await vi.waitFor(() => expect(screen.creationStarted()).toBe(true)) })
-    act(() => { screen.runtime.resetConnection() })
-    screen.releaseCreation()
+    const [mission] = await screen.saved.listMissions()
+    expect((await screen.savedMission(mission!.id)).membership).toEqual(['a:member', 'b:member', 'c:member'])
+  })
+
+  it('holds nothing during Start: the picker and the device list follow every roster as it arrives [r10 P1 2, 5]', async () => {
+    const screen = await hillTeamScreen(['a', 'b'])
+    const { started } = await pressStartAndHoldTheWrite(screen)
+    // b drops out, then is back, while the write waits.
+    await act(async () => { await screen.runtime.applyRoster([radio('a', HILL.group_id), radio('solo', null)], '2026-12-02T09:50:00.000Z', { complete: true, readStartedAt: 400 }) })
+    expect(useParticipantStore.getState().availableDevices.map((device) => device.device_id)).toEqual(['a', 'solo'])
+    expect(screen.text()).not.toContain('Starting…')
+    await act(async () => { await screen.runtime.applyRoster([radio('a', HILL.group_id), radio('b', HILL.group_id), radio('solo', null)], '2026-12-02T09:50:05.000Z', { complete: true, readStartedAt: 500 }) })
+    await screen.settle()
+    screen.startWrite.release()
     await act(async () => { await started })
 
-    const [mission] = await screen.realStore.listMissions()
-    expect(await screen.realStore.listMissionParticipants(mission!.id)).toEqual([])
-    expect(screen.model().startError).toBe("The mission started, but nobody was added: the tracking server or account changed while Start was in progress. Add participants under Participants, choosing Change who's taking part and Mission start for their earlier positions.")
+    // The newest roster is the one shown; no older one comes back after Start.
+    expect(useParticipantStore.getState().availableDevices.map((device) => device.device_id)).toEqual(['a', 'b', 'solo'])
+    expect(screen.groupBox('Hill Team')?.disabled).toBe(false)
+    // The radios behind the tick changed twice since the click, so Start was refused as a whole.
+    expect(screen.startError()).toBe(SELECTION_CHANGED)
+    expect(await screen.saved.listMissions()).toEqual([])
+  })
+
+  it('applies a refresh that answers during Start once, straight away [r10 P1 4]', async () => {
+    const screen = await hillTeamScreen(['a'])
+    let answer!: (catalogue: unknown) => void
+    const source = vi.fn(() => new Promise((resolve) => { answer = resolve }))
+    useParticipantStore.setState({ catalogueSource: source as never })
+    let refresh!: Promise<void>
+    act(() => { refresh = screen.runtime.refreshCatalogue({ startStep: true }) })
+    screen.holdNameCheck()
+    const started = screen.pressStart()
+    await act(async () => {
+      answer({ groups: [HILL], devices: [radio('a', HILL.group_id), radio('c', HILL.group_id)], rosterComplete: true, readStartedAt: 400 })
+      await refresh
+    })
+
+    expect(source).toHaveBeenCalledTimes(1)
+    expect(useParticipantStore.getState().availableDevices.map((device) => device.device_id)).toEqual(['a', 'c'])
+    screen.releaseNameCheck()
+    await act(async () => { await started })
+    expect(source).toHaveBeenCalledTimes(1)
+    expect(screen.startError()).toBe(SELECTION_CHANGED)
+    expect(await screen.saved.listMissions()).toEqual([])
+  })
+
+  it('keeps taking rosters when Mission Control is unmounted in the middle of Start [r10 P1 6]', async () => {
+    const screen = await hillTeamScreen(['a'])
+    screen.holdNameCheck()
+    const started = screen.pressStart()
+    screen.unmount()
+
+    await act(async () => { await screen.runtime.applyRoster([radio('z', null)], '2026-12-02T09:50:00.000Z', { complete: true, readStartedAt: 400 }) })
+    expect(useParticipantStore.getState().availableDevices.map((device) => device.device_id)).toEqual(['z'])
+    screen.releaseNameCheck()
+    await act(async () => { await started })
+    expect(await screen.saved.listMissions()).toEqual([])
+  })
+
+  it('keeps a roster read failure reported during Start on screen afterwards [r10 P2]', async () => {
+    const screen = await hillTeamScreen(['a'])
+    const { started } = await pressStartAndHoldTheWrite(screen)
+    await act(async () => { await screen.runtime.applyRoster([radio('a', HILL.group_id), radio('solo', null)], '2026-12-02T09:50:00.000Z', { complete: true, readStartedAt: 400 }) })
+    act(() => { screen.runtime.reportRosterError('The device list could not be read.') })
+    screen.startWrite.release()
+    await act(async () => { await started })
+    await screen.settle()
+
+    expect(useParticipantStore.getState().rosterError).toBe('The device list could not be read.')
+  })
+
+  it('refuses a second Start click while the first is being written, and leaves one mission', async () => {
+    const screen = await hillTeamScreen()
+    const { started: first } = await pressStartAndHoldTheWrite(screen)
+    const second = screen.pressStart()
+    await screen.settle()
+    screen.startWrite.release()
+    await act(async () => { await first; await second })
+
+    expect(await screen.saved.listMissions()).toHaveLength(1)
   })
 })
-
-/** Exposes the real Start handler's model after each render. */
-function ModelProbe({ onModel }: { readonly onModel: (model: MissionControlViewModel) => void }): null {
-  const model = useMissionControlViewModel()
-  useEffect(() => { onModel(model) })
-  return null
-}

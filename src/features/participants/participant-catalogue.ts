@@ -24,3 +24,14 @@ export type ParticipantCatalogue = {
  * so the answer can no longer be trusted. It never enrols anyone.
  */
 export type ParticipantCatalogueSource = () => Promise<ParticipantCatalogue | null>
+
+/**
+ * Which tracking server and login the catalogue is read from, without any
+ * secret. Traccar group and device IDs only mean something there, so a Start
+ * selection carries it [DON-402].
+ */
+export type ParticipantCatalogueConnection = {
+  readonly serverUrl: string
+  /** `user:<name>` for a username login, `token` for a token login. */
+  readonly login: string
+}

@@ -36,6 +36,24 @@ afterEach(async () => {
   directory = null
 })
 
+type StartRuntime = Pick<Awaited<ReturnType<typeof startParticipantRuntime>>, 'captureStartSelection' | 'completeStart'>
+
+/**
+ * Starts a mission as the Start handler does: the selection captured now is
+ * written with the mission in one store call. Null when Start is refused at the click.
+ */
+async function start(
+  runtime: StartRuntime,
+  missionStore: { readonly createMission: (input: never) => Promise<{ readonly id: string }> },
+  input: { readonly name: string; readonly start_time: string },
+): Promise<{ readonly id: string } | null> {
+  const captured = runtime.captureStartSelection('Mission coordinator')
+  if ('refusal' in captured) return null
+  const mission = await missionStore.createMission({ ...input, initial_participants: captured.selection } as never)
+  await runtime.completeStart(mission.id)
+  return mission
+}
+
 /** An invented radio in the given group. */
 function radio(deviceId: string, groupId: string | null) {
   return {
@@ -52,9 +70,8 @@ it('a roster discarded by the Finish fence never makes stale radios eligible for
   runtime.applyGroups([HILL], { readStartedAt: 100 })
   await runtime.applyRoster([radio('old', HILL.group_id), radio('solo', null)], '2026-12-02T09:00:00.000Z', { complete: true, readStartedAt: 100 })
 
-  const first = await store.createMission({ name: 'First Mission', start_time: '2026-12-02T09:00:00.000Z' })
   runtime.toggleDraftDevice('solo')
-  await runtime.selectInitialParticipants(first.id, 'Mission coordinator')
+  const first = (await start(runtime, store, { name: 'First Mission', start_time: '2026-12-02T09:00:00.000Z' }))!
   // The first mission's history is complete, so it can finish.
   for (const checkpoint of await store.listParticipantBackfillCheckpoints(first.id)) {
     await store.upsertParticipantBackfillCheckpoint({ ...checkpoint, reconciled_until: checkpoint.window_to, completed: true })
@@ -67,12 +84,9 @@ it('a roster discarded by the Finish fence never makes stale radios eligible for
   await runtime.applyRoster([radio('current', HILL.group_id)], '2026-12-02T10:30:00.000Z', { complete: true, readStartedAt: 300 })
 
   runtime.toggleDraftGroup(HILL.group_id)
-  expect(runtime.beginStart()).not.toBeNull()
-
-  const second = await store.createMission({ name: 'Second Mission', start_time: '2026-12-02T10:31:00.000Z' })
-  await expect(runtime.selectInitialParticipants(second.id, 'Mission coordinator'))
-    .rejects.toThrow()
-  expect(await store.listParticipantBackfillCheckpoints(second.id)).toEqual([])
+  // Refused at the click: no second mission, and the stale radio is not enrolled.
+  expect(await start(runtime, store, { name: 'Second Mission', start_time: '2026-12-02T10:31:00.000Z' })).toBeNull()
+  expect(await store.listMissions()).toHaveLength(1)
 })
 
 it('a returning default is not ticked from a roster held while the open finished mission cannot be read [DON-402]', async () => {
@@ -108,9 +122,8 @@ it('a returning default is not ticked from a roster held while the open finished
   expect(lastState?.draftGroupIds).toEqual([])
 
   // Start: the old radio must never be enrolled.
-  const next = await realStore.createMission({ name: 'Next Mission', start_time: '2026-12-02T10:31:00.000Z' })
-  await runtime.selectInitialParticipants(next.id, 'Mission coordinator').catch(() => undefined)
-  const checkpoints = await realStore.listParticipantBackfillCheckpoints(next.id)
+  const next = await start(runtime, realStore, { name: 'Next Mission', start_time: '2026-12-02T10:31:00.000Z' })
+  const checkpoints = next === null ? [] : await realStore.listParticipantBackfillCheckpoints(next.id)
   expect(checkpoints.map((checkpoint) => checkpoint.traccar_device_id)).not.toContain('old')
 })
 
@@ -136,9 +149,8 @@ it('a refused Finish replays a cached roster whole, so it never looks current or
   await runtime.applyRoster([radio('old', HILL.group_id), radio('solo', null)], '2026-12-02T09:00:00.000Z', { complete: true, readStartedAt: 100 })
   runtime.setDefaultGroup(HILL.group_id, 'Hill Team')
 
-  const mission = await realStore.createMission({ name: 'Running Mission', start_time: '2026-12-02T09:00:00.000Z' })
   runtime.toggleDraftDevice('solo')
-  await runtime.selectInitialParticipants(mission.id, 'Mission coordinator')
+  const mission = (await start(runtime, realStore, { name: 'Running Mission', start_time: '2026-12-02T09:00:00.000Z' }))!
 
   // The participant read fails, then its retry hangs.
   participantRead = 'fail'
@@ -169,10 +181,7 @@ it('a refused Finish replays a cached roster whole, so it never looks current or
   await runtime.runWithMembershipFinishFence(mission.id, () => realStore.finishMission(mission.id))
 
   // Start the next mission: the cached radio must never be enrolled.
-  // The click: Start either freezes what is shown or refuses.
-  runtime.beginStart()
-  const next = await realStore.createMission({ name: 'Next Mission', start_time: '2026-12-02T10:31:00.000Z' })
-  await runtime.selectInitialParticipants(next.id, 'Mission coordinator').catch(() => undefined)
-  const checkpoints = await realStore.listParticipantBackfillCheckpoints(next.id)
+  const next = await start(runtime, realStore, { name: 'Next Mission', start_time: '2026-12-02T10:31:00.000Z' })
+  const checkpoints = next === null ? [] : await realStore.listParticipantBackfillCheckpoints(next.id)
   expect(checkpoints.map((checkpoint) => checkpoint.traccar_device_id)).not.toContain('old')
 })

@@ -325,7 +325,6 @@ describe('startParticipantRuntime [DON-271]', () => {
     let participants: readonly MissionParticipant[] = [GROUP_PARTICIPANT]
     const store = createStore({ participants, membershipEvents: [] })
     store.listMissionParticipants.mockImplementation(async () => participants)
-    store.selectMissionParticipants.mockImplementation(async () => participants)
     store.recordGroupMembershipEvents.mockRejectedValue(new Error('disk busy'))
     store.removeMissionParticipant.mockImplementation(async () => {
       participants = [{ ...GROUP_PARTICIPANT, removed_at: '2026-08-23T11:05:00.000Z', removed_by: 'Coordinator' }]
@@ -785,77 +784,74 @@ describe('startParticipantRuntime [DON-271]', () => {
     runtime.toggleDraftGroup('group-1')
     runtime.toggleDraftDevice('device-2')
 
-    await runtime.selectInitialParticipants('mission-1', 'Coordinator')
+    const captured = runtime.captureStartSelection('Coordinator')
 
-    expect(store.selectMissionParticipants).toHaveBeenCalledWith({
-      mission_id: 'mission-1',
-      groups: [{
-        traccar_group_id: 'group-1',
-        name: 'Hill Team',
-        member_device_ids: ['device-1'],
-      }],
-      devices: [{ traccar_device_id: 'device-2' }],
-      selected_by: 'Coordinator',
+    const basis = store.noteStartSelectionBasis.mock.calls.at(-1)?.[0]
+    expect(basis).toMatchObject({ server_url: '', login: '', connection_number: 0 })
+    expect(captured).toEqual({
+      selection: {
+        basis,
+        groups: [{
+          traccar_group_id: 'group-1',
+          name: 'Hill Team',
+          member_device_ids: ['device-1'],
+        }],
+        devices: [{ traccar_device_id: 'device-2' }],
+        selected_by: 'Coordinator',
+      },
     })
   })
 
-  it('selects the draft captured at Start even when a mission change refresh clears the live draft', async () => {
+  it('gives the Start selection a new version when what it would enrol changes, and only then [DON-402]', async () => {
     const store = createStore()
-    const runtime = await startParticipantRuntime({
-      participantStore: store,
-      applyRuntime: vi.fn(),
-    })
-    await runtime.refreshMission('mission-earlier')
-    await runtime.refreshMission(null)
+    const runtime = await startParticipantRuntime({ participantStore: store, applyRuntime: vi.fn() })
     runtime.applyGroups([{ group_id: 'group-1', name: 'Hill Team', parent_group_id: null }])
-    await runtime.applyRoster([device('device-1', 'group-1'), device('device-2', null)], '2026-08-23T10:00:00.000Z')
-    await runtime.refreshMission('mission-earlier')
+    await runtime.applyRoster([device('device-1', 'group-1'), device('device-2', 'group-1'), device('device-3', null)], '2026-08-23T10:00:00.000Z')
     runtime.toggleDraftGroup('group-1')
-    runtime.toggleDraftDevice('device-2')
-    // The click freezes the selection; the mission change that follows clears the live draft.
-    expect(runtime.beginStart()).toBeNull()
+    const version = () => {
+      const captured = runtime.captureStartSelection('Coordinator')
+      if ('refusal' in captured) throw new Error(captured.refusal)
+      expect(store.noteStartSelectionBasis.mock.calls.at(-1)?.[0]).toEqual(captured.selection.basis)
+      return captured.selection.basis.selection_version
+    }
+    const atClick = version()
 
-    await runtime.refreshMission('mission-next')
-    await runtime.selectInitialParticipants('mission-next', 'Coordinator')
+    // The same radios re-listed in another order, and a change to someone not ticked.
+    await runtime.applyRoster([device('device-2', 'group-1'), device('device-1', 'group-1')], '2026-08-23T10:00:05.000Z')
+    expect(version()).toBe(atClick)
 
-    expect(store.selectMissionParticipants).toHaveBeenCalledWith(expect.objectContaining({
-      mission_id: 'mission-next',
-      groups: [expect.objectContaining({ traccar_group_id: 'group-1', member_device_ids: ['device-1'] })],
-      devices: [{ traccar_device_id: 'device-2' }],
-    }))
+    // A ticked group's radios change.
+    await runtime.applyRoster([device('device-1', 'group-1'), device('device-4', 'group-1')], '2026-08-23T10:00:10.000Z')
+    const afterMemberChange = version()
+    expect(afterMemberChange).toBeGreaterThan(atClick)
+
+    // The coordinator changes a tick.
+    runtime.toggleDraftGroup('group-1')
+    const afterEdit = version()
+    expect(afterEdit).toBeGreaterThan(afterMemberChange)
+
+    // The connection is replaced, even if the new server lists the same IDs.
+    runtime.resetConnection()
+    const captured = runtime.captureStartSelection('Coordinator')
+    expect(captured).toMatchObject({ selection: { basis: { connection_number: 1 } } })
   })
 
-  it('fails loudly when a non-empty selection records no participants', async () => {
-    const store = createStore({ participants: [] })
-    const runtime = await startParticipantRuntime({
-      participantStore: store,
-      applyRuntime: vi.fn(),
-    })
-    await runtime.applyRoster([device('device-2', null)])
-    runtime.toggleDraftDevice('device-2')
-
-    await expect(runtime.selectInitialParticipants('mission-1', 'Coordinator'))
-      .rejects.toThrow(/no participants were recorded/i)
-  })
-
-  it('propagates an initial participant write failure and preserves the operator draft', async () => {
+  it('empties the Start ticks and loads the mission once Start has created it', async () => {
     const store = createStore()
-    store.selectMissionParticipants.mockRejectedValueOnce(new Error('participant write failed'))
-    const states: Array<{ readonly draftDeviceIds: readonly string[]; readonly error: string | null }> = []
+    const states: Array<{ readonly activeMissionId: string | null; readonly draftGroupIds: readonly string[]; readonly draftDeviceIds: readonly string[] }> = []
     const runtime = await startParticipantRuntime({
       participantStore: store,
       applyRuntime: (state) => states.push(state),
     })
-    await runtime.applyRoster([device('device-2', null)])
+    runtime.applyGroups([{ group_id: 'group-1', name: 'Hill Team', parent_group_id: null }])
+    await runtime.applyRoster([device('device-1', 'group-1'), device('device-2', null)], '2026-08-23T10:00:00.000Z')
+    runtime.toggleDraftGroup('group-1')
     runtime.toggleDraftDevice('device-2')
 
-    await expect(runtime.selectInitialParticipants('mission-1', 'Coordinator'))
-      .rejects.toThrow(/participant write failed/i)
+    await runtime.completeStart('mission-next')
 
-    expect(states.at(-1)).toMatchObject({
-      draftDeviceIds: ['device-2'],
-      error: 'participant write failed',
-    })
+    expect(states.at(-1)).toMatchObject({ activeMissionId: 'mission-next', draftGroupIds: [], draftDeviceIds: [] })
+    expect(store.listMissionParticipants).toHaveBeenCalledWith('mission-next')
   })
 
   it('refuses group selection while the normalized roster is incomplete', async () => {
@@ -873,10 +869,9 @@ describe('startParticipantRuntime [DON-271]', () => {
     )
     runtime.toggleDraftGroup('group-1')
 
-    await expect(runtime.selectInitialParticipants('mission-1', 'Coordinator'))
-      .rejects.toThrow(/complete.*roster|roster.*complete/i)
+    expect(runtime.captureStartSelection('Coordinator'))
+      .toEqual({ refusal: expect.stringMatching(/complete.*roster|roster.*complete/i) })
 
-    expect(store.selectMissionParticipants).not.toHaveBeenCalled()
     expect(states.at(-1)).toMatchObject({
       draftGroupIds: ['group-1'],
       rosterError: expect.stringMatching(/complete.*roster|roster.*complete/i),
@@ -894,12 +889,12 @@ describe('startParticipantRuntime [DON-271]', () => {
     runtime.toggleDraftDevice('device-1')
     runtime.toggleDraftGroup('group-1')
 
-    await runtime.selectInitialParticipants('mission-1', 'Coordinator')
-
-    expect(store.selectMissionParticipants).toHaveBeenCalledWith(expect.objectContaining({
-      devices: [],
-      groups: [expect.objectContaining({ member_device_ids: ['device-1'] })],
-    }))
+    expect(runtime.captureStartSelection('Coordinator')).toEqual({
+      selection: expect.objectContaining({
+        devices: [],
+        groups: [expect.objectContaining({ member_device_ids: ['device-1'] })],
+      }),
+    })
   })
 
   it('passes the observed group roster into a later group-add duplicate check', async () => {
@@ -1034,14 +1029,13 @@ describe('startParticipantRuntime [DON-271]', () => {
     ])
   })
 
-  it('does not let completed initial selection for mission A replace mission B scope', async () => {
+  it('does not let a completed Start for mission A replace mission B scope', async () => {
     const selection = createDeferred<readonly MissionParticipant[]>()
     const store = createStore({ participants: [], membershipEvents: [] })
-    store.selectMissionParticipants.mockReturnValueOnce(selection.promise)
     store.listMissionParticipants.mockImplementation(async (missionId: string) =>
       missionId === 'mission-b'
         ? [{ ...GROUP_PARTICIPANT, id: 'participant-b', mission_id: 'mission-b' }]
-        : [])
+        : selection.promise)
     const states: Array<{
       readonly activeMissionId: string | null
       readonly participants: readonly MissionParticipant[]
@@ -1051,7 +1045,7 @@ describe('startParticipantRuntime [DON-271]', () => {
       applyRuntime: (state) => states.push(state),
     })
 
-    const pending = runtime.selectInitialParticipants('mission-a', 'Coordinator')
+    const pending = runtime.completeStart('mission-a')
     await runtime.refreshMission('mission-b')
     selection.resolve([])
     await pending
@@ -1062,14 +1056,12 @@ describe('startParticipantRuntime [DON-271]', () => {
     ])
   })
 
-  it('publishes a fail-closed loading scope while a new mission selection is pending', async () => {
+  it('publishes a fail-closed loading scope while a started mission is loading', async () => {
     const selection = createDeferred<readonly MissionParticipant[]>()
     const store = createStore()
-    store.selectMissionParticipants.mockReturnValueOnce(selection.promise)
     const states: Array<{
       readonly activeMissionId: string | null
       readonly loading: boolean
-      readonly saving: boolean
       readonly participants: readonly MissionParticipant[]
       readonly scope: { readonly includesAt: (id: string, at: string) => boolean }
     }> = []
@@ -1078,13 +1070,13 @@ describe('startParticipantRuntime [DON-271]', () => {
       applyRuntime: (state) => states.push(state),
     })
     await runtime.refreshMission('mission-a')
+    store.listMissionParticipants.mockReturnValueOnce(selection.promise)
 
-    const pending = runtime.selectInitialParticipants('mission-b', 'Coordinator')
+    const pending = runtime.completeStart('mission-b')
 
     expect(states.at(-1)).toMatchObject({
       activeMissionId: 'mission-b',
       loading: true,
-      saving: true,
       participants: [],
     })
     expect(states.at(-1)?.scope.includesAt(
@@ -1177,7 +1169,7 @@ function createStore(overrides: {
   const participants = overrides.participants ?? [GROUP_PARTICIPANT]
   const membershipEvents = overrides.membershipEvents ?? [INITIAL_MEMBERSHIP]
   return {
-    selectMissionParticipants: vi.fn().mockResolvedValue(participants),
+    noteStartSelectionBasis: vi.fn().mockResolvedValue(undefined),
     addMissionParticipant: vi.fn(),
     removeMissionParticipant: vi.fn(),
     listMissionParticipants: vi.fn().mockResolvedValue(participants),

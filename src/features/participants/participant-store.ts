@@ -17,7 +17,7 @@ import {
   EMPTY_PARTICIPATION_SCOPE,
   type ParticipationScope,
 } from './participation-scope'
-import type { ParticipantCatalogueSource } from './participant-catalogue'
+import type { ParticipantCatalogueConnection, ParticipantCatalogueSource } from './participant-catalogue'
 import type { ParticipantRuntimeController } from './start-participant-runtime'
 
 export type ParticipantRuntimeState = {
@@ -35,8 +35,6 @@ export type ParticipantRuntimeState = {
   readonly rosterComplete: boolean
   readonly draftDeviceIds: readonly string[]
   readonly draftGroupIds: readonly string[]
-  /** True from the Start click until Start finishes; the selection is frozen meanwhile [DON-402]. */
-  readonly starting: boolean
   /** The team's default group from Settings, pre-ticked at Start [DON-296]. */
   readonly defaultGroupId: string | null
   /** True when the default group is set but the tracking server has no such group. */
@@ -68,6 +66,8 @@ type ParticipantStoreState = ParticipantRuntimeState & {
   readonly controller: ParticipantRuntimeController | null
   /** The live Traccar catalogue reader, registered by the tracking runtime. */
   readonly catalogueSource: ParticipantCatalogueSource | null
+  /** The server and login `catalogueSource` reads from; null when it gave none [DON-402]. */
+  readonly catalogueConnection: ParticipantCatalogueConnection | null
   readonly applyRuntime: (runtime: ParticipantRuntimeState) => void
   readonly applyController: (controller: ParticipantRuntimeController) => void
 }
@@ -84,7 +84,6 @@ const EMPTY_PARTICIPANT_RUNTIME: ParticipantRuntimeState = {
   rosterComplete: false,
   draftDeviceIds: [],
   draftGroupIds: [],
-  starting: false,
   defaultGroupId: null,
   defaultGroupMissing: false,
   defaultGroupMissingMessage: null,
@@ -107,6 +106,7 @@ export const useParticipantStore = create<ParticipantStoreState>((set) => ({
   ...EMPTY_PARTICIPANT_RUNTIME,
   controller: null,
   catalogueSource: null,
+  catalogueConnection: null,
   applyRuntime: (runtime) => set(runtime),
   applyController: (controller) => set({ controller }),
 }))
@@ -124,17 +124,19 @@ export function applyParticipantController(controller: ParticipantRuntimeControl
 }
 
 /**
- * Registers the live Traccar catalogue reader and returns its unregister
- * function. Unregistering clears the reader only if it is still the current
- * one, so a replaced connection cannot remove its successor.
+ * Registers the live Traccar catalogue reader, with the server and login it
+ * reads from, and returns its unregister function. Unregistering clears the
+ * reader only if it is still the current one, so a replaced connection
+ * cannot remove its successor.
  */
 export function registerParticipantCatalogueSource(
   source: ParticipantCatalogueSource,
+  connection: ParticipantCatalogueConnection | null = null,
 ): () => void {
-  useParticipantStore.setState({ catalogueSource: source })
+  useParticipantStore.setState({ catalogueSource: source, catalogueConnection: connection })
   return () => {
     if (useParticipantStore.getState().catalogueSource === source) {
-      useParticipantStore.setState({ catalogueSource: null })
+      useParticipantStore.setState({ catalogueSource: null, catalogueConnection: null })
     }
   }
 }

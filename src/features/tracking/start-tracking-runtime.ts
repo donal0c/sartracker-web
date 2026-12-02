@@ -24,7 +24,7 @@ import type {
   TrackingSnapshot,
 } from './tracking-types'
 import type { ParticipationScope } from '../participants/participation-scope'
-import type { ParticipantCatalogueSource } from '../participants/participant-catalogue'
+import type { ParticipantCatalogueConnection, ParticipantCatalogueSource } from '../participants/participant-catalogue'
 import {
   createTrackingPositionCoordinateKey,
 } from './tracking-position-identity'
@@ -435,6 +435,7 @@ export type StartTrackingRuntimeDependencies = {
    */
   readonly registerParticipantCatalogueSource?: (
     source: ParticipantCatalogueSource,
+    connection?: ParticipantCatalogueConnection,
   ) => () => void
   /** Test-only override for the bounded participant-scope admission deadline. */
   readonly participantScopeReadyTimeoutMs?: number
@@ -765,7 +766,7 @@ export async function startTrackingRuntime(
         lastAppliedCatalogueRead.devices = Math.max(lastAppliedCatalogueRead.devices, readSequence)
       }
       return discovery
-    })
+    }, dependencies.config === null ? undefined : catalogueConnectionOf(dependencies.config))
   }
   registerCatalogueSourceForCurrentClient()
   if (dependencies.missionModelEnabled === true) {
@@ -2864,6 +2865,15 @@ function errorText(error: unknown): string {
 function isSameConnection(previous: TrackingRuntimeConfig, next: TrackingRuntimeConfig): boolean {
   return previous.baseUrl === next.baseUrl && previous.email === next.email &&
     previous.password === next.password && previous.token === next.token
+}
+
+/** The server and login a configuration reads from, without its secret [DON-402]. */
+function catalogueConnectionOf(config: TrackingRuntimeConfig): ParticipantCatalogueConnection {
+  const email = config.email?.trim().toLowerCase() ?? ''
+  return {
+    serverUrl: config.baseUrl.trim().replace(/\/+$/u, ''),
+    login: email !== '' ? `user:${email}` : config.token === undefined || config.token === '' ? '' : 'token',
+  }
 }
 
 /** Reads the group list with its unreadable-row count when the client reports one [DON-402]. */

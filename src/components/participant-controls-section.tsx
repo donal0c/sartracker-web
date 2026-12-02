@@ -49,7 +49,6 @@ export function ParticipantControlsSection({ phase, lookbackRequested = false, v
   const defaultGroupId = useParticipantStore((state) => state.defaultGroupId)
   const defaultGroupMissingMessage = useParticipantStore((state) => state.defaultGroupMissingMessage)
   const draftNotice = useParticipantStore((state) => state.draftNotice)
-  const starting = useParticipantStore((state) => state.starting)
   const enrolmentNotice = useParticipantStore((state) => state.enrolmentNotice)
   const error = useParticipantStore((state) => state.error)
   const catalogueRefreshing = useParticipantStore((state) => state.catalogueRefreshing)
@@ -135,11 +134,6 @@ export function ParticipantControlsSection({ phase, lookbackRequested = false, v
           </span>}
         </div>
 
-        {starting ? (
-          <p className="sar-readout p-2 text-xs font-semibold" data-testid="participant-starting" role="status">
-            Starting… these ticks are what Start adds; changes from the tracking server wait until it finishes.
-          </p>
-        ) : null}
         <CatalogueRefreshStatus
           error={catalogueError}
           onRetry={() => void controller?.refreshCatalogue({ startStep: true })}
@@ -196,8 +190,6 @@ export function ParticipantControlsSection({ phase, lookbackRequested = false, v
               label: group.name,
               detail: `${group.currentMemberCount} current members${group.groupId === defaultGroupId ? ' · team default' : ''}`,
               selected: group.selected,
-              // Frozen during Start: what is shown is what Start writes [DON-402].
-              disabled: starting,
               onToggle: () => selection.toggleGroup(group.groupId),
             }))}
             testId="participant-group-picker"
@@ -213,7 +205,7 @@ export function ParticipantControlsSection({ phase, lookbackRequested = false, v
                   ? [device.reportingNow ? 'reporting now' : null, device.coveredBySelectedGroup ? 'in the group above' : null].filter(Boolean).join(' · ')
                   : `${device.deviceId}${device.reportingNow ? ' · reporting now' : ''}${device.coveredBySelectedGroup ? ' · included by selected group' : ''}`,
                 selected: device.selected,
-                disabled: device.coveredBySelectedGroup || starting,
+                disabled: device.coveredBySelectedGroup,
                 onToggle: () => selection.toggleDevice(device.deviceId),
               }))}
               testId="participant-device-picker"

@@ -160,6 +160,25 @@ describe('startMissionRuntime', () => {
     })
   })
 
+  it('hands the Start selection to the store in the same call that creates the mission [DON-402]', async () => {
+    const createMission = vi.fn().mockResolvedValue(ACTIVE_MISSION)
+    const runtime = await startMissionRuntime({
+      missionStore: createMissionStoreStub({ createMission }),
+      applyRuntime: vi.fn(),
+    })
+    const initialParticipants = {
+      basis: { server_url: 'https://traccar.example', login: 'user:coordinator', connection_number: 0, selection_version: 4 },
+      groups: [{ traccar_group_id: '101', name: 'Hill Team', member_device_ids: ['hill-1'] }],
+      devices: [],
+      selected_by: 'Mission coordinator',
+    }
+
+    await runtime.startMission({ name: 'With participants', initialParticipants })
+
+    expect(createMission).toHaveBeenCalledTimes(1)
+    expect(createMission).toHaveBeenCalledWith({ name: 'With participants', initial_participants: initialParticipants })
+  })
+
   it('allows start times as old as 48 hours', async () => {
     const createMission = vi.fn().mockResolvedValue({
       ...ACTIVE_MISSION,

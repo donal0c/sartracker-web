@@ -9,7 +9,7 @@ const OTHER = { group_id: 'group-other', name: 'Other team', parent_group_id: nu
 /** A store boundary that records the pre-start selection. */
 function createStore() {
   return {
-    selectMissionParticipants: vi.fn().mockResolvedValue([]),
+    noteStartSelectionBasis: vi.fn().mockResolvedValue(undefined),
     addMissionParticipant: vi.fn(),
     removeMissionParticipant: vi.fn(),
     listMissionParticipants: vi.fn().mockResolvedValue([]),
@@ -101,7 +101,6 @@ describe('team default group pre-ticked at Start [DON-296]', () => {
 
     runtime.setDefaultGroup(KMRT.group_id)
 
-    expect(store.selectMissionParticipants).not.toHaveBeenCalled()
     expect(store.addMissionParticipant).not.toHaveBeenCalled()
   })
 
@@ -138,9 +137,7 @@ describe('team default group pre-ticked at Start [DON-296]', () => {
   })
 
   it('drops a pre-ticked default group the server stops listing, says so by name, and lets its people be ticked one by one [DON-402]', async () => {
-    const store = createStore()
-    store.selectMissionParticipants.mockResolvedValue([{ id: 'participant-kmrt-1' }])
-    const { runtime, latest } = await idleRuntime([KMRT, OTHER], store)
+    const { runtime, latest } = await idleRuntime([KMRT, OTHER])
     runtime.setDefaultGroup(KMRT.group_id, 'KMRT')
     expect(latest().draftGroupIds).toEqual([KMRT.group_id])
 
@@ -155,11 +152,9 @@ describe('team default group pre-ticked at Start [DON-296]', () => {
     expect(latest().draftDeviceIds).toEqual(['kmrt-1'])
     expect(startCheck(runtime)).toBeNull()
 
-    await runtime.selectInitialParticipants('mission-1', 'Coordinator')
-    expect(store.selectMissionParticipants).toHaveBeenCalledWith(expect.objectContaining({
-      groups: [],
-      devices: [{ traccar_device_id: 'kmrt-1' }],
-    }))
+    expect(runtime.captureStartSelection('Coordinator')).toEqual({
+      selection: expect.objectContaining({ groups: [], devices: [{ traccar_device_id: 'kmrt-1' }] }),
+    })
   })
 
   it('unticks a group the coordinator chose when the server stops listing it, and names it [DON-402]', async () => {
@@ -512,39 +507,35 @@ describe('team default group pre-ticked at Start [DON-296]', () => {
     expect(latest().defaultGroupMissingMessage).toContain('is back on the tracking server but is not ticked')
   })
 
-  it('freezes the ticked groups and radios at the click: a server change during Start is applied only after it [DON-402]', async () => {
-    const store = createStore()
-    store.selectMissionParticipants.mockResolvedValue([{ id: 'participant-kmrt' }])
-    const { runtime, latest } = await idleRuntime([KMRT, OTHER], store)
+  it('holds nothing at the click: a server change after it shows at once and gives the selection a newer version [DON-402]', async () => {
+    const { runtime, latest } = await idleRuntime()
     runtime.toggleDraftGroup(KMRT.group_id)
     runtime.toggleDraftDevice('solo-1')
 
-    expect(runtime.beginStart()).toBeNull()
-    expect(latest().starting).toBe(true)
-    runtime.applyGroups([OTHER])
-    await runtime.applyRoster([device('kmrt-2', KMRT.group_id)], '2026-10-01T11:40:00.000Z')
-    // Held: the picker still shows the frozen selection.
-    expect(latest().draftGroupIds).toEqual([KMRT.group_id])
-    expect(latest().availableGroups).toEqual([KMRT, OTHER])
-
-    await runtime.selectInitialParticipants('mission-1', 'Coordinator')
-
-    expect(store.selectMissionParticipants).toHaveBeenCalledWith({
-      mission_id: 'mission-1',
-      groups: [{ traccar_group_id: KMRT.group_id, name: 'KMRT', member_device_ids: ['kmrt-1'] }],
-      devices: [{ traccar_device_id: 'solo-1' }],
-      selected_by: 'Coordinator',
+    const atClick = runtime.captureStartSelection('Coordinator')
+    expect(atClick).toEqual({
+      selection: expect.objectContaining({
+        groups: [{ traccar_group_id: KMRT.group_id, name: 'KMRT', member_device_ids: ['kmrt-1'] }],
+        devices: [{ traccar_device_id: 'solo-1' }],
+      }),
     })
-    expect(latest().starting).toBe(false)
+    runtime.applyGroups([OTHER])
+
+    // The picker shows the change straight away, and says why the tick went.
     expect(latest().availableGroups).toEqual([OTHER])
+    expect(latest().draftGroupIds).toEqual([])
+    expect(latest().draftNotice).toContain("'KMRT' isn't on the tracking server any more")
+    const now = runtime.captureStartSelection('Coordinator')
+    if ('refusal' in atClick || 'refusal' in now) throw new Error('Start was refused')
+    expect(now.selection.basis.selection_version).toBeGreaterThan(atClick.selection.basis.selection_version)
   })
 
   it('refuses at the click a ticked group with no known radios, rather than starting it empty [DON-402]', async () => {
     const { runtime, latest } = await idleRuntime()
     runtime.toggleDraftGroup(OTHER.group_id)
 
-    expect(runtime.beginStart()).toBe("'Other team' has no radios in the device list SAR Tracker last read, so it can't be added. Untick it, or tick people one by one.")
-    expect(latest().starting).toBe(false)
+    expect(startCheck(runtime)).toBe("'Other team' has no radios in the device list SAR Tracker last read, so it can't be added. Untick it, or tick people one by one.")
+    expect(latest().draftGroupIds).toEqual([OTHER.group_id])
   })
 })
 
@@ -555,9 +546,8 @@ function createDeferredGap() {
   return { promise, resolve }
 }
 
-/** Whether Start would be refused at a click now: the refusal, or null (the freeze is released at once). */
-function startCheck(runtime: { readonly beginStart: () => string | null, readonly cancelStart: () => void }): string | null {
-  const refusal = runtime.beginStart()
-  runtime.cancelStart()
-  return refusal
+/** Whether Start would be refused at a click now: the refusal, or null. */
+function startCheck(runtime: { readonly captureStartSelection: (selectedBy: string) => object }): string | null {
+  const captured = runtime.captureStartSelection('Coordinator')
+  return 'refusal' in captured ? captured.refusal as string : null
 }

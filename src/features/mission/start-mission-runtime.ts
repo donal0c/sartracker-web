@@ -1,5 +1,6 @@
 import type {
   CreateMissionInput,
+  InitialMissionParticipants,
   Mission,
   MissionStore,
 } from '../../infrastructure/mission-store/tauri-mission-store'
@@ -31,6 +32,8 @@ type StartMissionRuntimeDependencies = {
 type StartMissionInput = {
   readonly name: string
   readonly startTime?: string
+  /** The Start selection captured at the click; added with the mission or not at all [DON-402]. */
+  readonly initialParticipants?: InitialMissionParticipants
 }
 
 const MAX_START_OFFSET_HOURS = 48
@@ -70,9 +73,10 @@ export async function startMissionRuntime(
         throw new Error('Resolve the current mission before starting a new one.')
       }
 
-      const mission = await dependencies.missionStore.createMission(
-        buildCreateMissionInput(input, dependencies.now?.()),
-      )
+      const mission = await dependencies.missionStore.createMission({
+        ...buildCreateMissionInput(input, dependencies.now?.()),
+        ...(input.initialParticipants === undefined ? {} : { initial_participants: input.initialParticipants }),
+      })
       currentMission = mission
       currentRecoverableMission = null
       publishRuntime()

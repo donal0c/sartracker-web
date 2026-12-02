@@ -247,29 +247,31 @@ export function useMissionControlViewModel(): MissionControlViewModel {
 
     setStartError(null)
     setActionError(null)
-    // Validate what the coordinator sees ticked, once, at the click, and
-    // freeze it until Start finishes: Start enrols exactly that or refuses
-    // (DON-292) [DON-402].
+
+    const normalizedName = missionName.trim()
+    if (normalizedName === '') {
+      setStartError('Mission name is required.')
+      return
+    }
+
+    const parsedOffset = Number(startOffsetHours)
+    if (!Number.isFinite(parsedOffset) || parsedOffset < 0 || parsedOffset > MAX_START_OFFSET_HOURS) {
+      setStartError(`Start offset must be between 0 and ${MAX_START_OFFSET_HOURS} hours.`)
+      return
+    }
+
+    // Capture what the coordinator sees ticked, now, before anything is
+    // awaited. The store creates the mission with exactly this selection in
+    // one transaction, or refuses the whole Start if the connection or the
+    // selection changed in the meantime (DON-292) [DON-402].
     const participants = isMissionModelEnabled() ? participantController : null
-    const participantRefusal = participants?.beginStart() ?? null
-    if (participantRefusal !== null) {
-      setStartError(participantRefusal)
+    const captured = participants?.captureStartSelection('Mission coordinator') ?? null
+    if (captured !== null && 'refusal' in captured) {
+      setStartError(captured.refusal)
       return
     }
 
     try {
-      const normalizedName = missionName.trim()
-      if (normalizedName === '') {
-        setStartError('Mission name is required.')
-        return
-      }
-
-      const parsedOffset = Number(startOffsetHours)
-      if (!Number.isFinite(parsedOffset) || parsedOffset < 0 || parsedOffset > MAX_START_OFFSET_HOURS) {
-        setStartError(`Start offset must be between 0 and ${MAX_START_OFFSET_HOURS} hours.`)
-        return
-      }
-
       const hasConflict = await controller.hasMissionNameConflict(normalizedName)
       if (hasConflict && !duplicateAcknowledged) {
         setDuplicateWarning(
@@ -279,19 +281,14 @@ export function useMissionControlViewModel(): MissionControlViewModel {
         return
       }
 
-      // A server or account switch requested during Start: refuse before the mission exists.
-      const connectionRefusal = participants?.startRefusal() ?? null
-      if (connectionRefusal !== null) {
-        setStartError(connectionRefusal)
-        return
-      }
       const mission = await controller.startMission({
         name: normalizedName,
         ...(parsedOffset === 0
           ? {}
           : { startTime: new Date(Date.now() - parsedOffset * 60 * 60 * 1000).toISOString() }),
+        ...(captured === null ? {} : { initialParticipants: captured.selection }),
       })
-      await participants?.selectInitialParticipants(mission.id, 'Mission coordinator')
+      await participants?.completeStart(mission.id)
 
       setMissionNameState('')
       setStartOffsetHours('0')
@@ -300,9 +297,6 @@ export function useMissionControlViewModel(): MissionControlViewModel {
       setDuplicateAcknowledged(false)
     } catch (error) {
       setStartError(toErrorMessage(error))
-    } finally {
-      // Ends a Start that did not reach enrolment; held changes then apply.
-      participants?.cancelStart()
     }
   }
 
@@ -705,7 +699,10 @@ type FinishHistoryBlock = {
 }
 
 function toErrorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : 'Mission action failed.'
+  // Electron wraps a main-process refusal; the coordinator reads only the reason.
+  return error instanceof Error
+    ? error.message.replace(/^Error invoking remote method '[^']*': (?:[A-Za-z]*Error: )?/u, '')
+    : 'Mission action failed.'
 }
 
 function isAcknowledgeableEvidenceHealthFinalizationBlock(
