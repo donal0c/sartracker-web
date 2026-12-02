@@ -35,6 +35,10 @@ export type ParticipantRuntimeState = {
   readonly defaultGroupId: string | null
   /** True when the default group is set but the tracking server has no such group. */
   readonly defaultGroupMissing: boolean
+  /** Names the missing default group and says nothing was pre-ticked [DON-402]. */
+  readonly defaultGroupMissingMessage: string | null
+  /** Why a ticked group was taken out of the Start draft, or null [DON-402]. */
+  readonly draftNotice: string | null
   readonly membershipNotices: readonly string[]
   readonly scope: ParticipationScope
   readonly envelope: ParticipantEnvelopeAssessment
@@ -68,6 +72,8 @@ const EMPTY_PARTICIPANT_RUNTIME: ParticipantRuntimeState = {
   draftGroupIds: [],
   defaultGroupId: null,
   defaultGroupMissing: false,
+  defaultGroupMissingMessage: null,
+  draftNotice: null,
   membershipNotices: [],
   scope: EMPTY_PARTICIPATION_SCOPE,
   envelope: assessParticipantEnvelope([]),

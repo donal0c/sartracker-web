@@ -92,14 +92,25 @@ export type ParticipantRuntimeController = {
   readonly toggleDraftDevice: (deviceId: string) => void
   readonly toggleDraftGroup: (groupId: string) => void
   readonly clearDraft: () => void
-  /** Sets the coordinator-configured team group pre-ticked at Start, or null for none [DON-296]. */
-  readonly setDefaultGroup: (groupId: string | null) => void
+  /**
+   * Sets the coordinator-configured team group pre-ticked at Start, or null
+   * for none [DON-296]. `name` is the name saved in Settings, used to name the
+   * group when the server no longer lists it [DON-402].
+   */
+  readonly setDefaultGroup: (groupId: string | null, name?: string | null) => void
   /**
    * Returns the operator's pre-start selection as it stands now. The Start
    * handler captures it before creating the mission, because the mission
    * change that follows may clear the live draft (DON-292).
    */
   readonly takeDraftSnapshot: () => ParticipantDraftSnapshot
+  /**
+   * Says why a captured Start draft cannot be enrolled (a ticked group the
+   * server no longer lists, or groups while the roster is incomplete), or
+   * null when it can. Start checks this before creating the mission, so a
+   * mission is never created whose enrolment is bound to fail [DON-402].
+   */
+  readonly checkDraftStartable: (draft: ParticipantDraftSnapshot) => string | null
   readonly selectInitialParticipants: (
     missionId: string,
     selectedBy: string,
@@ -150,6 +161,12 @@ export async function startParticipantRuntime(
   let draftTouched = false
   let groupsObserved = false
   let groupsRejectedCount = 0
+  // Names of groups seen on the server, and the default's name from Settings,
+  // so a group that vanished can still be named to the coordinator [DON-402].
+  const knownGroupNames = new Map<string, string>()
+  let defaultGroupName: string | null = null
+  // Why a ticked group was taken out of the Start draft, until the draft changes.
+  let draftNotice: string | null = null
   // A member missing from one complete roster may be a provider glitch; it
   // leaves only when the next complete roster agrees, dated at that
   // confirming roster (Donal, 1 Oct) [DON-300]. Key: team id + device id.
@@ -305,10 +322,7 @@ export async function startParticipantRuntime(
       }
     },
     applyGroups: (groups, options) => {
-      availableGroups = [...groups]
-      groupsRejectedCount = options?.rejectedCount ?? 0
-      groupsObserved = true
-      applyDefaultGroupToDraft()
+      replaceAvailableGroups(groups, options?.rejectedCount ?? 0)
       publishRuntime()
     },
     reportRosterError: (message) => {
@@ -340,10 +354,7 @@ export async function startParticipantRuntime(
           publishRuntime()
           return
         }
-        availableGroups = [...catalogue.groups]
-        groupsRejectedCount = catalogue.groupsRejectedCount ?? 0
-        groupsObserved = true
-        applyDefaultGroupToDraft()
+        replaceAvailableGroups(catalogue.groups, catalogue.groupsRejectedCount ?? 0)
         // Before a mission exists the roster is only a catalogue, so it can be
         // refreshed with the groups. In a running mission the poll owns the
         // roster and its durable membership reconciliation; a group-list
@@ -371,20 +382,23 @@ export async function startParticipantRuntime(
       ) return
       draftDeviceIds = toggleId(draftDeviceIds, deviceId)
       draftTouched = true
+      draftNotice = null
       publishRuntime()
     },
     toggleDraftGroup: (groupId) => {
       toggleDraftGroupSelection(groupId)
       draftTouched = true
+      draftNotice = null
       publishRuntime()
     },
     clearDraft: () => {
       draftDeviceIds = []
       draftGroupIds = []
+      draftNotice = null
       resetDraftDefault()
       publishRuntime()
     },
-    setDefaultGroup: (groupId) => {
+    setDefaultGroup: (groupId, name) => {
       // A changed or cleared default replaces only the automatic tick, and
       // only while the coordinator has not changed the selection themselves.
       if (!draftTouched && autoTickedGroupId !== null && autoTickedGroupId !== groupId) {
@@ -392,10 +406,19 @@ export async function startParticipantRuntime(
         autoTickedGroupId = null
       }
       defaultGroupId = groupId
+      defaultGroupName = groupId === null ? null : name ?? null
       applyDefaultGroupToDraft()
       publishRuntime()
     },
     takeDraftSnapshot: () => ({ groupIds: [...draftGroupIds], deviceIds: [...draftDeviceIds] }),
+    checkDraftStartable: (draft) => {
+      if (draft.groupIds.length === 0) return null
+      if (!canSelectGroups()) return incompleteRosterSelectionError().message
+      const missing = draft.groupIds.filter((groupId) =>
+        !availableGroups.some((group) => group.group_id === groupId))
+      if (missing.length === 0) return null
+      return `${missing.map((groupId) => `'${groupLabel(groupId)}'`).join(', ')} ${missing.length === 1 ? "isn't" : "aren't"} on the tracking server any more. Check who is ticked, then Start again.`
+    },
     selectInitialParticipants: async (missionId, selectedBy, draft) => {
       const selectedGroupIds = draft?.groupIds ?? draftGroupIds
       const selectedDeviceIds = draft?.deviceIds ?? draftDeviceIds
@@ -451,6 +474,7 @@ export async function startParticipantRuntime(
         }
         draftDeviceIds = []
         draftGroupIds = []
+        draftNotice = null
         resetDraftDefault()
         await controller.refreshMission(missionId)
         return selected
@@ -648,8 +672,11 @@ export async function startParticipantRuntime(
       draftDeviceIds,
       draftGroupIds,
       defaultGroupId,
-      defaultGroupMissing: defaultGroupId !== null && groupsObserved
-        && !availableGroups.some((group) => group.group_id === defaultGroupId),
+      defaultGroupMissing: isDefaultGroupMissing(),
+      defaultGroupMissingMessage: isDefaultGroupMissing() && defaultGroupId !== null
+        ? `Your team's default group '${groupLabel(defaultGroupId)}' (set in Settings) isn't on the tracking server any more, so nothing was pre-ticked. Choose the groups taking part below, or tick people one by one.`
+        : null,
+      draftNotice,
       membershipNotices,
       scope,
       envelope: assessParticipantEnvelope(scope.operationalDeviceIdsAt(now().toISOString())),
@@ -1074,6 +1101,43 @@ export async function startParticipantRuntime(
     if (!availableGroups.some((group) => group.group_id === defaultGroupId)) return
     toggleDraftGroupSelection(defaultGroupId)
     autoTickedGroupId = defaultGroupId
+  }
+
+  /**
+   * Replaces the listed groups and takes any group the server no longer lists
+   * out of the Start draft, so it can neither hide its devices from
+   * one-by-one selection nor fail enrolment after the mission exists [DON-402].
+   */
+  function replaceAvailableGroups(groups: readonly NormalizedTraccarGroup[], rejectedCount: number): void {
+    availableGroups = [...groups]
+    groupsRejectedCount = rejectedCount
+    groupsObserved = true
+    for (const group of groups) knownGroupNames.set(group.group_id, group.name)
+    const dropped = draftGroupIds.filter((groupId) =>
+      !availableGroups.some((group) => group.group_id === groupId))
+    if (dropped.length > 0) {
+      draftGroupIds = draftGroupIds.filter((groupId) => !dropped.includes(groupId))
+      if (autoTickedGroupId !== null && dropped.includes(autoTickedGroupId)) autoTickedGroupId = null
+      // The default group's own message covers it; name only the others.
+      const named = dropped.filter((groupId) => groupId !== defaultGroupId)
+      draftNotice = named.length === 0
+        ? draftNotice
+        : `${named.map((groupId) => `'${groupLabel(groupId)}'`).join(', ')} ${named.length === 1 ? "isn't" : "aren't"} on the tracking server any more, so ${named.length === 1 ? 'it was' : 'they were'} unticked.`
+    }
+    applyDefaultGroupToDraft()
+  }
+
+  /** True when a default group is set but the observed group list lacks it. */
+  function isDefaultGroupMissing(): boolean {
+    return defaultGroupId !== null && groupsObserved
+      && !availableGroups.some((group) => group.group_id === defaultGroupId)
+  }
+
+  /** A group's name as last seen on the server or saved in Settings, else its ID. */
+  function groupLabel(groupId: string): string {
+    return knownGroupNames.get(groupId)
+      ?? (groupId === defaultGroupId ? defaultGroupName : null)
+      ?? `Traccar group ${groupId}`
   }
 
   /** Starts a fresh Start selection that again receives the team default. */

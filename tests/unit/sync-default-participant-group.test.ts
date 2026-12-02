@@ -17,10 +17,10 @@ describe('team default group follows Settings [DON-296]', () => {
     const events = new EventTarget()
 
     const stop = syncDefaultParticipantGroup({ setDefaultGroup }, loadSettings, events)
-    await vi.waitFor(() => expect(setDefaultGroup).toHaveBeenLastCalledWith('7'))
+    await vi.waitFor(() => expect(setDefaultGroup).toHaveBeenLastCalledWith('7', 'KMRT'))
 
     events.dispatchEvent(new Event('sartracker:settings-updated'))
-    await vi.waitFor(() => expect(setDefaultGroup).toHaveBeenLastCalledWith(null))
+    await vi.waitFor(() => expect(setDefaultGroup).toHaveBeenLastCalledWith(null, null))
 
     stop()
     events.dispatchEvent(new Event('sartracker:settings-updated'))
@@ -30,6 +30,6 @@ describe('team default group follows Settings [DON-296]', () => {
   it('pre-ticks nothing when Settings cannot be read', async () => {
     const setDefaultGroup = vi.fn()
     syncDefaultParticipantGroup({ setDefaultGroup }, async () => { throw new Error('unreadable') }, new EventTarget())
-    await vi.waitFor(() => expect(setDefaultGroup).toHaveBeenCalledWith(null))
+    await vi.waitFor(() => expect(setDefaultGroup).toHaveBeenCalledWith(null, null))
   })
 })

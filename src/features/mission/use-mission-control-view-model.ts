@@ -275,6 +275,14 @@ export function useMissionControlViewModel(): MissionControlViewModel {
       const participantDraft = isMissionModelEnabled()
         ? participantController?.takeDraftSnapshot()
         : undefined
+      // Refuse before the mission exists if this draft cannot be enrolled [DON-402].
+      const draftProblem = participantDraft === undefined
+        ? null
+        : participantController?.checkDraftStartable(participantDraft) ?? null
+      if (draftProblem !== null) {
+        setStartError(draftProblem)
+        return
+      }
       const mission = await controller.startMission({
         name: normalizedName,
         ...(parsedOffset === 0

@@ -293,6 +293,7 @@ describe('useMissionControlViewModel', () => {
     useParticipantStore.setState({
       controller: {
         takeDraftSnapshot,
+        checkDraftStartable: () => null,
         selectInitialParticipants,
       } as never,
     })
@@ -303,6 +304,28 @@ describe('useMissionControlViewModel', () => {
 
     expect(calls).toEqual(['snapshot', 'create'])
     expect(selectInitialParticipants).toHaveBeenCalledWith('mission-1', 'Mission coordinator', draft)
+  })
+
+  it('refuses Start before creating a mission when the captured draft cannot be enrolled [DON-402]', async () => {
+    const controller = createController()
+    const selectInitialParticipants = vi.fn()
+    useMissionStore.setState({ controller, phase: 'idle' })
+    useParticipantStore.setState({
+      controller: {
+        takeDraftSnapshot: () => ({ groupIds: ['group-gone'], deviceIds: [] }),
+        checkDraftStartable: () => "'Valley Team' isn't on the tracking server any more. Check who is ticked, then Start again.",
+        selectInitialParticipants,
+      } as never,
+    })
+    const { getModel } = renderHook()
+    act(() => getModel().setMissionName('Refused Start Mission'))
+
+    await act(async () => getModel().startMission())
+
+    expect(controller.startMission).not.toHaveBeenCalled()
+    expect(selectInitialParticipants).not.toHaveBeenCalled()
+    expect(getModel().startError).toContain("'Valley Team' isn't on the tracking server any more")
+    expect(getModel().missionName).toBe('Refused Start Mission')
   })
 
   it('points governance at the mission just finished, not an earlier choice [DON-294]', async () => {
@@ -328,7 +351,7 @@ describe('useMissionControlViewModel', () => {
     )
     useMissionStore.setState({ controller, phase: 'idle' })
     useParticipantStore.setState({
-      controller: { selectInitialParticipants, takeDraftSnapshot: () => ({ groupIds: [], deviceIds: [] }) } as never,
+      controller: { selectInitialParticipants, takeDraftSnapshot: () => ({ groupIds: [], deviceIds: [] }), checkDraftStartable: () => null } as never,
     })
     const { getModel } = renderHook()
     act(() => {

@@ -47,7 +47,8 @@ export function ParticipantControlsSection({ phase, lookbackRequested = false, v
   const saving = useParticipantStore((state) => state.saving)
   const rosterError = useParticipantStore((state) => state.rosterError)
   const defaultGroupId = useParticipantStore((state) => state.defaultGroupId)
-  const defaultGroupMissing = useParticipantStore((state) => state.defaultGroupMissing)
+  const defaultGroupMissingMessage = useParticipantStore((state) => state.defaultGroupMissingMessage)
+  const draftNotice = useParticipantStore((state) => state.draftNotice)
   const error = useParticipantStore((state) => state.error)
   const catalogueRefreshing = useParticipantStore((state) => state.catalogueRefreshing)
   const catalogueError = useParticipantStore((state) => state.catalogueError)
@@ -156,9 +157,14 @@ export function ParticipantControlsSection({ phase, lookbackRequested = false, v
           </p>
         ) : null}
 
-        {defaultGroupMissing ? (
+        {defaultGroupMissingMessage !== null ? (
           <p className="sar-inline-alert p-2 text-xs text-amber-200" data-testid="participant-default-group-missing">
-            Your team&apos;s default group (set in Settings) is not on the tracking server, so nothing was pre-ticked. Choose the groups taking part below.
+            {defaultGroupMissingMessage}
+          </p>
+        ) : null}
+        {draftNotice !== null ? (
+          <p className="sar-inline-alert p-2 text-xs text-amber-200" data-testid="participant-draft-notice" role="alert">
+            {draftNotice}
           </p>
         ) : null}
         {groupListGap !== null ? (

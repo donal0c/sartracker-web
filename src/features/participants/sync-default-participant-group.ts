@@ -8,7 +8,7 @@ const SETTINGS_UPDATED_EVENT = 'sartracker:settings-updated'
  * pre-tick nothing, so the coordinator chooses explicitly [DON-296].
  */
 export function syncDefaultParticipantGroup(
-  runtime: { readonly setDefaultGroup: (groupId: string | null) => void },
+  runtime: { readonly setDefaultGroup: (groupId: string | null, name?: string | null) => void },
   loadSettings: () => Promise<AppSettings>,
   events: EventTarget,
 ): () => void {
@@ -16,8 +16,8 @@ export function syncDefaultParticipantGroup(
   const refresh = () => {
     const current = ++generation
     void loadSettings()
-      .then((settings) => settings.missionDefaults.defaultParticipantGroup?.groupId ?? null, () => null)
-      .then((groupId) => { if (current === generation) runtime.setDefaultGroup(groupId) })
+      .then((settings) => settings.missionDefaults.defaultParticipantGroup ?? null, () => null)
+      .then((group) => { if (current === generation) runtime.setDefaultGroup(group?.groupId ?? null, group?.name ?? null) })
   }
   refresh()
   events.addEventListener(SETTINGS_UPDATED_EVENT, refresh)

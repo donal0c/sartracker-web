@@ -27,10 +27,10 @@ function device(deviceId: string, groupId: string | null) {
 }
 
 /** Starts an idle runtime that has seen a complete roster and the server's groups. */
-async function idleRuntime(groups = [KMRT, OTHER]) {
+async function idleRuntime(groups = [KMRT, OTHER], store = createStore()) {
   const states: ParticipantRuntimeState[] = []
   const runtime = await startParticipantRuntime({
-    participantStore: createStore(),
+    participantStore: store,
     applyRuntime: (state) => states.push(state),
   })
   await runtime.applyRoster([device('kmrt-1', KMRT.group_id), device('solo-1', null)], '2026-10-01T11:00:00.000Z')
@@ -135,5 +135,65 @@ describe('team default group pre-ticked at Start [DON-296]', () => {
     await runtime.refreshMission('mission-1-finished-view')
 
     expect(latest().draftGroupIds).toEqual([KMRT.group_id])
+  })
+
+  it('drops a pre-ticked default group the server stops listing, says so by name, and lets its people be ticked one by one [DON-402]', async () => {
+    const store = createStore()
+    store.selectMissionParticipants.mockResolvedValue([{ id: 'participant-kmrt-1' }])
+    const { runtime, latest } = await idleRuntime([KMRT, OTHER], store)
+    runtime.setDefaultGroup(KMRT.group_id, 'KMRT')
+    expect(latest().draftGroupIds).toEqual([KMRT.group_id])
+
+    runtime.applyGroups([OTHER])
+
+    expect(latest().draftGroupIds).toEqual([])
+    expect(latest().defaultGroupMissing).toBe(true)
+    expect(latest().defaultGroupMissingMessage)
+      .toContain("Your team's default group 'KMRT' (set in Settings) isn't on the tracking server any more, so nothing was pre-ticked.")
+
+    runtime.toggleDraftDevice('kmrt-1')
+    expect(latest().draftDeviceIds).toEqual(['kmrt-1'])
+    expect(runtime.checkDraftStartable(runtime.takeDraftSnapshot())).toBeNull()
+
+    await runtime.selectInitialParticipants('mission-1', 'Coordinator', runtime.takeDraftSnapshot())
+    expect(store.selectMissionParticipants).toHaveBeenCalledWith(expect.objectContaining({
+      groups: [],
+      devices: [{ traccar_device_id: 'kmrt-1' }],
+    }))
+  })
+
+  it('unticks a group the coordinator chose when the server stops listing it, and names it [DON-402]', async () => {
+    const { runtime, latest } = await idleRuntime()
+    runtime.toggleDraftGroup(OTHER.group_id)
+
+    runtime.applyGroups([KMRT])
+
+    expect(latest().draftGroupIds).toEqual([])
+    expect(latest().draftNotice).toBe("'Other team' isn't on the tracking server any more, so it was unticked.")
+  })
+
+  it('names the saved default by ID when it was never listed and Settings gave no name [DON-402]', async () => {
+    const { runtime, latest } = await idleRuntime([OTHER])
+    runtime.setDefaultGroup(KMRT.group_id)
+    expect(latest().defaultGroupMissingMessage).toContain("'Traccar group group-kmrt'")
+  })
+
+  it('refuses a Start draft before the mission exists when a ticked group is no longer listed [DON-402]', async () => {
+    const { runtime } = await idleRuntime()
+    runtime.toggleDraftGroup(OTHER.group_id)
+    const snapshot = runtime.takeDraftSnapshot()
+
+    runtime.applyGroups([KMRT])
+
+    expect(runtime.checkDraftStartable(snapshot))
+      .toBe("'Other team' isn't on the tracking server any more. Check who is ticked, then Start again.")
+  })
+
+  it('refuses a Start draft with groups before the mission exists while the roster is incomplete [DON-402]', async () => {
+    const { runtime } = await idleRuntime()
+    runtime.toggleDraftGroup(OTHER.group_id)
+    await runtime.applyRoster([device('kmrt-1', KMRT.group_id)], '2026-10-01T11:02:00.000Z', { complete: false })
+
+    expect(runtime.checkDraftStartable(runtime.takeDraftSnapshot())).toMatch(/complete.*roster|roster.*complete/i)
   })
 })
