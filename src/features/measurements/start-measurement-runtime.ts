@@ -27,6 +27,8 @@ export type MeasurementRuntimeController = {
   readonly registerPoint: (lon: number, lat: number) => Measurement | null
   readonly setHoverPoint: (lon: number | null, lat: number | null) => void
   readonly clearMeasurements: () => void
+  /** Removes one measurement by id and keeps the others and any measurement in progress. */
+  readonly removeMeasurement: (measurementId: string) => void
 }
 
 type StartMeasurementRuntimeDependencies = {
@@ -181,6 +183,19 @@ export function startMeasurementRuntime(
       state.draftStart = null
       state.hoverPoint = null
       state.error = null
+      publishRuntime()
+    },
+    removeMeasurement: (measurementId) => {
+      const remaining = state.measurements.filter(
+        (measurement) => measurement.id !== measurementId,
+      )
+      // Already gone (for example a double click): the operator's intent is met,
+      // so leave every other measurement and any draft untouched.
+      if (remaining.length === state.measurements.length) {
+        return
+      }
+
+      state.measurements = remaining
       publishRuntime()
     },
   }

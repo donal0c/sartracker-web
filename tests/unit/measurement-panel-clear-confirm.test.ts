@@ -56,6 +56,23 @@ describe('MeasurementPanel two-stage clear confirmation', () => {
     expect(query('[data-testid="measurement-clear-confirmation"]')).toBeNull()
   })
 
+  it('removes only the chosen measurement from its own row [DON-407]', () => {
+    const removeMeasurement = vi.fn()
+    const clearMeasurements = vi.fn()
+    setupWithMeasurements(clearMeasurements, removeMeasurement, [
+      { id: 'm-1', label: '350 m 45°' },
+      { id: 'm-2', label: '1.20 km 210°' },
+    ])
+
+    const removeButton = query('[data-testid="measurement-remove-btn-m-2"]')
+    expect(removeButton?.textContent).toBe('Remove')
+    expect(removeButton?.getAttribute('aria-label')).toBe('Remove measurement 1.20 km 210°')
+    click('[data-testid="measurement-remove-btn-m-2"]')
+
+    expect(removeMeasurement).toHaveBeenCalledWith('m-2')
+    expect(clearMeasurements).not.toHaveBeenCalled()
+  })
+
   it('renders rejected-point errors as operator-visible alerts', () => {
     useMeasurementStore.setState({
       mode: 'armed',
@@ -71,7 +88,11 @@ describe('MeasurementPanel two-stage clear confirmation', () => {
     )
   })
 
-  function setupWithMeasurements(clearMeasurements: ReturnType<typeof vi.fn>): void {
+  function setupWithMeasurements(
+    clearMeasurements: ReturnType<typeof vi.fn>,
+    removeMeasurement: ReturnType<typeof vi.fn> = vi.fn(),
+    measurements: readonly { id: string; label: string }[] = [{ id: 'm-1', label: '350m @ 045° True' }],
+  ): void {
     useMissionStore.setState({
       currentMission: { id: 'mission-1', name: 'Test', startedAt: new Date().toISOString() } as never,
       phase: 'active',
@@ -81,10 +102,11 @@ describe('MeasurementPanel two-stage clear confirmation', () => {
         armMeasurement: vi.fn(),
         cancelMeasurement: vi.fn(),
         clearMeasurements,
+        removeMeasurement,
         addMeasurementFromPoints: vi.fn(),
       },
       mode: 'idle',
-      measurements: [{ id: 'm-1', label: '350m @ 045° True' }],
+      measurements,
       draftStart: null,
     })
     render(React.createElement(MeasurementPanel))

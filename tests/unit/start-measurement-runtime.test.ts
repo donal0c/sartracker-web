@@ -106,6 +106,63 @@ describe('startMeasurementRuntime', () => {
     })
   })
 
+  it('removes one measurement and keeps the others [DON-407]', () => {
+    const applyRuntime = vi.fn<(runtime: MeasurementRuntimeState) => void>()
+    const controller = startMeasurementRuntime({ applyRuntime })
+
+    controller.refreshMission('mission-1')
+    controller.armMeasurement()
+    controller.registerPoint(-9.7, 51.97)
+    const first = controller.registerPoint(-9.68, 51.98)
+    controller.armMeasurement()
+    controller.registerPoint(-9.71, 51.96)
+    const second = controller.registerPoint(-9.65, 51.99)
+    expect(first).not.toBeNull()
+    expect(second).not.toBeNull()
+
+    controller.removeMeasurement(first?.id ?? '')
+
+    expect(latestRuntime(applyRuntime)).toMatchObject({
+      activeMissionId: 'mission-1',
+      measurements: [second],
+    })
+  })
+
+  it('keeps an armed measurement in progress when another measurement is removed [DON-407]', () => {
+    const applyRuntime = vi.fn<(runtime: MeasurementRuntimeState) => void>()
+    const controller = startMeasurementRuntime({ applyRuntime })
+
+    controller.refreshMission('mission-1')
+    controller.armMeasurement()
+    controller.registerPoint(-9.7, 51.97)
+    const first = controller.registerPoint(-9.68, 51.98)
+    controller.armMeasurement()
+    controller.registerPoint(-9.71, 51.96)
+
+    controller.removeMeasurement(first?.id ?? '')
+
+    expect(latestRuntime(applyRuntime)).toMatchObject({
+      mode: 'armed',
+      measurements: [],
+      draftStart: [-9.71, 51.96],
+    })
+  })
+
+  it('treats removing an already-removed measurement as a no-op that keeps the rest [DON-407]', () => {
+    const applyRuntime = vi.fn<(runtime: MeasurementRuntimeState) => void>()
+    const controller = startMeasurementRuntime({ applyRuntime })
+
+    controller.refreshMission('mission-1')
+    controller.armMeasurement()
+    controller.registerPoint(-9.7, 51.97)
+    controller.registerPoint(-9.68, 51.98)
+
+    controller.removeMeasurement('missing-id')
+
+    expect(latestRuntime(applyRuntime)?.measurements).toHaveLength(1)
+    expect(latestRuntime(applyRuntime)?.error).toBeNull()
+  })
+
   it('rejects an invalid first point visibly without creating preview geometry', () => {
     const applyRuntime = vi.fn<(runtime: MeasurementRuntimeState) => void>()
     const controller = startMeasurementRuntime({ applyRuntime })

@@ -165,11 +165,21 @@ export function MeasurementPanel({
           ) : (
             measurements.map((measurement) => (
               <div
-                className="rounded-xl border border-stone-700 bg-stone-900/40 px-3 py-2"
+                className="flex items-center justify-between gap-2 rounded-xl border border-stone-700 bg-stone-900/40 px-3 py-2"
                 data-testid={`measurement-item-${measurement.id}`}
                 key={measurement.id}
               >
                 <p className="font-mono text-[12px] font-semibold text-cyan-100">{measurement.label}</p>
+                <button
+                  aria-label={`Remove measurement ${measurement.label}`}
+                  className="shrink-0 rounded-lg border border-rose-300/50 bg-rose-400/15 px-2.5 py-1 text-xs font-semibold text-rose-50 transition hover:bg-rose-400/30 disabled:cursor-not-allowed disabled:opacity-45"
+                  data-testid={`measurement-remove-btn-${measurement.id}`}
+                  disabled={controller === null}
+                  onClick={() => controller?.removeMeasurement(measurement.id)}
+                  type="button"
+                >
+                  Remove
+                </button>
               </div>
             ))
           )}

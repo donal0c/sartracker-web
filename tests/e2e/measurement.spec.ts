@@ -53,6 +53,47 @@ test.describe('M9 measurement workflows', () => {
     await expect(page.getByTestId('measurement-list')).toContainText('No active measurements.')
   })
 
+  test('removes one measurement and keeps the other with its distance label, then clears all [DON-407]', async ({
+    page,
+  }) => {
+    await page.getByTestId('drawing-tool-measure').click()
+    await clickMap(page, { x: 680, y: 240 })
+    await clickMap(page, { x: 820, y: 300 })
+    await page.getByTestId('drawing-tool-measure').click()
+    await clickMap(page, { x: 650, y: 380 })
+    await clickMap(page, { x: 900, y: 420 })
+    await expect(page.getByTestId('measurement-count')).toHaveText('2')
+    await expect
+      .poll(async () => (await readRenderedMeasurementLabels(page)).length)
+      .toBe(2)
+
+    const items = page.getByTestId('measurement-list').locator('[data-testid^="measurement-item-"]')
+    await expect(items).toHaveCount(2)
+    const removedLabel = (await items.nth(0).locator('p').textContent())?.trim() ?? ''
+    const keptLabel = (await items.nth(1).locator('p').textContent())?.trim() ?? ''
+    expect(removedLabel).toMatch(/\d.*(km|m) \d+°/)
+    expect(keptLabel).toMatch(/\d.*(km|m) \d+°/)
+    expect(keptLabel).not.toBe(removedLabel)
+
+    await items.nth(0).getByRole('button', { name: `Remove measurement ${removedLabel}` }).click()
+
+    await expect(page.getByTestId('measurement-count')).toHaveText('1')
+    await expect(items).toHaveCount(1)
+    await expect(items.nth(0)).toContainText(keptLabel)
+    await expect
+      .poll(async () => readRenderedMeasurementLabels(page))
+      .toEqual([keptLabel])
+    await page.screenshot({ path: 'tmp/don-407/after-remove-one.png' })
+
+    await page.getByTestId('measurement-clear-btn').click()
+    await page.getByTestId('measurement-clear-confirm-btn').click()
+    await expect(page.getByTestId('measurement-count')).toHaveText('0')
+    await expect(page.getByTestId('measurement-list')).toContainText('No active measurements.')
+    await expect
+      .poll(async () => (await readRenderedMeasurementLabels(page)).length)
+      .toBe(0)
+  })
+
   test('cancels measurement mode with escape and clears measurements on mission finish', async ({
     page,
   }) => {
@@ -213,4 +254,18 @@ async function readRenderedFeatureCount(
     }
     return map.queryRenderedFeatures({ layers: [...layerIds] }).length
   }, layers)
+}
+
+/** Reads the distance labels the map is actually drawing for measurements. */
+async function readRenderedMeasurementLabels(page: import('@playwright/test').Page) {
+  return page.evaluate(() => {
+    const map = window.__SARTRACKER_MAP__
+    if (map === undefined) {
+      throw new Error('Map instance is unavailable.')
+    }
+    const labels = map
+      .queryRenderedFeatures({ layers: ['mission-measurements-label'] })
+      .map((feature) => String(feature.properties?.label ?? ''))
+    return [...new Set(labels)].sort()
+  })
 }
