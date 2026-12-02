@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { validateCoordinateSurface } from '../../scripts/qualification/coordinate-surface-receipts.mjs'
+import { measurementReadoutText } from '../../scripts/qualification/coordinate-surface-probe.mjs'
 
 /** Fixed local-radius endpoint fixture at 2 km and 94.5 degrees. */
 function facts() {
@@ -34,5 +35,17 @@ describe('packaged coordinate operator surface oracle', () => {
       (value) => { value.measurement.text = '3.00 km 94.5°' },
     ]
     for (const mutate of mutations) { const value = facts(); mutate(value); expect(() => validateCoordinateSurface(value)).toThrow() }
+  })
+  it('reads the single #1 measurement readout from the numbered Measure list, not its Remove control [DON-407]', () => {
+    // Exact list text C13 collected from the CI run on bbb83a5c.
+    expect(() => validateCoordinateSurface({ ...facts(), measurement: { ...facts().measurement, text: '#1 2.00 km 94.5°\n\nRemove' } })).toThrow()
+    expect(measurementReadoutText(['#1 2.00 km 94.5°'])).toBe('2.00 km 94.5°')
+    expect(validateCoordinateSurface({ ...facts(), measurement: { ...facts().measurement, text: measurementReadoutText(['#1 2.00 km 94.5°']) } }).status).toBe('PASS')
+  })
+  it('passes anything other than exactly one #1 readout through unchanged, so the oracle still rejects it [DON-407]', () => {
+    for (const rows of [['#2 2.00 km 94.5°'], ['#1 2.00 km 94.5°', '#2 1.00 km 10°'], [], ['2.00 km 94.5° Remove']]) {
+      const text = measurementReadoutText(rows)
+      expect(() => validateCoordinateSurface({ ...facts(), measurement: { ...facts().measurement, text } })).toThrow()
+    }
   })
 })

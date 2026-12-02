@@ -296,7 +296,12 @@ export function MeasurementPanel({
                   data-testid={`measurement-item-${measurement.id}`}
                   key={measurement.id}
                 >
-                  <p className="font-mono text-[12px] font-semibold text-cyan-100">{name}</p>
+                  <p
+                    className="font-mono text-[12px] font-semibold text-cyan-100"
+                    data-testid={`measurement-readout-${measurement.id}`}
+                  >
+                    {name}
+                  </p>
                   <button
                     aria-label={`Remove measurement ${number}, ${measurement.label}`}
                     className="shrink-0 rounded-lg border border-rose-300/50 bg-rose-400/15 px-2.5 py-1 text-xs font-semibold text-rose-50 transition hover:bg-rose-400/30 disabled:cursor-not-allowed disabled:opacity-45"
