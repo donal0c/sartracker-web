@@ -579,16 +579,17 @@
             comes back after you changed who is ticked, the Start step says it is back but not ticked.
           </p>
           <p>
-            <strong>Someone ticked was not added at Start?</strong> If a ticked group disappears from the
-            server in the moment you press Start, everyone else ticked is still added, and a red notice at
-            the top of Participants names the group that was not. Open <strong>Participants</strong>,
-            choose <strong>Change who's taking part</strong>, add its people one by one, and pick
-            <strong>Mission start</strong> so their earlier positions are fetched. The notice stays, even after
-            a restart, until you press <em>Got it</em>, which is recorded in the mission's audit. A ticked
-            radio that disappears from the server's device list is unticked with a message naming it. A ticked
-            group with no radios in the latest device list is not added either; the same notice names it.
-            If the group list was read more recently than the device list, groups cannot be ticked until a
-            newer device list arrives, and the Start step says so.
+            <strong>What Start adds.</strong> When you press Start, SAR Tracker checks who is ticked
+            and holds that selection, showing <em>Starting…</em>, until the mission is created: exactly
+            the groups and people you saw ticked are added. Changes from the tracking server that arrive
+            meanwhile are applied once Start has finished. If the tracking server or account is changed
+            while Start is running, Start stops and adds nobody, and says so. A ticked group with no radios
+            in the latest device list cannot be started; untick it or tick its people one by one. A ticked
+            radio that disappears from the server's device list before you press Start is unticked with a
+            message naming it. If the group list was read more recently than the device list, groups cannot
+            be ticked until a newer device list arrives, and the Start step says so. Missions started with an
+            earlier build that recorded a group as not added still show a red notice at the top of
+            Participants until you press <em>Got it</em>.
           </p>
           <p>
             <strong>Only some of your groups listed?</strong> Traccar shows SAR Tracker only the groups
