@@ -36,7 +36,8 @@ type StartDiagnosticsRuntimeDependencies = {
   readonly appVersion: string
   readonly getRuntimeKind: () => DesktopRuntimeKind
   readonly getUserAgent: () => string
-  readonly getDependencySmoke: () => DependencySmoke
+  /** May load lazily: the dependency check is not first-paint code [DON-402]. */
+  readonly getDependencySmoke: () => DependencySmoke | Promise<DependencySmoke>
   readonly loadSettings: () => Promise<AppSettings>
   readonly loadRuntimeBootstrapSettings: () => Promise<RuntimeBootstrapSettings>
   readonly missionStore: DiagnosticsMissionStoreBoundary
@@ -315,12 +316,13 @@ export async function startDiagnosticsRuntime(
           ? {}
           : { ingest_evidence_health: ingestEvidenceHealth }),
       }
+      const dependencySmoke = await dependencies.getDependencySmoke()
       const snapshot = buildDiagnosticsSnapshot({
         generatedAt: now(dependencies).toISOString(),
         appVersion: dependencies.appVersion,
         runtimeKind: dependencies.getRuntimeKind(),
         userAgent: dependencies.getUserAgent(),
-        dependencySmoke: dependencies.getDependencySmoke(),
+        dependencySmoke,
         settings,
         runtimeBootstrap,
         missionStoreInfo,

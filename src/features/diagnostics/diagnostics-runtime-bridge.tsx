@@ -12,7 +12,6 @@ import { createElectronMissionStore } from '../../infrastructure/mission-store/e
 import { createTauriMissionStore } from '../../infrastructure/mission-store/tauri-mission-store'
 import { loadAppSettings, loadRuntimeBootstrapSettings } from '../../infrastructure/settings-store/tauri-settings-store'
 import { APP_VERSION } from '../../lib/app-version'
-import { getDependencySmoke } from '../../lib/dependency-smoke'
 import { getDesktopRuntimeKind, isElectronRuntimeAvailable } from '../../lib/desktop-runtime'
 import { useLayerCatalogStore } from '../layers/layer-catalog-store'
 import { useDrawingStore } from '../drawings/drawing-store'
@@ -60,7 +59,10 @@ export function DiagnosticsRuntimeBridge() {
       appVersion: APP_VERSION,
       getRuntimeKind: getDesktopRuntimeKind,
       getUserAgent: () => (typeof navigator === 'undefined' ? 'unknown' : navigator.userAgent),
-      getDependencySmoke,
+      // Loaded on demand: it imports the map, drawing and geodesy libraries
+      // only to prove they resolve, which kept terra-draw in first-paint JS
+      // and the main chunk over budget [DON-402].
+      getDependencySmoke: async () => (await import('../../lib/dependency-smoke')).getDependencySmoke(),
       loadSettings: loadAppSettings,
       loadRuntimeBootstrapSettings: () => loadRuntimeBootstrapSettings(false),
       missionStore,
