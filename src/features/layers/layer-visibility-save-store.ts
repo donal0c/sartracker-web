@@ -5,6 +5,8 @@ export type DrawingFailure = {
   /** Identifies the one drawing change this failure belongs to. */
   readonly key: string
   readonly missionId: string
+  /** The mission it was meant for, in the operator's words; shown once that mission is no longer the open one. */
+  readonly missionName: string | null
   readonly message: string
 }
 
@@ -18,7 +20,9 @@ export type DrawingFailure = {
  *
  * `drawingFailures` holds one entry per drawing change that could not be
  * saved. They are separate entries so that one drawing saving never removes
- * the warning that another did not.
+ * the warning that another did not. Unlike a failed show or hide, they are
+ * shown whatever mission is open: a drawing refused because its mission was
+ * finished must still be reported, so the note names that mission.
  */
 export type LayerVisibilitySaveState = {
   readonly pending: number
@@ -40,10 +44,16 @@ export function describeVisibilitySaveFailure(error: unknown): string {
 }
 
 /** Records that one drawing change failed, replacing an earlier failure of the same change. */
-export function reportDrawingFailure(missionId: string, key: string, message: string): void {
+export function reportDrawingFailure(failure: DrawingFailure): void {
   useLayerVisibilitySaveStore.setState((state) => ({
-    drawingFailures: [...state.drawingFailures.filter((failure) => failure.key !== key), { key, missionId, message }],
+    drawingFailures: [...state.drawingFailures.filter((earlier) => earlier.key !== failure.key), failure],
   }))
+}
+
+/** The words for one drawing failure, saying which mission it was for when that mission is not the open one. */
+export function describeDrawingFailure(failure: DrawingFailure, openMissionId: string | null): string {
+  if (failure.missionId === openMissionId) return failure.message
+  return `${failure.message} It was for ${failure.missionName === null ? 'another mission' : `mission "${failure.missionName}"`}, which is no longer open.`
 }
 
 /** Removes the failure of one drawing change (it has now succeeded, or was dismissed); no other entry is touched. */
@@ -53,17 +63,17 @@ export function clearDrawingFailure(key: string): void {
     : {})
 }
 
-/** The failure note to show for the open mission, or null; a note from another mission is never shown. */
+/** The failure note to show while this mission is open, or null; a failed show or hide from another mission is never shown. */
 export function currentVisibilitySaveError(missionId: string | null): string | null {
   return selectVisibilitySaveError(missionId)(useLayerVisibilitySaveStore.getState())
 }
 
-/** React selector form of {@link currentVisibilitySaveError}: the failed show or hide and every drawing failure for this mission. */
+/** React selector form of {@link currentVisibilitySaveError}: the failed show or hide for this mission, and every drawing failure. */
 export function selectVisibilitySaveError(missionId: string | null): (state: LayerVisibilitySaveState) => string | null {
   return (state) => {
     const messages = [
       ...(state.error !== null && state.error.missionId === missionId ? [state.error.message] : []),
-      ...state.drawingFailures.filter((failure) => failure.missionId === missionId).map((failure) => failure.message),
+      ...state.drawingFailures.map((failure) => describeDrawingFailure(failure, missionId)),
     ]
     return messages.length === 0 ? null : messages.join(' ')
   }

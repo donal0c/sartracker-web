@@ -144,21 +144,23 @@ describe('DrawingToolbar', () => {
       .toMatch(/^Measurements are switched off in Layers/u)
   })
 
-  it('shows one note for each drawing that could not be saved, for this mission only, and Dismiss removes just that one [DON-406 r7]', async () => {
+  it('shows one note for each drawing that could not be saved, names the mission of one from another mission, and Dismiss removes just that one [DON-406 r7]', async () => {
     const { DrawingToolbar } = await import('../../src/components/drawing-toolbar')
     const { reportDrawingFailure } = await import('../../src/features/layers/layer-visibility-save-store')
-    reportDrawingFailure('mission-1', 'save:1', 'The new drawing "Line A" could not be saved (disk unavailable). Nothing was changed.')
-    reportDrawingFailure('mission-1', 'move:label-1', 'The text label "Command Post" could not be moved (disk unavailable). It is still where it was saved.')
-    reportDrawingFailure('mission-2', 'save:9', 'The new drawing "Elsewhere" could not be saved (disk unavailable). Nothing was changed.')
+    reportDrawingFailure({ missionId: 'mission-1', missionName: 'Glen Search', key: 'new:1', message: 'The new drawing "Line A" could not be saved (disk unavailable). Nothing was changed.' })
+    reportDrawingFailure({ missionId: 'mission-1', missionName: 'Glen Search', key: 'move:label-1', message: 'The text label "Command Post" could not be moved (disk unavailable). It is still where it was saved.' })
+    reportDrawingFailure({ missionId: 'mission-0', missionName: 'Yesterday', key: 'new:9', message: 'The new drawing "Late line" could not be saved (not the mission that is running). Nothing was changed.' })
     render(React.createElement(DrawingToolbar))
 
     const notes = () => [...document.querySelectorAll('[data-testid="map-tools-drawing-failure"] p')].map((note) => note.textContent)
     expect(notes()).toEqual([
       'The new drawing "Line A" could not be saved (disk unavailable). Nothing was changed.',
       'The text label "Command Post" could not be moved (disk unavailable). It is still where it was saved.',
+      'The new drawing "Late line" could not be saved (not the mission that is running). Nothing was changed. It was for mission "Yesterday", which is no longer open.',
     ])
     click('[data-testid="map-tools-drawing-failure-dismiss"]')
-    expect(notes()).toEqual(['The text label "Command Post" could not be moved (disk unavailable). It is still where it was saved.'])
+    expect(notes()).toHaveLength(2)
+    expect(notes()[0]).toBe('The text label "Command Post" could not be moved (disk unavailable). It is still where it was saved.')
   })
 
   it('says nothing about Layers when Measurements are shown', async () => {

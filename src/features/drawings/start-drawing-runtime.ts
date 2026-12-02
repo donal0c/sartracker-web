@@ -1,5 +1,5 @@
 import type { Drawing, MissionStore, UpsertDrawingInput } from '../../infrastructure/mission-store/tauri-mission-store'
-import { buildDrawingInput } from './drawing-builders'
+import { buildDrawingInput, createDraftFromDrawing } from './drawing-builders'
 import { buildMovedTextLabelDrawingInput } from './drawing-persistence/text-label-drawing-persistence'
 import {
   appendDrawingSketchPoint,
@@ -46,13 +46,21 @@ type StartDrawingRuntimeDependencies = {
    */
   readonly saveNewDrawing: (input: UpsertDrawingInput) => Promise<Drawing>
   /**
-   * Records that one drawing change (one dialog's save, one drawing's retire,
-   * one label's move) failed, under a key for that change alone, so it is
-   * never silent and never lands in another drawing's dialog [DON-406].
+   * Records that one drawing change (one drawing's save, retire or label
+   * move) failed, under a key for that change alone, so it is never silent and
+   * never lands in another drawing's dialog. It is reported even when the
+   * mission has changed since, with the name of the mission it was for [DON-406].
    */
-  readonly reportFailure?: (missionId: string, key: string, message: string) => void
+  readonly reportFailure?: (failure: {
+    readonly key: string
+    readonly missionId: string
+    readonly missionName: string | null
+    readonly message: string
+  }) => void
   /** Removes the failure recorded under one key: that same change has now succeeded, or its dialog was closed. */
   readonly clearFailure?: (key: string) => void
+  /** The open mission's name, read when a request is made so a later failure can name it. */
+  readonly missionName?: (missionId: string) => string | null
 }
 
 export type DrawingRuntimeController = {
@@ -90,7 +98,11 @@ export async function startDrawingRuntime(
   let lastRequestId = 0
   let dialogSession = 0
   let owner: number | null = null
+  /** The failure the open dialog is showing beside Save; closing that dialog clears it, as the operator has seen it. */
+  let shownFailureKey: string | null = null
   const retiring = new Set<string>()
+  /** Labels with a move not yet answered. An editor for one holds still until it is, so it never saves the old place. */
+  const moving = new Map<string, number>()
 
   publishRuntime()
 
@@ -129,14 +141,17 @@ export async function startDrawingRuntime(
     },
     closeDialog: () => edit(() => closeDrawingDialog(state)),
     saveDialog: async () => {
-      if (state.activeMissionId === null || state.dialog === null || owner !== null) {
+      if (state.activeMissionId === null || state.dialog === null || owner !== null || state.saving) {
         return null
       }
 
       const missionId = state.activeMissionId
       const dialog = state.dialog
       const requestId = ++lastRequestId
-      const failureKey = `save:${dialogSession}`
+      // Keyed by the drawing, so a later save of the same drawing clears an
+      // earlier failure; a drawing not yet saved has only its dialog.
+      const failureKey = dialog.draft.id === null ? `new:${dialogSession}` : `save:${dialog.draft.id}`
+      const report = failureReporter(missionId, failureKey)
       let savedName = 'a drawing'
       owner = requestId
       beginDrawingSave(state)
@@ -152,24 +167,27 @@ export async function startDrawingRuntime(
         const drawing = dialog.mode === 'create'
           ? await dependencies.saveNewDrawing(input)
           : await dependencies.drawingStore.upsertDrawing(input)
+        dependencies.clearFailure?.(failureKey)
+        // Answered after its mission closed: saved there; the open mission is not touched.
         if (state.activeMissionId !== missionId) return null
 
-        dependencies.clearFailure?.(failureKey)
         applyDrawingSaveSuccess(state, drawing, release(requestId))
         publishRuntime()
         return drawing
       } catch (runtimeError) {
-        if (state.activeMissionId !== missionId) return null
         const expected = isExpectedDrawingValidationError(runtimeError)
         const reason = toErrorMessage(runtimeError)
+        // Reported whatever has happened since, even a change of mission: a
+        // refused save is never silent.
         if (!expected) {
-          dependencies.reportFailure?.(missionId, failureKey, dialog.mode === 'create'
+          report(dialog.mode === 'create'
             ? `The new drawing ${savedName} could not be saved (${reason}). Nothing was changed.`
             : `The change to ${savedName} could not be saved (${reason}). Nothing was changed.`)
         }
         // Its own dialog, if still open, keeps the drawn shape and details
         // with the reason beside Save, and Save works again.
-        if (release(requestId)) {
+        if (state.activeMissionId === missionId && release(requestId)) {
+          if (!expected) shownFailureKey = failureKey
           applyDrawingSaveFailure(state, dialog.mode === 'create' && !expected
             ? `Not saved (${reason}). Your drawing and details are kept; press Save to try again, or Cancel.`
             : reason)
@@ -199,25 +217,35 @@ export async function startDrawingRuntime(
         return null
       }
 
-      // A move waits on nothing and holds nothing: its reply updates that
-      // label in the list and never a dialog, its error or its Save.
+      // A move waits on nothing and holds no other drawing: its reply updates
+      // that label in the list and never another dialog, its error or its Save.
       const missionId = state.activeMissionId
       const failureKey = `move:${drawingId}`
+      const report = failureReporter(missionId, failureKey)
+      moving.set(drawingId, (moving.get(drawingId) ?? 0) + 1)
+      holdEditorOfMovingLabel()
+      publishRuntime()
+      let moved: Drawing | null = null
       try {
-        const drawing = await dependencies.drawingStore.upsertDrawing(
+        moved = await dependencies.drawingStore.upsertDrawing(
           buildMovedTextLabelDrawingInput(target, lon, lat),
         )
+        dependencies.clearFailure?.(failureKey)
         if (state.activeMissionId !== missionId) return null
 
-        dependencies.clearFailure?.(failureKey)
-        applyDrawingSaveSuccess(state, drawing, false)
-        publishRuntime()
-        return drawing
+        applyDrawingSaveSuccess(state, moved, false)
+        return moved
       } catch (runtimeError) {
-        if (state.activeMissionId === missionId) {
-          dependencies.reportFailure?.(missionId, failureKey, `The text label "${target.name}" could not be moved (${toErrorMessage(runtimeError)}). It is still where it was saved.`)
-        }
+        report(`The text label "${target.name}" could not be moved (${toErrorMessage(runtimeError)}). It is still where it was saved.`)
         throw runtimeError
+      } finally {
+        const remaining = (moving.get(drawingId) ?? 1) - 1
+        if (remaining > 0) moving.set(drawingId, remaining)
+        else moving.delete(drawingId)
+        if (state.activeMissionId === missionId) {
+          releaseEditorOfMovedLabel(drawingId, moved)
+          publishRuntime()
+        }
       }
     },
     deleteSelectedDrawing: async () => {
@@ -229,6 +257,7 @@ export async function startDrawingRuntime(
       const missionId = state.activeMissionId
       const requestId = ++lastRequestId
       const failureKey = `retire:${drawingId}`
+      const report = missionId === null ? () => undefined : failureReporter(missionId, failureKey)
       const name = state.drawings.find((candidate) => candidate.id === drawingId)?.name ?? 'The drawing'
       owner = requestId
       retiring.add(drawingId)
@@ -237,6 +266,7 @@ export async function startDrawingRuntime(
 
       try {
         const didDelete = await dependencies.drawingStore.deleteDrawing(drawingId)
+        if (didDelete) dependencies.clearFailure?.(failureKey)
         if (state.activeMissionId !== missionId) return didDelete
         if (!didDelete) {
           if (release(requestId)) state.saving = false
@@ -244,18 +274,15 @@ export async function startDrawingRuntime(
           return false
         }
 
-        dependencies.clearFailure?.(failureKey)
         applyDrawingDeleteSuccess(state, drawingId, release(requestId))
         publishRuntime()
         return true
       } catch (runtimeError) {
-        if (state.activeMissionId === missionId) {
-          if (release(requestId)) {
-            applyDrawingDeleteFailure(state, toErrorMessage(runtimeError))
-            publishRuntime()
-          } else if (missionId !== null) {
-            dependencies.reportFailure?.(missionId, failureKey, `"${name}" could not be retired (${toErrorMessage(runtimeError)}). Nothing was changed.`)
-          }
+        if (state.activeMissionId === missionId && release(requestId)) {
+          applyDrawingDeleteFailure(state, toErrorMessage(runtimeError))
+          publishRuntime()
+        } else {
+          report(`"${name}" could not be retired (${toErrorMessage(runtimeError)}). Nothing was changed.`)
         }
         throw runtimeError
       } finally {
@@ -277,15 +304,43 @@ export async function startDrawingRuntime(
   function edit(step: () => void): void {
     const dialogBefore = state.dialog
     step()
-    if (state.dialog !== dialogBefore) endDialogSession()
+    if (state.dialog !== dialogBefore) {
+      endDialogSession()
+      holdEditorOfMovingLabel()
+    }
     publishRuntime()
   }
 
   /** Ends the dialog session. A failure shown in that dialog has been seen, so its note goes with it. */
   function endDialogSession(): void {
-    dependencies.clearFailure?.(`save:${dialogSession}`)
+    if (shownFailureKey !== null) dependencies.clearFailure?.(shownFailureKey)
+    shownFailureKey = null
     dialogSession += 1
     owner = null
+    state.saving = false
+  }
+
+  /** Makes the reporter for one request, with its mission and that mission's name fixed when the request is made. */
+  function failureReporter(missionId: string, key: string): (message: string) => void {
+    const missionName = dependencies.missionName?.(missionId) ?? null
+    return (message) => dependencies.reportFailure?.({ key, missionId, missionName, message })
+  }
+
+  /**
+   * An editor opened on a label whose move has not been answered holds still,
+   * as its own save would: it copied the label's place before the move, and
+   * saving that would put the label back [DON-406].
+   */
+  function holdEditorOfMovingLabel(): void {
+    const draft = state.dialog?.mode === 'edit' ? state.dialog.draft : null
+    if (owner === null && draft !== null && draft.id !== null && moving.has(draft.id)) state.saving = true
+  }
+
+  /** The move is answered: an editor held for it takes the label as now saved and can be used. */
+  function releaseEditorOfMovedLabel(drawingId: string, moved: Drawing | null): void {
+    if (owner !== null || moving.has(drawingId)) return
+    if (state.dialog?.mode !== 'edit' || state.dialog.draft.id !== drawingId) return
+    if (moved !== null) state.dialog = { mode: 'edit', draft: createDraftFromDrawing(moved) }
     state.saving = false
   }
 

@@ -779,6 +779,7 @@ describe('app runtime startup', () => {
       saveNewDrawing: expect.any(Function),
       reportFailure: expect.any(Function),
       clearFailure: expect.any(Function),
+      missionName: expect.any(Function),
     })
     expect(startTrackingRuntime).toHaveBeenCalledTimes(1)
     expect(startTrackingRuntime).toHaveBeenCalledWith(

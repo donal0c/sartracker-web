@@ -260,6 +260,10 @@ export async function startCoreFeatureRuntimes(
     saveNewDrawing: (input) => saveNewDrawingShown(options.missionStore, input),
     reportFailure: reportDrawingFailure,
     clearFailure: clearDrawingFailure,
+    missionName: (missionId) => {
+      const mission = useMissionStore.getState().currentMission
+      return mission?.id === missionId ? mission.name : null
+    },
   })
   applyDrawingController(drawingRuntimeController)
   cleanups.push(() => undefined)

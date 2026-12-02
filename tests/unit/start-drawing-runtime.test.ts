@@ -307,7 +307,7 @@ describe('startDrawingRuntime', () => {
       expect(applyRuntime.mock.lastCall?.[0]).toMatchObject({ error: null, saving: false })
       expect(applyRuntime.mock.lastCall?.[0].dialog?.draft).toMatchObject({ id: drawingC.id })
       expect(reportFailure).toHaveBeenCalledTimes(1)
-      expect(reportFailure.mock.calls[0]).toEqual(['mission-1', expect.stringMatching(/^save:/u), 'The change to "B" could not be saved (disk unavailable). Nothing was changed.'])
+      expect(reportFailure.mock.calls[0]).toEqual([{ key: 'save:drawing-b', missionId: 'mission-1', missionName: null, message: 'The change to "B" could not be saved (disk unavailable). Nothing was changed.' }])
     })
 
     it('each request reports and clears under its own key: one drawing succeeding never clears another\'s failure [DON-406 r7]', async () => {
@@ -338,7 +338,7 @@ describe('startDrawingRuntime', () => {
       pending[1].resolve({ ...saved, id: 'drawing-b', name: 'Line B' })
       await savingB
 
-      const [, keyA, messageA] = reportFailure.mock.calls[0]
+      const [{ key: keyA, message: messageA }] = reportFailure.mock.calls[0]
       expect(reportFailure).toHaveBeenCalledTimes(1)
       expect(messageA).toBe('The new drawing "Line A" could not be saved (disk unavailable). Nothing was changed.')
       // B's success clears B's key only; A's key is never cleared after its failure.
@@ -380,7 +380,7 @@ describe('startDrawingRuntime', () => {
       expect(state()).toMatchObject({ saving: true, error: null })
       expect(await runtime.saveDialog()).toBeNull()
       expect(saveNewDrawing).toHaveBeenCalledTimes(1)
-      expect(reportFailure).toHaveBeenCalledWith('mission-1', 'move:label-1', 'The text label "Command Post" could not be moved (disk unavailable). It is still where it was saved.')
+      expect(reportFailure).toHaveBeenCalledWith({ key: 'move:label-1', missionId: 'mission-1', missionName: null, message: 'The text label "Command Post" could not be moved (disk unavailable). It is still where it was saved.' })
 
       answers[0]({ ...saved, name: 'Only line' })
       await saving
@@ -412,18 +412,77 @@ describe('startDrawingRuntime', () => {
       expect(state()).toMatchObject({ dialog: null, saving: false, error: null })
     })
 
-    it('an answer that arrives after the mission changed touches nothing in the open mission [DON-406 r5]', async () => {
+    it('an answer that arrives after the mission changed touches nothing in the open mission; a refusal is still reported, naming drawing and mission [DON-406 r8]', async () => {
+      // Codex review round 8: a save refused after its mission was finished returned null and said nothing.
       for (const outcome of ['saved', 'failed'] as const) {
-        const { runtime, answers, state } = await withLineDialog()
-        const saving = runtime.saveDialog()
+        const answers: Array<{ readonly resolve: (drawing: Drawing) => void; readonly reject: (error: Error) => void }> = []
+        const reportFailure = vi.fn()
+        const applyRuntime = vi.fn()
+        const runtime = await startRuntime({
+          drawingStore: { listDrawings: vi.fn().mockResolvedValue([]), upsertDrawing: vi.fn(), deleteDrawing: vi.fn() },
+          saveNewDrawing: vi.fn(() => new Promise<Drawing>((resolve, reject) => { answers.push({ resolve, reject }) })),
+          reportFailure,
+          missionName: (missionId) => missionId === 'mission-1' ? 'Glen Search' : 'Next Mission',
+          applyRuntime,
+        })
+        const state = () => applyRuntime.mock.lastCall?.[0]
+        await runtime.refreshMission('mission-1')
+        runtime.setActiveTool('line')
+        runtime.appendSketchPoint(-9.744, 51.999)
+        runtime.appendSketchPoint(-9.734, 52.009)
+        runtime.completeSketch()
+        runtime.updateDraft((draft) => ({ ...draft, name: 'Track line' }))
+        const saving = runtime.saveDialog().then((drawing) => drawing, (error: unknown) => error)
         await runtime.refreshMission('mission-2')
         // Save is usable in the new mission although the old save has not answered.
         expect(state()).toMatchObject({ activeMissionId: 'mission-2', saving: false })
-        if (outcome === 'saved') answers[0].resolve(saved)
-        else answers[0].reject(new Error('Cannot write data to finished mission mission-1'))
-        expect(await saving).toBeNull()
+        if (outcome === 'saved') {
+          answers[0].resolve(saved)
+          expect(await saving).toBeNull()
+          expect(reportFailure).not.toHaveBeenCalled()
+        } else {
+          answers[0].reject(new Error('Mission mission-1 is not the mission that is running, so the new drawing was not saved.'))
+          expect(await saving).toBeInstanceOf(Error)
+          expect(reportFailure).toHaveBeenCalledWith({
+            key: expect.stringMatching(/^new:/u), missionId: 'mission-1', missionName: 'Glen Search',
+            message: 'The new drawing "Track line" could not be saved (Mission mission-1 is not the mission that is running, so the new drawing was not saved.). Nothing was changed.',
+          })
+        }
         expect(state()).toMatchObject({ activeMissionId: 'mission-2', drawings: [], saving: false, error: null, dialog: null })
       }
+    })
+
+    it('a failed edit is cleared from the warnings when that same drawing is later saved, even from a dialog opened again [DON-406 r8]', async () => {
+      // Codex review round 8: the warning was keyed to the dialog, so reopening
+      // the drawing and saving it left "could not be saved" on screen.
+      const geometry = JSON.stringify({ type: 'LineString', coordinates: [[-9.744, 51.999], [-9.734, 52.009]] })
+      const drawingB = { ...saved, id: 'drawing-b', name: 'B', geometry_json: geometry }
+      const answers: Array<{ readonly resolve: (drawing: Drawing) => void; readonly reject: (error: Error) => void }> = []
+      const reportFailure = vi.fn()
+      const clearFailure = vi.fn()
+      const runtime = await startRuntime({
+        drawingStore: {
+          listDrawings: vi.fn().mockResolvedValue([drawingB]), deleteDrawing: vi.fn(),
+          upsertDrawing: vi.fn(() => new Promise<Drawing>((resolve, reject) => { answers.push({ resolve, reject }) })),
+        },
+        saveNewDrawing: vi.fn(), reportFailure, clearFailure, applyRuntime: vi.fn(),
+      })
+      await runtime.refreshMission('mission-1')
+      runtime.beginEdit(drawingB.id)
+      const first = runtime.saveDialog().catch(() => undefined)
+      runtime.closeDialog()
+      answers[0].reject(new Error('disk unavailable'))
+      await first
+      const failedKey = reportFailure.mock.calls[0][0].key
+      clearFailure.mockClear()
+
+      runtime.beginEdit(drawingB.id)
+      // Opening it again does not hide the warning: only a save, or Dismiss, does.
+      expect(clearFailure).not.toHaveBeenCalledWith(failedKey)
+      const second = runtime.saveDialog()
+      answers[1].resolve(drawingB)
+      await second
+      expect(clearFailure).toHaveBeenCalledWith(failedKey)
     })
   })
 

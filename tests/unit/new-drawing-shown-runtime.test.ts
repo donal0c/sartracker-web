@@ -121,6 +121,7 @@ async function startApp() {
     },
     saveNewDrawing: (input) => saveNewDrawingShown({ createDrawingShown: (drawing) => invoke(SAVE_NEW_DRAWING, drawing) }, input),
     reportFailure: reportDrawingFailure,
+    missionName: () => (useMissionStore.getState().currentMission as { name?: string } | null)?.name ?? null,
     clearFailure: clearDrawingFailure,
     applyRuntime: (runtime) => {
       drawingState = runtime
@@ -132,8 +133,14 @@ async function startApp() {
     },
   })
 
+  const missionNames = new Map<string, string>()
+  const createMission = async (name: string) => {
+    const mission = await missionStore.createMission({ name } as never) as { id: string }
+    missionNames.set(mission.id, name)
+    return mission
+  }
   const openMission = async (missionId: string) => {
-    useMissionStore.setState({ currentMission: { id: missionId } as never })
+    useMissionStore.setState({ currentMission: { id: missionId, name: missionNames.get(missionId) } as never })
     await drawings.refreshMission(missionId)
     await settle()
   }
@@ -145,7 +152,7 @@ async function startApp() {
     drawings.updateDraft((draft) => ({ ...draft, name }))
   }
   return {
-    missionStore, drawings, openMission, drawLine, heldUpserts,
+    missionStore, drawings, openMission, drawLine, heldUpserts, createMission,
     state: () => drawingState,
     hold: () => { holding = true },
     /** Delivers everything held, in the order it was sent. */
@@ -197,11 +204,12 @@ describe('saving a new drawing shows its layer, with nothing ordered in the rend
   it('a save held on its way to the store while the mission is switched is refused, and the next mission is untouched [DON-406 r5]', async () => {
     // Codex review round 5: a save pressed in mission A made Lines visible in mission B.
     const app = await startApp()
-    const missionA = await app.missionStore.createMission({ name: 'Mission A' } as never) as { id: string }
+    const missionA = await app.createMission('Mission A')
     await app.openMission(missionA.id)
     app.drawLine('Line for A')
     app.hold()
     const saving = app.drawings.saveDialog()
+    saving.catch(() => undefined)
     await settle()
     expect(app.held()).toBe(1)
 
@@ -214,7 +222,8 @@ describe('saving a new drawing shows its layer, with nothing ordered in the rend
     await app.release()
     await opening
 
-    expect(await saving).toBeNull()
+    // Refused, and said so: never a silent null.
+    await expect(saving).rejects.toThrow(/not the mission that is running/u)
     expect(await app.names(missionA.id)).toEqual([])
     expect(await app.names(missionB.id)).toEqual([])
     expect(await app.saved(missionB.id)).toEqual({ [LINES]: false })
@@ -222,7 +231,8 @@ describe('saving a new drawing shows its layer, with nothing ordered in the rend
     expect(app.shown()).toMatchObject({ linesTicked: false, linesDrawn: false })
     // Nothing from A is reported in B, and B can draw and save.
     expect(app.state()).toMatchObject({ activeMissionId: missionB.id, saving: false, error: null, drawings: [] })
-    expect(currentVisibilitySaveError(missionB.id)).toBeNull()
+    // The warning names the drawing and the mission it was meant for, and shows although B is now open.
+    expect(currentVisibilitySaveError(missionB.id)).toMatch(/^The new drawing "Line for A" could not be saved \(.*not the mission that is running.*\)\. Nothing was changed\. It was for mission "Mission A", which is no longer open\.$/u)
 
     app.drawLine('Line for B')
     await app.drawings.saveDialog()
@@ -395,7 +405,7 @@ describe('a reply changes only what its own request asked for [DON-406 r7]', () 
   it('line A fails after its dialog was closed, line B then saves: the warning that A was not saved stays', async () => {
     // Codex review round 7: B's success cleared the only warning that A was missing.
     const app = await startApp()
-    const mission = await app.missionStore.createMission({ name: 'A Fails B Saves' } as never) as { id: string }
+    const mission = await app.createMission('A Fails B Saves')
     await app.openMission(mission.id)
     const breakStore = new Database(path.join(userDataPath!, 'mission-store.sqlite'))
     breakStore.exec("CREATE TRIGGER refuse_line_a BEFORE INSERT ON drawings WHEN NEW.name = 'Line A' BEGIN SELECT RAISE(ABORT, 'disk unavailable'); END")
@@ -418,8 +428,8 @@ describe('a reply changes only what its own request asked for [DON-406 r7]', () 
     expect(app.state()).toMatchObject({ dialog: null, saving: false, error: null })
     expect(currentVisibilitySaveError(mission.id)).toMatch(/"Line A" could not be saved \(disk unavailable\)/u)
     expect(currentVisibilitySaveError(mission.id)).not.toMatch(/Line B/u)
-    // Never shown in another mission.
-    expect(currentVisibilitySaveError('another-mission')).toBeNull()
+    // Seen from another mission it is still shown, saying which mission it was for.
+    expect(currentVisibilitySaveError('another-mission')).toMatch(/"Line A" could not be saved.*It was for mission "A Fails B Saves", which is no longer open\.$/u)
   })
 
   it('a failed save clears from the warning when the same drawing is saved from its dialog', async () => {
@@ -440,5 +450,38 @@ describe('a reply changes only what its own request asked for [DON-406 r7]', () 
     await app.drawings.saveDialog()
     expect(await app.names(mission.id)).toEqual(['Line A'])
     expect(currentVisibilitySaveError(mission.id)).toBeNull()
+  })
+
+  it('a label moved and then edited before the move is answered keeps both: the new text at the new place [DON-406 r8]', async () => {
+    // Codex review round 8: the editor kept the point it copied before the
+    // move, and a text-only save put the label back where it had been.
+    const app = await startApp()
+    const mission = await app.createMission('Move Then Edit')
+    await app.missionStore.upsertDrawing({ ...LABEL, mission_id: mission.id } as never)
+    await app.openMission(mission.id)
+    const stored = async () => {
+      const [label] = await app.missionStore.listDrawings(mission.id as never) as readonly { geometry_json: string; metadata_json: string }[]
+      return { point: JSON.parse(label.geometry_json).coordinates, text: JSON.parse(label.metadata_json).text }
+    }
+
+    app.heldUpserts.holding = true
+    const moving = app.drawings.moveTextLabel('label-1', -6.25, 53.15)
+    await settle()
+    app.drawings.beginEdit('label-1')
+    // Until the move is answered the editor holds still: nothing can be typed or saved from the old place.
+    expect(app.state().saving).toBe(true)
+    app.drawings.updateDraft((draft) => ({ ...draft, text: 'typed too early' } as never))
+    expect(await app.drawings.saveDialog()).toBeNull()
+    expect(app.heldUpserts.waiting).toHaveLength(1)
+
+    app.heldUpserts.holding = false
+    app.heldUpserts.waiting.shift()!.go()
+    await moving
+    await settle()
+    expect(app.state().saving).toBe(false)
+    app.drawings.updateDraft((draft) => ({ ...draft, text: 'Forward Command' } as never))
+    await app.drawings.saveDialog()
+
+    expect(await stored()).toEqual({ point: [-6.25, 53.15], text: 'Forward Command' })
   })
 })
