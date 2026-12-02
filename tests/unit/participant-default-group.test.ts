@@ -558,6 +558,34 @@ describe('team default group pre-ticked at Start [DON-296]', () => {
 
     expect(latest().draftGroupIds).toEqual([KMRT.group_id])
   })
+
+  it('never says the selection was changed when only a refresh hid a returning default [DON-402]', async () => {
+    const { runtime, latest } = await idleRuntime()
+    const radios = [device('kmrt-1', KMRT.group_id), device('solo-1', null)]
+    await runtime.applyRoster(radios, '2026-10-01T11:30:00.000Z', { complete: true, readStartedAt: 100 })
+    runtime.setDefaultGroup(KMRT.group_id, 'KMRT')
+    runtime.applyGroups([OTHER], { readStartedAt: 100 })
+    expect(latest().defaultGroupMissing).toBe(true)
+    runtime.applyGroups([KMRT, OTHER], { readStartedAt: 100 })
+    expect(latest().draftGroupIds).toEqual([KMRT.group_id])
+
+    // Groups refreshed ahead of the devices: the default is not offered, but nobody edited.
+    runtime.applyGroups([KMRT, OTHER], { readStartedAt: 300 })
+
+    expect(latest().draftGroupIds).toEqual([])
+    expect(latest().defaultGroupMissingMessage ?? '').not.toContain('who is taking part was changed')
+  })
+
+  it('says nothing about unticking on disconnect when the default was never showing [DON-402]', async () => {
+    const { runtime, latest } = await idleRuntime([OTHER])
+    runtime.setDefaultGroup(KMRT.group_id, 'KMRT')
+    expect(latest().draftGroupIds).toEqual([])
+
+    runtime.clearCatalogue()
+
+    expect(latest().defaultGroupMissingMessage ?? '').not.toContain('was unticked')
+    expect(latest().draftNotice ?? '').not.toContain('KMRT')
+  })
 })
 
 /** A deferred Start-gap read. */

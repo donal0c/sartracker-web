@@ -244,6 +244,9 @@ export async function startParticipantRuntime(
   // True once any group list has been read on this connection, so a
   // disconnect can say the default will return [DON-402].
   let groupsEverObserved = false
+  // Whether the default tick was showing when the group list was cleared,
+  // so a disconnect only says it unticked a tick that existed [DON-402].
+  let defaultShownAtDisconnect = false
   // A group list read without its devices blocks group ticks until a roster
   // accepted after it: the acceptance number current when it arrived [DON-402].
   let groupsUnreadDevicesSequence: number | null = null
@@ -436,6 +439,8 @@ export async function startParticipantRuntime(
     },
     clearCatalogue: () => {
       invalidateCatalogueRefresh()
+      defaultShownAtDisconnect = defaultOffered() ||
+        (defaultGroupId !== null && draftGroupIds.includes(defaultGroupId))
       availableGroups = []
       groupsRejectedCount = 0
       groupsObserved = false
@@ -468,6 +473,7 @@ export async function startParticipantRuntime(
       knownGroupNames.clear()
       knownDeviceNames.clear()
       groupsEverObserved = false
+      defaultShownAtDisconnect = false
       draftGroupIds = []
       draftDeviceIds = []
       draftTouched = false
@@ -1439,7 +1445,9 @@ export async function startParticipantRuntime(
     if (isDefaultGroupMissing()) {
       return `Your team's default group '${groupLabel(defaultGroupId)}' (set in Settings) isn't on the tracking server any more, so nothing was pre-ticked. Choose the groups taking part below, or tick people one by one.`
     }
-    if (defaultGroupWentMissing && groupsObserved && !effectiveDraftGroupIds().includes(defaultGroupId)) {
+    // Only after a real edit by the coordinator: a stale or reordered
+    // refresh that hides the default is not described as one [DON-402].
+    if (defaultGroupWentMissing && draftTouched && groupsObserved && !effectiveDraftGroupIds().includes(defaultGroupId)) {
       return `Your team's default group '${groupLabel(defaultGroupId)}' is back on the tracking server but is not ticked, because who is taking part was changed. Tick it if your team is taking part.`
     }
     return null
@@ -1451,7 +1459,7 @@ export async function startParticipantRuntime(
    */
   function defaultAwaitingServer(): boolean {
     return defaultGroupId !== null && !draftTouched && !defaultOnOtherConnection &&
-      !groupsObserved && groupsEverObserved
+      !groupsObserved && groupsEverObserved && defaultShownAtDisconnect
   }
 
   /**
