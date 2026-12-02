@@ -566,16 +566,21 @@
             automatically in the Start step of every new mission, marked <em>team default</em>, so its
             members' history is fetched from the roll back time. Untick it if your team is not taking part;
             SAR Tracker will not tick it again for that mission. Nothing else is ever selected
-            automatically. If the group is no longer on the tracking server, the Start step says so and
-            nothing is ticked.
+            automatically. If the group is no longer on the tracking server, the Start step names it, says
+            nothing was pre-ticked, and its people can still be ticked one by one. Any other ticked group
+            that disappears from the server is unticked with a message naming it, and Start will not create
+            a mission with a group it cannot add.
           </p>
           <p>
             <strong>Only some of your groups listed?</strong> Traccar shows SAR Tracker only the groups
             that its tracking account has been given, even when that account is an administrator. If a
             team group is missing from the list, ask your Traccar administrator to give the tracking
-            account access to that group, then reopen Settings. When SAR Tracker can tell the list is short, because a device
-            belongs to a group it cannot list or a group could not be read, Settings and the Start step
-            show an amber warning. People in a missing group can still be added one by one as devices.
+            account access to that group, then reopen Settings: it checks the server again each time it
+            opens. When SAR Tracker can tell the list is short, Settings and the Start step show an amber
+            warning: either a device belongs to a group the account cannot list, or a group from the server
+            could not be read (then export a diagnostics report rather than asking for access). People in a
+            missing group can still be added one by one as devices. Changing the Traccar server or account,
+            or disconnecting, clears the list until it is read again.
           </p>
           <div class="note">
             <strong>Earlier history is only fetched for people you tick before Start.</strong> If you
