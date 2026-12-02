@@ -27,6 +27,8 @@ export type ParticipantRuntimeState = {
   readonly backfillCheckpoints: readonly ParticipantBackfillCheckpoint[]
   readonly availableDevices: readonly NormalizedTrackingDevice[]
   readonly availableGroups: readonly NormalizedTraccarGroup[]
+  /** Group rows the tracking server sent that could not be read [DON-402]. */
+  readonly groupsRejectedCount: number
   readonly draftDeviceIds: readonly string[]
   readonly draftGroupIds: readonly string[]
   /** The team's default group from Settings, pre-ticked at Start [DON-296]. */
@@ -61,6 +63,7 @@ const EMPTY_PARTICIPANT_RUNTIME: ParticipantRuntimeState = {
   backfillCheckpoints: [],
   availableDevices: [],
   availableGroups: [],
+  groupsRejectedCount: 0,
   draftDeviceIds: [],
   draftGroupIds: [],
   defaultGroupId: null,

@@ -23,7 +23,7 @@ function mount(props: React.ComponentProps<typeof DefaultParticipantGroupField>)
 
 it('offers None and each Traccar group, and saves the chosen group with its name [DON-296]', () => {
   const onChange = vi.fn()
-  const host = mount({ value: null, groups: GROUPS, onChange })
+  const host = mount({ value: null, groups: GROUPS, gap: null, onChange })
   const select = host.querySelector<HTMLSelectElement>('[data-testid="settings-default-participant-group"]')!
   expect([...select.options].map((option) => option.textContent)).toEqual(['None (nothing pre-ticked)', 'KMRT', 'Other team'])
 
@@ -41,13 +41,33 @@ it('offers None and each Traccar group, and saves the chosen group with its name
 })
 
 it('keeps a saved group the server no longer lists, and says so [DON-296]', () => {
-  const host = mount({ value: { groupId: '3', name: 'Old team' }, groups: GROUPS, onChange: vi.fn() })
+  const host = mount({ value: { groupId: '3', name: 'Old team' }, groups: GROUPS, gap: null, onChange: vi.fn() })
   const select = host.querySelector<HTMLSelectElement>('[data-testid="settings-default-participant-group"]')!
   expect(select.value).toBe('3')
   expect(host.textContent).toContain('Old team (not on the tracking server now)')
 })
 
 it('explains how to choose when no groups have been read yet [DON-296]', () => {
-  const host = mount({ value: null, groups: [], onChange: vi.fn() })
+  const host = mount({ value: null, groups: [], gap: null, onChange: vi.fn() })
   expect(host.textContent).toContain('Connect to Traccar to list its groups')
+})
+
+it('lists three server groups and warns visibly when the list is known to be incomplete [DON-402]', () => {
+  const groups = [...GROUPS, { group_id: '11', name: 'Dog unit', parent_group_id: '9' }]
+  const host = mount({
+    value: null,
+    groups,
+    gap: '2 devices belong to 1 Traccar group this tracking account cannot list (group ID 12).',
+    onChange: vi.fn(),
+  })
+  const select = host.querySelector<HTMLSelectElement>('[data-testid="settings-default-participant-group"]')!
+  expect([...select.options].map((option) => option.textContent)).toEqual(['None (nothing pre-ticked)', 'KMRT', 'Other team', 'Dog unit'])
+  const warning = host.querySelector('[data-testid="settings-default-group-list-gap"]')
+  expect(warning?.getAttribute('role')).toBe('alert')
+  expect(warning?.textContent).toContain('group ID 12')
+})
+
+it('shows no warning when the list is complete [DON-402]', () => {
+  const host = mount({ value: null, groups: GROUPS, gap: null, onChange: vi.fn() })
+  expect(host.querySelector('[data-testid="settings-default-group-list-gap"]')).toBeNull()
 })

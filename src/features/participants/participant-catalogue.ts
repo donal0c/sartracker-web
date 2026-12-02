@@ -9,6 +9,8 @@ export type ParticipantCatalogue = {
   readonly devices: readonly NormalizedTrackingDevice[]
   /** False when the device list was cut short by rejected rows. */
   readonly rosterComplete: boolean
+  /** Group rows the server sent that could not be read; absent means none [DON-402]. */
+  readonly groupsRejectedCount?: number
 }
 
 /**

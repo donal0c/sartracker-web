@@ -46,6 +46,7 @@ import type { BreadcrumbSelectionMetadata } from './breadcrumb-accumulator'
 import type {
   BreadcrumbNormalizationResult,
   DeviceRosterNormalizationResult,
+  GroupListNormalizationResult,
 } from './traccar-client'
 import type { CurrentPositionRejection } from './ingest-health'
 import { useMissionStore } from '../mission/mission-store'
@@ -132,6 +133,7 @@ type ParticipantRosterClient = {
   readonly getDevices: () => Promise<readonly NormalizedTrackingDevice[]>
   readonly getDevicesWithReport?: () => Promise<DeviceRosterNormalizationResult>
   readonly getGroups: () => Promise<readonly NormalizedTraccarGroup[]>
+  readonly getGroupsWithReport?: () => Promise<GroupListNormalizationResult>
   readonly getCurrentPositions: () => Promise<readonly NormalizedTrackingPosition[]>
 }
 
@@ -419,6 +421,7 @@ export type StartTrackingRuntimeDependencies = {
   ) => void | Promise<void>
   readonly applyParticipantGroups?: (
     groups: readonly NormalizedTraccarGroup[],
+    options?: { readonly rejectedCount?: number },
   ) => void | Promise<void>
   readonly applyParticipantRosterError?: (message: string | null) => void
   /**
@@ -2693,7 +2696,7 @@ async function preloadParticipantDiscovery(
         accepted,
         complete: true,
       })),
-      client.getGroups(),
+      readGroupList(client),
       // Current fixes stay on the same bulk GET path. They are intentionally
       // not published to the operational map until participation is known.
       client.getCurrentPositions(),
@@ -2703,7 +2706,9 @@ async function preloadParticipantDiscovery(
       roster.complete
         ? dependencies.applyParticipantRoster?.(roster.accepted)
         : dependencies.applyParticipantRoster?.(roster.accepted, { complete: false }),
-      dependencies.applyParticipantGroups?.(groups),
+      groups.rejectedCount > 0
+        ? dependencies.applyParticipantGroups?.(groups.accepted, { rejectedCount: groups.rejectedCount })
+        : dependencies.applyParticipantGroups?.(groups.accepted),
     ])
     if (isCurrent()) dependencies.applyParticipantRosterError?.(null)
   } catch (error) {
@@ -2724,6 +2729,7 @@ async function fetchParticipantCatalogue(client: unknown): Promise<{
   readonly groups: readonly NormalizedTraccarGroup[]
   readonly devices: readonly NormalizedTrackingDevice[]
   readonly rosterComplete: boolean
+  readonly groupsRejectedCount: number
 }> {
   if (!isParticipantRosterClient(client)) {
     throw new Error('The tracking client cannot read the Traccar groups.')
@@ -2734,9 +2740,20 @@ async function fetchParticipantCatalogue(client: unknown): Promise<{
       accepted,
       complete: true,
     })),
-    client.getGroups(),
+    readGroupList(client),
   ])
-  return { groups, devices: roster.accepted, rosterComplete: roster.complete }
+  return {
+    groups: groups.accepted,
+    devices: roster.accepted,
+    rosterComplete: roster.complete,
+    groupsRejectedCount: groups.rejectedCount,
+  }
+}
+
+/** Reads the group list with its unreadable-row count when the client reports one [DON-402]. */
+async function readGroupList(client: ParticipantRosterClient): Promise<GroupListNormalizationResult> {
+  if (client.getGroupsWithReport !== undefined) return client.getGroupsWithReport()
+  return { accepted: await client.getGroups(), rejectedCount: 0 }
 }
 
 function isParticipantRosterClient(client: unknown): client is ParticipantRosterClient {

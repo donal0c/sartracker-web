@@ -495,6 +495,38 @@ describe('startTrackingRuntime', () => {
     expect(applyParticipantRoster).toHaveBeenCalledTimes(1)
   })
 
+  it('passes every preloaded group on, with the count of group rows it could not read [DON-402]', async () => {
+    const applyParticipantGroups = vi.fn()
+    const groups = [
+      { group_id: '101', name: 'Hill Team', parent_group_id: null },
+      { group_id: '102', name: 'Valley Team', parent_group_id: null },
+    ]
+    const client = {
+      authenticate: vi.fn().mockResolvedValue(undefined),
+      getDevices: vi.fn().mockResolvedValue(SNAPSHOT.devices),
+      getGroups: vi.fn().mockResolvedValue(groups),
+      getGroupsWithReport: vi.fn().mockResolvedValue({ accepted: groups, rejectedCount: 1 }),
+      getCurrentPositions: vi.fn().mockResolvedValue(SNAPSHOT.positions),
+    }
+
+    await startTrackingRuntime({
+      config: { baseUrl: 'http://test:8082' },
+      createClient: vi.fn().mockReturnValue(client),
+      createPoller: vi.fn().mockReturnValue({ start: vi.fn(), stop: vi.fn() }),
+      cache: { read: vi.fn().mockResolvedValue(null), write: vi.fn() },
+      missionStore: createMissionStoreStub(),
+      applySnapshot: vi.fn(),
+      applyStatus: vi.fn(),
+      missionModelEnabled: true,
+      applyParticipantRoster: vi.fn(),
+      applyParticipantGroups,
+    })
+
+    await vi.waitFor(() => {
+      expect(applyParticipantGroups).toHaveBeenCalledWith(groups, { rejectedCount: 1 })
+    })
+  })
+
   it('offers a fenced Traccar catalogue source that re-reads groups and devices on demand [DON-330]', async () => {
     type CatalogueSource = () => Promise<{
       readonly groups: readonly unknown[]

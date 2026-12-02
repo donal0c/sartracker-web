@@ -520,8 +520,8 @@ export async function startAppRuntime(
         }),
       applyParticipantRoster: (devices, options) =>
         useParticipantStore.getState().controller?.applyRoster(devices, undefined, options),
-      applyParticipantGroups: (groups) =>
-        useParticipantStore.getState().controller?.applyGroups(groups),
+      applyParticipantGroups: (groups, options) =>
+        useParticipantStore.getState().controller?.applyGroups(groups, options),
       applyParticipantRosterError: (message) =>
         useParticipantStore.getState().controller?.reportRosterError(message),
       registerParticipantCatalogueSource,

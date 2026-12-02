@@ -49,6 +49,17 @@ export type CurrentPositionNormalizationResult = {
 
 export type BreadcrumbNormalizationResult = CurrentPositionNormalizationResult
 
+/**
+ * Every group `/api/groups` returned that could be read, and how many rows
+ * could not. Traccar lists only the groups linked to the signed-in account
+ * (and their sub-groups), so this is the account's view, not the server's.
+ */
+export type GroupListNormalizationResult = {
+  readonly accepted: readonly NormalizedTraccarGroup[]
+  /** Server rows left out of `accepted` because they could not be read. */
+  readonly rejectedCount: number
+}
+
 export type DeviceRosterNormalizationResult = {
   readonly accepted: readonly NormalizedTrackingDevice[]
   /** False when any server row was rejected during normalization. */
@@ -65,6 +76,7 @@ type TraccarClient = {
   readonly getDevices: () => Promise<readonly NormalizedTrackingDevice[]>
   readonly getDevicesWithReport: () => Promise<DeviceRosterNormalizationResult>
   readonly getGroups: () => Promise<readonly NormalizedTraccarGroup[]>
+  readonly getGroupsWithReport: () => Promise<GroupListNormalizationResult>
   readonly getCurrentPositions: () => Promise<readonly NormalizedTrackingPosition[]>
   readonly getCurrentPositionsWithReport: () => Promise<CurrentPositionNormalizationResult>
   readonly getBreadcrumbs: (
@@ -335,6 +347,23 @@ export function createTraccarClient(
     }
   }
 
+  /** Reads every group the account may see and counts the rows it could not read [DON-402]. */
+  const getGroupsWithReport = async (): Promise<GroupListNormalizationResult> => {
+    const data = await fetchJson('/api/groups')
+    if (!Array.isArray(data)) {
+      throw new Error('Expected an array from /api/groups.')
+    }
+    const result = normalizeTraccarRows({
+      endpoint: '/api/groups',
+      rows: data,
+      emptyMessage: 'No valid Traccar group rows were returned from /api/groups.',
+      warningMessage: 'Dropped malformed Traccar group row.',
+      logger,
+      normalize: (group) => normalizeTraccarGroup(group as RawGroupInput),
+    })
+    return { accepted: result.accepted, rejectedCount: result.droppedCount }
+  }
+
   /** Fetches exact history with bounded structured evidence for every rejected row. */
   const getBreadcrumbsWithReport = async (
     deviceId: string,
@@ -390,21 +419,8 @@ export function createTraccarClient(
     },
     getDevices: async () => (await getDevicesWithReport()).accepted,
     getDevicesWithReport,
-    getGroups: async () => {
-      const data = await fetchJson('/api/groups')
-      if (!Array.isArray(data)) {
-        throw new Error('Expected an array from /api/groups.')
-      }
-
-      return normalizeTraccarRows({
-        endpoint: '/api/groups',
-        rows: data,
-        emptyMessage: 'No valid Traccar group rows were returned from /api/groups.',
-        warningMessage: 'Dropped malformed Traccar group row.',
-        logger,
-        normalize: (group) => normalizeTraccarGroup(group as RawGroupInput),
-      }).accepted
-    },
+    getGroups: async () => (await getGroupsWithReport()).accepted,
+    getGroupsWithReport,
     getCurrentPositions: async () => {
       const result = await getCurrentPositionsWithReport()
       if (result.accepted.length === 0 && result.rejected.length > 0) {

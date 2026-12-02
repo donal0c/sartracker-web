@@ -140,6 +140,7 @@ type CreateManagedRuntimeServicesDependencies = {
     ) => void | Promise<void>
     readonly applyParticipantGroups?: (
       groups: readonly import('../tracking/tracking-types').NormalizedTraccarGroup[],
+      options?: { readonly rejectedCount?: number },
     ) => void | Promise<void>
     readonly applyParticipantRosterError?: (message: string | null) => void
     readonly registerParticipantCatalogueSource?: (
@@ -222,6 +223,7 @@ type CreateManagedRuntimeServicesDependencies = {
   ) => void | Promise<void>
   readonly applyParticipantGroups?: (
     groups: readonly import('../tracking/tracking-types').NormalizedTraccarGroup[],
+    options?: { readonly rejectedCount?: number },
   ) => void | Promise<void>
   readonly applyParticipantRosterError?: (message: string | null) => void
   readonly registerParticipantCatalogueSource?: (

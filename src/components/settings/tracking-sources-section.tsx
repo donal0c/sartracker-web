@@ -21,6 +21,8 @@ type TrackingSourcesSectionProps = {
   readonly setDraft: SettingsDraftSetter
   readonly validationErrors: SettingsValidationErrors
   readonly availableTraccarGroups: readonly NormalizedTraccarGroup[]
+  /** Why the Traccar group list may be incomplete, or null [DON-402]. */
+  readonly traccarGroupListGap: string | null
   readonly validationContext: SettingsValidationContext | undefined
 }
 
@@ -37,6 +39,7 @@ export function TrackingSourcesSection(props: TrackingSourcesSectionProps) {
         description="Set your team's Traccar group once. It is ticked automatically when a new mission starts."
       >
         <DefaultParticipantGroupField
+          gap={props.traccarGroupListGap}
           groups={props.availableTraccarGroups}
           onChange={(value) =>
             updateDraft(setDraft, (current) => ({

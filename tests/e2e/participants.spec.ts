@@ -53,6 +53,51 @@ test.describe('mission participants [DON-271]', () => {
     await expectShown(page.getByTestId('participant-active-list'), 'Hill Team')
   })
 
+  test('offers every Traccar group in Settings, and says so when the account cannot list them all [DON-402]', async ({ page }) => {
+    const device = (deviceId: string, name: string, groupId: string) => ({
+      device_id: deviceId, name, status: 'online', last_seen: new Date().toISOString(),
+      unique_id: `radio-${deviceId}`, category: null, group_id: groupId,
+    })
+    await page.evaluate(async (devices) => {
+      await window.__SARTRACKER_BROWSER_HARNESS__?.setParticipantDiscovery({
+        groups: [
+          { group_id: '101', name: 'Hill Team', parent_group_id: null },
+          { group_id: '102', name: 'Valley Team', parent_group_id: null },
+        ],
+        devices,
+      })
+    }, [device('1', 'Alpha Team', '101'), device('2', 'Bravo Team', '102')])
+
+    await page.getByTestId('open-settings-workspace').click()
+    const field = page.getByTestId('settings-default-participant-group')
+    await expect(field.locator('option')).toHaveText(['None (nothing pre-ticked)', 'Hill Team', 'Valley Team'])
+    await expect(page.getByTestId('settings-default-group-list-gap')).toHaveCount(0)
+    await page.keyboard.press('Escape')
+
+    // A device in a group the tracking account is not linked to: Traccar lists
+    // the device but not its group, so the group list is known to be short.
+    await page.evaluate(async (devices) => {
+      await window.__SARTRACKER_BROWSER_HARNESS__?.setParticipantDiscovery({
+        groups: [{ group_id: '101', name: 'Hill Team', parent_group_id: null }],
+        devices,
+      })
+    }, [device('1', 'Alpha Team', '101'), device('2', 'Bravo Team', '102')])
+
+    await page.getByTestId('open-settings-workspace').click()
+    await expect(field.locator('option')).toHaveText(['None (nothing pre-ticked)', 'Hill Team'])
+    const settingsGap = page.getByTestId('settings-default-group-list-gap')
+    await expect(settingsGap).toBeVisible()
+    await expect(settingsGap).toContainText('1 device belongs to 1 Traccar group this tracking account cannot list (group ID 102)')
+    await page.getByTestId('settings-workspace').screenshot({ path: 'tmp/don-402/settings-group-list-gap.png' })
+    await page.keyboard.press('Escape')
+
+    await openParticipantPickers(page)
+    const startGap = page.getByTestId('participant-group-list-gap')
+    await expect(startGap).toBeVisible()
+    await expect(startGap).toContainText('added one by one as devices')
+    await page.getByTestId('participant-selection-step').screenshot({ path: 'tmp/don-402/start-group-list-gap.png' })
+  })
+
   test('keeps pre-start selections for a mission started after finishing an earlier one [DON-292]', async ({ page }) => {
     await openMissionPanel(page)
     await page.getByTestId('mission-name-input').fill('Earlier Mission')

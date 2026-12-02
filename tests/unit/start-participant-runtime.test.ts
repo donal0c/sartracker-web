@@ -754,6 +754,23 @@ describe('startParticipantRuntime [DON-271]', () => {
     })
   })
 
+  it('publishes how many group rows the server sent that could not be read, and clears it on a full list [DON-402]', async () => {
+    const states: Array<{ readonly availableGroups: readonly unknown[]; readonly groupsRejectedCount: number }> = []
+    const runtime = await startParticipantRuntime({
+      participantStore: createStore(),
+      applyRuntime: (state) => states.push(state),
+    })
+    const groups = [
+      { group_id: 'group-1', name: 'Hill Team', parent_group_id: null },
+      { group_id: 'group-2', name: 'Valley Team', parent_group_id: null },
+    ]
+    runtime.applyGroups(groups, { rejectedCount: 1 })
+    expect(states.at(-1)).toMatchObject({ availableGroups: groups, groupsRejectedCount: 1 })
+
+    runtime.applyGroups(groups)
+    expect(states.at(-1)).toMatchObject({ availableGroups: groups, groupsRejectedCount: 0 })
+  })
+
   it('selects the start roster with group membership frozen from the observed roster', async () => {
     const store = createStore()
     const runtime = await startParticipantRuntime({

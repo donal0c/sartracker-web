@@ -59,6 +59,11 @@ export type ParticipantDraftSnapshot = {
   readonly deviceIds: readonly string[]
 }
 
+/** How complete one observed Traccar group list was [DON-402]. */
+export type GroupListObservationOptions = {
+  readonly rejectedCount?: number
+}
+
 export type ParticipantRuntimeController = {
   readonly refreshMission: (missionId: string | null) => Promise<void>
   readonly refreshBackfillCheckpoints: (missionId: string) => Promise<void>
@@ -67,7 +72,14 @@ export type ParticipantRuntimeController = {
     observedAt?: string,
     options?: RosterObservationOptions,
   ) => Promise<void>
-  readonly applyGroups: (groups: readonly NormalizedTraccarGroup[]) => void
+  /**
+   * Replaces the listed groups. `rejectedCount` is how many group rows the
+   * server sent that could not be read, so the UI can say the list is partial.
+   */
+  readonly applyGroups: (
+    groups: readonly NormalizedTraccarGroup[],
+    options?: GroupListObservationOptions,
+  ) => void
   readonly reportRosterError: (message: string | null) => void
   /**
    * Re-reads the authorised Traccar groups (and, before a mission exists,
@@ -137,6 +149,7 @@ export async function startParticipantRuntime(
   let autoTickedGroupId: string | null = null
   let draftTouched = false
   let groupsObserved = false
+  let groupsRejectedCount = 0
   // A member missing from one complete roster may be a provider glitch; it
   // leaves only when the next complete roster agrees, dated at that
   // confirming roster (Donal, 1 Oct) [DON-300]. Key: team id + device id.
@@ -291,8 +304,9 @@ export async function startParticipantRuntime(
         notifyRosterReconciliationWaiters()
       }
     },
-    applyGroups: (groups) => {
+    applyGroups: (groups, options) => {
       availableGroups = [...groups]
+      groupsRejectedCount = options?.rejectedCount ?? 0
       groupsObserved = true
       applyDefaultGroupToDraft()
       publishRuntime()
@@ -327,6 +341,7 @@ export async function startParticipantRuntime(
           return
         }
         availableGroups = [...catalogue.groups]
+        groupsRejectedCount = catalogue.groupsRejectedCount ?? 0
         groupsObserved = true
         applyDefaultGroupToDraft()
         // Before a mission exists the roster is only a catalogue, so it can be
@@ -629,6 +644,7 @@ export async function startParticipantRuntime(
       backfillCheckpoints,
       availableDevices,
       availableGroups,
+      groupsRejectedCount,
       draftDeviceIds,
       draftGroupIds,
       defaultGroupId,
