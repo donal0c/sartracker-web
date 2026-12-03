@@ -28,6 +28,7 @@ import { useExactBreadcrumbDotStore } from '../tracking/exact-breadcrumb-dot-sto
 import { applyCurrentPositionRejections } from '../tracking/ingest-health-store'
 import { useStationaryAttentionStore } from '../tracking/stationary-attention-store'
 import { registerParticipantCatalogueSource, useParticipantStore } from '../participants/participant-store'
+import { catalogueOptionsForMissionPhase } from '../participants/start-participant-runtime'
 import { isMissionModelEnabled } from '../runtime/mission-model-flag'
 import { startCoverageRuntime } from '../tracking/start-coverage-runtime'
 
@@ -185,8 +186,13 @@ export async function startMissionBrowserHarness(): Promise<void> {
         useParticipantStore.getState().controller?.applyRoster(devices, undefined, options),
       applyParticipantGroups: (groups, options) =>
         useParticipantStore.getState().controller?.applyGroups(groups, options),
+      // The startup read keeps its devices whenever no mission is running,
+      // including with a finished mission open [DON-402].
       applyParticipantCatalogue: (catalogue) =>
-        useParticipantStore.getState().controller?.applyCatalogue(catalogue),
+        useParticipantStore.getState().controller?.applyCatalogue(
+          catalogue,
+          catalogueOptionsForMissionPhase(useMissionStore.getState().phase),
+        ),
       clearParticipantCatalogue: () =>
         useParticipantStore.getState().controller?.clearCatalogue(),
       resetParticipantConnection: () =>

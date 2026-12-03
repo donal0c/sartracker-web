@@ -36,6 +36,7 @@ import { useGroupListGap } from '../features/participants/use-group-list-gap'
 import { trackingConnectionKeyOf, type TrackingConnectionKey } from '../features/settings/tracking-connection-key'
 import { useMissionStore } from '../features/mission/mission-store'
 import { useParticipantStore } from '../features/participants/participant-store'
+import { catalogueOptionsForMissionPhase } from '../features/participants/start-participant-runtime'
 import { AdvancedSection } from './settings/advanced-section'
 import { MappingSection } from './settings/mapping-section'
 import { MissionDefaultsSection } from './settings/mission-defaults-section'
@@ -112,9 +113,9 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
     // Through the same acceptance path as the Start step: with no mission
     // running, the device list is refreshed with the groups [DON-402].
     if (open) {
-      void useParticipantStore.getState().controller?.refreshCatalogue({
-        startStep: useMissionStore.getState().phase === 'idle',
-      })
+      void useParticipantStore.getState().controller?.refreshCatalogue(
+        catalogueOptionsForMissionPhase(useMissionStore.getState().phase),
+      )
     }
   }, [open])
 

@@ -82,6 +82,15 @@ export type CatalogueRefreshOptions = {
   readonly startStep?: boolean
 }
 
+/**
+ * The refresh options for a catalogue read made while the mission is in
+ * `phase`: with no mission running (a finished one may be open), the device
+ * list is kept for the next Start, wherever the read came from [DON-402].
+ */
+export function catalogueOptionsForMissionPhase(phase: 'idle' | 'active' | 'paused' | 'recovery'): CatalogueRefreshOptions {
+  return { startStep: phase === 'idle' }
+}
+
 /** How the saved team default relates to the tracking connection [DON-402]. */
 export type DefaultGroupOptions = {
   /** True when the default was chosen on another server or username login. */
@@ -225,9 +234,6 @@ export async function startParticipantRuntime(
   // True once any group list has been read on this connection, so a
   // disconnect can say the default will return [DON-402].
   let groupsEverObserved = false
-  // True once a complete catalogue (groups and devices together) has been
-  // accepted on this connection; a later partial read then changes nothing.
-  let completeCatalogueAccepted = false
   // Whether the default tick was showing when the group list was cleared,
   // so a disconnect only says it unticked a tick that existed [DON-402].
   let defaultShownAtDisconnect = false
@@ -407,7 +413,6 @@ export async function startParticipantRuntime(
     },
     clearCatalogue: () => {
       invalidateCatalogueRefresh()
-      completeCatalogueAccepted = false
       // A second clear in the same outage keeps what the first one saw [DON-402].
       if (groupsObserved) {
         defaultShownAtDisconnect = defaultOffered() ||
@@ -430,7 +435,6 @@ export async function startParticipantRuntime(
     },
     resetConnection: () => {
       invalidateCatalogueRefresh()
-      completeCatalogueAccepted = false
       const droppedGroups = draftGroupIds
       const droppedDeviceCount = draftDeviceIds.length
       availableGroups = []
@@ -1268,13 +1272,15 @@ export async function startParticipantRuntime(
   /**
    * The one acceptance path for a catalogue read [DON-402]. Groups and devices
    * from one read are applied together, or not at all: a failed device read,
-   * a malformed group row or a partial device list keeps the previous
-   * complete catalogue and every tick, as master keeps it, and says so. A
-   * first read with nothing to keep is applied as master applies it. Devices
-   * are applied before a mission exists, or from the Start step while a
-   * finished mission is open; in a running mission the poll owns them, and
-   * the groups then carry no read time, so they never make the roster look
-   * older than them.
+   * a malformed group row or a partial device list keeps the group list and
+   * device list already accepted, whatever read they came from, and every
+   * tick, and says so. Only a complete, valid reply can untick a group. A
+   * partial first read with no group list to keep is applied, but it never
+   * replaces an accepted device list and never says a group is gone. Devices
+   * are applied before a mission exists, or while no mission is running
+   * (`startStep`: a finished one may be open); in a running mission the poll
+   * owns them, and the groups then carry no read time, so they never make
+   * the roster look older than them.
    */
   async function acceptCatalogue(catalogue: ParticipantCatalogue, startStep: boolean): Promise<string | null> {
     if (catalogue.devices === null) {
@@ -1282,27 +1288,30 @@ export async function startParticipantRuntime(
     }
     const rejectedGroups = catalogue.groupsRejectedCount ?? 0
     const partial = rejectedGroups > 0 || !catalogue.rosterComplete
-    if (partial && completeCatalogueAccepted) {
+    if (partial && groupsObserved) {
       const unread = [
         ...(rejectedGroups > 0 ? [`${rejectedGroups} group${rejectedGroups === 1 ? '' : 's'}`] : []),
         ...(catalogue.rosterComplete ? [] : ['some devices']),
       ].join(' and ')
       return `The groups and devices from Traccar could not be read completely (${unread} could not be read), so the lists already shown are kept. Retry.`
     }
-    const devicesApplied = activeMissionId === null || startStep
+    // A partial device list never replaces one already accepted.
+    const devicesApplied = (activeMissionId === null || startStep) &&
+      (catalogue.rosterComplete || acceptedRoster === null)
     replaceAvailableGroups(catalogue.groups, rejectedGroups, devicesApplied ? catalogue.readStartedAt : undefined)
     const readStartedAt = catalogue.readStartedAt ?? null
-    if (activeMissionId === null) {
+    if (!devicesApplied) {
+      // The device list already accepted is kept.
+    } else if (activeMissionId === null) {
       await controller.applyRoster(catalogue.devices, undefined, {
         complete: catalogue.rosterComplete,
         ...(readStartedAt === null ? {} : { readStartedAt }),
       })
-    } else if (startStep) {
+    } else {
       // No mission is running (a finished one may be open): the list is only
       // for the next Start, so no membership of the open mission is reconciled.
       acceptRosterValue({ devices: catalogue.devices, complete: catalogue.rosterComplete, readStartedAt, lastKnown: false })
     }
-    if (!partial) completeCatalogueAccepted = true
     publishRuntime()
     return null
   }
@@ -1327,7 +1336,8 @@ export async function startParticipantRuntime(
     groupsRejectedCount = rejectedCount
     groupsObserved = true
     for (const group of groups) knownGroupNames.set(group.group_id, group.name)
-    if (isDefaultGroupMissing()) defaultGroupWentMissing = true
+    // A list with unreadable rows cannot show that the default is gone [DON-402].
+    if (rejectedCount === 0 && isDefaultGroupMissing()) defaultGroupWentMissing = true
     const dropped = draftGroupIds.filter((groupId) =>
       !availableGroups.some((group) => group.group_id === groupId))
     if (dropped.length > 0) {
@@ -1353,6 +1363,10 @@ export async function startParticipantRuntime(
     }
     if (defaultAwaitingServer()) {
       return `Your team's default group '${groupLabel(defaultGroupId)}' was unticked because the tracking server can't be reached. It will be ticked again when the server answers, unless you change who is taking part.`
+    }
+    if (isDefaultGroupMissing() && groupsRejectedCount > 0) {
+      // It may be one of the rows that could not be read: never called gone.
+      return `Your team's default group '${groupLabel(defaultGroupId)}' is not in the group list read from the tracking server, which had rows that could not be read, so nothing was pre-ticked. Retry, or choose the groups taking part below.`
     }
     if (isDefaultGroupMissing()) {
       return `Your team's default group '${groupLabel(defaultGroupId)}' (set in Settings) isn't on the tracking server any more, so nothing was pre-ticked. Choose the groups taking part below, or tick people one by one.`

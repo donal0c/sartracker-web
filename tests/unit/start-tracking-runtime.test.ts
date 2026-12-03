@@ -695,6 +695,35 @@ describe('startTrackingRuntime', () => {
     expect(applyParticipantRosterError).toHaveBeenLastCalledWith(expect.stringMatching(/HTTP 500/u))
   })
 
+  it('says a failed startup group read may leave the group list out of date, never that groups cannot be ticked [DON-402]', async () => {
+    const applyParticipantRosterError = vi.fn()
+    const client = {
+      authenticate: vi.fn().mockResolvedValue(undefined),
+      getDevices: vi.fn().mockResolvedValue(SNAPSHOT.devices),
+      getGroups: vi.fn(),
+      getGroupsWithReport: vi.fn().mockRejectedValue(new Error('HTTP 503 from /api/groups')),
+      getCurrentPositions: vi.fn().mockResolvedValue(SNAPSHOT.positions),
+    }
+    await startTrackingRuntime({
+      config: { baseUrl: 'http://test:8082' },
+      createClient: vi.fn().mockReturnValue(client),
+      createPoller: vi.fn().mockReturnValue({ start: vi.fn(), stop: vi.fn() }),
+      cache: { read: vi.fn().mockResolvedValue(null), write: vi.fn() },
+      missionStore: createMissionStoreStub(),
+      applySnapshot: vi.fn(),
+      applyStatus: vi.fn(),
+      missionModelEnabled: true,
+      applyParticipantRoster: vi.fn(),
+      applyParticipantCatalogue: vi.fn().mockResolvedValue(null),
+      applyParticipantRosterError,
+    } as Parameters<typeof startTrackingRuntime>[0])
+
+    await vi.waitFor(() => expect(applyParticipantRosterError).toHaveBeenCalledWith(expect.stringMatching(/503/u)))
+    const message = applyParticipantRosterError.mock.calls.at(-1)?.[0] as string
+    expect(message).toContain('may be out of date')
+    expect(message).not.toMatch(/cannot be ticked/u)
+  })
+
   it('keeps an older usable preload when a newer refresh fails [DON-402]', async () => {
     type CatalogueSource = () => Promise<unknown>
     let registered: CatalogueSource | null = null

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 
-import { startParticipantRuntime } from '../../src/features/participants/start-participant-runtime'
+import { catalogueOptionsForMissionPhase, startParticipantRuntime } from '../../src/features/participants/start-participant-runtime'
 import type { ParticipantRuntimeState } from '../../src/features/participants/participant-store'
 
 const KMRT = { group_id: 'group-kmrt', name: 'KMRT', parent_group_id: null }
@@ -532,6 +532,93 @@ describe('team default group pre-ticked at Start [DON-296]', () => {
       expect(latest().draftGroupIds).toEqual([HILL.group_id])
       expect(latest().catalogueError).toContain('could not be read completely')
     })
+
+    it('keeps the startup device list with a finished mission open when the Start screen device read fails, and Start enrols the radio', async () => {
+      const store = createStore()
+      store.selectMissionParticipants.mockResolvedValue([{ id: 'participant-hill' }])
+      let next: unknown = null
+      const source = async () => next
+      const states: ParticipantRuntimeState[] = []
+      const runtime = await startParticipantRuntime({
+        participantStore: store,
+        applyRuntime: (state) => states.push(state),
+        readCatalogueSource: () => source as never,
+      })
+      const latest = () => states.at(-1)!
+      runtime.setDefaultGroup(HILL.group_id, 'Hill Team')
+      await runtime.refreshMission('finished-mission')
+
+      // The startup read, with the finished mission open and nothing running.
+      await runtime.applyCatalogue(
+        { groups: [HILL, VALLEY], devices: radios, rosterComplete: true, groupsRejectedCount: 0, readStartedAt: 100 } as never,
+        { startStep: true },
+      )
+      next = { groups: [HILL, VALLEY], devices: null, rosterComplete: false, groupsRejectedCount: 0, readStartedAt: 200, deviceReadError: 'HTTP 500 from /api/devices' }
+      await runtime.refreshCatalogue({ startStep: true })
+
+      expect(latest().draftGroupIds).toEqual([HILL.group_id])
+      expect(startCheck(latest)).toBeNull()
+      expect(await startAndEnrolled(runtime, store)).toEqual(['hill-1'])
+    })
+
+    it('never unticks or calls a group gone on partial replies before any complete reply, and Start enrols it after recovery', async () => {
+      const store = createStore()
+      store.selectMissionParticipants.mockResolvedValue([{ id: 'participant-hill' }])
+      let next: unknown = { groups: [HILL], devices: radios, rosterComplete: true, groupsRejectedCount: 1, readStartedAt: 100 }
+      const source = async () => next
+      const states: ParticipantRuntimeState[] = []
+      const runtime = await startParticipantRuntime({
+        participantStore: store,
+        applyRuntime: (state) => states.push(state),
+        readCatalogueSource: () => source as never,
+      })
+      const latest = () => states.at(-1)!
+      await runtime.refreshCatalogue({ startStep: true })
+      runtime.toggleDraftGroup(HILL.group_id)
+      expect(latest().draftGroupIds).toEqual([HILL.group_id])
+
+      next = { groups: [VALLEY], devices: radios, rosterComplete: true, groupsRejectedCount: 1, readStartedAt: 200 }
+      await runtime.refreshCatalogue({ startStep: true })
+      expect(latest().draftGroupIds).toEqual([HILL.group_id])
+      expect(latest().draftNotice ?? '').not.toContain('Hill Team')
+      expect(latest().catalogueError).toContain('could not be read completely')
+
+      next = { groups: [HILL, VALLEY], devices: radios, rosterComplete: true, groupsRejectedCount: 0, readStartedAt: 300 }
+      await runtime.refreshCatalogue({ startStep: true })
+      expect(latest().draftGroupIds).toEqual([HILL.group_id])
+      expect(latest().catalogueError).toBeNull()
+      expect(await startAndEnrolled(runtime, store)).toEqual(['hill-1'])
+    })
+
+    it('says nothing about the default being gone when a first, partial reply does not list it', async () => {
+      const store = createStore()
+      let next: unknown = { groups: [VALLEY], devices: radios, rosterComplete: true, groupsRejectedCount: 1, readStartedAt: 100 }
+      const source = async () => next
+      const states: ParticipantRuntimeState[] = []
+      const runtime = await startParticipantRuntime({
+        participantStore: store,
+        applyRuntime: (state) => states.push(state),
+        readCatalogueSource: () => source as never,
+      })
+      const latest = () => states.at(-1)!
+      runtime.setDefaultGroup(HILL.group_id, 'Hill Team')
+      await runtime.refreshCatalogue({ startStep: true })
+      expect(latest().defaultGroupMissingMessage ?? '').not.toContain('any more')
+
+      next = { groups: [HILL, VALLEY], devices: radios, rosterComplete: true, groupsRejectedCount: 0, readStartedAt: 200 }
+      await runtime.refreshCatalogue({ startStep: true })
+      expect(latest().draftGroupIds).toEqual([HILL.group_id])
+      expect(latest().defaultGroupMissingMessage).toBeNull()
+    })
+  })
+})
+
+describe('catalogue reads keep their devices whenever no mission is running [DON-402]', () => {
+  it('treats only the idle phase (a finished mission may be open) as the next Start', () => {
+    expect(catalogueOptionsForMissionPhase('idle')).toEqual({ startStep: true })
+    expect(catalogueOptionsForMissionPhase('active')).toEqual({ startStep: false })
+    expect(catalogueOptionsForMissionPhase('paused')).toEqual({ startStep: false })
+    expect(catalogueOptionsForMissionPhase('recovery')).toEqual({ startStep: false })
   })
 })
 
