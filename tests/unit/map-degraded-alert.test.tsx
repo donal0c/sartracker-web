@@ -5,6 +5,8 @@ import { describe, expect, it } from 'vitest'
 
 import { MapDegradedAlert } from '../../src/components/map-degraded-alert'
 import { useDrawingStore } from '../../src/features/drawings/drawing-store'
+import { reportDrawingFailure, useLayerVisibilitySaveStore } from '../../src/features/layers/layer-visibility-save-store'
+import { useMissionStore } from '../../src/features/mission/mission-store'
 import { createMapOverlaySyncWarning, type MapHealth } from '../../src/lib/map-health'
 import type { OfflineMapReadiness } from '../../src/features/map/offline-map-readiness'
 
@@ -79,6 +81,46 @@ describe('drawing errors in the map alerts [DON-381]', () => {
       act(() => root.unmount())
       host.remove()
       useDrawingStore.setState({ error: null })
+    }
+  })
+})
+
+describe('drawing changes that could not be saved show in the map alerts [DON-406 r11]', () => {
+  it('shows one note per failed drawing change with nothing else to warn about, names another mission, and Dismiss removes just that one', () => {
+    // Codex review of the DON-381 merge: these notes sat inside Map Tools,
+    // whose container clips, so a refused label move could go unseen.
+    const ready = { status: 'ready', message: 'OpenTopoMap basemap ready', overlayWarnings: [] } as unknown as MapHealth
+    const offline = { tone: 'success', label: 'Offline map ready' } as OfflineMapReadiness
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    useMissionStore.setState({ currentMission: { id: 'mission-1' } as never })
+    try {
+      act(() => root.render(<MapDegradedAlert mapHealth={ready} offlineReadiness={offline} />))
+      expect(host.innerHTML).toBe('')
+      act(() => {
+        reportDrawingFailure({ key: 'move:label-1', missionId: 'mission-1', missionName: 'Glen Search', message: 'The text label "Command Post" could not be moved (disk unavailable). It is still where it was saved.' })
+        reportDrawingFailure({ key: 'new:9', missionId: 'mission-0', missionName: 'Yesterday', message: 'The new drawing "Late line" could not be saved (not the mission that is running). Nothing was changed.' })
+      })
+      const notes = () => [...host.querySelectorAll('[data-testid="map-tools-drawing-failure"]')]
+      expect(notes().map((note) => note.getAttribute('role'))).toEqual(['alert', 'alert'])
+      expect(notes().map((note) => note.querySelector('p')?.textContent)).toEqual([
+        'The text label "Command Post" could not be moved (disk unavailable). It is still where it was saved.',
+        'The new drawing "Late line" could not be saved (not the mission that is running). Nothing was changed. It was for mission "Yesterday", which is no longer open.',
+      ])
+      // In the part of the alerts that stays in view however far the warnings are scrolled.
+      expect(notes()[0].closest('[data-testid="map-tools-alerts"]')?.className).toContain('sticky')
+      act(() => notes()[0].querySelector<HTMLButtonElement>('[data-testid="map-tools-drawing-failure-dismiss"]')!.click())
+      expect(notes().map((note) => note.querySelector('p')?.textContent)).toEqual([
+        'The new drawing "Late line" could not be saved (not the mission that is running). Nothing was changed. It was for mission "Yesterday", which is no longer open.',
+      ])
+      act(() => notes()[0].querySelector<HTMLButtonElement>('[data-testid="map-tools-drawing-failure-dismiss"]')!.click())
+      expect(host.innerHTML).toBe('')
+    } finally {
+      act(() => root.unmount())
+      host.remove()
+      useLayerVisibilitySaveStore.setState(useLayerVisibilitySaveStore.getInitialState())
+      useMissionStore.setState(useMissionStore.getInitialState())
     }
   })
 })

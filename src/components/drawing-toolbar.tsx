@@ -4,7 +4,6 @@ import { MarkerAtGridPanel } from './marker-at-grid-panel'
 import { MeasurementPanel } from './measurement-panel'
 import { useDrawingStore } from '../features/drawings/drawing-store'
 import { LPB_CATEGORIES } from '../features/drawings/lpb-data'
-import { clearDrawingFailure, describeDrawingFailure, useLayerVisibilitySaveStore } from '../features/layers/layer-visibility-save-store'
 import { toggleMapMenu, useMapMenuStore } from '../features/map/map-menu-store'
 import { useMeasurementStore } from '../features/measurements/measurement-store'
 import { useMissionStore } from '../features/mission/mission-store'
@@ -34,8 +33,6 @@ export function DrawingToolbar() {
   const measurementController = useMeasurementStore((state) => state.controller)
   const measurementMode = useMeasurementStore((state) => state.mode)
   const missionId = useMissionStore((state) => state.currentMission?.id ?? null)
-  const visibilityError = useLayerVisibilitySaveStore((state) => state.error !== null && state.error.missionId === missionId ? state.error.message : null)
-  const drawingFailures = useLayerVisibilitySaveStore((state) => state.drawingFailures)
   const missionPhase = useMissionStore((state) => state.phase)
 
   const disabled = controller === null || missionId === null || missionPhase === 'recovery'
@@ -96,26 +93,7 @@ export function DrawingToolbar() {
           {expanded ? '^' : 'v'}
         </span>
       </button>
-      {/* Drawing errors show in the map alerts, which nothing covers or clips, however far Map Tools has shrunk (DON-381). */}
-      {visibilityError !== null ? (
-        <p className="sar-inline-alert mb-2 w-72 max-w-full p-2 text-[13px] text-amber-100" data-testid="map-tools-visibility-error" role="alert">
-          {visibilityError}
-        </p>
-      ) : null}
-      {/* One note per drawing that could not be saved; each stays until that drawing saves or it is dismissed [DON-406]. */}
-      {drawingFailures.map((failure) => (
-        <div className="sar-inline-alert mb-2 w-72 max-w-full p-2 text-[13px] text-amber-100" data-testid="map-tools-drawing-failure" key={failure.key} role="alert">
-          <p>{describeDrawingFailure(failure, missionId)}</p>
-          <button
-            className="sar-button mt-2 px-2 py-1 text-[11px] font-semibold"
-            data-testid="map-tools-drawing-failure-dismiss"
-            onClick={() => clearDrawingFailure(failure.key)}
-            type="button"
-          >
-            Dismiss
-          </button>
-        </div>
-      ))}
+      {/* Drawing errors, and drawing changes that could not be saved, show in the map alerts, which nothing covers or clips, however far Map Tools has shrunk (DON-381, DON-406). */}
       {activeDefinition !== undefined && 'hint' in activeDefinition && !disabled ? (
         <p className="mt-2 w-72 max-w-full border-t border-stone-700 px-2 py-2 text-xs text-amber-100" data-testid="drawing-tool-hint" role="status">
           {activeDefinition.hint}

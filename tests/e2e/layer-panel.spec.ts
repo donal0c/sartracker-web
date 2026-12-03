@@ -292,7 +292,6 @@ test.describe('M17 layer tree workflows', () => {
     await armSearchAreaTool(page)
     await expect(page.getByTestId('drawing-tool-hint')).toBeVisible()
     await expect(allAreas).not.toBeChecked()
-    await expect(page.getByTestId('map-tools-visibility-error')).toBeHidden()
     await sketchSearchArea(page)
     await expect(page.getByTestId('drawing-dialog')).toBeVisible()
     await page.getByTestId('drawing-name-input').fill('Sector Delta')
@@ -307,7 +306,6 @@ test.describe('M17 layer tree workflows', () => {
     for (const id of ['drawing-1', 'drawing-2', 'drawing-3']) {
       await expect(page.getByTestId(`layer-visibility-feature-drawing-${id}`)).not.toBeChecked()
     }
-    await expect(page.getByTestId('map-tools-visibility-error')).toBeHidden()
     await page.screenshot({ path: 'tmp/don406-new-area-shown.png' })
   })
 

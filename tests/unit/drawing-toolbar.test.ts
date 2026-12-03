@@ -175,7 +175,6 @@ describe('DrawingToolbar', () => {
     expect([...catalog.saved()]).toEqual(savedBefore)
     expect(useLayerVisibilityStore.getState().groupVisibility.mapTools).toBe(false)
     expect(setActiveTool.mock.calls.map(([tool]) => tool)).toEqual(['search_area', 'line'])
-    expect(document.querySelector('[data-testid="map-tools-visibility-error"]')).toBeNull()
   })
 
   it('choosing Measure arms it, changes nothing that is shown, and says plainly when Measurements are switched off [DON-406 r6]', async () => {
@@ -199,23 +198,18 @@ describe('DrawingToolbar', () => {
       .toMatch(/^Measurements are switched off in Layers/u)
   })
 
-  it('shows one note for each drawing that could not be saved, names the mission of one from another mission, and Dismiss removes just that one [DON-406 r7]', async () => {
+  it('holds no failure notes itself: they show in the map alerts, which nothing clips [DON-406 r11]', async () => {
     const { DrawingToolbar } = await import('../../src/components/drawing-toolbar')
     const { reportDrawingFailure } = await import('../../src/features/layers/layer-visibility-save-store')
-    reportDrawingFailure({ missionId: 'mission-1', missionName: 'Glen Search', key: 'new:1', message: 'The new drawing "Line A" could not be saved (disk unavailable). Nothing was changed.' })
     reportDrawingFailure({ missionId: 'mission-1', missionName: 'Glen Search', key: 'move:label-1', message: 'The text label "Command Post" could not be moved (disk unavailable). It is still where it was saved.' })
-    reportDrawingFailure({ missionId: 'mission-0', missionName: 'Yesterday', key: 'new:9', message: 'The new drawing "Late line" could not be saved (not the mission that is running). Nothing was changed.' })
+    useLayerVisibilitySaveStore.setState({ error: { missionId: 'mission-1', message: 'What is shown on the map could not be saved (disk unavailable).' } })
     render(React.createElement(DrawingToolbar))
+    click('[data-testid="drawing-toolbar-expand"]')
 
-    const notes = () => [...document.querySelectorAll('[data-testid="map-tools-drawing-failure"] p')].map((note) => note.textContent)
-    expect(notes()).toEqual([
-      'The new drawing "Line A" could not be saved (disk unavailable). Nothing was changed.',
-      'The text label "Command Post" could not be moved (disk unavailable). It is still where it was saved.',
-      'The new drawing "Late line" could not be saved (not the mission that is running). Nothing was changed. It was for mission "Yesterday", which is no longer open.',
-    ])
-    click('[data-testid="map-tools-drawing-failure-dismiss"]')
-    expect(notes()).toHaveLength(2)
-    expect(notes()[0]).toBe('The text label "Command Post" could not be moved (disk unavailable). It is still where it was saved.')
+    const toolbar = document.querySelector('[data-testid="drawing-toolbar"]')
+    expect(toolbar?.querySelector('[data-testid="map-tools-drawing-failure"]')).toBeNull()
+    expect(toolbar?.querySelector('[role="alert"]')).toBeNull()
+    expect(toolbar?.querySelector('[data-testid="drawing-tool-line"]')).not.toBeNull()
   })
 
   it('says nothing about Layers when Measurements are shown', async () => {

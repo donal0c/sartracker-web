@@ -1645,6 +1645,48 @@ test.describe('Review docked with the alarm, a GPX notice and overlay failures a
     await expect(error).toBeInViewport({ ratio: 1 })
     await page.screenshot({ path: test.info().outputPath('short-map-search-area-error.png') })
   })
+
+  // Codex review of the DON-381 merge (DON-406): a refused label move must be seen on the short map.
+  test('shows a refused label move in the map alerts, in full, with its Dismiss', async ({ page }) => {
+    await raiseShortMapAlerts(page, true)
+    await page.evaluate(async () => {
+      const [{ getBrowserHarnessStore }, { useDrawingStore }] = await Promise.all([
+        import('/src/features/browser-validation/browser-harness-store.ts'),
+        import('/src/features/drawings/drawing-store.ts'),
+      ])
+      const { controller, activeMissionId } = useDrawingStore.getState()
+      if (controller === null || activeMissionId === null) throw new Error('Drawing runtime controller was not ready.')
+      const store = getBrowserHarnessStore() as { upsertDrawing: (input: never) => Promise<unknown> }
+      await store.upsertDrawing({
+        id: 'label-1', mission_id: activeMissionId, type: 'text_label', name: 'Command Post', color: '#FFCC00', display_order: 1,
+        geometry_json: JSON.stringify({ type: 'Point', coordinates: [-9.6, 52.0] }),
+        metadata_json: JSON.stringify({ kind: 'text_label', text: 'Command Post', fontSize: 14, color: '#FFCC00', rotation: 0, point: [-9.6, 52.0] }),
+      } as never)
+      await controller.refreshMission(activeMissionId)
+      // The store refuses the move.
+      const save = store.upsertDrawing
+      store.upsertDrawing = () => { store.upsertDrawing = save; return Promise.reject(new Error('disk unavailable')) }
+      await controller.moveTextLabel('label-1', -9.59, 52.01).catch(() => undefined)
+    })
+    // The operator has scrolled the warnings to the bottom.
+    await page.getByTestId('map-degraded-alert').evaluate((list) => { list.scrollTop = list.scrollHeight })
+    const note = page.getByTestId('map-degraded-alert').getByTestId('map-tools-drawing-failure')
+    await expect(note).toContainText('The text label "Command Post" could not be moved (disk unavailable). It is still where it was saved.')
+    await expect(note).toBeInViewport({ ratio: 1 })
+    await expect.poll(() => note.evaluate((element) => {
+      const box = element.getBoundingClientRect()
+      for (const [x, y] of [[box.left + 4, box.top + 6], [box.left + box.width / 2, box.top + box.height / 2], [box.right - 4, box.bottom - 6]]) {
+        const hit = document.elementFromPoint(x, y)
+        if (hit === null || !element.contains(hit)) return `covered or clipped at ${Math.round(x)},${Math.round(y)} by ${hit?.closest('[data-testid]')?.getAttribute('data-testid') ?? 'nothing'}`
+      }
+      return 'readable'
+    }), { timeout: 10_000 }).toBe('readable')
+    // Map Tools itself holds no such note, and its tools are not squeezed out.
+    await expect(page.getByTestId('drawing-toolbar').getByTestId('map-tools-drawing-failure')).toHaveCount(0)
+    await page.screenshot({ path: 'tmp/don406-short-map-refused-move.png' })
+    await note.getByTestId('map-tools-drawing-failure-dismiss').click()
+    await expect(note).toHaveCount(0)
+  })
 })
 
 test.describe('People docked on a short map wider than 820 px, warnings filled [DON-381]', () => {
