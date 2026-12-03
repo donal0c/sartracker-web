@@ -147,6 +147,7 @@ type CreateManagedRuntimeServicesDependencies = {
     ) => Promise<string | null | undefined> | undefined
     readonly clearParticipantCatalogue?: () => void
     readonly resetParticipantConnection?: () => void
+    readonly supersedeParticipantCatalogue?: () => void
     readonly applyParticipantRosterError?: (message: string | null) => void
     readonly registerParticipantCatalogueSource?: (
       source: import('../participants/participant-catalogue').ParticipantCatalogueSource,
@@ -235,6 +236,7 @@ type CreateManagedRuntimeServicesDependencies = {
   ) => Promise<string | null | undefined> | undefined
   readonly clearParticipantCatalogue?: () => void
   readonly resetParticipantConnection?: () => void
+  readonly supersedeParticipantCatalogue?: () => void
   readonly applyParticipantRosterError?: (message: string | null) => void
   readonly registerParticipantCatalogueSource?: (
     source: import('../participants/participant-catalogue').ParticipantCatalogueSource,
@@ -342,6 +344,9 @@ export async function createManagedRuntimeServices(
       ...(dependencies.resetParticipantConnection === undefined
         ? {}
         : { resetParticipantConnection: dependencies.resetParticipantConnection }),
+      ...(dependencies.supersedeParticipantCatalogue === undefined
+        ? {}
+        : { supersedeParticipantCatalogue: dependencies.supersedeParticipantCatalogue }),
       ...(dependencies.applyParticipantRosterError === undefined
         ? {}
         : { applyParticipantRosterError: dependencies.applyParticipantRosterError }),

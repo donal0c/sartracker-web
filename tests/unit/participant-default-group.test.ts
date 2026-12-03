@@ -625,6 +625,70 @@ describe('team default group pre-ticked at Start [DON-296]', () => {
       expect(startCheck(latest)).not.toBeNull()
     })
 
+    /** A runtime with Hill Team ticked by hand over Radio 10, as before a token change. */
+    async function tickedBeforeTokenChange() {
+      const store = createStore()
+      store.selectMissionParticipants.mockResolvedValue([{ id: 'participant-hill' }])
+      let next: unknown = { groups: [HILL, VALLEY], devices: [device('radio-10', HILL.group_id)], rosterComplete: true, groupsRejectedCount: 0, readStartedAt: 100 }
+      const source = async () => next
+      const states: ParticipantRuntimeState[] = []
+      const runtime = await startParticipantRuntime({
+        participantStore: store,
+        applyRuntime: (state) => states.push(state),
+        readCatalogueSource: () => source as never,
+      })
+      const latest = () => states.at(-1)!
+      await runtime.refreshCatalogue({ startStep: true })
+      runtime.toggleDraftGroup(HILL.group_id)
+      expect(latest().draftGroupIds).toEqual([HILL.group_id])
+      return { runtime, store, latest, answer: (catalogue: unknown) => { next = catalogue } }
+    }
+
+    /** Start as the handler does; the radios enrolled, or none when group enrolment is refused. */
+    async function enrolledOrRefused(runtime: Awaited<ReturnType<typeof tickedBeforeTokenChange>>['runtime'], store: ReturnType<typeof createStore>): Promise<string[]> {
+      try {
+        return await startAndEnrolled(runtime, store)
+      } catch {
+        return []
+      }
+    }
+
+    it('after a token change, a partial reply never pairs the old radios with the groups, and Start enrols no moved radio', async () => {
+      const { runtime, store, latest, answer } = await tickedBeforeTokenChange()
+
+      runtime.supersedeCatalogue()
+      answer({ groups: [HILL, VALLEY], devices: [device('radio-10', VALLEY.group_id), device('radio-11', HILL.group_id)], rosterComplete: false, groupsRejectedCount: 0, readStartedAt: 200 })
+      await runtime.refreshCatalogue({ startStep: true })
+
+      expect(startCheck(latest)).not.toBeNull()
+      expect(await enrolledOrRefused(runtime, store)).not.toContain('radio-10')
+      expect(startCheck(latest)).not.toBeNull()
+    })
+
+    it('after a token change, a failed device read leaves the old list unconfirmed, and Start refuses its group radios', async () => {
+      const { runtime, store, latest, answer } = await tickedBeforeTokenChange()
+
+      runtime.supersedeCatalogue()
+      answer({ groups: [HILL, VALLEY], devices: null, rosterComplete: false, groupsRejectedCount: 0, readStartedAt: 200, deviceReadError: 'HTTP 500 from /api/devices' })
+      await runtime.refreshCatalogue({ startStep: true })
+
+      expect(latest().catalogueError).toContain('may be out of date')
+      expect(startCheck(latest)).not.toBeNull()
+      expect(await enrolledOrRefused(runtime, store)).toEqual([])
+    })
+
+    it('after a token change, a complete reply confirms the list, keeps the tick and Start enrols the new member', async () => {
+      const { runtime, store, latest, answer } = await tickedBeforeTokenChange()
+
+      runtime.supersedeCatalogue()
+      expect(latest().draftGroupIds).toEqual([HILL.group_id])
+      answer({ groups: [HILL, VALLEY], devices: [device('radio-10', VALLEY.group_id), device('radio-11', HILL.group_id)], rosterComplete: true, groupsRejectedCount: 0, readStartedAt: 200 })
+      await runtime.refreshCatalogue({ startStep: true })
+
+      expect(startCheck(latest)).toBeNull()
+      expect(await startAndEnrolled(runtime, store)).toEqual(['radio-11'])
+    })
+
     it('says a kept list may be out of date whenever a refresh is partial or fails', async () => {
       const { runtime, latest, answer } = await refreshableRuntime()
       answer({ groups: [HILL], devices: radios, rosterComplete: true, groupsRejectedCount: 1, readStartedAt: 200 })

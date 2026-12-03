@@ -435,6 +435,12 @@ export type StartTrackingRuntimeDependencies = {
   readonly clearParticipantCatalogue?: () => void
   /** Resets the participant draft and catalogue for a different server or account [DON-402]. */
   readonly resetParticipantConnection?: () => void
+  /**
+   * Marks the participant catalogue as read on an earlier connection when
+   * tracking reconnects on the same server and username: a new password or
+   * token, or a plain reconnect [DON-402].
+   */
+  readonly supersedeParticipantCatalogue?: () => void
   readonly applyParticipantRosterError?: (message: string | null) => void
   /**
    * Registers the on-demand Traccar catalogue reader used when mission setup
@@ -1575,12 +1581,18 @@ export async function startTrackingRuntime(
     if (nextClient === null) {
       pollerGeneration++
     }
-    if ((connectionReplaced || nextClient === null) && runtimeGeneration === activeTrackingRuntimeGeneration) {
-      // Answers already in flight belong to the old connection [DON-402].
+    // Any new client is a new connection: a different server or account, a
+    // new password or token, or a plain reconnect. Answers already in flight
+    // belong to the old one, and the catalogue it read is no longer
+    // confirmed for this one [DON-402].
+    const connectionRenewed = nextClient !== null && lastConnection !== null && !connectionReplaced
+    if ((connectionReplaced || connectionRenewed || nextClient === null) &&
+      runtimeGeneration === activeTrackingRuntimeGeneration) {
       const invalidated = ++catalogueReadSequence
       lastAppliedCatalogueRead.groups = invalidated
       lastAppliedCatalogueRead.devices = invalidated
       if (connectionReplaced) next.resetParticipantConnection?.()
+      else if (connectionRenewed) next.supersedeParticipantCatalogue?.()
       else next.clearParticipantCatalogue?.()
     }
     if (next.config !== null) lastConnection = next.config
@@ -2868,11 +2880,11 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-/** True when two tracking configurations name the same server and account [DON-402]. */
 /**
- * True when two configurations are the same connection: the same server URL
- * and username, as in decision A. A password or token change on the same
- * login is not a connection change [DON-402].
+ * True when two configurations are the same server URL and username, as in
+ * decision A: the Start draft and the team default are kept. A new password
+ * or token on the same login still ends the kept catalogue (see
+ * `supersedeParticipantCatalogue`) [DON-402].
  */
 function isSameConnection(previous: TrackingRuntimeConfig, next: TrackingRuntimeConfig): boolean {
   return normalizedServerUrl(previous.baseUrl) === normalizedServerUrl(next.baseUrl) &&

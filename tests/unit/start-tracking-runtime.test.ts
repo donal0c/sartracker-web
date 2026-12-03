@@ -655,6 +655,49 @@ describe('startTrackingRuntime', () => {
     expect(resetParticipantConnection).toHaveBeenCalledTimes(3)
   })
 
+  describe('any change to the connection identity ends the kept catalogue [DON-402]', () => {
+    const BASIC = { baseUrl: 'http://test:8082', email: 'tracker', password: 'first' }
+    const TOKEN = { baseUrl: 'http://test:8082', token: 'first-token' }
+    it.each([
+      ['server URL', BASIC, { ...BASIC, baseUrl: 'http://other:8082' }],
+      ['username', BASIC, { ...BASIC, email: 'another' }],
+      ['password', BASIC, { ...BASIC, password: 'rotated' }],
+      ['token', TOKEN, { ...TOKEN, token: 'rotated-token' }],
+      ['login mode, token to username', TOKEN, BASIC],
+      ['login mode, username to token', BASIC, { ...TOKEN, baseUrl: BASIC.baseUrl }],
+      ['nothing (a plain reconnect)', BASIC, { ...BASIC }],
+    ])('%s', async (_input, before, after) => {
+      const resetParticipantConnection = vi.fn()
+      const supersedeParticipantCatalogue = vi.fn()
+      const client = {
+        authenticate: vi.fn().mockResolvedValue(undefined),
+        getDevices: vi.fn().mockResolvedValue(SNAPSHOT.devices),
+        getGroups: vi.fn().mockResolvedValue([]),
+        getCurrentPositions: vi.fn().mockResolvedValue(SNAPSHOT.positions),
+      }
+      const dependencies = {
+        config: before,
+        createClient: vi.fn().mockReturnValue(client),
+        createPoller: vi.fn().mockImplementation(() => ({ start: vi.fn(), stop: vi.fn() })),
+        cache: { read: vi.fn().mockResolvedValue(null), write: vi.fn() },
+        missionStore: createMissionStoreStub(),
+        applySnapshot: vi.fn(),
+        applyStatus: vi.fn(),
+        missionModelEnabled: true,
+        applyParticipantRoster: vi.fn(),
+        applyParticipantGroups: vi.fn(),
+        clearParticipantCatalogue: vi.fn(),
+        resetParticipantConnection,
+        supersedeParticipantCatalogue,
+      }
+      const stop = await startTrackingRuntime(dependencies as Parameters<typeof startTrackingRuntime>[0])
+
+      await stop.reconfigure!({ ...dependencies, config: after } as Parameters<typeof startTrackingRuntime>[0])
+
+      expect(resetParticipantConnection.mock.calls.length + supersedeParticipantCatalogue.mock.calls.length).toBe(1)
+    })
+  })
+
   it('does not let an older connection\'s startup read clear a newer roster error after its apply settles [DON-402]', async () => {
     const heldApply = createDeferred<void>()
     const applyParticipantCatalogue = vi.fn()

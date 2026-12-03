@@ -131,6 +131,15 @@ export type ParticipantRuntimeController = {
    * device from the old connection is forgotten, with a notice [DON-402].
    */
   readonly resetConnection: () => void
+  /**
+   * Called when tracking reconnects on the same server and username (a new
+   * password or token, or a plain reconnect). The groups, devices and ticks
+   * shown are kept, but they were read on the earlier connection: until a
+   * reply from this connection is accepted, a partial reply replaces them
+   * whole and Start refuses group radios with the incomplete-roster error,
+   * as master does [DON-402].
+   */
+  readonly supersedeCatalogue: () => void
   readonly reportRosterError: (message: string | null) => void
   /**
    * Re-reads the authorised Traccar groups (and, before a mission exists,
@@ -240,6 +249,10 @@ export async function startParticipantRuntime(
   // A group list read without its devices blocks group ticks until a roster
   // accepted after it: the acceptance number current when it arrived [DON-402].
   let groupsUnreadDevicesSequence: number | null = null
+  // The groups and devices shown were read on an earlier connection and no
+  // reply from this one has been accepted yet: they are never kept over a
+  // partial reply and never supply group radios at Start [DON-402].
+  let catalogueFromEarlierConnection = false
   const knownDeviceNames = new Map<string, string>()
   // When the reads behind the current group list and device list started.
   // Groups can be ticked only when the device list is no older than the
@@ -411,8 +424,15 @@ export async function startParticipantRuntime(
       replaceAvailableGroups(groups, options?.rejectedCount ?? 0, options?.readStartedAt, options?.devicesUnread === true)
       publishRuntime()
     },
+    supersedeCatalogue: () => {
+      invalidateCatalogueRefresh()
+      if (groupsObserved || acceptedRoster !== null) catalogueFromEarlierConnection = true
+      publishRuntime()
+    },
     clearCatalogue: () => {
       invalidateCatalogueRefresh()
+      // With no group list, the next reply is a first reply anyway.
+      catalogueFromEarlierConnection = false
       // A second clear in the same outage keeps what the first one saw [DON-402].
       if (groupsObserved) {
         defaultShownAtDisconnect = defaultOffered() ||
@@ -435,6 +455,7 @@ export async function startParticipantRuntime(
     },
     resetConnection: () => {
       invalidateCatalogueRefresh()
+      catalogueFromEarlierConnection = false
       const droppedGroups = draftGroupIds
       const droppedDeviceCount = draftDeviceIds.length
       availableGroups = []
@@ -1275,7 +1296,8 @@ export async function startParticipantRuntime(
    * a malformed group row or a partial device list keeps the group list and
    * device list already accepted, whatever read they came from, and every
    * tick, and says they may be out of date. Only a complete, valid reply can
-   * untick a group. A disconnect or connection change ends the kept list:
+   * untick a group. A disconnect or any connection change, including a new
+   * password or token on the same login, ends the kept list:
    * the next read is a first read, applied whole as master applies it, so a
    * partial one shows the incomplete-roster error and never mixes the old
    * device list with the new groups. It never says a group is gone. Devices
@@ -1290,7 +1312,7 @@ export async function startParticipantRuntime(
     }
     const rejectedGroups = catalogue.groupsRejectedCount ?? 0
     const partial = rejectedGroups > 0 || !catalogue.rosterComplete
-    if (partial && groupsObserved) {
+    if (partial && groupsObserved && !catalogueFromEarlierConnection) {
       const unread = [
         ...(rejectedGroups > 0 ? [`${rejectedGroups} group${rejectedGroups === 1 ? '' : 's'}`] : []),
         ...(catalogue.rosterComplete ? [] : ['some devices']),
@@ -1333,6 +1355,7 @@ export async function startParticipantRuntime(
     // known from it, so group ticks wait for a roster accepted after it [DON-402].
     groupsUnreadDevicesSequence = devicesUnread && activeMissionId === null ? rosterAcceptSequence : null
     groupsEverObserved = true
+    catalogueFromEarlierConnection = false
     availableGroups = [...groups]
     groupsRejectedCount = rejectedCount
     groupsObserved = true
@@ -1422,7 +1445,7 @@ export async function startParticipantRuntime(
 
   /** Groups can be ticked: the accepted roster is complete for the listed groups and no older than them. */
   function canSelectGroups(): boolean {
-    return rosterCompleteForGroups() && !rosterOlderThanGroups()
+    return rosterCompleteForGroups() && !rosterOlderThanGroups() && !catalogueFromEarlierConnection
   }
 
   /**

@@ -534,6 +534,8 @@ export async function startAppRuntime(
         useParticipantStore.getState().controller?.clearCatalogue(),
       resetParticipantConnection: () =>
         useParticipantStore.getState().controller?.resetConnection(),
+      supersedeParticipantCatalogue: () =>
+        useParticipantStore.getState().controller?.supersedeCatalogue(),
       applyParticipantRosterError: (message) =>
         useParticipantStore.getState().controller?.reportRosterError(message),
       registerParticipantCatalogueSource,
