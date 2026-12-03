@@ -1668,10 +1668,17 @@ test.describe('Review docked with the alarm, a GPX notice and overlay failures a
       store.upsertDrawing = () => { store.upsertDrawing = save; return Promise.reject(new Error('disk unavailable')) }
       await controller.moveTextLabel('label-1', -9.59, 52.01).catch(() => undefined)
     })
-    // The operator has scrolled the warnings to the bottom.
-    await page.getByTestId('map-degraded-alert').evaluate((list) => { list.scrollTop = list.scrollHeight })
-    const note = page.getByTestId('map-degraded-alert').getByTestId('map-tools-drawing-failure')
+    // The operator has scrolled the warnings to the bottom: the pinned line still says a change was not saved.
+    const alerts = page.getByTestId('map-degraded-alert')
+    await alerts.evaluate((list) => { list.scrollTop = list.scrollHeight })
+    await expect(alerts.getByTestId('map-tools-alerts').getByTestId('map-tools-drawing-failures-summary')).toBeInViewport({ ratio: 1 })
+    // The note itself scrolls with the warnings [DON-406]: scroll it to the bottom edge of the pane, clear of the pinned line.
+    const note = alerts.getByTestId('map-tools-drawing-failure')
     await expect(note).toContainText('The text label "Command Post" could not be moved (disk unavailable). It is still where it was saved.')
+    await alerts.evaluate((pane) => {
+      const item = pane.querySelector('[data-testid="map-tools-drawing-failure"]')
+      if (item !== null) pane.scrollTop += item.getBoundingClientRect().bottom - pane.getBoundingClientRect().bottom
+    })
     await expect(note).toBeInViewport({ ratio: 1 })
     await expect.poll(() => note.evaluate((element) => {
       const box = element.getBoundingClientRect()
@@ -1686,6 +1693,65 @@ test.describe('Review docked with the alarm, a GPX notice and overlay failures a
     await page.screenshot({ path: 'tmp/don406-short-map-refused-move.png' })
     await note.getByTestId('map-tools-drawing-failure-dismiss').click()
     await expect(note).toHaveCount(0)
+  })
+
+  // Codex review (DON-406): one long refused move was pinned whole and outgrew the alert pane,
+  // so the overlay warning and the Search Area error below it could not be scrolled to.
+  test('with Map Tools open, one refused move of a long label and a Search Area error, every alert can be reached and read', async ({ page }) => {
+    await raiseShortMapAlerts(page, true)
+    await page.getByTestId('drawing-toolbar-expand').click()
+    // The longest name a drawing may have (120 bytes) and a long refusal: a note of 247 characters.
+    const longName = 'Rendezvous for the second hasty team at the forestry gate on the old bog road below the eastern spur, by the lake stiles'
+    expect(longName).toHaveLength(120)
+    const reason = 'the mission store is busy writing another change, retry'
+    await page.evaluate(async ({ name, refusal }) => {
+      const [{ getBrowserHarnessStore }, { useDrawingStore }] = await Promise.all([
+        import('/src/features/browser-validation/browser-harness-store.ts'),
+        import('/src/features/drawings/drawing-store.ts'),
+      ])
+      const { controller, activeMissionId } = useDrawingStore.getState()
+      if (controller === null || activeMissionId === null) throw new Error('Drawing runtime controller was not ready.')
+      const store = getBrowserHarnessStore() as { upsertDrawing: (input: never) => Promise<unknown> }
+      await store.upsertDrawing({
+        id: 'label-long', mission_id: activeMissionId, type: 'text_label', name, color: '#FFCC00', display_order: 1,
+        geometry_json: JSON.stringify({ type: 'Point', coordinates: [-9.6, 52.0] }),
+        metadata_json: JSON.stringify({ kind: 'text_label', text: name, fontSize: 14, color: '#FFCC00', rotation: 0, point: [-9.6, 52.0] }),
+      } as never)
+      await controller.refreshMission(activeMissionId)
+      // The store refuses the move.
+      const save = store.upsertDrawing
+      store.upsertDrawing = () => { store.upsertDrawing = save; return Promise.reject(new Error(refusal)) }
+      await controller.moveTextLabel('label-long', -9.59, 52.01).catch(() => undefined)
+      // A Search Area finished with two corners: the validation error.
+      controller.setActiveTool('search_area')
+      controller.appendSketchPoint(-9.6, 52.0)
+      controller.appendSketchPoint(-9.59, 52.0)
+      controller.completeSketch()
+    }, { name: longName, refusal: reason })
+    const alerts = page.getByTestId('map-degraded-alert')
+    await expect(alerts.getByTestId('drawing-error')).toContainText('Search areas require at least three points.')
+    const note = alerts.getByTestId('map-tools-drawing-failure')
+    await expect(note).toContainText(longName)
+    expect((await note.locator('p').innerText()).length).toBe(247)
+    await expect(alerts.locator('[data-testid^="map-overlay-warning-"]').first()).toBeVisible()
+
+    // With Map Tools open the alert pane on this map is about 176 px, shorter than some overlay
+    // warnings, so an alert is read a few lines at a time: every line must scroll clear of the pinned part.
+    await expect.poll(() => unreadableMapAlertLines(alerts), { timeout: 10_000 }).toEqual([])
+    // The pinned part never shows a note's text: one short line, whatever the note says.
+    const pinned = alerts.getByTestId('map-tools-alerts')
+    await expect(pinned.getByTestId('map-tools-drawing-failure')).toHaveCount(0)
+    await expect(pinned.getByTestId('map-tools-drawing-failures-summary')).toHaveText(/^A drawing change was not saved\. Scroll down for details\.\s*Dismiss all$/u)
+    await alerts.evaluate((pane) => { pane.scrollTop = 0 })
+    await page.screenshot({ path: 'tmp/don406-short-map-long-refused-move.png' })
+    await alerts.evaluate((pane) => { pane.scrollTop = pane.scrollHeight })
+    await page.screenshot({ path: 'tmp/don406-short-map-long-refused-move-scrolled.png' })
+
+    // Dismiss all clears the note and its pinned line; the Search Area error stays.
+    await pinned.getByTestId('map-tools-drawing-failures-dismiss-all').click()
+    await expect(alerts.getByTestId('map-tools-drawing-failure')).toHaveCount(0)
+    await expect(alerts.getByTestId('map-tools-drawing-failures-summary')).toHaveCount(0)
+    await expect(alerts.getByTestId('drawing-error')).toBeVisible()
   })
 
   // Codex review (DON-406): four refused moves made the pinned part taller than the alerts, clipping the rest for good.
@@ -1724,33 +1790,7 @@ test.describe('Review docked with the alarm, a GPX notice and overlay failures a
     await expect(alerts.getByTestId('map-tools-drawing-failure')).toHaveCount(4)
     await expect(alerts.locator('[data-testid^="map-overlay-warning-"]').first()).toBeVisible()
 
-    /** Scrolls each alert into the pane in turn and reports any that is still covered or cut off. */
-    const unreadable = () => alerts.evaluate((pane) => {
-      const problems: string[] = []
-      const pinned = pane.querySelector('[data-testid="map-tools-alerts"]')
-      const paneBox = () => pane.getBoundingClientRect()
-      if (pinned !== null && pinned.getBoundingClientRect().height > paneBox().height / 2) {
-        problems.push(`pinned part is ${Math.round(pinned.getBoundingClientRect().height)} px of a ${Math.round(paneBox().height)} px pane`)
-      }
-      const items = [...pane.querySelectorAll('[data-testid="drawing-error"], [data-testid="map-tools-drawing-failure"], [data-testid="map-tools-drawing-failures-summary"], [data-testid^="map-overlay-warning-"], [data-testid="map-tools-drawing-failure-dismiss"], [data-testid="map-tools-drawing-failures-dismiss-all"]')]
-      for (const [index, item] of items.entries()) {
-        const name = `${item.getAttribute('data-testid')} #${index}`
-        if (pinned === null || !pinned.contains(item)) {
-          // Bring it to the bottom edge of the pane, clear of the pinned part.
-          pane.scrollTop += item.getBoundingClientRect().bottom - paneBox().bottom
-        }
-        const box = item.getBoundingClientRect()
-        if (box.top < paneBox().top - 1 || box.bottom > paneBox().bottom + 1) { problems.push(`${name} cannot be scrolled into the pane`); continue }
-        for (const [x, y] of [[box.left + 4, box.top + 3], [box.left + box.width / 2, box.top + box.height / 2], [box.right - 4, box.bottom - 3]]) {
-          const hit = document.elementFromPoint(x, y)
-          if (hit === null || !(item.contains(hit) || hit.contains(item))) {
-            problems.push(`${name} is covered at ${Math.round(x)},${Math.round(y)} by ${hit?.closest('[data-testid]')?.getAttribute('data-testid') ?? 'nothing'}`)
-            break
-          }
-        }
-      }
-      return problems
-    })
+    const unreadable = () => unreadableMapAlerts(alerts)
     await expect.poll(unreadable, { timeout: 10_000 }).toEqual([])
     await alerts.evaluate((pane) => { pane.scrollTop = 0 })
     await page.screenshot({ path: 'tmp/don406-short-map-four-refused-moves.png' })
@@ -2123,4 +2163,75 @@ async function uncoveredInsideMap(page: import('@playwright/test').Page, selecto
     if (top === null || !element.contains(top)) return `covered by ${top?.getAttribute('data-testid') ?? top?.className ?? 'nothing'}`
     return 'inside'
   }, selector)
+}
+
+/**
+ * Scrolls each map alert into the alert pane in turn and reports any that is
+ * still covered or cut off, or a pinned part taller than half the pane [DON-406].
+ */
+function unreadableMapAlerts(alerts: import('@playwright/test').Locator): Promise<string[]> {
+  return alerts.evaluate((pane) => {
+    const problems: string[] = []
+    const pinned = pane.querySelector('[data-testid="map-tools-alerts"]')
+    const paneBox = () => pane.getBoundingClientRect()
+    if (pinned !== null && pinned.getBoundingClientRect().height > paneBox().height / 2) {
+      problems.push(`pinned part is ${Math.round(pinned.getBoundingClientRect().height)} px of a ${Math.round(paneBox().height)} px pane`)
+    }
+    const items = [...pane.querySelectorAll('[data-testid="drawing-error"], [data-testid="map-tools-drawing-failure"], [data-testid="map-tools-drawing-failures-summary"], [data-testid^="map-overlay-warning-"], [data-testid="map-tools-drawing-failure-dismiss"], [data-testid="map-tools-drawing-failures-dismiss-all"]')]
+    for (const [index, item] of items.entries()) {
+      const name = `${item.getAttribute('data-testid')} #${index}`
+      if (pinned === null || !pinned.contains(item)) {
+        // Bring it to the bottom edge of the pane, clear of the pinned part.
+        pane.scrollTop += item.getBoundingClientRect().bottom - paneBox().bottom
+      }
+      const box = item.getBoundingClientRect()
+      if (box.top < paneBox().top - 1 || box.bottom > paneBox().bottom + 1) { problems.push(`${name} cannot be scrolled into the pane`); continue }
+      for (const [x, y] of [[box.left + 4, box.top + 3], [box.left + box.width / 2, box.top + box.height / 2], [box.right - 4, box.bottom - 3]]) {
+        const hit = document.elementFromPoint(x, y)
+        if (hit === null || !(item.contains(hit) || hit.contains(item))) {
+          problems.push(`${name} is covered at ${Math.round(x)},${Math.round(y)} by ${hit?.closest('[data-testid]')?.getAttribute('data-testid') ?? 'nothing'}`)
+          break
+        }
+      }
+    }
+    return problems
+  })
+}
+
+/**
+ * Steps through every line of every map alert: scrolls each line to just
+ * below the pinned part and reports any line that is not then uncovered and
+ * inside the pane. For panes shorter than an alert, where an alert is read a
+ * few lines at a time. Also reports a pinned part taller than half the pane
+ * or a clear space under it of less than three lines [DON-406].
+ */
+function unreadableMapAlertLines(alerts: import('@playwright/test').Locator): Promise<string[]> {
+  return alerts.evaluate((pane) => {
+    const problems: string[] = []
+    const pinned = pane.querySelector('[data-testid="map-tools-alerts"]')
+    const paneBox = () => pane.getBoundingClientRect()
+    const clearTop = () => (pinned === null ? paneBox().top : pinned.getBoundingClientRect().bottom)
+    const pinnedHeight = pinned?.getBoundingClientRect().height ?? 0
+    if (pinnedHeight > paneBox().height / 2) problems.push(`pinned part is ${Math.round(pinnedHeight)} px of a ${Math.round(paneBox().height)} px pane`)
+    if (paneBox().height - pinnedHeight < 48) problems.push(`only ${Math.round(paneBox().height - pinnedHeight)} px clear under the pinned part`)
+    const items = [...pane.querySelectorAll('[data-testid="drawing-error"], [data-testid="map-tools-drawing-failure"], [data-testid="map-tools-drawing-failures-summary"], [data-testid^="map-overlay-warning-"], [data-testid="map-tools-drawing-failure-dismiss"], [data-testid="map-tools-drawing-failures-dismiss-all"]')]
+    for (const [index, item] of items.entries()) {
+      const name = `${item.getAttribute('data-testid')} #${index}`
+      const inPinned = pinned !== null && pinned.contains(item)
+      const height = item.getBoundingClientRect().height
+      for (let offset = 3; offset < height - 2; offset += 12) {
+        if (!inPinned) pane.scrollTop += item.getBoundingClientRect().top + offset - (clearTop() + 4)
+        const box = item.getBoundingClientRect()
+        const y = box.top + offset
+        const top = inPinned ? paneBox().top : clearTop()
+        if (y < top - 1 || y > paneBox().bottom + 1) { problems.push(`${name} line at ${Math.round(offset)} px cannot be scrolled clear`); break }
+        const hit = document.elementFromPoint(box.left + box.width / 2, y)
+        if (hit === null || !(item.contains(hit) || hit.contains(item))) {
+          problems.push(`${name} line at ${Math.round(offset)} px is covered by ${hit?.closest('[data-testid]')?.getAttribute('data-testid') ?? 'nothing'}`)
+          break
+        }
+      }
+    }
+    return problems
+  })
 }

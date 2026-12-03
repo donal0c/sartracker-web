@@ -34,7 +34,6 @@ export function MapDegradedAlert({ mapHealth, offlineReadiness }: MapDegradedAle
     ? '1 overlay warning'
     : `${overlayWarnings.length} overlay warnings`
 
-  const onlyDrawingFailure = drawingFailures.length === 1 ? drawingFailures[0] : undefined
   /** One drawing change that could not be saved; it stays until that drawing saves or it is dismissed [DON-406]. */
   const drawingFailureNote = (failure: DrawingFailure) => (
     <div
@@ -71,9 +70,10 @@ export function MapDegradedAlert({ mapHealth, offlineReadiness }: MapDegradedAle
     >
       {drawingError === null && drawingFailures.length === 0 ? null : (
         // Pinned at the top of the list, so Map Tools errors are in view however far the warnings have been
-        // scrolled (DON-381). It holds at most the drawing error and one line about failed drawing changes,
-        // so it never grows to cover the warnings beneath it [DON-406]. Its lines touch, so nothing scrolling
-        // underneath shows between them.
+        // scrolled (DON-381). It holds at most the drawing error and one fixed line counting failed drawing
+        // changes; it never shows a note's own text, so its height never depends on what a note says and it
+        // cannot outgrow the pane and hide the warnings beneath it [DON-406]. Each note, with its own Dismiss,
+        // scrolls in the list below. Its lines touch, so nothing scrolling underneath shows between them.
         <div className="sticky top-0 z-10 flex shrink-0 flex-col items-end" data-testid="map-tools-alerts">
           {drawingError === null ? null : (
             <p
@@ -84,17 +84,18 @@ export function MapDegradedAlert({ mapHealth, offlineReadiness }: MapDegradedAle
               Map Tools error: {drawingError}
             </p>
           )}
-          {/* One failed change is pinned as it is. Several are counted here and listed below, where they scroll with the other warnings. */}
-          {onlyDrawingFailure === undefined ? null : drawingFailureNote(onlyDrawingFailure)}
-          {drawingFailures.length > 1 ? (
+          {drawingFailures.length > 0 ? (
             <div
-              className="pointer-events-auto flex shrink-0 items-center gap-2 border border-amber-300/80 bg-stone-950 px-3 py-1.5 text-left text-xs font-bold text-amber-100 shadow-lg shadow-black/40"
+              className="pointer-events-auto flex shrink-0 items-center gap-2 border border-amber-300/80 bg-stone-950 px-2 py-1 text-left text-[11px] font-bold leading-tight text-amber-100 shadow-lg shadow-black/40"
               data-testid="map-tools-drawing-failures-summary"
               role="alert"
             >
-              <p>{drawingFailures.length} drawing changes were not saved. Scroll down for each.</p>
+              <p>
+                {drawingFailures.length === 1 ? 'A drawing change was not saved.' : `${drawingFailures.length} drawing changes were not saved.`}
+                {' '}Scroll down for details.
+              </p>
               <button
-                className="sar-button shrink-0 px-2 py-1 text-[11px] font-semibold"
+                className="sar-button shrink-0 px-1.5 py-0.5 text-[11px] font-semibold"
                 data-testid="map-tools-drawing-failures-dismiss-all"
                 onClick={() => drawingFailures.forEach((failure) => clearDrawingFailure(failure.key))}
                 type="button"
@@ -105,7 +106,7 @@ export function MapDegradedAlert({ mapHealth, offlineReadiness }: MapDegradedAle
           ) : null}
         </div>
       )}
-      {drawingFailures.length > 1 ? drawingFailures.map(drawingFailureNote) : null}
+      {drawingFailures.map(drawingFailureNote)}
       {startupMapNotice === null ? null : (
         <div
           aria-live="assertive"

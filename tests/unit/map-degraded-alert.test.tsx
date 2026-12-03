@@ -108,19 +108,20 @@ describe('drawing changes that could not be saved show in the map alerts [DON-40
         'The text label "Command Post" could not be moved (disk unavailable). It is still where it was saved.',
         'The new drawing "Late line" could not be saved (not the mission that is running). Nothing was changed. It was for mission "Yesterday", which is no longer open.',
       ])
-      // Several: the pinned part holds one line counting them, with Dismiss all; each note scrolls with the other warnings.
+      // The pinned part holds one fixed line counting them, with Dismiss all, never a note's own text;
+      // each note scrolls with the other warnings, so a long note cannot outgrow the pane [DON-406].
       const pinned = () => host.querySelector('[data-testid="map-tools-alerts"]')
       expect(pinned()?.className).toContain('sticky')
-      expect(pinned()?.querySelector('[data-testid="map-tools-drawing-failures-summary"] p')?.textContent).toBe('2 drawing changes were not saved. Scroll down for each.')
+      expect(pinned()?.querySelector('[data-testid="map-tools-drawing-failures-summary"] p')?.textContent).toBe('2 drawing changes were not saved. Scroll down for details.')
       expect(pinned()?.querySelector('[data-testid="map-tools-drawing-failures-dismiss-all"]')).not.toBeNull()
       expect(notes().some((note) => pinned()?.contains(note))).toBe(false)
       act(() => notes()[0].querySelector<HTMLButtonElement>('[data-testid="map-tools-drawing-failure-dismiss"]')!.click())
       expect(notes().map((note) => note.querySelector('p')?.textContent)).toEqual([
         'The new drawing "Late line" could not be saved (not the mission that is running). Nothing was changed. It was for mission "Yesterday", which is no longer open.',
       ])
-      // One left: it is pinned itself, and there is no summary line.
-      expect(pinned()?.contains(notes()[0])).toBe(true)
-      expect(host.querySelector('[data-testid="map-tools-drawing-failures-summary"]')).toBeNull()
+      // One left: still not pinned; the pinned line says one change was not saved.
+      expect(pinned()?.contains(notes()[0])).toBe(false)
+      expect(pinned()?.querySelector('[data-testid="map-tools-drawing-failures-summary"] p')?.textContent).toBe('A drawing change was not saved. Scroll down for details.')
       act(() => notes()[0].querySelector<HTMLButtonElement>('[data-testid="map-tools-drawing-failure-dismiss"]')!.click())
       expect(host.innerHTML).toBe('')
 
