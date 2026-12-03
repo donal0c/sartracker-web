@@ -253,6 +253,9 @@ export async function startParticipantRuntime(
   // reply from this one has been accepted yet: they are never kept over a
   // partial reply and never supply group radios at Start [DON-402].
   let catalogueFromEarlierConnection = false
+  // The notice naming ticks kept through an unreadable group list, so the
+  // next list that shows them again can withdraw it [DON-402].
+  let unreadTickNotice: string | null = null
   const knownDeviceNames = new Map<string, string>()
   // When the reads behind the current group list and device list started.
   // Groups can be ticked only when the device list is no older than the
@@ -1362,8 +1365,19 @@ export async function startParticipantRuntime(
     for (const group of groups) knownGroupNames.set(group.group_id, group.name)
     // A list with unreadable rows cannot show that the default is gone [DON-402].
     if (rejectedCount === 0 && isDefaultGroupMissing()) defaultGroupWentMissing = true
-    const dropped = draftGroupIds.filter((groupId) =>
+    if (unreadTickNotice !== null && draftNotice === unreadTickNotice) draftNotice = null
+    unreadTickNotice = null
+    const unlisted = draftGroupIds.filter((groupId) =>
       !availableGroups.some((group) => group.group_id === groupId))
+    // Only a complete, well-formed group list can show a ticked group is gone.
+    // With unreadable rows the tick stays, as on master, and is named so it
+    // is not hidden [DON-402].
+    if (unlisted.length > 0 && rejectedCount > 0) {
+      draftNotice = `${quotedGroupList(unlisted)} ${unlisted.length === 1 ? 'is' : 'are'} still ticked but could not be read from the tracking server this time, so ${unlisted.length === 1 ? 'it is' : 'they are'} not shown. Start cannot add ${unlisted.length === 1 ? 'that group' : 'those groups'} until the server lists ${unlisted.length === 1 ? 'it' : 'them'} again; reopening Settings reads the groups again.`
+      unreadTickNotice = draftNotice
+      return
+    }
+    const dropped = unlisted
     if (dropped.length > 0) {
       draftGroupIds = draftGroupIds.filter((groupId) => !dropped.includes(groupId))
       // The default group's own message covers it; name only the others.

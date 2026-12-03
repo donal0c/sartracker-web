@@ -698,6 +698,99 @@ describe('startTrackingRuntime', () => {
     })
   })
 
+  describe('a malformed group row after an identity change never unticks a group [DON-402]', () => {
+    const BASIC = { baseUrl: 'http://test:8082', email: 'tracker', password: 'first' }
+    const TOKEN = { baseUrl: 'http://test:8082', token: 'first-token' }
+    const HILL = { group_id: '101', name: 'Hill Team', parent_group_id: null }
+    const VALLEY = { group_id: '102', name: 'Valley Team', parent_group_id: null }
+    const radio = (id: string, groupId: string) => ({
+      device_id: id, name: id, status: 'online' as const, last_seen: '2026-10-01T11:00:00.000Z',
+      unique_id: `unique-${id}`, category: null, group_id: groupId,
+    })
+    // Same login: the Start draft is kept. A different server, username or
+    // login mode is a different account: its draft is reset by name, never
+    // described as a group gone from the server.
+    it.each([
+      ['password', BASIC, { ...BASIC, password: 'rotated' }, true],
+      ['token', TOKEN, { ...TOKEN, token: 'rotated-token' }, true],
+      ['nothing (a plain reconnect)', BASIC, { ...BASIC }, true],
+      ['server URL', BASIC, { ...BASIC, baseUrl: 'http://other:8082' }, false],
+      ['username', BASIC, { ...BASIC, email: 'another' }, false],
+      ['login mode, token to username', TOKEN, BASIC, false],
+      ['login mode, username to token', BASIC, { ...TOKEN, baseUrl: BASIC.baseUrl }, false],
+    ])('%s', async (_input, before, after, sameLogin) => {
+      const { startParticipantRuntime } = await import('../../src/features/participants/start-participant-runtime')
+      type Source = () => Promise<unknown>
+      let registered: Source | null = null
+      const participantStore = {
+        selectMissionParticipants: vi.fn().mockResolvedValue([{ id: 'participant-hill' }]),
+        addMissionParticipant: vi.fn(),
+        removeMissionParticipant: vi.fn(),
+        listMissionParticipants: vi.fn().mockResolvedValue([]),
+        recordGroupMembershipEvents: vi.fn().mockResolvedValue([]),
+        listGroupMembershipEvents: vi.fn().mockResolvedValue([]),
+        listParticipantBackfillCheckpoints: vi.fn().mockResolvedValue([]),
+      }
+      const states: { draftGroupIds: readonly string[], draftNotice: string | null }[] = []
+      const participants = await startParticipantRuntime({
+        participantStore: participantStore as never,
+        applyRuntime: (state) => states.push(state as never),
+        readCatalogueSource: () => registered as never,
+      })
+      let groupsReply = { accepted: [HILL, VALLEY], rejectedCount: 0 }
+      const devicesReply = { accepted: [radio('radio-10', VALLEY.group_id), radio('radio-11', HILL.group_id)], complete: true }
+      const client = {
+        authenticate: vi.fn().mockResolvedValue(undefined),
+        getDevices: vi.fn(),
+        getDevicesWithReport: vi.fn(async () => devicesReply),
+        getGroups: vi.fn(),
+        getGroupsWithReport: vi.fn(async () => groupsReply),
+        getCurrentPositions: vi.fn().mockResolvedValue([]),
+      }
+      const dependencies = {
+        config: before,
+        createClient: vi.fn().mockReturnValue(client),
+        createPoller: vi.fn().mockImplementation(() => ({ start: vi.fn(), stop: vi.fn() })),
+        cache: { read: vi.fn().mockResolvedValue(null), write: vi.fn() },
+        missionStore: createMissionStoreStub(),
+        applySnapshot: vi.fn(),
+        applyStatus: vi.fn(),
+        missionModelEnabled: true,
+        applyParticipantCatalogue: (catalogue: never) => participants.applyCatalogue(catalogue, { startStep: true }),
+        clearParticipantCatalogue: () => participants.clearCatalogue(),
+        resetParticipantConnection: () => participants.resetConnection(),
+        supersedeParticipantCatalogue: () => participants.supersedeCatalogue(),
+        registerParticipantCatalogueSource: (source: Source) => {
+          registered = source
+          return () => undefined
+        },
+      }
+      const stop = await startTrackingRuntime(dependencies as unknown as Parameters<typeof startTrackingRuntime>[0])
+      await vi.waitFor(() => expect(states.at(-1)?.draftGroupIds).toBeDefined())
+      await vi.waitFor(() => expect(client.getGroupsWithReport).toHaveBeenCalledTimes(1))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      participants.toggleDraftGroup(HILL.group_id)
+      expect(states.at(-1)?.draftGroupIds).toEqual([HILL.group_id])
+
+      // After the change, Hill Team's row is malformed; the device list is complete.
+      groupsReply = { accepted: [VALLEY], rejectedCount: 1 }
+      await stop.reconfigure!({ ...dependencies, config: after } as unknown as Parameters<typeof startTrackingRuntime>[0])
+      await vi.waitFor(() => expect(client.getGroupsWithReport).toHaveBeenCalledTimes(2))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(states.at(-1)?.draftNotice ?? '').not.toContain('any more')
+      expect(states.at(-1)?.draftGroupIds).toEqual(sameLogin ? [HILL.group_id] : [])
+
+      // Recovery: a complete reply lists Hill Team again.
+      groupsReply = { accepted: [HILL, VALLEY], rejectedCount: 0 }
+      await participants.refreshCatalogue({ startStep: true })
+      if (!sameLogin) participants.toggleDraftGroup(HILL.group_id)
+      expect(states.at(-1)?.draftGroupIds).toEqual([HILL.group_id])
+      await participants.selectInitialParticipants('mission-next', 'Mission coordinator', participants.takeDraftSnapshot())
+      const input = participantStore.selectMissionParticipants.mock.calls.at(-1)?.[0] as { groups: { member_device_ids: string[] }[] }
+      expect(input.groups.flatMap((group) => group.member_device_ids)).toEqual(['radio-11'])
+    })
+  })
+
   it('does not let an older connection\'s startup read clear a newer roster error after its apply settles [DON-402]', async () => {
     const heldApply = createDeferred<void>()
     const applyParticipantCatalogue = vi.fn()

@@ -677,6 +677,32 @@ describe('team default group pre-ticked at Start [DON-296]', () => {
       expect(await enrolledOrRefused(runtime, store)).toEqual([])
     })
 
+    it('after a password change, a malformed row for a ticked group never unticks it, and Start enrols its radio after recovery', async () => {
+      const { runtime, store, latest, answer } = await tickedBeforeTokenChange()
+
+      runtime.supersedeCatalogue()
+      answer({ groups: [VALLEY], devices: [device('radio-10', VALLEY.group_id), device('radio-11', HILL.group_id)], rosterComplete: true, groupsRejectedCount: 1, readStartedAt: 200 })
+      await runtime.refreshCatalogue({ startStep: true })
+      expect(latest().draftGroupIds).toEqual([HILL.group_id])
+      expect(latest().draftNotice ?? '').not.toContain('any more')
+      expect(latest().draftNotice).toContain("'Hill Team' is still ticked but could not be read")
+
+      answer({ groups: [HILL, VALLEY], devices: [device('radio-10', VALLEY.group_id), device('radio-11', HILL.group_id)], rosterComplete: true, groupsRejectedCount: 0, readStartedAt: 300 })
+      await runtime.refreshCatalogue({ startStep: true })
+      expect(latest().draftGroupIds).toEqual([HILL.group_id])
+      expect(latest().draftNotice).toBeNull()
+      expect(await startAndEnrolled(runtime, store)).toEqual(['radio-11'])
+    })
+
+    it('a complete, well-formed group list that no longer lists a ticked group unticks it', async () => {
+      const { runtime, latest, answer } = await tickedBeforeTokenChange()
+
+      answer({ groups: [VALLEY], devices: [device('radio-10', VALLEY.group_id)], rosterComplete: true, groupsRejectedCount: 0, readStartedAt: 200 })
+      await runtime.refreshCatalogue({ startStep: true })
+      expect(latest().draftGroupIds).toEqual([])
+      expect(latest().draftNotice).toContain("'Hill Team' isn't on the tracking server any more")
+    })
+
     it('after a token change, a complete reply confirms the list, keeps the tick and Start enrols the new member', async () => {
       const { runtime, store, latest, answer } = await tickedBeforeTokenChange()
 
