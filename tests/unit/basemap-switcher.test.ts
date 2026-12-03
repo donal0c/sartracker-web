@@ -3,6 +3,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { BasemapSwitcher } from '../../src/components/basemap-switcher'
+import { useMapMenuStore } from '../../src/features/map/map-menu-store'
 
 describe('BasemapSwitcher', () => {
   let host: HTMLDivElement
@@ -18,6 +19,7 @@ describe('BasemapSwitcher', () => {
     act(() => root.unmount())
     host.remove()
     vi.clearAllMocks()
+    useMapMenuStore.setState(useMapMenuStore.getInitialState())
   })
 
   it('groups official maps separately from public fallback maps', () => {

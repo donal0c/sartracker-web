@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import { MarkerAtGridPanel } from './marker-at-grid-panel'
 import { MeasurementPanel } from './measurement-panel'
@@ -8,6 +8,7 @@ import { getDrawingLayerNodeId, MEASUREMENTS_LAYER_NODE_ID } from '../features/l
 import { useLayerCatalogStore } from '../features/layers/layer-catalog-store'
 import { useLayerVisibilityStore } from '../features/layers/layer-visibility-store'
 import { revealMapToolLayerForOperation } from '../features/layers/layer-visibility-service'
+import { toggleMapMenu, useMapMenuStore } from '../features/map/map-menu-store'
 import { useMeasurementStore } from '../features/measurements/measurement-store'
 import { useMissionStore } from '../features/mission/mission-store'
 
@@ -33,7 +34,6 @@ export function DrawingToolbar() {
   const controller = useDrawingStore((state) => state.controller)
   const activeTool = useDrawingStore((state) => state.activeTool)
   const dialog = useDrawingStore((state) => state.dialog)
-  const error = useDrawingStore((state) => state.error)
   const measurementController = useMeasurementStore((state) => state.controller)
   const measurementMode = useMeasurementStore((state) => state.mode)
   const layerCatalogRoot = useLayerCatalogStore((state) => state.root)
@@ -46,51 +46,70 @@ export function DrawingToolbar() {
     measurementMode === 'armed'
       ? { label: 'Measure' }
       : DRAWING_TOOL_OPTIONS.find((option) => option.value === activeTool)
-  const [expanded, setExpanded] = useState(false)
+  // One menu open at a time: opening Map Tools closes Maps (DON-381).
+  const expanded = useMapMenuStore((state) => state.open === 'map_tools')
   const [activePanel, setActivePanel] = useState<MapToolsPanel>(null)
+  const bodyRef = useRef<HTMLDivElement>(null)
+  const paneRef = useRef<HTMLDivElement>(null)
+
+  // A pane that opens below the tool list on a narrow map is scrolled into view
+  // inside Map Tools, and focus moves to its first field, or the pane itself
+  // when it has none (Measure), so it is never left out of sight. The same
+  // happens when Map Tools reopens with a pane still selected (DON-381).
+  useEffect(() => {
+    const body = bodyRef.current
+    const pane = paneRef.current
+    if (activePanel === null || body === null || pane === null) return
+    const paneTop = pane.getBoundingClientRect().top - body.getBoundingClientRect().top + body.scrollTop
+    if (paneTop < body.scrollTop || paneTop + pane.offsetHeight > body.scrollTop + body.clientHeight) {
+      body.scrollTop = paneTop
+    }
+    const field = pane.querySelector<HTMLElement>('input:enabled, select:enabled, textarea:enabled')
+    ;(field ?? pane).focus({ preventScroll: true })
+  }, [activePanel, expanded])
+
+  // One chip in both states, like the Maps toggle: the active tool, or why the tools are off.
+  const chipLabel = disabled ? 'Mission required' : activeDefinition?.label ?? null
 
   return (
     <div
-      className="sar-control-dock absolute left-4 top-24 z-20 rounded"
+      className="sar-control-dock absolute left-4 top-24 z-20 rounded px-2 py-2"
       data-map-interaction-boundary="true"
       data-testid="drawing-toolbar"
     >
-      {error !== null ? (
-        <p
-          className="mb-2 border border-rose-400/40 px-3 py-2 text-sm text-rose-200"
-          data-testid="drawing-error"
-          role="alert"
-        >
-          Error: {error}
-        </p>
-      ) : null}
+      {/* Opens and closes like Maps (DON-381): one toggle that stays in place, its chevron flips, and the tools open beneath it. */}
+      <button
+        aria-expanded={expanded}
+        className="flex items-center gap-2 px-2 py-1.5 text-left"
+        data-testid={expanded ? 'drawing-toolbar-collapse' : 'drawing-toolbar-expand'}
+        onClick={() => toggleMapMenu('map_tools')}
+        type="button"
+      >
+        <span className="text-[12px] font-black uppercase tracking-[0.2em] text-amber-200">Map Tools</span>
+        {/* The team asked three times for "Select" to go; the chip shows only an active tool. */}
+        {chipLabel === null ? null : (
+          <span
+            className="border border-stone-500 bg-[var(--sar-panel-raised)] px-2 py-1 text-[12px] font-bold text-stone-50"
+            data-testid="drawing-toolbar-active-mode"
+          >
+            {chipLabel}
+          </span>
+        )}
+        <span aria-hidden="true" className="text-stone-200" data-menu-chevron="">
+          {expanded ? '^' : 'v'}
+        </span>
+      </button>
+      {/* Drawing errors show in the map alerts, which nothing covers or clips, however far Map Tools has shrunk (DON-381). */}
       {activeDefinition !== undefined && 'hint' in activeDefinition && !disabled ? (
-        <p className="w-72 max-w-full border-b border-stone-700 px-3 py-2 text-xs text-amber-100" data-testid="drawing-tool-hint" role="status">
+        <p className="mt-2 w-72 max-w-full border-t border-stone-700 px-2 py-2 text-xs text-amber-100" data-testid="drawing-tool-hint" role="status">
           {activeDefinition.hint}
         </p>
       ) : null}
       {expanded ? (
-        <div className="sar-map-tools-body max-h-[calc(100vh-12rem)] w-72 overflow-y-auto p-3 data-[panel-open=true]:w-[34rem]" data-panel-open={activePanel === null ? 'false' : 'true'}>
-          <button
-            aria-expanded="true"
-            className="w-full text-left"
-            data-testid="drawing-toolbar-collapse"
-            onClick={() => setExpanded(false)}
-            type="button"
-          >
-            <div>
-              <p className="text-[12px] font-black uppercase tracking-[0.2em] text-amber-200">Map Tools</p>
-              <p
-                className="mt-1 font-mono text-[12px] font-bold uppercase tracking-[0.12em] text-stone-300"
-                data-testid="drawing-toolbar-active-mode"
-              >
-                {disabled ? 'Mission required' : activeDefinition?.label ?? 'Open'}
-              </p>
-            </div>
-          </button>
-
-          <div className={`mt-3 grid gap-3 ${activePanel === null ? 'grid-cols-1' : 'grid-cols-[9rem_minmax(0,1fr)]'}`}>
-            <div className="grid gap-2">
+        <div ref={bodyRef} className="sar-map-tools-body mt-2 max-h-[calc(100vh-12rem)] w-72 overflow-y-auto border-t border-[var(--sar-line)] px-1 pt-2 data-[panel-open=true]:w-[34rem]" data-panel-open={activePanel === null ? 'false' : 'true'}>
+          {/* The side pane sits beside the tool list, or below it where the map leaves too little room (DON-381). */}
+          <div className={activePanel === null ? 'grid grid-cols-1 gap-3' : 'flex flex-wrap items-start gap-3'}>
+            <div className="grid shrink-0 grow-0 basis-36 gap-2">
               {DRAWING_TOOL_OPTIONS.map((option) => {
                 const isActive = activeTool === option.value
 
@@ -195,38 +214,17 @@ export function DrawingToolbar() {
                 <span className="block font-black">Marker at GR</span>
               </button>
             </div>
-            {activePanel === 'measurements' ? (
-              <MeasurementPanel showArmControl={false} />
-            ) : null}
-            {activePanel === 'marker_at_grid' ? (
-              <MarkerAtGridPanel />
-            ) : null}
+            {activePanel === null ? null : (
+              <div className="min-w-[12rem] flex-1 outline-none" ref={paneRef} tabIndex={-1}>
+                {activePanel === 'measurements' ? <MeasurementPanel showArmControl={false} /> : <MarkerAtGridPanel />}
+              </div>
+            )}
           </div>
           <p className="mt-3 border-t border-[var(--sar-line)] pt-2 text-[12px] font-bold uppercase tracking-[0.1em] text-stone-300">
             LPB {Object.values(LPB_CATEGORIES).length} categories
           </p>
         </div>
-      ) : (
-        <button
-          className="flex items-center gap-3 px-4 py-3"
-          aria-expanded="false"
-          data-testid="drawing-toolbar-expand"
-          onClick={() => setExpanded(true)}
-          type="button"
-        >
-          <span className="text-[12px] font-black uppercase tracking-[0.2em] text-amber-200">Map Tools</span>
-          {/* The team asked three times for "Select" to go; the chip shows only an active tool. */}
-          {activeDefinition === undefined ? null : <span
-            className="border border-stone-500 bg-[var(--sar-panel-raised)] px-3 py-1 text-[12px] font-bold uppercase tracking-[0.14em] text-stone-50"
-            data-testid="drawing-toolbar-active-mode"
-          >
-            {activeDefinition.label}
-          </span>}
-          <svg className="h-4 w-4 text-stone-200" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24">
-            <path d="M19 9l-7 7-7-7" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-        </button>
-      )}
+      ) : null}
     </div>
   )
 }
