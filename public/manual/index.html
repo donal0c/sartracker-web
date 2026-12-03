@@ -599,9 +599,13 @@
             when a complete answer from the server no longer lists it. If the device list is the
             last known one, the warning says so. Disconnecting clears the group list until it is read again. After reconnecting, or after a new
             password or token, the lists shown are not trusted until the server answers again: the first
-            answer replaces groups and devices together, and until a complete answer arrives you can still
-            tick a group, but Start will not add that group's devices and says the device list is
-            incomplete (add people one by one meanwhile, or add the group once the list is complete).
+            answer replaces groups and devices together. Only an incomplete <em>device</em> list stops Start
+            adding a group's devices: you can still tick the group, but Start leaves its devices out and
+            says the device list is incomplete (add people one by one meanwhile, or add the group once the
+            device list is complete). A group row that could not be read does not block the other groups.
+            A ticked group is only unticked when a complete group list no longer contains it; if its own row
+            could not be read, it stays ticked, a message names it, and Start cannot add it until the server
+            lists it again.
           </p>
           <div class="note">
             <strong>Earlier history is only fetched for people you tick before Start.</strong> If you
