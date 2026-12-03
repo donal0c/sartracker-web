@@ -10,6 +10,8 @@ import type { LayerCatalogMetadataEntry, PatchLayerCatalogMetadataInput } from '
 import { useLayerVisibilitySaveStore } from '../../src/features/layers/layer-visibility-save-store'
 import { startLayerCatalogRuntime } from '../../src/features/layers/start-layer-catalog-runtime'
 import { useLayerVisibilityStore } from '../../src/features/layers/layer-visibility-store'
+import { useMapMenuStore } from '../../src/features/map/map-menu-store'
+import { useMarkerStore } from '../../src/features/markers/marker-store'
 import { useMeasurementStore } from '../../src/features/measurements/measurement-store'
 import { useMissionStore } from '../../src/features/mission/mission-store'
 
@@ -50,6 +52,8 @@ describe('DrawingToolbar', () => {
     useMeasurementStore.setState(useMeasurementStore.getInitialState())
     useMissionStore.setState(useMissionStore.getInitialState())
     useLayerVisibilitySaveStore.setState(useLayerVisibilitySaveStore.getInitialState())
+    useMapMenuStore.setState(useMapMenuStore.getInitialState())
+    useMarkerStore.setState(useMarkerStore.getInitialState())
   })
 
   it('tells the operator how to finish an armed Search Area [DON-300]', async () => {
@@ -82,20 +86,71 @@ describe('DrawingToolbar', () => {
     render(React.createElement(DrawingToolbar))
 
     const chip = document.querySelector('[data-testid="drawing-toolbar-active-mode"]')
-    // Collapsed, there is no mode chip at all; expanded, the header says Open.
+    // No tool is active, so there is no mode chip, open or closed (DON-381).
     expect(chip).toBeNull()
     expect(document.body.textContent).not.toContain('Select')
   })
 
-  it('shows drawing input failures even when no dialog is open', async () => {
+  it('opens and closes from one toggle like Maps, keeping the active tool chip in both states [DON-381]', async () => {
+    const { DrawingToolbar } = await import('../../src/components/drawing-toolbar')
+    useDrawingStore.setState({ activeTool: 'line' })
+    render(React.createElement(DrawingToolbar))
+
+    const toggle = document.querySelector('[data-testid="drawing-toolbar"] > button[aria-expanded]')
+    expect(toggle?.getAttribute('aria-expanded')).toBe('false')
+    expect(toggle?.querySelector('[data-menu-chevron]')?.textContent).toBe('v')
+    expect(toggle?.querySelector('[data-testid="drawing-toolbar-active-mode"]')?.textContent).toBe('Line')
+
+    click('[data-testid="drawing-toolbar-expand"]')
+    // The same button element, now the collapse control.
+    expect(document.querySelector('[data-testid="drawing-toolbar-collapse"]')).toBe(toggle)
+    expect(toggle?.getAttribute('aria-expanded')).toBe('true')
+    expect(toggle?.querySelector('[data-menu-chevron]')?.textContent).toBe('^')
+    expect(toggle?.querySelector('[data-testid="drawing-toolbar-active-mode"]')?.textContent).toBe('Line')
+    expect(document.querySelector('.sar-map-tools-body')).not.toBeNull()
+
+    click('[data-testid="drawing-toolbar-collapse"]')
+    expect(document.querySelector('[data-testid="drawing-toolbar-expand"]')).toBe(toggle)
+    expect(toggle?.getAttribute('aria-expanded')).toBe('false')
+    expect(document.querySelector('.sar-map-tools-body')).toBeNull()
+  })
+
+  it('keeps one map menu open at a time: opening Maps closes Map Tools and back [DON-381]', async () => {
+    const { DrawingToolbar } = await import('../../src/components/drawing-toolbar')
+    const { BasemapSwitcher } = await import('../../src/components/basemap-switcher')
+    render(React.createElement(React.Fragment, null,
+      React.createElement(BasemapSwitcher, { activeBasemapId: 'opentopomap', onBasemapChange: vi.fn() }),
+      React.createElement(DrawingToolbar)))
+    const mapsToggle = () => document.querySelector('[data-testid="basemap-menu-toggle"]')?.getAttribute('aria-expanded')
+    const toolsToggle = () => document.querySelector('[data-testid="drawing-toolbar"] > button[aria-expanded]')?.getAttribute('aria-expanded')
+
+    click('[data-testid="drawing-toolbar-expand"]')
+    expect([mapsToggle(), toolsToggle()]).toEqual(['false', 'true'])
+    click('[data-testid="basemap-menu-toggle"]')
+    expect([mapsToggle(), toolsToggle()]).toEqual(['true', 'false'])
+    click('[data-testid="drawing-toolbar-expand"]')
+    expect([mapsToggle(), toolsToggle()]).toEqual(['false', 'true'])
+  })
+
+  it('moves focus to the Marker at GR form when it opens, and to the Measure pane, which has no field [DON-381]', async () => {
+    const { DrawingToolbar } = await import('../../src/components/drawing-toolbar')
+    useMeasurementStore.setState({ controller: { armMeasurement: vi.fn(), cancelMeasurement: vi.fn() } as never })
+    useMarkerStore.setState({ controller: {} as never })
+    render(React.createElement(DrawingToolbar))
+    click('[data-testid="drawing-toolbar-expand"]')
+    click('[data-testid="drawing-tool-marker_at_grid"]')
+    expect(document.activeElement?.getAttribute('data-testid')).toBe('marker-at-grid-type-input')
+    click('[data-testid="drawing-tool-measure"]')
+    expect(document.activeElement?.querySelector('[data-testid="measurement-list"]')).not.toBeNull()
+  })
+
+  it('leaves drawing errors to the map alerts, where Map Tools cannot clip them [DON-381]', async () => {
     const { DrawingToolbar } = await import('../../src/components/drawing-toolbar')
     useDrawingStore.setState({ error: 'drawing sketch point: longitude must be finite' })
 
     render(React.createElement(DrawingToolbar))
 
-    expect(document.querySelector('[data-testid="drawing-error"]')?.textContent).toContain(
-      'longitude must be finite',
-    )
+    expect(document.querySelector('[data-testid="drawing-toolbar"] [data-testid="drawing-error"]')).toBeNull()
   })
 
   it('choosing a drawing tool arms it and changes nothing that is shown: no save is sent and no tick waits [DON-406 r6]', async () => {

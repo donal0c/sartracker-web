@@ -383,7 +383,8 @@ test.describe('Simplified workspace', () => {
           toolbarBottom: toolbar?.bottom ?? Number.POSITIVE_INFINITY,
           barTop: bar?.top ?? 0,
           toolButton: size(document.querySelector('[data-testid="drawing-tool-line"]')),
-          toolsHeading: size([...document.querySelectorAll('[data-testid="drawing-toolbar"] p')].find((element) => element.textContent === 'Map Tools')),
+          // The heading sits in the toggle, as the Maps heading does (DON-381).
+          toolsHeading: size([...document.querySelectorAll('[data-testid="drawing-toolbar-collapse"] span')].find((element) => element.textContent?.trim() === 'Map Tools')),
           mapsHeading: size([...document.querySelectorAll('[data-testid="basemap-menu-toggle"] span')].find((element) => element.textContent?.trim() === 'Maps')),
           scaleHeading: size([...document.querySelectorAll('[data-testid="map-scale-readout"] p')].find((element) => element.textContent?.trim() === 'Map Scale')),
           coordinateLabels: labels.map((element) => size(element)),

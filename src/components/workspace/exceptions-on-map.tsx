@@ -18,8 +18,8 @@ export function ExceptionsOnMap(props: { readonly people: readonly PersonRow[]; 
   const listRef = useRef<HTMLDivElement>(null)
   const shown = exceptions.length > 0
 
-  // Map Tools starts below these warnings, so its open panels never cover
-  // them and they never cover its controls (DON-368).
+  // The map warnings below stop under these. Map Tools stays beside Maps and
+  // stops short of their column (index.css), so neither covers the other (DON-381).
   useLayoutEffect(() => {
     const list = listRef.current
     const scope = list?.parentElement
