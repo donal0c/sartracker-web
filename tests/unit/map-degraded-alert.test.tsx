@@ -70,13 +70,13 @@ describe('drawing errors in the map alerts [DON-381]', () => {
     const root = createRoot(host)
     try {
       act(() => root.render(<MapDegradedAlert mapHealth={ready} offlineReadiness={offline} />))
-      expect(host.innerHTML).toBe('')
+      expect(host.querySelector('[data-testid="map-degraded-alert"]')).toBeNull()
       act(() => useDrawingStore.setState({ error: 'Search areas require at least three points.' }))
       const error = host.querySelector('[data-testid="drawing-error"]')
       expect(error?.getAttribute('role')).toBe('alert')
       expect(error?.textContent).toBe('Map Tools error: Search areas require at least three points.')
       act(() => useDrawingStore.setState({ error: null }))
-      expect(host.innerHTML).toBe('')
+      expect(host.querySelector('[data-testid="map-degraded-alert"]')).toBeNull()
     } finally {
       act(() => root.unmount())
       host.remove()
@@ -97,7 +97,7 @@ describe('drawing changes that could not be saved show in the map alerts [DON-40
     useMissionStore.setState({ currentMission: { id: 'mission-1' } as never })
     try {
       act(() => root.render(<MapDegradedAlert mapHealth={ready} offlineReadiness={offline} />))
-      expect(host.innerHTML).toBe('')
+      expect(host.querySelector('[data-testid="map-degraded-alert"]')).toBeNull()
       act(() => {
         reportDrawingFailure({ key: 'move:label-1', missionId: 'mission-1', missionName: 'Glen Search', message: 'The text label "Command Post" could not be moved (disk unavailable). It is still where it was saved.' })
         reportDrawingFailure({ key: 'new:9', missionId: 'mission-0', missionName: 'Yesterday', message: 'The new drawing "Late line" could not be saved (not the mission that is running). Nothing was changed.' })
@@ -125,7 +125,7 @@ describe('drawing changes that could not be saved show in the map alerts [DON-40
       // One left: the line says one change was not saved.
       expect(summary()?.querySelector('p')?.textContent).toBe('A drawing change was not saved.')
       act(() => notes()[0].querySelector<HTMLButtonElement>('[data-testid="map-tools-drawing-failure-dismiss"]')!.click())
-      expect(host.innerHTML).toBe('')
+      expect(host.querySelector('[data-testid="map-degraded-alert"]')).toBeNull()
 
       // Dismiss all clears every note at once.
       act(() => {
@@ -133,10 +133,46 @@ describe('drawing changes that could not be saved show in the map alerts [DON-40
         reportDrawingFailure({ key: 'move:b', missionId: 'mission-1', missionName: 'Glen Search', message: 'B could not be moved.' })
       })
       act(() => host.querySelector<HTMLButtonElement>('[data-testid="map-tools-drawing-failures-dismiss-all"]')!.click())
-      expect(host.innerHTML).toBe('')
+      expect(host.querySelector('[data-testid="map-degraded-alert"]')).toBeNull()
     } finally {
       act(() => root.unmount())
       host.remove()
+      useLayerVisibilitySaveStore.setState(useLayerVisibilitySaveStore.getInitialState())
+      useMissionStore.setState(useMissionStore.getInitialState())
+    }
+  })
+})
+
+describe('a new drawing-change failure is announced, without taking focus [DON-406 r15]', () => {
+  it('says the new failure in an assertive live region that is there before it arrives, and leaves focus where it was', () => {
+    const ready = { status: 'ready', message: 'OpenTopoMap basemap ready', overlayWarnings: [] } as unknown as MapHealth
+    const offline = { tone: 'success', label: 'Offline map ready' } as OfflineMapReadiness
+    const host = document.createElement('div')
+    const elsewhere = document.createElement('button')
+    document.body.append(host, elsewhere)
+    const root = createRoot(host)
+    useMissionStore.setState({ currentMission: { id: 'mission-1' } as never })
+    try {
+      act(() => root.render(<MapDegradedAlert mapHealth={ready} offlineReadiness={offline} />))
+      const announcer = () => host.querySelector('[data-testid="map-drawing-failure-announcer"]')
+      // Mounted with nothing to say, so a screen reader is listening when a failure arrives.
+      expect(announcer()?.getAttribute('aria-live')).toBe('assertive')
+      expect(announcer()?.textContent).toBe('')
+      elsewhere.focus()
+
+      act(() => reportDrawingFailure({ key: 'move:label-1', missionId: 'mission-1', missionName: 'Glen Search', message: 'The text label "Command Post" could not be moved (disk unavailable). It is still where it was saved.' }))
+      expect(announcer()?.textContent).toBe('The text label "Command Post" could not be moved (disk unavailable). It is still where it was saved.')
+      expect(document.activeElement).toBe(elsewhere)
+
+      // Something else changing does not announce the failure again.
+      act(() => useDrawingStore.setState({ error: 'Search areas require at least three points.' }))
+      expect(announcer()?.textContent).toBe('The text label "Command Post" could not be moved (disk unavailable). It is still where it was saved.')
+      expect(document.activeElement).toBe(elsewhere)
+    } finally {
+      act(() => root.unmount())
+      host.remove()
+      elsewhere.remove()
+      useDrawingStore.setState({ error: null })
       useLayerVisibilitySaveStore.setState(useLayerVisibilitySaveStore.getInitialState())
       useMissionStore.setState(useMissionStore.getInitialState())
     }

@@ -1,4 +1,4 @@
-import { useRef } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 
 import type { MapHealth } from '../lib/map-health'
 import type { OfflineMapReadiness } from '../features/map/offline-map-readiness'
@@ -30,6 +30,7 @@ export function MapDegradedAlert({ mapHealth, offlineReadiness }: MapDegradedAle
   // Drawing changes that could not be saved, one note each, shown here for the same reason [DON-406].
   const drawingFailures = useLayerVisibilitySaveStore((state) => state.drawingFailures)
   const missionId = useMissionStore((state) => state.currentMission?.id ?? null)
+  const announcement = useNewDrawingFailureInView(regionRef, drawingFailures, missionId)
   const overlayWarningCountLabel = overlayWarnings.length === 1
     ? '1 overlay warning'
     : `${overlayWarnings.length} overlay warnings`
@@ -38,6 +39,7 @@ export function MapDegradedAlert({ mapHealth, offlineReadiness }: MapDegradedAle
   const drawingFailureNote = (failure: DrawingFailure) => (
     <div
       className="pointer-events-auto shrink-0 border border-amber-300/80 bg-stone-950 px-3 py-1.5 text-left text-xs font-bold text-amber-100 shadow-lg shadow-black/40"
+      data-failure-key={failure.key}
       data-testid="map-tools-drawing-failure"
       key={failure.key}
       role="alert"
@@ -54,12 +56,19 @@ export function MapDegradedAlert({ mapHealth, offlineReadiness }: MapDegradedAle
     </div>
   )
 
+  // Always mounted, so a screen reader hears a new failure as soon as it arrives [DON-406].
+  const announcer = (
+    <div aria-live="assertive" className="sr-only" data-testid="map-drawing-failure-announcer">{announcement}</div>
+  )
+
   if (!showMapDegraded && !showOfflineWarning && overlayWarnings.length === 0
     && startupMapNotice === null && drawingError === null && drawingFailures.length === 0) {
-    return null
+    return announcer
   }
 
   return (
+    <>
+    {announcer}
     <div
       aria-label={`Active map alerts${overlayWarnings.length > 0 ? `, ${overlayWarningCountLabel}` : ''}`}
       className="pointer-events-none absolute bottom-[calc(var(--sar-coordinate-bar-height,72px)+var(--sar-map-scale-gap)+var(--sar-map-scale-height)+var(--sar-gpx-notice-reserve,0px)+0.5rem)] right-3 z-[15] flex max-h-[min(50%,calc(100%-var(--sar-coordinate-bar-height,72px)-var(--sar-map-scale-gap)-var(--sar-map-scale-height)-var(--sar-gpx-notice-reserve,0px)-1.5rem))] max-w-[min(22rem,calc(100%-2rem))] flex-col items-end gap-2 overflow-y-auto"
@@ -158,5 +167,43 @@ export function MapDegradedAlert({ mapHealth, offlineReadiness }: MapDegradedAle
         </div>
       ))}
     </div>
+    </>
   )
+}
+
+/**
+ * When a drawing change newly fails, scrolls the alert list (and only it) so
+ * the new note is in view below anything pinned, and returns its words for the
+ * assertive announcer. The notes lead the list, so a list the operator had
+ * scrolled down would otherwise hide a new refusal [DON-406]. Nothing else
+ * scrolls the list, and focus is never moved.
+ */
+function useNewDrawingFailureInView(
+  regionRef: React.RefObject<HTMLDivElement | null>,
+  failures: readonly DrawingFailure[],
+  missionId: string | null,
+): string {
+  const seen = useRef<ReadonlySet<DrawingFailure> | null>(null)
+  const [announcement, setAnnouncement] = useState('')
+  useLayoutEffect(() => {
+    // Failures already there when the alerts first appear are not new.
+    if (seen.current === null) { seen.current = new Set(failures); return }
+    const previous = seen.current
+    seen.current = new Set(failures)
+    const arrived = failures.filter((failure) => !previous.has(failure))
+    if (arrived.length === 0) return
+    setAnnouncement(arrived.map((failure) => describeDrawingFailure(failure, missionId)).join(' '))
+    const region = regionRef.current
+    if (region === null) return
+    const note = [...region.querySelectorAll<HTMLElement>('[data-failure-key]')]
+      .find((element) => element.dataset.failureKey === arrived[0]!.key)
+    if (note === undefined) return
+    const pinned = [...region.children].find((child) => getComputedStyle(child).position === 'sticky')
+    const clearTop = pinned === undefined ? region.getBoundingClientRect().top : pinned.getBoundingClientRect().bottom
+    const box = note.getBoundingClientRect()
+    if (box.top >= clearTop && box.bottom <= region.getBoundingClientRect().bottom) return
+    // A little space above it, rounded down: the list scrolls in whole pixels.
+    region.scrollTop = Math.max(0, Math.floor(region.scrollTop + box.top - clearTop - 4))
+  }, [failures, missionId, regionRef])
+  return announcement
 }

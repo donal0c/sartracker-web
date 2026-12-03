@@ -1647,53 +1647,9 @@ test.describe('Review docked with the alarm, a GPX notice and overlay failures a
   })
 
   // Codex review of the DON-381 merge (DON-406): a refused label move must be seen on the short map.
-  test('shows a refused label move in the map alerts, in full, with its Dismiss', async ({ page }) => {
-    await raiseShortMapAlerts(page, true)
-    await page.evaluate(async () => {
-      const [{ getBrowserHarnessStore }, { useDrawingStore }] = await Promise.all([
-        import('/src/features/browser-validation/browser-harness-store.ts'),
-        import('/src/features/drawings/drawing-store.ts'),
-      ])
-      const { controller, activeMissionId } = useDrawingStore.getState()
-      if (controller === null || activeMissionId === null) throw new Error('Drawing runtime controller was not ready.')
-      const store = getBrowserHarnessStore() as { upsertDrawing: (input: never) => Promise<unknown> }
-      await store.upsertDrawing({
-        id: 'label-1', mission_id: activeMissionId, type: 'text_label', name: 'Command Post', color: '#FFCC00', display_order: 1,
-        geometry_json: JSON.stringify({ type: 'Point', coordinates: [-9.6, 52.0] }),
-        metadata_json: JSON.stringify({ kind: 'text_label', text: 'Command Post', fontSize: 14, color: '#FFCC00', rotation: 0, point: [-9.6, 52.0] }),
-      } as never)
-      await controller.refreshMission(activeMissionId)
-      // The store refuses the move.
-      const save = store.upsertDrawing
-      store.upsertDrawing = () => { store.upsertDrawing = save; return Promise.reject(new Error('disk unavailable')) }
-      await controller.moveTextLabel('label-1', -9.59, 52.01).catch(() => undefined)
-    })
-    // The note leads the scrolling list, above the overlay warnings, so it is what shows when the list is at the top [DON-406].
-    const alerts = page.getByTestId('map-degraded-alert')
-    await alerts.evaluate((list) => { list.scrollTop = 0 })
-    await expect(alerts.getByTestId('map-tools-drawing-failures-summary')).toBeInViewport({ ratio: 1 })
-    // The operator has scrolled the warnings to the bottom: the note scrolls back into view like any warning.
-    await alerts.evaluate((list) => { list.scrollTop = list.scrollHeight })
-    const note = alerts.getByTestId('map-tools-drawing-failure')
-    await expect(note).toContainText('The text label "Command Post" could not be moved (disk unavailable). It is still where it was saved.')
-    await alerts.evaluate((pane) => {
-      const item = pane.querySelector('[data-testid="map-tools-drawing-failure"]')
-      if (item !== null) pane.scrollTop += item.getBoundingClientRect().bottom - pane.getBoundingClientRect().bottom
-    })
-    await expect(note).toBeInViewport({ ratio: 1 })
-    await expect.poll(() => note.evaluate((element) => {
-      const box = element.getBoundingClientRect()
-      for (const [x, y] of [[box.left + 4, box.top + 6], [box.left + box.width / 2, box.top + box.height / 2], [box.right - 4, box.bottom - 6]]) {
-        const hit = document.elementFromPoint(x, y)
-        if (hit === null || !element.contains(hit)) return `covered or clipped at ${Math.round(x)},${Math.round(y)} by ${hit?.closest('[data-testid]')?.getAttribute('data-testid') ?? 'nothing'}`
-      }
-      return 'readable'
-    }), { timeout: 10_000 }).toBe('readable')
-    // Map Tools itself holds no such note, and its tools are not squeezed out.
-    await expect(page.getByTestId('drawing-toolbar').getByTestId('map-tools-drawing-failure')).toHaveCount(0)
-    await page.screenshot({ path: 'tmp/don406-short-map-refused-move.png' })
-    await note.getByTestId('map-tools-drawing-failure-dismiss').click()
-    await expect(note).toHaveCount(0)
+  // Codex review r15: with the warnings scrolled to the bottom, the new note sat above the visible area.
+  test('brings a refused label move into view in full, with its Dismiss, though the warnings were scrolled to the bottom', async ({ page }) => {
+    await expectRefusedMoveBroughtIntoView(page, 'tmp/don406-short-map-refused-move.png')
   })
 
   // Codex review (DON-406): one long refused move was pinned whole and outgrew the alert pane,
@@ -1812,6 +1768,11 @@ test.describe('Review docked with the alarm, a GPX notice and overlay failures a
 
 test.describe('Review and People docked at 1180x640, the smallest alert pane [DON-406]', () => {
   test.use({ viewport: { width: 1180, height: 640 } })
+
+  // Codex review r15 (DON-406): with the warnings scrolled to the bottom, the new note sat above the visible area.
+  test('brings a refused label move into view in full, though the warnings were scrolled to the bottom', async ({ page }) => {
+    await expectRefusedMoveBroughtIntoView(page, 'tmp/don406-1180x640-refused-move.png')
+  })
 
   // Codex review r14 (DON-406): a pinned summary line on top of master's pinned Search Area error
   // left the overlay warnings unreadable in the 96 px pane. This PR pins nothing new.
@@ -2287,4 +2248,75 @@ function unreadableMapAlertLines(alerts: import('@playwright/test').Locator): Pr
     }
     return problems
   })
+}
+
+/**
+ * With the map warnings scrolled to the bottom, a label move is refused. Without
+ * touching the scroll, the new note must be fully inside the alert pane, clear of
+ * anything pinned and uncovered, be announced, and take no focus [DON-406].
+ */
+async function expectRefusedMoveBroughtIntoView(page: import('@playwright/test').Page, screenshot: string): Promise<void> {
+  await raiseShortMapAlerts(page, true)
+  await page.evaluate(async () => {
+    const [{ getBrowserHarnessStore }, { useDrawingStore }] = await Promise.all([
+      import('/src/features/browser-validation/browser-harness-store.ts'),
+      import('/src/features/drawings/drawing-store.ts'),
+    ])
+    const { controller, activeMissionId } = useDrawingStore.getState()
+    if (controller === null || activeMissionId === null) throw new Error('Drawing runtime controller was not ready.')
+    const store = getBrowserHarnessStore() as { upsertDrawing: (input: never) => Promise<unknown> }
+    await store.upsertDrawing({
+      id: 'label-1', mission_id: activeMissionId, type: 'text_label', name: 'Command Post', color: '#FFCC00', display_order: 1,
+      geometry_json: JSON.stringify({ type: 'Point', coordinates: [-9.6, 52.0] }),
+      metadata_json: JSON.stringify({ kind: 'text_label', text: 'Command Post', fontSize: 14, color: '#FFCC00', rotation: 0, point: [-9.6, 52.0] }),
+    } as never)
+    await controller.refreshMission(activeMissionId)
+  })
+  const alerts = page.getByTestId('map-degraded-alert')
+  // The operator has scrolled the warnings to the bottom.
+  const scrolled = await alerts.evaluate((pane) => { pane.scrollTop = pane.scrollHeight; return pane.scrollTop })
+  expect(scrolled, 'the warning list scrolls on this map').toBeGreaterThan(0)
+  const focusBefore = await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 80) ?? null)
+
+  // The store refuses the move.
+  await page.evaluate(async () => {
+    const [{ getBrowserHarnessStore }, { useDrawingStore }] = await Promise.all([
+      import('/src/features/browser-validation/browser-harness-store.ts'),
+      import('/src/features/drawings/drawing-store.ts'),
+    ])
+    const { controller } = useDrawingStore.getState()
+    const store = getBrowserHarnessStore() as { upsertDrawing: (input: never) => Promise<unknown> }
+    const save = store.upsertDrawing
+    store.upsertDrawing = () => { store.upsertDrawing = save; return Promise.reject(new Error('disk unavailable')) }
+    await controller!.moveTextLabel('label-1', -9.59, 52.01).catch(() => undefined)
+  })
+
+  // No scroll reset here: the note must already be in view.
+  const note = alerts.getByTestId('map-tools-drawing-failure')
+  await expect(note).toContainText('The text label "Command Post" could not be moved (disk unavailable). It is still where it was saved.')
+  await expect.poll(() => note.evaluate((element) => {
+    const pane = element.closest('[data-testid="map-degraded-alert"]')!
+    const paneBox = pane.getBoundingClientRect()
+    const pinned = [...pane.children].find((child) => getComputedStyle(child).position === 'sticky')
+    const clearTop = pinned === undefined ? paneBox.top : pinned.getBoundingClientRect().bottom
+    const box = element.getBoundingClientRect()
+    if (box.top < clearTop - 1 || box.bottom > paneBox.bottom + 1) {
+      return `not fully in view: note ${Math.round(box.top)}-${Math.round(box.bottom)}, clear pane ${Math.round(clearTop)}-${Math.round(paneBox.bottom)}`
+    }
+    for (const [x, y] of [[box.left + 4, box.top + 6], [box.left + box.width / 2, box.top + box.height / 2], [box.right - 4, box.bottom - 6]]) {
+      const hit = document.elementFromPoint(x, y)
+      if (hit === null || !element.contains(hit)) return `covered at ${Math.round(x)},${Math.round(y)} by ${hit?.closest('[data-testid]')?.getAttribute('data-testid') ?? 'nothing'}`
+    }
+    return 'readable'
+  }), { timeout: 5_000 }).toBe('readable')
+  await expect(note).toBeInViewport({ ratio: 1 })
+  // Announced to assistive technology, and focus is not taken.
+  await expect(page.getByTestId('map-drawing-failure-announcer')).toHaveAttribute('aria-live', 'assertive')
+  await expect(page.getByTestId('map-drawing-failure-announcer')).toContainText('"Command Post" could not be moved')
+  expect(await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 80) ?? null)).toBe(focusBefore)
+  // Map Tools itself holds no such note.
+  await expect(page.getByTestId('drawing-toolbar').getByTestId('map-tools-drawing-failure')).toHaveCount(0)
+  await page.screenshot({ path: screenshot })
+  await note.getByTestId('map-tools-drawing-failure-dismiss').click()
+  await expect(note).toHaveCount(0)
 }
