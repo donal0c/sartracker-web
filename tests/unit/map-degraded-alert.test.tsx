@@ -108,13 +108,28 @@ describe('drawing changes that could not be saved show in the map alerts [DON-40
         'The text label "Command Post" could not be moved (disk unavailable). It is still where it was saved.',
         'The new drawing "Late line" could not be saved (not the mission that is running). Nothing was changed. It was for mission "Yesterday", which is no longer open.',
       ])
-      // In the part of the alerts that stays in view however far the warnings are scrolled.
-      expect(notes()[0].closest('[data-testid="map-tools-alerts"]')?.className).toContain('sticky')
+      // Several: the pinned part holds one line counting them, with Dismiss all; each note scrolls with the other warnings.
+      const pinned = () => host.querySelector('[data-testid="map-tools-alerts"]')
+      expect(pinned()?.className).toContain('sticky')
+      expect(pinned()?.querySelector('[data-testid="map-tools-drawing-failures-summary"] p')?.textContent).toBe('2 drawing changes were not saved. Scroll down for each.')
+      expect(pinned()?.querySelector('[data-testid="map-tools-drawing-failures-dismiss-all"]')).not.toBeNull()
+      expect(notes().some((note) => pinned()?.contains(note))).toBe(false)
       act(() => notes()[0].querySelector<HTMLButtonElement>('[data-testid="map-tools-drawing-failure-dismiss"]')!.click())
       expect(notes().map((note) => note.querySelector('p')?.textContent)).toEqual([
         'The new drawing "Late line" could not be saved (not the mission that is running). Nothing was changed. It was for mission "Yesterday", which is no longer open.',
       ])
+      // One left: it is pinned itself, and there is no summary line.
+      expect(pinned()?.contains(notes()[0])).toBe(true)
+      expect(host.querySelector('[data-testid="map-tools-drawing-failures-summary"]')).toBeNull()
       act(() => notes()[0].querySelector<HTMLButtonElement>('[data-testid="map-tools-drawing-failure-dismiss"]')!.click())
+      expect(host.innerHTML).toBe('')
+
+      // Dismiss all clears every note at once.
+      act(() => {
+        reportDrawingFailure({ key: 'move:a', missionId: 'mission-1', missionName: 'Glen Search', message: 'A could not be moved.' })
+        reportDrawingFailure({ key: 'move:b', missionId: 'mission-1', missionName: 'Glen Search', message: 'B could not be moved.' })
+      })
+      act(() => host.querySelector<HTMLButtonElement>('[data-testid="map-tools-drawing-failures-dismiss-all"]')!.click())
       expect(host.innerHTML).toBe('')
     } finally {
       act(() => root.unmount())
