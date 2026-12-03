@@ -232,7 +232,7 @@ describe('saving a new drawing shows its layer, with nothing ordered in the rend
     // Nothing from A is reported in B, and B can draw and save.
     expect(app.state()).toMatchObject({ activeMissionId: missionB.id, saving: false, error: null, drawings: [] })
     // The warning names the drawing and the mission it was meant for, and shows although B is now open.
-    expect(currentVisibilitySaveError(missionB.id)).toMatch(/^The new drawing "Line for A" could not be saved \(.*not the mission that is running.*\)\. Nothing was changed\. It was for mission "Mission A", which is no longer open\.$/u)
+    expect(currentVisibilitySaveError(missionB.id)).toMatch(/^Not saved: "Line for A"\. The new drawing could not be saved \(.*not the mission that is running.*\)\. Nothing was changed\. It was for mission "Mission A", which is no longer open\.$/u)
 
     app.drawLine('Line for B')
     await app.drawings.saveDialog()
@@ -316,7 +316,7 @@ describe('saving a new drawing shows its layer, with nothing ordered in the rend
     expect(app.state().saving).toBe(false)
     expect(app.state().dialog?.draft).toMatchObject({ type: 'line', name: 'New line' })
     expect(app.state().error).toMatch(/^Not saved \(disk unavailable\)\. Your drawing and details are kept; press Save to try again, or Cancel\.$/u)
-    expect(currentVisibilitySaveError(mission.id)).toMatch(/new drawing "New line" could not be saved \(disk unavailable\)\. Nothing was changed/u)
+    expect(currentVisibilitySaveError(mission.id)).toMatch(/^Not saved: "New line"\. The new drawing could not be saved \(disk unavailable\)\. Nothing was changed/u)
 
     const repairStore = new Database(databasePath)
     repairStore.exec('DROP TRIGGER refuse_lines_reveal')
@@ -399,7 +399,7 @@ describe('a reply changes only what its own request asked for [DON-406 r7]', () 
     expect(await app.names(mission.id)).toEqual(['Command Post', 'Only line'])
     expect(app.state()).toMatchObject({ dialog: null, saving: false })
     // The drag's failure is reported where it cannot be mistaken for the line's.
-    expect(currentVisibilitySaveError(mission.id)).toMatch(/"Command Post" could not be moved \(disk unavailable\)/u)
+    expect(currentVisibilitySaveError(mission.id)).toMatch(/^Not moved: "Command Post"\. The text label could not be moved \(disk unavailable\)/u)
   })
 
   it('line A fails after its dialog was closed, line B then saves: the warning that A was not saved stays', async () => {
@@ -426,10 +426,10 @@ describe('a reply changes only what its own request asked for [DON-406 r7]', () 
     await settle()
     expect(await app.names(mission.id)).toEqual(['Line B'])
     expect(app.state()).toMatchObject({ dialog: null, saving: false, error: null })
-    expect(currentVisibilitySaveError(mission.id)).toMatch(/"Line A" could not be saved \(disk unavailable\)/u)
+    expect(currentVisibilitySaveError(mission.id)).toMatch(/^Not saved: "Line A"\. The (new drawing|change) could not be saved \(disk unavailable\)/u)
     expect(currentVisibilitySaveError(mission.id)).not.toMatch(/Line B/u)
     // Seen from another mission it is still shown, saying which mission it was for.
-    expect(currentVisibilitySaveError('another-mission')).toMatch(/"Line A" could not be saved.*It was for mission "A Fails B Saves", which is no longer open\.$/u)
+    expect(currentVisibilitySaveError('another-mission')).toMatch(/^Not saved: "Line A"\..*It was for mission "A Fails B Saves", which is no longer open\.$/u)
   })
 
   it('a failed save clears from the warning when the same drawing is saved from its dialog', async () => {
@@ -442,7 +442,7 @@ describe('a reply changes only what its own request asked for [DON-406 r7]', () 
     breakStore.close()
     app.drawLine('Line A')
     await app.drawings.saveDialog().catch(() => undefined)
-    expect(currentVisibilitySaveError(mission.id)).toMatch(/"Line A" could not be saved/u)
+    expect(currentVisibilitySaveError(mission.id)).toMatch(/^Not saved: "Line A"\./u)
 
     const repairStore = new Database(databasePath)
     repairStore.exec('DROP TRIGGER refuse_line_a')

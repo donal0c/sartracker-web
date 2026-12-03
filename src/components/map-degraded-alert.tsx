@@ -3,7 +3,7 @@ import { useLayoutEffect, useRef, useState } from 'react'
 import type { MapHealth } from '../lib/map-health'
 import type { OfflineMapReadiness } from '../features/map/offline-map-readiness'
 import { useDrawingStore } from '../features/drawings/drawing-store'
-import { clearDrawingFailure, describeDrawingFailure, type DrawingFailure, useLayerVisibilitySaveStore } from '../features/layers/layer-visibility-save-store'
+import { clearDrawingFailure, describeDrawingFailure, describeDrawingFailureParts, type DrawingFailure, useLayerVisibilitySaveStore } from '../features/layers/layer-visibility-save-store'
 import { useMissionStore } from '../features/mission/mission-store'
 import { MAP_ALERTS_HEIGHT_VAR, usePublishMapOverlayHeight } from './map-overlay-space'
 
@@ -35,16 +35,31 @@ export function MapDegradedAlert({ mapHealth, offlineReadiness }: MapDegradedAle
     ? '1 overlay warning'
     : `${overlayWarnings.length} overlay warnings`
 
-  /** One drawing change that could not be saved; it stays until that drawing saves or it is dismissed [DON-406]. */
-  const drawingFailureNote = (failure: DrawingFailure) => (
+  /**
+   * One drawing change that could not be saved; it stays until that drawing saves or it is dismissed.
+   * It opens with what failed ("Not moved:"), then the drawing's name cut to one line, so the failure
+   * itself is always on the first line in view however long the name is; the reason follows [DON-406].
+   */
+  const drawingFailureNote = (failure: DrawingFailure) => {
+    const parts = describeDrawingFailureParts(failure, missionId)
+    return (
     <div
-      className="pointer-events-auto shrink-0 border border-amber-300/80 bg-stone-950 px-3 py-1.5 text-left text-xs font-bold text-amber-100 shadow-lg shadow-black/40"
+      // Never wider than the list, so a long name is cut short rather than stretching the note.
+      className="pointer-events-auto max-w-full shrink-0 border border-amber-300/80 bg-stone-950 px-3 py-1.5 text-left text-xs font-bold text-amber-100 shadow-lg shadow-black/40"
       data-failure-key={failure.key}
       data-testid="map-tools-drawing-failure"
       key={failure.key}
       role="alert"
     >
-      <p>{describeDrawingFailure(failure, missionId)}</p>
+      {parts.headline === null ? null : (
+        <p className="flex min-w-0 gap-1" data-testid="map-tools-drawing-failure-headline">
+          <span className="shrink-0">{parts.headline}{parts.subject === null ? '.' : ': '}</span>
+          {parts.subject === null ? null : (
+            <span className="min-w-0 truncate" data-testid="map-tools-drawing-failure-subject" title={parts.subject}>{parts.subject}</span>
+          )}
+        </p>
+      )}
+      <p className={parts.headline === null ? undefined : 'font-semibold'} data-testid="map-tools-drawing-failure-detail">{parts.detail}</p>
       <button
         className="sar-button mt-1.5 px-2 py-1 text-[11px] font-semibold"
         data-testid="map-tools-drawing-failure-dismiss"
@@ -54,11 +69,15 @@ export function MapDegradedAlert({ mapHealth, offlineReadiness }: MapDegradedAle
         Dismiss
       </button>
     </div>
-  )
+    )
+  }
 
   // Always mounted, so a screen reader hears a new failure as soon as it arrives [DON-406].
   const announcer = (
-    <div aria-live="assertive" className="sr-only" data-testid="map-drawing-failure-announcer">{announcement}</div>
+    <div aria-live="assertive" className="sr-only" data-testid="map-drawing-failure-announcer">
+      {/* Keyed by arrival, so even the same words make a new node and are announced again. */}
+      {announcement === null ? null : <span key={announcement.id}>{announcement.text}</span>}
+    </div>
   )
 
   if (!showMapDegraded && !showOfflineWarning && overlayWarnings.length === 0
@@ -182,17 +201,20 @@ function useNewDrawingFailureInView(
   regionRef: React.RefObject<HTMLDivElement | null>,
   failures: readonly DrawingFailure[],
   missionId: string | null,
-): string {
+): { readonly id: number; readonly text: string } | null {
   const seen = useRef<ReadonlySet<DrawingFailure> | null>(null)
-  const [announcement, setAnnouncement] = useState('')
+  const arrivals = useRef(0)
+  const [announcement, setAnnouncement] = useState<{ readonly id: number; readonly text: string } | null>(null)
   useLayoutEffect(() => {
     // Failures already there when the alerts first appear are not new.
     if (seen.current === null) { seen.current = new Set(failures); return }
     const previous = seen.current
     seen.current = new Set(failures)
+    // A failure reported again, even with the same words, is a new entry, so it is announced again.
     const arrived = failures.filter((failure) => !previous.has(failure))
     if (arrived.length === 0) return
-    setAnnouncement(arrived.map((failure) => describeDrawingFailure(failure, missionId)).join(' '))
+    arrivals.current += 1
+    setAnnouncement({ id: arrivals.current, text: arrived.map((failure) => describeDrawingFailure(failure, missionId)).join(' ') })
     const region = regionRef.current
     if (region === null) return
     const note = [...region.querySelectorAll<HTMLElement>('[data-failure-key]')]
@@ -205,5 +227,6 @@ function useNewDrawingFailureInView(
     // A little space above it, rounded down: the list scrolls in whole pixels.
     region.scrollTop = Math.max(0, Math.floor(region.scrollTop + box.top - clearTop - 4))
   }, [failures, missionId, regionRef])
-  return announcement
+  // Nothing left to report (the last note dismissed or saved): the live region goes quiet.
+  return failures.length === 0 ? null : announcement
 }

@@ -178,3 +178,58 @@ describe('a new drawing-change failure is announced, without taking focus [DON-4
     }
   })
 })
+
+describe('every new drawing-change failure is announced, even with the same words [DON-406 r16]', () => {
+  it('announces an identical retry as a new announcement, and goes quiet when the last note is dismissed', () => {
+    const ready = { status: 'ready', message: 'OpenTopoMap basemap ready', overlayWarnings: [] } as unknown as MapHealth
+    const offline = { tone: 'success', label: 'Offline map ready' } as OfflineMapReadiness
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    useMissionStore.setState({ currentMission: { id: 'mission-1' } as never })
+    const failure = { key: 'move:label-1', missionId: 'mission-1', missionName: 'Glen Search', headline: 'Not moved', subject: 'Command Post', detail: 'The text label could not be moved (disk unavailable). It is still where it was saved.', message: 'Not moved: "Command Post". The text label could not be moved (disk unavailable). It is still where it was saved.' }
+    try {
+      act(() => root.render(<MapDegradedAlert mapHealth={ready} offlineReadiness={offline} />))
+      const announcer = () => host.querySelector('[data-testid="map-drawing-failure-announcer"]')!
+      act(() => reportDrawingFailure({ ...failure }))
+      const first = announcer().firstElementChild
+      expect(announcer().textContent).toBe(failure.message)
+      // The same move refused again: same words, but a new announcement (a fresh node in the live region).
+      act(() => reportDrawingFailure({ ...failure }))
+      expect(announcer().textContent).toBe(failure.message)
+      expect(announcer().firstElementChild).not.toBe(first)
+      // The last note dismissed: the live region is cleared.
+      act(() => host.querySelector<HTMLButtonElement>('[data-testid="map-tools-drawing-failure-dismiss"]')!.click())
+      expect(announcer().textContent).toBe('')
+    } finally {
+      act(() => root.unmount())
+      host.remove()
+      useLayerVisibilitySaveStore.setState(useLayerVisibilitySaveStore.getInitialState())
+      useMissionStore.setState(useMissionStore.getInitialState())
+    }
+  })
+
+  it('opens each note with what failed, then the drawing named on one line, then the reason', () => {
+    const ready = { status: 'ready', message: 'OpenTopoMap basemap ready', overlayWarnings: [] } as unknown as MapHealth
+    const offline = { tone: 'success', label: 'Offline map ready' } as OfflineMapReadiness
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    useMissionStore.setState({ currentMission: { id: 'mission-1' } as never })
+    try {
+      act(() => root.render(<MapDegradedAlert mapHealth={ready} offlineReadiness={offline} />))
+      act(() => reportDrawingFailure({ key: 'retire:d1', missionId: 'mission-0', missionName: 'Yesterday', headline: 'Not retired', subject: 'Sector A', detail: 'It could not be retired (disk unavailable). Nothing was changed.', message: 'Not retired: "Sector A". It could not be retired (disk unavailable). Nothing was changed.' }))
+      const headline = host.querySelector('[data-testid="map-tools-drawing-failure-headline"]')!
+      expect(headline.textContent).toBe('Not retired: Sector A')
+      expect(headline.querySelector('[data-testid="map-tools-drawing-failure-subject"]')?.className).toContain('truncate')
+      expect(host.querySelector('[data-testid="map-tools-drawing-failure-detail"]')?.textContent)
+        .toBe('It could not be retired (disk unavailable). Nothing was changed. It was for mission "Yesterday", which is no longer open.')
+    } finally {
+      act(() => root.unmount())
+      host.remove()
+      useLayerVisibilitySaveStore.setState(useLayerVisibilitySaveStore.getInitialState())
+      useMissionStore.setState(useMissionStore.getInitialState())
+    }
+  })
+})
+

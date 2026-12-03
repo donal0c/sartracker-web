@@ -336,7 +336,8 @@ test.describe('M17 layer tree workflows', () => {
     await expect(page.getByTestId('drawing-dialog')).toBeVisible()
     await expect(page.getByTestId('drawing-name-input')).toHaveValue('Sector Delta')
     await expect(page.getByTestId('drawing-save-btn')).toBeEnabled()
-    await expect(page.getByTestId('map-tools-drawing-failure')).toContainText('The new drawing "Sector Delta" could not be saved (disk unavailable)')
+    await expect(page.getByTestId('map-tools-drawing-failure-headline')).toHaveText('Not saved: Sector Delta')
+    await expect(page.getByTestId('map-tools-drawing-failure-detail')).toContainText('The new drawing could not be saved (disk unavailable)')
     expect(await readDrawingIdByName(page, 'Sector Delta')).toBeNull()
     await page.screenshot({ path: 'tmp/don406-new-area-not-saved.png' })
 

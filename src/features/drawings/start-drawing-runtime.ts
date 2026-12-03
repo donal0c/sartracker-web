@@ -56,6 +56,9 @@ type StartDrawingRuntimeDependencies = {
     readonly missionId: string
     readonly missionName: string | null
     readonly message: string
+    readonly headline: string
+    readonly subject?: string
+    readonly detail: string
   }) => void
   /** Removes the failure recorded under one key: that same change has now succeeded, or its dialog was closed. */
   readonly clearFailure?: (key: string) => void
@@ -152,7 +155,7 @@ export async function startDrawingRuntime(
       // earlier failure; a drawing not yet saved has only its dialog.
       const failureKey = dialog.draft.id === null ? `new:${dialogSession}` : `save:${dialog.draft.id}`
       const report = failureReporter(missionId, failureKey)
-      let savedName = 'a drawing'
+      let savedName: string | undefined
       owner = requestId
       beginDrawingSave(state)
       publishRuntime()
@@ -163,7 +166,7 @@ export async function startDrawingRuntime(
           displayOrder: getNextDrawingDisplayOrder(state, dialog.draft.id),
           draft: dialog.draft,
         })
-        savedName = `"${input.name}"`
+        savedName = input.name
         const drawing = dialog.mode === 'create'
           ? await dependencies.saveNewDrawing(input)
           : await dependencies.drawingStore.upsertDrawing(input)
@@ -180,9 +183,13 @@ export async function startDrawingRuntime(
         // Reported whatever has happened since, even a change of mission: a
         // refused save is never silent.
         if (!expected) {
-          report(dialog.mode === 'create'
-            ? `The new drawing ${savedName} could not be saved (${reason}). Nothing was changed.`
-            : `The change to ${savedName} could not be saved (${reason}). Nothing was changed.`)
+          report({
+            headline: 'Not saved',
+            subject: savedName,
+            detail: dialog.mode === 'create'
+              ? `The new drawing could not be saved (${reason}). Nothing was changed.`
+              : `The change could not be saved (${reason}). Nothing was changed.`,
+          })
         }
         // Its own dialog, if still open, keeps the drawn shape and details
         // with the reason beside Save, and Save works again.
@@ -235,7 +242,11 @@ export async function startDrawingRuntime(
         applyDrawingSaveSuccess(state, moved, false)
         return moved
       } catch (runtimeError) {
-        report(`The text label "${target.name}" could not be moved (${toErrorMessage(runtimeError)}). It is still where it was saved.`)
+        report({
+          headline: 'Not moved',
+          subject: target.name,
+          detail: `The text label could not be moved (${toErrorMessage(runtimeError)}). It is still where it was saved.`,
+        })
         throw runtimeError
       } finally {
         const remaining = (moving.get(drawingId) ?? 1) - 1
@@ -281,7 +292,7 @@ export async function startDrawingRuntime(
           applyDrawingDeleteFailure(state, toErrorMessage(runtimeError))
           publishRuntime()
         } else {
-          report(`"${name}" could not be retired (${toErrorMessage(runtimeError)}). Nothing was changed.`)
+          report({ headline: 'Not retired', subject: name, detail: `It could not be retired (${toErrorMessage(runtimeError)}). Nothing was changed.` })
         }
         throw runtimeError
       } finally {
@@ -320,9 +331,17 @@ export async function startDrawingRuntime(
   }
 
   /** Makes the reporter for one request, with its mission and that mission's name fixed when the request is made. */
-  function failureReporter(missionId: string, key: string): (message: string) => void {
+  function failureReporter(
+    missionId: string,
+    key: string,
+  ): (parts: { readonly headline: string; readonly subject?: string | undefined; readonly detail: string }) => void {
     const missionName = dependencies.missionName?.(missionId) ?? null
-    return (message) => dependencies.reportFailure?.({ key, missionId, missionName, message })
+    // The note opens with what failed, then the drawing, then why [DON-406].
+    return ({ headline, subject, detail }) => dependencies.reportFailure?.({
+      key, missionId, missionName, headline, detail,
+      ...(subject === undefined ? {} : { subject }),
+      message: subject === undefined ? `${headline}. ${detail}` : `${headline}: "${subject}". ${detail}`,
+    })
   }
 
   /**

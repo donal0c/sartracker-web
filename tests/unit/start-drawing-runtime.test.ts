@@ -307,7 +307,7 @@ describe('startDrawingRuntime', () => {
       expect(applyRuntime.mock.lastCall?.[0]).toMatchObject({ error: null, saving: false })
       expect(applyRuntime.mock.lastCall?.[0].dialog?.draft).toMatchObject({ id: drawingC.id })
       expect(reportFailure).toHaveBeenCalledTimes(1)
-      expect(reportFailure.mock.calls[0]).toEqual([{ key: 'save:drawing-b', missionId: 'mission-1', missionName: null, message: 'The change to "B" could not be saved (disk unavailable). Nothing was changed.' }])
+      expect(reportFailure.mock.calls[0]).toEqual([{ key: 'save:drawing-b', missionId: 'mission-1', missionName: null, headline: 'Not saved', subject: 'B', detail: 'The change could not be saved (disk unavailable). Nothing was changed.', message: 'Not saved: "B". The change could not be saved (disk unavailable). Nothing was changed.' }])
     })
 
     it('each request reports and clears under its own key: one drawing succeeding never clears another\'s failure [DON-406 r7]', async () => {
@@ -340,7 +340,7 @@ describe('startDrawingRuntime', () => {
 
       const [{ key: keyA, message: messageA }] = reportFailure.mock.calls[0]
       expect(reportFailure).toHaveBeenCalledTimes(1)
-      expect(messageA).toBe('The new drawing "Line A" could not be saved (disk unavailable). Nothing was changed.')
+      expect(messageA).toBe('Not saved: "Line A". The new drawing could not be saved (disk unavailable). Nothing was changed.')
       // B's success clears B's key only; A's key is never cleared after its failure.
       const clearedAfterFailure = clearFailure.mock.calls.slice(clearFailure.mock.invocationCallOrder.findIndex((order) => order > reportFailure.mock.invocationCallOrder[0])).map(([key]) => key)
       expect(clearedAfterFailure).not.toContain(keyA)
@@ -380,7 +380,7 @@ describe('startDrawingRuntime', () => {
       expect(state()).toMatchObject({ saving: true, error: null })
       expect(await runtime.saveDialog()).toBeNull()
       expect(saveNewDrawing).toHaveBeenCalledTimes(1)
-      expect(reportFailure).toHaveBeenCalledWith({ key: 'move:label-1', missionId: 'mission-1', missionName: null, message: 'The text label "Command Post" could not be moved (disk unavailable). It is still where it was saved.' })
+      expect(reportFailure).toHaveBeenCalledWith({ key: 'move:label-1', missionId: 'mission-1', missionName: null, headline: 'Not moved', subject: 'Command Post', detail: 'The text label could not be moved (disk unavailable). It is still where it was saved.', message: 'Not moved: "Command Post". The text label could not be moved (disk unavailable). It is still where it was saved.' })
 
       answers[0]({ ...saved, name: 'Only line' })
       await saving
@@ -445,7 +445,9 @@ describe('startDrawingRuntime', () => {
           expect(await saving).toBeInstanceOf(Error)
           expect(reportFailure).toHaveBeenCalledWith({
             key: expect.stringMatching(/^new:/u), missionId: 'mission-1', missionName: 'Glen Search',
-            message: 'The new drawing "Track line" could not be saved (Mission mission-1 is not the mission that is running, so the new drawing was not saved.). Nothing was changed.',
+            headline: 'Not saved', subject: 'Track line',
+            detail: 'The new drawing could not be saved (Mission mission-1 is not the mission that is running, so the new drawing was not saved.). Nothing was changed.',
+            message: 'Not saved: "Track line". The new drawing could not be saved (Mission mission-1 is not the mission that is running, so the new drawing was not saved.). Nothing was changed.',
           })
         }
         expect(state()).toMatchObject({ activeMissionId: 'mission-2', drawings: [], saving: false, error: null, dialog: null })

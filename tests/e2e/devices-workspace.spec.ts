@@ -1689,7 +1689,9 @@ test.describe('Review docked with the alarm, a GPX notice and overlay failures a
     await expect(alerts.getByTestId('drawing-error')).toContainText('Search areas require at least three points.')
     const note = alerts.getByTestId('map-tools-drawing-failure')
     await expect(note).toContainText(longName)
-    expect((await note.locator('p').innerText()).length).toBe(247)
+    // The whole sentence (announced, and shown in People) is at least 247 characters; the note opens with what failed.
+    expect((await page.getByTestId('map-drawing-failure-announcer').innerText()).length).toBeGreaterThanOrEqual(247)
+    await expect(note.getByTestId('map-tools-drawing-failure-headline')).toContainText('Not moved:')
     await expect(alerts.locator('[data-testid^="map-overlay-warning-"]').first()).toBeVisible()
 
     // With Map Tools open the alert pane on this map is about 176 px, shorter than some overlay
@@ -1774,6 +1776,76 @@ test.describe('Review and People docked at 1180x640, the smallest alert pane [DO
     await expectRefusedMoveBroughtIntoView(page, 'tmp/don406-1180x640-refused-move.png')
   })
 
+  // Codex review r16 (DON-406): with a 120-byte label and a Search Area error, the list scrolled to the
+  // label but "could not be moved" was below the pane. Each note now opens with what failed.
+  test('a refused move of a long label says "Not moved" in view, under a Search Area error, without scrolling', async ({ page }) => {
+    await raiseShortMapAlerts(page, true)
+    await page.getByTestId('drawing-toolbar-expand').click()
+    const longName = 'Rendezvous for the second hasty team at the forestry gate on the old bog road below the eastern spur, by the lake stiles'
+    expect(new TextEncoder().encode(longName).length).toBe(120)
+    await page.evaluate(async (name) => {
+      const [{ getBrowserHarnessStore }, { useDrawingStore }] = await Promise.all([
+        import('/src/features/browser-validation/browser-harness-store.ts'),
+        import('/src/features/drawings/drawing-store.ts'),
+      ])
+      const { controller, activeMissionId } = useDrawingStore.getState()
+      if (controller === null || activeMissionId === null) throw new Error('Drawing runtime controller was not ready.')
+      const store = getBrowserHarnessStore() as { upsertDrawing: (input: never) => Promise<unknown> }
+      await store.upsertDrawing({
+        id: 'label-long', mission_id: activeMissionId, type: 'text_label', name, color: '#FFCC00', display_order: 1,
+        geometry_json: JSON.stringify({ type: 'Point', coordinates: [-9.6, 52.0] }),
+        metadata_json: JSON.stringify({ kind: 'text_label', text: name, fontSize: 14, color: '#FFCC00', rotation: 0, point: [-9.6, 52.0] }),
+      } as never)
+      await controller.refreshMission(activeMissionId)
+    }, longName)
+    const alerts = page.getByTestId('map-degraded-alert')
+    await alerts.evaluate((pane) => { pane.scrollTop = pane.scrollHeight })
+    // The move is held, a Search Area error is raised, then the move is refused.
+    await page.evaluate(async () => {
+      const [{ getBrowserHarnessStore }, { useDrawingStore }] = await Promise.all([
+        import('/src/features/browser-validation/browser-harness-store.ts'),
+        import('/src/features/drawings/drawing-store.ts'),
+      ])
+      const { controller } = useDrawingStore.getState()
+      const store = getBrowserHarnessStore() as { upsertDrawing: (input: never) => Promise<unknown> }
+      const save = store.upsertDrawing
+      let refuse: () => void = () => undefined
+      store.upsertDrawing = () => { store.upsertDrawing = save; return new Promise((_resolve, reject) => { refuse = () => reject(new Error('disk unavailable')) }) }
+      const move = controller!.moveTextLabel('label-long', -9.59, 52.01).catch(() => undefined)
+      controller!.setActiveTool('search_area')
+      controller!.appendSketchPoint(-9.6, 52.0)
+      controller!.appendSketchPoint(-9.59, 52.0)
+      controller!.completeSketch()
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      refuse()
+      await move
+    })
+    await expect(alerts.getByTestId('drawing-error')).toContainText('Search areas require at least three points.')
+
+    // No scrolling here: the line that says what failed must already be in view and uncovered.
+    const headline = alerts.getByTestId('map-tools-drawing-failure-headline')
+    await expect(headline).toContainText('Not moved:')
+    await expect.poll(() => headline.evaluate((element) => {
+      const pane = element.closest('[data-testid="map-degraded-alert"]')!
+      const paneBox = pane.getBoundingClientRect()
+      const pinned = [...pane.children].find((child) => getComputedStyle(child).position === 'sticky')
+      const clearTop = pinned === undefined ? paneBox.top : pinned.getBoundingClientRect().bottom
+      const box = element.getBoundingClientRect()
+      if (box.top < clearTop - 1 || box.bottom > paneBox.bottom + 1) {
+        return `not in view: ${Math.round(box.top)}-${Math.round(box.bottom)}, clear pane ${Math.round(clearTop)}-${Math.round(paneBox.bottom)}`
+      }
+      // "Not moved:" is the start of the line: check its left end and middle are uncovered.
+      for (const x of [box.left + 4, box.left + 30]) {
+        const hit = document.elementFromPoint(x, box.top + box.height / 2)
+        if (hit === null || !element.contains(hit)) return `covered at ${Math.round(x)} by ${hit?.closest('[data-testid]')?.getAttribute('data-testid') ?? 'nothing'}`
+      }
+      // One line: the label is cut short with an ellipsis rather than pushing the failure out of view.
+      if (box.height > 24) return `headline is ${Math.round(box.height)} px tall, more than one line`
+      return 'in view'
+    }), { timeout: 5_000 }).toBe('in view')
+    await page.screenshot({ path: 'tmp/don406-1180x640-long-label-not-moved.png' })
+  })
+
   // Codex review r14 (DON-406): a pinned summary line on top of master's pinned Search Area error
   // left the overlay warnings unreadable in the 96 px pane. This PR pins nothing new.
   test('with Map Tools open, a Search Area error and one refused move, every line of every alert can be read', async ({ page }) => {
@@ -1805,7 +1877,7 @@ test.describe('Review and People docked at 1180x640, the smallest alert pane [DO
     })
     const alerts = page.getByTestId('map-degraded-alert')
     await expect(alerts.getByTestId('drawing-error')).toContainText('Search areas require at least three points.')
-    await expect(alerts.getByTestId('map-tools-drawing-failure')).toContainText('"Command Post" could not be moved')
+    await expect(alerts.getByTestId('map-tools-drawing-failure-headline')).toHaveText('Not moved: Command Post')
     await expect(alerts.locator('[data-testid^="map-overlay-warning-"]').first()).toBeVisible()
 
     await expect.poll(() => unreadableMapAlertLines(alerts), { timeout: 10_000 }).toEqual([])
@@ -2293,7 +2365,8 @@ async function expectRefusedMoveBroughtIntoView(page: import('@playwright/test')
 
   // No scroll reset here: the note must already be in view.
   const note = alerts.getByTestId('map-tools-drawing-failure')
-  await expect(note).toContainText('The text label "Command Post" could not be moved (disk unavailable). It is still where it was saved.')
+  await expect(note.getByTestId('map-tools-drawing-failure-headline')).toHaveText('Not moved: Command Post')
+  await expect(note.getByTestId('map-tools-drawing-failure-detail')).toHaveText('The text label could not be moved (disk unavailable). It is still where it was saved.')
   await expect.poll(() => note.evaluate((element) => {
     const pane = element.closest('[data-testid="map-degraded-alert"]')!
     const paneBox = pane.getBoundingClientRect()
@@ -2312,7 +2385,7 @@ async function expectRefusedMoveBroughtIntoView(page: import('@playwright/test')
   await expect(note).toBeInViewport({ ratio: 1 })
   // Announced to assistive technology, and focus is not taken.
   await expect(page.getByTestId('map-drawing-failure-announcer')).toHaveAttribute('aria-live', 'assertive')
-  await expect(page.getByTestId('map-drawing-failure-announcer')).toContainText('"Command Post" could not be moved')
+  await expect(page.getByTestId('map-drawing-failure-announcer')).toHaveText('Not moved: "Command Post". The text label could not be moved (disk unavailable). It is still where it was saved.')
   expect(await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 80) ?? null)).toBe(focusBefore)
   // Map Tools itself holds no such note.
   await expect(page.getByTestId('drawing-toolbar').getByTestId('map-tools-drawing-failure')).toHaveCount(0)

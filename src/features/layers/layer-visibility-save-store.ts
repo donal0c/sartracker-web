@@ -7,7 +7,18 @@ export type DrawingFailure = {
   readonly missionId: string
   /** The mission it was meant for, in the operator's words; shown once that mission is no longer the open one. */
   readonly missionName: string | null
+  /** The whole sentence, for the announcer and anywhere a single line of text is shown. */
   readonly message: string
+  /**
+   * What failed, in two or three words ("Not moved", "Not saved", "Not retired"). A note opens
+   * with this, then the drawing's name cut to one line, so a long name never pushes the
+   * failure itself out of view [DON-406].
+   */
+  readonly headline?: string
+  /** The drawing's name. */
+  readonly subject?: string
+  /** The reason and what it means, after the headline. */
+  readonly detail?: string
 }
 
 /**
@@ -54,6 +65,25 @@ export function reportDrawingFailure(failure: DrawingFailure): void {
 export function describeDrawingFailure(failure: DrawingFailure, openMissionId: string | null): string {
   if (failure.missionId === openMissionId) return failure.message
   return `${failure.message} It was for ${failure.missionName === null ? 'another mission' : `mission "${failure.missionName}"`}, which is no longer open.`
+}
+
+/**
+ * The parts of one drawing failure's note: what failed, the drawing, then the reason, with
+ * the mission it was for when that is not the open one. A failure recorded without parts
+ * is shown as its whole sentence.
+ */
+export function describeDrawingFailureParts(failure: DrawingFailure, openMissionId: string | null): {
+  readonly headline: string | null
+  readonly subject: string | null
+  readonly detail: string
+} {
+  if (failure.headline === undefined || failure.detail === undefined) {
+    return { headline: null, subject: null, detail: describeDrawingFailure(failure, openMissionId) }
+  }
+  const elsewhere = failure.missionId === openMissionId
+    ? ''
+    : ` It was for ${failure.missionName === null ? 'another mission' : `mission "${failure.missionName}"`}, which is no longer open.`
+  return { headline: failure.headline, subject: failure.subject ?? null, detail: `${failure.detail}${elsewhere}` }
 }
 
 /** Removes the failure of one drawing change (it has now succeeded, or was dismissed); no other entry is touched. */
