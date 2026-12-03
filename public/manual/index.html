@@ -595,7 +595,8 @@
             could not be read (then export a diagnostics report rather than asking for access). People in a
             missing group can still be added one by one as devices. Groups and devices are refreshed together:
             if either cannot be read completely, the groups, devices and ticks already shown are kept and a
-            message says the refresh failed; retry, and nothing you ticked is lost. If the device list is the
+            message says the refresh failed; retry, and nothing you ticked is lost. A group is unticked only
+            when a complete answer from the server no longer lists it. If the device list is the
             last known one, the warning says so. Disconnecting clears the group list until it is read again.
           </p>
           <div class="note">
