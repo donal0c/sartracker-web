@@ -65,17 +65,15 @@ export function useMapDrawingOverlays(options: UseMapDrawingOverlaysOptions): vo
       return
     }
 
+    // What a tool is drawing always shows: Layers governs saved drawings
+    // only, so an operator never places points blind [DON-406].
     const synchronizePreview = () => {
-      syncDrawingPreviewOverlay(map, {
-        sketch: groupVisibility.mapTools ? sketch : null,
-        activeTool: groupVisibility.mapTools ? activeTool : 'select',
-      })
+      syncDrawingPreviewOverlay(map, { sketch, activeTool })
     }
 
     return registerMapOverlaySync(map, 'drawing-preview', 'drawings', synchronizePreview)
   }, [
     activeTool,
-    groupVisibility,
     options.activeBasemapId,
     options.mapReadyVersion,
     options.mapRef,

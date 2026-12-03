@@ -1,8 +1,10 @@
-import { useRef } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 
 import type { MapHealth } from '../lib/map-health'
 import type { OfflineMapReadiness } from '../features/map/offline-map-readiness'
 import { useDrawingStore } from '../features/drawings/drawing-store'
+import { clearDrawingFailure, describeDrawingFailure, describeDrawingFailureParts, type DrawingFailure, useLayerVisibilitySaveStore } from '../features/layers/layer-visibility-save-store'
+import { useMissionStore } from '../features/mission/mission-store'
 import { MAP_ALERTS_HEIGHT_VAR, usePublishMapOverlayHeight } from './map-overlay-space'
 
 type MapDegradedAlertProps = {
@@ -25,16 +27,67 @@ export function MapDegradedAlert({ mapHealth, offlineReadiness }: MapDegradedAle
   const startupMapNotice = mapHealth.startupMapNotice ?? null
   // A drawing or validation error from Map Tools, shown here so it is never covered or clipped (DON-381).
   const drawingError = useDrawingStore((state) => state.error)
+  // Drawing changes that could not be saved, one note each, shown here for the same reason [DON-406].
+  const drawingFailures = useLayerVisibilitySaveStore((state) => state.drawingFailures)
+  const missionId = useMissionStore((state) => state.currentMission?.id ?? null)
+  const announcement = useNewDrawingFailureInView(regionRef, drawingFailures, missionId)
   const overlayWarningCountLabel = overlayWarnings.length === 1
     ? '1 overlay warning'
     : `${overlayWarnings.length} overlay warnings`
 
+  /**
+   * One drawing change that could not be saved; it stays until that drawing saves or it is dismissed.
+   * It opens with what failed ("Not moved:"), then the drawing's name cut to one line, so the failure
+   * itself is always on the first line in view however long the name is; the reason follows [DON-406].
+   */
+  const drawingFailureNote = (failure: DrawingFailure) => {
+    const parts = describeDrawingFailureParts(failure, missionId)
+    return (
+    <div
+      // Never wider than the list, so a long name is cut short rather than stretching the note.
+      className="pointer-events-auto max-w-full shrink-0 border border-amber-300/80 bg-stone-950 px-3 py-1.5 text-left text-xs font-bold text-amber-100 shadow-lg shadow-black/40"
+      data-failure-key={failure.key}
+      data-testid="map-tools-drawing-failure"
+      key={failure.key}
+      role="alert"
+    >
+      {parts.headline === null ? null : (
+        <p className="flex min-w-0 gap-1" data-testid="map-tools-drawing-failure-headline">
+          <span className="shrink-0">{parts.headline}{parts.subject === null ? '.' : ': '}</span>
+          {parts.subject === null ? null : (
+            <span className="min-w-0 truncate" data-testid="map-tools-drawing-failure-subject" title={parts.subject}>{parts.subject}</span>
+          )}
+        </p>
+      )}
+      <p className={parts.headline === null ? undefined : 'font-semibold'} data-testid="map-tools-drawing-failure-detail">{parts.detail}</p>
+      <button
+        className="sar-button mt-1.5 px-2 py-1 text-[11px] font-semibold"
+        data-testid="map-tools-drawing-failure-dismiss"
+        onClick={() => clearDrawingFailure(failure.key)}
+        type="button"
+      >
+        Dismiss
+      </button>
+    </div>
+    )
+  }
+
+  // Always mounted, so a screen reader hears a new failure as soon as it arrives [DON-406].
+  const announcer = (
+    <div aria-live="assertive" className="sr-only" data-testid="map-drawing-failure-announcer">
+      {/* Keyed by arrival, so even the same words make a new node and are announced again. */}
+      {announcement === null ? null : <span key={announcement.id}>{announcement.text}</span>}
+    </div>
+  )
+
   if (!showMapDegraded && !showOfflineWarning && overlayWarnings.length === 0
-    && startupMapNotice === null && drawingError === null) {
-    return null
+    && startupMapNotice === null && drawingError === null && drawingFailures.length === 0) {
+    return announcer
   }
 
   return (
+    <>
+    {announcer}
     <div
       aria-label={`Active map alerts${overlayWarnings.length > 0 ? `, ${overlayWarningCountLabel}` : ''}`}
       className="pointer-events-none absolute bottom-[calc(var(--sar-coordinate-bar-height,72px)+var(--sar-map-scale-gap)+var(--sar-map-scale-height)+var(--sar-gpx-notice-reserve,0px)+0.5rem)] right-3 z-[15] flex max-h-[min(50%,calc(100%-var(--sar-coordinate-bar-height,72px)-var(--sar-map-scale-gap)-var(--sar-map-scale-height)-var(--sar-gpx-notice-reserve,0px)-1.5rem))] max-w-[min(22rem,calc(100%-2rem))] flex-col items-end gap-2 overflow-y-auto"
@@ -45,6 +98,7 @@ export function MapDegradedAlert({ mapHealth, offlineReadiness }: MapDegradedAle
     >
       {drawingError === null ? null : (
         // Sticky at the top of the list, so it is in view however far the warnings have been scrolled (DON-381).
+        // It is the only pinned alert, exactly as before DON-406: the pinned height never grows.
         <p
           className="pointer-events-auto sticky top-0 z-10 shrink-0 border border-rose-300/75 bg-stone-950 px-3 py-1.5 text-left text-xs font-bold text-rose-50 shadow-lg shadow-black/40"
           data-testid="drawing-error"
@@ -53,6 +107,27 @@ export function MapDegradedAlert({ mapHealth, offlineReadiness }: MapDegradedAle
           Map Tools error: {drawingError}
         </p>
       )}
+      {drawingFailures.length === 0 ? null : (
+        // Drawing changes that were not saved lead the scrolling list, above the other warnings, so they
+        // are the first thing seen when the alerts open. They are not pinned: pinning anything more than
+        // the Map Tools error left the warnings unreadable in the smallest pane [DON-406].
+        <div
+          className="pointer-events-auto flex shrink-0 items-center gap-2 border border-amber-300/80 bg-stone-950 px-2 py-1 text-left text-[11px] font-bold leading-tight text-amber-100 shadow-lg shadow-black/40"
+          data-testid="map-tools-drawing-failures-summary"
+          role="alert"
+        >
+          <p>{drawingFailures.length === 1 ? 'A drawing change was not saved.' : `${drawingFailures.length} drawing changes were not saved.`}</p>
+          <button
+            className="sar-button shrink-0 px-1.5 py-0.5 text-[11px] font-semibold"
+            data-testid="map-tools-drawing-failures-dismiss-all"
+            onClick={() => drawingFailures.forEach((failure) => clearDrawingFailure(failure.key))}
+            type="button"
+          >
+            Dismiss all
+          </button>
+        </div>
+      )}
+      {drawingFailures.map(drawingFailureNote)}
       {startupMapNotice === null ? null : (
         <div
           aria-live="assertive"
@@ -111,5 +186,50 @@ export function MapDegradedAlert({ mapHealth, offlineReadiness }: MapDegradedAle
         </div>
       ))}
     </div>
+    </>
   )
+}
+
+/**
+ * When a drawing change newly fails, scrolls the alert list (and only it) so
+ * the new note is in view below anything pinned, and returns its words for the
+ * assertive announcer. The notes lead the list, so a list the operator had
+ * scrolled down would otherwise hide a new refusal [DON-406]. Nothing else
+ * scrolls the list, and focus is never moved.
+ */
+function useNewDrawingFailureInView(
+  regionRef: React.RefObject<HTMLDivElement | null>,
+  failures: readonly DrawingFailure[],
+  missionId: string | null,
+): { readonly id: number; readonly text: string } | null {
+  const seen = useRef<ReadonlySet<DrawingFailure> | null>(null)
+  const arrivals = useRef(0)
+  const [announcement, setAnnouncement] = useState<{ readonly id: number; readonly text: string } | null>(null)
+  useLayoutEffect(() => {
+    // Failures already there when the alerts first appear are not new.
+    if (seen.current === null) { seen.current = new Set(failures); return }
+    const previous = seen.current
+    seen.current = new Set(failures)
+    // A failure reported again, even with the same words, is a new entry, so it is announced again.
+    const arrived = failures.filter((failure) => !previous.has(failure))
+    if (arrived.length === 0) return
+    arrivals.current += 1
+    setAnnouncement({ id: arrivals.current, text: arrived.map((failure) => describeDrawingFailure(failure, missionId)).join(' ') })
+    const region = regionRef.current
+    if (region === null) return
+    const note = [...region.querySelectorAll<HTMLElement>('[data-failure-key]')]
+      .find((element) => element.dataset.failureKey === arrived[0]!.key)
+    if (note === undefined) return
+    const pinned = [...region.children].find((child) => getComputedStyle(child).position === 'sticky')
+    const clearTop = pinned === undefined ? region.getBoundingClientRect().top : pinned.getBoundingClientRect().bottom
+    const box = note.getBoundingClientRect()
+    if (box.top >= clearTop && box.bottom <= region.getBoundingClientRect().bottom) return
+    // Its top aligned to the top of the clear area, just below anything pinned, with no margin: a note
+    // nearly as tall as the pane (Linux fonts) must not lose its foot. Rounded down, because the list
+    // scrolls in whole pixels and rounding up would tuck its first line under the pinned part. A note
+    // taller than the clear area shows its first line, which says what failed [DON-406].
+    region.scrollTop = Math.max(0, Math.floor(region.scrollTop + box.top - clearTop))
+  }, [failures, missionId, regionRef])
+  // Nothing left to report (the last note dismissed or saved): the live region goes quiet.
+  return failures.length === 0 ? null : announcement
 }

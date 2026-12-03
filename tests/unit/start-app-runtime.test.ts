@@ -775,6 +775,11 @@ describe('app runtime startup', () => {
     expect(startDrawingRuntime).toHaveBeenCalledWith({
       drawingStore: store,
       applyRuntime: expect.any(Function),
+      // A new drawing and its layer being shown are one store call [DON-406].
+      saveNewDrawing: expect.any(Function),
+      reportFailure: expect.any(Function),
+      clearFailure: expect.any(Function),
+      missionName: expect.any(Function),
     })
     expect(startTrackingRuntime).toHaveBeenCalledTimes(1)
     expect(startTrackingRuntime).toHaveBeenCalledWith(

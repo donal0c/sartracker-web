@@ -1,31 +1,24 @@
 import { useCoverageFilterStore } from '../tracking/coverage-filter-store'
 import { applyCoverageVisibilityForNodeIds } from './coverage-layer-visibility'
-import {
-  GPX_TRACKS_GROUP_NODE_ID,
-  HELICOPTERS_GROUP_NODE_ID,
-  isCoverageNodeId,
-  MAP_TOOLS_GROUP_NODE_ID,
-  TRACKING_BREADCRUMBS_LAYER_NODE_ID,
-  TRACKING_DEVICES_LAYER_NODE_ID,
-  TRACKING_GROUP_NODE_ID,
-} from './layer-catalog-ids'
-import { findCatalogNode, getNodeChildren } from './layer-catalog-tree'
+import { isCoverageNodeId } from './layer-catalog-ids'
+import { findCatalogNode } from './layer-catalog-tree'
 import type { LayerCatalogRootNode } from './layer-catalog-types'
-import {
-  applyVisibilityForNodeIds,
-  collectSubtreeNodeIds,
-} from './layer-visibility-service'
-import { useLayerVisibilityStore } from './layer-visibility-store'
+import { planLayerVisibilityChange } from './layer-visibility-plan'
+import { describeVisibilitySaveFailure, useLayerVisibilitySaveStore } from './layer-visibility-save-store'
+import { collectSubtreeNodeIds } from './layer-visibility-service'
 import { type LayerCatalogController, LayerCatalogMissionChangedError } from './start-layer-catalog-runtime'
 
 /**
  * Shows or hides a catalog node and everything under it. Routes runtime-only
  * coverage filters away from catalog persistence.
  *
- * `revealAncestors` also switches on any hidden group above the node when
- * showing it. The simplified workspace does not list every group (Tracking
- * lives in the People panel), so without this a group hidden earlier would
- * leave the ticked layer invisible with no way to fix it [DON-341].
+ * `revealAncestors` also switches on any hidden group or layer above the node
+ * when showing it, and keeps everything else under those hidden [DON-341,
+ * DON-406]. See {@link planLayerVisibilityChange}.
+ *
+ * The whole change is one all-or-nothing save. The map is not touched first:
+ * it changes when the catalog publishes the committed rows, so a failed or
+ * interrupted save leaves the map, the ticks and the saved mission in agreement.
  */
 export async function setLayerSubtreeVisibility(input: {
   readonly root: LayerCatalogRootNode
@@ -33,38 +26,35 @@ export async function setLayerSubtreeVisibility(input: {
   readonly nodeId: string
   readonly visible: boolean
   readonly revealAncestors?: boolean
-  /** The catalog as last saved; used to undo a failed save on the map. */
-  readonly readRoot?: () => LayerCatalogRootNode
-  /** Throws when this change no longer belongs to the open mission; run before every step. */
+  /** Throws when this change no longer belongs to the open mission; run before and after the save. */
   readonly assertCurrent?: () => void
 }): Promise<void> {
   const node = findCatalogNode(input.root, input.nodeId)
   if (node === null) return
-  const nodeIds = collectSubtreeNodeIds(input.root, node.id)
 
   if (isCoverageNodeId(input.nodeId)) {
     applyCoverageVisibilityForNodeIds(
       input.root,
-      nodeIds,
+      collectSubtreeNodeIds(input.root, node.id),
       input.visible,
       useCoverageFilterStore.getState(),
     )
     return
   }
   if (input.controller === null) return
-  const touched = new Set<string>(nodeIds)
+  const changes = planLayerVisibilityChange(input.root, node.id, input.visible, {
+    revealAncestors: input.revealAncestors === true,
+  })
+  // Nothing to change (a tool opening a layer that is already shown): no save.
+  if (changes.every((change) => findCatalogNode(input.root, change.nodeId)?.isVisible === change.visible)) return
+  input.assertCurrent?.()
   try {
-    await applyAndPersist(input, node.id, nodeIds, touched)
+    await input.controller.setVisibilities(changes)
   } catch (error) {
-    // Work for a mission that is no longer open must not touch the open one's map,
-    // however the old save ended: check before putting anything back.
-    if (error instanceof StaleLayerVisibilityChangeError) throw error
     if (error instanceof LayerCatalogMissionChangedError) throw new StaleLayerVisibilityChangeError()
-    input.assertCurrent?.()
-    // A failed save must not look saved: put the map back to what was saved.
-    if (input.readRoot !== undefined) reconcileWithSaved(input.readRoot(), touched)
     throw error
   }
+  input.assertCurrent?.()
 }
 
 /**
@@ -81,10 +71,17 @@ export class StaleLayerVisibilityChangeError extends Error {
 let visibilityQueue: Promise<void> = Promise.resolve()
 
 /**
- * Runs visibility changes one at a time, each against the catalog as last
- * saved. Two people ticked in quick succession would otherwise each capture the
- * hidden layer and save the other person hidden [DON-341]. Rejects when a save
- * fails, after the map is put back to what was saved.
+ * Runs visibility changes one at a time, each planned against the catalog as
+ * last saved [DON-341]. While any is under way the shared save store counts it
+ * as pending, so the panels hold their ticks still [DON-406]. A failed save is
+ * recorded there in plain words and the promise rejects; a later successful
+ * save clears it. A change dropped because its mission closed is not an error.
+ *
+ * A reveal (showing something and opening what is above it) saves hidden
+ * whatever else was under those, so it must know everything already saved:
+ * it waits for any catalog refresh, and is refused, with the shared note, if
+ * the catalog could not be read. A hide needs no such knowledge and is sent
+ * at once, so it reaches the store before anything the operator does next.
  */
 export function queueLayerSubtreeVisibility(input: {
   /** The open mission's id; captured when the change is queued and checked before every step. */
@@ -101,127 +98,27 @@ export function queueLayerSubtreeVisibility(input: {
   const assertCurrent = () => {
     if (input.readMissionId() !== missionId) throw new StaleLayerVisibilityChangeError()
   }
-  const run = visibilityQueue.then(() => {
+  useLayerVisibilitySaveStore.setState((state) => ({ pending: state.pending + 1 }))
+  const run = visibilityQueue.then(async () => {
     assertCurrent()
+    if (input.visible && input.revealAncestors === true && input.controller !== null && !isCoverageNodeId(input.nodeId)) {
+      const unread = await input.controller.whenRead()
+      assertCurrent()
+      if (unread !== null) throw new Error(unread)
+    }
     return setLayerSubtreeVisibility({ ...input, root: input.readRoot(), assertCurrent })
-  })
+  }).then(
+    () => useLayerVisibilitySaveStore.setState((state) => ({ pending: state.pending - 1, error: null })),
+    (error: unknown) => {
+      // A save that ends after its mission closed belongs to no open mission:
+      // nothing to report here, and nothing changed in the open one [DON-406].
+      const stale = error instanceof StaleLayerVisibilityChangeError || input.readMissionId() !== missionId
+      useLayerVisibilitySaveStore.setState((state) => stale
+        ? { pending: state.pending - 1 }
+        : { pending: state.pending - 1, error: { missionId, message: describeVisibilitySaveFailure(error) } })
+      throw stale && !(error instanceof StaleLayerVisibilityChangeError) ? new StaleLayerVisibilityChangeError() : error
+    },
+  )
   visibilityQueue = run.catch(() => undefined)
   return run
-}
-
-async function applyAndPersist(
-  input: {
-    readonly root: LayerCatalogRootNode
-    readonly controller: LayerCatalogController | null
-    readonly visible: boolean
-    readonly revealAncestors?: boolean
-    readonly assertCurrent?: () => void
-  },
-  nodeId: string,
-  nodeIds: readonly string[],
-  touched: Set<string>,
-): Promise<void> {
-  if (input.controller === null) return
-  const assertCurrent = input.assertCurrent ?? (() => undefined)
-  assertCurrent()
-  applyVisibilityForNodeIds(
-    input.root,
-    nodeIds,
-    input.visible,
-    useLayerVisibilityStore.getState(),
-  )
-  await input.controller.setNodeVisibilities(nodeIds, input.visible)
-  assertCurrent()
-  if (input.visible && input.revealAncestors === true) {
-    const hiddenAncestors = findAncestorNodeIds(input.root, nodeId)
-      .filter((id) => !PER_PERSON_LAYER_NODE_IDS.has(id))
-      .filter((id) => findCatalogNode(input.root, id)?.isVisible === false || isHiddenGroup(id))
-    if (hiddenAncestors.length === 0) return
-    // Only the group flag goes through the runtime store: applying a layer node
-    // there would also show every hidden person under it. The layer node itself
-    // is persisted alone, so other people's own hidden choices are kept.
-    const hiddenGroups = hiddenAncestors.filter((id) => GROUP_KEY_BY_NODE_ID[id] !== undefined)
-    // People under a hidden layer may only inherit its hidden state. Save them
-    // hidden first, so showing the layer for one person never shows the rest,
-    // now or when the mission is reopened.
-    const shown = new Set(nodeIds)
-    const siblingIds = hiddenAncestors
-      .filter((id) => GROUP_KEY_BY_NODE_ID[id] === undefined)
-      .flatMap((id) => {
-        const layer = findCatalogNode(input.root, id)
-        return layer === null ? [] : getNodeChildren(layer).map((child) => child.id).filter((childId) => !shown.has(childId))
-      })
-    for (const id of [...siblingIds, ...hiddenAncestors]) touched.add(id)
-    if (siblingIds.length > 0) {
-      await input.controller.setNodeVisibilities(siblingIds, false)
-      assertCurrent()
-    }
-    applyVisibilityForNodeIds(input.root, hiddenGroups, true, useLayerVisibilityStore.getState())
-    await input.controller.setNodeVisibilities(hiddenAncestors, true)
-  }
-}
-
-/**
- * Sets the runtime visibility of each touched node to what the saved catalog
- * says: a node shows only when it and every group and layer above it are shown,
- * except that a person shows by their own tick under a per-person layer.
- *
- * Groups go first, then layers, then each person. Showing a layer shows
- * everyone under it, so each person's own saved state must be applied last or
- * a person saved as hidden would be shown again.
- */
-function reconcileWithSaved(saved: LayerCatalogRootNode, touched: ReadonlySet<string>): void {
-  const ordered = [...touched]
-    .flatMap((id) => {
-      const node = findCatalogNode(saved, id)
-      if (node === null) return []
-      const ancestors = findAncestorNodeIds(saved, id)
-      // A person under Current Location or Breadcrumbs shows by their own tick.
-      const effective = node.isVisible && ancestors
-        .filter((ancestorId) => !PER_PERSON_LAYER_NODE_IDS.has(ancestorId))
-        .every((ancestorId) => findCatalogNode(saved, ancestorId)?.isVisible !== false)
-      return [{ id, depth: ancestors.length, effective }]
-    })
-    .sort((a, b) => a.depth - b.depth)
-  for (const { id, effective } of ordered) {
-    applyVisibilityForNodeIds(saved, [id], effective, useLayerVisibilityStore.getState())
-  }
-}
-
-/** The group and layer nodes above a node, nearest last; never the root. */
-function findAncestorNodeIds(root: LayerCatalogRootNode, nodeId: string): readonly string[] {
-  for (const group of root.children) {
-    if (group.id === nodeId) return []
-    for (const layer of group.children) {
-      if (layer.id === nodeId) return [group.id]
-      if (layer.children.some((item) => item.id === nodeId)) return [group.id, layer.id]
-    }
-  }
-  return []
-}
-
-/** Whether the runtime store currently hides this group, whatever the catalog snapshot says. */
-function isHiddenGroup(nodeId: string): boolean {
-  const groups = useLayerVisibilityStore.getState().groupVisibility
-  const key = GROUP_KEY_BY_NODE_ID[nodeId]
-  return key !== undefined && !groups[key]
-}
-
-/**
- * Current Location and Breadcrumbs draw each person by their own tick, so a
- * person shows under them whatever the layer says. The layer's saved choice is
- * what a person who joins later starts with: after Everyone off and one person
- * on, a later joiner stays off, as on the old screen (parity-visibility batch 2).
- * Revealing one person must therefore never switch the layer on [DON-341].
- */
-const PER_PERSON_LAYER_NODE_IDS: ReadonlySet<string> = new Set([
-  TRACKING_DEVICES_LAYER_NODE_ID,
-  TRACKING_BREADCRUMBS_LAYER_NODE_ID,
-])
-
-const GROUP_KEY_BY_NODE_ID: Readonly<Record<string, keyof ReturnType<typeof useLayerVisibilityStore.getState>['groupVisibility']>> = {
-  [TRACKING_GROUP_NODE_ID]: 'tracking',
-  [HELICOPTERS_GROUP_NODE_ID]: 'helicopters',
-  [MAP_TOOLS_GROUP_NODE_ID]: 'mapTools',
-  [GPX_TRACKS_GROUP_NODE_ID]: 'gpxTracks',
 }

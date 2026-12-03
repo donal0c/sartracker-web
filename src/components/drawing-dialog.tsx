@@ -89,6 +89,8 @@ function DrawingDialogBody({ dialog, controller }: {
       </div>
 
       <div className="mt-6 space-y-6">
+        {/* While this drawing is being saved its fields hold still: what closes is what was saved [DON-406]. */}
+        <fieldset className="m-0 min-w-0 space-y-6 border-0 p-0" data-testid="drawing-dialog-fields" disabled={saving}>
         {draft.type === 'text_label' ? (
           <TextLabelSection
             draft={draft}
@@ -159,9 +161,12 @@ function DrawingDialogBody({ dialog, controller }: {
             />
           ) : null}
 
-          {runtimeError !== null ? <p className="text-sm text-rose-300">{runtimeError}</p> : null}
+        </fieldset>
 
-          <div className="sticky bottom-0 -mx-6 flex justify-between gap-3 border-t border-stone-700 bg-stone-900/95 px-6 py-4 backdrop-blur">
+          {/* The reason a save failed stays beside Save, in view however long the form is [DON-406]. */}
+          <div className="sticky bottom-0 -mx-6 border-t border-stone-700 bg-stone-900/95 px-6 py-4 backdrop-blur">
+            {runtimeError !== null ? <p className="mb-3 text-sm text-rose-300" data-testid="drawing-dialog-error" role="alert">{runtimeError}</p> : null}
+            <div className="flex justify-between gap-3">
             <div>
               {dialog.mode === 'edit' ? (
                 deleteConfirmationVisible ? (
@@ -222,6 +227,7 @@ function DrawingDialogBody({ dialog, controller }: {
               >
                 {saving ? 'Saving...' : 'Save'}
               </button>
+            </div>
             </div>
           </div>
       </div>

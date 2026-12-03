@@ -2,10 +2,8 @@ import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { useMeasurementStore } from '../features/measurements/measurement-store'
 import { formatNumberedMeasurementLabel } from '../features/measurements/start-measurement-runtime'
 import { useDrawingStore } from '../features/drawings/drawing-store'
-import { MEASUREMENTS_LAYER_NODE_ID } from '../features/layers/layer-catalog-ids'
-import { useLayerCatalogStore } from '../features/layers/layer-catalog-store'
+import { getEffectiveMeasurementsVisible } from '../features/layers/effective-overlay-visibility'
 import { useLayerVisibilityStore } from '../features/layers/layer-visibility-store'
-import { revealMapToolLayerForOperation } from '../features/layers/layer-visibility-service'
 import { useMissionStore } from '../features/mission/mission-store'
 
 type MeasurementPanelProps = {
@@ -27,10 +25,11 @@ export function MeasurementPanel({
   const error = useMeasurementStore((state) => state.error)
   const drawingController = useDrawingStore((state) => state.controller)
   const drawingTool = useDrawingStore((state) => state.activeTool)
-  const layerCatalogRoot = useLayerCatalogStore((state) => state.root)
-  const layerCatalogController = useLayerCatalogStore((state) => state.controller)
   const missionId = useMissionStore((state) => state.currentMission?.id ?? null)
   const missionPhase = useMissionStore((state) => state.phase)
+  // Measuring changes nothing in Layers. With Measurements off there, only the
+  // line in hand is drawn, so say so plainly rather than switch them on [DON-406].
+  const measurementsDrawn = useLayerVisibilityStore((state) => getEffectiveMeasurementsVisible(state.groupVisibility, state.measurementsVisible))
 
   // Clear all asks about the exact set of measurements on screen when it was
   // pressed. Any change to that set (one removed, one finished) closes the
@@ -120,6 +119,16 @@ export function MeasurementPanel({
         {statusMessage}
       </p>
 
+      {measurementsDrawn ? null : (
+        <p
+          className="sar-inline-alert mt-3 p-2 text-[13px] text-amber-100"
+          data-testid="measurement-hidden-hint"
+          role="status"
+        >
+          Measurements are switched off in Layers. The line shows while you measure, then leaves the map; its distance and bearing stay here. Tick Measurements in Layers to keep the lines on the map.
+        </p>
+      )}
+
       {error !== null ? (
         <p
           className="mt-3 rounded-xl border border-rose-400/40 bg-rose-950/40 px-3 py-2 text-sm text-rose-200"
@@ -150,12 +159,6 @@ export function MeasurementPanel({
                 drawingController.cancelActiveTool()
               }
 
-              revealMapToolLayerForOperation(
-                layerCatalogRoot,
-                layerCatalogController,
-                MEASUREMENTS_LAYER_NODE_ID,
-                useLayerVisibilityStore.getState(),
-              )
               controller.armMeasurement()
             }}
             type="button"

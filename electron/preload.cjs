@@ -129,6 +129,7 @@ const MISSION_STORE_CHANNELS = {
   listMarkers: 'sartracker:mission-store:list-markers',
   deleteMarker: 'sartracker:mission-store:delete-marker',
   upsertDrawing: 'sartracker:mission-store:upsert-drawing',
+  createDrawingShown: 'sartracker:mission-store:create-drawing-shown',
   getDrawing: 'sartracker:mission-store:get-drawing',
   listDrawings: 'sartracker:mission-store:list-drawings',
   deleteDrawing: 'sartracker:mission-store:delete-drawing',
@@ -168,6 +169,7 @@ const LAYER_CATALOG_STORE_CHANNELS = {
   listMetadata: 'sartracker:layer-catalog-store:list-metadata',
   upsertMetadata: 'sartracker:layer-catalog-store:upsert-metadata',
   clearMetadata: 'sartracker:layer-catalog-store:clear-metadata',
+  patchMetadata: 'sartracker:layer-catalog-store:patch-metadata',
 }
 
 const REPLAY_STORE_METHODS = new Set([
@@ -180,6 +182,7 @@ const REPLAY_STORE_METHODS = new Set([
 const BOUNDED_EVIDENCE_STORE_METHODS = new Set([
   'upsertMarker',
   'upsertDrawing',
+  'createDrawingShown',
   'deleteMarker',
   'deleteDrawing',
   'assignGpxImportToOuting',
@@ -1567,6 +1570,11 @@ contextBridge.exposeInMainWorld('sartrackerElectron', {
       )],
       ['upsertDrawing', async (input) => ipcRenderer.invoke(
         MISSION_STORE_CHANNELS.upsertDrawing,
+        projectMutableEvidenceForIpc(input, 'drawing'),
+      )],
+      // Saves a new drawing and shows its layer as one store transaction [DON-406].
+      ['createDrawingShown', async (input) => ipcRenderer.invoke(
+        MISSION_STORE_CHANNELS.createDrawingShown,
         projectMutableEvidenceForIpc(input, 'drawing'),
       )],
       ['deleteMarker', async (markerId) => ipcRenderer.invoke(

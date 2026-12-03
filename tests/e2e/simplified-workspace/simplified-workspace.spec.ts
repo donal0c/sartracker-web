@@ -264,9 +264,9 @@ test.describe('Simplified workspace', () => {
       const state = useLayerCatalogStore.getState()
       const controller = state.controller
       if (controller === null) throw new Error('Layer catalog is not running.')
-      useLayerCatalogStore.setState({ controller: { ...controller, setNodeVisibilities: () => Promise.reject(new Error('disk unavailable')) } })
+      useLayerCatalogStore.setState({ controller: { ...controller, setVisibilities: () => Promise.reject(new Error('disk unavailable')) } })
     })
-    // A plain click: the tick goes back to what was saved as soon as the save fails.
+    // A plain click: nothing was saved, so the tick stays as saved [DON-406].
     await page.getByTestId('ws-position-5').click()
     await expect(page.getByTestId('ws-people-visibility-error')).toContainText('could not be saved')
     await expect(page.getByTestId('ws-people-visibility-error')).toContainText('disk unavailable')
@@ -288,32 +288,36 @@ test.describe('Simplified workspace', () => {
       useLayerCatalogStore.setState({
         controller: {
           ...controller,
-          setNodeVisibilities: (ids, visible) => {
+          setVisibilities: (changes) => {
             calls += 1
             if (calls === 1) {
               return new Promise((_resolve, reject) => { probe.__failFirstWrite = () => reject(new Error('disk unavailable')) })
             }
-            return controller.setNodeVisibilities(ids, visible)
+            return controller.setVisibilities(changes)
           },
         },
       })
     })
     const tick = page.getByTestId('ws-position-5')
-    // Off: the map hides the person at once while the save is held.
+    // Off: while the save is held nothing has changed yet, and the ticks are held still [DON-406].
     await tick.click()
-    await expect(tick).not.toBeChecked()
     await page.waitForFunction(() => typeof (window as unknown as { __failFirstWrite?: unknown }).__failFirstWrite === 'function')
-    // On again while the first save is still pending: this change waits behind it.
-    await tick.click()
-    // Now the first save fails, and the queued show saves.
+    await expect(tick).toBeChecked()
+    await expect(tick).toBeDisabled()
+    // The save fails: the person is still shown and People says so.
     await page.evaluate(() => (window as unknown as { __failFirstWrite: () => void }).__failFirstWrite())
-    // Wait on what was saved, not on time: person 5 is saved shown.
+    await expect(page.getByTestId('ws-people-visibility-error')).toContainText('disk unavailable')
+    await expect(tick).toBeEnabled()
+    await expect(tick).toBeChecked()
+    // Off again, and this time it saves.
+    await tick.click()
+    // Wait on what was saved, not on time: person 5 is saved hidden.
     await expect.poll(() => page.evaluate(async () => {
       const { useLayerCatalogStore } = await import('/src/features/layers/layer-catalog-store.ts')
       const entry = useLayerCatalogStore.getState().metadataEntries.find((item) => item.nodeId === 'feature:device:5')
       return entry?.isVisible ?? null
-    })).toBe(true)
-    await expect(tick).toBeChecked()
+    })).toBe(false)
+    await expect(tick).not.toBeChecked()
     await expect(page.getByTestId('ws-people-visibility-error')).toHaveCount(0)
   })
 

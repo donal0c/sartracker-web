@@ -6,6 +6,8 @@ import {
   applyDrawingRuntime,
 } from '../drawings/drawing-store'
 import { startDrawingRuntime } from '../drawings/start-drawing-runtime'
+import { clearDrawingFailure, reportDrawingFailure } from '../layers/layer-visibility-save-store'
+import { saveNewDrawingShown } from '../layers/new-drawing-save'
 import { applyGpxController, applyGpxRuntime } from '../gpx/gpx-store'
 import {
   startGpxRuntime,
@@ -95,6 +97,7 @@ export type CoreFeatureRuntimeMissionStore = Pick<
   | 'deleteMarker'
   | 'listDrawings'
   | 'upsertDrawing'
+  | 'createDrawingShown'
   | 'deleteDrawing'
   | 'listHelicopters'
   | 'upsertHelicopter'
@@ -253,6 +256,14 @@ export async function startCoreFeatureRuntimes(
   const drawingRuntimeController = await startDrawing({
     drawingStore: options.missionStore,
     applyRuntime: applyDrawingRuntime,
+    // A new drawing and its layer being shown are one store transaction [DON-406].
+    saveNewDrawing: (input) => saveNewDrawingShown(options.missionStore, input),
+    reportFailure: reportDrawingFailure,
+    clearFailure: clearDrawingFailure,
+    missionName: (missionId) => {
+      const mission = useMissionStore.getState().currentMission
+      return mission?.id === missionId ? mission.name : null
+    },
   })
   applyDrawingController(drawingRuntimeController)
   cleanups.push(() => undefined)

@@ -42,6 +42,7 @@ const {
 const {
   registerMissionReplayQueryIpcHandlers,
 } = require('./mission-replay-query-ipc.cjs')
+const { registerNewDrawingSaveIpcHandler } = require('./new-drawing-save-ipc.cjs')
 const {
   registerOutingFixSummaryIpcHandlers,
 } = require('./outing-fix-summary-ipc.cjs')
@@ -215,6 +216,7 @@ const MISSION_STORE_CHANNELS = {
   listMarkers: 'sartracker:mission-store:list-markers',
   deleteMarker: 'sartracker:mission-store:delete-marker',
   upsertDrawing: 'sartracker:mission-store:upsert-drawing',
+  createDrawingShown: 'sartracker:mission-store:create-drawing-shown',
   getDrawing: 'sartracker:mission-store:get-drawing',
   listDrawings: 'sartracker:mission-store:list-drawings',
   deleteDrawing: 'sartracker:mission-store:delete-drawing',
@@ -257,6 +259,7 @@ const LAYER_CATALOG_STORE_CHANNELS = {
   listMetadata: 'sartracker:layer-catalog-store:list-metadata',
   upsertMetadata: 'sartracker:layer-catalog-store:upsert-metadata',
   clearMetadata: 'sartracker:layer-catalog-store:clear-metadata',
+  patchMetadata: 'sartracker:layer-catalog-store:patch-metadata',
 }
 
 const validationUserDataPath = process.env.SARTRACKER_ELECTRON_USER_DATA_PATH
@@ -1401,6 +1404,12 @@ function registerMissionStoreHandlers(missionStore, fileSystem, archiveReviewSes
       ...(envelope.skipRetiredSources === true ? { skipRetiredSources: true } : {}),
     })
   })
+  registerNewDrawingSaveIpcHandler({
+    ipcMain,
+    channel: MISSION_STORE_CHANNELS.createDrawingShown,
+    missionStore,
+    validateIpcSender,
+  })
   ipcMain.handle(MISSION_STORE_CHANNELS.createMission, (event, input) => {
     validateIpcSender(event)
     return missionStore.createMission(normalizeMissionCreateForIpc(input))
@@ -1443,6 +1452,7 @@ function registerMissionStoreHandlers(missionStore, fileSystem, archiveReviewSes
     'unlockFinalizedMission',
     'restoreMissionForCorrection',
     'createMission',
+    'createDrawingShown',
   ])
   for (const [methodName, channel] of Object.entries(MISSION_STORE_CHANNELS)) {
     if (ownedQueryMethods.has(methodName)) {
@@ -1500,6 +1510,7 @@ function registerLayerCatalogStoreHandlers(missionStore) {
     listMetadata: missionStore.listLayerCatalogMetadata,
     upsertMetadata: missionStore.upsertLayerCatalogMetadata,
     clearMetadata: missionStore.clearLayerCatalogMetadata,
+    patchMetadata: missionStore.patchLayerCatalogMetadata,
   }
 
   for (const [methodName, channel] of Object.entries(LAYER_CATALOG_STORE_CHANNELS)) {

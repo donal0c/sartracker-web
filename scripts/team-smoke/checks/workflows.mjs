@@ -22,6 +22,7 @@ import {
   placeMarker,
   resumeIfPrompted,
   returnReplayToLive,
+  setSavedTick,
   startMission,
   switchBasemap,
 } from '../lib/operator.mjs'
@@ -340,7 +341,10 @@ export default [
       const basemap = await switchBasemap(app.page)
       if (await drawnGpxSegments(app.page, importId) === 0) findings.push(`the GPX track was not drawn after switching the basemap to ${basemap} (DON-319)`)
       await openWorkspacePanel(app.page, 'layers')
-      await app.page.getByTestId('layer-visibility-group-gpx-tracks').uncheck()
+      // The map changes only once the hide is saved (DON-406): click, then wait
+      // for the saved state (tick off, no save under way) before reading the map.
+      const gpxHidden = await setSavedTick(app.page.getByTestId('layer-visibility-group-gpx-tracks'), false)
+      if (!gpxHidden.ok) findings.push(`hiding GPX Tracks in Layers: ${gpxHidden.reason} (DON-406)`)
       const hiddenDrawn = await drawnGpxSegments(app.page)
       await openWorkspacePanel(app.page, 'tools')
       await delay(1500)
@@ -380,6 +384,7 @@ export default [
     manualSteps: [
       'Inspect the basemap screenshots for rendered tiles; verify layer toggles and the reconstructed replay on the map.',
       'Map scale [DON-339]: on online Discovery Topo, map flat (not tilted or rotated), compare the distance marked on the scale bar with a known 1 km grid interval near the map centre. Record NOT TESTED if Discovery Topo or its grid is unavailable.',
+      'Search Areas one at a time [DON-406]: draw three search areas, then in Layers untick Search Areas (none drawn), tick one area (only that area drawn, Search Areas shows a dash), and tick Search Areas again (all three drawn). Then untick Search Areas and draw a fourth area: once saved it is drawn on its own, and Search Areas shows a dash.',
     ],
     async run(ctx) {
       const mock = await startMockTraccar()

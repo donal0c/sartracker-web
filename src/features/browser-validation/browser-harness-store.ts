@@ -58,7 +58,9 @@ import type {
   StartMissionCleanupInput,
   ResumeMissionCleanupInput,
   MissionReplayFilterPage,
+  NewDrawingShown,
 } from '../../infrastructure/mission-store/tauri-mission-store'
+import { showNewDrawingLayerInBrowser } from './browser-harness-layer-catalog-store'
 import type {
   AcknowledgeIngestEvidenceLossInput,
   IngestEvidenceHealth,
@@ -393,6 +395,7 @@ export type BrowserHarnessStore = {
   readonly deleteMarker: (markerId: string) => Promise<boolean>
   readonly listDrawings: (missionId: string) => Promise<readonly Drawing[]>
   readonly upsertDrawing: (input: UpsertDrawingInput) => Promise<Drawing>
+  readonly createDrawingShown: (input: UpsertDrawingInput) => Promise<NewDrawingShown>
   readonly deleteDrawing: (drawingId: string) => Promise<boolean>
   readonly listHelicopters: (missionId: string) => Promise<readonly Helicopter[]>
   readonly upsertHelicopter: (input: UpsertHelicopterInput) => Promise<Helicopter>
@@ -2310,6 +2313,21 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
       }
       save()
       return drawing
+    },
+    // The browser stand-in for the desktop store's single transaction [DON-406]:
+    // everything is checked before the first write, and both writes are synchronous.
+    createDrawingShown: async (input) => {
+      const mission = ensureMissionMutable(input.mission_id, state.missions)
+      if (mission.status !== 'active' && mission.status !== 'paused') {
+        throw new Error(`Mission ${input.mission_id} is not the mission that is running, so the new drawing was not saved.`)
+      }
+      if (input.id != null && state.drawings.some((drawing) => drawing.id === input.id)) {
+        throw new Error(`Drawing ${input.id} already exists; only a new drawing can be saved this way.`)
+      }
+      const drawing = await getBrowserHarnessStore().upsertDrawing(input)
+      const siblings = state.drawings.filter((candidate) => candidate.mission_id === drawing.mission_id
+        && candidate.type === drawing.type && candidate.retired_at == null && candidate.id !== drawing.id)
+      return { drawing, catalogEntries: showNewDrawingLayerInBrowser(drawing, siblings) }
     },
     deleteDrawing: async (drawingId) => {
       const normalizedDrawingId = normalizeBrowserSearchText(
