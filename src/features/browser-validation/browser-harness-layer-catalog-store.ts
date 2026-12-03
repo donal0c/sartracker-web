@@ -1,5 +1,9 @@
+import type { Drawing } from '../../infrastructure/mission-store/tauri-mission-store'
+import { applyLayerCatalogPatches } from '../layers/layer-catalog-patch'
+import { planNewDrawingLayerRows } from '../layers/new-drawing-layer-rows'
 import type {
   LayerCatalogMetadataEntry,
+  PatchLayerCatalogMetadataInput,
   UpsertLayerCatalogMetadataInput,
 } from '../layers/layer-catalog-types'
 
@@ -14,6 +18,7 @@ export type BrowserHarnessLayerCatalogStore = {
     input: UpsertLayerCatalogMetadataInput,
   ) => Promise<LayerCatalogMetadataEntry>
   readonly clearMetadata: (missionId: string) => Promise<void>
+  readonly patchMetadata: (input: PatchLayerCatalogMetadataInput) => Promise<readonly LayerCatalogMetadataEntry[]>
 }
 
 /**
@@ -52,6 +57,13 @@ export function getBrowserHarnessLayerCatalogStore(): BrowserHarnessLayerCatalog
       writeState({ ...current, [input.missionId]: nextEntries })
       return nextEntry
     },
+    patchMetadata: async (input) => {
+      ensureMissionMutable(input.missionId)
+      const current = readState()
+      const { entries, changed } = applyLayerCatalogPatches(current[input.missionId] ?? [], input, new Date().toISOString())
+      writeState({ ...current, [input.missionId]: entries })
+      return changed
+    },
     clearMetadata: async (missionId) => {
       ensureMissionMutable(missionId)
       const current = readState()
@@ -64,6 +76,24 @@ export function getBrowserHarnessLayerCatalogStore(): BrowserHarnessLayerCatalog
       writeState(next)
     },
   }
+}
+
+/**
+ * Shows the layer of a drawing the browser store has just saved, by the same
+ * rule as the desktop store's transaction [DON-406]. Returns the rows changed.
+ */
+export function showNewDrawingLayerInBrowser(
+  drawing: Pick<Drawing, 'id' | 'mission_id' | 'type' | 'display_order'>,
+  siblings: readonly Pick<Drawing, 'id' | 'type' | 'display_order'>[],
+): readonly LayerCatalogMetadataEntry[] {
+  const current = readState()
+  const patches = planNewDrawingLayerRows(current[drawing.mission_id] ?? [], drawing, siblings)
+  if (patches.length === 0) return []
+  const { entries, changed } = applyLayerCatalogPatches(
+    current[drawing.mission_id] ?? [], { missionId: drawing.mission_id, patches }, new Date().toISOString(),
+  )
+  writeState({ ...current, [drawing.mission_id]: entries })
+  return changed
 }
 
 function readState(): BrowserLayerCatalogState {

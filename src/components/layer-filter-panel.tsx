@@ -18,9 +18,11 @@ import {
   toLayerTreeTestId,
 } from '../features/layers/layer-panel-model'
 import { useLayerTreeUiStore } from '../features/layers/layer-tree-ui-store'
-import { setLayerSubtreeVisibility } from '../features/layers/layer-subtree-visibility'
+import { queueLayerSubtreeVisibility } from '../features/layers/layer-subtree-visibility'
+import { selectVisibilitySaveError, useLayerVisibilitySaveStore } from '../features/layers/layer-visibility-save-store'
 import { useDrawingStore } from '../features/drawings/drawing-store'
 import { useMeasurementStore } from '../features/measurements/measurement-store'
+import { useMissionStore } from '../features/mission/mission-store'
 import { useTrackingStore } from '../features/tracking/tracking-store'
 import { COVERAGE_GROUP_NODE_ID, isCoverageNodeId, TRACKING_GROUP_NODE_ID } from '../features/layers/layer-catalog-ids'
 
@@ -46,6 +48,27 @@ export function LayerFilterPanel({ onCollapseWorkspace, collapseDisabledReason =
   const setShowHidden = useLayerTreeUiStore((state) => state.setShowHidden)
   const trackingSnapshot = useTrackingStore((state) => state.snapshot)
   const measurements = useMeasurementStore((state) => state.measurements)
+  const openMissionId = useMissionStore((state) => state.currentMission?.id ?? null)
+  const visibilityError = useLayerVisibilitySaveStore(selectVisibilitySaveError(openMissionId))
+  const visibilitySaving = useLayerVisibilitySaveStore((state) => state.pending > 0)
+
+  /**
+   * Shows or hides a tree node the same way People does: one saved change at a
+   * time, and switching an item on also switches on the hidden layer above it,
+   * so after all areas off one area can be shown on its own [DON-406]. The
+   * ticks are held still until the save commits; a failure is reported by the
+   * shared save store, which this panel shows.
+   */
+  const setNodeVisible = (nodeId: string, visible: boolean) => {
+    queueLayerSubtreeVisibility({
+      readMissionId: () => useMissionStore.getState().currentMission?.id ?? null,
+      readRoot: () => useLayerCatalogStore.getState().root,
+      controller: catalogController,
+      nodeId,
+      visible,
+      revealAncestors: true,
+    }).catch(() => undefined)
+  }
 
   const filteredRoot = useMemo(() => {
     const searched = filterCatalogTree(root, searchQuery)
@@ -149,8 +172,25 @@ export function LayerFilterPanel({ onCollapseWorkspace, collapseDisabledReason =
             </button>
           </div>}
 
+          {visibilityError === null ? null : (
+            <p className="sar-inline-alert p-2 text-[13px] text-amber-100" data-testid="layer-visibility-error" role="alert">
+              {visibilityError}
+            </p>
+          )}
+
+          {/* A failed read of the layer list stays on screen with a way to try again [DON-406]. */}
           {catalogError ? (
-            <EmptyState message={catalogError} testId="layer-tree-error" />
+            <div className="sar-inline-alert p-2 text-[13px] text-amber-100" data-testid="layer-tree-error" role="alert">
+              <p>{catalogError}</p>
+              <button
+                className="sar-button mt-2 px-2 py-1 text-[11px] font-semibold"
+                data-testid="layer-tree-retry-btn"
+                onClick={() => void catalogController?.forceRefresh()}
+                type="button"
+              >
+                Retry
+              </button>
+            </div>
           ) : null}
 
           <div className={simplified ? 'flex min-h-[6rem] flex-1 flex-col' : 'sar-module flex min-h-[12rem] flex-1 flex-col'}>
@@ -183,6 +223,8 @@ export function LayerFilterPanel({ onCollapseWorkspace, collapseDisabledReason =
                       key={node.id}
                       measurementCount={measurements.length}
                       onSelect={catalogController?.selectNode ?? (() => undefined)}
+                      onSetVisible={setNodeVisible}
+                      saving={visibilitySaving}
                       simplified={simplified}
                       root={root}
                       selectedNodeId={selectedNodeId}
@@ -222,6 +264,9 @@ function TreeNodeRow(props: {
   readonly depth: number
   readonly toggleNodeExpanded: (nodeId: string) => void
   readonly onSelect: (nodeId: string | null) => void
+  readonly onSetVisible: (nodeId: string, visible: boolean) => void
+  /** A show/hide save is under way; ticks are held still until it commits. */
+  readonly saving: boolean
   readonly trackingBreadcrumbCount: number
   readonly measurementCount: number
   readonly simplified?: boolean
@@ -236,7 +281,7 @@ function TreeNodeRow(props: {
     },
   )
   const rowSelected = props.selectedNodeId === props.node.id
-  const visibilityCheckbox = getLayerVisibilityCheckboxState(findCatalogNode(props.root, props.node.id) ?? props.node)
+  const visibilityCheckbox = getLayerVisibilityCheckboxState(findCatalogNode(props.root, props.node.id) ?? props.node, props.root)
 
   return (
     <div data-testid={`layer-branch-${toLayerTreeTestId(props.node.id)}`}>
@@ -267,14 +312,8 @@ function TreeNodeRow(props: {
             ref={(input) => { if (input !== null) input.indeterminate = visibilityCheckbox.mixed }}
             className="h-5 w-5 flex-shrink-0 rounded border-stone-600 bg-stone-950 text-amber-500 focus:ring-amber-500/30"
             data-testid={`layer-visibility-${toLayerTreeTestId(props.node.id)}`}
-            onChange={(event) =>
-              void setLayerSubtreeVisibility({
-                root: props.root,
-                controller: props.controller,
-                nodeId: props.node.id,
-                visible: event.target.checked,
-              })
-            }
+            disabled={props.saving}
+            onChange={(event) => props.onSetVisible(props.node.id, event.target.checked)}
             type="checkbox"
           />
         ) : null}
@@ -307,6 +346,8 @@ function TreeNodeRow(props: {
               measurementCount={props.measurementCount}
               node={child}
               onSelect={props.onSelect}
+              onSetVisible={props.onSetVisible}
+              saving={props.saving}
               root={props.root}
               selectedNodeId={props.selectedNodeId}
               toggleNodeExpanded={props.toggleNodeExpanded}

@@ -7,7 +7,7 @@
  */
 
 import { delay, launchApp } from './app.mjs'
-import { connectProvider, finishMission, placeMarker, startMission, switchBasemap } from './operator.mjs'
+import { connectProvider, finishMission, placeMarker, setSavedTick, startMission, switchBasemap } from './operator.mjs'
 import { openWorkspacePanel } from '../../workspace-panels.mjs'
 
 /** Layers a team commonly leaves hidden between missions. */
@@ -35,14 +35,16 @@ export async function seedLivedInProfile(ctx, profile, { providerUrl } = {}) {
   // breadcrumb layer as the old Layers tick (DON-341).
   const hidden = []
   await openWorkspacePanel(app.page, 'people')
-  await t('ws-all-trails').uncheck()
+  const trailsHidden = await setSavedTick(t('ws-all-trails'), false)
+  if (!trailsHidden.ok) throw new Error(`Seeding the lived-in profile, hiding all trails in People: ${trailsHidden.reason}.`)
   hidden.push('layer-tracking-breadcrumbs')
   await openWorkspacePanel(app.page, 'layers')
   for (const node of HIDDEN_LAYER_NODES) {
     if (node === 'layer-tracking-breadcrumbs') continue
     const toggle = t(`layer-visibility-${node}`)
     if (await toggle.count() === 0) continue
-    await toggle.uncheck()
+    const layerHidden = await setSavedTick(toggle, false)
+    if (!layerHidden.ok) throw new Error(`Seeding the lived-in profile, hiding ${node} in Layers: ${layerHidden.reason}.`)
     hidden.push(node)
   }
   if (hidden.length === 0) throw new Error('No layer could be hidden in the earlier mission while seeding the lived-in profile.')

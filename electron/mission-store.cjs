@@ -2911,6 +2911,7 @@ function createElectronMissionStore(options) {
       ),
     ),
     upsertDrawing: async (input) => upsertDrawingEvidence(db, evidenceVersionStore, input),
+    createDrawingShown: async (input) => createDrawingShown(db, evidenceVersionStore, input),
     getDrawing: async (drawingId) => getById(db, 'drawings', drawingId, 'Drawing'),
     listDrawings: async (missionId) => readLiveMissionReviewFacet(
       missionId,
@@ -3037,6 +3038,7 @@ function createElectronMissionStore(options) {
     ),
     upsertLayerCatalogMetadata: async (input) => upsertLayerCatalogMetadata(db, input),
     clearLayerCatalogMetadata: async (missionId) => clearLayerCatalogMetadata(db, missionId),
+    patchLayerCatalogMetadata: async (input) => patchLayerCatalogMetadata(db, input),
     getMission: async (missionId) => getMission(db, missionId),
     getCommittedArchiveCorrection: async (input) => readCommittedArchiveCorrection(input),
     listMissions: async () => all(db, 'SELECT * FROM missions ORDER BY start_time DESC')
@@ -10080,6 +10082,36 @@ function upsertDrawingEvidence(db, versionStore, input) {
   return transaction()
 }
 
+/**
+ * Saves a new drawing and shows its layer in one SQLite transaction [DON-406].
+ *
+ * The drawing, the layer rows that make it visible and every audit event are
+ * committed together or not at all, so a new drawing is never saved into a
+ * hidden layer and a failure leaves nothing behind. Every row is keyed by the
+ * drawing's own mission, and that mission must be the one running (active or
+ * paused): a save made in one mission cannot change another, and a save that
+ * arrives after its mission was finished is refused, even if that mission was
+ * later unlocked for correction. Refuses a drawing that already exists; edits use the plain upsert and
+ * never change what is shown. Returns the drawing and the layer rows changed.
+ */
+function createDrawingShown(db, versionStore, input) {
+  const transaction = db.transaction(() => {
+    const id = typeof input?.id === 'string' ? input.id.trim() : ''
+    if (id !== '' && db.prepare('SELECT 1 FROM drawings WHERE id = ?').get(id) !== undefined) {
+      throw new Error(`Drawing ${id} already exists; only a new drawing can be saved this way.`)
+    }
+    // New drawings come only from the map of the running mission. A mission
+    // unlocked for correction takes corrections to its record, not new drawings.
+    const missionId = typeof input?.mission_id === 'string' ? input.mission_id.trim() : ''
+    if (missionId !== '' && getActiveMission(db)?.id !== missionId) {
+      throw new Error(`Mission ${missionId} is not the mission that is running, so the new drawing was not saved.`)
+    }
+    const drawing = upsertDrawingEvidence(db, versionStore, input)
+    return { drawing, catalogEntries: showNewDrawingLayer(db, drawing) }
+  })
+  return transaction.immediate()
+}
+
 function retireDrawingEvidence(db, versionStore, drawingId) {
   const normalizedDrawingId = normalizeBoundedRequiredText(
     drawingId,
@@ -12551,6 +12583,245 @@ function upsertLayerCatalogMetadata(db, input) {
       WHERE mission_id = ? AND node_id = ?`)
     .get(input.missionId, input.nodeId)
   return fromLayerCatalogRow(row)
+}
+
+const LAYER_CATALOG_NODE_KINDS = new Set(['group', 'layer', 'feature_item'])
+const MAX_LAYER_CATALOG_PATCHES = 5_000
+const MAX_LAYER_CATALOG_ALIAS_LENGTH = 500
+const LAYER_CATALOG_ROOT_NODE_ID = 'root:mission-catalog'
+const LAYER_CATALOG_GROUP_IDS = new Set(['group:tracking', 'group:helicopters', 'group:map-tools', 'group:gpx-tracks'])
+const MARKER_LAYER_BY_TYPE = {
+  ipp_lkp: 'layer:markers:ipp-lkp', clue: 'layer:markers:clues', hazard: 'layer:markers:hazards', casualty: 'layer:markers:casualties',
+}
+const DRAWING_LAYER_BY_TYPE = {
+  line: 'layer:drawings:line', search_area: 'layer:drawings:search-area', range_ring: 'layer:drawings:range-ring',
+  bearing_line: 'layer:drawings:bearing-line', search_sector: 'layer:drawings:search-sector', text_label: 'layer:drawings:text-label',
+}
+const HELICOPTER_LAYER_BY_SLOT = {
+  slot_1: 'layer:helicopters:slot-1', slot_2: 'layer:helicopters:slot-2', slot_3: 'layer:helicopters:slot-3', slot_4: 'layer:helicopters:slot-4',
+}
+const LAYER_CATALOG_STATIC_LAYER_PARENTS = new Map([
+  ['layer:tracking:devices', 'group:tracking'],
+  ['layer:tracking:breadcrumbs', 'group:tracking'],
+  ['layer:map-tools:measurements', 'group:map-tools'],
+  ...Object.values(MARKER_LAYER_BY_TYPE).map((id) => [id, 'group:map-tools']),
+  ...Object.values(DRAWING_LAYER_BY_TYPE).map((id) => [id, 'group:map-tools']),
+  ...Object.values(HELICOPTER_LAYER_BY_SLOT).map((id) => [id, 'group:helicopters']),
+])
+const MAP_TOOLS_GROUP_ID = 'group:map-tools'
+/** Each Map Tools layer with the order the catalog lists it in; used when a row is first written. */
+const MAP_TOOLS_LAYER_ORDER = new Map([
+  ['layer:markers:ipp-lkp', 10], ['layer:markers:clues', 20], ['layer:markers:hazards', 30], ['layer:markers:casualties', 40],
+  ['layer:drawings:line', 50], ['layer:drawings:search-area', 60], ['layer:drawings:range-ring', 70],
+  ['layer:drawings:bearing-line', 80], ['layer:drawings:search-sector', 90], ['layer:drawings:text-label', 100],
+  ['layer:map-tools:measurements', 110],
+])
+const LAYER_CATALOG_CHANGE_FIELDS = new Set(['missionId', 'patches'])
+const LAYER_CATALOG_PATCH_FIELDS = new Set(['nodeId', 'parentNodeId', 'nodeKind', 'defaults', 'isVisible', 'alias', 'displayOrder'])
+const LAYER_CATALOG_DEFAULT_FIELDS = new Set(['isVisible', 'alias', 'displayOrder'])
+
+function assertOnlyFields(value, allowed, label) {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new Error(`${label} must be an object.`)
+  for (const key of Object.keys(value)) {
+    if (!allowed.has(key)) throw new Error(`${label} has an unknown field: ${key}.`)
+  }
+}
+
+function assertLayerCatalogAlias(value, label) {
+  if (value === null) return
+  if (typeof value !== 'string') throw new Error(`${label} has an invalid alias: it must be text or empty.`)
+  if (value.length > MAX_LAYER_CATALOG_ALIAS_LENGTH) throw new Error(`${label} has an alias longer than ${MAX_LAYER_CATALOG_ALIAS_LENGTH} characters.`)
+}
+
+/**
+ * Where a node belongs in the layer catalog: its kind and allowed parents. A
+ * mission item must exist in this mission and sit under the layer for its
+ * type. Anything else is not a node the catalog can hold [DON-406].
+ */
+function expectedLayerCatalogPlace(db, missionId, nodeId) {
+  if (LAYER_CATALOG_GROUP_IDS.has(nodeId)) return { nodeKind: 'group', parents: [null, LAYER_CATALOG_ROOT_NODE_ID] }
+  const staticParent = LAYER_CATALOG_STATIC_LAYER_PARENTS.get(nodeId)
+  if (staticParent !== undefined) return { nodeKind: 'layer', parents: [staticParent] }
+  const [scope, kind, ...rest] = nodeId.split(':')
+  const id = rest.join(':')
+  const entity = (table, label, column = 'id') => {
+    const row = db.prepare(`SELECT * FROM ${table} WHERE ${column} = ? AND mission_id = ?`).get(id, missionId)
+    if (row === undefined) throw new Error(`Layer catalog node ${nodeId} refers to no ${label} ${id} in this mission.`)
+    return row
+  }
+  if (id !== '' && scope === 'layer' && kind === 'gpx') {
+    entity('gpx_track_imports', 'GPX track')
+    return { nodeKind: 'layer', parents: ['group:gpx-tracks'] }
+  }
+  if (id !== '' && scope === 'feature') {
+    switch (kind) {
+      case 'device': return { nodeKind: 'feature_item', parents: ['layer:tracking:devices'] }
+      case 'tracking-breadcrumb': return { nodeKind: 'feature_item', parents: ['layer:tracking:breadcrumbs'] }
+      case 'measurement': return { nodeKind: 'feature_item', parents: ['layer:map-tools:measurements'] }
+      case 'marker': return { nodeKind: 'feature_item', parents: [MARKER_LAYER_BY_TYPE[entity('markers', 'marker').type]] }
+      case 'drawing': return { nodeKind: 'feature_item', parents: [DRAWING_LAYER_BY_TYPE[entity('drawings', 'drawing').type]] }
+      case 'helicopter': return { nodeKind: 'feature_item', parents: [HELICOPTER_LAYER_BY_SLOT[entity('helicopters', 'helicopter').slot_key]] }
+      case 'gpx':
+        entity('gpx_track_imports', 'GPX track')
+        return { nodeKind: 'feature_item', parents: [`layer:gpx:${id}`] }
+      default: break
+    }
+  }
+  throw new Error(`${nodeId} is not a layer catalog node that can be saved.`)
+}
+
+/**
+ * Makes a newly saved drawing visible: switches on its layer and the Map Tools
+ * group if either is saved off, and saves hidden whatever was hidden only by
+ * them (the layer's other drawings; under the group, the other layers), so
+ * showing the new drawing never brings anything else back. Runs inside the
+ * caller's transaction and writes one audit event per row. Changes nothing
+ * when the layer is already shown. Returns the rows written.
+ */
+function showNewDrawingLayer(db, drawing) {
+  const missionId = drawing.mission_id
+  const layerId = DRAWING_LAYER_BY_TYPE[drawing.type]
+  if (layerId === undefined) throw new Error(`Drawing type ${drawing.type} has no layer to show it in.`)
+  const select = db.prepare(`SELECT mission_id, node_id, parent_node_id, node_kind, alias, is_favorite,
+      is_visible, display_order, metadata_json, updated_at
+      FROM layer_catalog_entries
+      WHERE mission_id = ? AND node_id = ?`)
+  const isSavedHidden = (nodeId) => select.get(missionId, nodeId)?.is_visible === 0
+  const groupHidden = isSavedHidden(MAP_TOOLS_GROUP_ID)
+  const layerHidden = isSavedHidden(layerId)
+  const ownNodeId = `feature:drawing:${drawing.id}`
+  const changes = []
+  if (groupHidden || layerHidden) {
+    const siblings = db.prepare(`SELECT id, display_order FROM drawings
+      WHERE mission_id = ? AND type = ? AND retired_at IS NULL AND id <> ?`).all(missionId, drawing.type, drawing.id)
+    for (const sibling of siblings) {
+      changes.push({ nodeId: `feature:drawing:${sibling.id}`, parentNodeId: layerId, nodeKind: 'feature_item', isVisible: false, displayOrder: sibling.display_order })
+    }
+  }
+  if (groupHidden) {
+    for (const [otherLayerId, order] of MAP_TOOLS_LAYER_ORDER) {
+      if (otherLayerId !== layerId) changes.push({ nodeId: otherLayerId, parentNodeId: MAP_TOOLS_GROUP_ID, nodeKind: 'layer', isVisible: false, displayOrder: order })
+    }
+    changes.push({ nodeId: MAP_TOOLS_GROUP_ID, parentNodeId: LAYER_CATALOG_ROOT_NODE_ID, nodeKind: 'group', isVisible: true, displayOrder: 30 })
+  }
+  if (layerHidden) changes.push({ nodeId: layerId, parentNodeId: MAP_TOOLS_GROUP_ID, nodeKind: 'layer', isVisible: true, displayOrder: MAP_TOOLS_LAYER_ORDER.get(layerId) })
+  changes.push({ nodeId: ownNodeId, parentNodeId: layerId, nodeKind: 'feature_item', isVisible: true, displayOrder: drawing.display_order })
+
+  const timestamp = now()
+  const write = db.prepare(`INSERT INTO layer_catalog_entries (
+      mission_id, node_id, parent_node_id, node_kind, alias, is_favorite, is_visible,
+      display_order, metadata_json, updated_at
+    )
+    VALUES (?, ?, ?, ?, NULL, 0, ?, ?, NULL, ?)
+    ON CONFLICT(mission_id, node_id) DO UPDATE SET
+      is_visible = excluded.is_visible,
+      updated_at = excluded.updated_at`)
+  const written = []
+  for (const change of changes) {
+    // A row that already says so is left alone; one with no row yet is shown by default.
+    const stored = select.get(missionId, change.nodeId)
+    if (stored === undefined ? change.isVisible : Boolean(stored.is_visible) === change.isVisible) continue
+    write.run(missionId, change.nodeId, change.parentNodeId, change.nodeKind, Number(change.isVisible), change.displayOrder, timestamp)
+    insertEvent(db, missionId, 'layer_catalog_metadata_updated', timestamp, {
+      node_id: change.nodeId,
+      parent_node_id: stored?.parent_node_id ?? change.parentNodeId,
+      node_kind: change.nodeKind,
+      is_visible: change.isVisible,
+      reason: 'new_drawing_shown',
+      drawing_id: drawing.id,
+    })
+    written.push(fromLayerCatalogRow(select.get(missionId, change.nodeId)))
+  }
+  return written
+}
+
+/**
+ * Applies several layer catalog changes as one SQLite transaction [DON-406].
+ *
+ * Input is checked strictly before anything is written: only known fields,
+ * values of the right type (nothing is converted), and every row must be a
+ * node the catalog can hold, in its proper place. A row for a drawing, marker,
+ * helicopter or GPX track must refer to one in this mission. A change never
+ * moves a row to another parent or kind.
+ *
+ * Each patch changes only the fields it names (visibility, alias, order) on
+ * the row as stored, so an alias save never overwrites a visibility change.
+ * A row that does not exist yet starts from the patch's defaults (the value
+ * the catalog showed). Every row gets its audit event in the same transaction;
+ * if any row fails, nothing is saved and nothing is recorded. Returns the
+ * committed rows in patch order.
+ */
+function patchLayerCatalogMetadata(db, input) {
+  assertOnlyFields(input, LAYER_CATALOG_CHANGE_FIELDS, 'Layer catalog change')
+  const missionId = input.missionId
+  if (typeof missionId !== 'string' || missionId === '') throw new Error('Layer catalog change needs a mission id.')
+  const patches = input.patches
+  if (!Array.isArray(patches) || patches.length === 0) throw new Error('Layer catalog change has no rows to save.')
+  if (patches.length > MAX_LAYER_CATALOG_PATCHES) throw new Error(`Layer catalog change has too many rows (${patches.length}).`)
+  ensureWritableMission(db, missionId)
+  const timestamp = now()
+  const select = db.prepare(`SELECT mission_id, node_id, parent_node_id, node_kind, alias, is_favorite,
+      is_visible, display_order, metadata_json, updated_at
+      FROM layer_catalog_entries
+      WHERE mission_id = ? AND node_id = ?`)
+  const write = db.prepare(`INSERT INTO layer_catalog_entries (
+      mission_id, node_id, parent_node_id, node_kind, alias, is_favorite, is_visible,
+      display_order, metadata_json, updated_at
+    )
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(mission_id, node_id) DO UPDATE SET
+      alias = excluded.alias,
+      is_visible = excluded.is_visible,
+      display_order = excluded.display_order,
+      updated_at = excluded.updated_at`)
+  const transaction = db.transaction(() => patches.map((patch, index) => {
+    const label = `Layer catalog row ${index + 1}`
+    assertOnlyFields(patch, LAYER_CATALOG_PATCH_FIELDS, label)
+    if (typeof patch.nodeId !== 'string' || patch.nodeId === '') throw new Error(`${label} has no node id.`)
+    const rowLabel = `${label} (${patch.nodeId})`
+    if (!LAYER_CATALOG_NODE_KINDS.has(patch.nodeKind)) throw new Error(`${rowLabel} has an unknown node kind: ${String(patch.nodeKind)}.`)
+    if (patch.parentNodeId !== null && typeof patch.parentNodeId !== 'string') throw new Error(`${rowLabel} has an invalid parent.`)
+    if (patch.isVisible !== undefined && typeof patch.isVisible !== 'boolean') throw new Error(`${rowLabel} has an invalid visibility: it must be true or false.`)
+    if (patch.alias !== undefined) assertLayerCatalogAlias(patch.alias, rowLabel)
+    if (patch.displayOrder !== undefined && !Number.isInteger(patch.displayOrder)) throw new Error(`${rowLabel} has an invalid order: it must be a whole number.`)
+    if (patch.isVisible === undefined && patch.alias === undefined && patch.displayOrder === undefined) {
+      throw new Error(`${rowLabel} has nothing to change.`)
+    }
+    assertOnlyFields(patch.defaults, LAYER_CATALOG_DEFAULT_FIELDS, `${rowLabel} defaults`)
+    const defaults = patch.defaults
+
+    const place = expectedLayerCatalogPlace(db, missionId, patch.nodeId)
+    if (patch.nodeKind !== place.nodeKind) throw new Error(`${rowLabel} is a ${place.nodeKind}; a change cannot make it a ${patch.nodeKind}.`)
+    if (!place.parents.includes(patch.parentNodeId)) {
+      throw new Error(`${rowLabel} belongs under ${place.parents.filter((parent) => parent !== null).join(' or ')}, not ${String(patch.parentNodeId)}.`)
+    }
+
+    const stored = select.get(missionId, patch.nodeId)
+    // Only what is written is checked: the defaults are written only when the
+    // row is new. A stored value the change keeps (an older alias over the
+    // limit) never blocks showing, hiding or clearing it [DON-406].
+    if (stored === undefined) {
+      if (typeof defaults.isVisible !== 'boolean') throw new Error(`${rowLabel} has an invalid default visibility: it must be true or false.`)
+      assertLayerCatalogAlias(defaults.alias, `${rowLabel} defaults`)
+      if (!Number.isInteger(defaults.displayOrder)) throw new Error(`${rowLabel} has an invalid default order: it must be a whole number.`)
+    }
+    const isVisible = patch.isVisible ?? (stored === undefined ? defaults.isVisible : Boolean(stored.is_visible))
+    const alias = patch.alias !== undefined ? patch.alias : (stored === undefined ? defaults.alias : stored.alias)
+    const displayOrder = patch.displayOrder ?? (stored === undefined ? defaults.displayOrder : stored.display_order)
+    write.run(
+      missionId, patch.nodeId, patch.parentNodeId, patch.nodeKind, alias,
+      stored === undefined ? 0 : stored.is_favorite, Number(isVisible), displayOrder,
+      stored === undefined ? null : stored.metadata_json, timestamp,
+    )
+    insertEvent(db, missionId, 'layer_catalog_metadata_updated', timestamp, {
+      node_id: patch.nodeId,
+      parent_node_id: patch.parentNodeId,
+      node_kind: patch.nodeKind,
+      is_visible: isVisible,
+    })
+    return fromLayerCatalogRow(select.get(missionId, patch.nodeId))
+  }))
+  return transaction()
 }
 
 function clearLayerCatalogMetadata(db, missionId) {

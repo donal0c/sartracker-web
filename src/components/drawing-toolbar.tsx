@@ -4,10 +4,6 @@ import { MarkerAtGridPanel } from './marker-at-grid-panel'
 import { MeasurementPanel } from './measurement-panel'
 import { useDrawingStore } from '../features/drawings/drawing-store'
 import { LPB_CATEGORIES } from '../features/drawings/lpb-data'
-import { getDrawingLayerNodeId, MEASUREMENTS_LAYER_NODE_ID } from '../features/layers/layer-catalog-ids'
-import { useLayerCatalogStore } from '../features/layers/layer-catalog-store'
-import { useLayerVisibilityStore } from '../features/layers/layer-visibility-store'
-import { revealMapToolLayerForOperation } from '../features/layers/layer-visibility-service'
 import { toggleMapMenu, useMapMenuStore } from '../features/map/map-menu-store'
 import { useMeasurementStore } from '../features/measurements/measurement-store'
 import { useMissionStore } from '../features/mission/mission-store'
@@ -36,8 +32,6 @@ export function DrawingToolbar() {
   const dialog = useDrawingStore((state) => state.dialog)
   const measurementController = useMeasurementStore((state) => state.controller)
   const measurementMode = useMeasurementStore((state) => state.mode)
-  const layerCatalogRoot = useLayerCatalogStore((state) => state.root)
-  const layerCatalogController = useLayerCatalogStore((state) => state.controller)
   const missionId = useMissionStore((state) => state.currentMission?.id ?? null)
   const missionPhase = useMissionStore((state) => state.phase)
 
@@ -99,7 +93,7 @@ export function DrawingToolbar() {
           {expanded ? '^' : 'v'}
         </span>
       </button>
-      {/* Drawing errors show in the map alerts, which nothing covers or clips, however far Map Tools has shrunk (DON-381). */}
+      {/* Drawing errors, and drawing changes that could not be saved, show in the map alerts, which nothing covers or clips, however far Map Tools has shrunk (DON-381, DON-406). */}
       {activeDefinition !== undefined && 'hint' in activeDefinition && !disabled ? (
         <p className="mt-2 w-72 max-w-full border-t border-stone-700 px-2 py-2 text-xs text-amber-100" data-testid="drawing-tool-hint" role="status">
           {activeDefinition.hint}
@@ -138,12 +132,8 @@ export function DrawingToolbar() {
                         return
                       }
 
-                      revealMapToolLayerForOperation(
-                        layerCatalogRoot,
-                        layerCatalogController,
-                        getDrawingLayerNodeId(option.value),
-                        useLayerVisibilityStore.getState(),
-                      )
+                      // Arming changes nothing that is shown. The sketch draws on its
+                      // own overlay, and saving the drawing shows its layer [DON-406].
                       controller.setActiveTool(option.value)
                     }}
                     type="button"
@@ -172,12 +162,6 @@ export function DrawingToolbar() {
                   }
 
                   controller.cancelActiveTool()
-                  revealMapToolLayerForOperation(
-                    layerCatalogRoot,
-                    layerCatalogController,
-                    MEASUREMENTS_LAYER_NODE_ID,
-                    useLayerVisibilityStore.getState(),
-                  )
                   measurementController.armMeasurement()
                 }}
                 type="button"

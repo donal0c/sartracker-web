@@ -63,6 +63,26 @@ export type UpsertLayerCatalogMetadataInput = {
   readonly metadataJson?: string | null
 }
 
+/**
+ * One row of an atomic layer catalog change [DON-406]. Only the fields given
+ * change; the rest keep their stored value. `defaults` fill a row that does not
+ * exist yet, from what the catalog showed.
+ */
+export type LayerCatalogMetadataPatch = {
+  readonly nodeId: string
+  readonly parentNodeId: string | null
+  readonly nodeKind: Exclude<LayerCatalogNodeKind, 'root'>
+  readonly defaults: { readonly isVisible: boolean; readonly alias: string | null; readonly displayOrder: number }
+  readonly isVisible?: boolean
+  readonly alias?: string | null
+  readonly displayOrder?: number
+}
+
+export type PatchLayerCatalogMetadataInput = {
+  readonly missionId: string
+  readonly patches: readonly LayerCatalogMetadataPatch[]
+}
+
 type LayerCatalogBaseNode = {
   readonly id: string
   readonly kind: LayerCatalogNodeKind

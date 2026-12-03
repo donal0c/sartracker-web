@@ -20,7 +20,7 @@ import { markerBehindFindings, readMarkerFixes, requireRoadSpeedFixes } from '..
 import { ROAD_DEVICE, startMockTraccar } from '../lib/mock-traccar.mjs'
 import {
   addParticipantAfterStart, bodyText, closeWorkspace, connectProvider, missionPhase, openMissionSection, outageWarning,
-  resumeIfPrompted, startMission, startMissionWithLookback, togglePause, trackingStatus as readTrackingStatus,
+  resumeIfPrompted, setSavedTick, startMission, startMissionWithLookback, togglePause, trackingStatus as readTrackingStatus,
 } from '../lib/operator.mjs'
 import { historyLoaded, historySettled, historyStillLoading, noEarlierHistoryAsked } from '../lib/history-status.mjs'
 import { expectProduct, NotTested } from '../lib/results.mjs'
@@ -277,11 +277,17 @@ export function midMissionControls(page) {
   const everyoneTicks = (ids) => ({
     async press() {
       await openWorkspacePanel(page, 'people')
-      for (const id of ids) await t(id).uncheck()
+      for (const id of ids) {
+        const result = await setSavedTick(t(id), false)
+        if (!result.ok) throw new Error(`The People tick ${id}: ${result.reason}.`)
+      }
     },
     async undo() {
       await openWorkspacePanel(page, 'people')
-      for (const id of ids) await t(id).check()
+      for (const id of ids) {
+        const result = await setSavedTick(t(id), true)
+        if (!result.ok) throw new Error(`The People tick ${id}: ${result.reason}.`)
+      }
     },
   })
   return [

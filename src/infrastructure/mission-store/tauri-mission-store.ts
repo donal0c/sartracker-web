@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
+import type { LayerCatalogMetadataEntry } from '../../features/layers/layer-catalog-types'
 import type { LegacyRosterAttestationInput } from '../../../shared/legacy-roster-attestation.mjs'
 import type {
   AcknowledgeIngestEvidenceLossInput,
@@ -1067,6 +1068,12 @@ export type UpsertDrawingInput = {
   readonly metadata_json?: string | null
 }
 
+/** A newly saved drawing with the layer rows the same transaction changed to show it. */
+export type NewDrawingShown = {
+  readonly drawing: Drawing
+  readonly catalogEntries: readonly LayerCatalogMetadataEntry[]
+}
+
 export type MissionStore = {
   readonly info: () => Promise<MissionStoreInfo>
   readonly syncBackup: (trigger?: string) => Promise<string>
@@ -1306,6 +1313,11 @@ export type MissionStore = {
   readonly listMarkers: (missionId: string) => Promise<readonly Marker[]>
   readonly deleteMarker: (markerId: string) => Promise<boolean>
   readonly upsertDrawing: (input: UpsertDrawingInput) => Promise<Drawing>
+  /**
+   * Saves a new drawing and shows its layer as one all-or-nothing store
+   * transaction; resolves with the drawing and the layer rows changed [DON-406].
+   */
+  readonly createDrawingShown: (input: UpsertDrawingInput) => Promise<NewDrawingShown>
   readonly getDrawing: (drawingId: string) => Promise<Drawing>
   readonly listDrawings: (missionId: string) => Promise<readonly Drawing[]>
   readonly deleteDrawing: (drawingId: string) => Promise<boolean>
@@ -1468,6 +1480,10 @@ export function createTauriMissionStore(): MissionStore {
     listMarkers: (missionId) => invoke<readonly Marker[]>('list_markers', { missionId }),
     deleteMarker: (markerId) => invoke<boolean>('delete_marker', { markerId }),
     upsertDrawing: (input) => invoke<Drawing>('upsert_drawing', { input }),
+    // The legacy Tauri backend has no such transaction, so it refuses loudly [DON-406].
+    createDrawingShown: async () => {
+      throw new Error('Saving a new drawing is not supported in the legacy Tauri build; use the desktop (Electron) app.')
+    },
     getDrawing: (drawingId) => invoke<Drawing>('get_drawing', { drawingId }),
     listDrawings: (missionId) => invoke<readonly Drawing[]>('list_drawings', { missionId }),
     deleteDrawing: (drawingId) => invoke<boolean>('delete_drawing', { drawingId }),

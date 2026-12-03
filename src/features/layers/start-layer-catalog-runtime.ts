@@ -13,16 +13,21 @@ import { createEmptyLayerCatalogTree } from './layer-catalog-types'
 import type {
   LayerCatalogMetadataEntry,
   LayerCatalogNodeKind,
+  LayerCatalogMetadataPatch,
   LayerCatalogRootNode,
-  UpsertLayerCatalogMetadataInput,
+  PatchLayerCatalogMetadataInput,
 } from './layer-catalog-types'
 
 type LayerCatalogStoreBoundary = {
   readonly listMetadata: (missionId: string) => Promise<readonly LayerCatalogMetadataEntry[]>
-  readonly upsertMetadata: (
-    input: UpsertLayerCatalogMetadataInput,
-  ) => Promise<LayerCatalogMetadataEntry>
+  /** One all-or-nothing change; resolves with the rows as committed [DON-406]. */
+  readonly patchMetadata: (
+    input: PatchLayerCatalogMetadataInput,
+  ) => Promise<readonly LayerCatalogMetadataEntry[]>
 }
+
+/** One node's wanted visibility within a single saved change. */
+export type LayerVisibilityChange = { readonly nodeId: string; readonly visible: boolean }
 
 export type LayerCatalogRuntimeState = {
   readonly missionId: string | null
@@ -52,10 +57,28 @@ type RefreshCatalogInput = {
 export type LayerCatalogController = {
   readonly refreshCatalog: (input: RefreshCatalogInput) => Promise<void>
   readonly forceRefresh: () => Promise<void>
+  /**
+   * Resolves once no catalog refresh is running: null when the catalog holds
+   * the saved rows as last read, otherwise why it does not (the read failed,
+   * or it is still loading). A reveal is planned only after null, so it never
+   * works from a tree that misses something already saved [DON-406].
+   */
+  readonly whenRead: () => Promise<string | null>
+  /**
+   * Takes layer rows another store transaction committed for this mission
+   * (saving a new drawing shows its layer), so the catalog and map follow at
+   * once. Rows for a mission that is no longer open are ignored [DON-406].
+   */
+  readonly applyCommittedEntries: (missionId: string, entries: readonly LayerCatalogMetadataEntry[]) => void
   readonly selectNode: (nodeId: string | null) => void
   readonly renameNode: (nodeId: string, alias: string | null) => Promise<void>
   readonly setNodeVisibility: (nodeId: string, visible: boolean) => Promise<void>
   readonly setNodeVisibilities: (nodeIds: readonly string[], visible: boolean) => Promise<void>
+  /**
+   * Saves every change as one all-or-nothing write. The catalog (and so the
+   * map) changes only after it is committed, and only to what was committed.
+   */
+  readonly setVisibilities: (changes: readonly LayerVisibilityChange[]) => Promise<void>
   readonly reorderNode: (
     parentNodeId: string,
     orderedNodeIds: readonly string[],
@@ -85,11 +108,18 @@ export async function startLayerCatalogRuntime(
   // Bumped whenever the catalog moves to another mission; writes started before
   // a bump must not merge into or rebuild the new mission's catalog [DON-341].
   let missionGeneration = 0
+  const refreshesInFlight = new Set<Promise<void>>()
+  /** Remembers a refresh while it runs, so a show or hide can wait for the latest catalog. */
+  const track = (refresh: Promise<void>): Promise<void> => {
+    refreshesInFlight.add(refresh)
+    void refresh.then(() => refreshesInFlight.delete(refresh), () => refreshesInFlight.delete(refresh))
+    return refresh
+  }
 
   publishRuntime()
 
   return {
-    refreshCatalog: async (input) => {
+    refreshCatalog: (input) => track((async () => {
       if (missionId !== input.missionId) {
         missionGeneration += 1
         latestRefreshRequestId += 1
@@ -97,6 +127,7 @@ export async function startLayerCatalogRuntime(
         root = createEmptyLayerCatalogTree().root
         nodeIndex = buildNodeIndex(root)
         selectedNodeId = null
+        error = null
         lastPublishedInputSignature = null
       }
       missionId = input.missionId
@@ -107,7 +138,6 @@ export async function startLayerCatalogRuntime(
       lastGpxImports = input.gpxImports
       lastMeasurements = input.measurements
       lastCoverage = input.coverage
-      error = null
 
       if (missionId === null) {
         metadataEntries = []
@@ -115,6 +145,7 @@ export async function startLayerCatalogRuntime(
         nodeIndex = buildNodeIndex(root)
         selectedNodeId = null
         loading = false
+        error = null
         lastPublishedInputSignature = null
         publishRuntime()
         return
@@ -125,151 +156,147 @@ export async function startLayerCatalogRuntime(
         return
       }
 
-      const requestId = ++latestRefreshRequestId
-      const invalidationVersionAtStart = refreshInvalidationVersion
-      loading = true
-      publishRuntime()
-      try {
-        const nextMetadataEntries = await dependencies.layerCatalogStore.listMetadata(missionId)
-        if (
-          requestId !== latestRefreshRequestId ||
-          invalidationVersionAtStart !== refreshInvalidationVersion
-        ) {
-          return
-        }
-        metadataEntries = nextMetadataEntries
-        lastPublishedInputSignature = inputSignature
-        rebuild()
-      } catch (runtimeError) {
-        if (requestId !== latestRefreshRequestId || invalidationVersionAtStart !== refreshInvalidationVersion) return
-        loading = false
-        error = toErrorMessage(runtimeError)
-        publishRuntime()
-        throw runtimeError
-      }
-    },
-    forceRefresh: async () => {
+      await readSavedRows(missionId, () => inputSignature)
+    })()),
+    forceRefresh: () => track((async () => {
       if (missionId === null) {
         return
       }
-
-      loading = true
-      error = null
-      publishRuntime()
-      const requestId = ++latestRefreshRequestId
-      const invalidationVersionAtStart = refreshInvalidationVersion
-      try {
-        const nextMetadataEntries = await dependencies.layerCatalogStore.listMetadata(missionId)
-        if (
-          requestId !== latestRefreshRequestId ||
-          invalidationVersionAtStart !== refreshInvalidationVersion
-        ) {
-          return
-        }
-        metadataEntries = nextMetadataEntries
-        lastPublishedInputSignature = buildRefreshInputSignature({
-          missionId,
-          devices: lastDevices,
-          markers: lastMarkers,
-          drawings: lastDrawings,
-          helicopters: lastHelicopters,
-          gpxImports: lastGpxImports,
-          measurements: lastMeasurements,
-          ...(lastCoverage === undefined ? {} : { coverage: lastCoverage }),
-        })
-        rebuild()
-      } catch (runtimeError) {
-        if (requestId !== latestRefreshRequestId || invalidationVersionAtStart !== refreshInvalidationVersion) return
-        loading = false
-        error = toErrorMessage(runtimeError)
-        publishRuntime()
+      await readSavedRows(missionId, () => buildRefreshInputSignature({
+        missionId,
+        devices: lastDevices,
+        markers: lastMarkers,
+        drawings: lastDrawings,
+        helicopters: lastHelicopters,
+        gpxImports: lastGpxImports,
+        measurements: lastMeasurements,
+        ...(lastCoverage === undefined ? {} : { coverage: lastCoverage }),
+      })).catch(() => undefined)
+    })()),
+    whenRead: async () => {
+      // A refresh can start another; after a few rounds say so rather than wait forever.
+      for (let round = 0; round < 5 && refreshesInFlight.size > 0; round += 1) {
+        await Promise.allSettled([...refreshesInFlight])
       }
+      if (refreshesInFlight.size > 0) return 'the layer list is still loading'
+      return error === null ? null : `the layer list could not be read: ${error}`
+    },
+    applyCommittedEntries: (committedMissionId, entries) => {
+      if (committedMissionId !== missionId || entries.length === 0) return
+      mergeCommitted(entries)
     },
     selectNode: (nodeId) => {
       selectedNodeId = nodeId
       publishRuntime()
     },
     renameNode: async (nodeId, alias) => {
-      await persistNodePatch(nodeId, { alias })
+      // Only the alias changes; the stored visibility is kept, whatever this catalog shows [DON-406].
+      await persistPatches([{ nodeId, change: { alias } }])
     },
     setNodeVisibility: async (nodeId, visible) => {
-      await persistNodePatch(nodeId, { isVisible: visible })
+      await persistPatches([{ nodeId, change: { isVisible: visible } }])
     },
     setNodeVisibilities: async (nodeIds, visible) => {
-      await persistNodePatches(nodeIds, { isVisible: visible })
+      await persistPatches(nodeIds.map((nodeId) => ({ nodeId, change: { isVisible: visible } })))
+    },
+    setVisibilities: async (changes) => {
+      await persistPatches(changes.map(({ nodeId, visible }) => ({ nodeId, change: { isVisible: visible } })))
     },
     reorderNode: async (parentNodeId, orderedNodeIds) => {
-      refreshInvalidationVersion += 1
-      const generationAtStart = missionGeneration
       const parent = requireNode(parentNodeId)
-      const currentOrder = getChildNodeIds(parent)
-      const nextOrder = mergeChildOrder(currentOrder, orderedNodeIds)
-
-      for (const [index, nodeId] of nextOrder.entries()) {
-        if (generationAtStart !== missionGeneration) throw new LayerCatalogMissionChangedError()
-        const node = requireNode(nodeId)
-        const entry = findEntry(nodeId)
-        await dependencies.layerCatalogStore.upsertMetadata({
-          missionId: assertMissionId(),
-          nodeId,
-          parentNodeId: node.parentId,
-          nodeKind: assertMutableNodeKind(node.kind),
-          alias: entry?.alias ?? node.alias ?? null,
-          isFavorite: entry?.isFavorite ?? node.isFavorite,
-          isVisible: entry?.isVisible ?? node.isVisible,
-          displayOrder: index,
-          metadataJson: entry?.metadataJson ?? null,
-        })
-      }
-      if (generationAtStart !== missionGeneration) throw new LayerCatalogMissionChangedError()
-      const reordered = await dependencies.layerCatalogStore.listMetadata(assertMissionId())
-      if (generationAtStart !== missionGeneration) throw new LayerCatalogMissionChangedError()
-      metadataEntries = reordered
-      rebuild()
+      const nextOrder = mergeChildOrder(getChildNodeIds(parent), orderedNodeIds)
+      await persistPatches(nextOrder.map((nodeId, index) => ({ nodeId, change: { displayOrder: index } })))
     },
   }
 
-  async function persistNodePatch(
-    nodeId: string,
-    patch: Partial<Pick<LayerCatalogMetadataEntry, 'alias' | 'isFavorite' | 'isVisible'>>,
+  /**
+   * Saves the changes as one all-or-nothing store write, then rebuilds the
+   * catalog from the rows the store committed. Nothing is published before the
+   * write commits, so a failed write leaves the catalog and map as saved, and
+   * a write that ends after the mission changed never touches the new one.
+   */
+  async function persistPatches(
+    changes: readonly {
+      readonly nodeId: string
+      readonly change: Pick<LayerCatalogMetadataPatch, 'isVisible' | 'alias' | 'displayOrder'>
+    }[],
   ): Promise<void> {
-    await persistNodePatches([nodeId], patch)
-  }
-
-  async function persistNodePatches(
-    nodeIds: readonly string[],
-    patch: Partial<Pick<LayerCatalogMetadataEntry, 'alias' | 'isFavorite' | 'isVisible'>>,
-  ): Promise<void> {
+    if (changes.length === 0) return
     refreshInvalidationVersion += 1
     const missionId = assertMissionId()
     const generationAtStart = missionGeneration
-    const nextEntries = await Promise.all(
-      nodeIds.map((nodeId) => {
-        const node = requireNode(nodeId)
-        const entry = findEntry(nodeId)
-        return dependencies.layerCatalogStore.upsertMetadata({
-          missionId,
-          nodeId,
-          parentNodeId: node.parentId,
-          nodeKind: assertMutableNodeKind(node.kind),
-          alias: patch.alias ?? entry?.alias ?? node.alias ?? null,
-          isFavorite: patch.isFavorite ?? entry?.isFavorite ?? node.isFavorite,
-          isVisible: patch.isVisible ?? entry?.isVisible ?? node.isVisible,
-          displayOrder: entry?.displayOrder ?? node.displayOrder,
-          metadataJson: entry?.metadataJson ?? null,
-        })
-      }),
-    )
+    const patches = changes.map(({ nodeId, change }): LayerCatalogMetadataPatch => {
+      const node = requireNode(nodeId)
+      return {
+        nodeId,
+        parentNodeId: node.parentId,
+        nodeKind: assertMutableNodeKind(node.kind),
+        defaults: { isVisible: node.isVisible, alias: node.alias ?? null, displayOrder: node.displayOrder },
+        ...change,
+      }
+    })
+    const committed = await dependencies.layerCatalogStore.patchMetadata({ missionId, patches })
     if (generationAtStart !== missionGeneration) throw new LayerCatalogMissionChangedError()
-    metadataEntries = nextEntries.reduce(
+    mergeCommitted(committed)
+  }
+
+  /**
+   * Reads the saved rows and rebuilds the catalog from them. A read that a
+   * save overtook (the save was sent after the read) may miss that save, so
+   * its answer, good or bad, is not used and is not counted as a read: the
+   * rows are read once more. If that read is overtaken too it stops and
+   * reports that Layers could not be refreshed, which the operator can
+   * retry; it never keeps reading unseen. Only a newer read, or a change of
+   * mission, replaces this one. Resolves once the rows are applied; a failed
+   * read is reported in the catalog and rejects [DON-406].
+   */
+  async function readSavedRows(readMissionId: string, signature: () => string): Promise<void> {
+    const requestId = ++latestRefreshRequestId
+    loading = true
+    publishRuntime()
+    for (let attempt = 1; ; attempt += 1) {
+      const invalidationVersionAtStart = refreshInvalidationVersion
+      let nextMetadataEntries: readonly LayerCatalogMetadataEntry[] = []
+      let failure: { readonly error: unknown } | null = null
+      try {
+        nextMetadataEntries = await dependencies.layerCatalogStore.listMetadata(readMissionId)
+      } catch (runtimeError) {
+        failure = { error: runtimeError }
+      }
+      if (requestId !== latestRefreshRequestId) return
+      if (invalidationVersionAtStart !== refreshInvalidationVersion) {
+        if (attempt === 1) continue
+        failure = { error: new Error(LAYERS_NOT_REFRESHED) }
+      }
+      if (failure !== null) {
+        loading = false
+        error = toErrorMessage(failure.error)
+        publishRuntime()
+        throw failure.error
+      }
+      metadataEntries = nextMetadataEntries
+      lastPublishedInputSignature = signature()
+      error = null
+      rebuild()
+      return
+    }
+  }
+
+  /**
+   * Puts committed rows into the catalog and republishes. The store handles
+   * calls in the order they were sent and answers in that order, so rows that
+   * arrive here are never older than the ones already held.
+   */
+  function mergeCommitted(committed: readonly LayerCatalogMetadataEntry[]): void {
+    metadataEntries = committed.reduce(
       (currentEntries, nextEntry) => upsertMetadataEntry(currentEntries, nextEntry),
       metadataEntries,
     )
     rebuild()
   }
 
-  function rebuild(): void {
-    root = buildLayerCatalogTree({
+  function buildRoot(): LayerCatalogRootNode {
+    return buildLayerCatalogTree({
       missionId,
       devices: lastDevices,
       markers: lastMarkers,
@@ -280,9 +307,13 @@ export async function startLayerCatalogRuntime(
       metadataEntries,
       ...(lastCoverage === undefined ? {} : { coverage: lastCoverage }),
     })
+  }
+
+  /** Rebuilds the tree from what is held. A failed read stays reported until a read succeeds. */
+  function rebuild(): void {
+    root = buildRoot()
     nodeIndex = buildNodeIndex(root)
     loading = false
-    error = null
     if (selectedNodeId !== null && !nodeIndex.has(selectedNodeId)) {
       selectedNodeId = null
     }
@@ -308,10 +339,6 @@ export async function startLayerCatalogRuntime(
     return missionId
   }
 
-  function findEntry(nodeId: string): LayerCatalogMetadataEntry | undefined {
-    return metadataEntries.find((entry) => entry.nodeId === nodeId)
-  }
-
   function requireNode(nodeId: string): LayerCatalogNode {
     const node = nodeIndex.get(nodeId)
     if (node === undefined) {
@@ -321,6 +348,9 @@ export async function startLayerCatalogRuntime(
     return node
   }
 }
+
+/** Shown when two reads in a row were each overtaken by a save. It says nothing about those saves: each reports its own result. */
+const LAYERS_NOT_REFRESHED = 'Layers could not be refreshed because changes were being made at the same time. Press Retry.'
 
 function buildRefreshInputSignature(input: RefreshCatalogInput): string {
   if (input.missionId === null) {

@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import { LayerCatalogMissionChangedError, startLayerCatalogRuntime } from '../../src/features/layers/start-layer-catalog-runtime'
-import type { LayerCatalogMetadataEntry } from '../../src/features/layers/layer-catalog-types'
+import { applyLayerCatalogPatches } from '../../src/features/layers/layer-catalog-patch'
+import type { LayerCatalogMetadataEntry, PatchLayerCatalogMetadataInput } from '../../src/features/layers/layer-catalog-types'
 import type {
   Device,
   Helicopter,
@@ -13,7 +14,7 @@ describe('startLayerCatalogRuntime', () => {
     const applyRuntime = vi.fn()
     let rejectRead: (error: Error) => void = () => { throw new Error('Read not started') }
     const listMetadata = vi.fn().mockResolvedValue([])
-    const runtime = await startLayerCatalogRuntime({ layerCatalogStore: { listMetadata, upsertMetadata: vi.fn() }, applyRuntime })
+    const runtime = await startLayerCatalogRuntime({ layerCatalogStore: { listMetadata, patchMetadata: vi.fn() }, applyRuntime })
     const input = { devices: [], markers: [], drawings: [], helicopters: [], gpxImports: [], measurements: [] }
     await runtime.refreshCatalog({ ...input, missionId: 'mission-1' })
     listMetadata.mockImplementationOnce(() => new Promise((_, reject) => { rejectRead = reject }))
@@ -29,10 +30,10 @@ describe('startLayerCatalogRuntime', () => {
   it('a visibility write held for one mission never lands in the next mission [DON-341]', async () => {
     const applyRuntime = vi.fn()
     let finishWrite: () => void = () => { throw new Error('Write not started') }
-    const upsertMetadata = vi.fn().mockImplementation((write) => new Promise((resolve) => {
-      finishWrite = () => resolve({ ...write, alias: null, isFavorite: false, displayOrder: 0, metadataJson: null, updatedAt: '2026-04-10T10:00:00.000Z' })
+    const patchMetadata = vi.fn().mockImplementation((write: PatchLayerCatalogMetadataInput) => new Promise((resolve) => {
+      finishWrite = () => resolve(applyLayerCatalogPatches([], write, '2026-04-10T10:00:00.000Z').changed)
     }))
-    const runtime = await startLayerCatalogRuntime({ layerCatalogStore: { listMetadata: vi.fn().mockResolvedValue([]), upsertMetadata }, applyRuntime })
+    const runtime = await startLayerCatalogRuntime({ layerCatalogStore: { listMetadata: vi.fn().mockResolvedValue([]), patchMetadata }, applyRuntime })
     // Both missions hold the same item, so the old write's node id exists in the new one too.
     const input = { devices: [], markers: [createMarker()], drawings: [], helicopters: [], gpxImports: [], measurements: [] }
     await runtime.refreshCatalog({ ...input, missionId: 'mission-1' })
@@ -43,16 +44,39 @@ describe('startLayerCatalogRuntime', () => {
     finishWrite()
 
     expect(await outcome).toBeInstanceOf(LayerCatalogMissionChangedError)
-    expect(upsertMetadata).toHaveBeenCalledWith(expect.objectContaining({ missionId: 'mission-1' }))
+    expect(patchMetadata).toHaveBeenCalledWith(expect.objectContaining({ missionId: 'mission-1' }))
     expect(applyRuntime.mock.calls).toHaveLength(published)
     expect(applyRuntime.mock.lastCall?.[0]).toMatchObject({ missionId: 'mission-2', metadataEntries: [] })
+  })
+  it('a visibility write that fails after the mission changed never rebuilds or publishes the next mission [DON-406]', async () => {
+    const applyRuntime = vi.fn()
+    let failWrite: () => void = () => { throw new Error('Write not started') }
+    const patchMetadata = vi.fn().mockImplementation(() => new Promise((_resolve, reject) => {
+      failWrite = () => reject(new Error('disk unavailable'))
+    }))
+    let finishRead: (entries: readonly LayerCatalogMetadataEntry[]) => void = () => { throw new Error('Read not started') }
+    const listMetadata = vi.fn().mockResolvedValueOnce([]).mockImplementationOnce(() =>
+      new Promise<readonly LayerCatalogMetadataEntry[]>((resolve) => { finishRead = resolve }))
+    const runtime = await startLayerCatalogRuntime({ layerCatalogStore: { listMetadata, patchMetadata }, applyRuntime })
+    const input = { devices: [], markers: [createMarker()], drawings: [], helicopters: [], gpxImports: [], measurements: [] }
+    await runtime.refreshCatalog({ ...input, missionId: 'mission-1' })
+    const write = runtime.setVisibilities([{ nodeId: 'feature:marker:marker-1', visible: false }]).then(() => 'saved', (error: unknown) => error)
+    const opening = runtime.refreshCatalog({ ...input, missionId: 'mission-2' })
+    const published = applyRuntime.mock.calls.length
+    // Mission 1's write fails while mission 2's saved rows are still loading.
+    failWrite()
+    expect(await write).toBeInstanceOf(Error)
+    expect(applyRuntime.mock.calls).toHaveLength(published)
+    finishRead([])
+    await opening
+    expect(applyRuntime.mock.lastCall?.[0]).toMatchObject({ missionId: 'mission-2', loading: false })
   })
   it('does not publish the old mission tree under a new mission while metadata loads', async () => {
     const applyRuntime = vi.fn()
     let finishRead: (entries: readonly LayerCatalogMetadataEntry[]) => void = () => { throw new Error('Read not started') }
     const listMetadata = vi.fn().mockResolvedValueOnce([]).mockImplementationOnce(() =>
       new Promise<readonly LayerCatalogMetadataEntry[]>((resolve) => { finishRead = resolve }))
-    const runtime = await startLayerCatalogRuntime({ layerCatalogStore: { listMetadata, upsertMetadata: vi.fn() }, applyRuntime })
+    const runtime = await startLayerCatalogRuntime({ layerCatalogStore: { listMetadata, patchMetadata: vi.fn() }, applyRuntime })
     const input = { devices: [], markers: [createMarker()], drawings: [], helicopters: [], gpxImports: [], measurements: [] }
     await runtime.refreshCatalog({ ...input, missionId: 'mission-1' })
     const pending = runtime.refreshCatalog({ ...input, missionId: 'mission-2' })
@@ -62,23 +86,9 @@ describe('startLayerCatalogRuntime', () => {
     expect(applyRuntime.mock.lastCall?.[0]).toMatchObject({ missionId: 'mission-2', loading: false })
   })
   it('persists feature-item aliases with the correct parent layer id', async () => {
-    const upsertMetadata = vi.fn().mockImplementation(async (input) => ({
-      missionId: input.missionId,
-      nodeId: input.nodeId,
-      parentNodeId: input.parentNodeId,
-      nodeKind: input.nodeKind,
-      alias: input.alias ?? null,
-      isFavorite: input.isFavorite ?? false,
-      isVisible: input.isVisible ?? true,
-      displayOrder: input.displayOrder ?? 0,
-      metadataJson: input.metadataJson ?? null,
-      updatedAt: '2026-04-10T10:00:00.000Z',
-    }))
+    const store = memoryStore()
     const runtime = await startLayerCatalogRuntime({
-      layerCatalogStore: {
-        listMetadata: vi.fn().mockResolvedValue([]),
-        upsertMetadata,
-      },
+      layerCatalogStore: store,
       applyRuntime: vi.fn(),
     })
 
@@ -92,35 +102,26 @@ describe('startLayerCatalogRuntime', () => {
     })
     await runtime.renameNode('feature:marker:marker-1', 'Primary clue')
 
-    expect(upsertMetadata).toHaveBeenCalledWith(
+    // Only the alias is sent; the stored visibility is left as it is [DON-406].
+    expect(store.patchMetadata.mock.lastCall?.[0].patches).toEqual([
       expect.objectContaining({
         nodeId: 'feature:marker:marker-1',
         parentNodeId: 'layer:markers:clues',
         nodeKind: 'feature_item',
         alias: 'Primary clue',
       }),
-    )
+    ])
+    expect(store.patchMetadata.mock.lastCall?.[0].patches[0]).not.toHaveProperty('isVisible')
   })
 
   it('persists explicit child order for a parent node', async () => {
     let entries: readonly LayerCatalogMetadataEntry[] = []
     const layerCatalogStore = {
       listMetadata: vi.fn().mockImplementation(async () => entries),
-      upsertMetadata: vi.fn().mockImplementation(async (input) => {
-        const nextEntry: LayerCatalogMetadataEntry = {
-          missionId: input.missionId,
-          nodeId: input.nodeId,
-          parentNodeId: input.parentNodeId,
-          nodeKind: input.nodeKind,
-          alias: input.alias ?? null,
-          isFavorite: input.isFavorite ?? false,
-          isVisible: input.isVisible ?? true,
-          displayOrder: input.displayOrder ?? 0,
-          metadataJson: input.metadataJson ?? null,
-          updatedAt: '2026-04-10T10:00:00.000Z',
-        }
-        entries = upsertEntry(entries, nextEntry)
-        return nextEntry
+      patchMetadata: vi.fn().mockImplementation(async (input: PatchLayerCatalogMetadataInput) => {
+        const result = applyLayerCatalogPatches(entries, input, '2026-04-10T10:00:00.000Z')
+        entries = result.entries
+        return result.changed
       }),
     }
 
@@ -142,20 +143,12 @@ describe('startLayerCatalogRuntime', () => {
       'feature:device:alpha',
     ])
 
-    expect(layerCatalogStore.upsertMetadata).toHaveBeenNthCalledWith(
-      1,
-      expect.objectContaining({
-        nodeId: 'feature:device:bravo',
-        displayOrder: 0,
-      }),
-    )
-    expect(layerCatalogStore.upsertMetadata).toHaveBeenNthCalledWith(
-      2,
-      expect.objectContaining({
-        nodeId: 'feature:device:alpha',
-        displayOrder: 1,
-      }),
-    )
+    // One atomic save carrying the whole new order.
+    expect(layerCatalogStore.patchMetadata).toHaveBeenCalledTimes(1)
+    expect(layerCatalogStore.patchMetadata.mock.calls[0]?.[0].patches).toEqual([
+      expect.objectContaining({ nodeId: 'feature:device:bravo', displayOrder: 0 }),
+      expect.objectContaining({ nodeId: 'feature:device:alpha', displayOrder: 1 }),
+    ])
   })
 
   it('re-sorts the published tree so a reordered feature item visibly moves up', async () => {
@@ -163,21 +156,10 @@ describe('startLayerCatalogRuntime', () => {
     const applyRuntime = vi.fn()
     const layerCatalogStore = {
       listMetadata: vi.fn().mockImplementation(async () => entries),
-      upsertMetadata: vi.fn().mockImplementation(async (input) => {
-        const nextEntry: LayerCatalogMetadataEntry = {
-          missionId: input.missionId,
-          nodeId: input.nodeId,
-          parentNodeId: input.parentNodeId,
-          nodeKind: input.nodeKind,
-          alias: input.alias ?? null,
-          isFavorite: input.isFavorite ?? false,
-          isVisible: input.isVisible ?? true,
-          displayOrder: input.displayOrder ?? 0,
-          metadataJson: input.metadataJson ?? null,
-          updatedAt: '2026-04-10T10:00:00.000Z',
-        }
-        entries = upsertEntry(entries, nextEntry)
-        return nextEntry
+      patchMetadata: vi.fn().mockImplementation(async (input: PatchLayerCatalogMetadataInput) => {
+        const result = applyLayerCatalogPatches(entries, input, '2026-04-10T10:00:00.000Z')
+        entries = result.entries
+        return result.changed
       }),
     }
 
@@ -214,7 +196,7 @@ describe('startLayerCatalogRuntime', () => {
     const applyRuntime = vi.fn()
     const layerCatalogStore = {
       listMetadata: vi.fn().mockResolvedValue([]),
-      upsertMetadata: vi.fn(),
+      patchMetadata: vi.fn(),
     }
 
     const runtime = await startLayerCatalogRuntime({ layerCatalogStore, applyRuntime })
@@ -253,7 +235,7 @@ describe('startLayerCatalogRuntime', () => {
   it('reloads metadata when the tracking layer structure changes [DON-211]', async () => {
     const layerCatalogStore = {
       listMetadata: vi.fn().mockResolvedValue([]),
-      upsertMetadata: vi.fn(),
+      patchMetadata: vi.fn(),
     }
     const runtime = await startLayerCatalogRuntime({
       layerCatalogStore,
@@ -286,23 +268,9 @@ describe('startLayerCatalogRuntime', () => {
   })
 
   it('persists helicopter feature-item aliases with the canonical helicopter layer parent', async () => {
-    const upsertMetadata = vi.fn().mockImplementation(async (input) => ({
-      missionId: input.missionId,
-      nodeId: input.nodeId,
-      parentNodeId: input.parentNodeId,
-      nodeKind: input.nodeKind,
-      alias: input.alias ?? null,
-      isFavorite: input.isFavorite ?? false,
-      isVisible: input.isVisible ?? true,
-      displayOrder: input.displayOrder ?? 0,
-      metadataJson: input.metadataJson ?? null,
-      updatedAt: '2026-04-10T10:00:00.000Z',
-    }))
+    const store = memoryStore()
     const runtime = await startLayerCatalogRuntime({
-      layerCatalogStore: {
-        listMetadata: vi.fn().mockResolvedValue([]),
-        upsertMetadata,
-      },
+      layerCatalogStore: store,
       applyRuntime: vi.fn(),
     })
 
@@ -316,14 +284,16 @@ describe('startLayerCatalogRuntime', () => {
     })
     await runtime.renameNode('feature:helicopter:heli-1', 'Primary air asset')
 
-    expect(upsertMetadata).toHaveBeenCalledWith(
+    // Only the alias is sent; the stored visibility is left as it is [DON-406].
+    expect(store.patchMetadata.mock.lastCall?.[0].patches).toEqual([
       expect.objectContaining({
         nodeId: 'feature:helicopter:heli-1',
         parentNodeId: 'layer:helicopters:slot-2',
         nodeKind: 'feature_item',
         alias: 'Primary air asset',
       }),
-    )
+    ])
+    expect(store.patchMetadata.mock.lastCall?.[0].patches[0]).not.toHaveProperty('isVisible')
   })
 
   it('ignores stale refresh results that resolve after a visibility mutation', async () => {
@@ -345,21 +315,10 @@ describe('startLayerCatalogRuntime', () => {
 
           return []
         }),
-        upsertMetadata: vi.fn().mockImplementation(async (input) => {
-          const nextEntry: LayerCatalogMetadataEntry = {
-            missionId: input.missionId,
-            nodeId: input.nodeId,
-            parentNodeId: input.parentNodeId,
-            nodeKind: input.nodeKind,
-            alias: input.alias ?? null,
-            isFavorite: input.isFavorite ?? false,
-            isVisible: input.isVisible ?? true,
-            displayOrder: input.displayOrder ?? 0,
-            metadataJson: input.metadataJson ?? null,
-            updatedAt: '2026-04-10T10:00:00.000Z',
-          }
-          entries = upsertEntry(entries, nextEntry)
-          return nextEntry
+        patchMetadata: vi.fn().mockImplementation(async (input: PatchLayerCatalogMetadataInput) => {
+          const result = applyLayerCatalogPatches(entries, input, '2026-04-10T10:00:00.000Z')
+          entries = result.entries
+          return result.changed
         }),
       },
       applyRuntime,
@@ -403,18 +362,6 @@ function featureOrder(applyRuntime: ReturnType<typeof vi.fn>): readonly string[]
     (layer: { readonly id: string }) => layer.id === 'layer:tracking:devices',
   )
   return (devicesLayer?.children ?? []).map((item: { readonly id: string }) => item.id)
-}
-
-function upsertEntry(
-  entries: readonly LayerCatalogMetadataEntry[],
-  nextEntry: LayerCatalogMetadataEntry,
-): readonly LayerCatalogMetadataEntry[] {
-  const existingIndex = entries.findIndex((entry) => entry.nodeId === nextEntry.nodeId)
-  if (existingIndex === -1) {
-    return [...entries, nextEntry]
-  }
-
-  return entries.map((entry, index) => (index === existingIndex ? nextEntry : entry))
 }
 
 function deferredPromise<T>() {
@@ -484,5 +431,18 @@ function createHelicopter(): Helicopter {
     last_update: '2026-04-11T10:00:00.000Z',
     created_at: '2026-04-11T09:55:00.000Z',
     updated_at: '2026-04-11T10:00:00.000Z',
+  }
+}
+
+/** An in-memory store that applies each change all or nothing, as the desktop store does. */
+function memoryStore() {
+  let entries: readonly LayerCatalogMetadataEntry[] = []
+  return {
+    listMetadata: vi.fn(async () => entries),
+    patchMetadata: vi.fn(async (input: PatchLayerCatalogMetadataInput) => {
+      const result = applyLayerCatalogPatches(entries, input, '2026-04-10T10:00:00.000Z')
+      entries = result.entries
+      return result.changed
+    }),
   }
 }

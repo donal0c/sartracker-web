@@ -2,21 +2,23 @@
 // Pin the integration contract that a just-clicked visibility toggle is not
 // silently overwritten by an in-flight stale catalog refresh. This wires the
 // real layer-catalog runtime, the layer-catalog store (which hydrates the
-// flat visibility store), and the layer-filter-panel adapter helper together
+// flat visibility store), and the shared show/hide path together
 // so a regression in any single component shows up here.
 //
 // Without this guard, a fix in the catalog controller could be subtly broken
 // by a change in the catalog store's hydration timing, or a future panel
 // rewrite could push to the visibility store before the controller persists,
-// re-introducing the original lost-toggle bug.
+// re-introducing the original lost-toggle bug. Since DON-406 the map changes
+// only from committed rows, never before the save.
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { applyLayerCatalogController, applyLayerCatalogRuntime, useLayerCatalogStore } from '../../src/features/layers/layer-catalog-store'
 import { startLayerCatalogRuntime } from '../../src/features/layers/start-layer-catalog-runtime'
 import { useLayerVisibilityStore } from '../../src/features/layers/layer-visibility-store'
-import { applyVisibilityForNodeIds, collectSubtreeNodeIds } from '../../src/features/layers/layer-visibility-service'
-import type { LayerCatalogMetadataEntry } from '../../src/features/layers/layer-catalog-types'
+import { applyLayerCatalogPatches } from '../../src/features/layers/layer-catalog-patch'
+import { setLayerSubtreeVisibility } from '../../src/features/layers/layer-subtree-visibility'
+import type { LayerCatalogMetadataEntry, PatchLayerCatalogMetadataInput } from '../../src/features/layers/layer-catalog-types'
 import type { Device, Drawing } from '../../src/infrastructure/mission-store/tauri-mission-store'
 
 function deferredPromise<T>() {
@@ -28,18 +30,6 @@ function deferredPromise<T>() {
   })
 
   return { promise, resolve, reject }
-}
-
-function upsertEntry(
-  entries: readonly LayerCatalogMetadataEntry[],
-  nextEntry: LayerCatalogMetadataEntry,
-): readonly LayerCatalogMetadataEntry[] {
-  const existingIndex = entries.findIndex((entry) => entry.nodeId === nextEntry.nodeId)
-  if (existingIndex === -1) {
-    return [...entries, nextEntry]
-  }
-
-  return entries.map((entry, index) => (index === existingIndex ? nextEntry : entry))
 }
 
 function createDevice(deviceId: string, name: string): Device {
@@ -80,27 +70,6 @@ function createDrawing(id: string, name: string): Drawing {
   }
 }
 
-function createMetadataEntry(
-  nodeId: string,
-  parentNodeId: string,
-  nodeKind: LayerCatalogMetadataEntry['nodeKind'],
-  isVisible: boolean,
-  displayOrder: number,
-): LayerCatalogMetadataEntry {
-  return {
-    missionId: 'mission-1',
-    nodeId,
-    parentNodeId,
-    nodeKind,
-    alias: null,
-    isFavorite: false,
-    isVisible,
-    displayOrder,
-    metadataJson: null,
-    updatedAt: '2026-04-10T10:00:00.000Z',
-  }
-}
-
 describe('layer catalog stale-refresh integration with visibility store', () => {
   afterEach(() => {
     useLayerVisibilityStore.setState(useLayerVisibilityStore.getInitialState())
@@ -127,21 +96,10 @@ describe('layer catalog stale-refresh integration with visibility store', () => 
         }
         return entries
       }),
-      upsertMetadata: vi.fn().mockImplementation(async (input) => {
-        const nextEntry: LayerCatalogMetadataEntry = {
-          missionId: input.missionId,
-          nodeId: input.nodeId,
-          parentNodeId: input.parentNodeId,
-          nodeKind: input.nodeKind,
-          alias: input.alias ?? null,
-          isFavorite: input.isFavorite ?? false,
-          isVisible: input.isVisible ?? true,
-          displayOrder: input.displayOrder ?? 0,
-          metadataJson: input.metadataJson ?? null,
-          updatedAt: '2026-04-10T10:00:00.000Z',
-        }
-        entries = upsertEntry(entries, nextEntry)
-        return nextEntry
+      patchMetadata: vi.fn().mockImplementation(async (input: PatchLayerCatalogMetadataInput) => {
+        const result = applyLayerCatalogPatches(entries, input, '2026-04-10T10:00:00.000Z')
+        entries = result.entries
+        return result.changed
       }),
     }
 
@@ -160,9 +118,7 @@ describe('layer catalog stale-refresh integration with visibility store', () => 
       helicopters: [],
       gpxImports: [],
     })
-
-    const visibilityState = useLayerVisibilityStore.getState()
-    expect(visibilityState.hiddenDeviceIds).toEqual([])
+    expect(useLayerVisibilityStore.getState().hiddenDeviceIds).toEqual([])
 
     // A fresh refresh begins (e.g. the bridge re-runs because tracking devices changed).
     metadataMode = 'stale'
@@ -176,30 +132,22 @@ describe('layer catalog stale-refresh integration with visibility store', () => 
     })
     await Promise.resolve()
 
-    // Operator clicks Bravo's visibility toggle while the refresh is pending.
-    // This mirrors the production layer-filter-panel adapter exactly:
-    //   1. persist via the controller (one promise per descendant)
-    //   2. immediately push to the flat visibility store
-    const root = useLayerCatalogStore.getState().root
-    const nodeIds = collectSubtreeNodeIds(root, 'feature:device:bravo')
-    void Promise.all(nodeIds.map((nodeId) => controller.setNodeVisibility(nodeId, false)))
-    applyVisibilityForNodeIds(root, nodeIds, false, useLayerVisibilityStore.getState())
-
-    // Verify the immediate push reached the flat store before any catalog rebuild.
+    // Operator clicks Bravo's visibility toggle while the refresh is pending,
+    // through the same path both panels use.
+    await setLayerSubtreeVisibility({
+      root: useLayerCatalogStore.getState().root,
+      controller,
+      nodeId: 'feature:device:bravo',
+      visible: false,
+      revealAncestors: true,
+    })
     expect(useLayerVisibilityStore.getState().hiddenDeviceIds).toContain('bravo')
 
     // Now the stale refresh finally resolves with the pre-click metadata snapshot.
-    // The controller MUST discard the stale result, so the rebuild that follows
-    // the persisted click MUST be the one that wins.
+    // The controller MUST discard the stale result.
     staleMetadata.resolve([])
     await stalenessRefreshPromise
-    // Drain any microtasks scheduled by the persist+rebuild path.
-    await Promise.resolve()
-    await Promise.resolve()
-    await Promise.resolve()
 
-    // The catalog tree must reflect the click (bravo hidden), and the visibility
-    // store must agree — that is the contract operators rely on.
     const finalRoot = useLayerCatalogStore.getState().root
     const bravoNode = finalRoot.children
       .flatMap((group) => group.children)
@@ -209,19 +157,16 @@ describe('layer catalog stale-refresh integration with visibility store', () => 
     expect(useLayerVisibilityStore.getState().hiddenDeviceIds).toContain('bravo')
   })
 
-  it('keeps an entire drawing layer hidden while descendant visibility writes resolve out of order', async () => {
-    const pendingWrites = new Map<string, ReturnType<typeof deferredPromise<LayerCatalogMetadataEntry>>>()
+  it('hides a whole drawing layer in one save, and the map changes only when it is committed [DON-406]', async () => {
     let entries: readonly LayerCatalogMetadataEntry[] = []
-
+    const write = deferredPromise<void>()
     const layerCatalogStore = {
-      listMetadata: vi.fn().mockResolvedValue(entries),
-      upsertMetadata: vi.fn().mockImplementation((input) => {
-        const write = deferredPromise<LayerCatalogMetadataEntry>()
-        pendingWrites.set(input.nodeId, write)
-        void write.promise.then((entry) => {
-          entries = upsertEntry(entries, entry)
-        })
-        return write.promise
+      listMetadata: vi.fn().mockImplementation(async () => entries),
+      patchMetadata: vi.fn().mockImplementation(async (input: PatchLayerCatalogMetadataInput) => {
+        await write.promise
+        const result = applyLayerCatalogPatches(entries, input, '2026-04-10T10:00:00.000Z')
+        entries = result.entries
+        return result.changed
       }),
     }
 
@@ -243,55 +188,21 @@ describe('layer catalog stale-refresh integration with visibility store', () => 
       gpxImports: [],
     })
 
-    const root = useLayerCatalogStore.getState().root
-    const nodeIds = collectSubtreeNodeIds(root, 'layer:drawings:line')
-
-    applyVisibilityForNodeIds(root, nodeIds, false, useLayerVisibilityStore.getState())
-    const persistPromise = controller.setNodeVisibilities(nodeIds, false)
-
-    expect(useLayerVisibilityStore.getState().drawingTypeVisibility.line).toBe(false)
-    expect(useLayerVisibilityStore.getState().hiddenDrawingIds).toEqual([
-      'drawing-line-1',
-      'drawing-line-2',
-    ])
-
-    pendingWrites
-      .get('feature:drawing:drawing-line-1')
-      ?.resolve(
-        createMetadataEntry(
-          'feature:drawing:drawing-line-1',
-          'layer:drawings:line',
-          'feature_item',
-          false,
-          0,
-        ),
-      )
+    const hide = setLayerSubtreeVisibility({
+      root: useLayerCatalogStore.getState().root,
+      controller,
+      nodeId: 'layer:drawings:line',
+      visible: false,
+    })
     await Promise.resolve()
-    await Promise.resolve()
+    // Not committed yet: the map still shows what is saved.
+    expect(useLayerVisibilityStore.getState().drawingTypeVisibility.line).toBe(true)
+    expect(useLayerVisibilityStore.getState().hiddenDrawingIds).toEqual([])
 
-    expect(useLayerVisibilityStore.getState().drawingTypeVisibility.line).toBe(false)
-    expect(useLayerVisibilityStore.getState().hiddenDrawingIds).toEqual([
-      'drawing-line-1',
-      'drawing-line-2',
-    ])
+    write.resolve()
+    await hide
 
-    pendingWrites
-      .get('layer:drawings:line')
-      ?.resolve(createMetadataEntry('layer:drawings:line', 'group:drawings', 'layer', false, 0))
-    pendingWrites
-      .get('feature:drawing:drawing-line-2')
-      ?.resolve(
-        createMetadataEntry(
-          'feature:drawing:drawing-line-2',
-          'layer:drawings:line',
-          'feature_item',
-          false,
-          1,
-        ),
-      )
-
-    await persistPromise
-
+    expect(layerCatalogStore.patchMetadata).toHaveBeenCalledTimes(1)
     expect(useLayerVisibilityStore.getState().drawingTypeVisibility.line).toBe(false)
     expect(useLayerVisibilityStore.getState().hiddenDrawingIds).toEqual([
       'drawing-line-1',
