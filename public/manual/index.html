@@ -597,9 +597,11 @@
             if either cannot be read completely, the groups, devices and ticks already shown are kept and a
             message says the lists shown may be out of date; retry, and nothing you ticked is lost. A group is unticked only
             when a complete answer from the server no longer lists it. If the device list is the
-            last known one, the warning says so. Disconnecting clears the group list until it is read again; the first answer after reconnecting
-            replaces groups and devices together, and if it is incomplete, groups cannot be ticked until a
-            complete answer arrives (add people one by one meanwhile).
+            last known one, the warning says so. Disconnecting clears the group list until it is read again. After reconnecting, or after a new
+            password or token, the lists shown are not trusted until the server answers again: the first
+            answer replaces groups and devices together, and until a complete answer arrives you can still
+            tick a group, but Start will not add that group's devices and says the device list is
+            incomplete (add people one by one meanwhile, or add the group once the list is complete).
           </p>
           <div class="note">
             <strong>Earlier history is only fetched for people you tick before Start.</strong> If you
