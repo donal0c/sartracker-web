@@ -448,6 +448,91 @@ describe('team default group pre-ticked at Start [DON-296]', () => {
       selected_by: 'Mission coordinator',
     })
   })
+
+  describe('a catalogue refresh is accepted whole or not at all [DON-402]', () => {
+    const HILL = { group_id: '101', name: 'Hill Team', parent_group_id: null }
+    const VALLEY = { group_id: '102', name: 'Valley Team', parent_group_id: null }
+    const radios = [device('hill-1', HILL.group_id), device('valley-1', VALLEY.group_id)]
+
+    /** A runtime whose catalogue source answers with whatever `next` holds. */
+    async function refreshableRuntime() {
+      const store = createStore()
+      store.selectMissionParticipants.mockResolvedValue([{ id: 'participant-hill' }])
+      let next: unknown = null
+      const source = async () => next
+      const states: ParticipantRuntimeState[] = []
+      const runtime = await startParticipantRuntime({
+        participantStore: store,
+        applyRuntime: (state) => states.push(state),
+        readCatalogueSource: () => source as never,
+      })
+      next = { groups: [HILL, VALLEY], devices: radios, rosterComplete: true, groupsRejectedCount: 0, readStartedAt: 100 }
+      await runtime.refreshCatalogue({ startStep: true })
+      return { runtime, store, latest: () => states.at(-1)!, answer: (catalogue: unknown) => { next = catalogue } }
+    }
+
+    /** Starts with the current ticks, as the Start handler does, and returns the radios enrolled. */
+    async function startAndEnrolled(runtime: Awaited<ReturnType<typeof refreshableRuntime>>['runtime'], store: ReturnType<typeof createStore>) {
+      await runtime.selectInitialParticipants('mission-next', 'Mission coordinator', runtime.takeDraftSnapshot())
+      const input = store.selectMissionParticipants.mock.calls.at(-1)?.[0] as { groups: { member_device_ids: string[] }[] }
+      return input.groups.flatMap((group) => group.member_device_ids)
+    }
+
+    it('keeps the default ticked through a Settings refresh with a finished mission open, and Start enrols its radio', async () => {
+      const { runtime, store, latest, answer } = await refreshableRuntime()
+      runtime.setDefaultGroup(HILL.group_id, 'Hill Team')
+      expect(latest().draftGroupIds).toEqual([HILL.group_id])
+      await runtime.refreshMission('finished-mission')
+
+      answer({ groups: [HILL, VALLEY], devices: radios, rosterComplete: true, groupsRejectedCount: 0, readStartedAt: 300 })
+      await runtime.refreshCatalogue()
+
+      expect(latest().draftGroupIds).toEqual([HILL.group_id])
+      expect(await startAndEnrolled(runtime, store)).toEqual(['hill-1'])
+    })
+
+    it('keeps a manual tick through a reply with a malformed group row, and after recovery Start enrols it', async () => {
+      const { runtime, store, latest, answer } = await refreshableRuntime()
+      runtime.toggleDraftGroup(HILL.group_id)
+
+      answer({ groups: [VALLEY], devices: radios, rosterComplete: true, groupsRejectedCount: 1, readStartedAt: 200 })
+      await runtime.refreshCatalogue({ startStep: true })
+      expect(latest().draftGroupIds).toEqual([HILL.group_id])
+      expect(latest().availableGroups).toEqual([HILL, VALLEY])
+      expect(latest().draftNotice ?? '').not.toContain('Hill Team')
+      expect(latest().catalogueError).toContain('could not be read completely')
+
+      answer({ groups: [HILL, VALLEY], devices: radios, rosterComplete: true, groupsRejectedCount: 0, readStartedAt: 300 })
+      await runtime.refreshCatalogue({ startStep: true })
+      expect(latest().draftGroupIds).toEqual([HILL.group_id])
+      expect(latest().catalogueError).toBeNull()
+      expect(await startAndEnrolled(runtime, store)).toEqual(['hill-1'])
+    })
+
+    it('keeps the previous catalogue when the group read succeeds and the device read fails, and Start enrols the radio as master does', async () => {
+      const { runtime, store, latest, answer } = await refreshableRuntime()
+      runtime.setDefaultGroup(HILL.group_id, 'Hill Team')
+
+      answer({ groups: [HILL, VALLEY], devices: null, rosterComplete: false, groupsRejectedCount: 0, readStartedAt: 400, deviceReadError: 'HTTP 500 from /api/devices' })
+      await runtime.refreshCatalogue({ startStep: true })
+
+      expect(latest().draftGroupIds).toEqual([HILL.group_id])
+      expect(latest().catalogueError).toContain('HTTP 500 from /api/devices')
+      expect(await startAndEnrolled(runtime, store)).toEqual(['hill-1'])
+    })
+
+    it('keeps the previous catalogue when the device list comes back partial', async () => {
+      const { runtime, latest, answer } = await refreshableRuntime()
+      runtime.toggleDraftGroup(HILL.group_id)
+
+      answer({ groups: [HILL, VALLEY], devices: [device('valley-1', VALLEY.group_id)], rosterComplete: false, groupsRejectedCount: 0, readStartedAt: 500 })
+      await runtime.refreshCatalogue({ startStep: true })
+
+      expect(latest().availableDevices.map((radio) => radio.device_id)).toEqual(['hill-1', 'valley-1'])
+      expect(latest().draftGroupIds).toEqual([HILL.group_id])
+      expect(latest().catalogueError).toContain('could not be read completely')
+    })
+  })
 })
 
 /** Why ticked groups cannot be started now, as the Start step shows it, or null. */

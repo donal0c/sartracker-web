@@ -482,10 +482,10 @@ describe('startTrackingRuntime', () => {
     expect(client.authenticate).toHaveBeenCalledOnce()
     expect(client.getCurrentPositions).toHaveBeenCalledOnce()
     await vi.waitFor(() => {
-      expect(applyParticipantRoster).toHaveBeenCalledWith(SNAPSHOT.devices, { complete: true, readStartedAt: expect.any(Number) })
+      expect(applyParticipantRoster).toHaveBeenCalledWith(SNAPSHOT.devices)
       expect(applyParticipantGroups).toHaveBeenCalledWith([
         { group_id: '101', name: 'Hill Team', parent_group_id: null },
-      ], { readStartedAt: expect.any(Number) })
+      ])
     })
 
     await pollerHooks?.onSnapshot(
@@ -495,8 +495,8 @@ describe('startTrackingRuntime', () => {
     expect(applyParticipantRoster).toHaveBeenCalledTimes(1)
   })
 
-  it('passes every preloaded group on, with the count of group rows it could not read [DON-402]', async () => {
-    const applyParticipantGroups = vi.fn()
+  it('passes the startup read on as one catalogue, groups and devices together, with the unreadable group count [DON-402]', async () => {
+    const applyParticipantCatalogue = vi.fn().mockResolvedValue(null)
     const groups = [
       { group_id: '101', name: 'Hill Team', parent_group_id: null },
       { group_id: '102', name: 'Valley Team', parent_group_id: null },
@@ -519,11 +519,13 @@ describe('startTrackingRuntime', () => {
       applyStatus: vi.fn(),
       missionModelEnabled: true,
       applyParticipantRoster: vi.fn(),
-      applyParticipantGroups,
+      applyParticipantCatalogue,
     })
 
     await vi.waitFor(() => {
-      expect(applyParticipantGroups).toHaveBeenCalledWith(groups, { rejectedCount: 1, readStartedAt: expect.any(Number) })
+      expect(applyParticipantCatalogue).toHaveBeenCalledWith({
+        groups, groupsRejectedCount: 1, devices: SNAPSHOT.devices, rosterComplete: true, readStartedAt: expect.any(Number),
+      })
     })
   })
 
@@ -548,7 +550,7 @@ describe('startTrackingRuntime', () => {
       applyParticipantRoster: vi.fn(),
       applyParticipantGroups,
     })
-    await vi.waitFor(() => expect(applyParticipantGroups).toHaveBeenCalledWith(groups, { readStartedAt: expect.any(Number) }))
+    await vi.waitFor(() => expect(applyParticipantGroups).toHaveBeenCalledWith(groups))
   })
 
   it('does not let an older preload answer overwrite a newer group refresh [DON-402]', async () => {
@@ -643,16 +645,60 @@ describe('startTrackingRuntime', () => {
     await stop.reconfigure!({ ...dependencies, config: { baseUrl: 'http://other:8082', email: 'other-account' } })
     expect(resetParticipantConnection).toHaveBeenCalledTimes(2)
 
+    // A password change on the same server and username is the same connection.
+    await stop.reconfigure!({ ...dependencies, config: { baseUrl: 'http://other:8082', email: 'other-account', password: 'rotated' } })
+    expect(resetParticipantConnection).toHaveBeenCalledTimes(2)
+
     // Away and back to a different server still counts as a change.
     await stop.reconfigure!({ ...dependencies, config: null })
     await stop.reconfigure!({ ...dependencies, config: { baseUrl: 'http://third:8082' } })
     expect(resetParticipantConnection).toHaveBeenCalledTimes(3)
   })
 
+  it('does not let an older connection\'s startup read clear a newer roster error after its apply settles [DON-402]', async () => {
+    const heldApply = createDeferred<void>()
+    const applyParticipantCatalogue = vi.fn()
+      .mockImplementationOnce(() => heldApply.promise)
+      .mockResolvedValue(undefined)
+    const applyParticipantRosterError = vi.fn()
+    const clientA = {
+      authenticate: vi.fn().mockResolvedValue(undefined),
+      getDevices: vi.fn().mockResolvedValue(SNAPSHOT.devices),
+      getGroups: vi.fn().mockResolvedValue([]),
+      getCurrentPositions: vi.fn().mockResolvedValue(SNAPSHOT.positions),
+    }
+    const clientB = {
+      ...clientA,
+      getDevices: vi.fn().mockRejectedValue(new Error('HTTP 500 from /api/devices')),
+    }
+    const dependencies = {
+      config: { baseUrl: 'http://a:8082' },
+      createClient: vi.fn().mockReturnValueOnce(clientA).mockReturnValue(clientB),
+      createPoller: vi.fn().mockImplementation(() => ({ start: vi.fn(), stop: vi.fn() })),
+      cache: { read: vi.fn().mockResolvedValue(null), write: vi.fn() },
+      missionStore: createMissionStoreStub(),
+      applySnapshot: vi.fn(),
+      applyStatus: vi.fn(),
+      missionModelEnabled: true,
+      applyParticipantRoster: vi.fn(),
+      applyParticipantCatalogue,
+      applyParticipantRosterError,
+    }
+    const stop = await startTrackingRuntime(dependencies)
+    await vi.waitFor(() => expect(applyParticipantCatalogue).toHaveBeenCalledTimes(1))
+
+    await stop.reconfigure!({ ...dependencies, config: { baseUrl: 'http://b:8082' } })
+    await vi.waitFor(() => expect(applyParticipantRosterError).toHaveBeenLastCalledWith(expect.stringMatching(/HTTP 500/u)))
+
+    heldApply.resolve()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(applyParticipantRosterError).toHaveBeenLastCalledWith(expect.stringMatching(/HTTP 500/u))
+  })
+
   it('keeps an older usable preload when a newer refresh fails [DON-402]', async () => {
     type CatalogueSource = () => Promise<unknown>
     let registered: CatalogueSource | null = null
-    const applyParticipantGroups = vi.fn()
+    const applyParticipantCatalogue = vi.fn().mockResolvedValue(null)
     const partial = { accepted: [{ group_id: '101', name: 'Hill Team', parent_group_id: null }], rejectedCount: 1 }
     const heldPreload = createDeferred<typeof partial>()
     const client = {
@@ -674,7 +720,7 @@ describe('startTrackingRuntime', () => {
       applyStatus: vi.fn(),
       missionModelEnabled: true,
       applyParticipantRoster: vi.fn(),
-      applyParticipantGroups,
+      applyParticipantCatalogue,
       registerParticipantCatalogueSource: (source: CatalogueSource) => {
         registered = source
         return () => undefined
@@ -684,10 +730,10 @@ describe('startTrackingRuntime', () => {
 
     await expect((registered as unknown as CatalogueSource)()).rejects.toThrow(/503/u)
     heldPreload.resolve(partial)
-    await vi.waitFor(() => expect(applyParticipantGroups).toHaveBeenCalledWith(partial.accepted, { rejectedCount: 1, readStartedAt: expect.any(Number) }))
+    await vi.waitFor(() => expect(applyParticipantCatalogue).toHaveBeenCalledWith(expect.objectContaining({ groups: partial.accepted, groupsRejectedCount: 1 })))
   })
 
-  it('applies groups and reports the roster error when the device read fails, in preload and refresh [DON-402]', async () => {
+  it('applies nothing from a startup read whose device read fails, as on master, and reports it; the refresh returns no devices [DON-402]', async () => {
     type CatalogueSource = () => Promise<{
       readonly groups: readonly unknown[]
       readonly devices: readonly unknown[] | null
@@ -725,9 +771,9 @@ describe('startTrackingRuntime', () => {
     } as Parameters<typeof startTrackingRuntime>[0])
 
     await vi.waitFor(() => {
-      expect(applyParticipantGroups).toHaveBeenCalledWith(groups.accepted, { rejectedCount: 1, devicesUnread: true, readStartedAt: expect.any(Number) })
       expect(applyParticipantRosterError).toHaveBeenCalledWith(expect.stringMatching(/HTTP 500 from \/api\/devices/u))
     })
+    expect(applyParticipantGroups).not.toHaveBeenCalled()
     expect(applyParticipantRoster).not.toHaveBeenCalled()
 
     await expect((registered as unknown as CatalogueSource)()).resolves.toEqual({
@@ -740,10 +786,10 @@ describe('startTrackingRuntime', () => {
     })
   })
 
-  it('keeps an older preload\'s devices when a newer refresh reads groups but not devices [DON-402]', async () => {
+  it('applies an older startup read whole when a newer refresh read groups but not devices [DON-402]', async () => {
     type CatalogueSource = () => Promise<unknown>
     let registered: CatalogueSource | null = null
-    const applyParticipantGroups = vi.fn()
+    const applyParticipantCatalogue = vi.fn().mockResolvedValue(null)
     const applyParticipantRoster = vi.fn()
     const preloadDevices = createDeferred<readonly unknown[]>()
     const groups = { accepted: [{ group_id: '101', name: 'Hill Team', parent_group_id: null }], rejectedCount: 0 }
@@ -766,7 +812,7 @@ describe('startTrackingRuntime', () => {
       applyStatus: vi.fn(),
       missionModelEnabled: true,
       applyParticipantRoster,
-      applyParticipantGroups,
+      applyParticipantCatalogue,
       applyParticipantRosterError: vi.fn(),
       registerParticipantCatalogueSource: (source: CatalogueSource) => {
         registered = source
@@ -779,12 +825,13 @@ describe('startTrackingRuntime', () => {
     expect(refreshed).toMatchObject({ devices: null })
     preloadDevices.resolve(SNAPSHOT.devices)
 
-    await vi.waitFor(() => expect(applyParticipantRoster).toHaveBeenCalledWith(SNAPSHOT.devices, { complete: true, readStartedAt: expect.any(Number) }))
-    // The late devices keep their own, older read time, so they cannot make
-    // a group listed by the newer refresh startable [DON-402].
-    expect(applyParticipantRoster.mock.calls[0]?.[1].readStartedAt).toBeLessThanOrEqual(refreshed.readStartedAt)
-    // The newer refresh already supplied the groups.
-    expect(applyParticipantGroups).not.toHaveBeenCalled()
+    // The newer refresh supplied no catalogue (its devices failed), so the
+    // older read is still the newest whole one, and is applied together.
+    await vi.waitFor(() => expect(applyParticipantCatalogue).toHaveBeenCalledWith(expect.objectContaining({
+      groups: groups.accepted, devices: SNAPSHOT.devices, rosterComplete: true,
+    })))
+    expect(applyParticipantCatalogue.mock.calls[0]?.[0].readStartedAt).toBeLessThanOrEqual(refreshed.readStartedAt)
+    expect(applyParticipantRoster).not.toHaveBeenCalled()
   })
 
   it('tells the participant runtime when the roster it passes on is last known [DON-402]', async () => {

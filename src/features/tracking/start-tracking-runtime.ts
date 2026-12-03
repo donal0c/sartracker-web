@@ -1,4 +1,3 @@
-import type { ParticipantCatalogue } from '../participants/participant-catalogue'
 import { createDeviceColor } from './tracking-color'
 import { createRuntimeCleanup } from '../runtime/runtime-cleanup'
 import { createCurrentTransportFreshness } from './current-transport-freshness'
@@ -24,7 +23,7 @@ import type {
   TrackingSnapshot,
 } from './tracking-types'
 import type { ParticipationScope } from '../participants/participation-scope'
-import type { ParticipantCatalogueSource } from '../participants/participant-catalogue'
+import type { ParticipantCatalogue, ParticipantCatalogueSource } from '../participants/participant-catalogue'
 import {
   createTrackingPositionCoordinateKey,
 } from './tracking-position-identity'
@@ -424,6 +423,14 @@ export type StartTrackingRuntimeDependencies = {
     groups: readonly NormalizedTraccarGroup[],
     options?: { readonly rejectedCount?: number, readonly devicesUnread?: boolean, readonly readStartedAt?: number },
   ) => void | Promise<void>
+  /**
+   * Accepts one startup catalogue read (groups and devices together) through
+   * the participant runtime's acceptance path; resolves to why it was not
+   * accepted cleanly, or null [DON-402].
+   */
+  readonly applyParticipantCatalogue?: (
+    catalogue: ParticipantCatalogue,
+  ) => Promise<string | null | undefined> | undefined
   /** Forgets the participant group list when tracking disconnects [DON-402]. */
   readonly clearParticipantCatalogue?: () => void
   /** Resets the participant draft and catalogue for a different server or account [DON-402]. */
@@ -760,8 +767,10 @@ export async function startTrackingRuntime(
       const readSequence = ++catalogueReadSequence
       const discovery = await fetchParticipantCatalogue(sourceClient)
       if (!isCurrent()) return null
-      lastAppliedCatalogueRead.groups = Math.max(lastAppliedCatalogueRead.groups, readSequence)
+      // Groups and devices are one catalogue: a read without its devices
+      // supplies neither, so an older whole read can still be applied [DON-402].
       if (discovery.devices !== null) {
+        lastAppliedCatalogueRead.groups = Math.max(lastAppliedCatalogueRead.groups, readSequence)
         lastAppliedCatalogueRead.devices = Math.max(lastAppliedCatalogueRead.devices, readSequence)
       }
       return discovery
@@ -2732,7 +2741,7 @@ async function preloadParticipantDiscovery(
   client: unknown,
   dependencies: Pick<
     StartTrackingRuntimeDependencies,
-    'applyParticipantGroups' | 'applyParticipantRoster' | 'applyParticipantRosterError'
+    'applyParticipantGroups' | 'applyParticipantRoster' | 'applyParticipantRosterError' | 'applyParticipantCatalogue'
   >,
   logger: TrackingRuntimeLogger,
   isCurrent: () => boolean,
@@ -2750,8 +2759,6 @@ async function preloadParticipantDiscovery(
     // One start time for both reads, so their answers order against later reads [DON-402].
     const readStartedAt = Date.now()
     await client.authenticate()
-    // Devices and groups are read independently: either failing must not
-    // discard the other, or its rejected-row warning [DON-402].
     const [roster, groups] = await Promise.allSettled([
       readRoster(client),
       readGroupList(client),
@@ -2763,41 +2770,42 @@ async function preloadParticipantDiscovery(
       }),
     ])
     if (!isCurrent()) return
-    // Each part is published, or its failure reported, only if no newer read
-    // already supplied that part.
-    const newestDevices = guard?.isNewest('devices') ?? true
-    const newestGroups = guard?.isNewest('groups') ?? true
-    const applyRoster = roster.status === 'fulfilled' && (guard?.claim('devices') ?? true)
-    const applyGroups = groups.status === 'fulfilled' && (guard?.claim('groups') ?? true)
-    const groupOptions = groups.status === 'fulfilled' ? {
-      ...(groups.value.rejectedCount > 0 ? { rejectedCount: groups.value.rejectedCount } : {}),
-      // Groups without their devices: no group's members are known [DON-402].
-      ...(roster.status === 'rejected' ? { devicesUnread: true } : {}),
-      readStartedAt,
-    } : {}
-    await Promise.all([
-      !applyRoster || roster.status !== 'fulfilled'
-        ? undefined
-        : dependencies.applyParticipantRoster?.(roster.value.accepted, { complete: roster.value.complete, readStartedAt }),
-      !applyGroups || groups.status !== 'fulfilled'
-        ? undefined
-        : Object.keys(groupOptions).length > 0
-          ? dependencies.applyParticipantGroups?.(groups.value.accepted, groupOptions)
-          : dependencies.applyParticipantGroups?.(groups.value.accepted),
-    ])
-    if (roster.status === 'rejected' && newestDevices) {
-      logger.warn('Participant roster preload failed.', roster.reason)
-      dependencies.applyParticipantRosterError?.(
-        `Participant roster could not be loaded. Device-level fallback remains available after tracking reconnects: ${errorText(roster.reason)}`,
-      )
-    } else if (groups.status === 'rejected' && newestGroups) {
-      logger.warn('Participant group preload failed.', groups.reason)
-      dependencies.applyParticipantRosterError?.(
-        `Traccar groups could not be loaded, so groups cannot be ticked yet. Individual devices remain available: ${errorText(groups.reason)}`,
-      )
-    } else if (applyRoster || applyGroups) {
-      dependencies.applyParticipantRosterError?.(null)
+    // Groups and devices are accepted together or not at all, as on master:
+    // if either read failed, nothing is applied and the error is shown [DON-402].
+    if (roster.status === 'rejected' || groups.status === 'rejected') {
+      if (!(guard?.isNewest('devices') ?? true) || !(guard?.isNewest('groups') ?? true)) return
+      const deviceFailure = roster.status === 'rejected'
+      const reason = roster.status === 'rejected' ? roster.reason : groups.status === 'rejected' ? groups.reason : null
+      logger.warn(deviceFailure ? 'Participant roster preload failed.' : 'Participant group preload failed.', reason)
+      dependencies.applyParticipantRosterError?.(deviceFailure
+        ? `Participant roster could not be loaded. Device-level fallback remains available after tracking reconnects: ${errorText(reason)}`
+        : `Traccar groups could not be loaded, so groups cannot be ticked yet. Individual devices remain available: ${errorText(reason)}`)
+      return
     }
+    // Published only if no newer read already supplied the catalogue.
+    if (!(guard?.isNewest('devices') ?? true) || !(guard?.isNewest('groups') ?? true)) return
+    guard?.claim('devices')
+    guard?.claim('groups')
+    let problem: string | null = null
+    if (dependencies.applyParticipantCatalogue !== undefined) {
+      problem = await dependencies.applyParticipantCatalogue({
+        groups: groups.value.accepted,
+        groupsRejectedCount: groups.value.rejectedCount,
+        devices: roster.value.accepted,
+        rosterComplete: roster.value.complete,
+        readStartedAt,
+      }) ?? null
+    } else {
+      await Promise.all([
+        roster.value.complete
+          ? dependencies.applyParticipantRoster?.(roster.value.accepted)
+          : dependencies.applyParticipantRoster?.(roster.value.accepted, { complete: false }),
+        dependencies.applyParticipantGroups?.(groups.value.accepted),
+      ])
+    }
+    // Re-checked after the await, as master does: an older connection's
+    // completion never clears a newer connection's error [DON-402].
+    if (isCurrent()) dependencies.applyParticipantRosterError?.(problem)
   } catch (error) {
     logger.warn('Participant roster preload failed.', error)
     if (isCurrent()) {
@@ -2861,9 +2869,19 @@ function errorText(error: unknown): string {
 }
 
 /** True when two tracking configurations name the same server and account [DON-402]. */
+/**
+ * True when two configurations are the same connection: the same server URL
+ * and username, as in decision A. A password or token change on the same
+ * login is not a connection change [DON-402].
+ */
 function isSameConnection(previous: TrackingRuntimeConfig, next: TrackingRuntimeConfig): boolean {
-  return previous.baseUrl === next.baseUrl && previous.email === next.email &&
-    previous.password === next.password && previous.token === next.token
+  return normalizedServerUrl(previous.baseUrl) === normalizedServerUrl(next.baseUrl) &&
+    (previous.email ?? '').trim().toLowerCase() === (next.email ?? '').trim().toLowerCase()
+}
+
+/** A server URL without surrounding space or trailing slashes. */
+function normalizedServerUrl(baseUrl: string): string {
+  return baseUrl.trim().replace(/\/+$/u, '')
 }
 
 /** Reads the group list with its unreadable-row count when the client reports one [DON-402]. */

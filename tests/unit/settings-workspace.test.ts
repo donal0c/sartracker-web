@@ -94,6 +94,20 @@ describe('SettingsWorkspace', () => {
     expect(document.querySelector('[data-testid="settings-recovery-notice"]')).toBeNull()
   })
 
+  it('refreshes groups and devices through the Start step path when it opens with no mission running [DON-402]', async () => {
+    const { SettingsWorkspace } = await import('../../src/components/settings-workspace')
+    const { useParticipantStore } = await import('../../src/features/participants/participant-store')
+    const { useMissionStore } = await import('../../src/features/mission/mission-store')
+    arrangeDefaults()
+    const refreshCatalogue = vi.fn().mockResolvedValue(undefined)
+    useParticipantStore.setState({ controller: { refreshCatalogue } as never })
+    useMissionStore.setState({ phase: 'idle' })
+    render(React.createElement(SettingsWorkspace, { open: true, onClose: vi.fn() }))
+    await waitForEnabledButton('[data-testid="settings-save"]')
+    expect(refreshCatalogue).toHaveBeenCalledWith({ startStep: true })
+    useParticipantStore.setState({ controller: null })
+  })
+
   it('keeps the damaged-settings notice when Save fails [DON-360]', async () => {
     const notice = 'Saved settings could not be read, so SAR Tracker set them aside and started with default settings.'
     const { SettingsWorkspace } = await import('../../src/components/settings-workspace')

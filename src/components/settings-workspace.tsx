@@ -34,6 +34,7 @@ import {
 import { isTauriRuntimeAvailable } from '../lib/tauri-runtime'
 import { useGroupListGap } from '../features/participants/use-group-list-gap'
 import { trackingConnectionKeyOf, type TrackingConnectionKey } from '../features/settings/tracking-connection-key'
+import { useMissionStore } from '../features/mission/mission-store'
 import { useParticipantStore } from '../features/participants/participant-store'
 import { AdvancedSection } from './settings/advanced-section'
 import { MappingSection } from './settings/mapping-section'
@@ -108,7 +109,13 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
   // Re-read the Traccar groups each time Settings opens, so access granted on
   // the server since the last read shows here without a restart [DON-402].
   useEffect(() => {
-    if (open) void useParticipantStore.getState().controller?.refreshCatalogue()
+    // Through the same acceptance path as the Start step: with no mission
+    // running, the device list is refreshed with the groups [DON-402].
+    if (open) {
+      void useParticipantStore.getState().controller?.refreshCatalogue({
+        startStep: useMissionStore.getState().phase === 'idle',
+      })
+    }
   }, [open])
 
   useEffect(() => {

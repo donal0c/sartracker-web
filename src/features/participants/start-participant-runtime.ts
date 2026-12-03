@@ -11,7 +11,7 @@ import type {
   NormalizedTraccarGroup,
 } from '../tracking/tracking-types'
 import { assessParticipantEnvelope } from './participant-envelope'
-import type { ParticipantCatalogueSource } from './participant-catalogue'
+import type { ParticipantCatalogue, ParticipantCatalogueSource } from './participant-catalogue'
 import type { ParticipantRuntimeState } from './participant-store'
 import { createParticipationScope } from './participation-scope'
 import { devicesStoppingOnRemoval, type ParticipantRemovalPreview } from './participant-removal-prompt'
@@ -131,6 +131,14 @@ export type ParticipantRuntimeController = {
    * `catalogueError`; a stale answer is discarded.
    */
   readonly refreshCatalogue: (options?: CatalogueRefreshOptions) => Promise<void>
+  /**
+   * Accepts one catalogue read (the startup read, or any refresh): its groups
+   * and devices together, or neither. A failed, malformed or partial read
+   * keeps the previous complete catalogue and its ticks, and the returned
+   * message says why; a first read with no previous catalogue is applied as
+   * master applies it. Returns null when it was accepted cleanly [DON-402].
+   */
+  readonly applyCatalogue: (catalogue: ParticipantCatalogue, options?: CatalogueRefreshOptions) => Promise<string | null>
   readonly toggleDraftDevice: (deviceId: string) => void
   readonly toggleDraftGroup: (groupId: string) => void
   readonly clearDraft: () => void
@@ -217,6 +225,9 @@ export async function startParticipantRuntime(
   // True once any group list has been read on this connection, so a
   // disconnect can say the default will return [DON-402].
   let groupsEverObserved = false
+  // True once a complete catalogue (groups and devices together) has been
+  // accepted on this connection; a later partial read then changes nothing.
+  let completeCatalogueAccepted = false
   // Whether the default tick was showing when the group list was cleared,
   // so a disconnect only says it unticked a tick that existed [DON-402].
   let defaultShownAtDisconnect = false
@@ -396,6 +407,7 @@ export async function startParticipantRuntime(
     },
     clearCatalogue: () => {
       invalidateCatalogueRefresh()
+      completeCatalogueAccepted = false
       // A second clear in the same outage keeps what the first one saw [DON-402].
       if (groupsObserved) {
         defaultShownAtDisconnect = defaultOffered() ||
@@ -418,6 +430,7 @@ export async function startParticipantRuntime(
     },
     resetConnection: () => {
       invalidateCatalogueRefresh()
+      completeCatalogueAccepted = false
       const droppedGroups = draftGroupIds
       const droppedDeviceCount = draftDeviceIds.length
       availableGroups = []
@@ -472,31 +485,10 @@ export async function startParticipantRuntime(
           publishRuntime()
           return
         }
-        replaceAvailableGroups(catalogue.groups, catalogue.groupsRejectedCount ?? 0, catalogue.readStartedAt, catalogue.devices === null)
-        // Before a mission exists the roster is only a catalogue, so it can be
-        // refreshed with the groups. In a running mission the poll owns the
-        // roster and its durable membership reconciliation; a group-list
-        // refresh must not reconcile or enrol anyone on its own.
-        const stamp = catalogue.readStartedAt === undefined ? {} : { readStartedAt: catalogue.readStartedAt }
-        if (activeMissionId === null && catalogue.devices !== null) {
-          await controller.applyRoster(catalogue.devices, undefined, { complete: catalogue.rosterComplete, ...stamp })
-          if (!isCurrent()) return
-        } else if (refreshOptions?.startStep === true && catalogue.devices !== null) {
-          // No mission is running (a finished one may be open for review): the
-          // list is only for the next Start, so it is refreshed without any
-          // membership reconciliation of the open mission [DON-402].
-          acceptRosterValue({
-            devices: catalogue.devices,
-            complete: catalogue.rosterComplete,
-            readStartedAt: catalogue.readStartedAt ?? null,
-            lastKnown: false,
-          })
-        }
+        const problem = await acceptCatalogue(catalogue, refreshOptions?.startStep === true)
+        if (!isCurrent()) return
         catalogueRefreshing = false
-        // Groups were refreshed even when the device read failed [DON-402].
-        catalogueError = catalogue.devices === null
-          ? `Traccar groups were refreshed, but the device list could not be read, so the devices shown are the last known. Retry. (${catalogue.deviceReadError ?? 'unknown error'})`
-          : null
+        catalogueError = problem
         publishRuntime()
       } catch (refreshError) {
         if (!isCurrent()) return
@@ -505,6 +497,7 @@ export async function startParticipantRuntime(
         publishRuntime()
       }
     },
+    applyCatalogue: async (catalogue, options) => acceptCatalogue(catalogue, options?.startStep === true),
     toggleDraftDevice: (deviceId) => {
       const device = rosterDevices().find((candidate) => candidate.device_id === deviceId)
       if (
@@ -1270,6 +1263,48 @@ export async function startParticipantRuntime(
     if (!unchanged || readErrorCleared || devicesBefore !== draftDeviceIds || couldSelect !== canSelectGroups()) {
       publishRuntime()
     }
+  }
+
+  /**
+   * The one acceptance path for a catalogue read [DON-402]. Groups and devices
+   * from one read are applied together, or not at all: a failed device read,
+   * a malformed group row or a partial device list keeps the previous
+   * complete catalogue and every tick, as master keeps it, and says so. A
+   * first read with nothing to keep is applied as master applies it. Devices
+   * are applied before a mission exists, or from the Start step while a
+   * finished mission is open; in a running mission the poll owns them, and
+   * the groups then carry no read time, so they never make the roster look
+   * older than them.
+   */
+  async function acceptCatalogue(catalogue: ParticipantCatalogue, startStep: boolean): Promise<string | null> {
+    if (catalogue.devices === null) {
+      return `Traccar groups and devices could not both be read, so the lists already shown are unchanged. Retry. (${catalogue.deviceReadError ?? 'unknown error'})`
+    }
+    const rejectedGroups = catalogue.groupsRejectedCount ?? 0
+    const partial = rejectedGroups > 0 || !catalogue.rosterComplete
+    if (partial && completeCatalogueAccepted) {
+      const unread = [
+        ...(rejectedGroups > 0 ? [`${rejectedGroups} group${rejectedGroups === 1 ? '' : 's'}`] : []),
+        ...(catalogue.rosterComplete ? [] : ['some devices']),
+      ].join(' and ')
+      return `The groups and devices from Traccar could not be read completely (${unread} could not be read), so the lists already shown are kept. Retry.`
+    }
+    const devicesApplied = activeMissionId === null || startStep
+    replaceAvailableGroups(catalogue.groups, rejectedGroups, devicesApplied ? catalogue.readStartedAt : undefined)
+    const readStartedAt = catalogue.readStartedAt ?? null
+    if (activeMissionId === null) {
+      await controller.applyRoster(catalogue.devices, undefined, {
+        complete: catalogue.rosterComplete,
+        ...(readStartedAt === null ? {} : { readStartedAt }),
+      })
+    } else if (startStep) {
+      // No mission is running (a finished one may be open): the list is only
+      // for the next Start, so no membership of the open mission is reconciled.
+      acceptRosterValue({ devices: catalogue.devices, complete: catalogue.rosterComplete, readStartedAt, lastKnown: false })
+    }
+    if (!partial) completeCatalogueAccepted = true
+    publishRuntime()
+    return null
   }
 
   /**
