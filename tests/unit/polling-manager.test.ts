@@ -618,6 +618,8 @@ describe('polling manager', () => {
       missionEvidenceId: null,
       // An authoritative roster names the fetch it came from [DON-300].
       rosterObservationId: 'roster-1',
+      // ...and when that read started, to order it against group reads [DON-402].
+      participantRosterReadStartedAt: expect.any(Number),
     })
 
     persistedBreadcrumbs.resolve(NORMALIZED_BREADCRUMBS)
@@ -749,6 +751,69 @@ describe('polling manager', () => {
       /roster.*unavailable/i.test(call[0]?.warning ?? ''),
     )).toBe(true)
     expect(onStatusChange.mock.calls.every((call) => call[0]?.mode === 'online')).toBe(true)
+    poller.stop()
+  })
+
+  it('marks the roster as last known when it reuses the previous list after an empty or failed answer [DON-402]', async () => {
+    const client = {
+      ...createClient(),
+      getDevices: vi
+        .fn()
+        .mockResolvedValueOnce(NORMALIZED_DEVICES)
+        .mockResolvedValueOnce([])
+        .mockRejectedValueOnce(new Error('roster unavailable'))
+        .mockResolvedValue(NORMALIZED_DEVICES),
+      getCurrentPositionsWithReport: vi.fn().mockResolvedValue({ accepted: NORMALIZED_POSITIONS, rejected: [] }),
+    } as TrackingPollerClient
+    const onSnapshot = vi.fn()
+    const poller = createPollingManager(client, {
+      intervalMs: 5_000,
+      staleThresholdMs: 60 * 60 * 1000,
+      onSnapshot,
+      onStatusChange: vi.fn(),
+      now: () => new Date('2026-04-06T10:35:00.000Z'),
+    })
+    /** The last-known flag on the latest published snapshot carrying devices. */
+    const latestLastKnown = () => onSnapshot.mock.calls
+      .filter((call) => call[0].devices.length > 0).at(-1)?.[1]?.participantRosterLastKnown === true
+
+    poller.start()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(latestLastKnown()).toBe(false)
+
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(onSnapshot.mock.calls.at(-1)?.[0].devices).toEqual(NORMALIZED_DEVICES)
+    expect(latestLastKnown()).toBe(true)
+
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(latestLastKnown()).toBe(true)
+
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(latestLastKnown()).toBe(false)
+    poller.stop()
+  })
+
+  it('marks the last-good roster as last known when the whole poll fails [DON-402]', async () => {
+    const client = createClient()
+    const onSnapshot = vi.fn()
+    const poller = createPollingManager(client, {
+      intervalMs: 5_000,
+      staleThresholdMs: 60 * 60 * 1000,
+      onSnapshot,
+      onStatusChange: vi.fn(),
+      now: () => new Date('2026-04-06T10:35:00.000Z'),
+    })
+    poller.start()
+    await vi.advanceTimersByTimeAsync(0)
+    const afterGoodPoll = onSnapshot.mock.calls.length
+
+    vi.mocked(client.getCurrentPositions).mockRejectedValueOnce(new Error('network down'))
+    vi.mocked(client.getDevices).mockRejectedValueOnce(new Error('network down'))
+    await vi.advanceTimersByTimeAsync(5_000)
+
+    const fallback = onSnapshot.mock.calls.slice(afterGoodPoll).filter((call) => call[0].devices.length > 0)
+    expect(fallback.length).toBeGreaterThan(0)
+    expect(fallback.every((call) => call[1]?.participantRosterLastKnown === true)).toBe(true)
     poller.stop()
   })
 

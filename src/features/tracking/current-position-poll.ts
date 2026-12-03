@@ -47,6 +47,12 @@ export type CurrentPositionPollResult = CurrentPositionNormalizationResult & {
   readonly rosterWarning: TrackingWarning | null
   readonly rosterFailure: unknown | null
   readonly rosterComplete: boolean
+  /**
+   * True only when `devices` is this poll's roster answer; false when the
+   * last-known list was passed on because the answer failed or is still
+   * pending [DON-402].
+   */
+  readonly rosterFresh: boolean
 }
 
 type CurrentPositionPollOptions = {
@@ -85,6 +91,7 @@ export async function fetchRosterAndCurrentPositions(
       rosterWarning: { code: 'roster_refreshing', text: 'Current fixes loaded; refreshing device roster.' },
       rosterFailure: null,
       rosterComplete: false,
+      rosterFresh: false,
     }
   }
   if (rosterResult.status === 'rejected') {
@@ -94,6 +101,7 @@ export async function fetchRosterAndCurrentPositions(
       rosterWarning: { code: 'roster_unavailable', text: ROSTER_UNAVAILABLE_WARNING },
       rosterFailure: rosterResult.reason,
       rosterComplete: false,
+      rosterFresh: false,
     }
   }
 
@@ -103,6 +111,7 @@ export async function fetchRosterAndCurrentPositions(
     rosterWarning: createIncompleteRosterWarning(rosterResult.value),
     rosterFailure: null,
     rosterComplete: rosterResult.value.complete,
+    rosterFresh: true,
   }
 }
 

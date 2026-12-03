@@ -495,6 +495,543 @@ describe('startTrackingRuntime', () => {
     expect(applyParticipantRoster).toHaveBeenCalledTimes(1)
   })
 
+  it('passes the startup read on as one catalogue, groups and devices together, with the unreadable group count [DON-402]', async () => {
+    const applyParticipantCatalogue = vi.fn().mockResolvedValue(null)
+    const groups = [
+      { group_id: '101', name: 'Hill Team', parent_group_id: null },
+      { group_id: '102', name: 'Valley Team', parent_group_id: null },
+    ]
+    const client = {
+      authenticate: vi.fn().mockResolvedValue(undefined),
+      getDevices: vi.fn().mockResolvedValue(SNAPSHOT.devices),
+      getGroups: vi.fn().mockResolvedValue(groups),
+      getGroupsWithReport: vi.fn().mockResolvedValue({ accepted: groups, rejectedCount: 1 }),
+      getCurrentPositions: vi.fn().mockResolvedValue(SNAPSHOT.positions),
+    }
+
+    await startTrackingRuntime({
+      config: { baseUrl: 'http://test:8082' },
+      createClient: vi.fn().mockReturnValue(client),
+      createPoller: vi.fn().mockReturnValue({ start: vi.fn(), stop: vi.fn() }),
+      cache: { read: vi.fn().mockResolvedValue(null), write: vi.fn() },
+      missionStore: createMissionStoreStub(),
+      applySnapshot: vi.fn(),
+      applyStatus: vi.fn(),
+      missionModelEnabled: true,
+      applyParticipantRoster: vi.fn(),
+      applyParticipantCatalogue,
+    })
+
+    await vi.waitFor(() => {
+      expect(applyParticipantCatalogue).toHaveBeenCalledWith({
+        groups, groupsRejectedCount: 1, devices: SNAPSHOT.devices, rosterComplete: true, readStartedAt: expect.any(Number),
+      })
+    })
+  })
+
+  it('still applies preloaded groups when the current-position read fails [DON-402]', async () => {
+    const applyParticipantGroups = vi.fn()
+    const groups = [{ group_id: '101', name: 'Hill Team', parent_group_id: null }]
+    const client = {
+      authenticate: vi.fn().mockResolvedValue(undefined),
+      getDevices: vi.fn().mockResolvedValue(SNAPSHOT.devices),
+      getGroups: vi.fn().mockResolvedValue(groups),
+      getCurrentPositions: vi.fn().mockRejectedValue(new Error('HTTP 502 from /api/positions')),
+    }
+    await startTrackingRuntime({
+      config: { baseUrl: 'http://test:8082' },
+      createClient: vi.fn().mockReturnValue(client),
+      createPoller: vi.fn().mockReturnValue({ start: vi.fn(), stop: vi.fn() }),
+      cache: { read: vi.fn().mockResolvedValue(null), write: vi.fn() },
+      missionStore: createMissionStoreStub(),
+      applySnapshot: vi.fn(),
+      applyStatus: vi.fn(),
+      missionModelEnabled: true,
+      applyParticipantRoster: vi.fn(),
+      applyParticipantGroups,
+    })
+    await vi.waitFor(() => expect(applyParticipantGroups).toHaveBeenCalledWith(groups))
+  })
+
+  it('does not let an older preload answer overwrite a newer group refresh [DON-402]', async () => {
+    type CatalogueSource = () => Promise<{ readonly groups: readonly unknown[] } | null>
+    let registered: CatalogueSource | null = null
+    const applyParticipantGroups = vi.fn()
+    const applyParticipantRoster = vi.fn()
+    const partial = { accepted: [{ group_id: '101', name: 'Hill Team', parent_group_id: null }], rejectedCount: 1 }
+    const full = {
+      accepted: [
+        { group_id: '101', name: 'Hill Team', parent_group_id: null },
+        { group_id: '102', name: 'Valley Team', parent_group_id: null },
+      ],
+      rejectedCount: 0,
+    }
+    const heldPreload = createDeferred<typeof partial>()
+    const client = {
+      authenticate: vi.fn().mockResolvedValue(undefined),
+      getDevices: vi.fn().mockResolvedValue(SNAPSHOT.devices),
+      getGroups: vi.fn(),
+      getGroupsWithReport: vi.fn()
+        .mockImplementationOnce(() => heldPreload.promise)
+        .mockResolvedValue(full),
+      getCurrentPositions: vi.fn().mockResolvedValue(SNAPSHOT.positions),
+    }
+    await startTrackingRuntime({
+      config: { baseUrl: 'http://test:8082' },
+      createClient: vi.fn().mockReturnValue(client),
+      createPoller: vi.fn().mockReturnValue({ start: vi.fn(), stop: vi.fn() }),
+      cache: { read: vi.fn().mockResolvedValue(null), write: vi.fn() },
+      missionStore: createMissionStoreStub(),
+      applySnapshot: vi.fn(),
+      applyStatus: vi.fn(),
+      missionModelEnabled: true,
+      applyParticipantRoster,
+      applyParticipantGroups,
+      registerParticipantCatalogueSource: (source: CatalogueSource) => {
+        registered = source
+        return () => undefined
+      },
+    } as Parameters<typeof startTrackingRuntime>[0])
+    await vi.waitFor(() => expect(client.getGroupsWithReport).toHaveBeenCalledTimes(1))
+
+    const fresh = await (registered as unknown as CatalogueSource)()
+    expect(fresh?.groups).toEqual(full.accepted)
+
+    heldPreload.resolve(partial)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(applyParticipantGroups).not.toHaveBeenCalled()
+    expect(applyParticipantRoster).not.toHaveBeenCalled()
+  })
+
+  it('forgets groups on disconnect, resets the Start draft only for a different server or account [DON-402]', async () => {
+    const clearParticipantCatalogue = vi.fn()
+    const resetParticipantConnection = vi.fn()
+    const client = {
+      authenticate: vi.fn().mockResolvedValue(undefined),
+      getDevices: vi.fn().mockResolvedValue(SNAPSHOT.devices),
+      getGroups: vi.fn().mockResolvedValue([]),
+      getCurrentPositions: vi.fn().mockResolvedValue(SNAPSHOT.positions),
+    }
+    const dependencies = {
+      config: { baseUrl: 'http://test:8082' },
+      createClient: vi.fn().mockReturnValue(client),
+      createPoller: vi.fn().mockImplementation(() => ({ start: vi.fn(), stop: vi.fn() })),
+      cache: { read: vi.fn().mockResolvedValue(null), write: vi.fn() },
+      missionStore: createMissionStoreStub(),
+      applySnapshot: vi.fn(),
+      applyStatus: vi.fn(),
+      missionModelEnabled: true,
+      applyParticipantRoster: vi.fn(),
+      applyParticipantGroups: vi.fn(),
+      clearParticipantCatalogue,
+      resetParticipantConnection,
+    }
+    const stop = await startTrackingRuntime(dependencies)
+
+    await stop.reconfigure!({ ...dependencies })
+    expect(clearParticipantCatalogue).not.toHaveBeenCalled()
+    expect(resetParticipantConnection).not.toHaveBeenCalled()
+
+    // Disconnect, then reconnect to the same server and account: groups are
+    // forgotten while away, but the Start draft is not reset.
+    await stop.reconfigure!({ ...dependencies, config: null })
+    expect(clearParticipantCatalogue).toHaveBeenCalledTimes(1)
+    await stop.reconfigure!({ ...dependencies })
+    expect(resetParticipantConnection).not.toHaveBeenCalled()
+
+    await stop.reconfigure!({ ...dependencies, config: { baseUrl: 'http://other:8082' } })
+    expect(resetParticipantConnection).toHaveBeenCalledTimes(1)
+
+    await stop.reconfigure!({ ...dependencies, config: { baseUrl: 'http://other:8082', email: 'other-account' } })
+    expect(resetParticipantConnection).toHaveBeenCalledTimes(2)
+
+    // A password change on the same server and username is the same connection.
+    await stop.reconfigure!({ ...dependencies, config: { baseUrl: 'http://other:8082', email: 'other-account', password: 'rotated' } })
+    expect(resetParticipantConnection).toHaveBeenCalledTimes(2)
+
+    // Away and back to a different server still counts as a change.
+    await stop.reconfigure!({ ...dependencies, config: null })
+    await stop.reconfigure!({ ...dependencies, config: { baseUrl: 'http://third:8082' } })
+    expect(resetParticipantConnection).toHaveBeenCalledTimes(3)
+  })
+
+  describe('any change to the connection identity ends the kept catalogue [DON-402]', () => {
+    const BASIC = { baseUrl: 'http://test:8082', email: 'tracker', password: 'first' }
+    const TOKEN = { baseUrl: 'http://test:8082', token: 'first-token' }
+    it.each([
+      ['server URL', BASIC, { ...BASIC, baseUrl: 'http://other:8082' }],
+      ['username', BASIC, { ...BASIC, email: 'another' }],
+      ['password', BASIC, { ...BASIC, password: 'rotated' }],
+      ['token', TOKEN, { ...TOKEN, token: 'rotated-token' }],
+      ['login mode, token to username', TOKEN, BASIC],
+      ['login mode, username to token', BASIC, { ...TOKEN, baseUrl: BASIC.baseUrl }],
+      ['nothing (a plain reconnect)', BASIC, { ...BASIC }],
+    ])('%s', async (_input, before, after) => {
+      const resetParticipantConnection = vi.fn()
+      const supersedeParticipantCatalogue = vi.fn()
+      const client = {
+        authenticate: vi.fn().mockResolvedValue(undefined),
+        getDevices: vi.fn().mockResolvedValue(SNAPSHOT.devices),
+        getGroups: vi.fn().mockResolvedValue([]),
+        getCurrentPositions: vi.fn().mockResolvedValue(SNAPSHOT.positions),
+      }
+      const dependencies = {
+        config: before,
+        createClient: vi.fn().mockReturnValue(client),
+        createPoller: vi.fn().mockImplementation(() => ({ start: vi.fn(), stop: vi.fn() })),
+        cache: { read: vi.fn().mockResolvedValue(null), write: vi.fn() },
+        missionStore: createMissionStoreStub(),
+        applySnapshot: vi.fn(),
+        applyStatus: vi.fn(),
+        missionModelEnabled: true,
+        applyParticipantRoster: vi.fn(),
+        applyParticipantGroups: vi.fn(),
+        clearParticipantCatalogue: vi.fn(),
+        resetParticipantConnection,
+        supersedeParticipantCatalogue,
+      }
+      const stop = await startTrackingRuntime(dependencies as Parameters<typeof startTrackingRuntime>[0])
+
+      await stop.reconfigure!({ ...dependencies, config: after } as Parameters<typeof startTrackingRuntime>[0])
+
+      expect(resetParticipantConnection.mock.calls.length + supersedeParticipantCatalogue.mock.calls.length).toBe(1)
+    })
+  })
+
+  describe('a malformed group row after an identity change never unticks a group [DON-402]', () => {
+    const BASIC = { baseUrl: 'http://test:8082', email: 'tracker', password: 'first' }
+    const TOKEN = { baseUrl: 'http://test:8082', token: 'first-token' }
+    const HILL = { group_id: '101', name: 'Hill Team', parent_group_id: null }
+    const VALLEY = { group_id: '102', name: 'Valley Team', parent_group_id: null }
+    const radio = (id: string, groupId: string) => ({
+      device_id: id, name: id, status: 'online' as const, last_seen: '2026-10-01T11:00:00.000Z',
+      unique_id: `unique-${id}`, category: null, group_id: groupId,
+    })
+    // Same login: the Start draft is kept. A different server, username or
+    // login mode is a different account: its draft is reset by name, never
+    // described as a group gone from the server.
+    it.each([
+      ['password', BASIC, { ...BASIC, password: 'rotated' }, true],
+      ['token', TOKEN, { ...TOKEN, token: 'rotated-token' }, true],
+      ['nothing (a plain reconnect)', BASIC, { ...BASIC }, true],
+      ['server URL', BASIC, { ...BASIC, baseUrl: 'http://other:8082' }, false],
+      ['username', BASIC, { ...BASIC, email: 'another' }, false],
+      ['login mode, token to username', TOKEN, BASIC, false],
+      ['login mode, username to token', BASIC, { ...TOKEN, baseUrl: BASIC.baseUrl }, false],
+    ])('%s', async (_input, before, after, sameLogin) => {
+      const { startParticipantRuntime } = await import('../../src/features/participants/start-participant-runtime')
+      type Source = () => Promise<unknown>
+      let registered: Source | null = null
+      const participantStore = {
+        selectMissionParticipants: vi.fn().mockResolvedValue([{ id: 'participant-hill' }]),
+        addMissionParticipant: vi.fn(),
+        removeMissionParticipant: vi.fn(),
+        listMissionParticipants: vi.fn().mockResolvedValue([]),
+        recordGroupMembershipEvents: vi.fn().mockResolvedValue([]),
+        listGroupMembershipEvents: vi.fn().mockResolvedValue([]),
+        listParticipantBackfillCheckpoints: vi.fn().mockResolvedValue([]),
+      }
+      const states: { draftGroupIds: readonly string[], draftNotice: string | null }[] = []
+      const participants = await startParticipantRuntime({
+        participantStore: participantStore as never,
+        applyRuntime: (state) => states.push(state as never),
+        readCatalogueSource: () => registered as never,
+      })
+      let groupsReply = { accepted: [HILL, VALLEY], rejectedCount: 0 }
+      const devicesReply = { accepted: [radio('radio-10', VALLEY.group_id), radio('radio-11', HILL.group_id)], complete: true }
+      const client = {
+        authenticate: vi.fn().mockResolvedValue(undefined),
+        getDevices: vi.fn(),
+        getDevicesWithReport: vi.fn(async () => devicesReply),
+        getGroups: vi.fn(),
+        getGroupsWithReport: vi.fn(async () => groupsReply),
+        getCurrentPositions: vi.fn().mockResolvedValue([]),
+      }
+      const dependencies = {
+        config: before,
+        createClient: vi.fn().mockReturnValue(client),
+        createPoller: vi.fn().mockImplementation(() => ({ start: vi.fn(), stop: vi.fn() })),
+        cache: { read: vi.fn().mockResolvedValue(null), write: vi.fn() },
+        missionStore: createMissionStoreStub(),
+        applySnapshot: vi.fn(),
+        applyStatus: vi.fn(),
+        missionModelEnabled: true,
+        applyParticipantCatalogue: (catalogue: never) => participants.applyCatalogue(catalogue, { startStep: true }),
+        clearParticipantCatalogue: () => participants.clearCatalogue(),
+        resetParticipantConnection: () => participants.resetConnection(),
+        supersedeParticipantCatalogue: () => participants.supersedeCatalogue(),
+        registerParticipantCatalogueSource: (source: Source) => {
+          registered = source
+          return () => undefined
+        },
+      }
+      const stop = await startTrackingRuntime(dependencies as unknown as Parameters<typeof startTrackingRuntime>[0])
+      await vi.waitFor(() => expect(states.at(-1)?.draftGroupIds).toBeDefined())
+      await vi.waitFor(() => expect(client.getGroupsWithReport).toHaveBeenCalledTimes(1))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      participants.toggleDraftGroup(HILL.group_id)
+      expect(states.at(-1)?.draftGroupIds).toEqual([HILL.group_id])
+
+      // After the change, Hill Team's row is malformed; the device list is complete.
+      groupsReply = { accepted: [VALLEY], rejectedCount: 1 }
+      await stop.reconfigure!({ ...dependencies, config: after } as unknown as Parameters<typeof startTrackingRuntime>[0])
+      await vi.waitFor(() => expect(client.getGroupsWithReport).toHaveBeenCalledTimes(2))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(states.at(-1)?.draftNotice ?? '').not.toContain('any more')
+      expect(states.at(-1)?.draftGroupIds).toEqual(sameLogin ? [HILL.group_id] : [])
+
+      // Recovery: a complete reply lists Hill Team again.
+      groupsReply = { accepted: [HILL, VALLEY], rejectedCount: 0 }
+      await participants.refreshCatalogue({ startStep: true })
+      if (!sameLogin) participants.toggleDraftGroup(HILL.group_id)
+      expect(states.at(-1)?.draftGroupIds).toEqual([HILL.group_id])
+      await participants.selectInitialParticipants('mission-next', 'Mission coordinator', participants.takeDraftSnapshot())
+      const input = participantStore.selectMissionParticipants.mock.calls.at(-1)?.[0] as { groups: { member_device_ids: string[] }[] }
+      expect(input.groups.flatMap((group) => group.member_device_ids)).toEqual(['radio-11'])
+    })
+  })
+
+  it('does not let an older connection\'s startup read clear a newer roster error after its apply settles [DON-402]', async () => {
+    const heldApply = createDeferred<void>()
+    const applyParticipantCatalogue = vi.fn()
+      .mockImplementationOnce(() => heldApply.promise)
+      .mockResolvedValue(undefined)
+    const applyParticipantRosterError = vi.fn()
+    const clientA = {
+      authenticate: vi.fn().mockResolvedValue(undefined),
+      getDevices: vi.fn().mockResolvedValue(SNAPSHOT.devices),
+      getGroups: vi.fn().mockResolvedValue([]),
+      getCurrentPositions: vi.fn().mockResolvedValue(SNAPSHOT.positions),
+    }
+    const clientB = {
+      ...clientA,
+      getDevices: vi.fn().mockRejectedValue(new Error('HTTP 500 from /api/devices')),
+    }
+    const dependencies = {
+      config: { baseUrl: 'http://a:8082' },
+      createClient: vi.fn().mockReturnValueOnce(clientA).mockReturnValue(clientB),
+      createPoller: vi.fn().mockImplementation(() => ({ start: vi.fn(), stop: vi.fn() })),
+      cache: { read: vi.fn().mockResolvedValue(null), write: vi.fn() },
+      missionStore: createMissionStoreStub(),
+      applySnapshot: vi.fn(),
+      applyStatus: vi.fn(),
+      missionModelEnabled: true,
+      applyParticipantRoster: vi.fn(),
+      applyParticipantCatalogue,
+      applyParticipantRosterError,
+    }
+    const stop = await startTrackingRuntime(dependencies)
+    await vi.waitFor(() => expect(applyParticipantCatalogue).toHaveBeenCalledTimes(1))
+
+    await stop.reconfigure!({ ...dependencies, config: { baseUrl: 'http://b:8082' } })
+    await vi.waitFor(() => expect(applyParticipantRosterError).toHaveBeenLastCalledWith(expect.stringMatching(/HTTP 500/u)))
+
+    heldApply.resolve()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(applyParticipantRosterError).toHaveBeenLastCalledWith(expect.stringMatching(/HTTP 500/u))
+  })
+
+  it('says a failed startup group read may leave the group list out of date, never that groups cannot be ticked [DON-402]', async () => {
+    const applyParticipantRosterError = vi.fn()
+    const client = {
+      authenticate: vi.fn().mockResolvedValue(undefined),
+      getDevices: vi.fn().mockResolvedValue(SNAPSHOT.devices),
+      getGroups: vi.fn(),
+      getGroupsWithReport: vi.fn().mockRejectedValue(new Error('HTTP 503 from /api/groups')),
+      getCurrentPositions: vi.fn().mockResolvedValue(SNAPSHOT.positions),
+    }
+    await startTrackingRuntime({
+      config: { baseUrl: 'http://test:8082' },
+      createClient: vi.fn().mockReturnValue(client),
+      createPoller: vi.fn().mockReturnValue({ start: vi.fn(), stop: vi.fn() }),
+      cache: { read: vi.fn().mockResolvedValue(null), write: vi.fn() },
+      missionStore: createMissionStoreStub(),
+      applySnapshot: vi.fn(),
+      applyStatus: vi.fn(),
+      missionModelEnabled: true,
+      applyParticipantRoster: vi.fn(),
+      applyParticipantCatalogue: vi.fn().mockResolvedValue(null),
+      applyParticipantRosterError,
+    } as Parameters<typeof startTrackingRuntime>[0])
+
+    await vi.waitFor(() => expect(applyParticipantRosterError).toHaveBeenCalledWith(expect.stringMatching(/503/u)))
+    const message = applyParticipantRosterError.mock.calls.at(-1)?.[0] as string
+    expect(message).toContain('may be out of date')
+    expect(message).not.toMatch(/cannot be ticked/u)
+  })
+
+  it('keeps an older usable preload when a newer refresh fails [DON-402]', async () => {
+    type CatalogueSource = () => Promise<unknown>
+    let registered: CatalogueSource | null = null
+    const applyParticipantCatalogue = vi.fn().mockResolvedValue(null)
+    const partial = { accepted: [{ group_id: '101', name: 'Hill Team', parent_group_id: null }], rejectedCount: 1 }
+    const heldPreload = createDeferred<typeof partial>()
+    const client = {
+      authenticate: vi.fn().mockResolvedValue(undefined),
+      getDevices: vi.fn().mockResolvedValue(SNAPSHOT.devices),
+      getGroups: vi.fn(),
+      getGroupsWithReport: vi.fn()
+        .mockImplementationOnce(() => heldPreload.promise)
+        .mockRejectedValue(new Error('HTTP 503 from /api/groups')),
+      getCurrentPositions: vi.fn().mockResolvedValue(SNAPSHOT.positions),
+    }
+    await startTrackingRuntime({
+      config: { baseUrl: 'http://test:8082' },
+      createClient: vi.fn().mockReturnValue(client),
+      createPoller: vi.fn().mockReturnValue({ start: vi.fn(), stop: vi.fn() }),
+      cache: { read: vi.fn().mockResolvedValue(null), write: vi.fn() },
+      missionStore: createMissionStoreStub(),
+      applySnapshot: vi.fn(),
+      applyStatus: vi.fn(),
+      missionModelEnabled: true,
+      applyParticipantRoster: vi.fn(),
+      applyParticipantCatalogue,
+      registerParticipantCatalogueSource: (source: CatalogueSource) => {
+        registered = source
+        return () => undefined
+      },
+    } as Parameters<typeof startTrackingRuntime>[0])
+    await vi.waitFor(() => expect(client.getGroupsWithReport).toHaveBeenCalledTimes(1))
+
+    await expect((registered as unknown as CatalogueSource)()).rejects.toThrow(/503/u)
+    heldPreload.resolve(partial)
+    await vi.waitFor(() => expect(applyParticipantCatalogue).toHaveBeenCalledWith(expect.objectContaining({ groups: partial.accepted, groupsRejectedCount: 1 })))
+  })
+
+  it('applies nothing from a startup read whose device read fails, as on master, and reports it; the refresh returns no devices [DON-402]', async () => {
+    type CatalogueSource = () => Promise<{
+      readonly groups: readonly unknown[]
+      readonly devices: readonly unknown[] | null
+      readonly deviceReadError?: string
+      readonly groupsRejectedCount?: number
+    } | null>
+    let registered: CatalogueSource | null = null
+    const applyParticipantGroups = vi.fn()
+    const applyParticipantRoster = vi.fn()
+    const applyParticipantRosterError = vi.fn()
+    const groups = { accepted: [{ group_id: '101', name: 'Hill Team', parent_group_id: null }], rejectedCount: 1 }
+    const client = {
+      authenticate: vi.fn().mockResolvedValue(undefined),
+      getDevices: vi.fn().mockRejectedValue(new Error('HTTP 500 from /api/devices')),
+      getGroups: vi.fn(),
+      getGroupsWithReport: vi.fn().mockResolvedValue(groups),
+      getCurrentPositions: vi.fn().mockResolvedValue(SNAPSHOT.positions),
+    }
+    await startTrackingRuntime({
+      config: { baseUrl: 'http://test:8082' },
+      createClient: vi.fn().mockReturnValue(client),
+      createPoller: vi.fn().mockReturnValue({ start: vi.fn(), stop: vi.fn() }),
+      cache: { read: vi.fn().mockResolvedValue(null), write: vi.fn() },
+      missionStore: createMissionStoreStub(),
+      applySnapshot: vi.fn(),
+      applyStatus: vi.fn(),
+      missionModelEnabled: true,
+      applyParticipantRoster,
+      applyParticipantGroups,
+      applyParticipantRosterError,
+      registerParticipantCatalogueSource: (source: CatalogueSource) => {
+        registered = source
+        return () => undefined
+      },
+    } as Parameters<typeof startTrackingRuntime>[0])
+
+    await vi.waitFor(() => {
+      expect(applyParticipantRosterError).toHaveBeenCalledWith(expect.stringMatching(/HTTP 500 from \/api\/devices/u))
+    })
+    expect(applyParticipantGroups).not.toHaveBeenCalled()
+    expect(applyParticipantRoster).not.toHaveBeenCalled()
+
+    await expect((registered as unknown as CatalogueSource)()).resolves.toEqual({
+      groups: groups.accepted,
+      groupsRejectedCount: 1,
+      devices: null,
+      rosterComplete: false,
+      deviceReadError: 'HTTP 500 from /api/devices',
+      readStartedAt: expect.any(Number),
+    })
+  })
+
+  it('applies an older startup read whole when a newer refresh read groups but not devices [DON-402]', async () => {
+    type CatalogueSource = () => Promise<unknown>
+    let registered: CatalogueSource | null = null
+    const applyParticipantCatalogue = vi.fn().mockResolvedValue(null)
+    const applyParticipantRoster = vi.fn()
+    const preloadDevices = createDeferred<readonly unknown[]>()
+    const groups = { accepted: [{ group_id: '101', name: 'Hill Team', parent_group_id: null }], rejectedCount: 0 }
+    const client = {
+      authenticate: vi.fn().mockResolvedValue(undefined),
+      getDevices: vi.fn()
+        .mockImplementationOnce(() => preloadDevices.promise)
+        .mockRejectedValue(new Error('HTTP 500 from /api/devices')),
+      getGroups: vi.fn(),
+      getGroupsWithReport: vi.fn().mockResolvedValue(groups),
+      getCurrentPositions: vi.fn().mockResolvedValue(SNAPSHOT.positions),
+    }
+    await startTrackingRuntime({
+      config: { baseUrl: 'http://test:8082' },
+      createClient: vi.fn().mockReturnValue(client),
+      createPoller: vi.fn().mockReturnValue({ start: vi.fn(), stop: vi.fn() }),
+      cache: { read: vi.fn().mockResolvedValue(null), write: vi.fn() },
+      missionStore: createMissionStoreStub(),
+      applySnapshot: vi.fn(),
+      applyStatus: vi.fn(),
+      missionModelEnabled: true,
+      applyParticipantRoster,
+      applyParticipantCatalogue,
+      applyParticipantRosterError: vi.fn(),
+      registerParticipantCatalogueSource: (source: CatalogueSource) => {
+        registered = source
+        return () => undefined
+      },
+    } as Parameters<typeof startTrackingRuntime>[0])
+    await vi.waitFor(() => expect(client.getDevices).toHaveBeenCalledTimes(1))
+
+    const refreshed = await (registered as unknown as CatalogueSource)() as { devices: unknown, readStartedAt: number }
+    expect(refreshed).toMatchObject({ devices: null })
+    preloadDevices.resolve(SNAPSHOT.devices)
+
+    // The newer refresh supplied no catalogue (its devices failed), so the
+    // older read is still the newest whole one, and is applied together.
+    await vi.waitFor(() => expect(applyParticipantCatalogue).toHaveBeenCalledWith(expect.objectContaining({
+      groups: groups.accepted, devices: SNAPSHOT.devices, rosterComplete: true,
+    })))
+    expect(applyParticipantCatalogue.mock.calls[0]?.[0].readStartedAt).toBeLessThanOrEqual(refreshed.readStartedAt)
+    expect(applyParticipantRoster).not.toHaveBeenCalled()
+  })
+
+  it('tells the participant runtime when the roster it passes on is last known [DON-402]', async () => {
+    const applyParticipantRoster = vi.fn()
+    let pollerHooks: { onSnapshot: (snapshot: TrackingSnapshot, context?: Record<string, unknown>) => Promise<void> } | undefined
+    await startTrackingRuntime({
+      config: { baseUrl: 'http://test:8082' },
+      createClient: vi.fn().mockReturnValue({}),
+      createPoller: vi.fn().mockImplementation((_client, hooks) => {
+        pollerHooks = hooks
+        return { start: vi.fn(), stop: vi.fn() }
+      }),
+      cache: { read: vi.fn().mockResolvedValue(null), write: vi.fn() },
+      missionStore: createMissionStoreStub(),
+      applySnapshot: vi.fn(),
+      applyStatus: vi.fn(),
+      missionModelEnabled: true,
+      applyParticipantRoster,
+    })
+    await pollerHooks?.onSnapshot(
+      { ...SNAPSHOT, rawBreadcrumbsForPersistence: [] } as TrackingSnapshot,
+      { historyResetKey: null, rosterObservationId: 'roster-1', participantRosterLastKnown: true },
+    )
+    expect(applyParticipantRoster).toHaveBeenCalledWith(SNAPSHOT.devices, {
+      complete: true, rosterObservationId: 'roster-1', lastKnown: true,
+    })
+    await pollerHooks?.onSnapshot(
+      { ...SNAPSHOT, rawBreadcrumbsForPersistence: [] } as TrackingSnapshot,
+      { historyResetKey: null, rosterObservationId: 'roster-2', participantRosterReadStartedAt: 1234 },
+    )
+    expect(applyParticipantRoster).toHaveBeenLastCalledWith(SNAPSHOT.devices, {
+      complete: true, rosterObservationId: 'roster-2', readStartedAt: 1234,
+    })
+  })
+
   it('offers a fenced Traccar catalogue source that re-reads groups and devices on demand [DON-330]', async () => {
     type CatalogueSource = () => Promise<{
       readonly groups: readonly unknown[]

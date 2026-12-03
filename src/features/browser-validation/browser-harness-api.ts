@@ -42,6 +42,8 @@ type BrowserHarnessApi = {
    * refresh [DON-330]. Until called, a refresh echoes the current choices.
    */
   readonly setParticipantCatalogueServer: (server: BrowserHarnessCatalogueServer) => Promise<void>
+  /** Sends the participant runtime the tracking runtime's disconnect callback [DON-402]. */
+  readonly disconnectParticipantCatalogue: () => Promise<void>
   readonly setParticipantDiscovery: (input: {
     readonly devices: readonly NormalizedTrackingDevice[]
     readonly groups: readonly NormalizedTraccarGroup[]
@@ -115,6 +117,9 @@ export function installBrowserHarnessApi(): void {
   window.__SARTRACKER_BROWSER_HARNESS__ = {
     setParticipantCatalogueServer: async (server) => {
       catalogueServer = server
+    },
+    disconnectParticipantCatalogue: async () => {
+      useParticipantStore.getState().controller?.clearCatalogue()
     },
     setParticipantDiscovery: async ({ devices, groups }) => {
       const controller = useParticipantStore.getState().controller

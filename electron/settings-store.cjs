@@ -32,6 +32,8 @@ const MISMATCHED_CREDENTIAL_MESSAGE =
   'Stored Traccar credentials do not match the saved provider settings. Tracking is disabled; re-enter the password or token in Settings.'
 const DAMAGED_CREDENTIAL_MESSAGE =
   'Stored Traccar credentials are damaged. Tracking is disabled; re-enter the password or token in Settings.'
+const DEFAULT_GROUP_URL_ERROR =
+  "The team default group's server address is not a valid http or https URL. Choose the team default again in Settings."
 const PROVIDER_URL_CREDENTIALS_ERROR =
   'Provider URL must not include embedded credentials. Enter credentials in the authentication fields.'
 const DEFAULT_INTERVAL_SECONDS = 30
@@ -788,6 +790,13 @@ function toView(persisted, secretPresent) {
 }
 
 function validateSettingsDraft(input, existingSecretPresent) {
+  // The default's server URL is refused as the provider URL is: it must parse
+  // as http(s), and must not embed credentials [DON-402].
+  const defaultConnectionUrl = input.missionDefaults?.defaultParticipantGroup?.connection?.baseUrl
+  if (defaultConnectionUrl !== undefined) {
+    if (baseUrlIncludesCredentials(defaultConnectionUrl)) throw new Error(PROVIDER_URL_CREDENTIALS_ERROR)
+    if (!isParsableHttpUrl(defaultConnectionUrl)) throw new Error(DEFAULT_GROUP_URL_ERROR)
+  }
   if (input.dataSource.providerType === 'traccar_http') {
     if (normalizeBaseUrl(input.dataSource.baseUrl) === '') {
       throw new Error('Enter a Traccar base URL first.')
@@ -839,7 +848,26 @@ function normalizeDefaultParticipantGroup(input) {
   const printable = (value, maximum) =>
     value !== '' && value.length <= maximum && !/[\u0000-\u001f\u007f]/u.test(value)
   if (!printable(groupId, 64) || !printable(name, 200)) return null
-  return { groupId, name }
+  const connection = normalizeDefaultGroupConnection(input.connection, printable)
+  return connection === null ? { groupId, name } : { groupId, name, connection }
+}
+
+/**
+ * Keeps only the server URL, sign-in mode and sign-in name a default group
+ * was chosen with; never a secret. Malformed input stores none, so the
+ * default is treated as chosen elsewhere and is not ticked [DON-402].
+ */
+function normalizeDefaultGroupConnection(input, printable) {
+  if (input === null || typeof input !== 'object') return null
+  const baseUrl = typeof input.baseUrl === 'string' ? input.baseUrl.trim().replace(/\/+$/u, '') : ''
+  // Only a username (basic) login can bind the default; a token login never
+  // auto-ticks it, so no token-related identity is kept (Donal, 2 Dec) [DON-402].
+  if (input.authMode !== 'basic') return null
+  const account = typeof input.account === 'string' ? input.account.trim().toLowerCase() : ''
+  if (!isParsableHttpUrl(baseUrl) || !printable(baseUrl, 2048) || !printable(account, 320)) return null
+  // Never keep a URL with embedded credentials, as for the provider URL.
+  if (baseUrlIncludesCredentials(baseUrl)) return null
+  return { baseUrl, authMode: 'basic', account }
 }
 
 function normalizeBoundedNumber(value, minimum, maximum, fallback) {
@@ -882,6 +910,16 @@ function normalizeIntervalSeconds(input) {
     return DEFAULT_INTERVAL_SECONDS
   }
   return Math.min(MAX_INTERVAL_SECONDS, Math.max(MIN_INTERVAL_SECONDS, Math.trunc(numeric)))
+}
+
+/** True when a URL parses as http or https [DON-402]. */
+function isParsableHttpUrl(value) {
+  try {
+    const parsed = new URL(normalizeBaseUrl(value))
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:'
+  } catch {
+    return false
+  }
 }
 
 function baseUrlIncludesCredentials(baseUrl) {

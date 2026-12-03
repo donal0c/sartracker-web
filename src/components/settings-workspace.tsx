@@ -32,7 +32,11 @@ import {
   readCoordinateDisplayMode,
 } from '../lib/coordinate-preferences'
 import { isTauriRuntimeAvailable } from '../lib/tauri-runtime'
+import { useGroupListGap } from '../features/participants/use-group-list-gap'
+import { trackingConnectionKeyOf, type TrackingConnectionKey } from '../features/settings/tracking-connection-key'
+import { useMissionStore } from '../features/mission/mission-store'
 import { useParticipantStore } from '../features/participants/participant-store'
+import { catalogueOptionsForMissionPhase } from '../features/participants/start-participant-runtime'
 import { AdvancedSection } from './settings/advanced-section'
 import { MappingSection } from './settings/mapping-section'
 import { MissionDefaultsSection } from './settings/mission-defaults-section'
@@ -71,6 +75,12 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
   const [recoveryNotice, setRecoveryNotice] = useState<string | null>(null)
   const [coordinateDisplayMode, setCoordinateDisplayMode] = useState(readCoordinateDisplayMode)
   const availableTraccarGroups = useParticipantStore((state) => state.availableGroups)
+  const traccarGroupListGap = useGroupListGap()
+  // The saved (running) server and account the listed groups come from; a
+  // default is saved with it [DON-402]. Never includes a secret.
+  const [listedGroupsConnection, setListedGroupsConnection] = useState<TrackingConnectionKey | null>(null)
+  const traccarGroupsRefreshing = useParticipantStore((state) => state.catalogueRefreshing)
+  const traccarGroupsRefreshError = useParticipantStore((state) => state.catalogueError)
   const [coordinatorRosterText, setCoordinatorRosterText] = useState('')
   const [adminRosterText, setAdminRosterText] = useState('')
   const [baselineCloseSnapshot, setBaselineCloseSnapshot] = useState<string | null>(null)
@@ -97,6 +107,18 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
     field?.focus()
   }, [settingsLoaded, focusTarget])
 
+  // Re-read the Traccar groups each time Settings opens, so access granted on
+  // the server since the last read shows here without a restart [DON-402].
+  useEffect(() => {
+    // Through the same acceptance path as the Start step: with no mission
+    // running, the device list is refreshed with the groups [DON-402].
+    if (open) {
+      void useParticipantStore.getState().controller?.refreshCatalogue(
+        catalogueOptionsForMissionPhase(useMissionStore.getState().phase),
+      )
+    }
+  }, [open])
+
   useEffect(() => {
     if (!open) {
       return
@@ -114,6 +136,7 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
           const loadedDraft = createSettingsDraft(settings)
           const loadedCoordinateDisplayMode = readCoordinateDisplayMode()
           setRecoveryNotice(settings.settingsRecoveryNotice ?? null)
+          setListedGroupsConnection(trackingConnectionKeyOf(settings.dataSource))
           setDraft(loadedDraft)
           setCoordinatorRosterText(formatRosterInput(settings.missionDefaults.coordinatorRoster))
           setAdminRosterText(formatRosterInput(settings.missionDefaults.adminRoster))
@@ -357,6 +380,10 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
           <TrackingSourcesSection
             availableTraccarGroups={availableTraccarGroups}
             draft={currentDraft}
+            traccarGroupListGap={traccarGroupListGap}
+            traccarGroupsConnection={listedGroupsConnection}
+            traccarGroupsRefreshError={traccarGroupsRefreshError}
+            traccarGroupsRefreshing={traccarGroupsRefreshing}
             setDraft={setDraft}
             validationContext={settingsValidationContext}
             validationErrors={validationErrors}

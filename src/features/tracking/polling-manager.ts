@@ -202,6 +202,14 @@ export type TrackingSnapshotContext = {
    * second roster (DON-300 item 8, box run 5a).
    */
   readonly rosterObservationId?: string
+  /**
+   * True when the devices are the previous roster, reused because the latest
+   * roster answer was empty or failed; the participant list then says
+   * "last known" rather than presenting it as fresh [DON-402].
+   */
+  readonly participantRosterLastKnown?: boolean
+  /** When the read behind an authoritative roster started (ms); a reused roster keeps it [DON-402]. */
+  readonly participantRosterReadStartedAt?: number
 }
 
 export type BreadcrumbHistoryCheckpointSeed = {
@@ -380,7 +388,7 @@ export function createPollingManager(
   // taken for a second roster (DON-300 item 8, box run 5a).
   const rosterFetchByDevices = new WeakMap<
     readonly NormalizedTrackingDevice[],
-    { readonly rosterObservationId: string, readonly complete: boolean }
+    { readonly rosterObservationId: string, readonly complete: boolean, readonly readStartedAt: number }
   >()
   let rosterFetchSequence = 0
   // Roster progress for the latest poll: refreshing, unavailable, or the
@@ -406,6 +414,10 @@ export function createPollingManager(
   // complete. Only such a list is carried into the next mission; an
   // incomplete one was warned about in its own mission only [DON-338].
   let latestDevicesFromCompleteRoster = false
+  // True only while latestDevices is the list the latest roster answer
+  // returned, not the previous one reused after an empty, failed or
+  // still-pending answer [DON-402].
+  let latestDevicesFresh = false
   let latestCurrentPositions: readonly NormalizedTrackingPosition[] = []
   const pendingHistoryRenderPositions: NormalizedTrackingPosition[] = []
   const pendingHistoryMissionPersistencePositions: NormalizedTrackingPosition[] = []
@@ -1492,10 +1504,12 @@ export function createPollingManager(
   function rosterAuthorityContext(
     devices: readonly NormalizedTrackingDevice[],
     authoritative: boolean,
-  ): Pick<TrackingSnapshotContext, 'participantRosterAuthoritative' | 'rosterObservationId'> {
+  ): Pick<TrackingSnapshotContext, 'participantRosterAuthoritative' | 'rosterObservationId' | 'participantRosterLastKnown' | 'participantRosterReadStartedAt'> {
     const fetch = rosterFetchByDevices.get(devices)
-    if (!authoritative || fetch === undefined || !fetch.complete) return { participantRosterAuthoritative: false }
-    return { rosterObservationId: fetch.rosterObservationId }
+    const lastKnown = devices.length > 0 && (devices !== latestDevices || !latestDevicesFresh)
+      ? { participantRosterLastKnown: true } : {}
+    if (!authoritative || fetch === undefined || !fetch.complete) return { participantRosterAuthoritative: false, ...lastKnown }
+    return { rosterObservationId: fetch.rosterObservationId, participantRosterReadStartedAt: fetch.readStartedAt, ...lastKnown }
   }
 
   /**
@@ -1560,12 +1574,15 @@ export function createPollingManager(
       rosterRefreshInFlight.historyResetKey === activeHistoryResetKey
     ) return rosterRefreshInFlight.request
     const rosterObservationId = `roster-${++rosterFetchSequence}`
+    // When this read started, so a late answer is never taken as newer than
+    // a group list read after it [DON-402].
+    const readStartedAt = now().getTime()
     const request = (client.getDevicesWithReport?.() ?? client.getDevices().then(
       (accepted) => ({ accepted, complete: true }),
     )).then((result): DeviceRosterNormalizationResult => {
       // A fresh list per fetch, so the fetch it came from is unambiguous.
       const accepted = [...result.accepted]
-      rosterFetchByDevices.set(accepted, { rosterObservationId, complete: result.complete })
+      rosterFetchByDevices.set(accepted, { rosterObservationId, complete: result.complete, readStartedAt })
       return { ...result, accepted }
     })
     const requestGeneration = lifecycleGeneration
@@ -1606,6 +1623,7 @@ export function createPollingManager(
     complete: boolean,
   ): void {
     const resolved = resolveCurrentPositionDevices(accepted, latestCurrentPositions, latestDevices)
+    latestDevicesFresh = resolved === accepted
     if (resolved === accepted) latestDevicesFromCompleteRoster = complete
     else if (resolved !== latestDevices) latestDevicesFromCompleteRoster = false
     latestDevices = resolved
@@ -1832,6 +1850,7 @@ export function createPollingManager(
       } else if (devices !== rosterBaseline) {
         latestDevicesFromCompleteRoster = false
       }
+      latestDevicesFresh = currentPositionResult.rosterFresh && devices === currentPositionResult.devices
       latestDevices = devices
       latestCurrentPositions = positions
       latestParticipantRosterAuthoritative = currentPositionResult.rosterComplete
@@ -1953,6 +1972,8 @@ export function createPollingManager(
         return
       }
       consecutiveFailures += 1
+      // Whatever roster is republished now is the previous one [DON-402].
+      latestDevicesFresh = false
       const completedAt = now().toISOString()
       const failure = unwrapPollPhaseError(error, pollPhase)
       if (firstFailureAt === null) {

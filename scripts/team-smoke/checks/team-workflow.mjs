@@ -159,7 +159,7 @@ export default [
       // Setup the team already has: the provider and the Discovery package.
       let app = await launchApp(ctx, { profile, label: 'workflow-setup', env })
       await connectProvider(app.page, mock.url)
-      await setTeamDefaultGroup(app.page, TEAM_GROUP)
+      await setTeamDefaultGroup(app.page, TEAM_GROUP, TEAM_GROUPS.map((group) => group.name))
       if (mapPackage !== undefined) {
         await importDiscovery(app)
         await selectBasemap(app, 'Discovery Topo')
@@ -346,14 +346,24 @@ async function replayBasemap(app) {
   return { mapId, tileFailure }
 }
 
-/** Sets the team default group once in Settings, as the team would at setup [DON-296]. */
-async function setTeamDefaultGroup(page, groupName) {
+/**
+ * Sets the team default group once in Settings, as the team would at setup
+ * [DON-296]. Every group the provider serves must be offered, with no
+ * "list is incomplete" warning: the team saw only one of their two [DON-402].
+ */
+async function setTeamDefaultGroup(page, groupName, servedGroupNames) {
   await page.getByTestId('open-settings-workspace').click()
   await delay(800)
   const field = page.getByTestId('settings-default-participant-group')
   // Groups are listed once the provider roster has been read.
   await page.waitForFunction((name) => [...document.querySelectorAll('[data-testid="settings-default-participant-group"] option')]
     .some((option) => option.textContent === name), groupName, { timeout: 60_000 })
+  const offered = await field.locator('option').allTextContents()
+  const missing = servedGroupNames.filter((name) => !offered.includes(name))
+  expectProduct(missing.length === 0,
+    `Settings → Team default group offered ${JSON.stringify(offered)}; the provider serves ${JSON.stringify(servedGroupNames)} and ${JSON.stringify(missing)} are missing (DON-402).`)
+  expectProduct(await page.getByTestId('settings-default-group-list-gap').count() === 0,
+    'Settings → Team default group warned that the group list is incomplete although the provider served every group to this account (DON-402).')
   await field.selectOption({ label: groupName })
   // Save & Close closes Settings only after the save succeeded.
   await page.getByTestId('settings-save').click()

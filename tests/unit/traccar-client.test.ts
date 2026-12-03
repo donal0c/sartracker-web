@@ -206,6 +206,53 @@ describe('traccar client', () => {
     )
   })
 
+  it('offers every group the server returns, not only the first [DON-402]', async () => {
+    const fetchFn: TraccarFetch = vi.fn(async (url) => {
+      const requested = new URL(url)
+      expect(requested.pathname).toBe('/api/groups')
+      // The client must not filter the server's answer: no group or user scope.
+      expect([...requested.searchParams.keys()]).toEqual([])
+      return createJsonResponse([
+        { id: 7, name: 'Hill Team', groupId: 0 },
+        { id: 9, name: 'Valley Team', groupId: 0 },
+        { id: 11, name: 'Valley Team Dogs', groupId: 9 },
+      ])
+    })
+    const client = createTraccarClient({ baseUrl: 'http://test:8082' }, fetchFn)
+
+    await expect(client.getGroupsWithReport()).resolves.toEqual({
+      accepted: [
+        { group_id: '7', name: 'Hill Team', parent_group_id: null },
+        { group_id: '9', name: 'Valley Team', parent_group_id: null },
+        { group_id: '11', name: 'Valley Team Dogs', parent_group_id: '9' },
+      ],
+      rejectedCount: 0,
+    })
+  })
+
+  it('reports how many group rows it could not read, so a partial list is never shown as complete [DON-402]', async () => {
+    const fetchFn: TraccarFetch = vi.fn(async () => createJsonResponse([
+      { id: 7, name: 'Hill Team' },
+      { id: 'broken', name: 'Malformed' },
+    ]))
+    const client = createTraccarClient({ baseUrl: 'http://test:8082', logger: { warn: vi.fn() } }, fetchFn)
+
+    await expect(client.getGroupsWithReport()).resolves.toEqual({
+      accepted: [{ group_id: '7', name: 'Hill Team', parent_group_id: null }],
+      rejectedCount: 1,
+    })
+  })
+
+  it('keeps the count when every group row is unreadable, instead of failing the whole read [DON-402]', async () => {
+    const fetchFn: TraccarFetch = vi.fn(async () => createJsonResponse([
+      { id: 'broken', name: 'Malformed' },
+      { id: 7, name: 'Bad parent', groupId: 'x' },
+    ]))
+    const client = createTraccarClient({ baseUrl: 'http://test:8082', logger: { warn: vi.fn() } }, fetchFn)
+
+    await expect(client.getGroupsWithReport()).resolves.toEqual({ accepted: [], rejectedCount: 2 })
+  })
+
   it('preserves valid devices while warning about malformed device rows [DON-206]', async () => {
     const logger = { warn: vi.fn() }
     const fetchFn: TraccarFetch = vi.fn(async () =>

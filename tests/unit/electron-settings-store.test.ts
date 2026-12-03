@@ -150,6 +150,107 @@ describe('electron settings store', () => {
     expect(saved.missionDefaults.defaultParticipantGroup).toBeNull()
   })
 
+  it('stores the team default with the server and account it was chosen on, never a secret [DON-402]', async () => {
+    const store = await createStore({ backend: 'gnome_libsecret' })
+    const draft = createSettingsDraft(DEFAULT_APP_SETTINGS)
+    const connection = { baseUrl: ' https://tracking.example.test ', authMode: 'basic', account: ' Coordinator@Example.test ' }
+    const saved = await store.saveAppSettings({
+      ...draft,
+      missionDefaults: {
+        ...draft.missionDefaults,
+        defaultParticipantGroup: { groupId: '7', name: 'Hill Team', connection, password: 'nope' } as never,
+      },
+    })
+    const expected = {
+      groupId: '7', name: 'Hill Team',
+      connection: { baseUrl: 'https://tracking.example.test', authMode: 'basic', account: 'coordinator@example.test' },
+    }
+    expect(saved.missionDefaults.defaultParticipantGroup).toEqual(expected)
+    expect((await store.loadAppSettings()).missionDefaults.defaultParticipantGroup).toEqual(expected)
+    const raw = await readFile(path.join(userDataPath!, 'settings.json'), 'utf8')
+    expect(raw).not.toContain('nope')
+  })
+
+  it('keeps no token identity for a token login, and stores a token-login default without a connection [DON-402]', async () => {
+    const store = await createStore({ backend: 'gnome_libsecret' })
+    const draft = createSettingsDraft(DEFAULT_APP_SETTINGS)
+    draft.dataSource.providerType = 'traccar_http'
+    draft.dataSource.baseUrl = 'https://tracking.example.test'
+    draft.dataSource.authMode = 'bearer'
+    draft.dataSource.secretInput = 'synthetic-token-account-a'
+    const saved = await store.saveAppSettings({
+      ...draft,
+      missionDefaults: {
+        ...draft.missionDefaults,
+        defaultParticipantGroup: {
+          groupId: '7', name: 'Hill Team',
+          connection: { baseUrl: 'https://tracking.example.test', authMode: 'bearer', account: 'anything' },
+        } as never,
+      },
+    })
+    expect(saved.dataSource).not.toHaveProperty('accountFingerprint')
+    expect(saved.missionDefaults.defaultParticipantGroup).toEqual({ groupId: '7', name: 'Hill Team' })
+    await expect(access(path.join(userDataPath!, 'account-fingerprint.key'))).rejects.toThrow()
+    const raw = await readFile(path.join(userDataPath!, 'settings.json'), 'utf8')
+    expect(raw).not.toContain('synthetic-token')
+  })
+
+  it('refuses a default whose connection URL embeds credentials, exactly as the provider URL is refused [DON-402]', async () => {
+    const store = await createStore({ backend: 'gnome_libsecret' })
+    const draft = createSettingsDraft(DEFAULT_APP_SETTINGS)
+    for (const baseUrl of ['https://someone:synthetic@tracking.example.test', 'https://tracking.example.test/?token=synthetic', 'https://someone:synthetic@']) {
+      await expect(store.saveAppSettings({
+        ...draft,
+        missionDefaults: {
+          ...draft.missionDefaults,
+          defaultParticipantGroup: { groupId: '7', name: 'Hill Team', connection: { baseUrl, authMode: 'basic', account: 'coordinator' } },
+        },
+      })).rejects.toThrow(/must not include embedded credentials|not a valid http or https URL/u)
+    }
+    const raw = await readFile(path.join(userDataPath!, 'settings.json'), 'utf8').catch(() => '')
+    expect(raw).not.toContain('synthetic')
+  })
+
+  it('refuses a default whose server URL does not parse [DON-402]', async () => {
+    const store = await createStore({ backend: 'gnome_libsecret' })
+    const draft = createSettingsDraft(DEFAULT_APP_SETTINGS)
+    for (const baseUrl of ['https://', 'not a url', 'ftp://tracking.example.test']) {
+      await expect(store.saveAppSettings({
+        ...draft,
+        missionDefaults: {
+          ...draft.missionDefaults,
+          defaultParticipantGroup: { groupId: '7', name: 'Hill Team', connection: { baseUrl, authMode: 'basic', account: 'coordinator' } },
+        },
+      })).rejects.toThrow("The team default group's server address is not a valid http or https URL")
+    }
+  })
+
+  it('drops a stored default connection URL that embeds credentials when loading [DON-402]', async () => {
+    const store = await createStore({ backend: 'gnome_libsecret' })
+    await store.saveAppSettings(createSettingsDraft(DEFAULT_APP_SETTINGS))
+    const settingsPath = path.join(userDataPath!, 'settings.json')
+    const persisted = JSON.parse(await readFile(settingsPath, 'utf8'))
+    persisted.missionDefaults.defaultParticipantGroup = {
+      groupId: '7', name: 'Hill Team',
+      connection: { baseUrl: 'https://someone:synthetic@tracking.example.test', authMode: 'basic', account: 'coordinator' },
+    }
+    await writeFile(settingsPath, JSON.stringify(persisted))
+    expect((await store.loadAppSettings()).missionDefaults.defaultParticipantGroup).toEqual({ groupId: '7', name: 'Hill Team' })
+  })
+
+  it('keeps the default but drops a malformed connection, so it is treated as chosen elsewhere [DON-402]', async () => {
+    const store = await createStore({ backend: 'gnome_libsecret' })
+    const draft = createSettingsDraft(DEFAULT_APP_SETTINGS)
+    const saved = await store.saveAppSettings({
+      ...draft,
+      missionDefaults: {
+        ...draft.missionDefaults,
+        defaultParticipantGroup: { groupId: '7', name: 'Hill Team', connection: { baseUrl: 'https://tracking.example.test', authMode: 'magic', account: '' } } as never,
+      },
+    })
+    expect(saved.missionDefaults.defaultParticipantGroup).toEqual({ groupId: '7', name: 'Hill Team' })
+  })
+
   it('atomically retains administrator roster changes across concurrent settings saves', async () => {
     const store = await createStore({ backend: 'gnome_libsecret' })
     const first = createSettingsDraft(DEFAULT_APP_SETTINGS)

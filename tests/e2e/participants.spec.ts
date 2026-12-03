@@ -24,6 +24,7 @@ test.describe('mission participants [DON-271]', () => {
   })
 
   test('pre-ticks the team default group chosen in Settings, and lets the coordinator untick it [DON-296]', async ({ page }) => {
+    await giveHillTeamARadio(page)
     await page.getByTestId('open-settings-workspace').click()
     const field = page.getByTestId('settings-default-participant-group')
     await field.selectOption({ label: 'Hill Team' })
@@ -53,7 +54,131 @@ test.describe('mission participants [DON-271]', () => {
     await expectShown(page.getByTestId('participant-active-list'), 'Hill Team')
   })
 
+  test('offers every Traccar group in Settings, and says so when the account cannot list them all [DON-402]', async ({ page }) => {
+    const device = (deviceId: string, name: string, groupId: string) => ({
+      device_id: deviceId, name, status: 'online', last_seen: new Date().toISOString(),
+      unique_id: `radio-${deviceId}`, category: null, group_id: groupId,
+    })
+    await page.evaluate(async (devices) => {
+      await window.__SARTRACKER_BROWSER_HARNESS__?.setParticipantDiscovery({
+        groups: [
+          { group_id: '101', name: 'Hill Team', parent_group_id: null },
+          { group_id: '102', name: 'Valley Team', parent_group_id: null },
+        ],
+        devices,
+      })
+    }, [device('1', 'Alpha Team', '101'), device('2', 'Bravo Team', '102')])
+
+    await page.getByTestId('open-settings-workspace').click()
+    const field = page.getByTestId('settings-default-participant-group')
+    await expect(field.locator('option')).toHaveText(['None (nothing pre-ticked)', 'Hill Team', 'Valley Team'])
+    await expect(page.getByTestId('settings-default-group-list-gap')).toHaveCount(0)
+    await page.keyboard.press('Escape')
+
+    // A device in a group the tracking account is not linked to: Traccar lists
+    // the device but not its group, so the group list is known to be short.
+    await page.evaluate(async (devices) => {
+      await window.__SARTRACKER_BROWSER_HARNESS__?.setParticipantDiscovery({
+        groups: [{ group_id: '101', name: 'Hill Team', parent_group_id: null }],
+        devices,
+      })
+    }, [device('1', 'Alpha Team', '101'), device('2', 'Bravo Team', '102')])
+
+    await page.getByTestId('open-settings-workspace').click()
+    await expect(field.locator('option')).toHaveText(['None (nothing pre-ticked)', 'Hill Team'])
+    const settingsGap = page.getByTestId('settings-default-group-list-gap')
+    await expect(settingsGap).toBeVisible()
+    await expect(settingsGap).toContainText('1 device belongs to 1 Traccar group this tracking account cannot list (group ID 102)')
+    await page.getByTestId('settings-workspace').screenshot({ path: 'tmp/don-402/settings-group-list-gap.png' })
+    await page.keyboard.press('Escape')
+
+    await openParticipantPickers(page)
+    const startGap = page.getByTestId('participant-group-list-gap')
+    await expect(startGap).toBeVisible()
+    await expect(startGap).toContainText('added one by one as devices')
+    await page.getByTestId('participant-selection-step').screenshot({ path: 'tmp/don-402/start-group-list-gap.png' })
+
+    // The administrator grants the account the second group: reopening
+    // Settings re-reads the server, lists it and clears the warning.
+    await page.evaluate(async (devices) => {
+      await window.__SARTRACKER_BROWSER_HARNESS__?.setParticipantCatalogueServer({
+        groups: [
+          { group_id: '101', name: 'Hill Team', parent_group_id: null },
+          { group_id: '102', name: 'Valley Team', parent_group_id: null },
+        ],
+        devices,
+      } as never)
+    }, [device('1', 'Alpha Team', '101'), device('2', 'Bravo Team', '102')])
+    await page.getByTestId('open-settings-workspace').click()
+    await expect(field.locator('option')).toHaveText(['None (nothing pre-ticked)', 'Hill Team', 'Valley Team'])
+    await expect(settingsGap).toHaveCount(0)
+  })
+
+  test('drops a vanished default group at Start, names it, and starts with its people ticked one by one [DON-402]', async ({ page }) => {
+    const device = (deviceId: string, name: string, groupId: string) => ({
+      device_id: deviceId, name, status: 'online', last_seen: new Date().toISOString(),
+      unique_id: `radio-${deviceId}`, category: null, group_id: groupId,
+    })
+    const hill = { group_id: '101', name: 'Hill Team', parent_group_id: null }
+    const valley = { group_id: '102', name: 'Valley Team', parent_group_id: null }
+    await page.evaluate(async ({ groups, devices }) => {
+      await window.__SARTRACKER_BROWSER_HARNESS__?.setParticipantDiscovery({ groups, devices })
+    }, { groups: [hill, valley], devices: [device('1', 'Alpha Team', '101'), device('2', 'Bravo Team', '102')] })
+    await page.getByTestId('open-settings-workspace').click()
+    await page.getByTestId('settings-default-participant-group').selectOption({ label: 'Valley Team' })
+    await page.getByTestId('settings-save').click()
+    await page.keyboard.press('Escape')
+
+    await openParticipantPickers(page)
+    await expect(page.getByTestId('participant-group-picker').getByRole('checkbox', { name: /Valley Team/u })).toBeChecked()
+
+    // The server stops listing Valley Team while its radio is still visible.
+    const vanished = { groups: [hill], devices: [device('1', 'Alpha Team', '101'), device('2', 'Bravo Team', '102')] }
+    await page.evaluate(async (server) => {
+      await window.__SARTRACKER_BROWSER_HARNESS__?.setParticipantCatalogueServer(server as never)
+      await window.__SARTRACKER_BROWSER_HARNESS__?.setParticipantDiscovery(server as never)
+    }, vanished)
+    await expect(page.getByTestId('participant-default-group-missing'))
+      .toContainText("Your team's default group 'Valley Team' (set in Settings) isn't on the tracking server any more, so nothing was pre-ticked.")
+    await openParticipantPickers(page)
+    const bravo = page.getByTestId('participant-device-picker').getByRole('checkbox', { name: /Bravo Team/u })
+    await expect(bravo).toBeEnabled()
+    await bravo.check()
+    await expect(bravo).toBeChecked()
+    await page.getByTestId('participant-selection-step').screenshot({ path: 'tmp/don-402/start-default-group-dropped.png' })
+
+    await openMissionPanel(page)
+    await page.getByTestId('mission-name-input').fill('Vanished Default Mission')
+    await page.getByTestId('mission-start-btn').click()
+    await expect(page.getByTestId('mission-control')).toHaveAttribute('data-mission-phase', 'active')
+    await expect(page.getByTestId('mission-participants-section-summary')).toContainText('1 device')
+  })
+
+  test('a ticked group is unticked and named when tracking disconnects, and Start still works with nobody [DON-402]', async ({ page }) => {
+    await openParticipantPickers(page)
+    const hillTeam = page.getByTestId('participant-group-picker').getByRole('checkbox', { name: /Hill Team/u })
+    await hillTeam.check()
+    await expect(hillTeam).toBeChecked()
+
+    await page.evaluate(async () => {
+      await window.__SARTRACKER_BROWSER_HARNESS__?.disconnectParticipantCatalogue()
+    })
+
+    await expect(page.getByTestId('participant-draft-notice')).toHaveText(
+      "'Hill Team' was unticked because the tracking server can't be reached. Add people one at a time, or start with nobody and add them later.",
+    )
+    await expect(page.getByTestId('participant-group-picker').getByRole('checkbox')).toHaveCount(0)
+    await page.getByTestId('participant-selection-step').screenshot({ path: 'tmp/don-402/start-disconnected-unticked.png' })
+
+    await openMissionPanel(page)
+    await page.getByTestId('mission-name-input').fill('Disconnected Start Mission')
+    await page.getByTestId('mission-start-btn').click()
+    await expect(page.getByTestId('mission-control')).toHaveAttribute('data-mission-phase', 'active')
+    await expect(page.getByTestId('mission-participants-section-summary')).toContainText('No participants selected')
+  })
+
   test('keeps pre-start selections for a mission started after finishing an earlier one [DON-292]', async ({ page }) => {
+    await giveHillTeamARadio(page)
     await openMissionPanel(page)
     await page.getByTestId('mission-name-input').fill('Earlier Mission')
     await page.getByTestId('mission-start-btn').click()
@@ -454,4 +579,26 @@ async function expectShown(
 ): Promise<void> {
   await expect(locator).toBeVisible()
   await expect(locator).toContainText(text)
+}
+
+/**
+ * Puts Bravo Team's radio in Hill Team, so starting Hill Team enrols a known
+ * member: a ticked group with no known radios is skipped at Start [DON-402].
+ */
+async function giveHillTeamARadio(page: import('@playwright/test').Page): Promise<void> {
+  await page.evaluate(async () => {
+    await window.__SARTRACKER_BROWSER_HARNESS__?.setParticipantDiscovery({
+      groups: [{ group_id: '101', name: 'Hill Team', parent_group_id: null }],
+      devices: [
+        {
+          device_id: '1', name: 'Alpha Team', status: 'online',
+          last_seen: new Date().toISOString(), unique_id: 'alpha-1', category: null, group_id: null,
+        },
+        {
+          device_id: '2', name: 'Bravo Team', status: 'online',
+          last_seen: new Date().toISOString(), unique_id: 'bravo-2', category: null, group_id: '101',
+        },
+      ],
+    })
+  })
 }

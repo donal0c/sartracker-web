@@ -98,12 +98,37 @@ describe('ParticipantControlsSection [DON-271]', () => {
         .not.toContain("Your team's default group is ticked")
     })
 
-    it('says when the default group is not on the tracking server', () => {
-      useParticipantStore.setState({ availableGroups: groups.slice(1), defaultGroupId: 'group-kmrt', defaultGroupMissing: true })
+    it('says, by name, when the default group is not on the tracking server [DON-402]', () => {
+      useParticipantStore.setState({
+        availableGroups: groups.slice(1), defaultGroupId: 'group-kmrt', defaultGroupMissing: true,
+        defaultGroupMissingMessage: "Your team's default group 'KMRT' (set in Settings) isn't on the tracking server any more, so nothing was pre-ticked.",
+      })
       render(React.createElement(ParticipantControlsSection, { phase: 'idle' }))
       expect(document.querySelector('[data-testid="participant-default-group-missing"]')?.textContent)
-        .toContain('is not on the tracking server')
+        .toContain("'KMRT' (set in Settings) isn't on the tracking server any more")
     })
+
+    it('says which ticked group was unticked because the server stopped listing it [DON-402]', () => {
+      useParticipantStore.setState({
+        availableGroups: groups, defaultGroupId: null, defaultGroupMissing: false,
+        draftNotice: "'Valley Team' isn't on the tracking server any more, so it was unticked.",
+      })
+      render(React.createElement(ParticipantControlsSection, { phase: 'idle' }))
+      expect(document.querySelector('[data-testid="participant-draft-notice"]')?.textContent)
+        .toBe("'Valley Team' isn't on the tracking server any more, so it was unticked.")
+    })
+  })
+
+  it('retries a failed Start-step refresh as a Start-step refresh, so the device list is refreshed too [DON-402]', () => {
+    const calls: unknown[] = []
+    useParticipantStore.setState({
+      catalogueError: 'Traccar groups could not be refreshed. Retry.',
+      controller: { refreshCatalogue: async (options?: unknown) => { calls.push(options) } } as never,
+    })
+    render(React.createElement(ParticipantControlsSection, { phase: 'idle' }))
+    calls.length = 0
+    act(() => { document.querySelector<HTMLButtonElement>('[data-testid="participant-catalogue-retry"]')?.click() })
+    expect(calls).toEqual([{ startStep: true }])
   })
 
   describe('history start for participants added after Start [DON-291]', () => {

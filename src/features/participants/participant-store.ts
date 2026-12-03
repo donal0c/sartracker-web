@@ -27,12 +27,26 @@ export type ParticipantRuntimeState = {
   readonly backfillCheckpoints: readonly ParticipantBackfillCheckpoint[]
   readonly availableDevices: readonly NormalizedTrackingDevice[]
   readonly availableGroups: readonly NormalizedTraccarGroup[]
+  /** Group rows the tracking server sent that could not be read [DON-402]. */
+  readonly groupsRejectedCount: number
+  /** False until a group list is read, and again after a disconnect [DON-402]. */
+  readonly groupsObserved: boolean
+  /** True when the device list is a fresh, complete roster, not last-known or partial [DON-402]. */
+  readonly rosterComplete: boolean
   readonly draftDeviceIds: readonly string[]
   readonly draftGroupIds: readonly string[]
   /** The team's default group from Settings, pre-ticked at Start [DON-296]. */
   readonly defaultGroupId: string | null
   /** True when the default group is set but the tracking server has no such group. */
   readonly defaultGroupMissing: boolean
+  /** Names the missing default group and says nothing was pre-ticked [DON-402]. */
+  readonly defaultGroupMissingMessage: string | null
+  /** Why a ticked group was taken out of the Start draft, or null [DON-402]. */
+  readonly draftNotice: string | null
+  /** True when the device list is the tracker's previous roster, not a fresh answer [DON-402]. */
+  readonly rosterLastKnown: boolean
+  /** Ticked radios the latest (incomplete) roster does not list, shown so they can be unticked [DON-402]. */
+  readonly unlistedDraftDevices: readonly { readonly deviceId: string, readonly name: string }[]
   readonly membershipNotices: readonly string[]
   readonly scope: ParticipationScope
   readonly envelope: ParticipantEnvelopeAssessment
@@ -61,10 +75,17 @@ const EMPTY_PARTICIPANT_RUNTIME: ParticipantRuntimeState = {
   backfillCheckpoints: [],
   availableDevices: [],
   availableGroups: [],
+  groupsRejectedCount: 0,
+  groupsObserved: false,
+  rosterComplete: false,
   draftDeviceIds: [],
   draftGroupIds: [],
   defaultGroupId: null,
   defaultGroupMissing: false,
+  defaultGroupMissingMessage: null,
+  draftNotice: null,
+  rosterLastKnown: false,
+  unlistedDraftDevices: [],
   membershipNotices: [],
   scope: EMPTY_PARTICIPATION_SCOPE,
   envelope: assessParticipantEnvelope([]),

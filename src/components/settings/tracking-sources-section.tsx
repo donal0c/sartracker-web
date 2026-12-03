@@ -2,6 +2,7 @@ import type { AppSettingsDraft } from '../../features/settings/settings-types'
 import type { SettingsValidationContext } from '../../features/settings/settings-validation'
 import type { NormalizedTraccarGroup } from '../../features/tracking/tracking-types'
 import { DefaultParticipantGroupField } from '../default-participant-group-field'
+import type { TrackingConnectionKey } from '../../features/settings/tracking-connection-key'
 import {
   ChoiceButton,
   NumberField,
@@ -21,6 +22,14 @@ type TrackingSourcesSectionProps = {
   readonly setDraft: SettingsDraftSetter
   readonly validationErrors: SettingsValidationErrors
   readonly availableTraccarGroups: readonly NormalizedTraccarGroup[]
+  /** Why the Traccar group list may be incomplete, or null [DON-402]. */
+  readonly traccarGroupListGap: string | null
+  /** True while the group list is being re-read [DON-402]. */
+  readonly traccarGroupsRefreshing: boolean
+  /** Why the last group re-read failed, or null [DON-402]. */
+  readonly traccarGroupsRefreshError: string | null
+  /** The saved server and account the listed groups come from [DON-402]. */
+  readonly traccarGroupsConnection: TrackingConnectionKey | null
   readonly validationContext: SettingsValidationContext | undefined
 }
 
@@ -34,9 +43,13 @@ export function TrackingSourcesSection(props: TrackingSourcesSectionProps) {
     <>
       <SettingsGroup
         title="Team default group"
-        description="Set your team's Traccar group once. It is ticked automatically when a new mission starts."
+        description="Set your team's Traccar group once. With a username login it is ticked automatically when a new mission starts."
       >
         <DefaultParticipantGroupField
+          gap={props.traccarGroupListGap}
+          {...(props.traccarGroupsConnection === null ? {} : { currentConnection: props.traccarGroupsConnection })}
+          refreshError={props.traccarGroupsRefreshError}
+          refreshing={props.traccarGroupsRefreshing}
           groups={props.availableTraccarGroups}
           onChange={(value) =>
             updateDraft(setDraft, (current) => ({

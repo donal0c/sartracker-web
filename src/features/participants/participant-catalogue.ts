@@ -6,9 +6,16 @@ import type {
 /** One fresh read of the groups and devices the tracking account may see. */
 export type ParticipantCatalogue = {
   readonly groups: readonly NormalizedTraccarGroup[]
-  readonly devices: readonly NormalizedTrackingDevice[]
-  /** False when the device list was cut short by rejected rows. */
+  /** Null when the device read failed; the group list is still usable [DON-402]. */
+  readonly devices: readonly NormalizedTrackingDevice[] | null
+  /** False when the device list was cut short by rejected rows, or not read. */
   readonly rosterComplete: boolean
+  /** Why the device read failed, when `devices` is null [DON-402]. */
+  readonly deviceReadError?: string
+  /** When this read started (ms), to order it against other reads [DON-402]. */
+  readonly readStartedAt?: number
+  /** Group rows the server sent that could not be read; absent means none [DON-402]. */
+  readonly groupsRejectedCount?: number
 }
 
 /**

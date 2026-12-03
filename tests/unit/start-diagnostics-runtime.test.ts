@@ -16,7 +16,8 @@ describe('startDiagnosticsRuntime', () => {
       appVersion: '0.1.0',
       getRuntimeKind: () => 'tauri',
       getUserAgent: () => 'SARTrackerTest/1.0',
-      getDependencySmoke: () => ({
+      // Loaded on demand in the app, so it may resolve later [DON-402].
+      getDependencySmoke: async () => ({
         hasMapLibre: true,
         hasProj4: true,
         hasTurf: true,

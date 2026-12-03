@@ -566,8 +566,46 @@
             automatically in the Start step of every new mission, marked <em>team default</em>, so its
             members' history is fetched from the roll back time. Untick it if your team is not taking part;
             SAR Tracker will not tick it again for that mission. Nothing else is ever selected
-            automatically. If the group is no longer on the tracking server, the Start step says so and
-            nothing is ticked.
+            automatically. The default only applies to a <strong>username login</strong>, and only on the
+            server address and username it was chosen with: after switching server or username (or the first
+            time after updating from 13.8 or earlier), Settings and the Start step ask you to choose it again,
+            and nothing is ticked until you do. With a <strong>token login</strong> the team default is never
+            ticked automatically: tick your team's group at Start each time. If the group is no longer on the tracking server, the Start step names it, says
+            nothing was pre-ticked, and its people can still be ticked one by one. Any other ticked group
+            that disappears from the server is unticked with a message naming it. If tracking disconnects,
+            ticked groups are unticked by name; you can still tick people one at a time, or start with
+            nobody and add them later. Changing the Traccar server or account clears everything ticked for
+            Start, because the same number can be a different team on another server. If the default group
+            comes back after you changed who is ticked, the Start step says it is back but not ticked.
+          </p>
+          <p>
+            <strong>What Start adds.</strong> When you press Start, the groups and people ticked at that
+            moment are added to the new mission; each ticked group is added with the radios in the device
+            list SAR Tracker last read. A ticked radio that disappears from the server's device list is
+            unticked with a message naming it. If the group list was read more recently than the device
+            list, groups cannot be ticked until a newer device list arrives, and the Start step says so.
+          </p>
+          <p>
+            <strong>Only some of your groups listed?</strong> Traccar shows SAR Tracker only the groups
+            that its tracking account has been given, even when that account is an administrator. If a
+            team group is missing from the list, ask your Traccar administrator to give the tracking
+            account access to that group, then reopen Settings: it checks the server again each time it
+            opens. When SAR Tracker can tell the list is short, Settings and the Start step show an amber
+            warning: either a device belongs to a group the account cannot list, or a group from the server
+            could not be read (then export a diagnostics report rather than asking for access). People in a
+            missing group can still be added one by one as devices. Groups and devices are refreshed together:
+            if either cannot be read completely, the groups, devices and ticks already shown are kept and a
+            message says the lists shown may be out of date; retry, and nothing you ticked is lost. A group is unticked only
+            when a complete answer from the server no longer lists it. If the device list is the
+            last known one, the warning says so. Disconnecting clears the group list until it is read again. After reconnecting, or after a new
+            password or token, the lists shown are not trusted until the server answers again: the first
+            answer replaces groups and devices together. Only an incomplete <em>device</em> list stops Start
+            adding a group's devices: you can still tick the group, but Start leaves its devices out and
+            says the device list is incomplete (add people one by one meanwhile, or add the group once the
+            device list is complete). A group row that could not be read does not block the other groups.
+            A ticked group is only unticked when a complete group list no longer contains it; if its own row
+            could not be read, it stays ticked, a message names it, and Start cannot add it until the server
+            lists it again.
           </p>
           <div class="note">
             <strong>Earlier history is only fetched for people you tick before Start.</strong> If you
@@ -1437,7 +1475,7 @@
             <figcaption>Tracking sources.</figcaption>
           </figure>
           <ul>
-            <li><strong>Team default group</strong>: choose your team's own Traccar group once (for example KMRT). It is ticked automatically at Start in every new mission. See <a href="#start">Start a mission</a>.</li>
+            <li><strong>Team default group</strong>: choose your team's own Traccar group once (for example KMRT). With a username login it is ticked automatically at Start in every new mission. With a token login this field is not used: tick the group at Start. See <a href="#start">Start a mission</a>.</li>
           </ul>
           <ol>
             <li>Under <strong>Traccar connection</strong>, choose provider <strong>Traccar HTTP</strong>.</li>

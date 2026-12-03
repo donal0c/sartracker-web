@@ -60,6 +60,21 @@ describe('participant selection view model [DON-271]', () => {
     expect(model.rosterError).toContain('device-level fallback')
     expect(model.availableDevices).toHaveLength(1)
   })
+
+  it('shows a ticked radio the latest roster does not list as a row that can be unticked [DON-402]', () => {
+    const model = createParticipantSelectionViewModel({
+      ...useParticipantStore.getState(),
+      availableDevices: [device('1', null, 'alpha')],
+      draftDeviceIds: ['7'],
+      unlistedDraftDevices: [{ deviceId: '7', name: 'Radio Seven' }],
+    })
+
+    expect(model.availableDevices.map((row) => [row.deviceId, row.name, row.selected])).toEqual([
+      ['1', 'Device 1', false],
+      ['7', 'Radio Seven (not in the latest device list)', true],
+    ])
+    expect(model.selectedDeviceCount).toBe(1)
+  })
 })
 
 function device(deviceId: string, groupId: string | null, uniqueId: string) {

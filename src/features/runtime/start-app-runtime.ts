@@ -66,6 +66,7 @@ import {
 import { startCoreFeatureRuntimes } from './start-core-feature-runtimes'
 import { registerParticipantCatalogueSource, useParticipantStore } from '../participants/participant-store'
 import { resolveParticipantMissionId } from '../participants/participant-mission-context'
+import { catalogueOptionsForMissionPhase } from '../participants/start-participant-runtime'
 import { isMissionModelEnabled } from './mission-model-flag'
 import { setMissionReviewMissionStore } from '../mission-review/mission-review-runtime-context'
 
@@ -520,8 +521,21 @@ export async function startAppRuntime(
         }),
       applyParticipantRoster: (devices, options) =>
         useParticipantStore.getState().controller?.applyRoster(devices, undefined, options),
-      applyParticipantGroups: (groups) =>
-        useParticipantStore.getState().controller?.applyGroups(groups),
+      applyParticipantGroups: (groups, options) =>
+        useParticipantStore.getState().controller?.applyGroups(groups, options),
+      // The startup read keeps its devices whenever no mission is running,
+      // including with a finished mission open [DON-402].
+      applyParticipantCatalogue: (catalogue) =>
+        useParticipantStore.getState().controller?.applyCatalogue(
+          catalogue,
+          catalogueOptionsForMissionPhase(useMissionStore.getState().phase),
+        ),
+      clearParticipantCatalogue: () =>
+        useParticipantStore.getState().controller?.clearCatalogue(),
+      resetParticipantConnection: () =>
+        useParticipantStore.getState().controller?.resetConnection(),
+      supersedeParticipantCatalogue: () =>
+        useParticipantStore.getState().controller?.supersedeCatalogue(),
       applyParticipantRosterError: (message) =>
         useParticipantStore.getState().controller?.reportRosterError(message),
       registerParticipantCatalogueSource,

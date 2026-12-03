@@ -7,6 +7,7 @@ import {
   resolveParticipantEffectiveFrom,
   type ParticipantHistoryStart,
 } from '../features/participants/participant-history-start'
+import { useGroupListGap } from '../features/participants/use-group-list-gap'
 import { useParticipantStore } from '../features/participants/participant-store'
 import { useTrackingStore } from '../features/tracking/tracking-store'
 import { useParticipantSelectionViewModel } from '../features/participants/use-participant-selection-view-model'
@@ -46,10 +47,12 @@ export function ParticipantControlsSection({ phase, lookbackRequested = false, v
   const saving = useParticipantStore((state) => state.saving)
   const rosterError = useParticipantStore((state) => state.rosterError)
   const defaultGroupId = useParticipantStore((state) => state.defaultGroupId)
-  const defaultGroupMissing = useParticipantStore((state) => state.defaultGroupMissing)
+  const defaultGroupMissingMessage = useParticipantStore((state) => state.defaultGroupMissingMessage)
+  const draftNotice = useParticipantStore((state) => state.draftNotice)
   const error = useParticipantStore((state) => state.error)
   const catalogueRefreshing = useParticipantStore((state) => state.catalogueRefreshing)
   const catalogueError = useParticipantStore((state) => state.catalogueError)
+  const groupListGap = useGroupListGap()
   const [addKind, setAddKind] = useState<'device' | 'group'>('device')
   const [addRef, setAddRef] = useState('')
   const [effectiveFrom, setEffectiveFrom] = useState('')
@@ -98,7 +101,9 @@ export function ParticipantControlsSection({ phase, lookbackRequested = false, v
   // Mission setup opening re-reads the Traccar groups, so a group created
   // since startup is selectable without restarting [DON-330].
   useEffect(() => {
-    if (phase === 'idle' && controller !== null) void controller.refreshCatalogue()
+    // The Start step: no mission is running, so the device list is refreshed
+    // for the next Start too, even while a finished mission is open [DON-402].
+    if (phase === 'idle' && controller !== null) void controller.refreshCatalogue({ startStep: true })
   }, [phase, controller])
 
   if (!isMissionModelEnabled()) return null
@@ -130,7 +135,7 @@ export function ParticipantControlsSection({ phase, lookbackRequested = false, v
 
         <CatalogueRefreshStatus
           error={catalogueError}
-          onRetry={() => void controller?.refreshCatalogue()}
+          onRetry={() => void controller?.refreshCatalogue({ startStep: true })}
           refreshing={catalogueRefreshing}
         />
         {selection.rosterError !== null ? (
@@ -149,12 +154,22 @@ export function ParticipantControlsSection({ phase, lookbackRequested = false, v
           </p>
         ) : null}
 
-        {defaultGroupMissing ? (
+        {defaultGroupMissingMessage !== null ? (
           <p className="sar-inline-alert p-2 text-xs text-amber-200" data-testid="participant-default-group-missing">
-            Your team&apos;s default group (set in Settings) is not on the tracking server, so nothing was pre-ticked. Choose the groups taking part below.
+            {defaultGroupMissingMessage}
           </p>
         ) : null}
-        {simplified && !defaultGroupTicked && defaultGroupId === null ? (
+        {draftNotice !== null ? (
+          <p className="sar-inline-alert p-2 text-xs text-amber-200" data-testid="participant-draft-notice" role="alert">
+            {draftNotice}
+          </p>
+        ) : null}
+        {groupListGap !== null ? (
+          <p className="sar-inline-alert p-2 text-xs text-amber-200" data-testid="participant-group-list-gap" role="alert">
+            {groupListGap}
+          </p>
+        ) : null}
+        {simplified && !defaultGroupTicked && defaultGroupId === null && defaultGroupMissingMessage === null ? (
           <p className="text-[13px] text-stone-300" data-testid="ws-no-default-group">
             Tick your team below. To have it ticked each time, set your team&apos;s group in Settings.
           </p>
