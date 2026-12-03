@@ -593,9 +593,10 @@
             opens. When SAR Tracker can tell the list is short, Settings and the Start step show an amber
             warning: either a device belongs to a group the account cannot list, or a group from the server
             could not be read (then export a diagnostics report rather than asking for access). People in a
-            missing group can still be added one by one as devices. If the device list could not be
-            refreshed, the warning says it is the last known list. Disconnecting clears the group list until
-            it is read again.
+            missing group can still be added one by one as devices. Groups and devices are refreshed together:
+            if either cannot be read completely, the groups, devices and ticks already shown are kept and a
+            message says the refresh failed; retry, and nothing you ticked is lost. If the device list is the
+            last known one, the warning says so. Disconnecting clears the group list until it is read again.
           </p>
           <div class="note">
             <strong>Earlier history is only fetched for people you tick before Start.</strong> If you
