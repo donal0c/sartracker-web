@@ -8,7 +8,7 @@ import path from 'node:path'
 import { runInNewContext } from 'node:vm'
 
 import { ParticipantControlsSection } from '../../../src/components/participant-controls-section'
-import { useMissionStore } from '../../../src/features/mission/mission-store'
+import { applyMissionRuntime, useMissionStore } from '../../../src/features/mission/mission-store'
 import { startMissionRuntime } from '../../../src/features/mission/start-mission-runtime'
 import {
   useMissionControlViewModel,
@@ -24,7 +24,13 @@ import type { MissionStore } from '../../../src/infrastructure/mission-store/tau
 
 const require = createRequire(import.meta.url)
 const { createElectronMissionStore } = require('../../../electron/mission-store.cjs') as {
-  readonly createElectronMissionStore: (options: { readonly userDataPath: string }) => MainStore
+  readonly createElectronMissionStore: (options: Record<string, unknown>) => MainStore
+}
+const { createTrackingRosterObserver } = require('../../../electron/tracking-roster-observer.cjs') as {
+  readonly createTrackingRosterObserver: () => {
+    readonly observe: (request: { readonly method: string; readonly url: string }, reply: { readonly status: number; readonly body: string }) => void
+    readonly latest: () => unknown
+  }
 }
 const { registerMissionStartIpcHandlers } = require('../../../electron/mission-start-ipc.cjs') as {
   readonly registerMissionStartIpcHandlers: (input: Record<string, unknown>) => void
@@ -99,14 +105,24 @@ export async function closeStartScreen(): Promise<void> {
  * mission-start IPC handlers and the real SQLite mission store.
  *
  * The transport delivers messages to the main process in the order the
- * renderer sent them, clones every payload, and reports a main-process error
- * the way Electron does. `startWrite` holds the store step that writes the
+ * renderer sent them, each as its own task, clones every payload, and
+ * reports a main-process error the way Electron does. `startWrite` holds the store step that writes the
  * Start selection, as any wait in the main process before the transaction
  * would; `participantRead` holds the participant list read.
  */
 export async function openStartScreen() {
   directory = await mkdtemp(path.join(tmpdir(), 'sartracker-start-ipc-'))
-  mainStore = createElectronMissionStore({ userDataPath: directory })
+  // As main.cjs wires it: the Traccar proxy shows each device list to the
+  // observer, and the mission store reads the latest one at Start.
+  const rosterObserver = createTrackingRosterObserver()
+  let coverageNotificationFails = false
+  mainStore = createElectronMissionStore({
+    userDataPath: directory,
+    readTrackingRoster: () => rosterObserver.latest(),
+    onCoverageChanged: () => {
+      if (coverageNotificationFails) throw new Error('coverage window is gone')
+    },
+  })
   const realStore = mainStore
   const startWrite = createGate()
   const participantRead = createGate()
@@ -136,11 +152,24 @@ export async function openStartScreen() {
   }
 
   // Transport: in-order delivery, cloned payloads, Electron's error wrapper.
+  // `transit` stops delivery just before the first message on one channel,
+  // so a test can act while that request and everything sent after it are
+  // still on their way to the main process, in the order they were sent.
   let delivery = Promise.resolve()
+  const transit = createGate()
+  let holdBeforeChannel: string | null = null
   const invoke = (channel: string, ...args: unknown[]): Promise<unknown> => new Promise((resolve, reject) => {
     const payload = structuredClone(args)
     const fail = (error: unknown) => reject(new Error(`Error invoking remote method '${channel}': ${String(error)}`))
-    delivery = delivery.then(() => {
+    if (channel === holdBeforeChannel) {
+      holdBeforeChannel = null
+      transit.hold()
+      delivery = delivery.then(() => transit.pass())
+    }
+    // Each message is handled as its own task, as in Electron: a handler's
+    // promise continuations run before the next message is handled, so a
+    // message queued behind another cannot slip in between its awaits.
+    delivery = delivery.then(() => new Promise<void>((next) => setTimeout(next, 0))).then(() => {
       try {
         Promise.resolve(handlers.get(channel)!({ sender: {} }, ...payload))
           .then((result) => resolve(structuredClone(result)), fail)
@@ -161,11 +190,10 @@ export async function openStartScreen() {
   const connect = (connection: typeof SERVER_A) => registerParticipantCatalogueSource(async () => null, connection)
   connect(SERVER_A)
 
-  const missionRuntime = await startMissionRuntime({ missionStore: store, applyRuntime: () => undefined })
+  const missionRuntime = await startMissionRuntime({ missionStore: store, applyRuntime: applyMissionRuntime })
   let releaseNameCheck: () => void = () => undefined
   let nameCheck: Promise<void> = Promise.resolve()
   useMissionStore.setState({
-    phase: 'idle',
     controller: {
       ...missionRuntime,
       hasMissionNameConflict: async (name: string) => {
@@ -202,6 +230,23 @@ export async function openStartScreen() {
     startWrite,
     participantRead,
     connect,
+    /** Holds the Start request, and every message sent after it, on its way to the main process. */
+    holdStartRequestInTransit: () => { holdBeforeChannel = channels.createMission! },
+    startRequestInTransit: () => transit.waiting(),
+    releaseTransit: () => transit.release(),
+    /**
+     * The tracking server answers a device read: the main-process proxy sees
+     * the reply first, then the renderer accepts it as the roster.
+     */
+    deliverDevices: async (connection: typeof SERVER_A, devices: readonly ReturnType<typeof radio>[], readStartedAt: number): Promise<void> => {
+      rosterObserver.observe(
+        { method: 'GET', url: `${connection.serverUrl}/api/devices` },
+        { status: 200, body: JSON.stringify(devices.map((device) => ({ id: Number(device.device_id), name: device.name, groupId: device.group_id === null ? 0 : Number(device.group_id) }))) },
+      )
+      await runtime.applyRoster(devices, new Date().toISOString(), { complete: true, readStartedAt })
+    },
+    /** Makes the coverage notification that follows a saved Start fail. */
+    failCoverageNotification: () => { coverageNotificationFails = true },
     settle,
     holdNameCheck: () => { nameCheck = new Promise<void>((resolve) => { releaseNameCheck = resolve }) },
     releaseNameCheck: () => releaseNameCheck(),

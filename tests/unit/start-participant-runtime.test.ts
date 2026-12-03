@@ -836,6 +836,31 @@ describe('startParticipantRuntime [DON-271]', () => {
     expect(captured).toMatchObject({ selection: { basis: { connection_number: 1 } } })
   })
 
+  it('keeps the Start selection version when a ticked group is only renamed, or the connection goes with nobody ticked [DON-402]', async () => {
+    const store = createStore()
+    const runtime = await startParticipantRuntime({ participantStore: store, applyRuntime: vi.fn() })
+    runtime.applyGroups([{ group_id: 'group-1', name: 'Hill Team', parent_group_id: null }])
+    await runtime.applyRoster([device('device-1', 'group-1'), device('device-2', null)], '2026-08-23T10:00:00.000Z')
+    runtime.toggleDraftGroup('group-1')
+    const version = () => {
+      const captured = runtime.captureStartSelection('Coordinator')
+      if ('refusal' in captured) throw new Error(captured.refusal)
+      return captured.selection.basis.selection_version
+    }
+    const ticked = version()
+
+    runtime.applyGroups([{ group_id: 'group-1', name: 'Hill Team North', parent_group_id: null }])
+    expect(version()).toBe(ticked)
+    expect(runtime.captureStartSelection('Coordinator')).toMatchObject({ selection: { groups: [{ name: 'Hill Team North' }] } })
+
+    runtime.toggleDraftGroup('group-1')
+    const nobody = version()
+    runtime.clearCatalogue()
+    expect(version()).toBe(nobody)
+    runtime.resetConnection()
+    expect(version()).toBe(nobody)
+  })
+
   it('empties the Start ticks and loads the mission once Start has created it', async () => {
     const store = createStore()
     const states: Array<{ readonly activeMissionId: string | null; readonly draftGroupIds: readonly string[]; readonly draftDeviceIds: readonly string[] }> = []

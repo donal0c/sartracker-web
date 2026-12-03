@@ -48,6 +48,7 @@ const {
 const { registerCoverageIpcHandlers } = require('./coverage-ipc.cjs')
 const { registerMissionArchiveIpcHandlers } = require('./mission-archive-ipc.cjs')
 const { registerMissionStartIpcHandlers } = require('./mission-start-ipc.cjs')
+const { createTrackingRosterObserver } = require('./tracking-roster-observer.cjs')
 const { registerArchiveReviewIpcHandlers } = require('./archive-review-ipc.cjs')
 const {
   openVerifiedRestoredAttachment,
@@ -304,6 +305,7 @@ const electronRuntimeContext = {
   rendererTeardownCoordinator: null,
 }
 const terminalFaultState = createTerminalFaultState()
+const trackingRosterObserver = createTrackingRosterObserver()
 
 const FATAL_RESTART_BLOCKED_NOTICE = Object.freeze({
   title: 'SAR Tracker could not restart safely',
@@ -1052,7 +1054,7 @@ function installValidationNetworkBlock() {
 /**
  * Handles Traccar HTTP requests from the renderer without exposing Node.
  */
-function createTraccarHttpRequestHandler(settingsStore) {
+function createTraccarHttpRequestHandler(settingsStore, trackingRosterObserver) {
   return async function handleTraccarHttpRequest(event, input) {
     validateIpcSender(event)
     const request = normalizeTraccarRequest(input)
@@ -1081,6 +1083,9 @@ function createTraccarHttpRequestHandler(settingsStore) {
         throw new Error('Traccar response is too large.')
       }
       const body = await readTraccarResponseText(response, MAX_TRACCAR_PROXY_RESPONSE_BYTES)
+
+      // The main process sees every device list before the picker does [DON-402].
+      trackingRosterObserver.observe(request, { status: response.status, body })
 
       return {
         status: response.status,
@@ -1157,7 +1162,7 @@ function registerIpcHandlers(
   archiveReviewSessionManager,
   previousSessionEndedUncleanly,
 ) {
-  ipcMain.handle(TRACCAR_REQUEST_CHANNEL, createTraccarHttpRequestHandler(settingsStore))
+  ipcMain.handle(TRACCAR_REQUEST_CHANNEL, createTraccarHttpRequestHandler(settingsStore, trackingRosterObserver))
   ipcMain.handle(LOAD_SETTINGS_CHANNEL, (event) => {
     validateIpcSender(event)
     return settingsStore.loadAppSettings()
@@ -1898,6 +1903,7 @@ async function startElectronApp(startupWatchdog) {
       userDataPath: app.getPath('userData'),
       createArchiveCorrectionUtilityProcess,
       storageDiagnostics,
+      readTrackingRoster: () => trackingRosterObserver.latest(),
       readAdminRoster: async () => {
         const settings = await settingsStore.loadAppSettings()
         return settings.missionDefaults.adminRoster

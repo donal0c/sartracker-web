@@ -1,6 +1,10 @@
 const { randomUUID } = require('node:crypto')
 const { normalizeLegacyRosterAttestation, readLegacyRosterAttestation } = require('../shared/legacy-roster-attestation.mjs')
-const { describeStaleStartSelection, normalizeStartSelectionBasis } = require('../shared/start-selection-basis.mjs')
+const {
+  describeRosterContradiction,
+  describeStaleStartSelection,
+  normalizeStartSelectionBasis,
+} = require('../shared/start-selection-basis.mjs')
 const {
   evaluateParticipantBackfill,
   parseStartingMemberDeviceIds,
@@ -13,6 +17,8 @@ function createParticipantStore(options) {
   const readNow = options.now ?? (() => new Date().toISOString())
   const faultInjection = options.faultInjection ?? {}
   const recordCoverageChange = options.recordCoverageChange ?? (() => undefined)
+  // The latest device list the main process saw the tracking server return, or null.
+  const readTrackingRoster = options.readTrackingRoster ?? (() => null)
   // What the Start screen's ticks currently stand on, as last reported by
   // the participant runtime: the tracking connection and the version of the
   // resolved selection. Held in memory only; Start is refused until it has
@@ -26,13 +32,26 @@ function createParticipantStore(options) {
     },
 
     /**
-     * The one check Start enrolment depends on: the selection captured at the
-     * click is written only if the connection and the selection it was
-     * resolved from are still the current ones. Otherwise Start is refused as
-     * a whole, in words the coordinator can act on [DON-402].
+     * The one check Start enrolment depends on. The selection captured at
+     * the click is written only if (1) the basis it was resolved from is
+     * still the one the Start screen last reported, and (2) it agrees with
+     * the latest device list the main process itself saw the tracking server
+     * return, which needs no report to have arrived. Otherwise Start is
+     * refused as a whole, in words the coordinator can act on [DON-402].
      */
-    assertStartSelectionCurrent(basis) {
-      const refusal = describeStaleStartSelection(currentStartSelectionBasis, normalizeStartSelectionBasis(basis))
+    assertStartSelectionCurrent(selection) {
+      const captured = normalizeStartSelectionBasis(selection?.basis)
+      const content = {
+        groups: normalizeArray(selection?.groups, 'Participant groups').map((group) => ({
+          traccar_group_id: normalizeIdentifier(group?.traccar_group_id, 'Traccar group id'),
+          member_device_ids: normalizeDeviceIdArray(group?.member_device_ids),
+        })),
+        devices: normalizeArray(selection?.devices, 'Participant devices').map((device) => ({
+          traccar_device_id: normalizeIdentifier(device?.traccar_device_id, 'Traccar device id'),
+        })),
+      }
+      const refusal = describeStaleStartSelection(currentStartSelectionBasis, captured, content)
+        ?? describeRosterContradiction(readTrackingRoster(), captured, content)
       if (refusal !== null) throw new Error(refusal)
     },
 

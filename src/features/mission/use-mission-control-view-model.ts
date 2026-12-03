@@ -292,7 +292,8 @@ export function useMissionControlViewModel(): MissionControlViewModel {
 
       setMissionNameState('')
       setStartOffsetHours('0')
-      setStartError(null)
+      // The mission is running either way; a follow-up step that failed is said beside it.
+      setStartError(mission.start_warning ?? null)
       setDuplicateWarning(null)
       setDuplicateAcknowledged(false)
     } catch (error) {

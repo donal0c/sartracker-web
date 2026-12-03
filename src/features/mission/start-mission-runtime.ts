@@ -3,6 +3,7 @@ import type {
   InitialMissionParticipants,
   Mission,
   MissionStore,
+  StartedMission,
 } from '../../infrastructure/mission-store/tauri-mission-store'
 import type { AutosaveSyncReason } from '../persistence/autosave-status-store'
 import type { MissionRuntimeState } from './mission-store'
@@ -40,7 +41,8 @@ const MAX_START_OFFSET_HOURS = 48
 const MAX_START_OFFSET_MILLISECONDS = MAX_START_OFFSET_HOURS * 60 * 60 * 1000
 
 export type MissionRuntimeController = {
-  readonly startMission: (input: StartMissionInput) => Promise<Mission>
+  /** Resolves once the mission is the current one; `start_warning` reports a follow-up step that failed. */
+  readonly startMission: (input: StartMissionInput) => Promise<StartedMission>
   readonly hasMissionNameConflict: (name: string) => Promise<boolean>
   readonly pauseMission: () => Promise<Mission | null>
   readonly resumeMission: () => Promise<Mission | null>
@@ -73,15 +75,17 @@ export async function startMissionRuntime(
         throw new Error('Resolve the current mission before starting a new one.')
       }
 
-      const mission = await dependencies.missionStore.createMission({
+      const created = await dependencies.missionStore.createMission({
         ...buildCreateMissionInput(input, dependencies.now?.()),
         ...(input.initialParticipants === undefined ? {} : { initial_participants: input.initialParticipants }),
       })
+      // The warning is about the Start, not part of the saved mission.
+      const { start_warning: startWarning, ...mission } = created
       currentMission = mission
       currentRecoverableMission = null
       publishRuntime()
       await requestAutosaveSync('mission-start')
-      return mission
+      return startWarning === undefined ? mission : { ...mission, start_warning: startWarning }
     },
     hasMissionNameConflict: async (name) => {
       const normalizedName = name.trim().toLowerCase()

@@ -12,10 +12,10 @@ const MAX_MISSION_NOTES_BYTES = 2_000
 const MAX_INITIAL_PARTICIPANT_ROWS = 10_000
 
 /**
- * Registers mission creation and the Start selection basis report. Both
- * arrive from the one renderer in the order they were sent, and the store
- * handles each synchronously once any wait is over, so a basis reported
- * before Start reaches the store is always seen by its check.
+ * Registers mission creation and the Start selection basis report. The
+ * report covers what only the Start screen knows (which boxes are ticked);
+ * a change on the tracking server is caught by the store from the device
+ * list the main process saw, whatever order these messages arrive in.
  */
 function registerMissionStartIpcHandlers({ ipcMain, channels, missionStore, validateIpcSender }) {
   ipcMain.handle(channels.createMission, (event, input) => {

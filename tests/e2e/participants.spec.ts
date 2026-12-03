@@ -320,6 +320,10 @@ test.describe('mission participants [DON-271]', () => {
     await expect(groupCoveredDevice).toBeChecked()
     await expect(groupCoveredDevice).toBeDisabled()
     await page.getByTestId('mission-name-input').fill('Group Follow Mission')
+    // Rolled back an hour, so there are earlier positions to fetch: the
+    // mission and its participants are now saved in the same instant, and
+    // without a roll back there is nothing earlier to ask for [DON-402].
+    await page.getByTestId('mission-offset-input').fill('1')
     await page.getByTestId('mission-start-btn').click()
     // The list folds behind "Change who's taking part" while running (DON-368).
     await openMissionSections(page, ['participants'])

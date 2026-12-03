@@ -990,10 +990,7 @@ export async function startParticipantRuntime(
         if (changes.length === 0) {
           const recoveredFromWriteError = membershipWriteError !== null
           membershipWriteError = null
-          // While the mission's participants are still loading, "no change"
-          // was judged against a list not read yet: the next roster is
-          // reconciled again, so a join just after Start is recorded [DON-402].
-          if (!loading) lastReconciledMissionGeneration = observation.missionGeneration
+          lastReconciledMissionGeneration = observation.missionGeneration
           if (recoveredFromWriteError || membershipNotices !== noticesBefore) publishRuntime()
           resolveRosterWaiters(observation.version)
           continue
@@ -1272,12 +1269,20 @@ export async function startParticipantRuntime(
   /**
    * Gives what Start would enrol a new version whenever it changes, and
    * reports it to the store. Run on every publish and at the Start click, so
-   * the store's last reported basis is always the picker's current one, and a
-   * selection captured before any change is refused there [DON-402].
+   * the store's last reported basis is the picker's current one. What counts
+   * as a change: who would be added (group and radio IDs, not names or
+   * order), why Start is refused, and, when anyone is ticked, the connection
+   * they were read on. Nobody ticked belongs to no connection [DON-402].
    */
   function syncStartSelectionBasis(): void {
+    const { groups, devices } = resolveStartSelection()
     const { server_url, login } = startSelectionBasis()
-    const key = JSON.stringify([server_url, login, connectionNumber, startSelectionRefusal(), resolveStartSelection()])
+    const key = JSON.stringify([
+      startSelectionRefusal(),
+      groups.map((group) => [group.traccar_group_id, group.member_device_ids]),
+      devices.map((device) => device.traccar_device_id),
+      groups.length + devices.length === 0 ? null : [server_url, login, connectionNumber],
+    ])
     if (key === startSelectionKey) return
     startSelectionKey = key
     startSelectionVersion += 1

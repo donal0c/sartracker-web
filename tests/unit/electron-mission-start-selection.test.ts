@@ -7,10 +7,14 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 const require = createRequire(import.meta.url)
 const { createElectronMissionStore } = require('../../electron/mission-store.cjs') as {
-  readonly createElectronMissionStore: (options: {
-    readonly userDataPath: string
-    readonly participantFaultInjection?: { readonly afterMutation?: boolean }
-  }) => Store
+  readonly createElectronMissionStore: (options: Record<string, unknown>) => Store
+}
+const Database = require('better-sqlite3')
+const { createTrackingRosterObserver } = require('../../electron/tracking-roster-observer.cjs') as {
+  readonly createTrackingRosterObserver: () => {
+    readonly observe: (request: unknown, reply: unknown) => void
+    readonly latest: () => { readonly origin: string; readonly groupByDevice: ReadonlyMap<string, string | null> } | null
+  }
 }
 const { registerMissionStartIpcHandlers } = require('../../electron/mission-start-ipc.cjs') as {
   readonly registerMissionStartIpcHandlers: (input: Record<string, unknown>) => void
@@ -27,7 +31,8 @@ type Store = {
   readonly prepareClose: () => Promise<void>
   readonly close: () => void
   readonly noteStartSelectionBasis: (basis: unknown) => Promise<void>
-  readonly createMission: (input: { readonly name: string; readonly start_time?: string; readonly initial_participants?: unknown }) => Promise<{ readonly id: string; readonly start_time: string }>
+  readonly info: () => Promise<{ readonly database_path: string }>
+  readonly createMission: (input: { readonly name: string; readonly start_time?: string; readonly initial_participants?: unknown }) => Promise<{ readonly id: string; readonly start_time: string; readonly start_warning?: string }>
   readonly listMissions: () => Promise<readonly { readonly id: string }[]>
   readonly listMissionEvents: (missionId: string) => Promise<readonly { readonly event_type: string }[]>
   readonly listMissionParticipants: (missionId: string) => Promise<readonly { readonly kind: string; readonly effective_from: string }[]>
@@ -52,13 +57,26 @@ afterEach(async () => {
   directory = null
 })
 
-async function openStore(options: { readonly failAfterMutation?: boolean } = {}): Promise<Store> {
+async function openStore(options: {
+  readonly failAfterMutation?: boolean
+  readonly readTrackingRoster?: () => unknown
+  readonly onCoverageChanged?: () => void
+} = {}): Promise<Store> {
   directory = await mkdtemp(path.join(tmpdir(), 'sartracker-start-selection-'))
   store = createElectronMissionStore({
     userDataPath: directory,
     ...(options.failAfterMutation === true ? { participantFaultInjection: { afterMutation: true } } : {}),
+    ...(options.readTrackingRoster === undefined ? {} : { readTrackingRoster: options.readTrackingRoster }),
+    ...(options.onCoverageChanged === undefined ? {} : { onCoverageChanged: options.onCoverageChanged }),
   })
   return store
+}
+
+/** The main process's view of one `/api/devices` reply from server A. */
+function serverRoster(rows: readonly { readonly id: number | string; readonly groupId?: number | null }[], url = 'https://a.traccar.example/api/devices') {
+  const observer = createTrackingRosterObserver()
+  observer.observe({ method: 'GET', url }, { status: 200, body: JSON.stringify(rows) })
+  return () => observer.latest()
 }
 
 /** Hill Team with two radios and one radio on its own, captured on `basis`. */
@@ -148,6 +166,65 @@ describe('the mission store writes a Start selection with its mission, or neithe
     expect(await opened.listMissions()).toEqual([])
   })
 
+  it('starts with nobody whatever happened to the connection since the click, as long as nobody is still what is ticked', async () => {
+    const opened = await openStore()
+    await opened.noteStartSelectionBasis({ ...BASIS, server_url: '', login: '', connection_number: 5 })
+    const nobody = { basis: BASIS, groups: [], devices: [], selected_by: 'Mission coordinator' }
+
+    const mission = await opened.createMission({ name: 'Nobody yet', initial_participants: nobody })
+
+    expect(await opened.listMissionParticipants(mission.id)).toEqual([])
+    await opened.noteStartSelectionBasis({ ...BASIS, selection_version: 8 })
+    await expect(opened.createMission({ name: 'Someone was ticked since', initial_participants: nobody })).rejects.toThrow(SELECTION_CHANGED)
+  })
+
+  it('retries a busy database instead of failing the Start', async () => {
+    const opened = await openStore()
+    await opened.noteStartSelectionBasis(BASIS)
+    const blocker = new Database((await opened.info()).database_path)
+    blocker.exec('BEGIN IMMEDIATE')
+    try {
+      const started = opened.createMission({ name: 'Hill search', initial_participants: selection() })
+      await new Promise((resolve) => setTimeout(resolve, 120))
+      expect(await opened.listMissions()).toEqual([])
+      blocker.exec('ROLLBACK')
+
+      const mission = await started
+      expect(await opened.listMissionParticipants(mission.id)).toHaveLength(2)
+    } finally {
+      blocker.close()
+    }
+  })
+
+  it('checks the selection again after waiting for a busy database', async () => {
+    const opened = await openStore()
+    await opened.noteStartSelectionBasis(BASIS)
+    const blocker = new Database((await opened.info()).database_path)
+    blocker.exec('BEGIN IMMEDIATE')
+    try {
+      const started = opened.createMission({ name: 'Hill search', initial_participants: selection() })
+      started.catch(() => undefined)
+      await new Promise((resolve) => setTimeout(resolve, 60))
+      await opened.noteStartSelectionBasis({ ...BASIS, selection_version: 8 })
+      blocker.exec('ROLLBACK')
+
+      await expect(started).rejects.toThrow(SELECTION_CHANGED)
+      expect(await opened.listMissions()).toEqual([])
+    } finally {
+      blocker.close()
+    }
+  })
+
+  it('returns the saved mission with a warning when a step after the commit fails', async () => {
+    const opened = await openStore({ onCoverageChanged: () => { throw new Error('coverage window is gone') } })
+    await opened.noteStartSelectionBasis(BASIS)
+
+    const mission = await opened.createMission({ name: 'Hill search', initial_participants: selection() })
+
+    expect(mission.start_warning).toBe("The mission started and everyone ticked was added, but the map's search coverage could not be told about them yet. (coverage window is gone)")
+    expect(await opened.listMissionParticipants(mission.id)).toHaveLength(2)
+  })
+
   it('still creates a mission with nobody when no Start selection is given', async () => {
     const opened = await openStore()
 
@@ -202,5 +279,69 @@ describe('the mission-start IPC boundary [DON-402]', () => {
     boundary.note(BASIS)
 
     expect(boundary.reached).toEqual([BASIS])
+  })
+})
+
+describe('the store checks a Start selection against the device list the main process last saw [DON-402]', () => {
+  // The Start screen's basis is current in every case: only the main process's own view differs.
+  async function start(readTrackingRoster: () => unknown, chosen: Selection = selection()) {
+    const opened = await openStore({ readTrackingRoster })
+    await opened.noteStartSelectionBasis(BASIS)
+    return { opened, started: opened.createMission({ name: 'Hill search', initial_participants: chosen }) }
+  }
+  const AGREES = [{ id: 10, groupId: 101 }, { id: 11, groupId: 101 }, { id: 20, groupId: 0 }, { id: 30, groupId: 102 }]
+
+  it('writes the selection when the server\'s latest device list agrees with it', async () => {
+    const { opened, started } = await start(serverRoster(AGREES))
+
+    expect(await opened.listMissionParticipants((await started).id)).toHaveLength(2)
+  })
+
+  it.each([
+    ['a ticked group has a different radio', [{ id: 10, groupId: 101 }, { id: 12, groupId: 101 }, { id: 20 }], SELECTION_CHANGED],
+    ['a ticked group gained a radio', [...AGREES, { id: 12, groupId: 101 }], SELECTION_CHANGED],
+    ['a ticked group lost a radio', [{ id: 10, groupId: 101 }, { id: 11, groupId: 0 }, { id: 20 }], SELECTION_CHANGED],
+    ['an individually ticked radio is gone', [{ id: 10, groupId: 101 }, { id: 11, groupId: 101 }], SELECTION_CHANGED],
+  ])('refuses the whole Start when %s, with no report from the Start screen', async (_label, rows, message) => {
+    const { opened, started } = await start(serverRoster(rows))
+
+    await expect(started).rejects.toThrow(message)
+    expect(await opened.listMissions()).toEqual([])
+  })
+
+  it('refuses the whole Start when the latest device list came from another server', async () => {
+    const { opened, started } = await start(serverRoster(AGREES, 'https://b.traccar.example/api/devices'))
+
+    await expect(started).rejects.toThrow(SERVER_CHANGED)
+    expect(await opened.listMissions()).toEqual([])
+  })
+
+  it.each([
+    ['no device list has been seen', () => null],
+    ['the latest device list was empty, which the tracker does not adopt either', serverRoster([])],
+    ['the latest device list has a row that cannot be read', serverRoster([{ id: 10, groupId: 101 }, { id: 'radio', groupId: 101 }])],
+  ])('gives no verdict when %s, leaving it to the Start screen\'s basis', async (_label, readTrackingRoster) => {
+    const { opened, started } = await start(readTrackingRoster)
+
+    expect(await opened.listMissionParticipants((await started).id)).toHaveLength(2)
+  })
+
+  it('takes a device list only from a successful, whole /api/devices read', () => {
+    const observer = createTrackingRosterObserver()
+    const body = JSON.stringify(AGREES)
+    observer.observe({ method: 'GET', url: 'https://a.traccar.example/api/devices?id=10' }, { status: 200, body })
+    observer.observe({ method: 'GET', url: 'https://a.traccar.example/api/groups' }, { status: 200, body })
+    observer.observe({ method: 'GET', url: 'https://a.traccar.example/api/devices' }, { status: 503, body })
+    observer.observe({ method: 'POST', url: 'https://a.traccar.example/api/devices' }, { status: 200, body })
+    observer.observe({ method: 'GET', url: 'not a url' }, { status: 200, body })
+    expect(observer.latest()).toBeNull()
+
+    observer.observe({ method: 'GET', url: 'https://a.traccar.example/traccar/api/devices' }, { status: 200, body })
+    expect(observer.latest()?.origin).toBe('https://a.traccar.example')
+    expect([...observer.latest()!.groupByDevice]).toEqual([['10', '101'], ['11', '101'], ['20', null], ['30', '102']])
+
+    // A later failed read does not replace it.
+    observer.observe({ method: 'GET', url: 'https://a.traccar.example/api/devices' }, { status: 500, body: '' })
+    expect(observer.latest()?.groupByDevice.size).toBe(4)
   })
 })

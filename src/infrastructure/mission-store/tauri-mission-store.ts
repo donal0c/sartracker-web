@@ -937,6 +937,13 @@ export type CreateMissionInput = {
 
 export type { StartSelectionBasis }
 
+/**
+ * A mission as just created. `start_warning` is set, and never saved, when
+ * the mission and its participants were written but a follow-up step failed:
+ * the mission is running and the warning is shown beside it [DON-402].
+ */
+export type StartedMission = Mission & { readonly start_warning?: string }
+
 /** The selection captured at the Start click, with the radios each group had then [DON-402]. */
 export type InitialMissionParticipants = Pick<SelectMissionParticipantsInput, 'groups' | 'devices' | 'selected_by'> & {
   readonly basis: StartSelectionBasis
@@ -1121,7 +1128,7 @@ export type MissionStore = {
     input: ResumeMissionCleanupInput,
   ) => Promise<MissionCleanupResult>
   readonly cancelMissionArchiveOperation: (operationId: string) => Promise<boolean>
-  readonly createMission: (input: CreateMissionInput) => Promise<Mission>
+  readonly createMission: (input: CreateMissionInput) => Promise<StartedMission>
   readonly createOuting?: (input: CreateOutingInput) => Promise<Outing>
   readonly endOuting?: (input: EndOutingInput) => Promise<Outing>
   readonly renameOuting?: (input: RenameOutingInput) => Promise<Outing>

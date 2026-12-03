@@ -179,6 +179,21 @@ describe('startMissionRuntime', () => {
     expect(createMission).toHaveBeenCalledWith({ name: 'With participants', initial_participants: initialParticipants })
   })
 
+  it('makes the saved mission the current one and passes on a warning about a follow-up step [DON-402]', async () => {
+    const applyRuntime = vi.fn()
+    const runtime = await startMissionRuntime({
+      missionStore: createMissionStoreStub({
+        createMission: vi.fn().mockResolvedValue({ ...ACTIVE_MISSION, start_warning: 'coverage could not be told' }),
+      }),
+      applyRuntime,
+    })
+
+    const started = await runtime.startMission({ name: 'Saved with a warning' })
+
+    expect(started.start_warning).toBe('coverage could not be told')
+    expect(applyRuntime).toHaveBeenLastCalledWith(expect.objectContaining({ phase: 'active', currentMission: ACTIVE_MISSION }))
+  })
+
   it('allows start times as old as 48 hours', async () => {
     const createMission = vi.fn().mockResolvedValue({
       ...ACTIVE_MISSION,

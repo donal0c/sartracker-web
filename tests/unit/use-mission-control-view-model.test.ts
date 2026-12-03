@@ -315,6 +315,28 @@ describe('useMissionControlViewModel', () => {
     expect(completeStart).toHaveBeenCalledWith('mission-1')
   })
 
+  it('finishes Start and shows the warning when the mission was saved but a follow-up step failed [DON-402]', async () => {
+    const controller = createController({
+      startMission: vi.fn().mockResolvedValue({ ...createMission(), start_warning: 'The mission started and everyone ticked was added, but a follow-up failed.' }),
+    })
+    const completeStart = vi.fn().mockResolvedValue(undefined)
+    useMissionStore.setState({ controller, phase: 'idle' })
+    useParticipantStore.setState({
+      controller: {
+        captureStartSelection: () => ({ selection: { basis: { server_url: '', login: '', connection_number: 0, selection_version: 1 }, groups: [], devices: [], selected_by: 'Mission coordinator' } }),
+        completeStart,
+      } as never,
+    })
+    const { getModel } = renderHook()
+    act(() => getModel().setMissionName('Saved With Warning'))
+
+    await act(async () => getModel().startMission())
+
+    expect(completeStart).toHaveBeenCalledWith('mission-1')
+    expect(getModel().startError).toBe('The mission started and everyone ticked was added, but a follow-up failed.')
+    expect(getModel().missionName).toBe('')
+  })
+
   it('refuses Start at the click, before any await or mission, when the selection cannot be enrolled [DON-402]', async () => {
     const controller = createController()
     const completeStart = vi.fn()

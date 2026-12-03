@@ -496,7 +496,7 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
     createMission: async (input) => {
       const selection = input.initial_participants
       if (selection !== undefined) {
-        const refusal = describeStaleStartSelection(startSelectionBasis, normalizeStartSelectionBasis(selection.basis))
+        const refusal = describeStaleStartSelection(startSelectionBasis, normalizeStartSelectionBasis(selection.basis), selection)
         if (refusal !== null) throw new Error(refusal)
       }
       const stateBeforeStart = state
