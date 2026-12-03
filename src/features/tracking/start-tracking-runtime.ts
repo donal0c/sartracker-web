@@ -2779,7 +2779,7 @@ async function preloadParticipantDiscovery(
       logger.warn(deviceFailure ? 'Participant roster preload failed.' : 'Participant group preload failed.', reason)
       dependencies.applyParticipantRosterError?.(deviceFailure
         ? `Participant roster could not be loaded. Device-level fallback remains available after tracking reconnects: ${errorText(reason)}`
-        : `Traccar groups could not be read, so the group list shown may be out of date or empty. Individual devices remain available. Retry: ${errorText(reason)}`)
+        : `Traccar groups could not be read, so the group list shown may be out of date or empty. Individual devices remain available. Opening Settings reads the groups again: ${errorText(reason)}`)
       return
     }
     // Published only if no newer read already supplied the catalogue.

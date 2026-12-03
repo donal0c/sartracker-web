@@ -590,6 +590,52 @@ describe('team default group pre-ticked at Start [DON-296]', () => {
       expect(await startAndEnrolled(runtime, store)).toEqual(['hill-1'])
     })
 
+    it('treats the first partial reply after a reconnect as a first reply: the old radios never fill the new groups, and the error shows', async () => {
+      const store = createStore()
+      store.selectMissionParticipants.mockResolvedValue([{ id: 'participant-hill' }])
+      const next: unknown = { groups: [HILL, VALLEY], devices: [device('radio-10', HILL.group_id)], rosterComplete: true, groupsRejectedCount: 0, readStartedAt: 100 }
+      const source = async () => next
+      const states: ParticipantRuntimeState[] = []
+      const runtime = await startParticipantRuntime({
+        participantStore: store,
+        applyRuntime: (state) => states.push(state),
+        readCatalogueSource: () => source as never,
+      })
+      const latest = () => states.at(-1)!
+      runtime.setDefaultGroup(HILL.group_id, 'Hill Team')
+      await runtime.refreshCatalogue({ startStep: true })
+      expect(latest().draftGroupIds).toEqual([HILL.group_id])
+
+      runtime.clearCatalogue()
+      // Reconnect: Radio 10 moved to Valley Team, Radio 11 joined Hill Team,
+      // and one device row could not be read.
+      await runtime.applyCatalogue(
+        { groups: [HILL, VALLEY], devices: [device('radio-10', VALLEY.group_id), device('radio-11', HILL.group_id)], rosterComplete: false, groupsRejectedCount: 0, readStartedAt: 200 } as never,
+        { startStep: true },
+      )
+
+      expect(startCheck(latest)).not.toBeNull()
+      let enrolled: string[] = []
+      try {
+        enrolled = await startAndEnrolled(runtime, store)
+      } catch {
+        enrolled = []
+      }
+      expect(enrolled).not.toContain('radio-10')
+      expect(startCheck(latest)).not.toBeNull()
+    })
+
+    it('says a kept list may be out of date whenever a refresh is partial or fails', async () => {
+      const { runtime, latest, answer } = await refreshableRuntime()
+      answer({ groups: [HILL], devices: radios, rosterComplete: true, groupsRejectedCount: 1, readStartedAt: 200 })
+      await runtime.refreshCatalogue({ startStep: true })
+      expect(latest().catalogueError).toContain('may be out of date')
+
+      answer({ groups: [HILL, VALLEY], devices: null, rosterComplete: false, groupsRejectedCount: 0, readStartedAt: 300, deviceReadError: 'HTTP 500 from /api/devices' })
+      await runtime.refreshCatalogue({ startStep: true })
+      expect(latest().catalogueError).toContain('may be out of date')
+    })
+
     it('says nothing about the default being gone when a first, partial reply does not list it', async () => {
       const store = createStore()
       let next: unknown = { groups: [VALLEY], devices: radios, rosterComplete: true, groupsRejectedCount: 1, readStartedAt: 100 }

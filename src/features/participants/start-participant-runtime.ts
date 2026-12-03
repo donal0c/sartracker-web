@@ -485,7 +485,7 @@ export async function startParticipantRuntime(
         if (!isCurrent()) return
         if (catalogue === null || (dependencies.readCatalogueSource?.() ?? null) !== source) {
           catalogueRefreshing = false
-          catalogueError = 'The tracking connection changed while groups were loading, so the answer was discarded. The groups already listed are unchanged. Retry.'
+          catalogueError = 'The tracking connection changed while groups were loading, so the answer was discarded. The groups already listed are unchanged and may be out of date.'
           publishRuntime()
           return
         }
@@ -497,7 +497,7 @@ export async function startParticipantRuntime(
       } catch (refreshError) {
         if (!isCurrent()) return
         catalogueRefreshing = false
-        catalogueError = `Traccar groups could not be refreshed. The groups already listed are unchanged. Retry. (${toErrorMessage(refreshError)})`
+        catalogueError = `Traccar groups could not be refreshed. The groups already listed are unchanged and may be out of date. (${toErrorMessage(refreshError)})`
         publishRuntime()
       }
     },
@@ -1274,9 +1274,11 @@ export async function startParticipantRuntime(
    * from one read are applied together, or not at all: a failed device read,
    * a malformed group row or a partial device list keeps the group list and
    * device list already accepted, whatever read they came from, and every
-   * tick, and says so. Only a complete, valid reply can untick a group. A
-   * partial first read with no group list to keep is applied, but it never
-   * replaces an accepted device list and never says a group is gone. Devices
+   * tick, and says they may be out of date. Only a complete, valid reply can
+   * untick a group. A disconnect or connection change ends the kept list:
+   * the next read is a first read, applied whole as master applies it, so a
+   * partial one shows the incomplete-roster error and never mixes the old
+   * device list with the new groups. It never says a group is gone. Devices
    * are applied before a mission exists, or while no mission is running
    * (`startStep`: a finished one may be open); in a running mission the poll
    * owns them, and the groups then carry no read time, so they never make
@@ -1284,7 +1286,7 @@ export async function startParticipantRuntime(
    */
   async function acceptCatalogue(catalogue: ParticipantCatalogue, startStep: boolean): Promise<string | null> {
     if (catalogue.devices === null) {
-      return `Traccar groups and devices could not both be read, so the lists already shown are unchanged. Retry. (${catalogue.deviceReadError ?? 'unknown error'})`
+      return `Traccar groups and devices could not both be read, so the lists already shown are kept and may be out of date. (${catalogue.deviceReadError ?? 'unknown error'})`
     }
     const rejectedGroups = catalogue.groupsRejectedCount ?? 0
     const partial = rejectedGroups > 0 || !catalogue.rosterComplete
@@ -1293,21 +1295,20 @@ export async function startParticipantRuntime(
         ...(rejectedGroups > 0 ? [`${rejectedGroups} group${rejectedGroups === 1 ? '' : 's'}`] : []),
         ...(catalogue.rosterComplete ? [] : ['some devices']),
       ].join(' and ')
-      return `The groups and devices from Traccar could not be read completely (${unread} could not be read), so the lists already shown are kept. Retry.`
+      return `The groups and devices from Traccar could not be read completely (${unread} could not be read), so the lists already shown are kept and may be out of date.`
     }
-    // A partial device list never replaces one already accepted.
-    const devicesApplied = (activeMissionId === null || startStep) &&
-      (catalogue.rosterComplete || acceptedRoster === null)
+    // No group list is kept (a first reply, or the first after a disconnect
+    // or connection change): groups and devices are applied together, as on
+    // master, so an old device list never fills a new group list [DON-402].
+    const devicesApplied = activeMissionId === null || startStep
     replaceAvailableGroups(catalogue.groups, rejectedGroups, devicesApplied ? catalogue.readStartedAt : undefined)
     const readStartedAt = catalogue.readStartedAt ?? null
-    if (!devicesApplied) {
-      // The device list already accepted is kept.
-    } else if (activeMissionId === null) {
+    if (activeMissionId === null) {
       await controller.applyRoster(catalogue.devices, undefined, {
         complete: catalogue.rosterComplete,
         ...(readStartedAt === null ? {} : { readStartedAt }),
       })
-    } else {
+    } else if (startStep) {
       // No mission is running (a finished one may be open): the list is only
       // for the next Start, so no membership of the open mission is reconciled.
       acceptRosterValue({ devices: catalogue.devices, complete: catalogue.rosterComplete, readStartedAt, lastKnown: false })
@@ -1366,7 +1367,7 @@ export async function startParticipantRuntime(
     }
     if (isDefaultGroupMissing() && groupsRejectedCount > 0) {
       // It may be one of the rows that could not be read: never called gone.
-      return `Your team's default group '${groupLabel(defaultGroupId)}' is not in the group list read from the tracking server, which had rows that could not be read, so nothing was pre-ticked. Retry, or choose the groups taking part below.`
+      return `Your team's default group '${groupLabel(defaultGroupId)}' is not in the group list read from the tracking server, which had rows that could not be read, so nothing was pre-ticked. Choose the groups taking part below; reopening Settings reads the groups again.`
     }
     if (isDefaultGroupMissing()) {
       return `Your team's default group '${groupLabel(defaultGroupId)}' (set in Settings) isn't on the tracking server any more, so nothing was pre-ticked. Choose the groups taking part below, or tick people one by one.`
