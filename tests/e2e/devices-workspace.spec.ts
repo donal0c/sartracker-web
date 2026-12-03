@@ -1776,6 +1776,14 @@ test.describe('Review and People docked at 1180x640, the smallest alert pane [DO
     await expectRefusedMoveBroughtIntoView(page, 'tmp/don406-1180x640-refused-move.png')
   })
 
+  // CI on Linux (DON-406): taller fonts made the note 94 px in a 96 px clear pane, and a 4 px margin cut off its foot.
+  // Line heights chosen against this pane (129 px clear here): 2.05 leaves 2 px of slack, as on CI; 2.1 fits exactly; 2.4 is taller.
+  for (const [label, lineHeight] of [['Linux-like text, 2 px to spare', '2.05'], ['text that exactly fills the pane', '2.1'], ['text so tall the note outgrows the pane', '2.4']] as const) {
+    test(`brings a refused label move into view with ${label}`, async ({ page }) => {
+      await expectRefusedMoveBroughtIntoView(page, `tmp/don406-1180x640-refused-move-lh${lineHeight}.png`, lineHeight)
+    })
+  }
+
   // Codex review r16 (DON-406): with a 120-byte label and a Search Area error, the list scrolled to the
   // label but "could not be moved" was below the pane. Each note now opens with what failed.
   test('a refused move of a long label says "Not moved" in view, under a Search Area error, without scrolling', async ({ page }) => {
@@ -2327,8 +2335,16 @@ function unreadableMapAlertLines(alerts: import('@playwright/test').Locator): Pr
  * touching the scroll, the new note must be fully inside the alert pane, clear of
  * anything pinned and uncovered, be announced, and take no focus [DON-406].
  */
-async function expectRefusedMoveBroughtIntoView(page: import('@playwright/test').Page, screenshot: string): Promise<void> {
+async function expectRefusedMoveBroughtIntoView(
+  page: import('@playwright/test').Page,
+  screenshot: string,
+  /** Taller text in the alerts, to match the Linux fonts the team uses (CI: a 94 px note in a 96 px pane). */
+  lineHeight?: string,
+): Promise<void> {
   await raiseShortMapAlerts(page, true)
+  if (lineHeight !== undefined) {
+    await page.addStyleTag({ content: `[data-testid="map-degraded-alert"] * { line-height: ${lineHeight} !important; }` })
+  }
   await page.evaluate(async () => {
     const [{ getBrowserHarnessStore }, { useDrawingStore }] = await Promise.all([
       import('/src/features/browser-validation/browser-harness-store.ts'),
@@ -2373,16 +2389,27 @@ async function expectRefusedMoveBroughtIntoView(page: import('@playwright/test')
     const pinned = [...pane.children].find((child) => getComputedStyle(child).position === 'sticky')
     const clearTop = pinned === undefined ? paneBox.top : pinned.getBoundingClientRect().bottom
     const box = element.getBoundingClientRect()
-    if (box.top < clearTop - 1 || box.bottom > paneBox.bottom + 1) {
-      return `not fully in view: note ${Math.round(box.top)}-${Math.round(box.bottom)}, clear pane ${Math.round(clearTop)}-${Math.round(paneBox.bottom)}`
+    const headline = element.querySelector('[data-testid="map-tools-drawing-failure-headline"]')!.getBoundingClientRect()
+    const uncovered = (points: number[][]) => {
+      for (const [x, y] of points) {
+        const hit = document.elementFromPoint(x!, y!)
+        if (hit === null || !element.contains(hit)) return `covered at ${Math.round(x!)},${Math.round(y!)} by ${hit?.closest('[data-testid]')?.getAttribute('data-testid') ?? 'nothing'}`
+      }
+      return null
     }
-    for (const [x, y] of [[box.left + 4, box.top + 6], [box.left + box.width / 2, box.top + box.height / 2], [box.right - 4, box.bottom - 6]]) {
-      const hit = document.elementFromPoint(x, y)
-      if (hit === null || !element.contains(hit)) return `covered at ${Math.round(x)},${Math.round(y)} by ${hit?.closest('[data-testid]')?.getAttribute('data-testid') ?? 'nothing'}`
+    // Aligned to the top of the clear area, just below anything pinned: no margin that could cut off its foot.
+    if (box.top < clearTop - 0.5 || box.top > clearTop + 1.5) {
+      return `not aligned to the clear area: note top ${box.top.toFixed(1)}, clear top ${clearTop.toFixed(1)}`
     }
-    return 'readable'
-  }), { timeout: 5_000 }).toBe('readable')
-  await expect(note).toBeInViewport({ ratio: 1 })
+    if (box.height <= paneBox.bottom - clearTop + 0.5) {
+      // It fits: all of it is in view and uncovered.
+      if (box.bottom > paneBox.bottom + 0.5) return `cut off: note ${Math.round(box.top)}-${Math.round(box.bottom)}, clear pane ${Math.round(clearTop)}-${Math.round(paneBox.bottom)}`
+      return uncovered([[box.left + 4, box.top + 6], [box.left + box.width / 2, box.top + box.height / 2], [box.right - 4, box.bottom - 6]]) ?? 'readable'
+    }
+    // Taller than the clear pane: at least its first line, saying what failed, is fully in view and uncovered.
+    if (headline.bottom > paneBox.bottom + 0.5) return `first line cut off: ${Math.round(headline.top)}-${Math.round(headline.bottom)}, pane bottom ${Math.round(paneBox.bottom)}`
+    return uncovered([[headline.left + 4, headline.top + headline.height / 2], [headline.left + 40, headline.top + headline.height / 2]]) ?? 'first line readable'
+  }), { timeout: 5_000 }).toMatch(/^(readable|first line readable)$/u)
   // Announced to assistive technology, and focus is not taken.
   await expect(page.getByTestId('map-drawing-failure-announcer')).toHaveAttribute('aria-live', 'assertive')
   await expect(page.getByTestId('map-drawing-failure-announcer')).toHaveText('Not moved: "Command Post". The text label could not be moved (disk unavailable). It is still where it was saved.')

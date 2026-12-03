@@ -224,8 +224,11 @@ function useNewDrawingFailureInView(
     const clearTop = pinned === undefined ? region.getBoundingClientRect().top : pinned.getBoundingClientRect().bottom
     const box = note.getBoundingClientRect()
     if (box.top >= clearTop && box.bottom <= region.getBoundingClientRect().bottom) return
-    // A little space above it, rounded down: the list scrolls in whole pixels.
-    region.scrollTop = Math.max(0, Math.floor(region.scrollTop + box.top - clearTop - 4))
+    // Its top aligned to the top of the clear area, just below anything pinned, with no margin: a note
+    // nearly as tall as the pane (Linux fonts) must not lose its foot. Rounded down, because the list
+    // scrolls in whole pixels and rounding up would tuck its first line under the pinned part. A note
+    // taller than the clear area shows its first line, which says what failed [DON-406].
+    region.scrollTop = Math.max(0, Math.floor(region.scrollTop + box.top - clearTop))
   }, [failures, missionId, regionRef])
   // Nothing left to report (the last note dismissed or saved): the live region goes quiet.
   return failures.length === 0 ? null : announcement
