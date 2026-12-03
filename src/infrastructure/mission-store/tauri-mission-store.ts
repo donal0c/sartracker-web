@@ -1,4 +1,3 @@
-import type { StartSelectionBasis } from '../../../shared/start-selection-basis.mjs'
 import { invoke } from '@tauri-apps/api/core'
 import type { LegacyRosterAttestationInput } from '../../../shared/legacy-roster-attestation.mjs'
 import type {
@@ -927,26 +926,6 @@ export type CreateMissionInput = {
   readonly name: string
   readonly start_time?: string
   readonly notes?: string | null
-  /**
-   * Who to add as the mission is created, in the same transaction. The store
-   * refuses the whole Start, leaving no mission, unless the selection's basis
-   * is still the current one [DON-402].
-   */
-  readonly initial_participants?: InitialMissionParticipants
-}
-
-export type { StartSelectionBasis }
-
-/**
- * A mission as just created. `start_warning` is set, and never saved, when
- * the mission and its participants were written but a follow-up step failed:
- * the mission is running and the warning is shown beside it [DON-402].
- */
-export type StartedMission = Mission & { readonly start_warning?: string }
-
-/** The selection captured at the Start click, with the radios each group had then [DON-402]. */
-export type InitialMissionParticipants = Pick<SelectMissionParticipantsInput, 'groups' | 'devices' | 'selected_by'> & {
-  readonly basis: StartSelectionBasis
 }
 
 export type UpsertDeviceInput = {
@@ -970,24 +949,6 @@ export type SelectMissionParticipantsInput = {
   }[]
   readonly devices: readonly { readonly traccar_device_id: string }[]
   readonly selected_by: string
-  /** Ticked groups not enrolled because the server no longer listed them; recorded in the audit [DON-402]. */
-  readonly skipped_groups?: readonly SkippedStartGroup[]
-}
-
-/** One group ticked at Start that was not added, and why [DON-402]. */
-export type SkippedStartGroup = {
-  readonly traccar_group_id: string
-  readonly name: string
-  readonly reason: 'not_on_tracking_server' | 'group_list_unavailable' | 'no_members_known'
-}
-
-/** Groups not added at Start, as saved in the selection audit [DON-402]. */
-export type StartEnrolmentGap = {
-  /** The audit event the gap was read from; null before it is saved. */
-  readonly selection_event_id: string | null
-  readonly skipped_groups: readonly SkippedStartGroup[]
-  /** How many groups and devices were added. */
-  readonly enrolled_count: number
 }
 
 export type AddMissionParticipantInput = {
@@ -1128,7 +1089,7 @@ export type MissionStore = {
     input: ResumeMissionCleanupInput,
   ) => Promise<MissionCleanupResult>
   readonly cancelMissionArchiveOperation: (operationId: string) => Promise<boolean>
-  readonly createMission: (input: CreateMissionInput) => Promise<StartedMission>
+  readonly createMission: (input: CreateMissionInput) => Promise<Mission>
   readonly createOuting?: (input: CreateOutingInput) => Promise<Outing>
   readonly endOuting?: (input: EndOutingInput) => Promise<Outing>
   readonly renameOuting?: (input: RenameOutingInput) => Promise<Outing>
@@ -1139,8 +1100,6 @@ export type MissionStore = {
     requestId?: string,
   ) => Promise<OutingFixSummary>
   readonly cancelOutingFixSummary?: (requestId: string) => Promise<boolean>
-  /** Reports what the Start screen's ticks currently stand on, for the Start check [DON-402]. */
-  readonly noteStartSelectionBasis?: (basis: StartSelectionBasis) => Promise<void>
   readonly selectMissionParticipants?: (
     input: SelectMissionParticipantsInput,
   ) => Promise<readonly MissionParticipant[]>
@@ -1173,14 +1132,6 @@ export type MissionStore = {
   readonly listParticipantBackfillCheckpoints?: (
     missionId: string,
   ) => Promise<readonly ParticipantBackfillCheckpoint[]>
-  /** Groups not added at Start and not yet acknowledged, from the saved audit [DON-402]. */
-  readonly readStartEnrolmentGap?: (missionId: string) => Promise<StartEnrolmentGap | null>
-  /** Records the coordinator's acknowledgement of that gap as an audited event [DON-402]. */
-  readonly acknowledgeStartEnrolmentGap?: (input: {
-    readonly mission_id: string
-    readonly selection_event_id: string
-    readonly acknowledged_by: string
-  }) => Promise<void>
   readonly upsertDevice: (input: UpsertDeviceInput) => Promise<Device>
   readonly upsertDevicesBulk?: (input: {
     readonly mission_id: string

@@ -260,40 +260,38 @@ export function useMissionControlViewModel(): MissionControlViewModel {
       return
     }
 
-    // Capture what the coordinator sees ticked, now, before anything is
-    // awaited. The store creates the mission with exactly this selection in
-    // one transaction, or refuses the whole Start if the connection or the
-    // selection changed in the meantime (DON-292) [DON-402].
-    const participants = isMissionModelEnabled() ? participantController : null
-    const captured = participants?.captureStartSelection('Mission coordinator') ?? null
-    if (captured !== null && 'refusal' in captured) {
-      setStartError(captured.refusal)
+    const hasConflict = await controller.hasMissionNameConflict(normalizedName)
+    if (hasConflict && !duplicateAcknowledged) {
+      setDuplicateWarning(
+        'Mission name already exists. Starting anyway will create a separate mission record.',
+      )
+      setDuplicateAcknowledged(true)
       return
     }
 
     try {
-      const hasConflict = await controller.hasMissionNameConflict(normalizedName)
-      if (hasConflict && !duplicateAcknowledged) {
-        setDuplicateWarning(
-          'Mission name already exists. Starting anyway will create a separate mission record.',
-        )
-        setDuplicateAcknowledged(true)
-        return
-      }
-
+      // Capture the pre-start selection before the mission exists: the mission
+      // change that follows refreshes the participant runtime (DON-292).
+      const participantDraft = isMissionModelEnabled()
+        ? participantController?.takeDraftSnapshot()
+        : undefined
       const mission = await controller.startMission({
         name: normalizedName,
         ...(parsedOffset === 0
           ? {}
           : { startTime: new Date(Date.now() - parsedOffset * 60 * 60 * 1000).toISOString() }),
-        ...(captured === null ? {} : { initialParticipants: captured.selection }),
       })
-      await participants?.completeStart(mission.id)
+      if (isMissionModelEnabled()) {
+        await participantController?.selectInitialParticipants(
+          mission.id,
+          'Mission coordinator',
+          participantDraft,
+        )
+      }
 
       setMissionNameState('')
       setStartOffsetHours('0')
-      // The mission is running either way; a follow-up step that failed is said beside it.
-      setStartError(mission.start_warning ?? null)
+      setStartError(null)
       setDuplicateWarning(null)
       setDuplicateAcknowledged(false)
     } catch (error) {
@@ -700,10 +698,7 @@ type FinishHistoryBlock = {
 }
 
 function toErrorMessage(error: unknown): string {
-  // Electron wraps a main-process refusal; the coordinator reads only the reason.
-  return error instanceof Error
-    ? error.message.replace(/^Error invoking remote method '[^']*': (?:[A-Za-z]*Error: )?/u, '')
-    : 'Mission action failed.'
+  return error instanceof Error ? error.message : 'Mission action failed.'
 }
 
 function isAcknowledgeableEvidenceHealthFinalizationBlock(

@@ -147,7 +147,6 @@ type CreateManagedRuntimeServicesDependencies = {
     readonly applyParticipantRosterError?: (message: string | null) => void
     readonly registerParticipantCatalogueSource?: (
       source: import('../participants/participant-catalogue').ParticipantCatalogueSource,
-      connection?: import('../participants/participant-catalogue').ParticipantCatalogueConnection,
     ) => () => void
   }) => Promise<() => void>
   readonly createClient: (config: NonNullable<RuntimeBootstrapSettings['trackingConfig']>) => unknown
@@ -233,7 +232,6 @@ type CreateManagedRuntimeServicesDependencies = {
   readonly applyParticipantRosterError?: (message: string | null) => void
   readonly registerParticipantCatalogueSource?: (
     source: import('../participants/participant-catalogue').ParticipantCatalogueSource,
-    connection?: import('../participants/participant-catalogue').ParticipantCatalogueConnection,
   ) => () => void
 }
 

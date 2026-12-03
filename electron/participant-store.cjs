@@ -1,11 +1,6 @@
 const { randomUUID } = require('node:crypto')
 const { normalizeLegacyRosterAttestation, readLegacyRosterAttestation } = require('../shared/legacy-roster-attestation.mjs')
 const {
-  describeRosterContradiction,
-  describeStaleStartSelection,
-  normalizeStartSelectionBasis,
-} = require('../shared/start-selection-basis.mjs')
-const {
   evaluateParticipantBackfill,
   parseStartingMemberDeviceIds,
   resolveParticipantBackfillScope,
@@ -17,50 +12,13 @@ function createParticipantStore(options) {
   const readNow = options.now ?? (() => new Date().toISOString())
   const faultInjection = options.faultInjection ?? {}
   const recordCoverageChange = options.recordCoverageChange ?? (() => undefined)
-  // The latest device list the main process saw the tracking server return, or null.
-  const readTrackingRoster = options.readTrackingRoster ?? (() => null)
-  // What the Start screen's ticks currently stand on, as last reported by
-  // the participant runtime: the tracking connection and the version of the
-  // resolved selection. Held in memory only; Start is refused until it has
-  // been reported in this run [DON-402].
-  let currentStartSelectionBasis = null
 
   return {
-    /** Records what the Start screen's ticks currently stand on [DON-402]. */
-    noteStartSelectionBasis(basis) {
-      currentStartSelectionBasis = normalizeStartSelectionBasis(basis)
-    },
-
-    /**
-     * The one check Start enrolment depends on. The selection captured at
-     * the click is written only if (1) the basis it was resolved from is
-     * still the one the Start screen last reported, and (2) it agrees with
-     * the latest device list the main process itself saw the tracking server
-     * return, which needs no report to have arrived. Otherwise Start is
-     * refused as a whole, in words the coordinator can act on [DON-402].
-     */
-    assertStartSelectionCurrent(selection) {
-      const captured = normalizeStartSelectionBasis(selection?.basis)
-      const content = {
-        groups: normalizeArray(selection?.groups, 'Participant groups').map((group) => ({
-          traccar_group_id: normalizeIdentifier(group?.traccar_group_id, 'Traccar group id'),
-          member_device_ids: normalizeDeviceIdArray(group?.member_device_ids),
-        })),
-        devices: normalizeArray(selection?.devices, 'Participant devices').map((device) => ({
-          traccar_device_id: normalizeIdentifier(device?.traccar_device_id, 'Traccar device id'),
-        })),
-      }
-      const refusal = describeStaleStartSelection(currentStartSelectionBasis, captured, content)
-        ?? describeRosterContradiction(readTrackingRoster(), captured, content)
-      if (refusal !== null) throw new Error(refusal)
-    },
-
     selectMissionParticipants(input) {
       const mission = requireMutableMission(db, input?.mission_id)
       const groups = normalizeArray(input?.groups, 'Participant groups')
       const devices = normalizeArray(input?.devices, 'Participant devices')
       const selectedBy = normalizeActor(input?.selected_by, 'Participant selector')
-      const skippedGroups = normalizeSkippedGroups(input?.skipped_groups, groups)
       assertNoInitialSelectionOverlap(groups, devices)
       const timestamp = readNow()
       const transaction = db.transaction(() => {
@@ -133,8 +91,6 @@ function createParticipantStore(options) {
           group_count: groups.length,
           device_count: devices.length,
           effective_from: mission.start_time,
-          // Ticked at Start but not enrolled; recorded, never invented [DON-402].
-          ...(skippedGroups.length === 0 ? {} : { skipped_groups: skippedGroups }),
         })
         return selected
       })
@@ -418,68 +374,7 @@ function createParticipantStore(options) {
       return db.prepare(`SELECT * FROM participant_backfill_checkpoints
         WHERE mission_id = ? ORDER BY traccar_device_id ASC, window_from ASC`).all(missionId)
     },
-
-    /**
-     * Groups ticked at Start but not added, from the mission's selection
-     * audit, until the coordinator acknowledges them. Derived from the saved
-     * audit so a restart cannot hide them; null once acknowledged, when none
-     * were skipped, or once the mission is finished [DON-402].
-     */
-    readStartEnrolmentGap(missionId) {
-      const mission = requireMission(db, missionId)
-      if (mission.status === 'finished' || mission.status === 'finalized') return null
-      const selection = latestSelectionEvent(db, missionId)
-      if (selection === null || selection.skippedGroups.length === 0) return null
-      if (isStartEnrolmentGapAcknowledged(db, missionId, selection.id)) return null
-      return {
-        selection_event_id: selection.id,
-        skipped_groups: selection.skippedGroups,
-        enrolled_count: selection.enrolledCount,
-      }
-    },
-
-    /** Records, as an audited event, that the coordinator has seen who was not added at Start [DON-402]. */
-    acknowledgeStartEnrolmentGap(input) {
-      const mission = requireMutableMission(db, input?.mission_id)
-      const selectionEventId = normalizeIdentifier(input?.selection_event_id, 'Selection event id')
-      const acknowledgedBy = normalizeActor(input?.acknowledged_by, 'Acknowledging coordinator')
-      const transaction = db.transaction(() => {
-        const selection = latestSelectionEvent(db, mission.id)
-        if (selection === null || selection.id !== selectionEventId || selection.skippedGroups.length === 0) {
-          throw new Error('There is no unacknowledged Start enrolment gap with that id.')
-        }
-        if (isStartEnrolmentGapAcknowledged(db, mission.id, selection.id)) return
-        insertAudit(db, mission.id, 'participants_skip_acknowledged', readNow(), {
-          selection_event_id: selection.id,
-          acknowledged_by: acknowledgedBy,
-          skipped_group_ids: selection.skippedGroups.map((group) => group.traccar_group_id),
-        })
-      })
-      transaction()
-    },
   }
-}
-
-/** The mission's latest participants_selected audit, with its skipped groups. */
-function latestSelectionEvent(db, missionId) {
-  const row = db.prepare(`SELECT id, details_json FROM mission_events
-    WHERE mission_id = ? AND event_type = 'participants_selected'
-    ORDER BY timestamp DESC, rowid DESC LIMIT 1`).get(missionId)
-  if (row === undefined) return null
-  const details = JSON.parse(row.details_json ?? '{}')
-  const skippedGroups = Array.isArray(details.skipped_groups) ? details.skipped_groups : []
-  return {
-    id: row.id,
-    skippedGroups,
-    enrolledCount: Number(details.group_count ?? 0) + Number(details.device_count ?? 0),
-  }
-}
-
-/** True when an acknowledgement event names this selection event. */
-function isStartEnrolmentGapAcknowledged(db, missionId, selectionEventId) {
-  return db.prepare(`SELECT details_json FROM mission_events
-    WHERE mission_id = ? AND event_type = 'participants_skip_acknowledged'`).all(missionId)
-    .some((row) => JSON.parse(row.details_json ?? '{}').selection_event_id === selectionEventId)
 }
 
 function insertParticipant(db, input) {
@@ -944,32 +839,6 @@ function validateBackfillWindow(mission, windowFrom, windowTo, reconciledUntil) 
 function normalizeArray(value, label) {
   if (!Array.isArray(value)) throw new Error(`${label} must be an array.`)
   return value
-}
-
-/**
- * Validates the groups ticked at Start but not enrolled because the tracking
- * server no longer listed them. Absent means none [DON-402].
- */
-function normalizeSkippedGroups(value, enrolledGroups) {
-  if (value === undefined) return []
-  const skipped = normalizeArray(value, 'Skipped groups').map((group) => {
-    if (!['not_on_tracking_server', 'group_list_unavailable', 'no_members_known'].includes(group?.reason)) {
-      throw new Error('Skipped group reason is invalid.')
-    }
-    return {
-      traccar_group_id: normalizeIdentifier(group?.traccar_group_id, 'Skipped group Traccar group id'),
-      name: normalizeLabel(group?.name, 'Skipped group name'),
-      reason: group.reason,
-    }
-  })
-  // The audit must say exactly who was not added: once each, and never a
-  // group that was also added [DON-402].
-  const duplicate = firstDuplicate(skipped.map((group) => group.traccar_group_id))
-  if (duplicate !== null) throw new Error(`Skipped group ${duplicate} is skipped more than once.`)
-  const enrolledIds = new Set(enrolledGroups.map((group) => String(group?.traccar_group_id ?? '').trim()))
-  const both = skipped.find((group) => enrolledIds.has(group.traccar_group_id))
-  if (both !== undefined) throw new Error(`Group ${both.traccar_group_id} is both added and skipped.`)
-  return skipped
 }
 
 function normalizeDeviceIdArray(value) {

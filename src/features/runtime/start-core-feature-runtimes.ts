@@ -81,8 +81,6 @@ export type CoreFeatureRuntimeMissionStore = Pick<
   | 'recordGroupMembershipEvents'
   | 'listGroupMembershipEvents'
   | 'listParticipantBackfillCheckpoints'
-  | 'readStartEnrolmentGap'
-  | 'acknowledgeStartEnrolmentGap'
   | 'finalizeMission'
   | 'listMissionArchives'
   | 'getMissionCleanupEligibility'
@@ -227,7 +225,6 @@ export async function startCoreFeatureRuntimes(
           participantStore: options.missionStore,
           applyRuntime: applyParticipantRuntime,
           readCatalogueSource: () => useParticipantStore.getState().catalogueSource,
-          readCatalogueConnection: () => useParticipantStore.getState().catalogueConnection,
         })
       : null
   if (participantRuntimeController !== null) {

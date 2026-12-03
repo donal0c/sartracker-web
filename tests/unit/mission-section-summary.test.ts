@@ -32,7 +32,6 @@ const calm = {
   envelopeWarning: null,
   rosterError: null,
   error: null,
-  enrolmentNotice: null,
 }
 
 /**
@@ -53,7 +52,6 @@ describe('mission section summaries [DON-300]', () => {
     ['roster error', { rosterError: 'Roster could not be read.' }, 'roster error'],
     ['membership notice', { membershipNotices: ['2 joined KMRT'] }, 'membership notices to acknowledge'],
     ['participant error', { error: 'Could not save participant.' }, 'participant error'],
-    ['group skipped at Start [DON-402]', { enrolmentNotice: "The mission started, but 'Hill Team' was not added." }, 'not everyone ticked at Start was added'],
     ['nobody selected', { participants: [] }, 'no participants selected'],
     ['device history pending', { participants: [device({ backfill_completed: 0 })] }, 'history still loading'],
     ['group history pending', { participants: [group({ backfill_completed_count: 2 })] }, 'history still loading'],

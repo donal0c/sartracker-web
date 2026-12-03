@@ -1236,7 +1236,6 @@ function createElectronMissionStore(options) {
   const participantStore = createParticipantStore({
     db,
     faultInjection: options.participantFaultInjection ?? {},
-    readTrackingRoster: options.readTrackingRoster,
     recordCoverageChange: (missionId, updatedAt) => {
       const changeSeq = bumpCoverageChangeSequence(db, missionId, updatedAt)
       bumpMissionReplayGeneration(db, missionId)
@@ -2255,43 +2254,11 @@ function createElectronMissionStore(options) {
     },
     createMission: async (input) => {
       await preemptArchiveCorrectionForOperationalStart()
-      const { initial_participants: selection, ...missionInput } = input ?? {}
-      if (selection === undefined) {
-        const mission = createMission(db, missionInput)
-        await safeStorageDiagnostic(() =>
-          storageDiagnostics?.startMission({ startedAt: mission.start_time }),
-        )
-        return mission
-      }
-      // Start with participants is one transaction: the mission exists only
-      // together with exactly the selection captured at the click, and only
-      // if that selection is still current. A refusal leaves no mission
-      // behind. The writer retries a busy database, checking again each time
-      // [DON-402].
-      const mission = await responsiveWriter.run(() => {
-        participantStore.assertStartSelectionCurrent(selection)
-        const created = createMission(db, missionInput)
-        participantStore.selectMissionParticipants({
-          mission_id: created.id,
-          groups: selection.groups,
-          devices: selection.devices,
-          selected_by: selection.selected_by,
-        })
-        return created
-      })
-      // The mission is saved. Nothing after this point may make Start look
-      // as if it failed: a follow-up that fails is reported with the mission.
-      let startWarning = null
-      try {
-        const changeSeq = readCoverageChangeSequence(mission.id)
-        if (changeSeq > 0) onCoverageChanged(mission.id, changeSeq)
-      } catch (error) {
-        startWarning = `The mission started and everyone ticked was added, but the map's search coverage could not be told about them yet. (${error instanceof Error ? error.message : String(error)})`
-      }
+      const mission = createMission(db, input)
       await safeStorageDiagnostic(() =>
         storageDiagnostics?.startMission({ startedAt: mission.start_time }),
       )
-      return startWarning === null ? mission : { ...mission, start_warning: startWarning }
+      return mission
     },
     createOuting: async (input) => runCoverageMutation(
       input.mission_id,
@@ -2344,9 +2311,6 @@ function createElectronMissionStore(options) {
     ),
     listParticipantBackfillCheckpoints: async (missionId) =>
       participantStore.listParticipantBackfillCheckpoints(missionId),
-    noteStartSelectionBasis: async (basis) => participantStore.noteStartSelectionBasis(basis),
-    readStartEnrolmentGap: async (missionId) => participantStore.readStartEnrolmentGap(missionId),
-    acknowledgeStartEnrolmentGap: async (input) => participantStore.acknowledgeStartEnrolmentGap(input),
     readOutingFixSummary: async (input, requestId) => {
       const normalizedRequestId = normalizeOutingFixSummaryRequestId(requestId, false)
       if (

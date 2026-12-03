@@ -6,7 +6,6 @@ import { createRequire } from 'node:module'
 import { afterEach, expect, it } from 'vitest'
 
 import { startParticipantRuntime } from '../../src/features/participants/start-participant-runtime'
-import type { ParticipantRuntimeState } from '../../src/features/participants/participant-store'
 
 const require = createRequire(import.meta.url)
 const { createElectronMissionStore } = require('../../electron/mission-store.cjs') as {
@@ -23,8 +22,6 @@ type RealStore = Parameters<typeof startParticipantRuntime>[0]['participantStore
 
 let directory: string | null = null
 let store: RealStore | null = null
-// The latest state the runtime published.
-let lastState: ParticipantRuntimeState | null = null
 
 afterEach(async () => {
   if (store !== null) {
@@ -35,24 +32,6 @@ afterEach(async () => {
   if (directory !== null) await rm(directory, { recursive: true, force: true })
   directory = null
 })
-
-type StartRuntime = Pick<Awaited<ReturnType<typeof startParticipantRuntime>>, 'captureStartSelection' | 'completeStart'>
-
-/**
- * Starts a mission as the Start handler does: the selection captured now is
- * written with the mission in one store call. Null when Start is refused at the click.
- */
-async function start(
-  runtime: StartRuntime,
-  missionStore: { readonly createMission: (input: never) => Promise<{ readonly id: string }> },
-  input: { readonly name: string; readonly start_time: string },
-): Promise<{ readonly id: string } | null> {
-  const captured = runtime.captureStartSelection('Mission coordinator')
-  if ('refusal' in captured) return null
-  const mission = await missionStore.createMission({ ...input, initial_participants: captured.selection } as never)
-  await runtime.completeStart(mission.id)
-  return mission
-}
 
 /** An invented radio in the given group. */
 function radio(deviceId: string, groupId: string | null) {
@@ -66,12 +45,13 @@ it('a roster discarded by the Finish fence never makes stale radios eligible for
   directory = await mkdtemp(path.join(tmpdir(), 'sartracker-finish-fence-'))
   store = createElectronMissionStore({ userDataPath: directory })
   const HILL = { group_id: '101', name: 'Hill Team', parent_group_id: null }
-  const runtime = await startParticipantRuntime({ participantStore: store, applyRuntime: (state) => { lastState = state } })
+  const runtime = await startParticipantRuntime({ participantStore: store, applyRuntime: () => undefined })
   runtime.applyGroups([HILL], { readStartedAt: 100 })
   await runtime.applyRoster([radio('old', HILL.group_id), radio('solo', null)], '2026-12-02T09:00:00.000Z', { complete: true, readStartedAt: 100 })
 
+  const first = await store.createMission({ name: 'First Mission', start_time: '2026-12-02T09:00:00.000Z' })
   runtime.toggleDraftDevice('solo')
-  const first = (await start(runtime, store, { name: 'First Mission', start_time: '2026-12-02T09:00:00.000Z' }))!
+  await runtime.selectInitialParticipants(first.id, 'Mission coordinator', runtime.takeDraftSnapshot())
   // The first mission's history is complete, so it can finish.
   for (const checkpoint of await store.listParticipantBackfillCheckpoints(first.id)) {
     await store.upsertParticipantBackfillCheckpoint({ ...checkpoint, reconciled_until: checkpoint.window_to, completed: true })
@@ -84,9 +64,11 @@ it('a roster discarded by the Finish fence never makes stale radios eligible for
   await runtime.applyRoster([radio('current', HILL.group_id)], '2026-12-02T10:30:00.000Z', { complete: true, readStartedAt: 300 })
 
   runtime.toggleDraftGroup(HILL.group_id)
-  // Refused at the click: no second mission, and the stale radio is not enrolled.
-  expect(await start(runtime, store, { name: 'Second Mission', start_time: '2026-12-02T10:31:00.000Z' })).toBeNull()
-  expect(await store.listMissions()).toHaveLength(1)
+
+  const second = await store.createMission({ name: 'Second Mission', start_time: '2026-12-02T10:31:00.000Z' })
+  await expect(runtime.selectInitialParticipants(second.id, 'Mission coordinator', runtime.takeDraftSnapshot()))
+    .rejects.toThrow()
+  expect(await store.listParticipantBackfillCheckpoints(second.id)).toEqual([])
 })
 
 it('a returning default is not ticked from a roster held while the open finished mission cannot be read [DON-402]', async () => {
@@ -104,7 +86,7 @@ it('a returning default is not ticked from a roster held while the open finished
       return realStore.listMissionParticipants(missionId)
     },
   } as unknown as RealStore
-  const runtime = await startParticipantRuntime({ participantStore: flakyStore, applyRuntime: (state) => { lastState = state } })
+  const runtime = await startParticipantRuntime({ participantStore: flakyStore, applyRuntime: () => undefined })
   runtime.applyGroups([OTHER], { readStartedAt: 100 })
   await runtime.applyRoster([radio('old', HILL.group_id)], '2026-12-02T09:00:00.000Z', { complete: true, readStartedAt: 100 })
   runtime.setDefaultGroup(HILL.group_id, 'Hill Team')
@@ -119,11 +101,12 @@ it('a returning default is not ticked from a roster held while the open finished
   runtime.applyGroups([HILL, OTHER], { readStartedAt: 200 })
   await runtime.applyRoster([radio('current', HILL.group_id)], '2026-12-02T10:30:00.000Z', { complete: true, readStartedAt: 200 })
 
-  expect(lastState?.draftGroupIds).toEqual([])
+  expect(runtime.takeDraftSnapshot().groupIds).toEqual([])
 
   // Start: the old radio must never be enrolled.
-  const next = await start(runtime, realStore, { name: 'Next Mission', start_time: '2026-12-02T10:31:00.000Z' })
-  const checkpoints = next === null ? [] : await realStore.listParticipantBackfillCheckpoints(next.id)
+  const next = await realStore.createMission({ name: 'Next Mission', start_time: '2026-12-02T10:31:00.000Z' })
+  await runtime.selectInitialParticipants(next.id, 'Mission coordinator', runtime.takeDraftSnapshot()).catch(() => undefined)
+  const checkpoints = await realStore.listParticipantBackfillCheckpoints(next.id)
   expect(checkpoints.map((checkpoint) => checkpoint.traccar_device_id)).not.toContain('old')
 })
 
@@ -144,13 +127,14 @@ it('a refused Finish replays a cached roster whole, so it never looks current or
       return realStore.listMissionParticipants(missionId)
     },
   } as unknown as RealStore
-  const runtime = await startParticipantRuntime({ participantStore: flakyStore, applyRuntime: (state) => { lastState = state } })
+  const runtime = await startParticipantRuntime({ participantStore: flakyStore, applyRuntime: () => undefined })
   runtime.applyGroups([OTHER], { readStartedAt: 100 })
   await runtime.applyRoster([radio('old', HILL.group_id), radio('solo', null)], '2026-12-02T09:00:00.000Z', { complete: true, readStartedAt: 100 })
   runtime.setDefaultGroup(HILL.group_id, 'Hill Team')
 
+  const mission = await realStore.createMission({ name: 'Running Mission', start_time: '2026-12-02T09:00:00.000Z' })
   runtime.toggleDraftDevice('solo')
-  const mission = (await start(runtime, realStore, { name: 'Running Mission', start_time: '2026-12-02T09:00:00.000Z' }))!
+  await runtime.selectInitialParticipants(mission.id, 'Mission coordinator', runtime.takeDraftSnapshot())
 
   // The participant read fails, then its retry hangs.
   participantRead = 'fail'
@@ -181,7 +165,9 @@ it('a refused Finish replays a cached roster whole, so it never looks current or
   await runtime.runWithMembershipFinishFence(mission.id, () => realStore.finishMission(mission.id))
 
   // Start the next mission: the cached radio must never be enrolled.
-  const next = await start(runtime, realStore, { name: 'Next Mission', start_time: '2026-12-02T10:31:00.000Z' })
-  const checkpoints = next === null ? [] : await realStore.listParticipantBackfillCheckpoints(next.id)
+  const snapshot = runtime.takeDraftSnapshot()
+  const next = await realStore.createMission({ name: 'Next Mission', start_time: '2026-12-02T10:31:00.000Z' })
+  await runtime.selectInitialParticipants(next.id, 'Mission coordinator', snapshot).catch(() => undefined)
+  const checkpoints = await realStore.listParticipantBackfillCheckpoints(next.id)
   expect(checkpoints.map((checkpoint) => checkpoint.traccar_device_id)).not.toContain('old')
 })

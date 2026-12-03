@@ -1,30 +1,26 @@
-import { describeStartEnrolmentGap, type StartEnrolmentGap } from './start-enrolment-gap'
 import type { LegacyRosterAttestationInput } from '../../../shared/legacy-roster-attestation.mjs'
 import type {
   AddMissionParticipantInput,
   GroupMembershipEvent,
-  InitialMissionParticipants,
   MissionParticipant,
   ParticipantBackfillCheckpoint,
-  StartSelectionBasis,
+  SelectMissionParticipantsInput,
 } from '../../infrastructure/mission-store/tauri-mission-store'
 import type {
   NormalizedTrackingDevice,
   NormalizedTraccarGroup,
 } from '../tracking/tracking-types'
 import { assessParticipantEnvelope } from './participant-envelope'
-import type { ParticipantCatalogueConnection, ParticipantCatalogueSource } from './participant-catalogue'
+import type { ParticipantCatalogueSource } from './participant-catalogue'
 import type { ParticipantRuntimeState } from './participant-store'
 import { createParticipationScope } from './participation-scope'
 import { devicesStoppingOnRemoval, type ParticipantRemovalPreview } from './participant-removal-prompt'
 
 type ParticipantStoreBoundary = {
   readonly resolveLegacyParticipantRoster?: (input: LegacyRosterAttestationInput) => Promise<MissionParticipant>
-  /**
-   * Reports what the Start ticks currently stand on. The store writes a
-   * Start selection only while its basis is the last one reported [DON-402].
-   */
-  readonly noteStartSelectionBasis?: (basis: StartSelectionBasis) => Promise<void>
+  readonly selectMissionParticipants: (
+    input: SelectMissionParticipantsInput,
+  ) => Promise<readonly MissionParticipant[]>
   readonly addMissionParticipant: (
     input: AddMissionParticipantInput,
   ) => Promise<MissionParticipant>
@@ -47,14 +43,6 @@ type ParticipantStoreBoundary = {
   readonly listParticipantBackfillCheckpoints: (
     missionId: string,
   ) => Promise<readonly ParticipantBackfillCheckpoint[]>
-  /** Groups not added at Start and not yet acknowledged, from the saved audit [DON-402]. */
-  readonly readStartEnrolmentGap?: (missionId: string) => Promise<StartEnrolmentGap | null>
-  /** Records the coordinator's acknowledgement as an audited event [DON-402]. */
-  readonly acknowledgeStartEnrolmentGap?: (input: {
-    readonly mission_id: string
-    readonly selection_event_id: string
-    readonly acknowledged_by: string
-  }) => Promise<void>
 }
 
 type StartParticipantRuntimeDependencies = {
@@ -63,14 +51,13 @@ type StartParticipantRuntimeDependencies = {
   readonly now?: () => Date
   /** Reads the live Traccar catalogue source, or null when tracking has none. */
   readonly readCatalogueSource?: () => ParticipantCatalogueSource | null
-  /** Reads which server and login the catalogue comes from, or null when unknown [DON-402]. */
-  readonly readCatalogueConnection?: () => ParticipantCatalogueConnection | null
 }
 
-/** The Start click's outcome: why it is refused, or the selection to create the mission with [DON-402]. */
-export type CapturedStartSelection =
-  | { readonly refusal: string }
-  | { readonly selection: InitialMissionParticipants }
+/** The groups and devices ticked in the pre-start picker. */
+export type ParticipantDraftSnapshot = {
+  readonly groupIds: readonly string[]
+  readonly deviceIds: readonly string[]
+}
 
 /** How complete one observed Traccar group list was [DON-402]. */
 export type GroupListObservationOptions = {
@@ -135,11 +122,6 @@ export type ParticipantRuntimeController = {
    * device from the old connection is forgotten, with a notice [DON-402].
    */
   readonly resetConnection: () => void
-  /**
-   * Acknowledges the after-Start message about who could not be added,
-   * recording it as an audited event; the message stays if that fails [DON-402].
-   */
-  readonly dismissEnrolmentNotice: () => Promise<void>
   readonly reportRosterError: (message: string | null) => void
   /**
    * Re-reads the authorised Traccar groups (and, before a mission exists,
@@ -159,16 +141,16 @@ export type ParticipantRuntimeController = {
    */
   readonly setDefaultGroup: (groupId: string | null, name?: string | null, options?: DefaultGroupOptions) => void
   /**
-   * Called synchronously at the Start click. Returns why the ticks cannot be
-   * started, or the selection as shown: every ticked group with its radios,
-   * every ticked radio, and the basis they were resolved from (connection
-   * and selection version). Nothing is held: the mission store creates the
-   * mission with exactly this selection, or refuses the whole Start if the
-   * basis is no longer current when it writes [DON-402].
+   * Returns the operator's pre-start selection as it stands now. The Start
+   * handler captures it before creating the mission, because the mission
+   * change that follows may clear the live draft (DON-292).
    */
-  readonly captureStartSelection: (selectedBy: string) => CapturedStartSelection
-  /** After the store created the mission with its participants: empties the Start ticks and loads the mission. */
-  readonly completeStart: (missionId: string) => Promise<void>
+  readonly takeDraftSnapshot: () => ParticipantDraftSnapshot
+  readonly selectInitialParticipants: (
+    missionId: string,
+    selectedBy: string,
+    draft?: ParticipantDraftSnapshot,
+  ) => Promise<readonly MissionParticipant[]>
   readonly addParticipant: (input: Omit<AddMissionParticipantInput, 'mission_id' | 'ref' | 'kind'> & (
     | { readonly kind: 'device'; readonly ref: string }
     | { readonly kind: 'group'; readonly ref: { readonly traccar_group_id: string; readonly name: string } }
@@ -208,13 +190,6 @@ export async function startParticipantRuntime(
   // roster is accepted [DON-402].
   let acceptedRoster: AcceptedRoster | null = null
   let rosterAcceptSequence = 0
-  // Counts each replacement or loss of the connection the roster belongs to.
-  let connectionNumber = 0
-  // The version of what Start would enrol right now. It changes whenever the
-  // connection, the resolved selection or the reason Start is refused
-  // changes, and each change is reported to the store [DON-402].
-  let startSelectionVersion = 0
-  let startSelectionKey: string | null = null
   let availableGroups: readonly NormalizedTraccarGroup[] = []
   let draftDeviceIds: readonly string[] = []
   let draftGroupIds: readonly string[] = []
@@ -254,12 +229,6 @@ export async function startParticipantRuntime(
   // group list, so a stale device answer can never make a newly listed group
   // startable with no known members. Null means the source gave no time [DON-402].
   let groupsReadStartedAt: number | null = null
-  // Start gaps already acknowledged, so a read that began before Got it
-  // cannot bring the notice back; and the failure message to clear on retry.
-  const acknowledgedGapIds = new Set<string>()
-  let acknowledgementError: string | null = null
-  // Who could not be added at Start, for that mission, until dismissed [DON-402].
-  let enrolmentGap: { readonly missionId: string, readonly gap: StartEnrolmentGap } | null = null
   // A member missing from one complete roster may be a provider glitch; it
   // leaves only when the next complete roster agrees, dated at that
   // confirming roster (Donal, 1 Oct) [DON-300]. Key: team id + device id.
@@ -280,6 +249,7 @@ export async function startParticipantRuntime(
   let refreshToken = 0
   let backfillRefreshToken = 0
   let missionGeneration = 0
+  let selectionGeneration = 0
   let lastReconciledMissionGeneration = -1
   let nextRosterObservationVersion = 0
   const pendingRosterObservations: RosterObservation[] = []
@@ -303,6 +273,7 @@ export async function startParticipantRuntime(
       if (missionChanged) {
         invalidateCatalogueRefresh()
         missionGeneration += 1
+        selectionGeneration += 1
         lastReconciledMissionGeneration = -1
         pendingMembershipWrite = null
         membershipFinishFence = null
@@ -336,25 +307,15 @@ export async function startParticipantRuntime(
       loading = true
       publishRuntime()
       try {
-        const readGap = dependencies.participantStore.readStartEnrolmentGap
-        const [nextParticipants, nextEvents, nextCheckpoints, nextGap] = await Promise.all([
+        const [nextParticipants, nextEvents, nextCheckpoints] = await Promise.all([
           dependencies.participantStore.listMissionParticipants(missionId),
           dependencies.participantStore.listGroupMembershipEvents(missionId),
           dependencies.participantStore.listParticipantBackfillCheckpoints(missionId),
-          // The after-Start notice comes from the saved audit, so a restart
-          // cannot hide who was not added [DON-402].
-          readGap === undefined ? Promise.resolve(undefined) : readGap(missionId),
         ])
         if (token !== refreshToken || activeMissionId !== missionId) return
         participants = nextParticipants
         membershipEvents = nextEvents
         backfillCheckpoints = nextCheckpoints
-        if (nextGap !== undefined) {
-          enrolmentGap = nextGap === null ||
-            (nextGap.selection_event_id !== null && acknowledgedGapIds.has(nextGap.selection_event_id))
-            ? null
-            : { missionId, gap: nextGap }
-        }
       } catch (runtimeError) {
         if (token === refreshToken && activeMissionId === missionId) {
           participants = []
@@ -435,7 +396,6 @@ export async function startParticipantRuntime(
     },
     clearCatalogue: () => {
       invalidateCatalogueRefresh()
-      connectionNumber += 1
       // A second clear in the same outage keeps what the first one saw [DON-402].
       if (groupsObserved) {
         defaultShownAtDisconnect = defaultOffered() ||
@@ -458,7 +418,6 @@ export async function startParticipantRuntime(
     },
     resetConnection: () => {
       invalidateCatalogueRefresh()
-      connectionNumber += 1
       const droppedGroups = draftGroupIds
       const droppedDeviceCount = draftDeviceIds.length
       availableGroups = []
@@ -482,31 +441,6 @@ export async function startParticipantRuntime(
       draftNotice = cleared.length === 0
         ? null
         : `The tracking server or account changed, so the Start ticks from the old one were cleared (${cleared.join(' and ')}). Tick who is taking part again.`
-      publishRuntime()
-    },
-    dismissEnrolmentNotice: async () => {
-      const current = enrolmentGap
-      if (current === null) return
-      const acknowledge = dependencies.participantStore.acknowledgeStartEnrolmentGap
-      if (current.gap.selection_event_id !== null && acknowledge !== undefined) {
-        try {
-          await acknowledge({
-            mission_id: current.missionId,
-            selection_event_id: current.gap.selection_event_id,
-            acknowledged_by: 'Mission coordinator',
-          })
-        } catch (acknowledgeError) {
-          acknowledgementError = `The notice about who was not added could not be marked as seen, so it stays. Try again. (${toErrorMessage(acknowledgeError)})`
-          error = acknowledgementError
-          publishRuntime()
-          return
-        }
-        // A read that began before this cannot bring the notice back [DON-402].
-        acknowledgedGapIds.add(current.gap.selection_event_id)
-      }
-      if (acknowledgementError !== null && error === acknowledgementError) error = null
-      acknowledgementError = null
-      if (enrolmentGap === current) enrolmentGap = null
       publishRuntime()
     },
     reportRosterError: (message) => {
@@ -610,19 +544,82 @@ export async function startParticipantRuntime(
       defaultGroupName = groupId === null ? null : name ?? null
       publishRuntime()
     },
-    captureStartSelection: (selectedBy) => {
-      syncStartSelectionBasis()
-      const refusal = startSelectionRefusal()
-      if (refusal !== null) return { refusal }
-      return { selection: { basis: startSelectionBasis(), ...resolveStartSelection(), selected_by: selectedBy } }
-    },
-    completeStart: async (missionId) => {
-      draftDeviceIds = []
-      draftGroupIds = []
-      draftNotice = null
-      draftTouched = false
-      defaultGroupWentMissing = false
-      await controller.refreshMission(missionId)
+    // As on master: the ticks are taken at the Start click and each ticked
+    // group is resolved to its radios after the mission is created. Only the
+    // derived team default (decision A) and the accepted roster are new
+    // [DON-402]; the Start races stay with DON-412.
+    takeDraftSnapshot: () => ({ groupIds: [...effectiveDraftGroupIds()], deviceIds: [...draftDeviceIds] }),
+    selectInitialParticipants: async (missionId, selectedBy, draft) => {
+      const selectedGroupIds = draft?.groupIds ?? effectiveDraftGroupIds()
+      const selectedDeviceIds = draft?.deviceIds ?? draftDeviceIds
+      if (selectedGroupIds.length > 0 && !canSelectGroups()) {
+        const selectionError = new Error(groupSelectionBlockedMessage())
+        rosterReadError = selectionError.message
+        error = selectionError.message
+        publishRuntime()
+        throw selectionError
+      }
+      const operationGeneration = ++selectionGeneration
+      if (activeMissionId !== missionId) {
+        invalidateCatalogueRefresh()
+        missionGeneration += 1
+        lastReconciledMissionGeneration = -1
+        pendingMembershipWrite = null
+        hydrationBlockedRosterObservations = []
+        membershipWriteError = null
+        participants = []
+        membershipEvents = []
+        backfillCheckpoints = []
+        membershipNotices = []
+        loading = true
+      }
+      saving = true
+      error = null
+      activeMissionId = missionId
+      publishRuntime()
+      try {
+        const selected = await dependencies.participantStore.selectMissionParticipants({
+          mission_id: missionId,
+          groups: selectedGroupIds.map((groupId) => {
+            const group = requireGroup(availableGroups, groupId)
+            return {
+              traccar_group_id: group.group_id,
+              name: group.name,
+              member_device_ids: [...currentGroupMembers(groupId)],
+            }
+          }),
+          devices: selectedDeviceIds.map((deviceId) => ({ traccar_device_id: deviceId })),
+          selected_by: selectedBy,
+        })
+        if (selectedGroupIds.length + selectedDeviceIds.length > 0 && selected.length === 0) {
+          throw new Error(
+            'The mission started, but no participants were recorded from the pre-start selection. '
+              + 'Add the groups and devices under Participants, choosing History from: Mission start.',
+          )
+        }
+        if (activeMissionId !== missionId || selectionGeneration !== operationGeneration) {
+          return selected
+        }
+        draftDeviceIds = []
+        draftGroupIds = []
+        draftNotice = null
+        draftTouched = false
+        defaultGroupWentMissing = false
+        await controller.refreshMission(missionId)
+        return selected
+      } catch (runtimeError) {
+        if (activeMissionId === missionId && selectionGeneration === operationGeneration) {
+          loading = false
+          error = toErrorMessage(runtimeError)
+          publishRuntime()
+        }
+        throw runtimeError
+      } finally {
+        if (activeMissionId === missionId && selectionGeneration === operationGeneration) {
+          saving = false
+          publishRuntime()
+        }
+      }
     },
     addParticipant: async (input) => mutate(async (missionId) => {
       const participantRef = input.ref
@@ -781,7 +778,6 @@ export async function startParticipantRuntime(
   }
 
   function publishRuntime(): void {
-    syncStartSelectionBasis()
     const scope = createParticipationScope({
       participants,
       membershipEvents,
@@ -815,9 +811,6 @@ export async function startParticipantRuntime(
       defaultGroupMissing: isDefaultGroupMissing(),
       defaultGroupMissingMessage: defaultGroupMessage(),
       draftNotice,
-      enrolmentNotice: enrolmentGap !== null && enrolmentGap.missionId === activeMissionId
-        ? describeStartEnrolmentGap(enrolmentGap.gap)
-        : null,
       rosterLastKnown: acceptedRoster?.lastKnown ?? false,
       membershipNotices,
       scope,
@@ -1239,84 +1232,6 @@ export async function startParticipantRuntime(
     return defaultOffered() && defaultGroupId !== null ? [defaultGroupId, ...draftGroupIds] : draftGroupIds
   }
 
-  /**
-   * What Start would enrol right now: every ticked group (the derived default
-   * included) with its radios in the accepted roster, and every ticked radio.
-   * Radios are sorted, so a re-ordered roster is the same selection [DON-402].
-   */
-  function resolveStartSelection(): Pick<InitialMissionParticipants, 'groups' | 'devices'> {
-    return {
-      groups: effectiveDraftGroupIds().map((groupId) => ({
-        traccar_group_id: groupId,
-        name: groupLabel(groupId),
-        member_device_ids: [...currentGroupMembers(groupId)].sort(),
-      })),
-      devices: draftDeviceIds.map((deviceId) => ({ traccar_device_id: deviceId })),
-    }
-  }
-
-  /** The connection and selection version a Start selection captured now stands on [DON-402]. */
-  function startSelectionBasis(): StartSelectionBasis {
-    const connection = dependencies.readCatalogueConnection?.() ?? null
-    return {
-      server_url: connection?.serverUrl ?? '',
-      login: connection?.login ?? '',
-      connection_number: connectionNumber,
-      selection_version: startSelectionVersion,
-    }
-  }
-
-  /**
-   * Gives what Start would enrol a new version whenever it changes, and
-   * reports it to the store. Run on every publish and at the Start click, so
-   * the store's last reported basis is the picker's current one. What counts
-   * as a change: who would be added (group and radio IDs, not names or
-   * order), why Start is refused, and, when anyone is ticked, the connection
-   * they were read on. Nobody ticked belongs to no connection [DON-402].
-   */
-  function syncStartSelectionBasis(): void {
-    const { groups, devices } = resolveStartSelection()
-    const { server_url, login } = startSelectionBasis()
-    const key = JSON.stringify([
-      startSelectionRefusal(),
-      groups.map((group) => [group.traccar_group_id, group.member_device_ids]),
-      devices.map((device) => device.traccar_device_id),
-      groups.length + devices.length === 0 ? null : [server_url, login, connectionNumber],
-    ])
-    if (key === startSelectionKey) return
-    startSelectionKey = key
-    startSelectionVersion += 1
-    const note = dependencies.participantStore.noteStartSelectionBasis
-    if (note === undefined) return
-    void note(startSelectionBasis()).catch((noteError: unknown) => {
-      error = `SAR Tracker could not record who is ticked for Start, so Start may be refused. Press Start again; if it keeps being refused, restart SAR Tracker. (${toErrorMessage(noteError)})`
-      publishRuntime()
-      // Reported again on the next change or Start click.
-      startSelectionKey = null
-    })
-  }
-
-  /** Why the current selection cannot be started, checked once at the click [DON-402]. */
-  function startSelectionRefusal(): string | null {
-    const groupIds = effectiveDraftGroupIds()
-    if (groupIds.length === 0) return null
-    if (!groupsObserved) {
-      return 'The Traccar group list is not loaded, so ticked groups cannot be added. Check the tracking connection, or untick the groups, then Start again.'
-    }
-    if (!canSelectGroups()) return groupSelectionBlockedMessage()
-    const missing = groupIds.filter((groupId) => !availableGroups.some((group) => group.group_id === groupId))
-    if (missing.length > 0) {
-      return `${quotedGroupList(missing)} ${missing.length === 1 ? "isn't" : "aren't"} on the tracking server any more. Check who is ticked, then Start again.`
-    }
-    // A group is never started with nobody known in it.
-    const empty = groupIds.filter((groupId) => currentGroupMembers(groupId).length === 0)
-    if (empty.length > 0) {
-      const one = empty.length === 1
-      return `${quotedGroupList(empty)} ${one ? 'has' : 'have'} no radios in the device list SAR Tracker last read, so ${one ? 'it' : 'they'} can't be added. Untick ${one ? 'it' : 'them'}, or tick people one by one.`
-    }
-    return null
-  }
-
   /** A group's radios in the accepted roster. */
   function currentGroupMembers(groupId: string): readonly string[] {
     return rosterDevices().filter((device) => device.group_id === groupId).map((device) => device.device_id)
@@ -1716,6 +1631,15 @@ function membershipNotice(
   )?.team_name ?? 'selected group'
   const direction = event.change === 'member' ? 'joined' : 'left'
   return `${event.traccar_device_id} ${direction} ${teamName}; mission participation changed from ${event.observed_at}. No earlier evidence was invented.`
+}
+
+function requireGroup(
+  groups: readonly NormalizedTraccarGroup[],
+  groupId: string,
+): NormalizedTraccarGroup {
+  const group = groups.find((candidate) => candidate.group_id === groupId)
+  if (group === undefined) throw new Error(`Selected Traccar group is unavailable: ${groupId}`)
+  return group
 }
 
 function toggleId(values: readonly string[], id: string): readonly string[] {

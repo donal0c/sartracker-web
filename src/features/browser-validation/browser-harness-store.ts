@@ -1,5 +1,4 @@
 import { normalizeLegacyRosterAttestation, readLegacyRosterAttestation, type LegacyRosterAttestationInput } from '../../../shared/legacy-roster-attestation.mjs'
-import { describeStaleStartSelection, normalizeStartSelectionBasis, type StartSelectionBasis } from '../../../shared/start-selection-basis.mjs'
 import type {
   AddPositionInput,
   CreateOutingInput,
@@ -231,7 +230,6 @@ const EMERGENCY_PERSISTED_TRACKING_POSITIONS = 500
 export type BrowserHarnessStore = {
   readonly resolveLegacyParticipantRoster: (input: LegacyRosterAttestationInput) => Promise<MissionParticipant>
   readonly createMission: (input: CreateMissionInput) => Promise<Mission>
-  readonly noteStartSelectionBasis: (basis: StartSelectionBasis) => Promise<void>
   readonly createOuting: (input: CreateOutingInput) => Promise<Outing>
   readonly endOuting: (input: EndOutingInput) => Promise<Outing>
   readonly renameOuting: (input: RenameOutingInput) => Promise<Outing>
@@ -481,25 +479,13 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
     }
   }
 
-  // The Start basis last reported by the participant runtime, as in the Electron store [DON-402].
-  let startSelectionBasis: StartSelectionBasis | null = null
-
-  const harnessStore: BrowserHarnessStore = {
-    noteStartSelectionBasis: async (basis) => {
-      startSelectionBasis = normalizeStartSelectionBasis(basis)
-    },
+  browserHarnessStore = {
     info: async () => ({
       schema_version: 9,
       database_path: '/tmp/browser-harness/mission-store.sqlite',
       backup_path: '/tmp/browser-harness/mission-store.backup.sqlite',
     }),
     createMission: async (input) => {
-      const selection = input.initial_participants
-      if (selection !== undefined) {
-        const refusal = describeStaleStartSelection(startSelectionBasis, normalizeStartSelectionBasis(selection.basis), selection)
-        if (refusal !== null) throw new Error(refusal)
-      }
-      const stateBeforeStart = state
       const missionId = createId('mission')
       const startTime = input.start_time ?? new Date().toISOString()
       const mission = {
@@ -525,21 +511,6 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
         }),
         currentMissionId: mission.id,
         recoverableMissionId: null,
-      }
-      if (selection !== undefined) {
-        try {
-          // With the mission or not at all, as the Electron store's one transaction.
-          await harnessStore.selectMissionParticipants({
-            mission_id: mission.id,
-            groups: selection.groups,
-            devices: selection.devices,
-            selected_by: selection.selected_by,
-          })
-        } catch (selectionError) {
-          state = stateBeforeStart
-          save()
-          throw selectionError
-        }
       }
       save()
 
@@ -765,9 +736,6 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
             group_count: teams.length,
             device_count: deviceParticipants.length,
             effective_from: mission.start_time,
-            ...(input.skipped_groups === undefined || input.skipped_groups.length === 0
-              ? {}
-              : { skipped_groups: input.skipped_groups }),
           },
         ),
       }
@@ -2938,8 +2906,7 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
     },
   }
 
-  browserHarnessStore = harnessStore
-  return harnessStore
+  return browserHarnessStore as BrowserHarnessStore
 }
 
 export function readBrowserHarnessState(): BrowserHarnessState {

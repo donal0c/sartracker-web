@@ -9,7 +9,7 @@ const OTHER = { group_id: 'group-other', name: 'Other team', parent_group_id: nu
 /** A store boundary that records the pre-start selection. */
 function createStore() {
   return {
-    noteStartSelectionBasis: vi.fn().mockResolvedValue(undefined),
+    selectMissionParticipants: vi.fn().mockResolvedValue([]),
     addMissionParticipant: vi.fn(),
     removeMissionParticipant: vi.fn(),
     listMissionParticipants: vi.fn().mockResolvedValue([]),
@@ -150,11 +150,8 @@ describe('team default group pre-ticked at Start [DON-296]', () => {
 
     runtime.toggleDraftDevice('kmrt-1')
     expect(latest().draftDeviceIds).toEqual(['kmrt-1'])
-    expect(startCheck(runtime)).toBeNull()
-
-    expect(runtime.captureStartSelection('Coordinator')).toEqual({
-      selection: expect.objectContaining({ groups: [], devices: [{ traccar_device_id: 'kmrt-1' }] }),
-    })
+    expect(startCheck(latest)).toBeNull()
+    expect(runtime.takeDraftSnapshot()).toEqual({ groupIds: [], deviceIds: ['kmrt-1'] })
   })
 
   it('unticks a group the coordinator chose when the server stops listing it, and names it [DON-402]', async () => {
@@ -173,14 +170,6 @@ describe('team default group pre-ticked at Start [DON-296]', () => {
     expect(latest().defaultGroupMissingMessage).toContain("'Traccar group group-kmrt'")
   })
 
-  it('refuses a Start draft with groups before the mission exists while the roster is incomplete [DON-402]', async () => {
-    const { runtime } = await idleRuntime()
-    runtime.toggleDraftGroup(OTHER.group_id)
-    await runtime.applyRoster([device('kmrt-1', KMRT.group_id)], '2026-10-01T11:02:00.000Z', { complete: false })
-
-    expect(startCheck(runtime)).toMatch(/complete.*roster|roster.*complete/i)
-  })
-
   it('drops a manual group tick when the group list is cleared, names it, and frees its devices [DON-402]', async () => {
     const { runtime, latest } = await idleRuntime()
     runtime.toggleDraftGroup(KMRT.group_id)
@@ -195,7 +184,7 @@ describe('team default group pre-ticked at Start [DON-296]', () => {
     })
     runtime.toggleDraftDevice('kmrt-1')
     expect(latest().draftDeviceIds).toEqual(['kmrt-1'])
-    expect(startCheck(runtime)).toBeNull()
+    expect(startCheck(latest)).toBeNull()
   })
 
   it('drops an automatic default tick when the list is cleared and ticks it again when the same server answers [DON-402]', async () => {
@@ -317,31 +306,8 @@ describe('team default group pre-ticked at Start [DON-296]', () => {
     runtime.applyGroups([KMRT, OTHER, NEW], { devicesUnread: true })
     runtime.toggleDraftGroup(NEW.group_id)
 
-    expect(startCheck(runtime)).toMatch(/roster is incomplete/iu)
+    expect(startCheck(latest)).toMatch(/roster is incomplete/iu)
     expect(latest().rosterComplete).toBe(false)
-  })
-
-  it('keeps the after-Start notice and says so when its acknowledgement cannot be saved [DON-402]', async () => {
-    const store = {
-      ...createStore(),
-      readStartEnrolmentGap: vi.fn().mockResolvedValue({
-        selection_event_id: 'event-1',
-        skipped_groups: [{ traccar_group_id: KMRT.group_id, name: 'KMRT', reason: 'not_on_tracking_server' }],
-        enrolled_count: 0,
-      }),
-      acknowledgeStartEnrolmentGap: vi.fn().mockRejectedValue(new Error('disk busy')),
-    }
-    const { runtime, latest } = await idleRuntime([KMRT, OTHER], store)
-    await runtime.refreshMission('mission-1')
-    expect(latest().enrolmentNotice).toContain("The mission started with nobody added: 'KMRT'")
-
-    await runtime.dismissEnrolmentNotice()
-
-    expect(store.acknowledgeStartEnrolmentGap).toHaveBeenCalledWith({
-      mission_id: 'mission-1', selection_event_id: 'event-1', acknowledged_by: 'Mission coordinator',
-    })
-    expect(latest().enrolmentNotice).toContain("'KMRT'")
-    expect(latest().error).toContain('could not be marked as seen, so it stays')
   })
 
   it('refuses group ticks until the device list was read no earlier than the group list that listed them [DON-402]', async () => {
@@ -351,17 +317,17 @@ describe('team default group pre-ticked at Start [DON-296]', () => {
     runtime.applyGroups([KMRT, OTHER, NEW], { readStartedAt: 200 })
     runtime.toggleDraftGroup(NEW.group_id)
 
-    const waiting = startCheck(runtime)
+    const waiting = startCheck(latest)
     expect(waiting).toBe('The device list is older than the group list, so ticked groups cannot be added until a newer device list is read. Individual devices remain available.')
     expect(latest().rosterError).toBe(waiting)
 
     // A stale device answer that arrives late does not make it startable.
     await runtime.applyRoster([device('kmrt-1', KMRT.group_id)], '2026-10-01T11:11:00.000Z', { complete: true, readStartedAt: 150 })
-    expect(startCheck(runtime)).toBe(waiting)
+    expect(startCheck(latest)).toBe(waiting)
 
     // The same read, or a newer one, does.
     await runtime.applyRoster([device('kmrt-1', KMRT.group_id), device('new-1', NEW.group_id)], '2026-10-01T11:12:00.000Z', { complete: true, readStartedAt: 200 })
-    expect(startCheck(runtime)).toBeNull()
+    expect(startCheck(latest)).toBeNull()
   })
 
   it('refreshes the device list for the Start step while a finished mission is open, without touching its membership [DON-402]', async () => {
@@ -387,52 +353,8 @@ describe('team default group pre-ticked at Start [DON-296]', () => {
 
     expect(states.at(-1)!.availableDevices.map((radio) => radio.device_id)).toEqual(['kmrt-1', 'new-1'])
     runtime.toggleDraftGroup(NEW.group_id)
-    expect(startCheck(runtime)).toBeNull()
+    expect(startCheck(() => states.at(-1)!)).toBeNull()
     expect(store.recordGroupMembershipEvents).not.toHaveBeenCalled()
-  })
-
-  it('does not bring the notice back when a refresh that began before Got it finishes after it [DON-402]', async () => {
-    const pendingRead = createDeferredGap()
-    const gap = {
-      selection_event_id: 'event-1',
-      skipped_groups: [{ traccar_group_id: KMRT.group_id, name: 'KMRT', reason: 'not_on_tracking_server' as const }],
-      enrolled_count: 0,
-    }
-    const store = {
-      ...createStore(),
-      readStartEnrolmentGap: vi.fn().mockResolvedValueOnce(gap).mockImplementationOnce(() => pendingRead.promise),
-      acknowledgeStartEnrolmentGap: vi.fn().mockResolvedValue(undefined),
-    }
-    const { runtime, latest } = await idleRuntime([KMRT, OTHER], store)
-    await runtime.refreshMission('mission-1')
-    expect(latest().enrolmentNotice).not.toBeNull()
-
-    const refreshing = runtime.refreshMission('mission-1')
-    await runtime.dismissEnrolmentNotice()
-    pendingRead.resolve(gap)
-    await refreshing
-
-    expect(latest().enrolmentNotice).toBeNull()
-  })
-
-  it('clears the earlier failure message when a retried acknowledgement succeeds [DON-402]', async () => {
-    const store = {
-      ...createStore(),
-      readStartEnrolmentGap: vi.fn().mockResolvedValue({
-        selection_event_id: 'event-1',
-        skipped_groups: [{ traccar_group_id: KMRT.group_id, name: 'KMRT', reason: 'not_on_tracking_server' }],
-        enrolled_count: 0,
-      }),
-      acknowledgeStartEnrolmentGap: vi.fn().mockRejectedValueOnce(new Error('disk busy')).mockResolvedValue(undefined),
-    }
-    const { runtime, latest } = await idleRuntime([KMRT, OTHER], store)
-    await runtime.refreshMission('mission-1')
-    await runtime.dismissEnrolmentNotice()
-    expect(latest().error).toContain('could not be marked as seen')
-
-    await runtime.dismissEnrolmentNotice()
-    expect(latest().error).toBeNull()
-    expect(latest().enrolmentNotice).toBeNull()
   })
 
   it('never ticks or labels the default for a token login, and says to tick the group at Start [DON-402]', async () => {
@@ -507,47 +429,28 @@ describe('team default group pre-ticked at Start [DON-296]', () => {
     expect(latest().defaultGroupMissingMessage).toContain('is back on the tracking server but is not ticked')
   })
 
-  it('holds nothing at the click: a server change after it shows at once and gives the selection a newer version [DON-402]', async () => {
-    const { runtime, latest } = await idleRuntime()
-    runtime.toggleDraftGroup(KMRT.group_id)
+  it('enrols the ticked groups\' radios after the mission is created, the team default included, as on master [DON-402]', async () => {
+    const store = createStore()
+    store.selectMissionParticipants.mockResolvedValue([{ id: 'participant-kmrt' }, { id: 'participant-solo' }])
+    const { runtime } = await idleRuntime([KMRT, OTHER], store)
+    runtime.setDefaultGroup(KMRT.group_id, 'KMRT')
     runtime.toggleDraftDevice('solo-1')
 
-    const atClick = runtime.captureStartSelection('Coordinator')
-    expect(atClick).toEqual({
-      selection: expect.objectContaining({
-        groups: [{ traccar_group_id: KMRT.group_id, name: 'KMRT', member_device_ids: ['kmrt-1'] }],
-        devices: [{ traccar_device_id: 'solo-1' }],
-      }),
+    // The Start handler takes the ticks at the click, creates the mission, then enrols.
+    const draft = runtime.takeDraftSnapshot()
+    expect(draft).toEqual({ groupIds: [KMRT.group_id], deviceIds: ['solo-1'] })
+    await runtime.selectInitialParticipants('mission-1', 'Mission coordinator', draft)
+
+    expect(store.selectMissionParticipants).toHaveBeenCalledWith({
+      mission_id: 'mission-1',
+      groups: [{ traccar_group_id: KMRT.group_id, name: 'KMRT', member_device_ids: ['kmrt-1'] }],
+      devices: [{ traccar_device_id: 'solo-1' }],
+      selected_by: 'Mission coordinator',
     })
-    runtime.applyGroups([OTHER])
-
-    // The picker shows the change straight away, and says why the tick went.
-    expect(latest().availableGroups).toEqual([OTHER])
-    expect(latest().draftGroupIds).toEqual([])
-    expect(latest().draftNotice).toContain("'KMRT' isn't on the tracking server any more")
-    const now = runtime.captureStartSelection('Coordinator')
-    if ('refusal' in atClick || 'refusal' in now) throw new Error('Start was refused')
-    expect(now.selection.basis.selection_version).toBeGreaterThan(atClick.selection.basis.selection_version)
-  })
-
-  it('refuses at the click a ticked group with no known radios, rather than starting it empty [DON-402]', async () => {
-    const { runtime, latest } = await idleRuntime()
-    runtime.toggleDraftGroup(OTHER.group_id)
-
-    expect(startCheck(runtime)).toBe("'Other team' has no radios in the device list SAR Tracker last read, so it can't be added. Untick it, or tick people one by one.")
-    expect(latest().draftGroupIds).toEqual([OTHER.group_id])
   })
 })
 
-/** A deferred Start-gap read. */
-function createDeferredGap() {
-  let resolve!: (value: unknown) => void
-  const promise = new Promise((next) => { resolve = next })
-  return { promise, resolve }
-}
-
-/** Whether Start would be refused at a click now: the refusal, or null. */
-function startCheck(runtime: { readonly captureStartSelection: (selectedBy: string) => object }): string | null {
-  const captured = runtime.captureStartSelection('Coordinator')
-  return 'refusal' in captured ? captured.refusal as string : null
+/** Why ticked groups cannot be started now, as the Start step shows it, or null. */
+function startCheck(latest: () => ParticipantRuntimeState): string | null {
+  return latest().rosterError
 }

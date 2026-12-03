@@ -14,8 +14,6 @@ export type ParticipantSectionInput = {
   readonly envelopeWarning: string | null
   readonly rosterError: string | null
   readonly error: string | null
-  /** Who ticked at Start could not be added [DON-402]. */
-  readonly enrolmentNotice: string | null
 }
 
 /**
@@ -29,7 +27,6 @@ export function describeParticipantSection(input: ParticipantSectionInput): Miss
   if (input.rosterError !== null) attention.push('roster error')
   if (input.membershipNotices.length > 0) attention.push('membership notices to acknowledge')
   if (input.error !== null) attention.push('participant error')
-  if (input.enrolmentNotice !== null) attention.push('not everyone ticked at Start was added')
 
   const active = input.participants.filter((participant) => participant.removed_at === null)
   if (active.length === 0) attention.push('no participants selected')

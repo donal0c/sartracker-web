@@ -17,7 +17,7 @@ import {
   EMPTY_PARTICIPATION_SCOPE,
   type ParticipationScope,
 } from './participation-scope'
-import type { ParticipantCatalogueConnection, ParticipantCatalogueSource } from './participant-catalogue'
+import type { ParticipantCatalogueSource } from './participant-catalogue'
 import type { ParticipantRuntimeController } from './start-participant-runtime'
 
 export type ParticipantRuntimeState = {
@@ -43,8 +43,6 @@ export type ParticipantRuntimeState = {
   readonly defaultGroupMissingMessage: string | null
   /** Why a ticked group was taken out of the Start draft, or null [DON-402]. */
   readonly draftNotice: string | null
-  /** After Start: who could not be added and how to add them, until dismissed [DON-402]. */
-  readonly enrolmentNotice: string | null
   /** True when the device list is the tracker's previous roster, not a fresh answer [DON-402]. */
   readonly rosterLastKnown: boolean
   /** Ticked radios the latest (incomplete) roster does not list, shown so they can be unticked [DON-402]. */
@@ -66,8 +64,6 @@ type ParticipantStoreState = ParticipantRuntimeState & {
   readonly controller: ParticipantRuntimeController | null
   /** The live Traccar catalogue reader, registered by the tracking runtime. */
   readonly catalogueSource: ParticipantCatalogueSource | null
-  /** The server and login `catalogueSource` reads from; null when it gave none [DON-402]. */
-  readonly catalogueConnection: ParticipantCatalogueConnection | null
   readonly applyRuntime: (runtime: ParticipantRuntimeState) => void
   readonly applyController: (controller: ParticipantRuntimeController) => void
 }
@@ -88,7 +84,6 @@ const EMPTY_PARTICIPANT_RUNTIME: ParticipantRuntimeState = {
   defaultGroupMissing: false,
   defaultGroupMissingMessage: null,
   draftNotice: null,
-  enrolmentNotice: null,
   rosterLastKnown: false,
   unlistedDraftDevices: [],
   membershipNotices: [],
@@ -106,7 +101,6 @@ export const useParticipantStore = create<ParticipantStoreState>((set) => ({
   ...EMPTY_PARTICIPANT_RUNTIME,
   controller: null,
   catalogueSource: null,
-  catalogueConnection: null,
   applyRuntime: (runtime) => set(runtime),
   applyController: (controller) => set({ controller }),
 }))
@@ -124,19 +118,17 @@ export function applyParticipantController(controller: ParticipantRuntimeControl
 }
 
 /**
- * Registers the live Traccar catalogue reader, with the server and login it
- * reads from, and returns its unregister function. Unregistering clears the
- * reader only if it is still the current one, so a replaced connection
- * cannot remove its successor.
+ * Registers the live Traccar catalogue reader and returns its unregister
+ * function. Unregistering clears the reader only if it is still the current
+ * one, so a replaced connection cannot remove its successor.
  */
 export function registerParticipantCatalogueSource(
   source: ParticipantCatalogueSource,
-  connection: ParticipantCatalogueConnection | null = null,
 ): () => void {
-  useParticipantStore.setState({ catalogueSource: source, catalogueConnection: connection })
+  useParticipantStore.setState({ catalogueSource: source })
   return () => {
     if (useParticipantStore.getState().catalogueSource === source) {
-      useParticipantStore.setState({ catalogueSource: null, catalogueConnection: null })
+      useParticipantStore.setState({ catalogueSource: null })
     }
   }
 }

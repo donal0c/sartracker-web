@@ -649,40 +649,6 @@ describe('startTrackingRuntime', () => {
     expect(resetParticipantConnection).toHaveBeenCalledTimes(3)
   })
 
-  it('registers which server and login the catalogue is read from, never the secret [DON-402]', async () => {
-    const registered: unknown[] = []
-    const client = {
-      authenticate: vi.fn().mockResolvedValue(undefined),
-      getDevices: vi.fn().mockResolvedValue(SNAPSHOT.devices),
-      getGroups: vi.fn().mockResolvedValue([]),
-      getCurrentPositions: vi.fn().mockResolvedValue(SNAPSHOT.positions),
-    }
-    const dependencies = {
-      config: { baseUrl: 'http://test:8082/', email: ' Coordinator@Example.org ', password: 'secret-password' },
-      createClient: vi.fn().mockReturnValue(client),
-      createPoller: vi.fn().mockImplementation(() => ({ start: vi.fn(), stop: vi.fn() })),
-      cache: { read: vi.fn().mockResolvedValue(null), write: vi.fn() },
-      missionStore: createMissionStoreStub(),
-      applySnapshot: vi.fn(),
-      applyStatus: vi.fn(),
-      missionModelEnabled: true,
-      applyParticipantRoster: vi.fn(),
-      applyParticipantGroups: vi.fn(),
-      registerParticipantCatalogueSource: (_source: unknown, connection?: unknown) => {
-        registered.push(connection)
-        return () => undefined
-      },
-    }
-    const stop = await startTrackingRuntime(dependencies as Parameters<typeof startTrackingRuntime>[0])
-    await stop.reconfigure!({ ...dependencies, config: { baseUrl: 'http://other:8082', token: 'secret-token' } } as Parameters<typeof startTrackingRuntime>[0])
-
-    expect(registered).toEqual([
-      { serverUrl: 'http://test:8082', login: 'user:coordinator@example.org' },
-      { serverUrl: 'http://other:8082', login: 'token' },
-    ])
-    expect(JSON.stringify(registered)).not.toContain('secret')
-  })
-
   it('keeps an older usable preload when a newer refresh fails [DON-402]', async () => {
     type CatalogueSource = () => Promise<unknown>
     let registered: CatalogueSource | null = null

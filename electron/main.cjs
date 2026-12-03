@@ -47,8 +47,6 @@ const {
 } = require('./outing-fix-summary-ipc.cjs')
 const { registerCoverageIpcHandlers } = require('./coverage-ipc.cjs')
 const { registerMissionArchiveIpcHandlers } = require('./mission-archive-ipc.cjs')
-const { registerMissionStartIpcHandlers } = require('./mission-start-ipc.cjs')
-const { createTrackingRosterObserver } = require('./tracking-roster-observer.cjs')
 const { registerArchiveReviewIpcHandlers } = require('./archive-review-ipc.cjs')
 const {
   openVerifiedRestoredAttachment,
@@ -119,6 +117,9 @@ const OFFICIAL_MAP_PACKAGES_CHANGED_CHANNEL = 'sartracker:official-map-packages-
 const COVERAGE_CHANGED_CHANNEL = 'sartracker:coverage-changed'
 const COVERAGE_RENDERER_FAILED_CHANNEL = 'sartracker:coverage-renderer-failed'
 const MAX_TRACCAR_PROXY_RESPONSE_BYTES = 5 * 1024 * 1024
+const MAX_MISSION_NAME_BYTES = 1_024
+const MAX_MISSION_START_TIME_BYTES = 64
+const MAX_MISSION_NOTES_BYTES = 2_000
 const ARCHIVE_REVIEW_CHANNELS = Object.freeze({
   open: 'sartracker:archive-review:open',
   close: 'sartracker:archive-review:close',
@@ -164,9 +165,6 @@ const MISSION_STORE_CHANNELS = {
   listGroupMembershipEvents: 'sartracker:mission-store:list-group-membership-events',
   upsertParticipantBackfillCheckpoint: 'sartracker:mission-store:upsert-participant-backfill-checkpoint',
   listParticipantBackfillCheckpoints: 'sartracker:mission-store:list-participant-backfill-checkpoints',
-  noteStartSelectionBasis: 'sartracker:mission-store:note-start-selection-basis',
-  readStartEnrolmentGap: 'sartracker:mission-store:read-start-enrolment-gap',
-  acknowledgeStartEnrolmentGap: 'sartracker:mission-store:acknowledge-start-enrolment-gap',
   upsertDevice: 'sartracker:mission-store:upsert-device',
   upsertDevicesBulk: 'sartracker:mission-store:upsert-devices-bulk',
   getDevice: 'sartracker:mission-store:get-device',
@@ -305,7 +303,6 @@ const electronRuntimeContext = {
   rendererTeardownCoordinator: null,
 }
 const terminalFaultState = createTerminalFaultState()
-const trackingRosterObserver = createTrackingRosterObserver()
 
 const FATAL_RESTART_BLOCKED_NOTICE = Object.freeze({
   title: 'SAR Tracker could not restart safely',
@@ -1054,7 +1051,7 @@ function installValidationNetworkBlock() {
 /**
  * Handles Traccar HTTP requests from the renderer without exposing Node.
  */
-function createTraccarHttpRequestHandler(settingsStore, trackingRosterObserver) {
+function createTraccarHttpRequestHandler(settingsStore) {
   return async function handleTraccarHttpRequest(event, input) {
     validateIpcSender(event)
     const request = normalizeTraccarRequest(input)
@@ -1083,9 +1080,6 @@ function createTraccarHttpRequestHandler(settingsStore, trackingRosterObserver) 
         throw new Error('Traccar response is too large.')
       }
       const body = await readTraccarResponseText(response, MAX_TRACCAR_PROXY_RESPONSE_BYTES)
-
-      // The main process sees every device list before the picker does [DON-402].
-      trackingRosterObserver.observe(request, { status: response.status, body })
 
       return {
         status: response.status,
@@ -1162,7 +1156,7 @@ function registerIpcHandlers(
   archiveReviewSessionManager,
   previousSessionEndedUncleanly,
 ) {
-  ipcMain.handle(TRACCAR_REQUEST_CHANNEL, createTraccarHttpRequestHandler(settingsStore, trackingRosterObserver))
+  ipcMain.handle(TRACCAR_REQUEST_CHANNEL, createTraccarHttpRequestHandler(settingsStore))
   ipcMain.handle(LOAD_SETTINGS_CHANNEL, (event) => {
     validateIpcSender(event)
     return settingsStore.loadAppSettings()
@@ -1407,11 +1401,9 @@ function registerMissionStoreHandlers(missionStore, fileSystem, archiveReviewSes
       ...(envelope.skipRetiredSources === true ? { skipRetiredSources: true } : {}),
     })
   })
-  registerMissionStartIpcHandlers({
-    ipcMain,
-    channels: MISSION_STORE_CHANNELS,
-    missionStore,
-    validateIpcSender,
+  ipcMain.handle(MISSION_STORE_CHANNELS.createMission, (event, input) => {
+    validateIpcSender(event)
+    return missionStore.createMission(normalizeMissionCreateForIpc(input))
   })
   const ownedQueryMethods = new Set([
     'startBreadcrumbQuery',
@@ -1451,7 +1443,6 @@ function registerMissionStoreHandlers(missionStore, fileSystem, archiveReviewSes
     'unlockFinalizedMission',
     'restoreMissionForCorrection',
     'createMission',
-    'noteStartSelectionBasis',
   ])
   for (const [methodName, channel] of Object.entries(MISSION_STORE_CHANNELS)) {
     if (ownedQueryMethods.has(methodName)) {
@@ -1462,6 +1453,43 @@ function registerMissionStoreHandlers(missionStore, fileSystem, archiveReviewSes
       return missionStore[methodName](...args)
     })
   }
+}
+
+/** Validates the mission name at the main-process IPC boundary before dispatch. */
+function normalizeMissionCreateForIpc(input) {
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+    throw new Error('Mission creation input is invalid.')
+  }
+  const allowedKeys = new Set(['name', 'start_time', 'notes'])
+  for (const key of Object.keys(input)) {
+    if (!allowedKeys.has(key)) {
+      throw new Error('Mission creation input contains an unsupported field.')
+    }
+  }
+  const name = input.name
+  if (typeof name !== 'string' || name.trim() === ''
+    || Buffer.byteLength(name, 'utf8') > MAX_MISSION_NAME_BYTES
+    || /[\u0000-\u001f\u007f]/u.test(name)) {
+    throw new Error(`Mission name is required and must fit within ${MAX_MISSION_NAME_BYTES} UTF-8 bytes.`)
+  }
+  const output = { name }
+  if (input.start_time !== undefined) {
+    if (typeof input.start_time !== 'string'
+      || Buffer.byteLength(input.start_time, 'utf8') > MAX_MISSION_START_TIME_BYTES
+      || /[\u0000-\u001f\u007f]/u.test(input.start_time)) {
+      throw new Error('Mission start time is invalid.')
+    }
+    output.start_time = input.start_time
+  }
+  if (input.notes !== undefined) {
+    if (input.notes !== null && (typeof input.notes !== 'string'
+      || Buffer.byteLength(input.notes, 'utf8') > MAX_MISSION_NOTES_BYTES
+      || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(input.notes))) {
+      throw new Error('Mission notes are invalid.')
+    }
+    output.notes = input.notes
+  }
+  return output
 }
 
 /**
@@ -1903,7 +1931,6 @@ async function startElectronApp(startupWatchdog) {
       userDataPath: app.getPath('userData'),
       createArchiveCorrectionUtilityProcess,
       storageDiagnostics,
-      readTrackingRoster: () => trackingRosterObserver.latest(),
       readAdminRoster: async () => {
         const settings = await settingsStore.loadAppSettings()
         return settings.missionDefaults.adminRoster

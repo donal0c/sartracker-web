@@ -79,9 +79,6 @@ const MISSION_STORE_CHANNELS = {
   listGroupMembershipEvents: 'sartracker:mission-store:list-group-membership-events',
   upsertParticipantBackfillCheckpoint: 'sartracker:mission-store:upsert-participant-backfill-checkpoint',
   listParticipantBackfillCheckpoints: 'sartracker:mission-store:list-participant-backfill-checkpoints',
-  noteStartSelectionBasis: 'sartracker:mission-store:note-start-selection-basis',
-  readStartEnrolmentGap: 'sartracker:mission-store:read-start-enrolment-gap',
-  acknowledgeStartEnrolmentGap: 'sartracker:mission-store:acknowledge-start-enrolment-gap',
   upsertDevice: 'sartracker:mission-store:upsert-device',
   upsertDevicesBulk: 'sartracker:mission-store:upsert-devices-bulk',
   getDevice: 'sartracker:mission-store:get-device',
@@ -475,9 +472,6 @@ function projectMissionCreateForIpc(input) {
     }
     output.notes = input.notes
   }
-  // The Start selection is bounded and validated in the main process, where
-  // it is checked against the current selection basis [DON-402].
-  if (input.initial_participants !== undefined) output.initial_participants = input.initial_participants
   return output
 }
 

@@ -275,88 +275,34 @@ describe('useMissionControlViewModel', () => {
     expect(getModel().pauseResumeLabel).toBe('Pause')
   })
 
-  it('captures the selection at the click, before any await, and creates the mission with it [DON-271] [DON-292] [DON-402]', async () => {
+  it('commits the draft captured before mission creation [DON-271] [DON-292]', async () => {
     const controller = createController()
+    const draft = { groupIds: ['group-1'], deviceIds: ['device-2'] }
     const calls: string[] = []
-    const selection = {
-      basis: { server_url: 'https://traccar.example', login: 'user:coordinator', connection_number: 0, selection_version: 3 },
-      groups: [{ traccar_group_id: '101', name: 'Hill Team', member_device_ids: ['hill-1'] }],
-      devices: [],
-      selected_by: 'Mission coordinator',
-    }
-    const captureStartSelection = vi.fn(() => {
-      calls.push('capture')
-      return { selection }
-    })
-    const hasMissionNameConflict = controller.hasMissionNameConflict
-    controller.hasMissionNameConflict = vi.fn(async (name: string) => {
-      calls.push('name check')
-      return hasMissionNameConflict(name)
+    const takeDraftSnapshot = vi.fn(() => {
+      calls.push('snapshot')
+      return draft
     })
     const startMission = controller.startMission
     controller.startMission = vi.fn(async (input) => {
       calls.push('create')
       return startMission(input)
     })
-    const completeStart = vi.fn(async () => { calls.push('complete') })
+    const selectInitialParticipants = vi.fn().mockResolvedValue([])
     useMissionStore.setState({ controller, phase: 'idle' })
-    useParticipantStore.setState({ controller: { captureStartSelection, completeStart } as never })
+    useParticipantStore.setState({
+      controller: {
+        takeDraftSnapshot,
+        selectInitialParticipants,
+      } as never,
+    })
     const { getModel } = renderHook()
     act(() => getModel().setMissionName('Explicit Selection Mission'))
 
     await act(async () => getModel().startMission())
 
-    expect(calls).toEqual(['capture', 'name check', 'create', 'complete'])
-    expect(captureStartSelection).toHaveBeenCalledWith('Mission coordinator')
-    expect(controller.startMission).toHaveBeenCalledWith({
-      name: 'Explicit Selection Mission',
-      initialParticipants: selection,
-    })
-    expect(completeStart).toHaveBeenCalledWith('mission-1')
-  })
-
-  it('finishes Start and shows the warning when the mission was saved but a follow-up step failed [DON-402]', async () => {
-    const controller = createController({
-      startMission: vi.fn().mockResolvedValue({ ...createMission(), start_warning: 'The mission started and everyone ticked was added, but a follow-up failed.' }),
-    })
-    const completeStart = vi.fn().mockResolvedValue(undefined)
-    useMissionStore.setState({ controller, phase: 'idle' })
-    useParticipantStore.setState({
-      controller: {
-        captureStartSelection: () => ({ selection: { basis: { server_url: '', login: '', connection_number: 0, selection_version: 1 }, groups: [], devices: [], selected_by: 'Mission coordinator' } }),
-        completeStart,
-      } as never,
-    })
-    const { getModel } = renderHook()
-    act(() => getModel().setMissionName('Saved With Warning'))
-
-    await act(async () => getModel().startMission())
-
-    expect(completeStart).toHaveBeenCalledWith('mission-1')
-    expect(getModel().startError).toBe('The mission started and everyone ticked was added, but a follow-up failed.')
-    expect(getModel().missionName).toBe('')
-  })
-
-  it('refuses Start at the click, before any await or mission, when the selection cannot be enrolled [DON-402]', async () => {
-    const controller = createController()
-    const completeStart = vi.fn()
-    useMissionStore.setState({ controller, phase: 'idle' })
-    useParticipantStore.setState({
-      controller: {
-        captureStartSelection: () => ({ refusal: "'Valley Team' isn't on the tracking server any more. Check who is ticked, then Start again." }),
-        completeStart,
-      } as never,
-    })
-    const { getModel } = renderHook()
-    act(() => getModel().setMissionName('Refused Start Mission'))
-
-    await act(async () => getModel().startMission())
-
-    expect(controller.hasMissionNameConflict).not.toHaveBeenCalled()
-    expect(controller.startMission).not.toHaveBeenCalled()
-    expect(completeStart).not.toHaveBeenCalled()
-    expect(getModel().startError).toContain("'Valley Team' isn't on the tracking server any more")
-    expect(getModel().missionName).toBe('Refused Start Mission')
+    expect(calls).toEqual(['snapshot', 'create'])
+    expect(selectInitialParticipants).toHaveBeenCalledWith('mission-1', 'Mission coordinator', draft)
   })
 
   it('points governance at the mission just finished, not an earlier choice [DON-294]', async () => {
@@ -375,20 +321,14 @@ describe('useMissionControlViewModel', () => {
     expect(governanceController.selectGovernanceMission).toHaveBeenCalledWith('mission-just-finished')
   })
 
-  it('keeps mission-start input visible, with the plain reason, when the store refuses the Start', async () => {
-    const controller = createController({
-      // As Electron reports a refusal from the main process.
-      startMission: vi.fn().mockRejectedValue(new Error(
-        "Error invoking remote method 'sartracker:mission-store:create-mission': Error: The tracking connection changed while Start was being pressed (a different server or account, or tracking was disconnected), so no mission was started and nobody was added. Check who is ticked, then press Start again.",
-      )),
-    })
-    const completeStart = vi.fn()
+  it('keeps mission-start input visible when initial participant persistence fails', async () => {
+    const controller = createController()
+    const selectInitialParticipants = vi.fn().mockRejectedValue(
+      new Error('Participant selection could not be saved.'),
+    )
     useMissionStore.setState({ controller, phase: 'idle' })
     useParticipantStore.setState({
-      controller: {
-        captureStartSelection: () => ({ selection: { basis: { server_url: '', login: '', connection_number: 0, selection_version: 1 }, groups: [], devices: [], selected_by: 'Mission coordinator' } }),
-        completeStart,
-      } as never,
+      controller: { selectInitialParticipants, takeDraftSnapshot: () => ({ groupIds: [], deviceIds: [] }) } as never,
     })
     const { getModel } = renderHook()
     act(() => {
@@ -398,8 +338,7 @@ describe('useMissionControlViewModel', () => {
 
     await act(async () => getModel().startMission())
 
-    expect(getModel().startError).toBe('The tracking connection changed while Start was being pressed (a different server or account, or tracking was disconnected), so no mission was started and nobody was added. Check who is ticked, then press Start again.')
-    expect(completeStart).not.toHaveBeenCalled()
+    expect(getModel().startError).toMatch(/participant selection could not be saved/i)
     expect(getModel().missionName).toBe('Recoverable Selection Mission')
     expect(getModel().startOffsetHours).toBe('2')
   })

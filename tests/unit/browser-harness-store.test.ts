@@ -73,27 +73,6 @@ describe('browser harness position persistence', () => {
     vi.restoreAllMocks()
   })
 
-  it('creates a mission with its Start selection only while that selection is current, as the Electron store does [DON-402]', async () => {
-    const store = getBrowserHarnessStore()
-    const basis = { server_url: '', login: '', connection_number: 0, selection_version: 3 }
-    const initial_participants = {
-      basis,
-      groups: [{ traccar_group_id: '101', name: 'Hill Team', member_device_ids: ['hill-1'] }],
-      devices: [{ traccar_device_id: 'solo' }],
-      selected_by: 'Mission coordinator',
-    }
-    await store.noteStartSelectionBasis({ ...basis, selection_version: 4 })
-
-    await expect(store.createMission({ name: 'Stale selection', initial_participants }))
-      .rejects.toThrow(/changed while Start was being pressed, so no mission was started and nobody was added/u)
-    expect(await store.listMissions()).toEqual([])
-
-    await store.noteStartSelectionBasis(basis)
-    const mission = await store.createMission({ name: 'Current selection', initial_participants })
-
-    expect((await store.listMissionParticipants(mission.id)).map((participant) => participant.kind)).toEqual(['group', 'device'])
-  })
-
   it('mirrors adjacent backfill checkpoints when a participant reuses an effective time', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-08-20T10:00:00.000Z'))
