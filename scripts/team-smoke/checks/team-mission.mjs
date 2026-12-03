@@ -28,6 +28,7 @@ import {
 import { openMissionReview, openParticipantPickers, openWorkspacePanel } from '../../workspace-panels.mjs'
 import { assessDiagnosticsReport, exportDiagnosticsReport, parseDiagnosticsReport } from '../lib/diagnostics-report.mjs'
 import { historyLoaded, historySettled, historyStillLoading, noEarlierHistoryAsked } from '../lib/history-status.mjs'
+import { clearMapForReading, compareMapToolsPlace, readMapToolsPlace } from '../lib/map-tools-place.mjs'
 import { expectProduct, keepFindings, NotTested } from '../lib/results.mjs'
 import { missionFixes, withStore } from '../lib/store.mjs'
 import { TEAM_DEVICES, TEAM_GROUPS, startTeamTraccar } from '../lib/team-traccar.mjs'
@@ -178,6 +179,10 @@ async function findClearMapPair(page) {
 async function drawSearchArea(page, name) {
   await page.getByTestId('drawing-toolbar-expand').click().catch(() => {})
   await page.getByTestId('drawing-tool-search_area').click()
+  // Fold Map Tools so the open list (beside Maps since DON-381) cannot take a
+  // drawing click; the tool stays armed and its hint stays under the toggle.
+  await page.getByTestId('drawing-toolbar-collapse').click()
+  await page.getByTestId('drawing-toolbar-expand').waitFor({ timeout: 5_000 })
   for (const position of [{ x: 440, y: 220 }, { x: 620, y: 220 }, { x: 540, y: 360 }]) {
     await clickMap(page, position)
     await delay(300)
@@ -278,6 +283,10 @@ export default [
       let app = await launchApp(ctx, { profile, label: 'team-1-previous-mission' })
       await connectProvider(app.page, mock.url)
       await startMission(app.page, 'Yesterday Training', [])
+      // DON-381: where Map Tools sits before any warning is named on the map (nobody is tracked yet),
+      // on the full map, as the day-two readings are.
+      await clearMapForReading(app.page)
+      const toolsBeforeWarnings = await readMapToolsPlace(app.page)
       await placeMarker(app.page, { name: 'Training IPP', x: 500, y: 300 })
       await finishMission(app.page)
       await delay(2000)
@@ -566,6 +575,14 @@ export default [
       await startOuting(app.page, 'Day 2 line search')
       await delay(45_000)
 
+      // DON-381 (13.8): with the warnings named on the map, Map Tools is where
+      // it was before any warning showed, apart from them, and every warning
+      // is readable. No warnings, or a different map width, is NOT TESTED.
+      // Starting the outing left the Mission panel docked: close it so both readings use the full map.
+      await clearMapForReading(app.page)
+      const placeChecks = []
+      placeChecks.push(compareMapToolsPlace(toolsBeforeWarnings, await readMapToolsPlace(app.page), 'Map Tools closed'))
+
       // Map Tools after a relaunch on a lived-in catalog (DON-118): Measure must work.
       // Measure points are found, not fixed: the warnings list stacks down the
       // right-hand side as people stop moving, and the Measure panel opens too.
@@ -582,9 +599,17 @@ export default [
         throw new NotTested(`the Measure count could not be read after relaunch: ${error.message.split('\n')[0]}`)
       })).trim()
       if (measured !== '1') findings.push(`Measure after relaunch recorded ${measured} measurements, expected 1`)
+      placeChecks.push(compareMapToolsPlace(toolsBeforeWarnings, await readMapToolsPlace(app.page), 'Map Tools open with Measure'))
+      for (const placeCheck of placeChecks) {
+        findings.push(...placeCheck.findings)
+        if (placeCheck.notTested !== null) notes.push(`NOT TESTED (DON-381 Map Tools place): ${placeCheck.notTested}`)
+      }
       await app.shot('measure-after-relaunch')
       await app.page.getByTestId('drawing-toolbar-collapse').click().catch(() => {})
       await delay(500)
+      // Dock the Mission panel again, as starting the outing left it, so the clue
+      // placed on day one at (360, 460) is at the same canvas point for the delete below.
+      await openMissionSection(app.page, 'outings')
 
       // Two-stage delete of the clue.
       const deletion = await deleteMarkerAt(app.page, { x: 360, y: 460 })

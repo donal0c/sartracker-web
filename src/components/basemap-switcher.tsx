@@ -1,5 +1,3 @@
-import { useState } from 'react'
-
 import {
   MAP_CATALOGUE_GROUPS,
   getRenderableMapLabel,
@@ -7,6 +5,7 @@ import {
   type RenderableMapId,
 } from '../lib/map-config'
 import type { MapHealth } from '../lib/map-health'
+import { closeMapMenu, toggleMapMenu, useMapMenuStore } from '../features/map/map-menu-store'
 import type { FieldReadinessChecklist } from '../features/map/field-readiness-checklist'
 import type { OfflineMapCoverage } from '../features/map/offline-map-coverage'
 import type { OfflineMapReadiness } from '../features/map/offline-map-readiness'
@@ -35,12 +34,13 @@ export function BasemapSwitcher({
   onBasemapChange,
   onCheckCoverage,
 }: BasemapSwitcherProps) {
-  const [menuOpen, setMenuOpen] = useState(false)
+  // One menu open at a time: opening Maps closes Map Tools (DON-381).
+  const menuOpen = useMapMenuStore((state) => state.open === 'maps')
   const checkingCoverage = coverage?.status === 'checking'
 
   function handleBasemapSelection(basemapId: RenderableMapId): void {
     onBasemapChange(basemapId)
-    setMenuOpen(false)
+    closeMapMenu('maps')
   }
 
   return (
@@ -52,7 +52,7 @@ export function BasemapSwitcher({
         aria-expanded={menuOpen}
         className="flex items-center gap-2 px-2 py-1.5 text-left"
         data-testid="basemap-menu-toggle"
-        onClick={() => setMenuOpen((open) => !open)}
+        onClick={() => toggleMapMenu('maps')}
         type="button"
       >
         <span className="text-[12px] font-black uppercase tracking-[0.2em] text-amber-200">
@@ -61,7 +61,7 @@ export function BasemapSwitcher({
         <span className="border border-stone-500 bg-[var(--sar-panel-raised)] px-2 py-1 text-[12px] font-bold text-stone-50">
           {getRenderableMapLabel(activeBasemapId)}
         </span>
-        <span aria-hidden="true" className="text-stone-200">
+        <span aria-hidden="true" className="text-stone-200" data-menu-chevron="">
           {menuOpen ? '^' : 'v'}
         </span>
       </button>
