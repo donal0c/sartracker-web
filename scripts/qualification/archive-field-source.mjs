@@ -1,11 +1,13 @@
 export const ARCHIVE_FIELD_MIN_BYTES = 3_700_000_000
+const FIELD_FIXTURE_STORE_SCHEMAS = [13, 14, 15]
 const missionId = 'fixture-mission-000000000001'
 const startTime = '2026-01-01T00:00:00.000Z'
 const tables = ['missions', 'devices', 'positions', 'mission_events']
 
 /** Bind the archive role to the original target-size generator and measured source. */
 export function assertArchiveFieldManifest(manifest, source) {
-  if (manifest?.preset !== 'field' || manifest.generatorVersion !== 2 || ![13, 14].includes(manifest.schemaVersion)
+  if (manifest?.preset !== 'field' || manifest.generatorVersion !== 2
+      || !FIELD_FIXTURE_STORE_SCHEMAS.includes(manifest.schemaVersion)
       || manifest.syntheticDataOnly !== true || manifest.workload?.mode !== 'target-size'
       || manifest.workload.deviceCount !== 32 || manifest.workload.activePositionDeviceCount !== 8
       || manifest.scenario !== undefined || !/^[a-f0-9]{64}$/u.test(source?.sha256 ?? '')
@@ -25,7 +27,9 @@ export function assertArchiveFieldManifest(manifest, source) {
 /** Validate the retained all-position inventory against its bound legacy manifest. */
 export function assertArchiveFieldInventory(manifest, inventory) {
   if (inventory?.primary?.id !== missionId || inventory.primary.status !== 'active'
-      || inventory.primary.start_time !== startTime || ![13, 14].includes(inventory.primary.schema_version)
+      || inventory.primary.start_time !== startTime
+      || !FIELD_FIXTURE_STORE_SCHEMAS.includes(manifest.schemaVersion)
+      || inventory.primary.schema_version !== manifest.schemaVersion
       || inventory.activePositionDeviceCount !== 8
       || tables.some(table => inventory.rowCounts?.[table] !== manifest.rows.byTable[table])
       || inventory.fixturePositionCount !== manifest.rows.byTable.positions

@@ -29,6 +29,7 @@ import {
 const require = createRequire(import.meta.url)
 const { CURRENT_SCHEMA_VERSION, createElectronMissionStore } = require('../electron/mission-store.cjs')
 
+const BREADCRUMB_PROGRAMME_STORE_SCHEMAS = [13, 14, 15]
 const FIXTURE_MISSION_ID = 'fixture-mission-000000000001'
 const FIXTURE_MISSION_NAME = 'SYNTHETIC FIELD-SCALE VALIDATION MISSION'
 const FIXTURE_START_MS = Date.parse('2026-01-01T00:00:00.000Z')
@@ -214,10 +215,11 @@ function seedDatabase({ databasePath, plan, progress, faultInjection }) {
 
 /** Seeds one mission-model-aware BCP fixture without changing legacy preset emission. */
 function seedBreadcrumbProgrammeDatabase({ databasePath, plan, progress, faultInjection }) {
-  // Schema 14 (DON-309) has the same tables as 13.
-  if (CURRENT_SCHEMA_VERSION !== 13 && CURRENT_SCHEMA_VERSION !== 14) {
+  // Schema 14 changes GPX replay and schema 15 adds nullable marker provenance.
+  // Neither changes the tables or columns seeded by the breadcrumb programme.
+  if (!BREADCRUMB_PROGRAMME_STORE_SCHEMAS.includes(CURRENT_SCHEMA_VERSION)) {
     throw new Error(
-      `Breadcrumb programme fixtures require schema v13 or v14; current schema is v${CURRENT_SCHEMA_VERSION}.`,
+      `Breadcrumb programme fixtures support store schemas ${BREADCRUMB_PROGRAMME_STORE_SCHEMAS.join(', ')}; current schema is v${CURRENT_SCHEMA_VERSION}.`,
     )
   }
   const db = new Database(databasePath)

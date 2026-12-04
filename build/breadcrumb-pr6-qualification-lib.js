@@ -7,6 +7,7 @@ import path from 'node:path'
 import { validateArchiveLifecycleSmokeEvidence } from './electron-archive-lifecycle-smoke-lib.js'
 
 const require = createRequire(import.meta.url)
+const { CURRENT_SCHEMA_VERSION } = require('../electron/mission-store.cjs')
 const { canonicalJson } = require('../electron/archive-container.cjs')
 const { normalizeArchiveVerificationProofForIdentity } = require(
   '../electron/archive-envelope.cjs',
@@ -323,14 +324,13 @@ function validateFixtureAndMigration(evidence) {
     migration.heartbeatMaxGapMs,
     'Migration heartbeat maximum gap',
   )
-  // The migrated store schema (14 since DON-309); archive proofs keep format 13.
-  if (migration.schemaVersion !== 14
+  if (migration.schemaVersion !== CURRENT_SCHEMA_VERSION
     || requireMeasurement(migration.durationMs, 'Migration duration') <= 0
     || migrationHeartbeatMaxGapMs >= MAX_MAIN_CADENCE_MS
     || migration.backfillsSettled !== true) {
     throw qualificationFailure(
       'PR6_QUALIFICATION_SCHEMA_MISMATCH',
-      'PR6 qualification did not settle schema v13 migration.',
+      `PR6 qualification did not settle migration to store schema v${CURRENT_SCHEMA_VERSION}.`,
     )
   }
   requireEmptyEvidenceList(migration.failureMarkers, 'Migration failure markers')

@@ -17,6 +17,9 @@ import {
 } from '../fixtures/packaged-archive-lifecycle-v2'
 
 const require = createRequire(import.meta.url)
+const { CURRENT_SCHEMA_VERSION } = require('../../electron/mission-store.cjs') as {
+  readonly CURRENT_SCHEMA_VERSION: number
+}
 const { canonicalJson } = require('../../electron/archive-container.cjs') as {
   readonly canonicalJson: (value: unknown) => string
 }
@@ -131,6 +134,7 @@ describe('Breadcrumb PR6 qualification evidence contract [DON-252 / BCP-15]', ()
       value.fixture.copiedBytes = MIN_FIELD_FIXTURE_BYTES
     }],
     ['wrong schema', (value: QualificationEvidence) => { value.migration.schemaVersion = 12 }],
+    ['previous store schema', (value: QualificationEvidence) => { value.migration.schemaVersion = CURRENT_SCHEMA_VERSION - 1 }],
     ['migration heartbeat too slow', (value: QualificationEvidence) => {
       value.migration.heartbeatMaxGapMs = MAX_MAIN_CADENCE_MS
     }],
@@ -414,7 +418,7 @@ function validEvidence() {
       copiedBytes: 3_704_676_352,
     },
     migration: {
-      schemaVersion: 14,
+      schemaVersion: CURRENT_SCHEMA_VERSION,
       durationMs: 1_000,
       heartbeatMaxGapMs: 100,
       backfillsSettled: true,

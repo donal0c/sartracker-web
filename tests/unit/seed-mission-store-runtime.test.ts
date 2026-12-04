@@ -23,7 +23,8 @@ import {
 import { distance, point } from '@turf/turf'
 
 const require = createRequire(import.meta.url)
-const { createElectronMissionStore } = require('../../electron/mission-store.cjs') as {
+const { CURRENT_SCHEMA_VERSION, createElectronMissionStore } = require('../../electron/mission-store.cjs') as {
+  readonly CURRENT_SCHEMA_VERSION: number
   createElectronMissionStore: (options: {
     readonly userDataPath: string
     readonly readAdminRoster: () => Promise<readonly string[]>
@@ -40,6 +41,13 @@ const { readCoverageManifestSnapshot } = require('../../electron/coverage-query.
 }
 
 const tempPaths: string[] = []
+// A schema change can alter the SQLite bytes even when the evidence plan
+// and generator version are identical. Keep each reviewed fingerprint pinned.
+const smallFixtureSha256BySchema = new Map([
+  [13, 'fbf4f7e6fed1493b46349303ccdd096568eda5696d54bab17e6fa5b5e56fa00b'],
+  [14, '5049a3e1b5b672de08105bbd76ab536810ac44b3d7465c34477ff20cbd8ea773'],
+  [15, '9ba9ac086f63ad843b329aca84ba9b2f5505ac06269b41f4b55a14f7591f32cc'],
+])
 
 afterEach(async () => {
   const { rm } = await import('node:fs/promises')
@@ -62,6 +70,10 @@ describe('generateMissionStoreFixture [DON-242]', () => {
         if (owned === undefined) throw new Error('Owned generator database is missing.')
         const db = new Database(path.join(directory, owned, 'mission-store.sqlite'), { readonly: true })
         try {
+          expect(db.prepare("SELECT value FROM metadata WHERE key='schema_version'").pluck().get())
+            .toBe(String(CURRENT_SCHEMA_VERSION))
+          expect(db.prepare('SELECT DISTINCT schema_version FROM missions').pluck().all())
+            .toEqual([CURRENT_SCHEMA_VERSION])
           checkpoints = db.prepare(`SELECT COUNT(*) AS total,
             SUM(completed = 0) AS incomplete,
             SUM(completed = 1 AND reconciled_until IS NOT window_to) AS inconsistent
@@ -143,8 +155,9 @@ describe('generateMissionStoreFixture [DON-242]', () => {
     expect(generated.manifest.rows.byEventType.device_updated).toBeGreaterThan(0)
     expect(generated.manifest.bytes.byTable.positions).toBeGreaterThan(0)
     expect(generated.manifest.bytes.byTable.mission_events).toBeGreaterThan(0)
+    expect(generated.manifest.schemaVersion).toBe(CURRENT_SCHEMA_VERSION)
     expect(generated.manifest.database.sha256).toBe(
-      '5049a3e1b5b672de08105bbd76ab536810ac44b3d7465c34477ff20cbd8ea773', // schema 14 since DON-309
+      smallFixtureSha256BySchema.get(generated.manifest.schemaVersion),
     )
     const fixtureDatabase = new Database(outputPath, { readonly: true })
     try {
