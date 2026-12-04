@@ -1,4 +1,5 @@
 import { normalizeLegacyRosterAttestation, readLegacyRosterAttestation, type LegacyRosterAttestationInput } from '../../../shared/legacy-roster-attestation.mjs'
+import { normalizeMarkerGridReference, retainMarkerGridReference } from '../../../shared/marker-grid-reference.mjs'
 import type {
   AddPositionInput,
   CreateOutingInput,
@@ -2150,6 +2151,7 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
         lon: normalizedInput.lon,
         irish_grid_e: normalizedInput.irish_grid_e,
         irish_grid_n: normalizedInput.irish_grid_n,
+        entered_irish_grid_ref: retainMarkerGridReference(normalizedInput, existingMarker),
         created_at: existingMarker?.created_at ?? now,
         updated_at: now,
         display_order: normalizedInput.display_order,
@@ -3834,6 +3836,7 @@ function normalizeBrowserMarkerMutation(input: UpsertMarkerInput): UpsertMarkerI
     lon,
     irish_grid_e: normalizeBrowserRequiredSafeInteger(input.irish_grid_e, 'Marker ITM easting'),
     irish_grid_n: normalizeBrowserRequiredSafeInteger(input.irish_grid_n, 'Marker ITM northing'),
+    entered_irish_grid_ref: normalizeMarkerGridReference(input.entered_irish_grid_ref),
     display_order: normalizeBrowserRequiredSafeInteger(
       input.display_order, 'Marker display order',
     ),

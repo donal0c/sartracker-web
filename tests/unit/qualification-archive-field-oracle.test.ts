@@ -22,6 +22,7 @@ describe('independent streamed archive table custody', () => {
           else db.exec(`CREATE TABLE "${name}"(id TEXT PRIMARY KEY,mission_id TEXT,event_type TEXT,payload TEXT)`)
         }
         db.exec("INSERT INTO positions VALUES ('p','m',NULL,'original')")
+        db.exec("INSERT INTO markers VALUES ('mark','m',NULL,'legacy IPP')")
         if (filename === afterPath) {
           db.exec("UPDATE missions SET status='finished',finish_time='2026-01-02T00:00:00Z'")
           db.prepare('INSERT INTO mission_events VALUES (?,?,?,?,?,?,?)').run('f','m','mission_finished','2026-01-02T00:00:00Z','2026-01-02T00:00:00Z','complete',JSON.stringify({status:'finished'}))
@@ -30,7 +31,19 @@ describe('independent streamed archive table custody', () => {
       }
       const options = { beforePath, afterPath, missionId: 'm', phase: 'source-to-finished' }
       expect((await compareArchiveDatabaseSnapshots(options)).extraEvents).toHaveLength(1)
+      const upgraded = new Database(afterPath)
+      upgraded.exec(`
+        ALTER TABLE markers ADD COLUMN entered_irish_grid_ref TEXT;
+        UPDATE metadata SET value='15';
+      `)
+      upgraded.close()
+      expect((await compareArchiveDatabaseSnapshots(options)).extraEvents).toHaveLength(1)
+      const invented = new Database(afterPath)
+      invented.exec("UPDATE markers SET entered_irish_grid_ref='V 83219 81074'")
+      invented.close()
+      await expect(compareArchiveDatabaseSnapshots(options)).rejects.toThrow(/invented marker grid provenance/)
       const paused = new Database(afterPath)
+      paused.exec('UPDATE markers SET entered_irish_grid_ref=NULL')
       paused.prepare('INSERT INTO mission_events VALUES (?,?,?,?,?,?,?)').run('p','m','mission_paused','2026-01-01T23:59:58Z','2026-01-01T23:59:58Z','complete',JSON.stringify({status:'paused'}))
       paused.exec('UPDATE missions SET paused_seconds=2')
       paused.close()

@@ -433,11 +433,12 @@ function rehydrateMissionFromSnapshot(input) {
     }
 
     let snapshot
+    let snapshotStoreSchema
     try {
     snapshot = new Database(verifiedSnapshotPath, { readonly: true, fileMustExist: true })
     snapshot.pragma('query_only = ON')
     const integrity = snapshot.pragma('integrity_check', { simple: true })
-    const schema = Number(snapshot.prepare(
+    snapshotStoreSchema = Number(snapshot.prepare(
       "SELECT value FROM metadata WHERE key = 'schema_version'",
     ).get()?.value)
     const mission = snapshot.prepare('SELECT id, status FROM missions WHERE id = ?').get(missionId)
@@ -462,7 +463,7 @@ function rehydrateMissionFromSnapshot(input) {
         && finalized?.containerVersion === currentBoundary.containerVersion
         && finalized?.cleanupMembershipGeneration
           === currentBoundary.cleanupMembershipGeneration
-    if (integrity !== 'ok' || !storeSchemaMatchesArchiveFormat(schema, schemaVersion)
+    if (integrity !== 'ok' || !storeSchemaMatchesArchiveFormat(snapshotStoreSchema, schemaVersion)
       || mission?.id !== missionId
       || mission.status !== 'finalized' || missionCount !== 1
       || !finalizationIdentityMatches
@@ -514,8 +515,12 @@ function rehydrateMissionFromSnapshot(input) {
           )
         }
         for (const tableName of ordered) {
-          const destinationColumns = tableColumns(database, 'main', tableName)
           const sourceColumns = tableColumns(database, 'correction_snapshot', tableName)
+          // Earlier snapshots have no recorded marker source reference.
+          const destinationColumns = tableColumns(database, 'main', tableName).filter(
+            (column) => !(snapshotStoreSchema < 15 && tableName === 'markers'
+              && column === 'entered_irish_grid_ref' && !sourceColumns.includes(column)),
+          )
           if (destinationColumns.length === 0 || sourceColumns.length === 0
             || destinationColumns.some((column) => !sourceColumns.includes(column))) {
             throw new ArchiveRehydrateError(

@@ -87,7 +87,7 @@ unit test keeps this table, the template and the publisher in agreement.
 | Provider outage warning and backfill | One phone without signal for 60 s: the others keep recording live and its held fixes arrive on release; visible warning during a 90 s outage; zero-gap backfill after | team-smoke `outage` |
 | Live Traccar | One approved device, GET-only, stored fixes equal provider | Manual |
 | Coordinate conversion and rejection | Known round trip; invalid input rejected with clear messages | team-smoke `coordinates` |
-| Markers, attachments and GPX import | Marker saved; attachment byte-identical; GPX points imported and shown | team-smoke `markers-gpx`; native picker by hand |
+| Markers, attachments and GPX import | Marker saved; attachment byte-identical; GPX points imported and shown; entered Irish Grid readback survives reopen and restart [DON-393] | team-smoke `markers-gpx`; native picker and Marker at GR by hand |
 | Replay, basemaps and layers | Replay reconstructs a past time; live map unaffected; public basemaps render; layer toggles work; the scale bar matches a known 1 km grid interval on online Discovery Topo, map flat; NOT TESTED if that map or grid is unavailable [DON-339]; with Search Areas off, one area ticked on draws only that area, and a new area drawn then is shown on its own once saved [DON-406] | team-smoke `replay-basemaps`; render/layer, scale and Search Areas checks by hand |
 | Encrypted archive create and reopen | Finish, archive, restart, reopen read-only; wrong passphrase refused; a graceful quit during Archive & Lock (on the click and just after it starts) leaves the mission finalized or finished-and-retryable, with no false archive-failed audit, an intact backup mirror and no leftover temporary files, and the retry finalizes [DON-332] | team-smoke `archive`, `quit-during-finalize` |
 | Settings, secrets and support bundle | Settings persist; secret never echoed; bundle has no secret or home path; Settings menu sections all reachable; a saved weather link opens from the Weather menu | team-smoke `settings-support`, `don-343-settings-weather` (opening the browser is a manual step) |
@@ -129,6 +129,7 @@ Before its Linear issue closes:
 
 | Report | Linear | Escape | Check that now covers it |
 | --- | --- | --- | --- |
+| Marker at GR changed the last digit after saving (13.8 installed hand check) | DON-393 | Earlier tests read the creation draft and stopped at save. The edit form reprojected the saved position and displayed the preceding metre. | Unit `electron-marker-grid-readback` covers real SQLite edit and reopen, legacy rows and movement. Packaged `markers-gpx` prints a manual readback and restart check for both entry paths. |
 | TB13-01 map orientation | — | Not a defect: the map had been rotated; the compass resets it (confirmed by the reporter). | None needed. |
 | TB13-02 Discovery package rejected | DON-144 | The 13.4 smoke did not test offline maps; the supplied package declares zoom 8 but starts at 9. | **Offline map package** row must use the package the team actually holds: team-smoke `offline-map`; unit `official-map-package` "declares more zoom levels" [DON-144]. |
 | TB13-03 no history before mission start | DON-291 | The smoke never used a Start Offset, and added participants after Start. | **Tracking** row, start-with-lookback phase (above). |

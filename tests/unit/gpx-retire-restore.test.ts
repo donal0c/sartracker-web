@@ -284,7 +284,7 @@ describe('restore a retired GPX track with truthful replay [DON-309]', () => {
     })
   })
 
-  it('opens a schema 13 store as 14 without inventing events, and replay still hides its retired tracks', async () => {
+  it('upgrades a schema 13 store without inventing events, and replay still hides its retired tracks', async () => {
     const { missionStore, mission, importId } = await retiredTrack('Migrated')
     const databasePath = (await missionStore.info()).database_path
     await missionStore.prepareClose()
@@ -303,11 +303,10 @@ describe('restore a retired GPX track with truthful replay [DON-309]', () => {
     store = createElectronMissionStore({ userDataPath: userDataPath! })
     await withDb((check) => {
       expect(check.prepare("SELECT value FROM metadata WHERE key = 'schema_version'").get())
-        .toEqual({ value: '14' })
+        .toEqual({ value: String(CURRENT_SCHEMA_VERSION) })
       expect((check.prepare('SELECT COUNT(*) AS count FROM mission_events').get() as { count: number }).count)
         .toBe(eventsBefore)
     })
-    expect(CURRENT_SCHEMA_VERSION).toBe(14)
     const before = new Date(Date.parse(retiredAt) - 1).toISOString()
     expect(await replayShows(mission.id, importId, before)).toBe(true)
     expect(await replayShows(mission.id, importId, retiredAt)).toBe(false)

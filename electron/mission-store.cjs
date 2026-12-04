@@ -4,6 +4,7 @@ const path = require('node:path')
 const { createHash, randomUUID } = require('node:crypto')
 const { readBoundedGpxSource } = require('./gpx-source-reader.cjs')
 const { canTrustGpxStatFingerprint } = require('./gpx-watched-fingerprint.cjs')
+const { normalizeMarkerGridReference, retainMarkerGridReference } = require('../shared/marker-grid-reference.mjs')
 
 const Database = require('better-sqlite3')
 const { createBulkDeviceObservationWriter } = require('./bulk-device-observations.cjs')
@@ -177,13 +178,11 @@ const {
   recordAcceptedCoveragePositions,
 } = require('./coverage-ledger.cjs')
 
-// 14: a retired GPX track can be restored; replay derives when it was hidden
-// from its retire/restore audit events. 13 builds must refuse such a store,
-// since they would show a restored track while it was retired [DON-309].
-const CURRENT_SCHEMA_VERSION = 14
-// The archive container's table and inventory schema. Store schema 14 has the
-// same tables as 13, so archives keep format 13; the copied schema_version
-// row (14) inside an archive is what makes a 13 build refuse to review it.
+// 14 added GPX restoration and its replay visibility history [DON-309].
+// 15 records the optional typed Irish Grid reference on the marker [DON-393].
+const CURRENT_SCHEMA_VERSION = 15
+// The archive table inventory stays on format 13. The copied schema_version
+// row identifies the database schema inside the archive.
 const ARCHIVE_FORMAT_SCHEMA_VERSION = 13
 const MISSION_EVIDENCE_VERSION_SCHEMA = 12
 const COVERAGE_PROMOTION_FENCE_KEY_PREFIX = 'coverage_promotion_fence:'
@@ -4681,6 +4680,7 @@ function migrate(db, archiveDirectory) {
     ensureColumnExists(db, 'markers', 'label_size', 'INTEGER')
     ensureColumnExists(db, 'markers', 'retired_at', 'TEXT')
     ensureColumnExists(db, 'markers', 'retired_by', 'TEXT')
+    ensureColumnExists(db, 'markers', 'entered_irish_grid_ref', 'TEXT')
     ensureColumnExists(db, 'drawings', 'retired_at', 'TEXT')
     ensureColumnExists(db, 'drawings', 'retired_by', 'TEXT')
     ensureColumnExists(db, 'gpx_track_imports', 'content_sha256', 'TEXT')
@@ -9669,6 +9669,9 @@ function upsertVersionedById(
     throw new Error(`Cannot update retired ${objectType} evidence ${row.id}.`)
   }
   ensureWritableMission(db, missionId)
+  if (table === 'markers') {
+    row.entered_irish_grid_ref = retainMarkerGridReference(row, existing)
+  }
   const columns = Object.keys(row)
   const placeholders = columns.map(() => '?').join(', ')
   const immutableColumns = IMMUTABLE_UPSERT_COLUMNS[table] ?? new Set(['id'])
@@ -9767,6 +9770,7 @@ function normalizeMarkerMutation(input) {
     lon: normalizeRequiredFiniteEvidenceNumber(candidate.lon, 'Marker longitude'),
     irish_grid_e: normalizeRequiredSafeInteger(candidate.irish_grid_e, 'Marker ITM easting'),
     irish_grid_n: normalizeRequiredSafeInteger(candidate.irish_grid_n, 'Marker ITM northing'),
+    entered_irish_grid_ref: normalizeMarkerGridReference(candidate.entered_irish_grid_ref),
     display_order: normalizeRequiredSafeInteger(candidate.display_order, 'Marker display order'),
     subject_category: normalizeMarkerShortText(candidate.subject_category, 'subject category'),
     clue_type: normalizeMarkerShortText(candidate.clue_type, 'clue type'),
@@ -9825,6 +9829,7 @@ function markerDefaults(input) {
     lon: input.lon,
     irish_grid_e: input.irish_grid_e,
     irish_grid_n: input.irish_grid_n,
+    entered_irish_grid_ref: input.entered_irish_grid_ref,
     created_at: timestamp,
     updated_at: timestamp,
     display_order: input.display_order,

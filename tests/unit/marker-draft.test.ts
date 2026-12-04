@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import type { Marker } from '../../src/infrastructure/mission-store/tauri-mission-store'
+import { tm65ToWgs84 } from '../../src/lib/coordinates'
 import {
   buildMarkerSaveInput,
   changeMarkerDraftType,
@@ -93,7 +94,37 @@ describe('marker draft helpers', () => {
   it('places coarse TM65 Irish Grid marker references at the square centre', () => {
     const draft = createMarkerDraftFromIrishGridReference('V 80 84')
 
-    expect(draft.coordinates.tm65GridRef).toBe('V 80500 84500')
+    expect(draft.coordinates.tm65GridRef).toBe('V 80 84')
+    expect([draft.coordinates.lat, draft.coordinates.lon]).toEqual(tm65ToWgs84(80_500, 84_500))
+  })
+
+  it('displays the entered reference after loading the saved marker [DON-393]', () => {
+    const draft = createMarkerDraftFromIrishGridReference('v, 83219, 81074')
+    const input = buildMarkerSaveInput({
+      missionId: EXISTING_MARKER.mission_id,
+      displayOrder: EXISTING_MARKER.display_order,
+      draft: { ...draft, name: 'Training IPP' },
+    })
+    const marker: Marker = {
+      ...EXISTING_MARKER,
+      lat: input.lat,
+      lon: input.lon,
+      irish_grid_e: input.irish_grid_e,
+      irish_grid_n: input.irish_grid_n,
+      entered_irish_grid_ref: input.entered_irish_grid_ref ?? null,
+    }
+
+    expect(createMarkerDraftFromMarker(marker).coordinates.tm65GridRef).toBe('V 83219 81074')
+    expect(createMarkerDraftFromMarker({ ...marker, entered_irish_grid_ref: 'V 83219 81075' })
+      .coordinates.tm65GridRef).toBe('V 83219 81073')
+  })
+
+  it('floors an arbitrary WGS84 position genuinely below the grid line [DON-393]', () => {
+    const [lat, lon] = tm65ToWgs84(83_219.25, 81_073.9999)
+    const draft = createMarkerDraftAtCoordinate(lat, lon)
+    expect(draft.coordinates.tm65GridRef).toBe('V 83219 81073')
+    expect(createMarkerDraftFromMarker({ ...EXISTING_MARKER, lat, lon }).coordinates.tm65GridRef)
+      .toBe('V 83219 81073')
   })
 
   it('rejects malformed TM65 grid references before opening a marker draft', () => {

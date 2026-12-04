@@ -265,6 +265,7 @@ const MUTABLE_EVIDENCE_IPC_STRING_LIMITS = Object.freeze({
   updated_by: 120,
   coordinator_ids: 2_000,
   attachment_path: 4_096,
+  entered_irish_grid_ref: 13,
   color: 120,
   label: 120,
   geometry_json: 512 * 1_024,
@@ -274,6 +275,7 @@ const MARKER_IPC_STRING_KEYS = Object.freeze([
   'id', 'mission_id', 'type', 'name', 'description', 'subject_category',
   'clue_type', 'found_by', 'hazard_type', 'severity', 'condition', 'treatment',
   'evacuation_priority', 'updated_by', 'coordinator_ids', 'attachment_path',
+  'entered_irish_grid_ref',
 ])
 const MARKER_IPC_NUMBER_KEYS = Object.freeze([
   'lat', 'lon', 'irish_grid_e', 'irish_grid_n', 'display_order', 'confidence', 'label_size',

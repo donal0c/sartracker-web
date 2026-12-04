@@ -40,7 +40,7 @@ import { validateArchiveLifecycleSmokeEvidence } from '../build/electron-archive
 
 const require = createRequire(import.meta.url)
 const Database = require('better-sqlite3')
-const { createElectronMissionStore } = require('../electron/mission-store.cjs')
+const { createElectronMissionStore, CURRENT_SCHEMA_VERSION } = require('../electron/mission-store.cjs')
 const {
   createArchiveReviewSessionManager,
 } = require('../electron/archive-review-sessions.cjs')
@@ -2405,8 +2405,7 @@ function readMaintenanceState(databasePath) {
       schemaVersion,
       failureMarkers: Object.freeze(failureMarkers),
       progress,
-      // Current store schema (14 since DON-309).
-      settled: schemaVersion === 14
+      settled: schemaVersion === CURRENT_SCHEMA_VERSION
         && objectPending === 0
         && eventPending === 0
         && safeGpxPending === 0
