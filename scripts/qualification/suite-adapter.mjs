@@ -72,9 +72,9 @@ export async function executeSuiteVariant({ binding, expected, attemptDirectory,
   await assertNewOutput([reportPath, stdoutPath, stderrPath])
 
   if (immutableExpected.runner === 'playwright') {
-    const configSource = `import base from ${JSON.stringify(pathToFileURL(path.join(REPOSITORY_ROOT, 'playwright.config.ts')).href)};\n`
+    const configSource = `import base, { ownedWebServer } from ${JSON.stringify(pathToFileURL(path.join(REPOSITORY_ROOT, 'playwright.config.ts')).href)};\n`
       + `import { qualificationBrowserConfig } from ${JSON.stringify(pathToFileURL(path.join(REPOSITORY_ROOT, 'scripts/qualification/browser-suite-config.mjs')).href)};\n`
-      + `export default qualificationBrowserConfig(base, ${JSON.stringify(REPOSITORY_ROOT)}, ${JSON.stringify(path.join(workRoot, 'browser-output'))});\n`
+      + `export default qualificationBrowserConfig({ ...base, webServer: ownedWebServer }, ${JSON.stringify(REPOSITORY_ROOT)}, ${JSON.stringify(path.join(workRoot, 'browser-output'))});\n`
     await writeFile(path.join(workRoot, 'qualification.config.mjs'), configSource, { flag: 'wx', mode: 0o600 })
   }
   const command = runnerCommand(immutableExpected, REPOSITORY_ROOT, reportPath, workRoot)

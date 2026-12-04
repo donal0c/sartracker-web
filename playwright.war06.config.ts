@@ -1,12 +1,15 @@
 import { defineConfig } from '@playwright/test'
+import { playwrightWebServer } from './build/playwright-web-server'
 import base from './playwright.config'
 
+const { baseURL, webServer } = playwrightWebServer(1437)
+
 /** Isolates this repair's browser server from other active SAR worktrees. */
-export default defineConfig(base, {
+export default defineConfig({
+  ...base,
   testMatch: '**/war06-mission-scope.spec.ts',
   outputDir: 'test-results/war06-mission-scope',
   retries: 0,
-  use: { ...base.use, baseURL: 'http://127.0.0.1:1437' },
-  webServer: { command: 'npm run dev -- --port 1437', url: 'http://127.0.0.1:1437',
-    reuseExistingServer: false, timeout: 120_000 },
+  use: { ...base.use, baseURL },
+  webServer,
 })
