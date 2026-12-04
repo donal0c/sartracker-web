@@ -204,6 +204,37 @@ describe('startGpxRuntime', () => {
     }))
   })
 
+  it('reports the first folder imports before a later rescan folder finishes [DON-411]', async () => {
+    let finishSecond!: (paths: readonly string[]) => void
+    const listDirectoryPaths = vi.fn()
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce(['/watch-one/first.gpx'])
+      .mockImplementationOnce(() => new Promise((resolve) => { finishSecond = resolve }))
+    const first = { id: 'gpx-first', imported_at: '2026-04-11T10:00:00.000Z' }
+    const importGpxEvidencePaths = vi.fn().mockResolvedValue({ imports: [first], failures: [], dispatchDurationMs: 1 })
+    const controller = await startGpxRuntime({
+      gpxStore: {
+        listGpxImports: vi.fn().mockResolvedValue([]), upsertGpxImport: vi.fn(), deleteGpxImport: vi.fn(),
+        importGpxEvidencePaths,
+      },
+      watchSource: { listDirectoryFiles: vi.fn(), listDirectoryPaths },
+      applyRuntime: vi.fn(),
+    })
+    await controller.refreshMission('mission-1')
+    await controller.addWatchedDirectory('/watch-one')
+    await controller.addWatchedDirectory('/watch-two')
+
+    const onFolderImported = vi.fn()
+    const rescan = controller.rescanWatchedDirectories(onFolderImported)
+    await vi.waitFor(() => expect(listDirectoryPaths).toHaveBeenCalledTimes(4))
+    const callsBeforeSecondFinished = onFolderImported.mock.calls.slice()
+    finishSecond([])
+
+    await expect(rescan).resolves.toEqual({ outcome: 'imported', imports: [first] })
+    expect(callsBeforeSecondFinished).toEqual([[{ outcome: 'imported', imports: [first] }]])
+  })
+
   it('reports native path import as unavailable instead of an empty success [DON-274]', async () => {
     const applyRuntime = vi.fn()
     const controller = await startGpxRuntime({

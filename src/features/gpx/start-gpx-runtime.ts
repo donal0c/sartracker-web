@@ -176,7 +176,8 @@ export type GpxRuntimeController = {
   readonly updateImportColor: (importId: string, color: string) => Promise<GpxTrackImport | null>
   readonly addWatchedDirectory: (directoryPath: string) => Promise<GpxImportOperationResult>
   readonly removeWatchedDirectory: (directoryPath: string) => void
-  readonly rescanWatchedDirectories: () => Promise<GpxImportOperationResult>
+  /** Reports each folder's import result before the next folder is scanned. */
+  readonly rescanWatchedDirectories: (onFolderImported?: (result: GpxImportOperationResult) => void) => Promise<GpxImportOperationResult>
   /** Scans watches restored after a restart once, so new files import straight away [DON-337]. */
   readonly resumeWatchedDirectories: () => Promise<GpxImportOperationResult>
   readonly deleteImport: (importId: string) => Promise<boolean>
@@ -484,7 +485,7 @@ export async function startGpxRuntime(
       publishRuntime()
       return await controller.rescanWatchedDirectories()
     },
-    rescanWatchedDirectories: async () => {
+    rescanWatchedDirectories: async (onFolderImported) => {
       if (state.importing) {
         return operationResult('refused')
       }
@@ -524,6 +525,7 @@ export async function startGpxRuntime(
           if (result.outcome === 'refused' || result.outcome === 'stale') {
             return operationResult(result.outcome, imported, failures)
           }
+          if (result.imports.length > 0) onFolderImported?.(result)
         } catch (error) {
           if (missionToken !== missionGeneration || state.activeMissionId !== missionId) {
             return operationResult('stale', imported, failures)
