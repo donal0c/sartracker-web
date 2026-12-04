@@ -1,4 +1,8 @@
 import { defineConfig, devices } from '@playwright/test'
+import { playwrightWebServer } from './build/playwright-web-server'
+
+const { baseURL, webServer: ownedWebServer } = playwrightWebServer(1420)
+export { ownedWebServer }
 
 export default defineConfig({
   testDir: './tests/e2e',
@@ -15,15 +19,12 @@ export default defineConfig({
   // `trace: 'on-first-retry'` below captures a trace when a retry happens.
   retries: process.env.CI ? 2 : 0,
   use: {
-    baseURL: 'http://127.0.0.1:1420',
+    baseURL,
     trace: 'on-first-retry',
   },
-  webServer: {
-    command: 'npm run dev',
-    url: 'http://127.0.0.1:1420',
-    reuseExistingServer: true,
-    timeout: 120000,
-  },
+  webServer: process.env.SAR_PLAYWRIGHT_REUSE_SERVER === '1'
+    ? { command: ownedWebServer.command, timeout: ownedWebServer.timeout, url: baseURL, reuseExistingServer: true }
+    : ownedWebServer,
   projects: [
     {
       name: 'chromium',

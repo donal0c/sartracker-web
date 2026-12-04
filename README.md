@@ -83,6 +83,28 @@ npm run test:backend # legacy Tauri/Rust backend tests (Cargo)
 npm run test:all     # JS unit + Playwright + backend tests
 ```
 
+### Playwright ports
+
+Playwright starts its own Vite server by default. Give each checkout a different
+port when running tests at the same time:
+
+```bash
+SAR_PLAYWRIGHT_PORT=1421 npm run test:e2e:chromium
+```
+
+The default port is 1420. Train C, WAR-06 and WAR-11 use 1435, 1437 and 1433
+by default. When Playwright starts its own server, an occupied port stops the
+run before tests.
+
+To deliberately reuse a server for the standard config, start Vite from the
+same checkout and set `SAR_PLAYWRIGHT_REUSE_SERVER=1` for the test command.
+Playwright trusts the listener on that port. If you chose a different port,
+use it for both commands. The specialised suites and qualification runner
+always start their own server.
+
+Run `node --test scripts/test-playwright-isolation.mjs` to check concurrent
+checkout ports and collisions without opening a browser.
+
 ### Browser Validation Harness
 
 For fast manual testing of mission and marker flows without a desktop backend:
