@@ -131,6 +131,21 @@ describe('layer panel model', () => {
     })).toBe('')
   })
 
+  it('shows a bearing source warning beside the recorded label in Layers [DON-399]', () => {
+    const drawing: Drawing = {
+      ...createDrawing(), type: 'bearing_line', label: 'Recorded 94.5°T / 90.0°M',
+      metadata_json: '{"kind":"line","declination":{"model":"WMM2025","observationDate":"2026-12-04","degreesEast":-2.162}}',
+    }
+    const root = buildLayerCatalogTree({
+      missionId: 'mission-1', devices: [], markers: [], drawings: [drawing], gpxImports: [], metadataEntries: [],
+    })
+    const rows = buildLayerInspectionRows(findCatalogNode(root, 'feature:drawing:drawing-1')!, {
+      trackingDeviceCount: 0, trackingBreadcrumbCount: 0, measurementCount: 0,
+    })
+    expect(rows).toContainEqual({ label: 'Bearing source unknown', value: expect.stringContaining('Check this line') })
+    expect(rows).toContainEqual({ label: 'Recorded label', value: drawing.label })
+  })
+
   it('normalizes layer node ids into stable test ids', () => {
     expect(toLayerTreeTestId('layer:map-tools:measurements')).toBe('layer-map-tools-measurements')
   })

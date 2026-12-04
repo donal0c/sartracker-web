@@ -195,6 +195,15 @@ describe('drawing builders', () => {
     ).toThrow(RangeError)
   })
 
+  it.each(['true', 'magnetic'] as const)('labels a 360° %s bearing as north and records the original input', (inputBearingType) => {
+    const saved = buildDrawingInput({
+      missionId: 'mission-1', displayOrder: 1,
+      draft: { ...createBearingLineDraft([-9.7, 52]), name: 'North', observationDate: '2026-12-04', inputBearingType, inputBearing: '360' },
+    })
+    expect(saved.label).toContain(inputBearingType === 'true' ? ' @ 0.0°T' : '/ 0.0°M')
+    expect(JSON.parse(saved.metadata_json ?? '{}')).toMatchObject({ inputBearing: 360, inputBearingType })
+  })
+
   it('does not reproject an old line until its bearing inputs are deliberately changed', () => {
     const legacy = {
       id: 'bearing', mission_id: 'mission-1', type: 'bearing_line', name: 'Old bearing',

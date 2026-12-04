@@ -62,7 +62,8 @@ export function buildDrawingInput({
  * Parses the stored geometry and metadata payloads for an editable drawing.
  */
 export { parsePersistedDrawing }
-export { bearingLineHasSameInputs, lineHasSameInputs }
+export { bearingLineHasSameInputs, getBearingLineSaveError } from './bearing-line-drawing-persistence'
+export { lineHasSameInputs }
 
 /**
  * Creates an editable draft from a persisted drawing record.

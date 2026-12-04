@@ -119,16 +119,19 @@ test.describe('M8 drawing workflows', () => {
     expect(drawings.some((drawing) => drawing.name === 'Bearing East' && drawing.type === 'bearing_line')).toBe(true)
   })
 
-  test('shows why expired magnetic input cannot plot and still saves true input', async ({ page }) => {
+  test('blocks unsupported magnetic dates and still saves true input', async ({ page }) => {
     await armMapTool(page, 'bearing_line')
     await clickMap(page, { x: 620, y: 260 })
     await page.getByTestId('drawing-name-input').fill('Expired model')
     await page.getByTestId('drawing-bearing-type-input').selectOption('magnetic')
-    await page.getByTestId('drawing-bearing-observation-date').fill('2030-01-01')
+    const date = page.getByTestId('drawing-bearing-observation-date')
     const conversion = page.getByTestId('drawing-bearing-conversion')
+    await date.fill('2024-12-31')
+    await expect(conversion).toContainText('WMM2025 starts on 1 January 2025.')
+    await expect(page.getByTestId('drawing-save-btn')).toBeDisabled()
+    await date.fill('2030-01-01')
     await expect(conversion).toContainText('WMM2025 expires on 31 December 2029.')
-    await page.getByTestId('drawing-save-btn').click()
-    await expect(page.getByTestId('drawing-dialog-error')).toContainText('Magnetic conversion unavailable.')
+    await expect(page.getByTestId('drawing-save-btn')).toBeDisabled()
     expect((await readMissionDrawings(page)).find((drawing) => drawing.name === 'Expired model')).toBeUndefined()
     await page.getByTestId('drawing-bearing-type-input').selectOption('true')
     await expect(conversion).toContainText('True 0.0°')
@@ -140,38 +143,63 @@ test.describe('M8 drawing workflows', () => {
     })
   })
 
-  test('warns on a retained magnetic bearing and preserves its geometry on rename', async ({ page }) => {
-    const recorded = await page.evaluate(async () => {
-      const { getBrowserHarnessStore } = await import('/src/features/browser-validation/browser-harness-store.ts')
-      const { useDrawingStore } = await import('/src/features/drawings/drawing-store.ts')
-      const { activeMissionId } = useDrawingStore.getState()
-      if (activeMissionId === null) throw new Error('Mission was not loaded.')
-      return getBrowserHarnessStore().upsertDrawing({
-        id: 'old-bearing', mission_id: activeMissionId, display_order: 0,
-        type: 'bearing_line', name: 'Old magnetic line', distance_m: 1000,
-        label: '1.00 km @ 94.5°T / 90.0°M',
-        geometry_json: '{"type":"LineString","coordinates":[[-9.5044,52.0599],[-9.49,52.059]]}',
-        metadata_json: '{"kind":"bearing_line","origin":[-9.5044,52.0599],"inputBearingType":"magnetic","inputBearing":90,"trueBearing":94.5}',
+  for (const legacy of [
+    { source: 'old magnetic', distance: 1000, metadata: 'bearing_line', warning: 'Review plotted line' },
+    { source: 'missing distance', distance: null, metadata: 'bearing_line', warning: 'Review plotted line' },
+    { source: 'unknown origin', distance: 1000, metadata: 'line', warning: 'Bearing source unknown' },
+  ] as const) {
+    test(`warns on ${legacy.source} and preserves the retained bearing on rename`, async ({ page }) => {
+      const recorded = await page.evaluate(async ({ distance, metadata }) => {
+        const { getBrowserHarnessStore } = await import('/src/features/browser-validation/browser-harness-store.ts')
+        const { useDrawingStore } = await import('/src/features/drawings/drawing-store.ts')
+        const { activeMissionId } = useDrawingStore.getState()
+        if (activeMissionId === null) throw new Error('Mission was not loaded.')
+        return getBrowserHarnessStore().upsertDrawing({
+          id: 'old-bearing', mission_id: activeMissionId, display_order: 0,
+          type: 'bearing_line', name: 'Retained bearing line', distance_m: distance,
+          label: '1.00 km @ 94.5°T / 90.0°M',
+          geometry_json: '{"type":"LineString","coordinates":[[-9.5044,52.0599],[-9.49,52.059]]}',
+          metadata_json: metadata === 'bearing_line'
+            ? '{"kind":"bearing_line","origin":[-9.5044,52.0599],"inputBearingType":"magnetic","inputBearing":90,"trueBearing":94.5}'
+            : '{"kind":"line","declination":{"model":"WMM2025","observationDate":"2026-12-04","degreesEast":-2.162}}',
+        })
+      }, legacy)
+      await page.reload()
+      await page.getByRole('button', { name: 'Resume Drawing Mission' }).click()
+      await expect(page.getByTestId('mission-control')).toHaveAttribute('data-mission-phase', 'active')
+      await openWorkspacePanel(page, 'layers')
+      await page.getByTestId('layer-tree-search').fill('Retained bearing line')
+      await page.getByTestId('layer-tree').getByRole('button', { name: 'Retained bearing line', exact: true }).click()
+      await page.getByTestId('layer-inspector').locator('summary').click()
+      await expect(page.getByTestId('layer-inspector-details').getByText(legacy.warning, { exact: true })).toBeVisible()
+      await page.getByTestId('layer-edit-drawing-btn').click()
+      const dialog = page.getByTestId('drawing-dialog')
+      const save = page.getByTestId('drawing-save-btn')
+      await expect(page.getByTestId('drawing-bearing-warning')).toContainText(legacy.warning)
+      if (legacy.metadata === 'bearing_line') {
+        await expect(page.getByTestId('drawing-bearing-observation-date')).toHaveValue('')
+      } else {
+        await expect(dialog).not.toContainText('WMM2025')
+      }
+      if (legacy.distance === null) {
+        const bearing = page.getByTestId('drawing-bearing-input')
+        await bearing.fill('91')
+        await expect(save).toBeDisabled()
+        await expect(dialog).toContainText('Distance must be greater than zero')
+        await bearing.fill('90')
+      }
+      await expect(dialog).toContainText('1.00 km @ 94.5°T / 90.0°M')
+      await page.screenshot({ path: test.info().outputPath('legacy-bearing-warning.png'), fullPage: true })
+      await page.getByTestId('drawing-name-input').fill('Renamed magnetic line')
+      await expect(save).toBeEnabled()
+      await save.click()
+      await expect(dialog).toBeHidden()
+      expect((await readMissionDrawings(page)).find((drawing) => drawing.name === 'Renamed magnetic line')).toMatchObject({
+        geometry_json: recorded.geometry_json, metadata_json: recorded.metadata_json, label: recorded.label,
+        distance_m: recorded.distance_m,
       })
     })
-    await page.reload()
-    await page.getByRole('button', { name: 'Resume Drawing Mission' }).click()
-    await expect(page.getByTestId('mission-control')).toHaveAttribute('data-mission-phase', 'active')
-    await openWorkspacePanel(page, 'layers')
-    await page.getByTestId('layer-tree-search').fill('Old magnetic line')
-    await page.getByTestId('layer-tree').getByRole('button', { name: 'Old magnetic line', exact: true }).click()
-    await page.getByTestId('layer-edit-drawing-btn').click()
-    await expect(page.getByTestId('drawing-bearing-warning')).toContainText('Review plotted line')
-    await expect(page.getByTestId('drawing-bearing-observation-date')).toHaveValue('')
-    await expect(page.getByTestId('drawing-dialog')).toContainText('1.00 km @ 94.5°T / 90.0°M')
-    await page.screenshot({ path: test.info().outputPath('legacy-bearing-warning.png'), fullPage: true })
-    await page.getByTestId('drawing-name-input').fill('Renamed magnetic line')
-    await page.getByTestId('drawing-save-btn').click()
-    await expect(page.getByTestId('drawing-dialog')).toBeHidden()
-    expect((await readMissionDrawings(page)).find((drawing) => drawing.name === 'Renamed magnetic line')).toMatchObject({
-      geometry_json: recorded.geometry_json, metadata_json: recorded.metadata_json, label: recorded.label,
-    })
-  })
+  }
 
   test('creates a search sector and supports escape cancellation', async ({ page }) => {
     await armMapTool(page, 'search_sector')

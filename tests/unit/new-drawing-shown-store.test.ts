@@ -100,6 +100,11 @@ describe('recorded bearing evidence [DON-399]', () => {
         ...legacy, id: 'unknown', type: 'bearing_line', name: 'Unknown source',
         label: 'Imported bearing',
       }),
+      await missionStore.upsertDrawing({
+        ...legacy, id: 'missing-distance', type: 'bearing_line', name: 'Missing distance', distance_m: null,
+        label: 'Recorded 94.5°T / 90.0°M',
+        metadata_json: JSON.stringify({ kind: 'bearing_line', origin, inputBearingType: 'magnetic', inputBearing: 90, trueBearing: 94.5 }),
+      }),
       (await missionStore.createDrawingShown(buildDrawingInput({
         missionId: mission.id, displayOrder: 1, draft: {
           ...createBearingLineDraft(origin), name: 'Recorded WMM', observationDate: '2026-12-04',
@@ -129,13 +134,13 @@ describe('recorded bearing evidence [DON-399]', () => {
     store.close()
     store = createElectronMissionStore({ userDataPath: userDataPath! })
     const readback = await store.listDrawings(mission.id)
-    const notices = ['Review plotted line', 'Review magnetic label', 'Bearing source unknown', undefined]
+    const notices = ['Review plotted line', 'Review magnetic label', 'Bearing source unknown', 'Review plotted line', undefined]
     for (const [index, original] of originals.entries()) {
       const retained = readback.find((drawing) => drawing.id === original.id)!
       const expectedMetadata = original.id === 'unknown' ? '{unreadable legacy metadata' : original.metadata_json
       expect(retained).toMatchObject({
         name: `${original.name} renamed`, geometry_json: original.geometry_json,
-        metadata_json: expectedMetadata, label: original.label,
+        metadata_json: expectedMetadata, label: original.label, distance_m: original.distance_m,
       })
       const notice = notices[index]
       expect(getDrawingBearingNotice(retained)?.badge).toBe(notice)
@@ -146,6 +151,8 @@ describe('recorded bearing evidence [DON-399]', () => {
         expect(versions).toHaveLength(2)
         for (const version of versions) {
           const state = JSON.parse(version.state_json)
+          expect(state).toMatchObject({ geometry_json: original.geometry_json, label: original.label, distance_m: original.distance_m })
+          expect(state.metadata_json).toBe(version.operation === 'updated' ? expectedMetadata : original.metadata_json)
           const replay = projectReplayMap([], [{ object_type: 'drawing', object_id: original.id, operation: version.operation, state }])
           expect(replay.limitations).toEqual([])
           expect(replay.features.find((feature) => feature.properties?.featureKind === 'geometry')?.geometry)

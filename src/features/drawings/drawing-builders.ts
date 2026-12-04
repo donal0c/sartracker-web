@@ -1,6 +1,7 @@
 export {
   buildDrawingInput,
   bearingLineHasSameInputs,
+  getBearingLineSaveError,
   createDraftFromDrawing,
   parsePersistedDrawing,
   lineHasSameInputs,

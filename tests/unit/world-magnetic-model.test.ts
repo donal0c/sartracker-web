@@ -31,4 +31,10 @@ describe('offline WMM2025', () => {
     expect(calculateDrawingDeclination([-9.5044, 52.0599], '2029-12-31').degreesEast).toBeTypeOf('number')
     expect(calculateDrawingDeclination([0, 90], '2026-12-04')).toMatchObject({ degreesEast: null, reason: 'unavailable' })
   })
+
+  it('refuses the weak field inside the active blackout threshold but calculates just above it', () => {
+    // NOAA's reference program gives H = 1989.6 nT and 2026.2 nT respectively.
+    expect(calculateDrawingDeclination([-150, 83], '2025-01-01')).toMatchObject({ degreesEast: null, reason: 'unavailable' })
+    expect(calculateDrawingDeclination([90, 83], '2025-01-01').degreesEast).toBeCloseTo(63.86, 2)
+  })
 })

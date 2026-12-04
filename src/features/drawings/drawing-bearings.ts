@@ -1,6 +1,6 @@
 import type { Drawing } from '../../infrastructure/mission-store/tauri-mission-store'
 import { calculateDrawingDeclination, type DrawingDeclination } from '../../lib/geomagnetism/world-magnetic-model'
-import { formatDistance, magneticToTrue, trueToMagnetic, type LonLat } from './drawing-math'
+import { formatBearingDegrees, formatDistance, magneticToTrue, trueToMagnetic, type LonLat } from './drawing-math'
 import type { BearingInputType, DrawingMetadata } from './drawing-types'
 
 const unavailableReasons = {
@@ -39,8 +39,8 @@ export function describeDeclination(declination: DrawingDeclination): string {
 
 /** Formats bearings for the map and persisted label, omitting unavailable magnetic bearings. */
 export function formatDrawingBearingLabel(distance: number, trueBearing: number, magneticBearing: number | null): string {
-  const label = `${formatDistance(distance)} @ ${trueBearing.toFixed(1)}°T`
-  return magneticBearing === null ? label : `${label} / ${magneticBearing.toFixed(1)}°M`
+  const label = `${formatDistance(distance)} @ ${formatBearingDegrees(trueBearing)}°T`
+  return magneticBearing === null ? label : `${label} / ${formatBearingDegrees(magneticBearing)}°M`
 }
 
 /** Reads old bearing metadata as evidence only when its input fields are usable. */
@@ -54,8 +54,9 @@ export function readBearingLineInput(metadata: DrawingMetadata | null) {
 }
 
 /** Reads persisted model evidence without recomputing it or assigning a date to old records. */
-export function readRecordedDeclination(metadata: DrawingMetadata | null): DrawingDeclination | null {
-  if (metadata?.kind !== 'line' && metadata?.kind !== 'bearing_line') return null
+export function readRecordedDeclination(type: Drawing['type'], metadata: DrawingMetadata | null): DrawingDeclination | null {
+  if (metadata?.kind !== type || (metadata.kind !== 'line' && metadata.kind !== 'bearing_line')) return null
+  if (metadata.kind === 'bearing_line' && readBearingLineInput(metadata) === null) return null
   const declination = metadata.declination
   if (declination == null || typeof declination.model !== 'string' || !/^WMM\d{4}$/u.test(declination.model)) return null
   if (declination.degreesEast === null) {
@@ -86,7 +87,7 @@ export function getDrawingBearingNotice(
   if (drawing.type === 'bearing_line' && bearingInput === null) {
     return { badge: 'Bearing source unknown', detail: 'The original bearing input is unavailable. Check this line before using it.' }
   }
-  const recorded = metadata?.kind === drawing.type ? readRecordedDeclination(metadata) : null
+  const recorded = readRecordedDeclination(drawing.type, metadata)
   if (recorded !== null) {
     return recorded.degreesEast === null
       ? { badge: 'Magnetic unavailable', detail: describeDeclination(recorded) }

@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { useDrawingStore } from '../features/drawings/drawing-store'
 import type { DrawingRuntimeController } from '../features/drawings/start-drawing-runtime'
 import {
+  formatBearingDegrees,
   formatDistance,
   geodesicBearing,
   geodesicDistance,
@@ -15,7 +16,7 @@ import {
   readRecordedDeclination,
   resolveDrawingBearings,
 } from '../features/drawings/drawing-bearings'
-import { bearingLineHasSameInputs } from '../features/drawings/drawing-builders'
+import { bearingLineHasSameInputs, getBearingLineSaveError } from '../features/drawings/drawing-builders'
 import { isDrawingDraftSaveable } from '../features/drawings/drawing-draft-factories'
 import { LPB_CATEGORIES, LPB_PERCENTILE_ORDER, LPB_RING_COLORS } from '../features/drawings/lpb-data'
 import {
@@ -68,6 +69,7 @@ function DrawingDialogBody({ dialog, controller }: {
   }
 
   const draft = dialog.draft
+  const bearingSaveError = draft.type === 'bearing_line' ? getBearingLineSaveError(draft, dialog.original) : null
 
   return (
     <DialogOverlay
@@ -160,6 +162,7 @@ function DrawingDialogBody({ dialog, controller }: {
             <BearingLineSection
               draft={draft}
               original={dialog.original}
+              saveError={bearingSaveError}
               onChange={(nextDraft) => controller.updateDraft(nextDraft)}
             />
           ) : null}
@@ -231,7 +234,7 @@ function DrawingDialogBody({ dialog, controller }: {
               <button
                 className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-4 py-2 text-sm text-emerald-100 disabled:opacity-50"
                 data-testid="drawing-save-btn"
-                disabled={saving || !isDrawingDraftSaveable(draft)}
+                disabled={saving || !isDrawingDraftSaveable(draft) || bearingSaveError !== null}
                 onClick={() => void controller.saveDialog()}
                 type="button"
               >
@@ -475,6 +478,7 @@ function RangeRingSection(props: {
 function BearingLineSection(props: {
   readonly draft: Extract<DrawingDraft, { type: 'bearing_line' }>
   readonly original: Drawing | undefined
+  readonly saveError: string | null
   readonly onChange: (draft: Extract<DrawingDraft, { type: 'bearing_line' }>) => void
 }) {
   if (props.draft.origin === null) {
@@ -536,6 +540,9 @@ function BearingLineSection(props: {
         <div className="rounded-2xl border border-stone-700 bg-stone-950/60 p-4 text-sm text-stone-200">
           <p className="text-xs uppercase tracking-[0.2em] text-stone-300">Bearing Conversion</p>
           <p className="mt-2" data-testid="drawing-bearing-conversion">{conversion}</p>
+          {bearingIsValid && props.saveError !== null && !conversion.includes(props.saveError)
+            ? <p className="mt-2 text-amber-100" role="status">{props.saveError}</p>
+            : null}
         </div>
       )}
     </>
@@ -546,7 +553,7 @@ function BearingLineSection(props: {
 function RecordedBearingNotice({ drawing, showLabel = false }: { readonly drawing: Drawing; readonly showLabel?: boolean }) {
   const metadata = readLineMetadata(drawing)
   const notice = getDrawingBearingNotice(drawing, metadata)
-  const recorded = readRecordedDeclination(metadata)
+  const recorded = readRecordedDeclination(drawing.type, metadata)
   return (
     <div className="space-y-2 text-sm text-stone-200">
       {notice !== null ? (
@@ -562,8 +569,8 @@ function RecordedBearingNotice({ drawing, showLabel = false }: { readonly drawin
 
 /** Formats the available sides of a true/magnetic conversion. */
 function formatBearingReadout({ trueBearing, magneticBearing }: ReturnType<typeof resolveDrawingBearings>): string {
-  const trueLabel = trueBearing === null ? 'True unavailable' : `True ${trueBearing.toFixed(1)}°`
-  return magneticBearing === null ? trueLabel : `${trueLabel} / Magnetic ${magneticBearing.toFixed(1)}°`
+  const trueLabel = trueBearing === null ? 'True unavailable' : `True ${formatBearingDegrees(trueBearing)}°`
+  return magneticBearing === null ? trueLabel : `${trueLabel} / Magnetic ${formatBearingDegrees(magneticBearing)}°`
 }
 
 function SearchSectorSection(props: {

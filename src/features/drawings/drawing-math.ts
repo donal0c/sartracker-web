@@ -129,6 +129,12 @@ export function normalizeBearing(bearing: number): number {
   return ((bearing % 360) + 360) % 360
 }
 
+/** Formats a bearing with north at zero even when display rounding reaches 360°. */
+export function formatBearingDegrees(bearing: number, precision: 0 | 1 = 1): string {
+  const rounded = normalizeBearing(bearing).toFixed(precision)
+  return Number(rounded) === 360 ? (0).toFixed(precision) : rounded
+}
+
 /** Converts clockwise magnetic bearings using east-positive declination. */
 export function magneticToTrue(magneticBearing: number, degreesEast: number): number {
   assertValidBearing(magneticBearing, 'magneticToTrue')

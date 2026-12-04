@@ -1,5 +1,6 @@
 import {
   assertValidBearing,
+  formatBearingDegrees,
   formatDistance,
   geodesicBearing,
   geodesicBearingEndpoint,
@@ -256,7 +257,7 @@ export function formatMeasurementLabel(
   trueBearing: number,
 ): string {
   assertValidBearing(trueBearing, 'measure')
-  return `${formatDistance(distanceM)} ${Math.round(trueBearing)}°`
+  return `${formatDistance(distanceM)} ${formatBearingDegrees(trueBearing, 0)}°`
 }
 
 /**

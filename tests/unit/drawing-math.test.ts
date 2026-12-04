@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import {
   calculateSectorArcLength,
+  formatBearingDegrees,
   formatDistance,
   geodesicBearing,
   geodesicBearingEndpoint,
@@ -16,6 +17,13 @@ import {
 } from '../../src/features/drawings/drawing-math'
 
 describe('drawing geodesic math', () => {
+  it('displays north as zero at both drawing and Measure precision', () => {
+    expect(formatBearingDegrees(360)).toBe('0.0')
+    expect(formatBearingDegrees(359.99)).toBe('0.0')
+    expect(formatBearingDegrees(359.9, 0)).toBe('0')
+    expect(formatBearingDegrees(359.9)).toBe('359.9')
+  })
+
   it('uses the NOAA east-positive convention and wraps across north', () => {
     expect(magneticToTrue(90, -2.162)).toBeCloseTo(87.838, 5)
     expect(trueToMagnetic(87.838, -2.162)).toBeCloseTo(90, 5)

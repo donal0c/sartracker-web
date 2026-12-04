@@ -60,7 +60,7 @@ export function createLineDraftFromDrawing(drawing: Drawing): LineDrawingDraft {
     name: parsed.name,
     description: parsed.description ?? '',
     points: geometry.coordinates.map((coordinate) => toLonLat(coordinate)),
-    observationDate: readRecordedDeclination(parsed.metadata)?.observationDate ?? '',
+    observationDate: readRecordedDeclination('line', parsed.metadata)?.observationDate ?? '',
   }
 }
 
