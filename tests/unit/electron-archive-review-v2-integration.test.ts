@@ -5,9 +5,9 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
-import { afterEach, describe, expect, it, vi } from 'vitest'
 import { projectReplayMap } from '../../src/features/mission-review/replay-map-projection'
 import type { MissionReplayReadResult } from '../../src/infrastructure/mission-store/tauri-mission-store'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 const require = createRequire(import.meta.url)
 const nodeFs = require('node:fs') as typeof import('node:fs')
