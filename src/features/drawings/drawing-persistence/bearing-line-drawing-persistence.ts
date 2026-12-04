@@ -1,14 +1,19 @@
 import type { Drawing } from '../../../infrastructure/mission-store/tauri-mission-store'
 import {
   assertValidBearing,
-  formatDistance,
   geodesicBearingEndpoint,
-  magneticToTrue,
-  trueToMagnetic,
 } from '../drawing-math'
 import type { BearingLineDrawingDraft } from '../drawing-types'
 import {
+  describeDeclination,
+  formatDrawingBearingLabel,
+  readBearingLineInput,
+  readRecordedDeclination,
+  resolveDrawingBearings,
+} from '../drawing-bearings'
+import {
   assertValidName,
+  DrawingInputValidationError,
   normalizeOptionalText,
   parsePersistedDrawing,
   parseRequiredBearing,
@@ -24,13 +29,16 @@ export function buildBearingLineDrawingInput(
   draft: BearingLineDrawingDraft,
 ) {
   assertValidName(draft.name)
+  if (draft.origin === null) {
+    throw new DrawingInputValidationError('The original bearing input is unavailable.')
+  }
   const inputBearing = parseRequiredBearing(draft.inputBearing, 'Bearing')
   assertValidBearing(inputBearing, 'Bearing line input')
   const distanceM = parseRequiredPositiveNumber(draft.distanceM, 'Distance')
-  const trueBearing =
-    draft.inputBearingType === 'magnetic'
-      ? magneticToTrue(inputBearing)
-      : inputBearing
+  const { trueBearing, magneticBearing, declination } = resolveDrawingBearings(
+    draft.origin, draft.observationDate, draft.inputBearingType, inputBearing,
+  )
+  if (trueBearing === null) throw new DrawingInputValidationError(describeDeclination(declination))
   const [endLon, endLat] = geodesicBearingEndpoint(
     draft.origin[0],
     draft.origin[1],
@@ -58,9 +66,11 @@ export function buildBearingLineDrawingInput(
       inputBearingType: draft.inputBearingType,
       inputBearing,
       origin: draft.origin,
+      magneticBearing: magneticBearing ?? undefined,
+      declination,
     }),
     distance_m: distanceM,
-    label: `${formatDistance(distanceM)} @ ${trueBearing.toFixed(1)}°T / ${trueToMagnetic(trueBearing).toFixed(1)}°M`,
+    label: formatDrawingBearingLabel(distanceM, trueBearing, magneticBearing),
   }
 }
 
@@ -71,16 +81,32 @@ export function createBearingLineDraftFromDrawing(
   drawing: Drawing,
 ): BearingLineDrawingDraft {
   const parsed = parsePersistedDrawing(drawing)
-  const metadata = parsed.metadata?.kind === 'bearing_line' ? parsed.metadata : null
+  const metadata = readBearingLineInput(parsed.metadata)
 
   return {
     id: parsed.id,
     type: 'bearing_line',
     name: parsed.name,
     description: parsed.description ?? '',
-    origin: metadata?.origin ?? [0, 0],
+    origin: metadata?.origin ?? null,
     inputBearingType: metadata?.inputBearingType ?? 'true',
-    inputBearing: metadata?.inputBearing.toString() ?? '0',
-    distanceM: parsed.distance_m?.toString() ?? '1000',
+    inputBearing: metadata?.inputBearing.toString() ?? '',
+    distanceM: parsed.distance_m?.toString() ?? '',
+    observationDate: readRecordedDeclination(metadata)?.observationDate ?? '',
   }
+}
+
+/** Allows text-only edits without recalculating the recorded bearing. */
+export function bearingLineHasSameInputs(draft: BearingLineDrawingDraft, original: Drawing): boolean {
+  const saved = createBearingLineDraftFromDrawing(original)
+  return draft.origin?.[0] === saved.origin?.[0] && draft.origin?.[1] === saved.origin?.[1]
+    && draft.inputBearingType === saved.inputBearingType
+    && sameNumberInput(draft.inputBearing, saved.inputBearing)
+    && sameNumberInput(draft.distanceM, saved.distanceM)
+    && draft.observationDate === saved.observationDate
+}
+
+/** Treats formatting-only edits as identical without treating a blank input as zero. */
+function sameNumberInput(current: string, saved: string): boolean {
+  return current === saved || (current.trim() !== '' && saved.trim() !== '' && Number(current) === Number(saved))
 }

@@ -12,7 +12,6 @@ export type Measurement = {
   readonly midpoint: LonLat
   readonly distanceM: number
   readonly trueBearing: number
-  readonly magneticBearing: number
   readonly label: string
 }
 

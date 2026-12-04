@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import {
   buildDrawingInput,
   createBearingLineDraft,
+  createDraftFromDrawing,
   createLineDraft,
   createRangeRingDraft,
   createSearchAreaDraft,
@@ -11,6 +12,7 @@ import {
   isDrawingDraftSaveable,
   parsePersistedDrawing,
 } from '../../src/features/drawings/drawing-builders'
+import type { Drawing } from '../../src/infrastructure/mission-store/tauri-mission-store'
 
 describe('drawing builders', () => {
   it('builds persisted line input with computed distance and bearing labels', () => {
@@ -23,6 +25,7 @@ describe('drawing builders', () => {
           [-9.734, 52.009],
         ]),
         name: 'Track line',
+        observationDate: '2026-12-04',
       },
     })
 
@@ -155,7 +158,8 @@ describe('drawing builders', () => {
       missionId: 'mission-1',
       displayOrder: 4,
       draft: {
-        ...createBearingLineDraft([-9.744, 51.999]),
+        ...createBearingLineDraft([-9.5044, 52.0599]),
+        observationDate: '2026-12-04',
         name: 'Bearing 90M',
         inputBearingType: 'magnetic',
         inputBearing: '90',
@@ -164,7 +168,16 @@ describe('drawing builders', () => {
     })
 
     expect(input.type).toBe('bearing_line')
-    expect(input.label).toContain('94.5°T')
+    expect(input.label).toContain('87.8°T / 90.0°M')
+    expect(JSON.parse(input.metadata_json ?? '{}')).toMatchObject({
+      inputBearing: 90,
+      inputBearingType: 'magnetic',
+      declination: { model: 'WMM2025', observationDate: '2026-12-04', degreesEast: expect.closeTo(-2.162, 3) },
+    })
+    // Independent spherical endpoint at 87.838 degrees from the BGS WMM2025 value.
+    const [lon, lat] = JSON.parse(input.geometry_json).coordinates[1]
+    expect(lon).toBeCloseTo(-9.48976926, 6)
+    expect(lat).toBeCloseTo(52.06023869, 6)
   })
 
   it('rejects an empty bearing instead of persisting an implicit north bearing', () => {
@@ -180,6 +193,25 @@ describe('drawing builders', () => {
         },
       }),
     ).toThrow(RangeError)
+  })
+
+  it('does not reproject an old line until its bearing inputs are deliberately changed', () => {
+    const legacy = {
+      id: 'bearing', mission_id: 'mission-1', type: 'bearing_line', name: 'Old bearing',
+      description: null, display_order: 1, distance_m: 1000, color: null, width: null, temporary_measure: null,
+      label: '1.00 km @ 94.5°T / 90.0°M', geometry_json: '{"type":"LineString","coordinates":[[-9.5044,52.0599],[-9.49,52.059]]}',
+      metadata_json: '{"kind":"bearing_line","origin":[-9.5044,52.0599],"inputBearingType":"magnetic","inputBearing":90,"trueBearing":94.5}',
+    } as Drawing
+    const draft = createDraftFromDrawing(legacy)
+    if (draft.type !== 'bearing_line') throw new Error('Expected bearing line')
+    const args = { missionId: legacy.mission_id, displayOrder: legacy.display_order, original: legacy }
+    expect(draft.observationDate).toBe('')
+    expect(buildDrawingInput({ ...args, draft: { ...draft, name: 'Renamed', inputBearing: '90.0' } }))
+      .toMatchObject({ name: 'Renamed', geometry_json: legacy.geometry_json, metadata_json: legacy.metadata_json, label: legacy.label })
+    expect(() => buildDrawingInput({ ...args, draft: { ...draft, inputBearing: '0' } })).toThrow('Enter the observation date.')
+    const corrected = buildDrawingInput({ ...args, draft: { ...draft, inputBearing: '0', observationDate: '2026-12-04' } })
+    expect(JSON.parse(corrected.geometry_json).coordinates[1][0]).toBeLessThan(-9.5044)
+    expect(corrected.label).toContain('357.8°T / 0.0°M')
   })
 
   it('builds search sectors with polygon geometry', () => {

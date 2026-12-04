@@ -9866,7 +9866,7 @@ function drawingDefaults(input) {
 }
 
 /** Normalizes any non-search drawing before persistence and immutable versioning. */
-function normalizeDrawingMutation(input) {
+function normalizeDrawingMutation(input, retainedBearing) {
   const candidate = normalizeMutableEvidenceRecord(input, 'Drawing')
   const drawingType = normalizeBoundedEvidenceRequiredText(
     candidate.type, 'Drawing type', MAX_SEARCH_OPERATION_SHORT_TEXT_LENGTH,
@@ -9896,19 +9896,29 @@ function normalizeDrawingMutation(input) {
     temporary_measure: normalizeOptionalEvidenceBoolean(
       candidate.temporary_measure, 'Drawing temporary measure',
     ),
-    label: normalizeBoundedEvidenceOptionalText(
+    label: retainedBearing ? retainedBearing.label : normalizeBoundedEvidenceOptionalText(
       candidate.label, 'Drawing label', MAX_SEARCH_OPERATION_SHORT_TEXT_LENGTH,
     ),
     display_order: normalizeRequiredSafeInteger(
       candidate.display_order, 'Drawing display order',
     ),
-    geometry_json: normalizeMutableEvidenceGeometryJson(
+    geometry_json: retainedBearing ? retainedBearing.geometry_json : normalizeMutableEvidenceGeometryJson(
       candidate.geometry_json, 'Drawing geometry',
     ),
-    metadata_json: normalizeBoundedEvidenceOptionalJson(
+    metadata_json: retainedBearing ? retainedBearing.metadata_json : normalizeBoundedEvidenceOptionalJson(
       candidate.metadata_json, 'Drawing metadata', MAX_MUTABLE_EVIDENCE_METADATA_BYTES,
     ),
   }
+}
+
+/** Reuses retained bearing evidence only when the submitted fields match the existing row exactly. */
+function readUnchangedBearingEvidence(db, input) {
+  if ((input?.type !== 'line' && input?.type !== 'bearing_line') || typeof input.id !== 'string') return undefined
+  const saved = db.prepare(`SELECT type, mission_id, label, geometry_json, metadata_json
+    FROM drawings WHERE id = ?`).get(input.id)
+  if (saved?.type === input.type && saved.mission_id === input.mission_id
+    && saved.label === input.label && saved.geometry_json === input.geometry_json && saved.metadata_json === input.metadata_json) return saved
+  return undefined
 }
 
 /** Normalizes the complete UI-owned search-area drawing envelope before persistence. */
@@ -10059,10 +10069,10 @@ function normalizeSearchPassMutation(input) {
 }
 
 function upsertDrawingEvidence(db, versionStore, input) {
-  const normalizedInput = input?.type === 'search_area'
-    ? normalizeSearchAreaDrawingMutation(input)
-    : normalizeDrawingMutation(input)
   const transaction = db.transaction(() => {
+    const normalizedInput = input?.type === 'search_area'
+      ? normalizeSearchAreaDrawingMutation(input)
+      : normalizeDrawingMutation(input, readUnchangedBearingEvidence(db, input))
     const drawing = upsertVersionedById(
       db, versionStore, 'drawings', 'drawing', normalizedInput, drawingDefaults,
     )

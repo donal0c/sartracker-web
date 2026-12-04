@@ -8,6 +8,7 @@ import {
 } from './drawing-math'
 import { parsePersistedDrawing } from './drawing-builders'
 import type { DrawingMetadata, DrawingSketchState, DrawingTool } from './drawing-types'
+import { getDrawingBearingNotice } from './drawing-bearings'
 
 type DrawingFeatureProperties = GeoJsonProperties & {
   readonly featureKind: 'geometry' | 'label' | 'vertex'
@@ -201,7 +202,10 @@ function resolveDrawingLabel(
     return null
   }
 
-  return drawing.label ?? drawing.name
+  const notice = getDrawingBearingNotice(drawing, metadata)
+  if (notice === null) return drawing.label ?? drawing.name
+  if (notice.badge === 'Magnetic unavailable') return `${drawing.label ?? drawing.name} · ${notice.badge}`
+  return `${notice.badge} · ${drawing.name}`
 }
 
 export function createDrawingPreviewFeatureCollection(

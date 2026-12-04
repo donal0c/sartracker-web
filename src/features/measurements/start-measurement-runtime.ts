@@ -5,7 +5,6 @@ import {
   geodesicBearingEndpoint,
   geodesicDistance,
   assertValidWgs84Coordinate,
-  trueToMagnetic,
   type LonLat,
 } from '../drawings/drawing-math'
 import type { DiagnosticEventInput } from '../diagnostics/diagnostic-event-log'
@@ -234,7 +233,6 @@ export function createMeasurement(
   if (trueBearing === null) {
     throw new Error('A measurement requires two distinct points.')
   }
-  const magneticBearing = trueToMagnetic(trueBearing)
   const midpoint = geodesicBearingEndpoint(start[0], start[1], trueBearing, distanceM / 2)
 
   return {
@@ -246,7 +244,6 @@ export function createMeasurement(
     midpoint,
     distanceM,
     trueBearing,
-    magneticBearing,
     label: formatMeasurementLabel(distanceM, trueBearing),
   }
 }

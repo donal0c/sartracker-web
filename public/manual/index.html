@@ -1050,7 +1050,9 @@
             <li>Short grid references work: <code>V 80 84</code> means the centre of that grid square.</li>
             <li>Decimal degrees use a full stop for the decimal point. Commas are only allowed between latitude and longitude.</li>
             <li>A point far out at sea, or a contradictory input such as a negative value tagged <strong>E</strong>, is refused with a message instead of being guessed.</li>
-            <li>Bearings: magnetic declination for Ireland is taken as 4.5° west. True to magnetic <strong>subtract</strong> 4.5°; magnetic to true <strong>add</strong> 4.5°.</li>
+            <li>For a Bearing Line or drawn Line, check the <strong>Observation date</strong>. The app uses the drawing origin and that date to look up magnetic declination with the offline World Magnetic Model (WMM2025). The form shows the model and the applied correction. For a west correction, subtract its size from magnetic to get true and add it to true to get magnetic. The signs reverse for an east correction.</li>
+            <li>WMM2025 covers 1 January 2025 to 31 December 2029. If magnetic conversion is unavailable, the form gives the reason. You can still enter a true bearing or draw a line from map points.</li>
+            <li><strong>Review plotted line</strong> means an older magnetic input may have put the line in the wrong place. <strong>Review magnetic label</strong> means the saved magnetic label needs checking. <strong>Bearing source unknown</strong> means the original input or source is missing. The app preserves the original geometry and recorded label when you open, rename or replay the drawing. Changing a bearing input, distance or observation date in a Bearing Line can redraw it when you save.</li>
           </ul>
         </section>
 

@@ -8,6 +8,7 @@ import type {
   TextLabelDrawingDraft,
 } from './drawing-types'
 import type { LonLat } from './drawing-math'
+import { localObservationDate } from '../../lib/geomagnetism/world-magnetic-model'
 
 /**
  * Returns whether a drawing draft has the minimum required fields for save.
@@ -46,6 +47,7 @@ export function createLineDraft(points: readonly LonLat[]): LineDrawingDraft {
     name: '',
     description: '',
     points,
+    observationDate: localObservationDate(),
   }
 }
 
@@ -101,6 +103,7 @@ export function createBearingLineDraft(center: LonLat): BearingLineDrawingDraft 
     inputBearingType: 'true',
     inputBearing: '0',
     distanceM: '1000',
+    observationDate: localObservationDate(),
   }
 }
 

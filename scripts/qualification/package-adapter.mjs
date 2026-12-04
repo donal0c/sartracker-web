@@ -1080,7 +1080,7 @@ function validateCoordinateSurfaceReport(report, runtime) {
   let validation
   try {
     if (!isRecord(report)
-        || report.schema !== 'sartracker-coordinate-surface-v1'
+        || report.schema !== 'sartracker-coordinate-surface-v2'
         || report.contractId !== 'C13'
         || !isRecord(report.cleanup)
         || report.cleanup.applicationClosed !== true

@@ -53,8 +53,11 @@ Everything else in this file is guidance for feature work, not a release gate.
   rejects with a clear message. Transforms are checked against the production
   golden fixtures. The TM65 datum Y translation is EPSG:1641 `-130.596`; never
   restore the stale positive sign from the old spike.
-- Magnetic declination for Ireland: -4.5° (true → magnetic subtract, magnetic →
-  true add).
+- For east-positive magnetic declination, true = magnetic + declination and
+  magnetic = true − declination. Use offline standard WMM at the drawing origin
+  and observation date, and save the applied value and model with the drawing.
+  When magnetic conversion is unavailable, explain why and allow true input.
+  Keep recorded geometry, values and labels through descriptive edits and replay.
 
 **Persistence**
 - SQLite in WAL mode behind the Electron mission store; the renderer never

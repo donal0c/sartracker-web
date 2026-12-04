@@ -166,6 +166,7 @@ export function beginDrawingEdit(
     state.dialog = {
       mode: 'edit',
       draft: createDraftFromDrawing(drawing),
+      original: drawing,
     }
     state.error = null
   } catch (runtimeError) {

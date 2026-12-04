@@ -16,16 +16,28 @@ import {
 } from '../../src/features/drawings/drawing-math'
 
 describe('drawing geodesic math', () => {
-  it('round-trips magnetic and true bearings using fixed -4.5 declination', () => {
-    expect(magneticToTrue(90)).toBeCloseTo(94.5, 5)
-    expect(trueToMagnetic(94.5)).toBeCloseTo(90, 5)
+  it('uses the NOAA east-positive convention and wraps across north', () => {
+    expect(magneticToTrue(90, -2.162)).toBeCloseTo(87.838, 5)
+    expect(trueToMagnetic(87.838, -2.162)).toBeCloseTo(90, 5)
+    expect(magneticToTrue(0, -2.162)).toBeCloseTo(357.838, 5)
+    expect(trueToMagnetic(0, -2.162)).toBeCloseTo(2.162, 5)
+    expect(magneticToTrue(359, 2)).toBe(1)
+    expect(trueToMagnetic(1, 2)).toBe(359)
   })
 
   it.each([Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -0.001, 360.001])(
     'rejects unsafe public bearing conversion input: %s',
     (bearing) => {
-      expect(() => magneticToTrue(bearing)).toThrow(RangeError)
-      expect(() => trueToMagnetic(bearing)).toThrow(RangeError)
+      expect(() => magneticToTrue(bearing, -2)).toThrow(RangeError)
+      expect(() => trueToMagnetic(bearing, -2)).toThrow(RangeError)
+    },
+  )
+
+  it.each([Number.NaN, Number.POSITIVE_INFINITY, -180.001, 180.001])(
+    'rejects invalid declination: %s',
+    (declination) => {
+      expect(() => magneticToTrue(0, declination)).toThrow(RangeError)
+      expect(() => trueToMagnetic(0, declination)).toThrow(RangeError)
     },
   )
 

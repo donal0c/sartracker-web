@@ -1,5 +1,8 @@
 import { canonicalJson } from './control-plane.mjs'
 
+// Standard WMM2025 from the BGS calculator and NOAA's offline reference code.
+export const BEARING_FIXTURE = { origin: [-9.5044, 52.0599], observationDate: '2026-12-04', degreesEast: -2.162 }
+
 /** Independently invert the documented local-radius great circle using the WGS84 ECEF norm at the origin. */
 function lineFacts(geometry) {
   if (geometry?.type !== 'LineString' || geometry.coordinates?.length !== 2) throw new Error('Coordinate probe must retain one exact two-point bearing line.')
@@ -32,9 +35,18 @@ export function validateCoordinateSurface(facts) {
       || Math.abs(reverse[0] - 52.179337) > 0.00001 || Math.abs(reverse[1] + 9.464944) > 0.00001) throw new Error('Reverse grid conversion differs from the golden reference.')
   if (!Array.isArray(facts.rejected) || canonicalJson(facts.rejected.map(row => row.input)) !== canonicalJson(['NaN', 'Infinity', '91', '-91'])
       || facts.rejected.some(row => row.goToDisabled !== true || typeof row.error !== 'string' || row.error.length === 0)) throw new Error('Unsafe coordinate rejection was not visibly established.')
-  if (facts.conversionLabel !== 'True 94.5° / Magnetic 90.0° (fixed Ireland declination -4.5°)') throw new Error('Magnetic conversion sign or labels differ.')
+  if (facts.conversionLabel !== 'True 87.8° / Magnetic 90.0° (WMM2025, 2026-12-04, 2.162° west)') throw new Error('Magnetic conversion sign or labels differ.')
   const line = lineFacts(facts.geometry)
-  if (Math.abs(line.metres - 2000) > 0.1 || Math.abs(line.degrees - 94.5) > 0.001) throw new Error('Persisted bearing geometry differs from independent distance/bearing oracle.')
+  if (facts.geometry.coordinates[0].some((value, index) => Math.abs(value - BEARING_FIXTURE.origin[index]) > 0.0001)
+    || Math.abs(line.metres - 2000) > 0.1 || Math.abs(line.degrees - (90 + BEARING_FIXTURE.degreesEast)) > 0.001) {
+    throw new Error('Persisted bearing geometry differs from independent distance/bearing oracle.')
+  }
+  const { declination, inputBearing, inputBearingType } = facts.bearingMetadata ?? {}
+  if (inputBearing !== 90 || inputBearingType !== 'magnetic' || declination?.model !== 'WMM2025'
+    || declination.observationDate !== BEARING_FIXTURE.observationDate || !Number.isFinite(declination.degreesEast)
+    || Math.abs(declination.degreesEast - BEARING_FIXTURE.degreesEast) > 0.001) {
+    throw new Error('Persisted bearing input or model evidence differs.')
+  }
   if (typeof facts.drawingId !== 'string' || !facts.drawingId || facts.persistedDrawingId !== facts.drawingId
       || typeof facts.sourceId !== 'string' || !facts.sourceId
       || canonicalJson(facts.renderedGeometry) !== canonicalJson(facts.geometry)) throw new Error('Rendered bearing feature differs from persisted identity or geometry.')

@@ -161,10 +161,20 @@ export async function startDrawingRuntime(
       publishRuntime()
 
       try {
+        const original = dialog.original
+        if (original?.type === 'line' || original?.type === 'bearing_line') {
+          const current = state.drawings.find((drawing) => drawing.id === original.id)
+          if (current === undefined || current.updated_at !== original.updated_at
+            || current.geometry_json !== original.geometry_json || current.metadata_json !== original.metadata_json
+            || current.label !== original.label) {
+            throw new RangeError('This line changed while it was open. Reopen it before saving.')
+          }
+        }
         const input = buildDrawingInput({
           missionId,
           displayOrder: getNextDrawingDisplayOrder(state, dialog.draft.id),
           draft: dialog.draft,
+          original,
         })
         savedName = input.name
         const drawing = dialog.mode === 'create'

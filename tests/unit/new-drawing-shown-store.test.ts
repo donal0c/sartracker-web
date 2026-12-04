@@ -7,6 +7,10 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { buildLayerCatalogTree } from '../../src/features/layers/layer-catalog-builder'
 import { MAP_TOOLS_GROUP_NODE_ID } from '../../src/features/layers/layer-catalog-ids'
+import { getDrawingBearingNotice } from '../../src/features/drawings/drawing-bearings'
+import { buildDrawingInput, createBearingLineDraft, createDraftFromDrawing } from '../../src/features/drawings/drawing-builders'
+import { projectReplayMap } from '../../src/features/mission-review/replay-map-projection'
+import type { Drawing } from '../../src/infrastructure/mission-store/tauri-mission-store'
 
 /**
  * Saving a new drawing and showing its layer is one store transaction
@@ -16,9 +20,9 @@ import { MAP_TOOLS_GROUP_NODE_ID } from '../../src/features/layers/layer-catalog
 const require = createRequire(import.meta.url)
 const Database = require('better-sqlite3')
 type Row = { readonly nodeId: string; readonly isVisible: boolean; readonly displayOrder: number; readonly parentNodeId: string | null }
-type Drawing = { readonly id: string; readonly mission_id: string; readonly type: string; readonly name: string }
 type Store = {
   readonly close: () => void
+  readonly info: () => Promise<{ readonly database_path: string }>
   readonly createMission: (input: { readonly name: string }) => Promise<{ readonly id: string }>
   readonly finishMission: (missionId: string) => Promise<unknown>
   readonly finalizeMission: (missionId: string) => Promise<unknown>
@@ -73,6 +77,88 @@ const saved = async (missionId: string) => Object.fromEntries(
   (await store!.listLayerCatalogMetadata(missionId)).map((row) => [row.nodeId, row.isVisible]),
 )
 const eventTypes = async (missionId: string) => (await store!.listMissionEvents(missionId)).map((event) => event.event_type)
+
+describe('recorded bearing evidence [DON-399]', () => {
+  it('keeps new model evidence and legacy values through descriptive edits, reopening SQLite and Replay', async () => {
+    const missionStore = await createStore()
+    const mission = await missionStore.createMission({ name: 'Synthetic bearings' })
+    const origin = [-9.5044, 52.0599] as const
+    const oldGeometry = JSON.stringify({ type: 'LineString', coordinates: [origin, [-9.49, 52.059]] })
+    const legacy = { mission_id: mission.id, display_order: 0, geometry_json: oldGeometry, distance_m: 1000 }
+    const originals = [
+      await missionStore.upsertDrawing({
+        ...legacy, id: 'legacy-magnetic', type: 'bearing_line', name: 'Recorded magnetic',
+        label: '1.00 km @ 94.5°T / 90.0°M',
+        metadata_json: JSON.stringify({ kind: 'bearing_line', origin, inputBearingType: 'magnetic', inputBearing: 90, trueBearing: 94.5 }),
+      }),
+      await missionStore.upsertDrawing({
+        ...legacy, id: 'legacy-true', type: 'line', name: 'Recorded map line',
+        label: '1.00 km @ 94.5°T / 90.0°M',
+        metadata_json: JSON.stringify({ kind: 'line', trueBearing: 94.5, magneticBearing: 90 }),
+      }),
+      await missionStore.upsertDrawing({
+        ...legacy, id: 'unknown', type: 'bearing_line', name: 'Unknown source',
+        label: 'Imported bearing',
+      }),
+      (await missionStore.createDrawingShown(buildDrawingInput({
+        missionId: mission.id, displayOrder: 1, draft: {
+          ...createBearingLineDraft(origin), name: 'Recorded WMM', observationDate: '2026-12-04',
+          inputBearingType: 'magnetic', inputBearing: '90',
+        },
+      }))).drawing,
+    ]
+
+    const databasePath = (await missionStore.info()).database_path
+    missionStore.close()
+    store = null
+    const raw = new Database(databasePath)
+    try {
+      raw.prepare('UPDATE drawings SET metadata_json = ? WHERE id = ?').run('{unreadable legacy metadata', 'unknown')
+    } finally {
+      raw.close()
+    }
+
+    store = createElectronMissionStore({ userDataPath: userDataPath! })
+    for (const original of await store.listDrawings(mission.id)) {
+      const draft = createDraftFromDrawing(original)
+      const renamed = buildDrawingInput({ missionId: mission.id, displayOrder: original.display_order, original,
+        draft: { ...draft, name: `${original.name} renamed` },
+      })
+      await store.upsertDrawing(renamed)
+    }
+    store.close()
+    store = createElectronMissionStore({ userDataPath: userDataPath! })
+    const readback = await store.listDrawings(mission.id)
+    const notices = ['Review plotted line', 'Review magnetic label', 'Bearing source unknown', undefined]
+    for (const [index, original] of originals.entries()) {
+      const retained = readback.find((drawing) => drawing.id === original.id)!
+      const expectedMetadata = original.id === 'unknown' ? '{unreadable legacy metadata' : original.metadata_json
+      expect(retained).toMatchObject({
+        name: `${original.name} renamed`, geometry_json: original.geometry_json,
+        metadata_json: expectedMetadata, label: original.label,
+      })
+      const notice = notices[index]
+      expect(getDrawingBearingNotice(retained)?.badge).toBe(notice)
+      const db = new Database(databasePath, { readonly: true })
+      try {
+        const versions = db.prepare(`SELECT operation, state_json FROM mission_object_versions
+          WHERE object_id = ? ORDER BY version_sequence`).all(original.id)
+        expect(versions).toHaveLength(2)
+        for (const version of versions) {
+          const state = JSON.parse(version.state_json)
+          const replay = projectReplayMap([], [{ object_type: 'drawing', object_id: original.id, operation: version.operation, state }])
+          expect(replay.limitations).toEqual([])
+          expect(replay.features.find((feature) => feature.properties?.featureKind === 'geometry')?.geometry)
+            .toEqual(JSON.parse(original.geometry_json))
+          const projectedLabel = replay.features.find((feature) => feature.properties?.featureKind === 'label')?.properties?.label
+          expect(projectedLabel).toBe(notice === undefined ? original.label : `${notice} · ${state.name}`)
+        }
+      } finally {
+        db.close()
+      }
+    }
+  })
+})
 
 /** What the map draws: the tree the renderer builds from the saved rows. */
 async function drawn(missionId: string): Promise<readonly string[]> {

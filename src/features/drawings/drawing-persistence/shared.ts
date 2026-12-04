@@ -2,6 +2,7 @@ import type { Drawing } from '../../../infrastructure/mission-store/tauri-missio
 import { assertValidWgs84Coordinate, MAX_GEODESIC_DISTANCE_M } from '../drawing-math'
 import type { DrawingDraft, DrawingMetadata, PersistedDrawing } from '../drawing-types'
 import type { LonLat } from '../drawing-math'
+import { readLineMetadata } from '../drawing-bearings'
 
 const HEX_COLOR_PATTERN = /^#[0-9A-F]{6}$/i
 
@@ -17,6 +18,7 @@ export type BuildDrawingInputArgs = {
   readonly missionId: string
   readonly displayOrder: number
   readonly draft: DrawingDraft
+  readonly original?: Drawing | undefined
 }
 
 /**
@@ -26,8 +28,22 @@ export function parsePersistedDrawing(drawing: Drawing): PersistedDrawing {
   return {
     ...drawing,
     parsedGeometry: JSON.parse(drawing.geometry_json) as GeoJSON.Geometry,
-    metadata:
-      drawing.metadata_json === null ? null : (JSON.parse(drawing.metadata_json) as DrawingMetadata),
+    metadata: drawing.type === 'line' || drawing.type === 'bearing_line' ? readLineMetadata(drawing)
+      : drawing.metadata_json === null ? null : (JSON.parse(drawing.metadata_json) as DrawingMetadata),
+  }
+}
+
+/** Keeps all stored bearing evidence and style for a non-geometric edit. */
+export function editDrawingDescription(drawing: Drawing, draft: { readonly name: string; readonly description: string }) {
+  assertValidName(draft.name)
+  const { id, mission_id, type, color, width, distance_m, temporary_measure, label,
+    display_order, geometry_json, metadata_json } = drawing
+  return {
+    id, mission_id, type, color, width, distance_m, label,
+    display_order, geometry_json, metadata_json,
+    temporary_measure: temporary_measure === null ? null : Boolean(temporary_measure),
+    name: draft.name.trim(),
+    description: normalizeOptionalText(draft.description),
   }
 }
 

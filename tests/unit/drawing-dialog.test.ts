@@ -22,6 +22,7 @@ const LINE_DRAFT: LineDrawingDraft = {
   type: 'line',
   name: 'Test Line',
   description: '',
+  observationDate: '2026-12-04',
   points: [
     [-9.7, 52.0],
     [-9.69, 52.01],
@@ -81,6 +82,7 @@ const BEARING_LINE_DRAFT: BearingLineDrawingDraft = {
   inputBearingType: 'true',
   inputBearing: '361',
   distanceM: '1000',
+  observationDate: '2026-12-04',
 }
 
 const TEXT_LABEL_DRAFT: TextLabelDrawingDraft = {

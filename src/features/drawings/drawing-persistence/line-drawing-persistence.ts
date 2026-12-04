@@ -1,6 +1,7 @@
 import type { Drawing } from '../../../infrastructure/mission-store/tauri-mission-store'
-import { formatDistance, geodesicBearing, geodesicDistance, trueToMagnetic } from '../drawing-math'
+import { geodesicBearing, geodesicDistance } from '../drawing-math'
 import type { LineDrawingDraft } from '../drawing-types'
+import { formatDrawingBearingLabel, readRecordedDeclination, resolveDrawingBearings } from '../drawing-bearings'
 import {
   assertValidName,
   normalizeOptionalText,
@@ -21,7 +22,7 @@ export function buildLineDrawingInput(
   const coordinates = draft.points.map(toMutableCoordinate)
   const distanceM = totalDistance(draft.points)
   const trueBearing = lineEndpointBearing(draft.points)
-  const magneticBearing = trueToMagnetic(trueBearing)
+  const { magneticBearing, declination } = resolveDrawingBearings(draft.points[0]!, draft.observationDate, 'true', trueBearing)
 
   return {
     id: draft.id,
@@ -38,10 +39,11 @@ export function buildLineDrawingInput(
       kind: 'line',
       distanceM,
       trueBearing,
-      magneticBearing,
+      magneticBearing: magneticBearing ?? undefined,
+      declination,
     }),
     distance_m: distanceM,
-    label: formatLineLabel(distanceM, trueBearing, magneticBearing),
+    label: formatDrawingBearingLabel(distanceM, trueBearing, magneticBearing),
   }
 }
 
@@ -58,6 +60,7 @@ export function createLineDraftFromDrawing(drawing: Drawing): LineDrawingDraft {
     name: parsed.name,
     description: parsed.description ?? '',
     points: geometry.coordinates.map((coordinate) => toLonLat(coordinate)),
+    observationDate: readRecordedDeclination(parsed.metadata)?.observationDate ?? '',
   }
 }
 
@@ -91,6 +94,10 @@ function lineEndpointBearing(points: readonly (readonly [number, number])[]): nu
   return bearing
 }
 
-function formatLineLabel(distanceM: number, trueBearing: number, magneticBearing: number): string {
-  return `${formatDistance(distanceM)} @ ${trueBearing.toFixed(1)}°T / ${magneticBearing.toFixed(1)}°M`
+/** Preserves saved geometry and the recorded label through descriptive edits. */
+export function lineHasSameInputs(draft: LineDrawingDraft, original: Drawing): boolean {
+  const saved = createLineDraftFromDrawing(original)
+  return draft.observationDate === saved.observationDate
+    && draft.points.length === saved.points.length
+    && draft.points.every(([lon, lat], index) => lon === saved.points[index]?.[0] && lat === saved.points[index]?.[1])
 }

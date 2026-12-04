@@ -1,6 +1,6 @@
 import type { Drawing } from '../../../infrastructure/mission-store/tauri-mission-store'
-import { buildBearingLineDrawingInput, createBearingLineDraftFromDrawing } from './bearing-line-drawing-persistence'
-import { buildLineDrawingInput, createLineDraftFromDrawing } from './line-drawing-persistence'
+import { bearingLineHasSameInputs, buildBearingLineDrawingInput, createBearingLineDraftFromDrawing } from './bearing-line-drawing-persistence'
+import { buildLineDrawingInput, createLineDraftFromDrawing, lineHasSameInputs } from './line-drawing-persistence'
 import { buildRangeRingDrawingInput, createRangeRingDraftFromDrawing } from './range-ring-drawing-persistence'
 import { buildSearchAreaDrawingInput, createSearchAreaDraftFromDrawing } from './search-area-drawing-persistence'
 import { buildSearchSectorDrawingInput, createSearchSectorDraftFromDrawing } from './search-sector-drawing-persistence'
@@ -10,6 +10,7 @@ import {
 } from './text-label-drawing-persistence'
 import {
   DrawingInputValidationError,
+  editDrawingDescription,
   type BuildDrawingInputArgs,
   parsePersistedDrawing,
 } from './shared'
@@ -21,16 +22,23 @@ export function buildDrawingInput({
   missionId,
   displayOrder,
   draft,
+  original,
 }: BuildDrawingInputArgs) {
   try {
     switch (draft.type) {
       case 'line':
+        if (original?.type === 'line' && lineHasSameInputs(draft, original)) {
+          return editDrawingDescription(original, draft)
+        }
         return buildLineDrawingInput(missionId, displayOrder, draft)
       case 'search_area':
         return buildSearchAreaDrawingInput(missionId, displayOrder, draft)
       case 'range_ring':
         return buildRangeRingDrawingInput(missionId, displayOrder, draft)
       case 'bearing_line':
+        if (original?.type === 'bearing_line' && bearingLineHasSameInputs(draft, original)) {
+          return editDrawingDescription(original, draft)
+        }
         return buildBearingLineDrawingInput(missionId, displayOrder, draft)
       case 'search_sector':
         return buildSearchSectorDrawingInput(missionId, displayOrder, draft)
@@ -54,6 +62,7 @@ export function buildDrawingInput({
  * Parses the stored geometry and metadata payloads for an editable drawing.
  */
 export { parsePersistedDrawing }
+export { bearingLineHasSameInputs, lineHasSameInputs }
 
 /**
  * Creates an editable draft from a persisted drawing record.
