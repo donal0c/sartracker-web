@@ -58,7 +58,7 @@ describe('MarkerAtGridPanel', () => {
       expect.objectContaining({
         type: 'ipp_lkp',
         coordinates: expect.objectContaining({
-          tm65GridRef: 'V 80500 84500',
+          tm65GridRef: 'V 80 84',
         }),
       }),
     )

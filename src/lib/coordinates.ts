@@ -303,6 +303,14 @@ export function formatIrishGridReference(
  * Parses an Irish grid reference into TM65 easting/northing coordinates.
  */
 export function parseIrishGridReference(value: string): [number, number] {
+  return resolveIrishGridReference(value).coordinate
+}
+
+/** Resolves a typed reference to its canonical spelling and the position it represents. */
+export function resolveIrishGridReference(value: string): {
+  readonly reference: string
+  readonly coordinate: [number, number]
+} {
   const context = 'parse_irish_grid_reference'
   const normalized = value.trim().toUpperCase()
   const match = normalized.match(/^([A-HJ-Z])[\s,]+(\d{1,5})[\s,]+(\d{1,5})$/)
@@ -337,7 +345,10 @@ export function parseIrishGridReference(value: string): [number, number] {
     throw new Error(`TM65 northing outside valid range during ${context}`)
   }
 
-  return [easting, northing]
+  return {
+    reference: `${letter} ${rawEasting} ${rawNorthing}`,
+    coordinate: [easting, northing],
+  }
 }
 
 /**

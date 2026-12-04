@@ -12,7 +12,7 @@ import {
   formatIrishGridReference,
   formatWGS84Degrees,
   isWithinIreland,
-  parseIrishGridReference,
+  resolveIrishGridReference,
   tm65ToWgs84,
   wgs84ToITM,
   wgs84ToTM65,
@@ -27,6 +27,7 @@ export type MarkerDraftCoordinates = {
   readonly irishGridN: number
   readonly wgs84Display: string
   readonly tm65GridRef: string
+  readonly enteredIrishGridRef: string | null
 }
 
 export type MarkerDraft = {
@@ -66,12 +67,17 @@ export function createMarkerDraftAtCoordinate(
   lon: number,
   type: MarkerType = 'ipp_lkp',
 ): MarkerDraft {
+  return createMarkerDraft(createMarkerDraftCoordinates(lat, lon), type)
+}
+
+/** Creates the common marker form state from resolved coordinates. */
+function createMarkerDraft(coordinates: MarkerDraftCoordinates, type: MarkerType): MarkerDraft {
   return {
     id: null,
     type,
     name: '',
     description: '',
-    coordinates: createMarkerDraftCoordinates(lat, lon),
+    coordinates,
     subjectCategory: '',
     clueType: '',
     confidence: '',
@@ -97,18 +103,16 @@ export function createMarkerDraftFromIrishGridReference(
   gridReference: string,
   type: MarkerType = 'ipp_lkp',
 ): MarkerDraft {
-  const [tm65Easting, tm65Northing] = parseIrishGridReference(gridReference)
-  const [lat, lon] = tm65ToWgs84(tm65Easting, tm65Northing)
-  return {
-    ...createMarkerDraftAtCoordinate(lat, lon, type),
-    coordinates: createMarkerDraftCoordinates(lat, lon, [tm65Easting, tm65Northing]),
-  }
+  const { coordinate, reference } = resolveIrishGridReference(gridReference)
+  const [lat, lon] = tm65ToWgs84(...coordinate)
+  return createMarkerDraft(createMarkerDraftCoordinates(lat, lon, reference), type)
 }
 
 /**
  * Creates an editable draft from a persisted marker.
  */
 export function createMarkerDraftFromMarker(marker: Marker): MarkerDraft {
+  const enteredIrishGridRef = readEnteredIrishGridReference(marker)
   return {
     id: marker.id,
     type: marker.type,
@@ -120,7 +124,8 @@ export function createMarkerDraftFromMarker(marker: Marker): MarkerDraft {
       irishGridE: marker.irish_grid_e,
       irishGridN: marker.irish_grid_n,
       wgs84Display: formatWGS84Degrees(marker.lat, marker.lon),
-      tm65GridRef: describeIrishGridRef(marker.lat, marker.lon),
+      tm65GridRef: enteredIrishGridRef ?? describeIrishGridRef(marker.lat, marker.lon),
+      enteredIrishGridRef,
     },
     subjectCategory: marker.subject_category ?? '',
     clueType: marker.clue_type ?? '',
@@ -246,6 +251,7 @@ export function buildMarkerSaveInput({
     lon: draft.coordinates.lon,
     irish_grid_e: draft.coordinates.irishGridE,
     irish_grid_n: draft.coordinates.irishGridN,
+    entered_irish_grid_ref: draft.coordinates.enteredIrishGridRef,
     display_order: displayOrder,
     subject_category: draft.type === 'ipp_lkp' ? normalizeOptionalText(draft.subjectCategory) : null,
     clue_type: draft.type === 'clue' ? normalizeOptionalText(draft.clueType) : null,
@@ -289,24 +295,44 @@ export function defaultMarkerLabelSize(type: MarkerType): number {
   return type === 'casualty' ? 16 : 12
 }
 
+/** Builds the coordinate fields for either a map position or a typed reference. */
 function createMarkerDraftCoordinates(
   lat: number,
   lon: number,
-  tm65Coordinate?: readonly [number, number],
+  enteredIrishGridRef: string | null = null,
 ): MarkerDraftCoordinates {
   // New markers must sit inside Ireland: wgs84ToITM/wgs84ToTM65 throw on offshore input,
   // and that throw is surfaced to the operator by the marker runtime's beginCreateAt.
   const [irishGridE, irishGridN] = wgs84ToITM(lat, lon)
-  const [tm65Easting, tm65Northing] = tm65Coordinate ?? wgs84ToTM65(lat, lon)
-
   return {
     lat,
     lon,
     irishGridE: Math.round(irishGridE),
     irishGridN: Math.round(irishGridN),
     wgs84Display: formatWGS84Degrees(lat, lon),
-    tm65GridRef: formatIrishGridReference(tm65Easting, tm65Northing),
+    tm65GridRef: enteredIrishGridRef ?? formatIrishGridReference(...wgs84ToTM65(lat, lon)),
+    enteredIrishGridRef,
   }
+}
+
+/** Uses provenance only if it still describes the stored position and its ITM projection. */
+function readEnteredIrishGridReference(marker: Marker): string | null {
+  const reference = marker.entered_irish_grid_ref
+  if (reference === undefined || reference === null) return null
+  try {
+    const entered = resolveIrishGridReference(reference)
+    const [lat, lon] = tm65ToWgs84(...entered.coordinate)
+    // Allow only floating-point differences between runtimes (about 11 µm latitude).
+    if (Math.abs(lat - marker.lat) <= 1e-10 && Math.abs(lon - marker.lon) <= 1e-10) {
+      const [easting, northing] = wgs84ToITM(marker.lat, marker.lon)
+      if (Math.round(easting) === marker.irish_grid_e && Math.round(northing) === marker.irish_grid_n) {
+        return entered.reference
+      }
+    }
+  } catch (error) {
+    if (!(error instanceof Error)) throw error
+  }
+  return null
 }
 
 /**

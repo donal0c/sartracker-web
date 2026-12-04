@@ -1,6 +1,6 @@
 'use strict'
 
-const { listArchiveInventoryForSchema } = require('./archive-inventory.cjs')
+const { listArchiveInventoryForSchema, storeSchemaMatchesArchiveFormat } = require('./archive-inventory.cjs')
 
 const ARCHIVE_CLEANUP_MEMBERSHIP_GENERATION_KEY_PREFIX =
   'archive_cleanup_membership_generation_v1:'
@@ -298,12 +298,11 @@ function assertTrackedTableCoverage(db, schemaVersion) {
 
 /**
  * Installs the canonical cleanup-membership triggers at the live-write
- * boundary. Store schema 14 has the same tables as 13 (it changes only how
- * a restored GPX track replays) [DON-309].
+ * boundary. Compatible store schemas share the format-13 table inventory.
  */
 function installArchiveCleanupMembershipTriggers(db, schemaVersion) {
   if (db === null || typeof db !== 'object' || typeof db.prepare !== 'function'
-    || (schemaVersion !== 13 && schemaVersion !== 14)) {
+    || !storeSchemaMatchesArchiveFormat(schemaVersion, 13)) {
     throw new ArchiveCleanupMembershipError(
       'ARCHIVE_CLEANUP_MEMBERSHIP_INPUT_INVALID',
       'Archive cleanup membership trigger installation input is invalid.',

@@ -60,7 +60,7 @@ test.describe('M6 marker workflows', () => {
     const dialog = page.getByTestId('marker-dialog')
     await expect(dialog).toBeVisible()
     await expect(page.getByTestId('marker-type-hazard')).toBeChecked()
-    await expect(page.getByTestId('marker-tm65-readout')).toContainText('V 80500 84500')
+    await expect(page.getByTestId('marker-tm65-readout')).toContainText('V 80 84')
 
     await page.getByTestId('marker-name-input').fill('Grid reference hazard')
     await page.getByTestId('marker-hazard-type-input').selectOption('Water Hazard')
@@ -76,7 +76,30 @@ test.describe('M6 marker workflows', () => {
       type: 'hazard',
       name: 'Grid reference hazard',
       hazard_type: 'Water Hazard',
+      entered_irish_grid_ref: 'V 80 84',
     })
+  })
+
+  test('reads the exact grid reference on a saved marker made from the converter [DON-393]', async ({ page }) => {
+    await page.getByTestId('open-coordinate-converter').click()
+    await page.getByTestId('coordinate-input-irish-grid-ref').fill('V 83219 81074')
+    await page.getByTestId('coordinate-convert-btn').click()
+    await page.getByTestId('coordinate-create-marker-btn').click()
+    const readback = page.getByTestId('marker-tm65-readout').getByText('V 83219 81074', { exact: true })
+    await expect(readback).toBeVisible()
+    await page.getByTestId('marker-name-input').fill('Synthetic grid IPP')
+    await page.getByTestId('marker-save-btn').click()
+    await expect(page.getByTestId('marker-dialog')).toBeHidden()
+
+    await page.evaluate(() => {
+      const map = window.__SARTRACKER_MAP__
+      if (!map) throw new Error('Map is unavailable.')
+      map.jumpTo({ center: [-9.700003219059507, 51.96999169701042] })
+    })
+    await clickMapCentre(page)
+    await expect(page.getByTestId('marker-name-input')).toHaveValue('Synthetic grid IPP')
+    await expect(readback).toBeVisible()
+    await page.screenshot({ path: test.info().outputPath('typed-marker-readback.png') })
   })
 
   test('rejects invalid marker grid references without opening the marker dialog', async ({ page }) => {

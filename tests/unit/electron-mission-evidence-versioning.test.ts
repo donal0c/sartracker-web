@@ -648,8 +648,7 @@ describe('mission evidence versioning [DON-277]', () => {
     db.close()
 
     store = createElectronMissionStore({ userDataPath })
-    expect(CURRENT_SCHEMA_VERSION).toBe(14)
-    await expect(store.info()).resolves.toMatchObject({ schema_version: 14 })
+    await expect(store.info()).resolves.toMatchObject({ schema_version: CURRENT_SCHEMA_VERSION })
     for (let attempt = 0; attempt < 100; attempt += 1) {
       const inspection = openDatabase(path.join(userDataPath, 'mission-store.sqlite'))
       const count = Number(inspection.prepare(
@@ -1573,7 +1572,7 @@ describe('mission evidence versioning [DON-277]', () => {
     db.close()
 
     store = createElectronMissionStore({ userDataPath })
-    await expect(store.info()).resolves.toMatchObject({ schema_version: 14 })
+    await expect(store.info()).resolves.toMatchObject({ schema_version: CURRENT_SCHEMA_VERSION })
     const migratedDb = openDatabase(databaseFile)
     expect(migratedDb.prepare(`SELECT name FROM sqlite_master
       WHERE type = 'index' AND name = 'idx_positions_replay_known_fix'`).get()).toBeUndefined()

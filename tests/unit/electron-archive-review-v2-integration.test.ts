@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { tm65ToWgs84, wgs84ToITM } from '../../src/lib/coordinates'
 
 const require = createRequire(import.meta.url)
 const nodeFs = require('node:fs') as typeof import('node:fs')
@@ -426,6 +427,7 @@ function verifyRequestFromTicket(input: {
 
 describe('verified SARARCH2 archive-backed review integration [DON-252 / BCP-15]', () => {
   it.each([
+    ['a current archive with a typed marker reference', '15'],
     ['a 13.6 archive of a schema-14 profile', '14'],
     ['a 13.5-era archive whose database says schema 13', '13'],
   ] as const)('reopens %s for review [DON-309]', async (_label, innerSchema) => {
@@ -434,13 +436,23 @@ describe('verified SARARCH2 archive-backed review integration [DON-252 / BCP-15]
     const store = createElectronMissionStore({ userDataPath })
     try {
       const mission = await seedReviewMission(store)
+      if (innerSchema === '15') {
+        const [lat, lon] = tm65ToWgs84(83_219, 81_074)
+        const [easting, northing] = wgs84ToITM(lat, lon)
+        await store.upsertMarker({
+          mission_id: mission.id, type: 'clue', name: 'Typed IPP', display_order: 1,
+          lat, lon, irish_grid_e: Math.round(easting), irish_grid_n: Math.round(northing),
+          entered_irish_grid_ref: 'V 83219 81074',
+        })
+      }
       await store.finishMission(mission.id)
       const databasePath = (await store.info()).database_path
-      if (innerSchema === '13') {
-        // An archive made by 13.5 copied that store's schema_version, 13.
+      if (innerSchema !== '15') {
+        // Earlier stores have no marker source-reference column.
         const writer = new Database(databasePath)
         try {
-          writer.prepare("UPDATE metadata SET value = '13' WHERE key = 'schema_version'").run()
+          writer.prepare('ALTER TABLE markers DROP COLUMN entered_irish_grid_ref').run()
+          writer.prepare("UPDATE metadata SET value = ? WHERE key = 'schema_version'").run(innerSchema)
         } finally {
           writer.close()
         }
@@ -467,9 +479,12 @@ describe('verified SARARCH2 archive-backed review integration [DON-252 / BCP-15]
         { readonly: true },
       )
       try {
-        // 13.5 refuses to review a store above 13, so a 13.6 archive (14 inside) stays 13.6-only.
         expect(reviewDatabase.prepare("SELECT value FROM metadata WHERE key = 'schema_version'").get())
           .toEqual({ value: innerSchema })
+        if (innerSchema === '15') {
+          expect(reviewDatabase.prepare("SELECT entered_irish_grid_ref FROM markers WHERE name = 'Typed IPP'").get())
+            .toEqual({ entered_irish_grid_ref: 'V 83219 81074' })
+        }
       } finally {
         reviewDatabase.close()
       }
@@ -741,7 +756,7 @@ describe('verified SARARCH2 archive-backed review integration [DON-252 / BCP-15]
       await rm(displacedSessionDirectory, { recursive: true, force: true })
 
       const info = await store.info()
-      expect(info.schema_version).toBe(14)
+      expect(info.schema_version).toBe(15)
       const requestEvent = readArchiveRequestEvent(
         info.database_path,
         finalized.archive.request_event_rowid,

@@ -19,6 +19,7 @@ const {
   readArchiveAttachmentReferenceLedger,
 } = require('./archive-attachments.cjs')
 const {
+  CURRENT_SCHEMA_VERSION,
   migrateMissionStoreForArchiveReview,
 } = require('./mission-store.cjs')
 
@@ -34,9 +35,8 @@ const GENERAL_PURPOSE_UTF8 = 0x0800
 const ZIP64_UINT16_SENTINEL = 0xffff
 const ZIP64_UINT32_SENTINEL = 0xffffffff
 const SUPPORTED_LEGACY_CONTAINER_VERSION = 1
-// Store schema 14 (DON-309) adds no tables; a 13.6 legacy archive says 14.
-const CURRENT_SUPPORTED_SCHEMA_VERSION = 14
-// Archives below this need the review migration; 13 and 14 open as they are.
+const CURRENT_SUPPORTED_SCHEMA_VERSION = CURRENT_SCHEMA_VERSION
+// Archives below this need the review migration; newer compatible stores open as they are.
 const REVIEW_MIGRATION_TARGET_SCHEMA_VERSION = 13
 const ZIP_EOCD_FIXED_BYTES = 22
 const ZIP_MAX_COMMENT_BYTES = 0xffff
@@ -1424,8 +1424,8 @@ async function restoreLegacyMissionArchive(input, dependencies = {}) {
     await assertAllOutputsOwned(outputOwnership)
     validateRestoredDatabase(databasePath, request.expectedMissionId, {
       ...schemas,
-      // The review migration writes the current store schema; 13 and 14 are
-      // opened unchanged.
+      // The review migration writes the current store schema. Compatible
+      // archives above the migration threshold open unchanged.
       databaseSchemaVersion: schemas.databaseSchemaVersion < REVIEW_MIGRATION_TARGET_SCHEMA_VERSION
         ? CURRENT_SUPPORTED_SCHEMA_VERSION
         : schemas.databaseSchemaVersion,

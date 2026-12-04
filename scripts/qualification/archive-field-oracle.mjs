@@ -34,11 +34,20 @@ export async function compareArchiveDatabaseSnapshots({ beforePath, afterPath, m
     const restored = await copyStandaloneSqliteFixture(await hashCandidateFile(afterPath), path.join(directory, 'after.sqlite'))
     before = new Database(source.path, { readonly: true, fileMustExist: true })
     after = new Database(restored.path, { readonly: true, fileMustExist: true })
+    const schemaVersions = [before, after].map((db) => db.prepare(
+      "SELECT value FROM metadata WHERE key='schema_version'",
+    ).get()?.value)
+    if (schemaVersions.some((version) => !['13', '14', '15'].includes(version))) {
+      throw new Error('Archive field oracle requires supported store schemas.')
+    }
+    const markerReferenceAdded = phase === 'source-to-finished'
+      && schemaVersions[0] !== '15' && schemaVersions[1] === '15'
     for (const db of [before, after]) {
       const missions = db.prepare('SELECT id,status FROM missions').all()
       const status = phase === 'source-to-finished' && db === before ? 'active' : 'finished'
-      if (missions.length !== 1 || missions[0].id !== missionId || missions[0].status !== status
-          || !['13', '14'].includes(db.prepare("SELECT value FROM metadata WHERE key='schema_version'").get()?.value)) throw new Error('Archive field oracle requires one finished current-schema mission.')
+      if (missions.length !== 1 || missions[0].id !== missionId || missions[0].status !== status) {
+        throw new Error('Archive field oracle requires one finished current-schema mission.')
+      }
     }
     const tables = []
     const extraEvents = []
@@ -46,7 +55,11 @@ export async function compareArchiveDatabaseSnapshots({ beforePath, afterPath, m
     for (const name of ARCHIVE_EVIDENCE_TABLES) {
       const columns = before.prepare(`PRAGMA table_info("${name}")`).all()
       const afterColumns = after.prepare(`PRAGMA table_info("${name}")`).all()
-      if (columns.length === 0 || canonicalJson(columns) !== canonicalJson(afterColumns)) throw new Error(`Archive ${name} schema differs.`)
+      const migratingMarkers = markerReferenceAdded && name === 'markers'
+      const expectedColumns = migratingMarkers
+        ? [...columns, { cid: columns.length, name: 'entered_irish_grid_ref', type: 'TEXT', notnull: 0, dflt_value: null, pk: 0 }]
+        : columns
+      if (columns.length === 0 || canonicalJson(expectedColumns) !== canonicalJson(afterColumns)) throw new Error(`Archive ${name} schema differs.`)
       const keys = columns.filter(column => column.pk > 0).sort((a, b) => a.pk - b.pk).map(column => column.name)
       if (keys.length === 0 || keys.some(key => !/^[a-z_][a-z0-9_]*$/u.test(key))) throw new Error(`Archive ${name} has no reviewed primary-key order.`)
       const where = name === 'metadata' ? " WHERE key='schema_version'" : ''
@@ -86,9 +99,15 @@ export async function compareArchiveDatabaseSnapshots({ beforePath, afterPath, m
                 || b.value.paused_seconds !== a.value.paused_seconds + pauseSeconds) throw new Error('Archive source mission finish transition differs.')
             b.value = { ...b.value, status: a.value.status, finish_time: a.value.finish_time, paused_seconds: a.value.paused_seconds }
           }
-          // Opening a schema 13 source in 13.6 migrates it to 14 (same tables, DON-309).
+          if (migratingMarkers && !b.done) {
+            if (b.value.entered_irish_grid_ref !== null) throw new Error('Archive migration invented marker grid provenance.')
+            delete b.value.entered_irish_grid_ref
+          }
+          // Known store upgrades may change the version row without changing evidence.
           if (name === 'metadata' && !a.done && !b.done && a.value.key === 'schema_version'
-              && a.value.value === '13' && b.value.value === '14') b.value = { ...b.value, value: '13' }
+              && (a.value.value === '13' && b.value.value === '14' || markerReferenceAdded)) {
+            b.value = { ...b.value, value: a.value.value }
+          }
           if (a.done || b.done || rowBytes(a.value) !== rowBytes(b.value)) throw new Error(`Archive ${name} lost or changed a source row.`)
           const bytes = rowBytes(a.value)
           leftHash.update(bytes); rightHash.update(bytes)

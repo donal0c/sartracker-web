@@ -11,6 +11,7 @@ import {
 } from '../features/coordinates/coordinate-tool'
 import { useCoordinateToolStore } from '../features/coordinates/coordinate-tool-store'
 import { useMapTargetStore } from '../features/map/map-target-store'
+import { createMarkerDraftFromIrishGridReference } from '../features/markers/marker-draft'
 import { useMarkerStore } from '../features/markers/marker-store'
 import { useMissionStore } from '../features/mission/mission-store'
 import { DialogOverlay } from './dialog-overlay'
@@ -287,7 +288,11 @@ export function CoordinateConverterDialog() {
       if (resultRef.current !== result) {
         return
       }
-      markerController.beginCreateAt(result.latitude, result.longitude)
+      if (result.enteredIrishGridRef === null) {
+        markerController.beginCreateAt(result.latitude, result.longitude)
+      } else {
+        markerController.beginCreateFromDraft(createMarkerDraftFromIrishGridReference(result.enteredIrishGridRef))
+      }
       setError(null)
       closeDialog()
     } catch (runtimeError) {

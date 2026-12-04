@@ -1,7 +1,7 @@
 import {
   formatIrishGridReference,
   formatWGS84Dms,
-  parseIrishGridReference,
+  resolveIrishGridReference,
   tm65ToWgs84,
   wgs84ToTM65,
 } from '../../lib/coordinates'
@@ -26,6 +26,7 @@ export type CoordinateConversionResult = {
   readonly tm65Easting: number
   readonly tm65Northing: number
   readonly irishGridRef: string
+  readonly enteredIrishGridRef: string | null
   readonly w3wDisplay: string
 }
 
@@ -35,6 +36,7 @@ type ResolvedDraftCoordinate = {
   readonly latitude: number
   readonly longitude: number
   readonly tm65Coordinate?: readonly [number, number]
+  readonly enteredIrishGridRef?: string
 }
 
 export function createCoordinateConverterDraft(): CoordinateConverterDraft {
@@ -67,6 +69,7 @@ export function convertCoordinates(
     tm65Easting,
     tm65Northing,
     irishGridRef: formatIrishGridReference(tm65Easting, tm65Northing),
+    enteredIrishGridRef: coordinate.enteredIrishGridRef ?? null,
     w3wDisplay: 'W3W unavailable offline',
   }
 }
@@ -101,12 +104,13 @@ function resolveDraftCoordinate(draft: CoordinateConverterDraft): ResolvedDraftC
 }
 
 function parseIrishGridDraft(draft: CoordinateConverterDraft): ResolvedDraftCoordinate {
-  const [tm65Easting, tm65Northing] = parseIrishGridReference(draft.irishGridRef)
-  const [latitude, longitude] = tm65ToWgs84(tm65Easting, tm65Northing)
+  const { coordinate, reference } = resolveIrishGridReference(draft.irishGridRef)
+  const [latitude, longitude] = tm65ToWgs84(...coordinate)
   return {
     latitude,
     longitude,
-    tm65Coordinate: [tm65Easting, tm65Northing],
+    tm65Coordinate: coordinate,
+    enteredIrishGridRef: reference,
   }
 }
 

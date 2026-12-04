@@ -40,7 +40,7 @@ describe('CoordinateConverterDialog marker workflow', () => {
     })
 
     render(React.createElement(CoordinateConverterDialog))
-    setInputValue('[data-testid="coordinate-input-irish-grid-ref"]', 'Q 99842 04015')
+    setInputValue('[data-testid="coordinate-input-irish-grid-ref"]', 'V 80 84')
 
     await act(async () => {
       getButton('[data-testid="coordinate-convert-btn"]').click()
@@ -50,10 +50,10 @@ describe('CoordinateConverterDialog marker workflow', () => {
     })
 
     expect(controller.refreshMission).toHaveBeenCalledWith('mission-1')
-    expect(controller.beginCreateAt).toHaveBeenCalledWith(
-      expect.closeTo(52.179337, 5),
-      expect.closeTo(-9.464944, 5),
-    )
+    expect(controller.beginCreateFromDraft).toHaveBeenCalledWith(expect.objectContaining({
+      coordinates: expect.objectContaining({ tm65GridRef: 'V 80 84' }),
+    }))
+    expect(controller.beginCreateAt).not.toHaveBeenCalled()
     expect(useCoordinateToolStore.getState().open).toBe(false)
   })
 
@@ -91,10 +91,13 @@ describe('CoordinateConverterDialog marker workflow', () => {
       getButton('[data-testid="coordinate-create-marker-btn"]').click()
     })
 
-    expect(controller.beginCreateAt).toHaveBeenCalledWith(
-      expect.closeTo(52.179337, 5),
-      expect.closeTo(-9.464944, 5),
-    )
+    expect(controller.beginCreateFromDraft).toHaveBeenCalledWith(expect.objectContaining({
+      coordinates: expect.objectContaining({
+        lat: expect.closeTo(52.179337, 5),
+        lon: expect.closeTo(-9.464944, 5),
+        tm65GridRef: 'Q 99842 04015',
+      }),
+    }))
   })
 
   it('clears the result when the grid reference is edited after conversion (M-02)', async () => {
@@ -146,10 +149,9 @@ describe('CoordinateConverterDialog marker workflow', () => {
       getButton('[data-testid="coordinate-create-marker-btn"]').click()
     })
 
-    expect(controller.beginCreateAt).toHaveBeenCalledTimes(1)
-    const [latitude] = controller.beginCreateAt.mock.calls[0] as [number, number]
-    // 1 km further north than Q 99842 04015 (52.179337).
-    expect(latitude).toBeGreaterThan(52.185)
+    expect(controller.beginCreateFromDraft).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      coordinates: expect.objectContaining({ tm65GridRef: 'Q 99842 05015' }),
+    }))
   })
 
   it('does not open the marker at the old position when the input is edited during the mission refresh (M-02 review)', async () => {
@@ -179,6 +181,7 @@ describe('CoordinateConverterDialog marker workflow', () => {
     })
 
     expect(controller.beginCreateAt).not.toHaveBeenCalled()
+    expect(controller.beginCreateFromDraft).not.toHaveBeenCalled()
     expect(useCoordinateToolStore.getState().open).toBe(true)
     expect(getElement('[data-testid="coordinate-input-irish-grid-ref"]')).toHaveProperty('value', 'Q 99842 05015')
   })
@@ -231,12 +234,14 @@ function expectNoStaleResultActions(controller: ReturnType<typeof createControll
     act(() => goToButton.click())
   }
   expect(controller.beginCreateAt).not.toHaveBeenCalled()
+  expect(controller.beginCreateFromDraft).not.toHaveBeenCalled()
   expect(useMapTargetStore.getState().activeTarget).toBeNull()
 }
 
 function createController(): MarkerRuntimeController & {
   readonly refreshMission: ReturnType<typeof vi.fn>
   readonly beginCreateAt: ReturnType<typeof vi.fn>
+  readonly beginCreateFromDraft: ReturnType<typeof vi.fn>
 } {
   return {
     refreshMission: vi.fn().mockResolvedValue(undefined),

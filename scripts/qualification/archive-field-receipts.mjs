@@ -2,6 +2,7 @@ import path from 'node:path'
 import { readFile, realpath } from 'node:fs/promises'
 import { hashCandidateFile } from './candidate-artifacts.mjs'
 import { compareArchiveDatabaseSnapshots } from './archive-field-oracle.mjs'
+import { assertArchiveFieldManifest } from './archive-field-source.mjs'
 import { canonicalJson } from './control-plane.mjs'
 
 /** Enforce fixed large-ciphertext admission independently of producer assertions. */
@@ -35,9 +36,7 @@ export async function validateArchiveFieldReceipt(report, expected) {
   const manifestFile = await retainedIdentity(root, fixture.manifestPath, fixture.manifestSha256)
   if (manifestFile.bytes > 8 * 1024 * 1024) throw new Error('Large archive fixture manifest exceeds its bound.')
   const manifest = JSON.parse(await readFile(manifestFile.path, 'utf8'))
-  if (manifest.generatorVersion !== 2 || manifest.syntheticDataOnly !== true || manifest.preset !== 'field'
-      || ![13, 14].includes(manifest.schemaVersion) || manifest.workload?.deviceCount !== 32
-      || manifest.database?.sha256 !== fixture.sourceSha256 || manifest.database?.bytes !== fixture.sourceBytes) throw new Error('Large archive manifest does not bind the fixed field fixture.')
+  assertArchiveFieldManifest(manifest, { sha256: fixture.sourceSha256, bytes: fixture.sourceBytes })
   await retainedIdentity(root, report.archive.archivePath, report.archive.ciphertextSha256, report.archive.ciphertextBytes)
   const before = await retainedIdentity(root, report.preArchive?.databasePath, report.preArchive?.sha256, report.preArchive?.bytes)
   const after = await retainedIdentity(root, report.reviewRestore.restoredDatabasePath, report.reviewRestore.restoredSha256, report.reviewRestore.restoredBytes)

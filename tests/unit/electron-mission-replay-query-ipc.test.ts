@@ -203,12 +203,14 @@ describe('Mission Replay query IPC ownership [DON-278]', () => {
       lon: -9.7,
       irish_grid_e: 480000,
       irish_grid_n: 580000,
+      entered_irish_grid_ref: 'V 83219 81074',
       display_order: 0,
       rendererControlledBlob: 'x'.repeat(64 * 1024 * 1024),
     })
     const markerPayload = invoke.mock.calls.at(-1)?.[1] as Record<string, unknown>
     expect(markerPayload).toMatchObject({
       mission_id: 'mission-1', type: 'clue', name: 'Bounded clue', description: 'Visible evidence',
+      entered_irish_grid_ref: 'V 83219 81074',
     })
     expect(markerPayload).not.toHaveProperty('rendererControlledBlob')
 
@@ -250,6 +252,10 @@ describe('Mission Replay query IPC ownership [DON-278]', () => {
       irish_grid_n: 580000,
       display_order: 0,
     })).rejects.toThrow(/marker description.*invalid/i)
+    await expect(missionStore.upsertMarker({
+      ...markerPayload,
+      entered_irish_grid_ref: 'V 83219 081074',
+    })).rejects.toThrow(/marker entered irish grid ref.*invalid/i)
 
     await expect(missionStore.upsertDrawing({
       mission_id: 'mission-1',

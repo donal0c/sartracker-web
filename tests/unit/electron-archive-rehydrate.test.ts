@@ -382,7 +382,7 @@ describe('archived mission correction rehydration', () => {
     }
   }, 60_000)
 
-  it('restores the emptied mission namespace from the authenticated snapshot without replacing retained history', async () => {
+  it.each([14, 15])('restores the emptied mission namespace from schema %s without replacing retained history', async (archiveStoreSchema) => {
     const userDataPath = mkdtempSync(path.join(tmpdir(), 'sartracker-rehydrate-'))
     temporaryDirectories.add(userDataPath)
     const archiveCorrectionFaultInjection = { afterRehydrateBeforeUnlock: true }
@@ -397,6 +397,11 @@ describe('archived mission correction rehydration', () => {
     }
     try {
       const mission = await store.createMission({ name: 'Archived correction restore' })
+      const marker = await store.upsertMarker({
+        mission_id: mission.id, type: 'ipp_lkp', name: 'Typed correction IPP', display_order: 0,
+        lat: 51.96999169701042, lon: -9.700003219059507, irish_grid_e: 483194, irish_grid_n: 581135,
+        entered_irish_grid_ref: archiveStoreSchema === 15 ? 'V 83219 81074' : null,
+      })
       await store.upsertDevice({
         mission_id: mission.id,
         device_id: 'rehydrate-device',
@@ -418,6 +423,15 @@ describe('archived mission correction rehydration', () => {
       const snapshotPath = path.join(userDataPath, 'correction-snapshot.sqlite')
       await store.syncBackup('correction-fixture')
       copyFileSync(path.join(userDataPath, 'mission-store.backup.sqlite'), snapshotPath)
+      if (archiveStoreSchema === 14) {
+        const oldSnapshot = new Database(snapshotPath)
+        try {
+          oldSnapshot.prepare('ALTER TABLE markers DROP COLUMN entered_irish_grid_ref').run()
+          oldSnapshot.prepare("UPDATE metadata SET value = '14' WHERE key = 'schema_version'").run()
+        } finally {
+          oldSnapshot.close()
+        }
+      }
       await store.startMissionCleanup({
         missionId: mission.id,
         archiveId,
@@ -430,7 +444,8 @@ describe('archived mission correction rehydration', () => {
       })
       expect(await store.getMission(mission.id)).toMatchObject({ storage_state: 'archived' })
       const authenticatedProof = snapshotProof(snapshotPath)
-      const substituted = readFileSync(snapshotPath)
+      const originalSnapshotBytes = readFileSync(snapshotPath)
+      const substituted = Buffer.from(originalSnapshotBytes)
       substituted[substituted.length - 1] ^= 0x01
       writeFileSync(snapshotPath, substituted)
       await expect(store.unlockFinalizedMission({
@@ -442,7 +457,7 @@ describe('archived mission correction rehydration', () => {
         admin_name: 'Duty Admin',
         reason: 'Reject a substituted correction snapshot.',
       })).rejects.toMatchObject({ code: 'ARCHIVE_REHYDRATE_SNAPSHOT_INVALID' })
-      copyFileSync(path.join(userDataPath, 'mission-store.backup.sqlite'), snapshotPath)
+      writeFileSync(snapshotPath, originalSnapshotBytes)
       await expect(store.unlockFinalizedMission({
         mission_id: mission.id,
         archive_id: archiveId,
@@ -471,6 +486,8 @@ describe('archived mission correction rehydration', () => {
       })).resolves.toMatchObject({ status: 'finished', storage_state: 'live' })
       const liveDb = new Database(path.join(userDataPath, 'mission-store.sqlite'))
       try {
+        expect(liveDb.prepare('SELECT entered_irish_grid_ref FROM markers WHERE id = ?').get(marker.id))
+          .toEqual({ entered_irish_grid_ref: archiveStoreSchema === 15 ? 'V 83219 81074' : null })
         expect(liveDb.prepare('SELECT COUNT(*) AS count FROM devices WHERE mission_id = ?').get(mission.id))
           .toEqual({ count: 1 })
         expect(liveDb.prepare('SELECT COUNT(*) AS count FROM positions WHERE mission_id = ?').get(mission.id))

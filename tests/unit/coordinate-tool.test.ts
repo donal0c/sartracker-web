@@ -46,6 +46,7 @@ describe('coordinate converter', () => {
     expect(result.tm65Easting).toBe(80_500)
     expect(result.tm65Northing).toBe(84_500)
     expect(result.irishGridRef).toBe('V 80500 84500')
+    expect(result.enteredIrishGridRef).toBe('V 80 84')
   })
 
   it('converts DD input into Irish Grid and DMS outputs', () => {
@@ -57,6 +58,7 @@ describe('coordinate converter', () => {
     })
 
     expect(result.irishGridRef).toBe('Q 99842 04015')
+    expect(result.enteredIrishGridRef).toBeNull()
     expect(result.dmsDisplay).toBe('52°10\'45.613"N, 9°27\'53.798"W')
   })
 

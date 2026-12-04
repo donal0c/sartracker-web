@@ -351,6 +351,7 @@ export type Marker = {
   readonly lon: number
   readonly irish_grid_e: number
   readonly irish_grid_n: number
+  readonly entered_irish_grid_ref?: string | null
   readonly created_at: string
   readonly updated_at: string
   readonly display_order: number
@@ -1036,6 +1037,7 @@ export type UpsertMarkerInput = {
   readonly lon: number
   readonly irish_grid_e: number
   readonly irish_grid_n: number
+  readonly entered_irish_grid_ref?: string | null
   readonly display_order: number
   readonly subject_category?: string | null
   readonly clue_type?: string | null

@@ -7,6 +7,8 @@ import { hashCandidateFile } from './candidate-artifacts.mjs'
 import { copyStandaloneSqliteFixture } from './sqlite-fixture.mjs'
 import { inspectLegacyMarkerCustody,inspectLegacyMarkerSource,inspectLegacyPositionSource } from './legacy-recovery-oracle.mjs'
 
+const { CURRENT_SCHEMA_VERSION } = createRequire(import.meta.url)('../../electron/mission-store.cjs')
+
 /** Re-read retained source, migrated and restarted databases for the fixed default-profile recovery lane. */
 export async function validateLegacyDefaultReceipt(report,expected) {
   if (report?.schemaVersion !== 1 || report.contractId !== 'C19' || report.developmentTestHarness !== false
@@ -40,7 +42,7 @@ export async function validateLegacyDefaultReceipt(report,expected) {
       const copied = await copyStandaloneSqliteFixture(actual,path.join(temporary,key+'.sqlite'))
       const db = new Database(copied.path,{readonly:true,fileMustExist:true})
       try {
-        if (db.prepare("SELECT value FROM metadata WHERE key='schema_version'").get()?.value !== (key === 'fixture' ? '11' : '14')) throw new Error('Legacy recovery schema boundary differs.')
+        if (db.prepare("SELECT value FROM metadata WHERE key='schema_version'").get()?.value !== (key === 'fixture' ? '11' : String(CURRENT_SCHEMA_VERSION))) throw new Error('Legacy recovery schema boundary differs.')
         observations.push(key === 'fixture' ? inspectLegacyMarkerSource(db,report.source?.missionId) : inspectLegacyMarkerCustody(db,report.source?.missionId))
         positionObservations.push(inspectLegacyPositionSource(db,report.source?.missionId))
       } finally { db.close() }
