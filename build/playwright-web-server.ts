@@ -7,7 +7,7 @@ export function playwrightWebServer(defaultPort: number) {
 
   const port = override === undefined ? defaultPort : Number(override)
   const baseURL = `http://127.0.0.1:${port}`
-  const command = `npm run dev -- --port ${port} --strictPort`
+  const command = `npm run dev -- --host 127.0.0.1 --port ${port} --strictPort`
   const timeout = 120_000
 
   return {
@@ -16,6 +16,8 @@ export function playwrightWebServer(defaultPort: number) {
       command,
       timeout,
       reuseExistingServer: false,
+      // Playwright strips ANSI per chunk. An escape split across reads can hide the listen line.
+      env: { NO_COLOR: '1', FORCE_COLOR: '0' },
       // Vite prints this only after listen succeeds. URL polling can pick up
       // another server that binds the port while our child is starting.
       wait: { stdout: new RegExp(String.raw`^[ \t]*➜[ \t]+Local:[ \t]+http://127\.0\.0\.1:${port}/[ \t]*\r?$`, 'mu') },

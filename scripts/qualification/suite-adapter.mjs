@@ -3,13 +3,14 @@ import { createHash } from 'node:crypto'
 import { lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 
 import { contractSuiteVariants, selectContractSuite } from './contract-suite-catalog.mjs'
 import { validateTestSuiteReceipt } from './test-suite-receipts.mjs'
 import { runOwnedProcess } from './owned-process.mjs'
 import { assertOwnedProcessCleanup } from './owned-process-custody.mjs'
+import { qualificationBrowserConfigSource } from './browser-suite-config.mjs'
 
 const execFile = promisify(execFileCallback)
 const REPOSITORY_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
@@ -72,9 +73,7 @@ export async function executeSuiteVariant({ binding, expected, attemptDirectory,
   await assertNewOutput([reportPath, stdoutPath, stderrPath])
 
   if (immutableExpected.runner === 'playwright') {
-    const configSource = `import base, { ownedWebServer } from ${JSON.stringify(pathToFileURL(path.join(REPOSITORY_ROOT, 'playwright.config.ts')).href)};\n`
-      + `import { qualificationBrowserConfig } from ${JSON.stringify(pathToFileURL(path.join(REPOSITORY_ROOT, 'scripts/qualification/browser-suite-config.mjs')).href)};\n`
-      + `export default qualificationBrowserConfig({ ...base, webServer: ownedWebServer }, ${JSON.stringify(REPOSITORY_ROOT)}, ${JSON.stringify(path.join(workRoot, 'browser-output'))});\n`
+    const configSource = qualificationBrowserConfigSource(REPOSITORY_ROOT, path.join(workRoot, 'browser-output'))
     await writeFile(path.join(workRoot, 'qualification.config.mjs'), configSource, { flag: 'wx', mode: 0o600 })
   }
   const command = runnerCommand(immutableExpected, REPOSITORY_ROOT, reportPath, workRoot)

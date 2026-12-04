@@ -1,4 +1,13 @@
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
+
+/** Source of the generated Playwright config used by the qualification runner. */
+export function qualificationBrowserConfigSource(repositoryRoot, outputDirectory) {
+  const baseConfig = pathToFileURL(path.join(repositoryRoot, 'playwright.config.ts')).href
+  return `import base, { ownedWebServer } from ${JSON.stringify(baseConfig)};\n`
+    + `import { qualificationBrowserConfig } from ${JSON.stringify(import.meta.url)};\n`
+    + `export default qualificationBrowserConfig({ ...base, webServer: ownedWebServer }, ${JSON.stringify(repositoryRoot)}, ${JSON.stringify(outputDirectory)});\n`
+}
 
 /** Build an owned single-project browser run with every final frame retained and no retries/server reuse. */
 export function qualificationBrowserConfig(base, repositoryRoot, outputDirectory) {
