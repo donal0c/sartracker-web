@@ -279,6 +279,7 @@ export default [
     id: 'markers-gpx',
     manualSteps: [
       'Import through the native file picker and verify all 30 GPX points and the marker attachment are shown.',
+      'After relaunch, open the Rucksack with photo marker and select Open attachment. Check that the default viewer shows the synthetic photo. Close the viewer, move aside only the disposable profile’s saved copy, and retry. The marker must say that the saved file is missing. Put the file back and verify it opens again [DON-394].',
       'Check the GPX track is drawn straight after Import Files and after a watched-folder scan, without a relaunch (the smoke imports through the store bridge, so it checks the draw only after a relaunch) [DON-319].',
       'Add a watch with Tools → GPX Tracks → Watch Folder (native picker), restart, and check the folder is still listed with the "Resumed watching" line (the smoke saves the watch through the bridge) [DON-337].',
     ],

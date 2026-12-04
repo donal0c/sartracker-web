@@ -34,6 +34,7 @@ export type MarkerRuntimeController = {
   readonly dismissError: () => void
   readonly changeDraftType: (type: MarkerDraft['type']) => void
   readonly attachEvidence: (file: File) => Promise<void>
+  readonly openSavedAttachment?: () => Promise<void>
   readonly clearAttachment: () => void
   readonly closeDialog: () => void
   readonly saveDraft: () => Promise<Marker | null>
@@ -56,6 +57,7 @@ export async function startMarkerRuntime(
   let dialog: MarkerDialogState | null = null
   let dialogSessionId = 0
   let refreshToken = 0
+  const openSavedAttachment = dependencies.attachmentStore.openSaved
 
   publishRuntime()
 
@@ -239,6 +241,15 @@ export async function startMarkerRuntime(
         publishRuntime()
       }
     },
+    ...(openSavedAttachment === undefined ? {} : {
+      openSavedAttachment: async () => {
+        if (activeMissionId === null || dialog?.mode !== 'edit' || dialog.draft.id === null
+          || dialog.draft.attachmentPath === null || dialog.draft.attachmentPath !== dialog.baselineDraft.attachmentPath) {
+          throw new Error('Save the attachment on this marker before opening it.')
+        }
+        await openSavedAttachment(activeMissionId, dialog.draft.id)
+      },
+    }),
     clearAttachment: () => {
       if (dialog === null || saving) {
         return

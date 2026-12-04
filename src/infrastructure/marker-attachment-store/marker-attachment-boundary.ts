@@ -11,4 +11,5 @@ export type IngestedMarkerAttachment = {
 
 export type MarkerAttachmentBoundary = {
   readonly ingest: (missionId: string, file: File) => Promise<IngestedMarkerAttachment>
+  readonly openSaved?: (missionId: string, markerId: string) => Promise<void>
 }

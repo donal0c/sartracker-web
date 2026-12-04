@@ -10,6 +10,18 @@ const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
  */
 export const electronMarkerAttachmentAdapter: MarkerAttachmentBoundary = {
   ingest: ingestElectronMarkerAttachment,
+  openSaved: openSavedElectronMarkerAttachment,
+}
+
+/** Asks the main process to resolve and open a saved marker by identity. */
+async function openSavedElectronMarkerAttachment(missionId: string, markerId: string): Promise<void> {
+  const open = window.sartrackerElectron?.openSavedMarkerAttachment
+  if (open === undefined) throw new Error('Opening saved marker attachments is unavailable in this app.')
+  try {
+    await open({ missionId, markerId })
+  } catch (error) {
+    throw unwrapIpcError(error)
+  }
 }
 
 async function ingestElectronMarkerAttachment(

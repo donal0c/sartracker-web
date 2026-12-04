@@ -56,6 +56,10 @@ const {
   createArchiveReviewDesktopOpener,
 } = require('./archive-review-desktop-opener.cjs')
 const {
+  createMarkerAttachmentViewer,
+  registerMarkerAttachmentOpenHandler,
+} = require('./marker-attachment-viewer.cjs')
+const {
   createArchiveReviewSessionManager,
 } = require('./archive-review-sessions.cjs')
 const {
@@ -2003,6 +2007,26 @@ async function startElectronApp(startupWatchdog) {
     shell,
     getBrowserWindow: () => BrowserWindow.getFocusedWindow(),
   })
+  const logMarkerAttachmentFailure = (event) => {
+    void runtimeLog.append({
+      level: 'warn',
+      event,
+    }).catch(() => undefined)
+  }
+  const reportMarkerAttachmentCleanupFailure = () => logMarkerAttachmentFailure('marker_attachment_view_cleanup_failed')
+  const markerAttachmentViewer = createMarkerAttachmentViewer({
+    userDataPath,
+    missionStore,
+    shell,
+    onCleanupFailure: reportMarkerAttachmentCleanupFailure,
+  })
+  void markerAttachmentViewer.prepare().catch(reportMarkerAttachmentCleanupFailure)
+  registerMarkerAttachmentOpenHandler({
+    ipcMain,
+    validateIpcSender,
+    viewer: markerAttachmentViewer,
+    onOpenFailure: () => logMarkerAttachmentFailure('marker_attachment_open_failed'),
+  })
   const openArchiveReviewStage = createArchiveReviewDesktopOpener({
     platform: process.platform,
     shell,
@@ -2102,6 +2126,7 @@ async function startElectronApp(startupWatchdog) {
       missionStore,
       archiveReviewSessionManager,
       startupEvidenceService,
+      markerAttachmentViewer,
     )
   })
 }
@@ -2174,12 +2199,15 @@ async function markCleanExitAndQuit(
   missionStore,
   archiveReviewSessionManager,
   startupEvidenceService,
+  markerAttachmentViewer,
 ) {
   if (cleanExitInProgress) {
     return
   }
   cleanExitInProgress = true
   try {
+    // Cancel viewing now. Disposable file cleanup can wait for the mission flush.
+    markerAttachmentViewer.cancelOpens()
     for (const window of BrowserWindow.getAllWindows()) {
       await rendererTeardownCoordinator.prepare(window, 'app_quit')
     }
@@ -2204,6 +2232,7 @@ async function markCleanExitAndQuit(
       reportQuitEvidenceWriterStopFailure(runtimeLog)
       return
     }
+    await markerAttachmentViewer.close()
     app.exit(0)
   } catch (error) {
     // A refused shutdown has closed services; never reopen the session for use.

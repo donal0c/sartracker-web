@@ -768,6 +768,7 @@ describe('app runtime startup', () => {
       markerStore: store,
       attachmentStore: {
         ingest: expect.any(Function),
+        openSaved: expect.any(Function),
       },
       applyRuntime: expect.any(Function),
       recordDiagnosticEvent: expect.any(Function),
