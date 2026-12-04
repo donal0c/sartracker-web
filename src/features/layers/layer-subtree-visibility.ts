@@ -23,26 +23,25 @@ import { type LayerCatalogController, LayerCatalogMissionChangedError } from './
 export async function setLayerSubtreeVisibility(input: {
   readonly root: LayerCatalogRootNode
   readonly controller: LayerCatalogController | null
-  readonly nodeId: string
+  readonly nodeId: string | readonly string[]
   readonly visible: boolean
   readonly revealAncestors?: boolean
   /** Throws when this change no longer belongs to the open mission; run before and after the save. */
   readonly assertCurrent?: () => void
 }): Promise<void> {
-  const node = findCatalogNode(input.root, input.nodeId)
-  if (node === null) return
-
-  if (isCoverageNodeId(input.nodeId)) {
+  if (typeof input.nodeId === 'string' && isCoverageNodeId(input.nodeId)) {
+    const nodeIds = collectSubtreeNodeIds(input.root, input.nodeId)
+    if (nodeIds.length === 0) return
     applyCoverageVisibilityForNodeIds(
       input.root,
-      collectSubtreeNodeIds(input.root, node.id),
+      nodeIds,
       input.visible,
       useCoverageFilterStore.getState(),
     )
     return
   }
   if (input.controller === null) return
-  const changes = planLayerVisibilityChange(input.root, node.id, input.visible, {
+  const changes = planLayerVisibilityChange(input.root, input.nodeId, input.visible, {
     revealAncestors: input.revealAncestors === true,
   })
   // Nothing to change (a tool opening a layer that is already shown): no save.
@@ -88,7 +87,8 @@ export function queueLayerSubtreeVisibility(input: {
   readonly readMissionId: () => string | null
   readonly readRoot: () => LayerCatalogRootNode
   readonly controller: LayerCatalogController | null
-  readonly nodeId: string
+  /** Resolve a set of persisted targets against the current catalog just before the save. */
+  readonly nodeId: string | ((root: LayerCatalogRootNode) => readonly string[])
   readonly visible: boolean
   readonly revealAncestors?: boolean
 }): Promise<void> {
@@ -101,12 +101,15 @@ export function queueLayerSubtreeVisibility(input: {
   useLayerVisibilitySaveStore.setState((state) => ({ pending: state.pending + 1 }))
   const run = visibilityQueue.then(async () => {
     assertCurrent()
-    if (input.visible && input.revealAncestors === true && input.controller !== null && !isCoverageNodeId(input.nodeId)) {
+    const runtimeCoverage = typeof input.nodeId === 'string' && isCoverageNodeId(input.nodeId)
+    if (input.visible && input.revealAncestors === true && input.controller !== null && !runtimeCoverage) {
       const unread = await input.controller.whenRead()
       assertCurrent()
       if (unread !== null) throw new Error(unread)
     }
-    return setLayerSubtreeVisibility({ ...input, root: input.readRoot(), assertCurrent })
+    const root = input.readRoot()
+    const nodeId = typeof input.nodeId === 'function' ? input.nodeId(root) : input.nodeId
+    return setLayerSubtreeVisibility({ ...input, root, nodeId, assertCurrent })
   }).then(
     () => useLayerVisibilitySaveStore.setState((state) => ({ pending: state.pending - 1, error: null })),
     (error: unknown) => {

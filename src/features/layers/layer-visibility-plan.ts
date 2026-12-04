@@ -49,12 +49,11 @@ export function isHiddenByAncestor(root: LayerCatalogRootNode, nodeId: string): 
  * Works out every saved row one show or hide changes, so it can be saved as
  * one all-or-nothing write [DON-406].
  *
- * Hiding or showing sets the node and everything under it. With
+ * Hiding or showing sets each selected node and everything under it. With
  * `revealAncestors`, showing also switches on each hidden group or layer
  * above it. Everything under something being opened, other
- * than the path to the node, was hidden only because that was off, so it is
- * saved hidden in the same write: one person, area or track shown never
- * brings back others. Per-person layers are never switched on for one person
+ * than the paths to the selected nodes, is saved hidden in the same write.
+ * Per-person layers are never switched on for one person
  * (see {@link PER_PERSON_LAYER_NODE_IDS}), but people under a group being
  * opened stay hidden like everything else.
  *
@@ -71,16 +70,15 @@ export function isHiddenByAncestor(root: LayerCatalogRootNode, nodeId: string): 
  */
 export function planLayerVisibilityChange(
   root: LayerCatalogRootNode,
-  nodeId: string,
+  nodeId: string | readonly string[],
   visible: boolean,
   options: { readonly revealAncestors?: boolean } = {},
 ): readonly LayerVisibilityChange[] {
-  const node = findCatalogNode(root, nodeId)
-  if (node === null) return []
+  const targets = typeof nodeId === 'string' ? [nodeId] : nodeId
   const changes = new Map<string, boolean>()
-  const targetIds = collectSubtreeNodeIds(root, nodeId)
+  const targetIds = targets.flatMap((id) => collectSubtreeNodeIds(root, id))
   if (visible && options.revealAncestors === true) {
-    const ancestors = findAncestorNodeIds(root, nodeId)
+    const ancestors = [...new Set(targets.flatMap((id) => findAncestorNodeIds(root, id)))]
     const keep = new Set([...ancestors, ...targetIds])
     const openedIds = ancestors
       .filter((id) => !PER_PERSON_LAYER_NODE_IDS.has(id))

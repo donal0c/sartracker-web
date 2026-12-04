@@ -8,9 +8,11 @@ import { isTauriRuntimeAvailable } from '../lib/tauri-runtime'
 import { isElectronRuntimeAvailable } from '../lib/desktop-runtime'
 import { ColorPaletteInput } from './color-palette-input'
 import { describeGpxMapVisibility, type GpxMapVisibility } from '../features/gpx/gpx-map-visibility'
+import { revealGpxImportOnMap, revealNewGpxImportsOnMap } from '../features/gpx/gpx-map-reveal'
 import { useLayerCatalogStore } from '../features/layers/layer-catalog-store'
+import { useLayerVisibilitySaveStore } from '../features/layers/layer-visibility-save-store'
 import { useLayerVisibilityStore } from '../features/layers/layer-visibility-store'
-import { revealGpxImportOnMap } from '../features/layers/layer-visibility-service'
+import { useMissionStore } from '../features/mission/mission-store'
 
 const gpxImportSource = createDesktopGpxImportSource()
 
@@ -35,9 +37,11 @@ export function GpxImportPanel() {
   const loading = useGpxStore((state) => state.loading)
   const importing = useGpxStore((state) => state.importing)
   const error = useGpxStore((state) => state.error)
+  const openMissionId = useMissionStore((state) => state.currentMission?.id ?? null)
+  const catalogAvailable = useLayerCatalogStore((state) => state.controller !== null)
+  const visibilitySaving = useLayerVisibilitySaveStore((state) => state.pending > 0)
+  const visibilityError = useLayerVisibilitySaveStore((state) => state.error?.missionId === openMissionId ? state.error.message : null)
   const [statusMessage, setStatusMessage] = useState<string | null>(null)
-  // Tracks shown on the map whose "shown" choice could not be saved yet.
-  const [unsavedReveals, setUnsavedReveals] = useState<ReadonlySet<string>>(new Set())
   const [assignmentActor, setAssignmentActor] = useState('')
   const statusRequest = useRef(0)
 
@@ -130,6 +134,13 @@ export function GpxImportPanel() {
           {error}
         </p>
       ) : null}
+      {visibilityError === null ? null : (
+        <div className="sticky top-0 z-10 mt-3 bg-[var(--sar-panel-sunken)]">
+          <p className="sar-inline-alert p-2 text-[13px] text-amber-100" data-testid="gpx-visibility-error" role="alert">
+            {visibilityError}
+          </p>
+        </div>
+      )}
       {importIssues.length > 0 ? (
         <section
           aria-label="Retained GPX import issues"
@@ -210,8 +221,8 @@ export function GpxImportPanel() {
             onAction: () => void handleDeleteImport(entry.id, entry.display_name),
             mapVisibility: describeGpxMapVisibility(entry.id, gpxGroupVisibility, hiddenGpxImportIds),
             notDrawn: notDrawnIds.has(entry.id),
-            onShowOnMap: () => showOnMap(entry.id),
-            visibilityUnsaved: unsavedReveals.has(entry.id),
+            onShowOnMap: () => revealGpxImportOnMap(entry.id, entry.mission_id),
+            showOnMapDisabled: visibilitySaving || !catalogAvailable || entry.mission_id !== openMissionId,
           }))}
           testId="gpx-import-list"
           title="Imported Tracks"
@@ -249,41 +260,6 @@ export function GpxImportPanel() {
     </section>
   )
 
-  /** Shows one track on the map at once and saves the choice; a failed save is said, never hidden [DON-319]. */
-  function showOnMap(importId: string): void {
-    const catalog = useLayerCatalogStore.getState()
-    void revealGpxImportOnMap(catalog.root, catalog.controller, importId, useLayerVisibilityStore.getState())
-      .then(() => {
-        setUnsavedReveals((current) => {
-          if (!current.has(importId)) return current
-          const next = new Set(current)
-          next.delete(importId)
-          return next
-        })
-      }, (error: unknown) => {
-        setUnsavedReveals((current) => new Set(current).add(importId))
-        setStatusMessage(`Track shown on the map, but that choice could not be saved: ${toErrorMessage(error)}. It may be hidden again after a restart; use Save again on the track.`)
-      })
-  }
-
-  /**
-   * A coordinator who imports a track expects to see it (Donal, 1 Oct). Only
-   * tracks that are new to this panel are shown; an existing track the
-   * operator hid stays hidden when a rescan returns it unchanged [DON-319].
-   */
-  function showImportedTracks(result: GpxImportOperationResult, startedAt: string): GpxImportOperationResult {
-    const deliberatelyHidden = new Set(useLayerVisibilityStore.getState().hiddenGpxImportIds)
-    for (const imported of result.imports) {
-      // Created by this operation (stored after it started), judged
-      // mission-wide rather than by the listed page. A track the operator
-      // hid is never re-shown, even one imported moments ago.
-      if (imported.imported_at === undefined || imported.imported_at < startedAt) continue
-      if (deliberatelyHidden.has(imported.id)) continue
-      showOnMap(imported.id)
-    }
-    return result
-  }
-
   /** When an import operation starts; the store stamps new tracks after this. */
   function operationStart(): string {
     return new Date().toISOString()
@@ -304,9 +280,10 @@ export function GpxImportPanel() {
         return
       }
       const startedAt = operationStart()
-      const result = showImportedTracks(isElectronRuntimeAvailable()
+      const result = isElectronRuntimeAvailable()
         ? await controller.importPaths(paths)
-        : await importFilesForMission(paths, missionAtRequest), startedAt)
+        : await importFilesForMission(paths, missionAtRequest)
+      revealNewGpxImportsOnMap(result, startedAt, missionAtRequest)
       setStatusForRequest(request, describeImportResult(result, 'GPX import'))
     } catch (error) {
       setStatusForRequest(request, `GPX import failed: ${toErrorMessage(error)}`)
@@ -337,7 +314,7 @@ export function GpxImportPanel() {
           ? { outcome: 'stale', imports: [] }
           : await controller.importFiles(files)
       }
-      showImportedTracks(result, startedAt)
+      revealNewGpxImportsOnMap(result, startedAt, missionAtRequest)
       setStatusForRequest(request, describeImportResult(result, `GPX folder ${directoryPath}`))
     } catch (error) {
       setStatusForRequest(request, `GPX folder import failed: ${toErrorMessage(error)}`)
@@ -359,7 +336,8 @@ export function GpxImportPanel() {
         return
       }
       const startedAt = operationStart()
-      const result = showImportedTracks(await controller.addWatchedDirectory(directoryPath), startedAt)
+      const result = await controller.addWatchedDirectory(directoryPath)
+      revealNewGpxImportsOnMap(result, startedAt, missionAtRequest)
       setStatusForRequest(request, describeImportResult(result, `Watching ${directoryPath}`))
     } catch (error) {
       setStatusForRequest(request, `Watch folder failed: ${toErrorMessage(error)}`)
@@ -372,9 +350,11 @@ export function GpxImportPanel() {
     }
 
     const request = ++statusRequest.current
+    const missionAtRequest = useGpxStore.getState().activeMissionId
     try {
       const startedAt = operationStart()
-      const result = showImportedTracks(await controller.rescanWatchedDirectories(), startedAt)
+      const result = await controller.rescanWatchedDirectories()
+      revealNewGpxImportsOnMap(result, startedAt, missionAtRequest)
       setStatusForRequest(request, describeImportResult(result, 'Rescan'))
     } catch (error) {
       setStatusForRequest(request, `Rescan failed: ${toErrorMessage(error)}`)
@@ -506,7 +486,7 @@ function PanelList(props: {
     /** The map could not draw this track; the map notice says why [DON-350]. */
     readonly notDrawn?: boolean
     readonly onShowOnMap?: () => void
-    readonly visibilityUnsaved?: boolean
+    readonly showOnMapDisabled?: boolean
   }[]
 }) {
   return (
@@ -541,18 +521,6 @@ function PanelList(props: {
                 <div className="flex items-center justify-between gap-3 text-[11px]" data-testid={`gpx-map-visibility-${item.id}`}>
                   {item.notDrawn === true ? (
                     <span className="font-semibold text-amber-200">Not drawn on map (see the notice on the map)</span>
-                  ) : item.mapVisibility === 'on_map' && item.visibilityUnsaved === true ? (
-                    <>
-                      <span className="font-semibold text-amber-200">On map, but not saved (may be hidden after a restart)</span>
-                      <button
-                        className="rounded-lg border border-amber-300/60 bg-stone-800 px-2 py-1 font-semibold text-amber-100"
-                        data-testid={`gpx-save-visibility-${item.id}`}
-                        onClick={item.onShowOnMap}
-                        type="button"
-                      >
-                        Save again
-                      </button>
-                    </>
                   ) : item.mapVisibility === 'on_map' ? (
                     <span className="text-stone-300">On map</span>
                   ) : (
@@ -561,8 +529,9 @@ function PanelList(props: {
                         Hidden on map ({item.mapVisibility === 'group_hidden' ? 'GPX Tracks is off in Layers' : 'this track is off in Layers'})
                       </span>
                       <button
-                        className="rounded-lg border border-amber-300/60 bg-stone-800 px-2 py-1 font-semibold text-amber-100"
+                        className="rounded-lg border border-amber-300/60 bg-stone-800 px-2 py-1 font-semibold text-amber-100 disabled:opacity-50"
                         data-testid={`gpx-show-on-map-${item.id}`}
+                        disabled={item.showOnMapDisabled}
                         onClick={item.onShowOnMap}
                         type="button"
                       >

@@ -6,8 +6,6 @@ import type {
 import {
   GPX_TRACKS_GROUP_NODE_ID,
   getDrawingLayerNodeId,
-  getGpxImportFeatureNodeId,
-  getGpxImportLayerNodeId,
   getHelicopterLayerNodeId,
   getMarkerLayerNodeId,
   HELICOPTERS_GROUP_NODE_ID,
@@ -21,7 +19,6 @@ import {
 } from './layer-catalog-ids'
 import { findCatalogNode, getDescendantNodeIds } from './layer-catalog-tree'
 import type { LayerCatalogRootNode } from './layer-catalog-types'
-import type { LayerCatalogController } from './start-layer-catalog-runtime'
 import type { LayerGroupVisibility } from './layer-visibility-store'
 
 const MARKER_TYPE_BY_LAYER_ID: Readonly<Record<string, MarkerType>> = {
@@ -77,27 +74,6 @@ export type LayerVisibilityStoreAdapter = {
   readonly hideAllDevices: (deviceIds: readonly string[]) => void
   readonly showAllBreadcrumbDevices: () => void
   readonly hideAllBreadcrumbDevices: (deviceIds: readonly string[]) => void
-}
-
-/**
- * Shows one imported GPX track on the map at once (group, layer and feature),
- * then saves that choice like the Map Tools reveal (DON-118). The group node
- * always exists. Track nodes are saved only when Layers lists them: a track
- * that is not listed (just imported, or on another page) has no saved hide,
- * so it is visible by default. The promise rejects if saving fails, so the
- * caller can say so instead of silently claiming success [DON-319].
- */
-export async function revealGpxImportOnMap(
-  root: LayerCatalogRootNode,
-  controller: LayerCatalogController | null,
-  importId: string,
-  store: LayerVisibilityStoreAdapter,
-): Promise<void> {
-  const trackNodeIds = [getGpxImportLayerNodeId(importId), getGpxImportFeatureNodeId(importId)]
-  applyVisibilityForNodeIds(root, [GPX_TRACKS_GROUP_NODE_ID, ...trackNodeIds], true, store)
-  if (controller === null) return
-  const listed = trackNodeIds.filter((nodeId) => findCatalogNode(root, nodeId) !== null)
-  await controller.setNodeVisibilities([GPX_TRACKS_GROUP_NODE_ID, ...listed], true)
 }
 
 /**

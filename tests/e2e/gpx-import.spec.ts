@@ -120,7 +120,7 @@ test.describe('M22 GPX import parity', () => {
     await expect(page.getByTestId('mission-review-workspace')).toContainText('/tracks/alpha.gpx')
   })
 
-  test('says a track is hidden on the map and shows it again from the GPX panel [DON-319]', async ({ page }) => {
+  test('GPX Show on map waits for the save, says when it fails, and only shows the chosen track on retry [DON-411]', async ({ page }) => {
     await page.evaluate(async () => {
       await window.__SARTRACKER_BROWSER_HARNESS__!.importGpxFiles([{
         sourcePath: '/tracks/tomies.gpx', fileName: 'tomies.gpx',
@@ -135,28 +135,74 @@ test.describe('M22 GPX import parity', () => {
     await page.evaluate(() => (window as Window & { __SARTRACKER_MAP__?: {
       jumpTo: (options: { center: [number, number]; zoom: number }) => void
     } }).__SARTRACKER_MAP__?.jumpTo({ center: [-9.705, 52.005], zoom: 13 }))
-    const drawnSegments = () => page.evaluate(() => {
+    const drawnTrackIds = () => page.evaluate(() => {
       const map = (window as Window & { __SARTRACKER_MAP__?: {
         getLayer: (id: string) => unknown
-        queryRenderedFeatures: (options: { layers: string[] }) => unknown[]
+        queryRenderedFeatures: (options: { layers: string[] }) => { properties: { gpxImportId: string } }[]
       } }).__SARTRACKER_MAP__
-      if (map?.getLayer('mission-gpx-imports-line') === undefined) return 0
-      return map.queryRenderedFeatures({ layers: ['mission-gpx-imports-line'] }).length
+      if (map?.getLayer('mission-gpx-imports-line') === undefined) return []
+      return [...new Set(map.queryRenderedFeatures({ layers: ['mission-gpx-imports-line'] }).map((part) => part.properties.gpxImportId))]
     })
-    await expect.poll(drawnSegments, { timeout: 10_000 }).toBeGreaterThan(0)
+    await expect.poll(drawnTrackIds, { timeout: 10_000 }).toEqual([importId])
 
     // The operator (or an older saved layer state) turns GPX Tracks off in Layers.
     await openWorkspacePanel(page, 'layers')
     await page.getByTestId('layer-visibility-group-gpx-tracks').click()
-    await expect.poll(drawnSegments, { timeout: 10_000 }).toBe(0)
+    await expect.poll(drawnTrackIds, { timeout: 10_000 }).toEqual([])
+
+    // This later track is hidden by the group alone.
+    const siblingId = await page.evaluate(async () => {
+      const harness = window.__SARTRACKER_BROWSER_HARNESS__!
+      await harness.importGpxFiles([{
+        sourcePath: '/tracks/circuit.gpx', fileName: 'circuit.gpx',
+        contents: '<gpx><trk><trkseg><trkpt lat="52.001" lon="-9.701"/><trkpt lat="52.011" lon="-9.711"/></trkseg></trk></gpx>',
+      }])
+      return harness.readState().gpxImports.find((entry) => entry.display_name === 'circuit')?.id
+    })
+    expect(siblingId).toBeDefined()
 
     await openWorkspacePanel(page, 'tools')
-    await expect(page.getByTestId('gpx-import-panel')).toContainText('1 listed · 0 on map, 1 hidden in Layers')
+    await expect(page.getByTestId('gpx-import-panel')).toContainText('2 listed · 0 on map, 2 hidden in Layers')
     await expect(page.getByTestId(`gpx-map-visibility-${importId}`)).toContainText('Hidden on map')
 
-    await page.getByTestId(`gpx-show-on-map-${importId}`).click()
-    await expect.poll(drawnSegments, { timeout: 10_000 }).toBeGreaterThan(0)
-    await expect(page.getByTestId('gpx-import-panel')).toContainText('1 listed · 1 on map')
+    await page.evaluate(async () => {
+      const { useLayerCatalogStore } = await import('/src/features/layers/layer-catalog-store.ts')
+      const controller = useLayerCatalogStore.getState().controller
+      if (controller === null) throw new Error('Layer catalog is not running.')
+      useLayerCatalogStore.setState({ controller: {
+        ...controller,
+        setVisibilities: () => new Promise((_resolve, reject) => {
+          document.body.dataset.testGpxSaveHeld = 'true'
+          window.addEventListener('refuse-gpx-save', () => {
+            useLayerCatalogStore.setState({ controller })
+            reject(new Error('disk unavailable'))
+          }, { once: true })
+        }),
+      } })
+    })
+
+    const show = page.getByTestId(`gpx-show-on-map-${importId}`)
+    await show.click()
+    await expect(show).toBeDisabled()
+    await expect(page.locator('body')).toHaveAttribute('data-test-gpx-save-held', 'true')
+    await expect.poll(drawnTrackIds).toEqual([])
+    await page.evaluate(() => window.dispatchEvent(new Event('refuse-gpx-save')))
+    const warning = page.getByTestId('gpx-visibility-error')
+    await expect(warning).toContainText('could not be saved (disk unavailable)')
+    await expect(warning).toBeInViewport({ ratio: 1 })
+    const message = await warning.textContent()
+    await expect.poll(drawnTrackIds).toEqual([])
+    await test.info().attach('GPX visibility save refused', { body: await page.screenshot(), contentType: 'image/png' })
+
+    await openWorkspacePanel(page, 'layers')
+    await expect(page.getByTestId('layer-visibility-error')).toHaveText(message ?? '')
+    await expect(page.getByTestId('layer-visibility-group-gpx-tracks')).not.toBeChecked()
+    await openWorkspacePanel(page, 'tools')
+    await expect(warning).toBeVisible()
+    await show.click()
+    await expect.poll(drawnTrackIds, { timeout: 10_000 }).toEqual([importId])
+    await expect(page.getByTestId(`gpx-map-visibility-${siblingId}`)).toContainText('Hidden on map')
+    await expect(warning).toBeHidden()
   })
 
   test('keeps exact GPX geometry and settles import when the outing ends [AUD-01 AUD-05 AUD-10]', async ({ page }) => {
