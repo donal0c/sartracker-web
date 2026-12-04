@@ -56,6 +56,10 @@ const {
   createArchiveReviewDesktopOpener,
 } = require('./archive-review-desktop-opener.cjs')
 const {
+  createMarkerAttachmentViewer,
+  registerMarkerAttachmentOpenHandler,
+} = require('./marker-attachment-viewer.cjs')
+const {
   createArchiveReviewSessionManager,
 } = require('./archive-review-sessions.cjs')
 const {
@@ -2003,6 +2007,26 @@ async function startElectronApp(startupWatchdog) {
     shell,
     getBrowserWindow: () => BrowserWindow.getFocusedWindow(),
   })
+  const logMarkerAttachmentFailure = (event) => {
+    void runtimeLog.append({
+      level: 'warn',
+      event,
+    }).catch(() => undefined)
+  }
+  const reportMarkerAttachmentCleanupFailure = () => logMarkerAttachmentFailure('marker_attachment_view_cleanup_failed')
+  const markerAttachmentViewer = createMarkerAttachmentViewer({
+    userDataPath,
+    missionStore,
+    shell,
+    onCleanupFailure: reportMarkerAttachmentCleanupFailure,
+  })
+  await markerAttachmentViewer.prepare().catch(reportMarkerAttachmentCleanupFailure)
+  registerMarkerAttachmentOpenHandler({
+    ipcMain,
+    validateIpcSender,
+    viewer: markerAttachmentViewer,
+    onOpenFailure: () => logMarkerAttachmentFailure('marker_attachment_open_failed'),
+  })
   const openArchiveReviewStage = createArchiveReviewDesktopOpener({
     platform: process.platform,
     shell,
@@ -2102,6 +2126,7 @@ async function startElectronApp(startupWatchdog) {
       missionStore,
       archiveReviewSessionManager,
       startupEvidenceService,
+      () => markerAttachmentViewer.close().catch(reportMarkerAttachmentCleanupFailure),
     )
   })
 }
@@ -2174,6 +2199,7 @@ async function markCleanExitAndQuit(
   missionStore,
   archiveReviewSessionManager,
   startupEvidenceService,
+  closeMarkerAttachmentViewer,
 ) {
   if (cleanExitInProgress) {
     return
@@ -2184,6 +2210,7 @@ async function markCleanExitAndQuit(
       await rendererTeardownCoordinator.prepare(window, 'app_quit')
     }
     await rendererTeardownCoordinator.ensureUnexpectedRendererLossFenced()
+    await closeMarkerAttachmentViewer()
     await prepareMissionStoreForExit(missionStore, runtimeLog)
     // Join correction/restore workers before the review manager sweeps their
     // session and staging inputs; otherwise shutdown can delete a live worker's

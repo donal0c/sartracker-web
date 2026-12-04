@@ -52,6 +52,9 @@ function MarkerDialogBody({ dialog, controller }: {
   const [treatmentAppendError, setTreatmentAppendError] = useState<string | null>(null)
   const [deleteConfirmForId, setDeleteConfirmForId] = useState<string | null>(null)
   const [discardConfirmationVisible, setDiscardConfirmationVisible] = useState(false)
+  const [attachmentFeedback, setAttachmentFeedback] = useState<
+    { kind: 'opening' | 'sent' } | { kind: 'error'; message: string } | null
+  >(null)
   const keepEditingRef = useRef<HTMLButtonElement>(null)
   const closeButtonRef = useRef<HTMLButtonElement>(null)
   const currentDraftId = dialog.draft.id
@@ -78,6 +81,25 @@ function MarkerDialogBody({ dialog, controller }: {
     closeButtonRef.current?.focus()
   }
   const draft = dialog.draft
+  const openSavedAttachment = controller.openSavedAttachment
+  const canOpenAttachment = openSavedAttachment !== undefined && dialog.mode === 'edit'
+    && draft.attachmentPath !== null && draft.attachmentPath === dialog.baselineDraft.attachmentPath
+
+  /** Shows the desktop acknowledgement or error inside this marker dialog. */
+  async function handleOpenAttachment(): Promise<void> {
+    if (!canOpenAttachment || openSavedAttachment === undefined) return
+    setAttachmentFeedback({ kind: 'opening' })
+    try {
+      await openSavedAttachment()
+      setAttachmentFeedback({ kind: 'sent' })
+    } catch (error) {
+      setAttachmentFeedback({
+        kind: 'error',
+        message: error instanceof Error ? error.message : 'The saved attachment could not be opened.',
+      })
+    }
+  }
+
   const casualtyErrors = getCasualtyValidationErrors(draft)
   const hasCasualtyErrors = casualtyErrors.length > 0
   const isMissingField = (field: CasualtyRequiredField): boolean => casualtyErrors.includes(field)
@@ -391,7 +413,10 @@ function MarkerDialogBody({ dialog, controller }: {
                   className="rounded-lg border border-stone-700 bg-stone-900 px-3 py-2 text-xs text-stone-200"
                   data-testid="marker-clear-attachment-btn"
                   disabled={saving}
-                  onClick={() => controller.clearAttachment()}
+                  onClick={() => {
+                    setAttachmentFeedback(null)
+                    controller.clearAttachment()
+                  }}
                   type="button"
                 >
                   Clear
@@ -407,6 +432,7 @@ function MarkerDialogBody({ dialog, controller }: {
                 onChange={(event) => {
                   const file = event.target.files?.[0] ?? null
                   if (file !== null) {
+                    setAttachmentFeedback(null)
                     void controller.attachEvidence(file)
                     event.target.value = ''
                   }
@@ -414,9 +440,28 @@ function MarkerDialogBody({ dialog, controller }: {
                 type="file"
               />
             </label>
-            <p className="mt-2 text-sm text-stone-300" data-testid="marker-attachment-summary">
-              {draft.attachmentName ?? 'No attachment selected.'}
-            </p>
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <p className="min-w-0 break-all text-sm text-stone-300" data-testid="marker-attachment-summary">
+                {draft.attachmentName ?? 'No attachment selected.'}
+              </p>
+              {canOpenAttachment ? (
+                <button
+                  className="rounded-lg border border-stone-600 bg-stone-800 px-3 py-2 text-xs font-semibold text-stone-200 disabled:opacity-50"
+                  data-testid="marker-open-attachment-btn"
+                  disabled={saving || attachmentFeedback?.kind === 'opening'}
+                  onClick={() => void handleOpenAttachment()}
+                  type="button"
+                >
+                  {attachmentFeedback?.kind === 'opening' ? 'Opening…' : 'Open attachment'}
+                </button>
+              ) : null}
+            </div>
+            {canOpenAttachment && attachmentFeedback?.kind === 'error' ? (
+              <p className="mt-2 text-sm text-rose-300" role="alert">{attachmentFeedback.message}</p>
+            ) : null}
+            {canOpenAttachment && attachmentFeedback?.kind === 'sent' ? (
+              <p className="mt-2 text-sm text-stone-300" role="status">Attachment sent to the photo viewer.</p>
+            ) : null}
           </section>
 
           <div className="sticky bottom-0 -mx-5 -mb-5 flex flex-wrap justify-between gap-3 border-t border-stone-700 bg-stone-900/95 px-5 py-3 shadow-[0_-18px_36px_rgba(0,0,0,0.42)] backdrop-blur">

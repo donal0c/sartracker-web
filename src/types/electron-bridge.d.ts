@@ -105,6 +105,10 @@ export type SarTrackerElectronBridge = {
     readonly fileName: string
     readonly bytesBase64: string
   }) => Promise<string>
+  readonly openSavedMarkerAttachment: (input: {
+    readonly missionId: string
+    readonly markerId: string
+  }) => Promise<void>
   readonly openExternalPath: (path: string) => Promise<void>
   readonly openExternalUrl?: (url: string) => Promise<void>
   readonly fetchOfficialMapTile?: (url: string) => Promise<ElectronOfficialMapTileResponse>
