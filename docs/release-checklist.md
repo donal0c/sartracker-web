@@ -87,7 +87,7 @@ unit test keeps this table, the template and the publisher in agreement.
 | Provider outage warning and backfill | One phone without signal for 60 s: the others keep recording live and its held fixes arrive on release; visible warning during a 90 s outage; zero-gap backfill after | team-smoke `outage` |
 | Live Traccar | One approved device, GET-only, stored fixes equal provider | Manual |
 | Coordinate conversion and rejection | Known round trip; invalid input rejected with clear messages | team-smoke `coordinates` |
-| Markers, attachments and GPX import | Marker saved; attachment byte-identical; after relaunch, Open attachment displays the saved synthetic photo and reports a missing file in the marker [DON-394]; GPX points imported and shown | team-smoke `markers-gpx`; native picker and photo viewer by hand |
+| Markers, attachments and GPX import | Marker saved; attachment byte-identical; GPX points imported and shown | team-smoke `markers-gpx`; native picker by hand |
 | Replay, basemaps and layers | Replay reconstructs a past time; live map unaffected; public basemaps render; layer toggles work; the scale bar matches a known 1 km grid interval on online Discovery Topo, map flat; NOT TESTED if that map or grid is unavailable [DON-339]; with Search Areas off, one area ticked on draws only that area, and a new area drawn then is shown on its own once saved [DON-406] | team-smoke `replay-basemaps`; render/layer, scale and Search Areas checks by hand |
 | Encrypted archive create and reopen | Finish, archive, restart, reopen read-only; wrong passphrase refused; a graceful quit during Archive & Lock (on the click and just after it starts) leaves the mission finalized or finished-and-retryable, with no false archive-failed audit, an intact backup mirror and no leftover temporary files, and the retry finalizes [DON-332] | team-smoke `archive`, `quit-during-finalize` |
 | Settings, secrets and support bundle | Settings persist; secret never echoed; bundle has no secret or home path; Settings menu sections all reachable; a saved weather link opens from the Weather menu | team-smoke `settings-support`, `don-343-settings-weather` (opening the browser is a manual step) |
@@ -96,6 +96,12 @@ unit test keeps this table, the template and the publisher in agreement.
 | Packaged soak | CI packaged soak green; plus one overnight installed soak when tracking or storage changed | CI link; overnight log |
 | Strict responsiveness (<200 ms) | Release workflow strict responsiveness step green | CI link |
 | Offline map package | The package the team actually holds imports, renders offline, and survives restart | team-smoke `offline-map` with `--map-package`; rendered tiles by eye from its screenshots |
+
+### Marker attachment viewer (DON-394)
+
+After relaunch, use **Open attachment** from the marker to verify that the
+native viewer displays the saved synthetic photo. Verify missing-file feedback
+in the marker editor. Use the `markers-gpx` smoke instructions for both checks.
 
 ### Start-with-lookback — part of the tracking row (DON-291)
 
