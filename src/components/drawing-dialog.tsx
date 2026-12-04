@@ -3,13 +3,20 @@ import { useState } from 'react'
 import { useDrawingStore } from '../features/drawings/drawing-store'
 import type { DrawingRuntimeController } from '../features/drawings/start-drawing-runtime'
 import {
+  formatBearingDegrees,
   formatDistance,
   geodesicBearing,
   geodesicDistance,
   geodesicPolygonArea,
-  magneticToTrue,
-  trueToMagnetic,
 } from '../features/drawings/drawing-math'
+import {
+  describeDeclination,
+  getDrawingBearingNotice,
+  readLineMetadata,
+  readRecordedDeclination,
+  resolveDrawingBearings,
+} from '../features/drawings/drawing-bearings'
+import { bearingLineHasSameInputs, getBearingLineSaveError } from '../features/drawings/drawing-builders'
 import { isDrawingDraftSaveable } from '../features/drawings/drawing-draft-factories'
 import { LPB_CATEGORIES, LPB_PERCENTILE_ORDER, LPB_RING_COLORS } from '../features/drawings/lpb-data'
 import {
@@ -21,6 +28,7 @@ import {
 import { ColorPaletteInput } from './color-palette-input'
 import { DialogOverlay } from './dialog-overlay'
 import { formatIrishGridReference, isWithinIreland, wgs84ToTM65 } from '../lib/coordinates'
+import type { Drawing } from '../infrastructure/mission-store/tauri-mission-store'
 
 const DRAWING_DIALOG_TITLE_ID = 'drawing-dialog-title'
 
@@ -61,6 +69,7 @@ function DrawingDialogBody({ dialog, controller }: {
   }
 
   const draft = dialog.draft
+  const bearingSaveError = draft.type === 'bearing_line' ? getBearingLineSaveError(draft, dialog.original) : null
 
   return (
     <DialogOverlay
@@ -130,6 +139,8 @@ function DrawingDialogBody({ dialog, controller }: {
           {draft.type === 'line' ? (
             <LineSection
               draft={draft}
+              original={dialog.original}
+              onChange={(nextDraft) => controller.updateDraft(nextDraft)}
             />
           ) : null}
 
@@ -150,6 +161,8 @@ function DrawingDialogBody({ dialog, controller }: {
           {draft.type === 'bearing_line' ? (
             <BearingLineSection
               draft={draft}
+              original={dialog.original}
+              saveError={bearingSaveError}
               onChange={(nextDraft) => controller.updateDraft(nextDraft)}
             />
           ) : null}
@@ -221,7 +234,7 @@ function DrawingDialogBody({ dialog, controller }: {
               <button
                 className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-4 py-2 text-sm text-emerald-100 disabled:opacity-50"
                 data-testid="drawing-save-btn"
-                disabled={saving || !isDrawingDraftSaveable(draft)}
+                disabled={saving || !isDrawingDraftSaveable(draft) || bearingSaveError !== null}
                 onClick={() => void controller.saveDialog()}
                 type="button"
               >
@@ -235,37 +248,57 @@ function DrawingDialogBody({ dialog, controller }: {
   )
 }
 
-function LineSection(props: { readonly draft: Extract<DrawingDraft, { type: 'line' }> }) {
+function LineSection(props: {
+  readonly draft: Extract<DrawingDraft, { type: 'line' }>
+  readonly original: Drawing | undefined
+  readonly onChange: (draft: Extract<DrawingDraft, { type: 'line' }>) => void
+}) {
   const distanceM = calculatePolylineDistance(props.draft.points)
   const trueBearing = calculateEndpointBearing(props.draft.points)
-  const magneticBearing = Number.isFinite(trueBearing) ? trueToMagnetic(trueBearing) : Number.NaN
   const startPoint = props.draft.points[0]
   const endPoint = props.draft.points.at(-1)
+  const bearings = props.original === undefined && startPoint !== undefined && Number.isFinite(trueBearing)
+    ? resolveDrawingBearings(startPoint, props.draft.observationDate, 'true', trueBearing) : null
+  const readout = props.original !== undefined
+    ? props.original.label ?? 'Unavailable'
+    : bearings === null ? 'Add a second point' : formatBearingReadout(bearings)
 
   return (
-    <ReadOnlyGrid
-      items={[
-        {
-          label: 'Distance',
-          testId: 'drawing-line-distance-readout',
-          value: formatDialogDistance(distanceM),
-        },
-        {
-          label: 'Bearing to endpoint',
-          testId: 'drawing-line-bearing-readout',
-          value: Number.isFinite(trueBearing) && Number.isFinite(magneticBearing)
-            ? `True ${trueBearing.toFixed(1)}° / Magnetic ${magneticBearing.toFixed(1)}°`
-            : 'Add a second point',
-        },
-        {
-          label: 'End point',
-          testId: 'drawing-line-endpoint-readout',
-          value: startPoint !== undefined && endPoint !== undefined
-            ? `${formatLonLat(endPoint)} from ${formatLonLat(startPoint)}`
-            : 'Not set',
-        },
-      ]}
-    />
+    <>
+      <ReadOnlyGrid
+        items={[
+          {
+            label: 'Distance',
+            testId: 'drawing-line-distance-readout',
+            value: formatDialogDistance(distanceM),
+          },
+          {
+            label: props.original === undefined ? 'Bearing to endpoint' : 'Recorded label',
+            testId: 'drawing-line-bearing-readout',
+            value: readout,
+          },
+          {
+            label: 'End point',
+            testId: 'drawing-line-endpoint-readout',
+            value: startPoint !== undefined && endPoint !== undefined
+              ? `${formatLonLat(endPoint)} from ${formatLonLat(startPoint)}`
+              : 'Not set',
+          },
+        ]}
+      />
+      {props.original !== undefined ? <RecordedBearingNotice drawing={props.original} /> : (
+        <>
+          <Field
+            label="Observation date"
+            inputType="date"
+            testId="drawing-line-observation-date"
+            value={props.draft.observationDate}
+            onChange={(observationDate) => props.onChange({ ...props.draft, observationDate })}
+          />
+          {bearings !== null ? <p className="text-sm text-stone-200">{describeDeclination(bearings.declination)}</p> : null}
+        </>
+      )}
+    </>
   )
 }
 
@@ -444,18 +477,24 @@ function RangeRingSection(props: {
 
 function BearingLineSection(props: {
   readonly draft: Extract<DrawingDraft, { type: 'bearing_line' }>
+  readonly original: Drawing | undefined
+  readonly saveError: string | null
   readonly onChange: (draft: Extract<DrawingDraft, { type: 'bearing_line' }>) => void
 }) {
+  if (props.draft.origin === null) {
+    return props.original === undefined ? null : <RecordedBearingNotice drawing={props.original} showLabel />
+  }
+  const retainsRecordedBearing = props.original !== undefined && bearingLineHasSameInputs(props.draft, props.original)
   const bearingInput = props.draft.inputBearing.trim()
   const bearingNumber = Number(bearingInput)
   const bearingIsValid =
     bearingInput !== '' && Number.isFinite(bearingNumber) && bearingNumber >= 0 && bearingNumber <= 360
-  const trueBearing =
-    bearingIsValid && props.draft.inputBearingType === 'magnetic'
-      ? magneticToTrue(bearingNumber)
-      : bearingNumber
-  const magneticBearing =
-    bearingIsValid ? trueToMagnetic(trueBearing) : Number.NaN
+  const bearings = bearingIsValid && !retainsRecordedBearing
+    ? resolveDrawingBearings(props.draft.origin, props.draft.observationDate, props.draft.inputBearingType, bearingNumber)
+    : null
+  const conversion = bearings === null ? 'Enter 0°–360° for conversion.'
+    : bearings.trueBearing === null ? describeDeclination(bearings.declination)
+    : `${formatBearingReadout(bearings)} (${describeDeclination(bearings.declination)})`
 
   return (
     <>
@@ -487,16 +526,51 @@ function BearingLineSection(props: {
           value={props.draft.distanceM}
         />
       </section>
-      <div className="rounded-2xl border border-stone-700 bg-stone-950/60 p-4 text-sm text-stone-200">
-        <p className="text-xs uppercase tracking-[0.2em] text-stone-300">Bearing Conversion</p>
-        <p className="mt-2" data-testid="drawing-bearing-conversion">
-          {Number.isFinite(trueBearing) && Number.isFinite(magneticBearing)
-            ? `True ${trueBearing.toFixed(1)}° / Magnetic ${magneticBearing.toFixed(1)}° (fixed Ireland declination -4.5°)`
-            : 'Enter 0°–360° for conversion.'}
-        </p>
-      </div>
+      <Field
+        label="Observation date"
+        inputType="date"
+        testId="drawing-bearing-observation-date"
+        value={props.draft.observationDate}
+        onChange={(observationDate) => props.onChange({ ...props.draft, observationDate })}
+      />
+      {props.original !== undefined && !retainsRecordedBearing
+        ? <p className="text-sm text-amber-200">Saving these bearing changes will update the plotted line.</p>
+        : null}
+      {retainsRecordedBearing && props.original !== undefined ? <RecordedBearingNotice drawing={props.original} showLabel /> : (
+        <div className="rounded-2xl border border-stone-700 bg-stone-950/60 p-4 text-sm text-stone-200">
+          <p className="text-xs uppercase tracking-[0.2em] text-stone-300">Bearing Conversion</p>
+          <p className="mt-2" data-testid="drawing-bearing-conversion">{conversion}</p>
+          {bearingIsValid && props.saveError !== null && !conversion.includes(props.saveError)
+            ? <p className="mt-2 text-amber-100" role="status">{props.saveError}</p>
+            : null}
+        </div>
+      )}
     </>
   )
+}
+
+/** Shows the retained label and its provenance without generating a new conversion. */
+function RecordedBearingNotice({ drawing, showLabel = false }: { readonly drawing: Drawing; readonly showLabel?: boolean }) {
+  const metadata = readLineMetadata(drawing)
+  const notice = getDrawingBearingNotice(drawing, metadata)
+  const recorded = readRecordedDeclination(drawing.type, metadata)
+  return (
+    <div className="space-y-2 text-sm text-stone-200">
+      {notice !== null ? (
+        <p className="rounded-lg border border-amber-500/50 px-3 py-2 text-amber-100" data-testid="drawing-bearing-warning" role="status">
+          <strong>{notice.badge}. </strong>{notice.detail}
+        </p>
+      ) : null}
+      {showLabel && drawing.label !== null ? <p>Recorded label: {drawing.label}</p> : null}
+      {recorded?.degreesEast != null ? <p>{describeDeclination(recorded)}</p> : null}
+    </div>
+  )
+}
+
+/** Formats the available sides of a true/magnetic conversion. */
+function formatBearingReadout({ trueBearing, magneticBearing }: ReturnType<typeof resolveDrawingBearings>): string {
+  const trueLabel = trueBearing === null ? 'True unavailable' : `True ${formatBearingDegrees(trueBearing)}°`
+  return magneticBearing === null ? trueLabel : `${trueLabel} / Magnetic ${formatBearingDegrees(magneticBearing)}°`
 }
 
 function SearchSectorSection(props: {
@@ -591,7 +665,7 @@ function Field(props: {
   readonly value: string
   readonly onChange: (value: string) => void
   readonly testId: string
-  readonly inputType?: 'text' | 'number'
+  readonly inputType?: 'text' | 'number' | 'date'
   readonly min?: number
   readonly max?: number
   readonly maxLength?: number | undefined

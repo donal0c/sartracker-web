@@ -1,6 +1,7 @@
 import type { Drawing, DrawingType } from '../../infrastructure/mission-store/tauri-mission-store'
 import type { LpbCategoryId } from './lpb-data'
 import type { LonLat } from './drawing-math'
+import type { DrawingDeclination } from '../../lib/geomagnetism/world-magnetic-model'
 
 export type DrawingTool =
   | 'select'
@@ -30,6 +31,7 @@ export type LineDrawingDraft = {
   readonly name: string
   readonly description: string
   readonly points: readonly LonLat[]
+  readonly observationDate: string
 }
 
 export type SearchAreaDrawingDraft = {
@@ -65,10 +67,11 @@ export type BearingLineDrawingDraft = {
   readonly type: 'bearing_line'
   readonly name: string
   readonly description: string
-  readonly origin: LonLat
+  readonly origin: LonLat | null
   readonly inputBearingType: BearingInputType
   readonly inputBearing: string
   readonly distanceM: string
+  readonly observationDate: string
 }
 
 export type SearchSectorDrawingDraft = {
@@ -103,6 +106,7 @@ export type DrawingDraft =
 export type DrawingDialogState = {
   readonly mode: 'create' | 'edit'
   readonly draft: DrawingDraft
+  readonly original?: Drawing
 }
 
 export type DrawingSketchState =
@@ -118,6 +122,7 @@ export type DrawingMetadata =
       readonly distanceM?: number
       readonly trueBearing?: number
       readonly magneticBearing?: number
+      readonly declination?: DrawingDeclination
     }
   | {
       readonly kind: 'search_area'
@@ -146,6 +151,8 @@ export type DrawingMetadata =
       readonly inputBearingType: BearingInputType
       readonly inputBearing: number
       readonly origin: LonLat
+      readonly magneticBearing?: number
+      readonly declination?: DrawingDeclination
     }
   | {
       readonly kind: 'search_sector'

@@ -548,6 +548,21 @@ describe('archive-backed Mission Review source [DON-252 / BCP-15]', () => {
     } finally { await source.close() }
   })
 
+  it.each([
+    ['listMarkers', { type: 'bearing_line', metadata_json: '{unreadable' }],
+    ['listDrawings', { type: 'range_ring', metadata_json: '{unreadable' }],
+    ['listDrawings', { type: 'line', metadata_json: '{"nested_json":"{unreadable"}' }],
+    ['listDrawings', { type: 'bearing_line', geometry_json: '{unreadable', metadata_json: '{unreadable' }],
+  ] as const)('rejects invalid envelopes outside the optional line metadata exception in %s', async (method, row) => {
+    const fixture = await createV13Fixture()
+    const source = createSource(fixture, { runProjectionRead: async () => [row] })
+    try {
+      await expect(source[method](fixture.missionId)).rejects.toMatchObject({ code: 'ARCHIVE_REVIEW_RESULT_INVALID' })
+    } finally {
+      await source.close()
+    }
+  })
+
   it('preserves path-shaped free-text while scrubbing only path-bearing fields', async () => {
     const fixture = await createV13Fixture()
     const runProjectionRead = vi.fn<ProjectionRunner>(() => {

@@ -8,6 +8,7 @@ import type { LayerCatalogNode } from './layer-catalog-tree'
 import type { LayerCatalogRootNode } from './layer-catalog-types'
 import { isHiddenByAncestor, PER_PERSON_LAYER_NODE_IDS } from './layer-visibility-plan'
 import { formatOperatorLocalTimestamp } from '../tracking/operator-time'
+import { getDrawingBearingNotice } from '../drawings/drawing-bearings'
 
 export type LayerInspectionCounts = {
   readonly trackingDeviceCount: number
@@ -134,9 +135,11 @@ export function buildLayerInspectionRows(
       ]
     }
     if (node.entity?.type === 'drawing') {
+      const notice = getDrawingBearingNotice(node.entity.drawing)
       return [
         { label: 'Drawing Type', value: node.entity.drawing.type },
-        { label: 'Label', value: node.entity.drawing.label ?? 'None' },
+        ...(notice === null ? [] : [{ label: notice.badge, value: notice.detail }]),
+        { label: notice === null ? 'Label' : 'Recorded label', value: node.entity.drawing.label ?? 'None' },
         { label: 'Updated', value: node.entity.drawing.updated_at },
       ]
     }

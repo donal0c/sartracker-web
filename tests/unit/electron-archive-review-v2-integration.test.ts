@@ -5,6 +5,8 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
+import { projectReplayMap } from '../../src/features/mission-review/replay-map-projection'
+import type { MissionReplayReadResult } from '../../src/infrastructure/mission-store/tauri-mission-store'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { tm65ToWgs84, wgs84ToITM } from '../../src/lib/coordinates'
 
@@ -67,6 +69,7 @@ type TestDatabase = {
   readonly prepare: (sql: string) => {
     readonly all: (...parameters: readonly unknown[]) => readonly Readonly<Record<string, unknown>>[]
     readonly get: (...parameters: readonly unknown[]) => Readonly<Record<string, unknown>> | undefined
+    readonly run: (...parameters: readonly unknown[]) => unknown
   }
   readonly backup: (destinationPath: string) => Promise<unknown>
   readonly pragma: (sql: string) => unknown
@@ -975,6 +978,136 @@ describe('verified SARARCH2 archive-backed review integration [DON-252 / BCP-15]
       store.close()
     }
   }, 120_000)
+
+  it('restores archived bearing evidence without exposing unreadable metadata in Layers or Replay [DON-399]', async () => {
+    const userDataPath = await mkdtemp(path.join(tmpdir(), 'sartracker-archive-bearings-'))
+    temporaryDirectories.add(userDataPath)
+    const store = createElectronMissionStore({ userDataPath })
+    let source: ReturnType<typeof createArchiveReviewSource> | undefined
+    let restoredHandle: { close: () => Promise<void> } | undefined
+    try {
+      const mission = await store.createMission({ name: 'Synthetic archived bearings' })
+      const origin = [-9.5044, 52.0599]
+      const line = JSON.stringify({ type: 'LineString', coordinates: [origin, [-9.49, 52.059]] })
+      const wideLine = JSON.stringify({ type: 'LineString', coordinates: Array.from(
+        { length: 1_000 }, (_, index) => [-9.5044 + index * 0.00001, 52.0599],
+      ) })
+      const unreadable = '{"source_path":"/private/synthetic-old/unreadable.txt",'
+      const model = {
+        kind: 'bearing_line', origin, inputBearingType: 'magnetic', inputBearing: 90, trueBearing: 87.838,
+        declination: { model: 'WMM2025', observationDate: '2026-12-04', degreesEast: -2.162 },
+        source_path: '/private/synthetic-new/model.txt',
+      }
+      const drawings = [
+        { id: 'legacy-bearing', type: 'bearing_line', name: 'Archived bearing', geometry_json: line,
+          label: '1.00 km @ 94.5°T / 90.0°M', metadata_json: unreadable },
+        { id: 'legacy-wide', type: 'line', name: 'Archived long line', geometry_json: wideLine,
+          label: '1.00 km @ 90.0°T / 85.5°M', metadata_json: unreadable },
+        { id: 'wmm2025-bearing', type: 'bearing_line', name: 'Archived WMM', geometry_json: line,
+          label: '1.00 km @ 87.8°T / 90.0°M', metadata_json: JSON.stringify(model) },
+      ]
+      const liveDatabasePath = (await store.info()).database_path
+      for (const [displayOrder, drawing] of drawings.entries()) {
+        const row = { ...drawing, mission_id: mission.id, display_order: displayOrder, distance_m: 1000 }
+        await store.upsertDrawing({ ...row, metadata_json: drawing.metadata_json === unreadable ? null : drawing.metadata_json })
+        if (drawing.metadata_json === unreadable) {
+          const writer = new Database(liveDatabasePath)
+          try {
+            writer.prepare('UPDATE drawings SET metadata_json = ? WHERE id = ?').run(unreadable, drawing.id)
+          } finally {
+            writer.close()
+          }
+          await store.upsertDrawing({ ...row, name: `${drawing.name} renamed` })
+          drawing.name = `${drawing.name} renamed`
+        }
+      }
+      await store.finishMission(mission.id)
+      const finalized = await store.finalizeMission(
+        mission.id, { passphrase: PASSPHRASE, recoveryCode: RECOVERY_CODE },
+        { operationId: CREATE_OPERATION_ID, onProgress: () => undefined },
+      )
+      expect(finalized.archive.container_version).toBe(2)
+      const ticket = store.issueMissionArchiveReviewTicket(finalized.archive.id)
+      const sessionId = '45454545-4545-4454-8454-454545454545'
+      const restored = await restoreMissionArchiveForReview({
+        request: restoreRequestFromTicket({
+          ticket, archiveDirectory: path.join(userDataPath, 'archives'),
+          reviewRoot: path.join(userDataPath, 'archive-review'), operationId: OPEN_OPERATION_ID, sessionId,
+        }),
+        secretBytes: Buffer.from(PASSPHRASE), cancellationFlag: new Int32Array(new SharedArrayBuffer(4)),
+      })
+      restoredHandle = restored.databaseFileHandle as typeof restoredHandle
+      const databasePath = path.join(restored.sessionDirectory as string, 'mission-store.sqlite')
+      const raw = new Database(databasePath, { readonly: true })
+      try {
+        expect(raw.prepare('SELECT id, type, name, geometry_json, label, metadata_json FROM drawings ORDER BY display_order').all())
+          .toEqual(drawings)
+        const version = raw.prepare('SELECT state_json FROM mission_object_versions WHERE object_id = ? ORDER BY version_sequence DESC LIMIT 1')
+        expect(JSON.parse(version.get('legacy-bearing')?.state_json as string).metadata_json).toBe(unreadable)
+        expect(JSON.parse(version.get('legacy-wide')?.state_json as string).metadata_json).toBe(unreadable)
+      } finally {
+        raw.close()
+      }
+
+      source = createArchiveReviewSource({ databasePath, missionId: mission.id, sessionId })
+      const facade = createSourceFacade(source)
+      const query = { missionId: mission.id, selectedTime: new Date().toISOString(), timezone: 'Europe/Dublin', trackLimit: 1, objectLimit: 1 }
+      const [layers, firstReplay] = await Promise.all([
+        facade.call('listDrawings', [mission.id]),
+        facade.call('readMissionReplay', [query, 'bearing-state']),
+      ])
+      const expected = drawings.map((drawing) => ({ ...drawing,
+        metadata_json: drawing.metadata_json === unreadable ? null : JSON.stringify({ ...model, source_path: 'model.txt' }),
+      }))
+      expect(layers).toMatchObject(expected)
+      const replay = firstReplay as MissionReplayReadResult
+      expect(replay.objects[0]?.state).toMatchObject(expected[0]!)
+      const replayQuery = { ...query, replayGeneration: replay.replayGeneration }
+      const widePage = await facade.call('readMissionReplayObjectChunk', [
+        { ...replayQuery, objectCursor: replay.nextObjectCursor }, 'bearing-wide-page',
+      ]) as MissionReplayReadResult
+      const wide = widePage.objects[0]!
+      expect(wide.state._state_details_omitted).toBe(true)
+      let serializedWide = ''
+      let offset: number | null = 0
+      let detailPages = 0
+      while (offset !== null) {
+        const details = requireRecord(await facade.call('readMissionReplayObjectChunk', [{
+          ...replayQuery, objectDetails: { objectType: 'drawing', objectId: wide.object_id, offset },
+        }, `bearing-detail-${offset}`]), 'bearing detail page').objectDetails as { fragment: string; nextOffset: number | null }
+        serializedWide += details.fragment
+        detailPages += 1
+        offset = details.nextOffset
+      }
+      expect(detailPages).toBeGreaterThan(1)
+      expect(serializedWide).not.toContain('/private/synthetic-old')
+      expect(createHash('sha256').update(serializedWide).digest('hex')).toBe(wide.state._state_sha256)
+      const wideState = JSON.parse(serializedWide)
+      expect(wideState).toMatchObject(expected[1]!)
+      const wmmPage = await facade.call('readMissionReplayObjectChunk', [
+        { ...replayQuery, objectCursor: widePage.nextObjectCursor }, 'bearing-wmm-page',
+      ]) as MissionReplayReadResult
+      expect(wmmPage.objects[0]?.state).toMatchObject(expected[2]!)
+      const wmmDetails = requireRecord(await facade.call('readMissionReplayObjectChunk', [{
+        ...replayQuery, objectDetails: { objectType: 'drawing', objectId: 'wmm2025-bearing', offset: 0 },
+      }, 'bearing-wmm-details']), 'WMM detail page').objectDetails as { fragment: string }
+      expect(JSON.parse(wmmDetails.fragment)).toMatchObject(expected[2]!)
+
+      const projected = projectReplayMap([], [...replay.objects, { ...wide, state: wideState }, ...wmmPage.objects])
+      expect(projected.limitations).toEqual([])
+      const labels = projected.features.filter((feature) => feature.properties?.featureKind === 'label')
+      expect(labels.map((label) => label.properties?.label)).toEqual([
+        'Bearing source unknown · Archived bearing renamed',
+        'Bearing source unknown · Archived long line renamed',
+        '1.00 km @ 87.8°T / 90.0°M',
+      ])
+    } finally {
+      await source?.close()
+      await restoredHandle?.close()
+      await store.prepareClose()
+      store.close()
+    }
+  }, 30_000)
 
   it('completes the real archive-review correction close audit after archived restore', async () => {
     const userDataPath = await mkdtemp(path.join(tmpdir(), 'sartracker-archive-review-correction-'))

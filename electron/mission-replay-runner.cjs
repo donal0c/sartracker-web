@@ -1,5 +1,6 @@
 const path = require('node:path')
 const { Worker } = require('./mission-worker.cjs')
+const { archiveReviewProjectionError } = require('./archive-review-result-projection.cjs')
 const { normalizeReplayWorkerQuery } = require('./mission-replay-query.cjs')
 const { assertReplayResultBounded } = require('./mission-replay-message-policy.cjs')
 const { emitReplayPagingDiagnostic, REPLAY_PAGING_CHANGED_MESSAGE } = require('./mission-replay-paging-diagnostic.cjs')
@@ -21,6 +22,9 @@ function runMissionReplayInWorker(input) {
           query: normalizedQuery,
           kind: input.kind,
           ...(input.archiveReview === true ? { archiveReview: true } : {}),
+          ...(input.archiveReview === true && typeof input.archiveSessionDirectory === 'string'
+            ? { archiveSessionDirectory: input.archiveSessionDirectory }
+            : {}),
         },
       }
       worker = input.createWorker?.(workerOptions)
@@ -56,7 +60,10 @@ function runMissionReplayInWorker(input) {
         if (message?.type === 'error' && message.message === REPLAY_PAGING_CHANGED_MESSAGE) {
           emitReplayPagingDiagnostic(message.replayPagingDiagnostic)
         }
-        rejectAndTerminate(new Error(`Mission replay worker failed: ${safeMessage(validationError)}`))
+        const archiveError = input.archiveReview === true && message?.type === 'error'
+          ? archiveReviewProjectionError(message.archiveReviewResultCode)
+          : null
+        rejectAndTerminate(archiveError ?? new Error(`Mission replay worker failed: ${safeMessage(validationError)}`))
       }
     })
     worker.once('error', (error) => rejectAndTerminate(

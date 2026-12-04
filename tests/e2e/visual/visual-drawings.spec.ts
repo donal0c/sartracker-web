@@ -239,10 +239,12 @@ Report PASS or FAIL for each item, then an overall PASS/FAIL.`,
     await page.getByTestId('drawing-bearing-type-input').selectOption('magnetic')
     await page.getByTestId('drawing-bearing-input').fill('90')
     await page.getByTestId('drawing-bearing-distance-input').fill('2000')
+    await page.getByTestId('drawing-bearing-observation-date').fill('2026-12-04')
 
     // Verify conversion display
-    await expect(page.getByTestId('drawing-bearing-conversion')).toContainText('True 94.5°')
+    await expect(page.getByTestId('drawing-bearing-conversion')).toContainText(/True 8\d\.\d°/u)
     await expect(page.getByTestId('drawing-bearing-conversion')).toContainText('Magnetic 90.0°')
+    await expect(page.getByTestId('drawing-bearing-conversion')).toContainText('WMM2025, 2026-12-04')
 
     await captureAndRegister(page, {
       testId: 'drawing-bearing-line',
@@ -255,12 +257,12 @@ Report PASS or FAIL for each item, then an overall PASS/FAIL.`,
 3. BEARING field should show "90" degrees
 4. DISTANCE field should show "2000" (meters)
 5. CRITICAL: There should be a conversion display showing both True and Magnetic bearings
-6. The conversion should show "True 94.5° / Magnetic 90.0°" — this uses Ireland's -4.5° declination
-7. The 4.5° difference between true and magnetic bearing is correct for Ireland's magnetic declination
+6. The true bearing should be slightly below the entered magnetic bearing of 90.0°
+7. The readout shows WMM2025, the observation date 2026-12-04, and an applied west correction
 Report PASS or FAIL for each item, then an overall PASS/FAIL.`,
       playwrightAssertions: [
         'drawing-dialog is visible',
-        'bearing-conversion shows True 94.5°',
+        'bearing-conversion shows a true bearing below 90°',
         'bearing-conversion shows Magnetic 90.0°',
       ],
     })

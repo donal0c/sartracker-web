@@ -17,8 +17,6 @@ export const MAX_GEODESIC_SEGMENTS = 4_096
 /** Maximum distance accepted by one geometry call: half the WGS84 equatorial circumference. */
 export const MAX_GEODESIC_DISTANCE_M = Math.PI * WGS84_A
 
-export const IRELAND_MAGNETIC_DECLINATION = -4.5
-
 export type LonLat = readonly [lon: number, lat: number]
 
 /**
@@ -131,14 +129,30 @@ export function normalizeBearing(bearing: number): number {
   return ((bearing % 360) + 360) % 360
 }
 
-export function magneticToTrue(magneticBearing: number): number {
-  assertValidBearing(magneticBearing, 'magneticToTrue')
-  return normalizeBearing(magneticBearing - IRELAND_MAGNETIC_DECLINATION)
+/** Formats a bearing with north at zero even when display rounding reaches 360°. */
+export function formatBearingDegrees(bearing: number, precision: 0 | 1 = 1): string {
+  const rounded = normalizeBearing(bearing).toFixed(precision)
+  return Number(rounded) === 360 ? (0).toFixed(precision) : rounded
 }
 
-export function trueToMagnetic(trueBearing: number): number {
+/** Converts clockwise magnetic bearings using east-positive declination. */
+export function magneticToTrue(magneticBearing: number, degreesEast: number): number {
+  assertValidBearing(magneticBearing, 'magneticToTrue')
+  assertValidDeclination(degreesEast)
+  return normalizeBearing(magneticBearing + degreesEast)
+}
+
+/** Converts clockwise true bearings using east-positive declination. */
+export function trueToMagnetic(trueBearing: number, degreesEast: number): number {
   assertValidBearing(trueBearing, 'trueToMagnetic')
-  return normalizeBearing(trueBearing + IRELAND_MAGNETIC_DECLINATION)
+  assertValidDeclination(degreesEast)
+  return normalizeBearing(trueBearing - degreesEast)
+}
+
+/** Rejects invalid corrections before computing a bearing. */
+function assertValidDeclination(degreesEast: number): void {
+  assertFiniteNumber(degreesEast, 'declination', 'bearing conversion')
+  if (Math.abs(degreesEast) > 180) throw new RangeError('Declination must be between −180° and 180°.')
 }
 
 /**

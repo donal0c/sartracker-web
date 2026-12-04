@@ -4,7 +4,7 @@ import { mkdir, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { hashCandidateFile } from './candidate-artifacts.mjs'
-import { validateCoordinateSurface } from './coordinate-surface-receipts.mjs'
+import { BEARING_FIXTURE, validateCoordinateSurface } from './coordinate-surface-receipts.mjs'
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 
@@ -14,7 +14,7 @@ export async function runCoordinateSurface({ appPath, evidencePath, developmentT
   await mkdir(evidencePath, { recursive: true, mode: 0o700 })
   const profilePath = path.join(evidencePath, 'coordinate-profile')
   await mkdir(profilePath, { mode: 0o700 })
-  const report = { schema: 'sartracker-coordinate-surface-v1', contractId: 'C13', facts: null, runtime: null,
+    const report = { schema: 'sartracker-coordinate-surface-v2', contractId: 'C13', facts: null, runtime: null,
     cleanup: { applicationClosed: false, profileRemoved: false }, failure: null, qualificationExecuted: false }
   let app
   let page
@@ -67,11 +67,19 @@ export async function runCoordinateSurface({ appPath, evidencePath, developmentT
     await page.getByTestId('mission-start-btn').click()
     await page.getByTestId('drawing-toolbar-expand').click()
     await page.getByTestId('drawing-tool-bearing_line').click({ force: true })
-    await page.locator('.maplibregl-canvas').click({ position: { x: 620, y: 260 }, force: true })
+    await page.waitForFunction(() => Boolean(window.__SARTRACKER_MAP__))
+    const bearingPoint = await page.evaluate((origin) => {
+      const map = window.__SARTRACKER_MAP__
+      map.jumpTo({ center: origin, zoom: 14, pitch: 0, bearing: 0, padding: { top: 0, bottom: 0, left: 0, right: 0 } })
+      const point = map.project(origin)
+      return { x: point.x, y: point.y }
+    }, BEARING_FIXTURE.origin)
+    await page.locator('.maplibregl-canvas').click({ position: bearingPoint })
     await page.getByTestId('drawing-name-input').fill('C13 magnetic east')
     await page.getByTestId('drawing-bearing-type-input').selectOption('magnetic')
     await page.getByTestId('drawing-bearing-input').fill('90')
     await page.getByTestId('drawing-bearing-distance-input').fill('2000')
+    await page.getByTestId('drawing-bearing-observation-date').fill(BEARING_FIXTURE.observationDate)
     const conversionLabel = (await page.getByTestId('drawing-bearing-conversion').innerText()).trim()
     await page.screenshot({ path: path.join(evidencePath, 'coordinate-bearing.png'), fullPage: true })
     await page.getByTestId('drawing-save-btn').click()
@@ -82,7 +90,7 @@ export async function runCoordinateSurface({ appPath, evidencePath, developmentT
       const mission = missions.find(value => value.name === 'C13 coordinate surface')
       const drawings = await store.listDrawings(mission.id)
       const drawing = drawings.find(value => value.name === 'C13 magnetic east')
-      return { id: drawing.id, geometry: JSON.parse(drawing.geometry_json) }
+      return { id: drawing.id, geometry: JSON.parse(drawing.geometry_json), metadata: JSON.parse(drawing.metadata_json) }
     })
     await page.waitForFunction(id => {
       const map = window.__SARTRACKER_MAP__
@@ -116,7 +124,7 @@ export async function runCoordinateSurface({ appPath, evidencePath, developmentT
     const readouts = await page.locator('[data-testid^="measurement-readout-"]').allInnerTexts()
     const measurement = { count: await page.getByTestId('measurement-count').innerText(), text: measurementReadoutText(readouts),
       rows: readouts, coordinates: measurementCoordinates }
-    report.facts = { conversions, rejected, conversionLabel, geometry: stored.geometry.geometry ?? stored.geometry,
+    report.facts = { conversions, rejected, conversionLabel, bearingMetadata: stored.metadata, geometry: stored.geometry.geometry ?? stored.geometry,
       persistedDrawingId: stored.id, ...rendered, measurement }
     validateCoordinateSurface(report.facts)
     await page.screenshot({ path: path.join(evidencePath, 'coordinate-measurement.png'), fullPage: true })

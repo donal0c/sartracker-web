@@ -1,7 +1,10 @@
 export {
   buildDrawingInput,
+  bearingLineHasSameInputs,
+  getBearingLineSaveError,
   createDraftFromDrawing,
   parsePersistedDrawing,
+  lineHasSameInputs,
 } from './drawing-persistence'
 export {
   createBearingLineDraft,

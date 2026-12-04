@@ -1,6 +1,7 @@
 const { parentPort, threadId, workerData } = require('node:worker_threads')
 
 const { assertReplayResultBounded } = require('./mission-replay-message-policy.cjs')
+const { ArchiveReviewSourceError } = require('./archive-review-result-projection.cjs')
 const { openMissionReplayDatabase } = require('./mission-replay-database.cjs')
 const { readReplayPagingDiagnostic } = require('./mission-replay-paging-diagnostic.cjs')
 const {
@@ -19,13 +20,14 @@ function run() {
     database = openMissionReplayDatabase(workerData.databasePath, {
       archiveReview: workerData.archiveReview === true,
     })
+    const archiveSessionDirectory = workerData.archiveReview === true ? workerData.archiveSessionDirectory : undefined
     const result = workerData.kind === 'chunk'
       ? readMissionReplayTrackChunk(database, workerData.query)
       : workerData.kind === 'objects'
-        ? readMissionReplayObjectChunk(database, workerData.query)
+        ? readMissionReplayObjectChunk(database, workerData.query, archiveSessionDirectory)
         : workerData.kind === 'filters'
           ? readMissionReplayFilterPage(database, workerData.query)
-          : readMissionReplayState(database, workerData.query)
+          : readMissionReplayState(database, workerData.query, archiveSessionDirectory)
     assertReplayResultBounded(result, workerData.query.trackLimit)
     parentPort.postMessage({ type: 'complete', workerThreadId: threadId, result })
   } catch (error) {
@@ -34,6 +36,7 @@ function run() {
       type: 'error',
       name: error instanceof Error ? error.name : 'Error',
       message: error instanceof Error ? error.message : String(error),
+      ...(error instanceof ArchiveReviewSourceError ? { archiveReviewResultCode: error.code } : {}),
       ...(diagnostic === null ? {} : { replayPagingDiagnostic: diagnostic }),
     })
   } finally {

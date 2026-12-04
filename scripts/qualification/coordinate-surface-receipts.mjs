@@ -1,5 +1,8 @@
 import { canonicalJson } from './control-plane.mjs'
 
+// Standard WMM2025 from the BGS calculator and NOAA's offline reference code.
+export const BEARING_FIXTURE = { origin: [-9.5044, 52.0599], observationDate: '2026-12-04', degreesEast: -2.162 }
+
 /** Independently invert the documented local-radius great circle using the WGS84 ECEF norm at the origin. */
 function lineFacts(geometry) {
   if (geometry?.type !== 'LineString' || geometry.coordinates?.length !== 2) throw new Error('Coordinate probe must retain one exact two-point bearing line.')
@@ -32,9 +35,28 @@ export function validateCoordinateSurface(facts) {
       || Math.abs(reverse[0] - 52.179337) > 0.00001 || Math.abs(reverse[1] + 9.464944) > 0.00001) throw new Error('Reverse grid conversion differs from the golden reference.')
   if (!Array.isArray(facts.rejected) || canonicalJson(facts.rejected.map(row => row.input)) !== canonicalJson(['NaN', 'Infinity', '91', '-91'])
       || facts.rejected.some(row => row.goToDisabled !== true || typeof row.error !== 'string' || row.error.length === 0)) throw new Error('Unsafe coordinate rejection was not visibly established.')
-  if (facts.conversionLabel !== 'True 94.5° / Magnetic 90.0° (fixed Ireland declination -4.5°)') throw new Error('Magnetic conversion sign or labels differ.')
   const line = lineFacts(facts.geometry)
-  if (Math.abs(line.metres - 2000) > 0.1 || Math.abs(line.degrees - 94.5) > 0.001) throw new Error('Persisted bearing geometry differs from independent distance/bearing oracle.')
+  if (facts.geometry.coordinates[0].some((value, index) => Math.abs(value - BEARING_FIXTURE.origin[index]) > 0.0001)
+    || Math.abs(line.metres - 2000) > 0.1 || Math.abs(line.degrees - (90 + BEARING_FIXTURE.degreesEast)) > 0.001) {
+    throw new Error('Persisted bearing geometry differs from independent distance/bearing oracle.')
+  }
+  const { declination, inputBearing, inputBearingType } = facts.bearingMetadata ?? {}
+  if (inputBearing !== 90 || inputBearingType !== 'magnetic' || declination?.model !== 'WMM2025'
+    || declination.observationDate !== BEARING_FIXTURE.observationDate || !Number.isFinite(declination.degreesEast)
+    || Math.abs(declination.degreesEast - BEARING_FIXTURE.degreesEast) > 0.001) {
+    throw new Error('Persisted bearing input or model evidence differs.')
+  }
+  const conversion = /^True (\d{1,3}\.\d)° \/ Magnetic (\d{1,3}\.\d)° \((WMM\d{4}), (\d{4}-\d{2}-\d{2}), (\d{1,3}\.\d{3})° (east|west)\)$/u
+    .exec(facts.conversionLabel)
+  const displayedCorrection = conversion ? Number(conversion[5]) * (conversion[6] === 'west' ? -1 : 1) : NaN
+  // Compare the displayed values at their printed precision. The checks above
+  // independently constrain the persisted model and the plotted true bearing.
+  if (!conversion || Math.abs(Number(conversion[1]) - line.degrees) > 0.0500000001
+    || Number(conversion[2]) !== inputBearing || conversion[3] !== declination.model
+    || conversion[4] !== declination.observationDate
+    || Math.abs(displayedCorrection - declination.degreesEast) > 0.0005000001) {
+    throw new Error('Displayed bearing or model evidence differs from the saved conversion.')
+  }
   if (typeof facts.drawingId !== 'string' || !facts.drawingId || facts.persistedDrawingId !== facts.drawingId
       || typeof facts.sourceId !== 'string' || !facts.sourceId
       || canonicalJson(facts.renderedGeometry) !== canonicalJson(facts.geometry)) throw new Error('Rendered bearing feature differs from persisted identity or geometry.')
@@ -42,7 +64,8 @@ export function validateCoordinateSurface(facts) {
   const display = /^(\d+(?:\.\d+)?)\s*(km|m)\s+(\d+(?:\.\d+)?)°$/u.exec(facts.measurement?.text?.trim() ?? '')
   if (facts.measurement?.count !== '1' || !display
       || Math.abs(Number(display[1]) * (display[2] === 'km' ? 1000 : 1) - measurement.metres) > (display[2] === 'km' ? 5.1 : 0.6)
-      || Math.abs(Number(display[3]) - measurement.degrees) > 0.51) throw new Error('Measurement distance/bearing differs from retained map coordinates and display rounding.')
+      || Number(display[3]) >= 360
+      || Math.abs(((Number(display[3]) - measurement.degrees + 540) % 360) - 180) > 0.51) throw new Error('Measurement distance/bearing differs from retained map coordinates and display rounding.')
   return Object.freeze({ status: 'PASS', line, releaseEligible: false,
     scope: 'packaged golden converter, invalid input, bearing persistence/render and measurement; exhaustive numerical corpus remains source-tier' })
 }

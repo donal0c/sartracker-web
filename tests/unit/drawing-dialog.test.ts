@@ -3,6 +3,8 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { useDrawingStore } from '../../src/features/drawings/drawing-store'
+import { createDraftFromDrawing } from '../../src/features/drawings/drawing-builders'
+import type { Drawing } from '../../src/infrastructure/mission-store/tauri-mission-store'
 import type {
   BearingLineDrawingDraft,
   LineDrawingDraft,
@@ -22,6 +24,7 @@ const LINE_DRAFT: LineDrawingDraft = {
   type: 'line',
   name: 'Test Line',
   description: '',
+  observationDate: '2026-12-04',
   points: [
     [-9.7, 52.0],
     [-9.69, 52.01],
@@ -81,6 +84,7 @@ const BEARING_LINE_DRAFT: BearingLineDrawingDraft = {
   inputBearingType: 'true',
   inputBearing: '361',
   distanceM: '1000',
+  observationDate: '2026-12-04',
 }
 
 const TEXT_LABEL_DRAFT: TextLabelDrawingDraft = {
@@ -91,6 +95,14 @@ const TEXT_LABEL_DRAFT: TextLabelDrawingDraft = {
   color: '#FAFAF9',
   rotation: '0',
   point: [-9.7, 52],
+}
+
+const RETAINED_BEARING: Drawing = {
+  id: 'legacy', mission_id: 'mission', type: 'bearing_line', name: 'Legacy', description: null,
+  color: null, width: null, distance_m: null, temporary_measure: null, display_order: 0,
+  label: 'Recorded 90°M', geometry_json: '{"type":"LineString","coordinates":[[-9.7,52],[-9.69,52]]}',
+  metadata_json: '{"kind":"bearing_line","origin":[-9.7,52],"inputBearingType":"magnetic","inputBearing":90,"trueBearing":94.5}',
+  created_at: '2026-12-01T10:00:00Z', updated_at: '2026-12-01T10:00:00Z',
 }
 
 describe('DrawingDialog vertices readout', () => {
@@ -249,6 +261,58 @@ describe('DrawingDialog vertices readout', () => {
     const conversion = document.querySelector('[data-testid="drawing-bearing-conversion"]')
     expect(conversion?.textContent).toContain('Enter 0°–360°')
     expect(conversion?.textContent).not.toContain('True 0.0°')
+  })
+
+  it.each([
+    ['missing distance', RETAINED_BEARING.metadata_json, 'Review plotted line'],
+    ['unknown origin', null, 'Bearing source unknown'],
+  ])('allows descriptive edits with %s when bearing inputs are unchanged', async (_case, metadata, warning) => {
+    const original = { ...RETAINED_BEARING, metadata_json: metadata }
+    const draft = createDraftFromDrawing(original)
+    if (draft.type !== 'bearing_line') throw new Error('Expected bearing line')
+    useDrawingStore.setState({ dialog: { mode: 'edit', original, draft: { ...draft, name: 'Renamed' } } })
+    await renderDialog()
+
+    expect(document.querySelector('[data-testid="drawing-bearing-warning"]')?.textContent).toContain(warning)
+    const save = document.querySelector<HTMLButtonElement>('[data-testid="drawing-save-btn"]')
+    expect(save?.disabled).toBe(false)
+    act(() => save?.click())
+    expect(useDrawingStore.getState().controller?.saveDialog).toHaveBeenCalledOnce()
+
+    act(() => useDrawingStore.setState({ dialog: { mode: 'edit', original, draft: { ...draft, inputBearing: '20' } } }))
+    expect(save?.disabled).toBe(true)
+  })
+
+  it.each([{ inputBearing: '' }, { inputBearing: '361' }, { distanceM: '' }, { distanceM: '0' }])(
+    'keeps Save disabled for invalid new bearing inputs %j',
+    async (fields) => {
+      useDrawingStore.setState({ dialog: { mode: 'create',
+        draft: { ...BEARING_LINE_DRAFT, name: 'New bearing', inputBearing: '90', ...fields },
+      } })
+      await renderDialog()
+      expect(document.querySelector<HTMLButtonElement>('[data-testid="drawing-save-btn"]')?.disabled).toBe(true)
+    },
+  )
+
+  it.each(['line', 'bearing_line'])('does not display provenance from unusable %s metadata on an unknown-source drawing', async (kind) => {
+    const original = { ...RETAINED_BEARING, metadata_json: JSON.stringify({
+      kind, inputBearing: 90, inputBearingType: 'magnetic',
+      declination: { model: 'WMM2025', observationDate: '2026-12-04', degreesEast: -2.162 },
+    }) }
+    useDrawingStore.setState({ dialog: { mode: 'edit', original, draft: createDraftFromDrawing(original) } })
+    await renderDialog()
+    expect(document.querySelector('[data-testid="drawing-bearing-warning"]')?.textContent).toContain('Bearing source unknown')
+    expect(document.querySelector('[data-testid="drawing-dialog"]')?.textContent).not.toContain('WMM2025')
+  })
+
+  it.each(['true', 'magnetic'] as const)('shows a 360° %s entry as north while retaining the input', async (inputBearingType) => {
+    useDrawingStore.setState({ dialog: { mode: 'create',
+      draft: { ...BEARING_LINE_DRAFT, name: 'North', inputBearingType, inputBearing: '360' },
+    } })
+    await renderDialog()
+    const text = document.querySelector('[data-testid="drawing-bearing-conversion"]')?.textContent
+    expect(text).toContain(inputBearingType === 'true' ? 'True 0.0°' : 'Magnetic 0.0°')
+    expect(getInput('[data-testid="drawing-bearing-input"]').value).toBe('360')
   })
 
   it('lets search-area labels be hidden from the map at creation time', async () => {

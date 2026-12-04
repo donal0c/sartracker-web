@@ -54,7 +54,7 @@ function Overlays(props: { readonly map: unknown }) {
 
 const measurement = (id: string) => ({
   id, missionId: 'mission-1', number: 1, start: [-9.7, 52] as const, end: [-9.69, 52.01] as const, midpoint: [-9.695, 52.005] as const,
-  distanceM: 1300, trueBearing: 31, magneticBearing: 35.5, label: '#1 1.30 km',
+  distanceM: 1300, trueBearing: 31, label: '#1 1.30 km',
 })
 
 describe('a tool in use draws on the map whatever Layers says [DON-406 r7]', () => {

@@ -12,22 +12,16 @@ const {
 } = require('./mission-review-read-query-runner.cjs')
 const { runMissionReplayInWorker } = require('./mission-replay-runner.cjs')
 const { runSearchOperationPageInWorker } = require('./search-operations-page-runner.cjs')
+const {
+  ArchiveReviewSourceError,
+  omitUnreadableBearingMetadata,
+  portableBasename,
+  scrubSessionPaths,
+} = require('./archive-review-result-projection.cjs')
 
 const MAX_ID_BYTES = 200
 const MAX_REQUEST_ID_BYTES = 200
 const MAX_OPEN_ATTACHMENT_LEASES = 8
-const MAX_SCRUB_DEPTH = 32
-const MAX_SCRUB_NODES = 1_000_000
-
-/** Stable archive-review source failure. */
-class ArchiveReviewSourceError extends Error {
-  /** Creates a typed non-reflective read-source failure. */
-  constructor(code, message) {
-    super(message)
-    this.name = 'ArchiveReviewSourceError'
-    this.code = code
-  }
-}
 
 /** Requires one bounded non-control string. */
 function normalizeText(value, label, maximumBytes) {
@@ -57,83 +51,6 @@ function createReadOnlyError() {
     'ARCHIVE_REVIEW_READ_ONLY',
     'Archive review is read-only and does not expose mutation capabilities.',
   )
-}
-
-/** Returns true for path-bearing fields whose private directory components must not cross IPC. */
-function isPortableEvidencePathKey(key) {
-  return typeof key === 'string' && /(?:path|directory)$/iu.test(key)
-}
-
-/** Removes private paths from one JSON-encoded archive evidence envelope. */
-function scrubJsonEnvelope(value, sessionDirectory, context, depth) {
-  let parsed
-  try {
-    parsed = JSON.parse(value)
-  } catch {
-    throw new ArchiveReviewSourceError('ARCHIVE_REVIEW_RESULT_INVALID', 'Archived evidence contains an invalid JSON envelope.')
-  }
-  return JSON.stringify(scrubSessionPaths(parsed, sessionDirectory, null, context, depth + 1))
-}
-
-/** Refuses partial evidence when the privacy projection exceeds its structural budget. */
-function resultProjectionLimit() {
-  return new ArchiveReviewSourceError('ARCHIVE_REVIEW_RESULT_LIMIT', 'Archived evidence exceeds the safe Review projection limit; no partial result was displayed.')
-}
-
-/** Removes any private or app-owned restored-session path from a result projection. */
-function scrubSessionPaths(
-  value,
-  sessionDirectory,
-  key = null,
-  context = { remainingNodes: MAX_SCRUB_NODES, seen: new WeakSet() },
-  depth = 0,
-) {
-  if (depth > MAX_SCRUB_DEPTH || context.remainingNodes < 1) throw resultProjectionLimit()
-  context.remainingNodes -= 1
-  if (typeof value === 'string') {
-    if (typeof key === 'string' && (key.endsWith('_json') || key.endsWith('Json'))) {
-      return scrubJsonEnvelope(value, sessionDirectory, context, depth)
-    }
-    if (isPortableEvidencePathKey(key)) {
-      return portableBasename(value)
-    }
-    if (value === sessionDirectory || value.startsWith(`${sessionDirectory}${path.sep}`)) {
-      return null
-    }
-    return value
-  }
-  if (Array.isArray(value)) {
-    if (value.length > context.remainingNodes) throw resultProjectionLimit()
-    return value.map((entry) => scrubSessionPaths(
-      entry,
-      sessionDirectory,
-      key,
-      context,
-      depth + 1,
-    ))
-  }
-  if (value !== null && typeof value === 'object') {
-    if (context.seen.has(value)) throw resultProjectionLimit()
-    context.seen.add(value)
-    const entries = Object.entries(value)
-    if (entries.length > context.remainingNodes) throw resultProjectionLimit()
-    const result = Object.fromEntries(entries.map(([childKey, child]) => [
-      childKey,
-      scrubSessionPaths(child, sessionDirectory, childKey, context, depth + 1),
-    ]))
-    context.seen.delete(value)
-    return result
-  }
-  return value
-}
-
-/** Returns one portable filename from a historical absolute attachment path. */
-function portableBasename(value) {
-  const normalized = value.replaceAll('\\', '/').replace(/\/+$/u, '')
-  const basename = normalized.split('/').at(-1)
-  return basename === undefined || basename === '' || /^[a-z]:$/iu.test(basename)
-    ? null
-    : basename
 }
 
 /** Pins one regular restored database and exposes only its process-local descriptor alias. */
@@ -438,7 +355,11 @@ function createArchiveReviewSource(options) {
     const active = { controller, completion: Promise.resolve(operation) }
     activeProjections.add(active)
     try {
-      return scrubSessionPaths(await operation, sessionDirectory)
+      const result = await operation
+      const projected = method === 'listDrawings' && Array.isArray(result)
+        ? result.map(omitUnreadableBearingMetadata)
+        : result
+      return scrubSessionPaths(projected, sessionDirectory)
     } finally {
       activeProjections.delete(active)
     }
@@ -470,6 +391,7 @@ function createArchiveReviewSource(options) {
         query: input,
         kind: 'state',
         archiveReview: true,
+        archiveSessionDirectory: sessionDirectory,
         signal,
       }))
     },
@@ -490,6 +412,7 @@ function createArchiveReviewSource(options) {
         query: input,
         kind: 'objects',
         archiveReview: true,
+        archiveSessionDirectory: sessionDirectory,
         signal,
       }))
     },
