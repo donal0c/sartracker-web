@@ -1,66 +1,132 @@
 import { getGpxImportFeatureNodeId, getGpxImportLayerNodeId } from '../layers/layer-catalog-ids'
 import { useLayerCatalogStore } from '../layers/layer-catalog-store'
 import { findCatalogNode } from '../layers/layer-catalog-tree'
+import type { LayerCatalogRootNode } from '../layers/layer-catalog-types'
 import { queueLayerSubtreeVisibility } from '../layers/layer-subtree-visibility'
 import { useMissionStore } from '../mission/mission-store'
 import { useGpxStore } from './gpx-store'
 import type { GpxImportOperationResult } from './start-gpx-runtime'
 
-/** Reveals exactly the chosen track through the same save as Layers [DON-411]. */
+type PendingGpxImports = {
+  readonly missionId: string
+  readonly ids: Set<string>
+  readonly check: () => void
+}
+
+let pendingImports: PendingGpxImports | null = null
+
+/** Reveals the chosen track and takes account of fresh imports already waiting to be shown. */
 export function revealGpxImportOnMap(importId: string, missionId: string): void {
-  queueGpxReveal(missionId, [importId], false)
+  const { missionId: catalogMissionId, root } = useLayerCatalogStore.getState()
+  if (catalogMissionId !== missionId || root.children.length === 0) return
+  void queueGpxReveal(missionId, (currentRoot) => {
+    const featureId = getGpxImportFeatureNodeId(importId)
+    if (findCatalogNode(currentRoot, featureId) === null) throw new Error('the track is not ready in Layers')
+    return [
+      featureId,
+      ...readReadyImports(currentRoot, pendingImports?.missionId === missionId ? pendingImports.ids : [])
+        .flatMap((track) => track.visible ? [track.featureId] : []),
+    ]
+  })
 }
 
 /**
- * Shows the drawable tracks created by one import together. The import
- * publishes the map projection before the catalog bridge can list its rows.
- * Wait for those rows even if the GPX panel closes in the meantime.
+ * Collects fresh drawable tracks across imports. They wait for Layers rows
+ * even if the GPX panel closes. Reveals resolve the shared set just before
+ * planning so a waiting track is never treated as an unrelated sibling.
+ * Returns the track IDs registered for reveal.
  */
 export function revealNewGpxImportsOnMap(
   result: GpxImportOperationResult,
   startedAt: string,
   missionId: string | null,
-): void {
-  if (missionId === null || readOpenMissionId() !== missionId || result.outcome === 'stale') return
+): readonly string[] {
+  if (missionId === null || readOpenMissionId() !== missionId || result.outcome === 'stale') return []
   const newIds = new Set(result.imports.flatMap((entry) =>
     entry.imported_at !== undefined && entry.imported_at >= startedAt
       ? [entry.id]
       : [],
   ))
-  const drawableIds = (ids: ReadonlySet<string>) => useGpxStore.getState().mapImports
-    .filter((entry) => entry.mission_id === missionId && ids.has(entry.id))
+  const drawableIds = useGpxStore.getState().mapImports
+    .filter((entry) => entry.mission_id === missionId && newIds.has(entry.id))
     .map((entry) => entry.id)
-  const waiting = new Set(drawableIds(newIds))
-  if (waiting.size === 0) return
+  if (drawableIds.length === 0) return []
+  const pending = pendingImports?.missionId === missionId ? pendingImports : watchForImportedTracks(missionId)
+  for (const id of drawableIds) pending.ids.add(id)
+  pending.check()
+  return drawableIds
+}
+
+/** Schedules a single visibility job for the fresh tracks currently ready in Layers. */
+function watchForImportedTracks(missionId: string): PendingGpxImports {
+  const ids = new Set<string>()
+  let queued = false
 
   const stop = () => {
+    if (pendingImports === pending) pendingImports = null
     stopCatalog()
     stopMission()
   }
   const stopMission = useMissionStore.subscribe((state) => {
     if (state.currentMission?.id !== missionId) stop()
   })
-  const tryReveal = () => {
+  const check = () => {
     const catalog = useLayerCatalogStore.getState()
-    if (catalog.missionId !== missionId || catalog.controller === null || catalog.loading) return
-    const ids = drawableIds(waiting)
-    if (catalog.error === null && ids.some((id) => !findCatalogNode(catalog.root, getGpxImportFeatureNodeId(id)))) return
-    stop()
-    if (ids.length > 0) queueGpxReveal(missionId, ids, true)
+    if (pendingImports !== pending || queued || catalog.missionId !== missionId || catalog.controller === null || catalog.loading) return
+    const projectedIds = new Set(useGpxStore.getState().mapImports.map((entry) => entry.id))
+    for (const id of ids) {
+      if (!projectedIds.has(id)) ids.delete(id)
+    }
+    if (ids.size === 0) {
+      stop()
+      return
+    }
+    // Let the queue check any read error against the controller. A missing
+    // row stays pending whether that read was refused or has recovered.
+    if (catalog.error === null && readReadyImports(catalog.root, ids).length === 0) return
+
+    queued = true
+    let consumedTargets = false
+    void queueGpxReveal(missionId, (root) => {
+      const tracks = readReadyImports(root, ids)
+      for (const track of tracks) ids.delete(track.importId)
+      consumedTargets = tracks.length > 0
+      return tracks.flatMap((track) => track.visible ? [track.featureId] : [])
+    }).finally(() => {
+      queued = false
+      // Wait for a new publication after an attempt that did not find any
+      // rows. The controller may already have published while we were queued.
+      if (consumedTargets || useLayerCatalogStore.getState() !== catalog) check()
+    })
   }
-  const stopCatalog = useLayerCatalogStore.subscribe(tryReveal)
-  tryReveal()
+  const pending = { missionId, ids, check }
+  const stopCatalog = useLayerCatalogStore.subscribe(check)
+  pendingImports = pending
+  return pending
+}
+
+/** Reads fresh targets in the current catalog and honours any earlier explicit hide. */
+function readReadyImports(root: LayerCatalogRootNode, importIds: Iterable<string>) {
+  return [...importIds].flatMap((importId) => {
+    const layer = findCatalogNode(root, getGpxImportLayerNodeId(importId))
+    const feature = findCatalogNode(root, getGpxImportFeatureNodeId(importId))
+    if (layer === null || feature === null) return []
+    return [{ importId, featureId: feature.id, visible: layer.isVisible && feature.isVisible }]
+  })
 }
 
 /** Resolves the track rows at the front of the visibility queue and reports through the shared save state. */
-function queueGpxReveal(missionId: string, importIds: readonly string[], fromImport: boolean): void {
+async function queueGpxReveal(
+  missionId: string,
+  readNodeIds: (root: LayerCatalogRootNode) => readonly string[],
+): Promise<void> {
   const { controller } = useLayerCatalogStore.getState()
   if (controller === null || readOpenMissionId() !== missionId) return
   let closed = false
   const stop = useMissionStore.subscribe((state) => {
     if (state.currentMission?.id !== missionId) closed = true
   })
-  void queueLayerSubtreeVisibility({
+  await queueLayerSubtreeVisibility({
     readMissionId: () => closed ? null : readOpenMissionId(),
     readRoot: () => {
       const catalog = useLayerCatalogStore.getState()
@@ -68,17 +134,7 @@ function queueGpxReveal(missionId: string, importIds: readonly string[], fromImp
       return catalog.root
     },
     controller,
-    nodeId: (root) => importIds.flatMap((id) => {
-      const layer = findCatalogNode(root, getGpxImportLayerNodeId(id))
-      const feature = findCatalogNode(root, getGpxImportFeatureNodeId(id))
-      if (layer === null || feature === null) {
-        if (fromImport) return [] // A new track may have been retired while waiting.
-        throw new Error('the track is not ready in Layers')
-      }
-      // Respect any explicit hide that was saved before this reveal reached the queue.
-      if (fromImport && (!layer.isVisible || !feature.isVisible)) return []
-      return [feature.id]
-    }),
+    nodeId: readNodeIds,
     visible: true,
     revealAncestors: true,
   }).catch(() => undefined).finally(stop)

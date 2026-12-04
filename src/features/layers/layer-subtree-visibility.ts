@@ -19,6 +19,7 @@ import { type LayerCatalogController, LayerCatalogMissionChangedError } from './
  * The whole change is one all-or-nothing save. The map is not touched first:
  * it changes when the catalog publishes the committed rows, so a failed or
  * interrupted save leaves the map, the ticks and the saved mission in agreement.
+ * Returns whether a catalog write committed.
  */
 export async function setLayerSubtreeVisibility(input: {
   readonly root: LayerCatalogRootNode
@@ -28,24 +29,24 @@ export async function setLayerSubtreeVisibility(input: {
   readonly revealAncestors?: boolean
   /** Throws when this change no longer belongs to the open mission; run before and after the save. */
   readonly assertCurrent?: () => void
-}): Promise<void> {
+}): Promise<boolean> {
   if (typeof input.nodeId === 'string' && isCoverageNodeId(input.nodeId)) {
     const nodeIds = collectSubtreeNodeIds(input.root, input.nodeId)
-    if (nodeIds.length === 0) return
+    if (nodeIds.length === 0) return false
     applyCoverageVisibilityForNodeIds(
       input.root,
       nodeIds,
       input.visible,
       useCoverageFilterStore.getState(),
     )
-    return
+    return false
   }
-  if (input.controller === null) return
+  if (input.controller === null) return false
   const changes = planLayerVisibilityChange(input.root, input.nodeId, input.visible, {
     revealAncestors: input.revealAncestors === true,
   })
   // Nothing to change (a tool opening a layer that is already shown): no save.
-  if (changes.every((change) => findCatalogNode(input.root, change.nodeId)?.isVisible === change.visible)) return
+  if (changes.every((change) => findCatalogNode(input.root, change.nodeId)?.isVisible === change.visible)) return false
   input.assertCurrent?.()
   try {
     await input.controller.setVisibilities(changes)
@@ -54,6 +55,7 @@ export async function setLayerSubtreeVisibility(input: {
     throw error
   }
   input.assertCurrent?.()
+  return true
 }
 
 /**
@@ -111,7 +113,10 @@ export function queueLayerSubtreeVisibility(input: {
     const nodeId = typeof input.nodeId === 'function' ? input.nodeId(root) : input.nodeId
     return setLayerSubtreeVisibility({ ...input, root, nodeId, assertCurrent })
   }).then(
-    () => useLayerVisibilitySaveStore.setState((state) => ({ pending: state.pending - 1, error: null })),
+    (saved) => useLayerVisibilitySaveStore.setState((state) => ({
+      pending: state.pending - 1,
+      error: saved ? null : state.error,
+    })),
     (error: unknown) => {
       // A save that ends after its mission closed belongs to no open mission:
       // nothing to report here, and nothing changed in the open one [DON-406].

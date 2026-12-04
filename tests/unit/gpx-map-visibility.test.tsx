@@ -6,12 +6,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { GpxImportPanel } from '../../src/components/gpx-import-panel'
 import { describeGpxMapVisibility } from '../../src/features/gpx/gpx-map-visibility'
 import { useGpxStore } from '../../src/features/gpx/gpx-store'
-import type { GpxRuntimeController } from '../../src/features/gpx/start-gpx-runtime'
+import type { GpxImportOperationResult, GpxRuntimeController } from '../../src/features/gpx/start-gpx-runtime'
 import { GPX_TRACKS_GROUP_NODE_ID, getGpxImportFeatureNodeId, getGpxImportLayerNodeId } from '../../src/features/layers/layer-catalog-ids'
 import { applyLayerCatalogPatches } from '../../src/features/layers/layer-catalog-patch'
 import { useLayerCatalogStore } from '../../src/features/layers/layer-catalog-store'
 import { findCatalogNode } from '../../src/features/layers/layer-catalog-tree'
 import type { LayerCatalogMetadataEntry, PatchLayerCatalogMetadataInput } from '../../src/features/layers/layer-catalog-types'
+import { queueLayerSubtreeVisibility } from '../../src/features/layers/layer-subtree-visibility'
 import { describeVisibilitySaveFailure, useLayerVisibilitySaveStore } from '../../src/features/layers/layer-visibility-save-store'
 import { useLayerVisibilityStore } from '../../src/features/layers/layer-visibility-store'
 import { startLayerCatalogRuntime } from '../../src/features/layers/start-layer-catalog-runtime'
@@ -55,20 +56,26 @@ async function startCatalog() {
     return result.changed
   }
   const patchMetadata = vi.fn(commit)
+  const listMetadata = vi.fn(async (missionId: string) => saved.get(missionId) ?? [])
   const catalog = await startLayerCatalogRuntime({
-    layerCatalogStore: { listMetadata: async (missionId) => saved.get(missionId) ?? [], patchMetadata },
+    layerCatalogStore: { listMetadata, patchMetadata },
     applyRuntime: useLayerCatalogStore.getState().applyRuntime,
   })
   useLayerCatalogStore.getState().applyController(catalog)
   const refresh = (gpxImports = [track('a'), track('b')], missionId = 'mission-a') =>
     catalog.refreshCatalog({ missionId, devices: [], markers: [], drawings: [], helicopters: [], gpxImports, measurements: [] })
   await refresh()
-  return { saved, commit, patchMetadata, refresh, reload: catalog.forceRefresh, setNodeVisibility: catalog.setNodeVisibility }
+  return { saved, commit, patchMetadata, listMetadata, refresh, reload: catalog.forceRefresh, controller: catalog, setNodeVisibility: catalog.setNodeVisibility }
 }
 
 function openMission(id: string) {
   useMissionStore.setState({ currentMission: { id } as never })
   useGpxStore.setState({ activeMissionId: id })
+}
+
+function publishImport(trackId: string, projected = [track('a'), track('b'), track(trackId)]): GpxImportOperationResult {
+  useGpxStore.setState({ imports: projected, mapImports: projected, mapImportTotal: projected.length })
+  return { outcome: 'imported', imports: [{ ...track(trackId), imported_at: new Date().toISOString() }] }
 }
 
 describe('GPX panel shows when tracks are hidden on the map [DON-319]', () => {
@@ -160,6 +167,244 @@ describe('GPX panel shows when tracks are hidden on the map [DON-319]', () => {
     expect(text('gpx-import-summary')).toContain('2 on map, 2 hidden in Layers')
     expect(text('gpx-map-visibility-c')).toBe('On map')
     expect(text('gpx-visibility-error')).toBe('')
+  })
+
+  it('coalesces a file import and a rescan waiting for the same catalog refresh [DON-411]', async () => {
+    const tracks = [track('a'), track('b'), track('c'), track('d')]
+    source.chooseFilePaths.mockResolvedValue(['/tracks/c.gpx'])
+    useGpxStore.setState({ watchedDirectories: ['/tracks'], controller: {
+      importPaths: async () => publishImport('c'),
+      rescanWatchedDirectories: async () => publishImport('d', tracks),
+    } as GpxRuntimeController })
+    act(() => root.render(createElement(GpxImportPanel)))
+    await act(async () => { button('gpx-import-files').click() })
+    await act(async () => { button('gpx-rescan-watches').click() })
+    expect(catalog.patchMetadata).not.toHaveBeenCalled()
+
+    await act(async () => { await catalog.refresh(tracks) })
+
+    expect(catalog.patchMetadata).toHaveBeenCalledTimes(1)
+    expect(text('gpx-map-visibility-c')).toBe('On map')
+    expect(text('gpx-map-visibility-d')).toBe('On map')
+    expect(text('gpx-map-visibility-a')).toContain('Hidden on map')
+    expect(text('gpx-map-visibility-b')).toContain('Hidden on map')
+  })
+
+  it('keeps waiting for a later track while an earlier fresh track is saving [DON-411]', async () => {
+    const first = [track('a'), track('b'), track('c')]
+    const all = [...first, track('d')]
+    let finishSave!: () => void
+    catalog.patchMetadata.mockImplementationOnce((input) => new Promise((resolve) => {
+      finishSave = () => { void catalog.commit(input).then(resolve) }
+    }))
+    source.chooseFilePaths.mockResolvedValue(['/tracks/c.gpx'])
+    useGpxStore.setState({ watchedDirectories: ['/tracks'], controller: {
+      importPaths: async () => publishImport('c', first),
+      rescanWatchedDirectories: async () => publishImport('d', all),
+    } as GpxRuntimeController })
+    act(() => root.render(createElement(GpxImportPanel)))
+    await act(async () => { button('gpx-import-files').click() })
+    await act(async () => { await catalog.refresh(first) })
+    expect(catalog.patchMetadata).toHaveBeenCalledTimes(1)
+
+    await act(async () => { button('gpx-rescan-watches').click() })
+    await act(async () => { await catalog.refresh(all) })
+    expect(text('gpx-import-summary')).toContain('0 on map')
+    await act(async () => { finishSave() })
+
+    expect(catalog.patchMetadata).toHaveBeenCalledTimes(1)
+    expect(text('gpx-map-visibility-c')).toBe('On map')
+    expect(text('gpx-map-visibility-d')).toBe('On map')
+    expect(text('gpx-map-visibility-a')).toContain('Hidden on map')
+  })
+
+  it('keeps a track already imported by a rescan of several folders [DON-411]', async () => {
+    const tracks = [track('a'), track('b'), track('c'), track('d')]
+    let finishRescan!: (result: GpxImportOperationResult) => void
+    const rescanPending = new Promise<GpxImportOperationResult>((resolve) => { finishRescan = resolve })
+    let firstFolder!: GpxImportOperationResult
+    source.chooseFilePaths.mockResolvedValue(['/tracks/c.gpx'])
+    useGpxStore.setState({ watchedDirectories: ['/tracks', '/second'], controller: {
+      importPaths: async () => publishImport('c', tracks),
+      rescanWatchedDirectories: async (folderImported?: (result: GpxImportOperationResult) => void) => {
+        firstFolder = publishImport('d')
+        folderImported?.(firstFolder)
+        return await rescanPending
+      },
+    } as GpxRuntimeController })
+    act(() => root.render(createElement(GpxImportPanel)))
+    await act(async () => { button('gpx-rescan-watches').click() })
+    await act(async () => { button('gpx-import-files').click() })
+    await act(async () => { await catalog.refresh(tracks) })
+    expect(text('gpx-map-visibility-c')).toBe('On map')
+    const firstFolderWhileRescanning = text('gpx-map-visibility-d')
+
+    await act(async () => { finishRescan(firstFolder) })
+    expect(firstFolderWhileRescanning).toBe('On map')
+    expect(text('gpx-map-visibility-d')).toBe('On map')
+    expect(catalog.patchMetadata).toHaveBeenCalledTimes(1)
+  })
+
+  it('can show an earlier rescan track whose map projection only recovers at completion [DON-411]', async () => {
+    let finishRescan!: (result: GpxImportOperationResult) => void
+    const rescanPending = new Promise<GpxImportOperationResult>((resolve) => { finishRescan = resolve })
+    let firstFolder!: GpxImportOperationResult
+    useGpxStore.setState({ watchedDirectories: ['/tracks', '/second'], controller: {
+      rescanWatchedDirectories: async (folderImported?: (result: GpxImportOperationResult) => void) => {
+        firstFolder = { outcome: 'imported', imports: [{ ...track('c'), imported_at: new Date().toISOString() }] }
+        folderImported?.(firstFolder)
+        return await rescanPending
+      },
+    } as GpxRuntimeController })
+    act(() => root.render(createElement(GpxImportPanel)))
+    await act(async () => { button('gpx-rescan-watches').click() })
+    expect(catalog.patchMetadata).not.toHaveBeenCalled()
+
+    await act(async () => {
+      const tracks = [track('a'), track('b'), track('c')]
+      useGpxStore.setState({ imports: tracks, mapImports: tracks, mapImportTotal: tracks.length })
+      await catalog.refresh(tracks)
+      finishRescan(firstFolder)
+    })
+    expect(text('gpx-map-visibility-c')).toBe('On map')
+    expect(catalog.patchMetadata).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps waiting fresh tracks when a manual reveal is already queued ahead of them [DON-411]', async () => {
+    const tracks = [track('a'), track('b'), track('c'), track('d')]
+    let finishRead!: (entries: readonly LayerCatalogMetadataEntry[]) => void
+    catalog.listMetadata.mockReturnValueOnce(new Promise((resolve) => { finishRead = resolve }))
+    source.chooseFilePaths.mockResolvedValue(['/tracks/c.gpx'])
+    useGpxStore.setState({ watchedDirectories: ['/tracks'], controller: {
+      importPaths: async () => publishImport('c'),
+      rescanWatchedDirectories: async () => publishImport('d', tracks),
+    } as GpxRuntimeController })
+    act(() => root.render(createElement(GpxImportPanel)))
+    let refresh!: Promise<void>
+    await act(async () => {
+      button('gpx-show-on-map-b').click()
+      refresh = catalog.refresh(tracks)
+    })
+    await act(async () => { button('gpx-import-files').click() })
+    await act(async () => { button('gpx-rescan-watches').click() })
+    expect(catalog.patchMetadata).not.toHaveBeenCalled()
+
+    await act(async () => {
+      finishRead(catalog.saved.get('mission-a') ?? [])
+      await refresh
+    })
+
+    expect(catalog.patchMetadata).toHaveBeenCalledTimes(1)
+    expect(text('gpx-map-visibility-a')).toContain('Hidden on map')
+    for (const id of ['b', 'c', 'd']) expect(text(`gpx-map-visibility-${id}`)).toBe('On map')
+  })
+
+  it('respects a real Layers hide queued ahead of automatic GPX display [DON-411]', async () => {
+    await catalog.setNodeVisibility(GPX_TRACKS_GROUP_NODE_ID, true)
+    const tracks = [track('a'), track('b'), track('c')]
+    await catalog.refresh(tracks)
+    catalog.patchMetadata.mockClear()
+    let finishHide!: () => void
+    catalog.patchMetadata.mockImplementationOnce((input) => new Promise((resolve) => {
+      finishHide = () => { void catalog.commit(input).then(resolve) }
+    }))
+    source.chooseFilePaths.mockResolvedValue(['/tracks/c.gpx'])
+    useGpxStore.setState({ controller: {
+      importPaths: async () => publishImport('c', tracks),
+    } as GpxRuntimeController })
+    act(() => root.render(createElement(GpxImportPanel)))
+    let hide!: Promise<void>
+    await act(async () => {
+      hide = queueLayerSubtreeVisibility({
+        readMissionId: () => 'mission-a',
+        readRoot: () => useLayerCatalogStore.getState().root,
+        controller: catalog.controller,
+        nodeId: getGpxImportFeatureNodeId('c'),
+        visible: false,
+        revealAncestors: true,
+      })
+    })
+    await act(async () => { button('gpx-import-files').click() })
+    await act(async () => {
+      finishHide()
+      await hide
+    })
+    expect(catalog.patchMetadata).toHaveBeenCalledTimes(1)
+    expect(text('gpx-map-visibility-c')).toContain('Hidden on map')
+  })
+
+  it('keeps waiting for a missing fresh track when the displayed catalog error is stale [DON-411]', async () => {
+    const tracks = [track('a'), track('b'), track('c')]
+    useLayerCatalogStore.setState({ error: 'earlier read error' })
+    useGpxStore.setState({ watchedDirectories: ['/tracks'], controller: {
+      rescanWatchedDirectories: async () => publishImport('c', tracks),
+    } as GpxRuntimeController })
+    act(() => root.render(createElement(GpxImportPanel)))
+    await act(async () => { button('gpx-rescan-watches').click() })
+    expect(catalog.patchMetadata).not.toHaveBeenCalled()
+
+    await act(async () => { await catalog.refresh(tracks) })
+    expect(catalog.patchMetadata).toHaveBeenCalledTimes(1)
+    expect(text('gpx-map-visibility-c')).toBe('On map')
+  })
+
+  it('reports a refused Layers read and shows the fresh track when Layers recovers [DON-411]', async () => {
+    const tracks = [track('a'), track('b'), track('c')]
+    catalog.listMetadata.mockRejectedValueOnce(new Error('database is locked'))
+    await expect(catalog.refresh(tracks)).rejects.toThrow('database is locked')
+    useGpxStore.setState({ watchedDirectories: ['/tracks'], controller: {
+      rescanWatchedDirectories: async () => publishImport('c', tracks),
+    } as GpxRuntimeController })
+    act(() => root.render(createElement(GpxImportPanel)))
+    await act(async () => { button('gpx-rescan-watches').click() })
+    expect(catalog.patchMetadata).not.toHaveBeenCalled()
+    expect(text('gpx-visibility-error')).toContain('the layer list could not be read: database is locked')
+
+    await act(async () => { await catalog.reload() })
+    expect(catalog.patchMetadata).toHaveBeenCalledTimes(1)
+    expect(text('gpx-map-visibility-c')).toBe('On map')
+    expect(text('gpx-visibility-error')).toBe('')
+  })
+
+  it('keeps a save warning when a fresh import is already visible and needs no write [DON-411]', async () => {
+    await catalog.setNodeVisibility(GPX_TRACKS_GROUP_NODE_ID, true)
+    const tracks = [track('a'), track('b'), track('c')]
+    await catalog.refresh(tracks)
+    catalog.patchMetadata.mockClear()
+    const failure = new Error('disk unavailable')
+    catalog.patchMetadata.mockRejectedValueOnce(failure)
+    useGpxStore.setState({ watchedDirectories: ['/tracks'], controller: {
+      rescanWatchedDirectories: async () => publishImport('c', tracks),
+    } as GpxRuntimeController })
+    act(() => root.render(createElement(GpxImportPanel)))
+    await act(async () => { button('gpx-show-on-map-b').click() })
+    expect(text('gpx-visibility-error')).toBe(describeVisibilitySaveFailure(failure))
+
+    await act(async () => { button('gpx-rescan-watches').click() })
+    expect(catalog.patchMetadata).toHaveBeenCalledTimes(1)
+    expect(text('gpx-visibility-error')).toBe(describeVisibilitySaveFailure(failure))
+  })
+
+  it('waits for the incoming mission catalog before enabling Show on map [DON-411]', async () => {
+    openMission('mission-b')
+    const incoming = [{ ...track('b'), mission_id: 'mission-b' }]
+    useGpxStore.setState({ imports: incoming, mapImports: incoming, mapImportTotal: 1 })
+    act(() => root.render(createElement(GpxImportPanel)))
+    expect(host.querySelector('[data-testid="gpx-show-on-map-b"]:enabled')).toBeNull()
+    await act(async () => { button('gpx-show-on-map-b').click() })
+    expect(catalog.patchMetadata).not.toHaveBeenCalled()
+    expect(text('gpx-visibility-error')).toBe('')
+
+    let finishRead!: (entries: readonly LayerCatalogMetadataEntry[]) => void
+    catalog.listMetadata.mockReturnValueOnce(new Promise((resolve) => { finishRead = resolve }))
+    let refresh!: Promise<void>
+    await act(async () => { refresh = catalog.refresh(incoming, 'mission-b') })
+    expect(host.querySelector('[data-testid="gpx-show-on-map-b"]:enabled')).toBeNull()
+    await act(async () => {
+      finishRead(catalog.saved.get('mission-b') ?? [])
+      await refresh
+    })
+    expect(button('gpx-show-on-map-b').disabled).toBe(false)
   })
 
   it('keeps already visible tracks on when the chosen track is shown [DON-411]', async () => {

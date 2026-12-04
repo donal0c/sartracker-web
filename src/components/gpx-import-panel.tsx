@@ -38,7 +38,9 @@ export function GpxImportPanel() {
   const importing = useGpxStore((state) => state.importing)
   const error = useGpxStore((state) => state.error)
   const openMissionId = useMissionStore((state) => state.currentMission?.id ?? null)
-  const catalogAvailable = useLayerCatalogStore((state) => state.controller !== null)
+  const catalogAvailable = useLayerCatalogStore((state) =>
+    state.controller !== null && state.missionId === openMissionId && state.root.children.length > 0,
+  )
   const visibilitySaving = useLayerVisibilitySaveStore((state) => state.pending > 0)
   const visibilityError = useLayerVisibilitySaveStore((state) => state.error?.missionId === openMissionId ? state.error.message : null)
   const [statusMessage, setStatusMessage] = useState<string | null>(null)
@@ -353,8 +355,16 @@ export function GpxImportPanel() {
     const missionAtRequest = useGpxStore.getState().activeMissionId
     try {
       const startedAt = operationStart()
-      const result = await controller.rescanWatchedDirectories()
-      revealNewGpxImportsOnMap(result, startedAt, missionAtRequest)
+      const offered = new Set<string>()
+      // Register finished folders before a slow later folder returns. The
+      // final result may include tracks already offered by the folder callback.
+      const reveal = (result: GpxImportOperationResult) => {
+        const imports = result.imports.filter((entry) => !offered.has(entry.id))
+        const registered = revealNewGpxImportsOnMap({ ...result, imports }, startedAt, missionAtRequest)
+        for (const id of registered) offered.add(id)
+      }
+      const result = await controller.rescanWatchedDirectories(reveal)
+      reveal(result)
       setStatusForRequest(request, describeImportResult(result, 'Rescan'))
     } catch (error) {
       setStatusForRequest(request, `Rescan failed: ${toErrorMessage(error)}`)
