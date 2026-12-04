@@ -1,6 +1,8 @@
 import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { OperationalShellErrorBoundary } from '../../src/components/operational-shell-error-boundary'
+import type { ReplayMapState } from '../../src/features/mission-review/load-replay-map'
 import { ReplayMapView } from '../../src/features/mission-review/replay-map-view'
 import { BASEMAP_STORAGE_KEY } from '../../src/lib/map-preferences'
 import {
@@ -9,33 +11,135 @@ import {
   type OfficialMapPackageSettings,
 } from '../../src/features/settings/settings-types'
 
+type MapEvent = Record<string, unknown>
+type ModelStyle = {
+  sources: Record<string, object>
+  layers: Array<{ id: string; type: string }>
+}
+type ModelMap = {
+  style: ModelStyle | null
+  snapshot: ModelStyle | null
+  lose(): void
+  restore(): void
+  emit(name: string, event?: MapEvent): void
+  listenerCount(name: string): number
+}
+
 const fake = vi.hoisted(() => ({
-  handlers: new Map<string, (event: Record<string, unknown>) => void>(),
+  map: null as ModelMap | null,
+  addImage: vi.fn(),
+  createObjectURL: vi.fn(),
+  removeMap: vi.fn(),
+  setData: vi.fn(),
+  workerLoaded: true,
+  evidenceTilesLoaded: true,
   setFilter: vi.fn(), queryRenderedFeatures: vi.fn(() => []),
-  createRasterStyle: vi.fn<(id: string) => { sources: Record<string, object> }>(() => ({ sources: { basemap: {} } })),
+  decode: vi.fn(async () => ({})),
+  createRasterStyle: vi.fn<(id: string) => ModelStyle>(() => ({
+    sources: { basemap: {} }, layers: [{ id: 'basemap-layer', type: 'raster' }],
+  })),
   loadAppSettings: vi.fn<() => Promise<AppSettings>>(),
   registerOfficialMapProtocol: vi.fn(() => () => undefined),
 }))
 vi.mock('../../src/infrastructure/settings-store/tauri-settings-store', () => ({ loadAppSettings: fake.loadAppSettings }))
 vi.mock('../../src/features/map/official-map-protocol', () => ({ registerOfficialMapProtocol: fake.registerOfficialMapProtocol }))
-vi.mock('../../src/features/markers/sync-marker-overlay', () => ({ ensureMarkerImages: async () => undefined }))
+vi.mock('../../src/features/diagnostics/diagnostic-event-log', () => ({ recordDiagnosticEvent: vi.fn() }))
+vi.mock('../../src/features/runtime/runtime-fault-reload', () => ({ reloadRuntimeFaultShell: vi.fn() }))
+vi.mock('../../src/features/map/map-overlay-primitives', () => ({ loadSvgIcon: fake.decode }))
 vi.mock('../../src/features/map/map-style', () => ({ createRasterStyle: fake.createRasterStyle }))
 vi.mock('maplibre-gl', () => ({ default: {
-  Map: class {
-    on(name: string, handler: (event: Record<string, unknown>) => void) { fake.handlers.set(name, handler) }
-    addControl() {} addSource() {} addLayer() {} remove() {} fitBounds() {}
-    getSource() { return { setData() {} } }
-    getLayer() { return {} }
-    setFilter = fake.setFilter
+  Map: class implements ModelMap {
+    style: ModelStyle | null
+    snapshot: ModelStyle | null = null
+    private readonly handlers = new Map<string, Array<(event: MapEvent) => void>>()
+    private readonly images = new Set<string>()
+    constructor({ style }: { style: ModelStyle }) {
+      this.style = style
+      fake.map = this
+    }
+    on(name: string, handler: (event: MapEvent) => void) {
+      this.handlers.set(name, [...(this.handlers.get(name) ?? []), handler])
+    }
+    emit(name: string, event: MapEvent = {}) { this.handlers.get(name)?.forEach((handler) => handler(event)) }
+    listenerCount(name: string) { return this.handlers.get(name)?.length ?? 0 }
+    lose() {
+      this.snapshot = this.style
+      this.style = null
+      this.emit('webglcontextlost')
+    }
+    restore() {
+      this.style = this.snapshot
+      this.emit('styledataloading')
+      this.emit('webglcontextrestored')
+      this.emit('style.load')
+    }
+    setStyle(style: ModelStyle) {
+      this.style = style
+      this.images.clear()
+      this.emit('styledataloading')
+    }
+    getStyle() { return this.style }
+    addControl() {} fitBounds() {}
+    remove() { fake.removeMap() }
+    addSource(id: string) {
+      if (id in this.style!.sources) throw new Error(`Source "${id}" already exists.`)
+      this.style!.sources[id] = { setData: fake.setData, loaded: () => fake.workerLoaded }
+    }
+    addLayer(layer: { id: string; type: string }) {
+      if (this.getLayer(layer.id)) throw new Error(`Layer "${layer.id}" already exists.`)
+      this.style!.layers.push(layer)
+    }
+    getSource(id: string) { return this.style!.sources[id] }
+    isSourceLoaded(id: string) { return this.getSource(id) !== undefined && fake.evidenceTilesLoaded }
+    getLayer(id: string) { return this.style!.layers.find((layer) => layer.id === id) }
+    setFilter(id: string, filter: unknown) {
+      if (!this.getLayer(id)) throw new Error(`Missing layer "${id}".`)
+      fake.setFilter(id, filter)
+    }
+    hasImage(id: string) { if (!this.style) throw new Error('Missing style'); return this.images.has(id) }
+    addImage(id: string) {
+      if (!this.style) {
+        this.setStyle({ sources: {}, layers: [] })
+        this.emit('style.load')
+      }
+      this.images.add(id)
+      fake.addImage(id)
+    }
     queryRenderedFeatures = fake.queryRenderedFeatures
   }, NavigationControl: class {},
 } }))
 let cleanup: (() => void) | undefined
 beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  fake.workerLoaded = true
+  fake.evidenceTilesLoaded = true
   window.localStorage.clear()
   fake.loadAppSettings.mockResolvedValue(DEFAULT_APP_SETTINGS)
+  let urlId = 0
+  fake.createObjectURL.mockImplementation(() => `blob:replay-${++urlId}`)
+  vi.stubGlobal('URL', class extends URL {
+    static createObjectURL(blob: Blob) { return fake.createObjectURL(blob) }
+    static revokeObjectURL() {}
+  })
 })
-afterEach(() => { cleanup?.(); fake.handlers.clear(); vi.clearAllMocks() })
+afterEach(() => {
+  cleanup?.()
+  fake.map = null
+  fake.decode.mockReset()
+  vi.clearAllMocks()
+  vi.unstubAllGlobals()
+})
+
+const loading: ReplayMapState = { status: 'loading', data: null, loaded: 0, total: 1, message: 'Loading' }
+const loaded: ReplayMapState = {
+  status: 'ready', data: { blob: new Blob(['{}']), bounds: null, limitations: [] },
+  loaded: 1, total: 1, message: 'Evidence read',
+}
+
+/** Emits an event from the current Replay map. */
+function emit(name: string, event?: MapEvent) {
+  fake.map!.emit(name, event)
+}
 
 /** Settings holding one Discovery package in the given verified state. */
 function settingsWithDiscovery(status: OfficialMapPackageSettings['status']): AppSettings {
@@ -52,54 +156,59 @@ function settingsWithDiscovery(status: OfficialMapPackageSettings['status']): Ap
   }
 }
 
-/** Mounts the rendered view and completes its real style-ready state transition. */
-async function mount() {
+/** Mounts the Replay view inside the actual mission-screen error boundary. */
+async function mount(renderStyle = true) {
   const host = document.createElement('div')
   document.body.append(host)
   const root = createRoot(host)
   cleanup = () => { act(() => root.unmount()); host.remove() }
-  await act(async () => root.render(<ReplayMapView evidence={{ status: 'loading', data: null, loaded: 0, total: 0, message: 'Loading' }} />))
-  await act(async () => fake.handlers.get('style.load')?.({}))
-  return host
+  const render = async (evidence: ReplayMapState) => {
+    await act(async () => root.render(
+      <OperationalShellErrorBoundary><ReplayMapView evidence={evidence} /></OperationalShellErrorBoundary>,
+    ))
+  }
+  await render(loading)
+  if (renderStyle) await act(async () => emit('style.load'))
+  return { host, render }
 }
 
 it('clears a transient basemap failure when that source finishes loading', async () => {
-  const host = await mount()
-  act(() => fake.handlers.get('error')?.({ sourceId: 'basemap', tile: { tileID: { key: 'failed-tile' } }, error: new Error('503') }))
+  const { host } = await mount()
+  act(() => emit('error', { sourceId: 'basemap', tile: { tileID: { key: 'failed-tile' } }, error: new Error('503') }))
   expect(host.textContent).toContain('Basemap')
-  act(() => fake.handlers.get('sourcedata')?.({ sourceId: 'basemap', isSourceLoaded: true, sourceDataType: 'idle' }))
+  act(() => emit('sourcedata', { sourceId: 'basemap', isSourceLoaded: true, sourceDataType: 'idle' }))
   expect(host.querySelector('[role="alert"]')).not.toBeNull()
-  act(() => fake.handlers.get('sourcedata')?.({ sourceId: 'basemap', isSourceLoaded: true, tile: { state: 'loaded', tileID: { key: 'other-tile' } } }))
+  act(() => emit('sourcedata', { sourceId: 'basemap', isSourceLoaded: true, tile: { state: 'loaded', tileID: { key: 'other-tile' } } }))
   expect(host.querySelector('[role="alert"]')).not.toBeNull()
-  act(() => fake.handlers.get('sourcedata')?.({ sourceId: 'basemap', isSourceLoaded: false, tile: { state: 'loaded', tileID: { key: 'failed-tile' } } }))
+  act(() => emit('sourcedata', { sourceId: 'basemap', isSourceLoaded: false, tile: { state: 'loaded', tileID: { key: 'failed-tile' } } }))
   expect(host.querySelector('[role="alert"]')).toBeNull()
 })
 
 it('does not clear an evidence error because an unrelated tile loaded', async () => {
-  const host = await mount()
-  act(() => fake.handlers.get('error')?.({ sourceId: 'review-evidence', error: new Error('bad geometry') }))
-  act(() => fake.handlers.get('sourcedata')?.({ sourceId: 'basemap', isSourceLoaded: true, tile: { state: 'loaded' } }))
+  const { host } = await mount()
+  act(() => emit('error', { sourceId: 'review-evidence', error: new Error('bad geometry') }))
+  act(() => emit('sourcedata', { sourceId: 'basemap', isSourceLoaded: true, tile: { state: 'loaded' } }))
   expect(host.querySelector('[role="alert"]')).not.toBeNull()
-  act(() => fake.handlers.get('sourcedata')?.({ sourceId: 'review-evidence', isSourceLoaded: true, sourceDataType: 'content' }))
+  act(() => emit('sourcedata', { sourceId: 'review-evidence', isSourceLoaded: true, sourceDataType: 'content' }))
   expect(host.querySelector('[role="alert"]')).toBeNull()
 })
 
 it('shows one basemap warning while retaining each failed tile until its own recovery', async () => {
-  const host = await mount()
+  const { host } = await mount()
   for (const key of ['a', 'b']) {
-    act(() => fake.handlers.get('error')?.({ sourceId: 'basemap', tile: { tileID: { key } } }))
+    act(() => emit('error', { sourceId: 'basemap', tile: { tileID: { key } } }))
   }
   expect(host.querySelectorAll('[role="alert"]')).toHaveLength(1)
-  act(() => fake.handlers.get('sourcedata')?.({ sourceId: 'basemap', isSourceLoaded: false, tile: { state: 'loaded', tileID: { key: 'a' } } }))
+  act(() => emit('sourcedata', { sourceId: 'basemap', isSourceLoaded: false, tile: { state: 'loaded', tileID: { key: 'a' } } }))
   expect(host.querySelectorAll('[role="alert"]')).toHaveLength(1)
-  act(() => fake.handlers.get('sourcedata')?.({ sourceId: 'basemap', isSourceLoaded: true, tile: { state: 'loaded', tileID: { key: 'b' } } }))
+  act(() => emit('sourcedata', { sourceId: 'basemap', isSourceLoaded: true, tile: { state: 'loaded', tileID: { key: 'b' } } }))
   expect(host.querySelectorAll('[role="alert"]')).toHaveLength(0)
 })
 
 it('uses one point filter and includes rendered symbols and labels in click inspection', async () => {
   await mount()
   expect(fake.setFilter.mock.calls.filter(([id]) => id === 'review-points')).toHaveLength(1)
-  act(() => fake.handlers.get('click')?.({ point: { x: 10, y: 10 } }))
+  act(() => emit('click', { point: { x: 10, y: 10 } }))
   expect(fake.queryRenderedFeatures).toHaveBeenCalledWith({ x: 10, y: 10 }, {
     layers: expect.arrayContaining(['review-marker-icons', 'review-labels']),
   })
@@ -109,7 +218,7 @@ it('replays over Discovery when the operator chose it and its offline package is
   window.localStorage.setItem(BASEMAP_STORAGE_KEY, 'official_discovery_topo')
   fake.loadAppSettings.mockResolvedValue(settingsWithDiscovery('ready'))
 
-  const host = await mount()
+  const { host } = await mount()
 
   expect(fake.createRasterStyle).toHaveBeenCalledWith('official_discovery_topo')
   expect(fake.createRasterStyle).not.toHaveBeenCalledWith('opentopomap')
@@ -123,7 +232,7 @@ it('replays over the online default with the visible reason when the Discovery p
   window.localStorage.setItem(BASEMAP_STORAGE_KEY, 'official_discovery_topo')
   fake.loadAppSettings.mockResolvedValue(settingsWithDiscovery('missing'))
 
-  const host = await mount()
+  const { host } = await mount()
 
   expect(fake.createRasterStyle).toHaveBeenCalledWith('opentopomap')
   expect(host.textContent).toContain('Discovery')
@@ -138,4 +247,135 @@ it('keeps an online basemap choice without waiting on map settings [DON-314]', a
 
   expect(fake.createRasterStyle).toHaveBeenCalledWith('esri_topo')
   expect(fake.loadAppSettings).not.toHaveBeenCalled()
+})
+
+/** Checks the operator still has a mission screen and can see why Replay is blank. */
+function expectUnavailable(host: HTMLElement) {
+  expect(host.querySelector('[data-testid="operational-shell-fault"]')).toBeNull()
+  expect(host.querySelector('[data-testid="mission-replay-map"]')).not.toBeNull()
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain('Replay map unavailable')
+}
+
+it('retains evidence that arrives while Replay has no style [DON-388]', async () => {
+  const { host, render } = await mount()
+  const map = fake.map!
+  fake.setData.mockClear()
+
+  act(() => map.lose())
+  await render({ ...loaded, data: { blob: new Blob(['old']), bounds: null, limitations: [] } })
+  await render(loaded)
+
+  expectUnavailable(host)
+  expect(fake.setData).not.toHaveBeenCalled()
+  expect(fake.createObjectURL).not.toHaveBeenCalled()
+  await act(async () => map.restore())
+  expect(fake.setData).toHaveBeenLastCalledWith('blob:replay-1')
+  expect(fake.createObjectURL).toHaveBeenCalledWith(loaded.data!.blob)
+})
+
+it('waits for the evidence source when a replacement style is still loading [DON-388]', async () => {
+  const { host, render } = await mount()
+  const map = fake.map!
+  fake.setData.mockClear()
+
+  act(() => map.lose())
+  map.style = { sources: { basemap: {} }, layers: [] }
+  await render(loaded)
+
+  expectUnavailable(host)
+  expect(fake.setData).not.toHaveBeenCalled()
+})
+
+it('remembers a layer toggle made while the style is absent [DON-388]', async () => {
+  const { host } = await mount()
+  const map = fake.map!
+  fake.setFilter.mockClear()
+
+  act(() => map.lose())
+  const breadcrumbs = host.querySelector('input')!
+  act(() => breadcrumbs.click())
+
+  expectUnavailable(host)
+  expect(fake.setFilter).not.toHaveBeenCalled()
+  await act(async () => map.restore())
+  expect(breadcrumbs.checked).toBe(false)
+  expect(fake.setFilter).toHaveBeenCalledWith(
+    'review-points',
+    expect.arrayContaining([['!', ['in', ['get', 'category'], ['literal', ['breadcrumbs']]]]]),
+  )
+})
+
+it('discards an in-flight marker decode when its style disappears [DON-388]', async () => {
+  let releaseDecode!: () => void
+  fake.decode.mockImplementationOnce(() => new Promise((resolve) => { releaseDecode = () => resolve({}) }))
+  const { host } = await mount()
+  const map = fake.map!
+  expect(releaseDecode).toBeTypeOf('function')
+
+  act(() => map.lose())
+  await act(async () => releaseDecode())
+
+  expect(map.style).toBeNull()
+  expect(fake.addImage).not.toHaveBeenCalled()
+  expectUnavailable(host)
+  await act(async () => map.restore())
+  expect(fake.addImage).toHaveBeenCalledTimes(4)
+  expect(map.style?.sources.basemap).toBeDefined()
+  expect(map.style?.layers.filter(({ id }) => id === 'review-marker-icons')).toHaveLength(1)
+})
+
+it('rebuilds a restored snapshot once and waits for both raster and current evidence [DON-388]', async () => {
+  const { host, render } = await mount()
+  const map = fake.map!
+  await render(loaded)
+  act(() => map.lose())
+  expect(map.snapshot?.sources['review-evidence']).toBeDefined()
+
+  await act(async () => map.restore())
+
+  expectUnavailable(host)
+  expect(map.style?.sources.basemap).toBeDefined()
+  expect(map.style?.sources['review-evidence']).toBeDefined()
+  expect(map.style?.layers.filter(({ id }) => id === 'review-points')).toHaveLength(1)
+  expect(map.listenerCount('click')).toBe(1)
+  expect(fake.setData).toHaveBeenLastCalledWith('blob:replay-2')
+  fake.workerLoaded = false
+  act(() => emit('sourcedata', { sourceId: 'review-evidence', isSourceLoaded: false, sourceDataType: 'content' }))
+  act(() => emit('sourcedata', { sourceId: 'basemap', isSourceLoaded: true, sourceDataType: 'idle' }))
+  act(() => emit('render'))
+  expectUnavailable(host)
+  act(() => emit('sourcedata', { sourceId: 'basemap', tile: { state: 'loaded' } }))
+  act(() => emit('render'))
+  expectUnavailable(host)
+  fake.workerLoaded = true
+  fake.evidenceTilesLoaded = false
+  act(() => emit('sourcedata', { sourceId: 'review-evidence', isSourceLoaded: false, sourceDataType: 'content' }))
+  act(() => emit('render'))
+  expectUnavailable(host)
+  fake.evidenceTilesLoaded = true
+  act(() => emit('render'))
+  expect(host.querySelector('[role="alert"]')).toBeNull()
+})
+
+it('allows a Replay-only retry when the first style had no snapshot to restore [DON-388]', async () => {
+  const { host, render } = await mount(false)
+  const lostMap = fake.map!
+  act(() => lostMap.lose())
+  await render(loaded)
+  act(() => host.querySelector('input')!.click())
+
+  expectUnavailable(host)
+  expect(fake.removeMap).toHaveBeenCalledTimes(1)
+  act(() => [...host.querySelectorAll('button')].find((button) => button.textContent === 'Retry Replay map')!.click())
+  expect(fake.map).not.toBe(lostMap)
+  await act(async () => emit('style.load'))
+  act(() => emit('sourcedata', { sourceId: 'basemap', tile: { state: 'loaded' } }))
+  act(() => emit('render'))
+  expectUnavailable(host)
+  act(() => emit('sourcedata', { sourceId: 'review-evidence', isSourceLoaded: true, sourceDataType: 'content' }))
+  act(() => emit('render'))
+
+  expect(host.querySelector('[role="alert"]')).toBeNull()
+  expect(host.querySelector('input')?.checked).toBe(false)
+  expect(fake.createObjectURL).toHaveBeenCalledWith(loaded.data!.blob)
 })

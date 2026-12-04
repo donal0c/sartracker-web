@@ -2,11 +2,40 @@ import { useEffect, useRef, useState } from 'react'
 import maplibregl, { type GeoJSONSource } from 'maplibre-gl'
 import type { ReplayMapState } from './load-replay-map'
 import { createRasterStyle } from '../map/map-style'
+import { refuseStylelessMapWrites } from '../map/refuse-styleless-map-writes'
 import { ensureMarkerImages } from '../markers/sync-marker-overlay'
 import { registerOfficialMapProtocol } from '../map/official-map-protocol'
 import { loadAppSettings } from '../../infrastructure/settings-store/tauri-settings-store'
 import { resolveReplayBasemap, type ReplayBasemap } from './resolve-replay-basemap'
 import { openMapNotice } from '../map/map-notice-popup'
+import { recordDiagnosticEvent } from '../diagnostics/diagnostic-event-log'
+import {
+  applyReplayLayerFilters, EMPTY_REPLAY_EVIDENCE, ensureReplayEvidenceLayers,
+  ensureReplayMarkerLayer, REPLAY_EVIDENCE_SOURCE, replayHitLayers,
+} from './replay-evidence-style'
+
+type GraphicsStatus = 'available' | 'unavailable' | 'restoring'
+
+type ReplayStyle = {
+  readonly map: maplibregl.Map
+  readonly style: maplibregl.Style
+  readonly abort: AbortController
+  rasterLoaded: boolean
+  evidenceSubmitted: boolean
+  evidenceLoaded: boolean
+}
+
+/** React effects and icon decodes may finish after the map has lost or replaced its style. */
+function isCurrentStyle(session: ReplayStyle): boolean {
+  return !session.abort.signal.aborted && session.map.style === session.style
+}
+
+/** Records a Replay renderer failure while the UI keeps mission review open. */
+function reportReplayMapFailure(error: unknown): void {
+  const reason = error instanceof Error ? error.message : String(error)
+  void recordDiagnosticEvent({ level: 'error', category: 'map', event: 'replay_map_unavailable',
+    fields: { reason: reason.slice(0, 500) } })
+}
 
 /** Associates recovery with the exact failed tile, never a neighbouring successful tile. */
 function sourceFailureKey(sourceId: string, event: unknown): string {
@@ -21,9 +50,11 @@ function sourceFailureKey(sourceId: string, event: unknown): string {
 /** Owns an isolated read-only map; never changes operational map or mission stores. */
 export function ReplayMapView({ evidence }: { readonly evidence: ReplayMapState }) {
   const container = useRef<HTMLDivElement>(null)
-  const mapRef = useRef<maplibregl.Map | null>(null)
+  const readyStyle = useRef<ReplayStyle | null>(null)
   const [errors, setErrors] = useState<Readonly<Record<string, string>>>({})
-  const [ready, setReady] = useState(false)
+  const [styleVersion, setStyleVersion] = useState(0)
+  const [graphics, setGraphics] = useState<GraphicsStatus>('available')
+  const [retry, setRetry] = useState(0)
   const [hidden, setHidden] = useState<readonly string[]>([])
   const [basemap, setBasemap] = useState<ReplayBasemap | null>(null)
   useEffect(() => registerOfficialMapProtocol(maplibregl), [])
@@ -35,13 +66,75 @@ export function ReplayMapView({ evidence }: { readonly evidence: ReplayMapState 
   }, [])
   useEffect(() => {
     if (container.current === null || basemap === null) return
-    const style = createRasterStyle(basemap.mapId)
-    const basemapSources = new Set(Object.keys(style.sources))
-    const map = new maplibregl.Map({ container: container.current, style, center: [-9.7, 52], zoom: 10, attributionControl: {} })
-    const abort = new AbortController()
-    mapRef.current = map
+    const basemapStyle = createRasterStyle(basemap.mapId)
+    const basemapSources = new Set(Object.keys(basemapStyle.sources))
+    const basemapLayers = basemapStyle.layers.map(({ id }) => id)
+    let map: maplibregl.Map
+    try {
+      map = new maplibregl.Map({ container: container.current, style: basemapStyle, center: [-9.7, 52], zoom: 10, attributionControl: {} })
+    } catch (error) {
+      let cancelled = false
+      queueMicrotask(() => { if (!cancelled) setGraphics('unavailable') })
+      reportReplayMapFailure(error)
+      return () => { cancelled = true }
+    }
+
+    let session: ReplayStyle | null = null
+    let popup: maplibregl.Popup | null = null
+    let disposed = false
+    let loadedStyle: maplibregl.Style | null = null
+    let contextLost = false
+    let recovering = retry > 0
+
+    /** Invalidates style-owned work before a new style can accept it. */
+    const invalidateStyle = () => {
+      if (readyStyle.current === session) readyStyle.current = null
+      session?.abort.abort()
+      session = null
+      popup?.remove()
+      popup = null
+    }
+
+    /** A context lost before the first style load has no MapLibre snapshot to restore. */
+    const dispose = () => {
+      if (disposed) return
+      disposed = true
+      invalidateStyle()
+      map.remove()
+    }
+
+    refuseStylelessMapWrites(map)
     map.addControl(new maplibregl.NavigationControl())
+    map.on('webglcontextlost', () => {
+      contextLost = true
+      invalidateStyle()
+      setStyleVersion((version) => version + 1)
+      setGraphics('unavailable')
+      if (!loadedStyle) dispose()
+    })
+    map.on('webglcontextrestored', () => {
+      if (disposed) return
+      contextLost = false
+      recovering = true
+      setGraphics('restoring')
+      setErrors({})
+      try {
+        // MapLibre queues its snapshot before this event. Start from the chosen
+        // basemap so the restored style carries no old overlays or evidence URL.
+        map.setStyle(createRasterStyle(basemap.mapId), { diff: false })
+      } catch (error) {
+        setGraphics('unavailable')
+        reportReplayMapFailure(error)
+      }
+    })
+    map.on('styledataloading', () => {
+      if (map.style !== loadedStyle) loadedStyle = null
+      if (!session || isCurrentStyle(session)) return
+      invalidateStyle()
+      setStyleVersion((version) => version + 1)
+    })
     map.on('error', (event) => {
+      if (disposed || contextLost) return
       const sourceId = 'sourceId' in event && typeof event.sourceId === 'string' ? event.sourceId : 'map'
       const message = basemapSources.has(sourceId)
         ? 'Basemap tiles could not be loaded. Retained mission evidence remains available.'
@@ -49,12 +142,23 @@ export function ReplayMapView({ evidence }: { readonly evidence: ReplayMapState 
       setErrors((current) => ({ ...current, [sourceFailureKey(sourceId, event)]: message }))
     })
     map.on('sourcedata', (event) => {
+      if (disposed || contextLost) return
       // Idle can follow an errored tile; only successful content establishes recovery.
       const tileLoaded = 'tile' in event && typeof event.tile === 'object' && event.tile !== null
         && 'state' in event.tile && event.tile.state === 'loaded'
-      if (basemapSources.has(event.sourceId) ? !tileLoaded : event.sourceDataType !== 'content') return
+      const isBasemap = basemapSources.has(event.sourceId)
+      if (isBasemap ? !tileLoaded : event.sourceDataType !== 'content') return
+      if (recovering && session && isCurrentStyle(session)) {
+        if (isBasemap) session.rasterLoaded = true
+        // A successful worker update precedes loading its visible GPU tiles.
+        // A queued newer update keeps the source itself unready.
+        if (event.sourceId === REPLAY_EVIDENCE_SOURCE && session.evidenceSubmitted
+          && map.getSource<GeoJSONSource>(REPLAY_EVIDENCE_SOURCE)?.loaded()) {
+          session.evidenceLoaded = true
+        }
+      }
       const key = sourceFailureKey(event.sourceId, event)
-      if (!event.isSourceLoaded && (!basemapSources.has(event.sourceId) || key === event.sourceId)) return
+      if (!event.isSourceLoaded && (!isBasemap || key === event.sourceId)) return
       setErrors((current) => {
         if (!(key in current)) return current
         const remaining = { ...current }
@@ -62,55 +166,77 @@ export function ReplayMapView({ evidence }: { readonly evidence: ReplayMapState 
         return remaining
       })
     })
+    map.on('render', () => {
+      if (!recovering || !session || !isCurrentStyle(session) || !session.rasterLoaded || !session.evidenceLoaded) return
+      if (!map.getSource(REPLAY_EVIDENCE_SOURCE) || !map.isSourceLoaded(REPLAY_EVIDENCE_SOURCE)) return
+      recovering = false
+      setGraphics('available')
+    })
     map.on('style.load', () => {
-      map.addSource('review-evidence', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } })
-      map.addLayer({ id: 'review-fill', type: 'fill', source: 'review-evidence', filter: ['==', '$type', 'Polygon'], paint: { 'fill-color': ['coalesce', ['get', 'fillColor'], '#fbbf24'], 'fill-opacity': 0.2 } })
-      map.addLayer({ id: 'review-lines', type: 'line', source: 'review-evidence', filter: ['!=', '$type', 'Point'], paint: { 'line-color': ['coalesce', ['get', 'strokeColor'], '#fbbf24'], 'line-width': ['coalesce', ['get', 'width'], 3] } })
-      map.addLayer({ id: 'review-points', type: 'circle', source: 'review-evidence', filter: ['==', '$type', 'Point'], paint: {
-        'circle-radius': ['match', ['get', 'category'], 'current', 7, 'objects', 6, 3],
-        'circle-color': ['match', ['get', 'category'], 'current', '#38bdf8', 'gpx', '#c084fc', 'objects', '#fbbf24', '#fb923c'],
-        'circle-stroke-width': 1, 'circle-stroke-color': '#0c0a09',
-      } })
-      map.addLayer({ id: 'review-labels', type: 'symbol', source: 'review-evidence',
-        layout: { 'text-field': ['get', 'label'], 'text-size': 12, 'text-offset': [0, 1.2], 'text-allow-overlap': true },
-        paint: { 'text-color': '#111827', 'text-halo-color': '#ffffff', 'text-halo-width': 2 },
-      })
-      void ensureMarkerImages(map, abort.signal).then(() => {
-        if (abort.signal.aborted) return
-        map.addLayer({ id: 'review-marker-icons', type: 'symbol', source: 'review-evidence', filter: ['has', 'iconId'],
-          layout: { 'icon-image': ['get', 'iconId'], 'icon-allow-overlap': true, 'icon-ignore-placement': true } })
-        setReady(true)
-      }).catch(() => { if (!abort.signal.aborted) { setErrors((current) => ({ ...current, symbols: 'Marker symbols could not be loaded. Re-seek the selected time.' })); setReady(true) } })
-      map.on('click', (event) => {
-        const layers = ['review-marker-icons', 'review-labels', 'review-points', 'review-fill', 'review-lines'].filter((id) => map.getLayer(id))
-        const hits = map.queryRenderedFeatures(event.point, { layers })
-        const feature = hits[0]
-        if (!feature) return
-        openMapNotice(map, event.lngLat, `${feature.properties?.label ?? feature.properties?.objectName ?? 'Evidence'} ${feature.properties?.time ?? ''}`)
+      if (disposed || contextLost || !map.style || session?.style === map.style) return
+      loadedStyle = map.style
+      invalidateStyle()
+      if ([...basemapSources].some((id) => !map.getSource(id))
+        || basemapLayers.some((id) => map.getLayer(id)?.type !== 'raster')) {
+        setStyleVersion((version) => version + 1)
+        setGraphics('unavailable')
+        reportReplayMapFailure('The selected Replay basemap is missing from the loaded style.')
+        return
+      }
+      const current: ReplayStyle = {
+        map, style: map.style, abort: new AbortController(),
+        rasterLoaded: false, evidenceSubmitted: false, evidenceLoaded: false,
+      }
+      session = current
+      try {
+        ensureReplayEvidenceLayers(map)
+      } catch (error) {
+        invalidateStyle()
+        setStyleVersion((version) => version + 1)
+        setGraphics('unavailable')
+        reportReplayMapFailure(error)
+        return
+      }
+      void ensureMarkerImages(map, current.abort.signal).then(() => {
+        if (isCurrentStyle(current)) ensureReplayMarkerLayer(map)
+      }).catch(() => {
+        if (isCurrentStyle(current)) {
+          setErrors((previous) => ({ ...previous, symbols: 'Marker symbols could not be loaded. Re-seek the selected time.' }))
+        }
+      }).then(() => {
+        if (!isCurrentStyle(current)) return
+        readyStyle.current = current
+        setStyleVersion((version) => version + 1)
       })
     })
-    return () => { abort.abort(); mapRef.current = null; map.remove() }
-  }, [basemap])
+    map.on('click', (event) => {
+      if (recovering || !session || !isCurrentStyle(session)) return
+      const layers = replayHitLayers(map)
+      if (!layers.length) return
+      const [feature] = map.queryRenderedFeatures(event.point, { layers })
+      if (!feature) return
+      popup = openMapNotice(map, event.lngLat, `${feature.properties?.label ?? feature.properties?.objectName ?? 'Evidence'} ${feature.properties?.time ?? ''}`)
+    })
+    return dispose
+  }, [basemap, retry])
   useEffect(() => {
-    const map = mapRef.current
-    if (!ready || !map) return
+    const current = readyStyle.current
+    if (!current || !isCurrentStyle(current)) return
+    const { map } = current
+    const source = map.getSource<GeoJSONSource>(REPLAY_EVIDENCE_SOURCE)
+    if (!source) return
     const url = evidence.data ? URL.createObjectURL(evidence.data.blob) : null
-    ;(map.getSource('review-evidence') as GeoJSONSource).setData(url ?? { type: 'FeatureCollection', features: [] })
+    current.evidenceSubmitted = true
+    current.evidenceLoaded = false
+    source.setData(url ?? EMPTY_REPLAY_EVIDENCE)
     const bounds = evidence.data?.bounds
     if (bounds) map.fitBounds([[bounds[0], bounds[1]], [bounds[2], bounds[3]]], { padding: 40, maxZoom: 15, duration: 0 })
     return () => { if (url) URL.revokeObjectURL(url) }
-  }, [ready, evidence.data])
+  }, [styleVersion, evidence.data])
   useEffect(() => {
-    const map = mapRef.current
-    if (!ready || !map) return
-    for (const id of ['review-fill', 'review-lines']) {
-      const geometryFilter: maplibregl.ExpressionSpecification = id === 'review-fill' ? ['==', ['geometry-type'], 'Polygon'] : ['!=', ['geometry-type'], 'Point']
-      map.setFilter(id, ['all', geometryFilter, ['!', ['in', ['get', 'category'], ['literal', hidden]]]])
-    }
-    map.setFilter('review-points', ['all', ['==', ['geometry-type'], 'Point'], ['!=', ['get', 'featureKind'], 'label'], ['!', ['in', ['get', 'category'], ['literal', hidden]]]])
-    map.setFilter('review-labels', ['all', ['==', ['geometry-type'], 'Point'], ['any', ['==', ['get', 'featureKind'], 'label'], ['has', 'iconId'], ['==', ['get', 'category'], 'current']], ['!', ['in', ['get', 'category'], ['literal', hidden]]]])
-    if (map.getLayer('review-marker-icons')) map.setFilter('review-marker-icons', ['all', ['has', 'iconId'], ['!', ['in', ['get', 'category'], ['literal', hidden]]]])
-  }, [ready, hidden])
+    const current = readyStyle.current
+    if (current && isCurrentStyle(current)) applyReplayLayerFilters(current.map, hidden)
+  }, [styleVersion, hidden])
   return <section className="space-y-3" data-testid="mission-replay-map">
     <p role={evidence.status === 'error' ? 'alert' : 'status'}>{evidence.message}</p>
     {evidence.data && evidence.data.limitations.length > 0 && <ul aria-label="Replay map evidence limitations" className="list-disc pl-5 text-amber-200">
@@ -125,8 +251,20 @@ export function ReplayMapView({ evidence }: { readonly evidence: ReplayMapState 
       </label>)}
     </div>
     {basemap?.notice ? <p role="status" className="text-amber-200" data-testid="replay-basemap-notice">{basemap.notice}</p> : null}
+    {graphics !== 'available' && <div className="space-y-2 rounded-xl border border-amber-500 p-3">
+      <p role="alert" className="text-amber-200">
+        Replay map unavailable.{graphics === 'restoring' && ' Restoring the basemap and selected-time evidence.'}
+      </p>
+      <button type="button" className="rounded border border-stone-500 px-2 py-1 text-sm" onClick={() => {
+        setGraphics('restoring')
+        setErrors({})
+        setStyleVersion((version) => version + 1)
+        setRetry((count) => count + 1)
+      }}>Retry Replay map</button>
+    </div>}
     {[...new Set(Object.values(errors))].map((message) => <p key={message} role="alert" className="text-amber-200">{message}</p>)}
-    <div ref={container} className="h-[28rem] w-full rounded-xl border border-stone-600" aria-label="Read-only selected mission evidence map" data-basemap-id={basemap?.mapId} data-testid="mission-replay-map-canvas" />
+    <div key={retry} ref={container} className={`h-[28rem] w-full rounded-xl border border-stone-600 ${graphics === 'available' ? '' : 'invisible'}`}
+      aria-hidden={graphics !== 'available'} aria-label="Read-only selected mission evidence map" data-basemap-id={basemap?.mapId} data-testid="mission-replay-map-canvas" />
     <p className="text-xs text-stone-300">Historical evidence only. Blue positions are last known at the selected time, not live locations. Purple dots have source GPX timestamps; undated GPX is static outing evidence outside precise replay. Click a point to inspect its identity and time.</p>
   </section>
 }
