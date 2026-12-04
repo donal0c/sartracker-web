@@ -1,4 +1,7 @@
 const { createHash } = require('node:crypto')
+const {
+  isArchiveBearingDrawing, omitUnreadableBearingMetadata, scrubSessionPaths,
+} = require('./archive-review-result-projection.cjs')
 const { isStrictTrackingTimestamp } = require('./tracking-timestamp.cjs')
 const { createReplayPagingChangedError } = require('./mission-replay-paging-diagnostic.cjs')
 const {
@@ -48,19 +51,19 @@ const GPX_VISIBLE_AT_SELECTED_TIME = `NOT EXISTS (
         )`
 
 /** Builds the deterministic metadata snapshot and first bounded exact-track page for data known at T. */
-function readMissionReplayState(database, input) {
+function readMissionReplayState(database, input, archiveSessionDirectory) {
   assertLegacyEventProvenanceReady(database, input?.missionId)
-  return database.transaction(() => readMissionReplayStateWithinSnapshot(database, input))()
+  return database.transaction(() => readMissionReplayStateWithinSnapshot(database, input, archiveSessionDirectory))()
 }
 
 /** Builds replay state while the caller-owned SQLite read transaction pins one WAL snapshot. */
-function readMissionReplayStateWithinSnapshot(database, input) {
+function readMissionReplayStateWithinSnapshot(database, input, archiveSessionDirectory) {
   const baseInput = normalizeReplayInput(input)
   const normalized = {
     ...baseInput,
     replayGeneration: readMissionReplayGeneration(database, baseInput.missionId),
   }
-  const objectResult = readObjectRows(database, normalized, 0)
+  const objectResult = readObjectRows(database, normalized, 0, archiveSessionDirectory)
   const trackResult = readTrackRows(database, normalized, null)
   const staticGpxEvidence = readStaticGpxEvidence(database, normalized)
   const outingFilterPage = readMissionReplayFilterPageWithinSnapshot(database, {
@@ -257,13 +260,13 @@ function readMissionGroupMembership(database, input) {
 }
 
 /** Reads one bounded reconstructed-object page without sending unbounded state to main. */
-function readMissionReplayObjectChunk(database, input) {
+function readMissionReplayObjectChunk(database, input, archiveSessionDirectory) {
   assertLegacyEventProvenanceReady(database, input?.missionId)
-  return database.transaction(() => readMissionReplayObjectChunkWithinSnapshot(database, input))()
+  return database.transaction(() => readMissionReplayObjectChunkWithinSnapshot(database, input, archiveSessionDirectory))()
 }
 
 /** Reads an object page while the caller-owned SQLite read transaction pins one WAL snapshot. */
-function readMissionReplayObjectChunkWithinSnapshot(database, input) {
+function readMissionReplayObjectChunkWithinSnapshot(database, input, archiveSessionDirectory) {
   const baseInput = normalizeReplayInput(input)
   const currentGeneration = readMissionReplayGeneration(database, baseInput.missionId)
   if (!Number.isSafeInteger(input.replayGeneration) || input.replayGeneration < 0) {
@@ -274,11 +277,11 @@ function readMissionReplayObjectChunkWithinSnapshot(database, input) {
   }
   const normalized = { ...baseInput, replayGeneration: currentGeneration }
   if (input.objectDetails !== undefined) {
-    return readReplayObjectDetails(database, normalized, input.objectDetails)
+    return readReplayObjectDetails(database, normalized, input.objectDetails, archiveSessionDirectory)
   }
   const cursor = normalizeReplayObjectCursor(input.objectCursor)
   const offset = cursor?.offset ?? 0
-  const result = readObjectRows(database, normalized, offset)
+  const result = readObjectRows(database, normalized, offset, archiveSessionDirectory)
   if (cursor !== null && (cursor.replayGeneration !== currentGeneration
     || cursor.eligibleObjectCount !== result.totalObjectCount)) {
     throw new Error('Mission replay evidence changed while paging. Re-seek the selected time.')
@@ -340,7 +343,7 @@ function readMissionReplayTrackChunkWithinSnapshot(database, input) {
   }
 }
 
-function readObjectRows(database, input, offset) {
+function readObjectRows(database, input, offset, archiveSessionDirectory) {
   const totals = database.prepare(`SELECT object_type, COUNT(*) AS count FROM (
     SELECT object_type, object_id FROM mission_object_versions
     WHERE mission_id = ? AND recorded_at <= ? AND effective_at <= ?
@@ -368,8 +371,8 @@ function readObjectRows(database, input, offset) {
   )
   let summarizedObjectCount = 0
   const objects = rows.map((row) => {
-    const parsed = parseState(row.state_json, row.object_type, row.object_id)
-    const state = summarizeReplayState(parsed, row.state_json)
+    const { parsed, serialized } = replayVersionForRead(row, archiveSessionDirectory)
+    const state = summarizeReplayState(parsed, serialized)
     if (state !== parsed) summarizedObjectCount += 1
     return {
       object_type: row.object_type,
@@ -1054,29 +1057,42 @@ function normalizeObjectDetails(value) {
 }
 
 /** Streams a selected-time version without relaxing the worker message ceiling. */
-function readReplayObjectDetails(database, input, details) {
+function readReplayObjectDetails(database, input, details, archiveSessionDirectory) {
   const query = normalizeObjectDetails(details)
-  const row = database.prepare(`SELECT state_json, version_sequence FROM mission_object_versions
+  const row = database.prepare(`SELECT object_type, object_id, state_json, version_sequence FROM mission_object_versions
     WHERE mission_id = ? AND object_type = ? AND object_id = ?
       AND recorded_at <= ? AND effective_at <= ?
     ORDER BY recorded_at DESC, version_sequence DESC, id DESC LIMIT 1`).get(
     input.missionId, query.objectType, query.objectId, input.selectedTime, input.selectedTime,
   )
-  if (row === undefined || query.offset > row.state_json.length) {
+  const serialized = row !== undefined && archiveSessionDirectory !== undefined && row.object_type === 'drawing'
+    ? replayVersionForRead(row, archiveSessionDirectory).serialized
+    : row?.state_json
+  if (serialized === undefined || query.offset > serialized.length) {
     throw new Error('Mission replay object details are unavailable at the selected time.')
   }
-  const end = Math.min(row.state_json.length, query.offset + 16_384)
+  const end = Math.min(serialized.length, query.offset + 16_384)
   return {
     missionId: input.missionId, selectedTime: input.selectedTime,
     objects: [], totalObjectCount: 1, objectCursor: '0', nextObjectCursor: null,
-    progress: end / row.state_json.length, summarizedObjectCount: 0,
+    progress: end / serialized.length, summarizedObjectCount: 0,
     objectDetails: {
       ...query, versionSequence: row.version_sequence,
-      fragment: row.state_json.slice(query.offset, end),
-      totalCharacters: row.state_json.length,
-      nextOffset: end < row.state_json.length ? end : null,
+      fragment: serialized.slice(query.offset, end),
+      totalCharacters: serialized.length,
+      nextOffset: end < serialized.length ? end : null,
     },
   }
+}
+
+/** Uses the same safe serialization for archive bearing summaries, their digests and detail fragments. */
+function replayVersionForRead(row, archiveSessionDirectory) {
+  const parsed = parseState(row.state_json, row.object_type, row.object_id)
+  if (archiveSessionDirectory !== undefined && row.object_type === 'drawing' && isArchiveBearingDrawing(parsed)) {
+    const projected = scrubSessionPaths(omitUnreadableBearingMetadata(parsed), archiveSessionDirectory)
+    return { parsed: projected, serialized: JSON.stringify(projected) }
+  }
+  return { parsed, serialized: row.state_json }
 }
 
 /** Validates one bounded display-only evidence-source filter. */
