@@ -2020,7 +2020,7 @@ async function startElectronApp(startupWatchdog) {
     shell,
     onCleanupFailure: reportMarkerAttachmentCleanupFailure,
   })
-  await markerAttachmentViewer.prepare().catch(reportMarkerAttachmentCleanupFailure)
+  void markerAttachmentViewer.prepare().catch(reportMarkerAttachmentCleanupFailure)
   registerMarkerAttachmentOpenHandler({
     ipcMain,
     validateIpcSender,
@@ -2126,7 +2126,7 @@ async function startElectronApp(startupWatchdog) {
       missionStore,
       archiveReviewSessionManager,
       startupEvidenceService,
-      () => markerAttachmentViewer.close().catch(reportMarkerAttachmentCleanupFailure),
+      markerAttachmentViewer,
     )
   })
 }
@@ -2199,18 +2199,19 @@ async function markCleanExitAndQuit(
   missionStore,
   archiveReviewSessionManager,
   startupEvidenceService,
-  closeMarkerAttachmentViewer,
+  markerAttachmentViewer,
 ) {
   if (cleanExitInProgress) {
     return
   }
   cleanExitInProgress = true
   try {
+    // Cancel viewing now. Disposable file cleanup can wait for the mission flush.
+    markerAttachmentViewer.cancelOpens()
     for (const window of BrowserWindow.getAllWindows()) {
       await rendererTeardownCoordinator.prepare(window, 'app_quit')
     }
     await rendererTeardownCoordinator.ensureUnexpectedRendererLossFenced()
-    await closeMarkerAttachmentViewer()
     await prepareMissionStoreForExit(missionStore, runtimeLog)
     // Join correction/restore workers before the review manager sweeps their
     // session and staging inputs; otherwise shutdown can delete a live worker's
@@ -2231,6 +2232,7 @@ async function markCleanExitAndQuit(
       reportQuitEvidenceWriterStopFailure(runtimeLog)
       return
     }
+    await markerAttachmentViewer.close()
     app.exit(0)
   } catch (error) {
     // A refused shutdown has closed services; never reopen the session for use.

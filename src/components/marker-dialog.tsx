@@ -57,6 +57,7 @@ function MarkerDialogBody({ dialog, controller }: {
   >(null)
   const keepEditingRef = useRef<HTMLButtonElement>(null)
   const closeButtonRef = useRef<HTMLButtonElement>(null)
+  const attachmentRequest = useRef(0)
   const currentDraftId = dialog.draft.id
   const deleteConfirmationVisible = deleteConfirmForId !== null && deleteConfirmForId === currentDraftId
   const showDeleteConfirmation = () => setDeleteConfirmForId(currentDraftId)
@@ -88,16 +89,24 @@ function MarkerDialogBody({ dialog, controller }: {
   /** Shows the desktop acknowledgement or error inside this marker dialog. */
   async function handleOpenAttachment(): Promise<void> {
     if (!canOpenAttachment || openSavedAttachment === undefined) return
+    const request = ++attachmentRequest.current
     setAttachmentFeedback({ kind: 'opening' })
     try {
       await openSavedAttachment()
-      setAttachmentFeedback({ kind: 'sent' })
+      if (attachmentRequest.current === request) setAttachmentFeedback({ kind: 'sent' })
     } catch (error) {
+      if (attachmentRequest.current !== request) return
       setAttachmentFeedback({
         kind: 'error',
         message: error instanceof Error ? error.message : 'The saved attachment could not be opened.',
       })
     }
+  }
+
+  /** Invalidates feedback for an open started before the operator changed the attachment. */
+  function resetAttachmentFeedback(): void {
+    attachmentRequest.current += 1
+    setAttachmentFeedback(null)
   }
 
   const casualtyErrors = getCasualtyValidationErrors(draft)
@@ -414,7 +423,7 @@ function MarkerDialogBody({ dialog, controller }: {
                   data-testid="marker-clear-attachment-btn"
                   disabled={saving}
                   onClick={() => {
-                    setAttachmentFeedback(null)
+                    resetAttachmentFeedback()
                     controller.clearAttachment()
                   }}
                   type="button"
@@ -432,7 +441,7 @@ function MarkerDialogBody({ dialog, controller }: {
                 onChange={(event) => {
                   const file = event.target.files?.[0] ?? null
                   if (file !== null) {
-                    setAttachmentFeedback(null)
+                    resetAttachmentFeedback()
                     void controller.attachEvidence(file)
                     event.target.value = ''
                   }

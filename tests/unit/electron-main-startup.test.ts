@@ -3241,6 +3241,62 @@ describe('Electron main startup', () => {
     await vi.waitFor(() => expect(electronMock.app.exit).toHaveBeenCalledWith(0))
   })
 
+  it('cancels marker opens and flushes the mission before waiting for viewing-copy cleanup [DON-394]', async () => {
+    const electronMock = createElectronMock(vi.fn(), undefined, true)
+    let releaseCleanup: () => void = () => undefined
+    const cleanup = new Promise<void>((resolve) => { releaseCleanup = resolve })
+    const order: string[] = []
+    const closeViewer = vi.fn(() => {
+      order.push('clean up copies')
+      return cleanup
+    })
+    Module._load = ((request: string, parent: NodeJS.Module | null, isMain: boolean) => {
+      if (request === 'electron') return electronMock
+      const loaded = originalLoad(request, parent, isMain)
+      if (request === './marker-attachment-viewer.cjs') {
+        return {
+          ...loaded,
+          createMarkerAttachmentViewer: () => ({
+            prepare: async () => {},
+            cancelOpens: () => { order.push('cancel opens') },
+            close: closeViewer,
+          }),
+        }
+      }
+      if (request === './mission-store.cjs') {
+        return {
+          ...loaded,
+          createElectronMissionStore(options: unknown) {
+            const store = loaded.createElectronMissionStore(options)
+            return {
+              ...store,
+              async prepareClose() {
+                await store.prepareClose()
+                order.push('flush mission')
+              },
+            }
+          },
+        }
+      }
+      return loaded
+    }) as typeof Module._load
+
+    require('../../electron/main.cjs')
+    await vi.waitFor(() => {
+      expect(electronMock.app.on).toHaveBeenCalledWith('before-quit', expect.any(Function))
+    })
+    const quit = electronMock.app.on.mock.calls.find(([name]) => name === 'before-quit')?.[1]
+    try {
+      quit({ preventDefault: vi.fn() })
+      await vi.waitFor(() => expect(closeViewer).toHaveBeenCalledOnce())
+      expect(order).toEqual(['cancel opens', 'flush mission', 'clean up copies'])
+      expect(electronMock.app.exit).not.toHaveBeenCalled()
+    } finally {
+      releaseCleanup()
+      await vi.waitFor(() => expect(electronMock.app.exit).toHaveBeenCalledWith(0))
+    }
+  })
+
   it('refuses app quit when neither renderer drain nor durable fallback succeeds', async () => {
     const electronMock = createElectronMock(vi.fn(), undefined, true)
     const prepare = vi.fn(async () => {

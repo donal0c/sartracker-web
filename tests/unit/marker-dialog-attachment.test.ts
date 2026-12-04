@@ -61,4 +61,39 @@ describe('saved marker attachment in the editor [DON-394]', () => {
     expect(openButton()).toBeNull()
     expect(runtime.upsertMarker).toHaveBeenCalledOnce()
   })
+
+  it('ignores a viewer response after the operator starts changing the attachment', async () => {
+    let confirmHandoff: () => void = () => undefined
+    const handoff = new Promise<void>((resolve) => { confirmHandoff = resolve })
+    const runtime = await createMarkerDialogRuntime({
+      ingest: vi.fn().mockResolvedValueOnce(original).mockRejectedValueOnce(new Error('Could not save replacement photo.')),
+      openSaved: vi.fn(() => handoff),
+    })
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    cleanup.push(() => {
+      act(() => root.unmount())
+      host.remove()
+    })
+    act(() => {
+      root.render(React.createElement(MarkerDialog))
+      runtime.controller.beginCreateAt(52.179337, -9.464944, 'clue')
+      runtime.controller.updateDraft({ name: 'Synthetic clue' })
+    })
+    await act(async () => runtime.controller.attachEvidence(new File(['synthetic'], original.fileName)))
+    await act(async () => { await runtime.controller.saveDraft() })
+    act(() => runtime.controller.beginEdit('marker-1'))
+    act(() => host.querySelector<HTMLButtonElement>('[data-testid="marker-open-attachment-btn"]')!.click())
+    const input = host.querySelector<HTMLInputElement>('[data-testid="marker-attachment-input"]')!
+    Object.defineProperty(input, 'files', { value: [new File(['replacement'], replacement.fileName)] })
+    await act(async () => {
+      input.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    await act(async () => confirmHandoff())
+
+    expect(host.textContent).toContain('Could not save replacement photo.')
+    expect(host.textContent).toContain(original.fileName)
+    expect(host.textContent).not.toContain('Attachment sent to the photo viewer.')
+  })
 })
