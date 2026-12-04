@@ -15,14 +15,19 @@ import {
 } from './replay-evidence-style'
 
 type GraphicsStatus = 'available' | 'unavailable' | 'restoring'
+type SourceStatus = 'pending' | 'ready' | 'failed'
+
+const BASEMAP_WARNING = 'Basemap tiles could not be loaded.'
+const EVIDENCE_WARNING = 'Replay evidence could not be drawn in full. Retry the selected time.'
+const NO_RASTER_TILES = 'basemap-without-rendered-tiles'
+const RASTER_CHECK_INTERVAL_MS = 500
 
 type ReplayStyle = {
   readonly map: maplibregl.Map
   readonly style: maplibregl.Style
   readonly abort: AbortController
-  rasterLoaded: boolean
-  evidenceSubmitted: boolean
-  evidenceLoaded: boolean
+  raster: SourceStatus
+  evidence: SourceStatus | 'unsubmitted'
 }
 
 /** React effects and icon decodes may finish after the map has lost or replaced its style. */
@@ -33,7 +38,7 @@ function isCurrentStyle(session: ReplayStyle): boolean {
 /** Records a Replay renderer failure while the UI keeps mission review open. */
 function reportReplayMapFailure(error: unknown): void {
   const reason = error instanceof Error ? error.message : String(error)
-  void recordDiagnosticEvent({ level: 'error', category: 'map', event: 'replay_map_unavailable',
+  void recordDiagnosticEvent({ level: 'error', category: 'map', event: 'replay_map_render_failed',
     fields: { reason: reason.slice(0, 500) } })
 }
 
@@ -85,9 +90,33 @@ export function ReplayMapView({ evidence }: { readonly evidence: ReplayMapState 
     let loadedStyle: maplibregl.Style | null = null
     let contextLost = false
     let recovering = retry > 0
+    let rasterCheck: number | undefined
+
+    /** Checks whether the current style has finished trying its raster sources. */
+    const rasterIsSettled = () => [...basemapSources].every((id) => map.getSource(id) && map.isSourceLoaded(id))
+
+    /** Cancels the recovery check for a retired style. */
+    const stopRasterCheck = () => {
+      window.clearTimeout(rasterCheck)
+      rasterCheck = undefined
+    }
+
+    /** MapLibre can settle a raster without an error event when all tiles return 404. */
+    const checkForMissingRaster = (current: ReplayStyle) => {
+      rasterCheck = undefined
+      if (!recovering || !isCurrentStyle(current) || current.raster !== 'pending') return
+      if (!map.loaded() || !rasterIsSettled()) {
+        rasterCheck = window.setTimeout(() => checkForMissingRaster(current), RASTER_CHECK_INTERVAL_MS)
+        return
+      }
+      current.raster = 'failed'
+      setErrors((previous) => ({ ...previous, [NO_RASTER_TILES]: BASEMAP_WARNING }))
+      map.triggerRepaint()
+    }
 
     /** Invalidates style-owned work before a new style can accept it. */
     const invalidateStyle = () => {
+      stopRasterCheck()
       if (readyStyle.current === session) readyStyle.current = null
       session?.abort.abort()
       session = null
@@ -95,21 +124,28 @@ export function ReplayMapView({ evidence }: { readonly evidence: ReplayMapState 
       popup = null
     }
 
-    /** A context lost before the first style load has no MapLibre snapshot to restore. */
+    /** Fences this renderer before releasing it, including queued snapshot callbacks. */
     const dispose = () => {
       if (disposed) return
       disposed = true
       invalidateStyle()
-      map.remove()
+      try {
+        map.remove()
+      } catch (error) {
+        reportReplayMapFailure(error)
+      }
     }
 
     refuseStylelessMapWrites(map)
     map.addControl(new maplibregl.NavigationControl())
     map.on('webglcontextlost', () => {
+      if (disposed) return
       contextLost = true
       invalidateStyle()
       setStyleVersion((version) => version + 1)
       setGraphics('unavailable')
+      setErrors({})
+      // MapLibre cannot restore a context lost before the first style load.
       if (!loadedStyle) dispose()
     })
     map.on('webglcontextrestored', () => {
@@ -123,52 +159,83 @@ export function ReplayMapView({ evidence }: { readonly evidence: ReplayMapState 
         // basemap so the restored style carries no old overlays or evidence URL.
         map.setStyle(createRasterStyle(basemap.mapId), { diff: false })
       } catch (error) {
+        dispose()
         setGraphics('unavailable')
         reportReplayMapFailure(error)
       }
     })
     map.on('styledataloading', () => {
+      if (disposed) return
       if (map.style !== loadedStyle) loadedStyle = null
       if (!session || isCurrentStyle(session)) return
       invalidateStyle()
       setStyleVersion((version) => version + 1)
     })
     map.on('error', (event) => {
-      if (disposed || contextLost) return
+      if (disposed || contextLost || ('style' in event && event.style !== map.style)) return
       const sourceId = 'sourceId' in event && typeof event.sourceId === 'string' ? event.sourceId : 'map'
-      const message = basemapSources.has(sourceId)
-        ? 'Basemap tiles could not be loaded. Retained mission evidence remains available.'
+      const isBasemap = basemapSources.has(sourceId)
+      const isEvidence = sourceId === REPLAY_EVIDENCE_SOURCE
+      if (session && isCurrentStyle(session)) {
+        if (isBasemap && session.raster === 'pending') session.raster = 'failed'
+        if (isEvidence && session.evidence !== 'unsubmitted') {
+          // A worker failure while another update is queued belongs to the older submission.
+          if (!map.getSource<GeoJSONSource>(REPLAY_EVIDENCE_SOURCE)?.loaded()) return
+          session.evidence = 'failed'
+        }
+        if (recovering && (isBasemap || isEvidence)) map.triggerRepaint()
+      }
+      const message = isBasemap ? BASEMAP_WARNING : isEvidence ? EVIDENCE_WARNING
         : 'Some replay map content could not be rendered. Retry the selected time.'
       setErrors((current) => ({ ...current, [sourceFailureKey(sourceId, event)]: message }))
     })
     map.on('sourcedata', (event) => {
-      if (disposed || contextLost) return
+      if (disposed || contextLost || ('style' in event && event.style !== map.style)) return
       // Idle can follow an errored tile; only successful content establishes recovery.
       const tileLoaded = 'tile' in event && typeof event.tile === 'object' && event.tile !== null
         && 'state' in event.tile && event.tile.state === 'loaded'
       const isBasemap = basemapSources.has(event.sourceId)
       if (isBasemap ? !tileLoaded : event.sourceDataType !== 'content') return
-      if (recovering && session && isCurrentStyle(session)) {
-        if (isBasemap) session.rasterLoaded = true
+      if (session && isCurrentStyle(session)) {
+        if (isBasemap) session.raster = 'ready'
         // A successful worker update precedes loading its visible GPU tiles.
         // A queued newer update keeps the source itself unready.
-        if (event.sourceId === REPLAY_EVIDENCE_SOURCE && session.evidenceSubmitted
+        if (event.sourceId === REPLAY_EVIDENCE_SOURCE && session.evidence !== 'unsubmitted'
           && map.getSource<GeoJSONSource>(REPLAY_EVIDENCE_SOURCE)?.loaded()) {
-          session.evidenceLoaded = true
+          session.evidence = 'ready'
         }
       }
       const key = sourceFailureKey(event.sourceId, event)
-      if (!event.isSourceLoaded && (!isBasemap || key === event.sourceId)) return
+      const recoveredKeys = isBasemap ? [NO_RASTER_TILES] : []
+      if (event.isSourceLoaded || (isBasemap && key !== event.sourceId)) recoveredKeys.push(key)
+      if (!recoveredKeys.length) return
       setErrors((current) => {
-        if (!(key in current)) return current
+        if (!recoveredKeys.some((key) => key in current)) return current
         const remaining = { ...current }
-        delete remaining[key]
+        for (const key of recoveredKeys) delete remaining[key]
         return remaining
       })
     })
     map.on('render', () => {
-      if (!recovering || !session || !isCurrentStyle(session) || !session.rasterLoaded || !session.evidenceLoaded) return
-      if (!map.getSource(REPLAY_EVIDENCE_SOURCE) || !map.isSourceLoaded(REPLAY_EVIDENCE_SOURCE)) return
+      if (!recovering || !session || !isCurrentStyle(session)) return
+      const rasterReady = session.raster === 'ready'
+      const evidenceReady = session.evidence === 'ready'
+        && !!map.getSource(REPLAY_EVIDENCE_SOURCE) && map.isSourceLoaded(REPLAY_EVIDENCE_SOURCE)
+      const rasterFailed = session.raster === 'failed' && rasterIsSettled()
+      const evidenceFailed = session.evidence === 'failed'
+      if (!evidenceReady && !evidenceFailed) return
+      if (!rasterReady && !rasterFailed) {
+        if (session.raster === 'pending' && rasterCheck === undefined) {
+          const current = session
+          rasterCheck = window.setTimeout(() => checkForMissingRaster(current), RASTER_CHECK_INTERVAL_MS)
+        }
+        return
+      }
+      stopRasterCheck()
+      if (!rasterReady && !evidenceReady) {
+        setGraphics('unavailable')
+        return
+      }
       recovering = false
       setGraphics('available')
     })
@@ -185,16 +252,16 @@ export function ReplayMapView({ evidence }: { readonly evidence: ReplayMapState 
       }
       const current: ReplayStyle = {
         map, style: map.style, abort: new AbortController(),
-        rasterLoaded: false, evidenceSubmitted: false, evidenceLoaded: false,
+        raster: 'pending', evidence: 'unsubmitted',
       }
       session = current
       try {
         ensureReplayEvidenceLayers(map)
       } catch (error) {
-        invalidateStyle()
-        setStyleVersion((version) => version + 1)
-        setGraphics('unavailable')
+        current.evidence = 'failed'
+        setErrors((previous) => ({ ...previous, [REPLAY_EVIDENCE_SOURCE]: EVIDENCE_WARNING }))
         reportReplayMapFailure(error)
+        map.triggerRepaint()
         return
       }
       void ensureMarkerImages(map, current.abort.signal).then(() => {
@@ -226,8 +293,7 @@ export function ReplayMapView({ evidence }: { readonly evidence: ReplayMapState 
     const source = map.getSource<GeoJSONSource>(REPLAY_EVIDENCE_SOURCE)
     if (!source) return
     const url = evidence.data ? URL.createObjectURL(evidence.data.blob) : null
-    current.evidenceSubmitted = true
-    current.evidenceLoaded = false
+    current.evidence = 'pending'
     source.setData(url ?? EMPTY_REPLAY_EVIDENCE)
     const bounds = evidence.data?.bounds
     if (bounds) map.fitBounds([[bounds[0], bounds[1]], [bounds[2], bounds[3]]], { padding: 40, maxZoom: 15, duration: 0 })

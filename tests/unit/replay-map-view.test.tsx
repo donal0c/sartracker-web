@@ -31,6 +31,8 @@ const fake = vi.hoisted(() => ({
   createObjectURL: vi.fn(),
   removeMap: vi.fn(),
   setData: vi.fn(),
+  replaceStyleError: null as Error | null,
+  rasterTilesLoaded: true,
   workerLoaded: true,
   evidenceTilesLoaded: true,
   setFilter: vi.fn(), queryRenderedFeatures: vi.fn(() => []),
@@ -74,6 +76,7 @@ vi.mock('maplibre-gl', () => ({ default: {
       this.emit('style.load')
     }
     setStyle(style: ModelStyle) {
+      if (fake.replaceStyleError) throw fake.replaceStyleError
       this.style = style
       this.images.clear()
       this.emit('styledataloading')
@@ -90,7 +93,10 @@ vi.mock('maplibre-gl', () => ({ default: {
       this.style!.layers.push(layer)
     }
     getSource(id: string) { return this.style!.sources[id] }
-    isSourceLoaded(id: string) { return this.getSource(id) !== undefined && fake.evidenceTilesLoaded }
+    isSourceLoaded(id: string) {
+      return this.getSource(id) !== undefined && (id === 'basemap' ? fake.rasterTilesLoaded : fake.evidenceTilesLoaded)
+    }
+    loaded() { return fake.rasterTilesLoaded && fake.evidenceTilesLoaded }
     getLayer(id: string) { return this.style!.layers.find((layer) => layer.id === id) }
     setFilter(id: string, filter: unknown) {
       if (!this.getLayer(id)) throw new Error(`Missing layer "${id}".`)
@@ -106,11 +112,14 @@ vi.mock('maplibre-gl', () => ({ default: {
       fake.addImage(id)
     }
     queryRenderedFeatures = fake.queryRenderedFeatures
+    triggerRepaint() {}
   }, NavigationControl: class {},
 } }))
 let cleanup: (() => void) | undefined
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  fake.replaceStyleError = null
+  fake.rasterTilesLoaded = true
   fake.workerLoaded = true
   fake.evidenceTilesLoaded = true
   window.localStorage.clear()
@@ -128,6 +137,7 @@ afterEach(() => {
   fake.decode.mockReset()
   vi.clearAllMocks()
   vi.unstubAllGlobals()
+  vi.useRealTimers()
 })
 
 const loading: ReplayMapState = { status: 'loading', data: null, loaded: 0, total: 1, message: 'Loading' }
@@ -378,4 +388,136 @@ it('allows a Replay-only retry when the first style had no snapshot to restore [
   expect(host.querySelector('[role="alert"]')).toBeNull()
   expect(host.querySelector('input')?.checked).toBe(false)
   expect(fake.createObjectURL).toHaveBeenCalledWith(loaded.data!.blob)
+})
+
+/** Rebuilds the map through the same recovery entry point the operator uses. */
+async function recoverThrough(host: HTMLElement, entry: 'restore' | 'retry') {
+  const lostMap = fake.map!
+  act(() => lostMap.lose())
+  if (entry === 'restore') {
+    await act(async () => lostMap.restore())
+  } else {
+    act(() => [...host.querySelectorAll('button')].find((button) => button.textContent === 'Retry Replay map')!.click())
+    expect(fake.map).not.toBe(lostMap)
+    await act(async () => emit('style.load'))
+  }
+}
+
+/** Checks that a partial map is visible while keeping the source warning. */
+function expectPartial(host: HTMLElement, warning: string) {
+  expect(host.querySelector('[data-testid="operational-shell-fault"]')).toBeNull()
+  expect(host.querySelector('[data-testid="mission-replay-map-canvas"]')?.getAttribute('aria-hidden')).toBe('false')
+  const alerts = Array.from(host.querySelectorAll('[role="alert"]'), (alert) => alert.textContent).join(' ')
+  expect(alerts).toContain(warning)
+  expect(alerts).not.toContain('Replay map unavailable')
+}
+
+it.each(['restore', 'retry'] as const)('makes current evidence inspectable after %s with unavailable raster tiles [DON-388]', async (entry) => {
+  const { host, render } = await mount()
+  await render(loaded)
+  await recoverThrough(host, entry)
+  fake.rasterTilesLoaded = false
+  act(() => emit('error', { sourceId: 'basemap', tile: { tileID: { key: 'unavailable' } } }))
+  act(() => emit('sourcedata', { sourceId: 'review-evidence', isSourceLoaded: true, sourceDataType: 'content' }))
+  act(() => emit('render'))
+  expectUnavailable(host)
+
+  fake.rasterTilesLoaded = true
+  act(() => emit('render'))
+  expectPartial(host, 'Basemap tiles could not be loaded')
+  fake.queryRenderedFeatures.mockClear()
+  act(() => emit('click', { point: { x: 10, y: 10 } }))
+  expect(fake.queryRenderedFeatures).toHaveBeenCalledWith({ x: 10, y: 10 }, {
+    layers: expect.arrayContaining(['review-points']),
+  })
+
+  act(() => emit('sourcedata', { sourceId: 'basemap', tile: { state: 'loaded', tileID: { key: 'unavailable' } } }))
+  expect(host.querySelector('[role="alert"]')).toBeNull()
+})
+
+it.each(['restore', 'retry'] as const)('makes a healthy raster visible after %s with a failed evidence source [DON-388]', async (entry) => {
+  const { host, render } = await mount()
+  await render(loaded)
+  await recoverThrough(host, entry)
+  act(() => emit('error', { sourceId: 'review-evidence', error: new Error('Worker could not read data') }))
+  act(() => emit('render'))
+  expectUnavailable(host)
+
+  act(() => emit('sourcedata', { sourceId: 'basemap', tile: { state: 'loaded' } }))
+  act(() => emit('render'))
+  expectPartial(host, 'Replay evidence could not be drawn in full')
+})
+
+it('keeps waiting for a newer evidence submission when an obsolete worker request fails [DON-388]', async () => {
+  const { host, render } = await mount()
+  await render(loaded)
+  await recoverThrough(host, 'restore')
+  fake.workerLoaded = false
+  act(() => emit('sourcedata', { sourceId: 'basemap', tile: { state: 'loaded' } }))
+  act(() => emit('error', { sourceId: 'review-evidence', error: new Error('Older worker update failed') }))
+  act(() => emit('render'))
+
+  expectUnavailable(host)
+  expect(host.querySelectorAll('[role="alert"]')).toHaveLength(1)
+  fake.workerLoaded = true
+  act(() => emit('sourcedata', { sourceId: 'review-evidence', isSourceLoaded: true, sourceDataType: 'content' }))
+  act(() => emit('render'))
+  expect(host.querySelector('[role="alert"]')).toBeNull()
+})
+
+it('clears lost style alerts and ignores late arrivals from that style [DON-388]', async () => {
+  const { host } = await mount()
+  const map = fake.map!
+  const oldStyle = map.style
+  act(() => emit('error', { error: new Error('Old style error'), style: oldStyle }))
+  expect(host.querySelector('[role="alert"]')).not.toBeNull()
+
+  act(() => map.lose())
+  expectUnavailable(host)
+  expect(host.querySelectorAll('[role="alert"]')).toHaveLength(1)
+  await act(async () => map.restore())
+  act(() => emit('error', { sourceId: 'basemap', style: oldStyle }))
+  act(() => emit('sourcedata', { sourceId: 'basemap', style: oldStyle, tile: { state: 'loaded' } }))
+  act(() => emit('sourcedata', { sourceId: 'review-evidence', isSourceLoaded: true, sourceDataType: 'content' }))
+  act(() => emit('render'))
+  expectUnavailable(host)
+  expect(host.querySelectorAll('[role="alert"]')).toHaveLength(1)
+})
+
+it('disposes the queued MapLibre snapshot when restoring the chosen style fails [DON-388]', async () => {
+  const { host, render } = await mount()
+  const map = fake.map!
+  await render(loaded)
+  fake.setData.mockClear()
+  fake.setFilter.mockClear()
+  fake.replaceStyleError = new Error('Style replacement failed')
+  act(() => map.lose())
+
+  await act(async () => map.restore())
+  expectUnavailable(host)
+  expect(fake.removeMap).toHaveBeenCalledTimes(1)
+  expect(fake.setData).not.toHaveBeenCalled()
+  expect(fake.setFilter).not.toHaveBeenCalled()
+  act(() => emit('error', { sourceId: 'basemap', style: map.snapshot }))
+  expect(host.querySelectorAll('[role="alert"]')).toHaveLength(1)
+})
+
+it('reveals evidence once a raster with no successful tiles settles without emitting a failure [DON-388]', async () => {
+  const { host, render } = await mount()
+  await render(loaded)
+  await recoverThrough(host, 'restore')
+  vi.useFakeTimers()
+  fake.rasterTilesLoaded = false
+  act(() => emit('sourcedata', { sourceId: 'review-evidence', isSourceLoaded: true, sourceDataType: 'content' }))
+  act(() => emit('render'))
+  act(() => vi.advanceTimersByTime(600))
+  expectUnavailable(host)
+
+  fake.rasterTilesLoaded = true
+  act(() => vi.advanceTimersByTime(600))
+  act(() => emit('render'))
+  expectPartial(host, 'Basemap tiles could not be loaded')
+
+  act(() => emit('sourcedata', { sourceId: 'basemap', tile: { state: 'loaded', tileID: { key: 'available' } } }))
+  expect(host.querySelector('[role="alert"]')).toBeNull()
 })
