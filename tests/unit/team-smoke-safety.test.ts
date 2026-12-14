@@ -123,6 +123,17 @@ describe('team smoke history oracle', () => {
       firstExpectedIndex: 100, preservedFixes: [stationary],
     })).toThrow(/lost or changed/)
   })
+  it('keeps waiting devices in the roster without current or history fixes [DON-345]', async () => {
+    const mock = await startMockTraccar({ withoutPositions: [1, 2] })
+    try {
+      const read = async (path: string) => (await fetch(mock.url + path)).json()
+      expect(await read('/api/devices')).toMatchObject([
+        { id: 1, positionId: 0, lastUpdate: null }, { id: 2, positionId: 0, lastUpdate: null }, { id: 3 }, { id: 4 },
+      ])
+      expect(await read('/api/positions')).toMatchObject([{ deviceId: 3 }, { deviceId: 4 }])
+      expect(await read('/api/positions?deviceId=1')).toEqual([])
+    } finally { await mock.close() }
+  })
   it('uses mission time, including exact step boundaries, to exclude pre-mission fixes', async () => {
     const provider = await startMockTraccar()
     try {

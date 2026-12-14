@@ -35,11 +35,12 @@ export const ROAD_DEVICE = Object.freeze({ id: 5, name: 'Road Echo', mode: 'walk
  * newer while the others stay live; `releaseDevice` uploads the held stretch
  * with its original fix times, as a phone does when signal returns [DON-316].
  *
- * @param {{port?: number, now?: () => number, roadVehicle?: boolean}} [options]
+ * @param {{port?: number, now?: () => number, roadVehicle?: boolean, withoutPositions?: number[]}} [options]
  * @returns {Promise<{url: string, startMs: number, fixFor: (sourcePositionId: number) => {deviceId: number, latitude: number, longitude: number, fixTime: string} | null, latestIndex: () => number, latestIndexFor: (deviceId: number) => number, holdDevice: (deviceId: number) => void, releaseDevice: (deviceId: number) => void, setOffline: (offline: boolean) => void, close: () => Promise<void>}>}
  */
-export async function startMockTraccar({ port = 0, now = Date.now, roadVehicle = false } = {}) {
+export async function startMockTraccar({ port = 0, now = Date.now, roadVehicle = false, withoutPositions = [] } = {}) {
   const devices = roadVehicle ? [...MOCK_DEVICES, ROAD_DEVICE] : MOCK_DEVICES
+  const reporting = devices.filter((device) => !withoutPositions.includes(device.id))
   const startMs = now()
   let offline = false
   /** Device id → last index served while its phone has no signal. */
@@ -92,8 +93,8 @@ export async function startMockTraccar({ port = 0, now = Date.now, roadVehicle =
         name: device.name,
         uniqueId: `mock-${device.id}`,
         status: device.mode === 'stale' ? 'offline' : 'online',
-        lastUpdate: latestFor(device).fixTime,
-        positionId: latestFor(device).id,
+        lastUpdate: withoutPositions.includes(device.id) ? null : latestFor(device).fixTime,
+        positionId: withoutPositions.includes(device.id) ? 0 : latestFor(device).id,
         disabled: false,
         groupId: 101,
         category: 'person',
@@ -102,8 +103,8 @@ export async function startMockTraccar({ port = 0, now = Date.now, roadVehicle =
     }
     if (url.pathname === '/api/positions') {
       const deviceId = url.searchParams.get('deviceId')
-      if (deviceId === null) return json(200, devices.map(latestFor))
-      const device = devices.find((candidate) => candidate.id === Number(deviceId))
+      if (deviceId === null) return json(200, reporting.map(latestFor))
+      const device = reporting.find((candidate) => candidate.id === Number(deviceId))
       if (device === undefined) return json(200, [])
       const from = Date.parse(url.searchParams.get('from') ?? '1970-01-01T00:00:00Z')
       const to = Date.parse(url.searchParams.get('to') ?? new Date(now()).toISOString())

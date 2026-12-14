@@ -11,7 +11,7 @@ const MAX_EXCEPTIONS_ON_MAP = 3
  */
 export const EXCEPTIONS_HEIGHT_VAR = '--ws-exceptions-height'
 
-/** With People closed, whoever needs a look is still named on the map, in words. */
+/** With People closed, keep urgent shortcuts to known positions on the map. */
 export function ExceptionsOnMap(props: { readonly people: readonly PersonRow[]; readonly onShowAll: () => void }) {
   const queueTarget = useMapTargetStore((state) => state.queueTarget)
   const exceptions = selectExceptionsForMap(props.people)

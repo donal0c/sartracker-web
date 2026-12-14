@@ -384,7 +384,9 @@ describe('people list', () => {
       row({ deviceId: '3', name: 'Brian', hasFix: false, latitude: null, longitude: null }),
       row({ deviceId: '4', name: 'Ciara', fixTime: '2026-11-06T11:30:00.000Z' }),
     ], NOW, { live: false, lastConfirmedAt: '2026-11-06T11:55:00.000Z' })
-    expect(selectExceptionsForMap(lost).map((person) => person.name)).toEqual(['Zoe', 'Brian', 'Ciara'])
+    expect(countPeopleNeedingAttention(lost)).toBe(4)
+    expect(selectExceptionsForMap(lost).map((person) => person.name)).toEqual(['Zoe', 'Ciara'])
+    expect(lost.find((person) => person.name === 'Brian')?.statusText).toBe('No position yet')
     expect(lost.find((person) => person.name === 'Ciara')?.statusText).toContain('Already out of date when updates stopped')
   })
 

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 
-import { countPeopleNeedingAttention } from '../../features/workspace/people-model'
+import { countPeopleNeedingAttention, countPeopleWithoutPosition } from '../../features/workspace/people-model'
 import { persistFullMap, readStoredFullMap } from '../../features/workspace/full-map-preference'
 import { panelOpenByDefault, panelSide, type PanelArrangement } from '../../features/workspace/panel-arrangement'
 import { useTrackingHeadline } from '../../features/workspace/tracking-headline'
@@ -74,6 +74,7 @@ export function useWorkspacePanels(input: {
   }, [phase])
 
   const running = phase === 'active' || phase === 'paused'
+  const missingCount = running ? countPeopleWithoutPosition(people) : 0
   const isSetup = phase === 'idle' || phase === 'recovery'
   const [setupCardOpen, setSetupCardOpen] = useState(true)
   // Layers before Start, in recovery and after Finish. Kept apart from `base`
@@ -130,7 +131,7 @@ export function useWorkspacePanels(input: {
     <>
       <button
         aria-pressed={visible === 'people'}
-        className="ws-bar-button"
+        className={missingCount > 0 ? 'ws-bar-button ws-people-missing' : 'ws-bar-button'}
         data-testid="ws-toggle-people"
         disabled={!running}
         onClick={() => showBase('people')}
@@ -140,6 +141,7 @@ export function useWorkspacePanels(input: {
       >
         {running ? `People ${people.length}` : 'People'}
         {attentionCount > 0 ? <span className="ws-badge" data-testid="ws-people-attention">{attentionCount} ⚠</span> : null}
+        {missingCount > 0 ? <span className="ws-badge" data-testid="ws-people-no-position">{missingCount} no position</span> : null}
       </button>
       <button aria-pressed={visible === 'layers'} className="ws-bar-button" data-testid="ws-toggle-layers" onClick={() => showBase('layers')} type="button">
         Layers

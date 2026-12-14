@@ -23,7 +23,7 @@ import { startExactBreadcrumbDotRuntime, type ExactBreadcrumbDotMissionStore } f
 import { syncTrackingOverlay } from '../../src/features/tracking/sync-tracking-overlay'
 import { createDrawingRecorderMap, readDrawnFeaturesAtEveryOperatorZoom } from '../support/maplibre-drawn-features'
 import { buildDeviceWorkspaceRows } from '../../src/features/tracking/device-workspace-model'
-import { buildPeopleRows } from '../../src/features/workspace/people-model'
+import { buildPeopleRows, countPeopleWithoutPosition } from '../../src/features/workspace/people-model'
 import { createDeviceFeatureCollection } from '../../src/features/tracking/tracking-geojson'
 
 // DON-374: after the team was removed from a running mission, the map still
@@ -193,6 +193,7 @@ describe('removing participants from a running mission [DON-374]', () => {
     await vi.waitFor(async () =>
       expect(await realStore.countPositions(mission.id, 'bravo')).toBe(2), { timeout: 3_000 })
     const before = applySnapshot.mock.calls.at(-1)![0]
+    expect(countPeopleWithoutPosition(peopleFor(before, nowMs))).toBe(1)
     expect(peopleFor(before, nowMs).map((person) => person.deviceId).sort()).toEqual(['alpha', 'bravo', 'charlie'])
     useParticipantStore.setState({ activeMissionId: mission.id, scope })
     useTrackingStyleStore.setState({ breadcrumbTrailMode: 'dots' })
@@ -226,6 +227,7 @@ describe('removing participants from a running mission [DON-374]', () => {
     expect(applySnapshot.mock.calls.length).toBeGreaterThan(publishedBeforeRemoval)
     const afterRemoval = applySnapshot.mock.calls.at(-1)![0]
     const people = peopleFor(afterRemoval, nowMs)
+    expect(countPeopleWithoutPosition(people)).toBe(0)
     expect(people.map((person) => person.deviceId)).toEqual(['alpha'])
     expect(people.some((person) => person.statusText === 'No position yet')).toBe(false)
     expect(createDeviceFeatureCollection(afterRemoval).features.map((feature) => feature.properties.deviceId))
