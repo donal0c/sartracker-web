@@ -139,6 +139,7 @@ type ElectronMissionStore = {
     readonly paused_seconds: number
   }>
   readonly getActiveMission: () => Promise<{ readonly id: string; readonly status: string } | null>
+  readonly getRecoverableMission: () => Promise<unknown>
   readonly listMissions: () => Promise<readonly { readonly id: string; readonly status: string }[]>
   readonly listMissionIdsAwaitingEvidenceClosure: () => Promise<readonly string[]>
   readonly listRendererEvidenceScopesAwaitingClosure: () => Promise<readonly {
@@ -617,9 +618,10 @@ describe('electron mission store', () => {
       backup_path: path.join(userDataPath!, 'mission-store.backup.sqlite'),
     })
     expect(activeMission).toMatchObject({ id: mission.id, status: 'paused' })
-    expect(activeMission).toMatchObject({ trail_pauses: [expect.any(String)] })
-    await store.resumeMission(mission.id)
-    await expect(store.getActiveMission()).resolves.toMatchObject({
+    // Per-chunk active checks must not reload the mission's event log.
+    expect(activeMission).not.toHaveProperty('trail_pauses')
+    await expect(store.getRecoverableMission()).resolves.toMatchObject({ trail_pauses: [expect.any(String)] })
+    await expect(store.resumeMission(mission.id)).resolves.toMatchObject({
       trail_pauses: [expect.any(String), expect.any(String)],
     })
     await expect(store.listMissions()).resolves.toHaveLength(1)

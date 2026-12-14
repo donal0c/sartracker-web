@@ -16,18 +16,30 @@ function readTrailPauses(db, missionId) {
   }).map(event => event.timestamp)
 }
 
-/** Read once per worker build, never once per fix. */
+/** Read pauses and membership once per worker build, never once per fix. */
 function readTrailBoundaries(db, missionId) {
-  return createTrailBoundaries(
-    readTrailPauses(db, missionId),
-    db.prepare('SELECT started_at, ended_at FROM outings WHERE mission_id = ?').all(missionId),
+  const memberCuts = createTrailBoundaries(
+    readTrailPauses(db, missionId), [],
     db.prepare(`SELECT traccar_device_id, mission_team_id, effective_from, removed_at
       FROM mission_participants WHERE mission_id = ?`).all(missionId),
-    db.prepare(`SELECT traccar_device_id, mission_team_id, observed_at, change, sequence
+    db.prepare(`SELECT traccar_device_id, mission_team_id, observed_at, change, COALESCE(sequence, rowid) AS sequence
       FROM mission_group_membership_events WHERE mission_id = ?`).all(missionId),
     db.prepare(`SELECT traccar_device_id, window_from, window_to
       FROM participant_backfill_checkpoints WHERE mission_id = ?`).all(missionId),
   )
+  // An outing edit can move a boundary between two unassigned fixes
+  // without moving either fix. Read it in the same transaction as the rows.
+  const outings = db.prepare('SELECT started_at, ended_at FROM outings WHERE mission_id = ?')
+  return (deviceId, period) => {
+    const cuts = memberCuts(deviceId)
+    if (period === 'outing') return cuts
+    const times = [...cuts]
+    for (const outing of outings.all(missionId)) {
+      times.push(Date.parse(outing.started_at))
+      if (outing.ended_at !== null) times.push(Date.parse(outing.ended_at))
+    }
+    return times.sort((a, b) => a - b)
+  }
 }
 
 /** Invalidate a built or in-flight line if a new boundary can change its shape. */

@@ -810,6 +810,26 @@ describe('tracking source update failures [DON-357]', () => {
     useTrackingMapUpdateStore.getState().clearFailure()
   })
 
+  it('keeps incremental updates through backfill progress and redraws only when boundaries change [DON-400]', async () => {
+    const { syncTrackingOverlay } = await import('../../src/features/tracking/sync-tracking-overlay')
+    const { createTrailBoundaries } = await import('../../shared/trail-path.mjs')
+    const map = createMockMap()
+    map.addSource('tracking', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } })
+    const source = map.sourceHandles.get('tracking')!
+    const snapshot = { devices, positions: [], breadcrumbs: [trackingFix('alpha', 'fix-0', 0)] }
+    const refresh = (end: number, progress: number) => {
+      const checkpoint = { traccar_device_id: 'alpha', window_from: new Date(0).toISOString(),
+        window_to: new Date(end).toISOString(), reconciled_until: new Date(progress).toISOString() }
+      const trailBoundaries = createTrailBoundaries([], [], [], [], [checkpoint])
+      syncTrackingOverlay(map as never, { ...snapshot, trailBoundaries }, [], [], true)
+    }
+    refresh(10, 1)
+    refresh(10, 2)
+    expect(source.setData).toHaveBeenCalledTimes(1)
+    refresh(20, 2)
+    expect(source.setData).toHaveBeenCalledTimes(2)
+  })
+
   it('raises a visible failure when the map rejects a tracking update, and resends everything on the next sync', async () => {
     const map = createMockMap()
     map.addSource('tracking', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } })

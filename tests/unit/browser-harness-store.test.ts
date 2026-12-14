@@ -73,6 +73,25 @@ describe('browser harness position persistence', () => {
     vi.restoreAllMocks()
   })
 
+  it('changes history revisions on pause and participant removal without a new fix [DON-400]', async () => {
+    const store = getBrowserHarnessStore()
+    const { id } = await store.createMission({ name: 'History changes' })
+    const [first] = await store.selectMissionParticipants({
+      mission_id: id, groups: [], devices: [{ traccar_device_id: '20' }, { traccar_device_id: '21' }],
+      selected_by: 'Operator',
+    })
+    const before = await store.readCoverageManifest(id)
+    await store.pauseMission(id)
+    const paused = await store.readCoverageManifest(id)
+    expect(paused.chunks[0]!.contentRev).toBeGreaterThan(before.chunks[0]!.contentRev)
+    await store.resumeMission(id)
+    const resumed = await store.readCoverageManifest(id)
+    expect(resumed.changeSeq).toBeGreaterThan(paused.changeSeq)
+    await store.removeMissionParticipant({ mission_id: id, participant_id: first!.id, removed_by: 'Operator' })
+    const removed = await store.readCoverageManifest(id)
+    expect(removed.chunks.at(-1)!.contentRev).toBeGreaterThan(resumed.chunks.at(-1)!.contentRev)
+  })
+
   it('mirrors adjacent backfill checkpoints when a participant reuses an effective time', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-08-20T10:00:00.000Z'))

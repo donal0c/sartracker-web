@@ -7,6 +7,20 @@ import { isMissionModelEnabled } from '../runtime/mission-model-flag'
 import { useTrackingStore } from '../tracking/tracking-store'
 import type { TrackingSnapshot } from '../tracking/tracking-types'
 
+/** A mission awaiting recovery has no current ID, but its fixes are still scoped. */
+export function useTrailBoundaryStatus(id: string | null): 'ready' | 'loading' | 'failed' {
+  const phase = useMissionStore(state => state.phase)
+  const outings = useOutingStore(state => state.activeMissionId !== id || state.loading
+    ? 'loading' : state.error === null ? 'ready' : 'failed')
+  const participants = useParticipantStore(state => state.activeMissionId !== id || state.loading
+    ? 'loading' : state.error === null ? 'ready' : 'failed')
+  if (phase === 'recovery') return 'loading'
+  if (!isMissionModelEnabled() || (phase === 'idle' && id === null)) return 'ready'
+  if (id === null) return 'loading'
+  if (outings === 'failed' || participants === 'failed') return 'failed'
+  return outings === 'ready' && participants === 'ready' ? 'ready' : 'loading'
+}
+
 /** Rebuild map geometry when the operator changes a boundary, even without a new fix. */
 export function useTrailSnapshot(): TrackingSnapshot {
   const snapshot = useTrackingStore(state => state.snapshot)
@@ -16,10 +30,7 @@ export function useTrailSnapshot(): TrackingSnapshot {
   const participants = useParticipantStore(state => state.activeMissionId === id ? state.participants : null)
   const events = useParticipantStore(state => state.activeMissionId === id ? state.membershipEvents : null)
   const checkpoints = useParticipantStore(state => state.activeMissionId === id ? state.backfillCheckpoints : null)
-  const outingsReady = useOutingStore(state => !state.loading && state.error === null)
-  const participantsReady = useParticipantStore(state => !state.loading && state.error === null)
-  const trailBoundariesPending = id !== undefined && isMissionModelEnabled() &&
-    (!outings || !participants || !outingsReady || !participantsReady)
+  const trailBoundariesPending = useTrailBoundaryStatus(id ?? null) !== 'ready'
   const pauses = mission?.trail_pauses
   const trailBoundaries = useMemo(() => createTrailBoundaries(
     pauses ?? [], outings ?? [], participants ?? [], events ?? [], checkpoints ?? [],

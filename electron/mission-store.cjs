@@ -3113,7 +3113,8 @@ function createElectronMissionStore(options) {
       if (rendererEvidenceMarkerWriteFailed) return
       await ingestAnomalyOutbox.establishRendererEvidenceProtocol()
     },
-    getActiveMission: async () => withTrailPauses(db, getActiveMission(db)),
+    // Called per tracking chunk. Only recovery and transitions need the pause log.
+    getActiveMission: async () => getActiveMission(db),
     getRecoverableMission: async () => withTrailPauses(db, getActiveMission(db)),
     runMarkerAttachmentIngest: async (missionId, writeAttachment, cleanupAttachment) =>
       enqueueAttachmentLifecycleOperation(missionId, async () => {

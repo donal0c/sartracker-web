@@ -6,6 +6,7 @@ import {
 import { thinDeviceTrailToBudget } from '../../src/features/tracking/breadcrumb-accumulator'
 import {
   createBreadcrumbFeatureCollection,
+  createTrackingFeatureCollectionDataKey,
   DEFAULT_BREADCRUMB_LINE_GAP_THRESHOLD_MS,
 } from '../../src/features/tracking/tracking-geojson'
 import type { NormalizedTrackingPosition, TrackingSnapshot } from '../../src/features/tracking/tracking-types'
@@ -29,6 +30,37 @@ function draw(breadcrumbs: TrackingSnapshot['breadcrumbs'], extra: Partial<Track
 }
 
 describe('unknown trail paths [DON-400]', () => {
+  it('withholds short and long live joins while boundary lists are missing, then restores them', () => {
+    const route = [fix(0), fix(6, 52.001), fix(26, 52.01)]
+    expect(draw(route)).toHaveLength(3)
+    expect(draw(route, { trailBoundariesPending: true })).toEqual([])
+    expect(draw(route)).toHaveLength(3)
+  })
+
+  it('reuses unchanged membership windows but refreshes the projection on a boundary edit', () => {
+    const snapshot = { devices: [], positions: [], breadcrumbs: [fix(0), fix(25, 52.01)] }
+    const attention = {}
+    const key = (end: number, progress: number) => {
+      const checkpoint = { traccar_device_id: 'alpha', window_from: fix(0).timestamp,
+        window_to: fix(end).timestamp, reconciled_until: fix(progress).timestamp }
+      const trailBoundaries = createTrailBoundaries([], [], [], [], [checkpoint])
+      return createTrackingFeatureCollectionDataKey({ ...snapshot, trailBoundaries }, 30, undefined, attention)
+    }
+    expect(key(20, 1)).toBe(key(20, 2))
+    expect(key(20, 1)).not.toBe(key(21, 1))
+  })
+
+  it('does not skip a pause after a backwards fix or invalid boundary', () => {
+    for (const pauses of [[fix(10).timestamp], ['invalid', fix(10).timestamp]]) {
+      const trailBoundaries = createTrailBoundaries(pauses, [], [], [], [])
+      for (const route of [
+        [fix(30), fix(0), fix(25, 52.01)],
+        [fix(30), fix(35), { ...fix(40), timestamp: 'invalid' }, fix(0), fix(25, 52.01)],
+      ]) {
+        expect(draw(route, { trailBoundaries }).every(f => f.geometry.type === 'Point')).toBe(true)
+      }
+    }
+  })
   it('does not infer an outage from the old cache sampler or a discarded invalid row', () => {
     const payload = {
       devices: [], positions: [], cached_at: fix(30).timestamp, breadcrumbs: [fix(0), fix(25, 52.01)],

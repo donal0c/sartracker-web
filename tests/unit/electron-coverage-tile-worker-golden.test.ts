@@ -308,6 +308,43 @@ async function seed(fixes: readonly FixtureFix[], outings: readonly FixtureOutin
 }
 
 describe('whole-history line is unchanged by the memory rewrite [DON-338 COV-1 golden]', () => {
+  it('reads outing cuts in the chunk snapshot even after the build began [DON-400]', async () => {
+    await seed([])
+    const connection = new Database(fixture!.databasePath, {})
+    const { readTrailBoundaries } = require('../../electron/trail-boundaries.cjs') as {
+      readTrailBoundaries: (db: unknown, mission: string) => (device: string, period: string) => number[]
+    }
+    try {
+      const readCuts = readTrailBoundaries(connection, MISSION_ID)
+      expect(readCuts('a', 'unassigned')).toEqual([])
+      connection.exec(`INSERT INTO outings (id, mission_id, started_at, ended_at)
+        VALUES ('later', '${MISSION_ID}', '${iso(0)}', '${iso(MINUTE)}')`)
+      expect(readCuts('b', 'unassigned')).toEqual([Date.parse(iso(0)), Date.parse(iso(MINUTE))])
+    } finally {
+      connection.close()
+    }
+  })
+
+  it('uses row order to resolve same-time legacy team changes [DON-400]', async () => {
+    const fixes = await seed([0, 20].map((minute, i) => fix('a', i, minute * MINUTE, 52.1 + i * 0.01, -9.7)))
+    const writer = new Database(fixture!.databasePath, {})
+    try {
+      writer.exec(`
+        INSERT INTO mission_participants VALUES ('${MISSION_ID}', NULL, 'team', '${iso(0)}', NULL);
+        INSERT INTO mission_group_membership_events VALUES
+          ('${MISSION_ID}', 'a', 'team', '${iso(0)}', 'member', NULL),
+          ('${MISSION_ID}', 'a', 'team', '${iso(5 * MINUTE)}', 'member', NULL),
+          ('${MISSION_ID}', 'a', 'team', '${iso(5 * MINUTE)}', 'left', NULL),
+          ('${MISSION_ID}', 'a', 'team', '${iso(10 * MINUTE)}', 'member', NULL);`)
+    } finally {
+      writer.close()
+    }
+    await expectGoldenIdentity({
+      fixes: () => fixes, breakBefore: [iso(20 * MINUTE)],
+      steps: [{ chunks: [{ key: unassigned('a'), contentRev: 1 }] }],
+    })
+  })
+
   it('does not bridge a filtered outing, deliberate pause or membership gap [DON-400]', async () => {
     const fixes = await seed([0, 20, 40, 60, 80].map((minute, i) =>
       fix('a', i, minute * MINUTE, 52.1 + i * 0.01, -9.7)),

@@ -73,8 +73,8 @@ export type BreadcrumbSnapshotMetadata = {
 
 export type TrackingSnapshot = {
   /** Map projection only. Never persist as position evidence. */
-  readonly trailBoundaries?: (deviceId: string) => readonly number[]
-  /** Leave silences disconnected until both mission lists are available. */
+  readonly trailBoundaries?: import('../../../shared/trail-path.mjs').TrailBoundaries
+  /** Withhold live lines until both mission lists are available. */
   readonly trailBoundariesPending?: boolean
   /** Presentation-only retained fixes not yet confirmed by the selected replacement transport. */
   readonly unconfirmedCurrentDeviceIds?: readonly string[]

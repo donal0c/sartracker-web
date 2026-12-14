@@ -5169,6 +5169,12 @@ function createBrowserCoverageManifest(
   missionId: string,
 ): CoverageManifest {
   requireMission(missionId, state.missions)
+  // These changes can split a line without changing the saved fix count.
+  const boundaryRevision = state.missionEvents.filter(event => event.mission_id === missionId &&
+    ['mission_paused', 'mission_resumed', 'outing_started', 'outing_ended', 'outing_boundaries_edited',
+      'participant_added', 'participant_removed', 'participant_roster_attested', 'group_membership_changed']
+      .includes(event.event_type)).length +
+    state.participantBackfillCheckpoints.filter(row => row.mission_id === missionId).length
   const outings = state.outings
     .filter((outing) => outing.mission_id === missionId)
     .toSorted((left, right) => left.started_at.localeCompare(right.started_at))
@@ -5193,7 +5199,7 @@ function createBrowserCoverageManifest(
   ]
   const chunks = [...deviceIds].sort().flatMap((deviceId) => periods.map((period) => {
     const positions = readBrowserCoveragePositions(state, missionId, deviceId, period, outings)
-    const revision = positions.length + 1
+    const revision = positions.length + 1 + boundaryRevision
     return {
       key: { device_id: deviceId, ...period },
       contentRev: revision,
@@ -5211,7 +5217,7 @@ function createBrowserCoverageManifest(
   ).length
   return {
     changeSeq: state.positions.filter((position) => position.mission_id === missionId).length +
-      outings.length + pendingBackfills,
+      outings.length + pendingBackfills + boundaryRevision,
     enumerated: true,
     pendingInvalidation: false,
     backfillIncomplete: pendingBackfills > 0,

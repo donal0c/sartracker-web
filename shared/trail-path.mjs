@@ -56,7 +56,11 @@ export function createTrailBoundaries(pauses, outings, participants, events, che
     if (Number.isFinite(end)) cuts.push(end)
     if (cuts.length) byDevice.set(id, [...common, ...cuts].sort((a, b) => a - b))
   }
-  return id => byDevice.get(id) ?? common
+  // Checkpoint progress often replaces every input record without moving
+  // any actual cuts. Only the resulting geometry should expire the line cache.
+  return Object.assign(id => byDevice.get(id) ?? common, {
+    key: JSON.stringify([common, [...byDevice]]),
+  })
 }
 
 /** Great-circle distance between validated WGS84 fixes. Only needed at a silence. */
@@ -73,8 +77,9 @@ function movedBeyondReportingDistance(a, b) {
  * runs, including their end points. Never bridge a deliberate boundary.
  * The worker can release every SQLite row as soon as its successor arrives.
  */
-export function createTrailPath(rows, boundaries = [], longSilenceMs = LONG_SILENCE_MS, boundariesPending = false) {
+export function createTrailPath(rows, boundaries = [], longSilenceMs = LONG_SILENCE_MS) {
   const parts = []
+  const invalidBoundaries = boundaries.some(time => !Number.isFinite(time))
   let previous
   let previousTime
   let boundary = 0
@@ -82,9 +87,14 @@ export function createTrailPath(rows, boundaries = [], longSilenceMs = LONG_SILE
   for (const row of rows) {
     const time = Date.parse(row.timestamp)
     const elapsed = time - previousTime
-    while (boundary < boundaries.length && boundaries[boundary] <= previousTime) boundary++
-    const interrupted = !Number.isFinite(elapsed) || elapsed < 0 || boundaries[boundary] <= time ||
-      (elapsed >= CHECK_IN_MS && (boundariesPending || row.trail_spacing_unverified || previous.trail_spacing_unverified))
+    // Restart the search after corrupt or out-of-order cache rows.
+    const ordered = Number.isFinite(elapsed) && elapsed >= 0
+    if (!ordered) boundary = 0
+    else {
+      while (boundary < boundaries.length && boundaries[boundary] <= previousTime) boundary++
+    }
+    const interrupted = invalidBoundaries || !ordered || boundaries[boundary] <= time ||
+      (elapsed >= CHECK_IN_MS && (row.trail_spacing_unverified || previous.trail_spacing_unverified))
     const gap = !interrupted && elapsed >= CHECK_IN_MS && movedBeyondReportingDistance(previous, row)
     const point = [row.lon, row.lat]
     if (interrupted || gap || elapsed > longSilenceMs) {

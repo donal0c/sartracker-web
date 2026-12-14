@@ -130,6 +130,8 @@ export function createTrackingFeatureCollectionDataKey(
     getObjectIdentityToken(snapshot.devices),
     getObjectIdentityToken(snapshot.positions),
     getObjectIdentityToken(snapshot.breadcrumbs),
+    snapshot.trailBoundaries?.key,
+    !!snapshot.trailBoundariesPending,
     gapThresholdMs,
     createTrackingStyleFeatureKey(style),
     getObjectIdentityToken(attentionByDevice),
@@ -190,6 +192,9 @@ export function createBreadcrumbFeatureCollection(
   gapThresholdMs: number,
   style: Pick<TrackingStylePreferences, 'deviceColors'> = { deviceColors: {} },
 ): FeatureCollection<LineString | Point, GeoJsonTrailFeature['properties']> {
+  // Missing mission lists can hide a deliberate break even between nearby
+  // fixes. Current markers and exact dots are independent of these lines.
+  if (snapshot.trailBoundariesPending) return { type: 'FeatureCollection', features: [] }
   const cachedFeatures = getCachedBreadcrumbLineFeatures(
     snapshot,
     gapThresholdMs,
@@ -216,8 +221,7 @@ export function createBreadcrumbFeatureCollection(
   const features: GeoJsonTrailFeature[] = []
 
   for (const [deviceId, breadcrumbs] of breadcrumbsByDevice.entries()) {
-    const segments = createTrailPath(breadcrumbs, snapshot.trailBoundaries?.(deviceId),
-      gapThresholdMs, snapshot.trailBoundariesPending)
+    const segments = createTrailPath(breadcrumbs, snapshot.trailBoundaries?.(deviceId), gapThresholdMs)
     for (const [segmentIndex, { coordinates, gap }] of segments.entries()) {
       const first = coordinates[0]
       if (first === undefined) {
@@ -407,8 +411,8 @@ function createLineFeatureCacheKey(
   style: Pick<TrackingStylePreferences, 'deviceColors'>,
   snapshot: TrackingSnapshot,
 ): string {
-  const breaks = snapshot.trailBoundaries ? getObjectIdentityToken(snapshot.trailBoundaries) : 0
-  return `line:${breaks}:${!!snapshot.trailBoundariesPending}:${gapThresholdMs}:${createDeviceColorsKey(style.deviceColors)}`
+  const breaks = snapshot.trailBoundaries?.key ?? ''
+  return `line:${breaks}:${gapThresholdMs}:${createDeviceColorsKey(style.deviceColors)}`
 }
 
 function createPointFeatureCacheKey(

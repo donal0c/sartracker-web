@@ -480,7 +480,7 @@ function syncIncrementalTrackingSource(
     watch.needsFullResync() ||
     previous === undefined ||
     previous.source !== source ||
-    previous.snapshot.trailBoundaries !== snapshot.trailBoundaries ||
+    previous.snapshot.trailBoundaries?.key !== snapshot.trailBoundaries?.key ||
     previous.snapshot.trailBoundariesPending !== snapshot.trailBoundariesPending ||
     previous.styleKey !== styleKey ||
     typeof source.updateData !== 'function'

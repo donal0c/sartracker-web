@@ -1,6 +1,10 @@
 export const CHECK_IN_MS: number
 export const LONG_SILENCE_MS: number
 export const MAX_THINNED_SPACING_MS: number
+export type TrailBoundaries = {
+  (deviceId: string): readonly number[]
+  readonly key: string
+}
 export function createTrailBoundaries(
   pauses: readonly string[],
   outings: readonly { started_at: string, ended_at: string | null }[],
@@ -13,11 +17,10 @@ export function createTrailBoundaries(
     observed_at: string, change: string, sequence: number,
   }[],
   checkpoints: readonly { traccar_device_id: string, window_from: string, window_to: string }[],
-): (deviceId: string) => readonly number[]
+): TrailBoundaries
 type Fix = { readonly timestamp: string, readonly lat: number, readonly lon: number }
 export function createTrailPath(
   rows: Iterable<Fix>,
   boundaries?: readonly number[],
   longSilenceMs?: number,
-  boundariesPending?: boolean,
 ): { coordinates: [number, number][], gap: boolean }[]

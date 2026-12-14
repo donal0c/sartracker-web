@@ -166,11 +166,17 @@ async function syncCatalog(message) {
 
   if (workerData.faultInjection?.exhaustHeapOnSync === true) exhaustHeap()
   const changed = new Set(difference.changedChunkKeys)
-  const boundaries = database.transaction(() => readTrailBoundaries(database, message.missionId))()
+  let boundaries
+  // Read only if a chunk actually needs rebuilding. The first call runs
+  // inside the chunk transaction, as do all unassigned outing lookups.
+  const readCuts = key => {
+    boundaries ??= readTrailBoundaries(database, message.missionId)
+    return boundaries(key.device_id, key.period_kind)
+  }
   for (const descriptor of message.chunks) {
     const chunkKey = createChunkKey(descriptor.key)
     if (!changed.has(chunkKey) && nextChunksByKey.has(chunkKey)) continue
-    const chunk = readChunkSnapshot(message.missionId, descriptor, boundaries(descriptor.key.device_id))
+    const chunk = readChunkSnapshot(message.missionId, descriptor, readCuts)
     nextChunksByKey.set(chunkKey, chunk)
     if (workerData.faultInjection?.chunkBuildDelayMs > 0) {
       await delay(workerData.faultInjection.chunkBuildDelayMs)
@@ -327,7 +333,7 @@ function requireStagedCatalog(stageId) {
 }
 
 /** Reads and segments one logical chunk in a single SQLite snapshot. */
-function readChunkSnapshot(missionId, descriptor, boundaries) {
+function readChunkSnapshot(missionId, descriptor, readCuts) {
   const read = database.transaction(() => {
     const ledger = database.prepare(`SELECT content_rev FROM coverage_chunks
       WHERE mission_id = ? AND device_id = ? AND period_kind = ? AND period_id = ?`)
@@ -347,7 +353,7 @@ function readChunkSnapshot(missionId, descriptor, boundaries) {
       descriptor.key,
       descriptor.contentRev,
       query.statement.iterate(...query.params),
-      boundaries,
+      readCuts(descriptor.key),
     )
   })
   return read()

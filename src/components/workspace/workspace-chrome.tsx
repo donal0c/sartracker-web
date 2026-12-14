@@ -244,8 +244,8 @@ export function TrackingDetails(props: { readonly headline: TrackingHeadline; re
   const connectToo = headline.condition === 'paused' && headline.remedy === CONNECT_WORD
   const todo = connectToo
     ? 'The mission is paused and tracking is not connected. Open Settings, then Tracking sources. Check the tracking server, user and password, and that Auto-refresh is on, then press Save, Connect & Close. Then press Resume mission in the red bar.'
-    : headline.dotAdvice === undefined ? advice.todo
-      : headline.issues.length === 1 ? headline.dotAdvice : `${advice.todo} ${headline.dotAdvice}`
+    : headline.trailAdvice === undefined ? advice.todo
+      : headline.issues.length === 1 ? headline.trailAdvice : `${advice.todo} ${headline.trailAdvice}`
   // Positions received before the password stopped working stay on the map;
   // they must not be described as if none had arrived (DON-353).
   // While the map cannot draw the latest update, it shows fixes from before that (DON-375).
