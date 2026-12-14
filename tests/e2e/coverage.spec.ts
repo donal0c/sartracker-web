@@ -58,10 +58,18 @@ test.describe('complete mission-history coverage [DON-275]', () => {
     await expect.poll(drawn).toEqual(lineMode)
     await page.evaluate(async () => {
       const { getBrowserHarnessStore } = await import('/src/features/browser-validation/browser-harness-store.ts')
+      const { useTrackingStore } = await import('/src/features/tracking/tracking-store.ts')
+      useTrackingStore.getState().applyStatus({
+        mode: 'online', consecutiveFailures: 0, recovered: false, lastSuccessAt: new Date().toISOString(), warning: null,
+      })
       Object.assign(getBrowserHarnessStore(), { listExactBreadcrumbDotPage: async () => { throw new Error('test read failed') } })
     })
     await page.getByTestId('coverage-inspect-exact-fixes').click()
     await expect(page.getByTestId('exact-breadcrumb-dots-unavailable')).toBeVisible()
+    await openWorkspacePanel(page, 'people')
+    await expect(page.getByTestId('ws-tracking-headline')).toContainText('Dots unavailable')
+    await page.getByTestId('coverage-attention-indicator').click()
+    await expect(page.getByTestId('ws-tracking-advice')).toContainText('Show solid line')
     await expect.poll(drawn).toEqual({ history: [], historyLines: [], lines: [], dots: [] })
     await page.getByTestId('coverage-show-line').click()
     await expect.poll(drawn).toEqual(lineMode)

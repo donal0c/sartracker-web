@@ -54,8 +54,8 @@ export function ExactBreadcrumbDotStatus(props: ExactBreadcrumbDotStatusProps) {
         {props.onRetry && <button className="sar-button my-1 px-3 py-1" type="button" onClick={props.onRetry}>
           Retry dots
         </button>}
-        <p data-testid="exact-breadcrumb-dots-whole-trail-note" data-trail-line="off" data-trail-dots={dots}>
-          {dots === 'none' ? lineSentence : `${lineSentence} No dots are drawn until the exact fixes load.`}
+        <p data-testid="exact-breadcrumb-dots-whole-trail-note" data-trail-line="off" data-trail-dots="none">
+          {visibility === 'switched-off' ? lineSentence : `${lineSentence} No dots are drawn until the exact fixes load.`}
         </p>
         {hiddenTrailElement}
       </div>
@@ -68,9 +68,9 @@ export function ExactBreadcrumbDotStatus(props: ExactBreadcrumbDotStatusProps) {
         data-testid="exact-breadcrumb-dots-loading"
         role="status"
       >
-        <p data-testid="exact-breadcrumb-dots-whole-trail-note" data-trail-line="off" data-trail-dots={dots}>
-          {dots === 'none'
-            ? `${lineSentence} Loading exact recorded fixes; none are drawn while trails are not shown.`
+        <p data-testid="exact-breadcrumb-dots-whole-trail-note" data-trail-line="off" data-trail-dots="none">
+          {visibility === 'switched-off' || visibility === 'all-hidden'
+            ? `${lineSentence} Loading exact recorded fixes. No dots are drawn yet.`
             : `${lineSentence} Loading exact recorded fixes to mark as dots…`}
         </p>
         {hiddenTrailElement}
