@@ -38,6 +38,11 @@ describe('exact breadcrumb-dot runtime request ownership', () => {
       finish({ positions: [], totalPositionCount: 0 })
       await vi.advanceTimersByTimeAsync(1)
       expect(useExactBreadcrumbDotStore.getState().state.status).toBe('unavailable')
+      useExactBreadcrumbDotStore.getState().controller!.retry()
+      expect(useExactBreadcrumbDotStore.getState().state.status).toBe('loading')
+      finish({ positions: [], totalPositionCount: 0 })
+      await vi.advanceTimersByTimeAsync(1)
+      expect(useExactBreadcrumbDotStore.getState().state.status).toBe('ready')
     } finally {
       stop()
       vi.useRealTimers()

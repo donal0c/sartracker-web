@@ -44,6 +44,7 @@ type ExactDotStatusProps = {
       }
     | { readonly status: 'unavailable'; readonly message: string }
   readonly onEarlier: () => void
+  readonly onRetry?: () => void
   readonly onLater: () => void
   readonly timeZone?: string
   readonly trailDrawing: TrailDrawingSummary
@@ -114,7 +115,9 @@ describe('ExactBreadcrumbDotStatus', () => {
 
   it('shows exact-dot failure visibly, says the line still shows the whole trail, and never implies line representatives are dots', async () => {
     const ExactBreadcrumbDotStatus = await loadStatusComponent()
+    const onRetry = vi.fn()
     render(React.createElement(ExactBreadcrumbDotStatus, {
+      onRetry,
       state: {
         status: 'unavailable',
         message: 'Exact breadcrumb dots are unavailable: the recorded fixes could not be loaded. Simplified points are never shown as dots.',
@@ -126,6 +129,10 @@ describe('ExactBreadcrumbDotStatus', () => {
 
     const alert = getElement('[data-testid="exact-breadcrumb-dots-unavailable"]')
     expect(alert.getAttribute('role')).toBe('alert')
+    const retry = getButton('[data-testid="exact-breadcrumb-dots-unavailable"] button')
+    expect(retry.textContent).toBe('Retry dots')
+    click(retry)
+    expect(onRetry).toHaveBeenCalledOnce()
     expect(alert.textContent).toContain('Exact breadcrumb dots are unavailable')
     expect(alert.textContent).toContain('Simplified points are never shown as dots')
     expect(getText('[data-testid="exact-breadcrumb-dots-whole-trail-note"]')).toBe(

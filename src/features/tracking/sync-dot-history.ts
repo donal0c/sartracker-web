@@ -21,9 +21,13 @@ let nextId = 0
 
 /** Rejected history tiles must not leave the operator trusting a partial trail. */
 export function reportDotHistoryFailure(): void {
-  const { state, applyState } = useExactBreadcrumbDotStore.getState()
+  const { state, applyState, controller } = useExactBreadcrumbDotStore.getState()
   if (state.status === 'ready') {
     void recordDiagnosticEvent({ level: 'error', category: 'map', event: 'exact_dot_history_draw_failed', fields: {} })
+    if (controller) {
+      controller.reportDrawFailure()
+      return
+    }
     applyState({ status: 'unavailable', missionId: state.missionId,
       message: 'The map could not draw the recorded dots. Switch to Solid line and retry Breadcrumb dots.' })
   }
@@ -62,7 +66,7 @@ export function syncDotHistory(
   }
   const old = synced.get(source)
   if (old && old.history === history && old.colors === colors && !old.pending) return true
-  if (old?.pending && history && !source.loaded()) {
+  if (old?.pending && history && old.history?.continuity === history.continuity && !source.loaded()) {
     // A poll arrived mid-load. Finish from the newest snapshot, retaining
     // blocks already sent. Never queue a second full mission behind it.
     synced.set(source, { ...old, history, requestedColors: colors })
@@ -95,6 +99,14 @@ export function syncDotHistory(
   }
   const remove: number[] = []
   for (const [block, id] of old?.ids ?? []) {
+    // Paging moves the boundary but never invalidates a fix. Keep the
+    // previous dots until the last replacement batch is sent, and never
+    // carry them across a context change or failure.
+    if (pending && history?.continuity && history.continuity === old?.history?.continuity &&
+        !ids.has(block) && old?.colors[block.device] === colors[block.device]) {
+      ids.set(block, id)
+      continue
+    }
     if (ids.get(block) !== id) remove.push(id)
   }
   if (!old || !ids.size || remove.length === old.ids.size) {

@@ -18,6 +18,7 @@ type ExactBreadcrumbDotStatusProps = {
     readonly hasLater: boolean
   }
   readonly onEarlier: () => void
+  readonly onRetry?: () => void
   readonly onLater: () => void
   readonly timeZone?: string
   /**
@@ -56,6 +57,9 @@ export function ExactBreadcrumbDotStatus(props: ExactBreadcrumbDotStatusProps) {
         role="alert"
       >
         <p>{props.state.message}</p>
+        {props.onRetry && <button className="sar-button my-1 px-3 py-1" type="button" onClick={props.onRetry}>
+          Retry dots
+        </button>}
         <p data-testid="exact-breadcrumb-dots-whole-trail-note" data-trail-line={trailLineAttribute} data-trail-dots={dots}>
           {dots === 'none' ? lineSentence : `${lineSentence} No dots are drawn until the exact fixes load.`}
         </p>
@@ -107,7 +111,9 @@ export function ExactBreadcrumbDotStatus(props: ExactBreadcrumbDotStatusProps) {
     props.state.pagePositionCount < props.state.totalPositionCount
   const pagingSentence = isPaged ? ' Use Earlier and Later to move through the rest.' : ''
   const pageScope = isPaged ? `${pageCount} of ${totalCount}` : `all ${totalCount}`
-  const dotsSentence = isPaged && 'history' in props.state && props.state.history
+  const dotsSentence = 'removedDeviceIds' in props.state && props.state.removedDeviceIds?.length
+    ? 'Dots are shown only for visible trails of current participants. Inspection counts include saved fixes from removed participants.'
+    : isPaged && 'history' in props.state && props.state.history
     ? (dots === 'none'
         ? 'No dots are drawn while trails are hidden.'
         : dots === 'some'

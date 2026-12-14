@@ -32,6 +32,7 @@ export type ExactBreadcrumbDotState =
       readonly status: 'ready'
       readonly missionId: string
       readonly refreshing?: boolean
+      readonly removedDeviceIds?: readonly string[]
     } & ExactBreadcrumbDotPage)
   | { readonly status: 'unavailable'; readonly missionId: string; readonly message: string }
 
@@ -54,6 +55,8 @@ export type ExactBreadcrumbDotController = {
   readonly updateContext: (input: ExactBreadcrumbDotContext) => void
   readonly showEarlier: () => void
   readonly showLater: () => void
+  readonly retry: () => void
+  readonly reportDrawFailure: () => void
   readonly notifyDurableChange: (changedPositionCount: number) => void
   readonly stop: () => void
   readonly getState: () => ExactBreadcrumbDotState
@@ -83,6 +86,7 @@ export function createExactBreadcrumbDotController(input: {
   let contextKey = createContextKey(context)
   let generation = 0
   let stopped = false
+  let drawFailed = false
   let activeRequest: AbortController | null = null
   let activeRequestKind: 'foreground' | 'durable' | null = null
   let pendingForegroundRequest: {
@@ -261,6 +265,7 @@ export function createExactBreadcrumbDotController(input: {
         return
       }
       context = normalizedContext
+      drawFailed = false
       contextKey = nextKey
       generation += 1
       pendingForegroundRequest = null
@@ -297,7 +302,25 @@ export function createExactBreadcrumbDotController(input: {
         requestPage('later', state.laterCursor)
       }
     },
+    reportDrawFailure: () => {
+      if (stopped || state.status !== 'ready') return
+      drawFailed = true
+      generation += 1
+      pendingForegroundRequest = null
+      cancelDurableRefresh()
+      activeRequest?.abort()
+      activeRequest = null
+      activeRequestKind = null
+      publish({ status: 'unavailable', missionId: state.missionId,
+        message: 'The map could not draw the recorded dots. Retry when the map is ready.' })
+    },
+    retry: () => {
+      if (stopped || state.status !== 'unavailable') return
+      drawFailed = false
+      requestPage(settledRequest.direction, settledRequest.cursor)
+    },
     notifyDurableChange: (changedPositionCount) => {
+      if (drawFailed) return
       if (!Number.isSafeInteger(changedPositionCount) || changedPositionCount <= 0) {
         return
       }

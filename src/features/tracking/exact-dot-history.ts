@@ -6,15 +6,21 @@ export type DotBlock = {
 }
 
 export type DotHistoryDelta = {
+  readonly reuseBoth?: boolean
+  readonly resume?: PinnedPage
   readonly blocks: readonly DotBlock[]
   readonly reused: number
   readonly beforeCount: number
   readonly count: number
 }
 
-export type DotHistoryRequest = { readonly before?: string | null; readonly count?: number }
+type PinnedPage = { readonly pageKey: string; readonly through: string; readonly outside: number }
+export type DotHistoryRequest = { readonly before?: string | null; readonly count?: number } & Partial<PinnedPage>
 
 export type DotHistory = {
+  /** Shared only while the same mission and device selection are active. */
+  readonly continuity?: object
+  readonly resume?: PinnedPage | undefined
   readonly blocks: readonly DotBlock[]
   readonly beforeCount: number
   readonly before: string | null
@@ -32,17 +38,29 @@ export function assembleDotHistory(
   expected: number,
 ): DotHistory | undefined {
   if (!delta && expected === 0) return undefined
-  if (!delta || delta.count !== expected || (delta.reused !== 0 && delta.reused !== previous?.beforeCount)) {
+  const reusable = delta?.reuseBoth ? previous?.resume?.outside : previous?.beforeCount
+  if (!delta || delta.count !== expected || (delta.reused !== 0 && delta.reused !== reusable)) {
     throw new Error('Incomplete exact dot history.')
   }
-  const blocks = delta.reused && previous ? previous.blocks.filter((block) => block.before) : []
+  const blocks = delta.reused && previous ? previous.blocks.filter((block) => delta.reuseBoth || block.before) : []
+  // A page switch changes block offsets in the overall list. Match within
+  // each device and side independently to retain the other devices' data.
+  const byDevice = new Map<string, DotBlock[]>()
+  const key = (block: DotBlock) => (block.before ? 'before:' : 'after:') + block.device
+  if (!delta.reused && previous) {
+    for (const block of previous.blocks) {
+      const list = byDevice.get(key(block)) ?? []
+      list.push(block)
+      byDevice.set(key(block), list)
+    }
+  }
   const tails = new Map<string, number>()
   for (const [index, block] of blocks.entries()) {
-    if (block.xy.length < 4096) tails.set(block.device, index)
+    if (block.xy.length < 4096) tails.set(key(block), index)
   }
   let count = delta.reused
-  let beforeCount = delta.reused
-  for (const [offset, block] of delta.blocks.entries()) {
+  let beforeCount = delta.reuseBoth && previous ? previous.beforeCount : delta.reused
+  for (const block of delta.blocks) {
     const { device, xy } = block
     if (!device || !ArrayBuffer.isView(xy) || xy.BYTES_PER_ELEMENT !== 8 || xy.length % 2 || !xy.length || xy.length > 4096) {
       throw new Error('Invalid exact dot block.')
@@ -52,23 +70,23 @@ export function assembleDotHistory(
     }
     count += xy.length / 2
     if (block.before) beforeCount += xy.length / 2
-    const index = tails.get(device)
+    const index = tails.get(key(block))
     const current = index === undefined ? undefined : blocks[index]?.xy
-    if (block.before && index !== undefined && current && current.length + xy.length <= 4096) {
+    if (index !== undefined && current && current.length + xy.length <= 4096) {
       const merged = new Float64Array(current.length + xy.length)
       merged.set(current)
       merged.set(xy, current.length)
       blocks[index] = { ...block, xy: merged }
     } else {
-      if (block.before && xy.length < 4096) tails.set(device, blocks.length)
+      if (xy.length < 4096) tails.set(key(block), blocks.length)
       // Earlier/Later and backfills rebuild a partition. Reuse unchanged
       // blocks there as well, so repeated polls cannot restart a large map
       // upload from the first point each time.
-      const old = !delta.reused && previous?.blocks[offset]
+      const old = byDevice.get(key(block))?.shift()
       blocks.push(old && old.device === device && old.before === block.before &&
         old.xy.length === xy.length && old.xy.every((value, i) => xy[i] === value) ? old : block)
     }
   }
   if (count !== expected || beforeCount !== delta.beforeCount) throw new Error('Missing exact dots.')
-  return { before, beforeCount, blocks }
+  return { before, beforeCount, blocks, resume: delta.resume, continuity: previous?.continuity ?? {} }
 }

@@ -4,6 +4,7 @@ import type { DotBlock } from '../tracking/exact-dot-history'
 import { createDeviceColor } from '../tracking/tracking-color'
 import { reportDotHistoryFailure } from '../tracking/sync-dot-history'
 
+export const HISTORY_PANE = 'sarHistoryDots'
 const projected = new WeakMap<DotBlock, { xy: Float64Array; bounds: L.Bounds }>()
 
 /** Project once at zoom zero using the fallback map's own CRS. */
@@ -30,7 +31,7 @@ export class LeafletDotHistory extends L.GridLayer {
   private readonly colors: Readonly<Record<string, string>>
 
   constructor(blocks: readonly DotBlock[], radius: number, colors: Readonly<Record<string, string>>) {
-    super({ pane: 'overlayPane', noWrap: true, keepBuffer: 0, zIndex: 0 })
+    super({ pane: HISTORY_PANE, noWrap: true, keepBuffer: 0, zIndex: 0 })
     this.blocks = blocks
     this.radius = radius
     this.colors = colors

@@ -324,6 +324,7 @@ export function TrackingStatusPanel(props: TrackingStatusPanelProps = {}) {
       {breadcrumbTrailMode === 'dots' ? (
         <ExactBreadcrumbDotStatus
           historyPending={historyPending}
+          {...(exactBreadcrumbDotController ? { onRetry: exactBreadcrumbDotController.retry } : {})}
           state={exactBreadcrumbDotState}
           trailDrawing={trailDrawing}
           onEarlier={

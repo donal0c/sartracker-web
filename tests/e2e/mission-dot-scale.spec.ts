@@ -36,12 +36,15 @@ test('renders 691200 mission fixes in both map engines [SAR-FIELD-007]', async (
       const start = performance.now()
       const layer = new LeafletDotHistory(blocks, 4, {}).addTo(leaflet)
       const ms = performance.now() - start
+      const historyPane = layer.getPane()!
+      const belowMarkers = parseInt(getComputedStyle(historyPane).zIndex, 10) <
+        parseInt(getComputedStyle(leaflet.getPanes().overlayPane).zIndex, 10)
       const drawn = [...container.querySelectorAll('canvas')].some((canvas) => {
         const pixels = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height)
         return pixels.data.some((value, i) => i % 4 === 3 && value > 0)
       })
       layer.remove()
-      return { drawn, ms }
+      return { drawn, ms, belowMarkers }
     }
     const first = paint()
     const refresh = paint()
@@ -59,6 +62,7 @@ test('renders 691200 mission fixes in both map engines [SAR-FIELD-007]', async (
   })
   console.log('Leaflet 691200-fix draw and refresh', result)
   expect(result.first.drawn && result.refresh.drawn).toBe(true)
+  expect(result.first.belowMarkers && result.refresh.belowMarkers).toBe(true)
   await expect.poll(() => page.evaluate(async () => {
     const map = (window as Window & { __SARTRACKER_MAP__?: import('maplibre-gl').Map }).__SARTRACKER_MAP__!
     const id = 'tracking-breadcrumbs-dots-history'

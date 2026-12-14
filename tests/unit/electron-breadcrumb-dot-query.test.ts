@@ -105,6 +105,17 @@ describe('exact SQLite-backed breadcrumb dots', () => {
     expect(middle.history.count).toBe(5)
     expect(middle.history.blocks.flatMap((b: { xy: Float64Array }) => [...b.xy].filter((_, i) => i % 2)).sort())
       .toEqual([1, 4, 5, 6, 7])
+    const pinned = { ...input, direction: 'earlier', cursor: reset.earlierCursor,
+      history: { ...middle.history.resume, before: middle.fromTimestamp, count: middle.history.beforeCount } }
+    insert.run('8', '8', 8, '2026-08-22T00:00:04.000Z', 'fix')
+    const poll = query(db, pinned)
+    expect(poll.history.reused).toBe(5)
+    expect(poll.history.blocks).toHaveLength(1)
+    expect([...poll.history.blocks[0].xy]).toEqual([-9, 8])
+    insert.run('9', '9', 9, start, 'fix')
+    const late = query(db, pinned)
+    expect(late.history.reused).toBe(0)
+    expect(late.history.count).toBe(7)
     db.prepare("UPDATE positions SET lat = 91 WHERE id = '1'").run()
     expect(() => query(db, input)).toThrow(/invalid/u)
     db.close()

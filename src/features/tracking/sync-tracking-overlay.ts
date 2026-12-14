@@ -371,6 +371,9 @@ export function syncTrackingOverlay(
 
   const currentLocationVisibilityFilter = buildTrackingLayerFilter(hiddenDeviceIds)
   const breadcrumbVisibilityFilter = buildTrackingLayerFilter(hiddenBreadcrumbDeviceIds)
+  const dotVisibilityFilter = exactBreadcrumbDotState.status === 'ready' && exactBreadcrumbDotState.removedDeviceIds
+    ? buildTrackingLayerFilter([...hiddenBreadcrumbDeviceIds, ...exactBreadcrumbDotState.removedDeviceIds])
+    : breadcrumbVisibilityFilter
   // The trail line stays visible underneath the dots [DON-338].
   const lineTrailsVisible = breadcrumbsVisible
   const dotTrailsVisible = breadcrumbsVisible && style.breadcrumbTrailMode === 'dots'
@@ -395,7 +398,7 @@ export function syncTrackingOverlay(
   for (const id of dotLayers) {
     setMapFilterIfChanged(map, id,
       dotTrailsVisible
-        ? combineMapFilters(IS_BREADCRUMB_POINT_FEATURE, breadcrumbVisibilityFilter)
+        ? combineMapFilters(IS_BREADCRUMB_POINT_FEATURE, dotVisibilityFilter)
         : HIDDEN_TRACKING_FEATURE_FILTER,
     )
   }

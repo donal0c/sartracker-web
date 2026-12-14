@@ -7,6 +7,15 @@ import { createDrawingRecorderMap } from '../support/maplibre-drawn-features'
 afterEach(() => useExactBreadcrumbDotStore.setState(useExactBreadcrumbDotStore.getInitialState()))
 
 describe('whole-mission dot delivery [SAR-FIELD-007]', () => {
+  it('keeps unchanged blocks when paging changes another device’s block count', () => {
+    const make = (device: string) => ({ device, xy: new Float64Array(4096), before: true })
+    const previous = { blocks: [make('1'), make('2')], beforeCount: 4096, before: null }
+    const next = assembleDotHistory(previous, {
+      blocks: [make('2')], reused: 0, count: 2048, beforeCount: 2048,
+    }, null, 2048)
+    expect(next?.blocks[0]).toBe(previous.blocks[1])
+  })
+
   it('bounds worker messages at 691,200 points, absorbs a poll during loading and clears on close', () => {
     const map = createDrawingRecorderMap()
     const blocks: DotBlock[] = []
@@ -20,7 +29,7 @@ describe('whole-mission dot delivery [SAR-FIELD-007]', () => {
         blocks.push({ device: String(device), xy, before: true })
       }
     }
-    const first = { blocks, beforeCount: 691_200, before: '2026-01-01T10:00:00.000Z' }
+    const first = { blocks, beforeCount: 691_200, before: '2026-01-01T10:00:00.000Z', continuity: {} }
     syncDotHistory(map as never, first, {})
     const source = map.getSource(HISTORY_DOTS_ID)!
     let loaded = false
@@ -45,6 +54,15 @@ describe('whole-mission dot delivery [SAR-FIELD-007]', () => {
     expect(useExactBreadcrumbDotStore.getState().historyPending).toBe(false)
     expect(map.sourceData.get(HISTORY_DOTS_ID)?.find((f) => f.properties.deviceId === '1')?.properties.color)
       .toBe('#123456')
+    // Simulate a full repartition. A fixed on-map mission must not lose
+    // its original batches while a new partition is arriving.
+    const changed = { ...next!, blocks: next!.blocks.map((block) => ({ ...block })) }
+    syncDotHistory(map as never, changed, { '1': '#123456' })
+    for (let i = 0; i < 5; i++) {
+      expect(count()).toBeGreaterThanOrEqual(691_201)
+      source.fire('data', { sourceDataType: 'content' })
+    }
+    expect(count()).toBe(691_201)
     syncDotHistory(map as never, undefined, {})
     source.fire('data', { sourceDataType: 'content' })
     expect(count()).toBe(0)

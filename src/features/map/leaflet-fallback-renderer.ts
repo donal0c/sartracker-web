@@ -1,6 +1,6 @@
 import type { Feature, Geometry } from 'geojson'
 import L from 'leaflet'
-import { LeafletDotHistory } from './leaflet-dot-history'
+import { HISTORY_PANE, LeafletDotHistory } from './leaflet-dot-history'
 
 import { getBasemapById, MAP_CENTER, MAP_DEFAULT_ZOOM, type BasemapId } from '../../lib/map-config'
 import type { Drawing, Marker, MarkerType } from '../../infrastructure/mission-store/tauri-mission-store'
@@ -62,9 +62,10 @@ export function createLeafletFallbackMap(container: HTMLElement): L.Map {
     maxBounds: IRELAND_MAX_BOUNDS,
     preferCanvas: true,
   })
-  // Keep the line above base tiles but beneath history dots, which share
-  // the normal overlay pane with current positions and drawings.
+  // Keep the line and history beneath the marker canvas (overlayPane,
+  // 400) even when a poll removes and re-adds the history layer.
   map.createPane(TRAIL_PANE).style.zIndex = '390'
+  map.createPane(HISTORY_PANE).style.zIndex = '395'
   return map
 }
 
@@ -100,6 +101,9 @@ export function renderLeafletFallbackOverlays(
 function renderTrackingOverlay(layerGroup: L.LayerGroup, input: LeafletFallbackOverlayInput): void {
   const hiddenDeviceIds = new Set(input.hiddenDeviceIds)
   const hiddenBreadcrumbDeviceIds = new Set(input.hiddenBreadcrumbDeviceIds)
+  if (input.exactBreadcrumbDotState?.status === 'ready') {
+    for (const id of input.exactBreadcrumbDotState.removedDeviceIds ?? []) hiddenBreadcrumbDeviceIds.add(id)
+  }
   const trackingStyle = input.trackingStyle ?? {
     deviceColors: {},
     breadcrumbSize: DEFAULT_BREADCRUMB_SIZE,

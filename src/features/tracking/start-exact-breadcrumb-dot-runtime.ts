@@ -1,9 +1,11 @@
 import { useMissionStore } from '../mission/mission-store'
+import { useParticipantStore } from '../participants/participant-store'
 import { assembleDotHistory, type DotHistory, type DotHistoryDelta, type DotHistoryRequest } from './exact-dot-history'
 import {
   createExactBreadcrumbDotController,
   EXACT_BREADCRUMB_DOT_PAGE_LIMIT,
   type ExactBreadcrumbDotPage,
+  type ExactBreadcrumbDotState,
 } from './exact-breadcrumb-dot-controller'
 import {
   applyExactBreadcrumbDotController,
@@ -55,6 +57,20 @@ export function startExactBreadcrumbDotRuntime(
   const runtimeId = ++nextExactDotRuntime
   let requestSequence = 0
   let cached: DotHistory | undefined
+  // DON-374: hide only closed participation windows on the live map.
+  // The recorded evidence and page counts stay intact. A device covered
+  // by another participant or group still belongs on the map.
+  const publishVisible = (state: ExactBreadcrumbDotState) => {
+    const participants = useParticipantStore.getState()
+    if (state.status !== 'ready' || participants.activeMissionId !== state.missionId) {
+      applyExactBreadcrumbDotState(state)
+      return
+    }
+    const now = new Date().toISOString()
+    const active = new Set(participants.scope.operationalDeviceIdsAt(now))
+    const removedDeviceIds = participants.scope.historicalDeviceIdsThrough(now).filter((id) => !active.has(id))
+    applyExactBreadcrumbDotState(removedDeviceIds.length ? { ...state, removedDeviceIds } : state)
+  }
   const controller = createExactBreadcrumbDotController({
     limit: EXACT_BREADCRUMB_DOT_PAGE_LIMIT,
     queryPage: async (input) => {
@@ -90,8 +106,8 @@ export function startExactBreadcrumbDotRuntime(
               limit: input.limit,
               cursor: input.cursor,
               direction: input.direction,
-              history: input.direction === 'latest' && previous
-                ? { before: previous.before, count: previous.beforeCount } : {},
+              history: previous
+                ? { before: previous.before, count: previous.beforeCount, ...previous.resume } : {},
             },
             requestId,
           )])
@@ -132,7 +148,7 @@ export function startExactBreadcrumbDotRuntime(
     },
     publish: (state) => {
       if (state.status !== 'ready') cached = undefined
-      applyExactBreadcrumbDotState(state)
+      publishVisible(state)
     },
   })
   applyExactBreadcrumbDotController(controller)
@@ -148,11 +164,17 @@ export function startExactBreadcrumbDotRuntime(
   }
   const unsubscribeMission = useMissionStore.subscribe(updateContext)
   const unsubscribeStyle = useTrackingStyleStore.subscribe(updateContext)
+  const unsubscribeParticipants = useParticipantStore.subscribe((next, old) => {
+    if (next.scope !== old.scope || next.activeMissionId !== old.activeMissionId) {
+      publishVisible(controller.getState())
+    }
+  })
   updateContext()
 
   return () => {
     unsubscribeMission()
     unsubscribeStyle()
+    unsubscribeParticipants()
     controller.stop()
     applyExactBreadcrumbDotController(null)
   }
