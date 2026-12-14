@@ -30,15 +30,68 @@ describe('startOutingRuntime [DON-270]', () => {
     await runtime.refreshMission('mission-1')
     store.endOuting.mockRejectedValueOnce(new Error('End before start'))
     await runtime.endOuting(FIRST_OUTING.id, FIRST_OUTING.started_at)
-    expect(states.at(-1)).toMatchObject({ boundariesLoaded: true, error: 'End before start' })
-    store.readOutingFixSummary.mockRejectedValueOnce(new Error('Read failed'))
+    expect(states.at(-1)).toMatchObject({ trailOutings: [FIRST_OUTING], error: 'End before start' })
+    store.listOutings.mockRejectedValueOnce(new Error('Read failed'))
     await runtime.refreshMission('mission-1')
     runtime.clearError()
-    expect(states.at(-1)).toMatchObject({ boundariesLoaded: false, error: null })
+    expect(states.at(-1)).toMatchObject({ trailOutings: null, error: null })
     await runtime.refreshMission('mission-1')
-    expect(states.at(-1)).toMatchObject({ boundariesLoaded: true })
+    expect(states.at(-1)).toMatchObject({ trailOutings: [FIRST_OUTING] })
     await runtime.refreshMission(null)
-    expect(states.at(-1)).toMatchObject({ boundariesLoaded: false })
+    expect(states.at(-1)).toMatchObject({ trailOutings: null })
+  })
+
+  it('uses verified outing times while counts are pending or fail, keeping edits blocked [DON-400]', async () => {
+    const store = createStore()
+    let failCount!: (error: Error) => void
+    store.readOutingFixSummary.mockImplementationOnce(() => new Promise((_resolve, reject) => { failCount = reject }))
+    const states: unknown[] = []
+    const runtime = await startOutingRuntime({ outingStore: store, applyRuntime: state => states.push(state) })
+    const pending = runtime.refreshMission('mission-1')
+    await vi.waitFor(() => expect(states.at(-1)).toMatchObject({
+      trailOutings: [FIRST_OUTING], loading: true, fixSummary: null, outings: [],
+    }))
+    expect(await runtime.startOuting()).toBeNull()
+    failCount(new Error('Count failed'))
+    await pending
+    expect(states.at(-1)).toMatchObject({
+      trailOutings: [FIRST_OUTING], error: 'Count failed', loading: false, fixSummary: null, outings: [],
+    })
+    expect(await runtime.startOuting()).toBeNull()
+    expect(store.createOuting).not.toHaveBeenCalled()
+    await runtime.refreshMission('mission-1')
+    expect(states.at(-1)).toMatchObject({ trailOutings: [FIRST_OUTING], outings: [FIRST_OUTING], fixSummary: SUMMARY })
+  })
+
+  it('awaits verified times even when the count fails before the list returns [DON-400]', async () => {
+    const store = createStore()
+    let release!: (outings: Outing[]) => void
+    store.listOutings.mockImplementationOnce(() => new Promise(resolve => { release = resolve }))
+    store.readOutingFixSummary.mockRejectedValueOnce(new Error('Count failed'))
+    const states: unknown[] = []
+    const runtime = await startOutingRuntime({ outingStore: store, applyRuntime: state => states.push(state) })
+    const pending = runtime.refreshMission('mission-1')
+    await Promise.resolve()
+    release([FIRST_OUTING])
+    await pending
+    expect(states.at(-1)).toMatchObject({ trailOutings: [FIRST_OUTING], error: 'Count failed' })
+  })
+
+  it('ignores a late list from another mission [DON-400]', async () => {
+    const store = createStore()
+    let release!: (outings: Outing[]) => void
+    store.listOutings.mockImplementationOnce(() => new Promise(resolve => { release = resolve }))
+      .mockResolvedValueOnce([])
+    store.readOutingFixSummary.mockRejectedValueOnce(new Error('Count failed'))
+    const states: unknown[] = []
+    const runtime = await startOutingRuntime({ outingStore: store, applyRuntime: state => states.push(state) })
+    const stale = runtime.refreshMission('mission-1')
+    await Promise.resolve()
+    expect(states.at(-1)).toMatchObject({ trailOutings: null, loading: true })
+    await runtime.refreshMission('mission-2')
+    release([FIRST_OUTING])
+    await stale
+    expect(states.at(-1)).toMatchObject({ activeMissionId: 'mission-2', trailOutings: [], error: null })
   })
 
   it('hydrates outings and the worker-computed Unassigned summary after restart', async () => {
@@ -117,6 +170,26 @@ describe('startOutingRuntime [DON-270]', () => {
     expect(store.cancelOutingFixSummary).toHaveBeenCalledWith(expect.stringMatching(/^outing-summary-/u))
   })
 
+  it('clears prior boundaries before waiting for a same-mission cancellation [DON-400]', async () => {
+    const store = createStore()
+    let releaseCount!: (summary: OutingFixSummary) => void
+    let releaseCancel!: (cancelled: boolean) => void
+    store.readOutingFixSummary.mockImplementationOnce(() => new Promise(resolve => { releaseCount = resolve }))
+    store.cancelOutingFixSummary.mockImplementationOnce(() => new Promise(resolve => { releaseCancel = resolve }))
+    const states: unknown[] = []
+    const runtime = await startOutingRuntime({ outingStore: store, applyRuntime: state => states.push(state) })
+    const first = runtime.refreshMission('mission-1')
+    await vi.waitFor(() => expect(states.at(-1)).toMatchObject({ trailOutings: [FIRST_OUTING] }))
+    store.listOutings.mockResolvedValueOnce([])
+    const second = runtime.refreshMission('mission-1')
+    const during = states.at(-1)
+    releaseCount(SUMMARY)
+    releaseCancel(true)
+    await Promise.all([first, second])
+    expect(during).toMatchObject({ trailOutings: null, loading: true })
+    expect(states.at(-1)).toMatchObject({ trailOutings: [], loading: false })
+  })
+
   it('does not let a stale clear resume after cancellation and replace a newer mission', async () => {
     let releaseFirstSummary: (summary: OutingFixSummary) => void = () => undefined
     let releaseCancellation: (cancelled: boolean) => void = () => undefined
@@ -135,7 +208,7 @@ describe('startOutingRuntime [DON-270]', () => {
     const firstRefresh = runtime.refreshMission('mission-a')
     await Promise.resolve()
     const staleClear = runtime.refreshMission(null)
-    expect(states.at(-1)).toMatchObject({ boundariesLoaded: false })
+    expect(states.at(-1)).toMatchObject({ trailOutings: null })
     await Promise.resolve()
     await runtime.refreshMission('mission-b')
 
@@ -144,7 +217,7 @@ describe('startOutingRuntime [DON-270]', () => {
     releaseCancellation(true)
     releaseFirstSummary(SUMMARY)
     await Promise.all([firstRefresh, staleClear])
-    expect(states.at(-1)).toMatchObject({ boundariesLoaded: true })
+    expect(states.at(-1)).toMatchObject({ trailOutings: [FIRST_OUTING] })
 
     expect(states.at(-1)?.activeMissionId).toBe('mission-b')
   })

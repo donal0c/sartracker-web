@@ -25,6 +25,9 @@ test('switches real gap geometry in both map layers without a solid underlay [DO
   const probe = () => page.evaluate(readTrailGap, middle)
   await expect.poll(probe, { timeout: 15_000 }).toEqual({ live: true, history: true, solid: false })
   await page.screenshot({ path: testInfo.outputPath('trail-both.png') })
+  let releaseRead!: () => void
+  let readGate: Promise<void>
+  await page.exposeFunction('waitForRead', () => readGate)
   for (const scope of ['participants', 'outings']) {
     const rejected = await page.evaluate(async scope => {
       if (scope === 'participants') {
@@ -43,37 +46,46 @@ test('switches real gap geometry in both map layers without a solid underlay [DO
     expect(rejected).toContain(scope === 'participants' ? 'already active' : 'after its start')
     await expect(page.getByTestId('ws-tracking-headline')).not.toContainText('Live trails unavailable')
     await expect.poll(probe).toEqual({ live: true, history: true, solid: false })
-    const setLoading = (loading: boolean) => page.evaluate(async ({ scope, loading }) => {
-      const { useParticipantStore } = await import('/src/features/participants/participant-store.ts')
-      const { useOutingStore } = await import('/src/features/outings/outing-store.ts')
-      if (scope === 'participants') useParticipantStore.setState({ loading })
-      else useOutingStore.setState({ loading })
-    }, { scope, loading })
-    await setLoading(true)
-    await expect(page.getByTestId('ws-tracking-headline')).toContainText('Loading trails')
-    await expect.poll(probe).toEqual({ live: false, history: true, solid: false })
-    await setLoading(false)
-    await expect.poll(probe).toEqual({ live: true, history: true, solid: false })
-    const reload = (fail: boolean) => page.evaluate(async ({ scope, fail }) => {
+    const reload = (fail?: 'list' | 'count') => page.evaluate(async ({ scope, fail }) => {
       const { getBrowserHarnessStore } = await import('/src/features/browser-validation/browser-harness-store.ts')
       const { useParticipantStore } = await import('/src/features/participants/participant-store.ts')
       const { useOutingStore } = await import('/src/features/outings/outing-store.ts')
       const store = getBrowserHarnessStore()
       const { activeMissionId, controller } = scope === 'participants'
         ? useParticipantStore.getState() : useOutingStore.getState()
-      const key = scope === 'participants' ? 'listGroupMembershipEvents' : 'readOutingFixSummary'
+      const key = scope === 'participants' ? 'listGroupMembershipEvents'
+        : fail === 'count' ? 'readOutingFixSummary' : 'listOutings'
       const read = store[key]
-      if (fail) Object.assign(store, { [key]: async () => { throw new Error('Boundary read failed') } })
+      if (fail) Object.assign(store, { [key]: async () => {
+        await (window as Window & { waitForRead: () => Promise<void> }).waitForRead()
+        throw new Error(fail === 'count' ? 'Count failed' : 'Boundary read failed')
+      } })
       try {
         await controller!.refreshMission(activeMissionId)
+        return scope === 'participants' ? useParticipantStore.getState().error : useOutingStore.getState().error
       } finally {
         Object.assign(store, { [key]: read })
       }
     }, { scope, fail })
-    await reload(true)
+    readGate = new Promise(resolve => { releaseRead = resolve })
+    const list = reload('list')
+    await expect(page.getByTestId('ws-tracking-headline')).toContainText('Loading trails')
+    await expect.poll(probe).toEqual({ live: false, history: true, solid: false })
+    releaseRead()
+    expect(await list).toBe('Boundary read failed')
     await expect(page.getByTestId('ws-tracking-headline')).toContainText('Live trails unavailable')
     await expect.poll(probe).toEqual({ live: false, history: true, solid: false })
-    await reload(false)
+    if (scope === 'outings') {
+      // Reload the real list, holding only the worker's independent fix count.
+      readGate = new Promise(resolve => { releaseRead = resolve })
+      const count = reload('count')
+      await expect.poll(probe).toEqual({ live: true, history: true, solid: false })
+      releaseRead()
+      expect(await count).toBe('Count failed')
+      await expect(page.getByTestId('ws-tracking-headline')).not.toContainText('Live trails unavailable')
+      await expect.poll(probe).toEqual({ live: true, history: true, solid: false })
+    }
+    expect(await reload()).toBeNull()
     await expect.poll(probe).toEqual({ live: true, history: true, solid: false })
   }
   // A participant read error opens Mission so the operator can investigate.

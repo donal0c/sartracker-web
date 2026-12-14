@@ -135,7 +135,8 @@ type TrackingHeadlineInput = Parameters<typeof decideTrackingHeadline>[0]
  * @returns the headline for the top bar, the alarm and the Tracking panel
  */
 export function describeTrackingHeadline(input: TrackingHeadlineInput): TrackingHeadline {
-  const headline = decideTrackingHeadline(input)
+  const primary = decideTrackingHeadline(input)
+  const headline = input.trailProblem ? { ...primary, trailAdvice: input.trailProblem.advice } : primary
   if (!input.mapUpdateFailed || headline.condition === 'map') return headline
   // Which fixes the map still draws is unknown, so "last received" is not claimed.
   return { ...headline, ...(headline.lastReceivedShown === undefined ? {} : { lastReceivedShown: false }), mapUpdateFailed: true }
@@ -316,7 +317,6 @@ function decideTrackingHeadline(input: {
   if (status.mode !== 'online') return { condition: 'disconnected', tone: 'neutral', text: 'Tracking not connected', problems: ['Tracking not connected'], detail: '', issues }
   if (issues.length > 0) return {
     condition: 'attention', tone: 'warning', text: summary, problems, detail: summary, issues,
-    ...(input.trailProblem ? { trailAdvice: input.trailProblem.advice } : {}),
   }
   return { condition: 'ok', tone: health.tone === 'success' ? 'ok' : 'warning', text: 'Tracking OK', problems: ['Tracking OK'], detail: '', issues }
 }

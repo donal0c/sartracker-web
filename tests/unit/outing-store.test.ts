@@ -13,6 +13,7 @@ describe('outing store [DON-270]', () => {
     applyOutingRuntime({
       activeMissionId: 'mission-1',
       outings: [],
+      trailOutings: null,
       fixSummary: null,
       loading: true,
       saving: false,

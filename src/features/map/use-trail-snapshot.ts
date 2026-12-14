@@ -10,8 +10,8 @@ import type { TrackingSnapshot } from '../tracking/tracking-types'
 /** A mission awaiting recovery has no current ID, but its fixes are still scoped. */
 export function useTrailBoundaryStatus(id: string | null): 'ready' | 'loading' | 'failed' {
   const phase = useMissionStore(state => state.phase)
-  const outings = useOutingStore(state => state.activeMissionId !== id || state.loading
-    ? 'loading' : state.boundariesLoaded ? 'ready' : 'failed')
+  const outings = useOutingStore(state => state.activeMissionId !== id ? 'loading'
+    : state.trailOutings !== null ? 'ready' : state.loading ? 'loading' : 'failed')
   const participants = useParticipantStore(state => state.activeMissionId !== id || state.loading
     ? 'loading' : state.boundariesLoaded ? 'ready' : 'failed')
   if (phase === 'recovery') return 'loading'
@@ -26,7 +26,7 @@ export function useTrailSnapshot(): TrackingSnapshot {
   const snapshot = useTrackingStore(state => state.snapshot)
   const mission = useMissionStore(state => state.currentMission)
   const id = mission?.id
-  const outings = useOutingStore(state => state.activeMissionId === id ? state.outings : null)
+  const outings = useOutingStore(state => state.activeMissionId === id ? state.trailOutings : null)
   const participants = useParticipantStore(state => state.activeMissionId === id ? state.participants : null)
   const events = useParticipantStore(state => state.activeMissionId === id ? state.membershipEvents : null)
   const checkpoints = useParticipantStore(state => state.activeMissionId === id ? state.backfillCheckpoints : null)
