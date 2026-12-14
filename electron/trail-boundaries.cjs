@@ -31,10 +31,14 @@ function readTrailBoundaries(db, missionId) {
 }
 
 /** Invalidate a built or in-flight line if a new boundary can change its shape. */
-function invalidateTrailGeometry(db, missionId, updatedAt, from) {
-  return db.prepare(`UPDATE coverage_chunks SET content_rev = content_rev + 1, updated_at = ?
-    WHERE mission_id = ? AND (built_rev IS NULL OR built_rev <> content_rev OR max_ts >= ?)`)
-    .run(updatedAt, missionId, from).changes
+function invalidateTrailGeometry(db, missionId, updatedAt, from, devices) {
+  const statement = db.prepare(`UPDATE coverage_chunks SET content_rev = content_rev + 1, updated_at = ?
+    WHERE mission_id = ? AND (built_rev IS NULL OR built_rev <> content_rev OR max_ts >= ?)
+    ${devices === undefined ? '' : 'AND device_id = ?'}`)
+  if (devices === undefined) return statement.run(updatedAt, missionId, from).changes
+  let affected = 0
+  for (const id of new Set(devices)) affected += statement.run(updatedAt, missionId, from, id).changes
+  return affected
 }
 
 module.exports = { readTrailPauses, readTrailBoundaries, invalidateTrailGeometry }

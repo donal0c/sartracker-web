@@ -182,7 +182,9 @@ function createParticipantStore(options) {
             })
           }
         }
-        recordCoverageChange(mission.id, addedAt, effectiveFrom)
+        const devices = deviceId !== null ? [deviceId] :
+          [...requiredMemberDeviceIds, ...observedTeamDeviceIds(db, mission.id, teamId)]
+        recordCoverageChange(mission.id, addedAt, effectiveFrom, devices)
         failAfterMutation(faultInjection)
         insertAudit(db, mission.id, 'participant_added', addedAt, {
           participant_id: participant.id,
@@ -223,7 +225,7 @@ function createParticipantStore(options) {
           insertBackfillCheckpoint(db, { missionId: mission.id, deviceId,
             windowFrom: participant.effective_from, windowTo: participant.added_at, updatedAt: timestamp })
         }
-        recordCoverageChange(mission.id, timestamp, participant.effective_from)
+        recordCoverageChange(mission.id, timestamp, participant.effective_from, resolved.memberDeviceIds)
         failAfterMutation(faultInjection)
         return listMissionParticipants(db, mission.id).find((row) => row.id === participant.id)
       })
@@ -242,7 +244,9 @@ function createParticipantStore(options) {
         db.prepare(`UPDATE mission_participants
           SET removed_at = ?, removed_by = ? WHERE id = ?`)
           .run(removedAt, removedBy, participant.id)
-        recordCoverageChange(mission.id, removedAt, removedAt)
+        const devices = participant.traccar_device_id !== null ? [participant.traccar_device_id] :
+          observedTeamDeviceIds(db, mission.id, participant.mission_team_id)
+        recordCoverageChange(mission.id, removedAt, removedAt, devices)
         failAfterMutation(faultInjection)
         insertAudit(db, mission.id, 'participant_removed', removedAt, {
           participant_id: participant.id,
@@ -286,7 +290,8 @@ function createParticipantStore(options) {
           }))
         }
         if (inserted.length > 0) {
-          recordCoverageChange(mission.id, recordedAt, inserted.map(row => row.observed_at).sort()[0])
+          recordCoverageChange(mission.id, recordedAt, inserted.map(row => row.observed_at).sort()[0],
+            inserted.map(row => row.traccar_device_id))
           failAfterMutation(faultInjection)
           insertAudit(db, mission.id, 'group_membership_changed', recordedAt, {
             event_count: inserted.length,
@@ -356,7 +361,7 @@ function createParticipantStore(options) {
             mission.id, deviceId, windowFrom, windowTo,
             reconciledUntil, completed, updatedAt,
           )
-        recordCoverageChange(mission.id, updatedAt, existing === undefined ? windowFrom : undefined)
+        recordCoverageChange(mission.id, updatedAt, existing === undefined ? windowFrom : undefined, [deviceId])
         if (completed === 1 && existing?.completed !== 1) {
           insertAudit(db, mission.id, 'participant_backfill_completed', updatedAt, {
             traccar_device_id: deviceId,
@@ -423,6 +428,12 @@ function createOrGetTeam(db, missionId, input, frozenAt) {
     (id, mission_id, traccar_group_id, name, frozen_at) VALUES (?, ?, ?, ?, ?)`)
     .run(team.id, team.mission_id, team.traccar_group_id, team.name, team.frozen_at)
   return team
+}
+
+/** Include former members when a team is selected retroactively or removed. */
+function observedTeamDeviceIds(db, missionId, teamId) {
+  return db.prepare(`SELECT DISTINCT traccar_device_id FROM mission_group_membership_events
+    WHERE mission_id = ? AND mission_team_id = ?`).pluck().all(missionId, teamId)
 }
 
 function insertMembershipEvent(db, input) {

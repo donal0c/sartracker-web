@@ -1236,8 +1236,8 @@ function createElectronMissionStore(options) {
   const participantStore = createParticipantStore({
     db,
     faultInjection: options.participantFaultInjection ?? {},
-    recordCoverageChange: (missionId, updatedAt, boundaryFrom) => {
-      if (boundaryFrom !== undefined) invalidateTrailGeometry(db, missionId, updatedAt, boundaryFrom)
+    recordCoverageChange: (missionId, updatedAt, boundaryFrom, devices) => {
+      if (boundaryFrom !== undefined) invalidateTrailGeometry(db, missionId, updatedAt, boundaryFrom, devices)
       const changeSeq = bumpCoverageChangeSequence(db, missionId, updatedAt)
       bumpMissionReplayGeneration(db, missionId)
       if (coverageLedgerFaultInjection.afterWrite === true) {

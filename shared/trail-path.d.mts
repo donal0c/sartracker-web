@@ -19,4 +19,5 @@ export function createTrailPath(
   rows: Iterable<Fix>,
   boundaries?: readonly number[],
   longSilenceMs?: number,
+  boundariesPending?: boolean,
 ): { coordinates: [number, number][], gap: boolean }[]

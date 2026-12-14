@@ -112,6 +112,9 @@ type CoverageMissionStore = {
     readonly devices: readonly unknown[]
     readonly selected_by: string
   }) => Promise<readonly { readonly mission_team_id: string | null }[]>
+  readonly addMissionParticipant: (input: {
+    mission_id: string, kind: 'device', ref: string, effective_from: string, confirmed_by: string,
+  }) => Promise<unknown>
   readonly recordGroupMembershipEvents: (input: {
     readonly mission_id: string
     readonly events: readonly {
@@ -209,6 +212,70 @@ afterEach(async () => {
 })
 
 describe('Electron coverage mission-store orchestration', () => {
+  it('only invalidates the device being added with backfill [DON-400]', async () => {
+    store = await createStore()
+    const mission = await seedMission(store)
+    await store.upsertDevice({
+      mission_id: mission.id, device_id: 'device-2', name: 'Two', status: 'online', color: '#fff',
+    })
+    await store.addPositionsBulk({ mission_id: mission.id, positions: [{
+      source_position_id: 'other', device_id: 'device-2', lat: 52.02, lon: -9.72,
+      timestamp: '2026-08-24T09:30:00.000Z', timestamp_source: 'fix',
+    }] })
+    const before = await store.readCoverageManifest(mission.id)
+    await store.addMissionParticipant({
+      mission_id: mission.id, kind: 'device', ref: 'device-2', confirmed_by: 'operator',
+      effective_from: '2026-08-24T08:30:00.000Z',
+    })
+    const after = await store.readCoverageManifest(mission.id)
+    expect(before.chunks.map(c => c.key.device_id)).toEqual(['device-1', 'device-2'])
+    expect(after.chunks.map((c, i) => c.contentRev - before.chunks[i]!.contentRev)).toEqual([0, 1])
+  })
+
+  it('rebuilds the unassigned tile when an outing moves into an empty interval [DON-400]', async () => {
+    // Even when the worker identifies no moved fixes, the main process
+    // invalidates all unassigned geometry intersecting the edited boundary.
+    directory = await mkdtemp(path.join(tmpdir(), 'sartracker-empty-outing-'))
+    store = createElectronMissionStore({
+      userDataPath: directory,
+      runCoverageQueryInWorker: input => input.query.kind === 'invalidation-analysis'
+        ? Promise.resolve({ invalidationId: input.query.invalidationId, affectedKeys: [] })
+        : runRealCoverageQueryInWorker(input),
+    })
+    const { id: missionId } = await seedMission(store)
+    await store.addPositionsBulk({ mission_id: missionId, positions: [{
+      source_position_id: 'return', device_id: 'device-1', lat: 52.02, lon: -9.72,
+      timestamp: '2026-08-24T09:30:00.000Z', timestamp_source: 'fix',
+    }] })
+    const outing = await store.createOuting({
+      mission_id: missionId, label: 'Later', started_at: '2026-08-24T09:35:00.000Z',
+    })
+    await store.endOuting({ mission_id: missionId, outing_id: outing.id, ended_at: '2026-08-24T09:45:00.000Z' })
+    /** Read actual tile bytes after the real manifest and worker caches have settled. */
+    const draw = async () => {
+      const { chunks } = await store!.readCoverageManifest(missionId)
+      const unassigned = chunks.find(c => c.key.period_kind === 'unassigned')!
+      expect(unassigned.exactCount).toBe(3)
+      const catalog = await store!.syncCoverageTileCatalog({
+        missionId, chunks: chunks.map(({ key, contentRev }) => ({ key, contentRev })),
+      })
+      await store!.activateCoverageTileCatalog({ activationId: catalog.activationId })
+      await store!.finalizeCoverageTileCatalog({ activationId: catalog.activationId })
+      const { periodKey, revisionDigest } = catalog.periods.find(p => p.periodKey.startsWith('unassigned'))!
+      const tile = await store!.readCoverageTile({ missionId, periodKey, revisionDigest, z: 8, x: 121, y: 84 })
+      expect(tile?.length).toBeGreaterThan(0)
+      return { digest: revisionDigest, dashed: Buffer.from(tile!).includes('trail_gap') }
+    }
+    const before = await draw()
+    expect(before.dashed).toBe(true)
+    await store.editOutingBoundaries({
+      mission_id: missionId, outing_id: outing.id,
+      started_at: '2026-08-24T09:10:00.000Z', ended_at: '2026-08-24T09:20:00.000Z',
+    })
+    const moved = await draw()
+    expect(moved.digest).not.toBe(before.digest)
+    expect(moved.dashed).toBe(false)
+  })
   it('returns a coherent revision snapshot while a normal fix arrives without claiming freshness [DON-254]', async () => {
     directory = await mkdtemp(path.join(tmpdir(), 'sartracker-coverage-sequence-'))
     let changed = false

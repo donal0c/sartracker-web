@@ -216,7 +216,8 @@ export function createBreadcrumbFeatureCollection(
   const features: GeoJsonTrailFeature[] = []
 
   for (const [deviceId, breadcrumbs] of breadcrumbsByDevice.entries()) {
-    const segments = createTrailPath(breadcrumbs, snapshot.trailBoundaries?.(deviceId), gapThresholdMs)
+    const segments = createTrailPath(breadcrumbs, snapshot.trailBoundaries?.(deviceId),
+      gapThresholdMs, snapshot.trailBoundariesPending)
     for (const [segmentIndex, { coordinates, gap }] of segments.entries()) {
       const first = coordinates[0]
       if (first === undefined) {
@@ -407,7 +408,7 @@ function createLineFeatureCacheKey(
   snapshot: TrackingSnapshot,
 ): string {
   const breaks = snapshot.trailBoundaries ? getObjectIdentityToken(snapshot.trailBoundaries) : 0
-  return `line:${breaks}:${gapThresholdMs}:${createDeviceColorsKey(style.deviceColors)}`
+  return `line:${breaks}:${!!snapshot.trailBoundariesPending}:${gapThresholdMs}:${createDeviceColorsKey(style.deviceColors)}`
 }
 
 function createPointFeatureCacheKey(

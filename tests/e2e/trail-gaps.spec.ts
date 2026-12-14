@@ -25,6 +25,21 @@ test('switches real gap geometry in both map layers without a solid underlay [DO
   const probe = () => page.evaluate(readTrailGap, middle)
   await expect.poll(probe, { timeout: 15_000 }).toEqual({ live: true, history: true, solid: false })
   await page.screenshot({ path: testInfo.outputPath('trail-both.png') })
+  for (const scope of ['participants', 'outings']) {
+    const setLoading = (loading: boolean) => page.evaluate(async ({ scope, loading }) => {
+      if (scope === 'participants') {
+        const { useParticipantStore } = await import('/src/features/participants/participant-store.ts')
+        useParticipantStore.setState({ loading })
+      } else {
+        const { useOutingStore } = await import('/src/features/outings/outing-store.ts')
+        useOutingStore.setState({ loading })
+      }
+    }, { scope, loading })
+    await setLoading(true)
+    await expect.poll(probe).toEqual({ live: false, history: true, solid: false })
+    await setLoading(false)
+    await expect.poll(probe).toEqual({ live: true, history: true, solid: false })
+  }
   await page.getByTestId('coverage-inspect-exact-fixes').click()
   await expect.poll(probe).toEqual({ live: false, history: false, solid: false })
   await page.getByTestId('coverage-show-line').click()

@@ -481,6 +481,7 @@ function syncIncrementalTrackingSource(
     previous === undefined ||
     previous.source !== source ||
     previous.snapshot.trailBoundaries !== snapshot.trailBoundaries ||
+    previous.snapshot.trailBoundariesPending !== snapshot.trailBoundariesPending ||
     previous.styleKey !== styleKey ||
     typeof source.updateData !== 'function'
   ) {

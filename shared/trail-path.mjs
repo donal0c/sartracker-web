@@ -73,7 +73,7 @@ function movedBeyondReportingDistance(a, b) {
  * runs, including their end points. Never bridge a deliberate boundary.
  * The worker can release every SQLite row as soon as its successor arrives.
  */
-export function createTrailPath(rows, boundaries = [], longSilenceMs = LONG_SILENCE_MS) {
+export function createTrailPath(rows, boundaries = [], longSilenceMs = LONG_SILENCE_MS, boundariesPending = false) {
   const parts = []
   let previous
   let previousTime
@@ -84,7 +84,7 @@ export function createTrailPath(rows, boundaries = [], longSilenceMs = LONG_SILE
     const elapsed = time - previousTime
     while (boundary < boundaries.length && boundaries[boundary] <= previousTime) boundary++
     const interrupted = !Number.isFinite(elapsed) || elapsed < 0 || boundaries[boundary] <= time ||
-      (elapsed >= CHECK_IN_MS && (row.trail_spacing_unverified || previous.trail_spacing_unverified))
+      (elapsed >= CHECK_IN_MS && (boundariesPending || row.trail_spacing_unverified || previous.trail_spacing_unverified))
     const gap = !interrupted && elapsed >= CHECK_IN_MS && movedBeyondReportingDistance(previous, row)
     const point = [row.lon, row.lat]
     if (interrupted || gap || elapsed > longSilenceMs) {
