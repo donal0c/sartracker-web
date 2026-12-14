@@ -97,6 +97,44 @@ it('preserves turns in the team smoke walking route and a short retrace [SAR-FIE
   expect(errors(raw, result.positions).moving).toBeLessThanOrEqual(25)
 })
 
+it('keeps a slow search sweep through noisy stops and repeated updates [SAR-FIELD-007]', () => {
+  // Two metres per three-second fix. Forty 160 m passes, with a 20 m
+  // traverse to the next pass. Scatter is ±4 m per axis walking, ±8 m stopped.
+  let state = 31
+  const jitter = () => (state = state * 16807 % 2147483647) / 2147483647 * 2 - 1
+  const raw = Array.from({ length: 20_000 }, (_, i) => {
+    const moving = i >= 8_000 && i <= 11_600
+    const progress = Math.max(0, Math.min(3_600, i - 8_000))
+    const row = Math.floor(progress / 90)
+    const step = progress % 90
+    const east = 2 * (row % 2 ? 80 - Math.min(80, step) : Math.min(80, step))
+    const north = row * 20 + 2 * Math.max(0, step - 80)
+    const scatter = moving ? 4 : 8
+    return {
+      moving,
+      ...normalizeTraccarPosition({
+        id: i + 1, deviceId: 7,
+        latitude: 52 + (north + jitter() * scatter) / 111_320,
+        longitude: -9.75 + (east + jitter() * scatter) / 68_500,
+        fixTime: new Date(Date.UTC(2026, 0, 1) + i * 3_000).toISOString(),
+      }, 'live'),
+    }
+  })
+  const live = createBreadcrumbAccumulator()
+  for (let i = 0; i < raw.length; i += 30) {
+    live.ingest(raw.slice(i, i + 30))
+    live.compact()
+  }
+  for (const result of [createBreadcrumbAccumulator(raw).snapshot(), live.snapshot()]) {
+    expect(result.metadata.totalObserved).toBe(raw.length)
+    expect(result.positions.length).toBeLessThanOrEqual(5_000)
+    const error = errors(raw, result.positions)
+    expect(error.overall).toBeLessThanOrEqual(25)
+    // A shortcut across half the spacing between search passes is too far.
+    expect(error.moving).toBeLessThan(10)
+  }
+}, 15_000)
+
 it.each([720, 30])('preserves both journeys across compacted batches of %i [SAR-FIELD-007]', batch => {
   const raw = mission(3)
   const accumulator = createBreadcrumbAccumulator()

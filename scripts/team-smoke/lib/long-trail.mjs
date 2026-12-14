@@ -1,3 +1,12 @@
+import { NotTested } from './results.mjs'
+
+/** SQL assignment and the later readback must agree on every fix by time. */
+export function assertLongTrailOrder(times) {
+  if (times.some((time, i) => !Number.isFinite(time) || (i > 0 && time <= times[i - 1]))) {
+    throw new NotTested('Switchback fixes must have distinct, valid timestamps in strictly increasing order.')
+  }
+}
+
 /** Require a measured, degraded bound for the seeded live trail on reload. */
 export function disclosesLongTrailError(text) {
   const normal = text.replace(/(\d)[,.\s](?=\d{3}\b)/gu, '$1').replace(/\s+/gu, ' ')

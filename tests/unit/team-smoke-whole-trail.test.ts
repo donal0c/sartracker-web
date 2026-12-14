@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { RELEASE_CHECKS } from '../../build/release-checklist.js'
 import { createFixturePlan, fieldShapeFix } from '../../build/seed-mission-store-lib.js'
 import teamReports from '../../scripts/team-smoke/checks/team-reports.mjs'
-import { disclosesLongTrailError } from '../../scripts/team-smoke/lib/long-trail.mjs'
+import { assertLongTrailOrder, disclosesLongTrailError } from '../../scripts/team-smoke/lib/long-trail.mjs'
 import { NotTested, ProductFailure } from '../../scripts/team-smoke/lib/results.mjs'
 import {
   mergeDrawn,
@@ -44,6 +44,13 @@ it('requires the live 25k projection and its degraded accuracy warning [SAR-FIEL
   expect(disclosesLongTrailError(notice + ' ' + warning)).toBe(true)
 })
 const byTime = [...stored].sort((a, b) => a.time - b.time)
+
+it('rejects tied or invalid timestamps before assigning walking bends by index [SAR-FIELD-007]', () => {
+  expect(() => assertLongTrailOrder(byTime.map(fix => fix.time))).not.toThrow()
+  expect(() => assertLongTrailOrder([100, 100])).toThrow(NotTested)
+  expect(() => assertLongTrailOrder([200, 100])).toThrow(NotTested)
+  expect(() => assertLongTrailOrder([NaN, 100])).toThrow(NotTested)
+})
 const wholeLine: Drawn = { [deviceId]: { lines: [byTime.map((fix) => [fix.lon, fix.lat])], points: [] } }
 /** What the defect drew: no line, only the newest 10,000 dots. */
 const newestPageOnly: Drawn = { [deviceId]: { lines: [], points: byTime.slice(-10_000).map((fix) => [fix.lon, fix.lat]) } }
