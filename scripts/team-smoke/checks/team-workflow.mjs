@@ -13,12 +13,12 @@
 import path from 'node:path'
 
 import { delay, launchApp } from '../lib/app.mjs'
-import { enlargeCasualty } from '../lib/casualty-size.mjs'
+import { checkCasualtySize } from '../lib/casualty-size.mjs'
 import {
   closeWorkspace, connectProvider, finishMission, openMissionSection, openSettingsSection, startMission, waitForBasemapLabel,
 } from '../lib/operator.mjs'
 import { openMissionReview, openParticipantPickers, openWorkspacePanel } from '../../workspace-panels.mjs'
-import { expectProduct, NotTested } from '../lib/results.mjs'
+import { expectProduct, keepFindings, NotTested, ProductFailure } from '../lib/results.mjs'
 import { isRetryableStoreRead } from '../lib/live-recording.mjs'
 import { missionFixes } from '../lib/store.mjs'
 import { TEAM_DEVICES, TEAM_GROUPS, startTeamTraccar } from '../lib/team-traccar.mjs'
@@ -146,6 +146,18 @@ export default [
     ],
     async run(ctx) {
       const findings = []
+      let evidence
+      try {
+        evidence = await this.scenario(ctx, findings)
+      } catch (error) {
+        if (error instanceof ProductFailure) throw new ProductFailure([...findings, error.message].join('; '))
+        throw keepFindings(findings, error)
+      }
+      expectProduct(findings.length === 0, findings.join('; '))
+      return evidence
+    },
+    /** Keep earlier product findings if a later tool failure stops the scenario. */
+    async scenario(ctx, findings) {
       const notes = []
       /** Steps whose evidence is missing: NOT TESTED unless a product finding wins. */
       const notTested = []
@@ -216,17 +228,7 @@ export default [
       await app.page.keyboard.press('Escape').catch(() => {})
 
       // "Add cas location".
-      const position = { x: 700, y: 420 }
-      await placeCasualty(app.page, { name: 'Casualty Location', ...position })
-      await app.shot('casualty-default')
-      await enlargeCasualty(app.page, position, 'Casualty Location')
-      await app.shot('casualty-enlarged')
-      const casualties = await app.page.evaluate(async () => {
-        const store = window.sartrackerElectron.missionStore
-        const mission = await store.getActiveMission()
-        return (await store.listMarkers(mission.id)).filter(marker => marker.type === 'casualty').map(marker => marker.label_size)
-      })
-      if (casualties.length !== 1 || casualties[0] !== 28) findings.push('expected one saved casualty with size 28')
+      await checkCasualtySize(app, placeCasualty, { findings, notTested, notes })
 
       // "Know where people are".
       await delay(20_000)
@@ -316,10 +318,12 @@ export default [
       })
       await app.stop()
       const total = Object.values(perDevice).reduce((sum, entry) => sum + entry.stored, 0)
-      expectProduct(findings.length === 0, findings.join('; '))
-      if (notTested.length > 0) throw new NotTested(`${notTested.join('; ')}. Other steps passed: ${total} KMRT fixes exact.`)
+      if (notTested.length > 0) {
+        if (findings.length > 0) findings.push(`NOT TESTED: ${notTested.join('; ')}`)
+        else throw new NotTested(`${notTested.join('; ')}. Other evidence: ${total} KMRT fixes exact. ${notes.join('; ')}`)
+      }
       return `SAR-QA-025 replay: one blank KMRT roster recorded no "left" and no notice; ${total} KMRT fixes equal the provider from the ${ROLL_BACK_HOURS} h mission start; ${notes.join('; ')}; `
-        + `coordinates converted; casualty stored; Full map; OpenTopoMap and satellite selected; tracking "${status.slice(0, 80)}".`
+        + `coordinates converted; Full map; OpenTopoMap and satellite selected; tracking "${status.slice(0, 80)}".`
     },
   },
 ]
