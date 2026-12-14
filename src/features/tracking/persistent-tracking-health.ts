@@ -16,6 +16,9 @@ export function describeTrackingHealth(status: TrackingConnectionStatus, phase: 
 
 export type TrackingFeedTone = 'success' | 'warning' | 'alert' | 'neutral'
 
+/** When the connection is otherwise healthy but mission members still have no fix. */
+export const AWAITING_POSITIONS = 'Awaiting positions'
+
 /**
  * Names positions that are not current and positions whose time is unverified,
  * or null when there are none. "Not current" covers every reason a position is
@@ -44,6 +47,7 @@ export function describeTrackingFreshness(staleCount: number, unverifiedCount: n
  * @param staleCount positions flagged stale, for any reason
  * @param unverifiedCount positions whose fix time could not be verified
  * @param healthyText the surface's own words for a healthy feed
+ * @param awaitingPositions whether any person on the mission still lacks a position
  * @returns the sentence to show and its tone
  */
 export function describeTrackingFeed(
@@ -51,6 +55,7 @@ export function describeTrackingFeed(
   staleCount: number,
   unverifiedCount: number,
   healthyText: string,
+  awaitingPositions = false,
 ): { readonly headline: string; readonly tone: TrackingFeedTone } {
   if (status.warning !== null) {
     return { headline: status.warning, tone: status.mode === 'offline' || isCriticalTrackingTrustWarning(status.warning) ? 'alert' : 'warning' }
@@ -63,5 +68,6 @@ export function describeTrackingFeed(
       : { headline: `Tracking not connected · ${freshness}`, tone: 'warning' }
   }
   if (freshness !== null) return { headline: `Feed connected · ${freshness}`, tone: 'warning' }
+  if (awaitingPositions) return { headline: AWAITING_POSITIONS, tone: 'warning' }
   return { headline: healthyText, tone: 'success' }
 }

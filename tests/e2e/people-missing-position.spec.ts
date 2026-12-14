@@ -2,26 +2,47 @@ import { expect, test, type Page } from '@playwright/test'
 import { navigateToHarness, pauseMission, resumeMission, startMission } from './visual/helpers/test-setup'
 
 /** Leave one old position alongside a changing number of people without fixes. */
-async function report(page: Page, missing: number, offline = false): Promise<void> {
-  await page.evaluate(async ({ count, lost }) => {
+async function report(page: Page, missing: number, offline = false, stale = true): Promise<void> {
+  await page.evaluate(async ({ count, lost, old }) => {
     const now = Date.now()
     const devices = ['Alpha', 'Bravo', 'Charlie', 'Delta', 'Echo'].map((name, i) => ({
       name, device_id: name, status: 'online' as const, unique_id: null, category: null,
-      last_seen: new Date(i === 4 ? now - 40 * 60_000 : now).toISOString(),
+      last_seen: new Date(old && i === 4 ? now - 40 * 60_000 : now).toISOString(),
     }))
     await window.__SARTRACKER_BROWSER_HARNESS__?.injectTrackingSnapshot({
       devices, breadcrumbs: [],
       positions: devices.slice(count).map(({ name, last_seen }) => ({
         id: name, device_id: name, lat: 52, lon: -9.6, timestamp: last_seen, altitude: null,
         speed: null, battery: null, accuracy: null, source: null, data_origin: 'live',
-        cache_age_seconds: null, device_cache_stale: name === 'Echo',
+        cache_age_seconds: null, device_cache_stale: old && name === 'Echo',
       })),
     }, {
       mode: lost ? 'offline' : 'online', consecutiveFailures: lost ? 4 : 0, recovered: false,
       lastSuccessAt: new Date(now).toISOString(), warning: lost ? 'Showing last known positions.' : null,
     })
-  }, { count: missing, lost: offline })
+  }, { count: missing, lost: offline, old: stale })
 }
+
+test('an online connection only turns green once everyone has a position [DON-345]', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1024, height: 768 })
+  await navigateToHarness(page)
+  await startMission(page, 'Waiting')
+  const headline = page.getByTestId('ws-tracking-headline')
+  await report(page, 5)
+  await expect(page.getByTestId('ws-tracking-problems')).toHaveText('Awaiting positions')
+  await expect(page.getByTestId('ws-people-attention')).toHaveCount(0)
+  await expect(headline).toHaveClass(/ws-health-warning/)
+  await page.screenshot({ path: testInfo.outputPath('waiting.png') })
+  await headline.click()
+  await expect(page.getByTestId('ws-tracking-advice')).toContainText('Open People')
+  await report(page, 1, false, false)
+  await expect(page.getByTestId('ws-people-no-position')).toHaveText('1 no position')
+  await expect(headline).toHaveAttribute('data-condition', 'waiting')
+  await report(page, 0, false, false)
+  await expect(headline).toHaveClass(/ws-health-ok/)
+  await expect(headline).toContainText('Tracking OK')
+  await expect(page.getByTestId('ws-people-no-position')).toHaveCount(0)
+})
 
 test('People names everyone without a position and leaves map space for other warnings [DON-345]', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1024, height: 768 })

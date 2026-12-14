@@ -142,6 +142,8 @@ export default [
       const ready = await badge.waitFor({ timeout: 30_000 }).then(() => true, () => false)
       await app.shot('missing-position-map')
       expectProduct(ready, 'People did not count exactly two mission members without positions.')
+      expectProduct(await t('ws-tracking-headline').getAttribute('data-condition') !== 'ok',
+        'Tracking gave the all-clear while neither mission member had a position.')
       expectProduct(await t('ws-exceptions').count() === 0, 'No-position warnings still cover the map.')
       await badge.click()
       await app.shot('missing-position-people')

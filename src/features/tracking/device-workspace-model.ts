@@ -231,6 +231,7 @@ export function buildDeviceWorkspaceSummary(
       rows.filter((row) => row.stale).length,
       rows.filter((row) => row.fixTimeUnverified).length,
       'Tracking feed healthy.',
+      rows.some((row) => !row.hasFix),
     ),
   }
 }

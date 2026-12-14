@@ -46,6 +46,19 @@ describe('tracking headline', () => {
     mode: 'online', consecutiveFailures: 0, recovered: false, lastSuccessAt: null, warning: null, ...overrides,
   })
 
+  it('waits for mission positions only in place of green, leaving urgent warnings first [DON-345]', () => {
+    const waiting = { ...base, phase: 'active' as const, status: status({}), awaitingPositions: true }
+    expect(describeTrackingHeadline(waiting)).toMatchObject({
+      tone: 'warning', problems: ['Awaiting positions'], condition: 'waiting',
+    })
+    expect(describeTrackingHeadline({ ...waiting, phase: 'paused' }).condition).toBe('paused')
+    expect(describeTrackingHeadline({ ...waiting, phase: 'recovery' }).condition).toBe('recovery')
+    expect(describeTrackingHeadline({ ...waiting, status: status({ mode: 'offline' }) }).condition).toBe('lost')
+    expect(describeTrackingHeadline({ ...waiting, stationaryCount: 1 }).text).toBe('1 person not moving')
+    expect(describeTrackingHeadline({ ...waiting, mapUpdateFailed: true }).condition).toBe('map')
+    expect(describeTrackingHeadline({ ...waiting, evidenceState: 'degraded' }).condition).toBe('record')
+  })
+
   it('raises the alarm when the map could not draw the latest positions, and keeps it in Tracking [DON-357]', () => {
     const headline = describeTrackingHeadline({ ...base, phase: 'active', mapUpdateFailed: true, status: status({}) })
     expect(headline.condition).toBe('map')
