@@ -1,4 +1,5 @@
 import { useMissionStore } from '../mission/mission-store'
+import { assembleDotHistory, type DotHistory, type DotHistoryDelta, type DotHistoryRequest } from './exact-dot-history'
 import {
   createExactBreadcrumbDotController,
   EXACT_BREADCRUMB_DOT_PAGE_LIMIT,
@@ -21,7 +22,8 @@ type StoredExactBreadcrumbDot = {
   readonly data_origin: TrackingDataOrigin
 }
 
-type StoredExactBreadcrumbDotPage = Omit<ExactBreadcrumbDotPage, 'positions'> & {
+type StoredExactBreadcrumbDotPage = Omit<ExactBreadcrumbDotPage, 'positions' | 'history'> & {
+  readonly history?: DotHistoryDelta
   readonly positions: readonly StoredExactBreadcrumbDot[]
 }
 
@@ -31,6 +33,7 @@ export type ExactBreadcrumbDotMissionStore = {
       readonly missionId: string
       readonly activeDeviceIds: readonly string[]
       readonly limit: number
+      readonly history?: DotHistoryRequest
       readonly cursor?: string | null
       readonly direction: 'earlier' | 'later' | 'latest'
     },
@@ -51,6 +54,7 @@ export function startExactBreadcrumbDotRuntime(
 ): () => void {
   const runtimeId = ++nextExactDotRuntime
   let requestSequence = 0
+  let cached: DotHistory | undefined
   const controller = createExactBreadcrumbDotController({
     limit: EXACT_BREADCRUMB_DOT_PAGE_LIMIT,
     queryPage: async (input) => {
@@ -62,20 +66,35 @@ export function startExactBreadcrumbDotRuntime(
       const cancel = () => {
         void missionStore.cancelExactBreadcrumbDotQuery?.(requestId).catch(() => undefined)
       }
-      input.signal.addEventListener('abort', cancel, { once: true })
+      // The worker has a 30s limit, but a queued or lost IPC request must
+      // also leave loading. Ignore any reply after cancellation or timeout.
+      let rejectRead!: (error: Error) => void
+      const deadline = new Promise<never>((_, reject) => { rejectRead = reject })
+      const abort = () => {
+        cancel()
+        rejectRead(createAbortError())
+      }
+      const timer = setTimeout(() => {
+        cancel()
+        rejectRead(new Error('Recorded dot query timed out.'))
+      }, 35_000)
+      input.signal.addEventListener('abort', abort, { once: true })
+      const previous = cached
       try {
         let page: StoredExactBreadcrumbDotPage
         try {
-          page = await missionStore.listExactBreadcrumbDotPage(
+          page = await Promise.race([deadline, missionStore.listExactBreadcrumbDotPage(
             {
               missionId: input.missionId,
               activeDeviceIds: input.activeDeviceIds,
               limit: input.limit,
               cursor: input.cursor,
               direction: input.direction,
+              history: input.direction === 'latest' && previous
+                ? { before: previous.before, count: previous.beforeCount } : {},
             },
             requestId,
-          )
+          )])
         } catch (error) {
           if (input.signal.aborted) {
             throw createAbortError()
@@ -85,8 +104,10 @@ export function startExactBreadcrumbDotRuntime(
         if (input.signal.aborted) {
           throw createAbortError()
         }
+        cached = assembleDotHistory(previous, page.history, page.fromTimestamp, page.totalPositionCount - page.positions.length)
         return {
           ...page,
+          history: cached,
           positions: page.positions.map((position) => ({
             id: position.source_position_id?.trim() || position.id,
             source_position_id: position.source_position_id?.trim() || null,
@@ -105,10 +126,14 @@ export function startExactBreadcrumbDotRuntime(
           })),
         }
       } finally {
-        input.signal.removeEventListener('abort', cancel)
+        clearTimeout(timer)
+        input.signal.removeEventListener('abort', abort)
       }
     },
-    publish: applyExactBreadcrumbDotState,
+    publish: (state) => {
+      if (state.status !== 'ready') cached = undefined
+      applyExactBreadcrumbDotState(state)
+    },
   })
   applyExactBreadcrumbDotController(controller)
 

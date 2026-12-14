@@ -6,7 +6,7 @@
  *
  * Whether a device's trail is drawn is decided only from the geometry the
  * renderers are given (the live snapshot's breadcrumbs for the line, the exact
- * page's positions for the dots) and the same switch and hidden-device list
+ * page and history for the dots) and the same switch and hidden-device list
  * they apply. Roster membership never decides it.
  */
 
@@ -29,7 +29,7 @@ export type TrailDrawingInput = {
   readonly hiddenBreadcrumbDeviceIds: readonly string[]
   /** Devices with at least one fix in the live trail (the line source). */
   readonly lineDeviceIds: ReadonlySet<string>
-  /** Devices with at least one fix on the current exact-dot page. */
+  /** Devices with at least one exact fix, including off-page history. */
   readonly dotDeviceIds: ReadonlySet<string>
 }
 

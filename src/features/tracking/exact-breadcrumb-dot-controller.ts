@@ -1,3 +1,5 @@
+import { recordDiagnosticEvent } from '../diagnostics/diagnostic-event-log'
+import type { DotHistory } from './exact-dot-history'
 import type { BreadcrumbTrailMode } from './tracking-style-store'
 import type { NormalizedTrackingPosition, TrackingSnapshot } from './tracking-types'
 
@@ -11,6 +13,7 @@ type ExactBreadcrumbDotRefreshScheduler = {
 }
 
 export type ExactBreadcrumbDotPage = {
+  readonly history?: DotHistory | undefined
   readonly positions: readonly NormalizedTrackingPosition[]
   readonly totalPositionCount: number
   readonly pagePositionCount: number
@@ -125,7 +128,8 @@ export function createExactBreadcrumbDotController(input: {
     activeRequest = controller
     activeRequestKind = requestKind
     lastQueryStartedAtMs = refreshScheduler.now()
-    if (requestKind === 'durable' && state.status === 'ready') {
+    if (state.status === 'ready' && state.missionId === requestContext.missionId &&
+      (requestKind === 'durable' || (state.history && direction !== 'latest'))) {
       publish({ ...state, refreshing: true })
     } else {
       publish({ status: 'loading', missionId: requestContext.missionId })
@@ -164,11 +168,14 @@ export function createExactBreadcrumbDotController(input: {
       if (
         stopped ||
         controller.signal.aborted ||
-        requestGeneration !== generation ||
-        isAbortError(error)
+        requestGeneration !== generation
       ) {
         return
       }
+      void recordDiagnosticEvent({
+        level: 'error', category: 'map', event: 'exact_dot_read_failed',
+        fields: { reason: error instanceof Error ? error.name : 'unknown' },
+      })
       publish({
         status: 'unavailable',
         missionId: requestContext.missionId,
@@ -322,10 +329,8 @@ export function createExactBreadcrumbDotController(input: {
 }
 
 /**
- * Returns the exact-dot layer content: in dots mode the breadcrumbs are only
- * the ready page's exact stored fixes; loading and failure resolve to zero
- * dots. This is the dot layer only. A consumer must still draw the whole
- * trail line from the unmodified snapshot underneath it [DON-338].
+ * Returns the inspection layer's exact stored fixes. The map draws the
+ * remaining coordinates from history and keeps the separate trail line.
  */
 export function resolveBreadcrumbDotOverlaySnapshot(
   snapshot: TrackingSnapshot,
@@ -347,8 +352,4 @@ function createContextKey(context: ExactBreadcrumbDotContext): string {
     context.trailMode,
     [...new Set(context.activeDeviceIds)].sort().join('\u0000'),
   ].join('\u0001')
-}
-
-function isAbortError(error: unknown): boolean {
-  return error instanceof Error && error.name === 'AbortError'
 }

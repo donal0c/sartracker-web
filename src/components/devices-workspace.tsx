@@ -21,7 +21,6 @@ import {
 } from '../features/tracking/tracking-style-store'
 import { useTrackingStore } from '../features/tracking/tracking-store'
 import { formatDevicePositionDisplay } from '../features/tracking/device-position-display'
-import { EXACT_BREADCRUMB_DOT_PAGE_LIMIT } from '../features/tracking/exact-breadcrumb-dot-controller'
 import { useIngestHealthStore } from '../features/tracking/ingest-health-store'
 import { useLayerVisibilityStore } from '../features/layers/layer-visibility-store'
 import { useMapTargetStore } from '../features/map/map-target-store'
@@ -502,7 +501,7 @@ function renderBreadcrumbModeLabel(mode: BreadcrumbTrailMode): string {
  */
 function describeBreadcrumbMode(mode: BreadcrumbTrailMode): string {
   return mode === 'dots'
-    ? `The line still shows the whole trail. Dots mark exact recorded fixes on top of it, up to ${EXACT_BREADCRUMB_DOT_PAGE_LIMIT.toLocaleString('en-IE')} at a time. The Tracking tab says which fixes are marked and has Earlier and Later to move through them.`
+    ? 'The line still shows the whole trail. Dots mark exact recorded fixes across the mission. Earlier and Later in Tracking change the inspection range only.'
     : 'The line shows the whole trail of each device.'
 }
 

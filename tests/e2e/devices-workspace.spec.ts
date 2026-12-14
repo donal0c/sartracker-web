@@ -500,6 +500,34 @@ test.describe('M19 devices workspace', () => {
     )
   })
 
+  test('draws the oldest exact dots without paging after 10,000 fixes [SAR-FIELD-007]', async ({ page }) => {
+    await page.getByTestId('open-devices-workspace').click()
+    await page.getByTestId('breadcrumb-mode-dots').click()
+    await page.keyboard.press('Escape')
+    await page.evaluate(async () => {
+      const start = Date.now() + 60_000
+      await window.__SARTRACKER_BROWSER_HARNESS__!.injectTrackingSnapshot({
+        devices: [{ device_id: 'alpha', name: 'Alpha Team', status: 'online',
+          last_seen: new Date(start).toISOString(), unique_id: null, category: null }],
+        positions: [],
+        breadcrumbs: Array.from({ length: 10_003 }, (_, i) => ({
+          id: `whole-mission-${i}`, device_id: 'alpha', lat: 51.997, lon: i < 3 ? -9.746 : -9.72,
+          altitude: null, speed: null, battery: null, accuracy: null,
+          timestamp: new Date(start + i * 1000).toISOString(), source: null,
+          data_origin: 'live' as const, cache_age_seconds: null, device_cache_stale: false,
+        })),
+      })
+      const map = (window as Window & { __SARTRACKER_MAP__?: import('maplibre-gl').Map }).__SARTRACKER_MAP__!
+      map.jumpTo({ center: [-9.746, 51.997], zoom: 15 })
+    })
+    await expect.poll(() => page.evaluate(() => {
+      const map = (window as Window & { __SARTRACKER_MAP__?: import('maplibre-gl').Map }).__SARTRACKER_MAP__!
+      const layer = 'tracking-breadcrumbs-dots-history'
+      return !!map.getLayer(layer) && map.queryRenderedFeatures(map.project([-9.746, 51.997]), { layers: [layer] })
+        .some((feature) => feature.properties.deviceId === 'alpha' && feature.properties.featureKind === 'breadcrumb')
+    }), { timeout: 15_000 }).toBe(true)
+  })
+
   test('renders sparse breadcrumb cadence as a connected trail [DON-189]', async ({
     page,
   }) => {

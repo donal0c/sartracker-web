@@ -1,3 +1,4 @@
+import type { DotHistoryDelta } from '../tracking/exact-dot-history'
 import { normalizeLegacyRosterAttestation, readLegacyRosterAttestation, type LegacyRosterAttestationInput } from '../../../shared/legacy-roster-attestation.mjs'
 import { normalizeMarkerGridReference, retainMarkerGridReference } from '../../../shared/marker-grid-reference.mjs'
 import type {
@@ -352,6 +353,7 @@ export type BrowserHarnessStore = {
     deviceId?: string,
   ) => Promise<readonly Position[]>
   readonly listExactBreadcrumbDotPage: (input: {
+    readonly history?: unknown
     readonly missionId: string
     readonly activeDeviceIds: readonly string[]
     readonly limit: number
@@ -360,6 +362,7 @@ export type BrowserHarnessStore = {
   }) => Promise<{
     readonly positions: readonly Position[]
     readonly totalPositionCount: number
+    readonly history?: DotHistoryDelta
     readonly pagePositionCount: number
     readonly fromTimestamp: string | null
     readonly toTimestamp: string | null
@@ -2074,7 +2077,19 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
       }
       const matching = [...matchingByIdentity.values()].sort(compareBrowserHarnessPositions)
       const positions = matching.slice(-input.limit)
+      const count = matching.length - positions.length
+      const blocks = []
+      for (let i = 0; i < count;) {
+        const device = matching[i]!.device_id
+        const xy = []
+        while (i < count && matching[i]!.device_id === device && xy.length < 4096) {
+          const position = matching[i++]!
+          xy.push(position.lon, position.lat)
+        }
+        blocks.push({ device, before: false, xy: Float64Array.from(xy) })
+      }
       return {
+        ...(input.history === undefined ? {} : { history: { blocks, count, reused: 0, beforeCount: 0 } }),
         positions,
         totalPositionCount: matching.length,
         pagePositionCount: positions.length,

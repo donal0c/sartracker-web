@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
+import type { DotHistoryDelta, DotHistoryRequest } from '../../features/tracking/exact-dot-history'
 import type { LayerCatalogMetadataEntry } from '../../features/layers/layer-catalog-types'
 import type { LegacyRosterAttestationInput } from '../../../shared/legacy-roster-attestation.mjs'
 import type {
@@ -320,6 +321,7 @@ export type ExactBreadcrumbDotPosition = Pick<
 >
 
 export type ExactBreadcrumbDotPageQuery = {
+  readonly history?: DotHistoryRequest
   readonly missionId: string
   readonly activeDeviceIds: readonly string[]
   readonly limit: number
@@ -328,6 +330,7 @@ export type ExactBreadcrumbDotPageQuery = {
 }
 
 export type ExactBreadcrumbDotPage = {
+  readonly history?: DotHistoryDelta
   readonly positions: readonly ExactBreadcrumbDotPosition[]
   readonly totalPositionCount: number
   readonly pagePositionCount: number

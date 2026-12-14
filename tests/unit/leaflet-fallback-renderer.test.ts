@@ -1,4 +1,5 @@
 import L from 'leaflet'
+import { LeafletDotHistory } from '../../src/features/map/leaflet-dot-history'
 import { describe, expect, it, vi } from 'vitest'
 
 import {
@@ -15,6 +16,24 @@ import type {
 } from '../../src/features/tracking/tracking-types'
 
 describe('Leaflet fallback renderer', () => {
+  it('draws the earlier fixes at their exact projected locations on a single tile [SAR-FIELD-007]', () => {
+    const arc = vi.fn()
+    const spy = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      beginPath: vi.fn(), arc, moveTo: vi.fn(), stroke: vi.fn(), fill: vi.fn(),
+    } as unknown as CanvasRenderingContext2D)
+    try {
+      const layer = new LeafletDotHistory([{ device: 'a', before: true, xy: new Float64Array([-9, 52, -9, 52]) }], 4, {})
+      const tile = layer.createTile(Object.assign(L.point(0, 0), { z: 0 }))
+      expect(tile.width).toBe(256)
+      const p = L.CRS.EPSG3857.latLngToPoint(L.latLng(52, -9), 0)
+      // Both fixes project onto the very same pixel. Only one paint needed.
+      expect(arc).toHaveBeenCalledTimes(1)
+      expect(arc).toHaveBeenCalledWith(p.x, p.y, 4, 0, 2 * Math.PI)
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
   it('uses the same locked raster basemap catalogue as MapLibre', () => {
     const layer = createLeafletBasemapLayer('esri_topo')
     Object.assign(layer, { _tileZoom: 12 })

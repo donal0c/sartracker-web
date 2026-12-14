@@ -7,6 +7,7 @@ import {
 } from '../features/tracking/trail-line-visibility'
 
 type ExactBreadcrumbDotStatusProps = {
+  readonly historyPending?: boolean
   readonly state: ExactBreadcrumbDotState | {
     readonly status: 'ready'
     readonly totalPositionCount: number
@@ -31,8 +32,7 @@ type ExactBreadcrumbDotStatusProps = {
  * It says what the map is actually drawing: the whole trail line, the line
  * for only the devices whose trail is shown, nothing when trails are off, or
  * that there is no trail line yet.
- * The dots are always described as one page of exact recorded fixes, so they
- * are never read as the whole trail [DON-338].
+ * Inspection has a time range. The map also shows fixes outside it.
  */
 export function ExactBreadcrumbDotStatus(props: ExactBreadcrumbDotStatusProps) {
   const { line: visibility, dots, hiddenTrailCount } = props.trailDrawing
@@ -107,7 +107,14 @@ export function ExactBreadcrumbDotStatus(props: ExactBreadcrumbDotStatusProps) {
     props.state.pagePositionCount < props.state.totalPositionCount
   const pagingSentence = isPaged ? ' Use Earlier and Later to move through the rest.' : ''
   const pageScope = isPaged ? `${pageCount} of ${totalCount}` : `all ${totalCount}`
-  const dotsSentence = props.state.totalPositionCount === 0
+  const dotsSentence = isPaged && 'history' in props.state && props.state.history
+    ? (dots === 'none'
+        ? 'No dots are drawn while trails are hidden.'
+        : dots === 'some'
+          ? 'Dots mark the whole mission for visible trails.'
+          : `Dots mark all ${totalCount} exact recorded fixes across the mission.`) +
+        ' Earlier and Later change the inspection range only.'
+    : props.state.totalPositionCount === 0
     ? dots === 'none'
       ? 'There are no exact recorded fixes yet.'
       : 'There are no exact recorded fixes to mark as dots yet.'
@@ -120,7 +127,7 @@ export function ExactBreadcrumbDotStatus(props: ExactBreadcrumbDotStatusProps) {
   return (
     <div className="mb-4 border-l-4 border-l-sky-400 bg-sky-400/10 px-3 py-2 text-xs font-medium leading-relaxed text-sky-100">
       <p data-testid="exact-breadcrumb-dots-whole-trail-note" data-trail-line={trailLineAttribute} data-trail-dots={dots}>
-        {lineSentence} {dotsSentence}
+        {lineSentence} {props.historyPending ? 'Drawing earlier recorded fixes. Dots are still incomplete.' : dotsSentence}
       </p>
       {hiddenTrailElement}
       {/* Machine-read by the packaged exact-dot proofs; keep this exact format. */}

@@ -75,6 +75,41 @@ afterEach(async () => {
 })
 
 describe('exact SQLite-backed breadcrumb dots', () => {
+  it('keeps exact history through ties, live appends, late fixes, provenance corrections and paging [SAR-FIELD-007]', () => {
+    const db = createDatabase(':memory:')
+    const start = '2026-08-22T00:00:00.000Z'
+    db.prepare('INSERT INTO missions (id, start_time) VALUES (?, ?)').run('history', start)
+    db.prepare('INSERT INTO devices (id, mission_id, device_id) VALUES (?, ?, ?)').run('row', 'history', 'device')
+    const insert = db.prepare(`INSERT INTO positions
+      (id, mission_id, device_id, source_position_id, lat, lon, timestamp, data_origin, timestamp_source)
+      VALUES (?, 'history', 'device', ?, ?, -9, ?, 'live', ?)`)
+    for (const [id, second] of [[1, 0], [2, 1], [3, 1], [4, 2], [5, 0]]) {
+      insert.run(String(id), String(id), id, new Date(Date.parse(start) + second * 1000).toISOString(), id === 5 ? null : 'fix')
+    }
+    const query = require(exactDotQueryPath).listExactBreadcrumbDotPage
+    const input = { missionId: 'history', activeDeviceIds: [], limit: 2, direction: 'latest', history: {} }
+    const first = query(db, input)
+    expect(first.history.count).toBe(2)
+    expect(first.history.beforeCount).toBe(1)
+    const history = { before: first.fromTimestamp, count: first.history.beforeCount }
+    insert.run('6', '6', 6, '2026-08-22T00:00:03.000Z', 'fix')
+    const next = query(db, { ...input, history })
+    expect(next.history.reused).toBe(1)
+    expect(next.history.blocks.flatMap((b: { xy: Float64Array }) => [...b.xy])).toEqual([-9, 2, -9, 3])
+    db.prepare("UPDATE positions SET timestamp_source = 'fix' WHERE id = '5'").run()
+    insert.run('7', '7', 7, start, 'fix')
+    const reset = query(db, { ...input, history })
+    expect(reset.history.reused).toBe(0)
+    expect(reset.history.count).toBe(5)
+    const middle = query(db, { ...input, direction: 'earlier', cursor: reset.earlierCursor })
+    expect(middle.history.count).toBe(5)
+    expect(middle.history.blocks.flatMap((b: { xy: Float64Array }) => [...b.xy].filter((_, i) => i % 2)).sort())
+      .toEqual([1, 4, 5, 6, 7])
+    db.prepare("UPDATE positions SET lat = 91 WHERE id = '1'").run()
+    expect(() => query(db, input)).toThrow(/invalid/u)
+    db.close()
+  })
+
   it('excludes stored rows whose authoritative fixTime provenance is unproved [DON-267] [SAR-QA-021]', () => {
     const database = createDatabase(':memory:')
     database.prepare('INSERT INTO missions (id, start_time) VALUES (?, ?)')

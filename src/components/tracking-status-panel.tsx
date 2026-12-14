@@ -74,6 +74,7 @@ export function TrackingStatusPanel(props: TrackingStatusPanelProps = {}) {
     (state) => getEffectiveTrackingVisible(state.groupVisibility) && state.breadcrumbsVisible,
   )
   const exactBreadcrumbDotController = useExactBreadcrumbDotStore((state) => state.controller)
+  const historyPending = useExactBreadcrumbDotStore((state) => state.historyPending)
   const ingestHealth = useIngestHealthStore((state) => state.summary)
   const activeEvidenceHealth = useIngestHealthStore((state) => state.evidenceHealth)
   const evidenceHealth = missionId === null &&
@@ -86,17 +87,18 @@ export function TrackingStatusPanel(props: TrackingStatusPanelProps = {}) {
   )
   const exactBreadcrumbDotState = props.exactBreadcrumbDotState ?? storedExactBreadcrumbDotState
   // Judge what is drawn from the renderers' own geometry inputs, never the roster:
-  // the line comes from the live trail, the dots from the exact page [DON-338].
+  // the line comes from the live trail, dots from inspection and its history.
   const lineDeviceIds = useMemo(
     () => collectTrailDeviceIds(snapshot.breadcrumbs),
     [snapshot.breadcrumbs],
   )
   const dotDeviceIds = useMemo(
-    () => collectTrailDeviceIds(
-      exactBreadcrumbDotState.status === 'ready' && 'positions' in exactBreadcrumbDotState
-        ? exactBreadcrumbDotState.positions
-        : [],
-    ),
+    () => {
+      if (exactBreadcrumbDotState.status !== 'ready' || !('positions' in exactBreadcrumbDotState)) return new Set<string>()
+      const ids = new Set(collectTrailDeviceIds(exactBreadcrumbDotState.positions))
+      for (const block of exactBreadcrumbDotState.history?.blocks ?? []) ids.add(block.device)
+      return ids
+    },
     [exactBreadcrumbDotState],
   )
   const trailDrawing = useMemo(
@@ -321,6 +323,7 @@ export function TrackingStatusPanel(props: TrackingStatusPanelProps = {}) {
 
       {breadcrumbTrailMode === 'dots' ? (
         <ExactBreadcrumbDotStatus
+          historyPending={historyPending}
           state={exactBreadcrumbDotState}
           trailDrawing={trailDrawing}
           onEarlier={

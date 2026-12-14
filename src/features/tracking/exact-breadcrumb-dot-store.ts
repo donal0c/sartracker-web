@@ -6,6 +6,7 @@ import type {
 } from './exact-breadcrumb-dot-controller'
 
 type ExactBreadcrumbDotStore = {
+  readonly historyPending: boolean
   readonly state: ExactBreadcrumbDotState
   readonly controller: ExactBreadcrumbDotController | null
   readonly applyState: (state: ExactBreadcrumbDotState) => void
@@ -14,6 +15,7 @@ type ExactBreadcrumbDotStore = {
 
 /** Stores exact-dot query state separately from the bounded line snapshot. */
 export const useExactBreadcrumbDotStore = create<ExactBreadcrumbDotStore>((set) => ({
+  historyPending: false,
   state: { status: 'inactive' },
   controller: null,
   applyState: (state) => set({ state }),

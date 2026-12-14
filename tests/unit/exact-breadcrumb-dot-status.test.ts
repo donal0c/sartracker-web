@@ -34,6 +34,7 @@ type ExactDotStatusProps = {
   readonly state:
     | {
         readonly status: 'ready'
+        readonly history?: object
         readonly totalPositionCount: number
         readonly pagePositionCount: number
         readonly fromTimestamp: string
@@ -61,6 +62,21 @@ afterEach(() => {
 })
 
 describe('ExactBreadcrumbDotStatus', () => {
+  it('distinguishes all mission dots from the inspection range [SAR-FIELD-007]', async () => {
+    const ExactBreadcrumbDotStatus = await loadStatusComponent()
+    render(React.createElement(ExactBreadcrumbDotStatus, {
+      state: {
+        status: 'ready', history: { blocks: [] }, pagePositionCount: 10_000, totalPositionCount: 25_000,
+        fromTimestamp: '2026-08-22T15:10:17.000Z', toTimestamp: '2026-08-22T15:10:18.000Z',
+        hasEarlier: true, hasLater: false,
+      },
+      onEarlier: vi.fn(), onLater: vi.fn(), trailDrawing: drawing(),
+    }))
+    expect(getText('[data-testid="exact-breadcrumb-dots-whole-trail-note"]'))
+      .toContain('Dots mark all 25,000 exact recorded fixes across the mission. Earlier and Later change the inspection range only.')
+    expect(getText('[data-testid="exact-breadcrumb-dot-page-summary"]')).toContain('10,000 of 25,000')
+  })
+
   it('shows canonical fix times as explicit local operator time with offset [DON-267] [SAR-QA-021]', async () => {
     const ExactBreadcrumbDotStatus = await loadStatusComponent()
     const onEarlier = vi.fn()

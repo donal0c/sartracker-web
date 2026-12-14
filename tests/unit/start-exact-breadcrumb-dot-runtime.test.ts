@@ -15,6 +15,35 @@ type ExactDotRuntimeModule = {
 }
 
 describe('exact breadcrumb-dot runtime request ownership', () => {
+  it('cancels a stuck read, warns visibly and ignores its late completion [SAR-FIELD-007]', async () => {
+    const runtime = await loadRuntimeModule('stuck-read')
+    useMissionStore.setState({
+      phase: 'active', currentMission: {
+        id: 'm', name: 'Mission', status: 'active', start_time: '2026-08-10T10:00:00.000Z',
+        pause_time: null, finish_time: null, paused_seconds: 0, notes: null, schema_version: 1,
+      },
+    })
+    useTrackingStyleStore.setState({ breadcrumbTrailMode: 'dots' })
+    vi.useFakeTimers()
+    const cancel = vi.fn().mockResolvedValue(true)
+    let finish!: (value: unknown) => void
+    const stop = runtime.startExactBreadcrumbDotRuntime({
+      listExactBreadcrumbDotPage: () => new Promise((resolve) => { finish = resolve }),
+      cancelExactBreadcrumbDotQuery: cancel,
+    })
+    try {
+      await vi.advanceTimersByTimeAsync(36_000)
+      expect(cancel).toHaveBeenCalledOnce()
+      expect(useExactBreadcrumbDotStore.getState().state.status).toBe('unavailable')
+      finish({ positions: [], totalPositionCount: 0 })
+      await vi.advanceTimersByTimeAsync(1)
+      expect(useExactBreadcrumbDotStore.getState().state.status).toBe('unavailable')
+    } finally {
+      stop()
+      vi.useRealTimers()
+    }
+  })
+
   afterEach(() => {
     useMissionStore.setState(useMissionStore.getInitialState())
     useExactBreadcrumbDotStore.setState(useExactBreadcrumbDotStore.getInitialState())

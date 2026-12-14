@@ -325,7 +325,7 @@ describe('DevicesWorkspace', () => {
     expect(getText('[data-testid="breadcrumb-size-label"]')).toContain('dot diameter and trail width')
     // DON-338: the dots mode must never read as replacing the whole trail.
     expect(getText('[data-testid="breadcrumb-mode-description"]')).toBe(
-      'The line still shows the whole trail. Dots mark exact recorded fixes on top of it, up to 10,000 at a time. The Tracking tab says which fixes are marked and has Earlier and Later to move through them.',
+      'The line still shows the whole trail. Dots mark exact recorded fixes across the mission. Earlier and Later in Tracking change the inspection range only.',
     )
 
     click('[data-testid="breadcrumb-mode-line"]')
