@@ -24,7 +24,7 @@ import { promisify } from 'node:util'
 
 import { chromium } from 'playwright'
 import Database from 'better-sqlite3'
-import { longTrail } from '../lib/long-trail.mjs'
+import { disclosesLongTrailError, longTrail } from '../lib/long-trail.mjs'
 
 import { FIELD_SHAPE_MISSION_NAME, generateMissionStoreFixture } from '../../../build/seed-mission-store-runtime.js'
 import { delay, launchApp } from '../lib/app.mjs'
@@ -395,18 +395,27 @@ async function runLongTrailBends(ctx) {
   }
   const { stored, names } = storedTrail(profile)
   const walk = stored.sort((a, b) => a.time - b.time).filter((_, i) => route[i].walking)
+  // An unconfigured profile draws only Mission History. Connect the local
+  // provider so the actual poller reads the live line back from SQLite.
+  const mock = await startMockTraccar()
+  ctx.cleanups.push(() => mock.close())
   const app = await launchApp(ctx, { profile, label: 'long-trail-bends' })
   try {
     await resumeIfPrompted(app.page)
+    await connectProvider(app.page, mock.url)
     const drawn = await waitForMapDrawn(app.page, { timeoutMs: MAP_DRAW_TIMEOUT_MS })
     if (!drawn.ready) throw new NotTested(describeMapNotDrawn(drawn.state, MAP_DRAW_TIMEOUT_MS))
     await openWorkspacePanel(app.page, 'tracking')
     const notice = app.page.getByTestId('breadcrumb-display-summary')
     const shown = await notice.waitFor({ timeout: 60_000 }).then(() => true, () => false)
-    expectProduct(shown && !(await notice.innerText()).includes('bounded to 25 metres'),
-      'Long trail scatter exceeds 25 m. Tracking must disclose degraded accuracy.')
+    const status = shown ? await notice.innerText()
+      : await app.page.getByTestId('ws-tracking-panel').innerText({ timeout: 2_000 }).catch(() => 'No Tracking panel')
+    await app.shot('trail-status')
+    expectProduct(shown && disclosesLongTrailError(status),
+      `Expected 5,000 of 25,000 fixes with error above 25 m. Tracking showed: ${status.slice(0, 300)}`)
     await shotAfter(app, 'walking-bends', verifyWholeTrailDrawn(app.page, walk, {
       step: 'Walking switchbacks', names, layers: 'trail',
+      ui: { ...WHOLE_TRAIL_UI, trailLayerPattern: '^tracking-breadcrumbs-line$' },
     }))
     return 'Live line alone covers the walking bends after reload, and Tracking discloses simplification [SAR-FIELD-007].'
   } finally {

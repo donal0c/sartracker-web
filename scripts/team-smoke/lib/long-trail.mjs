@@ -1,3 +1,10 @@
+/** Require a measured, degraded bound for the seeded live trail on reload. */
+export function disclosesLongTrailError(text) {
+  const normal = text.replace(/(\d)[,.\s](?=\d{3}\b)/gu, '$1').replace(/\s+/gu, ' ')
+  const error = /Displayed route error may be up to (\d+) metres/u.exec(normal)
+  return normal.includes('showing 5000 of at least 25000 known fixes') && Number(error?.[1]) > 25
+}
+
 /**
  * Synthetic 25k-fix mission. A walker makes six switchbacks between two
  * long noisy stops. Deliberately keep both stops away from the test bends.

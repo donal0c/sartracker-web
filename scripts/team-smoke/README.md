@@ -32,8 +32,10 @@ node scripts/team-smoke/run.mjs \
   `SARTRACKER_ELECTRON_TEST_OFFICIAL_MAP_PACKAGE_PATH` hook; import and
   verification are the product's own. Never pass a package into the repo.
 - `long-trail-bends` opens a synthetic 25,000-fix mission with switchbacks between
-  noisy stops. It checks the accuracy warning and compares the walk to the live
-  line alone so Earlier tracks cannot hide a shortcut (SAR-FIELD-007).
+  noisy stops and connects the local mock provider to load the live trail from
+  SQLite. Without a configured provider only Mission History loads. It checks
+  the accuracy warning and compares the walk to the live line alone so Earlier
+  tracks cannot hide a shortcut (SAR-FIELD-007).
 - `don-338-whole-trail` (one device, 25,000 fixes) and `don-338-many-devices`
   (34 devices, one with 14,400 fixes) seed a synthetic field-shape mission
   through the production store (`build/seed-mission-store-lib.js` presets
