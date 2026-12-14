@@ -224,7 +224,7 @@ describe('ExactBreadcrumbDotStatus', () => {
       trailDrawing: drawing({ line: ['a', 'b', 'c'], hidden: ['a', 'b'] }),
     }))
     expect(getText('[data-testid="exact-breadcrumb-dots-hidden-trails"]')).toBe(
-      '2 devices have their trails hidden in People. Their fixes are counted here but their dots are hidden.',
+      '2 devices have their trails hidden. Their fixes are counted here but their dots are hidden.',
     )
 
     act(() => root?.render(React.createElement(ExactBreadcrumbDotStatus, {
@@ -452,7 +452,7 @@ describe('ExactBreadcrumbDotStatus trail visibility [DON-338]', () => {
         trailDrawing: drawing({ line: ['a', 'b', 'c'], hidden: ['a'] }),
       })))
       expect(getText('[data-testid="exact-breadcrumb-dots-hidden-trails"]')).toBe(
-        '1 device has its trail hidden in People. Its fixes are counted here but its dots are hidden.',
+        '1 device has its trail hidden.',
       )
       expect(getText('[data-testid="exact-breadcrumb-dots-whole-trail-note"]')).toMatch(
         /^Breadcrumb dots hide trail lines\./u,

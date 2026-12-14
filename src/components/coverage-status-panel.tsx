@@ -87,7 +87,7 @@ export function CoverageStatusPanel(props: CoverageStatusPanelProps) {
         <div>
           <p className="font-bold uppercase tracking-[0.08em]">Mission history coverage</p>
           {props.dotsOnly && (
-            <p className="mt-1">History lines are hidden. Outing filters affect lines only. Use Trail in People to hide a person’s dots.</p>
+            <p className="mt-1">History lines are hidden. Outing filters affect lines only. Use the trail switches to hide a person’s dots.</p>
           )}
           {failed ? null : stalled ? (
             <p className="mt-1 font-bold" data-testid="coverage-stalled">
@@ -187,7 +187,7 @@ export function CoverageStatusPanel(props: CoverageStatusPanelProps) {
             <p className="mt-1" data-testid="coverage-out-of-memory">
               This mission&apos;s history is too large for the history builder, so the whole-history
               line may stay missing. Saved positions are safe. {freshness}{' '}
-              Use Inspect exact fixes to check saved positions.
+              {!props.dotsOnly && 'Use Inspect exact fixes to check saved positions.'}
             </p>
           ) : null}
           {completenessUnverified && !progressUntrusted ? (
@@ -247,14 +247,16 @@ export function CoverageStatusPanel(props: CoverageStatusPanelProps) {
         </div>
       ) : null}
 
-      <button
-        className="sar-button mt-3 px-3 py-1.5 text-[11px] font-bold uppercase tracking-[0.08em]"
-        data-testid={props.dotsOnly ? 'coverage-show-line' : 'coverage-inspect-exact-fixes'}
-        onClick={props.onInspectExactFixes}
-        type="button"
-      >
-        {props.dotsOnly ? 'Show solid line' : props.inspectLabel ?? 'Inspect exact fixes'}
-      </button>
+      {!props.dotsOnly && (
+        <button
+          className="sar-button mt-3 px-3 py-1.5 text-[11px] font-bold uppercase tracking-[0.08em]"
+          data-testid="coverage-inspect-exact-fixes"
+          onClick={props.onInspectExactFixes}
+          type="button"
+        >
+          {props.inspectLabel ?? 'Inspect exact fixes'}
+        </button>
+      )}
       {omissions > 0 && props.state.status !== 'complete' ? (
         <p className="mt-2 text-[11px] text-violet-100">
           Progress is for selected history; omitted history remains saved.

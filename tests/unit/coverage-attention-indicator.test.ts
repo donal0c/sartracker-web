@@ -72,6 +72,15 @@ afterEach(() => {
 })
 
 describe('DON-338 REN-6: whole-history warning outside the side panel', () => {
+  it('explains blank trails outside Tracking only for the loading mission [DON-409]', () => {
+    useTrackingStyleStore.setState({ breadcrumbTrailMode: 'dots' })
+    useExactBreadcrumbDotStore.setState({ state: { status: 'loading', missionId: 'mission-1' } })
+    renderApp()
+    expect(indicatorText()).toContain('LOADING DOTS')
+    act(() => useExactBreadcrumbDotStore.setState({ state: { status: 'loading', missionId: 'other' } }))
+    expect(indicatorText()).toBeUndefined()
+  })
+
   it('flags a failed read outside Tracking and never promises lines under dots [DON-409]', () => {
     useTrackingStyleStore.setState({ breadcrumbTrailMode: 'dots' })
     useExactBreadcrumbDotStore.setState({ state: { status: 'unavailable', missionId: 'mission-1', message: 'Unavailable' } })

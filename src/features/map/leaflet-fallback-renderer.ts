@@ -16,7 +16,8 @@ import { getMarkerImageSvg } from '../markers/sync-marker-overlay'
 import {
   DEFAULT_BREADCRUMB_LINE_GAP_THRESHOLD_MS,
   createExactBreadcrumbDotFeatureCollection,
-  createTrackingFeatureCollection,
+  createBreadcrumbFeatureCollection,
+  createDeviceFeatureCollection,
 } from '../tracking/tracking-geojson'
 import {
   DEFAULT_BREADCRUMB_SIZE,
@@ -126,20 +127,12 @@ function renderTrackingOverlay(
     if (history) layerGroup.removeLayer(history)
     if (blocks.length) new LeafletDotHistory(blocks, breadcrumbSize / 2, trackingStyle.deviceColors).addTo(layerGroup)
   }
-  // In dots mode keep current positions but never build any line geometry,
-  // even when exact fixes are still loading or unavailable.
-  const wholeTrail = createTrackingFeatureCollection(
-    trackingStyle.breadcrumbTrailMode === 'dots'
-      ? { ...input.trackingSnapshot, breadcrumbs: [] }
-      : input.trackingSnapshot,
-    DEFAULT_BREADCRUMB_LINE_GAP_THRESHOLD_MS,
-    trackingStyle.breadcrumbTrailMode === 'line'
-      ? trackingStyle
-      : { ...trackingStyle, breadcrumbTrailMode: 'line' },
-  )
+  // A newer live breadcrumb can move the device marker even while trails
+  // are hidden. Keep the full snapshot for that choice [DON-328].
+  const devices = createDeviceFeatureCollection(input.trackingSnapshot, trackingStyle)
   // The inspection page retains its normal circles. The tile layer above
   // draws every exact fix outside the page, including earlier devices.
-  const exactDots = trackingStyle.breadcrumbTrailMode === 'dots'
+  const trail = trackingStyle.breadcrumbTrailMode === 'dots'
     ? createExactBreadcrumbDotFeatureCollection(
         resolveBreadcrumbDotOverlaySnapshot(
           input.trackingSnapshot,
@@ -148,18 +141,11 @@ function renderTrackingOverlay(
         ).breadcrumbs,
         trackingStyle,
       ).features
-    : []
-  // Draw the selected trail underneath current positions.
-  const isTrailFeature = (feature: Feature<Geometry>): boolean => {
-    const featureKind = feature.properties?.featureKind
-    return featureKind === 'breadcrumbLine' || featureKind === 'breadcrumbLoneFix'
-  }
-  const trackingFeatures: readonly Feature<Geometry>[] = [
-    ...wholeTrail.features.filter(isTrailFeature),
-    ...exactDots,
-    ...wholeTrail.features.filter((feature) => !isTrailFeature(feature)),
-  ]
-
+    : createBreadcrumbFeatureCollection(
+        input.trackingSnapshot, DEFAULT_BREADCRUMB_LINE_GAP_THRESHOLD_MS, trackingStyle,
+      ).features
+  // Draw only the selected trail, underneath current positions.
+  const trackingFeatures: readonly Feature<Geometry>[] = [...trail, ...devices.features]
   for (const feature of trackingFeatures) {
     const properties = feature.properties ?? {}
     const deviceId = readStringProperty(properties, 'deviceId')

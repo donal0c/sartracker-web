@@ -111,18 +111,22 @@ export function describeTrailLineNotDrawn(visibility: TrailLineVisibility): stri
     case 'switched-off':
       return 'Trails are switched off, so this line is not drawn on the map.'
     case 'all-hidden':
-      return 'Every trail line is hidden in People, so this line is not drawn on the map.'
+      return 'Every live trail is hidden, so this line is not drawn on the map.'
     default:
       return null
   }
 }
 
-/** Explains that hidden trails are counted in the page but not drawn [LIV-2]. */
-export function describeHiddenTrails(hiddenTrailCount: number): string | null {
+/** Mention inspection counts only when the exact data is available. */
+export function describeHiddenTrails(hiddenTrailCount: number, ready: boolean): string | null {
   if (!Number.isSafeInteger(hiddenTrailCount) || hiddenTrailCount <= 0) {
     return null
   }
+  const hidden = hiddenTrailCount === 1
+    ? '1 device has its trail hidden.'
+    : `${hiddenTrailCount} devices have their trails hidden.`
+  if (!ready) return hidden
   return hiddenTrailCount === 1
-    ? '1 device has its trail hidden in People. Its fixes are counted here but its dots are hidden.'
-    : `${hiddenTrailCount} devices have their trails hidden in People. Their fixes are counted here but their dots are hidden.`
+    ? `${hidden} Its fixes are counted here but its dots are hidden.`
+    : `${hidden} Their fixes are counted here but their dots are hidden.`
 }
