@@ -41,7 +41,9 @@ export function createCacheBreadcrumbMetadata(
     const liveBound = liveTruncated ? readBound(liveBudget) : 0
     const geometryErrorBoundMetres = !truncated ? 0
       : liveBound === null || device.geometryErrorBoundMetres === null ? null
-        : Math.max(liveBound, device.geometryErrorBoundMetres)
+        // A second reduction can move an already approximate segment.
+        : liveTruncated && device.inputCount > device.retained.length ? null
+          : Math.max(liveBound, device.geometryErrorBoundMetres)
     const span = timestampSpan(device.retained)
     return {
       deviceId: device.deviceId,

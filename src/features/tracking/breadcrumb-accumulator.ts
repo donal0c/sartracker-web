@@ -11,6 +11,7 @@ import {
   type BreadcrumbIdentityIndex,
 } from './breadcrumb-identity-index'
 import { compareStringsByCodeUnit } from '../../lib/deterministic-string-order'
+import { selectTrailShape } from '../../../shared/trail-shape.mjs'
 
 // Keep each live device trail bounded independently while preserving the shape
 // of the full requested window. A high-frequency tracker must not evict another
@@ -31,8 +32,6 @@ const BASE_SPATIAL_BUCKET_WIDTH_DEGREES =
   Math.SQRT2 /
   METRES_PER_DEGREE_AT_EQUATOR
 const MAX_SELECTOR_ITERATIONS = 2_048
-// A spatial cell this wide holds every valid coordinate in one cell.
-const WHOLE_GLOBE_BUCKET_WIDTH_DEGREES = 360
 const parsedTimestampByPosition = new WeakMap<NormalizedTrackingPosition, number>()
 
 export { createTrailSegments as createBreadcrumbSegments } from './trail-segmentation'
@@ -218,8 +217,7 @@ export function createBreadcrumbAccumulator(
         const retained = retention.positions
         deviceState.retained = retained
         deviceState.retainedGeometryErrorBoundMetres = combineGeometryErrorBounds(
-          deviceState.baselineGeometryErrorBoundMetres,
-          retention.geometryErrorBoundMetres,
+          deviceState, retention,
         )
       }
       return createDeviceBudget(deviceState)
@@ -272,8 +270,7 @@ export function createBreadcrumbAccumulator(
         continue
       }
       deviceState.baselineGeometryErrorBoundMetres = combineGeometryErrorBounds(
-        deviceState.baselineGeometryErrorBoundMetres,
-        retention.geometryErrorBoundMetres,
+        deviceState, retention,
       )
       deviceState.baselineTargetGeometryErrorSatisfied =
         deviceState.baselineTargetGeometryErrorSatisfied &&
@@ -371,6 +368,17 @@ function mergePosition(
   }
 
   const existingEntry = deviceState.byKey.get(key)
+  // A correction or late insertion can redirect a segment whose original
+  // fixes are no longer in memory. Until the full history is available
+  // again, its former error bound is not evidence about the new segment.
+  if (deviceState.totalObserved > deviceState.chronological.length) {
+    const changedGeometry = existingEntry === undefined
+      ? entry.timestampMs <= deviceState.chronological.at(-1)!.timestampMs
+      : existingEntry.timestampMs !== entry.timestampMs ||
+        existingEntry.position.lat !== entry.position.lat ||
+        existingEntry.position.lon !== entry.position.lon
+    if (changedGeometry) deviceState.baselineGeometryErrorBoundMetres = null
+  }
   if (existingEntry !== undefined) {
     if (positionsEqual(existingEntry.position, entry.position)) {
       return false
@@ -576,6 +584,7 @@ function mergeDirtyDeviceTrails(
   if (dirtyDeviceIds.size === 0) {
     return previousPositions
   }
+  if (dirtyDeviceIds.size === deviceStates.length) return mergeRetainedDeviceTrails(deviceStates)
 
   const dirtyPositions = mergeRetainedDeviceTrails(
     deviceStates.filter((deviceState) => dirtyDeviceIds.has(deviceState.deviceId)),
@@ -596,7 +605,8 @@ function mergeDirtyDeviceTrails(
     const unchanged = previousPositions[previousIndex]
     const dirty = dirtyPositions[dirtyIndex]
     if (unchanged === undefined) {
-      merged.push(dirty!)
+      if (dirty === undefined) break
+      merged.push(dirty)
       dirtyIndex += 1
       continue
     }
@@ -638,45 +648,37 @@ function compareTimestampedPositions(
   )
 }
 
+/**
+ * Merge sorted devices in balanced pairs. On simultaneous updates this
+ * visits each fix logarithmically in team size. Equal times take the left
+ * device first because callers already order devices by code unit.
+ */
 function mergeRetainedDeviceTrails(
   deviceStates: readonly DeviceTrailState[],
 ): readonly NormalizedTrackingPosition[] {
-  const cursors = deviceStates
-    .filter((deviceState) => deviceState.retained.length > 0)
-    .map((deviceState) => ({ deviceState, index: 0 }))
-  const positions: NormalizedTrackingPosition[] = []
-
-  while (cursors.length > 0) {
-    let earliestCursorIndex = 0
-    for (let index = 1; index < cursors.length; index += 1) {
-      const candidate = cursors[index]!
-      const current = cursors[earliestCursorIndex]!
-      const candidateEntry = candidate.deviceState.retained[candidate.index]!
-      const currentEntry = current.deviceState.retained[current.index]!
-      if (
-        candidateEntry.timestampMs < currentEntry.timestampMs ||
-        (
-          candidateEntry.timestampMs === currentEntry.timestampMs &&
-          compareStringsByCodeUnit(
-            candidate.deviceState.deviceId,
-            current.deviceState.deviceId,
-          ) < 0
-        )
-      ) {
-        earliestCursorIndex = index
+  let runs = deviceStates.map(state => state.retained)
+  while (runs.length > 1) {
+    const next: (readonly TimestampedPosition[])[] = []
+    for (let i = 0; i < runs.length; i += 2) {
+      const left = runs[i]!
+      const right = runs[i + 1]
+      if (!right) {
+        next.push(left)
+        continue
       }
+      const merged = new Array<TimestampedPosition>(left.length + right.length)
+      let a = 0
+      let b = 0
+      for (let j = 0; j < merged.length; j++) {
+        merged[j] = b === right.length ||
+          (a < left.length && left[a]!.timestampMs <= right[b]!.timestampMs)
+          ? left[a++]! : right[b++]!
+      }
+      next.push(merged)
     }
-
-    const cursor = cursors[earliestCursorIndex]!
-    const entry = cursor.deviceState.retained[cursor.index]!
-    positions.push(entry.position)
-    cursor.index += 1
-    if (cursor.index >= cursor.deviceState.retained.length) {
-      cursors.splice(earliestCursorIndex, 1)
-    }
+    runs = next
   }
-
-  return positions
+  return runs[0]?.map(entry => entry.position) ?? []
 }
 
 function retainDeviceTrailAcrossWindow(
@@ -722,18 +724,20 @@ function retainDeviceTrailAcrossWindow(
     chronological.at(-1)!.timestampMs - chronological[0]!.timestampMs + 1,
   )
   let bucketWidthMs = selector?.timeBucketWidthMs ?? 1
-  let spatialBucketWidthDegrees =
-    selector?.spatialBucketWidthDegrees ?? BASE_SPATIAL_BUCKET_WIDTH_DEGREES
-
-  // Work from complete ordered truth. Time is coarsened first while retaining
-  // the 25m target cell. If route complexity still exceeds the render budget,
-  // spatial resolution is relaxed deterministically and the achieved cell
-  // diagonal is reported in metadata instead of silently claiming 25m.
-  for (let iteration = 0; iteration < MAX_SELECTOR_ITERATIONS; iteration += 1) {
+  const spatialBucketWidthDegrees = BASE_SPATIAL_BUCKET_WIDTH_DEGREES
+  // Preserve the cheap 25 m selector where it fits. Never double spatial
+  // cell size to force noisy tracks into the budget [SAR-FIELD-007].
+  // Time buckets can only add boundaries. If the spatial runs alone
+  // overflow, skip every time-bucket trial on the live polling path.
+  const spatialFits = selectSpatiotemporalRunBoundaries(
+    chronological, Infinity, spatialBucketWidthDegrees, maxPositions,
+  ).length <= maxPositions
+  for (let iteration = 0; spatialFits && iteration < MAX_SELECTOR_ITERATIONS; iteration += 1) {
     const retained = selectSpatiotemporalRunBoundaries(
       chronological,
       bucketWidthMs,
       spatialBucketWidthDegrees,
+      maxPositions,
     )
     if (retained.length <= maxPositions) {
       return {
@@ -747,31 +751,20 @@ function retainDeviceTrailAcrossWindow(
       }
     }
 
-    if (
-      bucketWidthMs >= fullWindowMs &&
-      spatialBucketWidthDegrees >= WHOLE_GLOBE_BUCKET_WIDTH_DEGREES
-    ) {
-      break
-    }
-    if (bucketWidthMs < fullWindowMs) {
-      bucketWidthMs *= 2
-    } else {
-      spatialBucketWidthDegrees *= 2
-    }
+    if (bucketWidthMs >= fullWindowMs) break
+    bucketWidthMs *= 2
   }
 
-  // No grid fits the budget: the points that keep the line truthful (first,
-  // last, both sides of every real silence, continuity anchors) number more
-  // than the cap. Keep every one of them and exceed the cap rather than drop
-  // any; sampling them would invent breaks or merge real silences [DON-338].
-  // The null bound marks the trail as simplified without a geometry promise.
+  const shape = selectTrailShape(
+    chronological.map(({ position, timestampMs }) => ({
+      lat: position.lat, lon: position.lon, ms: timestampMs,
+    })),
+    maxPositions,
+    BREADCRUMB_LINE_GAP_THRESHOLD_MS,
+  )
   return {
-    positions: selectSpatiotemporalRunBoundaries(
-      chronological,
-      Number.POSITIVE_INFINITY,
-      Number.POSITIVE_INFINITY,
-    ),
-    geometryErrorBoundMetres: null,
+    positions: shape.indices.map(i => chronological[i]!),
+    geometryErrorBoundMetres: shape.geometryErrorBoundMetres,
     timeBucketWidthMs: null,
     spatialBucketWidthDegrees: null,
   }
@@ -834,6 +827,7 @@ function selectSpatiotemporalRunBoundaries(
   chronological: readonly TimestampedPosition[],
   bucketWidthMs: number,
   spatialBucketWidthDegrees: number,
+  maxPositions: number,
 ): readonly TimestampedPosition[] {
   const retained: TimestampedPosition[] = []
   let runTimeBucket: number | null = null
@@ -880,20 +874,28 @@ function selectSpatiotemporalRunBoundaries(
       retain(runLast)
     }
     runLast = entry
+    if (retained.length > maxPositions) return retained
   }
   if (runLast !== null) retain(runLast)
   return retained
 }
 
-/** Combines a persisted canonical bound with any newer live simplification. */
+/**
+ * Repeating the same 25 m cells retains their outer endpoints. A second
+ * shape reduction, however, can compound the first error. Once the source
+ * is gone, withhold the promise until SQLite refreshes the full projection.
+ */
 function combineGeometryErrorBounds(
-  persistedBound: number | null,
-  liveBound: number | null,
+  state: DeviceTrailState,
+  retention: ReturnType<typeof retainDeviceTrailAcrossWindow>,
 ): number | null {
-  if (persistedBound === null || liveBound === null) {
-    return null
-  }
-  return Math.max(persistedBound, liveBound)
+  const baseline = state.baselineGeometryErrorBoundMetres
+  if (state.totalObserved === state.chronological.length) return retention.geometryErrorBoundMetres
+  if (retention.positions.length === state.chronological.length) return baseline
+  if (baseline === null || retention.geometryErrorBoundMetres === null) return null
+  if (retention.spatialBucketWidthDegrees !== BASE_SPATIAL_BUCKET_WIDTH_DEGREES ||
+    state.selectorSpatialBucketWidthDegrees !== BASE_SPATIAL_BUCKET_WIDTH_DEGREES) return null
+  return Math.max(baseline, retention.geometryErrorBoundMetres)
 }
 
 function createPositionKey(position: NormalizedTrackingPosition): string {

@@ -23,6 +23,8 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 
 import { chromium } from 'playwright'
+import Database from 'better-sqlite3'
+import { longTrail } from '../lib/long-trail.mjs'
 
 import { FIELD_SHAPE_MISSION_NAME, generateMissionStoreFixture } from '../../../build/seed-mission-store-runtime.js'
 import { delay, launchApp } from '../lib/app.mjs'
@@ -125,6 +127,12 @@ export default [
   },
   wholeTrailCheck('don-338-whole-trail', 'field-trail-25k'),
   wholeTrailCheck('don-338-many-devices', 'field-34-devices'),
+  {
+    check: 'Tracking matches provider exactly',
+    id: 'long-trail-bends',
+    timeoutMs: 10 * 60_000,
+    run: runLongTrailBends,
+  },
   {
     check: 'Mission lifecycle and crash recovery',
     id: 'crash-archive',
@@ -362,6 +370,48 @@ export async function runWholeTrailWorkflow(ctx, preset) {
   await verifyWholeTrailDrawn(app.page, stored, { step: 'Whole-history line under dots', names, layers: 'coverage' })
   await app.stop()
   return `${preset} (${stored.length.toLocaleString('en-GB')} fixes, synthetic): ${steps.join('; ')} [DON-338, SAR-FIELD-002].`
+}
+
+/** Exercise the real reload and the live line alone on a disposable copy. */
+async function runLongTrailBends(ctx) {
+  const profile = path.join(ctx.runDir, 'profile-long-trail')
+  await mkdir(profile, { recursive: true })
+  const fixture = await generateMissionStoreFixture({
+    preset: 'field-trail-25k', outputPath: path.join(ctx.runDir, 'fixture', 'switchbacks.sqlite'),
+  })
+  const file = path.join(profile, STORE_FILE)
+  await copyFile(fixture.outputPath, file)
+  const route = longTrail()
+  const db = new Database(file)
+  try {
+    const rows = db.prepare("SELECT rowid AS key FROM positions WHERE timestamp_source = 'fix' ORDER BY timestamp").all()
+    if (rows.length !== route.length) throw new NotTested('Unexpected switchback fixture size.')
+    const move = db.prepare('UPDATE positions SET lat = ?, lon = ? WHERE rowid = ?')
+    db.transaction(() => {
+      rows.forEach(({ key }, i) => move.run(route[i].lat, route[i].lon, key))
+    })()
+  } finally {
+    db.close()
+  }
+  const { stored, names } = storedTrail(profile)
+  const walk = stored.sort((a, b) => a.time - b.time).filter((_, i) => route[i].walking)
+  const app = await launchApp(ctx, { profile, label: 'long-trail-bends' })
+  try {
+    await resumeIfPrompted(app.page)
+    const drawn = await waitForMapDrawn(app.page, { timeoutMs: MAP_DRAW_TIMEOUT_MS })
+    if (!drawn.ready) throw new NotTested(describeMapNotDrawn(drawn.state, MAP_DRAW_TIMEOUT_MS))
+    await openWorkspacePanel(app.page, 'tracking')
+    const notice = app.page.getByTestId('breadcrumb-display-summary')
+    const shown = await notice.waitFor({ timeout: 60_000 }).then(() => true, () => false)
+    expectProduct(shown && !(await notice.innerText()).includes('bounded to 25 metres'),
+      'Long trail scatter exceeds 25 m. Tracking must disclose degraded accuracy.')
+    await shotAfter(app, 'walking-bends', verifyWholeTrailDrawn(app.page, walk, {
+      step: 'Walking switchbacks', names, layers: 'trail',
+    }))
+    return 'Live line alone covers the walking bends after reload, and Tracking discloses simplification [SAR-FIELD-007].'
+  } finally {
+    await app.stop()
+  }
 }
 
 /** Stored fixes and device names of the seeded field-shape mission. */

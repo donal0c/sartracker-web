@@ -466,12 +466,12 @@ describe('breadcrumb restart-query worker boundary [DON-260]', () => {
     expect(result.positions.map(
       (position: { readonly id: string; readonly source_position_id: string | null }) =>
         position.source_position_id ?? position.id,
-    )).toEqual(['legacy-a', 'p4', 'p5', 'p11'])
+    )).toEqual(['legacy-a', 'p1', 'p4', 'p8', 'p11'])
     expect(result.deviceSelections).toEqual([{
       device_id: 'device-1',
-      geometryErrorBoundMetres: 1_638_399.9999999998,
-      timeBucketWidthMs: 16_384,
-      spatialBucketWidthDegrees: 10.407148313834345,
+      geometryErrorBoundMetres: 157_968,
+      timeBucketWidthMs: null,
+      spatialBucketWidthDegrees: null,
       targetGeometryErrorSatisfied: false,
     }])
     expect(result.droppedPositionCount).toBe(2)

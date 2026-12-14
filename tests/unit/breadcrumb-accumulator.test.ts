@@ -141,6 +141,45 @@ describe('breadcrumb accumulator', () => {
     assertReleaseResponsiveness(() => expect(durationMs).toBeLessThan(200))
   }, 15_000)
 
+  it('keeps only real fixes when a device time is corrected before a teammate [SAR-FIELD-007]', () => {
+    const last = createNormalizedPosition('last', '2026-04-04T10:01:00Z')
+    const other = { ...createNormalizedPosition('other', last.timestamp), device_id: 'a' }
+    const accumulator = createBreadcrumbAccumulator([other, last])
+    const corrected = { ...last, timestamp: '2026-04-04T09:59:00Z' }
+    expect(accumulator.append([corrected]).positions).toEqual([corrected, other])
+  })
+
+  it('withdraws a simplified bound when a late fix splits an earlier segment [SAR-FIELD-007]', () => {
+    const first = createNormalizedPosition('1', '2026-04-04T10:00:00Z')
+    const last = createNormalizedPosition('4', '2026-04-04T10:04:00Z')
+    const accumulator = createBreadcrumbAccumulator()
+    accumulator.reset([first, last], { 'device-1': 4 }, {
+      'device-1': { geometryErrorBoundMetres: 12, targetGeometryErrorSatisfied: true },
+    })
+    const late = { ...createNormalizedPosition('2', '2026-04-04T10:02:00Z'), lat: 52.01 }
+    expect(accumulator.append([late]).metadata.deviceBudgets[0]?.geometryErrorBoundMetres).toBeNull()
+  })
+
+  it('updates and compacts 34 full live trails together [SAR-FIELD-007]', () => {
+    const devices = Array.from({ length: 34 }, (_, i) => String(i + 1))
+    const fixes = Array.from({ length: 5_001 }, (_, i) => ({
+      ...createNormalizedPosition(String(i), new Date(Date.UTC(2026, 0, 1) + i * 5_000).toISOString()),
+      lat: 52 + Math.sin(i) / 500,
+      lon: -9 + Math.cos(i * 3) / 500,
+    }))
+    const accumulator = createBreadcrumbAccumulator(devices.flatMap(device_id =>
+      fixes.slice(0, -1).map(fix => ({ ...fix, device_id })),
+    ))
+    const started = performance.now()
+    accumulator.append(devices.map(device_id => ({ ...fixes.at(-1)!, device_id })))
+    const result = accumulator.compact()
+    const duration = performance.now() - started
+    expect(result.metadata.totalObserved).toBe(34 * 5_001)
+    expect(result.positions.slice(-34).map(p => p.device_id)).toEqual(devices.sort())
+    expect(result.metadata.deviceBudgets.every(b => b.sourceRetained === 5_000)).toBe(true)
+    assertReleaseResponsiveness(() => expect(duration).toBeLessThan(200))
+  }, 15_000)
+
   it('does not let a noisy device evict another device from the live breadcrumb budget [DON-159]', () => {
     const noisyDeviceBreadcrumbs = Array.from({ length: 25_000 }, (_, index) =>
       normalizeTraccarPosition(
