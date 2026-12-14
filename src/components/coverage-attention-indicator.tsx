@@ -1,5 +1,5 @@
 import { useTrackingStyleStore } from '../features/tracking/tracking-style-store'
-import { useExactBreadcrumbDotStore } from '../features/tracking/exact-breadcrumb-dot-store'
+import { useTrailDotProblem } from '../features/workspace/trail-dot-problem'
 import { useCoverageStore } from '../features/tracking/coverage-store'
 import {
   COVERAGE_CATCH_UP_STALL_MS,
@@ -20,12 +20,7 @@ export function CoverageAttentionIndicator(props: { readonly onOpenTracking: () 
   const missionId = useMissionStore((state) => state.currentMission?.id ?? null)
   const summary = summarizeCoverageStatus(selectCoverageStateForMission(coverageState, missionId))
   const dotsOnly = useTrackingStyleStore((state) => state.breadcrumbTrailMode === 'dots')
-  const dotNotice = useExactBreadcrumbDotStore(({ state, historyPending }) => {
-    if (!dotsOnly || state.status === 'inactive' || state.missionId !== missionId) return null
-    if (state.status === 'unavailable') return 'DOTS UNAVAILABLE.'
-    if (state.status === 'loading') return 'LOADING DOTS. Trail lines are hidden.'
-    return historyPending ? 'LOADING DOTS. Earlier fixes are still being drawn.' : null
-  })
+  const dotNotice = useTrailDotProblem(missionId)
   if (!summary.needsAttention && !dotNotice) return null
 
   return (
@@ -36,7 +31,7 @@ export function CoverageAttentionIndicator(props: { readonly onOpenTracking: () 
       onClick={props.onOpenTracking}
       type="button"
     >
-      {dotNotice && `${dotNotice} `}
+      {dotNotice && `${dotNotice.word.toUpperCase()}. `}
       {summary.needsAttention && describeAttention(summary, dotsOnly)}
       {' '}Open Tracking for details.
     </button>

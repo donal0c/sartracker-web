@@ -582,7 +582,7 @@ describe('ExactBreadcrumbDotStatus trail visibility [DON-338]', () => {
       const off = line === 'switched-off'
       const loading = renderNote(LOADING, trailDrawing)
       expectLine(loading, line, `loading, line ${line}`)
-      expect(dotsClaimNone.test(loading), `loading, line ${line}: ${loading}`).toBe(off)
+      expect(dotsClaimNone.test(loading), `loading, line ${line}: ${loading}`).toBe(off || line === 'all-hidden')
       const unavailable = renderNote(UNAVAILABLE, trailDrawing)
       expectLine(unavailable, line, `unavailable, line ${line}`)
       expect(dotsClaimNone.test(unavailable), `unavailable, line ${line}: ${unavailable}`).toBe(true)

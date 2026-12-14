@@ -36,6 +36,7 @@ vi.mock('../../src/components/layer-filter-panel', () => ({
   LayerFilterPanel: () => React.createElement('div', { 'data-testid': 'layers-panel-stub' }),
 }))
 
+import { useTrackingStore } from '../../src/features/tracking/tracking-store'
 import { useTrackingStyleStore } from '../../src/features/tracking/tracking-style-store'
 import { useExactBreadcrumbDotStore } from '../../src/features/tracking/exact-breadcrumb-dot-store'
 import App from '../../src/App'
@@ -67,11 +68,41 @@ afterEach(() => {
   host.remove()
   vi.unstubAllGlobals()
   useTrackingStyleStore.setState({ breadcrumbTrailMode: 'line' })
-  useExactBreadcrumbDotStore.setState({ state: { status: 'inactive' } })
+  useTrackingStore.setState(useTrackingStore.getInitialState())
+  useExactBreadcrumbDotStore.setState(useExactBreadcrumbDotStore.getInitialState())
   useCoverageStore.setState({ state: { status: 'inactive' }, sourceState: { status: 'inactive' } })
 })
 
 describe('DON-338 REN-6: whole-history warning outside the side panel', () => {
+  it.each(['loading', 'pending', 'unavailable'] as const)('warns in the headline and Tracking during %s even with a healthy feed [DON-409]', (phase) => {
+    useTrackingStore.setState({ status: {
+      mode: 'online', lastSuccessAt: new Date().toISOString(), consecutiveFailures: 0, recovered: false, warning: null,
+    } })
+    applyCoverageState(coverage('complete'))
+    useTrackingStyleStore.setState({ breadcrumbTrailMode: 'dots' })
+    useExactBreadcrumbDotStore.setState({
+      historyPending: phase === 'pending',
+      state: phase === 'pending' ? {
+        status: 'ready', missionId: 'mission-1', positions: [], totalPositionCount: 20_000, pagePositionCount: 0,
+        fromTimestamp: null, toTimestamp: null, hasEarlier: true, hasLater: false, earlierCursor: null, laterCursor: null,
+      } : { status: phase, missionId: 'mission-1', message: 'Unavailable' },
+    })
+    renderApp()
+    const headline = host.querySelector('[data-testid="ws-tracking-headline"]')!
+    expect(headline.getAttribute('data-condition')).toBe('attention')
+    expect(headline.textContent).toContain(phase === 'unavailable' ? 'Dots unavailable' : 'Loading dots')
+    clickTestId('coverage-attention-indicator')
+    expect(host.querySelector('[data-testid="ws-tracking-advice"]')?.textContent).toContain('Show solid line')
+    expect(host.querySelector('[data-testid="ws-tracking-panel"]')?.textContent).not.toContain('Nothing.')
+    act(() => useMissionStore.setState({ phase: 'paused' }))
+    expect(headline.getAttribute('data-condition')).toBe('paused')
+    act(() => {
+      useMissionStore.setState({ phase: 'active' })
+      useTrackingStyleStore.setState({ breadcrumbTrailMode: 'line' })
+    })
+    expect(headline.getAttribute('data-condition')).toBe('ok')
+  })
+
   it('explains blank trails outside Tracking only for the loading mission [DON-409]', () => {
     useTrackingStyleStore.setState({ breadcrumbTrailMode: 'dots' })
     useExactBreadcrumbDotStore.setState({ state: { status: 'loading', missionId: 'mission-1' } })

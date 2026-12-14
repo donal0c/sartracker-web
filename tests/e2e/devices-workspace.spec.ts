@@ -3,7 +3,7 @@ import { expect, test } from '@playwright/test'
 import { openMissionPanel, openMissionReview, openWorkspacePanel } from './helpers/workspace-panels'
 import { expectCoordinateBarNamesNobody, expectMapTargetAt } from './helpers/map-target'
 
-test('Leaflet keeps the newest marker when dots are visible or hidden [DON-328, DON-409]', async ({ page }) => {
+test('Leaflet keeps the newest marker when dots are visible or hidden [DON-328, DON-409]', async ({ page }, testInfo) => {
   await page.goto('/?missionHarness=1&mapRenderer=leaflet')
   await expect(page.getByTestId('leaflet-map-container')).toBeVisible()
   await openMissionPanel(page)
@@ -44,7 +44,7 @@ test('Leaflet keeps the newest marker when dots are visible or hidden [DON-328, 
     return { markers, lines, dots: dots.sort() }
   })
   await expect.poll(locations).toEqual({ markers: [51.998], dots: [51.997, 51.998], lines: 0 })
-  await page.screenshot({ path: 'tmp/don409-fallback.png' })
+  await page.screenshot({ path: testInfo.outputPath('don409-fallback.png') })
   await page.getByTestId('ws-all-trails').uncheck()
   await expect.poll(locations).toEqual({ markers: [51.998], dots: [], lines: 0 })
 })
@@ -444,7 +444,7 @@ test.describe('M19 devices workspace', () => {
     await expect(zoomButton).toBeInViewport()
   })
 
-  test('updates rendered breadcrumb colour, size, and global trail mode', async ({ page }) => {
+  test('updates rendered breadcrumb colour, size, and global trail mode', async ({ page }, testInfo) => {
     await page.getByTestId('open-devices-workspace').click()
     await expect(page.getByTestId('devices-workspace')).toBeVisible()
 
@@ -475,7 +475,7 @@ test.describe('M19 devices workspace', () => {
     await page.keyboard.press('Escape')
     await page.evaluate(() => { window.__SARTRACKER_MAP__!.jumpTo({ center: [-9.7451, 51.9982], zoom: 16 }) })
     await expect.poll(() => renderedTrailKinds(page)).toEqual({ dots: true, lines: false })
-    await page.screenshot({ path: 'tmp/don409-dots.png' })
+    await page.screenshot({ path: testInfo.outputPath('don409-dots.png') })
     await page.getByTestId('open-devices-workspace').click()
 
     await page.getByTestId('breadcrumb-mode-line').click()
@@ -491,7 +491,7 @@ test.describe('M19 devices workspace', () => {
     })
     await page.keyboard.press('Escape')
     await expect.poll(() => renderedTrailKinds(page)).toEqual({ dots: false, lines: true })
-    await page.screenshot({ path: 'tmp/don409-lines.png' })
+    await page.screenshot({ path: testInfo.outputPath('don409-lines.png') })
   })
 
   test('renders every retained fix as a dot even when positions are tightly grouped [DON-259]', async ({
