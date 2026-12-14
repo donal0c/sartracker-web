@@ -75,7 +75,7 @@ import {
   recordBrowserEvidenceLoss,
   type BrowserEvidenceLossByMission,
 } from './browser-evidence-loss-state'
-import { createTrailSegments } from '../tracking/trail-segmentation'
+import { createTrailBoundaries, createTrailPath } from '../../../shared/trail-path.mjs'
 import { coveragePeriodKey } from '../tracking/coverage-filter-store'
 import { outingWindowsOverlap } from '../outings/outing-schedule'
 import {
@@ -1180,10 +1180,12 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
     },
     pauseMission: async (missionId) => {
       const mission = requireMission(missionId, state.missions)
+      const timestamp = new Date().toISOString()
       const pausedMission = {
         ...mission,
         status: 'paused' as const,
-        pause_time: new Date().toISOString(),
+        pause_time: timestamp,
+        trail_pauses: [...(mission.trail_pauses ?? []), timestamp],
       }
       state = replaceMission(state, pausedMission, missionId, null)
       state = {
@@ -1201,8 +1203,10 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
     },
     resumeMission: async (missionId) => {
       const mission = requireMission(missionId, state.missions)
+      const timestamp = new Date().toISOString()
       const resumedMission = {
         ...mission,
+        trail_pauses: [...(mission.trail_pauses ?? []), timestamp],
         status: 'active' as const,
         pause_time: null,
         paused_seconds: mission.paused_seconds + calculatePausedSeconds(mission.pause_time),
@@ -1214,7 +1218,7 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
           state.missionEvents,
           missionId,
           'mission_resumed',
-          new Date().toISOString(),
+          timestamp,
           { status: 'active' },
         ),
       }
@@ -5165,6 +5169,12 @@ function createBrowserCoverageManifest(
   missionId: string,
 ): CoverageManifest {
   requireMission(missionId, state.missions)
+  // These changes can split a line without changing the saved fix count.
+  const boundaryRevision = state.missionEvents.filter(event => event.mission_id === missionId &&
+    ['mission_paused', 'mission_resumed', 'outing_started', 'outing_ended', 'outing_boundaries_edited',
+      'participant_added', 'participant_removed', 'participant_roster_attested', 'group_membership_changed']
+      .includes(event.event_type)).length +
+    state.participantBackfillCheckpoints.filter(row => row.mission_id === missionId).length
   const outings = state.outings
     .filter((outing) => outing.mission_id === missionId)
     .toSorted((left, right) => left.started_at.localeCompare(right.started_at))
@@ -5189,7 +5199,7 @@ function createBrowserCoverageManifest(
   ]
   const chunks = [...deviceIds].sort().flatMap((deviceId) => periods.map((period) => {
     const positions = readBrowserCoveragePositions(state, missionId, deviceId, period, outings)
-    const revision = positions.length + 1
+    const revision = positions.length + 1 + boundaryRevision
     return {
       key: { device_id: deviceId, ...period },
       contentRev: revision,
@@ -5207,7 +5217,7 @@ function createBrowserCoverageManifest(
   ).length
   return {
     changeSeq: state.positions.filter((position) => position.mission_id === missionId).length +
-      outings.length + pendingBackfills,
+      outings.length + pendingBackfills + boundaryRevision,
     enumerated: true,
     pendingInvalidation: false,
     backfillIncomplete: pendingBackfills > 0,
@@ -5251,6 +5261,12 @@ function createBrowserCoverageTileCatalog(
       ? [{ key: chunk.key, contentRev: chunk.contentRev }]
       : []
   })
+  const boundaries = createTrailBoundaries(
+    findMission(missionId, state.missions)?.trail_pauses ?? [], outings,
+    state.missionParticipants.filter(row => row.mission_id === missionId),
+    state.groupMembershipEvents.filter(row => row.mission_id === missionId),
+    state.participantBackfillCheckpoints.filter(row => row.mission_id === missionId),
+  )
   const features = manifest.chunks.flatMap((chunk) => {
     if (!requested.has(`${chunk.key.device_id}\u0000${coveragePeriodKey(chunk.key)}`)) return []
     const positions = readBrowserCoveragePositions(
@@ -5260,25 +5276,14 @@ function createBrowserCoverageTileCatalog(
       chunk.key,
       outings,
     )
-    const segmentablePositions = positions.map((position) => {
-      const { timestamp_source: timestampSource, ...positionWithoutTimestampSource } = position
-      return {
-        ...positionWithoutTimestampSource,
-        ...(timestampSource === 'fix' ? { timestamp_source: 'fix' as const } : {}),
-        cache_age_seconds: null,
-        device_cache_stale: false,
-      }
-    })
-    return createTrailSegments(segmentablePositions, 30 * 60 * 1000).map((segment, index) => ({
+    return createTrailPath(positions, boundaries(chunk.key.device_id)).map(({ coordinates, gap }, index) => ({
       type: 'Feature' as const,
       id: `cov:${missionId}:${chunk.key.device_id}:${coveragePeriodKey(chunk.key)}:${index}`,
-      geometry: segment.length === 1
-        ? { type: 'Point' as const, coordinates: [segment[0]!.lon, segment[0]!.lat] }
-        : {
-            type: 'LineString' as const,
-            coordinates: segment.map((position) => [position.lon, position.lat]),
-          },
+      geometry: coordinates.length === 1
+        ? { type: 'Point' as const, coordinates: coordinates[0]! }
+        : { type: 'LineString' as const, coordinates },
       properties: {
+        ...(gap ? { trail_gap: 1 } : {}),
         device_id: chunk.key.device_id,
         period_kind: chunk.key.period_kind,
         period_id: chunk.key.period_id,

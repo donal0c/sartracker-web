@@ -11,6 +11,8 @@ export type OutingRuntimeState = {
   readonly outings: readonly Outing[]
   readonly fixSummary: OutingFixSummary | null
   readonly loading: boolean
+  /** Verified outing times for the map. Null until the list itself loads. */
+  readonly trailOutings: readonly Outing[] | null
   readonly saving: boolean
   readonly error: string | null
 }
@@ -26,6 +28,7 @@ const EMPTY_OUTING_RUNTIME: OutingRuntimeState = {
   outings: [],
   fixSummary: null,
   loading: false,
+  trailOutings: null,
   saving: false,
   error: null,
 }

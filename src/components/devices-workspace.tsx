@@ -500,7 +500,7 @@ function renderBreadcrumbModeLabel(mode: BreadcrumbTrailMode): string {
 function describeBreadcrumbMode(mode: BreadcrumbTrailMode): string {
   return mode === 'dots'
     ? 'Dots hide the live and history lines. Dots mark exact recorded fixes across the mission. Earlier and Later in Tracking change the inspection range only.'
-    : 'Solid line hides breadcrumb dots. Isolated fixes appear as small circles.'
+    : 'Solid line hides breadcrumb dots. Isolated fixes appear as small circles. Dashes mark an unknown route. Do not count it as searched ground.'
 }
 
 function DeviceRow(props: {

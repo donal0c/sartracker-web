@@ -7,6 +7,12 @@ import {
 import type { NormalizedTrackingPosition } from '../../src/features/tracking/tracking-types'
 
 describe('trail segmentation', () => {
+  it('never joins an invalid or backwards interval', () => {
+    const positions = ['10:01', '10:00', 'invalid', '10:02'].map(time =>
+      createPosition(time, `2026-08-24T${time}:00.000Z`))
+    expect(createTrailSegments(positions, 30 * 60_000)).toEqual(positions.map(point => [point]))
+  })
+
   it('preserves the current half-hour live-trail behaviour', () => {
     const positions = [
       createPosition('1', '2026-08-24T10:00:00.000Z'),

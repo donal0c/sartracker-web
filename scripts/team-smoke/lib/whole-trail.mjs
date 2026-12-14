@@ -98,7 +98,7 @@ export function readRenderedTrails(options, win = globalThis) {
       if (layerIds.length === 0) return byDevice
       for (const feature of map.queryRenderedFeatures({ layers: layerIds })) {
         const props = feature.properties ?? {}
-        if (props.featureKind === 'device') continue
+        if (props.featureKind === 'device' || props.featureKind === 'breadcrumbGap' || props.trail_gap) continue
         const deviceId = props.deviceId ?? props.device_id
         if (deviceId === undefined || deviceId === null) continue
         const entry = (byDevice[String(deviceId)] ??= { lines: [], points: [] })
@@ -329,7 +329,7 @@ export function mergeDrawn(a, b) {
  * Runs a self-contained function in the page, giving up after `timeoutMs`
  * without leaving a pending rejection behind.
  */
-function boundedEvaluate(page, fn, arg, timeoutMs, step) {
+export function boundedEvaluate(page, fn, arg, timeoutMs, step) {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new NotTested(`${step}: the page did not answer within ${timeoutMs / 1000} s.`)), timeoutMs)
     page.evaluate(fn, arg).then(

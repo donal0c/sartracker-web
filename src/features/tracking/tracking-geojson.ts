@@ -2,7 +2,7 @@ import type { Feature, FeatureCollection, Geometry, LineString, Point } from 'ge
 
 import { BREADCRUMB_LINE_GAP_THRESHOLD_MS } from './breadcrumb-accumulator'
 import { selectNewestKnownFixes } from './newest-known-fix'
-import { createTrailSegments } from './trail-segmentation'
+import { createTrailPath } from '../../../shared/trail-path.mjs'
 import { createDeviceColor } from './tracking-color'
 import {
   DEFAULT_BREADCRUMB_TRAIL_MODE,
@@ -34,7 +34,7 @@ type GeoJsonLineFeature = Feature<
   LineString,
   {
     readonly deviceId: string
-    readonly featureKind: 'breadcrumbLine'
+    readonly featureKind: 'breadcrumbLine' | 'breadcrumbGap'
     readonly color: string
   }
 >
@@ -130,6 +130,8 @@ export function createTrackingFeatureCollectionDataKey(
     getObjectIdentityToken(snapshot.devices),
     getObjectIdentityToken(snapshot.positions),
     getObjectIdentityToken(snapshot.breadcrumbs),
+    snapshot.trailBoundaries?.key,
+    !!snapshot.trailBoundariesPending,
     gapThresholdMs,
     createTrackingStyleFeatureKey(style),
     getObjectIdentityToken(attentionByDevice),
@@ -190,8 +192,11 @@ export function createBreadcrumbFeatureCollection(
   gapThresholdMs: number,
   style: Pick<TrackingStylePreferences, 'deviceColors'> = { deviceColors: {} },
 ): FeatureCollection<LineString | Point, GeoJsonTrailFeature['properties']> {
+  // Missing mission lists can hide a deliberate break even between nearby
+  // fixes. Current markers and exact dots are independent of these lines.
+  if (snapshot.trailBoundariesPending) return { type: 'FeatureCollection', features: [] }
   const cachedFeatures = getCachedBreadcrumbLineFeatures(
-    snapshot.breadcrumbs,
+    snapshot,
     gapThresholdMs,
     style,
   )
@@ -216,18 +221,18 @@ export function createBreadcrumbFeatureCollection(
   const features: GeoJsonTrailFeature[] = []
 
   for (const [deviceId, breadcrumbs] of breadcrumbsByDevice.entries()) {
-    const segments = createTrailSegments(breadcrumbs, gapThresholdMs)
-    for (const [segmentIndex, segment] of segments.entries()) {
-      const first = segment[0]
+    const segments = createTrailPath(breadcrumbs, snapshot.trailBoundaries?.(deviceId), gapThresholdMs)
+    for (const [segmentIndex, { coordinates, gap }] of segments.entries()) {
+      const first = coordinates[0]
       if (first === undefined) {
         continue
       }
-      if (!hasTwoDistinctPlaces(segment)) {
+      if (!coordinates.some(([lon, lat]) => lon !== first[0] || lat !== first[1])) {
         // A zero-length line draws nothing, so the segment is a lone trail point.
         features.push({
           type: 'Feature',
           id: `breadcrumb-lone-fix:${deviceId}:${segmentIndex}`,
-          geometry: { type: 'Point', coordinates: [first.lon, first.lat] },
+          geometry: { type: 'Point', coordinates: first },
           properties: {
             deviceId,
             featureKind: 'breadcrumbLoneFix',
@@ -239,33 +244,26 @@ export function createBreadcrumbFeatureCollection(
 
       features.push({
         type: 'Feature',
-        id: `breadcrumb-line:${deviceId}:${segmentIndex}`,
+        id: `breadcrumb-${gap ? 'gap' : 'line'}:${deviceId}:${segmentIndex}`,
         geometry: {
           type: 'LineString',
-          coordinates: segment.map((position) => [position.lon, position.lat] as const),
+          coordinates,
         },
         properties: {
           deviceId,
-          featureKind: 'breadcrumbLine',
+          featureKind: gap ? 'breadcrumbGap' : 'breadcrumbLine',
           color: getStyledDeviceColor(deviceId, style.deviceColors),
         },
       })
     }
   }
 
-  setCachedBreadcrumbLineFeatures(snapshot.breadcrumbs, gapThresholdMs, style, features)
+  setCachedBreadcrumbLineFeatures(snapshot, gapThresholdMs, style, features)
 
   return {
     type: 'FeatureCollection',
     features,
   }
-}
-
-/** True when a segment covers at least two different coordinates. */
-function hasTwoDistinctPlaces(segment: readonly NormalizedTrackingPosition[]): boolean {
-  const first = segment[0]
-  if (first === undefined) return false
-  return segment.some((position) => position.lat !== first.lat || position.lon !== first.lon)
 }
 
 /**
@@ -353,23 +351,23 @@ function getStyledDeviceColor(
 }
 
 function getCachedBreadcrumbLineFeatures(
-  breadcrumbs: readonly NormalizedTrackingPosition[],
+  snapshot: TrackingSnapshot,
   gapThresholdMs: number,
   style: Pick<TrackingStylePreferences, 'deviceColors'>,
 ): readonly GeoJsonTrailFeature[] | null {
-  return getBreadcrumbFeatureCache(breadcrumbLineFeaturesByInput, breadcrumbs).get(
-    createLineFeatureCacheKey(gapThresholdMs, style),
+  return getBreadcrumbFeatureCache(breadcrumbLineFeaturesByInput, snapshot.breadcrumbs).get(
+    createLineFeatureCacheKey(gapThresholdMs, style, snapshot),
   ) ?? null
 }
 
 function setCachedBreadcrumbLineFeatures(
-  breadcrumbs: readonly NormalizedTrackingPosition[],
+  snapshot: TrackingSnapshot,
   gapThresholdMs: number,
   style: Pick<TrackingStylePreferences, 'deviceColors'>,
   features: readonly GeoJsonTrailFeature[],
 ): void {
-  getBreadcrumbFeatureCache(breadcrumbLineFeaturesByInput, breadcrumbs).set(
-    createLineFeatureCacheKey(gapThresholdMs, style),
+  getBreadcrumbFeatureCache(breadcrumbLineFeaturesByInput, snapshot.breadcrumbs).set(
+    createLineFeatureCacheKey(gapThresholdMs, style, snapshot),
     features,
   )
 }
@@ -411,8 +409,10 @@ function getBreadcrumbFeatureCache<TFeature>(
 function createLineFeatureCacheKey(
   gapThresholdMs: number,
   style: Pick<TrackingStylePreferences, 'deviceColors'>,
+  snapshot: TrackingSnapshot,
 ): string {
-  return `line:${gapThresholdMs}:${createDeviceColorsKey(style.deviceColors)}`
+  const breaks = snapshot.trailBoundaries?.key ?? ''
+  return `line:${breaks}:${gapThresholdMs}:${createDeviceColorsKey(style.deviceColors)}`
 }
 
 function createPointFeatureCacheKey(

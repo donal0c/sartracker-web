@@ -12,6 +12,7 @@ import {
 } from './breadcrumb-identity-index'
 import { compareStringsByCodeUnit } from '../../lib/deterministic-string-order'
 import { selectTrailShape } from '../../../shared/trail-shape.mjs'
+import { LONG_SILENCE_MS, MAX_THINNED_SPACING_MS } from '../../../shared/trail-path.mjs'
 
 // Keep each live device trail bounded independently while preserving the shape
 // of the full requested window. A high-frequency tracker must not evict another
@@ -24,7 +25,7 @@ const MAX_BREADCRUMB_POSITIONS_PER_DEVICE = 5_000
  * (LIV-4 [DON-338]); `tracking-geojson.ts` draws with this same value and
  * `electron/breadcrumb-query.cjs` mirrors it for the persisted projection.
  */
-export const BREADCRUMB_LINE_GAP_THRESHOLD_MS = 30 * 60 * 1000
+export const BREADCRUMB_LINE_GAP_THRESHOLD_MS = LONG_SILENCE_MS
 const TARGET_BREADCRUMB_GEOMETRY_ERROR_METRES = 25
 const METRES_PER_DEGREE_AT_EQUATOR = 111_320
 const BASE_SPATIAL_BUCKET_WIDTH_DEGREES =
@@ -536,6 +537,7 @@ export const COMPARED_POSITION_KEYS = [
   'data_origin',
   'cache_age_seconds',
   'device_cache_stale',
+  'trail_spacing_unverified',
 ] as const satisfies readonly (keyof NormalizedTrackingPosition)[]
 
 // Compile-time exhaustiveness: if a field is added to NormalizedTrackingPosition without being
@@ -821,7 +823,7 @@ function retainDeviceTrailAcrossWindow(
       lat: position.lat, lon: position.lon, ms: timestampMs,
     })),
     maxPositions,
-    BREADCRUMB_LINE_GAP_THRESHOLD_MS,
+    MAX_THINNED_SPACING_MS,
   )
   return {
     positions: shape.indices.map(i => chronological[i]!),
@@ -842,7 +844,7 @@ export type ThinnedDeviceTrail = {
  * Thins one device's trail to about `maxPositions` with the same selector the
  * live line uses, so other boundaries (the restart cache) cannot invent or
  * hide a break [DON-338]. The first and last fix, both sides of every silence
- * over {@link BREADCRUMB_LINE_GAP_THRESHOLD_MS} and the continuity anchors are
+ * over {@link MAX_THINNED_SPACING_MS} and the continuity anchors are
  * always kept, even when they exceed the budget. Input may be in any order;
  * output is chronological.
  */
@@ -875,8 +877,8 @@ function normalizeSelectorWidth(value: number | null | undefined): number | null
  * plus enough points inside a long visit that thinning never invents a line
  * break (LIV-4 [DON-338]).
  *
- * The live line breaks wherever two consecutive drawn points are more than
- * {@link BREADCRUMB_LINE_GAP_THRESHOLD_MS} apart. A long standstill is
+ * The live line checks for gaps wherever consecutive drawn points are more than
+ * {@link MAX_THINNED_SPACING_MS} apart. A long standstill is
  * one cell visit, so keeping only its two ends would draw a break where the
  * tracker never went silent. Inside a visit this keeps the last fix before the
  * spacing would exceed the threshold, and both sides of every real silence.
@@ -920,7 +922,7 @@ function selectSpatiotemporalRunBoundaries(
       runLatitudeBucket = latitudeBucket
       runLongitudeBucket = longitudeBucket
     } else if (
-      entry.timestampMs - runLast.timestampMs > BREADCRUMB_LINE_GAP_THRESHOLD_MS
+      entry.timestampMs - runLast.timestampMs > MAX_THINNED_SPACING_MS
     ) {
       // A real silence inside one cell visit: keep both sides so the line
       // breaks here, exactly once.
@@ -928,7 +930,7 @@ function selectSpatiotemporalRunBoundaries(
       retain(entry)
     } else if (
       entry.timestampMs - (retained.at(-1)?.timestampMs ?? entry.timestampMs) >
-        BREADCRUMB_LINE_GAP_THRESHOLD_MS
+        MAX_THINNED_SPACING_MS
     ) {
       // Not a silence: keep the previous fix so the drawn spacing stays within
       // the break threshold and no break is invented.

@@ -342,6 +342,12 @@ function renderOverlay(
 
 /** Dots mode cannot draw any part of the live line. */
 function assertLinesHidden(map: DrawingRecorderMap, label: string): void {
+  // The paint checker intentionally rejects dashed strokes. Require the
+  // disabled filter here and check actual drawn dashes separately in Chromium.
+  assertCondition(
+    exactJson(map.layers.get('tracking-breadcrumbs-gap')?.filter) === exactJson(['==', ['get', 'deviceId'], '__hidden__']),
+    `${label}: dashed gap layer enabled under dots`,
+  )
   const lines = readDrawnFeaturesAtEveryOperatorZoom(map, {
     layerIds: ['tracking-breadcrumbs-line', 'tracking-breadcrumbs-casing', 'tracking-breadcrumbs-lone-fix'],
   })
@@ -388,7 +394,9 @@ function assertExactDotsOnly(
       exactJson(expected.map((feature) => [feature.id, feature.geometry.coordinates])),
     'dot layer is not exactly the stored page',
   )
-  const representativePoints = readDrawnFeaturesAtEveryOperatorZoom(map)
+  const representativePoints = readDrawnFeaturesAtEveryOperatorZoom(map, {
+    layerIds: map.layerOrder.filter(id => id !== 'tracking-breadcrumbs-gap'),
+  })
     .filter(({ layerId, feature }) =>
       layerId !== 'tracking-breadcrumbs-dots' && feature.properties.featureKind === 'breadcrumb')
   assertCondition(representativePoints.length === 0, 'simplified trail points are drawn as dots')

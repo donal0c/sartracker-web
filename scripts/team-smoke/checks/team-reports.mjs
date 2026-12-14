@@ -33,7 +33,8 @@ import { archiveMission, bodyText, closeWorkspace, connectProvider, finishMissio
 import { describeMapNotDrawn, waitForMapDrawn } from '../lib/map-ready.mjs'
 import { expectProduct, NotTested } from '../lib/results.mjs'
 import { STORE_FILE, withStore } from '../lib/store.mjs'
-import { parseDotSummary, verifyWholeTrailDrawn, WHOLE_TRAIL_UI } from '../lib/whole-trail.mjs'
+import { boundedEvaluate, parseDotSummary, verifyWholeTrailDrawn, WHOLE_TRAIL_UI } from '../lib/whole-trail.mjs'
+import { readTrailGap } from '../lib/trail-gap.mjs'
 import { moreMenuItem, openWorkspacePanel } from '../../workspace-panels.mjs'
 
 /** How long a map may take to load its style and tiles; software rendering is slow. */
@@ -324,6 +325,13 @@ export async function runWholeTrailWorkflow(ctx, preset) {
   const app = await launchApp(ctx, { profile, label: preset })
   const t = (testId) => app.page.getByTestId(testId)
   await resumeIfPrompted(app.page)
+  // Only a configured poller restores the live line from SQLite. The local
+  // provider's devices are outside the seeded participant list.
+  if (preset === 'field-trail-25k') {
+    const mock = await startMockTraccar()
+    ctx.cleanups.push(() => mock.close())
+    await connectProvider(app.page, mock.url)
+  }
   const drawn = await waitForMapDrawn(app.page, { timeoutMs: MAP_DRAW_TIMEOUT_MS })
   if (!drawn.ready) throw new NotTested(`Before the trail could be checked, ${describeMapNotDrawn(drawn.state, MAP_DRAW_TIMEOUT_MS)}.`)
   const steps = []
@@ -342,10 +350,16 @@ export async function runWholeTrailWorkflow(ctx, preset) {
   const control = await shotAfter(app, 'solid-line',
     verifyWholeTrailDrawn(app.page, stored, { step: 'Solid line (default)', mode: 'line', names, nothingDrawnIsNotTested: true }))
   steps.push(`Solid line: all ${control.fixes.toLocaleString('en-GB')} fixes of ${control.devices} device(s) on the drawn trail`)
+  // Only the single-device fixture has an isolated gap with no other trails nearby.
+  if (preset === 'field-trail-25k') {
+    await verifySignalGap(app, stored, true)
+    steps.push('Live and history dashes without a solid crossing [DON-400]')
+  }
 
   // The team's path into dots: "Inspect exact fixes".
   await t(WHOLE_TRAIL_UI.showDots).click()
   const firstPage = await waitForDotPage(app.page, null)
+  if (preset === 'field-trail-25k') await verifySignalGap(app, stored, false)
   const firstCounts = parseDotSummary(firstPage)
   expectProduct(firstCounts !== null && firstCounts.total === stored.length,
     `The Breadcrumb dots status does not give the whole mission's fix count (${stored.length.toLocaleString('en-GB')}): "${firstPage}" [DON-338]`)
@@ -432,6 +446,35 @@ async function runLongTrailBends(ctx) {
   } finally {
     await app.stop()
   }
+}
+
+/** Check a real pair of SQLite fixes, including after switching to dots. */
+async function verifySignalGap(app, stored, lineMode) {
+  const fixes = [...stored].sort((a, b) => a.time - b.time)
+  const i = fixes.findIndex((f, index) => index > 0 && f.time - fixes[index - 1].time >= 20 * 60_000)
+  if (i < 1) throw new NotTested('The signal gap fixture has no missing interval.')
+  const middle = { lon: (fixes[i].lon + fixes[i - 1].lon) / 2, lat: (fixes[i].lat + fixes[i - 1].lat) / 2 }
+  const evaluate = (fn, arg) => boundedEvaluate(app.page, fn, arg, 10_000, 'Signal gap')
+  const prior = await evaluate(({ lon, lat }) => {
+    const map = window.__SARTRACKER_MAP__
+    if (!map) return null
+    const view = { center: map.getCenter().toArray(), zoom: map.getZoom() }
+    map.jumpTo({ center: [lon, lat], zoom: 16 })
+    return view
+  }, middle)
+  if (!prior) throw new NotTested('No map handle for the signal gap check.')
+  const deadline = Date.now() + 30_000
+  let observed
+  do {
+    observed = await evaluate(readTrailGap, middle)
+    if (observed && observed.live === lineMode && observed.history === lineMode && !observed.solid) break
+    await delay(250)
+  } while (Date.now() < deadline)
+  await app.shot(lineMode ? 'signal-gap-lines' : 'signal-gap-dots')
+  await evaluate(view => { window.__SARTRACKER_MAP__.jumpTo(view) }, prior)
+  if (!observed) throw new NotTested('The map did not settle for the signal gap check.')
+  expectProduct(observed.live === lineMode && observed.history === lineMode && !observed.solid,
+    `Signal gap in ${lineMode ? 'line' : 'dots'} mode: ${JSON.stringify(observed)} [DON-400]`)
 }
 
 /** Stored fixes and device names of the seeded field-shape mission. */

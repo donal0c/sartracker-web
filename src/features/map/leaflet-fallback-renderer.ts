@@ -158,6 +158,8 @@ function renderTrackingOverlay(
         color: readStringProperty(properties, 'color') ?? '#38BDF8',
         opacity: 0.92,
         weight: breadcrumbSize,
+        ...(properties.featureKind === 'breadcrumbGap'
+          ? { dashArray: '8 16', lineCap: 'butt' as const, weight: 4 } : {}),
       }).addTo(layerGroup)
       continue
     }

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 
 import Database from 'better-sqlite3'
+import { TRAIL_BOUNDARY_TABLES } from '../support/trail-boundary-tables'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import {
@@ -84,11 +85,12 @@ describe('[DON-338] trails at field scale stay whole', () => {
     }
     const trail = accumulator.compact()
     const lines = createBreadcrumbFeatureCollection(snapshotOf(trail.positions, trail.metadata), LINE_BREAK_MS)
-    const drawn = drawnFromLines(lines.features)
+    const routes = lines.features.filter(f => f.properties.featureKind !== 'breadcrumbGap')
+    const drawn = drawnFromLines(routes)
 
     expect(trailGapFindings(drawn, fixes.map((fix) => fix.stored), { layer: 'live trail' })).toEqual([])
     // The only gap over 30 minutes is the real one after fix 9,000.
-    expect(lines.features).toHaveLength(2)
+    expect(routes).toHaveLength(2)
   })
 
   // LIV-4: before the fix the live-line simplifier thinned a long standstill
@@ -257,6 +259,7 @@ async function drawCoverage(databasePath: string, directory: string) {
           const layer = new VectorTile(new Pbf(bytes)).layers.coverage
           for (let index = 0; index < (layer?.length ?? 0); index += 1) {
             const feature = layer!.feature(index)
+            if (feature.properties.trail_gap) continue
             const deviceId = String(feature.properties.device_id)
             const geometry = feature.toGeoJSON(x, y, zoom).geometry
             const entry = (lines[deviceId] ??= { lines: [], points: [] })
@@ -277,6 +280,7 @@ async function drawCoverage(databasePath: string, directory: string) {
 /** The tables the tile worker reads, holding one device's synthetic trail. */
 function writeMinimalCoverageStore(databasePath: string, fixCount: number): void {
   const db = new Database(databasePath)
+  db.exec(TRAIL_BOUNDARY_TABLES)
   db.exec(`CREATE TABLE positions (id TEXT PRIMARY KEY, mission_id TEXT, device_id TEXT, source_position_id TEXT,
       timestamp TEXT, lat REAL, lon REAL, data_origin TEXT, timestamp_source TEXT);
     CREATE INDEX idx_positions_mission_device_timestamp ON positions(mission_id, device_id, timestamp);

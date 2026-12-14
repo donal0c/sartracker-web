@@ -22,9 +22,8 @@ const {
 const { normalizeCoverageTileAddress } = require('./coverage-tile-address.cjs')
 const { replaceCoverageTileCacheEntry } = require('./coverage-tile-cache-ledger.cjs')
 
-// Must equal coverage-trail-segmentation.cjs createTrailSegments(rows, 30 min):
-// a new segment starts only where Date.parse(next) - Date.parse(previous) > 30 min.
-const GAP_THRESHOLD_MS = 30 * 60 * 1000
+const { createTrailPath } = require('../shared/trail-path.mjs')
+const { readTrailBoundaries } = require('./trail-boundaries.cjs')
 const MAX_CACHE_BYTES = 512 * 1024 * 1024
 const TILE_INDEX_OPTIONS = Object.freeze({
   maxZoom: 16,
@@ -167,10 +166,17 @@ async function syncCatalog(message) {
 
   if (workerData.faultInjection?.exhaustHeapOnSync === true) exhaustHeap()
   const changed = new Set(difference.changedChunkKeys)
+  let boundaries
+  // Read only if a chunk actually needs rebuilding. The first call runs
+  // inside the chunk transaction, as do all unassigned outing lookups.
+  const readCuts = key => {
+    boundaries ??= readTrailBoundaries(database, message.missionId)
+    return boundaries(key.device_id, key.period_kind)
+  }
   for (const descriptor of message.chunks) {
     const chunkKey = createChunkKey(descriptor.key)
     if (!changed.has(chunkKey) && nextChunksByKey.has(chunkKey)) continue
-    const chunk = readChunkSnapshot(message.missionId, descriptor)
+    const chunk = readChunkSnapshot(message.missionId, descriptor, readCuts)
     nextChunksByKey.set(chunkKey, chunk)
     if (workerData.faultInjection?.chunkBuildDelayMs > 0) {
       await delay(workerData.faultInjection.chunkBuildDelayMs)
@@ -327,7 +333,7 @@ function requireStagedCatalog(stageId) {
 }
 
 /** Reads and segments one logical chunk in a single SQLite snapshot. */
-function readChunkSnapshot(missionId, descriptor) {
+function readChunkSnapshot(missionId, descriptor, readCuts) {
   const read = database.transaction(() => {
     const ledger = database.prepare(`SELECT content_rev FROM coverage_chunks
       WHERE mission_id = ? AND device_id = ? AND period_kind = ? AND period_id = ?`)
@@ -347,13 +353,14 @@ function readChunkSnapshot(missionId, descriptor) {
       descriptor.key,
       descriptor.contentRev,
       query.statement.iterate(...query.params),
+      readCuts(descriptor.key),
     )
   })
   return read()
 }
 
 /**
- * Streams one chunk's ordered rows into the same lossless 30-minute
+ * Streams one chunk's ordered rows into the same lossless gap
  * segmentation used by live trails, then keeps only its compact tile index.
  * Rows are never held as an array: only each segment's [lon, lat] pairs live
  * until the index is built, and those are released when this returns.
@@ -361,30 +368,25 @@ function readChunkSnapshot(missionId, descriptor) {
  * @param {number} contentRev
  * @param {Iterable<{id: string, source_position_id: string|null, timestamp: string, lat: number, lon: number}>} rows
  */
-function materializeChunk(key, contentRev, rows) {
+function materializeChunk(key, contentRev, rows, boundaries) {
   const chunkKey = createChunkKey(key)
   const digest = createHash('sha256')
-  const segments = []
-  let segment = null
-  let previousTime = 0
   let fixCount = 0
   let minTs = null
   let maxTs = null
-  for (const row of rows) {
-    if (fixCount > 0) digest.update('\n')
-    digest.update(createAcceptedPositionIdentity(row))
-    const time = Date.parse(row.timestamp)
-    if (segment === null || time - previousTime > GAP_THRESHOLD_MS) {
-      segment = []
-      segments.push(segment)
+  /** Count each stored fix exactly once, never a synthetic connecting edge. */
+  function* countedRows() {
+    for (const row of rows) {
+      if (fixCount > 0) digest.update('\n')
+      digest.update(createAcceptedPositionIdentity(row))
+      if (fixCount === 0) minTs = row.timestamp ?? null
+      maxTs = row.timestamp ?? null
+      fixCount += 1
+      yield row
     }
-    segment.push([row.lon, row.lat])
-    previousTime = time
-    if (fixCount === 0) minTs = row.timestamp ?? null
-    maxTs = row.timestamp ?? null
-    fixCount += 1
   }
-  const features = segments.map((coordinates, index) => ({
+  const segments = createTrailPath(countedRows(), boundaries)
+  const features = segments.map(({ coordinates, gap }, index) => ({
     type: 'Feature',
     id: `${chunkKey}:${contentRev}:${index}`,
     geometry: coordinates.length === 1
@@ -396,6 +398,7 @@ function materializeChunk(key, contentRev, rows) {
       period_kind: key.period_kind,
       period_id: key.period_id,
       content_rev: contentRev,
+      ...(gap ? { trail_gap: true } : {}),
     },
   }))
   return {
@@ -408,7 +411,7 @@ function materializeChunk(key, contentRev, rows) {
     featureCount: features.length,
     tileIndex: features.length === 0 ? null : createChunkTileIndex(features),
     lineMarkers: features
-      .filter((feature) => feature.geometry.type === 'LineString')
+      .filter((feature) => feature.geometry.type === 'LineString' && !feature.properties.trail_gap)
       .map(createLineMarker),
   }
 }

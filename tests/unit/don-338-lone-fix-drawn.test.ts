@@ -343,6 +343,8 @@ describe('[DON-338] LIV-5 lone fixes stay on the live trail', () => {
         selectedDrawingId: null,
       })
 
+      expect(group.getLayers().filter(layer => layer instanceof L.Polyline && layer.options.dashArray))
+        .toHaveLength(mode === 'line' ? 2 : 0)
       if (mode === 'dots') {
         expect(group.getLayers().filter((layer) => layer instanceof L.CircleMarker)).toHaveLength(route.length)
         expect(group.getLayers().some((layer) => layer instanceof L.Polyline)).toBe(false)

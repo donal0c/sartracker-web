@@ -12,7 +12,7 @@ import { useMissionStore } from '../mission/mission-store'
 import { syncTrackingOverlay } from '../tracking/sync-tracking-overlay'
 import { useExactBreadcrumbDotStore } from '../tracking/exact-breadcrumb-dot-store'
 import { useTrackingStylePreferences } from '../tracking/tracking-style-store'
-import { useTrackingStore } from '../tracking/tracking-store'
+import { useTrailSnapshot } from './use-trail-snapshot'
 import { useTrackingMapUpdateStore } from '../tracking/tracking-map-update-store'
 import { useCoverageStore } from '../tracking/coverage-store'
 import {
@@ -36,7 +36,7 @@ type UseMapOverlaysOptions = {
   readonly mapReadyVersion: number
 }
 
-const EMPTY_TRACKING_SNAPSHOT: ReturnType<typeof useTrackingStore.getState>['snapshot'] = {
+const EMPTY_TRACKING_SNAPSHOT: ReturnType<typeof useTrailSnapshot> = {
   devices: [],
   positions: [],
   breadcrumbs: [],
@@ -46,7 +46,7 @@ const EMPTY_TRACKING_SNAPSHOT: ReturnType<typeof useTrackingStore.getState>['sna
  * Keeps tracking and marker overlays synchronized with the current map style.
  */
 export function useMapOverlays(options: UseMapOverlaysOptions): void {
-  const trackingSnapshot = useTrackingStore((state) => state.snapshot)
+  const trackingSnapshot = useTrailSnapshot()
   // A rejected tracking update resyncs straight away rather than waiting for
   // the next poll; only the change to failed triggers it, so a map that keeps
   // rejecting is not retried in a loop [DON-357].

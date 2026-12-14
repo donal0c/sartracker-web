@@ -22,7 +22,7 @@ import {
 import { useLayerVisibilityStore } from '../features/layers/layer-visibility-store'
 import { useDrawingStore } from '../features/drawings/drawing-store'
 import { useMarkerStore } from '../features/markers/marker-store'
-import { useTrackingStore } from '../features/tracking/tracking-store'
+import { useTrailSnapshot } from '../features/map/use-trail-snapshot'
 import { useTrackingStylePreferences } from '../features/tracking/tracking-style-store'
 import { useExactBreadcrumbDotStore } from '../features/tracking/exact-breadcrumb-dot-store'
 import {
@@ -65,7 +65,7 @@ export function LeafletFallbackMapView() {
     createLoadingMapHealth(getBasemapById(readStoredBasemap()).label),
   )
 
-  const trackingSnapshot = useTrackingStore((state) => state.snapshot)
+  const trackingSnapshot = useTrailSnapshot()
   const trackingStyle = useTrackingStylePreferences()
   const exactBreadcrumbDotState = useExactBreadcrumbDotStore((state) => state.state)
   const markers = useMarkerStore((state) => state.markers)

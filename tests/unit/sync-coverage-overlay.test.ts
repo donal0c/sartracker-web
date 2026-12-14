@@ -8,7 +8,7 @@ import {
 } from '../../src/features/tracking/sync-coverage-overlay'
 
 describe('Candidate B coverage overlay [DON-276]', () => {
-  it('hides both history layers in dots mode and restores their filters without replacing sources [DON-409]', async () => {
+  it('hides all history layers in dots mode and restores their filters without replacing sources [DON-409]', async () => {
     const map = createMap()
     const catalog = { missionId: 'exclusive', periods: [{ periodKey: 'day', revisionDigest: 'one' }], delivered: [] }
     const select = async (dotsOnly: boolean) => {
@@ -21,10 +21,10 @@ describe('Candidate B coverage overlay [DON-276]', () => {
     await select(false)
     const filters = () => [...map.layers.keys()].map((id) => map.getFilter(id))
     const initial = filters()
-    expect(initial).toHaveLength(2)
+    expect(initial).toHaveLength(3)
     expect(JSON.stringify(initial)).toContain('hidden')
     await select(true)
-    expect(filters()).toEqual([['==', ['literal', 1], 0], ['==', ['literal', 1], 0]])
+    expect(filters()).toEqual(initial.map(() => ['==', ['literal', 1], 0]))
     await select(false)
     expect(filters()).toEqual(initial)
     expect(map.sources.size).toBe(1)
@@ -180,7 +180,7 @@ describe('Candidate B coverage overlay [DON-276]', () => {
     })).commit()
 
     expect(map.removeSource).not.toHaveBeenCalled()
-    expect(map.setFilter).toHaveBeenCalledTimes(2)
+    expect(map.setFilter).toHaveBeenCalledTimes(3)
     expect(map.setFilter.mock.calls.every(([layerId]) => String(layerId).startsWith('coverage-')))
       .toBe(true)
   })
@@ -220,7 +220,7 @@ describe('Candidate B coverage overlay [DON-276]', () => {
     repair.commit()
     repair.finalize()
     expect(map.sources.has(priorSource)).toBe(false)
-    expect(map.layers.size).toBe(2)
+    expect(map.layers.size).toBe(3)
   })
 
   it('keeps the prior revision installed when replacement source creation fails', async () => {
@@ -395,7 +395,7 @@ describe('Candidate B coverage overlay [DON-276]', () => {
 
     expect(isCoverageOverlayAttached(map, priorCatalog)).toBe(true)
     expect(map.sources.size).toBe(1)
-    expect(map.layers.size).toBe(2)
+    expect(map.layers.size).toBe(3)
   })
 
   it('cascades rollback through a successfully staged superseding sync', async () => {
@@ -421,7 +421,7 @@ describe('Candidate B coverage overlay [DON-276]', () => {
     superseding.rollback()
 
     expect(map.sources.size).toBe(1)
-    expect(map.layers.size).toBe(2)
+    expect(map.layers.size).toBe(3)
     expect(isCoverageOverlayAttached(map, catalog)).toBe(true)
   })
 
@@ -453,7 +453,7 @@ describe('Candidate B coverage overlay [DON-276]', () => {
 
     await expect(olderPromise).rejects.toMatchObject({ name: 'AbortError' })
     expect(map.sources.size).toBe(1)
-    expect(map.layers.size).toBe(2)
+    expect(map.layers.size).toBe(3)
     expect(isCoverageOverlayAttached(map, catalog)).toBe(true)
   })
 
@@ -510,7 +510,7 @@ describe('Candidate B coverage overlay [DON-276]', () => {
 
     const predecessorFilters = map.setFilter.mock.calls
       .filter(([layerId]) => String(layerId).startsWith(initialSource))
-    expect(predecessorFilters).toHaveLength(2)
+    expect(predecessorFilters).toHaveLength(3)
     expect(JSON.stringify(predecessorFilters)).toContain('device-x')
     controller.abort()
     await expect(replacement).rejects.toMatchObject({ name: 'AbortError' })

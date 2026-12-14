@@ -1,5 +1,6 @@
 const { isStrictTrackingTimestamp } = require('./tracking-timestamp.cjs')
 const { selectTrailShape } = require('../shared/trail-shape.mjs')
+const { LONG_SILENCE_MS, MAX_THINNED_SPACING_MS } = require('../shared/trail-path.mjs')
 const {
   compareStringsByCodeUnit,
 } = require('./deterministic-string-order.cjs')
@@ -13,7 +14,7 @@ const BASE_SPATIAL_BUCKET_WIDTH_DEGREES =
 const MAX_SELECTOR_ITERATIONS = 2_048
 // The live line's break rule: src/features/tracking/breadcrumb-accumulator.ts
 // BREADCRUMB_LINE_GAP_THRESHOLD_MS. A unit test keeps the two equal.
-const BREADCRUMB_LINE_GAP_THRESHOLD_MS = 30 * 60 * 1000
+const BREADCRUMB_LINE_GAP_THRESHOLD_MS = LONG_SILENCE_MS
 const SQLITE_ROW_ID_PARAMETER_CHUNK = 500
 const ROW_ID_INDEX = 0
 const SOURCE_POSITION_ID_INDEX = 1
@@ -218,7 +219,7 @@ function retainCompactPositionRowsAcrossWindow(
       lat: row[LATITUDE_INDEX], lon: row[LONGITUDE_INDEX], ms: Date.parse(row[TIMESTAMP_INDEX]),
     })),
     maxPositions,
-    BREADCRUMB_LINE_GAP_THRESHOLD_MS,
+    MAX_THINNED_SPACING_MS,
   )
   return {
     rowIds: shape.indices.map(i => unique[i][ROW_ID_INDEX]),
@@ -231,7 +232,7 @@ function retainCompactPositionRowsAcrossWindow(
 /**
  * Visits every fix the thinned projection keeps, in time order: both ends of
  * each spatiotemporal-cell visit, both sides of every real silence longer than
- * BREADCRUMB_LINE_GAP_THRESHOLD_MS, and inside a long visit (a standstill) the
+ * MAX_THINNED_SPACING_MS, and inside a long visit (a standstill) the
  * last fix before the spacing would exceed that threshold. Consecutive kept
  * fixes are therefore further apart than the threshold only where the stored
  * fixes are, so thinning never invents or removes a line break
@@ -271,9 +272,9 @@ function scanCompactRunBoundaries(
       if (runLast !== null && retain(runLast, runLastMs)) return true
       if (retain(position, timestampMs)) return true
       runBucket = bucket
-    } else if (timestampMs - runLastMs > BREADCRUMB_LINE_GAP_THRESHOLD_MS) {
+    } else if (timestampMs - runLastMs > MAX_THINNED_SPACING_MS) {
       if (retain(runLast, runLastMs) || retain(position, timestampMs)) return true
-    } else if (timestampMs - lastRetainedMs > BREADCRUMB_LINE_GAP_THRESHOLD_MS) {
+    } else if (timestampMs - lastRetainedMs > MAX_THINNED_SPACING_MS) {
       if (retain(runLast, runLastMs)) return true
     }
     runLast = position

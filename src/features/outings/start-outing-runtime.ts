@@ -47,6 +47,7 @@ export async function startOutingRuntime(
 ): Promise<OutingRuntimeController> {
   let activeMissionId: string | null = null
   let outings: readonly Outing[] = []
+  let trailOutings: readonly Outing[] | null = null
   let fixSummary: OutingFixSummary | null = null
   let loading = false
   let savingGeneration: number | null = null
@@ -63,6 +64,7 @@ export async function startOutingRuntime(
   const controller: OutingRuntimeController = {
     refreshMission: async (missionId) => {
       const token = ++refreshToken
+      trailOutings = null
       const missionChanged = missionId !== requestedMissionId
       if (missionChanged) {
         requestedMissionId = missionId
@@ -79,6 +81,7 @@ export async function startOutingRuntime(
       const previousRequestId = activeSummaryRequestId
       activeSummaryRequestId = null
       if (previousRequestId !== null) {
+        if (!missionChanged) publishRuntime()
         await dependencies.outingStore.cancelOutingFixSummary(previousRequestId).catch(() => false)
       }
       if (
@@ -106,15 +109,20 @@ export async function startOutingRuntime(
       const requestId = `outing-summary-${++summarySequence}`
       activeSummaryRequestId = requestId
       try {
-        const [nextOutings, nextSummary] = await Promise.all([
-          dependencies.outingStore.listOutings(missionId),
-          dependencies.outingStore.readOutingFixSummary({ missionId }, requestId),
-        ])
+        // Start both reads in parallel. Capture count errors immediately
+        // so a slower list can still publish its verified boundaries.
+        const summary = readSummary(missionId, requestId)
+        const nextOutings = await dependencies.outingStore.listOutings(missionId)
+        if (token !== refreshToken || missionId !== activeMissionId) return
+        trailOutings = nextOutings
+        publishRuntime()
+        const result = await summary
         if (token !== refreshToken || missionId !== activeMissionId) {
           return
         }
+        if ('error' in result) throw result.error
         outings = nextOutings
-        fixSummary = nextSummary
+        fixSummary = result.value
         hydratedGeneration = generation
       } catch (runtimeError) {
         if (token !== refreshToken || missionId !== activeMissionId) {
@@ -164,6 +172,15 @@ export async function startOutingRuntime(
   }
 
   return controller
+
+  /** Counts still gate the editing UI, independently of map readiness. */
+  async function readSummary(missionId: string, requestId: string) {
+    try {
+      return { value: await dependencies.outingStore.readOutingFixSummary({ missionId }, requestId) }
+    } catch (error) {
+      return { error }
+    }
+  }
 
   async function mutate(operation: (missionId: string) => Promise<Outing>): Promise<Outing | null> {
     const missionId = activeMissionId
@@ -221,6 +238,7 @@ export async function startOutingRuntime(
       outings,
       fixSummary,
       loading,
+      trailOutings,
       saving: savingGeneration === missionGeneration,
       error,
     })

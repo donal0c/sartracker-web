@@ -481,7 +481,7 @@ test.describe('M19 devices workspace', () => {
     await page.getByTestId('breadcrumb-mode-line').click()
     await expect(page.getByTestId('breadcrumb-size-label')).toContainText('12px trail width')
     await expect(page.getByTestId('breadcrumb-mode-description')).toContainText(
-      'Solid line hides breadcrumb dots. Isolated fixes appear as small circles.',
+      'Solid line hides breadcrumb dots. Isolated fixes appear as small circles. Dashes mark an unknown route. Do not count it as searched ground.',
     )
 
     await expect.poll(async () => formatTrackingLayerState(page)).toMatchObject({

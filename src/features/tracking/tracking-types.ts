@@ -47,6 +47,8 @@ export type NormalizedTrackingPosition = {
   readonly data_origin: TrackingDataOrigin
   readonly cache_age_seconds: number | null
   readonly device_cache_stale: boolean
+  /** Older cache selectors could space displayed fixes further apart than recorded. */
+  readonly trail_spacing_unverified?: true
 }
 
 export type BreadcrumbDeviceBudget = {
@@ -70,6 +72,10 @@ export type BreadcrumbSnapshotMetadata = {
 }
 
 export type TrackingSnapshot = {
+  /** Map projection only. Never persist as position evidence. */
+  readonly trailBoundaries?: import('../../../shared/trail-path.mjs').TrailBoundaries
+  /** Withhold live lines until both mission lists are available. */
+  readonly trailBoundariesPending?: boolean
   /** Presentation-only retained fixes not yet confirmed by the selected replacement transport. */
   readonly unconfirmedCurrentDeviceIds?: readonly string[]
   readonly devices: readonly NormalizedTrackingDevice[]

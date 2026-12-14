@@ -96,7 +96,23 @@ describe('DON-338 REN-6: whole-history warning outside the side panel', () => {
     expect(host.querySelector('[data-testid="ws-tracking-panel"]')?.textContent).not.toContain('Nothing.')
     act(() => useMissionStore.setState({ phase: 'paused' }))
     expect(headline.getAttribute('data-condition')).toBe('paused')
+    clickTestId('ws-tracking-headline')
+    expect(host.querySelector('[data-testid="ws-tracking-advice"]')?.textContent)
+      .toMatch(/Resume mission.*Show solid line/u)
     act(() => {
+      useMissionStore.setState({ phase: 'active' })
+      useTrackingStore.setState({ status: {
+        mode: 'offline', lastSuccessAt: null, consecutiveFailures: 4, recovered: false, warning: null,
+      } })
+    })
+    expect(headline.getAttribute('data-condition')).toBe('lost')
+    if (!host.querySelector('[data-testid="ws-tracking-panel"]')) clickTestId('ws-tracking-headline')
+    expect(host.querySelector('[data-testid="ws-tracking-advice"]')?.textContent)
+      .toMatch(/Reconnect.*Show solid line/u)
+    act(() => {
+      useTrackingStore.setState({ status: {
+        mode: 'online', lastSuccessAt: new Date().toISOString(), consecutiveFailures: 0, recovered: false, warning: null,
+      } })
       useMissionStore.setState({ phase: 'active' })
       useTrackingStyleStore.setState({ breadcrumbTrailMode: 'line' })
     })

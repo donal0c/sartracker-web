@@ -332,7 +332,7 @@ describe('DevicesWorkspace', () => {
     expect(useTrackingStyleStore.getState().breadcrumbTrailMode).toBe('line')
     expect(getText('[data-testid="breadcrumb-size-label"]')).toContain('trail width')
     expect(getText('[data-testid="breadcrumb-mode-description"]')).toBe(
-      'Solid line hides breadcrumb dots. Isolated fixes appear as small circles.',
+      'Solid line hides breadcrumb dots. Isolated fixes appear as small circles. Dashes mark an unknown route. Do not count it as searched ground.',
     )
   })
 
