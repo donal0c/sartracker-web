@@ -152,7 +152,7 @@ function renderTrackingOverlay(
   // then current positions.
   const isTrailFeature = (feature: Feature<Geometry>): boolean => {
     const featureKind = feature.properties?.featureKind
-    return featureKind === 'breadcrumbLine' || featureKind === 'breadcrumbLoneFix'
+    return featureKind === 'breadcrumbLine' || featureKind === 'breadcrumbLoneFix' || featureKind === 'breadcrumbGap'
   }
   const trackingFeatures: readonly Feature<Geometry>[] = [
     ...wholeTrail.features.filter(isTrailFeature),
@@ -164,6 +164,7 @@ function renderTrackingOverlay(
     const properties = feature.properties ?? {}
     const deviceId = readStringProperty(properties, 'deviceId')
     if (feature.geometry.type === 'LineString') {
+      if (properties.featureKind === 'breadcrumbGap' && trackingStyle.breadcrumbTrailMode !== 'line') continue
       if (!isBreadcrumbTrailDrawnForDevice(deviceId, input.breadcrumbsVisible, hiddenBreadcrumbDeviceIds)) {
         continue
       }
@@ -172,6 +173,8 @@ function renderTrackingOverlay(
         color: readStringProperty(properties, 'color') ?? '#38BDF8',
         opacity: 0.92,
         weight: breadcrumbSize,
+        ...(properties.featureKind === 'breadcrumbGap'
+          ? { dashArray: '8 16', lineCap: 'butt' as const, weight: 4 } : {}),
       }).addTo(layerGroup)
       continue
     }

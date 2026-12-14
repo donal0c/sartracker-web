@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { TRAIL_BOUNDARY_TABLES } from './trail-boundary-tables'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -55,6 +56,7 @@ export async function createFixtureDatabase(
   const directory = await mkdtemp(path.join(tmpdir(), 'sartracker-coverage-worker-'))
   const databasePath = path.join(directory, 'mission-store.sqlite')
   const database = new Database(databasePath)
+  database.exec(TRAIL_BOUNDARY_TABLES)
   database.exec(`
     CREATE TABLE outings (id TEXT PRIMARY KEY, mission_id TEXT, started_at TEXT, ended_at TEXT);
     CREATE TABLE positions (

@@ -31,13 +31,11 @@ import {
 const require = createRequire(import.meta.url)
 const Database = require('better-sqlite3') as new (file: string, options: object) => {
   close: () => void
+  exec: (sql: string) => void
 }
 const geojsonvt = (require('geojson-vt') as { default: (data: object, options: object) => LegacyIndex }).default
 const vtpbf = require('vt-pbf') as {
   fromGeojsonVt: (layers: Record<string, { features: unknown[] }>, options: object) => Uint8Array
-}
-const { createTrailSegments } = require('../../electron/coverage-trail-segmentation.cjs') as {
-  createTrailSegments: (rows: readonly LegacyRow[], gapMs: number) => LegacyRow[][]
 }
 const { createAcceptedPositionIdentity, createCoverageRowsQuery } = require('../../electron/coverage-query.cjs') as {
   createAcceptedPositionIdentity: (row: LegacyRow) => string
@@ -77,7 +75,7 @@ afterEach(async () => {
 })
 
 /** Pre-change chunk materialization, verbatim in behaviour (coverage-tile-worker before DON-338). */
-function legacyMaterialize(key: ChunkKey, contentRev: number) {
+function legacyMaterialize(key: ChunkKey, contentRev: number, breakBefore: readonly string[] = []) {
   const database = new Database(fixture!.databasePath, { readonly: true })
   try {
     const query = createCoverageRowsQuery(database, MISSION_ID, key)
@@ -88,7 +86,20 @@ function legacyMaterialize(key: ChunkKey, contentRev: number) {
       if (index > 0) digest.update('\n')
       digest.update(createAcceptedPositionIdentity(row))
     })
-    const features: LegacyFeature[] = createTrailSegments(rows, GAP_MS).map((segment, index) => ({
+    // Independent reference for the fixture's moving gaps. No fixture here
+    // has a stationary interval of 20 minutes or longer.
+    const parts: { segment: LegacyRow[], gap?: boolean }[] = []
+    let previous: LegacyRow | undefined
+    for (const row of rows) {
+      if (previous === undefined || breakBefore.includes(row.timestamp) ||
+        Date.parse(row.timestamp) - Date.parse(previous.timestamp) >= 20 * MINUTE) {
+        if (previous && !breakBefore.includes(row.timestamp)) parts.push({ segment: [previous, row], gap: true })
+        parts.push({ segment: [] })
+      }
+      parts.at(-1)!.segment.push(row)
+      previous = row
+    }
+    const features: LegacyFeature[] = parts.map(({ segment, gap }, index) => ({
       type: 'Feature',
       id: `${chunkKey}:${contentRev}:${index}`,
       geometry: segment.length === 1
@@ -100,6 +111,7 @@ function legacyMaterialize(key: ChunkKey, contentRev: number) {
         period_kind: key.period_kind,
         period_id: key.period_id,
         content_rev: contentRev,
+        ...(gap ? { trail_gap: true } : {}),
       },
     }))
     return {
@@ -146,7 +158,7 @@ function expectedShortLineDots(features: readonly LegacyFeature[], tile: TileAdd
   const buffer = 64 / 4096
   const dots = []
   for (const feature of features) {
-    if (feature.geometry.type !== 'LineString') continue
+    if (feature.geometry.type !== 'LineString' || feature.properties.trail_gap) continue
     const points = feature.geometry.coordinates.map(project)
     let length = 0
     for (let index = 1; index < points.length; index += 1) {
@@ -215,6 +227,7 @@ async function expectGoldenIdentity(input: {
   readonly fixes: () => readonly FixtureFix[]
   readonly steps: readonly { readonly before?: () => void; readonly chunks: readonly Descriptor[] }[]
   readonly sourceCachePoints?: number
+  readonly breakBefore?: readonly string[]
 }) {
   const failures: string[] = []
   runner = createRealCoverageTileRunner({
@@ -233,7 +246,7 @@ async function expectGoldenIdentity(input: {
     const catalog = await publishCatalog(runner, step.chunks)
     const legacy = new Map(step.chunks.map((descriptor) => [
       createChunkKey(descriptor.key),
-      { descriptor, ...legacyMaterialize(descriptor.key, descriptor.contentRev) },
+      { descriptor, ...legacyMaterialize(descriptor.key, descriptor.contentRev, input.breakBefore) },
     ]))
     expect(catalog.builds.map(({ key, fixCount, fixDigest, minTs, maxTs }) =>
       ({ key, fixCount, fixDigest, minTs, maxTs }))).toEqual(step.chunks.map((descriptor) => {
@@ -295,6 +308,30 @@ async function seed(fixes: readonly FixtureFix[], outings: readonly FixtureOutin
 }
 
 describe('whole-history line is unchanged by the memory rewrite [DON-338 COV-1 golden]', () => {
+  it('does not bridge a filtered outing, deliberate pause or membership gap [DON-400]', async () => {
+    const fixes = await seed([0, 20, 40, 60, 80].map((minute, i) =>
+      fix('a', i, minute * MINUTE, 52.1 + i * 0.01, -9.7)),
+    [{ id: 'hidden', startedAt: iso(5 * MINUTE), endedAt: iso(15 * MINUTE) }])
+    const writer = new Database(fixture!.databasePath, {})
+    try {
+      writer.exec(`
+        INSERT INTO mission_events VALUES
+          ('${MISSION_ID}', 'mission_paused', '${iso(25 * MINUTE)}', 'malformed'),
+          ('${MISSION_ID}', 'mission_resumed', '${iso(35 * MINUTE)}', '{}'),
+          ('${MISSION_ID}', 'mission_paused', '${iso(65 * MINUTE)}', '{"reason":"recovery_hold"}'),
+          ('${MISSION_ID}', 'mission_resumed', '${iso(70 * MINUTE)}', '{"reason":"recovery_resume"}');
+        INSERT INTO mission_participants VALUES
+          ('${MISSION_ID}', 'a', NULL, '${iso(0)}', '${iso(45 * MINUTE)}'),
+          ('${MISSION_ID}', 'a', NULL, '${iso(55 * MINUTE)}', NULL);`)
+    } finally {
+      writer.close()
+    }
+    await expectGoldenIdentity({
+      fixes: () => fixes,
+      breakBefore: [iso(20 * MINUTE), iso(40 * MINUTE), iso(60 * MINUTE)],
+      steps: [{ chunks: [{ key: unassigned('a'), contentRev: 1 }] }],
+    })
+  })
   for (const sourceCachePoints of [undefined, 0]) {
     const label = sourceCachePoints === undefined ? 'default source cache' : 'source cache evicting every entry'
 
@@ -303,8 +340,8 @@ describe('whole-history line is unchanged by the memory rewrite [DON-338 COV-1 g
         fix('lone', 0, 0, 52.1, -9.7),
         fix('pair', 0, 0, 52.1, -9.7),
         fix('pair', 1, MINUTE, 52.11, -9.69),
-        // Exactly 30 min joins; 30 min + 1 ms breaks; a lone fix between two long gaps.
-        fix('gaps', 0, 0, 52.2, -9.6),
+        // Moving gaps on either side of the old half-hour cutoff, including a lone fix.
+        fix('gaps', 0, -19 * MINUTE, 52.2, -9.6),
         fix('gaps', 1, MINUTE, 52.201, -9.601),
         fix('gaps', 2, MINUTE + GAP_MS, 52.202, -9.602),
         fix('gaps', 3, MINUTE + 2 * GAP_MS + 1, 52.203, -9.603),

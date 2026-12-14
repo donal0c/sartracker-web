@@ -3,6 +3,7 @@ import {
   normalizeTraccarPosition,
 } from './traccar-normalization'
 import { thinDeviceTrailToBudget } from './breadcrumb-accumulator'
+import { MAX_THINNED_SPACING_MS } from '../../../shared/trail-path.mjs'
 import {
   createCacheBreadcrumbMetadata,
   createUnknownCacheSimplificationMetadata,
@@ -202,6 +203,11 @@ export function parseTrackingCachePayload(
     'Tracking cache cached_at timestamp',
   )
 
+  const breadcrumbs = normalizeEntries(
+    record.breadcrumbs, normalizeCachedPosition, 'breadcrumbs', options.onDroppedEntries,
+  )
+  const spacingVerified = record.max_thinned_spacing_ms === MAX_THINNED_SPACING_MS &&
+    Array.isArray(record.breadcrumbs) && record.breadcrumbs.length === breadcrumbs.length
   return {
     ...(missionId === undefined ? {} : { mission_id: missionId }),
     cached_at: cachedAt,
@@ -217,12 +223,8 @@ export function parseTrackingCachePayload(
       'positions',
       options.onDroppedEntries,
     ),
-    breadcrumbs: normalizeEntries(
-      record.breadcrumbs,
-      normalizeCachedPosition,
-      'breadcrumbs',
-      options.onDroppedEntries,
-    ),
+    breadcrumbs: spacingVerified ? breadcrumbs :
+      breadcrumbs.map(position => ({ ...position, trail_spacing_unverified: true })),
     ...('breadcrumb_metadata' in record
       ? { breadcrumb_metadata: parseCacheBreadcrumbMetadata(record.breadcrumb_metadata) }
       : {}),
@@ -234,7 +236,7 @@ export function parseTrackingCachePayload(
  */
 export function serializeTrackingCachePayload(payload: TrackingCachePayload): string {
   validateTrackingCacheMissionId(payload.mission_id)
-  return JSON.stringify(payload)
+  return JSON.stringify({ ...payload, max_thinned_spacing_ms: MAX_THINNED_SPACING_MS })
 }
 
 /** Enforces identical mission identity rules at both disk boundaries. */
@@ -357,6 +359,7 @@ function normalizeCachedPosition(
       accuracy: readOptionalFiniteNumber(entry.accuracy, 'Cached tracking accuracy'),
       timestamp,
       ...readTimestampProvenance(entry),
+      ...(entry.trail_spacing_unverified === true ? { trail_spacing_unverified: true as const } : {}),
       source: readOptionalString(entry.source, 'Cached tracking source'),
       data_origin: 'cache',
       cache_age_seconds: readOptionalFiniteNumber(

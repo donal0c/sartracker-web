@@ -67,6 +67,7 @@ type CoverageOverlayRegistry = {
 }
 
 type CoverageOverlayFilters = {
+  readonly hideGaps?: boolean
   readonly omittedDeviceIds: readonly string[]
   readonly omittedPeriodKeys: readonly string[]
 }
@@ -164,6 +165,7 @@ export async function syncCoverageOverlay(
   overlaysByMap.set(map, registry)
   const requestSequence = ++registry.nextRequestSequence
   registry.latestFilters = {
+    hideGaps: filters.hideGaps === true,
     omittedDeviceIds: [...filters.omittedDeviceIds],
     omittedPeriodKeys: [...filters.omittedPeriodKeys],
   }
@@ -471,20 +473,18 @@ function installPeriodOverlay(
   activationId: string | undefined,
   period: { readonly periodKey: string; readonly revisionDigest: string },
   browserHarnessGeoJson: CoverageTileCatalog['browserHarnessGeoJson'],
-  filters: {
-    readonly omittedDeviceIds: readonly string[]
-    readonly omittedPeriodKeys: readonly string[]
-  },
+  filters: CoverageOverlayFilters,
 ): PeriodOverlay {
   const sourceId = `coverage-${encodeIdentity(period.periodKey)}-${++nextOverlaySequence}`
   const lineLayerId = `${sourceId}-line`
   const pointLayerId = `${sourceId}-point`
+  const gapLayerId = `${sourceId}-gap`
   const overlay: PeriodOverlay = {
     missionId,
     ...(activationId === undefined ? {} : { activationId }),
     revisionDigest: period.revisionDigest,
     sourceId,
-    layerIds: [lineLayerId, pointLayerId],
+    layerIds: [lineLayerId, pointLayerId, gapLayerId],
   }
   const beforeTrackingLayer = map.getLayer(TRACKING_BREADCRUMB_CASING_LAYER_ID) === undefined
     ? undefined
@@ -508,9 +508,18 @@ function installPeriodOverlay(
       source: sourceId,
       ...(browserHarnessGeoJson === undefined ? { 'source-layer': 'coverage' } : {}),
       type: 'line',
-      filter: ['==', ['geometry-type'], 'LineString'],
+      filter: HISTORY_LINE,
       paint: { 'line-color': '#7c3aed', 'line-width': 2, 'line-opacity': 0.78 },
       layout: { 'line-cap': 'round', 'line-join': 'round' },
+    }, beforeTrackingLayer)
+    map.addLayer({
+      id: gapLayerId,
+      source: sourceId,
+      ...(browserHarnessGeoJson === undefined ? { 'source-layer': 'coverage' } : {}),
+      type: 'line',
+      filter: HISTORY_GAP,
+      paint: { 'line-color': '#7c3aed', 'line-width': 4, 'line-dasharray': [2, 4], 'line-opacity': 0.78 },
+      layout: { 'line-cap': 'butt' },
     }, beforeTrackingLayer)
     map.addLayer({
       id: pointLayerId,
@@ -534,24 +543,28 @@ function installPeriodOverlay(
   }
 }
 
+const HISTORY_LINE: ExpressionSpecification = [
+  'all', ['==', ['geometry-type'], 'LineString'], ['!', ['has', 'trail_gap']],
+]
+const HISTORY_GAP: ExpressionSpecification = [
+  'all', ['==', ['geometry-type'], 'LineString'], ['has', 'trail_gap'],
+]
+
 function applyCoverageFilters(
   map: CoverageOverlayMap,
   overlay: PeriodOverlay,
-  filters: {
-    readonly omittedDeviceIds: readonly string[]
-    readonly omittedPeriodKeys: readonly string[]
-  },
+  filters: CoverageOverlayFilters,
 ): void {
   const omissionFilter = buildCoverageLayerFilter(
     filters.omittedDeviceIds,
     filters.omittedPeriodKeys,
   )
-  const geometryKinds = ['LineString', 'Point'] as const
+  const geometryFilters: ExpressionSpecification[] = [
+    HISTORY_LINE, ['==', ['geometry-type'], 'Point'], filters.hideGaps ? ['==', ['literal', 1], 0] : HISTORY_GAP,
+  ]
   for (const [index, layerId] of overlay.layerIds.entries()) {
     if (map.getLayer(layerId) === undefined) continue
-    const geometryFilter: ExpressionSpecification = [
-      '==', ['geometry-type'], geometryKinds[index]!,
-    ]
+    const geometryFilter = geometryFilters[index]!
     setMapFilterIfChanged(map, layerId, omissionFilter === null
       ? geometryFilter
       : ['all', geometryFilter, omissionFilter])

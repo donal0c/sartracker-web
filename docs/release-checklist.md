@@ -169,6 +169,7 @@ Before its Linear issue closes:
 | DD/DMS converter paste | DON-86, DON-128 | Pre-register. | E2E `coordinate-converter.spec.ts`; unit `coordinate-tool`. Gap: the smoke **coordinates** row covers DD and IG only. |
 | Weather links | DON-89/90/127 | Pre-register. | E2E `weather.spec.ts`; settings units. Gap: no packaged open-external check. |
 | Breadcrumb gaps, density, exact dots | DON-189, DON-259, DON-260 | Pre-register. | E2E `devices-workspace.spec.ts`; visual tracking; exact-dot units. |
+| Unknown route drawn as solid ground crossed | DON-400 | The old test protected six-minute reporting but assumed all intervals through 30 minutes were continuous. Neither display thinning nor saved-history checks distinguished uncertain movement. | Unit `trail-gaps`, SQLite tile golden and restart checks, Chromium `trail-gaps`. Team smoke `don-338-whole-trail` requires a dashed gap on both live and history lines, no solid crossing and no dashes in dots mode. |
 | Warning flashes on healthy polls | DON-261 | Pre-register. | Unit `polling-manager` [DON-261]; E2E `v1-regression`. |
 | Review freeze / blocks controls | DON-148, DON-176 | Pre-register. | E2E `mission-review.spec.ts`; bounded audit units. Gap: no 93k-event scale test (manual **Large mission** row). |
 | Map Tools fail until Reset Layer Catalog Metadata | DON-118 | Pre-register; hidden persisted catalog state. | E2E `measurement.spec.ts` "reveals hidden Map Tools layers…"; unit `drawing-toolbar`. Gap: no packaged test on a lived-in catalog; add Measure after relaunch to **Team mission scenario**. |

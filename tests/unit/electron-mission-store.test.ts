@@ -617,6 +617,11 @@ describe('electron mission store', () => {
       backup_path: path.join(userDataPath!, 'mission-store.backup.sqlite'),
     })
     expect(activeMission).toMatchObject({ id: mission.id, status: 'paused' })
+    expect(activeMission).toMatchObject({ trail_pauses: [expect.any(String)] })
+    await store.resumeMission(mission.id)
+    await expect(store.getActiveMission()).resolves.toMatchObject({
+      trail_pauses: [expect.any(String), expect.any(String)],
+    })
     await expect(store.listMissions()).resolves.toHaveLength(1)
   })
 

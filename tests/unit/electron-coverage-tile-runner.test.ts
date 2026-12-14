@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { createRequire } from 'node:module'
 import { EventEmitter } from 'node:events'
+import { TRAIL_BOUNDARY_TABLES } from '../support/trail-boundary-tables'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -904,6 +905,7 @@ async function createDatabase(): Promise<string> {
   const databasePath = path.join(directory, 'mission-store.sqlite')
   const database = new Database(databasePath)
   database.exec(`
+    ${TRAIL_BOUNDARY_TABLES}
     CREATE TABLE outings (
       id TEXT PRIMARY KEY, mission_id TEXT, started_at TEXT, ended_at TEXT
     );

@@ -42,6 +42,7 @@ export const TRACKING_DEVICE_ATTENTION_LAYER_ID = 'tracking-devices-attention'
 export const TRACKING_DEVICE_LAYER_ID = 'tracking-devices-circle'
 export const TRACKING_DEVICE_LABEL_LAYER_ID = 'tracking-devices-label'
 export const TRACKING_BREADCRUMB_LAYER_ID = 'tracking-breadcrumbs-line'
+export const TRACKING_GAP_LAYER_ID = 'tracking-breadcrumbs-gap'
 /** Lone fixes on the live trail that a line cannot draw [DON-338] [LIV-5]. */
 export const TRACKING_BREADCRUMB_LONE_FIX_LAYER_ID = 'tracking-breadcrumbs-lone-fix'
 
@@ -71,6 +72,9 @@ const IS_BREADCRUMB_LONE_FIX_FEATURE: MapOverlayFilter = [
   'all',
   IS_POINT_GEOMETRY,
   ['==', ['get', 'featureKind'], 'breadcrumbLoneFix'],
+]
+const IS_GAP: MapOverlayFilter = [
+  'all', IS_LINE_GEOMETRY, ['==', ['get', 'featureKind'], 'breadcrumbGap'],
 ]
 const HIDDEN_TRACKING_FEATURE_FILTER: MapOverlayFilter = ['==', ['get', 'deviceId'], '__hidden__']
 type IncrementalTrackingSourceState = {
@@ -235,6 +239,18 @@ export function syncTrackingOverlay(
     },
   })
   setMapPaintPropertyIfChanged(map, TRACKING_BREADCRUMB_LAYER_ID, 'line-width', breadcrumbSize)
+  // Match the history dash pitch even when the operator changes trail size.
+  // A solid casing under this feature would imply a known path.
+  ensureLayer(map, {
+    id: TRACKING_GAP_LAYER_ID,
+    type: 'line',
+    source: TRACKING_SOURCE_ID,
+    filter: IS_GAP,
+    paint: {
+      'line-color': ['get', 'color'], 'line-width': 4, 'line-dasharray': [2, 4],
+    },
+    layout: { 'line-cap': 'butt' },
+  })
 
   // A lone fix is part of the trail, drawn in the trail colour at trail size.
   // It is not a current-position marker and has no label [LIV-5].
@@ -390,6 +406,12 @@ export function syncTrackingOverlay(
       : HIDDEN_TRACKING_FEATURE_FILTER,
   )
   setMapFilterIfChanged(map,
+    TRACKING_GAP_LAYER_ID,
+    lineTrailsVisible && style.breadcrumbTrailMode === 'line'
+      ? combineMapFilters(IS_GAP, breadcrumbVisibilityFilter)
+      : HIDDEN_TRACKING_FEATURE_FILTER,
+  )
+  setMapFilterIfChanged(map,
     TRACKING_BREADCRUMB_LONE_FIX_LAYER_ID,
     lineTrailsVisible
       ? combineMapFilters(IS_BREADCRUMB_LONE_FIX_FEATURE, breadcrumbVisibilityFilter)
@@ -463,6 +485,7 @@ function syncIncrementalTrackingSource(
     watch.needsFullResync() ||
     previous === undefined ||
     previous.source !== source ||
+    previous.snapshot.trailBoundaries !== snapshot.trailBoundaries ||
     previous.styleKey !== styleKey ||
     typeof source.updateData !== 'function'
   ) {
@@ -553,7 +576,7 @@ function createIncrementalSourceState(
       continue
     }
     const featureKind = feature.properties?.featureKind
-    if (featureKind !== 'breadcrumbLine' && featureKind !== 'breadcrumbLoneFix') continue
+    if (featureKind !== 'breadcrumbLine' && featureKind !== 'breadcrumbLoneFix' && featureKind !== 'breadcrumbGap') continue
     const deviceId = feature.properties?.deviceId
     if (typeof deviceId !== 'string') continue
     const ids = lineFeatureIdsByDevice.get(deviceId) ?? []

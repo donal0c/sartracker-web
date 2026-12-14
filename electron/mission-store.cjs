@@ -120,6 +120,7 @@ const {
 
 const { createZipArchive, readZipArchive } = require('./zip-archive.cjs')
 const { createOutingStore } = require('./outing-store.cjs')
+const { readTrailPauses, invalidateTrailGeometry } = require('./trail-boundaries.cjs')
 const {
   assertLegacyMissionObjectBackfillSettled,
   backfillLegacyMissionObjectVersions,
@@ -1235,7 +1236,8 @@ function createElectronMissionStore(options) {
   const participantStore = createParticipantStore({
     db,
     faultInjection: options.participantFaultInjection ?? {},
-    recordCoverageChange: (missionId, updatedAt) => {
+    recordCoverageChange: (missionId, updatedAt, boundaryFrom) => {
+      if (boundaryFrom !== undefined) invalidateTrailGeometry(db, missionId, updatedAt, boundaryFrom)
       const changeSeq = bumpCoverageChangeSequence(db, missionId, updatedAt)
       bumpMissionReplayGeneration(db, missionId)
       if (coverageLedgerFaultInjection.afterWrite === true) {
@@ -3111,8 +3113,8 @@ function createElectronMissionStore(options) {
       if (rendererEvidenceMarkerWriteFailed) return
       await ingestAnomalyOutbox.establishRendererEvidenceProtocol()
     },
-    getActiveMission: async () => getActiveMission(db),
-    getRecoverableMission: async () => getActiveMission(db),
+    getActiveMission: async () => withTrailPauses(db, getActiveMission(db)),
+    getRecoverableMission: async () => withTrailPauses(db, getActiveMission(db)),
     runMarkerAttachmentIngest: async (missionId, writeAttachment, cleanupAttachment) =>
       enqueueAttachmentLifecycleOperation(missionId, async () => {
         ensureWritableMission(db, missionId)
@@ -3149,8 +3151,8 @@ function createElectronMissionStore(options) {
           throw error
         }
       }),
-    pauseMission: async (missionId) => transitionMission(db, missionId, 'active', 'paused'),
-    resumeMission: async (missionId) => transitionMission(db, missionId, 'paused', 'active'),
+    pauseMission: async (missionId) => transitionMission(db, missionId, 'active', 'paused', undefined, onCoverageChanged),
+    resumeMission: async (missionId) => transitionMission(db, missionId, 'paused', 'active', undefined, onCoverageChanged),
     holdMissionForRecovery: async (missionId) =>
       transitionMission(db, missionId, 'active', 'paused', RECOVERY_HOLD_REASON),
     resumeRecoveredMission: async (missionId) => resumeRecoveredMission(db, missionId),
@@ -6236,6 +6238,13 @@ function getMission(db, missionId) {
   return projectMissionStorageState(db, mission)
 }
 
+/** Only the live map needs the pause history. Leave stored and archived rows untouched. */
+function withTrailPauses(db, mission) {
+  if (!mission) return mission
+  const pauses = readTrailPauses(db, mission.id)
+  return pauses.length ? { ...mission, trail_pauses: pauses } : mission
+}
+
 function getActiveMission(db) {
   const mission = db.prepare("SELECT * FROM missions WHERE status IN ('active', 'paused') ORDER BY start_time DESC LIMIT 1").get()
   return mission === undefined ? null : projectMissionStorageState(db, mission)
@@ -6266,7 +6275,7 @@ function resumeRecoveredMission(db, missionId) {
   }
   return isOnRecoveryHold(db, mission)
     ? transitionMission(db, missionId, 'paused', 'active', RECOVERY_RESUME_REASON)
-    : mission
+    : withTrailPauses(db, mission)
 }
 
 /**
@@ -6295,7 +6304,7 @@ function isOnRecoveryHold(db, mission) {
   }
 }
 
-function transitionMission(db, missionId, requiredStatus, nextStatus, reason) {
+function transitionMission(db, missionId, requiredStatus, nextStatus, reason, onCoverageChanged) {
   assertArchiveCorrectionWriterIdleForDatabase(db, missionId)
   const mission = getMission(db, missionId)
   if (mission.status !== requiredStatus) {
@@ -6306,6 +6315,7 @@ function transitionMission(db, missionId, requiredStatus, nextStatus, reason) {
   const eventType = nextStatus === 'paused' ? 'mission_paused' : 'mission_resumed'
   const additionalPausedSeconds =
     requiredStatus === 'paused' ? calculatePausedSeconds(mission.pause_time, timestamp) : 0
+  let changeSeq
   const transaction = db.transaction(() => {
     db.prepare(`UPDATE missions
       SET status = ?,
@@ -6321,9 +6331,14 @@ function transitionMission(db, missionId, requiredStatus, nextStatus, reason) {
       timestamp,
       reason === undefined ? { status: nextStatus } : { status: nextStatus, reason },
     )
+    if (reason === undefined && invalidateTrailGeometry(db, missionId, timestamp, timestamp)) {
+      changeSeq = bumpCoverageChangeSequence(db, missionId, timestamp)
+    }
+    return withTrailPauses(db, getMission(db, missionId))
   })
-  transaction()
-  return getMission(db, missionId)
+  const updated = transaction()
+  if (changeSeq !== undefined) onCoverageChanged(missionId, changeSeq)
+  return updated
 }
 
 function finishMission(db, missionId) {

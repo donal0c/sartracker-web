@@ -182,7 +182,7 @@ function createParticipantStore(options) {
             })
           }
         }
-        recordCoverageChange(mission.id, addedAt)
+        recordCoverageChange(mission.id, addedAt, effectiveFrom)
         failAfterMutation(faultInjection)
         insertAudit(db, mission.id, 'participant_added', addedAt, {
           participant_id: participant.id,
@@ -223,7 +223,7 @@ function createParticipantStore(options) {
           insertBackfillCheckpoint(db, { missionId: mission.id, deviceId,
             windowFrom: participant.effective_from, windowTo: participant.added_at, updatedAt: timestamp })
         }
-        recordCoverageChange(mission.id, timestamp)
+        recordCoverageChange(mission.id, timestamp, participant.effective_from)
         failAfterMutation(faultInjection)
         return listMissionParticipants(db, mission.id).find((row) => row.id === participant.id)
       })
@@ -242,7 +242,7 @@ function createParticipantStore(options) {
         db.prepare(`UPDATE mission_participants
           SET removed_at = ?, removed_by = ? WHERE id = ?`)
           .run(removedAt, removedBy, participant.id)
-        recordCoverageChange(mission.id, removedAt)
+        recordCoverageChange(mission.id, removedAt, removedAt)
         failAfterMutation(faultInjection)
         insertAudit(db, mission.id, 'participant_removed', removedAt, {
           participant_id: participant.id,
@@ -286,7 +286,7 @@ function createParticipantStore(options) {
           }))
         }
         if (inserted.length > 0) {
-          recordCoverageChange(mission.id, recordedAt)
+          recordCoverageChange(mission.id, recordedAt, inserted.map(row => row.observed_at).sort()[0])
           failAfterMutation(faultInjection)
           insertAudit(db, mission.id, 'group_membership_changed', recordedAt, {
             event_count: inserted.length,
@@ -356,7 +356,7 @@ function createParticipantStore(options) {
             mission.id, deviceId, windowFrom, windowTo,
             reconciledUntil, completed, updatedAt,
           )
-        recordCoverageChange(mission.id, updatedAt)
+        recordCoverageChange(mission.id, updatedAt, existing === undefined ? windowFrom : undefined)
         if (completed === 1 && existing?.completed !== 1) {
           insertAudit(db, mission.id, 'participant_backfill_completed', updatedAt, {
             traccar_device_id: deviceId,

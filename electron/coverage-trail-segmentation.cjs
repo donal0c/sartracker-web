@@ -16,10 +16,8 @@ function createPagedTrailSegmenter(gapThresholdMs) {
       const completed = []
       for (const position of positions) {
         const previous = currentSegment.at(-1)
-        if (
-          previous !== undefined &&
-          getParsedTimestamp(position) - getParsedTimestamp(previous) > gapThresholdMs
-        ) {
+        const elapsed = previous === undefined ? 0 : getParsedTimestamp(position) - getParsedTimestamp(previous)
+        if (!Number.isFinite(elapsed) || elapsed < 0 || elapsed > gapThresholdMs) {
           completed.push(currentSegment)
           currentSegment = []
         }

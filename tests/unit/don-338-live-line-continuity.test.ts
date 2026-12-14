@@ -104,7 +104,7 @@ function countDrawnSegments(positions: readonly NormalizedTrackingPosition[]): n
   return createBreadcrumbFeatureCollection(
     { devices: [], positions: [], breadcrumbs: positions },
     DEFAULT_BREADCRUMB_LINE_GAP_THRESHOLD_MS,
-  ).features.length
+  ).features.filter(feature => feature.properties.featureKind !== 'breadcrumbGap').length
 }
 
 /** Counts real >30-minute gaps in the stored fixes. */
@@ -224,7 +224,7 @@ describe('[DON-338] LIV-4 live trail line continuity under thinning', () => {
   // every real silence, and the continuity anchors) exceed 5,000, the old
   // fallback sampled uniformly and dropped some of them, inventing breaks and
   // merging real silences. Mandatory points must all be kept.
-  it('keeps every fix of a 5,001-fix trail reported every 20 minutes, as one line', () => {
+  it('keeps 5,001 moving check-ins with a dashed gap between each pair [DON-400]', () => {
     const fixes: RouteFix[] = Array.from({ length: 5_001 }, (_, index) => ({
       timestampMs: START_MS + index * 20 * 60 * 1000,
       lat: 54 + (index % 50) * 1e-3,
@@ -239,7 +239,12 @@ describe('[DON-338] LIV-4 live trail line continuity under thinning', () => {
       selectPersisted(fixes),
     ]) {
       expect(retained).toHaveLength(5_001)
-      expect(countDrawnSegments(retained)).toBe(1)
+      const drawn = createBreadcrumbFeatureCollection(
+        { devices: [], positions: [], breadcrumbs: retained },
+        DEFAULT_BREADCRUMB_LINE_GAP_THRESHOLD_MS,
+      ).features
+      expect(drawn.filter(f => f.properties.featureKind === 'breadcrumbGap')).toHaveLength(5_000)
+      expect(drawn.filter(f => f.properties.featureKind === 'breadcrumbLoneFix')).toHaveLength(5_001)
     }
   })
 

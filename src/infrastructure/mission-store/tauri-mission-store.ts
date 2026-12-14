@@ -19,6 +19,7 @@ export type Mission = {
   readonly status: MissionStatus
   readonly start_time: string
   readonly pause_time: string | null
+  readonly trail_pauses?: readonly string[]
   readonly finish_time: string | null
   readonly paused_seconds: number
   readonly notes: string | null
