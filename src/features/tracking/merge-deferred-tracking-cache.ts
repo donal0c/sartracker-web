@@ -27,7 +27,7 @@ export function mergeDeferredTrackingCache(
     // is (or may be) simplified, the union is disclosed as simplified [DON-338].
     breadcrumbMetadata: cached.breadcrumbs.length === 0 ? live.breadcrumbMetadata
       : mergeCacheBreadcrumbMetadata(
-        cached.breadcrumbs, cached.breadcrumbMetadata, live.breadcrumbMetadata, breadcrumbs,
+        cached.breadcrumbs, cached.breadcrumbMetadata, live.breadcrumbs, live.breadcrumbMetadata, breadcrumbs,
       ),
   }
 }

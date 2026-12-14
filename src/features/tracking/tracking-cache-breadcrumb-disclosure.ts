@@ -41,7 +41,9 @@ export function createCacheBreadcrumbMetadata(
     const liveBound = liveTruncated ? readBound(liveBudget) : 0
     const geometryErrorBoundMetres = !truncated ? 0
       : liveBound === null || device.geometryErrorBoundMetres === null ? null
-        : Math.max(liveBound, device.geometryErrorBoundMetres)
+        // A second reduction can move an already approximate segment.
+        : liveTruncated && device.inputCount > device.retained.length ? null
+          : Math.max(liveBound, device.geometryErrorBoundMetres)
     const span = timestampSpan(device.retained)
     return {
       deviceId: device.deviceId,
@@ -188,6 +190,7 @@ export function parseCacheBreadcrumbMetadata(value: unknown): BreadcrumbSnapshot
 export function mergeCacheBreadcrumbMetadata(
   cachedTrail: readonly NormalizedTrackingPosition[],
   cachedMetadata: BreadcrumbSnapshotMetadata | undefined,
+  liveTrail: readonly NormalizedTrackingPosition[],
   live: BreadcrumbSnapshotMetadata | undefined,
   merged: readonly NormalizedTrackingPosition[],
 ): BreadcrumbSnapshotMetadata | undefined {
@@ -199,14 +202,20 @@ export function mergeCacheBreadcrumbMetadata(
   if (!simplified(cached) && !simplified(live)) return undefined
   const cachedBudgets = new Map(cached?.deviceBudgets.map((budget) => [budget.deviceId, budget]))
   const liveBudgets = new Map(live?.deviceBudgets.map((budget) => [budget.deviceId, budget]))
+  const cachedFixes = groupByDevice(cachedTrail)
+  const liveFixes = groupByDevice(liveTrail)
   const deviceBudgets = [...groupByDevice(merged)].map(([deviceId, trail]): BreadcrumbDeviceBudget => {
     const sides = [cachedBudgets.get(deviceId), liveBudgets.get(deviceId)]
       .filter((budget): budget is BreadcrumbDeviceBudget => budget !== undefined)
     const truncatedSides = sides.filter((budget) => budget.truncated)
     const truncated = truncatedSides.length > 0
     const bounds = truncatedSides.map(readBound)
+    // Appending or prepending is safe. Interleaving and replacing points
+    // can redirect a simplified chord without its omitted fixes to check.
+    const changed = (cachedBudgets.get(deviceId)?.truncated && !unchangedRun(cachedFixes.get(deviceId), trail))
+      || (liveBudgets.get(deviceId)?.truncated && !unchangedRun(liveFixes.get(deviceId), trail))
     const geometryErrorBoundMetres = !truncated ? 0
-      : bounds.some((bound) => bound === null) ? null
+      : changed || bounds.some((bound) => bound === null) ? null
         : Math.max(...(bounds as number[]))
     const total = Math.max(trail.length, ...sides.map((budget) => budget.total))
     const span = timestampSpan(trail)
@@ -231,6 +240,21 @@ export function mergeCacheBreadcrumbMetadata(
     totalObserved: deviceBudgets.reduce((sum, budget) => sum + budget.total, 0),
     deviceBudgets,
   }
+}
+
+/** A bound applies only while the same ordered segments remain intact. */
+function unchangedRun(
+  source: readonly NormalizedTrackingPosition[] | undefined,
+  merged: readonly NormalizedTrackingPosition[],
+): boolean {
+  if (!source?.length) return false
+  const first = createTrackingPositionIdentityKey(source[0]!)
+  const start = merged.findIndex(p => createTrackingPositionIdentityKey(p) === first)
+  return start !== -1 && source.every((p, index) => {
+    const current = merged[start + index]
+    return current !== undefined && current.timestamp === p.timestamp &&
+      current.lat === p.lat && current.lon === p.lon
+  })
 }
 
 /** Groups a trail by device, preserving order. */

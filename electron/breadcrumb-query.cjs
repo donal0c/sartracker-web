@@ -1,4 +1,5 @@
 const { isStrictTrackingTimestamp } = require('./tracking-timestamp.cjs')
+const { selectTrailShape } = require('../shared/trail-shape.mjs')
 const {
   compareStringsByCodeUnit,
 } = require('./deterministic-string-order.cjs')
@@ -13,8 +14,6 @@ const MAX_SELECTOR_ITERATIONS = 2_048
 // The live line's break rule: src/features/tracking/breadcrumb-accumulator.ts
 // BREADCRUMB_LINE_GAP_THRESHOLD_MS. A unit test keeps the two equal.
 const BREADCRUMB_LINE_GAP_THRESHOLD_MS = 30 * 60 * 1000
-// A spatial cell this wide holds every valid coordinate in one cell.
-const WHOLE_GLOBE_BUCKET_WIDTH_DEGREES = 360
 const SQLITE_ROW_ID_PARAMETER_CHUNK = 500
 const ROW_ID_INDEX = 0
 const SOURCE_POSITION_ID_INDEX = 1
@@ -158,7 +157,7 @@ function retainCompactPositionRowsAcrossWindow(
   }
 
   let bucketWidthMs = 1
-  let spatialBucketWidthDegrees = BASE_SPATIAL_BUCKET_WIDTH_DEGREES
+  const spatialBucketWidthDegrees = BASE_SPATIAL_BUCKET_WIDTH_DEGREES
   const fullWindowMs = Math.max(
     1,
     Date.parse(chronological.at(-1)[TIMESTAMP_INDEX]) -
@@ -166,7 +165,12 @@ function retainCompactPositionRowsAcrossWindow(
       1,
   )
 
-  for (let iteration = 0; iteration < MAX_SELECTOR_ITERATIONS; iteration += 1) {
+  // Time buckets can only add boundaries. Mirror the live selector and
+  // avoid repeated losing passes over a noisy mission.
+  const spatialFits = !countCompactCandidateIdentities(
+    chronological, deviceId, Infinity, spatialBucketWidthDegrees, maxPositions, diagnostics,
+  ).exceeded
+  for (let iteration = 0; spatialFits && iteration < MAX_SELECTOR_ITERATIONS; iteration += 1) {
     const candidateCount = countCompactCandidateIdentities(
       chronological,
       deviceId,
@@ -192,32 +196,33 @@ function retainCompactPositionRowsAcrossWindow(
         spatialBucketWidthDegrees,
       }
     }
-    if (
-      bucketWidthMs >= fullWindowMs &&
-      spatialBucketWidthDegrees >= WHOLE_GLOBE_BUCKET_WIDTH_DEGREES
-    ) {
-      break
-    }
-    if (bucketWidthMs < fullWindowMs) {
-      bucketWidthMs *= 2
-    } else {
-      spatialBucketWidthDegrees *= 2
-    }
+    if (bucketWidthMs >= fullWindowMs) break
+    bucketWidthMs *= 2
   }
 
-  // No grid fits the budget: the points that keep the line truthful (first,
-  // last, both sides of every real silence, continuity anchors) number more
-  // than the cap. Keep every one and exceed the cap rather than drop any;
-  // sampling them would invent breaks or merge real silences [DON-338].
-  // Mirrors the live accumulator.
+  // The store enforces unique source IDs per mission. Collapse any
+  // same-instant duplicates in legacy reads (including ISO spellings)
+  // without allocating a second unbounded identity map.
+  const unique = []
+  for (const row of chronological) {
+    const prior = unique.at(-1)
+    if (prior && Date.parse(prior[TIMESTAMP_INDEX]) === Date.parse(row[TIMESTAMP_INDEX]) &&
+      createCompactPositionIdentityKey(row, deviceId) === createCompactPositionIdentityKey(prior, deviceId)) {
+      if (row[SOURCE_POSITION_ID_INDEX]?.trim()) unique[unique.length - 1] = row
+    } else {
+      unique.push(row)
+    }
+  }
+  const shape = selectTrailShape(
+    unique.map(row => ({
+      lat: row[LATITUDE_INDEX], lon: row[LONGITUDE_INDEX], ms: Date.parse(row[TIMESTAMP_INDEX]),
+    })),
+    maxPositions,
+    BREADCRUMB_LINE_GAP_THRESHOLD_MS,
+  )
   return {
-    rowIds: [...collectCompactCandidateRowIds(
-      chronological,
-      deviceId,
-      Number.POSITIVE_INFINITY,
-      Number.POSITIVE_INFINITY,
-    ).values()],
-    geometryErrorBoundMetres: null,
+    rowIds: shape.indices.map(i => unique[i][ROW_ID_INDEX]),
+    geometryErrorBoundMetres: shape.geometryErrorBoundMetres,
     timeBucketWidthMs: null,
     spatialBucketWidthDegrees: null,
   }

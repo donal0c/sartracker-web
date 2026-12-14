@@ -264,12 +264,12 @@ function segmentDistance(x, y, [x1, y1, x2, y2]) {
  * @param {{deviceId: string, lat: number, lon: number, time: number}[]} stored
  * @param {{step: string, names?: Record<string, string>, layers?: 'all' | 'trail' | 'coverage',
  *   settleTimeoutMs?: number, readTimeoutMs?: number, intervalMs?: number, ui?: typeof WHOLE_TRAIL_UI,
- *   nothingDrawnIsNotTested?: boolean}} options
+ *   nothingDrawnIsNotTested?: boolean, toleranceMetres?: number}} options
  * @returns {Promise<{devices: number, fixes: number, layers: string[]}>}
  */
 export async function verifyWholeTrailDrawn(page, stored, {
   step, names = {}, layers = 'all', settleTimeoutMs = 60_000, readTimeoutMs = 10_000, intervalMs = 1_000, ui = WHOLE_TRAIL_UI,
-  nothingDrawnIsNotTested = false,
+  nothingDrawnIsNotTested = false, toleranceMetres: requiredTolerance,
 }) {
   const fitted = await boundedEvaluate(page, fitMapToBounds, routeBounds(stored), readTimeoutMs, step)
   if (fitted !== true) throw new NotTested(`${step}: the map could not be read (no map handle); the whole-trail check proves nothing.`)
@@ -295,7 +295,7 @@ export async function verifyWholeTrailDrawn(page, stored, {
     throw new NotTested(`${step}: no ${layerName} was drawn for the seeded mission at all, so the whole-trail check proves nothing.`)
   }
   // Tile simplification at the fitted zoom moves a drawn line by up to a few pixels.
-  const toleranceMetres = Math.max(DEFAULT_TOLERANCE_METRES, 4 * drawn.metresPerPixel)
+  const toleranceMetres = requiredTolerance ?? Math.max(DEFAULT_TOLERANCE_METRES, 4 * drawn.metresPerPixel)
   const findings = trailGapFindings(features, stored, { names, toleranceMetres, layer: layerName })
   if (findings.length > 0) {
     const settledNote = drawn.settled ? '' : ` (the map had not settled after ${Math.round(settleTimeoutMs / 1000)} s)`

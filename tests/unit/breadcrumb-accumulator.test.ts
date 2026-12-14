@@ -141,6 +141,67 @@ describe('breadcrumb accumulator', () => {
     assertReleaseResponsiveness(() => expect(durationMs).toBeLessThan(200))
   }, 15_000)
 
+  it('keeps only real fixes when a device time is corrected before a teammate [SAR-FIELD-007]', () => {
+    const last = createNormalizedPosition('last', '2026-04-04T10:01:00Z')
+    const other = { ...createNormalizedPosition('other', last.timestamp), device_id: 'a' }
+    const accumulator = createBreadcrumbAccumulator([other, last])
+    const corrected = { ...last, timestamp: '2026-04-04T09:59:00Z' }
+    expect(accumulator.append([corrected]).positions).toEqual([corrected, other])
+  })
+
+  it('withdraws a simplified bound when a late fix splits an earlier segment [SAR-FIELD-007]', () => {
+    const first = createNormalizedPosition('1', '2026-04-04T10:00:00Z')
+    const last = createNormalizedPosition('4', '2026-04-04T10:04:00Z')
+    const accumulator = createBreadcrumbAccumulator()
+    accumulator.reset([first, last], { 'device-1': 4 }, {
+      'device-1': { geometryErrorBoundMetres: 12, targetGeometryErrorSatisfied: true },
+    })
+    const late = { ...createNormalizedPosition('2', '2026-04-04T10:02:00Z'), lat: 52.01 }
+    expect(accumulator.append([late]).metadata.deviceBudgets[0]?.geometryErrorBoundMetres).toBeNull()
+  })
+
+  it('preserves the grid bound on repeated five-minute overlap and withdraws it on correction [SAR-FIELD-007]', () => {
+    const raw = Array.from({ length: 10_020 }, (_, i) =>
+      createNormalizedPosition(String(i + 1), new Date(Date.UTC(2026, 0, 1) + i * 3_000).toISOString()))
+    const acc = createBreadcrumbAccumulator(raw.slice(0, 10_000))
+    const initial = acc.compact()
+    const omitted = raw.slice(9_900, 10_000).find(p => !initial.positions.includes(p))!
+    expect(omitted).toBeDefined()
+    for (let end = 10_005; end <= raw.length; end += 5) {
+      const appended = acc.append(raw.slice(end - 105, end))
+      for (const result of [appended, acc.compact()]) {
+        expect(result.metadata.deviceBudgets[0]).toMatchObject({
+          total: end, targetGeometryErrorSatisfied: true,
+        })
+      }
+    }
+    const corrected = acc.append([{ ...omitted, lat: omitted.lat + 0.001 }])
+    expect(corrected.metadata.deviceBudgets[0]?.geometryErrorBoundMetres).toBeNull()
+  })
+
+  it('updates and compacts 34 full live trails together [SAR-FIELD-007]', () => {
+    const devices = Array.from({ length: 34 }, (_, i) => String(i + 1))
+    const fixes = Array.from({ length: 10_001 }, (_, i) => ({
+      ...createNormalizedPosition(String(i), new Date(Date.UTC(2026, 0, 1) + i * 3_000).toISOString()),
+      lat: 52 + Math.sin(i) / 500,
+      lon: -9 + Math.cos(i * 3) / 500,
+    }))
+    const accumulator = createBreadcrumbAccumulator(devices.flatMap(device_id =>
+      fixes.slice(0, -1).map(fix => ({ ...fix, device_id })),
+    ))
+    const prior = accumulator.compact()
+    const overlap = devices.flatMap(device_id => fixes.slice(-101).map(fix => ({ ...fix, device_id })))
+    expect(accumulator.append(overlap.filter(p => p.id !== '10000')) === prior).toBe(true)
+    const started = performance.now()
+    accumulator.append(overlap)
+    const result = accumulator.compact()
+    const duration = performance.now() - started
+    expect(result.metadata.totalObserved).toBe(34 * 10_001)
+    expect(result.positions.slice(-34).map(p => p.device_id)).toEqual(devices.sort())
+    expect(result.metadata.deviceBudgets.every(b => b.sourceRetained === 5_000)).toBe(true)
+    assertReleaseResponsiveness(() => expect(duration).toBeLessThan(200))
+  }, 15_000)
+
   it('does not let a noisy device evict another device from the live breadcrumb budget [DON-159]', () => {
     const noisyDeviceBreadcrumbs = Array.from({ length: 25_000 }, (_, index) =>
       normalizeTraccarPosition(

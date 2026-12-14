@@ -413,6 +413,16 @@ describe('breadcrumb restart-query worker boundary [DON-260]', () => {
     writer.close()
   })
 
+  it('keeps the last source correction despite equivalent timestamp spellings [SAR-FIELD-007]', () => {
+    const selection = retainCompactPositionRowsAcrossWindow([
+      [1, 'a', '2026-01-01T00:00:00Z', 52, -9],
+      [2, 'a', '2026-01-01T00:00:00.000Z', 52.1, -9],
+      [3, 'b', '2026-01-01T00:00:03Z', 52.2, -9],
+      [4, 'c', '2026-01-01T00:00:06Z', 52.3, -9],
+    ], '7', 2)
+    expect(selection.rowIds).toEqual([2, 4])
+  })
+
   it('preserves duplicate legacy, invalid-row, endpoint, and tie-selection semantics', () => {
     const database = new Database(':memory:')
     database.exec(`
@@ -466,12 +476,12 @@ describe('breadcrumb restart-query worker boundary [DON-260]', () => {
     expect(result.positions.map(
       (position: { readonly id: string; readonly source_position_id: string | null }) =>
         position.source_position_id ?? position.id,
-    )).toEqual(['legacy-a', 'p4', 'p5', 'p11'])
+    )).toEqual(['legacy-a', '2', 'p1', 'p4', 'p11'])
     expect(result.deviceSelections).toEqual([{
       device_id: 'device-1',
-      geometryErrorBoundMetres: 1_638_399.9999999998,
-      timeBucketWidthMs: 16_384,
-      spatialBucketWidthDegrees: 10.407148313834345,
+      geometryErrorBoundMetres: 157_968,
+      timeBucketWidthMs: null,
+      spatialBucketWidthDegrees: null,
       targetGeometryErrorSatisfied: false,
     }])
     expect(result.droppedPositionCount).toBe(2)
@@ -622,8 +632,13 @@ describe('breadcrumb restart-query worker boundary [DON-260]', () => {
       fixTime: new Date(baseMs + 11_999 * 1_000 + 1).toISOString(),
     }
     const appended = normalizeTraccarPosition(appendedRaw, 'live')
-    const rendererIds = accumulator.append([appended]).positions
-    accumulator.compact()
+    // A real five-minute overlap repeats fixes omitted by the worker.
+    const overlap = [...normalizedById.values()].slice(-300)
+    expect(overlap.some(fix => !selectedIds.has(fix.id))).toBe(true)
+    const rendererIds = accumulator.append([...overlap, appended]).positions
+    expect(accumulator.compact().metadata.deviceBudgets[0]).toMatchObject({
+      total: 12_001, targetGeometryErrorSatisfied: true,
+    })
     insert.run('local-12001', '12001', appendedRaw.fixTime)
     const workerIds = listBreadcrumbPositions(database, 'mission-1', 5_000).positions.map(
       (position) => position.source_position_id,

@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { RELEASE_CHECKS } from '../../build/release-checklist.js'
 import { createFixturePlan, fieldShapeFix } from '../../build/seed-mission-store-lib.js'
 import teamReports from '../../scripts/team-smoke/checks/team-reports.mjs'
+import { assertLongTrailOrder, disclosesLongTrailError } from '../../scripts/team-smoke/lib/long-trail.mjs'
 import { NotTested, ProductFailure } from '../../scripts/team-smoke/lib/results.mjs'
 import {
   mergeDrawn,
@@ -32,7 +33,24 @@ const stored: Fix[] = Array.from({ length: plan.fieldDevices[0].fixCount }, (_, 
   return { deviceId: fix.deviceId, lat: fix.lat, lon: fix.lon, time: Date.parse(fix.timestamp) }
 })
 const deviceId = stored[0].deviceId
+
+it('requires the live 25k projection and its degraded accuracy warning [SAR-FIELD-007]', () => {
+  const notice = 'Trail display simplified: showing 5,000 of at least 25,000 known fixes across the full route.'
+  const warning = 'Displayed route error may be up to 505 metres for this route.'
+  expect(disclosesLongTrailError('All mission history shown')).toBe(false)
+  expect(disclosesLongTrailError(notice)).toBe(false)
+  expect(disclosesLongTrailError(notice + ' Displayed route error is bounded to 25 metres.')).toBe(false)
+  expect(disclosesLongTrailError(notice + ' ' + warning.replace('505', '20'))).toBe(false)
+  expect(disclosesLongTrailError(notice + ' ' + warning)).toBe(true)
+})
 const byTime = [...stored].sort((a, b) => a.time - b.time)
+
+it('rejects tied or invalid timestamps before assigning walking bends by index [SAR-FIELD-007]', () => {
+  expect(() => assertLongTrailOrder(byTime.map(fix => fix.time))).not.toThrow()
+  expect(() => assertLongTrailOrder([100, 100])).toThrow(NotTested)
+  expect(() => assertLongTrailOrder([200, 100])).toThrow(NotTested)
+  expect(() => assertLongTrailOrder([NaN, 100])).toThrow(NotTested)
+})
 const wholeLine: Drawn = { [deviceId]: { lines: [byTime.map((fix) => [fix.lon, fix.lat])], points: [] } }
 /** What the defect drew: no line, only the newest 10,000 dots. */
 const newestPageOnly: Drawn = { [deviceId]: { lines: [], points: byTime.slice(-10_000).map((fix) => [fix.lon, fix.lat]) } }
@@ -122,6 +140,17 @@ describe('team-smoke whole-trail check [DON-338]', () => {
     const result = verifyWholeTrailDrawn(page, stored, { step: 'Breadcrumb dots', settleTimeoutMs: 0, intervalMs: 1 })
     await expect(result).rejects.toBeInstanceOf(ProductFailure)
     await expect(result).rejects.toThrow(/^Breadcrumb dots: device 7001: [\d,]+ of 25,000 stored fixes are not on the drawn trail.*\[DON-338\]$/u)
+  })
+
+  it('rejects a 40 m shortcut when the walking check requires 25 m [SAR-FIELD-007]', async () => {
+    const line = [[-9.75, 52], [-9.74, 52]]
+    const page = fakePage({ __SARTRACKER_MAP__: fakeMap({
+      layers: [{ id: 'tracking-breadcrumbs-line', type: 'line' }],
+      features: [{ layer: 'tracking-breadcrumbs-line', properties: { deviceId }, geometry: { type: 'LineString', coordinates: line } }],
+    }) })
+    const bend = [{ deviceId, time: 0, lat: 52.00036, lon: -9.745 }]
+    await expect(verifyWholeTrailDrawn(page, bend, { step: 'Bends', layers: 'trail', toleranceMetres: 25 }))
+      .rejects.toBeInstanceOf(ProductFailure)
   })
 
   it('passes when the whole line is drawn under the dots', async () => {
