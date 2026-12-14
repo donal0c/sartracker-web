@@ -153,7 +153,15 @@ describe('team-smoke whole-trail check [DON-338]', () => {
       .rejects.toBeInstanceOf(ProductFailure)
   })
 
-  it('passes when the whole line is drawn under the dots', async () => {
+  it.each(['tracking-breadcrumbs-line', 'tracking-breadcrumbs-casing', 'coverage-1-line'])('fails if %s appears under dots', async (layer) => {
+    const page = fakePage({ __SARTRACKER_MAP__: fakeMap({
+      layers: [{ id: layer, type: 'line' }],
+      features: [{ layer, properties: { deviceId }, geometry: { type: 'LineString', coordinates: wholeLine[deviceId].lines[0] } }],
+    }) })
+    await expect(verifyWholeTrailDrawn(page, stored, { step: 'Dots', mode: 'dots' })).rejects.toThrow(/DON-409/u)
+  })
+
+  it('rejects dots on the solid line', async () => {
     const features = [
       { layer: 'tracking-breadcrumbs-line', properties: { deviceId }, geometry: { type: 'LineString', coordinates: wholeLine[deviceId].lines[0] } },
       ...byTime.slice(-10).map((fix) => ({ layer: 'tracking-breadcrumbs-dots', properties: { deviceId }, geometry: { type: 'Point', coordinates: [fix.lon, fix.lat] } })),
@@ -161,8 +169,8 @@ describe('team-smoke whole-trail check [DON-338]', () => {
     const page = fakePage({ __SARTRACKER_MAP__: fakeMap({
       layers: [{ id: 'tracking-breadcrumbs-line', type: 'line' }, { id: 'tracking-breadcrumbs-dots', type: 'circle' }], features,
     }) })
-    await expect(verifyWholeTrailDrawn(page, stored, { step: 'Breadcrumb dots', settleTimeoutMs: 0 }))
-      .resolves.toEqual({ devices: 1, fixes: 25_000, layers: ['tracking-breadcrumbs-line', 'tracking-breadcrumbs-dots'] })
+    await expect(verifyWholeTrailDrawn(page, stored, { step: 'Line', mode: 'line', settleTimeoutMs: 0 }))
+      .rejects.toThrow(/DON-409/u)
   })
 
   it('is NOT TESTED, not a FAIL, when nothing is drawn on the control step', async () => {

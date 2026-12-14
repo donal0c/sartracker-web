@@ -3,6 +3,52 @@ import { expect, test } from '@playwright/test'
 import { openMissionPanel, openMissionReview, openWorkspacePanel } from './helpers/workspace-panels'
 import { expectCoordinateBarNamesNobody, expectMapTargetAt } from './helpers/map-target'
 
+test('Leaflet keeps the newest marker when dots are visible or hidden [DON-328, DON-409]', async ({ page }, testInfo) => {
+  await page.goto('/?missionHarness=1&mapRenderer=leaflet')
+  await expect(page.getByTestId('leaflet-map-container')).toBeVisible()
+  await openMissionPanel(page)
+  await page.getByTestId('mission-name-input').fill('Fallback marker')
+  await page.getByTestId('mission-start-btn').click()
+  await expect(page.getByTestId('mission-control')).toHaveAttribute('data-mission-phase', 'active')
+  await page.evaluate(async () => {
+    const older = {
+      id: 'report', device_id: 'alpha', lat: 51.997, lon: -9.746,
+      altitude: null, speed: null, battery: null, accuracy: null,
+      timestamp: new Date(Date.now() + 1_000).toISOString(),
+      source: null, data_origin: 'live' as const, cache_age_seconds: null, device_cache_stale: false,
+    }
+    const newest = { ...older, id: 'newer', lat: 51.998, timestamp: new Date(Date.now() + 11_000).toISOString() }
+    await window.__SARTRACKER_BROWSER_HARNESS__!.injectTrackingSnapshot({
+      devices: [{ device_id: 'alpha', name: 'Alpha', status: 'online', last_seen: older.timestamp, unique_id: null, category: null }],
+      positions: [older], breadcrumbs: [older, newest],
+    })
+    const map = (window as Window & { __SARTRACKER_LEAFLET_MAP__: import('leaflet').Map }).__SARTRACKER_LEAFLET_MAP__
+    map.setView([51.9975, -9.746], 16, { animate: false })
+  })
+  await openWorkspacePanel(page, 'people')
+  await page.getByTestId('open-devices-workspace').click()
+  await page.getByTestId('breadcrumb-mode-dots').click()
+  await page.keyboard.press('Escape')
+  const locations = () => page.evaluate(() => {
+    const map = (window as Window & { __SARTRACKER_LEAFLET_MAP__: import('leaflet').Map }).__SARTRACKER_LEAFLET_MAP__
+    const dots: number[] = []
+    const markers: number[] = []
+    let lines = 0
+    map.eachLayer((layer) => {
+      if ('getLatLngs' in layer) lines++
+      if (!('getRadius' in layer)) return
+      const circle = layer as import('leaflet').CircleMarker
+      const target = circle.getTooltip() ? markers : dots
+      target.push(circle.getLatLng().lat)
+    })
+    return { markers, lines, dots: dots.sort() }
+  })
+  await expect.poll(locations).toEqual({ markers: [51.998], dots: [51.997, 51.998], lines: 0 })
+  await page.screenshot({ path: testInfo.outputPath('don409-fallback.png') })
+  await page.getByTestId('ws-all-trails').uncheck()
+  await expect.poll(locations).toEqual({ markers: [51.998], dots: [], lines: 0 })
+})
+
 test.describe('M19 devices workspace', () => {
   test.beforeEach(async ({ page }) => {
     await page.goto('/?missionHarness=1')
@@ -398,7 +444,7 @@ test.describe('M19 devices workspace', () => {
     await expect(zoomButton).toBeInViewport()
   })
 
-  test('updates rendered breadcrumb colour, size, and global trail mode', async ({ page }) => {
+  test('updates rendered breadcrumb colour, size, and global trail mode', async ({ page }, testInfo) => {
     await page.getByTestId('open-devices-workspace').click()
     await expect(page.getByTestId('devices-workspace')).toBeVisible()
 
@@ -413,26 +459,29 @@ test.describe('M19 devices workspace', () => {
     await page.getByTestId('breadcrumb-mode-dots').click()
 
     await expect(page.getByTestId('breadcrumb-size-label')).toContainText(
-      '12px dot diameter and trail width',
+      '12px dot diameter',
     )
     await expect(page.getByTestId('breadcrumb-mode-description')).toContainText(
-      'The line still shows the whole trail.',
+      'Dots hide the live and history lines.',
     )
-    // DON-338: the whole-trail line stays drawn underneath the exact dots.
     await expect.poll(async () => formatTrackingLayerState(page)).toMatchObject({
       dotRadius: 6,
       lineWidth: 12,
       alphaBreadcrumbColor: '#FF7A00',
       breadcrumbFeatureKind: 'breadcrumb',
-      lineFilter: expect.stringContaining('breadcrumbLine'),
+      lineFilter: expect.stringContaining('__hidden__'),
       dotFilter: expect.stringContaining('breadcrumb'),
     })
-    expect((await formatTrackingLayerState(page)).lineFilter).not.toContain('__hidden__')
+    await page.keyboard.press('Escape')
+    await page.evaluate(() => { window.__SARTRACKER_MAP__!.jumpTo({ center: [-9.7451, 51.9982], zoom: 16 }) })
+    await expect.poll(() => renderedTrailKinds(page)).toEqual({ dots: true, lines: false })
+    await page.screenshot({ path: testInfo.outputPath('don409-dots.png') })
+    await page.getByTestId('open-devices-workspace').click()
 
     await page.getByTestId('breadcrumb-mode-line').click()
     await expect(page.getByTestId('breadcrumb-size-label')).toContainText('12px trail width')
     await expect(page.getByTestId('breadcrumb-mode-description')).toContainText(
-      'The line shows the whole trail of each device.',
+      'Solid line hides breadcrumb dots. Isolated fixes appear as small circles.',
     )
 
     await expect.poll(async () => formatTrackingLayerState(page)).toMatchObject({
@@ -440,6 +489,9 @@ test.describe('M19 devices workspace', () => {
       dotFilter: expect.stringContaining('__hidden__'),
       lineFilter: expect.stringContaining('breadcrumbLine'),
     })
+    await page.keyboard.press('Escape')
+    await expect.poll(() => renderedTrailKinds(page)).toEqual({ dots: false, lines: true })
+    await page.screenshot({ path: testInfo.outputPath('don409-lines.png') })
   })
 
   test('renders every retained fix as a dot even when positions are tightly grouped [DON-259]', async ({
@@ -1090,6 +1142,21 @@ async function readTrackingLayerState(page: import('@playwright/test').Page) {
         : map.getPaintProperty('tracking-breadcrumbs-dots', 'circle-radius'),
       alphaBreadcrumbColor: alphaBreadcrumb?.properties?.color,
       breadcrumbFeatureKind: alphaBreadcrumb?.properties?.featureKind,
+    }
+  })
+}
+
+/** Check visible geometry including the independent Mission History layers. */
+async function renderedTrailKinds(page: import('@playwright/test').Page) {
+  return page.evaluate(() => {
+    const map = (window as Window & { __SARTRACKER_MAP__?: import('maplibre-gl').Map }).__SARTRACKER_MAP__!
+    if (!map.loaded()) return null
+    const layers = map.getStyle().layers.filter(({ id }) =>
+      id.startsWith('tracking-breadcrumbs-') || id.startsWith('coverage-')).map(({ id }) => id)
+    const ids = map.queryRenderedFeatures({ layers }).map(({ layer }) => layer.id)
+    return {
+      dots: ids.some((id) => id.startsWith('tracking-breadcrumbs-dots')),
+      lines: ids.some((id) => !id.startsWith('tracking-breadcrumbs-dots')),
     }
   })
 }

@@ -24,6 +24,12 @@ afterEach(() => {
 })
 
 describe('coverage status panel [DON-275]', () => {
+  it.each(['complete', 'partial', 'error'] as const)('never claims hidden history is shown in dots mode (%s)', (status) => {
+    render(state(status), { dotsOnly: true })
+    expect(host.textContent).toContain('History lines are hidden')
+    expect(host.textContent).not.toMatch(/shown|showing loaded/u)
+    expect(host.querySelector('[data-testid="coverage-complete"]')).toBeNull()
+  })
   it('keeps a failure, its reason and Retry on screen while the retry is still running [DON-389]', () => {
     render({ ...state('loading', { lastErrorClass: 'timeout', updating: true }), failedSinceComplete: true })
     expect(host.querySelector('[data-testid="coverage-error"]')?.textContent).toContain('Reason:')
@@ -355,6 +361,7 @@ describe('DON-338 REN-3: a stall or failure outranks every temporary waiting mes
 function render(
   coverageState: CoverageState,
   props: {
+    readonly dotsOnly?: boolean
     readonly omittedDeviceCount?: number
     readonly omittedOutingCount?: number
     readonly unassignedOmitted?: boolean
@@ -366,6 +373,7 @@ function render(
   act(() => {
     root.render(React.createElement(CoverageStatusPanel, {
       state: coverageState,
+      dotsOnly: props.dotsOnly === true,
       omittedDeviceCount: props.omittedDeviceCount ?? 0,
       omittedOutingCount: props.omittedOutingCount ?? 0,
       unassignedOmitted: props.unassignedOmitted ?? false,

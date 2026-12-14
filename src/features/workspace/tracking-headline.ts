@@ -21,6 +21,7 @@ import {
 import { useTrackingStore } from '../tracking/tracking-store'
 import { useTrackingMapUpdateStore } from '../tracking/tracking-map-update-store'
 import { isCriticalTrackingTrustWarning } from '../tracking/tracking-trust-warning'
+import { useTrailDotProblem, type TrailDotProblem } from './trail-dot-problem'
 import { CONNECT_WORD, CREDENTIAL_REENTRY_WORD, PROBLEM_RANK, rankTrackingWarning, SETTINGS_REENTRY_WORD, type RankedProblem } from './tracking-problem-labels'
 
 const MAP_NOT_UPDATING_ISSUE = 'Map is not showing the latest positions'
@@ -79,6 +80,7 @@ const CONNECT_ADVICE = 'connect in Settings → Tracking sources'
 export type TrackingHeadline = {
   /** The condition that decides the advice, so a pause is not told to check the internet. */
   readonly condition: TrackingCondition
+  readonly dotAdvice?: string
   readonly tone: 'ok' | 'warning' | 'alert' | 'neutral'
   readonly text: string
   /** Short problem words, most urgent first, shown before anything else in the bar and never cut mid-word (DON-261). */
@@ -153,6 +155,7 @@ function decideTrackingHeadline(input: {
   readonly stationaryCheckOff?: StationaryCheckOffSummary
   /** The whole-history line's state; only a line that is behind or failed is named [DON-389]. */
   readonly coverage: CoverageState
+  readonly dotProblem?: TrailDotProblem | null
   readonly hiddenLocationCount: number
   readonly allLocationsHidden: boolean
   /** The map rejected a tracking update and still draws older positions [DON-357]. */
@@ -186,6 +189,7 @@ function decideTrackingHeadline(input: {
   // stalled, is blocked or has nothing working on it is named, using the same
   // rule as the history chip on the map [DON-338 REN-6, DON-389].
   const coverageKind = summarizeCoverageStatus(input.coverage).kind
+  if (input.dotProblem) issues.push(input.dotProblem.issue)
   if (coverageKind === 'failed') issues.push('Mission history could not be fully loaded')
   if (coverageKind === 'behind') issues.push('Mission history not complete yet')
   // A filtered map must never be mistaken for everyone's whereabouts.
@@ -212,6 +216,7 @@ function decideTrackingHeadline(input: {
   if (allLocationsHidden) name('All hidden', PROBLEM_RANK.hidden)
   else if (hiddenLocationCount > 0) name(`${hiddenLocationCount} hidden`, PROBLEM_RANK.hidden)
   if (notedCount > 0) name(`${notedCount} not moving (noted)`, PROBLEM_RANK.notMovingNoted)
+  if (input.dotProblem) name(input.dotProblem.word, PROBLEM_RANK.history)
   if (coverageKind === 'failed') name('History not loaded', PROBLEM_RANK.history)
   if (coverageKind === 'behind') name('History incomplete', PROBLEM_RANK.history + 2)
   if (input.evidenceState !== 'healthy' && input.evidenceLossAcknowledged) name('Record loss noted', PROBLEM_RANK.recordNoted)
@@ -309,7 +314,10 @@ function decideTrackingHeadline(input: {
     return { condition: 'reconnecting', tone: 'warning', text: prefixed('Reconnecting tracking'), problems, detail: conditions, issues, lastReceivedShown }
   }
   if (status.mode !== 'online') return { condition: 'disconnected', tone: 'neutral', text: 'Tracking not connected', problems: ['Tracking not connected'], detail: '', issues }
-  if (issues.length > 0) return { condition: 'attention', tone: 'warning', text: summary, problems, detail: summary, issues }
+  if (issues.length > 0) return {
+    condition: 'attention', tone: 'warning', text: summary, problems, detail: summary, issues,
+    ...(input.dotProblem ? { dotAdvice: input.dotProblem.advice } : {}),
+  }
   return { condition: 'ok', tone: health.tone === 'success' ? 'ok' : 'warning', text: 'Tracking OK', problems: ['Tracking OK'], detail: '', issues }
 }
 
@@ -333,6 +341,7 @@ export function useTrackingHeadline(): TrackingHeadline {
   )
   const hiddenLocationCount = useLayerVisibilityStore((state) => state.hiddenDeviceIds.length)
   const allLocationsHidden = useLayerVisibilityStore((state) => !state.groupVisibility.tracking)
+  const dotProblem = useTrailDotProblem(missionId)
   const coverage = selectCoverageStateForMission(useCoverageStore((state) => state.state), missionId)
   const mapUpdateFailed = useTrackingMapUpdateStore((state) => state.failure !== null)
   const checkOffSinceByDevice = useStationaryAttentionStore((state) => state.checkOffSinceByDevice)
@@ -358,9 +367,9 @@ export function useTrackingHeadline(): TrackingHeadline {
   return useMemo(() => describeTrackingHeadline({
     status, phase, positions, ingestRejected: ingest.totalRejected, evidenceState: evidence.state,
     evidenceLossAcknowledged: evidence.acknowledgedLoss !== undefined, conflictCount: evidence.conflictCount,
-    stationaryCount, notedCount, stationaryCheckOff, coverage, hiddenLocationCount, allLocationsHidden, mapUpdateFailed,
+    stationaryCount, notedCount, stationaryCheckOff, coverage, dotProblem, hiddenLocationCount, allLocationsHidden, mapUpdateFailed,
   }),
-  [allLocationsHidden, mapUpdateFailed, coverage, evidence.acknowledgedLoss, evidence.conflictCount, evidence.state, hiddenLocationCount, ingest.totalRejected, notedCount, phase, positions, stationaryCheckOff, stationaryCount, status])
+  [allLocationsHidden, mapUpdateFailed, coverage, dotProblem, evidence.acknowledgedLoss, evidence.conflictCount, evidence.state, hiddenLocationCount, ingest.totalRejected, notedCount, phase, positions, stationaryCheckOff, stationaryCount, status])
 }
 
 /**

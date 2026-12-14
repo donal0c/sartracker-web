@@ -88,9 +88,12 @@ export function TrackingStatusPanel(props: TrackingStatusPanelProps = {}) {
   const exactBreadcrumbDotState = props.exactBreadcrumbDotState ?? storedExactBreadcrumbDotState
   // Judge what is drawn from the renderers' own geometry inputs, never the roster:
   // the line comes from the live trail, dots from inspection and its history.
+  // Until exact fixes arrive use known live trails for the hidden-device
+  // reminder only. Once ready, count only devices in the exact data.
+  const useLiveTrailIds = breadcrumbTrailMode === 'line' || exactBreadcrumbDotState.status !== 'ready'
   const lineDeviceIds = useMemo(
-    () => collectTrailDeviceIds(snapshot.breadcrumbs),
-    [snapshot.breadcrumbs],
+    () => collectTrailDeviceIds(useLiveTrailIds ? snapshot.breadcrumbs : []),
+    [useLiveTrailIds, snapshot.breadcrumbs],
   )
   const { dotDeviceIds, hasRemovedFixes } = useMemo(
     () => {
@@ -317,6 +320,7 @@ export function TrackingStatusPanel(props: TrackingStatusPanelProps = {}) {
         omittedDeviceCount={omittedCoverageDeviceCount}
         omittedOutingCount={omittedCoverageOutingCount}
         unassignedOmitted={unassignedCoverageOmitted}
+        dotsOnly={breadcrumbTrailMode === 'dots'}
         onInspectExactFixes={() => setBreadcrumbTrailMode('dots')}
         {...(simplified ? { inspectLabel: 'Show recorded positions' } : {})}
         onRetry={() => void coverageController?.resume()}
@@ -327,6 +331,16 @@ export function TrackingStatusPanel(props: TrackingStatusPanelProps = {}) {
         trackingLive={trackingLive}
       />
 
+      {breadcrumbTrailMode === 'dots' && (
+        <button
+          className="sar-button mb-3 px-3 py-1.5 text-[11px] font-bold uppercase tracking-[0.08em]"
+          data-testid="coverage-show-line"
+          onClick={() => setBreadcrumbTrailMode('line')}
+          type="button"
+        >
+          Show solid line
+        </button>
+      )}
       {breadcrumbTrailMode === 'dots' ? (
         <ExactBreadcrumbDotStatus
           historyPending={historyPending}
@@ -345,8 +359,7 @@ export function TrackingStatusPanel(props: TrackingStatusPanelProps = {}) {
         />
       ) : null}
 
-      {/* The simplified line is drawn in both modes, so its disclosure is too [DON-338]. */}
-      {boundedBreadcrumbDeviceCount > 0 &&
+      {breadcrumbTrailMode === 'line' && boundedBreadcrumbDeviceCount > 0 &&
       snapshot.breadcrumbMetadata !== undefined ? (
         <p
           className={`mb-4 border-l-4 px-3 py-2 text-xs font-medium leading-relaxed ${

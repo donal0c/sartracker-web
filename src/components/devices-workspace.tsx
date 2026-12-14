@@ -225,6 +225,7 @@ function DevicesWorkspaceContent(props: {
                       className={`px-3 py-2 text-xs font-bold uppercase tracking-[0.08em] ${
                         breadcrumbTrailMode === mode ? 'sar-segment-option-active' : 'sar-segment-option'
                       }`}
+                      aria-pressed={breadcrumbTrailMode === mode}
                       data-testid={`breadcrumb-mode-${mode}`}
                       key={mode}
                       onClick={() => setBreadcrumbTrailMode(mode)}
@@ -246,13 +247,13 @@ function DevicesWorkspaceContent(props: {
                       Breadcrumb Size
                     </span>
                     <span className="font-mono text-xs text-stone-300" data-testid="breadcrumb-size-label">
-                      {breadcrumbSize}px {breadcrumbTrailMode === 'dots' ? 'dot diameter and trail width' : 'trail width'}
+                      {breadcrumbSize}px {breadcrumbTrailMode === 'dots' ? 'dot diameter' : 'trail width'}
                     </span>
                   </span>
                   <input
                     aria-label={
                       breadcrumbTrailMode === 'dots'
-                        ? 'Breadcrumb dot diameter and trail width'
+                        ? 'Breadcrumb dot diameter'
                         : 'Breadcrumb trail width'
                     }
                     className="w-44 accent-amber-400"
@@ -495,14 +496,11 @@ function renderBreadcrumbModeLabel(mode: BreadcrumbTrailMode): string {
   return mode === 'dots' ? 'Breadcrumb dots' : 'Solid line'
 }
 
-/**
- * Says plainly what each breadcrumb display draws, so Breadcrumb dots is never
- * read as replacing the whole trail [DON-338].
- */
+/** Explain the two mutually exclusive trail displays. */
 function describeBreadcrumbMode(mode: BreadcrumbTrailMode): string {
   return mode === 'dots'
-    ? 'The line still shows the whole trail. Dots mark exact recorded fixes across the mission. Earlier and Later in Tracking change the inspection range only.'
-    : 'The line shows the whole trail of each device.'
+    ? 'Dots hide the live and history lines. Dots mark exact recorded fixes across the mission. Earlier and Later in Tracking change the inspection range only.'
+    : 'Solid line hides breadcrumb dots. Isolated fixes appear as small circles.'
 }
 
 function DeviceRow(props: {

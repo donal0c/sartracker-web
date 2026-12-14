@@ -140,6 +140,7 @@ export function useMapOverlays(options: UseMapOverlaysOptions): void {
           coverageController.notifyRendererDetached(catalog)
         }
         activation = await syncCoverageOverlay(map, catalog, {
+          dotsOnly: trackingStyle.breadcrumbTrailMode === 'dots',
           omittedDeviceIds: omittedCoverageDeviceIds,
           omittedPeriodKeys: omittedCoveragePeriodKeys,
         }, signal)
@@ -178,6 +179,7 @@ export function useMapOverlays(options: UseMapOverlaysOptions): void {
     })
   }, [
     coverageCatalog,
+    trackingStyle.breadcrumbTrailMode,
     coverageSelectionSignature,
     coverageController,
     omittedCoverageDeviceIds,

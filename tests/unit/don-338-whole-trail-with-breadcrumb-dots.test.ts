@@ -229,18 +229,18 @@ describe('[DON-338] whole trail stays on the map with Breadcrumb dots selected',
         useExactBreadcrumbDotStore.getState().state,
       )
       expect(countFixesNotDrawn(fixes, readTrailFeatures(dotsMap))).toBe(0)
-      hideLayerForControl(dotsMap, 'tracking-breadcrumbs-line', 'filter')
+      hideLayerForControl(dotsMap, 'tracking-breadcrumbs-dots-history', 'filter')
       // Only the 10,000-dot page is left; the older 2,000 fixes are now undrawn.
       expect(
         countFixesNotDrawn(fixes, readTrailFeatures(dotsMap)),
-        'negative control: with the line filtered out, only the dot page remains',
+        'negative control: with dot history filtered out, only the dot page remains',
       ).toBe(FIX_COUNT - 10_000)
     },
     120_000,
   )
 
   it(
-    'keeps every fix drawn on one reused map through newest, Earlier, Later, loading and unavailable',
+    'shows only exact dots through paging on one reused map and clears them during loading and failure',
     async () => {
       const fixes = createContinuousTrail()
       const missionId = await seedRealMissionStore(fixes)
@@ -253,7 +253,9 @@ describe('[DON-338] whole trail stays on the map with Breadcrumb dots selected',
       const style = { deviceColors: {}, breadcrumbSize: 8, breadcrumbTrailMode: 'dots' } as const
       const drawWith = (state: ExactBreadcrumbDotState): number => {
         syncTrackingOverlay(map as never, liveSnapshot, [], [], true, style, state)
-        return countFixesNotDrawn(fixes, readTrailFeatures(map))
+        const features = readTrailFeatures(map)
+        expect(features.every((feature) => feature.properties.featureKind === 'breadcrumb')).toBe(true)
+        return countFixesNotDrawn(fixes, features)
       }
       const dotsOnMap = (): number => readDrawnFeaturesAtEveryOperatorZoom(map, { layerIds: ['tracking-breadcrumbs-dots'] }).length
 
@@ -270,12 +272,12 @@ describe('[DON-338] whole trail stays on the map with Breadcrumb dots selected',
       expect.soft(drawWith(useExactBreadcrumbDotStore.getState().state), 'after Later').toBe(0)
       expect(dotsOnMap()).toBe(10_000)
 
-      expect.soft(drawWith({ status: 'loading', missionId }), 'while loading').toBe(0)
+      expect.soft(drawWith({ status: 'loading', missionId }), 'while loading').toBe(FIX_COUNT)
       expect(dotsOnMap()).toBe(0)
       expect.soft(
         drawWith({ status: 'unavailable', missionId, message: 'Exact breadcrumb dots are unavailable.' }),
         'while unavailable',
-      ).toBe(0)
+      ).toBe(FIX_COUNT)
       expect(dotsOnMap()).toBe(0)
     },
     120_000,
@@ -388,7 +390,7 @@ const createRecordingMap = createDrawingRecorderMap
 /** Every trail feature a visible trail layer draws for the searcher: lines, lone fixes and dots. */
 function readTrailFeatures(map: DrawingRecorderMap): readonly RecordedFeature[] {
   const features = new Set<RecordedFeature>()
-  for (const drawn of readDrawnFeaturesAtEveryOperatorZoom(map, { layerIds: TRAIL_DRAWING_LAYER_IDS })) {
+  for (const drawn of readDrawnFeaturesAtEveryOperatorZoom(map, { layerIds: [...TRAIL_DRAWING_LAYER_IDS, 'tracking-breadcrumbs-dots-history'] })) {
     if (drawn.feature.properties.deviceId === DEVICE_ID) features.add(drawn.feature)
   }
   return [...features]
@@ -406,6 +408,10 @@ function countFixesNotDrawn(
   const dotLatitudes: number[] = []
   const lineSpans: { readonly south: number; readonly north: number }[] = []
   for (const feature of features) {
+    if (feature.geometry.type === 'MultiPoint') {
+      for (const point of feature.geometry.coordinates as number[][]) dotLatitudes.push(point[1]!)
+      continue
+    }
     if (feature.geometry.type === 'Point') {
       dotLatitudes.push((feature.geometry.coordinates as readonly number[])[1]!)
       continue

@@ -1,3 +1,5 @@
+import { useTrackingStyleStore } from '../features/tracking/tracking-style-store'
+import { useTrailDotProblem } from '../features/workspace/trail-dot-problem'
 import { useCoverageStore } from '../features/tracking/coverage-store'
 import {
   COVERAGE_CATCH_UP_STALL_MS,
@@ -17,7 +19,9 @@ export function CoverageAttentionIndicator(props: { readonly onOpenTracking: () 
   const coverageState = useCoverageStore((state) => state.state)
   const missionId = useMissionStore((state) => state.currentMission?.id ?? null)
   const summary = summarizeCoverageStatus(selectCoverageStateForMission(coverageState, missionId))
-  if (!summary.needsAttention) return null
+  const dotsOnly = useTrackingStyleStore((state) => state.breadcrumbTrailMode === 'dots')
+  const dotNotice = useTrailDotProblem(missionId)
+  if (!summary.needsAttention && !dotNotice) return null
 
   return (
     <button
@@ -27,16 +31,18 @@ export function CoverageAttentionIndicator(props: { readonly onOpenTracking: () 
       onClick={props.onOpenTracking}
       type="button"
     >
-      {describeAttention(summary)}
+      {dotNotice && `${dotNotice.word.toUpperCase()}. `}
+      {summary.needsAttention && describeAttention(summary, dotsOnly)}
       {' '}Open Tracking for details.
     </button>
   )
 }
 
-/** Words the warning for the operator; the loaded line always stays on the map. */
-function describeAttention(summary: CoverageStatusSummary): string {
+/** Describe the history failure without claiming a hidden line is visible. */
+function describeAttention(summary: CoverageStatusSummary, dotsOnly: boolean): string {
   if (summary.kind === 'failed') {
-    return 'MISSION HISTORY — the history line could not be updated. Loaded history is still shown.'
+    return 'MISSION HISTORY — the history line could not be updated.' +
+      (dotsOnly ? '' : ' Loaded history is still shown.')
   }
   if (summary.stalled) {
     const minutes = Math.round(COVERAGE_CATCH_UP_STALL_MS / 60_000)

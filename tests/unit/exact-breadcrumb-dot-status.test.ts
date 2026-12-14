@@ -102,7 +102,7 @@ describe('ExactBreadcrumbDotStatus', () => {
       'Exact fix inspection — showing 10,000 of 10,001 — 22/08/2026, 16:10:17 GMT+01:00 (Europe/Dublin)',
     )
     expect(getText('[data-testid="exact-breadcrumb-dots-whole-trail-note"]')).toBe(
-      'The line on the map shows the whole trail. The dots mark 10,000 of 10,001 exact recorded fixes, at 22/08/2026, 16:10:17 GMT+01:00 (Europe/Dublin). Use Earlier and Later to move through the rest.',
+      'Breadcrumb dots hide trail lines. The dots mark 10,000 of 10,001 exact recorded fixes, at 22/08/2026, 16:10:17 GMT+01:00 (Europe/Dublin). Use Earlier and Later to move through the rest.',
     )
     const earlier = getButton('[data-testid="exact-breadcrumb-dots-earlier"]')
     const later = getButton('[data-testid="exact-breadcrumb-dots-later"]')
@@ -113,7 +113,7 @@ describe('ExactBreadcrumbDotStatus', () => {
     expect(onLater).not.toHaveBeenCalled()
   })
 
-  it('shows exact-dot failure visibly, says the line still shows the whole trail, and never implies line representatives are dots', async () => {
+  it('shows exact-dot failure visibly, keeps the line hidden, and never implies line representatives are dots', async () => {
     const ExactBreadcrumbDotStatus = await loadStatusComponent()
     const onRetry = vi.fn()
     render(React.createElement(ExactBreadcrumbDotStatus, {
@@ -136,12 +136,12 @@ describe('ExactBreadcrumbDotStatus', () => {
     expect(alert.textContent).toContain('Exact breadcrumb dots are unavailable')
     expect(alert.textContent).toContain('Simplified points are never shown as dots')
     expect(getText('[data-testid="exact-breadcrumb-dots-whole-trail-note"]')).toBe(
-      'The line on the map shows the whole trail. No dots are drawn until the exact fixes load.',
+      'Breadcrumb dots hide trail lines. No dots are drawn until the exact fixes load.',
     )
     expect(document.querySelector('[data-testid="exact-breadcrumb-dot-page-summary"]')).toBeNull()
   })
 
-  it('says the line shows the whole trail while the exact page loads [DON-338]', async () => {
+  it('says lines are hidden while the exact page loads [DON-338]', async () => {
     const ExactBreadcrumbDotStatus = await loadStatusComponent()
     render(React.createElement(ExactBreadcrumbDotStatus, {
       state: { status: 'loading', missionId: 'mission-a' } as never,
@@ -152,7 +152,7 @@ describe('ExactBreadcrumbDotStatus', () => {
 
     expect(getElement('[data-testid="exact-breadcrumb-dots-loading"]').getAttribute('role')).toBe('status')
     expect(getText('[data-testid="exact-breadcrumb-dots-whole-trail-note"]')).toBe(
-      'The line on the map shows the whole trail. Loading exact recorded fixes to mark as dots…',
+      'Breadcrumb dots hide trail lines. Loading exact recorded fixes to mark as dots…',
     )
   })
 
@@ -176,7 +176,7 @@ describe('ExactBreadcrumbDotStatus', () => {
 
     const note = getText('[data-testid="exact-breadcrumb-dots-whole-trail-note"]')
     expect(note).toBe(
-      'The line on the map shows the whole trail. The dots mark 10,000 of 25,123 exact recorded fixes, from 08/08/2026, 10:00:00 GMT+01:00 (Europe/Dublin) to 08/08/2026, 18:20:00 GMT+01:00 (Europe/Dublin). Use Earlier and Later to move through the rest.',
+      'Breadcrumb dots hide trail lines. The dots mark 10,000 of 25,123 exact recorded fixes, from 08/08/2026, 10:00:00 GMT+01:00 (Europe/Dublin) to 08/08/2026, 18:20:00 GMT+01:00 (Europe/Dublin). Use Earlier and Later to move through the rest.',
     )
     expect(note).not.toMatch(/dots (show|are) the (whole|full) trail/iu)
     expect(getButton('[data-testid="exact-breadcrumb-dots-earlier"]').disabled).toBe(false)
@@ -202,7 +202,7 @@ describe('ExactBreadcrumbDotStatus', () => {
     }))
 
     expect(getText('[data-testid="exact-breadcrumb-dots-whole-trail-note"]')).toBe(
-      'The line on the map shows the whole trail. The dots mark all 1,234 exact recorded fixes, from 08/08/2026, 10:00:00 GMT+01:00 (Europe/Dublin) to 08/08/2026, 11:00:00 GMT+01:00 (Europe/Dublin).',
+      'Breadcrumb dots hide trail lines. The dots mark all 1,234 exact recorded fixes, from 08/08/2026, 10:00:00 GMT+01:00 (Europe/Dublin) to 08/08/2026, 11:00:00 GMT+01:00 (Europe/Dublin).',
     )
   })
 
@@ -224,7 +224,7 @@ describe('ExactBreadcrumbDotStatus', () => {
       trailDrawing: drawing({ line: ['a', 'b', 'c'], hidden: ['a', 'b'] }),
     }))
     expect(getText('[data-testid="exact-breadcrumb-dots-hidden-trails"]')).toBe(
-      '2 devices have their trails hidden on the Layers tab. Their fixes are counted here but their lines and dots are not drawn.',
+      '2 devices have their trails hidden. Their fixes are counted here but their dots are hidden.',
     )
 
     act(() => root?.render(React.createElement(ExactBreadcrumbDotStatus, {
@@ -390,7 +390,7 @@ describe('ExactBreadcrumbDotStatus trail visibility [DON-338]', () => {
     const readyNote = getElement('[data-testid="exact-breadcrumb-dots-whole-trail-note"]')
     expect(readyNote.getAttribute('data-trail-line')).toBe('off')
     expect(readyNote.textContent).toBe(
-      `Trails are switched off on the Layers tab, so no trail line or dots are drawn on the map. This page holds 10,000 of 20,000 exact recorded fixes, ${RANGE}. None are drawn while trails are not shown. Use Earlier and Later to move through the rest.`,
+      `Trails are switched off, so no trail line or dots are drawn on the map. This page holds 10,000 of 20,000 exact recorded fixes, ${RANGE}. None are drawn while trails are not shown. Use Earlier and Later to move through the rest.`,
     )
     expect(getText('[data-testid="exact-breadcrumb-dot-page-summary"]')).toBe(
       `Exact fix inspection — showing 10,000 of 20,000 — 08/08/2026, 10:00:00 GMT+01:00 (Europe/Dublin) to 08/08/2026, 11:00:00 GMT+01:00 (Europe/Dublin)`,
@@ -406,7 +406,7 @@ describe('ExactBreadcrumbDotStatus trail visibility [DON-338]', () => {
       })))
       const note = getElement('[data-testid="exact-breadcrumb-dots-whole-trail-note"]')
       expect(note.getAttribute('data-trail-line')).toBe('off')
-      expect(note.textContent).toMatch(/^Trails are switched off on the Layers tab, so no trail line or dots are drawn on the map\./u)
+      expect(note.textContent).toMatch(/^Trails are switched off, so no trail line or dots are drawn on the map\./u)
       expect(note.textContent).not.toContain('shows the whole trail')
       expect(note.textContent).not.toContain('The dots mark')
       expect(note.textContent).not.toContain('to mark as dots')
@@ -425,7 +425,7 @@ describe('ExactBreadcrumbDotStatus trail visibility [DON-338]', () => {
     const note = getElement('[data-testid="exact-breadcrumb-dots-whole-trail-note"]')
     expect(note.getAttribute('data-trail-line')).toBe('off')
     expect(note.textContent).toBe(
-      `Every trail line is hidden on the Layers tab, so no trail line is drawn on the map. This page holds 10,000 of 20,000 exact recorded fixes, ${RANGE}. None are drawn while trails are not shown. Use Earlier and Later to move through the rest.`,
+      `Breadcrumb dots hide trail lines. This page holds 10,000 of 20,000 exact recorded fixes, ${RANGE}. None are drawn while trails are not shown. Use Earlier and Later to move through the rest.`,
     )
   })
 
@@ -439,9 +439,9 @@ describe('ExactBreadcrumbDotStatus trail visibility [DON-338]', () => {
       trailDrawing: drawing({ line: ['a', 'b', 'c'], hidden: ['a'] }),
     }))
     const readyNote = getElement('[data-testid="exact-breadcrumb-dots-whole-trail-note"]')
-    expect(readyNote.getAttribute('data-trail-line')).toBe('partly-hidden')
+    expect(readyNote.getAttribute('data-trail-line')).toBe('off')
     expect(readyNote.textContent).toBe(
-      `The line on the map shows the whole trail of each device whose trail is shown. This page holds 10,000 of 20,000 exact recorded fixes, ${RANGE}. Dots are drawn only for devices whose trail is shown. Use Earlier and Later to move through the rest.`,
+      `Breadcrumb dots hide trail lines. This page holds 10,000 of 20,000 exact recorded fixes, ${RANGE}. Dots are drawn only for devices whose trail is shown. Use Earlier and Later to move through the rest.`,
     )
 
     for (const state of [LOADING, UNAVAILABLE]) {
@@ -452,10 +452,10 @@ describe('ExactBreadcrumbDotStatus trail visibility [DON-338]', () => {
         trailDrawing: drawing({ line: ['a', 'b', 'c'], hidden: ['a'] }),
       })))
       expect(getText('[data-testid="exact-breadcrumb-dots-hidden-trails"]')).toBe(
-        '1 device has its trail hidden on the Layers tab. Its fixes are counted here but its line and dots are not drawn.',
+        '1 device has its trail hidden.',
       )
       expect(getText('[data-testid="exact-breadcrumb-dots-whole-trail-note"]')).toMatch(
-        /^The line on the map shows the whole trail of each device whose trail is shown\./u,
+        /^Breadcrumb dots hide trail lines\./u,
       )
     }
   })
@@ -482,12 +482,12 @@ describe('ExactBreadcrumbDotStatus trail visibility [DON-338]', () => {
         trailDrawing: empty,
       })))
       const note = getElement('[data-testid="exact-breadcrumb-dots-whole-trail-note"]')
-      expect(note.getAttribute('data-trail-line')).toBe('none')
-      expect(note.textContent).toMatch(/^No trail line is on the map yet\./u)
+      expect(note.getAttribute('data-trail-line')).toBe('off')
+      expect(note.textContent).toMatch(/^Breadcrumb dots hide trail lines\./u)
       expect(note.textContent).not.toContain('shows the whole trail')
     }
     expect(getText('[data-testid="exact-breadcrumb-dots-whole-trail-note"]')).toBe(
-      'No trail line is on the map yet. There are no exact recorded fixes to mark as dots yet.',
+      'Breadcrumb dots hide trail lines. There are no exact recorded fixes to mark as dots yet.',
     )
   })
 
@@ -502,8 +502,8 @@ describe('ExactBreadcrumbDotStatus trail visibility [DON-338]', () => {
       trailDrawing: drawing({ line: ['B'], dot: ['B'], hidden: ['A'] }),
     }))
     const note = getElement('[data-testid="exact-breadcrumb-dots-whole-trail-note"]')
-    expect(note.getAttribute('data-trail-line')).toBe('drawn')
-    expect(note.textContent).toMatch(/^The line on the map shows the whole trail\. The dots mark 10,000 of 20,000/u)
+    expect(note.getAttribute('data-trail-line')).toBe('off')
+    expect(note.textContent).toMatch(/^Breadcrumb dots hide trail lines\. The dots mark 10,000 of 20,000/u)
     expect(document.querySelector('[data-testid="exact-breadcrumb-dots-hidden-trails"]')).toBeNull()
 
     act(() => root?.render(React.createElement(ExactBreadcrumbDotStatus, {
@@ -514,7 +514,7 @@ describe('ExactBreadcrumbDotStatus trail visibility [DON-338]', () => {
       trailDrawing: drawing({ line: ['B'], dot: ['B'], hidden: ['A', 'B'] }),
     })))
     expect(getText('[data-testid="exact-breadcrumb-dots-whole-trail-note"]')).toMatch(
-      /^Every trail line is hidden on the Layers tab, so no trail line is drawn on the map\./u,
+      /^Breadcrumb dots hide trail lines\./u,
     )
   })
 
@@ -546,7 +546,7 @@ describe('ExactBreadcrumbDotStatus trail visibility [DON-338]', () => {
     combinations.push({ line: 'switched-off', dots: 'none', drawing: drawing({ trailsVisible: false, line: ['A'], dot: ['B'] }) })
 
     const lineClaimsDrawn = /The line on the map shows/u
-    const lineClaimsNone = /no trail line/iu
+    const lineClaimsNone = /no trail line|hide trail lines/iu
     const dotsClaimDrawn = /The dots mark/u
     const dotsClaimNone = /or dots are drawn|None are drawn|none are drawn|No dots are drawn/u
 
@@ -561,10 +561,9 @@ describe('ExactBreadcrumbDotStatus trail visibility [DON-338]', () => {
       expect(hiddenNotice !== null, `hidden notice for ${JSON.stringify(trailDrawing)}`).toBe(trailDrawing.hiddenTrailCount > 0)
       return getText('[data-testid="exact-breadcrumb-dots-whole-trail-note"]')
     }
-    const expectLine = (text: string, line: string, label: string) => {
-      const drawn = line === 'drawn' || line === 'partly-hidden'
-      expect(lineClaimsDrawn.test(text), `${label}: ${text}`).toBe(drawn)
-      expect(lineClaimsNone.test(text), `${label}: ${text}`).toBe(!drawn)
+    const expectLine = (text: string, _line: string, label: string) => {
+      expect(lineClaimsDrawn.test(text), `${label}: ${text}`).toBe(false)
+      expect(lineClaimsNone.test(text), `${label}: ${text}`).toBe(true)
     }
 
     for (const { line, dots, drawing: trailDrawing } of combinations) {
@@ -583,7 +582,7 @@ describe('ExactBreadcrumbDotStatus trail visibility [DON-338]', () => {
       const off = line === 'switched-off'
       const loading = renderNote(LOADING, trailDrawing)
       expectLine(loading, line, `loading, line ${line}`)
-      expect(dotsClaimNone.test(loading), `loading, line ${line}: ${loading}`).toBe(off)
+      expect(dotsClaimNone.test(loading), `loading, line ${line}: ${loading}`).toBe(off || line === 'all-hidden')
       const unavailable = renderNote(UNAVAILABLE, trailDrawing)
       expectLine(unavailable, line, `unavailable, line ${line}`)
       expect(dotsClaimNone.test(unavailable), `unavailable, line ${line}: ${unavailable}`).toBe(true)
@@ -601,7 +600,7 @@ describe('ExactBreadcrumbDotStatus trail visibility [DON-338]', () => {
       onLater: vi.fn(),
       trailDrawing: drawing({ line: ['a', 'b', 'c'] }),
     }))
-    expect(getElement('[data-testid="exact-breadcrumb-dots-whole-trail-note"]').getAttribute('data-trail-line')).toBe('drawn')
+    expect(getElement('[data-testid="exact-breadcrumb-dots-whole-trail-note"]').getAttribute('data-trail-line')).toBe('off')
     expect(document.querySelector('[data-testid="exact-breadcrumb-dots-hidden-trails"]')).toBeNull()
   })
 })
