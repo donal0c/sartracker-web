@@ -20,6 +20,7 @@ import {
   useTrackingStyleStore,
 } from '../features/tracking/tracking-style-store'
 import { useTrackingStore } from '../features/tracking/tracking-store'
+import { useMissionStore } from '../features/mission/mission-store'
 import { formatDevicePositionDisplay } from '../features/tracking/device-position-display'
 import { useIngestHealthStore } from '../features/tracking/ingest-health-store'
 import { useLayerVisibilityStore } from '../features/layers/layer-visibility-store'
@@ -64,6 +65,7 @@ function DevicesWorkspaceContent(props: {
   const selectDevice = useDeviceWorkspaceStore((state) => state.selectDevice)
   const trackingSnapshot = useTrackingStore((state) => state.snapshot)
   const trackingStatus = useTrackingStore((state) => state.status)
+  const phase = useMissionStore((state) => state.phase)
   const deviceColors = useTrackingStyleStore((state) => state.deviceColors)
   const breadcrumbSize = useTrackingStyleStore((state) => state.breadcrumbSize)
   const breadcrumbTrailMode = useTrackingStyleStore((state) => state.breadcrumbTrailMode)
@@ -92,8 +94,8 @@ function DevicesWorkspaceContent(props: {
     [attentionByDevice, hiddenDeviceIds, ingestHealth, trackingSnapshot, trackingStatus.mode],
   )
   const summary = useMemo(
-    () => buildDeviceWorkspaceSummary(rows, trackingStatus),
-    [rows, trackingStatus],
+    () => buildDeviceWorkspaceSummary(rows, trackingStatus, phase),
+    [rows, trackingStatus, phase],
   )
 
   const filteredRows = useMemo(

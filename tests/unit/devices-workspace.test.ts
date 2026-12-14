@@ -118,6 +118,23 @@ describe('DevicesWorkspace', () => {
     expect(buildRows).not.toHaveBeenCalled()
   })
 
+  it('only treats missing fixes as a mission warning during a running or paused mission [DON-345]', async () => {
+    const { DevicesWorkspace } = await import('../../src/components/devices-workspace')
+    useTrackingStore.setState({
+      snapshot: { ...SNAPSHOT, positions: [] },
+      status: { mode: 'online', consecutiveFailures: 0, recovered: false, lastSuccessAt: null, warning: null },
+    })
+    useDeviceWorkspaceStore.setState({ open: true })
+    render(React.createElement(DevicesWorkspace))
+    await waitForElement('[data-testid="devices-workspace"]')
+    const headline = () => getText('[data-testid="devices-tracking-warning"]')
+    for (const phase of ['idle', 'active', 'paused', 'recovery', 'idle'] as const) {
+      act(() => useMissionStore.setState({ phase }))
+      if (phase === 'active' || phase === 'paused') expect(headline()).toContain('Awaiting positions')
+      else expect(headline()).not.toContain('Awaiting positions')
+    }
+  })
+
   it('selects a device when non-control status, time, or source cells are clicked', async () => {
     const { DevicesWorkspace } = await import('../../src/components/devices-workspace')
     useTrackingStore.setState({ snapshot: SNAPSHOT, status: STATUS })

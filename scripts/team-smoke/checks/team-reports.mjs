@@ -142,10 +142,12 @@ export default [
       const ready = await badge.waitFor({ timeout: 30_000 }).then(() => true, () => false)
       await app.shot('missing-position-map')
       expectProduct(ready, 'People did not count exactly two mission members without positions.')
-      expectProduct(await t('ws-tracking-headline').getAttribute('data-condition') !== 'ok',
-        'Tracking gave the all-clear while neither mission member had a position.')
+      const waiting = t('ws-tracking-headline').and(app.page.locator('[data-condition="waiting"]'))
+      expectProduct(await waiting.waitFor({ timeout: 15_000 }).then(() => true, () => false),
+        'Tracking did not show Awaiting positions for the connected mission with two missing fixes.')
       expectProduct(await t('ws-exceptions').count() === 0, 'No-position warnings still cover the map.')
       await badge.click()
+      await Promise.all([1, 2].map((id) => t(`ws-person-status-${id}`).waitFor({ timeout: 15_000 })))
       await app.shot('missing-position-people')
       for (const id of [1, 2]) {
         const status = t(`ws-person-status-${id}`).filter({ hasText: /^No position yet$/ })

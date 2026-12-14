@@ -140,7 +140,7 @@ export function useWorkspacePanels(input: {
         type="button"
       >
         {running ? `People ${people.length}` : 'People'}
-        {attentionCount > missingCount ? <span className="ws-badge" data-testid="ws-people-attention">{attentionCount} ⚠</span> : null}
+        {attentionCount > missingCount ? <span className="ws-badge" data-testid="ws-people-attention">{attentionCount} ⚠{missingCount > 0 ? ' total' : ''}</span> : null}
         {missingCount > 0 ? <span className="ws-badge" data-testid="ws-people-no-position">{missingCount} no position</span> : null}
       </button>
       <button aria-pressed={visible === 'layers'} className="ws-bar-button" data-testid="ws-toggle-layers" onClick={() => showBase('layers')} type="button">
