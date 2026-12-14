@@ -1,4 +1,5 @@
 import { PNG } from 'pngjs'
+import { clickMap } from '../checks/team-mission.mjs'
 import { NotTested, ProductFailure, expectProduct } from './results.mjs'
 
 /** Count red star pixels inside the white disc, away from labels and the basemap. */
@@ -11,7 +12,7 @@ export function redStarPixels(png) {
   for (const x of [4, 27]) {
     const top = 4 * (width + x)
     if (Math.min(data[top], data[top + 1], data[top + 2], data[top + 3]) < 200) return 0
-    if (!red(4 * (10 * width + x))) return 0
+    if (![10, 11, 12].some(y => red(4 * (y * width + x)))) return 0
   }
   if (!red(4 * (16 * width + 16))) return 0
   let count = 0
@@ -35,7 +36,7 @@ export async function readStar(page, position) {
 export async function enlargeCasualty(page, position, name) {
   const before = await readStar(page, position)
   if (before < 200) throw new NotTested('Could not measure the casualty star before editing.')
-  await page.locator('.maplibregl-canvas').first().click({ position, timeout: 10_000 })
+  await clickMap(page, position)
   const input = page.getByTestId('marker-name-input')
   if (await input.inputValue({ timeout: 10_000 }) !== name) throw new NotTested('Did not reopen the same casualty.')
   await page.getByTestId('marker-label-size-input').fill('28')

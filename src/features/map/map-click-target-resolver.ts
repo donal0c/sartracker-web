@@ -6,6 +6,7 @@ import { getEffectiveGpxTracksVisible } from '../layers/effective-overlay-visibi
 import { findNearestDrawingId } from '../drawings/drawing-hit-testing'
 import { findNearestGpxImportId } from '../gpx/gpx-hit-testing'
 import { findNearestMarkerId } from '../markers/marker-hit-testing'
+import { getMarkerSymbolLayerId, MARKER_HITBOX_LAYER_ID } from '../markers/sync-marker-overlay'
 import type {
   Drawing,
   GpxTrackImport,
@@ -96,10 +97,10 @@ function pickMarkerId(args: ResolveClickedMapTargetArgs): string | null {
   const renderedMarkerId =
     interactiveMarkerLayers.length === 0
       ? null
-      : readMarkerIdFromRenderedFeatures(args.map, args.point, interactiveMarkerLayers)
+      : readMarkerIdFromRenderedFeatures(args.map, args.point, interactiveMarkerLayers, args.markers)
 
   return resolveClickedMarkerId(
-    args.markers.some((marker) => marker.id === renderedMarkerId) ? renderedMarkerId : null,
+    renderedMarkerId,
     findNearestMarkerId(args.map, args.point, args.markers),
   )
 }
@@ -134,13 +135,20 @@ function readMarkerIdFromRenderedFeatures(
   map: maplibregl.Map,
   point: { readonly x: number; readonly y: number },
   layers: readonly string[],
-): unknown {
+  markers: readonly Marker[],
+): string | null {
   const features = map.queryRenderedFeatures([point.x, point.y], { layers: [...layers] })
-  const properties = features[0]?.properties
-  if (properties === undefined || properties === null) {
-    return null
+  for (const feature of features) {
+    const marker = markers.find(item => item.id === feature.properties?.markerId)
+    if (!marker) continue
+    // MapLibre reports rectangular icon bounds. Let transparent corners pass
+    // through to the next target, preserving both disc and label priority.
+    if (marker.type === 'casualty'
+      && (feature.layer?.id === getMarkerSymbolLayerId('casualty') || feature.layer?.id === MARKER_HITBOX_LAYER_ID)
+      && findNearestMarkerId(map, point, [marker]) === null) continue
+    return marker.id
   }
-  return 'markerId' in properties ? properties.markerId : null
+  return null
 }
 
 function readDrawingIdFromRenderedFeatures(

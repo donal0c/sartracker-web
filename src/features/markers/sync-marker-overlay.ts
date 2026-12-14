@@ -38,7 +38,8 @@ export async function syncMarkerOverlay(
     type: 'circle',
     source: MARKER_SOURCE_ID,
     paint: {
-      'circle-radius': 16,
+      'circle-radius': ['case', ['==', ['get', 'markerType'], 'casualty'],
+        ['*', CASUALTY_SYMBOL_PX / 2, ['get', 'iconScale']], 16],
       'circle-color': '#000000',
       'circle-opacity': 0,
       'circle-stroke-width': 0,

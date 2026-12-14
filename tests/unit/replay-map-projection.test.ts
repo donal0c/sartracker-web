@@ -2,6 +2,15 @@ import { describe, expect, it } from 'vitest'
 import { projectReplayMap } from '../../src/features/mission-review/replay-map-projection'
 
 describe('replay map projection [DON-215]', () => {
+  it.each([NaN, 'abc', {}])('keeps casualty geometry and a finite default for malformed size %s [DON-404]', label_size => {
+    const state = { id: 'old', type: 'casualty', name: 'Training', lat: 52, lon: -9, label_size }
+    const projection = projectReplayMap([], [{ object_type: 'marker', object_id: 'old', operation: 'created', state }])
+    expect(projection.features[0]).toMatchObject({
+      geometry: { type: 'Point', coordinates: [-9, 52] },
+      properties: { iconScale: 1, labelSize: 16, labelOffset: [0, 34 / 16] },
+    })
+  })
+
   it('projects casualty stars at the recorded size and keeps the old default when absent [DON-404]', () => {
     const marker = { type: 'casualty', name: 'Training', lat: 52, lon: -9 }
     const projection = projectReplayMap([], [

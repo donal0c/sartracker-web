@@ -261,6 +261,10 @@ test.describe('M6 marker workflows', () => {
     await expect(size).toHaveValue('28')
     await expect(page.getByTestId('marker-name-input')).toHaveValue('Subject A')
     await page.getByTestId('marker-close-btn').click()
+    // Inside the rectangular sprite but outside the white disc.
+    await canvas.click({ position: { x: point.x + 35, y: point.y - 35 } })
+    await expect(page.getByTestId('marker-name-input')).toHaveValue('')
+    await page.getByTestId('marker-close-btn').click()
     await page.goto('/?missionHarness=1&mapRenderer=leaflet')
     await page.getByTestId('start-screen-resume-btn').click()
     await expect(page.locator('.sar-leaflet-casualty svg')).toHaveCSS('width', '78px')

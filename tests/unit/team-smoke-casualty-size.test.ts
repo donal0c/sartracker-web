@@ -8,7 +8,7 @@ import workflowChecks from '../../scripts/team-smoke/checks/team-workflow.mjs'
 it('counts opaque red star pixels without the white disc, ring or transparent pixels [DON-404]', () => {
   const image = new PNG({ width: 32, height: 32 })
   image.data.fill(255)
-  for (const [x, y] of [[4, 10], [27, 10], [16, 16]]) image.data.set([255, 0, 0, 255], 4 * (32 * y + x))
+  for (const [x, y] of [[4, 11], [27, 12], [16, 16]]) image.data.set([255, 0, 0, 255], 4 * (32 * y + x))
   image.data.set([17, 24, 39, 255, 255, 0, 0, 0])
   expect(redStarPixels(PNG.sync.write(image))).toBe(3)
 })
