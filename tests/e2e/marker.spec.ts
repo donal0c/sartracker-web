@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { openMissionPanel, openWorkspacePanel } from './helpers/workspace-panels'
+import { enlargeCasualty, readStar } from '../../scripts/team-smoke/lib/casualty-size.mjs'
 
 test.describe('M6 marker workflows', () => {
   test.beforeEach(async ({ page }) => {
@@ -232,6 +233,39 @@ test.describe('M6 marker workflows', () => {
       evacuation_priority: 'Urgent',
       label_size: 18,
     })
+  })
+
+  test('resizes a saved casualty star and label on both maps [DON-404]', async ({ page }, info) => {
+    const canvas = page.locator('.maplibregl-canvas').first()
+    const point = await canvas.evaluate(el => ({ x: Math.floor(el.clientWidth / 2), y: Math.floor(el.clientHeight / 2) }))
+    const size = page.getByTestId('marker-label-size-input')
+    const save = page.getByTestId('marker-save-btn')
+    await canvas.click({ position: point })
+    await page.getByTestId('marker-dialog').getByText('Casualty', { exact: true }).click()
+    await page.getByTestId('marker-name-input').fill('Subject A')
+    await page.getByTestId('marker-condition-input').selectOption('Lost')
+    await page.getByTestId('marker-evacuation-priority-input').selectOption('Urgent')
+    await size.fill('8')
+    await save.click()
+    await expect.poll(() => readStar(page, point)).toBeGreaterThan(200)
+    const small = await readStar(page, point)
+    await page.screenshot({ path: info.outputPath('small.png') })
+    await canvas.click({ position: point })
+    await expect(size).toHaveValue('8')
+    await size.fill('16')
+    await save.click()
+    await expect.poll(() => readStar(page, point)).toBeGreaterThan(small * 1.12)
+    await enlargeCasualty(page, point, 'Subject A')
+    await page.screenshot({ path: info.outputPath('large.png') })
+    await canvas.click({ position: { ...point, x: point.x + 35 } })
+    await expect(size).toHaveValue('28')
+    await expect(page.getByTestId('marker-name-input')).toHaveValue('Subject A')
+    await page.getByTestId('marker-close-btn').click()
+    await page.goto('/?missionHarness=1&mapRenderer=leaflet')
+    await page.getByTestId('start-screen-resume-btn').click()
+    await expect(page.locator('.sar-leaflet-casualty svg')).toHaveCSS('width', '78px')
+    await expect(page.locator('.sar-leaflet-label span', { hasText: 'Subject A' })).toHaveCSS('font-size', '28px')
+    await page.screenshot({ path: info.outputPath('backup.png') })
   })
 
   test('saves a pending treatment update and protects unsaved edits on close [DON-348]', async ({ page }) => {

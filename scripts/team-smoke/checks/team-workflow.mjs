@@ -13,6 +13,7 @@
 import path from 'node:path'
 
 import { delay, launchApp } from '../lib/app.mjs'
+import { enlargeCasualty } from '../lib/casualty-size.mjs'
 import {
   closeWorkspace, connectProvider, finishMission, openMissionSection, openSettingsSection, startMission, waitForBasemapLabel,
 } from '../lib/operator.mjs'
@@ -141,7 +142,7 @@ export default [
     timeoutMs: 30 * 60_000,
     manualSteps: [
       'On the release machine, press F11 with Focus Mode on (SAR-QA-025) and confirm the window goes full screen and back.',
-      'Inspect the team-workflow screenshots: Discovery (when --map-package is given), OpenTopoMap and satellite tiles, the casualty marker, and KMRT tracks on the map.',
+      'Inspect the team-workflow screenshots: Discovery (when --map-package is given), OpenTopoMap and satellite tiles, the casualty star and name growing together without overlap, and KMRT tracks on the map.',
     ],
     async run(ctx) {
       const findings = []
@@ -215,13 +216,17 @@ export default [
       await app.page.keyboard.press('Escape').catch(() => {})
 
       // "Add cas location".
-      await placeCasualty(app.page, { name: 'Casualty Location', x: 700, y: 420 })
+      const position = { x: 700, y: 420 }
+      await placeCasualty(app.page, { name: 'Casualty Location', ...position })
+      await app.shot('casualty-default')
+      await enlargeCasualty(app.page, position, 'Casualty Location')
+      await app.shot('casualty-enlarged')
       const casualties = await app.page.evaluate(async () => {
         const store = window.sartrackerElectron.missionStore
         const mission = await store.getActiveMission()
-        return (await store.listMarkers(mission.id)).filter((marker) => /casualty/i.test(marker.type ?? '')).length
-      }).catch(() => null)
-      if (casualties !== null && casualties < 1) findings.push('no casualty marker was stored')
+        return (await store.listMarkers(mission.id)).filter(marker => marker.type === 'casualty').map(marker => marker.label_size)
+      })
+      if (casualties.length !== 1 || casualties[0] !== 28) findings.push('expected one saved casualty with size 28')
 
       // "Know where people are".
       await delay(20_000)

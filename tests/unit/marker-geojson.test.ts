@@ -53,6 +53,20 @@ const MARKERS: readonly Marker[] = [
 ]
 
 describe('marker geojson', () => {
+  it('scales only casualty stars, keeps legacy defaults and clears the disc at every size [DON-404]', () => {
+    const sizes = [8, 12, 16, 18, 28, null]
+    const { features } = createMarkerFeatureCollection([
+      ...sizes.map((label_size) => ({ ...MARKERS[0]!, type: 'casualty' as const, label_size })),
+      ...MARKERS.map(marker => ({ ...marker, label_size: 28 })),
+    ])
+    expect(features.map(feature => feature.properties?.iconScale)).toEqual([
+      52 / 60, 56 / 60, 1, 63 / 60, 78 / 60, 1, 1, 1,
+    ])
+    for (const { properties } of features.slice(0, sizes.length)) {
+      expect(properties?.labelOffset[1] * properties?.labelSize).toBeGreaterThan(properties?.iconScale * 30)
+    }
+  })
+
   it('creates overlay features with icon and label metadata', () => {
     const collection = createMarkerFeatureCollection(MARKERS)
 

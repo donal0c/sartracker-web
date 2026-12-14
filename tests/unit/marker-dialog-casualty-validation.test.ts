@@ -113,11 +113,12 @@ describe('MarkerDialog casualty required-field validation', () => {
     ])
   })
 
-  it('shows a marker label-size control with the casualty default', () => {
+  it('names both effects of the casualty size control and keeps its default [DON-404]', () => {
     renderCasualtyDialog({ name: 'Subject A', condition: 'Medical Emergency', evacuationPriority: 'Urgent' })
 
     const input = query('[data-testid="marker-label-size-input"]')
     expect(input).toBeInstanceOf(HTMLInputElement)
+    expect(input?.closest('label')?.textContent).toContain('Star and Label Size')
     expect((input as HTMLInputElement).value).toBe('16')
   })
 

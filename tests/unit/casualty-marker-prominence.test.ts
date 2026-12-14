@@ -4,7 +4,8 @@
  */
 import { describe, expect, it } from 'vitest'
 
-import { getMarkerImageSvg, markerLabelOffset } from '../../src/features/markers/sync-marker-overlay'
+import { getMarkerImageSvg } from '../../src/features/markers/sync-marker-overlay'
+import { markerLabelOffset } from '../../src/features/markers/marker-geojson'
 
 function svgSize(svg: string): number {
   const match = /width="(\d+)"/.exec(svg)
