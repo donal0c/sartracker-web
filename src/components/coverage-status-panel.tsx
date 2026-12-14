@@ -17,6 +17,7 @@ type CoverageStatusPanelProps = {
   readonly onRetry: () => void
   readonly onInspectExactFixes: () => void
   readonly inspectLabel?: string
+  readonly dotsOnly?: boolean
   /** Whether the tracking feed is online; when false no message calls positions live [DON-375]. Defaults to true. */
   readonly trackingLive?: boolean
   /** Asks tracking to fetch unfinished participant history now; offered when that download is overdue [DON-389]. */
@@ -85,6 +86,9 @@ export function CoverageStatusPanel(props: CoverageStatusPanelProps) {
       <div className="flex flex-col items-start gap-3">
         <div>
           <p className="font-bold uppercase tracking-[0.08em]">Mission history coverage</p>
+          {props.dotsOnly && (
+            <p className="mt-1">History lines are hidden. Outing filters affect lines only. Use Trail in People to hide a person’s dots.</p>
+          )}
           {failed ? null : stalled ? (
             <p className="mt-1 font-bold" data-testid="coverage-stalled">
               History line stalled — it has not updated for over {formatStallMinutes()}
@@ -112,7 +116,7 @@ export function CoverageStatusPanel(props: CoverageStatusPanelProps) {
             </p>
           ) : reorganizing ? (
             <p className="mt-1" data-testid="coverage-reorganizing">
-              Updating outing assignment — loaded coverage remains shown.
+              Updating outing assignment{props.dotsOnly ? '.' : ' — loaded coverage remains shown.'}
             </p>
           ) : backfill ? (
             <p className="mt-1" data-testid="coverage-backfill">
@@ -123,7 +127,7 @@ export function CoverageStatusPanel(props: CoverageStatusPanelProps) {
               Anomaly evidence is waiting to be saved. History cannot be called complete yet.
               {' '}{freshness}
             </p>
-          ) : attentionShown ? null : props.state.status === 'complete' ? (
+          ) : attentionShown || (props.dotsOnly && props.state.status === 'complete') ? null : props.state.status === 'complete' ? (
             <CompleteSummary
               omittedDeviceCount={props.omittedDeviceCount}
               omittedOutingCount={props.omittedOutingCount}
@@ -138,11 +142,11 @@ export function CoverageStatusPanel(props: CoverageStatusPanelProps) {
           ) : summary.kind === 'catching_up' ? (
             <p className="mt-1" data-testid="coverage-updating">
               Updating — the newest positions are being added to the history line.
-              {' '}Earlier history is shown.
+              {!props.dotsOnly && ' Earlier history is shown.'}
             </p>
           ) : summary.kind === 'behind' ? (
             <p className="mt-1" data-testid="coverage-partial">
-              History incomplete — showing loaded coverage. Press Retry to load the rest.
+              History incomplete{props.dotsOnly ? '.' : ' — showing loaded coverage.'} Press Retry to load the rest.
             </p>
           ) : null}
           {attentionShown ? (
@@ -161,7 +165,7 @@ export function CoverageStatusPanel(props: CoverageStatusPanelProps) {
               {historyUnreconciled ? (
                 <p className="mt-1" data-testid="coverage-retrieval-warning">
                   Saved history has not been reconciled through the mission window. Completeness is not verified.
-                  {' '}Loaded saved evidence remains shown. A connection recovery or visibility change does not fill this gap.
+                  {!props.dotsOnly && ' Loaded saved evidence remains shown.'} A connection recovery or visibility change does not fill this gap.
                 </p>
               ) : null}
             </>
@@ -170,7 +174,7 @@ export function CoverageStatusPanel(props: CoverageStatusPanelProps) {
             <p className="mt-1" data-testid="coverage-error">
               History incomplete — {rendererDetached
                 ? 'coverage is not currently attached to the map.'
-                : 'showing loaded coverage.'}
+                : props.dotsOnly ? 'the history line is hidden.' : 'showing loaded coverage.'}
               {props.state.lastErrorClass === undefined || props.state.lastErrorClass === null
                 ? ''
                 : ` Reason: ${describeErrorClass(props.state.lastErrorClass)}.`}
@@ -188,7 +192,7 @@ export function CoverageStatusPanel(props: CoverageStatusPanelProps) {
           ) : null}
           {completenessUnverified && !progressUntrusted ? (
             <p className="mt-1" data-testid="coverage-completeness-unverified">
-              Loaded history is shown, but completeness is not yet verified.
+              {props.dotsOnly ? 'History completeness is not yet verified.' : 'Loaded history is shown, but completeness is not yet verified.'}
             </p>
           ) : null}
         </div>
@@ -229,7 +233,7 @@ export function CoverageStatusPanel(props: CoverageStatusPanelProps) {
         <div className="mt-3">
           <progress
             aria-label="Mission history loading progress"
-            aria-valuetext={`${summary.drawnFixCount} of ${summary.totalFixCount} fixes drawn`}
+            aria-valuetext={`${summary.drawnFixCount} of ${summary.totalFixCount} fixes ${props.dotsOnly ? 'loaded' : 'drawn'}`}
             className="h-2 w-full accent-violet-400"
             data-testid="coverage-progress"
             max={Math.max(1, summary.totalFixCount)}
@@ -245,11 +249,11 @@ export function CoverageStatusPanel(props: CoverageStatusPanelProps) {
 
       <button
         className="sar-button mt-3 px-3 py-1.5 text-[11px] font-bold uppercase tracking-[0.08em]"
-        data-testid="coverage-inspect-exact-fixes"
+        data-testid={props.dotsOnly ? 'coverage-show-line' : 'coverage-inspect-exact-fixes'}
         onClick={props.onInspectExactFixes}
         type="button"
       >
-        {props.inspectLabel ?? 'Inspect exact fixes'}
+        {props.dotsOnly ? 'Show solid line' : props.inspectLabel ?? 'Inspect exact fixes'}
       </button>
       {omissions > 0 && props.state.status !== 'complete' ? (
         <p className="mt-2 text-[11px] text-violet-100">

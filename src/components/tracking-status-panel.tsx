@@ -89,8 +89,8 @@ export function TrackingStatusPanel(props: TrackingStatusPanelProps = {}) {
   // Judge what is drawn from the renderers' own geometry inputs, never the roster:
   // the line comes from the live trail, dots from inspection and its history.
   const lineDeviceIds = useMemo(
-    () => collectTrailDeviceIds(snapshot.breadcrumbs),
-    [snapshot.breadcrumbs],
+    () => collectTrailDeviceIds(breadcrumbTrailMode === 'line' ? snapshot.breadcrumbs : []),
+    [breadcrumbTrailMode, snapshot.breadcrumbs],
   )
   const { dotDeviceIds, hasRemovedFixes } = useMemo(
     () => {
@@ -317,7 +317,8 @@ export function TrackingStatusPanel(props: TrackingStatusPanelProps = {}) {
         omittedDeviceCount={omittedCoverageDeviceCount}
         omittedOutingCount={omittedCoverageOutingCount}
         unassignedOmitted={unassignedCoverageOmitted}
-        onInspectExactFixes={() => setBreadcrumbTrailMode('dots')}
+        dotsOnly={breadcrumbTrailMode === 'dots'}
+        onInspectExactFixes={() => setBreadcrumbTrailMode(breadcrumbTrailMode === 'dots' ? 'line' : 'dots')}
         {...(simplified ? { inspectLabel: 'Show recorded positions' } : {})}
         onRetry={() => void coverageController?.resume()}
         onFetchParticipantHistory={async () => {
@@ -345,8 +346,7 @@ export function TrackingStatusPanel(props: TrackingStatusPanelProps = {}) {
         />
       ) : null}
 
-      {/* The simplified line is drawn in both modes, so its disclosure is too [DON-338]. */}
-      {boundedBreadcrumbDeviceCount > 0 &&
+      {breadcrumbTrailMode === 'line' && boundedBreadcrumbDeviceCount > 0 &&
       snapshot.breadcrumbMetadata !== undefined ? (
         <p
           className={`mb-4 border-l-4 px-3 py-2 text-xs font-medium leading-relaxed ${

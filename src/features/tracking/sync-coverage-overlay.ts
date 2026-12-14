@@ -67,7 +67,8 @@ type CoverageOverlayRegistry = {
 }
 
 type CoverageOverlayFilters = {
-  readonly hideGaps?: boolean
+  /** Suppress history geometry without losing the saved line selection. */
+  readonly dotsOnly?: boolean
   readonly omittedDeviceIds: readonly string[]
   readonly omittedPeriodKeys: readonly string[]
 }
@@ -165,7 +166,7 @@ export async function syncCoverageOverlay(
   overlaysByMap.set(map, registry)
   const requestSequence = ++registry.nextRequestSequence
   registry.latestFilters = {
-    hideGaps: filters.hideGaps === true,
+    dotsOnly: filters.dotsOnly === true,
     omittedDeviceIds: [...filters.omittedDeviceIds],
     omittedPeriodKeys: [...filters.omittedPeriodKeys],
   }
@@ -560,10 +561,16 @@ function applyCoverageFilters(
     filters.omittedPeriodKeys,
   )
   const geometryFilters: ExpressionSpecification[] = [
-    HISTORY_LINE, ['==', ['geometry-type'], 'Point'], filters.hideGaps ? ['==', ['literal', 1], 0] : HISTORY_GAP,
+    HISTORY_LINE, ['==', ['geometry-type'], 'Point'], HISTORY_GAP,
   ]
   for (const [index, layerId] of overlay.layerIds.entries()) {
     if (map.getLayer(layerId) === undefined) continue
+    if (filters.dotsOnly) {
+      // Force expression syntax. MapLibre treats a bare numeric comparison
+      // as a legacy property filter and can leave the prior geometry visible.
+      setMapFilterIfChanged(map, layerId, ['==', ['literal', 1], 0])
+      continue
+    }
     const geometryFilter = geometryFilters[index]!
     setMapFilterIfChanged(map, layerId, omissionFilter === null
       ? geometryFilter

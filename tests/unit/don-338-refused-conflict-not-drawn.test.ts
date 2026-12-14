@@ -395,11 +395,11 @@ function drawnLeafletLine(snapshot: TrackingSnapshot, mode: BreadcrumbTrailMode)
     .flatMap((line) => (line.getLatLngs() as L.LatLng[]).map((point) => [point.lat, point.lng] as const))
 }
 
-/** Asserts both renderers in both trail modes draw exactly the store-kept line for device 1. */
+/** Asserts both maps show only the stored line in line mode and no line under dots. */
 function expectStoreKeptLineInEveryRenderer(snapshot: TrackingSnapshot): void {
   for (const mode of ['line', 'dots'] as const) {
-    expect(drawnWebGlLine(snapshot, mode), `WebGL map, ${mode} mode`).toEqual(STORE_KEPT_LINE)
-    expect(drawnLeafletLine(snapshot, mode), `Leaflet fallback, ${mode} mode`).toEqual(STORE_KEPT_LINE)
+    expect(drawnWebGlLine(snapshot, mode), `WebGL map, ${mode} mode`).toEqual(mode === 'line' ? STORE_KEPT_LINE : [])
+    expect(drawnLeafletLine(snapshot, mode), `Leaflet fallback, ${mode} mode`).toEqual(mode === 'line' ? STORE_KEPT_LINE : [])
   }
   expect(snapshot.breadcrumbs.filter((position) => position.lat === 52.2)).toEqual([])
 }
@@ -572,7 +572,7 @@ describe('[DON-338] a source-id conflict the store refused is never drawn', () =
     const missionB = started.snapshots.at(-1)!
     expect(missionB.breadcrumbs.filter((position) => position.device_id === '1')).toEqual([CONFLICT_17, FIX_18])
     for (const mode of ['line', 'dots'] as const) {
-      expect(drawnWebGlLine(missionB, mode)).toEqual([[52.101, -9.7], [52.2, -9.7]])
+      expect(drawnWebGlLine(missionB, mode)).toEqual(mode === 'line' ? [[52.101, -9.7], [52.2, -9.7]] : [])
     }
   })
 
@@ -620,16 +620,16 @@ function expectRefusedNeverPublished(snapshots: readonly TrackingSnapshot[]): vo
   }
 }
 
-/** Asserts both renderers in both trail modes draw exactly `expected` for device 1. */
+/** Asserts both maps show `expected` only in line mode. */
 function expectLineInEveryRenderer(
   snapshot: TrackingSnapshot,
   expected: readonly (readonly [number, number])[],
 ): void {
   for (const mode of ['line', 'dots'] as const) {
-    expect(drawnWebGlLine(snapshot, mode), `WebGL map, ${mode} mode`).toEqual(expected)
+    expect(drawnWebGlLine(snapshot, mode), `WebGL map, ${mode} mode`).toEqual(mode === 'line' ? expected : [])
     // Compared as vertex sets: the WebGL reader returns them sorted by latitude.
     expect([...drawnLeafletLine(snapshot, mode)].sort((left, right) => left[0] - right[0]),
-      `Leaflet fallback, ${mode} mode`).toEqual(expected)
+      `Leaflet fallback, ${mode} mode`).toEqual(mode === 'line' ? expected : [])
   }
 }
 

@@ -8,6 +8,27 @@ import {
 } from '../../src/features/tracking/sync-coverage-overlay'
 
 describe('Candidate B coverage overlay [DON-276]', () => {
+  it('hides all history layers in dots mode and restores their filters without replacing sources [DON-409]', async () => {
+    const map = createMap()
+    const catalog = { missionId: 'exclusive', periods: [{ periodKey: 'day', revisionDigest: 'one' }], delivered: [] }
+    const select = async (dotsOnly: boolean) => {
+      const activation = await syncCoverageOverlay(map, catalog, {
+        omittedDeviceIds: ['hidden'], omittedPeriodKeys: ['other'], dotsOnly,
+      })
+      activation.commit()
+      activation.finalize()
+    }
+    await select(false)
+    const filters = () => [...map.layers.keys()].map((id) => map.getFilter(id))
+    const initial = filters()
+    expect(initial).toHaveLength(3)
+    expect(JSON.stringify(initial)).toContain('hidden')
+    await select(true)
+    expect(filters()).toEqual(initial.map(() => ['==', ['literal', 1], 0]))
+    await select(false)
+    expect(filters()).toEqual(initial)
+    expect(map.sources.size).toBe(1)
+  })
   it('does not redraw unchanged coverage filters during idle sync [AUD-04]', async () => {
     const map = createMap()
     const catalog = { missionId: 'idle-control', periods: [{ periodKey: 'period', revisionDigest: 'one' }], delivered: [] }

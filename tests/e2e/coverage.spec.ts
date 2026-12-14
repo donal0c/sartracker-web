@@ -10,6 +10,86 @@ async function seedCoverageMission(page: Page): Promise<void> {
 }
 
 test.describe('complete mission-history coverage [DON-275]', () => {
+  test('dots hide history and preserve separate history and live choices through a failed read [DON-409]', async ({ page }) => {
+    await seedMission(page, true)
+    await openWorkspacePanel(page, 'tracking')
+    const panel = page.getByTestId('coverage-status-panel')
+    await expect(panel).toContainText('All mission history shown')
+    const errors: string[] = []
+    await page.exposeFunction('recordModeError', (message: string) => errors.push(message))
+    await page.evaluate(async () => {
+      const map = window.__SARTRACKER_MAP__!
+      map.on('error', ({ error }) => (window as Window & { recordModeError: (message: string) => void }).recordModeError(error.message))
+      map.jumpTo({ center: [-9.741, 52.011], zoom: 14 })
+    })
+    const drawn = () => page.evaluate(() => {
+      const map = window.__SARTRACKER_MAP__!
+      if (!map.loaded()) return null
+      const ids = map.getStyle().layers.map(({ id }) => id)
+      const devices = (pattern: RegExp) => [...new Set(map.queryRenderedFeatures({
+        layers: ids.filter((id) => pattern.test(id)),
+      }).map(({ properties }) => properties.device_id ?? properties.deviceId))].sort()
+      return {
+        history: devices(/^coverage-/u),
+        historyLines: devices(/^coverage-.*-line$/u),
+        lines: devices(/^tracking-breadcrumbs-(?!dots)/u),
+        dots: devices(/^tracking-breadcrumbs-dots/u),
+      }
+    })
+    await openWorkspacePanel(page, 'layers')
+    await expandAllLayers(page)
+    await page.getByTestId('layer-visibility-feature-coverage-device-alpha').uncheck()
+    await openWorkspacePanel(page, 'tracking')
+    await expect(panel).toContainText('1 device omitted')
+    const lineMode = { history: ['bravo'], historyLines: ['bravo'], lines: ['alpha', 'bravo'], dots: [] }
+    await expect.poll(drawn, { timeout: 15_000 }).toEqual(lineMode)
+    await page.getByTestId('coverage-inspect-exact-fixes').click()
+    await expect(panel).toContainText('History lines are hidden')
+    await expect.poll(drawn).toEqual({ history: [], historyLines: [], lines: [], dots: ['alpha', 'bravo'] })
+    await openWorkspacePanel(page, 'people')
+    await page.getByTestId('ws-all-trails').uncheck()
+    await expect.poll(drawn).toEqual({ history: [], historyLines: [], lines: [], dots: [] })
+    await openWorkspacePanel(page, 'tracking')
+    await page.getByTestId('coverage-show-line').click()
+    await expect.poll(drawn).toEqual({ ...lineMode, lines: [] })
+    await openWorkspacePanel(page, 'people')
+    await page.getByTestId('ws-all-trails').check()
+    await openWorkspacePanel(page, 'tracking')
+    await expect.poll(drawn).toEqual(lineMode)
+    await page.evaluate(async () => {
+      const { getBrowserHarnessStore } = await import('/src/features/browser-validation/browser-harness-store.ts')
+      Object.assign(getBrowserHarnessStore(), { listExactBreadcrumbDotPage: async () => { throw new Error('test read failed') } })
+    })
+    await page.getByTestId('coverage-inspect-exact-fixes').click()
+    await expect(page.getByTestId('exact-breadcrumb-dots-unavailable')).toBeVisible()
+    await expect.poll(drawn).toEqual({ history: [], historyLines: [], lines: [], dots: [] })
+    await page.getByTestId('coverage-show-line').click()
+    await expect.poll(drawn).toEqual(lineMode)
+    expect(errors).toEqual([])
+  })
+
+  test('restores dots and a hidden live trail after resuming the mission [DON-409]', async ({ page }) => {
+    await seedMission(page, true)
+    await openWorkspacePanel(page, 'people')
+    await page.getByTestId('ws-trail-alpha').uncheck()
+    await openWorkspacePanel(page, 'tracking')
+    await page.getByTestId('coverage-inspect-exact-fixes').click()
+    await expect(page.getByTestId('exact-breadcrumb-dots-hidden-trails')).toBeVisible()
+    await page.reload()
+    await page.getByTestId('start-screen-resume-btn').click()
+    await openWorkspacePanel(page, 'tracking')
+    await expect(page.getByTestId('exact-breadcrumb-dots-hidden-trails')).toBeVisible()
+    await page.waitForFunction(() => !!window.__SARTRACKER_MAP__?.getLayer('tracking-breadcrumbs-dots'))
+    await page.evaluate(() => { window.__SARTRACKER_MAP__!.jumpTo({ center: [-9.741, 52.011], zoom: 14 }) })
+    await expect.poll(() => page.evaluate(() => {
+      const map = window.__SARTRACKER_MAP__!
+      if (!map.loaded()) return null
+      const layers = map.getStyle().layers.map(({ id }) => id).filter((id) => /^(tracking-breadcrumbs-|coverage-)/u.test(id))
+      return [...new Set(map.queryRenderedFeatures({ layers }).map((feature) =>
+        [feature.layer.id, feature.properties.deviceId].join('/')))]
+    })).toEqual(['tracking-breadcrumbs-dots/bravo'])
+  })
+
   test('keeps renderer failure visible during live changes and recovers promptly [DON-325]', async ({ page }, testInfo) => {
     await page.clock.install()
     await page.setViewportSize({ width: 1440, height: 1000 })

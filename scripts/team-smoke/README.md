@@ -44,7 +44,9 @@ node scripts/team-smoke/run.mjs \
   the drawn map features and FAIL naming any stretch of stored fixes not on the
   drawn trail (DON-338, SAR-FIELD-002). The SAR-FIELD-007 phase also checks
   the two dots layers alone before and after Earlier. Lines, lone fixes and
-  device markers cannot conceal missing dots. Selectors live in `WHOLE_TRAIL_UI`
+  device markers cannot conceal missing dots. The same phases reject live and
+  history lines under dots and verify that switching back restores the history
+  line without breadcrumb dots (DON-409). Selectors live in `WHOLE_TRAIL_UI`
   (`lib/whole-trail.mjs`); every wait is bounded. Run alone with
   `--only don-338-whole-trail,don-338-many-devices`.
 - `--only lifecycle,tracking` runs selected checks. Check ids are printed with

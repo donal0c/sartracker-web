@@ -1,6 +1,35 @@
 import { expect, test } from '@playwright/test'
 import { readTrailGap } from '../../scripts/team-smoke/lib/trail-gap.mjs'
-import { openMissionPanel } from './helpers/workspace-panels'
+import { openMissionPanel, openWorkspacePanel } from './helpers/workspace-panels'
+import { seedCoverageMission } from './helpers/coverage-test-setup'
+
+test('switches real gap geometry in both map layers without a solid underlay [DON-400]', async ({ page }, testInfo) => {
+  await seedCoverageMission(page)
+  const middle = { lon: -9.733, lat: 52.01 }
+  await page.evaluate(async ({ lon, lat }) => {
+    const now = Date.now()
+    const breadcrumbs = [-50, -30].map((minute, i) => ({
+      id: 'gap-' + minute, device_id: 'alpha', lon: lon + (i ? 0.007 : -0.007), lat,
+      timestamp: new Date(now + minute * 60_000).toISOString(),
+      altitude: null, speed: null, battery: null, accuracy: null, source: 'traccar',
+      data_origin: 'live' as const, cache_age_seconds: null, device_cache_stale: false,
+    }))
+    await window.__SARTRACKER_BROWSER_HARNESS__!.injectTrackingSnapshot({
+      devices: [{ device_id: 'alpha', name: 'Alpha Team', status: 'online',
+        last_seen: new Date(now).toISOString(), unique_id: null, category: null }],
+      positions: [breadcrumbs[1]!], breadcrumbs, rawBreadcrumbsForPersistence: breadcrumbs,
+    })
+    window.__SARTRACKER_MAP__!.jumpTo({ center: [lon, lat], zoom: 15 })
+  }, middle)
+  await openWorkspacePanel(page, 'tracking')
+  const probe = () => page.evaluate(readTrailGap, middle)
+  await expect.poll(probe, { timeout: 15_000 }).toEqual({ live: true, history: true, solid: false })
+  await page.screenshot({ path: testInfo.outputPath('trail-both.png') })
+  await page.getByTestId('coverage-inspect-exact-fixes').click()
+  await expect.poll(probe).toEqual({ live: false, history: false, solid: false })
+  await page.getByTestId('coverage-show-line').click()
+  await expect.poll(probe).toEqual({ live: true, history: true, solid: false })
+})
 
 test('marks an unknown path in line mode and replaces it on backfill [DON-400]', async ({ page }, testInfo) => {
   await page.goto('/?missionHarness=1')

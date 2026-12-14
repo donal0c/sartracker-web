@@ -666,8 +666,7 @@
             list was not read in full, it says <em>at least</em> that many, or that the number is not known.
             Removing stops collecting from now on; what is already saved stays saved.
             Anyone no longer taking part through any row leaves the map, the People list and its warnings
-            straight away, along with their trail line; their saved track stays in the mission record and in Review. With the trail shown as
-            dots, their saved dots can still appear on the map.
+            straight away, along with their trail line and breadcrumb dots. Their saved track stays in the mission record and in Review.
           </p>
           <p>
             <strong>Earlier positions: still loading</strong> means the earlier track is still
@@ -904,12 +903,13 @@
           <p>Who is tracked, saved and shown is decided only by <strong>People on this mission</strong> in the Mission panel. All devices does not change it.</p>
 
           <h3>Breadcrumbs: line or dots</h3>
+          <p>Go to <strong>People → All devices</strong> and choose one display under <strong>Breadcrumb Display</strong>. The app remembers your choice. You can also switch in Tracking.</p>
           <p>On long routes, the map keeps selected fixes to follow bends. Check <strong>Tracking</strong> for an estimate of how far the line may differ from recorded positions. After the app simplifies the live line several times, it may no longer be able to estimate the error. If the error is large or unknown, zoom in and check the saved fixes before deciding which ground was covered.</p>
           <ul>
             <li><strong>Solid line</strong> draws each trail as a line. On very long routes the line may be simplified for speed. The app then shows <strong>Trail display simplified</strong> and how far the line may differ. The saved history is not simplified.</li>
             <li><strong>A dashed line means the route is unknown.</strong> In line mode, the live trail and Earlier tracks use dashes between successive fixes at least 20 minutes apart and more than 25 metres apart. Do not count the ground between them as searched. The dash does not tell you why fixes are missing. Late fixes can fill the gap. Separate outings and deliberate pauses leave a break.</li>
-            <li><strong>Breadcrumb dots</strong> keeps the line, so the whole trail stays on the map while trails are switched on, and marks real recorded fixes as dots on top of it. Dots cover the whole mission. Fixes at the same place can overlap. The Tracking panel groups up to 10,000 fixes at a time for inspection. <strong>Earlier</strong> and <strong>Later</strong> change the inspection range without removing dots from the map. The dots never use samples in place of real fixes. If the dots cannot load, the Tracking panel says so in red and the line still shows the whole trail. Choose <strong>Retry dots</strong> in Tracking to load them again. Removing a participant hides their dots on the live map. Their saved fixes still count in inspection and remain available in Review.</li>
-            <li>If you hide a person's trail in the Layers panel, their line and dots are not drawn, but their fixes are still counted in the dots numbers; the Tracking panel says how many trails are hidden. If you switch Trails off in the Layers panel, no line or dots are drawn at all, and the Tracking panel says so. Before any fix has arrived, the Tracking panel says no trail line is on the map yet.</li>
+            <li><strong>Breadcrumb dots</strong> hide both the live trail and the violet history line. Each dot marks a saved fix. Dots cover the whole mission. Fixes at the same place can overlap. The Tracking panel groups up to 10,000 fixes at a time for inspection. <strong>Earlier</strong> and <strong>Later</strong> change the inspection range without removing dots from the map. The dots never use samples in place of real fixes. While dots load or if they fail, the lines stay hidden. A blank trail does not mean nobody went there. If loading fails, open Tracking and choose <strong>Retry dots</strong> or <strong>Show solid line</strong>. Removing a participant hides their dots on the live map. Their saved fixes still count in inspection and remain available in Review.</li>
+            <li>Use Trail in People to hide one person's live trail or dots. The inspection count still includes their fixes. The violet history line has separate controls in Layers. Its filters never hide breadcrumb dots.</li>
             <li>A fix that stands on its own (a device's only fix, or one fix between two silences of more than 30 minutes) is drawn as a small circle in the device's colour, because a line needs two places.</li>
             <li><strong>Breadcrumb size</strong> changes line width and dot size for all devices.</li>
           </ul>
@@ -950,7 +950,7 @@
             <figcaption>The panel in the Tracking panel. Healthy state.</figcaption>
           </figure>
           <p>
-            The thin violet lines on the map are the saved history of the people you have ticked. This panel
+            In Solid line mode, the thin violet lines on the map are the saved history of the people you have ticked. This panel
             tells you whether that history is <em>complete</em>.
             It never delays or hides live positions. It will not claim "all shown" unless the saved
             record backs it up.
@@ -1004,8 +1004,8 @@
             first, about every 35 minutes on a 48-hour mission.
           </p>
           <ul>
-            <li><strong>Inspect exact fixes</strong> switches to Breadcrumb dots. The line stays and real fixes across the whole mission are marked on top of it.</li>
-            <li>In <strong>Layers</strong>, the <strong>Mission History</strong> checkboxes can leave out a person, a named outing, or <strong>Outside outings</strong> (fixes that fall in no outing). This only changes what is drawn; it deletes and changes nothing, and it does not hide anyone's live marker.</li>
+            <li><strong>Show recorded positions</strong> (also called <strong>Inspect exact fixes</strong>) switches to Breadcrumb dots. <strong>Show solid line</strong> restores the lines with your previous filters.</li>
+            <li>In <strong>Layers</strong>, the <strong>Earlier tracks</strong> (Mission History) checkboxes can leave out a person, a named outing, or <strong>Outside outings</strong> (fixes that fall in no outing). This only changes what is drawn; it deletes and changes nothing, and it does not hide anyone's live marker.</li>
             <li>Devices that were never picked as participants stay out of mission evidence and the mission map.</li>
           </ul>
         </section>

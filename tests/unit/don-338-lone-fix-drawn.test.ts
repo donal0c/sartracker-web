@@ -89,6 +89,16 @@ function createSnapshot(breadcrumbs: readonly NormalizedTrackingPosition[]): Tra
   return { devices: [], positions: [], breadcrumbs }
 }
 
+/** Use exact stored positions, including isolated fixes, in dots mode. */
+function recordedDots(positions: readonly NormalizedTrackingPosition[]) {
+  return {
+    status: 'ready', missionId: 'mission-1', positions,
+    pagePositionCount: positions.length, totalPositionCount: positions.length,
+    fromTimestamp: positions[0]!.timestamp, toTimestamp: positions.at(-1)!.timestamp,
+    hasEarlier: false, hasLater: false, earlierCursor: null, laterCursor: null,
+  } as const
+}
+
 const createRecordingMap = createDrawingRecorderMap
 
 /**
@@ -174,7 +184,10 @@ describe('[DON-338] LIV-5 lone fixes stay on the live trail', () => {
         deviceColors: {},
         breadcrumbSize: 8,
         breadcrumbTrailMode: mode,
-      })
+      }, recordedDots(route))
+      if (mode === 'dots') {
+        expect(readDrawnFeaturesAtEveryOperatorZoom(map, { layerIds: [LONE_FIX_LAYER_ID] })).toHaveLength(0)
+      }
 
       expect(findFixesNotDrawnOnWebGlMap(map, route)).toEqual([])
       const loneLayer = map.layers.get(LONE_FIX_LAYER_ID)
@@ -313,7 +326,7 @@ describe('[DON-338] LIV-5 lone fixes stay on the live trail', () => {
         hiddenDeviceIds: ['searcher', 'solo', 'still'],
         hiddenBreadcrumbDeviceIds: [],
         trackingStyle: { deviceColors: { solo: '#22C55E' }, breadcrumbSize: 8, breadcrumbTrailMode: mode },
-        exactBreadcrumbDotState: mode === 'dots' ? { status: 'loading', missionId: 'mission-1' } : undefined,
+        exactBreadcrumbDotState: recordedDots(route),
         markers: [],
         markerTypeVisibility: { ipp_lkp: true, clue: true, hazard: true, casualty: true },
         hiddenMarkerIds: [],
@@ -332,6 +345,10 @@ describe('[DON-338] LIV-5 lone fixes stay on the live trail', () => {
 
       expect(group.getLayers().filter(layer => layer instanceof L.Polyline && layer.options.dashArray))
         .toHaveLength(mode === 'line' ? 2 : 0)
+      if (mode === 'dots') {
+        expect(group.getLayers().filter((layer) => layer instanceof L.CircleMarker)).toHaveLength(route.length)
+        expect(group.getLayers().some((layer) => layer instanceof L.Polyline)).toBe(false)
+      }
       // Current-position markers are hidden, so every circle left is a trail point.
       const key = (lng: number, lat: number) => `${lng.toFixed(7)}:${lat.toFixed(7)}`
       const drawn = new Set<string>()

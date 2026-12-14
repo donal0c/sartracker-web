@@ -25,7 +25,7 @@ export type TrailDotVisibility = 'all' | 'some' | 'none'
 export type TrailDrawingInput = {
   /** Effective trail visibility: the Tracking group and the Trails switch are both on. */
   readonly trailsVisible: boolean
-  /** Devices whose trail is hidden on the Layers tab. */
+  /** Devices whose trail is hidden in People. */
   readonly hiddenBreadcrumbDeviceIds: readonly string[]
   /** Devices with at least one fix in the live trail (the line source). */
   readonly lineDeviceIds: ReadonlySet<string>
@@ -40,9 +40,6 @@ export type TrailDrawingSummary = {
   /** Devices with trail geometry (line or dots) whose trail is hidden. */
   readonly hiddenTrailCount: number
 }
-
-/** First sentence of every dots status: the line, not the dots, is the whole trail [DON-338]. */
-export const WHOLE_TRAIL_LINE_SENTENCE = 'The line on the map shows the whole trail.'
 
 /**
  * The single rule both maps use for one device's trail (line, lone fixes and
@@ -106,35 +103,15 @@ export function summarizeTrailDrawing(input: TrailDrawingInput): TrailDrawingSum
 }
 
 /**
- * The first sentence of every dots status: what trail line the map is drawing
- * right now. Only 'switched-off' speaks for the dots too, because the Trails
- * switch hides both; every other state is about the line alone.
- */
-export function describeTrailLine(visibility: TrailLineVisibility): string {
-  switch (visibility) {
-    case 'drawn':
-      return WHOLE_TRAIL_LINE_SENTENCE
-    case 'partly-hidden':
-      return 'The line on the map shows the whole trail of each device whose trail is shown.'
-    case 'switched-off':
-      return 'Trails are switched off on the Layers tab, so no trail line or dots are drawn on the map.'
-    case 'all-hidden':
-      return 'Every trail line is hidden on the Layers tab, so no trail line is drawn on the map.'
-    case 'no-trail':
-      return 'No trail line is on the map yet.'
-  }
-}
-
-/**
  * The sentence appended to the simplified-line disclosure when no line is drawn,
  * or null when at least one trail line is on the map [DON-338].
  */
 export function describeTrailLineNotDrawn(visibility: TrailLineVisibility): string | null {
   switch (visibility) {
     case 'switched-off':
-      return 'Trails are switched off on the Layers tab, so this line is not drawn on the map.'
+      return 'Trails are switched off, so this line is not drawn on the map.'
     case 'all-hidden':
-      return 'Every trail line is hidden on the Layers tab, so this line is not drawn on the map.'
+      return 'Every trail line is hidden in People, so this line is not drawn on the map.'
     default:
       return null
   }
@@ -146,6 +123,6 @@ export function describeHiddenTrails(hiddenTrailCount: number): string | null {
     return null
   }
   return hiddenTrailCount === 1
-    ? '1 device has its trail hidden on the Layers tab. Its fixes are counted here but its line and dots are not drawn.'
-    : `${hiddenTrailCount} devices have their trails hidden on the Layers tab. Their fixes are counted here but their lines and dots are not drawn.`
+    ? '1 device has its trail hidden in People. Its fixes are counted here but its dots are hidden.'
+    : `${hiddenTrailCount} devices have their trails hidden in People. Their fixes are counted here but their dots are hidden.`
 }

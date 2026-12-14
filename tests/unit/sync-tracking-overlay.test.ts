@@ -516,7 +516,7 @@ describe('tracking overlay marker configuration', () => {
       expect(dots.paint?.['circle-stroke-opacity']).toBeLessThanOrEqual(0.55)
     })
 
-    it('keeps the whole-trail line and its casing visible underneath exact dots in breadcrumb-dot mode [DON-338]', async () => {
+    it('hides line, casing and isolated line fixes in dots mode [DON-409]', async () => {
       map = createMockMap()
       const { syncTrackingOverlay } = await import(
         '../../src/features/tracking/sync-tracking-overlay'
@@ -543,10 +543,9 @@ describe('tracking overlay marker configuration', () => {
 
       expect(dots.paint?.['circle-radius']).toBe(4)
       expect(dots.paint?.['circle-color']).toEqual(['get', 'color'])
-      expect(JSON.stringify(lineFilter)).not.toContain('__hidden__')
-      expect(JSON.stringify(lineFilter)).toContain('breadcrumbLine')
-      expect(JSON.stringify(casingFilter)).not.toContain('__hidden__')
-      expect(JSON.stringify(casingFilter)).toContain('breadcrumbLine')
+      expect(JSON.stringify(lineFilter)).toContain('__hidden__')
+      expect(JSON.stringify(casingFilter)).toContain('__hidden__')
+      expect(JSON.stringify(map.getFilter('tracking-breadcrumbs-lone-fix'))).toContain('__hidden__')
       expect(JSON.stringify(dotsFilter)).toContain('breadcrumb')
       expect(JSON.stringify(dotsFilter)).not.toContain('__hidden__')
       const layerOrder = [...map.layers.keys()]
@@ -590,11 +589,11 @@ describe('tracking overlay marker configuration', () => {
         { deviceColors: {}, breadcrumbSize: 8, breadcrumbTrailMode: 'dots' },
       )
 
-      expect(JSON.stringify(map.getFilter('tracking-breadcrumbs-line'))).toContain('device-hidden')
+      expect(JSON.stringify(map.getFilter('tracking-breadcrumbs-line'))).toContain('__hidden__')
       expect(JSON.stringify(map.getFilter('tracking-breadcrumbs-dots'))).toContain('device-hidden')
     })
 
-    it('draws the same whole-trail line in both modes and feeds the dedicated dot source only from the ready exact page', async () => {
+    it('retains the same line source in both modes and feeds the dedicated dot source only from the ready exact page', async () => {
       const baselineMap = createMockMap()
       const exactMap = createMockMap()
       const { syncTrackingOverlay } = await import(
@@ -749,7 +748,7 @@ describe('tracking overlay marker configuration', () => {
         expect(getExactBreadcrumbDotsLayer(map).source).toBe(
           'tracking-breadcrumb-dots-exact',
         )
-        // LIV-3: a loading or failed dot page never takes the trail off the map.
+        // Loading and failure must never fall back to the line source.
         const trackingFeatures = getSourceData(map, 'tracking').features ?? []
         expect(
           trackingFeatures.filter((feature) => feature.properties?.featureKind === 'breadcrumbLine'),
@@ -757,7 +756,7 @@ describe('tracking overlay marker configuration', () => {
         expect(
           trackingFeatures.filter((feature) => feature.properties?.featureKind === 'breadcrumb'),
         ).toEqual([])
-        expect(JSON.stringify(map.getFilter('tracking-breadcrumbs-line'))).not.toContain('__hidden__')
+        expect(JSON.stringify(map.getFilter('tracking-breadcrumbs-line'))).toContain('__hidden__')
       },
     )
 

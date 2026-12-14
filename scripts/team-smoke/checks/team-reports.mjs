@@ -348,7 +348,7 @@ export async function runWholeTrailWorkflow(ctx, preset) {
   // line together draw every fix. If nothing at all is drawn the seed or launch
   // is wrong, and the dots result would mean nothing.
   const control = await shotAfter(app, 'solid-line',
-    verifyWholeTrailDrawn(app.page, stored, { step: 'Solid line (default)', names, nothingDrawnIsNotTested: true }))
+    verifyWholeTrailDrawn(app.page, stored, { step: 'Solid line (default)', mode: 'line', names, nothingDrawnIsNotTested: true }))
   steps.push(`Solid line: all ${control.fixes.toLocaleString('en-GB')} fixes of ${control.devices} device(s) on the drawn trail`)
   // Only the single-device fixture has an isolated gap with no other trails nearby.
   if (preset === 'field-trail-25k') {
@@ -363,12 +363,10 @@ export async function runWholeTrailWorkflow(ctx, preset) {
   const firstCounts = parseDotSummary(firstPage)
   expectProduct(firstCounts !== null && firstCounts.total === stored.length,
     `The Breadcrumb dots status does not give the whole mission's fix count (${stored.length.toLocaleString('en-GB')}): "${firstPage}" [DON-338]`)
-  await shotAfter(app, 'dots', verifyWholeTrailDrawn(app.page, stored, { step: `Breadcrumb dots ("${firstPage}")`, names }))
-  steps.push(`Breadcrumb dots ("${firstPage}"): whole trail still drawn`)
   // SAR-FIELD-007: no line, lone fix or current location can cover a missing dot.
   const dotsOnly = { ...WHOLE_TRAIL_UI, trailLayerPattern: '^tracking-breadcrumbs-dots(-history)?$' }
   await shotAfter(app, 'mission-dots', verifyWholeTrailDrawn(app.page, stored, {
-    step: 'Whole mission in dots before paging', names, layers: 'trail', ui: dotsOnly,
+    step: 'Whole mission in dots before paging', names, mode: 'dots', layers: 'trail', ui: dotsOnly,
   }))
   steps.push('old and recent fixes covered by dots alone before paging')
 
@@ -378,11 +376,9 @@ export async function runWholeTrailWorkflow(ctx, preset) {
   // Earlier reaches the one-page count guard below.
   if (await earlier.isVisible() && await earlier.isEnabled()) {
     await earlier.click()
-    const earlierPage = await waitForDotPage(app.page, firstPage)
-    await shotAfter(app, 'dots-earlier', verifyWholeTrailDrawn(app.page, stored, { step: `Breadcrumb dots after Earlier ("${earlierPage}")`, names }))
-    steps.push(`after Earlier ("${earlierPage}"): whole trail still drawn`)
+    await waitForDotPage(app.page, firstPage)
     await shotAfter(app, 'mission-dots-earlier', verifyWholeTrailDrawn(app.page, stored, {
-      step: 'Whole mission in dots after Earlier', names, layers: 'trail', ui: dotsOnly,
+      step: 'Whole mission in dots after Earlier', names, mode: 'dots', layers: 'trail', ui: dotsOnly,
     }))
   } else {
     // No Earlier button is only right when the first page already shows every dot.
@@ -390,7 +386,12 @@ export async function runWholeTrailWorkflow(ctx, preset) {
       `The Breadcrumb dots page shows ${firstCounts.shown.toLocaleString('en-GB')} of ${firstCounts.total.toLocaleString('en-GB')} fixes but offers no Earlier page, so the rest cannot be reached: "${firstPage}" [DON-338]`)
     steps.push(`no Earlier page offered (all ${firstCounts.total.toLocaleString('en-GB')} dots on one page)`)
   }
-  await verifyWholeTrailDrawn(app.page, stored, { step: 'Whole-history line under dots', names, layers: 'coverage' })
+  await t('coverage-show-line').click()
+  await t(WHOLE_TRAIL_UI.coverageComplete).waitFor({ timeout: COVERAGE_COMPLETE_TIMEOUT_MS })
+  await shotAfter(app, 'line-restored', verifyWholeTrailDrawn(app.page, stored, {
+    step: 'History restored after dots', names, mode: 'line', layers: 'coverage',
+  }))
+  steps.push('only dots while inspecting, then history lines restored without dots [DON-409]')
   await app.stop()
   return `${preset} (${stored.length.toLocaleString('en-GB')} fixes, synthetic): ${steps.join('; ')} [DON-338, SAR-FIELD-002].`
 }

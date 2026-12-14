@@ -167,12 +167,8 @@ export function syncTrackingOverlay(
 ): void {
   const breadcrumbSize = clampBreadcrumbSize(style.breadcrumbSize)
   const breadcrumbDotRadius = breadcrumbSize / 2
-  // DON-338: the whole-route trail line is drawn in every trail mode. In
-  // Breadcrumb dots mode the exact-fix page is an inspection layer on top of
-  // that line, never a replacement for it, so no page (newest, Earlier,
-  // Later), loading state or failure can take part of a trail off the map.
-  // The tracking source is always built as lines: the live projection is
-  // simplified, so it must never be presented as exact dots.
+  // Keep the live line source current while hidden. Only the exact stored
+  // fixes below may supply the dots, including after a mode switch.
   syncIncrementalTrackingSource(
     map,
     snapshot,
@@ -390,8 +386,7 @@ export function syncTrackingOverlay(
   const dotVisibilityFilter = exactBreadcrumbDotState.status === 'ready' && exactBreadcrumbDotState.removedDeviceIds
     ? buildTrackingLayerFilter([...hiddenBreadcrumbDeviceIds, ...exactBreadcrumbDotState.removedDeviceIds])
     : breadcrumbVisibilityFilter
-  // The trail line stays visible underneath the dots [DON-338].
-  const lineTrailsVisible = breadcrumbsVisible
+  const lineTrailsVisible = breadcrumbsVisible && style.breadcrumbTrailMode === 'line'
   const dotTrailsVisible = breadcrumbsVisible && style.breadcrumbTrailMode === 'dots'
   setMapFilterIfChanged(map,
     TRACKING_BREADCRUMB_CASING_LAYER_ID,
@@ -407,7 +402,7 @@ export function syncTrackingOverlay(
   )
   setMapFilterIfChanged(map,
     TRACKING_GAP_LAYER_ID,
-    lineTrailsVisible && style.breadcrumbTrailMode === 'line'
+    lineTrailsVisible
       ? combineMapFilters(IS_GAP, breadcrumbVisibilityFilter)
       : HIDDEN_TRACKING_FEATURE_FILTER,
   )

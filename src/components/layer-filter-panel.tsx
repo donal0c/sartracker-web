@@ -22,6 +22,7 @@ import { queueLayerSubtreeVisibility } from '../features/layers/layer-subtree-vi
 import { selectVisibilitySaveError, useLayerVisibilitySaveStore } from '../features/layers/layer-visibility-save-store'
 import { useDrawingStore } from '../features/drawings/drawing-store'
 import { useMeasurementStore } from '../features/measurements/measurement-store'
+import { useTrackingStyleStore } from '../features/tracking/tracking-style-store'
 import { useMissionStore } from '../features/mission/mission-store'
 import { useTrackingStore } from '../features/tracking/tracking-store'
 import { COVERAGE_GROUP_NODE_ID, isCoverageNodeId, TRACKING_GROUP_NODE_ID } from '../features/layers/layer-catalog-ids'
@@ -47,6 +48,7 @@ export function LayerFilterPanel({ onCollapseWorkspace, collapseDisabledReason =
   const showHidden = useLayerTreeUiStore((state) => state.showHidden)
   const setShowHidden = useLayerTreeUiStore((state) => state.setShowHidden)
   const trackingSnapshot = useTrackingStore((state) => state.snapshot)
+  const dotsOnly = useTrackingStyleStore((state) => state.breadcrumbTrailMode === 'dots')
   const measurements = useMeasurementStore((state) => state.measurements)
   const openMissionId = useMissionStore((state) => state.currentMission?.id ?? null)
   const visibilityError = useLayerVisibilitySaveStore(selectVisibilitySaveError(openMissionId))
@@ -172,6 +174,11 @@ export function LayerFilterPanel({ onCollapseWorkspace, collapseDisabledReason =
             </button>
           </div>}
 
+          {dotsOnly && findCatalogNode(root, COVERAGE_GROUP_NODE_ID) !== null && (
+            <p className="my-2 text-xs text-stone-300">
+              {simplified ? 'Earlier tracks' : 'Mission history'} is hidden in Breadcrumb dots. Its filters apply when you return to Solid line.
+            </p>
+          )}
           {visibilityError === null ? null : (
             <p className="sar-inline-alert p-2 text-[13px] text-amber-100" data-testid="layer-visibility-error" role="alert">
               {visibilityError}
@@ -502,7 +509,7 @@ function LayerInspector(props: {
         </div>
       ) : runtimeOnlyCoverage ? (
         <p className="mt-4 text-xs text-stone-300" data-testid="coverage-filter-explanation">
-          This hides saved history on the map only. It does not hide live positions or change mission evidence.
+          This filters the saved history line only. It does not hide breadcrumb dots or live positions, or change mission evidence.
         </p>
       ) : null}
 

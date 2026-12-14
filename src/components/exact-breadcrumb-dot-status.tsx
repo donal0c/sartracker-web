@@ -2,7 +2,6 @@ import type { ExactBreadcrumbDotState } from '../features/tracking/exact-breadcr
 import { formatOperatorLocalTimestamp } from '../features/tracking/operator-time'
 import {
   describeHiddenTrails,
-  describeTrailLine,
   type TrailDrawingSummary,
 } from '../features/tracking/trail-line-visibility'
 
@@ -31,19 +30,13 @@ type ExactBreadcrumbDotStatusProps = {
 
 /**
  * Renders the explicit scope and navigation state for exact breadcrumb dots.
- * It says what the map is actually drawing: the whole trail line, the line
- * for only the devices whose trail is shown, nothing when trails are off, or
- * that there is no trail line yet.
  * Inspection has a time range. The map also shows fixes outside it.
  */
 export function ExactBreadcrumbDotStatus(props: ExactBreadcrumbDotStatusProps) {
   const { line: visibility, dots, hiddenTrailCount } = props.trailDrawing
-  // Sentences about the line come only from `line`; sentences about the dots
-  // come only from `dots`. The line and the page can hold different devices,
-  // so one never decides what the other says [DON-338].
-  const lineSentence = describeTrailLine(visibility)
-  const lineNotDrawn = visibility === 'switched-off' || visibility === 'all-hidden'
-  const trailLineAttribute = lineNotDrawn ? 'off' : visibility === 'no-trail' ? 'none' : visibility
+  const lineSentence = visibility === 'switched-off'
+    ? 'Trails are switched off, so no trail line or dots are drawn on the map.'
+    : 'Breadcrumb dots hide trail lines.'
   const hiddenTrailNote = describeHiddenTrails(hiddenTrailCount)
   const hiddenTrailElement = hiddenTrailNote === null ? null : (
     <p className="mt-1 text-amber-200" data-testid="exact-breadcrumb-dots-hidden-trails">
@@ -61,7 +54,7 @@ export function ExactBreadcrumbDotStatus(props: ExactBreadcrumbDotStatusProps) {
         {props.onRetry && <button className="sar-button my-1 px-3 py-1" type="button" onClick={props.onRetry}>
           Retry dots
         </button>}
-        <p data-testid="exact-breadcrumb-dots-whole-trail-note" data-trail-line={trailLineAttribute} data-trail-dots={dots}>
+        <p data-testid="exact-breadcrumb-dots-whole-trail-note" data-trail-line="off" data-trail-dots={dots}>
           {dots === 'none' ? lineSentence : `${lineSentence} No dots are drawn until the exact fixes load.`}
         </p>
         {hiddenTrailElement}
@@ -75,7 +68,7 @@ export function ExactBreadcrumbDotStatus(props: ExactBreadcrumbDotStatusProps) {
         data-testid="exact-breadcrumb-dots-loading"
         role="status"
       >
-        <p data-testid="exact-breadcrumb-dots-whole-trail-note" data-trail-line={trailLineAttribute} data-trail-dots={dots}>
+        <p data-testid="exact-breadcrumb-dots-whole-trail-note" data-trail-line="off" data-trail-dots={dots}>
           {dots === 'none'
             ? `${lineSentence} Loading exact recorded fixes; none are drawn while trails are not shown.`
             : `${lineSentence} Loading exact recorded fixes to mark as dots…`}
@@ -113,7 +106,8 @@ export function ExactBreadcrumbDotStatus(props: ExactBreadcrumbDotStatusProps) {
   const pagingSentence = isPaged ? ' Use Earlier and Later to move through the rest.' : ''
   const pageScope = isPaged ? `${pageCount} of ${totalCount}` : `all ${totalCount}`
   const dotsSentence = props.hasRemovedFixes
-    ? 'Dots are shown only for visible trails of current participants. Inspection counts include saved fixes from removed participants.'
+    ? (dots === 'none' ? 'No dots are drawn while trails are hidden.' : 'Only visible trails of current participants can show dots.') +
+      ' Inspection counts include saved fixes from removed participants.'
     : isPaged && 'history' in props.state && props.state.history
     ? (dots === 'none'
         ? 'No dots are drawn while trails are hidden.'
@@ -133,7 +127,7 @@ export function ExactBreadcrumbDotStatus(props: ExactBreadcrumbDotStatusProps) {
 
   return (
     <div className="mb-4 border-l-4 border-l-sky-400 bg-sky-400/10 px-3 py-2 text-xs font-medium leading-relaxed text-sky-100">
-      <p data-testid="exact-breadcrumb-dots-whole-trail-note" data-trail-line={trailLineAttribute} data-trail-dots={dots}>
+      <p data-testid="exact-breadcrumb-dots-whole-trail-note" data-trail-line="off" data-trail-dots={dots}>
         {lineSentence} {props.historyPending ? 'Drawing earlier recorded fixes. Dots are still incomplete.' : dotsSentence}
       </p>
       {hiddenTrailElement}

@@ -201,7 +201,7 @@ describe('Leaflet fallback renderer', () => {
   })
 
   it.each(['newest page', 'earlier page', 'loading', 'unavailable'] as const)(
-    'draws the whole-trail line under exact dots for one device past 10,000 fixes (%s) [DON-338]',
+    'never draws lines in dots mode for one device past 10,000 fixes (%s) [DON-338]',
     (scenario) => {
       const fixes = createLongTrail(12_000)
       const accumulator = createBreadcrumbAccumulator()
@@ -244,16 +244,7 @@ describe('Leaflet fallback renderer', () => {
         exactBreadcrumbDotState: state,
       })
 
-      const lineSpans = group.getLayers()
-        .filter((layer): layer is L.Polyline => layer instanceof L.Polyline && !(layer instanceof L.Polygon))
-        .map((line) => {
-          const latitudes = (line.getLatLngs() as L.LatLng[]).map((point) => point.lat)
-          return { south: Math.min(...latitudes), north: Math.max(...latitudes) }
-        })
-      const notOnLine = fixes.filter((fix) => !lineSpans.some((span) =>
-        fix.lat >= span.south - LONG_TRAIL_LAT_STEP / 4 &&
-        fix.lat <= span.north + LONG_TRAIL_LAT_STEP / 4)).length
-      expect(notOnLine, `fixes not on the drawn whole-trail line (${scenario})`).toBe(0)
+      expect(group.getLayers().some((layer) => layer instanceof L.Polyline)).toBe(false)
 
       const dotLatitudes = group.getLayers()
         .filter((layer): layer is L.CircleMarker => layer instanceof L.CircleMarker)

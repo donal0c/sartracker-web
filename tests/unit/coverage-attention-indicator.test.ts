@@ -36,6 +36,8 @@ vi.mock('../../src/components/layer-filter-panel', () => ({
   LayerFilterPanel: () => React.createElement('div', { 'data-testid': 'layers-panel-stub' }),
 }))
 
+import { useTrackingStyleStore } from '../../src/features/tracking/tracking-style-store'
+import { useExactBreadcrumbDotStore } from '../../src/features/tracking/exact-breadcrumb-dot-store'
 import App from '../../src/App'
 import type { CoverageState } from '../../src/features/tracking/coverage-controller'
 import { applyCoverageState, useCoverageStore } from '../../src/features/tracking/coverage-store'
@@ -64,10 +66,24 @@ afterEach(() => {
   act(() => root.unmount())
   host.remove()
   vi.unstubAllGlobals()
+  useTrackingStyleStore.setState({ breadcrumbTrailMode: 'line' })
+  useExactBreadcrumbDotStore.setState({ state: { status: 'inactive' } })
   useCoverageStore.setState({ state: { status: 'inactive' }, sourceState: { status: 'inactive' } })
 })
 
 describe('DON-338 REN-6: whole-history warning outside the side panel', () => {
+  it('flags a failed read outside Tracking and never promises lines under dots [DON-409]', () => {
+    useTrackingStyleStore.setState({ breadcrumbTrailMode: 'dots' })
+    useExactBreadcrumbDotStore.setState({ state: { status: 'unavailable', missionId: 'mission-1', message: 'Unavailable' } })
+    renderApp()
+    expect(indicatorText()).toContain('DOTS UNAVAILABLE')
+    act(() => applyCoverageState(coverage('error', { updating: true })))
+    expect(indicatorText()).toContain('the history line could not be updated')
+    expect(indicatorText()).not.toContain('still shown')
+    clickTestId('coverage-attention-indicator')
+    expect(host.querySelector('[data-testid="tracking-panel-stub"]')).not.toBeNull()
+  })
+
   it('stays visible with the side panel closed for a full map', () => {
     renderApp()
     clickTestId('ws-full-map')

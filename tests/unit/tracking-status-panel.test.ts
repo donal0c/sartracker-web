@@ -549,20 +549,15 @@ describe('TrackingStatusPanel', () => {
     expect(note).not.toContain('shows the whole trail')
     expect(note).not.toContain('The dots mark')
     expect(note).toContain('no trail line or dots are drawn on the map')
-    expect(getText('[data-testid="breadcrumb-display-summary"]')).toContain(
-      'of at least 12,000 known fixes across the full route.',
-    )
-    expect(getText('[data-testid="breadcrumb-display-summary"]')).toContain(
-      'Trails are switched off on the Layers tab, so this line is not drawn on the map.',
-    )
+    expect(host!.querySelector('[data-testid="breadcrumb-display-summary"]')).toBeNull()
 
     act(() => useTrackingStyleStore.setState({ breadcrumbTrailMode: 'line' }))
     expect(getText('[data-testid="breadcrumb-display-summary"]')).toContain(
-      'Trails are switched off on the Layers tab, so this line is not drawn on the map.',
+      'Trails are switched off, so this line is not drawn on the map.',
     )
   })
 
-  it('judges hidden trails from the trail geometry, not the roster: a device with history but no roster entry still draws [DON-338]', () => {
+  it('keeps the line hidden while loading, independent of the roster [DON-338]', () => {
     seedSimplifiedLineMetadata()
     useTrackingStore.setState((state) => ({
       snapshot: {
@@ -587,18 +582,16 @@ describe('TrackingStatusPanel', () => {
       onExactBreadcrumbDotsLater: () => undefined,
     }))
     expect(getText('[data-testid="exact-breadcrumb-dots-whole-trail-note"]')).toBe(
-      'The line on the map shows the whole trail. Loading exact recorded fixes to mark as dots…',
+      'Breadcrumb dots hide trail lines. Loading exact recorded fixes to mark as dots…',
     )
     expect(host!.querySelector('[data-testid="exact-breadcrumb-dots-hidden-trails"]')).toBeNull()
-    expect(getText('[data-testid="breadcrumb-display-summary"]')).not.toContain('not drawn on the map')
+    expect(host!.querySelector('[data-testid="breadcrumb-display-summary"]')).toBeNull()
 
     act(() => useLayerVisibilityStore.setState({ hiddenBreadcrumbDeviceIds: ['device-A', 'device-B'] }))
     expect(getText('[data-testid="exact-breadcrumb-dots-whole-trail-note"]')).toMatch(
-      /^Every trail line is hidden on the Layers tab, so no trail line is drawn on the map\./u,
+      /^Breadcrumb dots hide trail lines\./u,
     )
-    expect(getText('[data-testid="breadcrumb-display-summary"]')).toContain(
-      'Every trail line is hidden on the Layers tab, so this line is not drawn on the map.',
-    )
+    expect(host!.querySelector('[data-testid="breadcrumb-display-summary"]')).toBeNull()
   })
 
   it.each([true, false])('distinguishes hidden trails from a removed participant with fixes=%s', (hasFixes) => {
@@ -679,9 +672,9 @@ describe('TrackingStatusPanel', () => {
       onExactBreadcrumbDotsLater: () => undefined,
     }))
     const note = getText('[data-testid="exact-breadcrumb-dots-whole-trail-note"]')
-    expect(note).toMatch(/^Every trail line is hidden on the Layers tab, so no trail line is drawn on the map\. The dots mark all 2 exact recorded fixes/u)
+    expect(note).toMatch(/^Breadcrumb dots hide trail lines\. The dots mark all 2 exact recorded fixes/u)
     expect(note).not.toMatch(/or dots are drawn|None are drawn/u)
-    expect(getText('[data-testid="exact-breadcrumb-dots-hidden-trails"]')).toMatch(/^1 device has its trail hidden/u)
+    expect(host!.querySelector('[data-testid="exact-breadcrumb-dots-hidden-trails"]')).toBeNull()
   })
 
   it('never claims a trail line when the snapshot has no trail fixes yet [DON-338]', () => {
@@ -713,12 +706,12 @@ describe('TrackingStatusPanel', () => {
         })))
       }
       const note = getText('[data-testid="exact-breadcrumb-dots-whole-trail-note"]')
-      expect(note).toMatch(/^No trail line is on the map yet\./u)
+      expect(note).toMatch(/^Breadcrumb dots hide trail lines\./u)
       expect(note).not.toContain('shows the whole trail')
     }
   })
 
-  it('shows exact-dot paging in dots mode and keeps the simplified-line disclosure, because the line stays drawn [DON-338]', () => {
+  it('shows exact-dot paging in dots mode and hides the simplified-line disclosure [DON-338]', () => {
     const resolvedOptions = vi.spyOn(
       Intl.DateTimeFormat.prototype,
       'resolvedOptions',
@@ -753,11 +746,9 @@ describe('TrackingStatusPanel', () => {
       onExactBreadcrumbDotsLater: () => undefined,
     }))
 
-    expect(getText('[data-testid="breadcrumb-display-summary"]')).toContain(
-      'Trail display simplified: showing 5,000 of at least 12,000 known fixes',
-    )
+    expect(host!.querySelector('[data-testid="breadcrumb-display-summary"]')).toBeNull()
     expect(getText('[data-testid="exact-breadcrumb-dots-whole-trail-note"]')).toContain(
-      'The line on the map shows the whole trail. The dots mark 10,000 of 10,001 exact recorded fixes',
+      'Breadcrumb dots hide trail lines. The dots mark 10,000 of 10,001 exact recorded fixes',
     )
     expect(getText('[data-testid="exact-breadcrumb-dot-page-summary"]')).toBe(
       'Exact fix inspection — showing 10,000 of 10,001 — 08/08/2026, 01:00:00 GMT+01:00 (Europe/Dublin) to 09/08/2026, 13:00:00 GMT+01:00 (Europe/Dublin)',
