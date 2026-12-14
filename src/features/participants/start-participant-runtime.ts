@@ -272,6 +272,10 @@ export async function startParticipantRuntime(
   const pendingGroupNotices = new Map<string, string>()
   let membershipNotices: readonly string[] = []
   let loading = false
+  // A checkpoint refresh reads participants but not the membership event log.
+  // It can recover its own read failure, never a failed full hydration.
+  let membershipLoaded = false
+  let checkpointsLoaded = false
   let saving = false
   let rosterReadError: string | null = null
   let membershipWriteError: string | null = null
@@ -328,6 +332,8 @@ export async function startParticipantRuntime(
       }
       const token = ++refreshToken
       activeMissionId = missionId
+      membershipLoaded = false
+      checkpointsLoaded = false
       error = null
       if (missionId === null) {
         participants = []
@@ -349,6 +355,8 @@ export async function startParticipantRuntime(
         participants = nextParticipants
         membershipEvents = nextEvents
         backfillCheckpoints = nextCheckpoints
+        membershipLoaded = true
+        checkpointsLoaded = true
       } catch (runtimeError) {
         if (token === refreshToken && activeMissionId === missionId) {
           participants = []
@@ -379,9 +387,11 @@ export async function startParticipantRuntime(
         ) return
         participants = nextParticipants
         backfillCheckpoints = nextCheckpoints
+        checkpointsLoaded = true
         publishRuntime()
       } catch (runtimeError) {
         if (activeMissionId === missionId && token === backfillRefreshToken) {
+          checkpointsLoaded = false
           error = toErrorMessage(runtimeError)
           publishRuntime()
         }
@@ -583,6 +593,12 @@ export async function startParticipantRuntime(
       const operationGeneration = ++selectionGeneration
       if (activeMissionId !== missionId) {
         invalidateCatalogueRefresh()
+        // A selection can switch missions before the bridge refresh arrives.
+        // Discard both kinds of pending reads, even if the same ID later returns.
+        refreshToken += 1
+        backfillRefreshToken += 1
+        membershipLoaded = false
+        checkpointsLoaded = false
         missionGeneration += 1
         lastReconciledMissionGeneration = -1
         pendingMembershipWrite = null
@@ -837,6 +853,7 @@ export async function startParticipantRuntime(
       scope,
       envelope: assessParticipantEnvelope(scope.operationalDeviceIdsAt(now().toISOString())),
       loading,
+      boundariesLoaded: membershipLoaded && checkpointsLoaded,
       saving,
       rosterError: currentRosterError(),
       catalogueRefreshing,

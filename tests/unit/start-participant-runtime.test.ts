@@ -34,6 +34,52 @@ const INITIAL_MEMBERSHIP: GroupMembershipEvent = {
 }
 
 describe('startParticipantRuntime [DON-271]', () => {
+  it('discards an old load after changing the selection mission twice [DON-400]', async () => {
+    const store = createStore()
+    const states: unknown[] = []
+    const runtime = await startParticipantRuntime({ participantStore: store, applyRuntime: state => states.push(state) })
+    const old = createDeferred<readonly GroupMembershipEvent[]>()
+    store.listGroupMembershipEvents.mockReturnValueOnce(old.promise)
+    const stale = runtime.refreshMission('mission-1')
+    store.selectMissionParticipants.mockRejectedValue(new Error('Selection failed'))
+    for (const id of ['mission-2', 'mission-1']) {
+      await expect(runtime.selectInitialParticipants(id, 'Operator')).rejects.toThrow('Selection failed')
+    }
+    old.resolve([])
+    await stale
+    expect(states.at(-1)).toMatchObject({ activeMissionId: 'mission-1', boundariesLoaded: false })
+  })
+
+  it('distinguishes rejected participant edits from failed or partial boundary reads [DON-400]', async () => {
+    const store = createStore()
+    const states: unknown[] = []
+    const runtime = await startParticipantRuntime({ participantStore: store, applyRuntime: state => states.push(state) })
+    await runtime.refreshMission('mission-1')
+    store.addMissionParticipant.mockRejectedValueOnce(new Error('Already active'))
+    await runtime.addParticipant({ kind: 'device', ref: 'device-1', confirmed_by: 'Operator',
+      effective_from: GROUP_PARTICIPANT.effective_from })
+    expect(states.at(-1)).toMatchObject({ boundariesLoaded: true, error: 'Already active' })
+    store.listParticipantBackfillCheckpoints.mockRejectedValueOnce(new Error('Unavailable'))
+    await expect(runtime.refreshBackfillCheckpoints('mission-1')).rejects.toThrow('Unavailable')
+    expect(states.at(-1)).toMatchObject({ boundariesLoaded: false })
+    await runtime.refreshBackfillCheckpoints('mission-1')
+    expect(states.at(-1)).toMatchObject({ boundariesLoaded: true })
+    store.listGroupMembershipEvents.mockRejectedValueOnce(new Error('Read failed'))
+    await runtime.refreshMission('mission-1')
+    await runtime.refreshBackfillCheckpoints('mission-1')
+    expect(states.at(-1)).toMatchObject({ boundariesLoaded: false })
+    await runtime.refreshMission('mission-1')
+    expect(states.at(-1)).toMatchObject({ boundariesLoaded: true })
+    const old = createDeferred<readonly GroupMembershipEvent[]>()
+    store.listGroupMembershipEvents.mockReturnValueOnce(old.promise)
+    const stale = runtime.refreshMission('mission-1')
+    store.listGroupMembershipEvents.mockRejectedValueOnce(new Error('Unavailable'))
+    await runtime.refreshMission('mission-2')
+    old.resolve([])
+    await stale
+    expect(states.at(-1)).toMatchObject({ activeMissionId: 'mission-2', boundariesLoaded: false })
+  })
+
   it('refreshes backfill checkpoints without entering the participant loading state', async () => {
     const checkpoint: ParticipantBackfillCheckpoint = {
       mission_id: 'mission-1',

@@ -51,6 +51,8 @@ export type ParticipantRuntimeState = {
   readonly scope: ParticipationScope
   readonly envelope: ParticipantEnvelopeAssessment
   readonly loading: boolean
+  /** All boundary lists for this mission were read, independent of form errors. */
+  readonly boundariesLoaded: boolean
   readonly saving: boolean
   readonly rosterError: string | null
   /** True while a Traccar group/device catalogue refresh is in flight [DON-330]. */
@@ -90,6 +92,7 @@ const EMPTY_PARTICIPANT_RUNTIME: ParticipantRuntimeState = {
   scope: EMPTY_PARTICIPATION_SCOPE,
   envelope: assessParticipantEnvelope([]),
   loading: false,
+  boundariesLoaded: false,
   saving: false,
   rosterError: null,
   catalogueRefreshing: false,

@@ -23,6 +23,24 @@ const SUMMARY: OutingFixSummary = {
 }
 
 describe('startOutingRuntime [DON-270]', () => {
+  it('keeps verified boundaries on rejected edits but requires a complete reload after failure [DON-400]', async () => {
+    const store = createStore()
+    const states: unknown[] = []
+    const runtime = await startOutingRuntime({ outingStore: store, applyRuntime: state => states.push(state) })
+    await runtime.refreshMission('mission-1')
+    store.endOuting.mockRejectedValueOnce(new Error('End before start'))
+    await runtime.endOuting(FIRST_OUTING.id, FIRST_OUTING.started_at)
+    expect(states.at(-1)).toMatchObject({ boundariesLoaded: true, error: 'End before start' })
+    store.readOutingFixSummary.mockRejectedValueOnce(new Error('Read failed'))
+    await runtime.refreshMission('mission-1')
+    runtime.clearError()
+    expect(states.at(-1)).toMatchObject({ boundariesLoaded: false, error: null })
+    await runtime.refreshMission('mission-1')
+    expect(states.at(-1)).toMatchObject({ boundariesLoaded: true })
+    await runtime.refreshMission(null)
+    expect(states.at(-1)).toMatchObject({ boundariesLoaded: false })
+  })
+
   it('hydrates outings and the worker-computed Unassigned summary after restart', async () => {
     const states: unknown[] = []
     const runtime = await startOutingRuntime({
@@ -117,6 +135,7 @@ describe('startOutingRuntime [DON-270]', () => {
     const firstRefresh = runtime.refreshMission('mission-a')
     await Promise.resolve()
     const staleClear = runtime.refreshMission(null)
+    expect(states.at(-1)).toMatchObject({ boundariesLoaded: false })
     await Promise.resolve()
     await runtime.refreshMission('mission-b')
 
@@ -125,6 +144,7 @@ describe('startOutingRuntime [DON-270]', () => {
     releaseCancellation(true)
     releaseFirstSummary(SUMMARY)
     await Promise.all([firstRefresh, staleClear])
+    expect(states.at(-1)).toMatchObject({ boundariesLoaded: true })
 
     expect(states.at(-1)?.activeMissionId).toBe('mission-b')
   })

@@ -221,6 +221,7 @@ export async function startOutingRuntime(
       outings,
       fixSummary,
       loading,
+      boundariesLoaded: activeMissionId !== null && hydratedGeneration === missionGeneration,
       saving: savingGeneration === missionGeneration,
       error,
     })

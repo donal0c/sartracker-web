@@ -11,9 +11,9 @@ import type { TrackingSnapshot } from '../tracking/tracking-types'
 export function useTrailBoundaryStatus(id: string | null): 'ready' | 'loading' | 'failed' {
   const phase = useMissionStore(state => state.phase)
   const outings = useOutingStore(state => state.activeMissionId !== id || state.loading
-    ? 'loading' : state.error === null ? 'ready' : 'failed')
+    ? 'loading' : state.boundariesLoaded ? 'ready' : 'failed')
   const participants = useParticipantStore(state => state.activeMissionId !== id || state.loading
-    ? 'loading' : state.error === null ? 'ready' : 'failed')
+    ? 'loading' : state.boundariesLoaded ? 'ready' : 'failed')
   if (phase === 'recovery') return 'loading'
   if (!isMissionModelEnabled() || (phase === 'idle' && id === null)) return 'ready'
   if (id === null) return 'loading'

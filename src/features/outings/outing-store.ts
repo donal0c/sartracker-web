@@ -11,6 +11,8 @@ export type OutingRuntimeState = {
   readonly outings: readonly Outing[]
   readonly fixSummary: OutingFixSummary | null
   readonly loading: boolean
+  /** Current mission's outing list was verified, independent of form errors. */
+  readonly boundariesLoaded: boolean
   readonly saving: boolean
   readonly error: string | null
 }
@@ -26,6 +28,7 @@ const EMPTY_OUTING_RUNTIME: OutingRuntimeState = {
   outings: [],
   fixSummary: null,
   loading: false,
+  boundariesLoaded: false,
   saving: false,
   error: null,
 }

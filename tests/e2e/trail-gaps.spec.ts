@@ -26,24 +26,54 @@ test('switches real gap geometry in both map layers without a solid underlay [DO
   await expect.poll(probe, { timeout: 15_000 }).toEqual({ live: true, history: true, solid: false })
   await page.screenshot({ path: testInfo.outputPath('trail-both.png') })
   for (const scope of ['participants', 'outings']) {
-    const setLoading = (loading: boolean, error: string | null = null) => page.evaluate(async ({ scope, loading, error }) => {
+    const rejected = await page.evaluate(async scope => {
       if (scope === 'participants') {
         const { useParticipantStore } = await import('/src/features/participants/participant-store.ts')
-        useParticipantStore.setState({ loading, error })
-      } else {
-        const { useOutingStore } = await import('/src/features/outings/outing-store.ts')
-        useOutingStore.setState({ loading, error })
+        await useParticipantStore.getState().controller!.addParticipant({
+          kind: 'device', ref: 'alpha', effective_from: new Date(Date.now() - 60_000).toISOString(),
+          confirmed_by: 'Operator',
+        })
+        return useParticipantStore.getState().error
       }
-    }, { scope, loading, error })
+      const { useOutingStore } = await import('/src/features/outings/outing-store.ts')
+      const { outings, controller } = useOutingStore.getState()
+      await controller!.endOuting(outings[0]!.id, outings[0]!.started_at)
+      return useOutingStore.getState().error
+    }, scope)
+    expect(rejected).toContain(scope === 'participants' ? 'already active' : 'after its start')
+    await expect(page.getByTestId('ws-tracking-headline')).not.toContainText('Live trails unavailable')
+    await expect.poll(probe).toEqual({ live: true, history: true, solid: false })
+    const setLoading = (loading: boolean) => page.evaluate(async ({ scope, loading }) => {
+      const { useParticipantStore } = await import('/src/features/participants/participant-store.ts')
+      const { useOutingStore } = await import('/src/features/outings/outing-store.ts')
+      if (scope === 'participants') useParticipantStore.setState({ loading })
+      else useOutingStore.setState({ loading })
+    }, { scope, loading })
     await setLoading(true)
     await expect(page.getByTestId('ws-tracking-headline')).toContainText('Loading trails')
     await expect.poll(probe).toEqual({ live: false, history: true, solid: false })
     await setLoading(false)
     await expect.poll(probe).toEqual({ live: true, history: true, solid: false })
-    await setLoading(false, 'Boundary read failed')
+    const reload = (fail: boolean) => page.evaluate(async ({ scope, fail }) => {
+      const { getBrowserHarnessStore } = await import('/src/features/browser-validation/browser-harness-store.ts')
+      const { useParticipantStore } = await import('/src/features/participants/participant-store.ts')
+      const { useOutingStore } = await import('/src/features/outings/outing-store.ts')
+      const store = getBrowserHarnessStore()
+      const { activeMissionId, controller } = scope === 'participants'
+        ? useParticipantStore.getState() : useOutingStore.getState()
+      const key = scope === 'participants' ? 'listGroupMembershipEvents' : 'readOutingFixSummary'
+      const read = store[key]
+      if (fail) Object.assign(store, { [key]: async () => { throw new Error('Boundary read failed') } })
+      try {
+        await controller!.refreshMission(activeMissionId)
+      } finally {
+        Object.assign(store, { [key]: read })
+      }
+    }, { scope, fail })
+    await reload(true)
     await expect(page.getByTestId('ws-tracking-headline')).toContainText('Live trails unavailable')
     await expect.poll(probe).toEqual({ live: false, history: true, solid: false })
-    await setLoading(false)
+    await reload(false)
     await expect.poll(probe).toEqual({ live: true, history: true, solid: false })
   }
   // A participant read error opens Mission so the operator can investigate.
