@@ -35,7 +35,7 @@ export const WHOLE_TRAIL_UI = Object.freeze({
   /** Style layers that draw the operator's trail (line and dots); device markers are excluded by featureKind. */
   trailLayerPattern: '^tracking-',
   /** Style layers that draw the purple whole-history line. */
-  coverageLayerPattern: '^coverage-.*-(line|point)$',
+  coverageLayerPattern: '^coverage-.*-(line|point|gap)$',
 })
 
 /** Matches "10,000 of 25,000" in the dots status, whatever words surround it. */
@@ -77,9 +77,9 @@ export function fitMapToBounds(bounds, win = globalThis) {
  * trail layers and the whole-history layers. Self-contained: runs in the page.
  * Returns null when the map cannot be read.
  *
- * @param {{trailLayerPattern: string, coverageLayerPattern: string}} options
+ * @param {{trailLayerPattern: string, coverageLayerPattern: string, mode?: 'dots' | 'line'}} options
  * @param {any} [win]
- * @returns {{settled: boolean, metresPerPixel: number, trailLayers: string[], coverageLayers: string[],
+ * @returns {{mixed: boolean, settled: boolean, metresPerPixel: number, trailLayers: string[], coverageLayers: string[],
  *   trail: Record<string, {lines: number[][][], points: number[][]}>,
  *   coverage: Record<string, {lines: number[][][], points: number[][]}>} | null}
  */
@@ -114,6 +114,9 @@ export function readRenderedTrails(options, win = globalThis) {
     const coverageLayers = drawnLayers(coveragePattern)
     const latitude = map.getCenter().lat
     return {
+      mixed: options.mode !== undefined && drawnLayers(options.mode === 'dots'
+        ? /^(tracking-breadcrumbs-(?!dots)|coverage-)/u
+        : /^tracking-breadcrumbs-dots/u).some((id) => map.queryRenderedFeatures({ layers: [id] }).length > 0),
       settled: map.loaded() === true,
       metresPerPixel: (40_075_016.686 * Math.cos((latitude * Math.PI) / 180)) / (512 * 2 ** map.getZoom()),
       trailLayers,
@@ -262,13 +265,13 @@ function segmentDistance(x, y, [x1, y1, x2, y2]) {
  *
  * @param {{evaluate: (fn: Function, arg?: any) => Promise<any>}} page
  * @param {{deviceId: string, lat: number, lon: number, time: number}[]} stored
- * @param {{step: string, names?: Record<string, string>, layers?: 'all' | 'trail' | 'coverage',
+ * @param {{step: string, mode?: 'dots' | 'line', names?: Record<string, string>, layers?: 'all' | 'trail' | 'coverage',
  *   settleTimeoutMs?: number, readTimeoutMs?: number, intervalMs?: number, ui?: typeof WHOLE_TRAIL_UI,
  *   nothingDrawnIsNotTested?: boolean, toleranceMetres?: number}} options
  * @returns {Promise<{devices: number, fixes: number, layers: string[]}>}
  */
 export async function verifyWholeTrailDrawn(page, stored, {
-  step, names = {}, layers = 'all', settleTimeoutMs = 60_000, readTimeoutMs = 10_000, intervalMs = 1_000, ui = WHOLE_TRAIL_UI,
+  step, mode, names = {}, layers = 'all', settleTimeoutMs = 60_000, readTimeoutMs = 10_000, intervalMs = 1_000, ui = WHOLE_TRAIL_UI,
   nothingDrawnIsNotTested = false, toleranceMetres: requiredTolerance,
 }) {
   const fitted = await boundedEvaluate(page, fitMapToBounds, routeBounds(stored), readTimeoutMs, step)
@@ -277,14 +280,14 @@ export async function verifyWholeTrailDrawn(page, stored, {
   let drawn = null
   for (;;) {
     drawn = await boundedEvaluate(page, readRenderedTrails,
-      { trailLayerPattern: ui.trailLayerPattern, coverageLayerPattern: ui.coverageLayerPattern }, readTimeoutMs, step)
+      { mode, trailLayerPattern: ui.trailLayerPattern, coverageLayerPattern: ui.coverageLayerPattern }, readTimeoutMs, step)
     if (drawn !== null && drawn.settled) break
     if (Date.now() - startedAt >= settleTimeoutMs) break
     await new Promise((resolve) => setTimeout(resolve, intervalMs))
   }
   if (drawn === null) throw new NotTested(`${step}: the map's drawn features could not be read; the whole-trail check proves nothing.`)
-  // 'all': the live trail keeps only each device's newest fixes (5,000 by
-  // design), so the whole route is the live trail and the whole-history line together.
+  if (mode && !drawn.settled) throw new NotTested(`${step}: the map never settled for the display check.`)
+  if (drawn.mixed) throw new ProductFailure(`${step}: a trail layer from the other display mode is visible [DON-409]`)
   const features = layers === 'coverage' ? drawn.coverage : layers === 'trail' ? drawn.trail : mergeDrawn(drawn.trail, drawn.coverage)
   const layerIds = layers === 'coverage' ? drawn.coverageLayers
     : layers === 'trail' ? drawn.trailLayers : [...drawn.trailLayers, ...drawn.coverageLayers]

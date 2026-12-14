@@ -413,26 +413,29 @@ test.describe('M19 devices workspace', () => {
     await page.getByTestId('breadcrumb-mode-dots').click()
 
     await expect(page.getByTestId('breadcrumb-size-label')).toContainText(
-      '12px dot diameter and trail width',
+      '12px dot diameter',
     )
     await expect(page.getByTestId('breadcrumb-mode-description')).toContainText(
-      'The line still shows the whole trail.',
+      'Dots hide the live and history lines.',
     )
-    // DON-338: the whole-trail line stays drawn underneath the exact dots.
     await expect.poll(async () => formatTrackingLayerState(page)).toMatchObject({
       dotRadius: 6,
       lineWidth: 12,
       alphaBreadcrumbColor: '#FF7A00',
       breadcrumbFeatureKind: 'breadcrumb',
-      lineFilter: expect.stringContaining('breadcrumbLine'),
+      lineFilter: expect.stringContaining('__hidden__'),
       dotFilter: expect.stringContaining('breadcrumb'),
     })
-    expect((await formatTrackingLayerState(page)).lineFilter).not.toContain('__hidden__')
+    await page.keyboard.press('Escape')
+    await page.evaluate(() => { window.__SARTRACKER_MAP__!.jumpTo({ center: [-9.7451, 51.9982], zoom: 16 }) })
+    await expect.poll(() => renderedTrailKinds(page)).toEqual({ dots: true, lines: false })
+    await page.screenshot({ path: 'tmp/don409-dots.png' })
+    await page.getByTestId('open-devices-workspace').click()
 
     await page.getByTestId('breadcrumb-mode-line').click()
     await expect(page.getByTestId('breadcrumb-size-label')).toContainText('12px trail width')
     await expect(page.getByTestId('breadcrumb-mode-description')).toContainText(
-      'The line shows the whole trail of each device.',
+      'Solid line hides breadcrumb dots. Isolated fixes appear as small circles.',
     )
 
     await expect.poll(async () => formatTrackingLayerState(page)).toMatchObject({
@@ -440,6 +443,9 @@ test.describe('M19 devices workspace', () => {
       dotFilter: expect.stringContaining('__hidden__'),
       lineFilter: expect.stringContaining('breadcrumbLine'),
     })
+    await page.keyboard.press('Escape')
+    await expect.poll(() => renderedTrailKinds(page)).toEqual({ dots: false, lines: true })
+    await page.screenshot({ path: 'tmp/don409-lines.png' })
   })
 
   test('renders every retained fix as a dot even when positions are tightly grouped [DON-259]', async ({
@@ -1090,6 +1096,21 @@ async function readTrackingLayerState(page: import('@playwright/test').Page) {
         : map.getPaintProperty('tracking-breadcrumbs-dots', 'circle-radius'),
       alphaBreadcrumbColor: alphaBreadcrumb?.properties?.color,
       breadcrumbFeatureKind: alphaBreadcrumb?.properties?.featureKind,
+    }
+  })
+}
+
+/** Check visible geometry including the independent Mission History layers. */
+async function renderedTrailKinds(page: import('@playwright/test').Page) {
+  return page.evaluate(() => {
+    const map = (window as Window & { __SARTRACKER_MAP__?: import('maplibre-gl').Map }).__SARTRACKER_MAP__!
+    if (!map.loaded()) return null
+    const layers = map.getStyle().layers.filter(({ id }) =>
+      id.startsWith('tracking-breadcrumbs-') || id.startsWith('coverage-')).map(({ id }) => id)
+    const ids = map.queryRenderedFeatures({ layers }).map(({ layer }) => layer.id)
+    return {
+      dots: ids.some((id) => id.startsWith('tracking-breadcrumbs-dots')),
+      lines: ids.some((id) => !id.startsWith('tracking-breadcrumbs-dots')),
     }
   })
 }

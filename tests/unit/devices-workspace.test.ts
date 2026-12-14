@@ -322,10 +322,9 @@ describe('DevicesWorkspace', () => {
     click('[data-testid="breadcrumb-mode-dots"]')
 
     expect(useTrackingStyleStore.getState().breadcrumbTrailMode).toBe('dots')
-    expect(getText('[data-testid="breadcrumb-size-label"]')).toContain('dot diameter and trail width')
-    // DON-338: the dots mode must never read as replacing the whole trail.
+    expect(getText('[data-testid="breadcrumb-size-label"]')).toContain('dot diameter')
     expect(getText('[data-testid="breadcrumb-mode-description"]')).toBe(
-      'The line still shows the whole trail. Dots mark exact recorded fixes across the mission. Earlier and Later in Tracking change the inspection range only.',
+      'Dots hide the live and history lines. Dots mark exact recorded fixes across the mission. Earlier and Later in Tracking change the inspection range only.',
     )
 
     click('[data-testid="breadcrumb-mode-line"]')
@@ -333,7 +332,7 @@ describe('DevicesWorkspace', () => {
     expect(useTrackingStyleStore.getState().breadcrumbTrailMode).toBe('line')
     expect(getText('[data-testid="breadcrumb-size-label"]')).toContain('trail width')
     expect(getText('[data-testid="breadcrumb-mode-description"]')).toBe(
-      'The line shows the whole trail of each device.',
+      'Solid line hides breadcrumb dots. Isolated fixes appear as small circles.',
     )
   })
 

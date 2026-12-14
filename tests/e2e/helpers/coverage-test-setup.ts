@@ -4,7 +4,7 @@ import { openMissionSections } from './mission-sections'
 import { openParticipantPickers } from './workspace-panels'
 
 /** Creates the deterministic participant, outing, and Unassigned coverage scenario. */
-export async function seedCoverageMission(page: Page): Promise<void> {
+export async function seedCoverageMission(page: Page, includeLine = false): Promise<void> {
   await page.goto('/?missionHarness=1&missionModel=1&coverage=1')
   await page.getByTestId('app-title').waitFor({ state: 'visible', timeout: 15_000 })
   await page.waitForSelector('canvas', { timeout: 20_000 })
@@ -44,7 +44,7 @@ export async function seedCoverageMission(page: Page): Promise<void> {
   await page.getByTestId('outing-label-input').fill('Ridge sweep')
   await page.getByTestId('outing-start-btn').click()
   await expect(page.getByTestId('active-outing-label')).toContainText('Ridge sweep')
-  await injectCoverageSnapshot(page, 'outing', 0)
+  await injectCoverageSnapshot(page, 'outing', 0, includeLine)
 }
 
 /** Completes the worker-owned participant-history prerequisite for coverage-only scenarios. */
@@ -75,8 +75,9 @@ async function injectCoverageSnapshot(
   page: Page,
   identity: string,
   offsetMinutes: number,
+  includeLine = false,
 ): Promise<void> {
-  await page.evaluate(async ({ identity, offsetMinutes }) => {
+  await page.evaluate(async ({ identity, offsetMinutes, includeLine }) => {
     const timestamp = new Date(Date.now() + offsetMinutes * 60_000).toISOString()
     const devices = [
       device('alpha', 'Alpha Team'),
@@ -98,11 +99,16 @@ async function injectCoverageSnapshot(
       cache_age_seconds: null,
       device_cache_stale: false,
     }))
+    const next = includeLine ? positions.map((fix) => ({
+      ...fix, id: 'later-' + fix.id, lat: fix.lat + 0.001,
+      timestamp: new Date(Date.parse(fix.timestamp) + 10_000).toISOString(),
+    })) : []
+    const breadcrumbs = [...positions, ...next]
     await window.__SARTRACKER_BROWSER_HARNESS__?.injectTrackingSnapshot({
       devices,
-      positions,
-      breadcrumbs: positions,
-      rawBreadcrumbsForPersistence: positions,
+      positions: includeLine ? next : positions,
+      breadcrumbs,
+      rawBreadcrumbsForPersistence: breadcrumbs,
     })
 
     function device(deviceId: string, name: string) {
@@ -116,5 +122,5 @@ async function injectCoverageSnapshot(
         group_id: null,
       }
     }
-  }, { identity, offsetMinutes })
+  }, { identity, offsetMinutes, includeLine })
 }

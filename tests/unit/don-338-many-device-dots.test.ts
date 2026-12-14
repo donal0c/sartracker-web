@@ -106,7 +106,9 @@ describe('[DON-338] whole trail with Breadcrumb dots on a 34-device mission', ()
 
     // SAR-FIELD-007: compare exact coordinates, including multiplicity. Lines,
     // lone fixes and near neighbours must never make this assertion pass.
-    hideLayerForControl(dotsMap, 'tracking-breadcrumbs-line', 'filter')
+    expect(readDrawnFeaturesAtEveryOperatorZoom(dotsMap, {
+      layerIds: ['tracking-breadcrumbs-line', 'tracking-breadcrumbs-casing', 'tracking-breadcrumbs-lone-fix'],
+    })).toHaveLength(0)
     const key = (device: string, lon: number, lat: number) => JSON.stringify([device, lon, lat])
     const expected = stored.map((fix) => key(fix.deviceId, fix.lon, fix.lat)).sort()
     const dots = () => {
@@ -138,12 +140,11 @@ describe('[DON-338] whole trail with Breadcrumb dots on a 34-device mission', ()
     }, { timeout: 15_000 })
     show(true, [])
     expect(dots()).toEqual(expected)
-    hideLayerForControl(dotsMap, 'tracking-breadcrumbs-line', 'filter')
     hideLayerForControl(dotsMap, 'tracking-breadcrumbs-dots-history', 'filter')
     expect(dots()).toHaveLength(10_000)
     expect(
       trailGapFindings(drawnTrail(dotsMap), stored, { layer: 'drawn trail', toleranceMetres: 30 }).length,
-      'negative control: with the line layer filtered out, the 10,000-dot page cannot cover 34 trails',
+      'negative control: with dot history filtered out, the 10,000-dot page cannot cover 34 trails',
     ).toBeGreaterThan(0)
     dotsMap.getSource('tracking-breadcrumbs-dots-history')!.fire('error')
     expect(useExactBreadcrumbDotStore.getState().state.status).toBe('unavailable')
@@ -196,12 +197,13 @@ const createRecordingMap = createDrawingRecorderMap
 function drawnTrail(map: DrawingRecorderMap) {
   const drawn: Record<string, { lines: number[][][], points: number[][] }> = {}
   const seen = new Set<unknown>()
-  for (const { feature } of readDrawnFeaturesAtEveryOperatorZoom(map, { layerIds: TRAIL_DRAWING_LAYER_IDS })) {
+  for (const { feature } of readDrawnFeaturesAtEveryOperatorZoom(map, { layerIds: [...TRAIL_DRAWING_LAYER_IDS, 'tracking-breadcrumbs-dots-history'] })) {
     const deviceId = feature.properties.deviceId
     if (typeof deviceId !== 'string' || seen.has(feature)) continue
     seen.add(feature)
     const entry = (drawn[deviceId] ??= { lines: [], points: [] })
     if (feature.geometry.type === 'Point') entry.points.push(feature.geometry.coordinates as number[])
+    else if (feature.geometry.type === 'MultiPoint') entry.points.push(...feature.geometry.coordinates as number[][])
     else if (feature.geometry.type === 'LineString') entry.lines.push(feature.geometry.coordinates as number[][])
   }
   return drawn

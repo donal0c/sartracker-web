@@ -126,11 +126,12 @@ function renderTrackingOverlay(
     if (history) layerGroup.removeLayer(history)
     if (blocks.length) new LeafletDotHistory(blocks, breadcrumbSize / 2, trackingStyle.deviceColors).addTo(layerGroup)
   }
-  // DON-338: the whole-trail line is always drawn from the unchanged
-  // snapshot, in every trail mode. The simplified live projection is only
-  // ever drawn as a line; it is never drawn as dots.
+  // In dots mode keep current positions but never build any line geometry,
+  // even when exact fixes are still loading or unavailable.
   const wholeTrail = createTrackingFeatureCollection(
-    input.trackingSnapshot,
+    trackingStyle.breadcrumbTrailMode === 'dots'
+      ? { ...input.trackingSnapshot, breadcrumbs: [] }
+      : input.trackingSnapshot,
     DEFAULT_BREADCRUMB_LINE_GAP_THRESHOLD_MS,
     trackingStyle.breadcrumbTrailMode === 'line'
       ? trackingStyle
@@ -148,8 +149,7 @@ function renderTrackingOverlay(
         trackingStyle,
       ).features
     : []
-  // Draw order: trail lines and lone trail fixes, then exact dots on top,
-  // then current positions.
+  // Draw the selected trail underneath current positions.
   const isTrailFeature = (feature: Feature<Geometry>): boolean => {
     const featureKind = feature.properties?.featureKind
     return featureKind === 'breadcrumbLine' || featureKind === 'breadcrumbLoneFix'

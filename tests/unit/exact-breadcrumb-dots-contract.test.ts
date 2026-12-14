@@ -90,16 +90,14 @@ type ContractMutation =
 /**
  * The Breadcrumb dots contract [DON-338]:
  *
- * 1. Whole trail always drawn. Choosing Breadcrumb dots never takes any part
- *    of a trail off the map: the whole-route line stays drawn underneath the
- *    dots on the newest page, on every Earlier/Later page, and while a page is
- *    loading or unavailable.
+ * 1. Breadcrumb dots never show a trail line, even during loading or failure.
+ *    The real runtime tests cover off-page history as well as this inspection page.
  * 2. Exact dots, paged. The dots are only exact stored fixes, never simplified
  *    or representative points, delivered in pages of at most 10,000 that move
  *    with Earlier/Later; the pages together equal the stored truth exactly.
  */
-describe('[DOTS-CONTRACT] whole trail line always drawn, exact Breadcrumb dots paged on top', () => {
-  it('draws the whole trail of one device with more than 10,000 fixes under every dot page, loading and failure [DON-338]', async () => {
+describe('[DOTS-CONTRACT] exclusive breadcrumb modes', () => {
+  it('keeps lines hidden on every dot page and during loading and failure [DON-338]', async () => {
     const database = createContractDatabase()
     try {
       const fixes = seedSingleDeviceMission(database)
@@ -122,14 +120,14 @@ describe('[DOTS-CONTRACT] whole trail line always drawn, exact Breadcrumb dots p
       const map = createDrawingRecorderMap()
       const loading = published.find((state) => state.status === 'loading')
       assertCondition(loading !== undefined, 'controller did not publish a loading state')
-      assertWholeTrailDrawn(renderOverlay(liveSnapshot, loading, map), fixes, 'loading')
+      assertLinesHidden(renderOverlay(liveSnapshot, loading, map), 'loading')
 
       const pageSizes: number[] = []
       const seen = new Set<string>()
       let state = await waitForReady(controller, null)
       while (true) {
         renderOverlay(liveSnapshot, state, map)
-        assertWholeTrailDrawn(map, fixes, `page ending ${state.toTimestamp}`)
+        assertLinesHidden(map, `page ending ${state.toTimestamp}`)
         assertExactDotsOnly(map, state)
         assertCondition(state.totalPositionCount === fixes.length, 'page total disagrees with truth')
         pageSizes.push(state.pagePositionCount)
@@ -144,23 +142,21 @@ describe('[DOTS-CONTRACT] whole trail line always drawn, exact Breadcrumb dots p
 
       controller.showLater()
       const later = await waitForReady(controller, state.fromTimestamp)
-      assertWholeTrailDrawn(renderOverlay(liveSnapshot, later, map), fixes, 'after Later')
+      assertLinesHidden(renderOverlay(liveSnapshot, later, map), 'after Later')
       assertExactDotsOnly(map, later)
 
-      assertWholeTrailDrawn(
+      assertLinesHidden(
         renderOverlay(liveSnapshot, { status: 'loading', missionId: MISSION_ID }, map),
-        fixes,
         'loading after Later',
       )
       expect(readDrawnFeaturesAtEveryOperatorZoom(map, { layerIds: ['tracking-breadcrumbs-dots'] })).toHaveLength(0)
 
-      assertWholeTrailDrawn(
+      assertLinesHidden(
         renderOverlay(liveSnapshot, {
           status: 'unavailable',
           missionId: MISSION_ID,
           message: 'Exact breadcrumb dots are unavailable. No representative dots are shown.',
         }, map),
-        fixes,
         'unavailable',
       )
       expect(readDrawnFeaturesAtEveryOperatorZoom(map, { layerIds: ['tracking-breadcrumbs-dots'] })).toHaveLength(0)
@@ -170,20 +166,27 @@ describe('[DOTS-CONTRACT] whole trail line always drawn, exact Breadcrumb dots p
     }
   }, 60_000)
 
-  it('proves the whole-trail guard rejects a dots display that drops the trail line', () => {
+  it('proves the whole-trail guard rejects a line display that drops the trail line', () => {
     const fixes = createSingleDeviceFixes()
     const liveSnapshot = createLiveTrailSnapshot(fixes)
-    const lineRemoved = renderOverlay({ ...liveSnapshot, breadcrumbs: [] }, { status: 'inactive' })
+    const renderLine = (snapshot: TrackingSnapshot) => {
+      const map = createDrawingRecorderMap()
+      syncTrackingOverlay(map as never, snapshot, [], [], true, { ...DOTS_STYLE, breadcrumbTrailMode: 'line' })
+      return map
+    }
+    assertWholeTrailDrawn(renderLine(liveSnapshot), fixes, 'line mode')
+    expect(() => assertLinesHidden(renderLine(liveSnapshot), 'line leaked')).toThrow(/DOTS_CONTRACT_VIOLATION/u)
+    const lineRemoved = renderLine({ ...liveSnapshot, breadcrumbs: [] })
     expect(() => assertWholeTrailDrawn(lineRemoved, fixes, 'line removed'))
       .toThrow(/DOTS_CONTRACT_VIOLATION/u)
 
-    const lineHidden = renderOverlay(liveSnapshot, { status: 'inactive' })
+    const lineHidden = renderLine(liveSnapshot)
     lineHidden.setFilter('tracking-breadcrumbs-line', ['==', ['get', 'deviceId'], '__hidden__'])
     expect(() => assertWholeTrailDrawn(lineHidden, fixes, 'line hidden'))
       .toThrow(/DOTS_CONTRACT_VIOLATION/u)
 
     // A filter that names breadcrumbLine but can never match a line feature.
-    const lineFilteredOut = renderOverlay(liveSnapshot, { status: 'inactive' })
+    const lineFilteredOut = renderLine(liveSnapshot)
     lineFilteredOut.setFilter('tracking-breadcrumbs-line', [
       'all',
       ['==', ['get', 'featureKind'], 'breadcrumbLine'],
@@ -192,7 +195,7 @@ describe('[DOTS-CONTRACT] whole trail line always drawn, exact Breadcrumb dots p
     expect(() => assertWholeTrailDrawn(lineFilteredOut, fixes, 'line filtered out'))
       .toThrow(/DOTS_CONTRACT_VIOLATION/u)
 
-    const lineInvisible = renderOverlay(liveSnapshot, { status: 'inactive' })
+    const lineInvisible = renderLine(liveSnapshot)
     lineInvisible.setLayoutProperty('tracking-breadcrumbs-line', 'visibility', 'none')
     expect(() => assertWholeTrailDrawn(lineInvisible, fixes, 'line layout hidden'))
       .toThrow(/DOTS_CONTRACT_VIOLATION/u)
@@ -337,8 +340,16 @@ function renderOverlay(
   return map
 }
 
+/** Dots mode cannot draw any part of the live line. */
+function assertLinesHidden(map: DrawingRecorderMap, label: string): void {
+  const lines = readDrawnFeaturesAtEveryOperatorZoom(map, {
+    layerIds: ['tracking-breadcrumbs-line', 'tracking-breadcrumbs-casing', 'tracking-breadcrumbs-lone-fix'],
+  })
+  assertCondition(lines.length === 0, `${label}: line geometry under dots`)
+}
+
 /**
- * Rule 1: every stored fix lies on a line the trail line layer actually draws:
+ * Line-mode control: every stored fix lies on a line the trail line layer actually draws:
  * the layer exists, is visible, and its filter (evaluated by MapLibre's own
  * style-spec) accepts the line feature. The trail runs due north, so a fix is
  * covered when a drawn line spans its latitude.

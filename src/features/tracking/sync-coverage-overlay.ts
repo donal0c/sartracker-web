@@ -67,6 +67,8 @@ type CoverageOverlayRegistry = {
 }
 
 type CoverageOverlayFilters = {
+  /** Suppress history geometry without losing the saved line selection. */
+  readonly dotsOnly?: boolean
   readonly omittedDeviceIds: readonly string[]
   readonly omittedPeriodKeys: readonly string[]
 }
@@ -164,6 +166,7 @@ export async function syncCoverageOverlay(
   overlaysByMap.set(map, registry)
   const requestSequence = ++registry.nextRequestSequence
   registry.latestFilters = {
+    dotsOnly: filters.dotsOnly === true,
     omittedDeviceIds: [...filters.omittedDeviceIds],
     omittedPeriodKeys: [...filters.omittedPeriodKeys],
   }
@@ -471,10 +474,7 @@ function installPeriodOverlay(
   activationId: string | undefined,
   period: { readonly periodKey: string; readonly revisionDigest: string },
   browserHarnessGeoJson: CoverageTileCatalog['browserHarnessGeoJson'],
-  filters: {
-    readonly omittedDeviceIds: readonly string[]
-    readonly omittedPeriodKeys: readonly string[]
-  },
+  filters: CoverageOverlayFilters,
 ): PeriodOverlay {
   const sourceId = `coverage-${encodeIdentity(period.periodKey)}-${++nextOverlaySequence}`
   const lineLayerId = `${sourceId}-line`
@@ -537,10 +537,7 @@ function installPeriodOverlay(
 function applyCoverageFilters(
   map: CoverageOverlayMap,
   overlay: PeriodOverlay,
-  filters: {
-    readonly omittedDeviceIds: readonly string[]
-    readonly omittedPeriodKeys: readonly string[]
-  },
+  filters: CoverageOverlayFilters,
 ): void {
   const omissionFilter = buildCoverageLayerFilter(
     filters.omittedDeviceIds,
@@ -549,6 +546,12 @@ function applyCoverageFilters(
   const geometryKinds = ['LineString', 'Point'] as const
   for (const [index, layerId] of overlay.layerIds.entries()) {
     if (map.getLayer(layerId) === undefined) continue
+    if (filters.dotsOnly) {
+      // Force expression syntax. MapLibre treats a bare numeric comparison
+      // as a legacy property filter and can leave the prior geometry visible.
+      setMapFilterIfChanged(map, layerId, ['==', ['literal', 1], 0])
+      continue
+    }
     const geometryFilter: ExpressionSpecification = [
       '==', ['geometry-type'], geometryKinds[index]!,
     ]
