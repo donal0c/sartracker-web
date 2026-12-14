@@ -415,7 +415,7 @@ async function runLongTrailBends(ctx) {
     expectProduct(shown && disclosesLongTrailError(status),
       `Expected 5,000 of 25,000 fixes with error above 25 m. Tracking showed: ${status.slice(0, 300)}`)
     await shotAfter(app, 'walking-bends', verifyWholeTrailDrawn(app.page, walk, {
-      step: 'Walking switchbacks', names, layers: 'trail',
+      step: 'Walking switchbacks', names, layers: 'trail', toleranceMetres: 25,
       ui: { ...WHOLE_TRAIL_UI, trailLayerPattern: '^tracking-breadcrumbs-line$' },
     }))
     return 'Live line alone covers the walking bends after reload, and Tracking discloses simplification [SAR-FIELD-007].'

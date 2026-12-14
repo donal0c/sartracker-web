@@ -1,3 +1,18 @@
+// Upper bound for either WGS84 degree axis. Longitude is scaled locally
+// for ranking only, never for the conservative disclosure.
+const METRES_PER_DEGREE = 111_700
+const SUPPORT_RADIUS2 = (10 / METRES_PER_DEGREE) ** 2
+
+/**
+ * Give even a collinear fix up to one metre of ranking credit for spacing.
+ * Otherwise repeated compaction strips all the intermediate evidence of a
+ * short straight walk and the next pass sees only alternating turns.
+ */
+function importance(x, y, u, v, t, weight) {
+  const support = Math.min(SUPPORT_RADIUS2, u * u + v * v, (u - x) ** 2 + (v - y) ** 2)
+  return ((u - t * x) ** 2 + (v - t * y) ** 2 + support / 100) * weight
+}
+
 /**
  * Refine the time-continuous skeleton with a best-first Douglas–Peucker
  * split. Used only when the normal 25 m cells exceed the drawing budget.
@@ -28,7 +43,8 @@ export function selectTrailShape(points, limit, gapMs) {
     if (end <= start + 1) return
     const a = points[start]
     const b = points[end]
-    const x = b.lon - a.lon
+    const scale = Math.cos(a.lat * Math.PI / 180)
+    const x = (b.lon - a.lon) * scale
     const y = b.lat - a.lat
     const length2 = x * x + y * y
     const middle = (start + end) / 2
@@ -37,14 +53,14 @@ export function selectTrailShape(points, limit, gapMs) {
     let error2 = 0
     let t = 0
     for (let i = start + 1; i < end; i++) {
-      const u = points[i].lon - a.lon
+      const u = (points[i].lon - a.lon) * scale
       const v = points[i].lat - a.lat
       // The match on the drawn line cannot go backwards. Otherwise a
       // repeated out-and-back on the same road could report zero error.
       if (length2) t = Math.max(t, Math.min(1, (u * x + v * y) / length2))
-      const distance2 = (u - t * x) ** 2 + (v - t * y) ** 2
+      const distance2 = (points[i].lon - a.lon - t * (b.lon - a.lon)) ** 2 + (v - t * y) ** 2
       error2 = Math.max(error2, distance2)
-      const score = distance2 * weight[i]
+      const score = importance(x, y, u, v, t, weight[i])
       if (score > priority || (score === priority && Math.abs(i - middle) < Math.abs(split - middle))) {
         priority = score
         split = i
@@ -88,7 +104,7 @@ export function selectTrailShape(points, limit, gapMs) {
   // bound for either WGS84 degree axis, without a local latitude discount.
   let worst = 0
   for (const interval of heap) worst = Math.max(worst, interval.error2)
-  return { indices, geometryErrorBoundMetres: Math.ceil(Math.sqrt(worst) * 111_700) }
+  return { indices, geometryErrorBoundMetres: Math.ceil(Math.sqrt(worst) * METRES_PER_DEGREE) }
 }
 
 /**
@@ -105,14 +121,15 @@ function trimSmallPoll(points, excess, gapMs) {
     const a = points[i - 1]
     const b = points[i + 1]
     if (b.ms - a.ms > gapMs) continue
-    const x = b.lon - a.lon
+    const scale = Math.cos(a.lat * Math.PI / 180)
+    const x = (b.lon - a.lon) * scale
     const y = b.lat - a.lat
-    const u = points[i].lon - a.lon
+    const u = (points[i].lon - a.lon) * scale
     const v = points[i].lat - a.lat
     const length2 = x * x + y * y
     const t = length2 ? Math.max(0, Math.min(1, (u * x + v * y) / length2)) : 0
-    const error2 = (u - t * x) ** 2 + (v - t * y) ** 2
-    const priority = error2 * weights[i]
+    const error2 = (points[i].lon - a.lon - t * (b.lon - a.lon)) ** 2 + (v - t * y) ** 2
+    const priority = importance(x, y, u, v, t, weights[i])
     if (candidates.length === count && priority >= candidates[count - 1].priority) continue
     let slot = candidates.length
     while (slot > 0 && candidates[slot - 1].priority > priority) slot--
@@ -128,7 +145,7 @@ function trimSmallPoll(points, excess, gapMs) {
     if (omitted.size === excess) {
       const indices = []
       for (let j = 0; j < points.length; j++) if (!omitted.has(j)) indices.push(j)
-      return { indices, geometryErrorBoundMetres: Math.ceil(Math.sqrt(worst) * 111_700) }
+      return { indices, geometryErrorBoundMetres: Math.ceil(Math.sqrt(worst) * METRES_PER_DEGREE) }
     }
   }
   return null
@@ -149,14 +166,32 @@ function motionWeights(points, gapMs) {
     const p = points[i]
     const prev = points[i - 1]
     if (p.ms - prev.ms > gapMs) first = i
-    path[i] = path[i - 1] + Math.hypot(p.lat - prev.lat, p.lon - prev.lon)
+    const scale = Math.cos(p.lat * Math.PI / 180)
+    path[i] = path[i - 1] + Math.hypot(p.lat - prev.lat, (p.lon - prev.lon) * scale)
     if (i - first < span) continue
     const a = points[i - span]
     const distance = path[i] - path[i - span]
-    const ratio = distance ? Math.hypot(p.lat - a.lat, p.lon - a.lon) / distance : 0
-    const score = Math.max(0.25, ratio) ** 10
+    const ratio = distance ? Math.hypot(p.lat - a.lat, (p.lon - a.lon) * scale) / distance : 0
+    const score = Math.min(1, Math.max(0.25, ratio)) ** 10
+    // A bend near the start of a walk can straddle two noisy stops as
+    // intermediate samples leave the budget. Credit every participating fix.
+    if (i - first === span) weight.fill(score, first, i)
     weight[i] = score
-    weight[i - span] = i - first < 2 * span ? score : Math.max(weight[i - span], score)
+    for (let j = i - span; j < i; j++) weight[j] = Math.max(weight[j], score)
+  }
+  // An eight-fix window can cross multiple short search legs. Give
+  // some priority to a three-step walk near either side of a bend. Cap
+  // its contribution below sustained motion because stationary scatter can
+  // look slow after several passes. Attenuate above 3 m/s or 90 m, so a
+  // cluster of large GPS jumps cannot pass as a walk simply because
+  // compaction spaced the timestamps apart.
+  for (let i = 3; i < points.length; i++) {
+    const elapsed = points[i].ms - points[i - 3].ms
+    if (elapsed <= 0 || elapsed > gapMs) continue
+    const metres = (path[i] - path[i - 3]) * METRES_PER_DEGREE
+    if (metres === 0) continue
+    const score = 0.005 * Math.min(1, 3 * elapsed / 1000 / metres, 90 / metres) ** 8
+    for (let j = i - 3; j <= i; j++) weight[j] = Math.max(weight[j], score)
   }
   return weight
 }

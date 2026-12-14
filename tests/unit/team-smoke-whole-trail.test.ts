@@ -142,6 +142,17 @@ describe('team-smoke whole-trail check [DON-338]', () => {
     await expect(result).rejects.toThrow(/^Breadcrumb dots: device 7001: [\d,]+ of 25,000 stored fixes are not on the drawn trail.*\[DON-338\]$/u)
   })
 
+  it('rejects a 40 m shortcut when the walking check requires 25 m [SAR-FIELD-007]', async () => {
+    const line = [[-9.75, 52], [-9.74, 52]]
+    const page = fakePage({ __SARTRACKER_MAP__: fakeMap({
+      layers: [{ id: 'tracking-breadcrumbs-line', type: 'line' }],
+      features: [{ layer: 'tracking-breadcrumbs-line', properties: { deviceId }, geometry: { type: 'LineString', coordinates: line } }],
+    }) })
+    const bend = [{ deviceId, time: 0, lat: 52.00036, lon: -9.745 }]
+    await expect(verifyWholeTrailDrawn(page, bend, { step: 'Bends', layers: 'trail', toleranceMetres: 25 }))
+      .rejects.toBeInstanceOf(ProductFailure)
+  })
+
   it('passes when the whole line is drawn under the dots', async () => {
     const features = [
       { layer: 'tracking-breadcrumbs-line', properties: { deviceId }, geometry: { type: 'LineString', coordinates: wholeLine[deviceId].lines[0] } },

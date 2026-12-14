@@ -165,7 +165,12 @@ function retainCompactPositionRowsAcrossWindow(
       1,
   )
 
-  for (let iteration = 0; iteration < MAX_SELECTOR_ITERATIONS; iteration += 1) {
+  // Time buckets can only add boundaries. Mirror the live selector and
+  // avoid repeated losing passes over a noisy mission.
+  const spatialFits = !countCompactCandidateIdentities(
+    chronological, deviceId, Infinity, spatialBucketWidthDegrees, maxPositions, diagnostics,
+  ).exceeded
+  for (let iteration = 0; spatialFits && iteration < MAX_SELECTOR_ITERATIONS; iteration += 1) {
     const candidateCount = countCompactCandidateIdentities(
       chronological,
       deviceId,
@@ -195,12 +200,19 @@ function retainCompactPositionRowsAcrossWindow(
     bucketWidthMs *= 2
   }
 
-  // Legacy imports may repeat a fix at the same instant. Adjacent rows
-  // share identity ordering, so avoid an unbounded second identity map.
-  const unique = chronological.filter((row, i) => i === 0 ||
-    row[TIMESTAMP_INDEX] !== chronological[i - 1][TIMESTAMP_INDEX] ||
-    createCompactPositionIdentityKey(row, deviceId) !==
-      createCompactPositionIdentityKey(chronological[i - 1], deviceId))
+  // The store enforces unique source IDs per mission. Collapse any
+  // same-instant duplicates in legacy reads (including ISO spellings)
+  // without allocating a second unbounded identity map.
+  const unique = []
+  for (const row of chronological) {
+    const prior = unique.at(-1)
+    if (prior && Date.parse(prior[TIMESTAMP_INDEX]) === Date.parse(row[TIMESTAMP_INDEX]) &&
+      createCompactPositionIdentityKey(row, deviceId) === createCompactPositionIdentityKey(prior, deviceId)) {
+      if (row[SOURCE_POSITION_ID_INDEX]?.trim()) unique[unique.length - 1] = row
+    } else {
+      unique.push(row)
+    }
+  }
   const shape = selectTrailShape(
     unique.map(row => ({
       lat: row[LATITUDE_INDEX], lon: row[LONGITUDE_INDEX], ms: Date.parse(row[TIMESTAMP_INDEX]),

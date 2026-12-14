@@ -135,6 +135,47 @@ it('keeps a slow search sweep through noisy stops and repeated updates [SAR-FIEL
   }
 }, 15_000)
 
+it.each([[4, 2], [10, 0], [50, 4]])(
+  'keeps short search legs (%i steps, ±%i m scatter) between very noisy stops [SAR-FIELD-007]',
+  (steps, noise) => {
+    let state = 31
+    const jitter = () => (state = state * 16807 % 2147483647) / 2147483647 * 2 - 1
+    const slow = steps === 50
+    const stride = slow ? 1 : 10
+    const traverse = 20 / stride
+    const rowLength = steps + traverse
+    const raw = Array.from({ length: 25_000 }, (_, i) => {
+      const progress = Math.max(0, Math.min(40 * rowLength, i - 10_000))
+      const moving = i >= 10_000 && i <= 10_000 + 40 * rowLength
+      const row = Math.floor(progress / rowLength)
+      const step = progress % rowLength
+      const east = stride * (row % 2 ? steps - Math.min(steps, step) : Math.min(steps, step))
+      const north = row * 20 + stride * Math.max(0, step - steps)
+      const scatter = moving ? noise : 205
+      return {
+        moving,
+        ...normalizeTraccarPosition({
+          id: i + 1, deviceId: 7,
+          latitude: 52 + (north + jitter() * scatter) / 111_320,
+          longitude: -9.75 + (east + jitter() * scatter) / 68_500,
+          fixTime: new Date(Date.UTC(2026, 0, 1) + i * (slow ? 3_000 : 10_000)).toISOString(),
+        }, 'live'),
+      }
+    })
+    for (const batch of [raw.length, 720, 30]) {
+      const acc = createBreadcrumbAccumulator()
+      for (let i = 0; i < raw.length; i += batch) {
+        acc.ingest(raw.slice(i, i + batch))
+        acc.compact()
+      }
+      const result = acc.snapshot()
+      expect(result.positions.length).toBeLessThanOrEqual(5_000)
+      expect(result.metadata.deviceBudgets[0]!.targetGeometryErrorSatisfied).toBe(false)
+      expect.soft(errors(raw, result.positions).moving, `batch ${batch}`).toBeLessThan(10)
+    }
+  }, 15_000,
+)
+
 it.each([720, 30])('preserves both journeys across compacted batches of %i [SAR-FIELD-007]', batch => {
   const raw = mission(3)
   const accumulator = createBreadcrumbAccumulator()

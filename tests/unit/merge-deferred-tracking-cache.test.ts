@@ -76,6 +76,20 @@ describe('deferred tracking cache presentation merge', () => {
       })])
     })
 
+    it('withdraws a simplified bound when the other source changes its segments', () => {
+      const interleaved = { ...exactCache, breadcrumbs: cachedTrail.map((p, i) => ({
+        ...p, timestamp: at(110 + i), lat: p.lat + 0.01,
+      })) }
+      for (const result of [
+        mergeDeferredTrackingCache(interleaved, simplifiedLive),
+        mergeDeferredTrackingCache(simplifiedLive, interleaved),
+      ]) {
+        expect(result.breadcrumbMetadata?.deviceBudgets[0]).toMatchObject({
+          truncated: true, geometryErrorBoundMetres: null, targetGeometryErrorSatisfied: false,
+        })
+      }
+    })
+
     it('simplified cache with exact live history', () => {
       const result = mergeDeferredTrackingCache(simplifiedCache, exactLive)
       expect(result.breadcrumbMetadata?.deviceBudgets).toEqual([expect.objectContaining({
