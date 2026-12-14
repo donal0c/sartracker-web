@@ -557,6 +557,22 @@ describe('TrackingStatusPanel', () => {
     )
   })
 
+  it.each(['loading', 'unavailable'] as const)('offers a line without history and preserves hidden trails when dots are %s', (status) => {
+    useTrackingStyleStore.setState({ breadcrumbTrailMode: 'dots' })
+    useTrackingStore.setState((state) => ({
+      snapshot: { ...state.snapshot, breadcrumbs: [trailFix('device-A', 0)] },
+    }))
+    useLayerVisibilityStore.setState({ hiddenBreadcrumbDeviceIds: ['device-A'] })
+    render(React.createElement(TrackingStatusPanel, {
+      exactBreadcrumbDotState: { status, missionId: 'mission-1', message: 'Unavailable' },
+    }))
+    expect(host!.querySelector('[data-testid="coverage-status-panel"]')).toBeNull()
+    expect(getText('[data-testid="exact-breadcrumb-dots-hidden-trails"]')).toBe('1 device has its trail hidden.')
+    act(() => getElement('[data-testid="coverage-show-line"]').click())
+    expect(useTrackingStyleStore.getState().breadcrumbTrailMode).toBe('line')
+    expect(useLayerVisibilityStore.getState().hiddenBreadcrumbDeviceIds).toEqual(['device-A'])
+  })
+
   it('keeps the line hidden while loading, independent of the roster [DON-338]', () => {
     seedSimplifiedLineMetadata()
     useTrackingStore.setState((state) => ({

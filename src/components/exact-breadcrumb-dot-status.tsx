@@ -37,7 +37,7 @@ export function ExactBreadcrumbDotStatus(props: ExactBreadcrumbDotStatusProps) {
   const lineSentence = visibility === 'switched-off'
     ? 'Trails are switched off, so no trail line or dots are drawn on the map.'
     : 'Breadcrumb dots hide trail lines.'
-  const hiddenTrailNote = describeHiddenTrails(hiddenTrailCount)
+  const hiddenTrailNote = describeHiddenTrails(hiddenTrailCount, props.state.status === 'ready')
   const hiddenTrailElement = hiddenTrailNote === null ? null : (
     <p className="mt-1 text-amber-200" data-testid="exact-breadcrumb-dots-hidden-trails">
       {hiddenTrailNote}

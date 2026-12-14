@@ -128,6 +128,39 @@ describe('Leaflet fallback renderer', () => {
     expect((breadcrumbLine as L.Polyline).options.weight).toBe(7)
   })
 
+  it.each(['visible', 'device hidden', 'trails off', 'loading', 'failed'] as const)(
+    'places the marker at the newer live fix in dots mode (%s) [DON-328, DON-409]', (scenario) => {
+      const group = L.layerGroup()
+      const fixes = createLongTrail(2)
+      const older = { ...fixes[0]!, device_cache_stale: true }
+      const newest = fixes[1]!
+      renderLeafletFallbackOverlays(group, {
+        ...createEmptyOverlayInput(),
+        trackingSnapshot: { devices: [], positions: [older], breadcrumbs: fixes },
+        breadcrumbsVisible: scenario !== 'trails off',
+        hiddenBreadcrumbDeviceIds: scenario === 'device hidden' ? [older.device_id] : [],
+        trackingStyle: { deviceColors: {}, breadcrumbSize: 8, breadcrumbTrailMode: 'dots' },
+        exactBreadcrumbDotState: scenario === 'loading'
+          ? { status: 'loading', missionId: 'mission-1' }
+          : scenario === 'failed'
+            ? { status: 'unavailable', missionId: 'mission-1', message: 'Unavailable' }
+            : {
+                status: 'ready', missionId: 'mission-1', positions: fixes,
+                totalPositionCount: fixes.length, pagePositionCount: fixes.length,
+                fromTimestamp: older.timestamp, toTimestamp: newest.timestamp,
+                hasEarlier: false, hasLater: false, earlierCursor: null, laterCursor: null,
+              },
+      })
+      const markers = group.getLayers().filter((layer): layer is L.CircleMarker =>
+        layer instanceof L.CircleMarker && layer.getTooltip() !== undefined)
+      expect(markers).toHaveLength(1)
+      expect(markers[0]!.getLatLng()).toEqual(L.latLng(newest.lat, newest.lon))
+      expect(markers[0]!.options.color).toBe('#FACC15')
+      expect(group.getLayers()).toHaveLength(scenario === 'visible' ? 3 : 1)
+      expect(group.getLayers().some((layer) => layer instanceof L.Polyline)).toBe(false)
+    },
+  )
+
   it('keeps unchanged history tiles across refreshes and invalidates on visibility or colour changes', () => {
     const group = L.layerGroup()
     const exactPosition = {

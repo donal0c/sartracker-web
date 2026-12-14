@@ -3,6 +3,52 @@ import { expect, test } from '@playwright/test'
 import { openMissionPanel, openMissionReview, openWorkspacePanel } from './helpers/workspace-panels'
 import { expectCoordinateBarNamesNobody, expectMapTargetAt } from './helpers/map-target'
 
+test('Leaflet keeps the newest marker when dots are visible or hidden [DON-328, DON-409]', async ({ page }) => {
+  await page.goto('/?missionHarness=1&mapRenderer=leaflet')
+  await expect(page.getByTestId('leaflet-map-container')).toBeVisible()
+  await openMissionPanel(page)
+  await page.getByTestId('mission-name-input').fill('Fallback marker')
+  await page.getByTestId('mission-start-btn').click()
+  await expect(page.getByTestId('mission-control')).toHaveAttribute('data-mission-phase', 'active')
+  await page.evaluate(async () => {
+    const older = {
+      id: 'report', device_id: 'alpha', lat: 51.997, lon: -9.746,
+      altitude: null, speed: null, battery: null, accuracy: null,
+      timestamp: new Date(Date.now() + 1_000).toISOString(),
+      source: null, data_origin: 'live' as const, cache_age_seconds: null, device_cache_stale: false,
+    }
+    const newest = { ...older, id: 'newer', lat: 51.998, timestamp: new Date(Date.now() + 11_000).toISOString() }
+    await window.__SARTRACKER_BROWSER_HARNESS__!.injectTrackingSnapshot({
+      devices: [{ device_id: 'alpha', name: 'Alpha', status: 'online', last_seen: older.timestamp, unique_id: null, category: null }],
+      positions: [older], breadcrumbs: [older, newest],
+    })
+    const map = (window as Window & { __SARTRACKER_LEAFLET_MAP__: import('leaflet').Map }).__SARTRACKER_LEAFLET_MAP__
+    map.setView([51.9975, -9.746], 16, { animate: false })
+  })
+  await openWorkspacePanel(page, 'people')
+  await page.getByTestId('open-devices-workspace').click()
+  await page.getByTestId('breadcrumb-mode-dots').click()
+  await page.keyboard.press('Escape')
+  const locations = () => page.evaluate(() => {
+    const map = (window as Window & { __SARTRACKER_LEAFLET_MAP__: import('leaflet').Map }).__SARTRACKER_LEAFLET_MAP__
+    const dots: number[] = []
+    const markers: number[] = []
+    let lines = 0
+    map.eachLayer((layer) => {
+      if ('getLatLngs' in layer) lines++
+      if (!('getRadius' in layer)) return
+      const circle = layer as import('leaflet').CircleMarker
+      const target = circle.getTooltip() ? markers : dots
+      target.push(circle.getLatLng().lat)
+    })
+    return { markers, lines, dots: dots.sort() }
+  })
+  await expect.poll(locations).toEqual({ markers: [51.998], dots: [51.997, 51.998], lines: 0 })
+  await page.screenshot({ path: 'tmp/don409-fallback.png' })
+  await page.getByTestId('ws-all-trails').uncheck()
+  await expect.poll(locations).toEqual({ markers: [51.998], dots: [], lines: 0 })
+})
+
 test.describe('M19 devices workspace', () => {
   test.beforeEach(async ({ page }) => {
     await page.goto('/?missionHarness=1')

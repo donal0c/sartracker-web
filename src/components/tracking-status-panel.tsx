@@ -88,9 +88,12 @@ export function TrackingStatusPanel(props: TrackingStatusPanelProps = {}) {
   const exactBreadcrumbDotState = props.exactBreadcrumbDotState ?? storedExactBreadcrumbDotState
   // Judge what is drawn from the renderers' own geometry inputs, never the roster:
   // the line comes from the live trail, dots from inspection and its history.
+  // Until exact fixes arrive use known live trails for the hidden-device
+  // reminder only. Once ready, count only devices in the exact data.
+  const useLiveTrailIds = breadcrumbTrailMode === 'line' || exactBreadcrumbDotState.status !== 'ready'
   const lineDeviceIds = useMemo(
-    () => collectTrailDeviceIds(breadcrumbTrailMode === 'line' ? snapshot.breadcrumbs : []),
-    [breadcrumbTrailMode, snapshot.breadcrumbs],
+    () => collectTrailDeviceIds(useLiveTrailIds ? snapshot.breadcrumbs : []),
+    [useLiveTrailIds, snapshot.breadcrumbs],
   )
   const { dotDeviceIds, hasRemovedFixes } = useMemo(
     () => {
@@ -318,7 +321,7 @@ export function TrackingStatusPanel(props: TrackingStatusPanelProps = {}) {
         omittedOutingCount={omittedCoverageOutingCount}
         unassignedOmitted={unassignedCoverageOmitted}
         dotsOnly={breadcrumbTrailMode === 'dots'}
-        onInspectExactFixes={() => setBreadcrumbTrailMode(breadcrumbTrailMode === 'dots' ? 'line' : 'dots')}
+        onInspectExactFixes={() => setBreadcrumbTrailMode('dots')}
         {...(simplified ? { inspectLabel: 'Show recorded positions' } : {})}
         onRetry={() => void coverageController?.resume()}
         onFetchParticipantHistory={async () => {
@@ -328,6 +331,16 @@ export function TrackingStatusPanel(props: TrackingStatusPanelProps = {}) {
         trackingLive={trackingLive}
       />
 
+      {breadcrumbTrailMode === 'dots' && (
+        <button
+          className="sar-button mb-3 px-3 py-1.5 text-[11px] font-bold uppercase tracking-[0.08em]"
+          data-testid="coverage-show-line"
+          onClick={() => setBreadcrumbTrailMode('line')}
+          type="button"
+        >
+          Show solid line
+        </button>
+      )}
       {breadcrumbTrailMode === 'dots' ? (
         <ExactBreadcrumbDotStatus
           historyPending={historyPending}
