@@ -16,6 +16,12 @@ import type { TrackingSnapshotContext } from '../../src/features/tracking/pollin
 import { startTrackingRuntime } from '../../src/features/tracking/start-tracking-runtime'
 import { createParticipationScope, type ParticipationScope } from '../../src/features/participants/participation-scope'
 import { useMissionStore } from '../../src/features/mission/mission-store'
+import { useParticipantStore } from '../../src/features/participants/participant-store'
+import { useTrackingStyleStore } from '../../src/features/tracking/tracking-style-store'
+import { useExactBreadcrumbDotStore } from '../../src/features/tracking/exact-breadcrumb-dot-store'
+import { startExactBreadcrumbDotRuntime, type ExactBreadcrumbDotMissionStore } from '../../src/features/tracking/start-exact-breadcrumb-dot-runtime'
+import { syncTrackingOverlay } from '../../src/features/tracking/sync-tracking-overlay'
+import { createDrawingRecorderMap, readDrawnFeaturesAtEveryOperatorZoom } from '../support/maplibre-drawn-features'
 import { buildDeviceWorkspaceRows } from '../../src/features/tracking/device-workspace-model'
 import { buildPeopleRows } from '../../src/features/workspace/people-model'
 import { createDeviceFeatureCollection } from '../../src/features/tracking/tracking-geojson'
@@ -28,7 +34,7 @@ import { createDeviceFeatureCollection } from '../../src/features/tracking/track
 
 type Participant = Parameters<typeof createParticipationScope>[0]['participants'][number]
 
-type RealStore = {
+type RealStore = ExactBreadcrumbDotMissionStore & {
   readonly close: () => void
   readonly createMission: (input: { readonly name: string; readonly start_time?: string }) => Promise<{ readonly id: string }>
   readonly upsertDevice: (input: Record<string, unknown>) => Promise<unknown>
@@ -50,8 +56,13 @@ const TEMPLATE = normalizeTraccarPosition(positionsFixture[0]!, 'live')
 let userDataPath: string | undefined
 let store: RealStore | undefined
 let stopRuntime: (() => Promise<void>) | undefined
+let stopDots: (() => void) | undefined
 
 afterEach(async () => {
+  stopDots?.()
+  stopDots = undefined
+  useParticipantStore.setState(useParticipantStore.getInitialState())
+  useTrackingStyleStore.setState(useTrackingStyleStore.getInitialState())
   await stopRuntime?.()
   stopRuntime = undefined
   store?.close()
@@ -183,6 +194,17 @@ describe('removing participants from a running mission [DON-374]', () => {
       expect(await realStore.countPositions(mission.id, 'bravo')).toBe(2), { timeout: 3_000 })
     const before = applySnapshot.mock.calls.at(-1)![0]
     expect(peopleFor(before, nowMs).map((person) => person.deviceId).sort()).toEqual(['alpha', 'bravo', 'charlie'])
+    useParticipantStore.setState({ activeMissionId: mission.id, scope })
+    useTrackingStyleStore.setState({ breadcrumbTrailMode: 'dots' })
+    stopDots = startExactBreadcrumbDotRuntime(realStore)
+    const map = createDrawingRecorderMap()
+    const drawnDevices = () => {
+      syncTrackingOverlay(map as never, before, [], [], true,
+        { deviceColors: {}, breadcrumbSize: 8, breadcrumbTrailMode: 'dots' }, useExactBreadcrumbDotStore.getState().state)
+      return [...new Set(readDrawnFeaturesAtEveryOperatorZoom(map, { layerIds: ['tracking-breadcrumbs-dots'] })
+        .map(({ feature }) => feature.properties.deviceId))].sort()
+    }
+    await vi.waitFor(() => expect(drawnDevices()).toEqual(['alpha', 'bravo']), { timeout: 5000 })
 
     // The coordinator removes Bravo and Charlie. No poll follows (tracking may be down).
     for (const participant of await realStore.listMissionParticipants(mission.id)) {
@@ -197,6 +219,9 @@ describe('removing participants from a running mission [DON-374]', () => {
     })
     const publishedBeforeRemoval = applySnapshot.mock.calls.length
     notifyScope('scope')
+    useParticipantStore.setState({ scope })
+    expect(drawnDevices()).toEqual(['alpha'])
+    expect((await realStore.listDevices(mission.id)).map((row) => row.device_id)).toContain('bravo')
 
     expect(applySnapshot.mock.calls.length).toBeGreaterThan(publishedBeforeRemoval)
     const afterRemoval = applySnapshot.mock.calls.at(-1)![0]

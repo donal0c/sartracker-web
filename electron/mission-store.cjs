@@ -2735,6 +2735,7 @@ function createElectronMissionStore(options) {
         return {
           positions: result.positions,
           totalPositionCount: result.totalPositionCount,
+          ...(result.history === undefined ? {} : { history: result.history }),
           pagePositionCount: result.pagePositionCount,
           fromTimestamp: result.fromTimestamp,
           toTimestamp: result.toTimestamp,

@@ -1,3 +1,4 @@
+const { createHash } = require('node:crypto')
 const { isStrictTrackingTimestamp } = require('./tracking-timestamp.cjs')
 const {
   compareStringsByCodeUnit,
@@ -118,6 +119,9 @@ function listExactBreadcrumbDotPageSnapshot(db, query) {
   throwIfAborted(query.signal)
 
   return {
+    ...(query.history === undefined ? {} : {
+      history: readOutsidePage(db, query, missionStart, deviceIds, positions, totalPositionCount),
+    }),
     positions,
     totalPositionCount,
     pagePositionCount: positions.length,
@@ -132,6 +136,84 @@ function listExactBreadcrumbDotPageSnapshot(db, query) {
       ? encodeCursor(query.missionId, query.activeDeviceIds, last.key)
       : null,
   }
+}
+
+/**
+ * Same read transaction as inspection. Ship only coordinates outside that
+ * page, in small grouped buffers, never all the mission's position objects.
+ * Fixes are immutable and can be added (including by provenance promotion).
+ * Reuse only the strict prefix before the previous latest page. Re-read all
+ * ties, and rebuild if the count reveals an older insertion. Inspection
+ * navigation can have fixes on BOTH sides. While inspecting the same page
+ * reuse both sides only if every inspected row still matches, the tail has
+ * advanced strictly beyond the last timestamp and the count reconciles.
+ */
+function readOutsidePage(db, query, start, devices, page, total) {
+  const expected = total - page.length
+  const first = page[0]?.timestamp ?? null
+  const last = page.at(-1)?.timestamp ?? null
+  const ids = new Set(page.map((row) => row.id))
+  const previous = query.history
+  const pageKey = query.direction === 'latest' ? null : createHash('sha256')
+    .update(JSON.stringify([query.missionId, query.activeDeviceIds, start, [...ids]])).digest('hex')
+  const pinned = pageKey !== null && last !== null && previous?.pageKey === pageKey &&
+    isStrictTrackingTimestamp(previous.through) && previous.through >= last &&
+    Number.isSafeInteger(previous.outside) && previous.outside > 0 && previous.outside <= expected &&
+    Number.isSafeInteger(previous.count) && previous.count >= 0 && previous.count <= previous.outside
+  const reuse = pinned || (query.direction === 'latest' && first !== null &&
+    isStrictTrackingTimestamp(previous?.before) && previous.before >= start && previous.before <= first &&
+    Number.isSafeInteger(previous.count) && previous.count > 0 && previous.count <= expected)
+  const read = (incremental) => {
+    const reuseBoth = incremental && pinned
+    const reused = reuseBoth ? previous.outside : incremental ? previous.count : 0
+    let through = reuseBoth ? previous.through : last
+    let count = reused
+    let beforeCount = incremental ? previous.count : 0
+    const blocks = []
+    // Include tied rows at either end and subtract page membership by stored
+    // primary key. Avoid relying on source IDs, which may be assigned later.
+    const ranges = reuseBoth ? [[previous.through, null]] : first === null ? [[start, null]] :
+      [[incremental ? previous.before : start, first],
+        ...(query.direction === 'latest' ? [] : [[last, null]])]
+    for (const [lower, upper] of ranges) {
+      const after = upper === null && first !== null
+      const strict = reuseBoth || (after && first === last)
+      const select = db.prepare(`SELECT id, lon, lat, timestamp FROM positions
+        WHERE mission_id = ? AND device_id = ? AND timestamp_source = 'fix'
+        AND timestamp ${strict ? '>' : '>='} ? ${upper === null ? '' : 'AND timestamp <= ?'}
+        ORDER BY timestamp`)
+      for (const device of devices) {
+        let xy = []
+        let before = true
+        const flush = () => {
+          if (xy.length) blocks.push({ device, before, xy: Float64Array.from(xy) })
+          xy = []
+        }
+        for (const row of select.iterate(query.missionId, device, lower, ...(upper === null ? [] : [upper]))) {
+          throwIfAborted(query.signal)
+          if (ids.has(row.id)) continue
+          if (!Number.isFinite(row.lon) || Math.abs(row.lon) > 180 ||
+              !Number.isFinite(row.lat) || Math.abs(row.lat) > 90 || !isStrictTrackingTimestamp(row.timestamp)) {
+            throw new Error('Persisted exact breadcrumb-dot position is invalid.')
+          }
+          const isBefore = first !== null && row.timestamp < first
+          if (through === null || through < row.timestamp) through = row.timestamp
+          if (isBefore !== before || xy.length === 4096) flush()
+          before = isBefore
+          xy.push(row.lon, row.lat)
+          count++
+          if (before) beforeCount++
+        }
+        flush()
+      }
+    }
+    return { reused, count, beforeCount, blocks, reuseBoth,
+      ...(pageKey && through ? { resume: { pageKey, through, outside: count } } : {}) }
+  }
+  let result = read(reuse)
+  if (reuse && result.count !== expected) result = read(false)
+  if (result.count !== expected) throw new Error('Exact breadcrumb history is incomplete.')
+  return result
 }
 
 function normalizeQuery(input) {
@@ -177,6 +259,7 @@ function normalizeQuery(input) {
     cursor,
     direction: input.direction,
     signal: input.signal,
+    history: input.history,
   }
 }
 

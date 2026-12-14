@@ -500,6 +500,48 @@ test.describe('M19 devices workspace', () => {
     )
   })
 
+  test('draws the oldest exact dots without paging after 10,000 fixes [SAR-FIELD-007]', async ({ page }) => {
+    // The session-storage harness intentionally trims to 2,000 fixes. Route
+    // this page's reads through the production SQLite query instead.
+    await page.exposeFunction('readFixtureDots', readFixtureDots)
+    await page.evaluate(async () => {
+      const path = '/src/features/browser-validation/browser-harness-store.ts'
+      const { getBrowserHarnessStore } = await import(path) as typeof import('../../src/features/browser-validation/browser-harness-store')
+      const read = (window as Window & { readFixtureDots?: (input: unknown) => Promise<ReturnType<typeof readFixtureDots>> }).readFixtureDots!
+      Object.assign(getBrowserHarnessStore(), {
+        listExactBreadcrumbDotPage: async (input: unknown) => {
+          const result = await read(input)
+          return {
+            ...result,
+            history: { ...result.history, blocks: result.history.blocks.map((block) =>
+              ({ ...block, xy: Float64Array.from(block.xy) })) },
+          }
+        },
+      })
+    })
+    await page.getByTestId('open-devices-workspace').click()
+    await page.getByTestId('breadcrumb-mode-dots').click()
+    await page.keyboard.press('Escape')
+    await page.evaluate(() => {
+      const map = (window as Window & { __SARTRACKER_MAP__?: import('maplibre-gl').Map }).__SARTRACKER_MAP__!
+      map.fitBounds([[-9.746, 51.996], [-9.72, 51.998]], { padding: 80, animate: false })
+    })
+    await expect.poll(() => page.evaluate(() => {
+      const map = (window as Window & { __SARTRACKER_MAP__?: import('maplibre-gl').Map }).__SARTRACKER_MAP__!
+      const drawn = (layer: string, longitude: number) => {
+        if (!map.getLayer(layer)) return false
+        const { x, y } = map.project([longitude, 51.997])
+        return map.queryRenderedFeatures([[x - 3, y - 3], [x + 3, y + 3]], { layers: [layer] })
+          .some((feature) => feature.properties.deviceId === 'alpha' && feature.properties.featureKind === 'breadcrumb')
+      }
+      return {
+        old: drawn('tracking-breadcrumbs-dots-history', -9.746),
+        new: drawn('tracking-breadcrumbs-dots', -9.72),
+        oldOnInspectionPage: drawn('tracking-breadcrumbs-dots', -9.746),
+      }
+    }), { timeout: 15_000 }).toEqual({ old: true, new: true, oldOnInspectionPage: false })
+  })
+
   test('renders sparse breadcrumb cadence as a connected trail [DON-189]', async ({
     page,
   }) => {
@@ -1138,6 +1180,43 @@ async function readAlphaBreadcrumbCoordinateKeys(
 
     return [...new Set(coordinateKeys)].sort()
   }, sourcePositionIdPrefix)
+}
+
+/** Synthetic SQLite read. Playwright transports typed arrays as plain arrays. */
+function readFixtureDots(input: import('../../src/infrastructure/mission-store/tauri-mission-store').ExactBreadcrumbDotPageQuery) {
+  const require = createRequire(import.meta.url)
+  const Database = require('better-sqlite3') as new (path: string) => {
+    exec: (sql: string) => void
+    prepare: (sql: string) => { run: (id: string) => void }
+    close: () => void
+  }
+  const { listExactBreadcrumbDotPage } = require('../../electron/breadcrumb-dot-query.cjs') as {
+    listExactBreadcrumbDotPage: (db: unknown, query: typeof input) =>
+      import('../../src/infrastructure/mission-store/tauri-mission-store').ExactBreadcrumbDotPage
+  }
+  const db = new Database(':memory:')
+  try {
+    db.exec(`
+      CREATE TABLE missions (id, start_time);
+      CREATE TABLE devices (mission_id, device_id);
+      CREATE TABLE positions (id TEXT PRIMARY KEY, mission_id, device_id, source_position_id, lat, lon, timestamp, timestamp_source, data_origin);
+      CREATE INDEX device_time ON positions(mission_id, device_id, timestamp);
+    `)
+    db.prepare("INSERT INTO missions VALUES (?, '2026-01-01T00:00:00.000Z')").run(input.missionId)
+    db.prepare("INSERT INTO devices VALUES (?, 'alpha')").run(input.missionId)
+    db.prepare(`WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM seq WHERE i<10002)
+      INSERT INTO positions SELECT CAST(i AS TEXT), ?, 'alpha', NULL, 51.997,
+      CASE WHEN i<3 THEN -9.746 ELSE -9.72 END, strftime('%Y-%m-%dT%H:%M:%fZ','2026-01-01','+'||i||' seconds'),
+      'fix', 'live' FROM seq`).run(input.missionId)
+    const result = listExactBreadcrumbDotPage(db, input)
+    if (!result.history || result.history.count !== 3 || result.pagePositionCount !== 10_000) {
+      throw new Error('Expected 10,000 inspected fixes and 3 earlier dots.')
+    }
+    return { ...result, history: { ...result.history,
+      blocks: result.history.blocks.map((block) => ({ ...block, xy: [...block.xy] })) } }
+  } finally {
+    db.close()
+  }
 }
 
 async function seedTrackingWorkspace(page: import('@playwright/test').Page) {

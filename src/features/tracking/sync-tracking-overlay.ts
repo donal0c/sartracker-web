@@ -19,6 +19,7 @@ import {
   createTrackingStyleFeatureKey,
 } from './tracking-geojson'
 import type { ExactBreadcrumbDotState } from './exact-breadcrumb-dot-controller'
+import { HISTORY_DOTS_ID, syncDotHistory } from './sync-dot-history'
 import {
   DEFAULT_BREADCRUMB_SIZE,
   DEFAULT_BREADCRUMB_TRAIL_MODE,
@@ -254,27 +255,34 @@ export function syncTrackingOverlay(
   })
   setMapPaintPropertyIfChanged(map, TRACKING_BREADCRUMB_LONE_FIX_LAYER_ID, 'circle-radius', loneFixRadius)
 
-  ensureLayer(map, {
-    id: TRACKING_BREADCRUMB_DOTS_LAYER_ID,
-    type: 'circle',
-    source: TRACKING_EXACT_BREADCRUMB_DOTS_SOURCE_ID,
-    filter: IS_BREADCRUMB_POINT_FEATURE,
-    paint: {
-      'circle-color': ['get', 'color'],
-      'circle-radius': breadcrumbDotRadius,
-      'circle-stroke-color': '#020617',
-      'circle-stroke-width': Math.max(1, breadcrumbDotRadius * 0.2),
-      'circle-stroke-opacity': 0.48,
-      'circle-opacity': 0.95,
-    },
-  })
-  setMapPaintPropertyIfChanged(map, TRACKING_BREADCRUMB_DOTS_LAYER_ID, 'circle-radius', breadcrumbDotRadius)
-  setMapPaintPropertyIfChanged(map,
-    TRACKING_BREADCRUMB_DOTS_LAYER_ID,
-    'circle-stroke-width',
-    Math.max(1, breadcrumbDotRadius * 0.2),
-  )
-  setMapPaintPropertyIfChanged(map, TRACKING_BREADCRUMB_DOTS_LAYER_ID, 'circle-stroke-opacity', 0.48)
+  const hasHistory = syncDotHistory(map,
+    exactBreadcrumbDotState.status === 'ready' ? exactBreadcrumbDotState.history : undefined, style.deviceColors)
+  const dotLayers = hasHistory ? [HISTORY_DOTS_ID, TRACKING_BREADCRUMB_DOTS_LAYER_ID] : [TRACKING_BREADCRUMB_DOTS_LAYER_ID]
+  for (const id of dotLayers) {
+    if (!map.getLayer(id)) {
+      // History often arrives after device labels. Insert beneath the page
+      // so neither batch can cover current positions.
+      const before = id === HISTORY_DOTS_ID && map.getLayer(TRACKING_BREADCRUMB_DOTS_LAYER_ID)
+        ? TRACKING_BREADCRUMB_DOTS_LAYER_ID : undefined
+      map.addLayer({
+        id,
+        type: 'circle',
+        source: id === HISTORY_DOTS_ID ? id : TRACKING_EXACT_BREADCRUMB_DOTS_SOURCE_ID,
+        filter: IS_BREADCRUMB_POINT_FEATURE,
+        paint: {
+          'circle-color': ['get', 'color'],
+          'circle-radius': breadcrumbDotRadius,
+          'circle-stroke-color': '#020617',
+          'circle-stroke-width': Math.max(1, breadcrumbDotRadius * 0.2),
+          'circle-stroke-opacity': 0.48,
+          'circle-opacity': 0.95,
+        },
+      }, before)
+    }
+    setMapPaintPropertyIfChanged(map, id, 'circle-radius', breadcrumbDotRadius)
+    setMapPaintPropertyIfChanged(map, id, 'circle-stroke-width', Math.max(1, breadcrumbDotRadius * 0.2))
+    setMapPaintPropertyIfChanged(map, id, 'circle-stroke-opacity', 0.48)
+  }
 
   ensureLayer(map, {
     id: TRACKING_DEVICE_ATTENTION_LAYER_ID,
@@ -363,6 +371,9 @@ export function syncTrackingOverlay(
 
   const currentLocationVisibilityFilter = buildTrackingLayerFilter(hiddenDeviceIds)
   const breadcrumbVisibilityFilter = buildTrackingLayerFilter(hiddenBreadcrumbDeviceIds)
+  const dotVisibilityFilter = exactBreadcrumbDotState.status === 'ready' && exactBreadcrumbDotState.removedDeviceIds
+    ? buildTrackingLayerFilter([...hiddenBreadcrumbDeviceIds, ...exactBreadcrumbDotState.removedDeviceIds])
+    : breadcrumbVisibilityFilter
   // The trail line stays visible underneath the dots [DON-338].
   const lineTrailsVisible = breadcrumbsVisible
   const dotTrailsVisible = breadcrumbsVisible && style.breadcrumbTrailMode === 'dots'
@@ -384,12 +395,13 @@ export function syncTrackingOverlay(
       ? combineMapFilters(IS_BREADCRUMB_LONE_FIX_FEATURE, breadcrumbVisibilityFilter)
       : HIDDEN_TRACKING_FEATURE_FILTER,
   )
-  setMapFilterIfChanged(map,
-    TRACKING_BREADCRUMB_DOTS_LAYER_ID,
-    dotTrailsVisible
-      ? combineMapFilters(IS_BREADCRUMB_POINT_FEATURE, breadcrumbVisibilityFilter)
-      : HIDDEN_TRACKING_FEATURE_FILTER,
-  )
+  for (const id of dotLayers) {
+    setMapFilterIfChanged(map, id,
+      dotTrailsVisible
+        ? combineMapFilters(IS_BREADCRUMB_POINT_FEATURE, dotVisibilityFilter)
+        : HIDDEN_TRACKING_FEATURE_FILTER,
+    )
+  }
   setMapFilterIfChanged(map,
     TRACKING_DEVICE_ATTENTION_LAYER_ID,
     combineMapFilters(

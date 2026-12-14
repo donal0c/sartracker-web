@@ -28,9 +28,8 @@ import {
 
 /**
  * DON-338 at the team's shape: 34 devices on one mission, one of them past
- * 10,000 fixes. The exact-dot page holds 10,000 dots pooled across every
- * device, so with Breadcrumb dots selected most of each device's trail is
- * left undrawn. Drives the real store (seeded through the production store
+ * 10,000 fixes. Inspection is paged but the map must draw every exact dot
+ * for each visible trail. Drives the real store (seeded through the production store
  * by the field-34-devices preset), the real exact-dot worker, runtime and
  * controller, and the real tracking overlay sync; only MapLibre is replaced
  * by a recorder that counts a fix as drawn only when a visible trail layer's
@@ -105,12 +104,58 @@ describe('[DON-338] whole trail with Breadcrumb dots on a 34-device mission', ()
       useExactBreadcrumbDotStore.getState().state)
     expect(trailGapFindings(drawnTrail(dotsMap), stored, { layer: 'drawn trail', toleranceMetres: 30 })).toEqual([])
 
-    // Negative control: the same map with the trail line filtered out must show gaps.
+    // SAR-FIELD-007: compare exact coordinates, including multiplicity. Lines,
+    // lone fixes and near neighbours must never make this assertion pass.
     hideLayerForControl(dotsMap, 'tracking-breadcrumbs-line', 'filter')
+    const key = (device: string, lon: number, lat: number) => JSON.stringify([device, lon, lat])
+    const expected = stored.map((fix) => key(fix.deviceId, fix.lon, fix.lat)).sort()
+    const dots = () => {
+      const visible = readDrawnFeaturesAtEveryOperatorZoom(dotsMap, {
+        layerIds: ['tracking-breadcrumbs-dots', 'tracking-breadcrumbs-dots-history'],
+      })
+      return [...new Set(visible.map(({ feature }) => feature))].flatMap((feature) => {
+        const coordinates = feature.geometry.coordinates
+        const points = feature.geometry.type === 'MultiPoint' ? coordinates as number[][] : [coordinates as number[]]
+        return points.map(([lon, lat]) => key(String(feature.properties.deviceId), lon, lat))
+      }).sort()
+    }
+    expect(dots()).toHaveLength(expected.length)
+    expect(dots()).toEqual(expected)
+    const show = (visible: boolean, hidden: string[]) =>
+      syncTrackingOverlay(dotsMap as never, liveSnapshot, [], hidden, visible,
+        { deviceColors: {}, breadcrumbSize: 8, breadcrumbTrailMode: 'dots' },
+        useExactBreadcrumbDotStore.getState().state)
+    const hidden = stored[0]!.deviceId
+    show(true, [hidden])
+    expect(dots()).toEqual(stored.filter((fix) => fix.deviceId !== hidden)
+      .map((fix) => key(fix.deviceId, fix.lon, fix.lat)).sort())
+    show(false, [])
+    expect(dots()).toEqual([])
+    useExactBreadcrumbDotStore.getState().controller!.showEarlier()
+    await vi.waitFor(() => {
+      const state = useExactBreadcrumbDotStore.getState().state
+      expect(state.status === 'ready' && state.hasLater && !state.refreshing).toBe(true)
+    }, { timeout: 15_000 })
+    show(true, [])
+    expect(dots()).toEqual(expected)
+    hideLayerForControl(dotsMap, 'tracking-breadcrumbs-line', 'filter')
+    hideLayerForControl(dotsMap, 'tracking-breadcrumbs-dots-history', 'filter')
+    expect(dots()).toHaveLength(10_000)
     expect(
       trailGapFindings(drawnTrail(dotsMap), stored, { layer: 'drawn trail', toleranceMetres: 30 }).length,
       'negative control: with the line layer filtered out, the 10,000-dot page cannot cover 34 trails',
     ).toBeGreaterThan(0)
+    dotsMap.getSource('tracking-breadcrumbs-dots-history')!.fire('error')
+    expect(useExactBreadcrumbDotStore.getState().state.status).toBe('unavailable')
+    const controller = useExactBreadcrumbDotStore.getState().controller!
+    controller.notifyDurableChange(1)
+    expect(controller.getState().status).toBe('unavailable')
+    show(true, [])
+    expect(dots()).toEqual([])
+    controller.retry()
+    await vi.waitFor(() => expect(controller.getState().status).toBe('ready'), { timeout: 15_000 })
+    show(true, [])
+    expect(dots()).toEqual(expected)
   }, 180_000)
 })
 

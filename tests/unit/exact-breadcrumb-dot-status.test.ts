@@ -34,6 +34,7 @@ type ExactDotStatusProps = {
   readonly state:
     | {
         readonly status: 'ready'
+        readonly history?: object
         readonly totalPositionCount: number
         readonly pagePositionCount: number
         readonly fromTimestamp: string
@@ -43,6 +44,7 @@ type ExactDotStatusProps = {
       }
     | { readonly status: 'unavailable'; readonly message: string }
   readonly onEarlier: () => void
+  readonly onRetry?: () => void
   readonly onLater: () => void
   readonly timeZone?: string
   readonly trailDrawing: TrailDrawingSummary
@@ -61,6 +63,21 @@ afterEach(() => {
 })
 
 describe('ExactBreadcrumbDotStatus', () => {
+  it('distinguishes all mission dots from the inspection range [SAR-FIELD-007]', async () => {
+    const ExactBreadcrumbDotStatus = await loadStatusComponent()
+    render(React.createElement(ExactBreadcrumbDotStatus, {
+      state: {
+        status: 'ready', history: { blocks: [] }, pagePositionCount: 10_000, totalPositionCount: 25_000,
+        fromTimestamp: '2026-08-22T15:10:17.000Z', toTimestamp: '2026-08-22T15:10:18.000Z',
+        hasEarlier: true, hasLater: false,
+      },
+      onEarlier: vi.fn(), onLater: vi.fn(), trailDrawing: drawing(),
+    }))
+    expect(getText('[data-testid="exact-breadcrumb-dots-whole-trail-note"]'))
+      .toContain('Dots mark all 25,000 exact recorded fixes across the mission. Earlier and Later change the inspection range only.')
+    expect(getText('[data-testid="exact-breadcrumb-dot-page-summary"]')).toContain('10,000 of 25,000')
+  })
+
   it('shows canonical fix times as explicit local operator time with offset [DON-267] [SAR-QA-021]', async () => {
     const ExactBreadcrumbDotStatus = await loadStatusComponent()
     const onEarlier = vi.fn()
@@ -98,7 +115,9 @@ describe('ExactBreadcrumbDotStatus', () => {
 
   it('shows exact-dot failure visibly, says the line still shows the whole trail, and never implies line representatives are dots', async () => {
     const ExactBreadcrumbDotStatus = await loadStatusComponent()
+    const onRetry = vi.fn()
     render(React.createElement(ExactBreadcrumbDotStatus, {
+      onRetry,
       state: {
         status: 'unavailable',
         message: 'Exact breadcrumb dots are unavailable: the recorded fixes could not be loaded. Simplified points are never shown as dots.',
@@ -110,6 +129,10 @@ describe('ExactBreadcrumbDotStatus', () => {
 
     const alert = getElement('[data-testid="exact-breadcrumb-dots-unavailable"]')
     expect(alert.getAttribute('role')).toBe('alert')
+    const retry = getButton('[data-testid="exact-breadcrumb-dots-unavailable"] button')
+    expect(retry.textContent).toBe('Retry dots')
+    click(retry)
+    expect(onRetry).toHaveBeenCalledOnce()
     expect(alert.textContent).toContain('Exact breadcrumb dots are unavailable')
     expect(alert.textContent).toContain('Simplified points are never shown as dots')
     expect(getText('[data-testid="exact-breadcrumb-dots-whole-trail-note"]')).toBe(

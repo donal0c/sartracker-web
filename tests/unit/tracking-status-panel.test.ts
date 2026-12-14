@@ -601,6 +601,24 @@ describe('TrackingStatusPanel', () => {
     )
   })
 
+  it.each([true, false])('distinguishes hidden trails from a removed participant with fixes=%s', (hasFixes) => {
+    useTrackingStyleStore.setState({ breadcrumbTrailMode: 'dots' })
+    useLayerVisibilityStore.setState({ hiddenBreadcrumbDeviceIds: ['removed'] })
+    const blocks = hasFixes ? [{ device: 'removed', before: true, xy: new Float64Array([-9, 52]) }] : []
+    render(React.createElement(TrackingStatusPanel, {
+      exactBreadcrumbDotState: {
+        status: 'ready', missionId: 'mission-1', removedDeviceIds: ['removed'],
+        positions: [trailFix('active', 0), trailFix('active', 1)], totalPositionCount: 2 + blocks.length, pagePositionCount: 2,
+        fromTimestamp: '2026-08-08T00:00:00.000Z', toTimestamp: '2026-08-08T00:00:00.000Z',
+        hasEarlier: hasFixes, hasLater: false, earlierCursor: null, laterCursor: null,
+        history: { blocks, beforeCount: blocks.length, before: null },
+      },
+    }))
+    expect(host!.querySelector('[data-testid="exact-breadcrumb-dots-hidden-trails"]')).toBeNull()
+    expect(getText('[data-testid="exact-breadcrumb-dots-whole-trail-note"]'))
+      .toContain(hasFixes ? 'removed participants' : 'all 2 exact recorded fixes')
+  })
+
   it('counts a hidden device whose only trail is on the exact page [DON-338]', () => {
     useTrackingStore.setState((state) => ({
       snapshot: { ...state.snapshot, breadcrumbs: [trailFix('device-B', 0), trailFix('device-B', 1)] },

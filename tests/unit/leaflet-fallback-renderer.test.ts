@@ -1,4 +1,5 @@
 import L from 'leaflet'
+import { LeafletDotHistory } from '../../src/features/map/leaflet-dot-history'
 import { describe, expect, it, vi } from 'vitest'
 
 import {
@@ -15,6 +16,33 @@ import type {
 } from '../../src/features/tracking/tracking-types'
 
 describe('Leaflet fallback renderer', () => {
+  it('draws the earlier fixes at their exact projected locations on a single tile [SAR-FIELD-007]', () => {
+    const data = new Uint8ClampedArray(256 * 256 * 4)
+    const putImageData = vi.fn()
+    const spy = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      createImageData: () => ({ data }), putImageData,
+    } as unknown as CanvasRenderingContext2D)
+    try {
+      const xy = new Float64Array([-9, 52, -9, 52, -7.6, 52, 45, 52, -180, 52])
+      const layer = new LeafletDotHistory([{ device: 'a', before: true, xy }], 4, { a: '#00AA33' })
+      const tile = layer.createTile(Object.assign(L.point(0, 0), { z: 0 }))
+      expect(tile.width).toBe(256)
+      const p = L.CRS.EPSG3857.latLngToPoint(L.latLng(52, -9), 0)
+      const pixel = (x: number, y: number) => {
+        const index = 4 * (Math.round(y) * 256 + Math.round(x))
+        return [...data.slice(index, index + 4)]
+      }
+      expect(putImageData).toHaveBeenCalledTimes(1)
+      expect(pixel(p.x, p.y)).toEqual([0, 170, 51, 255])
+      expect(pixel(p.x + 1, p.y)).toEqual([0, 170, 51, 255])
+      expect(pixel(p.x + 20, p.y)).toEqual([0, 0, 0, 0])
+      expect(pixel(0, p.y)).toEqual([0, 170, 51, 255])
+      expect(pixel(255, p.y - 1)).toEqual([0, 0, 0, 0])
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
   it('uses the same locked raster basemap catalogue as MapLibre', () => {
     const layer = createLeafletBasemapLayer('esri_topo')
     Object.assign(layer, { _tileZoom: 12 })
@@ -100,7 +128,7 @@ describe('Leaflet fallback renderer', () => {
     expect((breadcrumbLine as L.Polyline).options.weight).toBe(7)
   })
 
-  it('renders only the authoritative exact page as dots in the Leaflet fallback', () => {
+  it('keeps unchanged history tiles across refreshes and invalidates on visibility or colour changes', () => {
     const group = L.layerGroup()
     const exactPosition = {
       ...createTrackingSnapshot().breadcrumbs[0]!,
@@ -109,7 +137,7 @@ describe('Leaflet fallback renderer', () => {
       lon: -8.7654321,
     }
 
-    renderLeafletFallbackOverlays(group, {
+    const input: Parameters<typeof renderLeafletFallbackOverlays>[1] = {
       trackingSnapshot: createTrackingSnapshot(),
       trackingVisible: true,
       breadcrumbsVisible: true,
@@ -124,7 +152,9 @@ describe('Leaflet fallback renderer', () => {
         status: 'ready',
         missionId: 'mission-1',
         positions: [exactPosition],
-        totalPositionCount: 1,
+        history: { blocks: [{ device: 'older', before: true, xy: new Float64Array([-9, 52]) }],
+          before: exactPosition.timestamp, beforeCount: 1 },
+        totalPositionCount: 2,
         pagePositionCount: 1,
         fromTimestamp: exactPosition.timestamp,
         toTimestamp: exactPosition.timestamp,
@@ -152,8 +182,17 @@ describe('Leaflet fallback renderer', () => {
       },
       hiddenDrawingIds: [],
       selectedDrawingId: null,
-    })
-
+    }
+    renderLeafletFallbackOverlays(group, input)
+    const first = group.getLayers().find((layer) => layer instanceof LeafletDotHistory)!
+    expect(first).toBeDefined()
+    renderLeafletFallbackOverlays(group, { ...input, trackingSnapshot: createTrackingSnapshot() })
+    expect(group.hasLayer(first)).toBe(true)
+    renderLeafletFallbackOverlays(group, { ...input, trackingStyle: { ...input.trackingStyle!, deviceColors: { older: '#00AAAA' } } })
+    expect(group.hasLayer(first)).toBe(false)
+    expect(group.getLayers().some((layer) => layer instanceof LeafletDotHistory)).toBe(true)
+    renderLeafletFallbackOverlays(group, { ...input, hiddenBreadcrumbDeviceIds: ['older'] })
+    expect(group.getLayers().some((layer) => layer instanceof LeafletDotHistory)).toBe(false)
     const renderedCoordinates = group.getLayers()
       .filter((layer): layer is L.CircleMarker => layer instanceof L.CircleMarker)
       .map((layer) => [layer.getLatLng().lat, layer.getLatLng().lng])

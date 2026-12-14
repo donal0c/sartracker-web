@@ -1,5 +1,6 @@
 import type { Feature, Geometry } from 'geojson'
 import L from 'leaflet'
+import { HISTORY_PANE, LeafletDotHistory } from './leaflet-dot-history'
 
 import { getBasemapById, MAP_CENTER, MAP_DEFAULT_ZOOM, type BasemapId } from '../../lib/map-config'
 import type { Drawing, Marker, MarkerType } from '../../infrastructure/mission-store/tauri-mission-store'
@@ -49,17 +50,23 @@ const MARKER_COLORS: Record<MarkerType, string> = {
 }
 
 const IRELAND_MAX_BOUNDS = L.latLngBounds([51.25, -10.85], [55.55, -5.25])
+const TRAIL_PANE = 'sarTrailPane'
 
 /**
  * Creates the Leaflet map used by the non-WebGL read-only fallback.
  */
 export function createLeafletFallbackMap(container: HTMLElement): L.Map {
-  return L.map(container, {
+  const map = L.map(container, {
     center: [MAP_CENTER[1], MAP_CENTER[0]],
     zoom: MAP_DEFAULT_ZOOM,
     maxBounds: IRELAND_MAX_BOUNDS,
     preferCanvas: true,
   })
+  // Keep the line and history beneath the marker canvas (overlayPane,
+  // 400) even when a poll removes and re-adds the history layer.
+  map.createPane(TRAIL_PANE).style.zIndex = '390'
+  map.createPane(HISTORY_PANE).style.zIndex = '395'
+  return map
 }
 
 /**
@@ -81,25 +88,44 @@ export function renderLeafletFallbackOverlays(
   layerGroup: L.LayerGroup,
   input: LeafletFallbackOverlayInput,
 ): void {
-  layerGroup.clearLayers()
+  // Keep the expensive history tiles when a marker, drawing or current
+  // position changes without changing any visible historical coordinates.
+  let history: LeafletDotHistory | undefined
+  layerGroup.eachLayer((layer) => {
+    if (input.trackingVisible && layer instanceof LeafletDotHistory) history = layer
+    else layerGroup.removeLayer(layer)
+  })
 
-  if (input.trackingVisible) {
-    renderTrackingOverlay(layerGroup, input)
-  }
+  if (input.trackingVisible) renderTrackingOverlay(layerGroup, input, history)
 
   renderMarkerOverlay(layerGroup, input)
   renderDrawingOverlay(layerGroup, input)
 }
 
-function renderTrackingOverlay(layerGroup: L.LayerGroup, input: LeafletFallbackOverlayInput): void {
+function renderTrackingOverlay(
+  layerGroup: L.LayerGroup,
+  input: LeafletFallbackOverlayInput,
+  history: LeafletDotHistory | undefined,
+): void {
   const hiddenDeviceIds = new Set(input.hiddenDeviceIds)
   const hiddenBreadcrumbDeviceIds = new Set(input.hiddenBreadcrumbDeviceIds)
+  if (input.exactBreadcrumbDotState?.status === 'ready') {
+    for (const id of input.exactBreadcrumbDotState.removedDeviceIds ?? []) hiddenBreadcrumbDeviceIds.add(id)
+  }
   const trackingStyle = input.trackingStyle ?? {
     deviceColors: {},
     breadcrumbSize: DEFAULT_BREADCRUMB_SIZE,
     breadcrumbTrailMode: DEFAULT_BREADCRUMB_TRAIL_MODE,
   }
   const breadcrumbSize = clampBreadcrumbSize(trackingStyle.breadcrumbSize)
+  const blocks = trackingStyle.breadcrumbTrailMode === 'dots' && input.breadcrumbsVisible &&
+    input.exactBreadcrumbDotState?.status === 'ready'
+    ? input.exactBreadcrumbDotState.history?.blocks.filter((block) => !hiddenBreadcrumbDeviceIds.has(block.device)) ?? []
+    : []
+  if (!history?.matches(blocks, breadcrumbSize / 2, trackingStyle.deviceColors)) {
+    if (history) layerGroup.removeLayer(history)
+    if (blocks.length) new LeafletDotHistory(blocks, breadcrumbSize / 2, trackingStyle.deviceColors).addTo(layerGroup)
+  }
   // DON-338: the whole-trail line is always drawn from the unchanged
   // snapshot, in every trail mode. The simplified live projection is only
   // ever drawn as a line; it is never drawn as dots.
@@ -110,8 +136,8 @@ function renderTrackingOverlay(layerGroup: L.LayerGroup, input: LeafletFallbackO
       ? trackingStyle
       : { ...trackingStyle, breadcrumbTrailMode: 'line' },
   )
-  // In dots mode the exact dots come only from the ready exact page; loading
-  // and failure resolve to zero dots while the line stays drawn.
+  // The inspection page retains its normal circles. The tile layer above
+  // draws every exact fix outside the page, including earlier devices.
   const exactDots = trackingStyle.breadcrumbTrailMode === 'dots'
     ? createExactBreadcrumbDotFeatureCollection(
         resolveBreadcrumbDotOverlaySnapshot(
@@ -142,6 +168,7 @@ function renderTrackingOverlay(layerGroup: L.LayerGroup, input: LeafletFallbackO
         continue
       }
       L.polyline(toLatLngs(feature.geometry.coordinates), {
+        pane: TRAIL_PANE,
         color: readStringProperty(properties, 'color') ?? '#38BDF8',
         opacity: 0.92,
         weight: breadcrumbSize,

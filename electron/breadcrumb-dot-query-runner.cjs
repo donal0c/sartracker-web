@@ -45,6 +45,7 @@ function runBreadcrumbDotQueryInWorker(input) {
       if (isCompleteMessage(message)) {
         completedResult = {
           positions: message.positions,
+          ...(message.history === undefined ? {} : { history: message.history }),
           totalPositionCount: message.totalPositionCount,
           pagePositionCount: message.pagePositionCount,
           fromTimestamp: message.fromTimestamp,
