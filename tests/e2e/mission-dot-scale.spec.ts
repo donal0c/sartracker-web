@@ -22,8 +22,10 @@ test('renders 691200 mission fixes in both map engines [SAR-FIELD-007]', async (
         const xy = new Float64Array(2 * Math.min(2048, 17_280 - start))
         for (let i = 0; i < xy.length; i += 2) {
           const index = start + i / 2
-          xy[i] = -9 + (index % 400) / 100_000
-          xy[i + 1] = 52 + device / 10_000
+          // Moving, overlapping trails exercise many distinct pixels.
+          // Repeating a static cluster masked very slow canvas paths.
+          xy[i] = -9 + ((index % 640) / 640 - 0.5) * 0.055
+          xy[i + 1] = 52 + (device / 40 - 0.5) * 0.021 + 0.002 * Math.sin(index / 40)
         }
         blocks.push({ device: String(device), before: true, xy })
       }
@@ -51,7 +53,9 @@ test('renders 691200 mission fixes in both map engines [SAR-FIELD-007]', async (
     leaflet.remove()
     container.remove()
     const map = (window as Window & { __SARTRACKER_MAP__?: import('maplibre-gl').Map }).__SARTRACKER_MAP__!
-    map.jumpTo({ center: [-9, 52], zoom: 14 })
+    // queryRenderedFeatures only sees the viewport. Include the outer
+    // devices even on a short map surrounded by workspace panels.
+    map.fitBounds([[-9.0275, 51.9875], [-8.9725, 52.0125]], { animate: false, padding: 16 })
     useTrackingStyleStore.getState().setBreadcrumbTrailMode('dots')
     useExactBreadcrumbDotStore.getState().applyState({
       status: 'ready', missionId: 'scale', positions: [], pagePositionCount: 0, totalPositionCount: 691_200,

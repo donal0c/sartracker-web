@@ -8,6 +8,7 @@ import {
 
 type ExactBreadcrumbDotStatusProps = {
   readonly historyPending?: boolean
+  readonly hasRemovedFixes?: boolean
   readonly state: ExactBreadcrumbDotState | {
     readonly status: 'ready'
     readonly totalPositionCount: number
@@ -111,7 +112,7 @@ export function ExactBreadcrumbDotStatus(props: ExactBreadcrumbDotStatusProps) {
     props.state.pagePositionCount < props.state.totalPositionCount
   const pagingSentence = isPaged ? ' Use Earlier and Later to move through the rest.' : ''
   const pageScope = isPaged ? `${pageCount} of ${totalCount}` : `all ${totalCount}`
-  const dotsSentence = 'removedDeviceIds' in props.state && props.state.removedDeviceIds?.length
+  const dotsSentence = props.hasRemovedFixes
     ? 'Dots are shown only for visible trails of current participants. Inspection counts include saved fixes from removed participants.'
     : isPaged && 'history' in props.state && props.state.history
     ? (dots === 'none'

@@ -43,7 +43,12 @@ export function syncDotHistory(
   colors: Readonly<Record<string, string>>,
 ): boolean {
   let source = map.getSource<GeoJSONSource>(HISTORY_DOTS_ID)
-  if (!source && !history?.blocks.length) return false
+  if (!source && !history?.blocks.length) {
+    if (useExactBreadcrumbDotStore.getState().historyPending) {
+      useExactBreadcrumbDotStore.setState({ historyPending: false })
+    }
+    return false
+  }
   if (!source) {
     map.addSource(HISTORY_DOTS_ID, { type: 'geojson', data: { type: 'FeatureCollection', features: [] } })
     source = map.getSource<GeoJSONSource>(HISTORY_DOTS_ID)
@@ -109,14 +114,20 @@ export function syncDotHistory(
     }
     if (ids.get(block) !== id) remove.push(id)
   }
-  if (!old || !ids.size || remove.length === old.ids.size) {
+  const replace = !old || !ids.size || remove.length === old.ids.size
+  if (replace) {
     source.setData({ type: 'FeatureCollection', features: add })
   } else if (remove.length || add.length) {
     source.updateData({ remove, add })
   }
   synced.set(source, { history, colors, requestedColors: colors, ids, pending })
-  if (pending && !old?.pending) useExactBreadcrumbDotStore.setState({ historyPending: true })
-  if (!history && useExactBreadcrumbDotStore.getState().historyPending) {
+  if (pending && !useExactBreadcrumbDotStore.getState().historyPending) {
+    useExactBreadcrumbDotStore.setState({ historyPending: true })
+  }
+  // A poll can replace the queued remainder with exactly the blocks the
+  // worker just acknowledged. No new write means no further content event.
+  const finishedWithoutWrite = !pending && !replace && !remove.length && !add.length && old?.pending
+  if ((!history?.blocks.length || finishedWithoutWrite) && useExactBreadcrumbDotStore.getState().historyPending) {
     useExactBreadcrumbDotStore.setState({ historyPending: false })
   }
   return true

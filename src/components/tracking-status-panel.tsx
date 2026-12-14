@@ -92,12 +92,18 @@ export function TrackingStatusPanel(props: TrackingStatusPanelProps = {}) {
     () => collectTrailDeviceIds(snapshot.breadcrumbs),
     [snapshot.breadcrumbs],
   )
-  const dotDeviceIds = useMemo(
+  const { dotDeviceIds, hasRemovedFixes } = useMemo(
     () => {
-      if (exactBreadcrumbDotState.status !== 'ready' || !('positions' in exactBreadcrumbDotState)) return new Set<string>()
+      if (exactBreadcrumbDotState.status !== 'ready' || !('positions' in exactBreadcrumbDotState)) {
+        return { dotDeviceIds: new Set<string>(), hasRemovedFixes: false }
+      }
       const ids = new Set(collectTrailDeviceIds(exactBreadcrumbDotState.positions))
       for (const block of exactBreadcrumbDotState.history?.blocks ?? []) ids.add(block.device)
-      return ids
+      // Removed people are not hidden by a Layers switch. Only mention
+      // their saved fixes if the inspection count actually includes them.
+      const recorded = ids.size
+      for (const id of exactBreadcrumbDotState.removedDeviceIds ?? []) ids.delete(id)
+      return { dotDeviceIds: ids, hasRemovedFixes: recorded > ids.size }
     },
     [exactBreadcrumbDotState],
   )
@@ -324,6 +330,7 @@ export function TrackingStatusPanel(props: TrackingStatusPanelProps = {}) {
       {breadcrumbTrailMode === 'dots' ? (
         <ExactBreadcrumbDotStatus
           historyPending={historyPending}
+          hasRemovedFixes={hasRemovedFixes}
           {...(exactBreadcrumbDotController ? { onRetry: exactBreadcrumbDotController.retry } : {})}
           state={exactBreadcrumbDotState}
           trailDrawing={trailDrawing}

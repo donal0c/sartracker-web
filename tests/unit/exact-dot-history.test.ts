@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { useExactBreadcrumbDotStore } from '../../src/features/tracking/exact-breadcrumb-dot-store'
+import { applyExactBreadcrumbDotState, useExactBreadcrumbDotStore } from '../../src/features/tracking/exact-breadcrumb-dot-store'
 import { assembleDotHistory, type DotBlock } from '../../src/features/tracking/exact-dot-history'
 import { HISTORY_DOTS_ID, syncDotHistory } from '../../src/features/tracking/sync-dot-history'
 import { createDrawingRecorderMap } from '../support/maplibre-drawn-features'
@@ -7,6 +7,67 @@ import { createDrawingRecorderMap } from '../support/maplibre-drawn-features'
 afterEach(() => useExactBreadcrumbDotStore.setState(useExactBreadcrumbDotStore.getInitialState()))
 
 describe('whole-mission dot delivery [SAR-FIELD-007]', () => {
+  const large = () => ({
+    continuity: {}, beforeCount: 204_800, before: null,
+    blocks: Array.from({ length: 100 }, () => ({ device: 'a', before: true, xy: new Float64Array(4096) })),
+  })
+
+  it('resets the drawing warning on stop, read failure or a new mission before map sync', () => {
+    const history = large()
+    const ready = {
+      status: 'ready' as const, missionId: 'original', positions: [], history,
+      pagePositionCount: 0, totalPositionCount: history.beforeCount, fromTimestamp: null, toTimestamp: null,
+      hasEarlier: false, hasLater: false, earlierCursor: null, laterCursor: null,
+    }
+    for (const next of [
+      { status: 'inactive' as const },
+      { status: 'unavailable' as const, missionId: 'original', message: 'Unavailable' },
+      { status: 'loading' as const, missionId: 'fresh' },
+      { ...ready, missionId: 'fresh' },
+      { ...ready, history: undefined, totalPositionCount: 0 },
+    ]) {
+      applyExactBreadcrumbDotState(ready)
+      useExactBreadcrumbDotStore.setState({ historyPending: true })
+      applyExactBreadcrumbDotState({ ...ready, refreshing: true })
+      expect(useExactBreadcrumbDotStore.getState().historyPending).toBe(true)
+      applyExactBreadcrumbDotState(next)
+      expect(useExactBreadcrumbDotStore.getState().historyPending).toBe(false)
+    }
+  })
+
+  it('forgets a removed source when the new style needs no history', () => {
+    const map = createDrawingRecorderMap()
+    syncDotHistory(map as never, large(), {})
+    expect(useExactBreadcrumbDotStore.getState().historyPending).toBe(true)
+    map.sourceData.delete(HISTORY_DOTS_ID)
+    expect(syncDotHistory(map as never, undefined, {})).toBe(false)
+    expect(useExactBreadcrumbDotStore.getState().historyPending).toBe(false)
+  })
+
+  it('warns again when the next mission also needs multiple batches on the same map', () => {
+    const map = createDrawingRecorderMap()
+    syncDotHistory(map as never, large(), {})
+    applyExactBreadcrumbDotState({ status: 'loading', missionId: 'fresh' })
+    expect(useExactBreadcrumbDotStore.getState().historyPending).toBe(false)
+    syncDotHistory(map as never, large(), {})
+    expect(useExactBreadcrumbDotStore.getState().historyPending).toBe(true)
+  })
+
+  it('finishes a queued no-op without waiting for a second content event', () => {
+    const map = createDrawingRecorderMap()
+    const history = large()
+    syncDotHistory(map as never, history, {})
+    const source = map.getSource(HISTORY_DOTS_ID)!
+    let loaded = false
+    Object.assign(source, { loaded: () => loaded })
+    const blocks = history.blocks.slice(0, map.sourceData.get(HISTORY_DOTS_ID)!.length)
+    syncDotHistory(map as never, { ...history, blocks }, {})
+    expect(useExactBreadcrumbDotStore.getState().historyPending).toBe(true)
+    loaded = true
+    source.fire('data', { sourceDataType: 'content' })
+    expect(useExactBreadcrumbDotStore.getState().historyPending).toBe(false)
+  })
+
   it('keeps unchanged blocks when paging changes another device’s block count', () => {
     const make = (device: string) => ({ device, xy: new Float64Array(4096), before: true })
     const previous = { blocks: [make('1'), make('2')], beforeCount: 4096, before: null }

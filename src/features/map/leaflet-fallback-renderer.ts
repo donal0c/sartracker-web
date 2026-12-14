@@ -88,17 +88,25 @@ export function renderLeafletFallbackOverlays(
   layerGroup: L.LayerGroup,
   input: LeafletFallbackOverlayInput,
 ): void {
-  layerGroup.clearLayers()
+  // Keep the expensive history tiles when a marker, drawing or current
+  // position changes without changing any visible historical coordinates.
+  let history: LeafletDotHistory | undefined
+  layerGroup.eachLayer((layer) => {
+    if (input.trackingVisible && layer instanceof LeafletDotHistory) history = layer
+    else layerGroup.removeLayer(layer)
+  })
 
-  if (input.trackingVisible) {
-    renderTrackingOverlay(layerGroup, input)
-  }
+  if (input.trackingVisible) renderTrackingOverlay(layerGroup, input, history)
 
   renderMarkerOverlay(layerGroup, input)
   renderDrawingOverlay(layerGroup, input)
 }
 
-function renderTrackingOverlay(layerGroup: L.LayerGroup, input: LeafletFallbackOverlayInput): void {
+function renderTrackingOverlay(
+  layerGroup: L.LayerGroup,
+  input: LeafletFallbackOverlayInput,
+  history: LeafletDotHistory | undefined,
+): void {
   const hiddenDeviceIds = new Set(input.hiddenDeviceIds)
   const hiddenBreadcrumbDeviceIds = new Set(input.hiddenBreadcrumbDeviceIds)
   if (input.exactBreadcrumbDotState?.status === 'ready') {
@@ -110,11 +118,13 @@ function renderTrackingOverlay(layerGroup: L.LayerGroup, input: LeafletFallbackO
     breadcrumbTrailMode: DEFAULT_BREADCRUMB_TRAIL_MODE,
   }
   const breadcrumbSize = clampBreadcrumbSize(trackingStyle.breadcrumbSize)
-  if (trackingStyle.breadcrumbTrailMode === 'dots' && input.breadcrumbsVisible &&
-    input.exactBreadcrumbDotState?.status === 'ready') {
-    const blocks = input.exactBreadcrumbDotState.history?.blocks.filter((block) =>
-      !hiddenBreadcrumbDeviceIds.has(block.device))
-    if (blocks?.length) new LeafletDotHistory(blocks, breadcrumbSize / 2, trackingStyle.deviceColors).addTo(layerGroup)
+  const blocks = trackingStyle.breadcrumbTrailMode === 'dots' && input.breadcrumbsVisible &&
+    input.exactBreadcrumbDotState?.status === 'ready'
+    ? input.exactBreadcrumbDotState.history?.blocks.filter((block) => !hiddenBreadcrumbDeviceIds.has(block.device)) ?? []
+    : []
+  if (!history?.matches(blocks, breadcrumbSize / 2, trackingStyle.deviceColors)) {
+    if (history) layerGroup.removeLayer(history)
+    if (blocks.length) new LeafletDotHistory(blocks, breadcrumbSize / 2, trackingStyle.deviceColors).addTo(layerGroup)
   }
   // DON-338: the whole-trail line is always drawn from the unchanged
   // snapshot, in every trail mode. The simplified live projection is only
