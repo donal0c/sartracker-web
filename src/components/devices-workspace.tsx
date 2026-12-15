@@ -31,7 +31,7 @@ const DEVICES_WORKSPACE_TITLE_ID = 'devices-workspace-title'
 const DEVICE_ROW_GRID_COLUMNS =
   'grid-cols-[minmax(7.5rem,1fr)_minmax(9rem,1.2fr)_4rem_6rem_11.5rem_5.5rem_6rem_8rem]'
 /** Docked after Zoom: name, status, shown and Zoom fit the narrow window without scrolling sideways. */
-const DOCKED_ROW_GRID_COLUMNS = 'grid-cols-[minmax(0,1fr)_5rem_4rem_3.75rem] px-2'
+const DOCKED_ROW_GRID_COLUMNS = 'grid-cols-[minmax(0,1fr)_5.5rem_4rem_3.75rem] px-2'
 
 /**
  * Renders the dedicated tracking devices workspace used for roster-scale operations.
@@ -61,12 +61,12 @@ function DevicesWorkspaceContent(props: {
 }) {
   const { docked } = props
   const selectedZoom = useRef<HTMLButtonElement>(null)
-  // The inspector disappears on Zoom. Keep its equivalent row action in view
-  // even when a short window has a second scroll area around the list.
+  // The inspector disappears on Zoom. Focus its equivalent action, but centre
+  // the entire row so warnings below a wrapped name stay visible too.
   useEffect(() => {
     if (!docked) return
     selectedZoom.current?.focus({ preventScroll: true })
-    selectedZoom.current?.scrollIntoView?.({ block: 'center' })
+    selectedZoom.current?.closest('.sar-device-row')?.scrollIntoView?.({ block: 'center' })
   }, [docked])
   const dock = useDeviceWorkspaceStore((state) => state.dock)
   const undock = useDeviceWorkspaceStore((state) => state.undock)
@@ -133,6 +133,7 @@ function DevicesWorkspaceContent(props: {
   return (
     <>
       <WorkspaceHeader
+        compact={docked}
         subtitle="All devices"
         titleId={DEVICES_WORKSPACE_TITLE_ID}
         title="Tracking Devices"
@@ -164,7 +165,7 @@ function DevicesWorkspaceContent(props: {
 
       {docked ? (
         <p
-          className="border-b border-amber-400/40 bg-amber-400/10 px-6 py-2 text-[13px] font-semibold text-amber-100"
+          className="border-b border-amber-400/40 bg-amber-400/10 px-3 py-2 text-[13px] font-semibold text-amber-100"
           data-testid="devices-docked-note"
           role="status"
         >
@@ -317,7 +318,7 @@ function DevicesWorkspaceContent(props: {
             </div>
 
             {/* Device list — fills remaining vertical space */}
-            <div aria-label="Device list; scroll horizontally for all actions" className="sar-device-list-scroll min-h-0 flex-1 overflow-auto" data-testid="device-list-scroll" role="region" tabIndex={0}>
+            <div aria-label="Device list; scroll horizontally for all actions" className="sar-device-list-scroll min-h-0 flex-1 overflow-auto" data-docked={docked} data-testid="device-list-scroll" role="region" tabIndex={0}>
               {filteredRows.length === 0 ? (
                 <p
                   className="px-6 py-6 text-sm text-stone-300"
@@ -557,7 +558,7 @@ function DeviceRow({ zoomRef, ...props }: {
 
   return (
     <div
-      className={`${compact ? DOCKED_ROW_GRID_COLUMNS : `sar-device-grid px-4 ${DEVICE_ROW_GRID_COLUMNS}`} grid cursor-pointer items-center border-b border-stone-800/70 py-3 text-sm ${
+      className={`sar-device-row ${compact ? DOCKED_ROW_GRID_COLUMNS : `sar-device-grid px-4 ${DEVICE_ROW_GRID_COLUMNS}`} grid cursor-pointer items-center border-b border-stone-800/70 py-3 text-sm ${
         props.selected ? 'sar-selected-row' : 'bg-transparent'
       }`}
       data-testid={rowTestId}
@@ -606,7 +607,7 @@ function DeviceRow({ zoomRef, ...props }: {
         onSetColor={props.onSetDeviceColor}
       />}
       <span
-        className={`font-semibold uppercase ${
+        className={`font-semibold uppercase ${compact ? 'text-xs' : ''} ${
           // A stale or missing position must not read as reporting now in green [M-21, DON-368].
           props.row.status === 'online' && props.row.hasFix && !props.row.stale
             ? 'text-emerald-300'

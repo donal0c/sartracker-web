@@ -89,6 +89,9 @@ body {
 .sar-devices-inspector h3 { overflow-wrap: anywhere; }
 .sar-devices-layout > section { overflow-y: auto; }
 .sar-devices-layout .sar-device-list-scroll { min-height: 10rem; }
+/* Allow for the sticky headings, a two-line name and both position warnings
+   on Linux. Keep a centred row clear of those headings after Zoom. */
+.sar-device-list-scroll[data-docked='true'] { min-height: 14rem; scroll-padding-top: 2.25rem; }
 @media (max-width: 1023px) {
   .sar-devices-layout { overflow-y: auto; display: flex; flex-direction: column; }
   .sar-devices-layout > section { flex: 0 0 auto; }

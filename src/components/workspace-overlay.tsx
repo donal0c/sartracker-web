@@ -293,6 +293,8 @@ function hasTopLayerAboveWorkspace(panel: HTMLElement | null): boolean {
 }
 
 type WorkspaceHeaderProps = {
+  /** Short header for a narrow dock with several actions. */
+  readonly compact?: boolean
   /** Stable id used by the parent dialog's aria-labelledby. */
   readonly titleId: string
   /** Small uppercase subtitle (e.g. "Diagnostics"). */
@@ -311,6 +313,7 @@ type WorkspaceHeaderProps = {
  * Consistent workspace header with close button (× icon + Esc hint).
  */
 export function WorkspaceHeader({
+  compact = false,
   titleId,
   subtitle,
   title,
@@ -319,17 +322,17 @@ export function WorkspaceHeader({
   actions,
 }: WorkspaceHeaderProps) {
   return (
-    <header className="sar-workspace-header flex flex-col gap-4 px-6 py-5 sm:flex-row sm:items-center sm:justify-between">
+    <header className={`sar-workspace-header flex flex-col ${compact ? 'gap-2 px-3 py-2' : 'gap-4 px-6 py-5 sm:flex-row sm:items-center sm:justify-between'}`}>
       <div className="min-w-0">
         <p className={`text-[11px] font-semibold uppercase tracking-wider ${subtitleColor}`}>
           {subtitle}
         </p>
-        <h2 className="mt-1 font-mono text-2xl font-bold text-stone-50" id={titleId}>{title}</h2>
+        <h2 className={`font-mono font-bold text-stone-50 ${compact ? 'text-lg' : 'mt-1 text-2xl'}`} id={titleId}>{title}</h2>
       </div>
-      <div className="flex flex-wrap items-center gap-3">
+      <div className={`flex flex-wrap items-center ${compact ? 'gap-1 [&>button]:px-2' : 'gap-3'}`}>
         {actions}
         <button
-          className="sar-button group flex items-center gap-2 px-3 py-2 text-sm font-semibold"
+          className={`sar-button group flex items-center px-3 py-2 text-sm font-semibold ${compact ? 'gap-1' : 'gap-2'}`}
           data-testid="workspace-close-btn"
           onClick={onClose}
           type="button"

@@ -730,8 +730,12 @@ test.describe('All devices docked after Zoom [DON-368]', () => {
     await expect(page.getByTestId('open-devices-workspace')).toBeVisible()
   })
 
-  test('compact Zoom keeps both device warnings readable and the alarm reachable [DON-405]', async ({ page }) => {
+  for (const wideFont of [false, true]) test(`compact Zoom keeps both device warnings readable and the alarm reachable${wideFont ? ' with a wide font' : ''} [DON-405]`, async ({ page }) => {
     await page.setViewportSize({ width: 1180, height: 640 })
+    // Wider Linux fonts wrap the name and add a line above the two warnings.
+    if (wideFont) await page.addStyleTag({ content: `
+      .sar-device-list-scroll [data-testid="device-select-name-alpha"] { font-family: Verdana, "DejaVu Sans", sans-serif; font-size: 16px; }
+    ` })
     await page.evaluate(async () => {
       const { useStationaryAttentionStore } = await import('/src/features/tracking/stationary-attention-store.ts')
       const { applyCurrentPositionRejections } = await import('/src/features/tracking/ingest-health-store.ts')
@@ -751,6 +755,19 @@ test.describe('All devices docked after Zoom [DON-368]', () => {
     await page.getByTestId('ws-alarm-details').click({ trial: true })
     await expect(page.getByTestId('device-attention-alpha')).toContainText('latest fix uncorroborated')
     await expect(page.getByTestId('device-ingest-warning-alpha')).toHaveText('Position row rejected')
+    await expect(page.getByTestId('device-row-alpha')).toBeInViewport({ ratio: 1 })
+    if (wideFont) {
+      const nameLines = await page.getByTestId('device-select-name-alpha').locator('p').first().evaluate((name) =>
+        name.getBoundingClientRect().height / parseFloat(getComputedStyle(name).lineHeight))
+      expect(nameLines).toBeGreaterThanOrEqual(2)
+    }
+    const gap = await page.getByTestId('device-status-alpha').evaluate((status) => {
+      const label = document.createRange()
+      label.selectNodeContents(status)
+      const checkbox = document.querySelector('[data-testid="device-visibility-alpha"]')!
+      return checkbox.getBoundingClientRect().left - label.getBoundingClientRect().right
+    })
+    expect(gap).toBeGreaterThanOrEqual(4)
     for (const id of ['device-attention-alpha', 'device-ingest-warning-alpha', 'device-select-name-alpha', 'device-zoom-alpha']) {
       const item = page.getByTestId(id)
       await expect(item).toBeInViewport({ ratio: 1 })
