@@ -183,7 +183,11 @@ function decideTrackingHeadline(input: {
   const checkOffCount = input.stationaryCheckOff?.count ?? 0
   const checkOffLine = input.stationaryCheckOff === undefined ? null : describeStationaryCheckOff(input.stationaryCheckOff)
   if (checkOffLine !== null) issues.push(checkOffLine)
-  if (staleCount > 0) issues.push(`${staleCount} ${staleCount === 1 ? 'position' : 'positions'} out of date`)
+  // Keep the full safety count. A timestamp ahead of the laptop cannot establish an old fix.
+  const aheadCount = positions.filter(position => position.device_cache_stale && position.fix_time_ahead_of_clock).length
+  const oldCount = staleCount - aheadCount
+  if (oldCount > 0) issues.push(`${oldCount} ${oldCount === 1 ? 'position' : 'positions'} out of date`)
+  if (aheadCount > 0) issues.push(`${aheadCount} position ${aheadCount === 1 ? 'time' : 'times'} ahead of laptop clock`)
   if (unverifiedCount > 0) issues.push(`${unverifiedCount} position ${unverifiedCount === 1 ? 'time' : 'times'} not verified`)
   if (input.ingestRejected > 0) issues.push(`${input.ingestRejected} position ${input.ingestRejected === 1 ? 'report' : 'reports'} rejected`)
   if (input.conflictCount > 0) issues.push(`${input.conflictCount} conflicting position ${input.conflictCount === 1 ? 'report' : 'reports'}`)

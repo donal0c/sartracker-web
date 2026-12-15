@@ -308,6 +308,7 @@ function renderDrawingOverlay(layerGroup: L.LayerGroup, input: LeafletFallbackOv
   }
 }
 
+/** Drawings are read-only here. Let clicks through to a current dot under any stroke or label. */
 function renderDrawingFeature(layerGroup: L.LayerGroup, feature: Feature<Geometry>): void {
   const properties = feature.properties ?? {}
   const strokeColor = readStringProperty(properties, 'strokeColor') ?? '#38BDF8'
@@ -320,11 +321,13 @@ function renderDrawingFeature(layerGroup: L.LayerGroup, feature: Feature<Geometr
     const strokeWeight = selected ? weight + 2 : weight
     // Dark casing under the coloured stroke for legibility on busy terrain.
     L.polyline(latLngs, {
+      interactive: false,
       color: '#020617',
       opacity: 0.85,
       weight: strokeWeight + 3,
     }).addTo(layerGroup)
     L.polyline(latLngs, {
+      interactive: false,
       color: strokeColor,
       opacity: 0.95,
       weight: strokeWeight,
@@ -358,6 +361,8 @@ function renderDrawingFeature(layerGroup: L.LayerGroup, feature: Feature<Geometr
     const featureKind = readStringProperty(properties, 'featureKind')
     if (featureKind === 'label' && label !== null) {
       L.marker(toLatLng(feature.geometry.coordinates), {
+        interactive: false,
+        keyboard: false,
         icon: L.divIcon({
           className: 'sar-leaflet-drawing-label',
           html: `<span>${escapeHtml(label)}</span>`,
@@ -369,6 +374,7 @@ function renderDrawingFeature(layerGroup: L.LayerGroup, feature: Feature<Geometr
     }
 
     L.circleMarker(toLatLng(feature.geometry.coordinates), {
+      interactive: false,
       radius: 4.5,
       color: '#0C0A09',
       fillColor: strokeColor,

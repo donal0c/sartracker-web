@@ -24,6 +24,31 @@ async function report(page: Page, state: 'known' | 'missing' | 'removed') {
   }, state)
 }
 
+for (const type of ['line', 'text_label'] as const) {
+  test(`the current dot remains clickable under a read-only Leaflet ${type} [DON-386]`, async ({ page }) => {
+    await page.goto('/?missionHarness=1&mapRenderer=leaflet')
+    await expect(page.getByTestId('leaflet-map-container')).toBeVisible()
+    await startMission(page, 'Drawing overlap')
+    await report(page, 'known')
+    await page.evaluate(async (drawingType) => {
+      const map = (window as Window & { __SARTRACKER_LEAFLET_MAP__: import('leaflet').Map }).__SARTRACKER_LEAFLET_MAP__
+      map.setView([51.99917, -9.74406], 16, { animate: false })
+      const geometry = drawingType === 'line'
+        ? { type: 'LineString', coordinates: [[-9.745, 51.99917], [-9.743, 51.99917]] }
+        : { type: 'Point', coordinates: [-9.74406, 51.99917] }
+      await window.__SARTRACKER_BROWSER_HARNESS__!.seedReadOnlyMapSurface({
+        drawings: [{ type: drawingType, name: 'Overlap', mission_id: 'current', display_order: 0,
+          width: 5, geometry_json: JSON.stringify(geometry) }],
+      })
+    }, type)
+    await expect(page.locator('.sar-leaflet-drawing-label')).toHaveText('Overlap')
+    const map = (await page.getByTestId('leaflet-map-container').boundingBox())!
+    await page.mouse.click(map.x + map.width / 2, map.y + map.height / 2)
+    await expect(page.getByTestId('person-card')).toContainText('V 80269 84392')
+    await expect(page.getByTestId('marker-dialog')).toHaveCount(0)
+  })
+}
+
 for (const renderer of ['maplibre', 'leaflet']) {
   test(`current ${renderer} dot and People use the same stored fix, age and contact [DON-386]`, async ({ page }, testInfo) => {
     await page.setViewportSize({ width: 1024, height: 768 })
@@ -91,6 +116,31 @@ for (const renderer of ['maplibre', 'leaflet']) {
     await expect(card).toHaveCount(0)
   })
 }
+
+test('a clock ahead of the laptop gets an amber explanation without an invented age [DON-386]', async ({ page }, testInfo) => {
+  await page.goto('/?missionHarness=1')
+  await startMission(page, 'Clock check')
+  await page.evaluate(async () => {
+    const now = new Date().toISOString()
+    await window.__SARTRACKER_BROWSER_HARNESS__!.injectTrackingSnapshot({
+      devices: [{ device_id: 'alpha', name: 'Alpha', status: 'online', last_seen: now, unique_id: null, category: null }],
+      positions: [{ id: 'report', device_id: 'alpha', lat: 51.99917, lon: -9.74406, altitude: null,
+        speed: null, battery: null, accuracy: null, timestamp: new Date(Date.now() + 900_000).toISOString(),
+        source: null, data_origin: 'live', cache_age_seconds: null, device_cache_stale: true, fix_time_ahead_of_clock: true }],
+      breadcrumbs: [],
+    })
+  })
+  await openWorkspacePanel(page, 'people')
+  await page.getByRole('button', { name: 'Show position for Alpha' }).click()
+  const warning = page.getByTestId('person-card').locator('.ws-person-warning')
+  await expect(warning).toHaveText('Position age unknown (ahead of laptop clock)')
+  await expect(page.getByTestId('ws-person-status-alpha')).toHaveText('Position age unknown (ahead of laptop clock)')
+  const headline = page.getByTestId('ws-tracking-headline')
+  await expect(headline).toHaveClass(/ws-health-warning/)
+  await expect(headline).toContainText('1 position time ahead of laptop clock')
+  await expect(headline).not.toContainText('out of date')
+  await page.screenshot({ path: testInfo.outputPath('clock.png') })
+})
 
 test('the card keeps a paused mission warning clear in the dark theme [DON-386]', async ({ page }, testInfo) => {
   await page.addInitScript(() => localStorage.setItem('sartracker:high-contrast', 'false'))

@@ -20,6 +20,22 @@ it('does not present a missing, invalid, fallback or future clock as a fresh GPS
   }
 })
 
+it('distinguishes clock uncertainty from an old fix in the People list and card', () => {
+  for (const timing of [{ fixTime: '2026-12-15T12:15:00Z' }, { serverTime: '2026-12-15T11:59:00Z' }, { serverTime: '2026-12-15T12:15:00Z' }]) {
+    const position = normalizeTraccarPosition({ id: 2, deviceId: 1, latitude: 52, longitude: -9.7, valid: true, ...timing }, 'live')
+    const [person] = buildPeopleRows(buildDeviceWorkspaceRows({
+      devices: [normalizeTraccarDevice({ id: 1, name: 'Alpha', status: 'online' })],
+      positions: [{ ...position, device_cache_stale: Date.parse(position.timestamp) > now }], breadcrumbs: [],
+    }, [], undefined, {}, 'online'), now)
+    expect(person?.cardWarning).toBe(true)
+    for (const text of [person?.cardStatus, person?.statusText]) {
+      expect(text).toMatch(/age unknown/i)
+      expect(text).toMatch(Date.parse(position.timestamp) > now ? /ahead of laptop clock/i : /time not verified/i)
+      expect(text).not.toMatch(/out of date|just now|minutes? ago/i)
+    }
+  }
+})
+
 it('restoring the tracking cache preserves only reported contact and never substitutes GPS, server or cache time', () => {
   const cachedAt = new Date(now).toISOString()
   for (const lastUpdate of [null, '2026-12-15T11:58:37.000Z']) {

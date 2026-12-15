@@ -46,6 +46,15 @@ describe('tracking headline', () => {
     mode: 'online', consecutiveFailures: 0, recovered: false, lastSuccessAt: null, warning: null, ...overrides,
   })
 
+  it('keeps the warning count while distinguishing old positions from clocks ahead [DON-386]', () => {
+    const old = { device_cache_stale: true } as NormalizedTrackingPosition
+    const ahead = { ...old, fix_time_ahead_of_clock: true }
+    const headline = describeTrackingHeadline({ ...base, phase: 'active', status: status({}), positions: [old, ahead, ahead] })
+    expect(headline.tone).toBe('warning')
+    expect(headline.problems).toContain('3 stale')
+    expect(headline.issues).toEqual(['1 position out of date', '2 position times ahead of laptop clock'])
+  })
+
   it('waits for mission positions only in place of green, leaving urgent warnings first [DON-345]', () => {
     const waiting = { ...base, phase: 'active' as const, status: status({}), awaitingPositions: true }
     expect(describeTrackingHeadline(waiting)).toMatchObject({
@@ -382,6 +391,8 @@ describe('people list', () => {
   it('keeps every problem in the line rather than only the first', () => {
     const [person] = buildPeopleRows([row({ stationaryAttention: true, attentionElapsedDisplay: '25 min without meaningful movement', stale: true, fixTimeUnverified: true })], NOW)
     expect(person?.statusText).toMatch(/Not moving 25 min · Out of date.*position time not verified/)
+    expect(person?.cardStatus).toMatch(/Out of date report · Position age unknown.*position time not verified/)
+    expect(person?.tone).toBe('attention')
   })
 
   it('never reads as current while positions are not updating', () => {
