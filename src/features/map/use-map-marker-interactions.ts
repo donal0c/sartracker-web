@@ -96,8 +96,12 @@ export function useMapMarkerInteractions(
       panClickGuard.recordPointerUp()
     }
 
-    const cancelPress = () => {
+    const clearSecondaryPress = () => {
       secondaryPress = false
+    }
+
+    const cancelPress = () => {
+      clearSecondaryPress()
       panClickGuard.cancel()
     }
 
@@ -131,6 +135,7 @@ export function useMapMarkerInteractions(
       }
 
       const target = resolveClickedMapTarget({
+        intent: action === 'create' ? 'place-marker' : 'select',
         includePeople: action === 'select',
         visibility: useLayerVisibilityStore.getState(),
         map,
@@ -159,18 +164,24 @@ export function useMapMarkerInteractions(
     }
 
     const handleMarkerClick = (event: MouseEvent) => {
+      clearSecondaryPress()
       if (event.button === 0) handleMarkerAction(event, 'select')
     }
 
     // MapLibre waits for mouseup on macOS and drops rotation gestures.
     // A real press is required so keyboard menus don't invent coordinates.
     const handleContextMenu = (event: maplibregl.MapMouseEvent) => {
-      if (!secondaryPress || event.originalEvent.target !== map.getCanvas()) return
-      secondaryPress = false
-      handleMarkerAction(event.originalEvent, 'create')
+      if (!secondaryPress) return
+      clearSecondaryPress()
+      const original = event.originalEvent
+      if (original.target !== map.getCanvas()) return
+      if (original.button !== 2 && !(original.button === 0 && original.ctrlKey)) return
+      handleMarkerAction(original, 'create')
     }
 
     map.on('contextmenu', handleContextMenu)
+    window.addEventListener('keydown', clearSecondaryPress, true)
+    window.addEventListener('blur', clearSecondaryPress)
     window.addEventListener('pointercancel', cancelPress, true)
     window.addEventListener('pointerdown', handlePointerDown, true)
     window.addEventListener('pointermove', handlePointerMove, true)
@@ -179,6 +190,8 @@ export function useMapMarkerInteractions(
 
     return () => {
       map.off('contextmenu', handleContextMenu)
+      window.removeEventListener('keydown', clearSecondaryPress, true)
+      window.removeEventListener('blur', clearSecondaryPress)
       window.removeEventListener('pointercancel', cancelPress, true)
       hiddenEvidenceNotice?.remove()
       window.removeEventListener('pointerdown', handlePointerDown, true)

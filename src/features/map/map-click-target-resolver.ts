@@ -19,7 +19,10 @@ import { getInteractiveMarkerLayerIds, resolveClickedMarkerId } from './map-mark
 /**
  * The single, documented priority order for live-map click targets.
  *
- * Priority (highest first):
+ * Placement checks visible and hidden markers only. A saved drawing or
+ * person at the same point must not prevent recording a clue there.
+ *
+ * Selection priority (highest first):
  *   1. marker  — operator-placed safety-critical points (IPP, LKP, clue,
  *                hazard, casualty). Markers MUST never be silently swallowed
  *                by an enclosing polygon or an overlapping line.
@@ -30,8 +33,7 @@ import { getInteractiveMarkerLayerIds, resolveClickedMarkerId } from './map-mark
  *   5. empty   — no marker or drawing wins. A nearby GPX track is reported
  *                as a soft signal (`gpxNearbyImportId`) for callers that want
  *                to surface track context, but does not change the click
- *                outcome here. Empty clicks remain available for marker
- *                creation when the caller is in idle mode.
+ *                outcome here.
  *
  * The resolver is pure: it reads the map for projection and rendered features
  * and returns a verdict. All cross-feature priority lives here so individual
@@ -47,6 +49,7 @@ export type MapClickTarget = {
 }
 
 type ResolveClickedMapTargetArgs = {
+  readonly intent?: 'select' | 'place-marker'
   readonly includePeople?: boolean
   readonly visibility: LayerVisibilityState
   readonly map: maplibregl.Map
@@ -81,7 +84,8 @@ export function resolveClickedMapTarget(args: ResolveClickedMapTargetArgs): MapC
   }
 
   // Only identify the person here. Never read coordinates from a click or rendered geometry.
-  if (args.includePeople && getEffectiveTrackingVisible(visibility.groupVisibility) && args.map.getLayer(TRACKING_DEVICE_LAYER_ID)) {
+  const selecting = args.intent !== 'place-marker'
+  if (selecting && args.includePeople && getEffectiveTrackingVisible(visibility.groupVisibility) && args.map.getLayer(TRACKING_DEVICE_LAYER_ID)) {
     const dots = args.map.queryRenderedFeatures([args.point.x, args.point.y], { layers: [TRACKING_DEVICE_LAYER_ID] })
     for (const dot of dots) {
       const id: unknown = dot.properties?.deviceId
@@ -91,7 +95,7 @@ export function resolveClickedMapTarget(args: ResolveClickedMapTargetArgs): MapC
     }
   }
 
-  const drawingId = pickDrawingId(args)
+  const drawingId = selecting ? pickDrawingId(args) : null
   if (drawingId !== null) {
     return { kind: 'drawing', id: drawingId, gpxNearbyImportId }
   }

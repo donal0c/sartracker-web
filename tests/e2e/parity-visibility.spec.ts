@@ -631,11 +631,6 @@ test.describe('Batch 1: Critical visibility parity (LPV-240 to LPV-247)', () => 
     // Hazard marker must NOT be hidden
     expect(after.hiddenMarkerIds).not.toContain('marker-hazard-1')
 
-    // Remove the seeded route/ring at the same pixel so this exercises duplicate
-    // creation protection, rather than correctly selecting an overlapping drawing.
-    await page.getByTestId('layer-visibility-feature-drawing-drawing-line-1').click()
-    await page.getByTestId('layer-visibility-feature-drawing-drawing-ring-1').click()
-
     // AUD-07: the real rendered hit vanishes, and the fallback must not reopen it.
     await page.evaluate(async () => {
       const { useMarkerStore } = await import('/src/features/markers/marker-store.ts')
@@ -662,7 +657,7 @@ test.describe('Batch 1: Critical visibility parity (LPV-240 to LPV-247)', () => 
       return useMarkerStore.getState().dialog?.mode ?? null
     })).toBeNull()
     const notice = page.getByText('A hidden marker is near this location.', { exact: false })
-    // Alpha shares the clue's coordinates. Inspecting Alpha is safe, placing a duplicate is not.
+    // Alpha and the saved drawings overlap the hidden clue. It must still block placement.
     await expect(page.getByTestId('person-card')).toContainText('Alpha Team')
     await expect(notice).toBeHidden()
     await page.keyboard.press('Escape')
@@ -671,7 +666,9 @@ test.describe('Batch 1: Critical visibility parity (LPV-240 to LPV-247)', () => 
     await expect(page.getByTestId('marker-dialog')).toBeHidden()
     await page.locator('.sar-map-popup .maplibregl-popup-close-button').click()
     await expect(notice).toBeHidden()
-    // Without the dot, a primary click still warns about the hidden clue.
+    // Remove the drawings and dot so a plain click can reach the hidden clue.
+    await page.getByTestId('layer-visibility-feature-drawing-drawing-line-1').click()
+    await page.getByTestId('layer-visibility-feature-drawing-drawing-ring-1').click()
     await openWorkspacePanel(page, 'people')
     await page.getByTestId('ws-position-alpha').click()
     await expect(page.getByTestId('ws-position-alpha')).not.toBeChecked()

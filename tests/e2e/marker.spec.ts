@@ -35,6 +35,43 @@ test.describe('M6 marker workflows', () => {
     await expect(dialog).toBeHidden()
   })
 
+  test('a keyboard menu after Ctrl+primary cannot place a marker [DON-387]', async ({ page }) => {
+    // Simulate Linux event ordering even on a Mac where Ctrl+click itself opens a menu.
+    const canvas = page.locator('.maplibregl-canvas').first()
+    const delivered = await canvas.evaluate(element => {
+      let received = false
+      window.__SARTRACKER_MAP__!.once('contextmenu', () => { received = true })
+      const press = { bubbles: true, clientX: 500, clientY: 310, button: 0, ctrlKey: true }
+      element.dispatchEvent(new PointerEvent('pointerdown', press))
+      element.dispatchEvent(new MouseEvent('mousedown', press))
+      element.dispatchEvent(new PointerEvent('pointerup', press))
+      element.dispatchEvent(new MouseEvent('mouseup', press))
+      element.dispatchEvent(new MouseEvent('click', press))
+      element.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'F10', shiftKey: true }))
+      element.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 540, clientY: 330, button: 2 }))
+      return received
+    })
+    expect(delivered).toBe(true)
+    await expect(page.getByTestId('marker-dialog')).toBeHidden()
+  })
+
+  test('an early Ctrl+click menu opens a marker only after release [DON-387]', async ({ page }) => {
+    const canvas = page.locator('.maplibregl-canvas').first()
+    await canvas.evaluate(element => {
+      const press = { bubbles: true, clientX: 500, clientY: 310, button: 0, ctrlKey: true }
+      element.dispatchEvent(new PointerEvent('pointerdown', press))
+      element.dispatchEvent(new MouseEvent('mousedown', press))
+      element.dispatchEvent(new MouseEvent('contextmenu', press))
+    })
+    await expect(page.getByTestId('marker-dialog')).toBeHidden()
+    await canvas.evaluate(element => {
+      const release = { bubbles: true, clientX: 500, clientY: 310, button: 0, ctrlKey: true }
+      element.dispatchEvent(new PointerEvent('pointerup', release))
+      element.dispatchEvent(new MouseEvent('mouseup', release))
+    })
+    await expect(page.getByTestId('marker-dialog')).toBeVisible()
+  })
+
   test('creates a clue marker from a map right-click and persists it', async ({ page }) => {
     // Use whole viewport pixels. The top bar can give the canvas a fractional offset.
     const position = { x: 532, y: 365 }
