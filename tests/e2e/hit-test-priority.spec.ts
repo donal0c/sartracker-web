@@ -20,7 +20,7 @@ test.describe('B6 hit-test priority', () => {
     const markerScreenX = 500
     const markerScreenY = 280
 
-    await clickMap(page, { x: markerScreenX, y: markerScreenY })
+    await rightClickMap(page, { x: markerScreenX, y: markerScreenY })
 
     const markerDialog = page.getByTestId('marker-dialog')
     await expect(markerDialog).toBeVisible()
@@ -37,6 +37,7 @@ test.describe('B6 hit-test priority', () => {
     await clickMap(page, { x: markerScreenX + 120, y: markerScreenY + 80 })
     await clickMap(page, { x: markerScreenX - 120, y: markerScreenY + 80 })
     await rightClickMap(page, { x: markerScreenX - 120, y: markerScreenY + 80 })
+    await expect(markerDialog).toBeHidden()
 
     const drawingDialog = page.getByTestId('drawing-dialog')
     await expect(drawingDialog).toBeVisible()
@@ -47,6 +48,8 @@ test.describe('B6 hit-test priority', () => {
 
     // Saving returns the editor to the internal select/fallback mode (DON-72
     // removed the visible Select button), so a plain map click edits.
+    await rightClickMap(page, { x: markerScreenX, y: markerScreenY })
+    await expect(markerDialog).toBeHidden()
     await clickMap(page, { x: markerScreenX, y: markerScreenY })
 
     const reopenedMarkerDialog = page.getByTestId('marker-dialog')
@@ -58,7 +61,7 @@ test.describe('B6 hit-test priority', () => {
     await expect(page.getByTestId('marker-dialog')).toBeHidden()
   })
 
-  test('clicking only the polygon (no marker stacked) still selects the polygon', async ({ page }) => {
+  test('right-click places a clue inside a saved Search Area, plain click edits the area [DON-387]', async ({ page }) => {
     await page.getByTestId('drawing-toolbar-expand').click()
 
     await armMapTool(page, 'search_area')
@@ -76,7 +79,16 @@ test.describe('B6 hit-test priority', () => {
     await expect(drawingDialog).toBeHidden()
 
     // Saving returns the editor to the internal select/fallback mode (DON-72).
-    await clickMap(page, { x: 500, y: 280 })
+    await rightClickMap(page, { x: 500, y: 280 })
+    await expect(page.getByTestId('marker-dialog')).toBeVisible()
+    await expect(drawingDialog).toBeHidden()
+    await page.getByTestId('marker-dialog').getByText('Clue', { exact: true }).click()
+    await page.getByTestId('marker-name-input').fill('Clue in Bravo')
+    await page.getByTestId('marker-clue-type-input').selectOption('Footprint')
+    await page.getByTestId('marker-confidence-input').selectOption('Probable')
+    await page.getByTestId('marker-save-btn').click()
+    await expect(page.getByTestId('marker-dialog')).toBeHidden()
+    await clickMap(page, { x: 420, y: 330 })
 
     const reopenedDrawingDialog = page.getByTestId('drawing-dialog')
     await expect(reopenedDrawingDialog).toBeVisible({ timeout: 5000 })

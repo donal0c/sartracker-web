@@ -43,7 +43,7 @@ test.describe('team-smoke navigation helpers [DON-353]', () => {
     await expect(page.getByTestId('ws-mission-host')).toBeHidden()
     expect(await missionPhase(page)).toBe('ACTIVE')
 
-    // A marker is placed with ordinary clicks on the map and the type's label.
+    // A marker is placed with a right-click on the map and an ordinary click on the type's label.
     await placeMarker(page, { name: 'Harness clue', x: 600, y: 420, type: 'clue' })
     await expect(page.getByTestId('marker-dialog')).toBeHidden()
 

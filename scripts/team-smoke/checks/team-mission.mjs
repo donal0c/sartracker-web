@@ -199,7 +199,7 @@ async function drawSearchArea(page, name) {
 /** Places a casualty marker, first confirming save is blocked until required fields are set. */
 export async function placeCasualty(page, { name, x, y }) {
   const t = (id) => page.getByTestId(id)
-  await clickMap(page, { x, y })
+  await clickMap(page, { x, y }, { button: 'right' })
   await t('marker-dialog').waitFor({ timeout: 10_000 })
   await t('marker-dialog').getByText('Casualty', { exact: true }).click()
   await t('marker-name-input').fill(name)
@@ -249,10 +249,10 @@ export default [
     manualSteps: [
       'Inspect the scenario screenshots: tracks for both groups on the map, stationary and stale indicators, casualty marker and search area visible.',
       'Wave-1 hand steps [DON-372 to DON-377], after the automated run, on the same installed artifact with a disposable profile and the approved Live Traccar device. Start a mission with that device in its own row, a 48 h Start Offset and People → All devices → Breadcrumb Display set to Solid line, then do steps 1 to 3 in order.',
-      '1. Positions [DON-372, DON-377], while the person is still taking part: before the pointer enters the map, the bottom bar says Map centre; with the pointer on the map it says Cursor position; neither names a person. In People, click the person to go to them: the bar still names nobody. Their People → All devices card shows Position with the Irish Grid reference first.',
+      '1. Positions [DON-372, DON-377, DON-386], while the person is still taking part: before the pointer enters the map, the bottom bar says Map centre; with the pointer on the map it says Cursor position; neither names a person. Click their name in People. Check the grid, age and separate last contact against the test data. Go to them, then click their current dot and compare the same details. The bar still names nobody. Close the card. Their People → All devices card shows Position with the Irish Grid reference first.',
       '2. Finish and Try again [DON-376]: disconnect the laptop network so earlier history is still pending, then press Mission → Finish → Confirm Finish. It must be refused with "still fetching earlier tracks" and a Try again button. Reconnect the network and press Try again. PASS: the dialog says Fetching earlier tracks again and the mission stays active. NOT TESTED: history finished loading before the refusal or the retry could be seen. FAIL: with the network back and history still pending, Try again does not start fetching. Close the dialog with Cancel.',
       '3. Remove [DON-373, DON-374]: confirm the person has a visible marker and a saved trail. In Mission → Change who\'s taking part, press Remove on their row, then Keep: nobody is removed. Disconnect the network, press Remove and confirm: they leave the map and People at once. Reconnect and check their saved track is still in Review.',
-      'Measure, remove one [DON-407], on any running mission, in this order. (a) Click the map to save a marker, and draw a search area with Map Tools → Search Area. (b) Map Tools → Measure: make two measurements; each list row and its map label carry the same number (#1, #2), and Layers → Measurements lists the same #1 and #2. (c) Press Measure and click one point only, so a measurement is in progress. (d) Press Remove on #1: it asks "Remove measurement #1 (…)?"; press Escape: the question closes and the measurement in progress keeps its first point. (e) Double-click Remove on #1: at most #1 goes (if the question is still showing, press its red Remove); #2 keeps its row, line and label. (f) Press Escape to stop measuring, then Clear Measurements and Clear All: no measurements are left. PASS: all of that, and the marker and search area are still on the map throughout. FAIL: #2, the marker, the search area or the measurement in progress disappears at any step.',
+      'Measure, remove one [DON-407], on any running mission, in this order. (a) Right-click empty ground to save a marker, and draw a search area with Map Tools → Search Area. (b) Map Tools → Measure: make two measurements; each list row and its map label carry the same number (#1, #2), and Layers → Measurements lists the same #1 and #2. (c) Press Measure and click one point only, so a measurement is in progress. (d) Press Remove on #1: it asks "Remove measurement #1 (…)?"; press Escape: the question closes and the measurement in progress keeps its first point. (e) Double-click Remove on #1: at most #1 goes (if the question is still showing, press its red Remove); #2 keeps its row, line and label. (f) Press Escape to stop measuring, then Clear Measurements and Clear All: no measurements are left. PASS: all of that, and the marker and search area are still on the map throughout. FAIL: #2, the marker, the search area or the measurement in progress disappears at any step.',
     ],
     async run(ctx) {
       const findings = []
@@ -287,7 +287,17 @@ export default [
       // on the full map, as the day-two readings are.
       await clearMapForReading(app.page)
       const toolsBeforeWarnings = await readMapToolsPlace(app.page)
-      await placeMarker(app.page, { name: 'Training IPP', x: 500, y: 300 })
+      // DON-387: exercise both gestures on the same clear point before any tracking or drawings.
+      const trainingPoint = { x: 500, y: 300 }
+      await clickMap(app.page, trainingPoint)
+      const markerDialog = app.page.getByTestId('marker-dialog')
+      await delay(700)
+      if (await markerDialog.isVisible()) {
+        findings.push('An ordinary map click opened New Marker (DON-387)')
+        await app.page.getByTestId('marker-close-btn').click()
+        await markerDialog.waitFor({ state: 'hidden' })
+      }
+      await placeMarker(app.page, { name: 'Training IPP', ...trainingPoint })
       await finishMission(app.page)
       await delay(2000)
 

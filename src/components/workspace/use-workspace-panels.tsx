@@ -17,6 +17,7 @@ import { MissionControlPanel } from '../mission-control-panel'
 import { usePeopleRows } from '../../features/workspace/use-people-rows'
 import { ExceptionsOnMap } from './exceptions-on-map'
 import { PeoplePanel } from './people-panel'
+import { PersonCard } from './person-card'
 import { SectionBodyOpenContext } from '../section-body-open'
 import { useOpenTrackingAdvice } from './use-open-tracking-advice'
 import { TrackingDetails, TrackingAlarm, PanelHead, WorkspaceTopBar } from './workspace-chrome'
@@ -230,9 +231,10 @@ export function useWorkspacePanels(input: {
     </aside>
   )
 
-  const overMap = running && visible !== 'people'
-    ? <ExceptionsOnMap onShowAll={() => showBase('people')} people={people} />
-    : null
+  const overMap = <>
+    {running && visible !== 'people' ? <ExceptionsOnMap onShowAll={() => showBase('people')} people={people} /> : null}
+    <PersonCard people={running ? people : []} />
+  </>
 
   // Drawn across the top of the map, never above the side panel, so nothing moves under the pointer.
   const alarm = <TrackingAlarm headline={headline} onOpenTracking={openTrackingAdvice} />

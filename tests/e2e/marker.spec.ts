@@ -13,8 +13,75 @@ test.describe('M6 marker workflows', () => {
     await expect(page.getByTestId('mission-control')).toHaveAttribute('data-mission-phase', 'active')
   })
 
-  test('creates a clue marker from a map click and persists it', async ({ page }) => {
-    await clickMapCentre(page)
+  test('only an idle right-click starts a draft, never an ordinary click or a drag [DON-387]', async ({ page }) => {
+    const canvas = page.locator('.maplibregl-canvas').first()
+    const position = { x: 510, y: 270 }
+    const dialog = page.getByTestId('marker-dialog')
+    await canvas.click({ position })
+    await expect(dialog).toBeHidden()
+
+    for (const button of ['left', 'right'] as const) {
+      await canvas.hover({ position })
+      await page.mouse.down({ button })
+      await canvas.hover({ position: { x: position.x + 55, y: position.y + 20 } })
+      await page.mouse.up({ button })
+      await expect(dialog).toBeHidden()
+    }
+
+    await canvas.click({ position, button: 'right' })
+    await expect(dialog).toBeVisible()
+    await page.screenshot({ path: test.info().outputPath('right-click-marker.png') })
+    await page.keyboard.press('Escape')
+    await expect(dialog).toBeHidden()
+  })
+
+  test('a keyboard menu after Ctrl+primary cannot place a marker [DON-387]', async ({ page }) => {
+    // Simulate Linux event ordering even on a Mac where Ctrl+click itself opens a menu.
+    const canvas = page.locator('.maplibregl-canvas').first()
+    const delivered = await canvas.evaluate(element => {
+      let received = false
+      window.__SARTRACKER_MAP__!.once('contextmenu', () => { received = true })
+      const press = { bubbles: true, clientX: 500, clientY: 310, button: 0, ctrlKey: true }
+      element.dispatchEvent(new PointerEvent('pointerdown', press))
+      element.dispatchEvent(new MouseEvent('mousedown', press))
+      element.dispatchEvent(new PointerEvent('pointerup', press))
+      element.dispatchEvent(new MouseEvent('mouseup', press))
+      element.dispatchEvent(new MouseEvent('click', press))
+      element.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'F10', shiftKey: true }))
+      element.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 540, clientY: 330, button: 2 }))
+      return received
+    })
+    expect(delivered).toBe(true)
+    await expect(page.getByTestId('marker-dialog')).toBeHidden()
+  })
+
+  test('an early Ctrl+click menu opens a marker only after release [DON-387]', async ({ page }) => {
+    const canvas = page.locator('.maplibregl-canvas').first()
+    await canvas.evaluate(element => {
+      const press = { bubbles: true, clientX: 500, clientY: 310, button: 0, ctrlKey: true }
+      element.dispatchEvent(new PointerEvent('pointerdown', press))
+      element.dispatchEvent(new MouseEvent('mousedown', press))
+      element.dispatchEvent(new MouseEvent('contextmenu', press))
+    })
+    await expect(page.getByTestId('marker-dialog')).toBeHidden()
+    await canvas.evaluate(element => {
+      const release = { bubbles: true, clientX: 500, clientY: 310, button: 0, ctrlKey: true }
+      element.dispatchEvent(new PointerEvent('pointerup', release))
+      element.dispatchEvent(new MouseEvent('mouseup', release))
+    })
+    await expect(page.getByTestId('marker-dialog')).toBeVisible()
+  })
+
+  test('creates a clue marker from a map right-click and persists it', async ({ page }) => {
+    // Use whole viewport pixels. The top bar can give the canvas a fractional offset.
+    const position = { x: 532, y: 365 }
+    const expected = await page.evaluate(({ x, y }) => {
+      const map = window.__SARTRACKER_MAP__
+      if (!map) throw new Error('Map is unavailable.')
+      const bounds = map.getCanvas().getBoundingClientRect()
+      return map.unproject([x - bounds.left, y - bounds.top]).toArray()
+    }, position)
+    await page.mouse.click(position.x, position.y, { button: 'right' })
 
     const dialog = page.getByTestId('marker-dialog')
     await expect(dialog).toBeVisible()
@@ -38,6 +105,8 @@ test.describe('M6 marker workflows', () => {
     })
 
     expect(persistedState?.markers).toHaveLength(1)
+    expect(persistedState.markers[0].lon).toBeCloseTo(expected[0], 6)
+    expect(persistedState.markers[0].lat).toBeCloseTo(expected[1], 6)
     expect(persistedState?.markers[0]).toMatchObject({
       type: 'clue',
       name: 'Boot print',
@@ -114,7 +183,7 @@ test.describe('M6 marker workflows', () => {
   })
 
   test('edits and deletes an existing marker through the modal flow', async ({ page }) => {
-    await clickMapCentre(page)
+    await clickMapCentre(page, 'right')
     const dialog = page.getByTestId('marker-dialog')
     await page.getByTestId('marker-name-input').fill('Initial hazard')
     await dialog.getByText('Hazard', { exact: true }).click()
@@ -152,7 +221,7 @@ test.describe('M6 marker workflows', () => {
   })
 
   test('uses dialog semantics, traps focus, and cancels with Escape', async ({ page }) => {
-    await clickMapCentre(page)
+    await clickMapCentre(page, 'right')
 
     const dialog = page.getByRole('dialog', { name: 'Marker Details' })
     await expect(dialog).toBeVisible()
@@ -174,7 +243,7 @@ test.describe('M6 marker workflows', () => {
   })
 
   test('blocks casualty marker save until Name, Casualty Status, and Evacuation Priority are filled', async ({ page }) => {
-    await clickMapCentre(page)
+    await clickMapCentre(page, 'right')
 
     const dialog = page.getByTestId('marker-dialog')
     await expect(dialog).toBeVisible()
@@ -240,7 +309,7 @@ test.describe('M6 marker workflows', () => {
     const point = await canvas.evaluate(el => ({ x: Math.floor(el.clientWidth / 2), y: Math.floor(el.clientHeight / 2) }))
     const size = page.getByTestId('marker-label-size-input')
     const save = page.getByTestId('marker-save-btn')
-    await canvas.click({ position: point })
+    await canvas.click({ position: point, button: 'right' })
     await page.getByTestId('marker-dialog').getByText('Casualty', { exact: true }).click()
     await page.getByTestId('marker-name-input').fill('Subject A')
     await page.getByTestId('marker-condition-input').selectOption('Lost')
@@ -263,6 +332,8 @@ test.describe('M6 marker workflows', () => {
     await page.getByTestId('marker-close-btn').click()
     // Inside the rectangular sprite but outside the white disc.
     await canvas.click({ position: { x: point.x + 35, y: point.y - 35 } })
+    await expect(page.getByTestId('marker-dialog')).toBeHidden()
+    await canvas.click({ button: 'right', position: { x: point.x + 35, y: point.y - 35 } })
     await expect(page.getByTestId('marker-name-input')).toHaveValue('')
     await page.getByTestId('marker-close-btn').click()
     await page.goto('/?missionHarness=1&mapRenderer=leaflet')
@@ -273,7 +344,7 @@ test.describe('M6 marker workflows', () => {
   })
 
   test('saves a pending treatment update and protects unsaved edits on close [DON-348]', async ({ page }) => {
-    await clickMapCentre(page)
+    await clickMapCentre(page, 'right')
     await page.getByTestId('marker-dialog').getByText('Casualty', { exact: true }).click()
     await page.getByTestId('marker-name-input').fill('Subject Charlie')
     await page.getByTestId('marker-condition-input').selectOption('Medical Emergency')
@@ -328,7 +399,7 @@ test.describe('M6 marker workflows', () => {
   })
 
   test('preserves and edits an accumulated casualty treatment log beyond 2,000 bytes', async ({ page }) => {
-    await clickMapCentre(page)
+    await clickMapCentre(page, 'right')
     const dialog = page.getByTestId('marker-dialog')
     await dialog.getByText('Casualty', { exact: true }).click()
     await page.getByTestId('marker-name-input').fill('Subject Bravo')
@@ -360,7 +431,7 @@ test.describe('M6 marker workflows', () => {
   })
 })
 
-async function clickMapCentre(page: Parameters<typeof test>[0]['page']) {
+async function clickMapCentre(page: Parameters<typeof test>[0]['page'], button: 'left' | 'right' = 'left') {
   const mapContainer = page.getByTestId('map-container')
   const bounds = await mapContainer.boundingBox()
   expect(bounds).toBeTruthy()
@@ -369,5 +440,5 @@ async function clickMapCentre(page: Parameters<typeof test>[0]['page']) {
     throw new Error('Map bounds were unavailable.')
   }
 
-  await page.mouse.click(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2)
+  await page.mouse.click(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2, { button })
 }

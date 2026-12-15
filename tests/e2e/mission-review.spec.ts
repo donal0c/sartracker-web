@@ -86,8 +86,8 @@ test.describe('M15 mission review workspace', () => {
 
     // The map remains clickable (marker dialog opens) while Review stays open.
     // The docked panel moves the map aside (DON-368), so the whole map beside it
-    // is clear; click its middle.
-    await page.getByTestId('map-container').click()
+    // is clear; right-click its middle.
+    await page.getByTestId('map-container').click({ button: 'right' })
     await expect(page.getByTestId('marker-dialog')).toBeVisible()
     await page.getByTestId('marker-dialog').getByRole('button', { name: 'Cancel' }).click()
 
@@ -131,7 +131,7 @@ test.describe('M15 mission review workspace', () => {
     await expect(page.getByTestId('mission-review-workspace')).toBeVisible()
     await expect(page.getByTestId('mission-review-docked-readonly-note')).toBeVisible()
 
-    await page.getByTestId('map-container').click()
+    await page.getByTestId('map-container').click({ button: 'right' })
     await expect(page.getByTestId('marker-dialog')).toBeVisible()
 
     await page.keyboard.press('Escape')
@@ -435,7 +435,7 @@ async function createMarker(
     readonly attachmentPath?: string
   },
 ) {
-  await page.getByTestId('map-container').click({ position: options.position })
+  await page.getByTestId('map-container').click({ button: 'right', position: options.position })
 
   const dialog = page.getByTestId('marker-dialog')
   await expect(dialog).toBeVisible()

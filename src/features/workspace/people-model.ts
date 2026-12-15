@@ -1,10 +1,14 @@
 import { sourceProvenance, type DeviceWorkspaceRow } from '../tracking/device-workspace-model'
+import { DEFAULT_DEVICE_STALE_THRESHOLD_MS, FIX_TIME_AHEAD_TOLERANCE_MS } from '../tracking/tracking-snapshot-health'
 
 export type PersonTone = 'ok' | 'attention'
 
 export type PersonRow = {
   readonly deviceId: string
   readonly name: string
+  readonly lastContact: string
+  readonly cardStatus: string
+  readonly cardWarning: boolean
   readonly statusText: string
   readonly tone: PersonTone
   readonly canZoom: boolean
@@ -26,8 +30,6 @@ export type PersonRow = {
 /** Urgency of a person whose only problem is the outage or pause everyone shares. */
 export const SHARED_OUTAGE_URGENCY = 3
 const NO_PROBLEM_URGENCY = 9
-/** Same five-minute line the app already treats as a stale device. */
-const OUT_OF_DATE_BEFORE_STOP_MS = 5 * 60_000
 
 export type PeopleLiveness = {
   /** False while positions are not updating, so nothing reads as current. */
@@ -50,10 +52,22 @@ export function formatLastHeard(lastSeen: string | null, nowMs: number): string 
   return `${hours} hr ${minutes % 60} min ago`
 }
 
-function describePerson(row: DeviceWorkspaceRow, nowMs: number, { live, lastConfirmedAt, paused = false }: PeopleLiveness): { readonly statusText: string; readonly tone: PersonTone; readonly urgency: number; readonly onlyPaused: boolean } {
+/** Reassess the displayed fix between polls. Device and server clocks cannot establish its age. */
+export function describeCardTime(row: Pick<DeviceWorkspaceRow, 'fixTime' | 'fixTimeUnverified' | 'stale'>, nowMs: number) {
+  const delta = nowMs - Date.parse(row.fixTime ?? '')
+  if (delta < -FIX_TIME_AHEAD_TOLERANCE_MS) return { age: 'age unknown (ahead of laptop clock)', warning: true, uncertain: true }
+  // An unverified time alone never sets the stale flag. Beyond clock skew,
+  // preserve a stale report/cache warning without assigning an age to the GPS fix.
+  if (row.fixTimeUnverified || !Number.isFinite(delta)) {
+    return { age: 'age unknown (position time not verified)', warning: true, uncertain: true, staleReport: row.stale }
+  }
+  return { age: formatLastHeard(row.fixTime, nowMs), warning: row.stale || delta > DEFAULT_DEVICE_STALE_THRESHOLD_MS }
+}
+
+function describePerson(row: DeviceWorkspaceRow, time: ReturnType<typeof describeCardTime>, { live, lastConfirmedAt, paused = false }: PeopleLiveness): { readonly statusText: string; readonly tone: PersonTone; readonly urgency: number; readonly onlyPaused: boolean } {
   if (!row.hasFix) return { statusText: 'No position yet', tone: 'attention', urgency: 1, onlyPaused: false }
   // The age of the position being drawn, never of the last contact with the device.
-  const age = formatLastHeard(row.fixTime, nowMs) ?? 'time unknown'
+  const { age, uncertain } = time
   const notes: string[] = []
   // SAR-QA-016: a stationary warning stays visible until movement clears it.
   if (row.stationaryAttention) {
@@ -63,10 +77,12 @@ function describePerson(row: DeviceWorkspaceRow, nowMs: number, { live, lastConf
   }
   const confirmedMs = lastConfirmedAt === null ? Number.NaN : Date.parse(lastConfirmedAt)
   const fixMs = row.fixTime === null ? Number.NaN : Date.parse(row.fixTime)
-  const quietBeforeStop = !live && confirmedMs - fixMs > OUT_OF_DATE_BEFORE_STOP_MS
+  const quietBeforeStop = !live && !uncertain && confirmedMs - fixMs > DEFAULT_DEVICE_STALE_THRESHOLD_MS
+  if (time.staleReport) notes.push('Out of date report')
   if (!live || sourceProvenance(row) === 'Last known') notes.push(quietBeforeStop ? `Already out of date when updates stopped, position ${age}` : `Last known position ${age}`)
   else if (row.status === 'offline') notes.push(`Offline, position ${age}`)
   else if (row.status === 'unknown') notes.push(`Not confirmed, position ${age}`)
+  else if (uncertain) notes.push(`Position ${age}`)
   else if (row.stale || row.sourceDisplay === 'Stale') notes.push(`Out of date, position ${age}`)
   // While paused every row reads "Last known", so name the person's own
   // problem from before the pause; the badge keeps counting them [DON-356].
@@ -77,10 +93,9 @@ function describePerson(row: DeviceWorkspaceRow, nowMs: number, { live, lastConf
           : null
     : null
   if (pausedOwnProblem !== null) notes.push(pausedOwnProblem)
-  if (row.fixTimeUnverified) notes.push('position time not verified')
   if (row.ingestWarning !== null) notes.push('bad position report rejected')
   if (notes.length > 0) {
-    const ownProblem = quietBeforeStop || pausedOwnProblem !== null || row.fixTimeUnverified || row.ingestWarning !== null || (live && sourceProvenance(row) !== 'Last known')
+    const ownProblem = quietBeforeStop || pausedOwnProblem !== null || uncertain || row.ingestWarning !== null || (live && sourceProvenance(row) !== 'Last known')
     const urgency = row.stationaryAttention ? (row.attentionAcknowledged ? 1 : 0) : ownProblem ? 2 : SHARED_OUTAGE_URGENCY
     return { statusText: notes.join(' · '), tone: 'attention', urgency, onlyPaused: paused && !live && urgency === SHARED_OUTAGE_URGENCY }
   }
@@ -97,10 +112,22 @@ export function buildPeopleRows(
   liveness: PeopleLiveness = { live: true, lastConfirmedAt: null },
 ): readonly PersonRow[] {
   const people = rows.map((row) => {
-    const { statusText, tone, urgency, onlyPaused } = describePerson(row, nowMs, liveness)
+    const time = describeCardTime(row, nowMs)
+    const { statusText, tone, urgency, onlyPaused } = describePerson(row, time, liveness)
+    const { age, warning, uncertain } = time
+    const lastKnown = !liveness.live || row.dataOrigin === 'cache' || row.currentUnconfirmed
+    const notes = [
+      lastKnown ? 'Last known' : row.status === 'offline' ? 'Offline' : row.status === 'unknown' ? 'Not confirmed' : null,
+      time.staleReport ? 'Out of date report' : warning && !uncertain ? 'Out of date' : null,
+      row.ingestWarning !== null ? 'Bad position report rejected' : null,
+    ].filter(Boolean)
     return {
       deviceId: row.deviceId,
       name: row.name,
+      // Traccar device lastUpdate only. A successful poll or a GPS fix is not a contact time.
+      lastContact: row.lastSeenDisplay === 'N/A' ? 'Unknown' : row.lastSeenDisplay,
+      cardStatus: [...notes, `Position ${age}`].join(' · '),
+      cardWarning: warning || notes.length > 0,
       statusText,
       tone,
       canZoom: row.hasFix,

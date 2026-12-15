@@ -20,7 +20,8 @@ const row = (nodeId: string, parentNodeId: string | null, nodeKind: LayerCatalog
 const person = (deviceId: string): PersonRow => ({
   deviceId, name: `Walker ${deviceId}`, statusText: 'Live', tone: 'ok', canZoom: false, latitude: null, longitude: null,
   positionHidden: useLayerVisibilityStore.getState().hiddenDeviceIds.includes(deviceId), canAcknowledge: false,
-  attentionAcknowledged: false, urgency: 9, onlyPaused: false,
+  attentionAcknowledged: false, urgency: 9, onlyPaused: false, lastContact: 'Unknown',
+  cardStatus: 'No position', cardWarning: true,
 })
 
 /** A 13.8 mission: Tracking saved off, each person saved on. */

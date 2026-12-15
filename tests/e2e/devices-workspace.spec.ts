@@ -91,7 +91,8 @@ test.describe('M19 devices workspace', () => {
     await expect(page.getByTestId('coordinate-readout-owner')).toHaveText('Cursor position')
     await expect(page.getByTestId('coords-grid')).not.toHaveText('—')
 
-    await page.getByRole('button', { name: 'Go to Alpha Team on the map' }).click()
+    await page.getByRole('button', { name: 'Show position for Alpha Team' }).click()
+    await page.getByTestId('person-card').getByRole('button', { name: 'Go to' }).click()
     await expectMapTargetAt(page, [-9.74406, 51.99917])
     await expect.poll(() => page.evaluate(() => window.__SARTRACKER_MAP__!.isMoving())).toBe(false)
     // The pointer is on the People list, not the map: no cursor grid, old or re-read, stays on the bar.

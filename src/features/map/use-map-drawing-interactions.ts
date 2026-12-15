@@ -20,6 +20,7 @@ import {
   resolveDraggableTextLabelId,
 } from './text-label-drag'
 import { useMapInteractionMode } from './use-map-interaction-mode'
+import { showPerson } from '../workspace/person-selection'
 
 export { createOperationalCrosshairCursor } from './map-cursors'
 
@@ -228,6 +229,7 @@ export function useMapDrawingInteractions(
 
       if (activeTool === 'select') {
         const target = resolveClickedMapTarget({
+          includePeople: interactionMode === 'idle' && event.button === 0 && !event.ctrlKey,
           visibility: useLayerVisibilityStore.getState(),
           map,
           point,
@@ -236,7 +238,11 @@ export function useMapDrawingInteractions(
           gpxImports,
         })
 
-        if (target.kind === 'drawing' && target.id !== null) {
+        if (target.kind === 'person' && target.id !== null) {
+          event.preventDefault()
+          event.stopImmediatePropagation()
+          showPerson(target.id)
+        } else if (target.kind === 'drawing' && target.id !== null) {
           event.preventDefault()
           event.stopImmediatePropagation()
           controller.beginEdit(target.id)

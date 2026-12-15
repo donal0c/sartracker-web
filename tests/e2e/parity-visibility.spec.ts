@@ -631,11 +631,6 @@ test.describe('Batch 1: Critical visibility parity (LPV-240 to LPV-247)', () => 
     // Hazard marker must NOT be hidden
     expect(after.hiddenMarkerIds).not.toContain('marker-hazard-1')
 
-    // Remove the seeded route/ring at the same pixel so this exercises duplicate
-    // creation protection, rather than correctly selecting an overlapping drawing.
-    await page.getByTestId('layer-visibility-feature-drawing-drawing-line-1').click()
-    await page.getByTestId('layer-visibility-feature-drawing-drawing-ring-1').click()
-
     // AUD-07: the real rendered hit vanishes, and the fallback must not reopen it.
     await page.evaluate(async () => {
       const { useMarkerStore } = await import('/src/features/markers/marker-store.ts')
@@ -645,6 +640,8 @@ test.describe('Batch 1: Critical visibility parity (LPV-240 to LPV-247)', () => 
     await page.evaluate(() => window.__SARTRACKER_MAP__!.jumpTo({ center: [-9.85, 51.95], zoom: 15 }))
     await expect.poll(() => page.evaluate(() => {
       const map = window.__SARTRACKER_MAP__!
+      if (!map.getLayer('tracking-devices-circle') || !map.queryRenderedFeatures(map.project([-9.85, 51.95]),
+        { layers: ['tracking-devices-circle'] }).some(feature => feature.properties?.deviceId === 'alpha')) return -1
       return map.queryRenderedFeatures(map.project([-9.85, 51.95]), { layers: ['mission-markers-hitbox'] })
         .filter((feature) => feature.properties?.markerId === 'marker-clue-1').length
     })).toBe(0)
@@ -659,7 +656,27 @@ test.describe('Batch 1: Critical visibility parity (LPV-240 to LPV-247)', () => 
       const { useMarkerStore } = await import('/src/features/markers/marker-store.ts')
       return useMarkerStore.getState().dialog?.mode ?? null
     })).toBeNull()
-    await expect(page.getByText('A hidden marker is near this location.', { exact: false })).toBeVisible()
+    const notice = page.getByText('A hidden marker is near this location.', { exact: false })
+    // Alpha and the saved drawings overlap the hidden clue. It must still block placement.
+    await expect(page.getByTestId('person-card')).toContainText('Alpha Team')
+    await expect(notice).toBeHidden()
+    await page.keyboard.press('Escape')
+    await page.mouse.click(point.x, point.y, { button: 'right' })
+    await expect(notice).toBeVisible()
+    await expect(page.getByTestId('marker-dialog')).toBeHidden()
+    await page.locator('.sar-map-popup .maplibregl-popup-close-button').click()
+    await expect(notice).toBeHidden()
+    // Remove the drawings and dot so a plain click can reach the hidden clue.
+    await page.getByTestId('layer-visibility-feature-drawing-drawing-line-1').click()
+    await page.getByTestId('layer-visibility-feature-drawing-drawing-ring-1').click()
+    await openWorkspacePanel(page, 'people')
+    await page.getByTestId('ws-position-alpha').click()
+    await expect(page.getByTestId('ws-position-alpha')).not.toBeChecked()
+    await openWorkspacePanel(page, 'layers')
+    await expandAllLayers(page)
+    await page.mouse.click(point.x, point.y)
+    await expect(notice).toBeVisible()
+    await expect(page.getByTestId('marker-dialog')).toBeHidden()
     await markerToggle.click()
     await expect(markerToggle).toBeChecked()
     await page.mouse.click(point.x, point.y)

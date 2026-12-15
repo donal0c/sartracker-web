@@ -26,9 +26,7 @@ type UseMapMarkerInteractionsOptions = {
 export function useMapMarkerInteractions(
   options: UseMapMarkerInteractionsOptions,
 ): void {
-  const markerActiveMissionId = useMarkerStore((state) => state.activeMissionId)
   const markerController = useMarkerStore((state) => state.controller)
-  const markerState = useMarkerStore((state) => state.markers)
   const drawings = useDrawingStore((state) => state.drawings)
   const gpxImports = useGpxStore((state) => state.mapImports)
   const interactionMode = useMapInteractionMode()
@@ -44,6 +42,7 @@ export function useMapMarkerInteractions(
     }
 
     const panClickGuard = createMapPanClickGuard()
+    let secondaryPress = false
     let hiddenEvidenceNotice: maplibregl.Popup | null = null
 
     const resolveContainerPoint = (event: MouseEvent | PointerEvent) => {
@@ -64,13 +63,17 @@ export function useMapMarkerInteractions(
     }
 
     const handlePointerDown = (event: PointerEvent) => {
-      if (event.button !== 0) {
+      secondaryPress = event.target === map.getCanvas()
+        && interactionMode === 'idle'
+        && (event.button === 2 || (event.button === 0 && event.ctrlKey))
+      if (event.button !== 0 && !secondaryPress) {
         panClickGuard.cancel()
         return
       }
 
       const point = resolveContainerPoint(event)
       if (point === null) {
+        secondaryPress = false
         panClickGuard.cancel()
         return
       }
@@ -81,17 +84,28 @@ export function useMapMarkerInteractions(
     const handlePointerMove = (event: PointerEvent) => {
       const point = resolveContainerPoint(event)
       if (point === null) {
+        secondaryPress = false
         return
       }
 
       panClickGuard.recordPointerMove(point)
     }
 
-    const handlePointerUp = () => {
+    const handlePointerUp = (event: PointerEvent) => {
+      handlePointerMove(event)
       panClickGuard.recordPointerUp()
     }
 
-    const handleMarkerClick = (event: MouseEvent) => {
+    const clearSecondaryPress = () => {
+      secondaryPress = false
+    }
+
+    const cancelPress = () => {
+      clearSecondaryPress()
+      panClickGuard.cancel()
+    }
+
+    const handleMarkerAction = (event: MouseEvent, action: 'select' | 'create') => {
       if (shouldIgnoreMarkerMapClick(currentMissionId, missionPhase, event.target)) {
         return
       }
@@ -100,7 +114,18 @@ export function useMapMarkerInteractions(
         return
       }
 
-      if (interactionMode !== 'idle') {
+      // The marker bridge refreshes on mission changes. Never defer a gesture
+      // across that refresh or hit-test against the previous mission's markers.
+      const currentMarkers = useMarkerStore.getState()
+      const mission = useMissionStore.getState()
+      if (
+        interactionMode !== 'idle' ||
+        mission.currentMission?.id !== currentMissionId ||
+        mission.phase !== missionPhase ||
+        currentMarkers.activeMissionId !== currentMissionId ||
+        currentMarkers.loading ||
+        currentMarkers.dialog !== null
+      ) {
         return
       }
 
@@ -110,46 +135,64 @@ export function useMapMarkerInteractions(
       }
 
       const target = resolveClickedMapTarget({
+        intent: action === 'create' ? 'place-marker' : 'select',
+        includePeople: action === 'select',
         visibility: useLayerVisibilityStore.getState(),
         map,
         point,
-        markers: markerState,
+        markers: currentMarkers.markers,
         drawings,
         gpxImports,
       })
 
       hiddenEvidenceNotice?.remove()
       hiddenEvidenceNotice = null
-      if (target.kind === 'marker' && target.id !== null) {
-        markerController.beginEdit(target.id)
+      if (target.kind === 'marker') {
+        if (action === 'select' && target.id !== null) markerController.beginEdit(target.id)
         return
       }
 
-      if (target.kind === 'drawing') {
-        return
-      }
-
-      const lngLat = map.unproject([point.x, point.y])
       if (target.kind === 'hidden_evidence') {
+        const lngLat = map.unproject([point.x, point.y])
         hiddenEvidenceNotice = openMapNotice(map, lngLat, 'A hidden marker is near this location. Show its layer in Map Workspace before editing or placing another marker here.', { closeOnClick: false })
         return
       }
-      if (markerActiveMissionId !== currentMissionId) {
-        void markerController.refreshMission(currentMissionId).then(() => {
-          markerController.beginCreateAt(lngLat.lat, lngLat.lng)
-        })
-        return
+      if (action === 'create' && target.kind === 'empty') {
+        const lngLat = map.unproject([point.x, point.y])
+        markerController.beginCreateAt(lngLat.lat, lngLat.lng)
       }
-
-      markerController.beginCreateAt(lngLat.lat, lngLat.lng)
     }
 
+    const handleMarkerClick = (event: MouseEvent) => {
+      clearSecondaryPress()
+      if (event.button === 0) handleMarkerAction(event, 'select')
+    }
+
+    // MapLibre waits for mouseup on macOS and drops rotation gestures.
+    // A real press is required so keyboard menus don't invent coordinates.
+    const handleContextMenu = (event: maplibregl.MapMouseEvent) => {
+      if (!secondaryPress) return
+      clearSecondaryPress()
+      const original = event.originalEvent
+      if (original.target !== map.getCanvas()) return
+      if (original.button !== 2 && !(original.button === 0 && original.ctrlKey)) return
+      handleMarkerAction(original, 'create')
+    }
+
+    map.on('contextmenu', handleContextMenu)
+    window.addEventListener('keydown', clearSecondaryPress, true)
+    window.addEventListener('blur', clearSecondaryPress)
+    window.addEventListener('pointercancel', cancelPress, true)
     window.addEventListener('pointerdown', handlePointerDown, true)
     window.addEventListener('pointermove', handlePointerMove, true)
     window.addEventListener('pointerup', handlePointerUp, true)
     window.addEventListener('click', handleMarkerClick, true)
 
     return () => {
+      map.off('contextmenu', handleContextMenu)
+      window.removeEventListener('keydown', clearSecondaryPress, true)
+      window.removeEventListener('blur', clearSecondaryPress)
+      window.removeEventListener('pointercancel', cancelPress, true)
       hiddenEvidenceNotice?.remove()
       window.removeEventListener('pointerdown', handlePointerDown, true)
       window.removeEventListener('pointermove', handlePointerMove, true)
@@ -161,9 +204,7 @@ export function useMapMarkerInteractions(
     drawings,
     gpxImports,
     interactionMode,
-    markerActiveMissionId,
     markerController,
-    markerState,
     missionPhase,
     options.containerRef,
     options.mapRef,
