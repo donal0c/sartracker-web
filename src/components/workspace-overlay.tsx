@@ -6,6 +6,7 @@ import {
   type ReactNode,
 } from 'react'
 
+import { isActiveDock, registerDock } from '../lib/docked-workspace-registry'
 import { focusFirstElement, restoreFocus, trapTabKey } from '../lib/focus-management'
 import { isModalWorkspacePanel, isTopModalWorkspacePanel, modalWorkspaceOpenRefusal, registerOpenModal, reportModalWorkspaceRefusal } from '../lib/modal-workspace-registry'
 
@@ -19,13 +20,15 @@ type WorkspaceOverlayProps = {
   /** Element id for the visible workspace title. */
   readonly labelledBy: string
   /**
-   * Docked (non-blocking) mode. When true the workspace renders as a left-side
+   * Docked (non-blocking) mode. When true the workspace renders as a side
    * panel that does NOT mount a full-screen dismiss backdrop and does NOT trap
    * focus, so controls underneath (e.g. the active-mission rail and the map)
    * stay operable while it is open (DON-176). The panel is non-modal in this
    * mode. Defaults to false (full-screen modal) for Settings/Diagnostics/Devices.
    */
   readonly docked?: boolean
+  /** Review opens on the left. All devices keeps its original right edge after Zoom. */
+  readonly dockSide?: 'left' | 'right'
   /** Content rendered inside the workspace panel. */
   readonly children: ReactNode
 }
@@ -44,13 +47,13 @@ export function WorkspaceOverlay({
   maxWidth = 'max-w-4xl',
   labelledBy,
   docked = false,
+  dockSide = 'left',
   children,
 }: WorkspaceOverlayProps) {
   const panelRef = useRef<HTMLDivElement>(null)
   const returnFocusRef = useRef<Element | null>(null)
   const onCloseRef = useRef(onClose)
   const refusedRef = useRef(false)
-  const dockKeyRef = useRef<object>({})
   useLayoutEffect(() => { onCloseRef.current = onClose })
 
   useLayoutEffect(() => {
@@ -98,36 +101,16 @@ export function WorkspaceOverlay({
     }
   }, [open])
 
-  // Docked, the panel takes real space: its width is published so the map
-  // row moves right by it, keeping the map, its coordinate readouts and Map
-  // Tools beside the panel rather than under it, and a zoom target in view
-  // (DON-368).
+  // Only the newest dock takes space. Keep the other mounted for its filters
+  // and selection, without squeezing the map between two docks (DON-405).
   useLayoutEffect(() => {
     const panel = panelRef.current
     if (!open || !docked || panel === null) {
       return
     }
 
-    const key = dockKeyRef.current
-    const outer = panel.parentElement
-    // The dock opened last is drawn on top and owns Escape (DON-368).
-    dockedPanelOrder.push(key)
-    if (outer !== null) outer.style.zIndex = String(DOCKED_Z_INDEX + dockedPanelOrder.length - 1)
-    const publish = () => {
-      dockedPanelWidths.set(key, panel.getBoundingClientRect().width)
-      publishDockedPanelWidth()
-    }
-    publish()
-    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(publish)
-    observer?.observe(panel)
-    return () => {
-      observer?.disconnect()
-      dockedPanelWidths.delete(key)
-      dockedPanelOrder.splice(dockedPanelOrder.indexOf(key), 1)
-      outer?.style.removeProperty('z-index')
-      publishDockedPanelWidth()
-    }
-  }, [docked, open])
+    return registerDock(panel, labelledBy, dockSide)
+  }, [docked, dockSide, labelledBy, open])
 
   useLayoutEffect(() => {
     const panel = panelRef.current
@@ -158,7 +141,7 @@ export function WorkspaceOverlay({
       }
       // Review and All devices can both be docked: one Escape closes only the
       // one opened last, not both (DON-368).
-      if (docked && dockedPanelOrder.at(-1) !== dockKeyRef.current) {
+      if (docked && !isActiveDock(panelRef.current)) {
         return
       }
 
@@ -194,9 +177,8 @@ export function WorkspaceOverlay({
   // (DON-368). Docked mode: the container does not capture pointer events
   // outside the panel, so the active-mission rail and map underneath stay
   // clickable. There is no dismiss backdrop and no focus trap; Esc and the
-  // header close button remain the close affordances. The docked panel is
-  // left-aligned so it never covers the right-hand operational sidebar where
-  // Pause/Finish live (DON-176); the map row makes room for it.
+  // header close button remain the close affordances. The row makes room on
+  // the same side so Pause/Finish and the map stay accessible (DON-176).
   return (
     <div
       className={docked ? 'pointer-events-none fixed inset-x-0 bottom-0 z-30 flex' : 'fixed inset-x-0 bottom-0 z-50 flex'}
@@ -222,7 +204,7 @@ export function WorkspaceOverlay({
         aria-modal={docked ? undefined : 'true'}
         className={
           docked
-            ? `sar-sidebar pointer-events-auto mr-auto flex h-full w-full ${maxWidth} flex-col border-r border-[var(--sar-line)] shadow-2xl`
+            ? `sar-sidebar pointer-events-auto flex h-full w-full ${maxWidth} flex-col ${dockSide === 'right' ? 'ml-auto border-l' : 'mr-auto border-r'} border-[var(--sar-line)] shadow-2xl`
             : `sar-sidebar relative z-10 ml-auto flex h-full w-full ${maxWidth} flex-col`
         }
         data-map-interaction-boundary="true"
@@ -255,31 +237,6 @@ function dockedPanelMaxWidth(maxWidthClass: string): string {
     throw new Error(`Docked workspace width "${maxWidthClass}" has no known size; add it to DOCKED_PANEL_WIDTHS.`)
   }
   return `max(${MIN_DOCKED_PANEL_WIDTH}, min(${preferred}, calc(100vw - var(--sar-workspace-side-width, 0px) - ${MIN_DOCKED_MAP_WIDTH})))`
-}
-
-/** Width of an open docked workspace panel; the map row is padded by it (DON-368). */
-export const DOCKED_PANEL_WIDTH_VAR = '--sar-docked-panel-width'
-
-/**
- * Widths of every docked panel still open. Review and All devices can both be
- * docked, one over the other on the left, so the map row makes room for the
- * widest one still open; closing one never hands the map back under another
- * (DON-368).
- */
-const dockedPanelWidths = new Map<object, number>()
-/** Open docked panels, oldest first; the last one is on top and owns Escape. */
-const dockedPanelOrder: object[] = []
-/** Matches the docked container's z-30 class; later docks stack above it. */
-const DOCKED_Z_INDEX = 30
-
-/** Publishes the widest open docked panel, or clears the space when none is open. */
-function publishDockedPanelWidth(): void {
-  const root = document.documentElement
-  if (dockedPanelWidths.size === 0) {
-    root.style.removeProperty(DOCKED_PANEL_WIDTH_VAR)
-    return
-  }
-  root.style.setProperty(DOCKED_PANEL_WIDTH_VAR, `${Math.max(...dockedPanelWidths.values())}px`)
 }
 
 /** Marks regions that a modal workspace makes inert while it is open. */

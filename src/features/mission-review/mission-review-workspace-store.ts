@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 
+import { showExistingDock } from '../../lib/docked-workspace-registry'
 import { MODAL_WORKSPACE_TITLE_IDS, mayOpenModalWorkspace } from '../../lib/modal-workspace-registry'
 import { useMissionStore } from '../mission/mission-store'
 
@@ -16,6 +17,7 @@ export const useMissionReviewWorkspaceStore = create<MissionReviewWorkspaceStore
   openWorkspace: () => {
     const phase = useMissionStore.getState().phase
     const docked = phase === 'active' || phase === 'paused'
+    if (get().open && docked) return showExistingDock(MODAL_WORKSPACE_TITLE_IDS.review)
     if (!get().open && !docked && !mayOpenModalWorkspace(MODAL_WORKSPACE_TITLE_IDS.review)) return
     set({ open: true })
   },

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type Ref } from 'react'
 
 import { getAppRuntimeController } from '../features/runtime/app-runtime-controller'
 import { WorkspaceOverlay, WorkspaceHeader } from './workspace-overlay'
@@ -31,7 +31,7 @@ const DEVICES_WORKSPACE_TITLE_ID = 'devices-workspace-title'
 const DEVICE_ROW_GRID_COLUMNS =
   'grid-cols-[minmax(7.5rem,1fr)_minmax(9rem,1.2fr)_4rem_6rem_11.5rem_5.5rem_6rem_8rem]'
 /** Docked after Zoom: name, status, shown and Zoom fit the narrow window without scrolling sideways. */
-const DOCKED_ROW_GRID_COLUMNS = 'grid-cols-[minmax(0,1fr)_5.5rem_5.5rem_4.5rem]'
+const DOCKED_ROW_GRID_COLUMNS = 'grid-cols-[minmax(0,1fr)_5rem_4rem_3.75rem] px-2'
 
 /**
  * Renders the dedicated tracking devices workspace used for roster-scale operations.
@@ -48,6 +48,7 @@ export function DevicesWorkspace() {
       onClose={closeWorkspace}
       maxWidth={docked ? 'max-w-md' : 'max-w-7xl'}
       docked={docked}
+      dockSide="right"
     >
       <DevicesWorkspaceContent closeWorkspace={closeWorkspace} docked={docked} />
     </WorkspaceOverlay>
@@ -59,6 +60,14 @@ function DevicesWorkspaceContent(props: {
   readonly docked: boolean
 }) {
   const { docked } = props
+  const selectedZoom = useRef<HTMLButtonElement>(null)
+  // The inspector disappears on Zoom. Keep its equivalent row action in view
+  // even when a short window has a second scroll area around the list.
+  useEffect(() => {
+    if (!docked) return
+    selectedZoom.current?.focus({ preventScroll: true })
+    selectedZoom.current?.scrollIntoView?.({ block: 'center' })
+  }, [docked])
   const dock = useDeviceWorkspaceStore((state) => state.dock)
   const undock = useDeviceWorkspaceStore((state) => state.undock)
   const selectedDeviceId = useDeviceWorkspaceStore((state) => state.selectedDeviceId)
@@ -319,7 +328,7 @@ function DevicesWorkspaceContent(props: {
               ) : (
                 <>
                   <div
-                    className={`${docked ? DOCKED_ROW_GRID_COLUMNS : `sar-device-grid ${DEVICE_ROW_GRID_COLUMNS}`} sticky top-0 z-10 grid border-b border-stone-800 bg-[var(--sar-panel)] px-4 py-2 text-[11px] font-bold uppercase tracking-wider text-stone-300`}
+                    className={`${docked ? DOCKED_ROW_GRID_COLUMNS : `sar-device-grid px-4 ${DEVICE_ROW_GRID_COLUMNS}`} sticky top-0 z-10 grid border-b border-stone-800 bg-[var(--sar-panel)] py-2 text-[11px] font-bold uppercase tracking-wider text-stone-300`}
                   >
                     {docked ? null : <span>Device</span>}
                     <span>Name</span>
@@ -336,6 +345,7 @@ function DevicesWorkspaceContent(props: {
                       key={row.deviceId}
                       row={row}
                       selected={row.deviceId === selectedRow?.deviceId}
+                      zoomRef={row.deviceId === selectedRow?.deviceId ? selectedZoom : null}
                       deviceColor={deviceColors[row.deviceId] ?? createDeviceColor(row.deviceId)}
                       onSelectDevice={selectDevice}
                       onSetDeviceColor={setDeviceColor}
@@ -447,7 +457,7 @@ function DevicesWorkspaceContent(props: {
   }
 
   /**
-   * Centres the map on a device and docks this window narrow at the left, so
+   * Centres the map on a device and docks this window narrow at the right, so
    * the device is not centred underneath it (DON-368, rule 8).
    */
   function zoomDevice(row: DeviceWorkspaceRow): void {
@@ -505,7 +515,8 @@ function describeBreadcrumbMode(mode: BreadcrumbTrailMode): string {
     : 'Solid line hides breadcrumb dots. Isolated fixes appear as small circles. Dashes mark an unknown route. Do not count it as searched ground.'
 }
 
-function DeviceRow(props: {
+function DeviceRow({ zoomRef, ...props }: {
+  readonly zoomRef: Ref<HTMLButtonElement>
   readonly row: DeviceWorkspaceRow
   readonly selected: boolean
   readonly deviceColor: string
@@ -521,7 +532,7 @@ function DeviceRow(props: {
 
   return (
     <div
-      className={`${compact ? DOCKED_ROW_GRID_COLUMNS : `sar-device-grid ${DEVICE_ROW_GRID_COLUMNS}`} grid cursor-pointer items-center border-b border-stone-800/70 px-4 py-3 text-sm ${
+      className={`${compact ? DOCKED_ROW_GRID_COLUMNS : `sar-device-grid px-4 ${DEVICE_ROW_GRID_COLUMNS}`} grid cursor-pointer items-center border-b border-stone-800/70 py-3 text-sm ${
         props.selected ? 'sar-selected-row' : 'bg-transparent'
       }`}
       data-testid={rowTestId}
@@ -549,12 +560,12 @@ function DeviceRow(props: {
         }}
         type="button"
       >
-        <p className="truncate font-semibold text-stone-100">{props.row.name}</p>
+        <p className={`${compact ? 'break-words pr-1' : 'truncate'} font-semibold text-stone-100`}>{props.row.name}</p>
         {compact && (!props.row.hasFix || props.row.sourceDisplay !== 'Live') ? (
           // The narrow list has no Source column, so a position that is not
           // live, or missing, says so in words beside the name, never by colour alone.
           <p
-            className={`mt-1 truncate text-[11px] font-bold ${props.row.stale ? 'text-rose-300' : 'text-amber-300'}`}
+            className={`mt-1 break-words pr-1 text-[11px] font-bold ${props.row.stale ? 'text-rose-300' : 'text-amber-300'}`}
             data-testid={`device-trust-${props.row.deviceId}`}
           >
             {props.row.hasFix ? props.row.sourceDisplay : 'No position'}
@@ -629,6 +640,7 @@ function DeviceRow(props: {
         <button
           className="rounded-lg border border-stone-700 bg-stone-950 px-2 py-1 text-[11px] text-stone-200 disabled:opacity-40"
           data-testid={`device-zoom-${props.row.deviceId}`}
+          ref={zoomRef}
           disabled={!props.row.hasFix}
           onClick={(event) => {
             event.stopPropagation()
