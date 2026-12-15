@@ -1,7 +1,8 @@
 import type maplibregl from 'maplibre-gl'
 import type { LayerVisibilityState } from '../layers/layer-visibility-store'
 import { selectVisibleDrawings, selectVisibleMarkers } from '../layers/select-visible-map-evidence'
-import { getEffectiveGpxTracksVisible } from '../layers/effective-overlay-visibility'
+import { getEffectiveGpxTracksVisible, getEffectiveTrackingVisible } from '../layers/effective-overlay-visibility'
+import { TRACKING_DEVICE_LAYER_ID } from '../tracking/sync-tracking-overlay'
 
 import { findNearestDrawingId } from '../drawings/drawing-hit-testing'
 import { findNearestGpxImportId } from '../gpx/gpx-hit-testing'
@@ -22,10 +23,11 @@ import { getInteractiveMarkerLayerIds, resolveClickedMarkerId } from './map-mark
  *   1. marker  — operator-placed safety-critical points (IPP, LKP, clue,
  *                hazard, casualty). Markers MUST never be silently swallowed
  *                by an enclosing polygon or an overlapping line.
- *   2. drawing — search areas, range rings, bearing lines, search sectors,
+ *   2. person — idle primary clicks on visible current dots, including inside search areas.
+ *   3. drawing — search areas, range rings, bearing lines, search sectors,
  *                lines, text labels.
- *   3. hidden_evidence — a hidden marker prevents accidental duplicate creation.
- *   4. empty   — no marker or drawing wins. A nearby GPX track is reported
+ *   4. hidden_evidence — a hidden marker prevents accidental duplicate creation.
+ *   5. empty   — no marker or drawing wins. A nearby GPX track is reported
  *                as a soft signal (`gpxNearbyImportId`) for callers that want
  *                to surface track context, but does not change the click
  *                outcome here. Empty clicks remain available for marker
@@ -36,7 +38,7 @@ import { getInteractiveMarkerLayerIds, resolveClickedMarkerId } from './map-mark
  * interaction hooks no longer race via `event.stopImmediatePropagation`.
  */
 
-export type MapClickTargetKind = 'marker' | 'drawing' | 'hidden_evidence' | 'empty'
+export type MapClickTargetKind = 'marker' | 'person' | 'drawing' | 'hidden_evidence' | 'empty'
 
 export type MapClickTarget = {
   readonly kind: MapClickTargetKind
@@ -45,6 +47,7 @@ export type MapClickTarget = {
 }
 
 type ResolveClickedMapTargetArgs = {
+  readonly includePeople?: boolean
   readonly visibility: LayerVisibilityState
   readonly map: maplibregl.Map
   readonly point: { readonly x: number; readonly y: number }
@@ -75,6 +78,17 @@ export function resolveClickedMapTarget(args: ResolveClickedMapTargetArgs): MapC
 
   if (markerId !== null) {
     return { kind: 'marker', id: markerId, gpxNearbyImportId }
+  }
+
+  // Only identify the person here. Never read coordinates from a click or rendered geometry.
+  if (args.includePeople && getEffectiveTrackingVisible(visibility.groupVisibility) && args.map.getLayer(TRACKING_DEVICE_LAYER_ID)) {
+    const dots = args.map.queryRenderedFeatures([args.point.x, args.point.y], { layers: [TRACKING_DEVICE_LAYER_ID] })
+    for (const dot of dots) {
+      const id: unknown = dot.properties?.deviceId
+      if (dot.properties?.featureKind === 'device' && typeof id === 'string' && !visibility.hiddenDeviceIds.includes(id)) {
+        return { kind: 'person', id, gpxNearbyImportId }
+      }
+    }
   }
 
   const drawingId = pickDrawingId(args)

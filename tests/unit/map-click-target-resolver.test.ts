@@ -14,6 +14,23 @@ const projectingMap = {
 } as never
 
 describe('resolveClickedMapTarget — priority and outcomes', () => {
+  it('only primary selection can pick a visible current dot inside a search area, below a marker [DON-386]', () => {
+    const visibility = useLayerVisibilityStore.getInitialState()
+    const map = {
+      project: () => ({ x: 50, y: 50 }),
+      getLayer: (id: string) => id === 'tracking-devices-circle' ? {} : undefined,
+      queryRenderedFeatures: () => [
+        { properties: { deviceId: 'old', featureKind: 'breadcrumb' } },
+        { properties: { deviceId: 'current', featureKind: 'device' } },
+      ],
+    }
+    const args = { map: map as never, point: { x: 50, y: 50 }, markers: [], drawings: [createPolygonDrawing('area')],
+      gpxImports: [], visibility, includePeople: true }
+    expect(resolveClickedMapTarget(args)).toMatchObject({ kind: 'person', id: 'current' })
+    expect(resolveClickedMapTarget({ ...args, markers: [createMarker('safety', 5, 5)] }).kind).toBe('marker')
+    expect(resolveClickedMapTarget({ ...args, includePeople: false }).kind).toBe('drawing')
+    expect(resolveClickedMapTarget({ ...args, visibility: { ...visibility, hiddenDeviceIds: ['current'] } }).kind).toBe('drawing')
+  })
   it('covers an enlarged casualty rim with stale layers and avoids duplicate creation when hidden [DON-404]', () => {
     const marker = { ...createMarker('subject', 5, 5), type: 'casualty' as const, label_size: 28 }
     const visibility = useLayerVisibilityStore.getInitialState()

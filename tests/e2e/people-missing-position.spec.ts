@@ -66,7 +66,11 @@ test('People names everyone without a position and leaves map space for other wa
   await badge.click()
   for (const name of ['Alpha', 'Bravo', 'Charlie', 'Delta']) {
     await expect(page.getByTestId(`ws-person-status-${name}`)).toHaveText('No position yet')
-    await expect(page.getByRole('button', { name: `${name} has no position yet` })).toBeDisabled()
+    await page.getByRole('button', { name: `Show position for ${name}` }).click()
+    const card = page.getByTestId('person-card')
+    await expect(card).toContainText('No position')
+    await expect(card.getByRole('button', { name: 'Go to' })).toBeDisabled()
+    await card.getByRole('button', { name: 'Close' }).click()
   }
   await page.getByTestId('ws-position-Echo').uncheck()
   await expect(badge).toHaveText('4 no position')

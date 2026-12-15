@@ -27,6 +27,7 @@ import {
 } from '../tracking/tracking-style-store'
 
 export type LeafletFallbackOverlayInput = {
+  readonly onPersonClick?: (deviceId: string) => void
   readonly trackingSnapshot: TrackingSnapshot
   readonly trackingVisible: boolean
   readonly breadcrumbsVisible: boolean
@@ -202,7 +203,7 @@ function renderTrackingOverlay(
         continue
       }
 
-      L.circleMarker(toLatLng(feature.geometry.coordinates), {
+      const currentDot = L.circleMarker(toLatLng(feature.geometry.coordinates), {
         radius: 9,
         color: readBooleanProperty(properties, 'stale') ? '#FACC15' : '#FFFFFF',
         fillColor: readStringProperty(properties, 'color') ?? '#38BDF8',
@@ -216,6 +217,9 @@ function renderTrackingOverlay(
           permanent: true,
         })
         .addTo(layerGroup)
+      if (deviceId !== null && input.onPersonClick) {
+        currentDot.on('click', () => input.onPersonClick?.(deviceId))
+      }
     }
   }
 }
@@ -332,12 +336,14 @@ function renderDrawingFeature(layerGroup: L.LayerGroup, feature: Feature<Geometr
     const rings = feature.geometry.coordinates.map(toLatLngs)
     const strokeWeight = selected ? weight + 1.5 : weight
     L.polygon(rings, {
+      interactive: false,
       color: '#020617',
       fill: false,
       opacity: 0.85,
       weight: strokeWeight + 3,
     }).addTo(layerGroup)
     L.polygon(rings, {
+      interactive: false,
       color: strokeColor,
       fillColor,
       fillOpacity: selected ? 0.32 : 0.18,

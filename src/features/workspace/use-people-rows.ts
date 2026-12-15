@@ -7,6 +7,7 @@ import { useIngestHealthStore } from '../tracking/ingest-health-store'
 import { useStationaryAttentionStore } from '../tracking/stationary-attention-store'
 import { useTrackingStore } from '../tracking/tracking-store'
 import { buildPeopleRows, type PersonRow } from './people-model'
+import { usePersonSelection } from './person-selection'
 import { useLastConfirmedAt } from './tracking-headline'
 
 /** Builds the live people list once, for the panel and for its count on the buttons. */
@@ -22,8 +23,18 @@ export function usePeopleRows(): readonly PersonRow[] {
 
   // "3 min ago" has to keep moving even when no new position arrives.
   useEffect(() => {
-    const timer = window.setInterval(() => setNowMs(Date.now()), 20_000)
-    return () => window.clearInterval(timer)
+    const refresh = () => setNowMs(Date.now())
+    const timer = window.setInterval(refresh, 20_000)
+    // At selection and on a new report, don't round against the previous 20-second tick.
+    const stopSelection = usePersonSelection.subscribe(refresh)
+    const stopReports = useTrackingStore.subscribe((next, previous) => {
+      if (next.snapshot !== previous.snapshot) refresh()
+    })
+    return () => {
+      window.clearInterval(timer)
+      stopSelection()
+      stopReports()
+    }
   }, [])
 
   return useMemo(() => buildPeopleRows(

@@ -1,10 +1,14 @@
 import { sourceProvenance, type DeviceWorkspaceRow } from '../tracking/device-workspace-model'
+import { DEFAULT_DEVICE_STALE_THRESHOLD_MS, FIX_TIME_AHEAD_TOLERANCE_MS } from '../tracking/tracking-snapshot-health'
 
 export type PersonTone = 'ok' | 'attention'
 
 export type PersonRow = {
   readonly deviceId: string
   readonly name: string
+  readonly lastContact: string
+  readonly cardStatus: string
+  readonly cardWarning: boolean
   readonly statusText: string
   readonly tone: PersonTone
   readonly canZoom: boolean
@@ -26,8 +30,6 @@ export type PersonRow = {
 /** Urgency of a person whose only problem is the outage or pause everyone shares. */
 export const SHARED_OUTAGE_URGENCY = 3
 const NO_PROBLEM_URGENCY = 9
-/** Same five-minute line the app already treats as a stale device. */
-const OUT_OF_DATE_BEFORE_STOP_MS = 5 * 60_000
 
 export type PeopleLiveness = {
   /** False while positions are not updating, so nothing reads as current. */
@@ -50,6 +52,14 @@ export function formatLastHeard(lastSeen: string | null, nowMs: number): string 
   return `${hours} hr ${minutes % 60} min ago`
 }
 
+/** Reassess the displayed fix between polls. Device and server clocks cannot establish its age. */
+export function describeCardTime(row: Pick<DeviceWorkspaceRow, 'fixTime' | 'fixTimeUnverified' | 'stale'>, nowMs: number) {
+  const delta = nowMs - Date.parse(row.fixTime ?? '')
+  if (row.fixTimeUnverified || !Number.isFinite(delta)) return { age: 'age unknown', warning: true }
+  if (delta < -FIX_TIME_AHEAD_TOLERANCE_MS) return { age: 'age unknown (ahead of laptop clock)', warning: true }
+  return { age: formatLastHeard(row.fixTime, nowMs), warning: row.stale || delta > DEFAULT_DEVICE_STALE_THRESHOLD_MS }
+}
+
 function describePerson(row: DeviceWorkspaceRow, nowMs: number, { live, lastConfirmedAt, paused = false }: PeopleLiveness): { readonly statusText: string; readonly tone: PersonTone; readonly urgency: number; readonly onlyPaused: boolean } {
   if (!row.hasFix) return { statusText: 'No position yet', tone: 'attention', urgency: 1, onlyPaused: false }
   // The age of the position being drawn, never of the last contact with the device.
@@ -63,7 +73,7 @@ function describePerson(row: DeviceWorkspaceRow, nowMs: number, { live, lastConf
   }
   const confirmedMs = lastConfirmedAt === null ? Number.NaN : Date.parse(lastConfirmedAt)
   const fixMs = row.fixTime === null ? Number.NaN : Date.parse(row.fixTime)
-  const quietBeforeStop = !live && confirmedMs - fixMs > OUT_OF_DATE_BEFORE_STOP_MS
+  const quietBeforeStop = !live && confirmedMs - fixMs > DEFAULT_DEVICE_STALE_THRESHOLD_MS
   if (!live || sourceProvenance(row) === 'Last known') notes.push(quietBeforeStop ? `Already out of date when updates stopped, position ${age}` : `Last known position ${age}`)
   else if (row.status === 'offline') notes.push(`Offline, position ${age}`)
   else if (row.status === 'unknown') notes.push(`Not confirmed, position ${age}`)
@@ -98,9 +108,20 @@ export function buildPeopleRows(
 ): readonly PersonRow[] {
   const people = rows.map((row) => {
     const { statusText, tone, urgency, onlyPaused } = describePerson(row, nowMs, liveness)
+    const { age, warning } = describeCardTime(row, nowMs)
+    const lastKnown = !liveness.live || row.dataOrigin === 'cache' || row.currentUnconfirmed
+    const notes = [
+      lastKnown ? 'Last known' : row.status === 'offline' ? 'Offline' : row.status === 'unknown' ? 'Not confirmed' : null,
+      row.fixTimeUnverified ? 'Position time not verified' : warning ? 'Out of date' : null,
+      row.ingestWarning !== null ? 'Bad position report rejected' : null,
+    ].filter(Boolean)
     return {
       deviceId: row.deviceId,
       name: row.name,
+      // Traccar device lastUpdate only. A successful poll or a GPS fix is not a contact time.
+      lastContact: row.lastSeenDisplay === 'N/A' ? 'Unknown' : row.lastSeenDisplay,
+      cardStatus: [...notes, `Position ${age}`].join(' · '),
+      cardWarning: notes.length > 0,
       statusText,
       tone,
       canZoom: row.hasFix,

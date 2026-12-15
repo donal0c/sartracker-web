@@ -32,6 +32,8 @@ import {
 } from '../features/map/leaflet-fallback-renderer'
 import type { OfflineMapReadiness } from '../features/map/offline-map-readiness'
 import { keepLeafletSizedToContainer } from '../features/map/leaflet-container-resize'
+import { showPerson } from '../features/workspace/person-selection'
+import { useMapTargetStore } from '../features/map/map-target-store'
 
 type HoverCoordinate = {
   readonly latitude: number | null
@@ -66,6 +68,7 @@ export function LeafletFallbackMapView() {
   )
 
   const trackingSnapshot = useTrailSnapshot()
+  const targetId = useMapTargetStore(state => state.activeTarget?.id)
   const trackingStyle = useTrackingStylePreferences()
   const exactBreadcrumbDotState = useExactBreadcrumbDotStore((state) => state.state)
   const markers = useMarkerStore((state) => state.markers)
@@ -164,12 +167,25 @@ export function LeafletFallbackMapView() {
   }, [activeBasemapId])
 
   useEffect(() => {
+    const map = mapRef.current
+    const store = useMapTargetStore.getState()
+    const target = store.activeTarget
+    if (!map || !target || target.id !== targetId || !store.isTargetCurrent(target.id)) return
+    const point = L.latLng(target.latitude, target.longitude)
+    map.setView(point, Math.max(map.getZoom(), 14), { animate: false })
+    const ring = L.circleMarker(point, { radius: 28, color: '#EF4444', fill: false, interactive: false }).addTo(map)
+    store.markTargetAttached(target.id)
+    return () => { ring.remove() }
+  }, [targetId])
+
+  useEffect(() => {
     const layerGroup = overlayGroupRef.current
     if (layerGroup === null) {
       return
     }
 
     renderLeafletFallbackOverlays(layerGroup, {
+      onPersonClick: showPerson,
       trackingSnapshot,
       trackingVisible: getEffectiveTrackingVisible(groupVisibility),
       breadcrumbsVisible,
@@ -209,7 +225,7 @@ export function LeafletFallbackMapView() {
         onBasemapChange={handleRenderableMapChange}
       />
       <div
-        className="h-full w-full"
+        className="isolate h-full w-full"
         data-testid="leaflet-map-container"
         ref={containerRef}
       />

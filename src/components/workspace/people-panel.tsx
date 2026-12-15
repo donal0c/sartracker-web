@@ -14,7 +14,7 @@ import { queueLayerSubtreeVisibility } from '../../features/layers/layer-subtree
 import { selectVisibilitySaveError, useLayerVisibilitySaveStore } from '../../features/layers/layer-visibility-save-store'
 import { useLayerVisibilityStore } from '../../features/layers/layer-visibility-store'
 import type { PersonRow } from '../../features/workspace/people-model'
-import { useMapTargetStore } from '../../features/map/map-target-store'
+import { showPerson } from '../../features/workspace/person-selection'
 import { useMissionStore } from '../../features/mission/mission-store'
 import { useDeviceWorkspaceStore } from '../../features/tracking/device-workspace-store'
 import { useStationaryAttentionStore } from '../../features/tracking/stationary-attention-store'
@@ -35,7 +35,6 @@ export function PeoplePanel(props: { readonly people: readonly PersonRow[]; read
   const controller = useLayerCatalogStore((state) => state.controller)
   const hiddenBreadcrumbs = useLayerVisibilityStore((state) => state.hiddenBreadcrumbDeviceIds)
   const deviceColors = useTrackingStyleStore((state) => state.deviceColors)
-  const queueTarget = useMapTargetStore((state) => state.queueTarget)
   const acknowledge = useStationaryAttentionStore((state) => state.acknowledge)
   const openDevices = useDeviceWorkspaceStore((state) => state.openWorkspace)
   const hasMission = useMissionStore((state) => state.currentMission !== null)
@@ -143,16 +142,11 @@ export function PeoplePanel(props: { readonly people: readonly PersonRow[]; read
           <li className={`ws-person ws-person-${person.tone}`} data-testid={`ws-person-${person.deviceId}`} key={person.deviceId}>
             <div className="ws-people-grid">
               <button
-                aria-label={person.canZoom ? `Go to ${person.name} on the map` : `${person.name} has no position yet`}
+                aria-label={`Show position for ${person.name}`}
                 className="ws-person-main"
-                data-testid={`ws-person-zoom-${person.deviceId}`}
-                disabled={!person.canZoom}
-                onClick={() => {
-                  if (person.latitude !== null && person.longitude !== null) {
-                    queueTarget(person.latitude, person.longitude, person.name)
-                  }
-                }}
-                title={person.canZoom ? 'Go to this person on the map' : undefined}
+                data-testid={`ws-person-show-${person.deviceId}`}
+                onClick={() => showPerson(person.deviceId)}
+                title="Show Irish Grid and last contact"
                 type="button"
               >
                 <span
