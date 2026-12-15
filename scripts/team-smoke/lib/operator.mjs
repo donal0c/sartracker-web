@@ -193,7 +193,7 @@ export async function resumeIfPrompted(page, timeoutMs = 20_000) {
  */
 export async function placeMarker(page, { name, x, y, type, attachment }) {
   const t = byId(page)
-  await t('map-container').click({ position: { x, y } })
+  await page.locator('.maplibregl-canvas').first().click({ button: 'right', position: { x, y } })
   await delay(700)
   if (type !== undefined) {
     // The radio is visually hidden by design; the operator presses its label.

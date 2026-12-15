@@ -57,6 +57,14 @@ for (const renderer of ['maplibre', 'leaflet']) {
     await expect(page.getByTestId('marker-dialog')).toHaveCount(0)
     await page.keyboard.press('Escape')
     await expect(card).toHaveCount(0)
+    if (!leaflet) {
+      // Same spot, different intent. Secondary clicks must never select the person.
+      await page.mouse.click(bounds.x + bounds.width / 2 + 5, bounds.y + bounds.height / 2, { button: 'right' })
+      await expect(page.getByTestId('marker-dialog')).toBeVisible()
+      await expect(card).toHaveCount(0)
+      await page.keyboard.press('Escape')
+      await expect(page.getByTestId('marker-dialog')).toBeHidden()
+    }
     await openWorkspacePanel(page, 'people')
     await page.getByRole('button', { name: 'Show position for Alpha' }).click()
     await expect(card).toContainText('V 80269 84392')

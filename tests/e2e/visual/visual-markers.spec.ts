@@ -15,7 +15,7 @@ import { expect, test } from '@playwright/test'
 import {
   navigateToHarness,
   startMission,
-  clickMap,
+  rightClickMap,
 } from './helpers/test-setup'
 import {
   captureAndRegister,
@@ -29,8 +29,8 @@ test.describe('Visual: Markers', () => {
   })
 
   test('IPP/LKP marker dialog shows coordinate systems and subject category', async ({ page }) => {
-    // Click center of map to create marker
-    await clickMap(page, { x: 650, y: 350 })
+    // Right-click center of map to create marker
+    await rightClickMap(page, { x: 650, y: 350 })
     await page.waitForTimeout(500)
 
     const dialog = page.getByTestId('marker-dialog')
@@ -91,7 +91,7 @@ Report PASS or FAIL for each item, then an overall PASS/FAIL.`,
   })
 
   test('Clue marker shows confidence and clue type fields', async ({ page }) => {
-    await clickMap(page, { x: 650, y: 350 })
+    await rightClickMap(page, { x: 650, y: 350 })
     await page.waitForTimeout(500)
 
     const dialog = page.getByTestId('marker-dialog')
@@ -133,7 +133,7 @@ Report PASS or FAIL for each item, then an overall PASS/FAIL.`,
   })
 
   test('Hazard marker shows severity levels', async ({ page }) => {
-    await clickMap(page, { x: 650, y: 350 })
+    await rightClickMap(page, { x: 650, y: 350 })
     await page.waitForTimeout(500)
 
     const dialog = page.getByTestId('marker-dialog')
@@ -171,7 +171,7 @@ Report PASS or FAIL for each item, then an overall PASS/FAIL.`,
   })
 
   test('DON-197 casualty marker shows status terminology and larger map label', async ({ page }) => {
-    await clickMap(page, { x: 650, y: 350 })
+    await rightClickMap(page, { x: 650, y: 350 })
     await page.waitForTimeout(500)
 
     const dialog = page.getByTestId('marker-dialog')

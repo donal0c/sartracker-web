@@ -43,7 +43,7 @@ test.describe('browser-harness Tauri IPC isolation', () => {
     // harness path silently routed the attachment ingest call through a
     // Tauri-aware helper instead of a noop adapter.
     const canvas = page.locator('canvas').first()
-    await canvas.click({ position: { x: 200, y: 200 }, force: true })
+    await canvas.click({ button: 'right', position: { x: 200, y: 200 }, force: true })
     const dialog = page.getByTestId('marker-dialog')
     await expect(dialog).toBeVisible()
     await page.getByTestId('marker-name-input').fill('Harness leak probe')

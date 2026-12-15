@@ -24,13 +24,13 @@ test.describe('M10 full mission integration flow', () => {
     await expect(page.getByTestId('ws-people-panel')).toContainText('Alpha Team')
     await expect(page.getByTestId('ws-people-panel')).toContainText('Bravo Team')
 
-    await clickMap(page, { x: 640, y: 250 })
+    await rightClickMap(page, { x: 640, y: 250 })
     await expect(page.getByTestId('marker-dialog')).toBeVisible()
     await page.getByTestId('marker-name-input').fill('IPP Ridge')
     await page.getByTestId('marker-save-btn').click()
     await expect(page.getByTestId('marker-dialog')).toBeHidden()
 
-    await clickMap(page, { x: 700, y: 300 })
+    await rightClickMap(page, { x: 700, y: 300 })
     await expect(page.getByTestId('marker-dialog')).toBeVisible()
     await page.getByText('Clue', { exact: true }).click()
     await page.getByTestId('marker-name-input').fill('Boot Print')
