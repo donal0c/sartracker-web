@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { hideFirstOuting } from '../../scripts/team-smoke/checks/team-mission.mjs'
 import { seedCoverageMission as seedMission } from './helpers/coverage-test-setup'
 import { expandAllLayers } from './helpers/layers'
 import { openMissionPanel, openWorkspacePanel } from './helpers/workspace-panels'
@@ -9,7 +10,69 @@ async function seedCoverageMission(page: Page): Promise<void> {
   await openWorkspacePanel(page, 'tracking')
 }
 
+/** Read the rendered features so a saved tick alone cannot pass a map check. */
+function renderedTracks(page: Page) {
+  return page.evaluate(() => {
+    const map = window.__SARTRACKER_MAP__!
+    if (!map.loaded()) return null
+    const ids = map.getStyle().layers.map(({ id }) => id)
+    const devices = (pattern: RegExp) => [...new Set(map.queryRenderedFeatures({
+      layers: ids.filter((id) => pattern.test(id)),
+    }).map(({ properties }) => properties.device_id ?? properties.deviceId))].sort()
+    return {
+      history: devices(/^coverage-/u),
+      historyLines: devices(/^coverage-.*-line$/u),
+      lines: devices(/^tracking-breadcrumbs-(?!dots)/u),
+      dots: devices(/^tracking-breadcrumbs-dots/u),
+    }
+  })
+}
+
 test.describe('complete mission-history coverage [DON-275]', () => {
+  test('guides operators from an outing to personal and display choices [DON-413]', async ({ page }) => {
+    await page.setViewportSize({ width: 1024, height: 680 })
+    await seedMission(page, true)
+    await openWorkspacePanel(page, 'tracking')
+    await expect(page.getByTestId('coverage-status-panel')).toContainText('All mission history shown')
+    await openWorkspacePanel(page, 'layers')
+    const help = page.getByTestId('layer-tracking-guidance')
+    await expect(help).toBeInViewport({ ratio: 1 })
+    await expect(help).toContainText(/People.*Location.*Trail/u)
+    await expect(help).toContainText('All devices → Breadcrumb Display')
+    await expect(help).toContainText(/Earlier tracks.*outing.*purple history line/iu)
+    await expect(page.getByTestId('layer-row-group-tracking')).toHaveCount(0)
+    await page.evaluate(() => { window.__SARTRACKER_MAP__!.jumpTo({ center: [-9.741, 52.011], zoom: 14 }) })
+    const both = ['alpha', 'bravo']
+    const drawn = () => renderedTracks(page)
+    await expect.poll(drawn).toMatchObject({ historyLines: both, lines: both })
+    const outing = await hideFirstOuting(page)
+    await expect.poll(drawn).toMatchObject({ historyLines: [], lines: both })
+    await openWorkspacePanel(page, 'tracking')
+    await expect(page.getByTestId('coverage-status-panel')).toContainText('1 outing omitted')
+    await openWorkspacePanel(page, 'people')
+    await expect(page.getByTestId('ws-all-positions')).toBeChecked()
+    await expect(page.getByTestId('ws-all-trails')).toBeChecked()
+    await expect(page.getByTestId('ws-position-alpha')).toBeChecked()
+    await expect(page.getByTestId('ws-trail-alpha')).toBeChecked()
+    await page.getByTestId('open-devices-workspace').click()
+    await page.getByTestId('breadcrumb-mode-dots').click()
+    await page.keyboard.press('Escape')
+    await openWorkspacePanel(page, 'layers')
+    await expect(help).toContainText('Breadcrumb dots')
+    await expect(help).toContainText('Solid line')
+    await expect.poll(drawn).toMatchObject({ history: [], lines: [], dots: both })
+    await openWorkspacePanel(page, 'tracking')
+    await page.getByTestId('coverage-show-line').click()
+    await openWorkspacePanel(page, 'layers')
+    await expect(outing).toBeVisible()
+    await expect(outing).not.toBeChecked()
+    await expect.poll(drawn).toMatchObject({ historyLines: [], lines: both, dots: [] })
+    await outing.check()
+    await expect.poll(drawn).toMatchObject({ historyLines: both, lines: both })
+    await openWorkspacePanel(page, 'tracking')
+    await expect(page.getByTestId('coverage-status-panel')).toContainText('All mission history shown')
+  })
+
   test('dots hide history and preserve separate history and live choices through a failed read [DON-409]', async ({ page }) => {
     await seedMission(page, true)
     await openWorkspacePanel(page, 'tracking')
@@ -22,20 +85,7 @@ test.describe('complete mission-history coverage [DON-275]', () => {
       map.on('error', ({ error }) => (window as Window & { recordModeError: (message: string) => void }).recordModeError(error.message))
       map.jumpTo({ center: [-9.741, 52.011], zoom: 14 })
     })
-    const drawn = () => page.evaluate(() => {
-      const map = window.__SARTRACKER_MAP__!
-      if (!map.loaded()) return null
-      const ids = map.getStyle().layers.map(({ id }) => id)
-      const devices = (pattern: RegExp) => [...new Set(map.queryRenderedFeatures({
-        layers: ids.filter((id) => pattern.test(id)),
-      }).map(({ properties }) => properties.device_id ?? properties.deviceId))].sort()
-      return {
-        history: devices(/^coverage-/u),
-        historyLines: devices(/^coverage-.*-line$/u),
-        lines: devices(/^tracking-breadcrumbs-(?!dots)/u),
-        dots: devices(/^tracking-breadcrumbs-dots/u),
-      }
-    })
+    const drawn = () => renderedTracks(page)
     await openWorkspacePanel(page, 'layers')
     await expandAllLayers(page)
     await page.getByTestId('layer-visibility-feature-coverage-device-alpha').uncheck()

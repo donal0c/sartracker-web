@@ -1024,13 +1024,16 @@ test.describe('All devices docked after Zoom [DON-368]', () => {
   })
 
   test('keeps the filter, search and keyboard focus when Zoom docks the list', async ({ page }) => {
+    await page.setViewportSize({ width: 1180, height: 640 })
     await page.getByTestId('device-filter-stale').click()
     await page.getByTestId('device-list-search').fill('Bravo')
     await expect(page.getByTestId('device-row-alpha')).toBeHidden()
 
     await page.getByTestId('device-zoom-bravo').focus()
     await page.keyboard.press('Enter')
-    await expect(page.getByTestId('devices-docked-note')).toBeVisible()
+    await expect(page.getByTestId('devices-docked-note')).toContainText('Full width')
+    await expect(page.getByTestId('devices-docked-note')).toContainText('Breadcrumb Display')
+    await expect(page.getByTestId('devices-docked-note')).toBeInViewport({ ratio: 1 })
 
     await expect(page.getByTestId('device-filter-stale')).toHaveAttribute('aria-pressed', 'true')
     await expect(page.getByTestId('device-list-search')).toHaveValue('Bravo')

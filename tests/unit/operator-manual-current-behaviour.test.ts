@@ -9,6 +9,16 @@ import { describe, expect, it } from 'vitest'
 describe('operator manual describes current behaviour [DON-301]', () => {
   const manual = readFileSync('public/manual/index.html', 'utf8').replace(/\s+/gu, ' ')
 
+  it('explains where tracking controls moved and what an outing hides [DON-413]', () => {
+    const layers = manual.split('<section id="layers">')[1].split('</section>')[0].replace(/<[^>]+>/gu, '')
+    expect(layers).toMatch(/People.*Location.*Trail/u)
+    expect(layers).toContain('All devices → Breadcrumb Display')
+    expect(layers).toContain('Full width')
+    expect(layers).toContain('Earlier tracks → Outings')
+    expect(layers).toContain('purple history line')
+    expect(layers).not.toMatch(/Tracking \(Current Location|Show Hidden|Expand All/u)
+  })
+
   it.each([
     ['DON-296 team default group', 'Team default group'],
     ['DON-305 late uploads', 'appears on the map within about five minutes'],

@@ -23,7 +23,7 @@ import path from 'node:path'
 import { delay, launchApp } from '../lib/app.mjs'
 import {
   ARCHIVE_PASSPHRASE, archiveMission, bodyText, closeWorkspace, connectProvider, finishMission, returnReplayToLive,
-  missionPhase, openMissionSection, outageWarning, placeMarker, resumeIfPrompted, startMission, trackingStatus,
+  missionPhase, openMissionSection, outageWarning, placeMarker, resumeIfPrompted, setSavedTick, startMission, trackingStatus,
 } from '../lib/operator.mjs'
 import { openMissionReview, openParticipantPickers, openWorkspacePanel } from '../../workspace-panels.mjs'
 import { assessDiagnosticsReport, exportDiagnosticsReport, parseDiagnosticsReport } from '../lib/diagnostics-report.mjs'
@@ -232,6 +232,26 @@ async function startOuting(page, label) {
   await page.getByTestId('outing-label-input').fill(label)
   await page.getByTestId('outing-start-btn').click()
   await delay(1500)
+}
+
+/** Follow Layers guidance and hide the only outing in a fresh mission [DON-413]. */
+export async function hideFirstOuting(page) {
+  await openWorkspacePanel(page, 'layers')
+  const guidance = page.getByTestId('layer-tracking-guidance')
+  await page.getByTestId('layer-row-group-coverage').waitFor()
+  const copy = await guidance.innerText()
+  expectProduct(/People.*Location.*Trail/u.test(copy) && copy.includes('All devices → Breadcrumb Display')
+    && copy.includes('Earlier tracks → Outings') && copy.includes('purple history line'),
+    'Layers must explain where to change a person’s marker, trail, display mode and history [DON-413].')
+  for (const id of ['group-coverage', 'layer-coverage-periods']) {
+    const arrow = page.getByTestId(`layer-expand-${id}`)
+    if ((await arrow.innerText()).trim() === '▸') await arrow.click()
+  }
+  const outing = page.locator('[data-testid^="layer-visibility-feature-coverage-period-outing-"]')
+  expectProduct(await outing.isChecked(), 'The first outing was already hidden [DON-413].')
+  const hidden = await setSavedTick(outing, false)
+  expectProduct(hidden.ok, `Could not hide the first outing [DON-413]: ${hidden.reason}`)
+  return outing
 }
 
 /** Formats a time for a datetime-local input in the machine's zone. */
@@ -575,6 +595,21 @@ export default [
       expectProduct(diagnostics.problems.length === 0,
         `Diagnostics report ${diagnosticsReport.name} after a long session: ${diagnostics.problems.join(' ')} (${diagnostics.summary}; DON-321).`)
       notes.push(`diagnostics report kept the pre-Start events (${diagnostics.summary})`)
+
+      const readPeopleTicks = async () => {
+        await openWorkspacePanel(app.page, 'people')
+        return Promise.all(['ws-all-positions', 'ws-all-trails'].map((id) => t(id).getAttribute('aria-checked')))
+      }
+      const beforeOuting = await readPeopleTicks()
+      const outing = await hideFirstOuting(app.page)
+      await app.shot('first-outing-hidden')
+      const afterOuting = await readPeopleTicks()
+      expectProduct(beforeOuting.every((tick, index) => tick !== null && tick === afterOuting[index]),
+        'Hiding an outing changed Location or Trail in People [DON-413].')
+      await openWorkspacePanel(app.page, 'layers')
+      const restored = await setSavedTick(outing, true)
+      expectProduct(restored.ok, `Could not restore the outing [DON-413]: ${restored.reason}`)
+      notes.push('Layers guidance shown, first outing hidden and restored independently of People [DON-413]')
 
       // Overnight: quit, stay closed, relaunch next day and resume.
       await app.stop('SIGTERM')
