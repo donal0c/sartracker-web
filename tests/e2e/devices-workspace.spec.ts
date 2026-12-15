@@ -697,13 +697,117 @@ test.describe('All devices docked after Zoom [DON-368]', () => {
     await expect(page.getByTestId('devices-workspace')).toBeVisible()
   })
 
+  for (const width of [1180, 1920]) test(`Zoom keeps All devices on the right at ${width} [DON-405]`, async ({ page }) => {
+    await page.setViewportSize({ width, height: width === 1180 ? 640 : 1080 })
+    const list = page.getByRole('dialog').filter({ has: page.getByTestId('devices-workspace') })
+    const full = await list.boundingBox()
+    expect(full!.x + full!.width).toBeCloseTo(width)
+    await page.getByTestId('device-row-bravo').click()
+    await page.getByTestId('devices-inspector-zoom').click()
+    await expect(page.getByTestId('devices-docked-note')).toBeVisible()
+    const narrow = await list.boundingBox()
+    expect(narrow!.width).toBeLessThan(full!.width)
+    expect(narrow!.x + narrow!.width).toBeCloseTo(width)
+    const people = await page.getByTestId('ws-side').boundingBox()
+    expect(people!.x + people!.width).toBeLessThanOrEqual(narrow!.x)
+    await expect(page.getByTestId('open-devices-workspace')).toBeVisible()
+    const map = await page.locator('.ws-map-area').boundingBox()
+    expect(map!.width).toBeGreaterThanOrEqual(MIN_DOCKED_MAP_WIDTH_PX)
+    expect(map!.x + map!.width).toBeLessThanOrEqual(people!.x)
+    await expect.poll(() => targetPlacement(page, [-9.50722, 52.05944]), { timeout: 15_000 }).toBe('visible')
+    await expect(page.getByTestId('device-zoom-bravo')).toBeFocused()
+    await expect(page.getByTestId('device-zoom-bravo')).toBeInViewport({ ratio: 1 })
+    const name = list.getByText('Name', { exact: true })
+    expect(await name.evaluate((heading) => heading.scrollWidth <= heading.clientWidth)).toBe(true)
+    const trust = page.getByTestId('device-trust-bravo')
+    expect(await trust.evaluate((label) => label.scrollWidth <= label.clientWidth)).toBe(true)
+    await page.getByTestId('device-zoom-alpha').click()
+    await expect.poll(() => targetPlacement(page, [-9.74406, 51.99917]), { timeout: 15_000 }).toBe('visible')
+    await page.getByTestId('devices-full-width').click()
+    await expect(list).toHaveAttribute('aria-modal', 'true')
+    await page.keyboard.press('Escape')
+    await expect(list).toBeHidden()
+    await expect(page.getByTestId('open-devices-workspace')).toBeVisible()
+  })
+
+  for (const wideFont of [false, true]) test(`compact Zoom keeps both device warnings readable and the alarm reachable${wideFont ? ' with a wide font' : ''} [DON-405]`, async ({ page }) => {
+    await page.setViewportSize({ width: 1180, height: 640 })
+    // Wider Linux fonts wrap the name and add a line above the two warnings.
+    if (wideFont) await page.addStyleTag({ content: `
+      .sar-device-list-scroll [data-testid="device-select-name-alpha"] { font-family: Verdana, "DejaVu Sans", sans-serif; font-size: 16px; }
+    ` })
+    await page.evaluate(async () => {
+      const { useStationaryAttentionStore } = await import('/src/features/tracking/stationary-attention-store.ts')
+      const { applyCurrentPositionRejections } = await import('/src/features/tracking/ingest-health-store.ts')
+      useStationaryAttentionStore.setState({ byDevice: {
+        alpha: {
+          state: 'attention', acknowledged: false, elapsedMs: 1_200_000,
+          sinceTimestamp: '2026-04-10T16:40:00.000Z', movementThresholdM: 15, latestFixUnreliable: true,
+        },
+      } })
+      applyCurrentPositionRejections([{ deviceId: 'alpha', reason: 'invalid_coordinates', rowIndex: 1 }])
+    })
+    const zoom = page.getByTestId('device-zoom-alpha')
+    await zoom.click()
+    await expect(page.getByTestId('devices-docked-note')).toBeVisible()
+    await expect(zoom).toBeFocused()
+    await expect.poll(() => uncoveredInsideMap(page, '[data-testid="ws-alarm-details"]')).toBe('inside')
+    await page.getByTestId('ws-alarm-details').click({ trial: true })
+    await expect(page.getByTestId('device-attention-alpha')).toContainText('latest fix uncorroborated')
+    await expect(page.getByTestId('device-ingest-warning-alpha')).toHaveText('Position row rejected')
+    await expect(page.getByTestId('device-row-alpha')).toBeInViewport({ ratio: 1 })
+    if (wideFont) {
+      const nameLines = await page.getByTestId('device-select-name-alpha').locator('p').first().evaluate((name) =>
+        name.getBoundingClientRect().height / parseFloat(getComputedStyle(name).lineHeight))
+      expect(nameLines).toBeGreaterThanOrEqual(2)
+    }
+    const gap = await page.getByTestId('device-status-alpha').evaluate((status) => {
+      const label = document.createRange()
+      label.selectNodeContents(status)
+      const checkbox = document.querySelector('[data-testid="device-visibility-alpha"]')!
+      return checkbox.getBoundingClientRect().left - label.getBoundingClientRect().right
+    })
+    expect(gap).toBeGreaterThanOrEqual(4)
+    for (const id of ['device-attention-alpha', 'device-ingest-warning-alpha', 'device-select-name-alpha', 'device-zoom-alpha']) {
+      const item = page.getByTestId(id)
+      await expect(item).toBeInViewport({ ratio: 1 })
+      expect(await item.evaluate((element) => {
+        const box = element.getBoundingClientRect()
+        return element.scrollWidth <= element.clientWidth && element.scrollHeight <= element.clientHeight
+          && [box.top + 1, box.bottom - 1].every((y) => element.contains(document.elementFromPoint(box.left + box.width / 2, y)))
+      }), id).toBe(true)
+    }
+    await page.getByTestId('device-select-name-alpha').click()
+    await zoom.click()
+    await expect.poll(() => targetPlacement(page, [-9.74406, 51.99917]), { timeout: 15_000 }).toBe('visible')
+  })
+
+  test('Review and All devices take turns without hiding the map [DON-405]', async ({ page }) => {
+    await page.getByTestId('device-zoom-bravo').click()
+    await openMissionReview(page)
+    const review = page.getByTestId('mission-review-docked-readonly-note')
+    await expect(review).toBeVisible()
+    await expect(page.getByTestId('devices-docked-note')).toBeHidden()
+    // Both entry points must still work when their own dock is behind the other.
+    await page.getByTestId('open-devices-workspace').click()
+    await expect(page.getByTestId('devices-docked-note')).toBeVisible()
+    await expect(review).toBeHidden()
+    await openMissionReview(page)
+    await expect(review).toBeVisible()
+    await expect(page.getByTestId('devices-docked-note')).toBeHidden()
+    await page.keyboard.press('Escape')
+    await expect(review).toBeHidden()
+    await expect(page.getByTestId('devices-docked-note')).toBeVisible()
+    await expect.poll(() => targetPlacement(page, [-9.50722, 52.05944]), { timeout: 15_000 }).toBe('visible')
+  })
+
   test('puts the zoomed device in the map that is still visible beside the docked list, with People open', async ({ page }) => {
     await page.getByTestId('device-zoom-bravo').click()
     await expect(page.getByTestId('devices-docked-note')).toBeVisible()
     await expectMapTargetAt(page, [-9.50722, 52.05944])
     await expectCoordinateBarNamesNobody(page, 'Bravo Team')
 
-    // Wait for the camera to settle, then check the device is right of the dock
+    // Wait for the camera to settle, then check the device is left of the dock
     // and inside the map canvas, not underneath the list.
     await expect.poll(() => targetPlacement(page, [-9.50722, 52.05944]), { timeout: 15_000 }).toBe('visible')
   })
@@ -972,13 +1076,16 @@ test.describe('All devices docked after Zoom [DON-368]', () => {
   })
 
   test('keeps the filter, search and keyboard focus when Zoom docks the list', async ({ page }) => {
+    await page.setViewportSize({ width: 1180, height: 640 })
     await page.getByTestId('device-filter-stale').click()
     await page.getByTestId('device-list-search').fill('Bravo')
     await expect(page.getByTestId('device-row-alpha')).toBeHidden()
 
     await page.getByTestId('device-zoom-bravo').focus()
     await page.keyboard.press('Enter')
-    await expect(page.getByTestId('devices-docked-note')).toBeVisible()
+    await expect(page.getByTestId('devices-docked-note')).toContainText('Full width')
+    await expect(page.getByTestId('devices-docked-note')).toContainText('Breadcrumb Display')
+    await expect(page.getByTestId('devices-docked-note')).toBeInViewport({ ratio: 1 })
 
     await expect(page.getByTestId('device-filter-stale')).toHaveAttribute('aria-pressed', 'true')
     await expect(page.getByTestId('device-list-search')).toHaveValue('Bravo')
@@ -1392,10 +1499,6 @@ async function seedTrackingWorkspace(page: import('@playwright/test').Page) {
 }
 
 /**
- * Once the camera settles, says whether a [longitude, latitude] is drawn inside
- * the map canvas and right of the docked All devices list (DON-368).
- */
-/**
  * Rests the pointer on the open map so the coordinate bar holds full cursor readouts; they are
  * blank while the pointer is off the map (DON-372), and the wrap checks need real values.
  */
@@ -1419,6 +1522,7 @@ function gridDistanceMetres(first: string, second: string): number {
   return Math.hypot(a.easting - b.easting, a.northing - b.northing)
 }
 
+/** Check the settled target against the actual map canvas and the right-hand list. */
 async function targetPlacement(page: import('@playwright/test').Page, target: [number, number]): Promise<string> {
   return page.evaluate((lngLat) => {
     const map = (window as Window & { __SARTRACKER_MAP__: import('maplibre-gl').Map }).__SARTRACKER_MAP__
@@ -1429,9 +1533,9 @@ async function targetPlacement(page: import('@playwright/test').Page, target: [n
     const point = map.project(lngLat)
     const x = canvas.left + point.x
     const y = canvas.top + point.y
-    return x > dock.right + 16 && x > canvas.left + 16 && x < canvas.right - 16 && y > canvas.top + 16 && y < canvas.bottom - 16
+    return x < dock.left - 16 && x > canvas.left + 16 && x < canvas.right - 16 && y > canvas.top + 16 && y < canvas.bottom - 16
       ? 'visible'
-      : `hidden at ${Math.round(x)},${Math.round(y)}; dock ends ${Math.round(dock.right)}, map ${Math.round(canvas.left)}-${Math.round(canvas.right)}`
+      : `hidden at ${Math.round(x)},${Math.round(y)}; dock starts ${Math.round(dock.left)}, map ${Math.round(canvas.left)}-${Math.round(canvas.right)}`
   }, target)
 }
 
@@ -1452,6 +1556,20 @@ test.describe('Review docked at the narrowest supported width [DON-368]', () => 
     await openMissionReview(page)
     await expect(page.getByTestId('mission-review-docked-readonly-note')).toBeVisible()
     await expect(page.getByTestId('ws-side')).toHaveAttribute('data-empty', 'false')
+  })
+
+  test('Zoom temporarily hides Review and Escape restores it on the left [DON-405]', async ({ page }) => {
+    const review = page.getByTestId('mission-review-docked-readonly-note')
+    await page.getByTestId('open-devices-workspace').click()
+    await page.getByTestId('device-zoom-alpha').click()
+    await expect(review).toBeHidden()
+    await expect.poll(() => targetPlacement(page, [-9.74406, 51.99917]), { timeout: 15_000 }).toBe('visible')
+    await page.keyboard.press('Escape')
+    await expect(page.getByTestId('devices-workspace')).toBeHidden()
+    await expect(review).toBeVisible()
+    const panel = page.getByRole('dialog').filter({ has: review })
+    expect((await panel.boundingBox())!.x).toBe(0)
+    await expect.poll(() => uncoveredInsideMap(page, '[data-testid="ws-alarm-details"]')).toBe('inside')
   })
 
   test('keeps a usable map, Map Tools and the alarm action beside Review and People', async ({ page }) => {

@@ -89,6 +89,9 @@ body {
 .sar-devices-inspector h3 { overflow-wrap: anywhere; }
 .sar-devices-layout > section { overflow-y: auto; }
 .sar-devices-layout .sar-device-list-scroll { min-height: 10rem; }
+/* Allow for the sticky headings, a two-line name and both position warnings
+   on Linux. Keep a centred row clear of those headings after Zoom. */
+.sar-device-list-scroll[data-docked='true'] { min-height: 14rem; scroll-padding-top: 2.25rem; }
 @media (max-width: 1023px) {
   .sar-devices-layout { overflow-y: auto; display: flex; flex-direction: column; }
   .sar-devices-layout > section { flex: 0 0 auto; }
@@ -894,8 +897,9 @@ body {
 
 .ws-alarm { display: flex; flex-shrink: 0; align-items: center; justify-content: center; gap: 1rem; padding: 0.5rem 1rem; background: #dc2626; color: #fff; font-size: 17px; animation: ws-alarm-flash 1.1s steps(2, jump-none) infinite; }
 .ws-alarm-slot { position: absolute; top: 0; left: 0; right: 0; z-index: 50; }
-/* A docked workspace panel (All devices after Zoom) takes real space on the left, so the map, its readouts and Map Tools sit beside it (DON-368). */
-.ws-row { padding-left: var(--sar-docked-panel-width, 0px); }
+/* Reserve space beside Review on the left or All devices on the right (DON-405). */
+:root[data-dock-side='left'] .ws-row { padding-left: var(--sar-docked-panel-width, 0px); }
+:root[data-dock-side='right'] .ws-row { padding-right: var(--sar-docked-panel-width, 0px); }
 /* How much of the row the side panel takes, so a docked panel can leave the map a usable width (DON-368). */
 :root { --sar-workspace-side-width: 0px; }
 :root:has(.ws-side:not([data-empty='true'])) { --sar-workspace-side-width: min(372px, 42vw); }

@@ -1,12 +1,13 @@
 import { create } from 'zustand'
 
+import { showExistingDock } from '../../lib/docked-workspace-registry'
 import { MODAL_WORKSPACE_TITLE_IDS, mayOpenModalWorkspace } from '../../lib/modal-workspace-registry'
 
 type DeviceWorkspaceStoreState = {
   readonly open: boolean
   readonly selectedDeviceId: string | null
   /**
-   * Docked narrow at the left after Zoom, so the device the map centres on is
+   * Docked narrow at the right after Zoom, so the device the map centres on is
    * not underneath the window (DON-368, as Review docks for live replay).
    */
   readonly docked: boolean
@@ -25,6 +26,7 @@ export const useDeviceWorkspaceStore = create<DeviceWorkspaceStoreState>((set, g
   docked: false,
   // Refused while another workspace or a question is open (see the registry).
   openWorkspace: () => {
+    if (get().docked) return showExistingDock(MODAL_WORKSPACE_TITLE_IDS.devices)
     if (!get().open && !mayOpenModalWorkspace(MODAL_WORKSPACE_TITLE_IDS.devices)) return
     // Every fresh open is full width; only Zoom docks it.
     if (!get().open) set({ open: true, docked: false })

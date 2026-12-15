@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, type Ref } from 'react'
 
 import { getAppRuntimeController } from '../features/runtime/app-runtime-controller'
 import { WorkspaceOverlay, WorkspaceHeader } from './workspace-overlay'
@@ -31,7 +31,7 @@ const DEVICES_WORKSPACE_TITLE_ID = 'devices-workspace-title'
 const DEVICE_ROW_GRID_COLUMNS =
   'grid-cols-[minmax(7.5rem,1fr)_minmax(9rem,1.2fr)_4rem_6rem_11.5rem_5.5rem_6rem_8rem]'
 /** Docked after Zoom: name, status, shown and Zoom fit the narrow window without scrolling sideways. */
-const DOCKED_ROW_GRID_COLUMNS = 'grid-cols-[minmax(0,1fr)_5.5rem_5.5rem_4.5rem]'
+const DOCKED_ROW_GRID_COLUMNS = 'grid-cols-[minmax(0,1fr)_5.5rem_4rem_3.75rem] px-2'
 
 /**
  * Renders the dedicated tracking devices workspace used for roster-scale operations.
@@ -48,6 +48,7 @@ export function DevicesWorkspace() {
       onClose={closeWorkspace}
       maxWidth={docked ? 'max-w-md' : 'max-w-7xl'}
       docked={docked}
+      dockSide="right"
     >
       <DevicesWorkspaceContent closeWorkspace={closeWorkspace} docked={docked} />
     </WorkspaceOverlay>
@@ -59,6 +60,14 @@ function DevicesWorkspaceContent(props: {
   readonly docked: boolean
 }) {
   const { docked } = props
+  const selectedZoom = useRef<HTMLButtonElement>(null)
+  // The inspector disappears on Zoom. Focus its equivalent action, but centre
+  // the entire row so warnings below a wrapped name stay visible too.
+  useEffect(() => {
+    if (!docked) return
+    selectedZoom.current?.focus({ preventScroll: true })
+    selectedZoom.current?.closest('.sar-device-row')?.scrollIntoView?.({ block: 'center' })
+  }, [docked])
   const dock = useDeviceWorkspaceStore((state) => state.dock)
   const undock = useDeviceWorkspaceStore((state) => state.undock)
   const selectedDeviceId = useDeviceWorkspaceStore((state) => state.selectedDeviceId)
@@ -124,6 +133,7 @@ function DevicesWorkspaceContent(props: {
   return (
     <>
       <WorkspaceHeader
+        compact={docked}
         subtitle="All devices"
         titleId={DEVICES_WORKSPACE_TITLE_ID}
         title="Tracking Devices"
@@ -155,11 +165,11 @@ function DevicesWorkspaceContent(props: {
 
       {docked ? (
         <p
-          className="border-b border-amber-400/40 bg-amber-400/10 px-6 py-2 text-[13px] font-semibold text-amber-100"
+          className="border-b border-amber-400/40 bg-amber-400/10 px-3 py-2 text-[13px] font-semibold text-amber-100"
           data-testid="devices-docked-note"
           role="status"
         >
-          This list is narrow so the map shows beside it. Full width shows each device&apos;s details and trail settings.
+          Choose Full width for device details and Breadcrumb Display (dots or lines).
         </p>
       ) : null}
 
@@ -308,7 +318,7 @@ function DevicesWorkspaceContent(props: {
             </div>
 
             {/* Device list — fills remaining vertical space */}
-            <div aria-label="Device list; scroll horizontally for all actions" className="sar-device-list-scroll min-h-0 flex-1 overflow-auto" data-testid="device-list-scroll" role="region" tabIndex={0}>
+            <div aria-label="Device list; scroll horizontally for all actions" className="sar-device-list-scroll min-h-0 flex-1 overflow-auto" data-docked={docked} data-testid="device-list-scroll" role="region" tabIndex={0}>
               {filteredRows.length === 0 ? (
                 <p
                   className="px-6 py-6 text-sm text-stone-300"
@@ -319,7 +329,7 @@ function DevicesWorkspaceContent(props: {
               ) : (
                 <>
                   <div
-                    className={`${docked ? DOCKED_ROW_GRID_COLUMNS : `sar-device-grid ${DEVICE_ROW_GRID_COLUMNS}`} sticky top-0 z-10 grid border-b border-stone-800 bg-[var(--sar-panel)] px-4 py-2 text-[11px] font-bold uppercase tracking-wider text-stone-300`}
+                    className={`${docked ? DOCKED_ROW_GRID_COLUMNS : `sar-device-grid px-4 ${DEVICE_ROW_GRID_COLUMNS}`} sticky top-0 z-10 grid border-b border-stone-800 bg-[var(--sar-panel)] py-2 text-[11px] font-bold uppercase tracking-wider text-stone-300`}
                   >
                     {docked ? null : <span>Device</span>}
                     <span>Name</span>
@@ -336,6 +346,7 @@ function DevicesWorkspaceContent(props: {
                       key={row.deviceId}
                       row={row}
                       selected={row.deviceId === selectedRow?.deviceId}
+                      zoomRef={row.deviceId === selectedRow?.deviceId ? selectedZoom : null}
                       deviceColor={deviceColors[row.deviceId] ?? createDeviceColor(row.deviceId)}
                       onSelectDevice={selectDevice}
                       onSetDeviceColor={setDeviceColor}
@@ -447,7 +458,7 @@ function DevicesWorkspaceContent(props: {
   }
 
   /**
-   * Centres the map on a device and docks this window narrow at the left, so
+   * Centres the map on a device and docks this window narrow at the right, so
    * the device is not centred underneath it (DON-368, rule 8).
    */
   function zoomDevice(row: DeviceWorkspaceRow): void {
@@ -505,7 +516,8 @@ function describeBreadcrumbMode(mode: BreadcrumbTrailMode): string {
     : 'Solid line hides breadcrumb dots. Isolated fixes appear as small circles. Dashes mark an unknown route. Do not count it as searched ground.'
 }
 
-function DeviceRow(props: {
+function DeviceRow({ zoomRef, ...props }: {
+  readonly zoomRef: Ref<HTMLButtonElement>
   readonly row: DeviceWorkspaceRow
   readonly selected: boolean
   readonly deviceColor: string
@@ -518,10 +530,35 @@ function DeviceRow(props: {
 }) {
   const compact = props.compact === true
   const rowTestId = `device-row-${props.row.deviceId}`
+  // In the narrow list the name column cannot fit either warning. Give them
+  // the full row below the actions and keep them associated with the name.
+  const warningId = useId()
+  const warningClass = `mt-1 text-[10px] font-bold uppercase tracking-wide text-amber-300 ${compact ? 'break-words' : 'truncate'}`
+  const warnings = props.row.stationaryAttention || props.row.ingestWarning !== null ? (
+    <div className={compact ? 'col-span-full min-w-0' : undefined} id={warningId}>
+      {props.row.stationaryAttention ? (
+        <p
+          className={warningClass}
+          data-testid={`device-attention-${props.row.deviceId}`}
+        >
+          {props.row.attentionAcknowledged ? 'Attention Acknowledged' : 'Stationary Attention'}
+          {props.row.stationaryAttentionUnreliable ? ' — latest fix uncorroborated' : ''}
+        </p>
+      ) : null}
+      {props.row.ingestWarning === null ? null : (
+        <p
+          className={warningClass}
+          data-testid={`device-ingest-warning-${props.row.deviceId}`}
+        >
+          Position row rejected
+        </p>
+      )}
+    </div>
+  ) : null
 
   return (
     <div
-      className={`${compact ? DOCKED_ROW_GRID_COLUMNS : `sar-device-grid ${DEVICE_ROW_GRID_COLUMNS}`} grid cursor-pointer items-center border-b border-stone-800/70 px-4 py-3 text-sm ${
+      className={`sar-device-row ${compact ? DOCKED_ROW_GRID_COLUMNS : `sar-device-grid px-4 ${DEVICE_ROW_GRID_COLUMNS}`} grid cursor-pointer items-center border-b border-stone-800/70 py-3 text-sm ${
         props.selected ? 'sar-selected-row' : 'bg-transparent'
       }`}
       data-testid={rowTestId}
@@ -542,6 +579,7 @@ function DeviceRow(props: {
       </button>}
       <button
         className="block min-w-0 w-full text-left"
+        aria-describedby={compact && warnings ? warningId : undefined}
         data-testid={`device-select-name-${props.row.deviceId}`}
         onClick={(event) => {
           event.stopPropagation()
@@ -549,34 +587,18 @@ function DeviceRow(props: {
         }}
         type="button"
       >
-        <p className="truncate font-semibold text-stone-100">{props.row.name}</p>
+        <p className={`${compact ? 'break-words pr-1' : 'truncate'} font-semibold text-stone-100`}>{props.row.name}</p>
         {compact && (!props.row.hasFix || props.row.sourceDisplay !== 'Live') ? (
           // The narrow list has no Source column, so a position that is not
           // live, or missing, says so in words beside the name, never by colour alone.
           <p
-            className={`mt-1 truncate text-[11px] font-bold ${props.row.stale ? 'text-rose-300' : 'text-amber-300'}`}
+            className={`mt-1 break-words pr-1 text-[11px] font-bold ${props.row.stale ? 'text-rose-300' : 'text-amber-300'}`}
             data-testid={`device-trust-${props.row.deviceId}`}
           >
             {props.row.hasFix ? props.row.sourceDisplay : 'No position'}
           </p>
         ) : null}
-        {props.row.stationaryAttention ? (
-          <p
-            className="mt-1 truncate text-[10px] font-bold uppercase tracking-wide text-amber-300"
-            data-testid={`device-attention-${props.row.deviceId}`}
-          >
-            {props.row.attentionAcknowledged ? 'Attention Acknowledged' : 'Stationary Attention'}
-            {props.row.stationaryAttentionUnreliable ? ' — latest fix uncorroborated' : ''}
-          </p>
-        ) : null}
-        {props.row.ingestWarning === null ? null : (
-          <p
-            className="mt-1 truncate text-[10px] font-bold uppercase tracking-wide text-amber-300"
-            data-testid={`device-ingest-warning-${props.row.deviceId}`}
-          >
-            Position row rejected
-          </p>
-        )}
+        {compact ? null : warnings}
       </button>
       {compact ? null : <DeviceColorSwatch
         color={props.deviceColor}
@@ -585,7 +607,7 @@ function DeviceRow(props: {
         onSetColor={props.onSetDeviceColor}
       />}
       <span
-        className={`font-semibold uppercase ${
+        className={`font-semibold uppercase ${compact ? 'text-xs' : ''} ${
           // A stale or missing position must not read as reporting now in green [M-21, DON-368].
           props.row.status === 'online' && props.row.hasFix && !props.row.stale
             ? 'text-emerald-300'
@@ -629,6 +651,7 @@ function DeviceRow(props: {
         <button
           className="rounded-lg border border-stone-700 bg-stone-950 px-2 py-1 text-[11px] text-stone-200 disabled:opacity-40"
           data-testid={`device-zoom-${props.row.deviceId}`}
+          ref={zoomRef}
           disabled={!props.row.hasFix}
           onClick={(event) => {
             event.stopPropagation()
@@ -639,6 +662,7 @@ function DeviceRow(props: {
           Zoom
         </button>
       </div>
+      {compact ? warnings : null}
     </div>
   )
 }

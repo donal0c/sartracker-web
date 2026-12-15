@@ -3,7 +3,8 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
-import { DOCKED_PANEL_WIDTH_VAR, WorkspaceOverlay } from '../../src/components/workspace-overlay'
+import { WorkspaceOverlay } from '../../src/components/workspace-overlay'
+import { DOCKED_PANEL_WIDTH_VAR, registerDock, showExistingDock } from '../../src/lib/docked-workspace-registry'
 
 let host: HTMLDivElement
 let root: Root
@@ -30,7 +31,7 @@ afterEach(() => {
 function render(reviewOpen: boolean, devicesOpen: boolean, onClose: { review?: () => void; devices?: () => void } = {}): void {
   act(() => root.render(createElement('div', null,
     createElement(WorkspaceOverlay, { open: reviewOpen, docked: true, labelledBy: 'review', maxWidth: 'max-w-xl', onClose: onClose.review ?? (() => {}), children: 'Review' }),
-    createElement(WorkspaceOverlay, { open: devicesOpen, docked: true, labelledBy: 'devices', maxWidth: 'max-w-md', onClose: onClose.devices ?? (() => {}), children: 'Devices' }),
+    createElement(WorkspaceOverlay, { open: devicesOpen, docked: true, dockSide: 'right', labelledBy: 'devices', maxWidth: 'max-w-md', onClose: onClose.devices ?? (() => {}), children: 'Devices' }),
   )))
 }
 
@@ -42,19 +43,22 @@ const published = () => document.documentElement.style.getPropertyValue(DOCKED_P
 
 it('keeps the map beside All devices when docked Review closes [DON-368]', () => {
   render(true, true)
-  expect(published()).toBe('576px')
+  expect(published()).toBe('448px')
+  expect(document.documentElement.dataset.dockSide).toBe('right')
 
   render(false, true)
   expect(published()).toBe('448px')
 
   render(false, false)
   expect(published()).toBe('')
+  expect(document.documentElement.dataset.dockSide).toBeUndefined()
 })
 
 it('keeps the map beside Review when docked All devices closes first [DON-368]', () => {
   render(true, true)
   render(true, false)
   expect(published()).toBe('576px')
+  expect(document.documentElement.dataset.dockSide).toBe('left')
 })
 
 it('closes only the most recently opened dock on one Escape [DON-368]', () => {
@@ -79,9 +83,35 @@ it('closes Review, not All devices, when Review was docked last [DON-368]', () =
   expect(devices).not.toHaveBeenCalled()
 })
 
-it('draws the most recently opened dock on top [DON-368]', () => {
+it('reopening a hidden dock moves the map and Escape together [DON-405]', () => {
+  const review = vi.fn()
+  const devices = vi.fn()
+  render(true, true, { review, devices })
+  showExistingDock('review')
+  expect(document.documentElement.dataset.dockSide).toBe('left')
+  expect(published()).toBe('576px')
+  pressEscapeOnPage()
+  expect(review).toHaveBeenCalledOnce()
+  expect(devices).not.toHaveBeenCalled()
+})
+
+it('releasing an old dock twice leaves the current dock alone [DON-405]', () => {
+  render(false, true)
+  const release = registerDock(document.createElement('div'), 'other', 'left')
+  release()
+  release()
+  expect(document.documentElement.dataset.dockSide).toBe('right')
+  expect(published()).toBe('448px')
+})
+
+it('keeps the previous dock out of keyboard navigation until it returns [DON-405]', () => {
   render(false, true)
   render(true, true)
-  const zOf = (label: string) => Number((document.querySelector(`[aria-labelledby="${label}"]`)?.parentElement as HTMLElement).style.zIndex)
-  expect(zOf('review')).toBeGreaterThan(zOf('devices'))
+  const devices = host.querySelector<HTMLElement>('[aria-labelledby="devices"]')!
+  expect(devices.inert).toBe(true)
+  expect(devices.style.visibility).toBe('hidden')
+  render(false, true)
+  expect(devices.inert).toBe(false)
+  expect(devices.style.visibility).toBe('')
+  expect(document.documentElement.dataset.dockSide).toBe('right')
 })

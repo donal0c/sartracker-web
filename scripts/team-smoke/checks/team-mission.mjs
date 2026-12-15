@@ -23,7 +23,7 @@ import path from 'node:path'
 import { delay, launchApp } from '../lib/app.mjs'
 import {
   ARCHIVE_PASSPHRASE, archiveMission, bodyText, closeWorkspace, connectProvider, finishMission, returnReplayToLive,
-  missionPhase, openMissionSection, outageWarning, placeMarker, resumeIfPrompted, startMission, trackingStatus,
+  missionPhase, openMissionSection, outageWarning, placeMarker, resumeIfPrompted, setSavedTick, startMission, trackingStatus,
 } from '../lib/operator.mjs'
 import { openMissionReview, openParticipantPickers, openWorkspacePanel } from '../../workspace-panels.mjs'
 import { assessDiagnosticsReport, exportDiagnosticsReport, parseDiagnosticsReport } from '../lib/diagnostics-report.mjs'
@@ -234,6 +234,26 @@ async function startOuting(page, label) {
   await delay(1500)
 }
 
+/** Follow Layers guidance and hide the only outing in a fresh mission [DON-413]. */
+export async function hideFirstOuting(page) {
+  await openWorkspacePanel(page, 'layers')
+  const guidance = page.getByTestId('layer-tracking-guidance')
+  await page.getByTestId('layer-row-group-coverage').waitFor()
+  const copy = await guidance.innerText()
+  expectProduct(/People.*Location.*Trail/u.test(copy) && copy.includes('All devices → Breadcrumb Display')
+    && copy.includes('Earlier tracks → Outings') && copy.includes('purple history line'),
+    'Layers must explain where to change a person’s marker, trail, display mode and history [DON-413].')
+  for (const id of ['group-coverage', 'layer-coverage-periods']) {
+    const arrow = page.getByTestId(`layer-expand-${id}`)
+    if ((await arrow.innerText()).trim() === '▸') await arrow.click()
+  }
+  const outing = page.locator('[data-testid^="layer-visibility-feature-coverage-period-outing-"]')
+  expectProduct(await outing.isChecked(), 'The first outing was already hidden [DON-413].')
+  const hidden = await setSavedTick(outing, false)
+  expectProduct(hidden.ok, `Could not hide the first outing [DON-413]: ${hidden.reason}`)
+  return outing
+}
+
 /** Formats a time for a datetime-local input in the machine's zone. */
 function localInput(time) {
   const when = new Date(time)
@@ -253,6 +273,7 @@ export default [
       '2. Finish and Try again [DON-376]: disconnect the laptop network so earlier history is still pending, then press Mission → Finish → Confirm Finish. It must be refused with "still fetching earlier tracks" and a Try again button. Reconnect the network and press Try again. PASS: the dialog says Fetching earlier tracks again and the mission stays active. NOT TESTED: history finished loading before the refusal or the retry could be seen. FAIL: with the network back and history still pending, Try again does not start fetching. Close the dialog with Cancel.',
       '3. Remove [DON-373, DON-374]: confirm the person has a visible marker and a saved trail. In Mission → Change who\'s taking part, press Remove on their row, then Keep: nobody is removed. Disconnect the network, press Remove and confirm: they leave the map and People at once. Reconnect and check their saved track is still in Review.',
       'Measure, remove one [DON-407], on any running mission, in this order. (a) Right-click empty ground to save a marker, and draw a search area with Map Tools → Search Area. (b) Map Tools → Measure: make two measurements; each list row and its map label carry the same number (#1, #2), and Layers → Measurements lists the same #1 and #2. (c) Press Measure and click one point only, so a measurement is in progress. (d) Press Remove on #1: it asks "Remove measurement #1 (…)?"; press Escape: the question closes and the measurement in progress keeps its first point. (e) Double-click Remove on #1: at most #1 goes (if the question is still showing, press its red Remove); #2 keeps its row, line and label. (f) Press Escape to stop measuring, then Clear Measurements and Clear All: no measurements are left. PASS: all of that, and the marker and search area are still on the map throughout. FAIL: #2, the marker, the search area or the measurement in progress disappears at any step.',
+      'Zoom [DON-405]. In a running test mission with a visible device reporting a position, try both a compact (1180×640) and a wide window. Open People → All devices, select the person and press Zoom To Device. Check the list narrows on the right, the person stays visible on the map, and People remains accessible. Try Zoom from the row, then Full width and close. Record any size you cannot check as NOT TESTED.',
     ],
     async run(ctx) {
       const findings = []
@@ -574,6 +595,21 @@ export default [
       expectProduct(diagnostics.problems.length === 0,
         `Diagnostics report ${diagnosticsReport.name} after a long session: ${diagnostics.problems.join(' ')} (${diagnostics.summary}; DON-321).`)
       notes.push(`diagnostics report kept the pre-Start events (${diagnostics.summary})`)
+
+      const readPeopleTicks = async () => {
+        await openWorkspacePanel(app.page, 'people')
+        return Promise.all(['ws-all-positions', 'ws-all-trails'].map((id) => t(id).getAttribute('aria-checked')))
+      }
+      const beforeOuting = await readPeopleTicks()
+      const outing = await hideFirstOuting(app.page)
+      await app.shot('first-outing-hidden')
+      const afterOuting = await readPeopleTicks()
+      expectProduct(beforeOuting.every((tick, index) => tick !== null && tick === afterOuting[index]),
+        'Hiding an outing changed Location or Trail in People [DON-413].')
+      await openWorkspacePanel(app.page, 'layers')
+      const restored = await setSavedTick(outing, true)
+      expectProduct(restored.ok, `Could not restore the outing [DON-413]: ${restored.reason}`)
+      notes.push('Layers guidance shown, first outing hidden and restored independently of People [DON-413]')
 
       // Overnight: quit, stay closed, relaunch next day and resume.
       await app.stop('SIGTERM')
