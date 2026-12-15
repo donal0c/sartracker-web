@@ -9,7 +9,7 @@ import type { CoverageState } from '../tracking/coverage-controller'
 import { summarizeCoverageStatus } from '../tracking/coverage-progress'
 import { useIngestHealthStore } from '../tracking/ingest-health-store'
 import { selectCoverageStateForMission } from '../tracking/mission-coverage-scope'
-import { describeTrackingHealth } from '../tracking/persistent-tracking-health'
+import { AWAITING_POSITIONS, describeTrackingHealth } from '../tracking/persistent-tracking-health'
 import { useStationaryAttentionStore } from '../tracking/stationary-attention-store'
 import {
   checkOffClockNow,
@@ -72,7 +72,7 @@ export function useLastConfirmedAt(): string | null {
   return rememberLastConfirmedAt(missionId, reported)
 }
 
-export type TrackingCondition = 'ok' | 'lost' | 'map' | 'paused' | 'record' | 'recovery' | 'credentials' | 'settings' | 'notConnected' | 'reconnecting' | 'disconnected' | 'attention'
+export type TrackingCondition = 'ok' | 'waiting' | 'lost' | 'map' | 'paused' | 'record' | 'recovery' | 'credentials' | 'settings' | 'notConnected' | 'reconnecting' | 'disconnected' | 'attention'
 
 /** Where a mission whose tracking is not connected is connected [DON-375]. */
 const CONNECT_ADVICE = 'connect in Settings → Tracking sources'
@@ -143,6 +143,7 @@ export function describeTrackingHeadline(input: TrackingHeadlineInput): Tracking
 }
 
 function decideTrackingHeadline(input: {
+  readonly awaitingPositions?: boolean
   readonly status: TrackingConnectionStatus
   readonly phase: MissionRuntimePhase
   readonly positions: readonly NormalizedTrackingPosition[]
@@ -318,6 +319,10 @@ function decideTrackingHeadline(input: {
   if (issues.length > 0) return {
     condition: 'attention', tone: 'warning', text: summary, problems, detail: summary, issues,
   }
+  // People already gives the count. Replace only the all-clear, never displace another warning.
+  if (phase === 'active' && input.awaitingPositions) return {
+    condition: 'waiting', tone: 'warning', text: AWAITING_POSITIONS, problems: [AWAITING_POSITIONS], detail: '', issues,
+  }
   return { condition: 'ok', tone: health.tone === 'success' ? 'ok' : 'warning', text: 'Tracking OK', problems: ['Tracking OK'], detail: '', issues }
 }
 
@@ -325,7 +330,7 @@ function decideTrackingHeadline(input: {
  * Keeps every warning from the retired Tracking tab reachable in one line. With
  * the tab gone these must surface here, or a safety warning would go quiet.
  */
-export function useTrackingHeadline(): TrackingHeadline {
+export function useTrackingHeadline(awaitingPositions = false): TrackingHeadline {
   const status = useTrackingStore((state) => state.status)
   const positions = useTrackingStore((state) => state.snapshot.positions)
   const phase = useMissionStore((state) => state.phase)
@@ -365,11 +370,12 @@ export function useTrackingHeadline(): TrackingHeadline {
   [checkOffGateOpen, checkOffGateOpenedAtMs, checkOffGraceMs, checkOffSinceByDevice, nowMs, positions, stationaryShown, status.warningCodes])
 
   return useMemo(() => describeTrackingHeadline({
+    awaitingPositions,
     status, phase, positions, ingestRejected: ingest.totalRejected, evidenceState: evidence.state,
     evidenceLossAcknowledged: evidence.acknowledgedLoss !== undefined, conflictCount: evidence.conflictCount,
     stationaryCount, notedCount, stationaryCheckOff, coverage, trailProblem, hiddenLocationCount, allLocationsHidden, mapUpdateFailed,
   }),
-  [allLocationsHidden, mapUpdateFailed, coverage, trailProblem, evidence.acknowledgedLoss, evidence.conflictCount, evidence.state, hiddenLocationCount, ingest.totalRejected, notedCount, phase, positions, stationaryCheckOff, stationaryCount, status])
+  [allLocationsHidden, awaitingPositions, mapUpdateFailed, coverage, trailProblem, evidence.acknowledgedLoss, evidence.conflictCount, evidence.state, hiddenLocationCount, ingest.totalRejected, notedCount, phase, positions, stationaryCheckOff, stationaryCount, status])
 }
 
 /**

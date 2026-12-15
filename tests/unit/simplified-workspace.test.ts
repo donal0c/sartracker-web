@@ -46,6 +46,19 @@ describe('tracking headline', () => {
     mode: 'online', consecutiveFailures: 0, recovered: false, lastSuccessAt: null, warning: null, ...overrides,
   })
 
+  it('waits for mission positions only in place of green, leaving urgent warnings first [DON-345]', () => {
+    const waiting = { ...base, phase: 'active' as const, status: status({}), awaitingPositions: true }
+    expect(describeTrackingHeadline(waiting)).toMatchObject({
+      tone: 'warning', problems: ['Awaiting positions'], condition: 'waiting',
+    })
+    expect(describeTrackingHeadline({ ...waiting, phase: 'paused' }).condition).toBe('paused')
+    expect(describeTrackingHeadline({ ...waiting, phase: 'recovery' }).condition).toBe('recovery')
+    expect(describeTrackingHeadline({ ...waiting, status: status({ mode: 'offline' }) }).condition).toBe('lost')
+    expect(describeTrackingHeadline({ ...waiting, stationaryCount: 1 }).text).toBe('1 person not moving')
+    expect(describeTrackingHeadline({ ...waiting, mapUpdateFailed: true }).condition).toBe('map')
+    expect(describeTrackingHeadline({ ...waiting, evidenceState: 'degraded' }).condition).toBe('record')
+  })
+
   it('raises the alarm when the map could not draw the latest positions, and keeps it in Tracking [DON-357]', () => {
     const headline = describeTrackingHeadline({ ...base, phase: 'active', mapUpdateFailed: true, status: status({}) })
     expect(headline.condition).toBe('map')
@@ -384,7 +397,9 @@ describe('people list', () => {
       row({ deviceId: '3', name: 'Brian', hasFix: false, latitude: null, longitude: null }),
       row({ deviceId: '4', name: 'Ciara', fixTime: '2026-11-06T11:30:00.000Z' }),
     ], NOW, { live: false, lastConfirmedAt: '2026-11-06T11:55:00.000Z' })
-    expect(selectExceptionsForMap(lost).map((person) => person.name)).toEqual(['Zoe', 'Brian', 'Ciara'])
+    expect(countPeopleNeedingAttention(lost)).toBe(4)
+    expect(selectExceptionsForMap(lost).map((person) => person.name)).toEqual(['Zoe', 'Ciara'])
+    expect(lost.find((person) => person.name === 'Brian')?.statusText).toBe('No position yet')
     expect(lost.find((person) => person.name === 'Ciara')?.statusText).toContain('Already out of date when updates stopped')
   })
 

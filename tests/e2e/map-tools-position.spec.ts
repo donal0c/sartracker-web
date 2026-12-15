@@ -23,7 +23,7 @@ async function startMission(page: Page): Promise<void> {
   await expect(page.getByTestId('mission-control')).toHaveAttribute('data-mission-phase', 'active')
 }
 
-/** Two teams with no position yet and one out of date, so the map names them at the right. */
+/** Keep three map shortcuts with different widths. Missing fixes moved to People [DON-345]. */
 async function raiseTrackingWarnings(page: Page): Promise<void> {
   await page.evaluate(async () => {
     const now = Date.now()
@@ -34,12 +34,14 @@ async function raiseTrackingWarnings(page: Page): Promise<void> {
         devices: [
           { device_id: 'alpha', name: 'Alpha Team', status: 'online', last_seen: at(now), unique_id: null, category: null },
           { device_id: 'bravo', name: 'Bravo Hill Party', status: 'offline', last_seen: at(now - 40 * 60_000), unique_id: null, category: null },
-          { device_id: 'charlie', name: 'Charlie Ridge Party', status: 'unknown', last_seen: null, unique_id: null, category: null },
-          { device_id: 'delta', name: 'Delta Valley Party', status: 'unknown', last_seen: null, unique_id: null, category: null },
+          { device_id: 'charlie', name: 'C', status: 'offline', last_seen: at(now), unique_id: null, category: null },
+          { device_id: 'delta', name: 'Delta Valley Party', status: 'unknown', last_seen: at(now), unique_id: null, category: null },
         ],
         positions: [
           { id: 'pos-alpha', device_id: 'alpha', lat: 51.99917, lon: -9.74406, timestamp: at(now), ...live },
           { id: 'pos-bravo', device_id: 'bravo', lat: 52.05944, lon: -9.50722, timestamp: at(now - 40 * 60_000), ...live },
+          { id: 'pos-charlie', device_id: 'charlie', lat: 52.01, lon: -9.63, timestamp: at(now), ...live },
+          { id: 'pos-delta', device_id: 'delta', lat: 52.02, lon: -9.64, timestamp: at(now), ...live },
         ],
         breadcrumbs: [],
       },

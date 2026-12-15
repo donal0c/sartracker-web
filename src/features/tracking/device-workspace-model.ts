@@ -1,4 +1,5 @@
 import type { TrackingConnectionStatus, TrackingSnapshot } from './tracking-types'
+import type { MissionRuntimePhase } from '../mission/mission-store'
 import {
   EMPTY_CURRENT_POSITION_INGEST_HEALTH,
   formatCurrentPositionRejectionReason,
@@ -216,6 +217,7 @@ export function resolveVisibleDeviceSelection(
 export function buildDeviceWorkspaceSummary(
   rows: readonly DeviceWorkspaceRow[],
   status: TrackingConnectionStatus,
+  phase: MissionRuntimePhase = 'idle',
 ): DeviceWorkspaceSummary {
   return {
     totalDevices: rows.length,
@@ -231,6 +233,7 @@ export function buildDeviceWorkspaceSummary(
       rows.filter((row) => row.stale).length,
       rows.filter((row) => row.fixTimeUnverified).length,
       'Tracking feed healthy.',
+      (phase === 'active' || phase === 'paused') && rows.some((row) => !row.hasFix),
     ),
   }
 }

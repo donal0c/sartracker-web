@@ -18,6 +18,7 @@ import { CONNECT_WORD } from '../../features/workspace/tracking-problem-labels'
 const LAST_RECEIVED = 'The last positions received. They may not be where people are now.'
 const TRACKING_ADVICE: Record<TrackingCondition, { readonly happened: string; readonly map: string; readonly todo: string }> = {
   ok: { happened: 'Positions are coming in normally.', map: 'The latest positions received.', todo: 'Nothing. Positions are coming in normally.' },
+  waiting: { happened: 'Tracking is connected. Not everyone has a position yet.', map: 'Anyone without a position has no marker.', todo: 'Open People to see who has no position yet.' },
   attention: { happened: 'Tracking is running, with something to check.', map: 'The latest positions received.', todo: 'Check the people or items listed above. Tracking itself is still running.' },
   lost: { happened: 'New positions have stopped arriving.', map: LAST_RECEIVED, todo: "Don't rely on the map until this clears. Check this computer's internet connection, then press Reconnect." },
   map: { happened: 'The map could not draw the latest positions. Positions are still arriving and are listed in People.', map: 'Positions from before the map stopped updating. They may not be where people are now.', todo: "Don't rely on positions drawn on the map until this clears. Use People for when each person was last heard. SAR Tracker redraws with each new position; if this does not clear, open More, then Diagnostics, and send the support bundle." },

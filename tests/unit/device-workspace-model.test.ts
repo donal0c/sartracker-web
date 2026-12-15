@@ -202,9 +202,13 @@ describe('device workspace model', () => {
     expect(unverified.tone).toBe('warning')
     expect(unverified.headline).toContain('1 position time not verified')
 
-    const fresh = buildDeviceWorkspaceSummary(buildDeviceWorkspaceRows(
+    const missing = buildDeviceWorkspaceSummary(buildDeviceWorkspaceRows(
       { ...SNAPSHOT, positions: [SNAPSHOT.positions[0]!] }, [],
-    ), online)
+    ), online, 'active')
+    expect(missing).toMatchObject({ headline: 'Awaiting positions', tone: 'warning' })
+    const fresh = buildDeviceWorkspaceSummary(buildDeviceWorkspaceRows(
+      { ...SNAPSHOT, devices: [SNAPSHOT.devices[0]!], positions: [SNAPSHOT.positions[0]!] }, [],
+    ), online, 'active')
     expect(fresh).toMatchObject({ headline: 'Tracking feed healthy.', tone: 'success' })
 
     const warned = buildDeviceWorkspaceSummary(buildDeviceWorkspaceRows(

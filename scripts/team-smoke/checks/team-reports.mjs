@@ -126,6 +126,40 @@ export default [
     manualSteps: ['Click a saved weather link in the Weather menu and confirm it opens in the system web browser (DON-340).'],
     run: runSettingsMenuAndWeatherLinks,
   },
+  {
+    check: 'Tracking matches provider exactly',
+    id: 'don-345-missing-position',
+    timeoutMs: 3 * 60_000,
+    async run(ctx) {
+      // Three devices have never reported, only two belong to this mission.
+      const mock = await startMockTraccar({ withoutPositions: [1, 2, 3] })
+      ctx.cleanups.push(() => mock.close())
+      const app = await launchApp(ctx, { profile: path.join(ctx.runDir, 'profile'), label: 'missing-position' })
+      await connectProvider(app.page, mock.url)
+      await startMission(app.page, 'Missing Position Smoke', ['Walker Alpha', 'Walker Bravo'])
+      const t = (id) => app.page.getByTestId(id)
+      const badge = t('ws-people-no-position').filter({ hasText: /^2 no position$/ })
+      const ready = await badge.waitFor({ timeout: 30_000 }).then(() => true, () => false)
+      await app.shot('missing-position-map')
+      expectProduct(ready, 'People did not count exactly two mission members without positions.')
+      // Check the visible amber words, excluding the hidden copies used to measure the bar.
+      const waiting = t('ws-tracking-headline').and(app.page.locator('.ws-health-warning'))
+        .getByTestId('ws-tracking-problems').filter({ hasText: /^Awaiting positions$/ })
+      expectProduct(await waiting.waitFor({ timeout: 15_000 }).then(() => true, () => false),
+        'Tracking did not show Awaiting positions for the connected mission with two missing fixes.')
+      expectProduct(await t('ws-exceptions').count() === 0, 'No-position warnings still cover the map.')
+      await badge.click()
+      await Promise.all([1, 2].map((id) => t(`ws-person-status-${id}`).waitFor({ timeout: 15_000 })))
+      await app.shot('missing-position-people')
+      expectProduct(await t('ws-person-3').count() === 0, 'People included a device outside the mission.')
+      for (const id of [1, 2]) {
+        const status = t(`ws-person-status-${id}`).filter({ hasText: /^No position yet$/ })
+        expectProduct(await status.isVisible(), `People did not show the missing position for device ${id}.`)
+      }
+      await app.stop()
+      return 'No stack on the map. The count opened both waiting mission members in People and excluded the non-participant.'
+    },
+  },
   wholeTrailCheck('don-338-whole-trail', 'field-trail-25k'),
   wholeTrailCheck('don-338-many-devices', 'field-34-devices'),
   {

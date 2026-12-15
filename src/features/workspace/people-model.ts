@@ -117,11 +117,16 @@ export function buildPeopleRows(
 }
 
 /**
- * Who to name on the map: the most urgent first, and never someone whose only
- * problem is the outage the red alarm is already shouting about.
+ * Keep map shortcuts for people with a position and a problem of their own.
+ * People names those still waiting for a position [DON-345].
  */
 export function selectExceptionsForMap(people: readonly PersonRow[]): readonly PersonRow[] {
-  return people.filter((person) => person.tone === 'attention' && person.urgency < SHARED_OUTAGE_URGENCY)
+  return people.filter((person) => person.canZoom && person.tone === 'attention' && person.urgency < SHARED_OUTAGE_URGENCY)
+}
+
+/** Count the same missing fixes as People, independent of visibility or age. */
+export function countPeopleWithoutPosition(people: readonly PersonRow[]): number {
+  return people.filter((person) => !person.canZoom).length
 }
 
 /**
