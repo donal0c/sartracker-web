@@ -350,7 +350,7 @@ test.describe('manual screenshots: map, coordinates, markers and drawings', () =
     await page.waitForTimeout(500)
 
     // Casualty marker.
-    await canvas.click({ position: { x: 330, y: 420 }, force: true })
+    await canvas.click({ button: 'right', position: { x: 330, y: 420 }, force: true })
     await page.getByTestId('marker-dialog').waitFor()
     await page.getByTestId('marker-dialog').getByText('Casualty', { exact: true }).click()
     await page.getByTestId('marker-name-input').fill('Walker with ankle injury')

@@ -29,6 +29,9 @@ test.describe('M9 measurement workflows', () => {
     await expect(page.getByTestId('measurement-status')).toContainText('Click the first point')
     await expect(page.locator('.maplibregl-canvas')).toHaveCSS('cursor', /crosshair|url/)
 
+    await rightClickMap(page, { x: 680, y: 240 })
+    await expect(page.getByTestId('marker-dialog')).toBeHidden()
+    await expect(page.getByTestId('measurement-status')).toContainText('Click the first point')
     await clickMap(page, { x: 680, y: 240 })
     await expect(page.getByTestId('measurement-status')).toContainText('Click the second point')
     await clickMap(page, { x: 820, y: 300 })
@@ -61,7 +64,7 @@ test.describe('M9 measurement workflows', () => {
     test.setTimeout(60_000)
     // A marker and a search area that removing a measurement must leave alone.
     await page.getByTestId('drawing-toolbar-collapse').click()
-    await clickMap(page, { x: 520, y: 470 })
+    await rightClickMap(page, { x: 520, y: 470 })
     await expect(page.getByTestId('marker-dialog')).toBeVisible()
     await page.getByTestId('marker-name-input').fill('Test Cairn')
     await page.getByTestId('marker-save-btn').click()

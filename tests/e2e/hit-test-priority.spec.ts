@@ -20,7 +20,7 @@ test.describe('B6 hit-test priority', () => {
     const markerScreenX = 500
     const markerScreenY = 280
 
-    await clickMap(page, { x: markerScreenX, y: markerScreenY })
+    await rightClickMap(page, { x: markerScreenX, y: markerScreenY })
 
     const markerDialog = page.getByTestId('marker-dialog')
     await expect(markerDialog).toBeVisible()
@@ -37,6 +37,7 @@ test.describe('B6 hit-test priority', () => {
     await clickMap(page, { x: markerScreenX + 120, y: markerScreenY + 80 })
     await clickMap(page, { x: markerScreenX - 120, y: markerScreenY + 80 })
     await rightClickMap(page, { x: markerScreenX - 120, y: markerScreenY + 80 })
+    await expect(markerDialog).toBeHidden()
 
     const drawingDialog = page.getByTestId('drawing-dialog')
     await expect(drawingDialog).toBeVisible()
@@ -47,6 +48,8 @@ test.describe('B6 hit-test priority', () => {
 
     // Saving returns the editor to the internal select/fallback mode (DON-72
     // removed the visible Select button), so a plain map click edits.
+    await rightClickMap(page, { x: markerScreenX, y: markerScreenY })
+    await expect(markerDialog).toBeHidden()
     await clickMap(page, { x: markerScreenX, y: markerScreenY })
 
     const reopenedMarkerDialog = page.getByTestId('marker-dialog')
@@ -76,6 +79,8 @@ test.describe('B6 hit-test priority', () => {
     await expect(drawingDialog).toBeHidden()
 
     // Saving returns the editor to the internal select/fallback mode (DON-72).
+    await rightClickMap(page, { x: 500, y: 280 })
+    await expect(page.getByTestId('marker-dialog')).toBeHidden()
     await clickMap(page, { x: 500, y: 280 })
 
     const reopenedDrawingDialog = page.getByTestId('drawing-dialog')
