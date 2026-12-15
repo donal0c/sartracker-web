@@ -645,6 +645,8 @@ test.describe('Batch 1: Critical visibility parity (LPV-240 to LPV-247)', () => 
     await page.evaluate(() => window.__SARTRACKER_MAP__!.jumpTo({ center: [-9.85, 51.95], zoom: 15 }))
     await expect.poll(() => page.evaluate(() => {
       const map = window.__SARTRACKER_MAP__!
+      if (!map.getLayer('tracking-devices-circle') || !map.queryRenderedFeatures(map.project([-9.85, 51.95]),
+        { layers: ['tracking-devices-circle'] }).some(feature => feature.properties?.deviceId === 'alpha')) return -1
       return map.queryRenderedFeatures(map.project([-9.85, 51.95]), { layers: ['mission-markers-hitbox'] })
         .filter((feature) => feature.properties?.markerId === 'marker-clue-1').length
     })).toBe(0)
@@ -660,10 +662,22 @@ test.describe('Batch 1: Critical visibility parity (LPV-240 to LPV-247)', () => 
       return useMarkerStore.getState().dialog?.mode ?? null
     })).toBeNull()
     const notice = page.getByText('A hidden marker is near this location.', { exact: false })
+    // Alpha shares the clue's coordinates. Inspecting Alpha is safe, placing a duplicate is not.
+    await expect(page.getByTestId('person-card')).toContainText('Alpha Team')
+    await expect(notice).toBeHidden()
+    await page.keyboard.press('Escape')
+    await page.mouse.click(point.x, point.y, { button: 'right' })
     await expect(notice).toBeVisible()
+    await expect(page.getByTestId('marker-dialog')).toBeHidden()
     await page.locator('.sar-map-popup .maplibregl-popup-close-button').click()
     await expect(notice).toBeHidden()
-    await page.mouse.click(point.x, point.y, { button: 'right' })
+    // Without the dot, a primary click still warns about the hidden clue.
+    await openWorkspacePanel(page, 'people')
+    await page.getByTestId('ws-position-alpha').click()
+    await expect(page.getByTestId('ws-position-alpha')).not.toBeChecked()
+    await openWorkspacePanel(page, 'layers')
+    await expandAllLayers(page)
+    await page.mouse.click(point.x, point.y)
     await expect(notice).toBeVisible()
     await expect(page.getByTestId('marker-dialog')).toBeHidden()
     await markerToggle.click()
