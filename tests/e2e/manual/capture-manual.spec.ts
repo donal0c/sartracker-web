@@ -19,6 +19,7 @@ import { join } from 'node:path'
 import { expect, test, type Locator, type Page } from '@playwright/test'
 
 import { openMissionSections } from '../helpers/mission-sections'
+import { seedCoverageMission } from '../helpers/coverage-test-setup'
 import {
   openDevicesWorkspace,
   openDiagnostics,
@@ -255,7 +256,18 @@ async function withTallWindow(page: Page, capture: () => Promise<void>): Promise
 }
 
 test.describe('manual screenshots: running a mission', () => {
-  test('start, tracking, devices, layers', async ({ page }) => {
+  test('layers and outing guidance [DON-413]', async ({ page }) => {
+    await page.setViewportSize({ width: 1024, height: 680 })
+    await seedCoverageMission(page, true)
+    await openWorkspacePanel(page, 'layers')
+    await page.getByTestId('layer-expand-group-coverage').click()
+    await page.getByTestId('layer-expand-layer-coverage-periods').click()
+    await expect(page.getByTestId('layer-tree')).toContainText('Ridge sweep')
+    await page.mouse.move(0, 0)
+    await shot(page, 'layers-tab', page.getByTestId('ws-layers-panel'))
+  })
+
+  test('start, tracking, devices', async ({ page }) => {
     await openHarness(page)
     await seedRoster(page)
 
@@ -283,8 +295,6 @@ test.describe('manual screenshots: running a mission', () => {
       await page.getByTestId('mission-participants-section-toggle').click()
       await openWorkspacePanel(page, 'tracking')
       await shot(page, 'tracking-tab', page.getByTestId('ws-tracking-panel'))
-      await openWorkspacePanel(page, 'layers')
-      await shot(page, 'layers-tab', page.getByTestId('ws-layers-panel'))
     })
 
     await openDevicesWorkspace(page)

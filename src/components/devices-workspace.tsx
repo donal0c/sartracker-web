@@ -159,7 +159,7 @@ function DevicesWorkspaceContent(props: {
           data-testid="devices-docked-note"
           role="status"
         >
-          This list is narrow so the map shows beside it. Full width shows each device&apos;s details and trail settings.
+          Choose Full width for device details and Breadcrumb Display (dots or lines).
         </p>
       ) : null}
 

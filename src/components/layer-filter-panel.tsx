@@ -51,6 +51,7 @@ export function LayerFilterPanel({ onCollapseWorkspace, collapseDisabledReason =
   const dotsOnly = useTrackingStyleStore((state) => state.breadcrumbTrailMode === 'dots')
   const measurements = useMeasurementStore((state) => state.measurements)
   const openMissionId = useMissionStore((state) => state.currentMission?.id ?? null)
+  const peopleAvailable = useMissionStore((state) => state.phase === 'active' || state.phase === 'paused')
   const visibilityError = useLayerVisibilitySaveStore(selectVisibilitySaveError(openMissionId))
   const visibilitySaving = useLayerVisibilitySaveStore((state) => state.pending > 0)
 
@@ -174,7 +175,7 @@ export function LayerFilterPanel({ onCollapseWorkspace, collapseDisabledReason =
             </button>
           </div>}
 
-          {dotsOnly && findCatalogNode(root, COVERAGE_GROUP_NODE_ID) !== null && (
+          {(!simplified || !peopleAvailable) && dotsOnly && findCatalogNode(root, COVERAGE_GROUP_NODE_ID) !== null && (
             <p className="my-2 text-xs text-stone-300">
               {simplified ? 'Earlier tracks' : 'Mission history'} is hidden in Breadcrumb dots. Its filters apply when you return to Solid line.
             </p>
@@ -208,6 +209,16 @@ export function LayerFilterPanel({ onCollapseWorkspace, collapseDisabledReason =
             </div>}
 
             <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2" data-testid="layer-tree">
+              {simplified && peopleAvailable && (
+                <div className="mb-2 space-y-1 px-2 text-[13px] leading-snug text-stone-300" data-testid="layer-tracking-guidance">
+                  <p>In <strong>People</strong>, tick Location or Trail beside a name. For dots or lines, use <strong>People → All devices → Breadcrumb Display</strong>.</p>
+                  {findCatalogNode(root, COVERAGE_GROUP_NODE_ID) !== null && (
+                    <p><strong>Earlier tracks</strong> {dotsOnly
+                      ? 'is hidden in Breadcrumb dots. Your filters apply again in Solid line.'
+                      : '→ Outings filters only the purple history line. Saved positions stay intact.'}</p>
+                  )}
+                </div>
+              )}
               {catalogLoading && filteredRoot.children.length === 0 ? (
                 <EmptyState message="Syncing layer catalog..." />
               ) : filteredRoot.children.length === 0 ? (

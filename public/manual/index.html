@@ -910,19 +910,19 @@
           <p>Who is tracked, saved and shown is decided only by <strong>People on this mission</strong> in the Mission panel. All devices does not change it.</p>
 
           <h3>Breadcrumbs: line or dots</h3>
-          <p>Go to <strong>People → All devices</strong> and choose one display under <strong>Breadcrumb Display</strong>. The app remembers your choice. You can also switch in Tracking.</p>
+          <p>Go to <strong>People → All devices</strong> and choose one display under <strong>Breadcrumb Display</strong>. If the list is narrow beside the map, press <strong>Full width</strong> first. The app remembers your choice. In <strong>Tracking</strong>, use <strong>Show recorded positions</strong> for dots or <strong>Show solid line</strong> for lines.</p>
           <p>On long routes, the map keeps selected fixes to follow bends. Check <strong>Tracking</strong> for an estimate of how far the line may differ from recorded positions. After the app simplifies the live line several times, it may no longer be able to estimate the error. If the error is large or unknown, zoom in and check the saved fixes before deciding which ground was covered.</p>
           <ul>
             <li><strong>Solid line</strong> draws each trail as a line. On very long routes the line may be simplified for speed. The app then shows <strong>Trail display simplified</strong> and how far the line may differ. The saved history is not simplified.</li>
             <li><strong>A dashed line means the route is unknown.</strong> In line mode, the live trail and Earlier tracks use dashes between successive fixes at least 20 minutes apart and more than 25 metres apart. Do not count the ground between them as searched. The dash does not tell you why fixes are missing. Late fixes can fill the gap. Separate outings and deliberate pauses leave a break.</li>
-            <li><strong>Breadcrumb dots</strong> hide both the live trail and the violet history line. Each dot marks a saved fix. Dots cover the whole mission. Fixes at the same place can overlap. The Tracking panel groups up to 10,000 fixes at a time for inspection. <strong>Earlier</strong> and <strong>Later</strong> change the inspection range without removing dots from the map. The dots never use samples in place of real fixes. While dots load or if they fail, the lines stay hidden. Press <strong>LOADING DOTS</strong> or <strong>DOTS UNAVAILABLE</strong> above the map to open Tracking. You can return to <strong>Show solid line</strong> even while dots load. A blank trail does not mean nobody went there. If loading fails, open Tracking and choose <strong>Retry dots</strong> or <strong>Show solid line</strong>. Removing a participant hides their dots on the live map. Their saved fixes still count in inspection and remain available in Review.</li>
-            <li>Use Trail in People to hide one person's live trail or dots. The inspection count still includes their fixes. The violet history line has separate controls in Layers. Its filters never hide breadcrumb dots.</li>
+            <li><strong>Breadcrumb dots</strong> hide both the live trail and the purple history line. Each dot marks a saved fix. Dots cover the whole mission. Fixes at the same place can overlap. The Tracking panel groups up to 10,000 fixes at a time for inspection. <strong>Earlier</strong> and <strong>Later</strong> change the inspection range without removing dots from the map. The dots never use samples in place of real fixes. While dots load or if they fail, the lines stay hidden. Press <strong>LOADING DOTS</strong> or <strong>DOTS UNAVAILABLE</strong> above the map to open Tracking. You can return to <strong>Show solid line</strong> even while dots load. A blank trail does not mean nobody went there. If loading fails, open Tracking and choose <strong>Retry dots</strong> or <strong>Show solid line</strong>. Removing a participant hides their dots on the live map. Their saved fixes still count in inspection and remain available in Review.</li>
+            <li>Use Trail in People to hide one person's live trail or dots. The inspection count still includes their fixes. The purple history line has separate controls in <strong>Layers → Earlier tracks</strong>. Its filters never hide breadcrumb dots.</li>
             <li>In line mode, a fix that stands on its own is drawn as a small circle in the device's colour. This can be the device's only fix or a single fix between two dashed gaps. When the app restores an older simplified trail, it leaves uncertain gaps open until it can check the saved fixes.</li>
             <li><strong>Loading trails</strong> means the app is checking who took part and when outings started and ended. Live lines stay hidden until those checks finish. If you see <strong>Live trails unavailable</strong>, use Breadcrumb dots to check individual fixes without assuming a route between them.</li>
             <li><strong>Breadcrumb size</strong> changes line width and dot size for all devices.</li>
           </ul>
           <p>
-            In <strong>People</strong>, switch <strong>Location</strong> and <strong>Trail</strong> on or off separately.
+            In <strong>People</strong>, use <strong>Location</strong> beside a name for the latest known position and <strong>Trail</strong> for that person's live line or dots. Each works independently. Use the <strong>Everyone</strong> row to change the whole team.
           </p>
 
           <h3 id="stationary">Stationary attention</h3>
@@ -958,7 +958,7 @@
             <figcaption>The panel in the Tracking panel. Healthy state.</figcaption>
           </figure>
           <p>
-            In Solid line mode, the thin violet lines on the map are the saved history of the people you have ticked. This panel
+            In Solid line mode, the thin purple lines on the map are the saved history of the people you have ticked. This panel
             tells you whether that history is <em>complete</em>.
             It never delays or hides live positions. It will not claim "all shown" unless the saved
             record backs it up.
@@ -993,7 +993,7 @@
             Under heavy tracking a check can lose the race with new positions and is retried every
             30 seconds; that is normal. If the history still has not been verified after about five
             minutes, a <strong>Coverage overlay may be missing or stale</strong> warning appears on the
-            map. It clears by itself once the history is verified. Until then, treat the violet lines as
+            map. It clears by itself once the history is verified. Until then, treat the purple lines as
             possibly incomplete, check against your independent source, and export a support report if
             it stays.
           </p>
@@ -1136,17 +1136,18 @@
         <section id="layers">
           <h2>Layers: show and hide things</h2>
           <figure class="screenshot narrow">
-            <img src="assets/layers-tab.png" alt="Layers panel with a search box, Show Hidden, Expand All and Collapse All, and the layer tree" />
-            <figcaption>The Layers panel. Tick a box to show something on the map; untick to hide it.</figcaption>
+            <img src="assets/layers-tab.png" alt="Layers with Earlier tracks expanded to show Participants and Outings, including Ridge sweep" />
+            <figcaption>Open a heading by pressing its name. Tick a box to show something on the map or untick it to hide it.</figcaption>
           </figure>
-          <p>
-            The tree groups everything on the map: <strong>Tracking</strong> (<strong>Current Location</strong> and
-            <strong>Breadcrumbs</strong>, listed per device), <strong>Mission History</strong>,
-            <strong>Helicopters</strong>, <strong>Map Tools</strong> (markers by type, drawings by type,
-            measurements) and <strong>GPX Tracks</strong>.
-          </p>
+          <h3>Where is Current Location?</h3>
+          <p>Open <strong>People</strong> during a mission. Beside each name, <strong>Location</strong> shows the latest known position and <strong>Trail</strong> shows the live line or dots. Use <strong>Everyone</strong> to change the whole team. A dash means some are on and some are off.</p>
+          <p>For <strong>Breadcrumb dots</strong> or <strong>Solid line</strong>, choose <strong>People → All devices → Breadcrumb Display</strong>. If the list is narrow, press <strong>Full width</strong> first.</p>
+          <h3>Why did the purple line disappear?</h3>
+          <p>In <strong>Layers → Earlier tracks → Outings</strong>, unticking an outing hides its part of the purple history line. Tick it again to bring it back. <strong>Participants</strong> filters the same line by person. Neither filter changes live positions, live trails, dots or saved records.</p>
+          <p><strong>Breadcrumb dots</strong> hides both lines. Switch back to <strong>Solid line</strong> to see the history you left ticked.</p>
+          <h3>Other layers</h3>
           <ul>
-            <li>You can show a device's current position without its trail, the trail without the position, or both. A box with a dash means some devices are on and some are off.</li>
+            <li>Use <strong>Find a layer</strong> to search for helicopters, map tools or GPX tracks. Hidden items stay in the list, unticked.</li>
             <li>Each heading works like <strong>Everyone</strong> in People. To show one search area on its own, untick <strong>Search Areas</strong>, then tick just that area: only it is drawn, and Search Areas shows a dash. Tick Search Areas again to show them all. Markers, other drawings and GPX tracks work the same way.</li>
             <li>While a change is being saved the ticks wait for a moment. If it cannot be saved, a yellow note in Layers or People says so and nothing on the map changes; try again.</li>
             <li>A tick shows what the map draws. If a heading above something is off, its own box is unticked even if it was switched on before; ticking it shows just that one and switches the heading back on.</li>
@@ -1155,7 +1156,6 @@
             <li>Each drawing change that could not be saved gets its own yellow note among the map warnings at the bottom right of the map. It starts with what failed (<em>Not saved</em>, <em>Not moved</em> or <em>Not retired</em>), then the drawing's name (cut short if it is long), then the reason. They come first in the list of warnings, under a line that says <em>A drawing change was not saved</em> (or how many were not) with <strong>Dismiss all</strong>. When a new one arrives, the warnings scroll to show it, even if you had scrolled them down. It stays until that same drawing is saved, or you press <strong>Dismiss</strong>; saving a different drawing never removes it. If a drawing was refused because its mission had already been finished, the note says which mission it was for.</li>
             <li>If Layers says the layer list could not be read, ticking something on is refused until it can be read again, so nothing you hid comes back by mistake. Press <strong>Retry</strong> beside the message, or wait for the next update. Switching things off, and saving new drawings, still work.</li>
             <li>Hidden things stay saved; you just cannot click them on the map. A warning stays on screen while any current location is hidden.</li>
-            <li><strong>Search</strong> filters the tree. <strong>Show Hidden</strong> includes hidden items. <strong>Expand All / Collapse All</strong> and <strong>Refresh</strong> do what they say.</li>
             <li>Select a row to inspect it. You can give it an <strong>Alias</strong> (a display name only), move it <strong>Up / Down</strong> among its siblings, or, for a drawing, press <strong>Edit Drawing</strong>.</li>
           </ul>
         </section>
