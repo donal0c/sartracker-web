@@ -6,7 +6,7 @@ export const EMPTY_REPLAY_EVIDENCE: GeoJSON.FeatureCollection = { type: 'Feature
 const REPLAY_MARKER_LAYER: maplibregl.AddLayerObject = {
   id: 'review-marker-icons', type: 'symbol', source: REPLAY_EVIDENCE_SOURCE,
   filter: ['has', 'iconId'],
-  layout: { 'icon-image': ['get', 'iconId'], 'icon-allow-overlap': true, 'icon-ignore-placement': true },
+  layout: { 'icon-image': ['get', 'iconId'], 'icon-size': ['get', 'iconScale'], 'icon-allow-overlap': true, 'icon-ignore-placement': true },
 }
 
 const REPLAY_EVIDENCE_LAYERS: readonly maplibregl.AddLayerObject[] = [
@@ -21,7 +21,13 @@ const REPLAY_EVIDENCE_LAYERS: readonly maplibregl.AddLayerObject[] = [
       'circle-stroke-width': 1, 'circle-stroke-color': '#0c0a09',
     } },
   { id: 'review-labels', type: 'symbol', source: REPLAY_EVIDENCE_SOURCE,
-    layout: { 'text-field': ['get', 'label'], 'text-size': 12, 'text-offset': [0, 1.2], 'text-allow-overlap': true },
+    layout: {
+      'text-field': ['get', 'label'],
+      'text-size': ['case', ['==', ['get', 'markerType'], 'casualty'], ['get', 'labelSize'], 12],
+      'text-offset': ['case', ['==', ['get', 'markerType'], 'casualty'], ['get', 'labelOffset'], ['literal', [0, 1.2]]],
+      'text-anchor': ['case', ['==', ['get', 'markerType'], 'casualty'], 'top', 'center'],
+      'text-allow-overlap': true,
+    },
     paint: { 'text-color': '#111827', 'text-halo-color': '#ffffff', 'text-halo-width': 2 } },
 ]
 

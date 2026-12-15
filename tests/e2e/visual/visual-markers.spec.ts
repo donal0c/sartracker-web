@@ -205,7 +205,7 @@ Report PASS or FAIL for each item, then an overall PASS/FAIL.`,
 2. The dialog should show "Casualty Status" rather than "Condition". PASS if the visible label reads "CASUALTY STATUS".
 3. Casualty Status should show "Medical Emergency"; Playwright has already asserted the select value, so only fail if the screenshot visibly contradicts that.
 4. Evacuation Priority should show "Urgent"; Playwright has already asserted the select value, so only fail if the screenshot visibly contradicts that.
-5. Map Label Size should be visible and set to 18
+5. Star and Label Size should be visible and set to 18
 6. The marker name should show "Casualty Near Summit"
 7. Coordinate information should be displayed near the top of the dialog: WGS84, ITM, and TM65 Grid Ref readouts should be present and populated.
 8. This is the most critical marker type — it represents a person who needs rescue

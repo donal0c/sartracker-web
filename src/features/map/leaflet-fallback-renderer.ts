@@ -11,7 +11,7 @@ import {
 } from '../tracking/exact-breadcrumb-dot-controller'
 import { isBreadcrumbTrailDrawnForDevice } from '../tracking/trail-line-visibility'
 import { createDrawingFeatureCollection } from '../drawings/drawing-geojson'
-import { createMarkerFeatureCollection } from '../markers/marker-geojson'
+import { CASUALTY_SYMBOL_PX, createMarkerFeatureCollection } from '../markers/marker-geojson'
 import { getMarkerImageSvg } from '../markers/sync-marker-overlay'
 import {
   DEFAULT_BREADCRUMB_LINE_GAP_THRESHOLD_MS,
@@ -220,9 +220,6 @@ function renderTrackingOverlay(
   }
 }
 
-/** Width and height of the casualty symbol, matching the MapLibre image. */
-const CASUALTY_SYMBOL_PX = 60
-
 function renderMarkerOverlay(layerGroup: L.LayerGroup, input: LeafletFallbackOverlayInput): void {
   const hiddenMarkerIds = new Set(input.hiddenMarkerIds)
   const markers = createMarkerFeatureCollection(input.markers)
@@ -242,22 +239,26 @@ function renderMarkerOverlay(layerGroup: L.LayerGroup, input: LeafletFallbackOve
 
     const name = readStringProperty(properties, 'name') ?? markerType
     if (markerType === 'casualty') {
+      const diameter = CASUALTY_SYMBOL_PX * (readNumberProperty(properties, 'iconScale') ?? 1)
+      const label = document.createElement('span')
+      label.textContent = name
+      label.style.fontSize = `${readNumberProperty(properties, 'labelSize')}px`
       // The same white-disc, dark-ring red star as MapLibre, so the casualty
       // stands out on any basemap in the fallback too (DON-368).
       L.marker(toLatLng(feature.geometry.coordinates), {
         icon: L.divIcon({
           className: 'sar-leaflet-casualty',
           html: getMarkerImageSvg('casualty'),
-          iconSize: [CASUALTY_SYMBOL_PX, CASUALTY_SYMBOL_PX],
-          iconAnchor: [CASUALTY_SYMBOL_PX / 2, CASUALTY_SYMBOL_PX / 2],
+          iconSize: [diameter, diameter],
+          iconAnchor: [diameter / 2, diameter / 2],
         }),
         interactive: false,
         keyboard: false,
       })
-        .bindTooltip(name, {
+        .bindTooltip(label, {
           className: 'sar-leaflet-label',
           direction: 'top',
-          offset: [0, -CASUALTY_SYMBOL_PX / 2],
+          offset: [0, -diameter / 2],
           permanent: true,
         })
         .addTo(layerGroup)

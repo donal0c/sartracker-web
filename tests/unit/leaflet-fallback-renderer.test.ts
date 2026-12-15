@@ -314,7 +314,11 @@ describe('Leaflet fallback renderer', () => {
     expect(group.getLayers()).toHaveLength(0)
   })
 
-  it('draws the casualty with the same white-disc red-star symbol as MapLibre [DON-368]', () => {
+  it.each([
+    { saved: null, diameter: 60, font: 16 },
+    { saved: 8, diameter: 52, font: 8 },
+    { saved: 28, diameter: 78, font: 28 },
+  ])('draws the casualty with the same white-disc red-star symbol as MapLibre at $font [DON-368, DON-404]', ({ saved, diameter, font }) => {
     const group = L.layerGroup()
     renderLeafletFallbackOverlays(group, {
       trackingSnapshot: createTrackingSnapshot(),
@@ -322,7 +326,7 @@ describe('Leaflet fallback renderer', () => {
       breadcrumbsVisible: false,
       hiddenDeviceIds: [],
       hiddenBreadcrumbDeviceIds: [],
-      markers: [{ ...createMarker(), id: 'casualty-1', type: 'casualty', name: 'Walker' }],
+      markers: [{ ...createMarker(), id: 'casualty-1', type: 'casualty', name: 'Walker', label_size: saved }],
       markerTypeVisibility: { ipp_lkp: true, clue: true, hazard: true, casualty: true },
       hiddenMarkerIds: [],
       drawings: [],
@@ -337,8 +341,14 @@ describe('Leaflet fallback renderer', () => {
     expect(casualty).toHaveLength(1)
     const icon = casualty[0].options.icon as L.DivIcon
     expect(icon.options.html).toBe(getMarkerImageSvg('casualty'))
-    expect(icon.options.iconSize).toEqual([60, 60])
-    expect(casualty[0].getTooltip()?.getContent()).toBe('Walker')
+    expect(icon.options.iconSize).toEqual([diameter, diameter])
+    expect(icon.options.iconAnchor).toEqual([diameter / 2, diameter / 2])
+    const tooltip = casualty[0].getTooltip()
+    expect(tooltip?.options.offset).toEqual([0, -diameter / 2])
+    const label = tooltip?.getContent()
+    expect(label).toBeInstanceOf(HTMLElement)
+    expect((label as HTMLElement).textContent).toBe('Walker')
+    expect((label as HTMLElement).style.fontSize).toBe(`${font}px`)
     expect(group.getLayers().some((layer) => layer instanceof L.CircleMarker)).toBe(false)
   })
 

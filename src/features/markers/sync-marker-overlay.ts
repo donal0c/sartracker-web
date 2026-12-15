@@ -9,7 +9,7 @@ import {
   loadSvgIcon,
 } from '../map/map-overlay-primitives'
 import type { Marker, MarkerType } from '../../infrastructure/mission-store/tauri-mission-store'
-import { createMarkerFeatureCollection } from './marker-geojson'
+import { CASUALTY_SYMBOL_PX, createMarkerFeatureCollection } from './marker-geojson'
 
 export const MARKER_SOURCE_ID = 'mission-markers'
 export const MARKER_HITBOX_LAYER_ID = 'mission-markers-hitbox'
@@ -38,7 +38,8 @@ export async function syncMarkerOverlay(
     type: 'circle',
     source: MARKER_SOURCE_ID,
     paint: {
-      'circle-radius': 16,
+      'circle-radius': ['case', ['==', ['get', 'markerType'], 'casualty'],
+        ['*', CASUALTY_SYMBOL_PX / 2, ['get', 'iconScale']], 16],
       'circle-color': '#000000',
       'circle-opacity': 0,
       'circle-stroke-width': 0,
@@ -55,6 +56,7 @@ export async function syncMarkerOverlay(
       source: MARKER_SOURCE_ID,
       layout: {
         'icon-image': ['get', 'iconId'],
+        'icon-size': ['get', 'iconScale'],
         'icon-allow-overlap': true,
         'icon-ignore-placement': true,
       },
@@ -70,7 +72,7 @@ export async function syncMarkerOverlay(
         'text-font': ['Open Sans Semibold', 'Arial Unicode MS Bold'],
         'text-allow-overlap': true,
         'text-ignore-placement': true,
-        'text-offset': [...markerLabelOffset(markerType)],
+        'text-offset': ['get', 'labelOffset'],
         'text-anchor': 'top',
       },
       paint: {
@@ -142,7 +144,7 @@ const MARKER_IMAGE_SVGS: Record<string, string> = {
   // Rule 12 (DON-368): the casualty stands out from place labels and other
   // markers on any basemap: larger, on a white disc with a dark ring.
   'marker-casualty': `
-    <svg xmlns="http://www.w3.org/2000/svg" width="60" height="60" viewBox="0 0 60 60">
+    <svg xmlns="http://www.w3.org/2000/svg" width="${CASUALTY_SYMBOL_PX}" height="${CASUALTY_SYMBOL_PX}" viewBox="0 0 60 60">
       <circle cx="30" cy="30" r="27" fill="#FFFFFF" stroke="#111827" stroke-width="3.5" />
       <polygon points="30,7 35.9,22.2 52.3,22.2 39,32.3 44.2,49.7 30,38.7 15.8,49.7 21,32.3 7.7,22.2 24.1,22.2"
         fill="#FF0000" stroke="#7F0000" stroke-width="1.6" stroke-linejoin="round" />
@@ -155,9 +157,4 @@ export function getMarkerImageSvg(markerType: MarkerType): string {
   const svg = MARKER_IMAGE_SVGS[`marker-${markerType}`]
   if (svg === undefined) throw new Error(`No marker symbol for ${markerType}`)
   return svg
-}
-
-/** Label offset in ems below the symbol; the larger casualty symbol needs more room. */
-export function markerLabelOffset(markerType: MarkerType): readonly [number, number] {
-  return markerType === 'casualty' ? [0, 2.1] : [0, 1.1]
 }

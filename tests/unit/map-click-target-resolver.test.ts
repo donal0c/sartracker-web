@@ -14,6 +14,37 @@ const projectingMap = {
 } as never
 
 describe('resolveClickedMapTarget — priority and outcomes', () => {
+  it('covers an enlarged casualty rim with stale layers and avoids duplicate creation when hidden [DON-404]', () => {
+    const marker = { ...createMarker('subject', 5, 5), type: 'casualty' as const, label_size: 28 }
+    const visibility = useLayerVisibilityStore.getInitialState()
+    const args = { map: projectingMap, point: { x: 85, y: 50 }, markers: [marker], drawings: [], gpxImports: [], visibility }
+    expect(resolveClickedMapTarget(args)).toMatchObject({ kind: 'marker', id: 'subject' })
+    expect(resolveClickedMapTarget({ ...args, visibility: { ...visibility, hiddenMarkerIds: ['subject'] } }))
+      .toMatchObject({ kind: 'hidden_evidence', id: null })
+    expect(resolveClickedMapTarget({ ...args, markers: [{ ...marker, label_size: 16 }] }).kind).toBe('empty')
+  })
+
+  it('preserves adjacent targets in transparent star corners without losing label clicks [DON-404]', () => {
+    const marker = { ...createMarker('subject', 5, 5), type: 'casualty' as const, label_size: 28 }
+    const map = {
+      project: (input: { lng: number; lat: number } | [number, number]) => {
+        const [lng, lat] = Array.isArray(input) ? input : [input.lng, input.lat]
+        return { x: lng * 10, y: lat * 10 }
+      },
+      getLayer: () => ({}),
+      queryRenderedFeatures: (_point: number[], { layers }: { layers: string[] }) => [
+        { layer: { id: 'mission-markers-symbol-casualty' }, properties: { markerId: 'subject' } },
+        { layer: { id: 'mission-markers-symbol-clue' }, properties: { markerId: 'clue' } },
+      ].filter(f => layers.includes(f.layer.id)),
+    }
+    const args = { map: map as never, point: { x: 85, y: 85 }, markers: [marker, createMarker('clue', 8.5, 8.5)],
+      drawings: [], gpxImports: [], visibility: useLayerVisibilityStore.getInitialState() }
+    expect(resolveClickedMapTarget(args).id).toBe('clue')
+    expect(resolveClickedMapTarget({ ...args, markers: [marker], drawings: [createPointDrawing('label', [8.5, 8.5])] }).id).toBe('label')
+    map.queryRenderedFeatures = () => [{ layer: { id: 'mission-markers-label-casualty' }, properties: { markerId: 'subject' } }]
+    expect(resolveClickedMapTarget({ ...args, point: { x: 50, y: 109 } }).id).toBe('subject')
+  })
+
   it('AUD-07 excludes hidden stored evidence from fallback selection without deleting it', () => {
     const markers = [createMarker('hidden-clue', 5, 5)]
     const drawings = [createPolygonDrawing('hidden-area')]

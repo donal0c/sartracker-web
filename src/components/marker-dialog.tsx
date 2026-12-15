@@ -211,7 +211,7 @@ function MarkerDialogBody({ dialog, controller }: {
             />
             <Field
               inputMode="numeric"
-              label="Map Label Size"
+              label={draft.type === 'casualty' ? 'Star and Label Size' : 'Map Label Size'}
               max={28}
               min={8}
               type="number"

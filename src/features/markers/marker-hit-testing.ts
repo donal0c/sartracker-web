@@ -1,6 +1,7 @@
 import type maplibregl from 'maplibre-gl'
 
 import type { Marker } from '../../infrastructure/mission-store/tauri-mission-store'
+import { casualtyDiameter, casualtyLabelSize } from './marker-geojson'
 
 const DEFAULT_MARKER_PICK_RADIUS_PX = 24
 
@@ -12,7 +13,7 @@ export function findNearestMarkerId(
   map: maplibregl.Map,
   point: { readonly x: number; readonly y: number },
   markers: readonly Marker[],
-  maxDistancePx: number = DEFAULT_MARKER_PICK_RADIUS_PX,
+  maxDistancePx?: number,
 ): string | null {
   let nearestMarkerId: string | null = null
   let nearestDistance = Number.POSITIVE_INFINITY
@@ -23,7 +24,10 @@ export function findNearestMarkerId(
     const deltaY = projectedPoint.y - point.y
     const distance = Math.hypot(deltaX, deltaY)
 
-    if (distance > maxDistancePx || distance >= nearestDistance) {
+    const radius = maxDistancePx ?? (marker.type === 'casualty'
+      ? casualtyDiameter(casualtyLabelSize(marker.label_size)) / 2
+      : DEFAULT_MARKER_PICK_RADIUS_PX)
+    if (distance > radius || distance >= nearestDistance) {
       continue
     }
 

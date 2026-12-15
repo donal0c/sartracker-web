@@ -28,6 +28,34 @@ const { createElectronMissionStore } = require('../../electron/mission-store.cjs
   }
 }
 
+it('retains the edited casualty size through reopening without changing location [DON-404]', async () => {
+  const userDataPath = await mkdtemp(join(tmpdir(), 'sar-marker-size-'))
+  let store = createElectronMissionStore({ userDataPath })
+  try {
+    const mission = await store.createMission({ name: 'Synthetic casualty readback' })
+    const draft = createMarkerDraftAtCoordinate(52.0599, -9.5045, 'casualty')
+    const saved = await store.upsertMarker(buildMarkerSaveInput({
+      missionId: mission.id, displayOrder: 1,
+      draft: { ...draft, name: 'Training', condition: 'Lost', evacuationPriority: 'Urgent' },
+    }))
+    expect(saved.label_size).toBe(16)
+    await store.upsertMarker(buildMarkerSaveInput({
+      missionId: mission.id, displayOrder: 1,
+      draft: { ...createMarkerDraftFromMarker(saved), labelSize: '28' },
+    }))
+    await store.prepareClose()
+    store.close()
+    store = createElectronMissionStore({ userDataPath })
+    const reopened = await store.listMarkers(mission.id)
+    expect(reopened).toEqual([expect.objectContaining({ id: saved.id, lat: saved.lat, lon: saved.lon, label_size: 28 })])
+    expect(createMarkerDraftFromMarker(reopened[0]!).labelSize).toBe('28')
+  } finally {
+    await store.prepareClose()
+    store.close()
+    await rm(userDataPath, { recursive: true, force: true })
+  }
+})
+
 it.each(['V 83219 81074', 'V 80 84'])('retains %s through edit and restart, and uses the new location after a move [DON-393]', async (reference) => {
   const userDataPath = await mkdtemp(join(tmpdir(), 'sar-marker-grid-'))
   let store = createElectronMissionStore({ userDataPath })
