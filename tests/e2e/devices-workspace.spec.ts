@@ -730,6 +730,41 @@ test.describe('All devices docked after Zoom [DON-368]', () => {
     await expect(page.getByTestId('open-devices-workspace')).toBeVisible()
   })
 
+  test('compact Zoom keeps both device warnings readable and the alarm reachable [DON-405]', async ({ page }) => {
+    await page.setViewportSize({ width: 1180, height: 640 })
+    await page.evaluate(async () => {
+      const { useStationaryAttentionStore } = await import('/src/features/tracking/stationary-attention-store.ts')
+      const { applyCurrentPositionRejections } = await import('/src/features/tracking/ingest-health-store.ts')
+      useStationaryAttentionStore.setState({ byDevice: {
+        alpha: {
+          state: 'attention', acknowledged: false, elapsedMs: 1_200_000,
+          sinceTimestamp: '2026-04-10T16:40:00.000Z', movementThresholdM: 15, latestFixUnreliable: true,
+        },
+      } })
+      applyCurrentPositionRejections([{ deviceId: 'alpha', reason: 'invalid_coordinates', rowIndex: 1 }])
+    })
+    const zoom = page.getByTestId('device-zoom-alpha')
+    await zoom.click()
+    await expect(page.getByTestId('devices-docked-note')).toBeVisible()
+    await expect(zoom).toBeFocused()
+    await expect.poll(() => uncoveredInsideMap(page, '[data-testid="ws-alarm-details"]')).toBe('inside')
+    await page.getByTestId('ws-alarm-details').click({ trial: true })
+    await expect(page.getByTestId('device-attention-alpha')).toContainText('latest fix uncorroborated')
+    await expect(page.getByTestId('device-ingest-warning-alpha')).toHaveText('Position row rejected')
+    for (const id of ['device-attention-alpha', 'device-ingest-warning-alpha', 'device-select-name-alpha', 'device-zoom-alpha']) {
+      const item = page.getByTestId(id)
+      await expect(item).toBeInViewport({ ratio: 1 })
+      expect(await item.evaluate((element) => {
+        const box = element.getBoundingClientRect()
+        return element.scrollWidth <= element.clientWidth && element.scrollHeight <= element.clientHeight
+          && [box.top + 1, box.bottom - 1].every((y) => element.contains(document.elementFromPoint(box.left + box.width / 2, y)))
+      }), id).toBe(true)
+    }
+    await page.getByTestId('device-select-name-alpha').click()
+    await zoom.click()
+    await expect.poll(() => targetPlacement(page, [-9.74406, 51.99917]), { timeout: 15_000 }).toBe('visible')
+  })
+
   test('Review and All devices take turns without hiding the map [DON-405]', async ({ page }) => {
     await page.getByTestId('device-zoom-bravo').click()
     await openMissionReview(page)

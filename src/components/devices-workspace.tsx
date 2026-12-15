@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type Ref } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, type Ref } from 'react'
 
 import { getAppRuntimeController } from '../features/runtime/app-runtime-controller'
 import { WorkspaceOverlay, WorkspaceHeader } from './workspace-overlay'
@@ -529,6 +529,31 @@ function DeviceRow({ zoomRef, ...props }: {
 }) {
   const compact = props.compact === true
   const rowTestId = `device-row-${props.row.deviceId}`
+  // In the narrow list the name column cannot fit either warning. Give them
+  // the full row below the actions and keep them associated with the name.
+  const warningId = useId()
+  const warningClass = `mt-1 text-[10px] font-bold uppercase tracking-wide text-amber-300 ${compact ? 'break-words' : 'truncate'}`
+  const warnings = props.row.stationaryAttention || props.row.ingestWarning !== null ? (
+    <div className={compact ? 'col-span-full min-w-0' : undefined} id={warningId}>
+      {props.row.stationaryAttention ? (
+        <p
+          className={warningClass}
+          data-testid={`device-attention-${props.row.deviceId}`}
+        >
+          {props.row.attentionAcknowledged ? 'Attention Acknowledged' : 'Stationary Attention'}
+          {props.row.stationaryAttentionUnreliable ? ' — latest fix uncorroborated' : ''}
+        </p>
+      ) : null}
+      {props.row.ingestWarning === null ? null : (
+        <p
+          className={warningClass}
+          data-testid={`device-ingest-warning-${props.row.deviceId}`}
+        >
+          Position row rejected
+        </p>
+      )}
+    </div>
+  ) : null
 
   return (
     <div
@@ -553,6 +578,7 @@ function DeviceRow({ zoomRef, ...props }: {
       </button>}
       <button
         className="block min-w-0 w-full text-left"
+        aria-describedby={compact && warnings ? warningId : undefined}
         data-testid={`device-select-name-${props.row.deviceId}`}
         onClick={(event) => {
           event.stopPropagation()
@@ -571,23 +597,7 @@ function DeviceRow({ zoomRef, ...props }: {
             {props.row.hasFix ? props.row.sourceDisplay : 'No position'}
           </p>
         ) : null}
-        {props.row.stationaryAttention ? (
-          <p
-            className="mt-1 truncate text-[10px] font-bold uppercase tracking-wide text-amber-300"
-            data-testid={`device-attention-${props.row.deviceId}`}
-          >
-            {props.row.attentionAcknowledged ? 'Attention Acknowledged' : 'Stationary Attention'}
-            {props.row.stationaryAttentionUnreliable ? ' — latest fix uncorroborated' : ''}
-          </p>
-        ) : null}
-        {props.row.ingestWarning === null ? null : (
-          <p
-            className="mt-1 truncate text-[10px] font-bold uppercase tracking-wide text-amber-300"
-            data-testid={`device-ingest-warning-${props.row.deviceId}`}
-          >
-            Position row rejected
-          </p>
-        )}
+        {compact ? null : warnings}
       </button>
       {compact ? null : <DeviceColorSwatch
         color={props.deviceColor}
@@ -651,6 +661,7 @@ function DeviceRow({ zoomRef, ...props }: {
           Zoom
         </button>
       </div>
+      {compact ? warnings : null}
     </div>
   )
 }

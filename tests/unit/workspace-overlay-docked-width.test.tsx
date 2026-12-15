@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { WorkspaceOverlay } from '../../src/components/workspace-overlay'
-import { DOCKED_PANEL_WIDTH_VAR } from '../../src/lib/docked-workspace-registry'
+import { DOCKED_PANEL_WIDTH_VAR, registerDock, showExistingDock } from '../../src/lib/docked-workspace-registry'
 
 let host: HTMLDivElement
 let root: Root
@@ -81,6 +81,27 @@ it('closes Review, not All devices, when Review was docked last [DON-368]', () =
   pressEscapeOnPage()
   expect(review).toHaveBeenCalledOnce()
   expect(devices).not.toHaveBeenCalled()
+})
+
+it('reopening a hidden dock moves the map and Escape together [DON-405]', () => {
+  const review = vi.fn()
+  const devices = vi.fn()
+  render(true, true, { review, devices })
+  showExistingDock('review')
+  expect(document.documentElement.dataset.dockSide).toBe('left')
+  expect(published()).toBe('576px')
+  pressEscapeOnPage()
+  expect(review).toHaveBeenCalledOnce()
+  expect(devices).not.toHaveBeenCalled()
+})
+
+it('releasing an old dock twice leaves the current dock alone [DON-405]', () => {
+  render(false, true)
+  const release = registerDock(document.createElement('div'), 'other', 'left')
+  release()
+  release()
+  expect(document.documentElement.dataset.dockSide).toBe('right')
+  expect(published()).toBe('448px')
 })
 
 it('keeps the previous dock out of keyboard navigation until it returns [DON-405]', () => {

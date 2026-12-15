@@ -29,8 +29,10 @@ export function registerDock(panel: HTMLElement, labelledBy: string, side: 'left
   const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(updateDock)
   observer?.observe(panel)
   return () => {
+    const index = dockedPanels.indexOf(entry)
+    if (index < 0) return
     observer?.disconnect()
-    dockedPanels.splice(dockedPanels.indexOf(entry), 1)
+    dockedPanels.splice(index, 1)
     panel.style.removeProperty('visibility')
     panel.inert = false
     updateDock()
