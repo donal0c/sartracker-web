@@ -1,89 +1,69 @@
-# SAR Tracker Web
+# SAR Tracker
 
-**Standalone Search & Rescue Tracking Console for Mountain Rescue**
+SAR Tracker is a desktop map for search and rescue coordinators. Follow teams in the hills, mark clues as calls come in and see which areas still need attention. It’s being developed with feedback from Kerry Mountain Rescue.
 
-A bespoke desktop application for real-time GPS tracking, mission management, and search area planning during mountain rescue operations.
+**[Try the browser demo](https://sartracker-web.vercel.app/?missionHarness=1&missionModel=1&coverage=1)** · [Read the operator manual](https://sartracker-web.vercel.app/manual/index.html) · [Desktop beta releases](https://github.com/donal0c/sartracker-web/releases)
 
-![Electron](https://img.shields.io/badge/Electron-desktop-blue)
-![TypeScript](https://img.shields.io/badge/TypeScript-strict-blue)
-![License](https://img.shields.io/badge/License-GPL--2.0-green)
+[![Simulated search in the Reeks with three team tracks, an assigned search area and a casualty marker](.github/screenshots/map-with-markup.jpg)](https://sartracker-web.vercel.app/?missionHarness=1&missionModel=1&coverage=1)
 
----
+*An exercise in MacGillycuddy’s Reeks. All teams, tracks and incident details shown here are simulated.*
 
-## ⚠️ Life-Safety Critical
+## Try a search in a minute
 
-This application is used during real search and rescue operations. Accuracy, reliability, and crash safety are non-negotiable.
+1. Open the [demo](https://sartracker-web.vercel.app/?missionHarness=1&missionModel=1&coverage=1) on a laptop or desktop. In **New mission**, enter **Training** and select **Start**. You can leave the team list empty.
+2. Right-click a point on the map, choose **Clue** and give it a name. Save it, then open **Layers** to find it again.
+3. Open **Map tools** and choose **Measure**. Click two points to check the distance and bearing between them.
 
----
+The demo starts with a blank mission. **Tracking not connected** is expected. The example tracks below come from a simulated exercise. The demo keeps mission data in your browser tab for the session. Use fictional details only.
 
-## What It Does
+> **Beta for controlled testing.** Keep live incidents, personal information and tracking credentials out of the public demo.
 
-- **Map operations shell** with mountain-region MapLibre rendering and 4 selectable basemaps
-- **Mission management** — start, pause, resume, finish, recover on restart, dual timers
-- **Real-time GPS tracking runtime** via Traccar HTTP polling with breadcrumb/history persistence
-- **Map markers** — IPP/LKP, clues, hazards, casualties with metadata and map-edit flows
-- **Layer workspace** for people, helicopters, markers, drawings, measurements, and GPX overlays
-- **Drawing and measurement tools** — lines, search areas, range rings, bearings, sectors, text labels, and quick distance/bearing checks
-- **GPX and helicopter operations** — GPX import/watch surfaces and four aviation slot records in the desktop app
-- **Irish Grid coordinates** — WGS84, ITM, and TM65 display in the operator UI
-- **Tile caching after view** via service worker for limited offline resilience
-- **Operator manual** — bundled at `public/manual/index.html` and linked from the app Help button
+## From the first call to the debrief
 
-## Current Build Status
+| Choose who’s out | Follow the teams |
+| --- | --- |
+| ![New mission with a team and an individual selected](.github/screenshots/start-new-mission.png) | ![Device list with last report, trail style and Zoom controls](.github/screenshots/devices-workspace.png) |
+| Select a group or individual devices. If a team left before the mission was opened, bring in its earlier positions. | Check when each device last reported and zoom to a team. Switch between dots and lines. Dashes mark gaps where the route is unknown. |
 
-The current implementation line has moved past the original M1-M10 scaffold. The app now has a real map shell, mission lifecycle, tracking runtime, marker CRUD, drawing tools, measurement tools, GPX surfaces, helicopter slots, diagnostics, mission review, persistence, and a richer layer workspace.
+| Take a grid reference over the radio | Check coordinates |
+| --- | --- |
+| ![Placing a marker at an Irish Grid reference](.github/screenshots/marker-at-grid.png) | ![Converting latitude and longitude to Irish Grid](.github/screenshots/coordinate-converter.png) |
+| Enter an Irish Grid reference to place a marker, or right-click the map to record a clue, hazard or casualty. | Convert between Irish Grid, decimal degrees and degrees, minutes and seconds. Copy the result or go straight to the location. |
 
-Known remaining parity gaps include full packaged offline map bundles, replay/training mode parity, richer mission metadata capture, hosted browser hardening, and final QGIS replacement acceptance.
+| Plan the next search | Review what was known |
+| --- | --- |
+| ![Distance and bearing measured on a topographic map](.github/screenshots/measurement.jpg) | ![Read-only replay beside the mission map](.github/screenshots/review-replay.jpg) |
+| Measure a bearing and distance, draw a search area and assign it to a team. | Pick a time to review recorded positions and map annotations alongside the current mission. A track alone can’t establish that an area was fully searched. |
 
-## Hosted Browser Testing
+## Desktop app and maps
 
-The Vercel-hosted app is a testing path only. It uses browser session storage
-and is not equivalent to the installed Electron app, which is the durable
-runtime (SQLite in WAL mode, backup mirror, diagnostics, local map packages).
+The standalone Electron app runs without QGIS. It connects to a team’s Traccar server and saves mission records locally in SQLite. It also supports GPX overlays, mission recovery and local map packages. The [operator manual](https://sartracker-web.vercel.app/manual/index.html) covers setup, tracking, review and archiving.
 
-## Working on the project
+The demo uses online maps. Teams arrange access to licensed mapping separately. No private map packages are included here.
 
-- [`CLAUDE.md`](CLAUDE.md) — engineering rules for people and agents
-- [`handoff/HANDOFF.md`](handoff/HANDOFF.md) — current state and next action
-- [`docs/two-track-execution-workplan.md`](docs/two-track-execution-workplan.md) — the single ordered queue
-- [`docs/release-checklist.md`](docs/release-checklist.md) — how a team beta is released
-- [`docs/team-testing-feedback-loop.md`](docs/team-testing-feedback-loop.md) — team testing and bug triage
-- `docs/archive/` — superseded plans, runbooks and assurance records, kept as history
+Map credits for the screenshots · Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), SRTM · Map style © [OpenTopoMap](https://opentopomap.org/) ([CC BY-SA](https://creativecommons.org/licenses/by-sa/3.0/)).
 
-## Stack
+## Run locally
 
-| Component | Technology |
-|-----------|-----------|
-| Desktop | Electron |
-| UI | React + TypeScript + Vite |
-| Maps | MapLibre GL JS |
-| Drawing | Terra Draw + Turf.js |
-| Coordinates | proj4js |
-| Persistence | SQLite (WAL mode) |
-| State | Zustand |
+The interface uses React, TypeScript, Vite and MapLibre GL JS. Use Node.js 22 and npm.
 
-## Development
-
-```bash
-# Install dependencies
-npm install
-
-# Run browser development shell
+```sh
+npm ci
 npm run dev
-
-# Run Electron desktop development shell
-npm run electron:dev
-
-# Run verification
-npm run lint         # static analysis
-npm run build        # TypeScript, Vite, and bundle budgets
-npm run test         # JS unit tests (Vitest)
-npm run test:e2e     # browser tests (Playwright projects)
-npm run test:backend # legacy Tauri/Rust backend tests (Cargo)
-npm run test:all     # JS unit + Playwright + backend tests
 ```
 
-### Playwright ports
+Open the [local browser demo](http://127.0.0.1:1420/?missionHarness=1&missionModel=1&coverage=1). The public site selects browser mode automatically at the root address. Local development needs the full link.
+
+<details>
+<summary>Build and test</summary>
+
+```sh
+npm run lint
+npm run build
+npm test
+npx playwright install chromium
+npm run test:e2e:chromium
+```
 
 Playwright starts its own Vite server by default. Give each checkout a different
 port when running tests at the same time:
@@ -105,33 +85,4 @@ always start their own server.
 Run `node --test scripts/test-playwright-isolation.mjs` to check concurrent
 checkout ports and collisions without opening a browser.
 
-### Browser Validation Harness
-
-For fast manual testing of mission and marker flows without a desktop backend:
-
-1. Run `npm run dev`
-2. Open `http://127.0.0.1:1420/?missionHarness=1`
-3. Start a mission, click the map to create/edit markers, and test recovery by reloading
-
-The harness uses the real runtime/controller flow in browser mode and stores state in `sessionStorage`.
-
-Hosted browser testing follows the same temporary persistence model and must be opened with `?missionHarness=1` until the browser runtime is hardened.
-
-### Prerequisites
-
-- [Rust](https://rustup.rs/) 1.70+
-- [Node.js](https://nodejs.org/) 18+
-- Electron packaging dependencies for the target OS when building desktop artifacts
-- Rust/Tauri prerequisites only when working on the retained Tauri backend/tests
-
-## Background
-
-This project replaces the [SAR Tracker QGIS Plugin](https://github.com/donal0c/sartracker), which was built as a QGIS plugin (~70K lines of Python). The standalone app removes the QGIS dependency, giving the team a simpler install, automatic updates, and no more version compatibility issues.
-
-## Built For
-
-Mountain Rescue teams operating in demanding field conditions.
-
----
-
-**Status:** Active Development — Phase 2 parity program largely complete; M13 (replay), M25 (offline map bundles), and M26 (acceptance sweep) remain as the main open Linear issues.
+</details>

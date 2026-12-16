@@ -1,5 +1,19 @@
 {
   "outputDirectory": "dist",
   "buildCommand": null,
-  "installCommand": null
+  "installCommand": null,
+  "redirects": [
+    {
+      "source": "/",
+      "missing": [{ "type": "query", "key": "missionHarness" }],
+      "destination": "/?missionHarness=1&missionModel=1&coverage=1",
+      "permanent": false
+    },
+    {
+      "source": "/index.html",
+      "missing": [{ "type": "query", "key": "missionHarness" }],
+      "destination": "/?missionHarness=1&missionModel=1&coverage=1",
+      "permanent": false
+    }
+  ]
 }
