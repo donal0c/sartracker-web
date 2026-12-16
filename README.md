@@ -4,9 +4,9 @@ SAR Tracker is a desktop map for search and rescue coordinators. Follow teams in
 
 **[Try the browser demo](https://sartracker-web.vercel.app/?missionHarness=1&missionModel=1&coverage=1)** · [Read the operator manual](https://sartracker-web.vercel.app/manual/index.html) · [Desktop beta releases](https://github.com/donal0c/sartracker-web/releases)
 
-[![Simulated search in the Reeks with three team tracks, an assigned search area and a casualty marker](.github/screenshots/map-with-markup.jpg)](https://sartracker-web.vercel.app/?missionHarness=1&missionModel=1&coverage=1)
+[![Black Valley training exercise with three teams, their trails and the People panel](public/manual/assets/app-shell.jpg)](https://sartracker-web.vercel.app/?missionHarness=1&missionModel=1&coverage=1)
 
-*An exercise in MacGillycuddy’s Reeks. All teams, tracks and incident details shown here are simulated.*
+*A training exercise in the Black Valley, Co. Kerry. All teams, tracks and incident details shown here are simulated.*
 
 ## Try a search in a minute
 
@@ -22,17 +22,17 @@ The demo starts with a blank mission. **Tracking not connected** is expected. Th
 
 | Choose who’s out | Follow the teams |
 | --- | --- |
-| ![New mission with a team and an individual selected](.github/screenshots/start-new-mission.png) | ![Device list with last report, trail style and Zoom controls](.github/screenshots/devices-workspace.png) |
+| ![New mission with a team and an individual selected](public/manual/assets/start-new-mission.png) | ![Device list with last report, trail style and Zoom controls](public/manual/assets/devices-workspace.png) |
 | Select a group or individual devices. If a team left before the mission was opened, bring in its earlier positions. | Check when each device last reported and zoom to a team. Switch between dots and lines. Dashes mark gaps where the route is unknown. |
 
 | Take a grid reference over the radio | Check coordinates |
 | --- | --- |
-| ![Placing a marker at an Irish Grid reference](.github/screenshots/marker-at-grid.png) | ![Converting latitude and longitude to Irish Grid](.github/screenshots/coordinate-converter.png) |
+| ![Placing a marker at an Irish Grid reference](public/manual/assets/marker-at-grid.png) | ![Converting latitude and longitude to Irish Grid](public/manual/assets/coordinate-converter.png) |
 | Enter an Irish Grid reference to place a marker, or right-click the map to record a clue, hazard or casualty. | Convert between Irish Grid, decimal degrees and degrees, minutes and seconds. Copy the result or go straight to the location. |
 
 | Plan the next search | Review what was known |
 | --- | --- |
-| ![Distance and bearing measured on a topographic map](.github/screenshots/measurement.jpg) | ![Read-only replay beside the mission map](.github/screenshots/review-replay.jpg) |
+| ![Distance and bearing measured on a topographic map](public/manual/assets/measurement.jpg) | ![Read-only replay beside the mission map](public/manual/assets/review-replay.jpg) |
 | Measure a bearing and distance, draw a search area and assign it to a team. | Pick a time to review recorded positions and map annotations alongside the current mission. A track alone can’t establish that an area was fully searched. |
 
 ## Desktop app and maps

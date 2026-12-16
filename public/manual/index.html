@@ -13,7 +13,7 @@
         --line: rgba(214, 204, 190, 0.18);
         --text: #f5f0e8;
         --muted: #b8ad9e;
-        --dim: #7f7669;
+        --dim: #b4a893;
         --amber: #f4b74a;
         --green: #5ee0a5;
         --red: #fb7185;
@@ -60,6 +60,8 @@
         padding: 1rem;
       }
 
+      .contents-link { display: none; }
+
       .brand {
         border-bottom: 1px solid var(--line);
         margin-bottom: 1rem;
@@ -104,7 +106,7 @@
         align-items: end;
         border: 1px solid var(--line);
         background:
-          linear-gradient(180deg, rgba(18, 16, 13, 0.62), rgba(18, 16, 13, 0.94)),
+          linear-gradient(180deg, rgba(18, 16, 13, 0.79), rgba(18, 16, 13, 0.94)),
           url("assets/app-shell.jpg") center / cover no-repeat;
         padding: 2rem;
       }
@@ -312,12 +314,29 @@
           padding: 1rem;
         }
 
+        table {
+          display: block;
+          overflow-x: auto;
+        }
+
+        td, th { min-width: 9rem; }
+        main { overflow-wrap: anywhere; }
         .sidebar {
           position: static;
           margin-bottom: 1rem;
+          max-height: none;
+          padding: 0;
         }
 
-        .meta-grid,
+        .sidebar .brand, .sidebar nav:not(:target) { display: none; }
+        .contents-link { display: block; padding: 0.8rem; }
+        .sidebar nav { padding: 0.75rem; }
+        .meta-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.5rem; }
+        .meta-grid .card { padding: 0.55rem; }
+        .meta-grid .kpi-value { font-size: 0.9rem; }
+        h1 { font-size: clamp(2rem, 7vw, 3rem); }
+        .lead { font-size: 1rem; }
+
         .card-grid,
         .step-grid {
           grid-template-columns: 1fr;
@@ -393,13 +412,17 @@
             Operator guide for the Mountain Rescue console.
           </p>
         </div>
-        <nav aria-label="Manual sections">
+        <a class="contents-link" href="#contents">Browse manual sections ↓</a>
+        <nav id="contents" aria-label="Manual sections">
           <p class="toc-label">Contents</p>
           <a href="#start">Start here</a>
+          <a href="#hosted-testing">Try the browser demo</a>
           <a href="#screen">The main screen</a>
           <a href="#mission">Run a mission</a>
           <a href="#display">Room and readability</a>
           <a href="#tracking">Tracking and devices</a>
+          <a href="#person-grid">Find a person’s grid reference</a>
+          <a href="#breadcrumbs">Dots, lines and gaps</a>
           <a href="#mission-history">Mission history coverage</a>
           <a href="#map">Map and grid references</a>
           <a href="#official-maps">Official and offline maps</a>
@@ -420,24 +443,23 @@
       <main>
         <section class="hero">
           <div>
-            <p class="eyebrow">Mountain Rescue field operations</p>
+            <p class="eyebrow">Mountain rescue · training and evaluation</p>
             <h1>SAR Tracker Operator Manual</h1>
             <p class="lead">
-              How to run a search in SAR Tracker: start the mission, follow your teams on the map,
-              mark what you find, and close the mission safely. Written for volunteers, in the order
-              you will need it.
+              Start a mission, follow teams on the map, record what they find and review the search.
             </p>
             <div class="meta-grid">
-              <div class="card"><span class="kpi">Checked</span><span class="kpi-value">1 October 2026</span></div>
-              <div class="card"><span class="kpi">Build</span><span class="kpi-value">master after beta 13.5</span></div>
+              <div class="card"><span class="kpi">Checked</span><span class="kpi-value">16 December 2026</span></div>
+              <div class="card"><span class="kpi">App</span><span class="kpi-value">Post-13.8 preview</span></div>
               <div class="card"><span class="kpi">Checked in</span><span class="kpi-value">Browser test copy</span></div>
-              <div class="card"><span class="kpi">Data</span><span class="kpi-value">Made up</span></div>
+              <div class="card"><span class="kpi">Data</span><span class="kpi-value">Simulated exercise</span></div>
             </div>
           </div>
         </section>
 
         <section id="start">
           <h2>Start here</h2>
+          <p>Trying SAR Tracker for the first time? Follow the <a href="#hosted-testing">browser exercise</a> with fictional details. Leave tracking disconnected. The team setup and live tracking steps below are for the installed desktop app.</p>
           <div class="warning">
             <strong>Team betas are for controlled testing.</strong> Keep your normal operational
             process running beside SAR Tracker. If the screen and your independent source disagree,
@@ -479,7 +501,7 @@
             </tbody>
           </table>
 
-          <h3>The 6-step start</h3>
+          <h3>Start on the desktop in six steps</h3>
           <ol>
             <li>Open SAR Tracker. Confirm the tracking status in the top bar reads <strong>Tracking OK</strong>. If it says <strong>Tracking not connected</strong>, click it: the Tracking panel says why (for example, no tracking server is set up yet) and what to do. Usually that means <a href="#settings">Settings</a> first.</li>
             <li>Type a <strong>Mission name</strong> your coordinators will recognise later.</li>
@@ -492,7 +514,7 @@
 
           <h3 id="typical-mission">A typical mission, the way the team runs it</h3>
           <p>
-            These are the team's own steps (SAR-QA-025), with what each one looks like in SAR Tracker.
+            This example follows the Kerry team’s desktop setup. Your team may use different maps and tracking groups.
             Most settings are set once in <a href="#settings">Settings</a> and then left alone.
           </p>
           <ol>
@@ -513,16 +535,17 @@
 
         <section id="screen">
           <h2>The main screen</h2>
+          <p>Open <strong>More → Help</strong> inside the app for the manual supplied with your build. The version appears at the bottom of the More menu.</p>
           <figure class="screenshot">
             <img src="assets/app-shell.jpg" alt="SAR Tracker main screen during an active mission, with three teams and their trails on the map" />
-            <figcaption>An active mission with three teams. Synthetic data.</figcaption>
+            <figcaption>Black Valley training exercise. Match the colours beside each team in People to the positions and trails on the map.</figcaption>
           </figure>
           <table>
             <thead>
               <tr><th>Part</th><th>What it shows</th></tr>
             </thead>
             <tbody>
-              <tr><td><strong>Top bar</strong></td><td>From the left: the <strong>Mission</strong> button (name and state: <em>Start a mission</em>, <em>Running</em>, <em>PAUSED</em> or <em>Needs resuming</em>; press it to pause, finish or add people) with the search clock; the <strong>tracking line</strong>, which says in plain words whether positions are arriving and when the last one did (press it for what to do). When something is wrong it starts with a short word for each problem, most urgent first: people (out of date, not moving, rejected reports) before connection, mission record, history and cache problems, for example <em>2 stale · 1 rejected · History failed</em>; if they do not all fit it ends <em>+2 more</em>. Press it for the full words; <strong>People</strong>, <strong>Layers</strong> and <strong>Full map</strong>; then <strong>Weather</strong>, <strong>Settings</strong> and <strong>More</strong> (Review and replay, Diagnostics, Help, Theme). On narrower screens the team logo is hidden to leave room for the tracking line.</td></tr>
+              <tr><td><strong>Top bar</strong></td><td>From the left: the <strong>Mission</strong> button (name and state: <em>Start a mission</em>, <em>Running</em>, <em>PAUSED</em> or <em>Needs resuming</em>; press it to pause, finish or add people) with the search clock; the <strong>tracking line</strong>, which says in plain words whether positions are arriving and when the last one did (press it for what to do). When something is wrong it starts with a short word for each problem, most urgent first: people (out of date, not moving, rejected reports) before connection, mission record, history and cache problems, for example <em>2 stale · 1 rejected · History failed</em>; if they do not all fit it ends <em>+2 more</em>. Press it for the full words; <strong>People</strong>, <strong>Layers</strong> and <strong>Full map</strong>; then <strong>Settings</strong> and <strong>More</strong> (Review and replay, Diagnostics, Help, Weather and Theme). Weather may appear as <strong>WX</strong>. On narrower screens the team logo is hidden to leave room for the tracking line.</td></tr>
               <tr><td><strong>Alarm bar</strong></td><td>A flashing red bar across the top of the map when the map cannot be trusted: tracking lost, the mission paused, or the mission record failing. It stays until the cause is fixed. <strong>What to do</strong> opens the Tracking panel. If Settings, Diagnostics or All devices is open, it closes that first; Settings asks before losing unsaved changes, and Keep editing leaves it open.</td></tr>
               <tr><td><strong>Map</strong></td><td>Top left: <strong>Maps</strong> (which map) and, beside it, <strong>Map Tools</strong> (draw, measure). Both open and close the same way: click the box, its arrow turns up and the list opens beneath it; click the same box again to close. Only one is open at a time: opening one closes the other. On a small map, where Map Tools sits under Maps, the open Maps list covers the Map Tools box; close Maps to reach it. Map Tools always stays beside Maps: warnings appearing on the map never move it, and the alarm or a banner above the map moves both down together. Shortcuts to people with a known position who need attention sit at the right of the map, clear of Map Tools. Map Tools stops above the map scale and the coordinate bar and scrolls inside on a small screen. Bottom: scale, and the <strong>Cursor position</strong> (where the mouse is, never a person; <strong>Map centre</strong> until you move the mouse over the map) in <strong>DD</strong>, <strong>Irish Grid</strong> and <strong>DMS</strong>, with a <strong>Convert</strong> button.</td></tr>
               <tr><td><strong>Side panel</strong></td><td>One panel at a time, on the right: <strong>People</strong> (who is out, who needs a look), <strong>Layers</strong>, <strong>Tracking</strong> (opened from the tracking line) or <strong>Mission</strong> (opened from the Mission button). <strong>Close</strong> or <strong>Full map</strong> gives the map the whole width. An amber count such as <strong>2 no position</strong> on the People button tells you how many of the people needing attention have no position yet. Press it to see <em>No position yet</em> beside their names. They have no map shortcut. Hiding a known location does not add to this count. Before Start, while a mission waits to be resumed and after Finish, <strong>Layers</strong> (with GPX and helicopters) and <strong>Tracking</strong> still open; <strong>People</strong> is greyed out until a mission is running.</td></tr>
@@ -547,14 +570,14 @@
           <h2>Run a mission</h2>
 
           <h3 id="mission-start">Start a mission</h3>
-          <figure class="screenshot narrow">
-            <img src="assets/start-new-mission.png" alt="New mission screen: mission name, roll back time, the team default group ticked, and Start" />
-            <figcaption>When the app opens with no unfinished mission: a name, the roll back time and Start. The team default group is already ticked.</figcaption>
+          <figure class="screenshot">
+            <img src="assets/start-new-mission.png" alt="New mission screen: mission name, roll back time, Hill Team and Charlie Team selected" />
+            <figcaption>Hill Team includes Alpha and Bravo. Adding Charlie separately brings the total to three. Scroll down to Start if needed.</figcaption>
           </figure>
           <ul>
             <li><strong>Mission name</strong>: required. Use plain words, for example the place and date.</li>
             <li><strong>Roll back time (hours)</strong>: backdates the start when the search began before you opened the app. Maximum 48 hours.</li>
-            <li><strong>Who's taking part</strong>: your team default group shows already ticked. To change it, open <strong>Change who's taking part</strong> and tick the <strong>groups</strong> that are part of this search; <strong>Add one person at a time</strong> ticks single devices. A group covers everyone in it; their own boxes are locked and say <em>included by selected group</em>.
+            <li><strong>Who's taking part</strong>: check any preselected team. Tick the <strong>groups</strong> taking part. Open <strong>Add one person at a time</strong> to select individual devices. A group covers everyone in it; their own boxes are locked and say <em>included by selected group</em>.
               Each time this step opens, SAR Tracker re-reads the groups from Traccar, so a group created since you
               started the app appears without a restart. While it reads you see <em>Refreshing Traccar groups…</em>. If the
               read fails, a message with a <strong>Retry</strong> button appears and the groups already listed stay as they were.
@@ -764,7 +787,7 @@
           </div>
 
           <h3 id="mission-recovery">If the app restarts or crashes</h3>
-          <figure class="screenshot narrow">
+          <figure class="screenshot">
             <img src="assets/start-resume-mission.png" alt="Unfinished mission screen with a large Resume button and a smaller Start a new mission instead button" />
             <figcaption>When the app opens with an unfinished mission, Resume is the first choice.</figcaption>
           </figure>
@@ -815,7 +838,7 @@
           </p>
           <figure class="screenshot narrow">
             <img src="assets/tracking-tab.png" alt="Tracking panel: What has happened, What the map is showing with the last update time, What to do, and the mission history coverage box" />
-            <figcaption>The Tracking panel when the feed is healthy. Click the tracking status in the top bar to open it.</figcaption>
+            <figcaption>The Tracking panel shows the last update and mission history. Click the tracking status in the top bar to open it.</figcaption>
           </figure>
 
           <h3>What the tracking status and alarm are telling you</h3>
@@ -888,6 +911,10 @@
           <p>Read the position age too. Amber words warn you when the position is out of date or uncertain. <strong>Last data received by Traccar</strong> is the tracking server’s last reported contact with the device. Recent contact can accompany an old position. An unknown time stays unknown.</p>
           <p><strong>Go to</strong> centres the map there. <strong>Close</strong> leaves the map where it is. If there is no position, the card says so and Go to is disabled. Outside Ireland the card shows latitude and longitude only. Go to is disabled because the map is limited to Ireland. If a marker covers the dot, use People.</p>
 
+          <figure class="screenshot narrow">
+            <img src="assets/person-grid.png" alt="Alpha Team position card showing the Irish Grid reference and age of the position" />
+            <figcaption>Read the name, grid reference and position age together. The device contact time is a separate check.</figcaption>
+          </figure>
           <h3 id="devices">All devices</h3>
           <figure class="screenshot">
             <img src="assets/devices-workspace.png" alt="All devices at full width listing three teams with trail colours, status, last seen, source and a Zoom button, and a selected-device panel whose Position shows the Irish Grid reference with latitude, longitude underneath" />
@@ -903,10 +930,14 @@
             <li>A position that is not current (older than 5 minutes, with a fix time ahead of this laptop's clock, or from an expired cache) always shows <strong>Stale</strong> in red in the <strong>Source</strong> column, also when its time is not verified or tracking is offline (for example <em>Stale · Position time not confirmed</em> or <em>Stale · Last known</em>). Its status is then not shown in green, because the device is not reporting a current position.</li>
             <li>The line under <strong>Tracking health</strong> is green (<em>Tracking feed healthy.</em>) only when tracking is online, nothing is wrong, and every position is current. When positions are not current it reads amber, for example <em>Feed connected · 2 positions not current</em>; when tracking is also offline or not connected it says so first, for example <em>Tracking offline · 2 positions not current</em>.</li>
           </ul>
-          <p>Who is tracked, saved and shown is decided only by <strong>People on this mission</strong> in the Mission panel. All devices does not change it.</p>
+          <figure class="screenshot">
+            <img src="assets/device-zoom.jpg" alt="Map centred on Alpha Team with the device list docked at the right" />
+            <figcaption>After Zoom, choose another team from the narrow list or press Full width to see device details again.</figcaption>
+          </figure>
+          <p><strong>People on this mission</strong> in the Mission panel determines whose positions the mission records. Hiding a device in All devices changes what you see on the map. It does not remove that person from the mission or erase their track.</p>
 
-          <h3>Breadcrumbs: line or dots</h3>
-          <p>Go to <strong>People → All devices</strong> and choose one display under <strong>Breadcrumb Display</strong>. If the list is narrow beside the map, press <strong>Full width</strong> first. The app remembers your choice. In <strong>Tracking</strong>, use <strong>Show recorded positions</strong> for dots or <strong>Show solid line</strong> for lines.</p>
+          <h3 id="breadcrumbs">Breadcrumbs: line or dots</h3>
+          <p>Go to <strong>People → All devices</strong> and choose one display under <strong>Breadcrumb Display</strong>. If the list is narrow beside the map, press <strong>Full width</strong> first. The app remembers your choice. For a thinner line, reduce <strong>Breadcrumb Size</strong>. The exercise above uses 4 px. In <strong>Tracking</strong>, use <strong>Show recorded positions</strong> for dots or <strong>Show solid line</strong> for lines.</p>
           <p>On long routes, the map keeps selected fixes to follow bends. Check <strong>Tracking</strong> for an estimate of how far the line may differ from recorded positions. After the app simplifies the live line several times, it may no longer be able to estimate the error. If the error is large or unknown, zoom in and check the saved fixes before deciding which ground was covered.</p>
           <ul>
             <li><strong>Solid line</strong> draws each trail as a line. On very long routes the line may be simplified for speed. The app then shows <strong>Trail display simplified</strong> and how far the line may differ. The saved history is not simplified.</li>
@@ -929,14 +960,14 @@
             </figure>
             <figure class="screenshot">
               <img src="assets/stationary-attention-devices.png" alt="Devices workspace showing Stationary Attention on Alpha Team and an Acknowledge Attention button" />
-              <figcaption>The Devices workspace shows how long, and an <strong>Acknowledge attention</strong> button.</figcaption>
+              <figcaption>Select the team in All devices to check how long it has been stationary and acknowledge the warning.</figcaption>
             </figure>
           </div>
           <p>
             An amber ring means a device has not moved meaningfully for a while. The defaults are
             <strong>20 minutes</strong> and <strong>15 metres</strong> (changeable in Settings under
             Mission defaults). It is a prompt to check on them, <strong>not an emergency declaration</strong>.
-            <strong>Acknowledge attention</strong> dims the ring but changes no data. Real movement clears it.
+            In <strong>People</strong>, press <strong>Noted, I’m on it</strong>. In <strong>All devices</strong>, use <strong>Acknowledge attention</strong>. Acknowledging dims the ring and keeps the recorded positions. Real movement clears it.
             A new stationary spell needs a new acknowledgement.
           </p>
           <p>
@@ -951,7 +982,7 @@
           <h2>Mission history coverage</h2>
           <figure class="screenshot narrow">
             <img src="assets/mission-history-coverage.png" alt="Mission History Coverage panel saying All mission history shown, with an Inspect exact fixes button" />
-            <figcaption>The panel in the Tracking panel. Healthy state.</figcaption>
+            <figcaption>Tracking → Mission history coverage. Check for missing periods even when current positions are arriving.</figcaption>
           </figure>
           <p>
             In Solid line mode, the thin purple lines on the map are the saved history of the people you have ticked. This panel
@@ -979,8 +1010,8 @@
           </p>
           <p>
             If mission history fails, stalls or is incomplete while the Tracking panel is not on screen
-            (the workspace is hidden, or another tab is open), an amber <strong>MISSION HISTORY</strong>
-            warning appears in the strip under the top bar. Press it to show the workspace and open
+            (the panel is closed or you are looking at another panel), an amber <strong>MISSION HISTORY</strong>
+            warning appears in the strip under the top bar. Press it to open
             Tracking. A <strong>History line stalled</strong> message means the line has not changed for
             over 2 minutes and may be missing recent positions or be out of date; current positions stay
             live. Press <strong>Retry</strong>.
@@ -1047,7 +1078,7 @@
             <figcaption>Press <strong>Convert</strong> at the bottom right of the map.</figcaption>
           </figure>
           <ol>
-            <li>Choose the input type: <strong>IG</strong>, <strong>DD</strong> or <strong>DMS</strong>. (<strong>W3W</strong> is not available offline.)</li>
+            <li>Choose the input type: <strong>IG</strong>, <strong>DD</strong> or <strong>DMS</strong>. <strong>W3W</strong> conversion is unavailable in this build.</li>
             <li>Type the coordinates and press <strong>Convert</strong>. Copy any result with <strong>Copy</strong>.</li>
             <li><strong>Go To Location</strong> moves the map there (a red ring marks it briefly). <strong>Create Marker Here</strong> opens the marker form at that point.</li>
             <li>If you change the coordinates or the input type after converting, the result and both buttons disappear. Press <strong>Convert</strong> again, so a marker is never placed at the old position.</li>
@@ -1070,17 +1101,15 @@
             work without signal, set up and check the official offline map <em>before</em> you go.
           </div>
           <div class="note">
-            <strong>Not run in this refresh.</strong> The steps below come from the app's Settings screens
-            and earlier verified releases. The file-picker buttons only work in the packaged desktop app,
-            which this browser-based check could not open.
+            <strong>Desktop only.</strong> The setup steps reflect Settings and earlier verified releases. The browser exercise cannot test the desktop file picker or confirm your map coverage.
           </div>
           <h3>One-time setup (desktop app)</h3>
           <ol>
-            <li>Get the team's USB drive or folder with the MapGenie source file and the prepared <code>.mbtiles</code> map package.</li>
+            <li>Keep the team’s private MapGenie source file in a secure, accessible location on the computer. Have the prepared <code>.mbtiles</code> map package ready.</li>
             <li>Open <strong>Settings → Mapping</strong>.</li>
             <li>Press <strong>Choose MapGenie File</strong> and pick the source file.</li>
-            <li>Press <strong>Add Discovery Package</strong> and pick the <code>.mbtiles</code> file. The app copies it into its own storage, so you can remove the USB afterwards.</li>
-            <li>Press <strong>Save Settings</strong> and wait for the package to be checked.</li>
+            <li>Press <strong>Add Discovery Package</strong> and pick the <code>.mbtiles</code> file. The app imports a copy of the package into its own storage.</li>
+            <li>Press <strong>Save &amp; Close</strong>. Reopen <strong>Settings → Mapping</strong> and check the package status under <strong>Official offline packages</strong>.</li>
             <li>In <strong>Maps</strong>, choose <strong>Discovery Topo</strong>.</li>
           </ol>
           <p>
@@ -1242,16 +1271,16 @@
             Retiring removes it from the map but keeps its history.
           </p>
           <figure class="screenshot">
-            <img src="assets/map-with-markup.jpg" alt="Map with a red triangular search area and a casualty marker with a star" />
-            <figcaption>A search area and a casualty marker on the map.</figcaption>
+            <img src="assets/map-with-markup.jpg" alt="Upper valley search sector, three team tracks and a casualty marker" />
+            <figcaption>The outlined sector is assigned to Hill Team. The star shows a simulated casualty.</figcaption>
           </figure>
         </section>
 
         <section id="gpx">
           <h2>GPX tracks and helicopters</h2>
-          <p>Both live in the <strong>Tools</strong> tab.</p>
+          <p>Open <strong>Layers</strong>, then select <strong>Add GPX, helicopters</strong> at the top of the panel.</p>
           <figure class="screenshot narrow">
-            <img src="assets/tools-tab.png" alt="GPX and helicopters panel (Layers → <strong>Add GPX, helicopters</strong>) with GPX Tracks controls and one imported track" />
+            <img src="assets/tools-tab.png" alt="GPX and helicopters panel (Layers → Add GPX, helicopters) with GPX Tracks controls and one imported track" />
             <figcaption>GPX Tracks with one imported track. In the browser test copy the file buttons are switched off.</figcaption>
           </figure>
           <h3>GPX tracks</h3>
@@ -1288,12 +1317,11 @@
         <section id="review">
           <h2>Review and Replay</h2>
           <p>
-            <strong>Review and replay</strong> (top bar → <strong>More</strong>) opens <strong>Review and replay</strong>: what the
-            app has saved for a mission. Nothing in it changes the mission.
+            Open <strong>More → Review and replay</strong> to inspect the mission record. Replay is read-only. Recording a search pass or restoring an archive for correction is a separate action.
           </p>
           <figure class="screenshot">
             <img src="assets/review-docked.jpg" alt="Review and replay docked on the left of a live map, with tabs Mission Details, Replay, Search Passes, Marker Log and Layer Console" />
-            <figcaption>While a mission is active or paused, Review docks on the left. The map and Mission Control stay live beside it.</figcaption>
+            <figcaption>During a running or paused mission, Review docks on the left. The map stays visible beside it. While paused, positions do not refresh.</figcaption>
           </figure>
           <ul>
             <li>Close it with <strong>Close</strong> or <strong>Esc</strong> to get the map back. If a marker form is open on top, the first Esc closes the form.</li>
@@ -1334,7 +1362,7 @@
           </p>
 
           <h3>Search Passes</h3>
-          <figure class="screenshot narrow">
+          <figure class="screenshot">
             <img src="assets/review-search-passes.jpg" alt="Search Passes tab with search areas, outings, assignments and recorded passes" />
             <figcaption>Search areas, outings, assignments and recorded passes.</figcaption>
           </figure>
@@ -1488,6 +1516,7 @@
             <strong>Fix before saving</strong> with the section's name. Open that section to see the message under the field.
           </p>
           <h3>Tracking sources: team default group and Traccar</h3>
+          <p><strong>Desktop setup only.</strong> Never enter your team’s tracking address, password or token in the public demo.</p>
           <figure class="screenshot narrow">
             <img src="assets/settings-data-sources.png" alt="Tracking sources: team default group, provider buttons, base URL, authentication mode, email and password" />
             <figcaption>Tracking sources.</figcaption>
@@ -1520,7 +1549,7 @@
           <p>
             If settings are saved but cannot be applied to the running app, a red <strong>Settings not applied</strong>
             message appears at the bottom of the screen after Settings closes. Your settings are saved. Open
-            <strong>Devices</strong> and use <strong>Reconnect</strong>, or restart SAR Tracker, then press
+            <strong>People → All devices</strong> during a mission and use <strong>Reconnect</strong>, or restart SAR Tracker, then press
             <strong>Dismiss</strong>.
           </p>
           <h3>Mission defaults</h3>
@@ -1548,7 +1577,7 @@
           </figure>
           <p>
             Press <strong>Add Weather Link</strong> for a named link such as Met Éireann, with an <code>http</code> or
-            <code>https</code> address. It appears in the <strong>Weather</strong> menu in the top bar and opens in your
+            <code>https</code> address. It appears under <strong>More → Weather</strong> (also labelled <strong>WX</strong>) and opens in your
             normal web browser. The desktop app opens only addresses on the websites saved here, and Settings will not save an address that contains a user name or password. If a link cannot be
             opened, the Weather menu stays open and says why. SAR Tracker does not fetch or forecast weather itself.
           </p>
@@ -1572,7 +1601,7 @@
             <figcaption>Diagnostics: runtime, mission phase, storage, tracking and configuration at a glance.</figcaption>
           </figure>
           <p>
-            Open <strong>Diagnostics</strong> in the top bar. It shows runtime and app version, mission phase,
+            Open <strong>More → Diagnostics</strong> in the top bar. It shows runtime and app version, mission phase,
             storage health (including <strong>Evidence health</strong>), the tracking snapshot and the current
             configuration. Diagnostics never shows passwords or tokens, and never shows the paths of map packages.
           </p>
@@ -1643,21 +1672,21 @@
 
           <h3 id="desktop-beta">Install a desktop beta</h3>
           <ul>
-            <li><strong>Use only a beta that has a release note</strong> (under <code>docs/releases/</code> in the project). If the maintainer has not pointed you to one, ask before opening the app.</li>
+            <li>Use only the build approved for your team’s exercise. Check the version under <strong>More</strong> against its release notes. The online guide may show features added since your installed version.</li>
             <li>Every beta ships with a <code>SHA256SUMS</code> file. Check your download against it before running it.</li>
             <li><strong>Linux (the current CI beta):</strong> an <code>.AppImage</code> (portable) and a <code>.deb</code> (system install), both x86_64. AppImage: <code>sha256sum -c SHA256SUMS --ignore-missing</code>, then <code>chmod +x</code> the file and run it. If you see <code>libfuse.so.2</code> errors, install <code>libfuse2t64</code> (Ubuntu 24.04 / Debian 13) or <code>libfuse2</code> (Ubuntu 22.04 / Debian 12). The <code>.deb</code>: <code>sudo apt install ./&lt;file&gt;.deb</code>.</li>
-            <li><strong>Windows:</strong> an unsigned installer, only if the maintainer says a Windows build exists for that beta. Windows shows a "Windows protected your PC" warning: <strong>More info → Run anyway</strong>. Managed machines that block it cannot be worked around; use another computer.</li>
-            <li><strong>macOS:</strong> built locally and supplied by the maintainer. If Gatekeeper refuses it, try right-click → <strong>Open</strong> first. Only if the maintainer asks, remove quarantine with <code>xattr -dr com.apple.quarantine /Applications/sartracker-web.app</code>. Never do that for an app from an untrusted source.</li>
+            <li><strong>Windows and macOS</strong> builds are supplied separately when available. If your system blocks installation, ask the maintainer to verify the build and follow your team’s installation policy.</li>
           </ul>
 
-          <h3 id="hosted-testing">The hosted test copy</h3>
-          <ul>
-            <li>It is at <strong>https://sartracker-web.vercel.app/?missionHarness=1</strong> and is for training and quick surface checks only. It keeps mission data in the browser session, has no official maps, and cannot use file pickers or restart recovery. Never use it for a real incident.</li>
-            <li>Confirm the amber <strong>Browser testing mode</strong> banner under the top bar, which says mission data is stored in this browser session.</li>
-            <li>In <strong>Settings → Tracking sources</strong> use the team's <strong>https</strong> Traccar address (from your admin), <strong>Basic</strong> login, <strong>Test Connection</strong>, then <strong>Save, Connect &amp; Close</strong>. A plain <code>http://</code> address is blocked from this page. After a full page reload, enter the password again.</li>
-            <li>If breadcrumb history looks empty, restart the mission with a 24 or 48 hour <strong>roll back time</strong> and tick the teams before Start.</li>
-            <li>When you report something, include the URL, mission name, browser, what you expected and what happened, and a screenshot if you can. The checklist is <code>docs/team-testing-feedback-loop.md</code>.</li>
-          </ul>
+          <h3 id="hosted-testing">Try the browser demo</h3>
+          <p><strong>Use fictional details only.</strong> Keep real incident details, personal information, team server addresses and login credentials out of the public demo. It uses public maps and keeps the exercise in this browser session. Closing the tab can lose your work.</p>
+          <ol>
+            <li>Open the <a href="https://sartracker-web.vercel.app/?missionHarness=1&amp;missionModel=1&amp;coverage=1" target="_blank" rel="noreferrer">browser demo</a>. Confirm the amber <strong>Browser testing mode</strong> banner under the top bar.</li>
+            <li>In <strong>New mission</strong>, enter <strong>Training</strong>. Leave roll back time at zero, leave the roster empty and press <strong>Start</strong>. The demo starts without the simulated teams shown in this guide. Expect <strong>Tracking not connected</strong> and a warning after Start. Leave Settings alone.</li>
+            <li>Right-click on the map, select <strong>Clue</strong>, enter a name such as <em>Training print</em> and save. Look for it in <strong>Layers → Clues</strong>.</li>
+            <li>Close Layers. Open <strong>Map Tools → Measure</strong> and click two map points. Check the distance and bearing, then remove the measurement.</li>
+          </ol>
+          <p>Use the installed app for team tracking, licensed offline maps, file imports and durable mission records. If reporting a demo problem, include the browser, steps and expected result. Check any screenshot for private details before sharing.</p>
 
           <h3 id="shadow-use">Using a beta beside your normal process (shadow use)</h3>
           <p>
@@ -1712,20 +1741,21 @@
           </p>
           <p>
             All the screenshots are made by one script from synthetic data (made-up teams, made-up archive
-            passphrase, the Reeks area of Kerry as a backdrop). To rebuild every image at 1440x900:
+            passphrase, the Black Valley in Kerry as a backdrop). To rebuild every image at 1440x900:
           </p>
-          <pre><code>MANUAL_CAPTURE=1 npx playwright test tests/e2e/manual/capture-manual.spec.ts --project=chromium --workers=1</code></pre>
+          <pre><code>node scripts/generate-app-version.mjs
+MANUAL_CAPTURE=1 npx playwright test tests/e2e/manual/capture-manual.spec.ts --project=chromium --workers=1</code></pre>
           <p>
-            It takes about two minutes and writes to <code>public/manual/assets/</code>. Look at every image before
+            It takes several minutes and writes to <code>public/manual/assets/</code>. Look at every image before
             you commit: a few close-ups are taken in a taller (1440x1500) window because the right-hand panels
             scroll. Then read the manual against the running app, section by section.
           </p>
         </section>
 
         <footer>
-          SAR Tracker Operator Manual. Rewritten on 30 September 2026 from the running app (browser test
-          copy, synthetic data) and the app's own source labels; brought up to date and screenshots
-          recaptured on 1 October 2026.
+          SAR Tracker Operator Manual · 16 December 2026. Images from a simulated browser exercise.
+          Map data © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>, SRTM.
+          Map style © <a href="https://opentopomap.org/">OpenTopoMap</a> (<a href="https://creativecommons.org/licenses/by-sa/3.0/">CC BY-SA</a>).
         </footer>
       </main>
     </div>

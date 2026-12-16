@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest'
 describe('operator manual exact breadcrumb-dot contract [DON-260] [DON-338]', () => {
   it('explains exclusive displays, visibility, inspection and recovery', () => {
     const manual = readFileSync('public/manual/index.html', 'utf8')
-    const start = manual.indexOf('<h3>Breadcrumbs: line or dots</h3>')
+    const start = manual.indexOf('<h3 id="breadcrumbs">Breadcrumbs: line or dots</h3>')
     const end = manual.indexOf('<h3 id="stationary">', start)
     const section = manual.slice(start, end)
 

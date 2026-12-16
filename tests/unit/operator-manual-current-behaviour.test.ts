@@ -33,7 +33,7 @@ describe('operator manual describes current behaviour [DON-301]', () => {
     ['SAR-QA-025 typical mission', 'A typical mission, the way the team runs it'],
     ['DON-319 GPX hidden on map', 'Hidden on map'],
     // DON-300's short labels belonged to the old top bar; DON-341 moved Diagnostics into More.
-    ['DON-341 top bar names where Diagnostics went', '<strong>More</strong> (Review and replay, Diagnostics, Help, Theme)'],
+    ['DON-341 top bar names where Diagnostics went', '<strong>More</strong> (Review and replay, Diagnostics, Help, Weather and Theme)'],
     ['DON-338 history gap warning', 'could not be loaded from the tracking server and is <strong>missing from the map</strong>'],
     ['DON-338 unreadable roster rows', 'DEVICE ROSTER INCOMPLETE'],
     ['DON-338 refused fixes', 'MISSION STORAGE REFUSED FIXES'],
@@ -61,6 +61,14 @@ describe('operator manual describes current behaviour [DON-301]', () => {
     ['correction epoch exception for Search Passes', 'until the corrected archive is finalized'],
   ])('keeps safety guidance: %s', (_rule, text) => {
     expect(manual).toContain(text)
+  })
+
+  it('keeps the public exercise separate from desktop credentials', () => {
+    const demo = manual.split('id="hosted-testing"')[1].split('id="shadow-use"')[0]
+    expect(demo).toContain('missionHarness=1&amp;missionModel=1&amp;coverage=1')
+    expect(demo).toContain('Use fictional details only')
+    expect(demo).not.toMatch(/Test Connection|Save, Connect|Basic<|Bearer</u)
+    expect(manual).toContain('More → Diagnostics')
   })
 
   it('no longer uses wording the app has dropped', () => {
