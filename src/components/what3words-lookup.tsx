@@ -1,20 +1,16 @@
 import { useEffect, useRef, useState } from 'react'
-import { useCoordinateToolStore } from '../features/coordinates/coordinate-tool-store'
+import { convertCoordinates, createCoordinateConverterDraft, type CoordinateConversionResult } from '../features/coordinates/coordinate-tool'
 import { requestWords, wordMessages, type WordReply } from '../features/coordinates/what3words'
-import { useMapTargetStore } from '../features/map/map-target-store'
 import { isWithinIreland } from '../lib/coordinates'
 
 /** One explicit request per attempt. Nothing survives an edit, mode change or dismissal. */
-export function What3wordsLookup() {
+export function What3wordsLookup({ onConfirm }: { onConfirm: (position: CoordinateConversionResult) => void }) {
   const [words, setWords] = useState('')
   const [reply, setReply] = useState<WordReply | null>(null)
   const [busy, setBusy] = useState(false)
   const request = useRef({ attempt: 0, pending: false })
-  const close = useCoordinateToolStore(state => state.closeDialog)
   useEffect(() => {
-    const store = useMapTargetStore.getState()
     const state = request.current
-    if (store.activeTarget?.label === 'what3words preview') store.clearActiveTarget(store.activeTarget.id)
     return () => {
       state.attempt++
       if (state.pending) void requestWords({ action: 'cancel' })
@@ -71,11 +67,19 @@ export function What3wordsLookup() {
           : reply && wordMessages[reply.code]}
       </p>
       {match && canPreview && (
-        <button className="sar-button-focus px-4 py-2 text-sm" type="button" data-testid="what3words-preview"
+        <button className="sar-button-focus px-4 py-2 text-sm" type="button" data-testid="what3words-confirm"
           onClick={() => {
-            close()
-            useMapTargetStore.getState().queueTarget(match.latitude, match.longitude, 'what3words preview')
-          }}>Preview on map</button>
+            try {
+              const position = convertCoordinates({
+                ...createCoordinateConverterDraft(), mode: 'dd',
+                latitude: String(match.latitude), longitude: String(match.longitude),
+              })
+              edit('')
+              onConfirm(position)
+            } catch {
+              setReply({ code: 'invalid' })
+            }
+          }}>Words confirmed · Show coordinates</button>
       )}
     </section>
   )

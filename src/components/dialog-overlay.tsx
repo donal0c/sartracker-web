@@ -24,6 +24,8 @@ type DialogOverlayProps = {
   readonly panelClassName?: string
   /** Overlay stack class for dialogs opened from inside another modal workspace. */
   readonly overlayClassName?: string
+  /** Leave the map centre visible while the operator checks a position. */
+  readonly mapPreview?: boolean
   /** Dialog content. */
   readonly children: ReactNode
 }
@@ -41,6 +43,7 @@ export function DialogOverlay({
   testId,
   panelClassName = 'max-w-3xl',
   overlayClassName = 'z-40',
+  mapPreview = false,
   children,
 }: DialogOverlayProps) {
   const panelRef = useRef<HTMLDivElement>(null)
@@ -87,7 +90,7 @@ export function DialogOverlay({
 
   return (
     <div
-      className={`fixed inset-0 flex items-center justify-center bg-stone-950/82 px-4 py-8 backdrop-blur-[2px] ${overlayClassName}`}
+      className={`fixed inset-0 flex justify-center px-4 ${mapPreview ? 'items-end py-3' : 'items-center bg-stone-950/82 py-8 backdrop-blur-[2px]'} ${overlayClassName}`}
       data-testid={testId}
     >
       <button

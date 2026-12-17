@@ -279,7 +279,8 @@ export default [
       await t('coordinate-input-w3w').fill('only.two')
       await t('what3words-lookup').click()
       await t('what3words-status').filter({ hasText: 'Check the three words' }).waitFor()
-      expectProduct(await resultOf('coordinate-result-dd') === null && await resultOf('what3words-preview') === null,
+      expectProduct(await resultOf('coordinate-result-dd') === null && await resultOf('what3words-confirm') === null &&
+        await resultOf('what3words-preview') === null,
         'An invalid address kept a previous conversion or map action.')
       const converter = t('coordinate-converter-dialog')
       await converter.getByRole('button', { name: 'Close', exact: true }).click()

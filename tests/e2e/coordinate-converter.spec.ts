@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { expectCoordinateBarNamesNobody, expectMapTargetAt } from './helpers/map-target'
+import { openMissionPanel } from './helpers/workspace-panels'
 
 test.describe('M18 coordinate converter', () => {
   test.beforeEach(async ({ page, context }) => {
@@ -79,6 +80,7 @@ test.describe('M18 coordinate converter', () => {
     await t('what3words-lookup').click()
     await expect(t('what3words-status')).toContainText('Check the three words')
     await page.waitForTimeout(400)
+    await expect(t('what3words-confirm')).toHaveCount(0)
     await expect(t('what3words-preview')).toHaveCount(0)
     await page.keyboard.press('Escape')
     await expect(t('coordinate-converter-dialog')).toBeHidden({ timeout: 1000 })
@@ -86,13 +88,65 @@ test.describe('M18 coordinate converter', () => {
     await t('coordinate-mode-w3w').click()
     await t('coordinate-input-w3w').fill('new.test.words')
     await t('what3words-lookup').click()
-    await expect(t('what3words-preview')).toBeVisible()
+    await expect(t('what3words-confirm')).toBeVisible()
+    await expect(t('what3words-preview')).toHaveCount(0)
     await expect(t('coordinate-create-marker-btn')).toHaveCount(0)
     await expect(t('coordinate-converter-dialog')).not.toContainText('52.179')
     await t('coordinate-converter-dialog').screenshot({ path: info.outputPath('lookup.png') })
+    await t('what3words-confirm').click()
+    await expect(t('coordinate-input-w3w')).toHaveCount(0)
+    await expect(t('what3words-position')).not.toContainText('new.test.words')
+    await expect(t('what3words-position')).toContainText('Q 99842 04015')
+    await expect(t('what3words-position')).toContainText('52.179337, -9.464944')
     await t('what3words-preview').click()
     await expect(t('coordinate-converter-dialog')).toHaveCount(0)
     await expectMapTargetAt(page, [-9.464944, 52.179337])
+    await expect(t('what3words-marker')).toHaveCount(0)
+  })
+
+  test('an independently checked point opens only an editable draft in the active mission', async ({ page }, info) => {
+    const t = (id: string) => page.getByTestId(id)
+    await openMissionPanel(page)
+    await t('mission-name-input').fill('Position check')
+    await t('mission-start-btn').click()
+    await expect(t('mission-control')).toHaveAttribute('data-mission-phase', 'active')
+    await page.evaluate(() => {
+      Object.defineProperty(window, 'sartrackerElectron', { value: {
+        async what3words() {
+          return { code: 'found', latitude: 52.179337, longitude: -9.464944 }
+        },
+      } })
+    })
+    await t('open-coordinate-converter').click()
+    await t('coordinate-mode-w3w').click()
+    await t('coordinate-input-w3w').fill('new.test.words')
+    await t('what3words-lookup').click()
+    await t('what3words-confirm').click()
+    await expect(t('what3words-marker')).toHaveCount(0)
+    await t('what3words-preview').click()
+    await expectMapTargetAt(page, [-9.464944, 52.179337])
+    await expect(t('what3words-marker')).toBeDisabled()
+    await expect.poll(async () => page.evaluate(() => {
+      const map = window.__SARTRACKER_MAP__
+      const centre = map?.getCenter()
+      return centre && !map?.isMoving() && Math.abs(centre.lat - 52.179337) < 0.00001 &&
+        Math.abs(centre.lng + 9.464944) < 0.00001
+    })).toBe(true)
+    await page.screenshot({ path: info.outputPath('preview.png') })
+    await t('what3words-verified').check()
+    await t('what3words-marker').click()
+    await expect(t('marker-dialog')).toBeVisible()
+    await expect(t('marker-name-input')).toHaveValue('')
+    await expect(t('marker-tm65-readout')).toContainText('Q 99842 04015')
+    await expect(t('marker-dialog')).not.toContainText('new.test.words')
+    const markers = () => page.evaluate(() =>
+      JSON.parse(sessionStorage.getItem('sartracker:browser-harness') ?? '{}').markers ?? [])
+    expect(await markers()).toHaveLength(0)
+    await t('marker-name-input').fill('Checked point')
+    await t('marker-save-btn').click()
+    await expect(t('marker-dialog')).toBeHidden()
+    expect(await markers()).toMatchObject([{ name: 'Checked point', lat: 52.179337, lon: -9.464944 }])
+    expect(await page.evaluate(() => JSON.stringify(sessionStorage))).not.toContain('new.test.words')
   })
 
   test('desktop settings keep the key masked and separate from normal settings', async ({ page }, info) => {

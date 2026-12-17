@@ -23,10 +23,46 @@ describe('CoordinateConverterDialog marker workflow', () => {
     root = null
     host = null
     vi.clearAllMocks()
+    vi.unstubAllGlobals()
     useCoordinateToolStore.setState(useCoordinateToolStore.getInitialState())
     useMapTargetStore.setState(useMapTargetStore.getInitialState())
     useMarkerStore.setState(useMarkerStore.getInitialState())
     useMissionStore.setState(useMissionStore.getInitialState())
+  })
+
+  it.each(['mission change', 'marker exception'])('protects the confirmed point on %s', async scenario => {
+    const controller = createController()
+    setUpActiveMission(controller)
+    useMarkerStore.setState({ activeMissionId: 'mission-1' })
+    vi.stubGlobal('sartrackerElectron', {
+      what3words: async () => ({ code: 'found', latitude: 52.179337, longitude: -9.464944 }),
+    })
+    render(React.createElement(CoordinateConverterDialog))
+    act(() => getElement('[data-testid="coordinate-mode-w3w"] input').click())
+    setInputValue('[data-testid="coordinate-input-w3w"]', 'test.three.words')
+    await act(async () => getButton('[data-testid="what3words-lookup"]').click())
+    act(() => getButton('[data-testid="what3words-confirm"]').click())
+    act(() => getButton('[data-testid="what3words-preview"]').click())
+    const map = useMapTargetStore.getState()
+    expect(map.activeTarget).not.toBeNull()
+    if (scenario === 'marker exception') {
+      act(() => map.markTargetAttached(map.activeTarget!.id))
+      act(() => getElement('[data-testid="what3words-verified"]').click())
+      act(() => map.clearActiveTarget(map.activeTarget!.id))
+      controller.beginCreateAt.mockImplementationOnce(() => { throw Error('private details') })
+      const marker = getButton('[data-testid="what3words-marker"]')
+      expect(marker.disabled).toBe(false)
+      act(() => marker.click())
+      expect(host?.textContent).toContain('Markers unavailable')
+      expect(host?.textContent).not.toContain('private details')
+      expect(useCoordinateToolStore.getState().open).toBe(true)
+      return
+    }
+    act(() => useMissionStore.setState({ currentMission: createMission('mission-2') }))
+    expect(document.querySelector('[data-testid="what3words-position"]')).toBeNull()
+    expect(document.querySelector('[data-testid="what3words-marker"]')).toBeNull()
+    expect(useMapTargetStore.getState().activeTarget).toBeNull()
+    expect(controller.beginCreateAt).not.toHaveBeenCalled()
   })
 
   it('opens the normal marker form from a converted grid location', async () => {

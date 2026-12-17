@@ -16,6 +16,7 @@ import { useMarkerStore } from '../features/markers/marker-store'
 import { useMissionStore } from '../features/mission/mission-store'
 import { DialogOverlay } from './dialog-overlay'
 import { What3wordsLookup } from './what3words-lookup'
+import { What3wordsPosition } from './what3words-position'
 
 const COORDINATE_CONVERTER_TITLE_ID = 'coordinate-converter-title'
 
@@ -31,6 +32,11 @@ export function CoordinateConverterDialog() {
   const missionPhase = useMissionStore((state) => state.phase)
   const [draft, setDraft] = useState(createCoordinateConverterDraft)
   const [result, setResult] = useState<CoordinateConversionResult | null>(null)
+  const [confirmed, setConfirmed] = useState<{
+    position: CoordinateConversionResult
+    missionId: string | null
+    phase: typeof missionPhase
+  } | null>(null)
   const resultRef = useRef<CoordinateConversionResult | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [copiedKind, setCopiedKind] = useState<CoordinateClipboardKind | null>(null)
@@ -47,6 +53,14 @@ export function CoordinateConverterDialog() {
     setError(null)
     setCopiedKind(null)
   }, [open])
+
+  useEffect(() => {
+    setConfirmed(null)
+  }, [open, missionId, missionPhase])
+
+  if (open && confirmed && confirmed.missionId === missionId && confirmed.phase === missionPhase) {
+    return <What3wordsPosition position={confirmed.position} missionId={missionId} onClose={closeDialog} />
+  }
 
   return (
     <DialogOverlay
@@ -144,7 +158,8 @@ export function CoordinateConverterDialog() {
           ) : null}
 
           {draft.mode === 'w3w' ? (
-            <What3wordsLookup key={missionId} />
+            <What3wordsLookup key={`${missionId}:${missionPhase}`}
+              onConfirm={position => setConfirmed({ position, missionId, phase: missionPhase })} />
           ) : <div className="flex gap-3">
             <button
               className="border border-emerald-400/30 bg-emerald-400/10 px-4 py-2 text-sm font-semibold text-emerald-100 transition hover:bg-emerald-400/20"
