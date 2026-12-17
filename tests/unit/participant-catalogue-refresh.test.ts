@@ -62,6 +62,32 @@ async function setup(initialSource: ParticipantCatalogueSource | null, isIdle?: 
 }
 
 describe('Traccar catalogue refresh [DON-330]', () => {
+  it('keeps the live reconnect failure in People and clears it on a successful preload [DON-412]', async () => {
+    const { runtime, latest } = await setup(async () => WITH_MISC, () => false)
+    await runtime.refreshMission('active')
+    runtime.supersedeCatalogue()
+    runtime.reportRosterError('Traccar groups could not be read. HTTP 503.')
+    expect(latest().rosterError).toContain('HTTP 503')
+    await runtime.applyRoster(WITH_MISC.devices!)
+    expect(latest().rosterError).toContain('HTTP 503')
+    expect(latest().catalogueError).toBeNull()
+    runtime.reportRosterError(await runtime.applyCatalogue(WITH_MISC))
+    expect(latest().rosterError).toBeNull()
+    expect(latest().catalogueError).toBeNull()
+  })
+
+  it.each([false, true])('a successful reconnect withdraws Retry after manual retry=%s [DON-412]', async (retry) => {
+    const { runtime, latest } = await setup(async () => { throw new Error('HTTP 503') })
+    runtime.supersedeCatalogue()
+    runtime.reportRosterError('Traccar groups could not be read. HTTP 503.')
+    expect(latest().catalogueError).toContain('Retry')
+    if (retry) await runtime.refreshCatalogue()
+    runtime.supersedeCatalogue()
+    runtime.reportRosterError(await runtime.applyCatalogue(WITH_MISC))
+    expect(latest().rosterError).toBeNull()
+    expect(latest().catalogueError).toBeNull()
+  })
+
   it('offers Retry on reconnect while old devices cannot be selected [DON-412]', async () => {
     const { runtime, latest } = await setup(async () => WITH_MISC)
     runtime.supersedeCatalogue()

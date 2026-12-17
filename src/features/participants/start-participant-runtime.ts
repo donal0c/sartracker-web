@@ -303,6 +303,8 @@ export async function startParticipantRuntime(
   let error: string | null = null
   let catalogueRefreshing = false
   let catalogueError: string | null = null
+  // A poll can restore devices without confirming the groups on this login.
+  let reconnectError: string | null = null
   let catalogueRefreshToken = 0
   let refreshToken = 0
   let backfillRefreshToken = 0
@@ -469,16 +471,12 @@ export async function startParticipantRuntime(
       publishRuntime()
     },
     supersedeCatalogue: () => {
-      connection = Symbol()
-      groupsNeedRefresh = false
-      invalidateCatalogueRefresh()
+      invalidateConnection()
       if (groupsObserved || acceptedRoster !== null) catalogueFromEarlierConnection = true
       publishRuntime()
     },
     clearCatalogue: () => {
-      connection = Symbol()
-      groupsNeedRefresh = false
-      invalidateCatalogueRefresh()
+      invalidateConnection()
       // With no group list, the next reply is a first reply anyway.
       catalogueFromEarlierConnection = false
       // A second clear in the same outage keeps what the first one saw [DON-402].
@@ -502,10 +500,8 @@ export async function startParticipantRuntime(
       publishRuntime()
     },
     resetConnection: () => {
-      connection = Symbol()
-      groupsNeedRefresh = false
+      invalidateConnection()
       hydrationBlockedRosterObservations = []
-      invalidateCatalogueRefresh()
       catalogueFromEarlierConnection = false
       const droppedGroups = draftGroupIds
       const droppedDeviceCount = draftDeviceIds.length
@@ -533,12 +529,9 @@ export async function startParticipantRuntime(
       publishRuntime()
     },
     reportRosterError: (message) => {
-      if (message !== null && catalogueFromEarlierConnection && !groupsNeedRefresh) {
-        catalogueError = 'Tracking reconnected but the lists could not be refreshed. Retry before selecting anyone.'
-        rosterReadError = null
-      } else {
-        rosterReadError = message
-      }
+      const reconnect = catalogueFromEarlierConnection && !groupsNeedRefresh
+      reconnectError = reconnect ? message : null
+      rosterReadError = reconnect ? null : message
       publishRuntime()
     },
     refreshCatalogue: async (refreshOptions) => {
@@ -933,9 +926,20 @@ export async function startParticipantRuntime(
       saving,
       rosterError: currentRosterError(),
       catalogueRefreshing,
-      catalogueError,
+      catalogueError: catalogueError ?? (reconnectError !== null && isStartStep() && !catalogueRefreshing
+        ? 'Tracking reconnected but the lists could not be refreshed. Retry before selecting anyone.'
+        : null),
       error,
     })
+  }
+
+  /** Clear only the old connection's catalogue notices and in-flight reads. */
+  function invalidateConnection(): void {
+    connection = Symbol()
+    reconnectError = null
+    catalogueError = null
+    groupsNeedRefresh = false
+    invalidateCatalogueRefresh()
   }
 
   /** Abandons any catalogue refresh in flight; its answer will be discarded. */
@@ -1487,6 +1491,7 @@ export async function startParticipantRuntime(
     // known from it, so group ticks wait for a roster accepted after it [DON-402].
     groupsUnreadDevicesSequence = devicesUnread && activeMissionId === null ? rosterAcceptSequence : null
     groupsEverObserved = true
+    reconnectError = null
     catalogueFromEarlierConnection = false
     availableGroups = [...groups]
     groupsRejectedCount = rejectedCount
@@ -1617,10 +1622,15 @@ export async function startParticipantRuntime(
       : incompleteRosterSelectionError().message
   }
 
+  /** Finished missions can remain open while the next Start is being prepared. */
+  function isStartStep(): boolean {
+    return dependencies.isIdle?.() ?? (activeMissionId === null || membershipFinishFence?.status === 'finished')
+  }
+
   /** Combines roster read/completeness and durable reconciliation failures for the operator. */
   function currentRosterError(): string | null {
-    const idle = dependencies.isIdle?.() ?? (activeMissionId === null || membershipFinishFence?.status === 'finished')
-    return rosterReadError ?? membershipWriteError ?? (
+    const idle = isStartStep()
+    return rosterReadError ?? membershipWriteError ?? (idle ? null : reconnectError) ?? (
       acceptedRoster !== null && ((groupsNeedRefresh && idle) || !canSelectGroups())
         ? groupSelectionBlockedMessage()
         : null

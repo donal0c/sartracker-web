@@ -106,7 +106,7 @@ export function useWorkspacePanels(input: {
     if (!missionAttention) return
     setSetupCardOpen(true)
     setTemporary('mission')
-  }, [missionAttention, phase])
+  }, [missionAttention, running])
   // Tracking, Layers, GPX and helicopters open before a mission too, as the old
   // sidebar tabs did. Before Start, Mission is the card, never a side panel.
   const visible: BasePanel | TemporaryPanel | null = !running

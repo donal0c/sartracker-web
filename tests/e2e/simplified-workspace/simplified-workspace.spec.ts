@@ -449,6 +449,18 @@ test.describe('Simplified workspace', () => {
     await expect(page.getByTestId('ws-tracking-panel')).toBeVisible()
     await expect(page.getByTestId('ws-mission-attention')).toBeVisible()
 
+    // A warning already seen must not open Mission again on Pause or Resume.
+    await page.evaluate(async () => {
+      const { useMissionStore } = await import('/src/features/mission/mission-store.ts')
+      await useMissionStore.getState().controller.pauseMission()
+    })
+    await expect(page.getByTestId('ws-mission-phase')).toContainText('PAUSED')
+    await expect(page.getByTestId('ws-mission-attention')).toBeVisible()
+    await expect(page.getByTestId('mission-pause-resume-btn')).toBeHidden()
+    await page.getByTestId('ws-alarm-resume').click()
+    await expect(page.getByTestId('ws-mission-phase')).toContainText('Running')
+    await expect(page.getByTestId('mission-pause-resume-btn')).toBeHidden()
+
     await setRosterError(null)
     await expect(page.getByTestId('ws-mission-attention')).toHaveCount(0)
   })
