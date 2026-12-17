@@ -43,12 +43,12 @@ export function What3wordsSettings() {
         Team API key
         <input ref={input} type="password" autoComplete="new-password" spellCheck={false}
           className="sar-input mt-2 w-full px-3 py-2" disabled={busy}
-          onChange={event => { setMessage(''); setConfirm(false); setEntered(!!event.target.value) }}
+          onChange={event => { setMessage(''); setConfirm(false); setEntered(!!event.target.value.trim()) }}
           data-testid="what3words-key" />
       </label>
       <div className="flex flex-wrap gap-2 text-sm">
-        <button type="button" className="sar-button px-3 py-2" disabled={busy} onClick={() => void run('save')}>Save or replace key</button>
-        <button type="button" className="sar-button px-3 py-2" disabled={busy} onClick={() => void run('session')}>Use until quit</button>
+        <button type="button" className="sar-button px-3 py-2" disabled={busy || !entered} onClick={() => void run('save')}>Save or replace key</button>
+        <button type="button" className="sar-button px-3 py-2" disabled={busy || !entered} onClick={() => void run('session')}>Use until quit</button>
         {temporary && <button type="button" className="sar-button px-3 py-2" disabled={busy} onClick={() => void run('clearSession')}>Clear temporary key</button>}
         <button type="button" className="sar-button px-3 py-2" disabled={busy}
           onClick={() => confirm ? void run('remove') : setConfirm(true)}>

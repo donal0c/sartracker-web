@@ -68,15 +68,15 @@ function createWhat3words({ store, fetchFn = fetch }) {
         return { code: 'cleared' }
       }
       if (action === 'remove') {
-        session = null
         await store.remove()
+        session = null
         return { code: 'removed' }
       }
       if (action !== 'test' && action !== 'lookup') return { code: 'invalid' }
       const words = action === 'test' ? TEST_WORDS : address(input.words)
       if (!words) return { code: 'address' }
       pending = new AbortController()
-      const key = session ?? await store.read()
+      const key = session ?? await store.read(pending.signal)
       if (pending.signal.aborted) return { code: 'cancelled' }
       if (key === null) return { code: 'missing' }
       if (!validKey(key)) return { code: 'storage' }
@@ -87,6 +87,8 @@ function createWhat3words({ store, fetchFn = fetch }) {
       if (pending.signal.aborted) return { code: 'cancelled' }
       return action === 'test' && result.code === 'found' ? { code: 'tested' } : result
     } catch {
+      if (pending?.signal.aborted) return { code: 'cancelled' }
+      if (action === 'remove') return { code: 'removeFailed' }
       return { code: 'storage' }
     } finally {
       pending = null

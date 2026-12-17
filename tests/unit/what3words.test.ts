@@ -91,6 +91,64 @@ describe('what3words desktop boundary', () => {
     expect(store.remove).toHaveBeenCalled()
   })
 
+  it('keeps the temporary key active after failed removal without falling back to the saved key', async () => {
+    const { request, fetchFn, store } = fixture()
+    await request({ action: 'session', key: 'temporary' })
+    store.remove.mockRejectedValueOnce(Error(key))
+    expect(await request({ action: 'remove' })).toEqual({ code: 'removeFailed' })
+    expect(await request({ action: 'status' })).toEqual({ code: 'session' })
+    await request(lookup)
+    expect(store.read).not.toHaveBeenCalled()
+    expect(fetchFn.mock.calls[0]?.[1].headers).toEqual({ 'X-Api-Key': 'temporary' })
+    expect(await request({ action: 'remove' })).toEqual({ code: 'removed' })
+    expect(await request({ action: 'status' })).toEqual({ code: 'idle' })
+  })
+
+  it('rejects empty keys, serialises work and cancels in-flight network access', async () => {
+    const { request, fetchFn, store } = fixture()
+    expect(await request({ action: 'save', key: '' })).toEqual({ code: 'rejected' })
+    expect(store.save).not.toHaveBeenCalled()
+    await request({ action: 'session', key })
+    fetchFn.mockImplementationOnce((_url, options) => new Promise((_resolve, reject) => {
+      options.signal!.addEventListener('abort', () => reject(Error(key)))
+    }))
+    const pending = request(lookup)
+    expect(await request({ action: 'remove' })).toEqual({ code: 'busy' })
+    expect(await request(lookup)).toEqual({ code: 'busy' })
+    expect(store.remove).not.toHaveBeenCalled()
+    expect(fetchFn).toHaveBeenCalledTimes(1)
+    await request({ action: 'cancel' })
+    expect(await pending).toEqual({ code: 'cancelled' })
+    expect((await request(lookup)).code).toBe('found')
+  })
+
+  it('tells an absent Linux key from a failed helper, and aborts a blocked unlock', async () => {
+    const execute = vi.fn((_path, _args, _options, callback) => {
+      queueMicrotask(() => callback({ code: 1 }, '', ''))
+      return { stdin: { on: vi.fn(), end: vi.fn() } }
+    })
+    const store = createWordKeyStore({ userDataPath: '/private/fake-profile', platform: 'linux', execute })
+    const fetchFn = vi.fn()
+    const request = createWhat3words({ store, fetchFn })
+    expect(await request(lookup)).toEqual({ code: 'missing' })
+    expect(await request({ action: 'remove' })).toEqual({ code: 'removed' })
+    expect(execute.mock.calls.map(call => call[1][0])).toEqual(['lookup', 'lookup'])
+    execute.mockImplementationOnce((_path, _args, _options, callback) => {
+      queueMicrotask(() => callback({ code: 1 }, '', key))
+      return { stdin: { on: vi.fn(), end: vi.fn() } }
+    })
+    expect(await request(lookup)).toEqual({ code: 'storage' })
+    execute.mockImplementationOnce((_path, _args, options, callback) => {
+      options.signal.addEventListener('abort', () => callback(Error(key), '', ''))
+      return { stdin: { on: vi.fn(), end: vi.fn() } }
+    })
+    const pending = request(lookup)
+    await request({ action: 'cancel' })
+    expect(await pending).toEqual({ code: 'cancelled' })
+    expect(await request(lookup)).toEqual({ code: 'missing' })
+    expect(fetchFn).not.toHaveBeenCalled()
+  })
+
   it('cancels while unlocking the keyring without sending a stale request', async () => {
     const { request, fetchFn } = fixture()
     const pending = request(lookup)

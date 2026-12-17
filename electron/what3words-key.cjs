@@ -8,7 +8,7 @@ const path = require('node:path')
  * Use Secret Service out of process, with no shell, profile path or key in argv.
  * Only lookup with no matching item may return an empty result.
  */
-function linuxKey(userDataPath, command, key, execute) {
+function linuxKey(userDataPath, command, key, execute, signal) {
   const profile = createHash('sha256').update(userDataPath).digest('hex')
   const args = [command]
   if (command === 'store') args.push('--label=SAR Tracker what3words')
@@ -16,7 +16,7 @@ function linuxKey(userDataPath, command, key, execute) {
   return new Promise((resolve, reject) => {
     const fail = () => reject(new Error('Secret Service unavailable'))
     const child = execute('/usr/bin/secret-tool', args, {
-      timeout: 10000, killSignal: 'SIGKILL', maxBuffer: 4096,
+      timeout: 10000, killSignal: 'SIGKILL', maxBuffer: 4096, signal,
     }, (error, stdout, stderr) => {
       if (error) {
         if (command === 'lookup' && error.code === 1 && !stderr && !stdout) resolve(null)
@@ -33,10 +33,14 @@ function linuxKey(userDataPath, command, key, execute) {
 /** Only the dedicated desktop service has access to these secrets. */
 function createWordKeyStore({ userDataPath, safeStorage, platform = process.platform, execute = execFile }) {
   if (platform === 'linux') {
+    const read = signal => linuxKey(userDataPath, 'lookup', undefined, execute, signal)
     return {
-      read: () => linuxKey(userDataPath, 'lookup', undefined, execute),
+      read,
       save: key => linuxKey(userDataPath, 'store', key, execute),
-      remove: () => linuxKey(userDataPath, 'clear', undefined, execute),
+      // clear alone cannot distinguish an absent entry from a locked one.
+      async remove() {
+        if (await read() !== null) await linuxKey(userDataPath, 'clear', undefined, execute)
+      },
     }
   }
 

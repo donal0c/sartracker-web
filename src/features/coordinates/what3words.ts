@@ -3,6 +3,7 @@ export const wordMessages = {
   saved: 'Key saved on this computer. Test it online before use.',
   session: 'Temporary key active until the app quits. Any saved key will be used again afterwards.',
   removed: 'Key removed from this computer.',
+  removeFailed: 'Could not confirm removal. A saved key may remain. Any temporary key is still active. Check secure storage and retry.',
   cleared: 'Temporary key cleared. Any saved key is active again.',
   tested: 'The active key worked for a sample address. Confirm team permissions and limits separately.',
   missing: 'No key found. Add your team key in Settings → Mapping.',

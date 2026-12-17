@@ -98,20 +98,38 @@ test.describe('M18 coordinate converter', () => {
   test('desktop settings keep the key masked and separate from normal settings', async ({ page }, info) => {
     await page.getByTestId('open-settings-workspace').click()
     await page.evaluate(() => {
+      let temporary = false
       Object.defineProperty(window, 'sartrackerElectron', { value: {
         async what3words({ action }: { action: string }) {
+          if (action === 'session') temporary = true
+          if (action === 'remove') return { code: 'removeFailed' }
+          if (temporary) return { code: 'session' }
           return { code: action === 'save' ? 'saved' : 'idle' }
         },
       } })
     })
     await page.getByTestId('settings-section-mapping').click()
     const key = page.getByTestId('what3words-key')
+    const save = page.getByRole('button', { name: 'Save or replace key' })
+    const testKey = page.getByRole('button', { name: 'Test active key online' })
     await expect(key).toHaveAttribute('type', 'password')
+    await expect(save).toBeDisabled()
+    await expect(page.getByRole('button', { name: 'Use until quit' })).toBeDisabled()
+    await key.fill('   ')
+    await expect(save).toBeDisabled()
     await key.fill('synthetic-only')
-    await page.getByRole('button', { name: 'Save or replace key' }).click()
+    await expect(testKey).toBeDisabled()
+    await save.click()
     await expect(key).toHaveValue('')
+    await expect(testKey).toBeEnabled()
     await expect(page.getByText('Key saved on this computer.', { exact: false })).toBeVisible()
     await key.locator('xpath=ancestor::section[1]').screenshot({ path: info.outputPath('settings.png') })
+    await key.fill('synthetic-temporary')
+    await page.getByRole('button', { name: 'Use until quit' }).click()
+    await page.getByRole('button', { name: 'Remove key' }).click()
+    await page.getByRole('button', { name: /Confirm removal/ }).click()
+    await expect(page.getByText(/Could not confirm removal/)).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Clear temporary key' })).toBeVisible()
     expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain('synthetic-only')
   })
 
