@@ -46,6 +46,8 @@ type ParticipantStoreBoundary = {
 }
 
 type StartParticipantRuntimeDependencies = {
+  /** A finished mission may still supply evidence for review while Start is open. */
+  readonly isIdle?: () => boolean
   readonly participantStore: ParticipantStoreBoundary
   readonly applyRuntime: (runtime: ParticipantRuntimeState) => void
   readonly now?: () => Date
@@ -57,6 +59,10 @@ type StartParticipantRuntimeDependencies = {
 export type ParticipantDraftSnapshot = {
   readonly groupIds: readonly string[]
   readonly deviceIds: readonly string[]
+  readonly groups: SelectMissionParticipantsInput['groups']
+  readonly names: string
+  readonly connection: symbol
+  readonly blocked: string | null
 }
 
 /** How complete one observed Traccar group list was [DON-402]. */
@@ -150,8 +156,8 @@ export type ParticipantRuntimeController = {
    */
   readonly refreshCatalogue: (options?: CatalogueRefreshOptions) => Promise<void>
   /**
-   * Accepts one catalogue read (the startup read, or any refresh): its groups
-   * and devices together, or neither. A failed, malformed or partial read
+   * Accepts a catalogue read. A complete device list alone can refresh the
+   * Start picker if the groups endpoint fails. A malformed or partial read
    * keeps the previous complete catalogue and its ticks, and the returned
    * message says why; a first read with no previous catalogue is applied as
    * master applies it. Returns null when it was accepted cleanly [DON-402].
@@ -172,6 +178,10 @@ export type ParticipantRuntimeController = {
    * change that follows may clear the live draft (DON-292).
    */
   readonly takeDraftSnapshot: () => ParticipantDraftSnapshot
+  /** Refuse invalid Start before creation and hold the connection through enrolment. */
+  readonly beginStart: (draft: ParticipantDraftSnapshot) => () => void
+  /** Exclude Start while settings are being saved or applied, including reconnects. */
+  readonly beginTrackingChange: () => () => void
   readonly selectInitialParticipants: (
     missionId: string,
     selectedBy: string,
@@ -206,6 +216,11 @@ export async function startParticipantRuntime(
 ): Promise<ParticipantRuntimeController> {
   const now = dependencies.now ?? (() => new Date())
   let activeMissionId: string | null = null
+  let connection = Symbol()
+  let starting = false
+  let trackingChanges = 0
+  let groupsNeedRefresh = false
+  let hydrationRetry: Promise<void> | null = null
   let participants: readonly MissionParticipant[] = []
   let membershipEvents: readonly GroupMembershipEvent[] = []
   let backfillCheckpoints: readonly ParticipantBackfillCheckpoint[] = []
@@ -308,6 +323,7 @@ export async function startParticipantRuntime(
       const previousMissionId = activeMissionId
       const missionChanged = activeMissionId !== missionId
       if (missionChanged) {
+        hydrationRetry = null
         invalidateCatalogueRefresh()
         missionGeneration += 1
         selectionGeneration += 1
@@ -438,11 +454,15 @@ export async function startParticipantRuntime(
       publishRuntime()
     },
     supersedeCatalogue: () => {
+      connection = Symbol()
+      groupsNeedRefresh = false
       invalidateCatalogueRefresh()
       if (groupsObserved || acceptedRoster !== null) catalogueFromEarlierConnection = true
       publishRuntime()
     },
     clearCatalogue: () => {
+      connection = Symbol()
+      groupsNeedRefresh = false
       invalidateCatalogueRefresh()
       // With no group list, the next reply is a first reply anyway.
       catalogueFromEarlierConnection = false
@@ -467,6 +487,9 @@ export async function startParticipantRuntime(
       publishRuntime()
     },
     resetConnection: () => {
+      connection = Symbol()
+      groupsNeedRefresh = false
+      hydrationBlockedRosterObservations = []
       invalidateCatalogueRefresh()
       catalogueFromEarlierConnection = false
       const droppedGroups = draftGroupIds
@@ -575,21 +598,43 @@ export async function startParticipantRuntime(
       defaultGroupName = groupId === null ? null : name ?? null
       publishRuntime()
     },
-    // As on master: the ticks are taken at the Start click and each ticked
-    // group is resolved to its radios after the mission is created. Only the
-    // derived team default (decision A) and the accepted roster are new
-    // [DON-402]; the Start races stay with DON-412.
-    takeDraftSnapshot: () => ({ groupIds: [...effectiveDraftGroupIds()], deviceIds: [...draftDeviceIds] }),
-    selectInitialParticipants: async (missionId, selectedBy, draft) => {
-      const selectedGroupIds = draft?.groupIds ?? effectiveDraftGroupIds()
-      const selectedDeviceIds = draft?.deviceIds ?? draftDeviceIds
-      if (selectedGroupIds.length > 0 && !canSelectGroups()) {
-        const selectionError = new Error(groupSelectionBlockedMessage())
-        rosterReadError = selectionError.message
-        error = selectionError.message
-        publishRuntime()
-        throw selectionError
+    takeDraftSnapshot: () => {
+      const groupIds = [...effectiveDraftGroupIds()]
+      const groups = groupIds.map((id) => ({
+        traccar_group_id: id,
+        name: groupLabel(id),
+        member_device_ids: currentGroupMembers(id),
+      }))
+      const covered = new Set(groups.flatMap((group) => group.member_device_ids))
+      const deviceIds = draftDeviceIds.filter((id) => !covered.has(id))
+      const names = [
+        ...groups.map((group) => group.name),
+        ...deviceIds.map((id) => knownDeviceNames.get(id) ?? `Device ${id}`),
+      ].join(', ')
+      const missing = groupIds.some((id) => !availableGroups.some((group) => group.group_id === id))
+      const blocked = catalogueFromEarlierConnection && !groupsNeedRefresh && names
+        ? 'The tracking connection changed. Refresh the list and check the ticks again.'
+        : groupIds.length > 0 && (groupsNeedRefresh || !canSelectGroups()) ? groupSelectionBlockedMessage()
+          : missing ? 'A ticked group is unavailable. Refresh the list and check the ticks again.' : null
+      return { groupIds, deviceIds, groups, names, connection, blocked }
+    },
+    beginStart: (draft) => {
+      if (starting) throw new Error('A mission is already starting.')
+      if (trackingChanges > 0 && draft.names) {
+        throw new Error(`Tracking settings are changing. Check ${draft.names} and try again.`)
       }
+      checkSelection(draft, false)
+      starting = true
+      return () => { starting = false }
+    },
+    beginTrackingChange: () => {
+      if (starting) throw new Error('A mission is starting. Check who is taking part before changing tracking settings.')
+      trackingChanges += 1
+      return () => { trackingChanges -= 1 }
+    },
+    selectInitialParticipants: async (missionId, selectedBy, draft) => {
+      const selection = draft ?? controller.takeDraftSnapshot()
+      checkSelection(selection, true)
       const operationGeneration = ++selectionGeneration
       if (activeMissionId !== missionId) {
         invalidateCatalogueRefresh()
@@ -617,18 +662,11 @@ export async function startParticipantRuntime(
       try {
         const selected = await dependencies.participantStore.selectMissionParticipants({
           mission_id: missionId,
-          groups: selectedGroupIds.map((groupId) => {
-            const group = requireGroup(availableGroups, groupId)
-            return {
-              traccar_group_id: group.group_id,
-              name: group.name,
-              member_device_ids: [...currentGroupMembers(groupId)],
-            }
-          }),
-          devices: selectedDeviceIds.map((deviceId) => ({ traccar_device_id: deviceId })),
+          groups: selection.groups,
+          devices: selection.deviceIds.map((deviceId) => ({ traccar_device_id: deviceId })),
           selected_by: selectedBy,
         })
-        if (selectedGroupIds.length + selectedDeviceIds.length > 0 && selected.length === 0) {
+        if (selection.groupIds.length + selection.deviceIds.length > 0 && selected.length === 0) {
           throw new Error(
             'The mission started, but no participants were recorded from the pre-start selection. '
               + 'Add the groups and devices under Participants, choosing History from: Mission start.',
@@ -876,9 +914,15 @@ export async function startParticipantRuntime(
     rosterObservationId: string | null = null,
   ): Promise<void> {
     const missionIdBeforeRefresh = activeMissionId
-    if (error !== null && missionIdBeforeRefresh !== null) {
-      await controller.refreshMission(missionIdBeforeRefresh)
-      if (activeMissionId !== missionIdBeforeRefresh) return
+    const observedConnection = connection
+    const generation = missionGeneration
+    if ((error !== null || hydrationRetry !== null) && missionIdBeforeRefresh !== null) {
+      // refreshMission clears the error while reading. Every following roster
+      // must wait for that same answer instead of bypassing a pending retry.
+      const retry = hydrationRetry ??= controller.refreshMission(missionIdBeforeRefresh)
+      await retry
+      if (hydrationRetry === retry) hydrationRetry = null
+      if (activeMissionId !== missionIdBeforeRefresh || generation !== missionGeneration || observedConnection !== connection) return
       if (error !== null) {
         // Held, not accepted: the accepted roster is untouched until it is [DON-402].
         hydrationBlockedRosterObservations.push({
@@ -898,8 +942,10 @@ export async function startParticipantRuntime(
       (observation) => !recoveredObservations.includes(observation),
     )
     for (const observation of recoveredObservations) {
+      if (generation !== missionGeneration || observedConnection !== connection) return
       await acceptRosterObservation(observation.roster, observation.observedAt, false, observation.rosterObservationId)
     }
+    if (generation !== missionGeneration || observedConnection !== connection) return
     await acceptRosterObservation(roster, observedAt, forceReconciliation, rosterObservationId)
   }
 
@@ -1270,6 +1316,17 @@ export async function startParticipantRuntime(
     return defaultOffered() && defaultGroupId !== null ? [defaultGroupId, ...draftGroupIds] : draftGroupIds
   }
 
+  /** Never resolve a tick against another login, even on the same server. */
+  function checkSelection(draft: ParticipantDraftSnapshot, created: boolean): void {
+    const problem = draft.connection !== connection && draft.names
+      ? 'The tracking server or account changed.'
+      : draft.blocked
+    if (!problem) return
+    throw new Error(created
+      ? `${problem} The mission started without ${draft.names}. Check the connection and add them under People with history from Mission start.`
+      : `${problem} Mission not started. Check the selection for ${draft.names} and try again.`)
+  }
+
   /** A group's radios in the accepted roster. */
   function currentGroupMembers(groupId: string): readonly string[] {
     return rosterDevices().filter((device) => device.group_id === groupId).map((device) => device.device_id)
@@ -1311,8 +1368,8 @@ export async function startParticipantRuntime(
   }
 
   /**
-   * The one acceptance path for a catalogue read [DON-402]. Groups and devices
-   * from one read are applied together, or not at all: a failed device read,
+   * A complete device list alone can refresh Start during a group outage.
+   * Otherwise groups and devices are applied together: a failed device read,
    * a malformed group row or a partial device list keeps the group list and
    * device list already accepted, whatever read they came from, and every
    * tick, and says they may be out of date. Only a complete, valid reply can
@@ -1327,10 +1384,20 @@ export async function startParticipantRuntime(
    * the roster look older than them.
    */
   async function acceptCatalogue(catalogue: ParticipantCatalogue, startStep: boolean): Promise<string | null> {
+    const forStart = dependencies.isIdle?.() ?? (startStep || membershipFinishFence?.status === 'finished')
     if (catalogue.devices === null) {
       return `Traccar groups and devices could not both be read, so the lists already shown are kept and may be out of date. (${catalogue.deviceReadError ?? 'unknown error'})`
     }
     const rejectedGroups = catalogue.groupsRejectedCount ?? 0
+    if (catalogue.groupReadError !== undefined) {
+      if ((activeMissionId === null || forStart) && catalogue.rosterComplete) {
+        groupsNeedRefresh = true
+        acceptRosterValue({
+          devices: catalogue.devices, complete: true, readStartedAt: catalogue.readStartedAt ?? null, lastKnown: false,
+        })
+      }
+      return `Traccar groups could not be refreshed. The group list may be out of date. Retry to check the groups. (${catalogue.groupReadError})`
+    }
     const partial = rejectedGroups > 0 || !catalogue.rosterComplete
     if (partial && groupsObserved && !catalogueFromEarlierConnection) {
       const unread = [
@@ -1342,7 +1409,8 @@ export async function startParticipantRuntime(
     // No group list is kept (a first reply, or the first after a disconnect
     // or connection change): groups and devices are applied together, as on
     // master, so an old device list never fills a new group list [DON-402].
-    const devicesApplied = activeMissionId === null || startStep
+    const devicesApplied = activeMissionId === null || forStart
+    if (devicesApplied) groupsNeedRefresh = false
     replaceAvailableGroups(catalogue.groups, rejectedGroups, devicesApplied ? catalogue.readStartedAt : undefined)
     const readStartedAt = catalogue.readStartedAt ?? null
     if (activeMissionId === null) {
@@ -1350,7 +1418,7 @@ export async function startParticipantRuntime(
         complete: catalogue.rosterComplete,
         ...(readStartedAt === null ? {} : { readStartedAt }),
       })
-    } else if (startStep) {
+    } else if (forStart) {
       // No mission is running (a finished one may be open): the list is only
       // for the next Start, so no membership of the open mission is reconciled.
       acceptRosterValue({ devices: catalogue.devices, complete: catalogue.rosterComplete, readStartedAt, lastKnown: false })
@@ -1476,6 +1544,8 @@ export async function startParticipantRuntime(
 
   /** Groups can be ticked: the accepted roster is complete for the listed groups and no older than them. */
   function canSelectGroups(): boolean {
+    // Keep an offered default visible through a group outage. The snapshot
+    // refuses group enrolment until a complete refresh confirms its identity.
     return rosterCompleteForGroups() && !rosterOlderThanGroups() && !catalogueFromEarlierConnection
   }
 
@@ -1496,6 +1566,7 @@ export async function startParticipantRuntime(
 
   /** Why groups cannot be ticked right now, in words a coordinator can act on. */
   function groupSelectionBlockedMessage(): string {
+    if (groupsNeedRefresh) return 'Refresh the groups before starting, or untick them and choose individual devices.'
     return rosterCompleteForGroups() && rosterOlderThanGroups()
       ? STALE_ROSTER_SELECTION_MESSAGE
       : incompleteRosterSelectionError().message
@@ -1504,7 +1575,7 @@ export async function startParticipantRuntime(
   /** Combines roster read/completeness and durable reconciliation failures for the operator. */
   function currentRosterError(): string | null {
     return rosterReadError ?? membershipWriteError ?? (
-      acceptedRoster !== null && !canSelectGroups()
+      acceptedRoster !== null && (groupsNeedRefresh || !canSelectGroups())
         ? groupSelectionBlockedMessage()
         : null
     )
@@ -1735,15 +1806,6 @@ function membershipNotice(
   )?.team_name ?? 'selected group'
   const direction = event.change === 'member' ? 'joined' : 'left'
   return `${event.traccar_device_id} ${direction} ${teamName}; mission participation changed from ${event.observed_at}. No earlier evidence was invented.`
-}
-
-function requireGroup(
-  groups: readonly NormalizedTraccarGroup[],
-  groupId: string,
-): NormalizedTraccarGroup {
-  const group = groups.find((candidate) => candidate.group_id === groupId)
-  if (group === undefined) throw new Error(`Selected Traccar group is unavailable: ${groupId}`)
-  return group
 }
 
 function toggleId(values: readonly string[], id: string): readonly string[] {

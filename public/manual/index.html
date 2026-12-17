@@ -603,8 +603,12 @@
           </p>
           <p>
             <strong>What Start adds.</strong> When you press Start, the groups and people ticked at that
-            moment are added to the new mission; each ticked group is added with the radios in the device
-            list SAR Tracker last read. A ticked radio that disappears from the server's device list is
+            moment are added to the new mission. Each group starts with the radios shown at that moment,
+            even if the device list changes during Start. If the connection changes before the mission is
+            created, check the selection and try again. Wait until Start finishes before changing tracking settings.
+            If the mission starts with an enrolment warning, check People and add anyone missing with history
+            from Mission start. Select <strong>I’ve checked People</strong> to dismiss the warning.
+            Before you press Start, a ticked radio that disappears from the server's device list is
             unticked with a message naming it. If the group list was read more recently than the device
             list, groups cannot be ticked until a newer device list arrives, and the Start step says so.
           </p>
@@ -614,18 +618,18 @@
             team group is missing from the list, ask your Traccar administrator to give the tracking
             account access to that group, then reopen Settings: it checks the server again each time it
             opens. When SAR Tracker can tell the list is short, Settings and the Start step show an amber
-            warning: either a device belongs to a group the account cannot list, or a group from the server
+            warning if a device belongs to an unlisted group, a subgroup's parent is missing or a group from the server
             could not be read (then export a diagnostics report rather than asking for access). People in a
-            missing group can still be added one by one as devices. Groups and devices are refreshed together:
-            if either cannot be read completely, the groups, devices and ticks already shown are kept and a
-            message says the lists shown may be out of date; retry, and nothing you ticked is lost. A group is unticked only
+            missing group can still be added one by one as devices. If a refresh reads all the devices
+            but cannot reach the groups list, you can use the fresh device list. Retry before starting
+            with a group, or untick the groups and select individuals. Other incomplete refreshes keep
+            the previous lists and warn that they may be out of date. A group is unticked only
             when a complete answer from the server no longer lists it. If the device list is the
             last known one, the warning says so. Disconnecting clears the group list until it is read again. After reconnecting, or after a new
             password or token, the lists shown are not trusted until the server answers again: the first
-            answer replaces groups and devices together. Only an incomplete <em>device</em> list stops Start
-            adding a group's devices: you can still tick the group, but Start leaves its devices out and
-            says the device list is incomplete (add people one by one meanwhile, or add the group once the
-            device list is complete). A group row that could not be read does not block the other groups.
+            complete answer replaces groups and devices together. Start waits for a complete device list
+            before adding a group. You can untick the group and add people individually in the meantime.
+            A group row that could not be read does not block the other groups.
             A ticked group is only unticked when a complete group list no longer contains it; if its own row
             could not be read, it stays ticked, a message names it, and Start cannot add it until the server
             lists it again.

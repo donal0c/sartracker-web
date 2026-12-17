@@ -65,6 +65,16 @@ describe('MissionControlPanel collapse behavior', () => {
     expect(query('[data-testid="mission-finish-btn"]')).toBeNull()
   })
 
+  it('shows a Start enrolment failure even when already minimized [DON-412]', async () => {
+    const { MissionControlPanel } = await import('../../src/components/mission-control-panel')
+    const acknowledgeStartWarning = vi.fn()
+    missionControlMock.model = createModel({ phase: 'active', startError: 'Check Hill Team in People.', acknowledgeStartWarning })
+    render(React.createElement(MissionControlPanel, { minimized: true, onMinimizedChange: vi.fn() }))
+    expect(query('[role="alert"]')?.textContent).toContain('Check Hill Team in People.')
+    click('[data-testid="acknowledge-start-warning"]')
+    expect(acknowledgeStartWarning).toHaveBeenCalledOnce()
+  })
+
   it('does not hide a failed mission action through minimization', async () => {
     const { MissionControlPanel } = await import('../../src/components/mission-control-panel')
     missionControlMock.model = createModel({ actionError: 'Could not pause mission' })

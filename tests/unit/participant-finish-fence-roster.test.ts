@@ -41,6 +41,61 @@ function radio(deviceId: string, groupId: string | null) {
   }
 }
 
+/** Exercise the real all-or-nothing selection and backfill writes. */
+async function prepareStart() {
+  directory = await mkdtemp(path.join(tmpdir(), 'sartracker-start-'))
+  const db = store = createElectronMissionStore({ userDataPath: directory })
+  const hill = { group_id: '101', name: 'Hill Team', parent_group_id: null }
+  const fresh = [radio('one', hill.group_id), radio('solo', null)]
+  const runtime = await startParticipantRuntime({
+    participantStore: db, applyRuntime: () => undefined,
+    readCatalogueSource: () => source,
+  })
+  async function source() {
+    return { groups: [hill], devices: [radio('new', hill.group_id)], rosterComplete: true }
+  }
+  runtime.applyGroups([hill])
+  await runtime.applyRoster(fresh)
+  runtime.toggleDraftGroup(hill.group_id)
+  runtime.toggleDraftDevice('solo')
+  const draft = runtime.takeDraftSnapshot()
+  const mission = await db.createMission({ name: 'New mission', start_time: '2026-12-02T09:00:00.000Z' })
+  return { db, runtime, hill, draft, mission }
+}
+
+it('never resolves old ticks against reused IDs on another server [DON-412]', async () => {
+  const { db, runtime, hill, draft, mission } = await prepareStart()
+  runtime.resetConnection()
+  runtime.applyGroups([{ ...hill, name: 'Other Team' }])
+  await runtime.applyRoster([radio('other', hill.group_id), radio('solo', null)])
+  await expect(runtime.selectInitialParticipants(mission.id, 'Coordinator', draft))
+    .rejects.toThrow(/server.*Hill Team.*Radio solo.*add/iu)
+  expect(await db.listMissionParticipants(mission.id)).toEqual([])
+})
+
+it.each(['partial', 'overlap', 'replacement'])('enrols exactly the radios shown at Start after a %s roster arrives [DON-412]', async (change) => {
+  const { db, runtime, hill, draft, mission } = await prepareStart()
+  await runtime.applyRoster(change === 'partial' ? [] : [
+    radio(change === 'replacement' ? 'other' : 'one', hill.group_id), radio('solo', change === 'overlap' ? hill.group_id : null),
+  ], undefined, { complete: change !== 'partial' })
+  await runtime.selectInitialParticipants(mission.id, 'Coordinator', draft)
+  expect((await db.listParticipantBackfillCheckpoints(mission.id)).map((row) => row.traccar_device_id).sort())
+    .toEqual(['one', 'solo'])
+})
+
+it('accepts a changed roster on refresh while the finished mission remains open for review [DON-412]', async () => {
+  const { db, runtime, mission, hill } = await prepareStart()
+  await runtime.refreshMission(mission.id)
+  await runtime.runWithMembershipFinishFence(mission.id, () => db.finishMission(mission.id))
+  await runtime.refreshCatalogue()
+  runtime.clearDraft()
+  runtime.toggleDraftGroup(hill.group_id)
+  const next = await db.createMission({ name: 'Next mission', start_time: '2026-12-02T10:00:00.000Z' })
+  await runtime.selectInitialParticipants(next.id, 'Coordinator', runtime.takeDraftSnapshot())
+  expect((await db.listParticipantBackfillCheckpoints(next.id)).map((row) => row.traccar_device_id)).toEqual(['new'])
+  expect(await db.listGroupMembershipEvents(mission.id)).toEqual([])
+})
+
 it('a roster discarded by the Finish fence never makes stale radios eligible for the next Start [DON-402]', async () => {
   directory = await mkdtemp(path.join(tmpdir(), 'sartracker-finish-fence-'))
   store = createElectronMissionStore({ userDataPath: directory })

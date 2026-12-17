@@ -61,6 +61,52 @@ async function setup(initialSource: ParticipantCatalogueSource | null) {
 }
 
 describe('Traccar catalogue refresh [DON-330]', () => {
+  it('keeps listed groups but uses the fresh complete device list after a group outage [DON-412]', async () => {
+    const { runtime, latest } = await setup(async () => ({
+      groups: [], groupReadError: '503', devices: [device('fresh', KMRT.group_id)], rosterComplete: true,
+    }))
+    await runtime.refreshCatalogue({ startStep: true })
+    expect(latest().availableGroups).toEqual([KMRT])
+    expect(latest().availableDevices.map((row) => row.device_id)).toEqual(['fresh'])
+    expect(latest().catalogueError).toMatch(/groups.*503/iu)
+    runtime.toggleDraftGroup(KMRT.group_id)
+    expect(() => runtime.beginStart(runtime.takeDraftSnapshot())).toThrow(/groups.*KMRT/iu)
+    runtime.toggleDraftGroup(KMRT.group_id)
+    runtime.toggleDraftDevice('fresh')
+    runtime.beginStart(runtime.takeDraftSnapshot())()
+    await runtime.applyCatalogue(WITH_MISC)
+    runtime.toggleDraftGroup(KMRT.group_id)
+    runtime.beginStart(runtime.takeDraftSnapshot())()
+  })
+
+  it('does not silently drop a default during a group outage and allows fresh devices after reconnect [DON-412]', async () => {
+    const { runtime, latest } = await setup(async () => ({
+      groups: [], groupReadError: '503', devices: [device('fresh', KMRT.group_id)], rosterComplete: true,
+    }))
+    runtime.setDefaultGroup(KMRT.group_id)
+    await runtime.refreshCatalogue()
+    expect(latest().draftGroupIds).toEqual([KMRT.group_id])
+    expect(() => runtime.beginStart(runtime.takeDraftSnapshot())).toThrow(/groups.*KMRT/iu)
+    runtime.toggleDraftGroup(KMRT.group_id)
+    runtime.supersedeCatalogue()
+    await runtime.refreshCatalogue()
+    runtime.toggleDraftDevice('fresh')
+    runtime.beginStart(runtime.takeDraftSnapshot())()
+  })
+
+  it('prevents a tracking change and Start from interleaving in either order [DON-412]', async () => {
+    const { runtime } = await setup(null)
+    runtime.toggleDraftGroup(KMRT.group_id)
+    const draft = runtime.takeDraftSnapshot()
+    const release = runtime.beginStart(draft)
+    expect(() => runtime.beginTrackingChange()).toThrow(/mission is starting/iu)
+    release()
+    const end = runtime.beginTrackingChange()
+    expect(() => runtime.beginStart(draft)).toThrow(/tracking.*KMRT/iu)
+    end()
+    runtime.beginStart(draft)()
+  })
+
   it('exposes a group added on the server after startup, without selecting or enrolling anything', async () => {
     const { runtime, store, latest } = await setup(async () => WITH_MISC)
     runtime.toggleDraftGroup(KMRT.group_id)

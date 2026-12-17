@@ -83,6 +83,7 @@ export function MissionControlPanel({
     startOffsetHours,
     setStartOffsetHours,
     startError,
+    acknowledgeStartWarning,
     actionError,
     rosterError,
     rosterStatus,
@@ -159,6 +160,7 @@ export function MissionControlPanel({
   const canMinimizeToMast =
     phase === 'active' &&
     currentMission !== null &&
+    startError === null &&
     actionError === null &&
     !decisionOpen &&
     onMinimizedChange !== undefined
@@ -362,7 +364,16 @@ export function MissionControlPanel({
 
         {/* Status Messages */}
         <div className="empty:hidden">
-          {startError !== null ? <p className="border border-rose-400/24 bg-rose-400/10 p-2 text-xs text-rose-400">{startError}</p> : null}
+          {startError !== null ? (
+            <div role="alert" className="border border-rose-400/24 bg-rose-400/10 p-2 text-xs text-rose-400">
+              <p>{startError}</p>
+              {currentMission !== null ? (
+                <button className="sar-button mt-2 px-2 py-1" data-testid="acknowledge-start-warning" onClick={acknowledgeStartWarning} type="button">
+                  I’ve checked People
+                </button>
+              ) : null}
+            </div>
+          ) : null}
           {actionError !== null && !showFinishDialog && !showFinalizeDialog &&
             !showUnlockDialog && !showCleanupDialog && !showEvidenceLossDialog
             ? <MissionActionError historyRetry={historyRetry} message={actionError} onRetryHistory={retryHistoryFetch} />

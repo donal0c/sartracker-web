@@ -235,6 +235,22 @@ describe('startParticipantRuntime [DON-271]', () => {
     })
   })
 
+  it('a second roster cannot bypass a pending retry or restore an old server after a switch [DON-412]', async () => {
+    const held = createDeferred<readonly MissionParticipant[]>()
+    const store = createStore()
+    store.listMissionParticipants.mockRejectedValueOnce(new Error('busy')).mockReturnValueOnce(held.promise)
+    const states: Array<{ availableDevices: readonly unknown[] }> = []
+    const runtime = await startParticipantRuntime({ participantStore: store, applyRuntime: (state) => states.push(state) })
+    await runtime.refreshMission('mission-1')
+    const first = runtime.applyRoster([device('one', 'group-1')])
+    const second = runtime.applyRoster([device('two', 'group-1')])
+    expect(states.at(-1)?.availableDevices).toEqual([])
+    runtime.resetConnection()
+    held.resolve([])
+    await Promise.all([first, second])
+    expect(states.at(-1)?.availableDevices).toEqual([])
+  })
+
   it('retries failed participant hydration on the next roster observation', async () => {
     const store = createStore()
     store.listMissionParticipants

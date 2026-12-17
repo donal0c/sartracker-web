@@ -35,6 +35,14 @@ test.describe('Traccar group choices refresh on demand [DON-330]', () => {
     await setServer(page, { groups: [KMRT], devices: [KMRT_DEVICE] })
   })
 
+  test('Start warns when a subgroup is listed without its parent [DON-412]', async ({ page }) => {
+    await page.evaluate(async (fixture) => {
+      await window.__SARTRACKER_BROWSER_HARNESS__?.setParticipantDiscovery(fixture as never)
+    }, { groups: [{ ...KMRT, parent_group_id: '42' }], devices: [KMRT_DEVICE] })
+    await expect(page.getByTestId('participant-group-list-gap')).toContainText('parent group ID 42')
+    await page.getByTestId('participant-selection-step').screenshot({ path: 'tmp/don-412/missing-parent.png' })
+  })
+
   test('mission setup lists a group added on the server since startup, and selecting it adds only its members', async ({ page }) => {
     const groups = page.getByTestId('participant-group-picker')
     await expect(groups).toContainText('KMRT')

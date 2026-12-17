@@ -773,10 +773,12 @@ export async function startTrackingRuntime(
       const readSequence = ++catalogueReadSequence
       const discovery = await fetchParticipantCatalogue(sourceClient)
       if (!isCurrent()) return null
-      // Groups and devices are one catalogue: a read without its devices
-      // supplies neither, so an older whole read can still be applied [DON-402].
+      // An older preload may still supply groups after a group outage, but
+      // it must not overwrite the devices supplied by this refresh.
       if (discovery.devices !== null) {
-        lastAppliedCatalogueRead.groups = Math.max(lastAppliedCatalogueRead.groups, readSequence)
+        if (discovery.groupReadError === undefined) {
+          lastAppliedCatalogueRead.groups = Math.max(lastAppliedCatalogueRead.groups, readSequence)
+        }
         lastAppliedCatalogueRead.devices = Math.max(lastAppliedCatalogueRead.devices, readSequence)
       }
       return discovery
@@ -2794,8 +2796,12 @@ async function preloadParticipantDiscovery(
         : `Traccar groups could not be read, so the group list shown may be out of date or empty. Individual devices remain available. Opening Settings reads the groups again: ${errorText(reason)}`)
       return
     }
-    // Published only if no newer read already supplied the catalogue.
-    if (!(guard?.isNewest('devices') ?? true) || !(guard?.isNewest('groups') ?? true)) return
+    if (!(guard?.isNewest('groups') ?? true)) return
+    if (guard && !guard.isNewest('devices')) {
+      guard.claim('groups')
+      await dependencies.applyParticipantGroups?.(groups.value.accepted, { rejectedCount: groups.value.rejectedCount, readStartedAt })
+      return
+    }
     guard?.claim('devices')
     guard?.claim('groups')
     let problem: string | null = null
@@ -2838,10 +2844,15 @@ async function fetchParticipantCatalogue(client: unknown): Promise<ParticipantCa
   }
   const readStartedAt = Date.now()
   await client.authenticate()
-  // A failed device read must not discard the group list and its warning;
-  // a failed group read fails the refresh, keeping the previous list [DON-402].
+  // Keep the usable half when the group endpoint alone fails.
   const [roster, groups] = await Promise.allSettled([readRoster(client), readGroupList(client)])
-  if (groups.status === 'rejected') throw groups.reason
+  if (groups.status === 'rejected') {
+    if (roster.status === 'rejected' || !roster.value.complete) throw groups.reason
+    return {
+      groups: [], groupReadError: errorText(groups.reason), devices: roster.value.accepted,
+      rosterComplete: true, readStartedAt,
+    }
+  }
   if (roster.status === 'rejected') {
     return {
       groups: groups.value.accepted,
