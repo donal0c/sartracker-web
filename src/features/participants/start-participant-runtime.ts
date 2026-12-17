@@ -327,37 +327,48 @@ export async function startParticipantRuntime(
 
   let enrollingGeneration: number | null = null
 
+  /**
+   * Either the bridge or Start can switch missions first. Retire only the
+   * previous mission's state, keeping discovery and the captured Start polls.
+   * Already queued writes remain serialized and check their own generation.
+   */
+  function switchMission(missionId: string | null): void {
+    activeMissionId = missionId
+    missionGeneration += 1
+    invalidateCatalogueRefresh()
+    hydrationRetry = null
+    inFlightRosterApplicationCount = 0
+    lastReconciledMissionGeneration = -1
+    pendingMembershipWrite = null
+    membershipFinishFence = null
+    hydrationBlockedRosterObservations = []
+    fencedRosterObservations = []
+    pendingAbsences.clear()
+    pendingGroupNotices.clear()
+    membershipWriteError = null
+    membershipLoaded = false
+    checkpointsLoaded = false
+    saving = false
+    loading = missionId !== null
+    participants = []
+    membershipEvents = []
+    backfillCheckpoints = []
+    membershipNotices = []
+  }
+
   /** Read the participant boundaries together, accepting only the latest mission read. */
   async function hydrateMission(missionId: string | null): Promise<void> {
     backfillRefreshToken += 1
-    const previousMissionId = activeMissionId
-    const missionChanged = activeMissionId !== missionId
-    if (missionChanged) {
-      hydrationRetry = null
-      invalidateCatalogueRefresh()
-      missionGeneration += 1
+    if (activeMissionId !== missionId) {
       selectionGeneration += 1
-      lastReconciledMissionGeneration = -1
-      pendingMembershipWrite = null
-      membershipFinishFence = null
-      hydrationBlockedRosterObservations = []
-      fencedRosterObservations = []
-      pendingAbsences.clear()
-      pendingGroupNotices.clear()
-      membershipWriteError = null
-      saving = false
-      participants = []
-      membershipEvents = []
-      backfillCheckpoints = []
-      membershipNotices = []
-      if (previousMissionId !== null) {
+      if (activeMissionId !== null) {
         draftDeviceIds = []
         draftGroupIds = []
         draftTouched = false
       }
+      switchMission(missionId)
     }
     const token = ++refreshToken
-    activeMissionId = missionId
     membershipLoaded = false
     checkpointsLoaded = false
     error = null
@@ -469,11 +480,12 @@ export async function startParticipantRuntime(
         }
         return
       }
+      const generation = missionGeneration
       inFlightRosterApplicationCount += 1
       try {
         await applyRosterObservation(roster, observedAt, false, options.rosterObservationId ?? null)
       } finally {
-        inFlightRosterApplicationCount -= 1
+        if (generation === missionGeneration) inFlightRosterApplicationCount -= 1
         notifyRosterReconciliationWaiters()
       }
     },
@@ -669,24 +681,9 @@ export async function startParticipantRuntime(
       // Discard any bridge read that began before the selection write.
       refreshToken += 1
       backfillRefreshToken += 1
-      if (activeMissionId !== missionId) {
-        invalidateCatalogueRefresh()
-        membershipLoaded = false
-        checkpointsLoaded = false
-        missionGeneration += 1
-        lastReconciledMissionGeneration = -1
-        pendingMembershipWrite = null
-        hydrationBlockedRosterObservations = []
-        membershipWriteError = null
-        participants = []
-        membershipEvents = []
-        backfillCheckpoints = []
-        membershipNotices = []
-        loading = true
-      }
+      if (activeMissionId !== missionId) switchMission(missionId)
       saving = true
       error = null
-      activeMissionId = missionId
       publishRuntime()
       try {
         const selected = await dependencies.participantStore.selectMissionParticipants({

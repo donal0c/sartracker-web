@@ -273,6 +273,30 @@ describe('startParticipantRuntime [DON-271]', () => {
     expect(rosters).toEqual(['first', 'second', 'third'])
   })
 
+  it.each(['before', 'after'])('a delayed review retry cannot hold the next roster or Finish with bridge %s enrolment [DON-412]', async (timing) => {
+    const held = createDeferred<readonly MissionParticipant[]>()
+    const store = createStore({ participants: [], membershipEvents: [] })
+    store.listMissionParticipants.mockRejectedValueOnce(new Error('busy')).mockReturnValueOnce(held.promise)
+    const states: Array<{ availableDevices: readonly { device_id: string }[] }> = []
+    const runtime = await startParticipantRuntime({ participantStore: store, applyRuntime: (state) => states.push(state) })
+    await runtime.refreshMission('review')
+    const old = runtime.applyRoster([device('old', null)])
+    if (timing === 'before') await runtime.refreshMission('next')
+    await runtime.selectInitialParticipants('next', 'Coordinator')
+    if (timing === 'after') await runtime.refreshMission('next')
+    const live = runtime.applyRoster([device('current', null)])
+    const finish = vi.fn().mockResolvedValue('finished')
+    const done = runtime.runWithMembershipFinishFence('next', finish)
+    try {
+      expect.soft(states.at(-1)?.availableDevices.map((row) => row.device_id)).toEqual(['current'])
+      await vi.waitFor(() => expect(finish).toHaveBeenCalledOnce(), { timeout: 500 })
+    } finally {
+      held.resolve([])
+      await Promise.all([old, live, done])
+    }
+    expect(states.at(-1)?.availableDevices.map((row) => row.device_id)).toEqual(['current'])
+  })
+
   it('retries failed participant hydration on the next roster observation', async () => {
     const store = createStore()
     store.listMissionParticipants

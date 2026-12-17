@@ -207,6 +207,22 @@ test.describe('mission participants [DON-271]', () => {
       return state?.missionParticipants.filter((entry) => entry.mission_id === mission?.id).map((entry) => entry.kind).sort()
     })
     expect(recorded).toEqual(['device', 'group'])
+    // The browser fixture has no history downloader. Complete the synthetic
+    // checkpoints so the second Finish exercises membership checks too.
+    await page.evaluate(async () => {
+      const { getBrowserHarnessStore } = await import('/src/features/browser-validation/browser-harness-store.ts')
+      const { useParticipantStore } = await import('/src/features/participants/participant-store.ts')
+      const store = getBrowserHarnessStore()
+      const id = window.__SARTRACKER_BROWSER_HARNESS__?.readState().currentMissionId
+      if (!id) throw new Error('Second mission is missing.')
+      for (const row of await store.listParticipantBackfillCheckpoints(id)) {
+        await store.upsertParticipantBackfillCheckpoint({ ...row, reconciled_until: row.window_to, completed: true })
+      }
+      await useParticipantStore.getState().controller?.refreshBackfillCheckpoints(id)
+    })
+    await page.getByTestId('mission-finish-btn').click()
+    await page.getByTestId('mission-finish-dialog').getByRole('button', { name: 'Confirm Finish' }).click()
+    await expect(page.getByTestId('participant-selection-step')).toBeVisible()
   })
 
   test('selects at mission start, excludes non-participant evidence, then supports backdated add and removal', async ({ page }) => {

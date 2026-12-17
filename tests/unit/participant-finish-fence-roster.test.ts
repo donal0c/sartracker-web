@@ -236,16 +236,33 @@ it.each(['partial', 'overlap', 'replacement'])('enrols exactly the radios shown 
     .toEqual(['one', 'solo'])
 })
 
-it('accepts a changed roster on refresh while the finished mission remains open for review [DON-412]', async () => {
-  const { db, runtime, mission, hill } = await prepareStart()
+it.each(['before', 'after'])('refreshes a finished review and finishes the next mission when the bridge loads %s enrolment [DON-412]', async (timing) => {
+  const states: ParticipantRuntimeState[] = []
+  const { db, runtime, mission, hill } = await prepareStart(undefined, (state) => states.push(state))
   await runtime.refreshMission(mission.id)
   await runtime.runWithMembershipFinishFence(mission.id, () => db.finishMission(mission.id))
   await runtime.refreshCatalogue()
   runtime.clearDraft()
   runtime.toggleDraftGroup(hill.group_id)
+  const draft = runtime.takeDraftSnapshot()
+  const release = runtime.beginStart(draft)
   const next = await db.createMission({ name: 'Next mission', start_time: '2026-12-02T10:00:00.000Z' })
-  await runtime.selectInitialParticipants(next.id, 'Coordinator', runtime.takeDraftSnapshot())
-  expect((await db.listParticipantBackfillCheckpoints(next.id)).map((row) => row.traccar_device_id)).toEqual(['new'])
+  if (timing === 'before') await runtime.refreshMission(next.id)
+  await runtime.selectInitialParticipants(next.id, 'Coordinator', draft)
+  release()
+  if (timing === 'after') await runtime.refreshMission(next.id)
+  const checkpoints = await db.listParticipantBackfillCheckpoints(next.id)
+  expect(checkpoints.map((row) => row.traccar_device_id)).toEqual(['new'])
+  // The poll owns the roster again. A group refresh must not replace it.
+  await runtime.applyRoster([radio('new', hill.group_id), radio('live', hill.group_id)])
+  await runtime.refreshCatalogue()
+  expect.soft(states.at(-1)?.availableDevices.map((row) => row.device_id)).toEqual(['new', 'live'])
+  for (const checkpoint of checkpoints) {
+    await db.upsertParticipantBackfillCheckpoint({ ...checkpoint, reconciled_until: checkpoint.window_to, completed: true })
+  }
+  await expect(runtime.runWithMembershipFinishFence(next.id, () => db.finishMission(next.id)))
+    .resolves.toMatchObject({ id: next.id, status: 'finished' })
+  expect((await db.listGroupMembershipEvents(next.id)).map((row) => row.traccar_device_id).sort()).toEqual(['live', 'new'])
   expect(await db.listGroupMembershipEvents(mission.id)).toEqual([])
 })
 
