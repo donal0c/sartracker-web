@@ -19,6 +19,7 @@ import {
   connectProvider,
   finishMission,
   missionPhase,
+  openSettingsSection,
   placeMarker,
   resumeIfPrompted,
   returnReplayToLive,
@@ -280,9 +281,11 @@ export default [
       await t('what3words-status').filter({ hasText: 'Check the three words' }).waitFor()
       expectProduct(await resultOf('coordinate-result-dd') === null && await resultOf('what3words-preview') === null,
         'An invalid address kept a previous conversion or map action.')
-      await app.page.keyboard.press('Escape')
+      const converter = t('coordinate-converter-dialog')
+      await converter.getByRole('button', { name: 'Close', exact: true }).click()
+      await converter.waitFor({ state: 'hidden' })
       await t('open-settings-workspace').click()
-      await t('settings-section-mapping').click()
+      await openSettingsSection(app.page, 'mapping')
       const key = t('what3words-key')
       expectProduct(await key.getAttribute('type') === 'password', 'The what3words key is not masked.')
       await key.fill('synthetic-only')
@@ -296,7 +299,7 @@ export default [
       await clear.waitFor({ state: 'detached' })
       await app.page.getByText('Temporary key cleared.', { exact: false }).waitFor()
       await app.stop()
-      return `DD↔IG round trip (Q 99842 04015); pasted DD pair → V 80009 85011; DMS pair → Q 99842 04015; V 80 84 → V 80500 84500; rejected latitude 95, ${rejected.map((v) => `"${v}"`).join(', ')}.`
+      return `DD↔IG round trip (Q 99842 04015); pasted DD pair → V 80009 85011; DMS pair → Q 99842 04015; V 80 84 → V 80500 84500; rejected latitude 95, ${rejected.map((v) => `"${v}"`).join(', ')}. what3words rejected malformed input without a preview, masked and cleared synthetic entry, reported blocked network and cleared the temporary key.`
     },
   },
   {
