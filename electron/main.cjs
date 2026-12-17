@@ -49,6 +49,7 @@ const {
 const { registerCoverageIpcHandlers } = require('./coverage-ipc.cjs')
 const { registerMissionArchiveIpcHandlers } = require('./mission-archive-ipc.cjs')
 const { registerArchiveReviewIpcHandlers } = require('./archive-review-ipc.cjs')
+const { registerWhat3words } = require('./what3words.cjs')
 const {
   openVerifiedRestoredAttachment,
 } = require('./archive-review-attachment-opener.cjs')
@@ -1164,6 +1165,7 @@ function registerIpcHandlers(
   previousSessionEndedUncleanly,
 ) {
   ipcMain.handle(TRACCAR_REQUEST_CHANNEL, createTraccarHttpRequestHandler(settingsStore))
+  registerWhat3words({ ipcMain, validateIpcSender, userDataPath: app.getPath('userData'), safeStorage })
   ipcMain.handle(LOAD_SETTINGS_CHANNEL, (event) => {
     validateIpcSender(event)
     return settingsStore.loadAppSettings()

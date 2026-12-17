@@ -27,7 +27,6 @@ export type CoordinateConversionResult = {
   readonly tm65Northing: number
   readonly irishGridRef: string
   readonly enteredIrishGridRef: string | null
-  readonly w3wDisplay: string
 }
 
 export type CoordinateClipboardKind = 'ig' | 'dd' | 'dms'
@@ -70,7 +69,6 @@ export function convertCoordinates(
     tm65Northing,
     irishGridRef: formatIrishGridReference(tm65Easting, tm65Northing),
     enteredIrishGridRef: coordinate.enteredIrishGridRef ?? null,
-    w3wDisplay: 'W3W unavailable offline',
   }
 }
 
@@ -98,7 +96,7 @@ function resolveDraftCoordinate(draft: CoordinateConverterDraft): ResolvedDraftC
       return parseDmsDraft(draft)
     case 'w3w':
       throw new Error(
-        'W3W conversion is not available until API, licensing, offline behavior, and operational accuracy requirements are settled.',
+        'Use the separate what3words online lookup in the desktop app.',
       )
   }
 }

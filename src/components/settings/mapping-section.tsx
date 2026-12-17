@@ -4,6 +4,7 @@ import type { AppSettingsDraft, CoordinateDisplayMode } from '../../features/set
 import type { SettingsValidationContext } from '../../features/settings/settings-validation'
 import { isElectronRuntimeAvailable } from '../../lib/desktop-runtime'
 import { OfficialMapPackageStatus } from './official-map-settings'
+import { What3wordsSettings } from './what3words-settings'
 import {
   addPendingOfficialMapPackage,
   formatOfficialMapStatus,
@@ -177,6 +178,7 @@ export function MappingSection(props: MappingSectionProps) {
           />
         </div>
       </SettingsGroup>
+      <What3wordsSettings />
     </>
   )
 

@@ -51,9 +51,61 @@ test.describe('M18 coordinate converter', () => {
     await expect(page.getByTestId('coordinate-result-ig')).toContainText('Q 99842 04015')
 
     await page.getByTestId('coordinate-mode-w3w').click()
-    await page.getByTestId('coordinate-input-w3w').fill('filled.count.soap')
-    await page.getByTestId('coordinate-convert-btn').click()
-    await expect(page.getByText(/W3W conversion is not available/)).toBeVisible()
+    await expect(page.getByText(/desktop app only/)).toBeVisible()
+    await expect(page.getByTestId('coordinate-input-w3w')).toHaveCount(0)
+    await expect(page.getByTestId('coordinate-convert-btn')).toHaveCount(0)
+    await expect(page.getByTestId('coordinate-result-ig')).toHaveCount(0)
+  })
+
+  test('simulated desktop lookup clears stale results and previews only the confirmed point', async ({ page }, info) => {
+    await page.evaluate(() => {
+      Object.defineProperty(window, 'sartrackerElectron', { value: {
+        async what3words({ words }: { words?: string }) {
+          if (words === 'old.test.words') await new Promise(resolve => setTimeout(resolve, 300))
+          if (words === 'bad.test.words') return { code: 'address' }
+          return { code: 'found', latitude: 52.179337, longitude: -9.464944 }
+        },
+      } })
+    })
+    const t = (id: string) => page.getByTestId(id)
+    await t('open-coordinate-converter').click()
+    await t('coordinate-mode-w3w').click()
+    await t('coordinate-input-w3w').fill('old.test.words')
+    await t('what3words-lookup').click()
+    await t('coordinate-input-w3w').fill('bad.test.words')
+    await t('what3words-lookup').click()
+    await expect(t('what3words-status')).toContainText('Check the three words')
+    await page.waitForTimeout(400)
+    await expect(t('what3words-preview')).toHaveCount(0)
+    await t('coordinate-input-w3w').fill('new.test.words')
+    await t('what3words-lookup').click()
+    await expect(t('what3words-preview')).toBeVisible()
+    await expect(t('coordinate-create-marker-btn')).toHaveCount(0)
+    await expect(t('coordinate-converter-dialog')).not.toContainText('52.179')
+    await t('coordinate-converter-dialog').screenshot({ path: info.outputPath('lookup.png') })
+    await t('what3words-preview').click()
+    await expect(t('coordinate-converter-dialog')).toHaveCount(0)
+    await expectMapTargetAt(page, [-9.464944, 52.179337])
+  })
+
+  test('desktop settings keep the key masked and separate from normal settings', async ({ page }, info) => {
+    await page.getByTestId('open-settings-workspace').click()
+    await page.evaluate(() => {
+      Object.defineProperty(window, 'sartrackerElectron', { value: {
+        async what3words({ action }: { action: string }) {
+          return { code: action === 'save' ? 'saved' : 'idle' }
+        },
+      } })
+    })
+    await page.getByTestId('settings-section-mapping').click()
+    const key = page.getByTestId('what3words-key')
+    await expect(key).toHaveAttribute('type', 'password')
+    await key.fill('synthetic-only')
+    await page.getByRole('button', { name: 'Save or replace key' }).click()
+    await expect(key).toHaveValue('')
+    await expect(page.getByText('Key saved on this computer.', { exact: false })).toBeVisible()
+    await key.locator('xpath=ancestor::section[1]').screenshot({ path: info.outputPath('settings.png') })
+    expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain('synthetic-only')
   })
 
   test('converts pasted DD and DMS coordinate pairs from the first field', async ({ page }) => {
