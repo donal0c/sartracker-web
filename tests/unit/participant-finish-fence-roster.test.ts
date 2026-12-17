@@ -101,7 +101,12 @@ it.each(['before', 'after'])('records the first poll %s bridge refresh at its ob
     .not.toContain('two')
 })
 
-it.each(['current', 'history'])('retains the first eligible %s fix through Start without a later fetch [DON-412]', async (pathway) => {
+it.each([
+  ['current', 'before enrolment'],
+  ['history', 'before enrolment'],
+  ['current', 'during the participant read'],
+  ['current', 'during the membership write'],
+])('retains the first eligible %s fix when the bridge loads %s [DON-412]', async (pathway, timing) => {
   let state: ParticipantRuntimeState
   let notify = () => {}
   const { db, runtime, mission, hill, draft } = await prepareStart(
@@ -114,11 +119,13 @@ it.each(['current', 'history'])('retains the first eligible %s fix through Start
   type Dependencies = Parameters<typeof startTrackingRuntime>[0]
   let poll!: Parameters<Dependencies['createPoller']>[1]
   const observed = '2026-12-02T10:01:00.000Z'
+  const recordMissionEvidenceLoss = vi.fn().mockResolvedValue(undefined)
   const stop = await startTrackingRuntime({
     config: { baseUrl: 'http://synthetic.invalid' }, createClient: vi.fn().mockReturnValue({}),
     createPoller: (_client, hooks) => { poll = hooks; return { start: vi.fn(), stop: vi.fn() } },
     cache: { read: vi.fn().mockResolvedValue(null), write: vi.fn() },
     missionStore: db as unknown as Dependencies['missionStore'],
+    recordMissionEvidenceLoss,
     applySnapshot: vi.fn(), applyStatus: vi.fn(), missionModelEnabled: true, writeCache: false,
     applyParticipantRoster: (devices, options) => runtime.applyRoster(devices, observed, options),
     readParticipationScope: () => state.scope,
@@ -142,16 +149,71 @@ it.each(['current', 'history'])('retains the first eligible %s fix through Start
     } else {
       await poll.onSnapshot(snapshot, context)
     }
-    await runtime.selectInitialParticipants(mission.id, 'Coordinator', draft)
-    release()
+    // Let the bridge read real SQLite rows, but delay its reply until after
+    // enrolment. A stale event list must never replace a newly recorded join.
+    const reply = Promise.withResolvers<void>()
+    let bridge: Promise<void> | undefined
+    const read = db.listGroupMembershipEvents.bind(db)
+    const write = db.recordGroupMembershipEvents.bind(db)
+    let bridgeStarted = false
+    function runBridge() {
+      bridgeStarted = true
+      bridge = runtime.refreshMission(mission.id)
+    }
+    vi.spyOn(db, 'listGroupMembershipEvents').mockImplementation(async (id) => {
+      const events = await read(id)
+      if (bridgeStarted) await reply.promise
+      else if (timing === 'during the participant read') runBridge()
+      return events
+    })
+    vi.spyOn(db, 'recordGroupMembershipEvents').mockImplementation(async (input) => {
+      if (timing === 'during the membership write') runBridge()
+      return write(input)
+    })
+    try {
+      await runtime.selectInitialParticipants(mission.id, 'Coordinator', draft)
+    } finally {
+      release()
+      reply.resolve()
+      await bridge
+    }
+    if (timing !== 'before enrolment') expect(bridgeStarted).toBe(true)
+    expect(state!).toMatchObject({ error: null, loading: false })
     await vi.waitFor(async () => {
       expect((await db.listPositions(mission.id)).map((row) => row.source_position_id)).toEqual(['201'])
       if (pathway === 'current') expect(transfer.complete).toHaveBeenCalledOnce()
     })
+    await runtime.refreshMission(mission.id)
+    expect(state!.scope.includesAt('two', observed)).toBe(true)
+    expect(recordMissionEvidenceLoss).not.toHaveBeenCalled()
   } finally {
     await stop()
     useMissionStore.setState({ phase: 'idle', currentMission: null })
   }
+})
+
+it('keeps evidence buffered for another member seen while Start is recording the first join [DON-412]', async () => {
+  const states: ParticipantRuntimeState[] = []
+  const { db, runtime, mission, hill, draft } = await prepareStart(undefined, (state) => states.push(state))
+  const release = runtime.beginStart(draft)
+  await runtime.refreshMission(mission.id)
+  const roster = [radio('one', hill.group_id), radio('two', hill.group_id)]
+  await runtime.applyRoster(roster, '2026-12-02T10:01:00.000Z')
+  const nextTime = '2026-12-02T10:01:10.000Z'
+  const write = db.recordGroupMembershipEvents.bind(db)
+  let nextPoll: Promise<void> | undefined
+  vi.spyOn(db, 'recordGroupMembershipEvents').mockImplementation(async (input) => {
+    if (input.events.some((event) => event.traccar_device_id === 'two')) {
+      nextPoll = runtime.applyRoster([...roster, radio('three', hill.group_id)], nextTime)
+    }
+    return write(input)
+  })
+  states.length = 0
+  await runtime.selectInitialParticipants(mission.id, 'Coordinator', draft)
+  release()
+  await nextPoll
+  const firstReady = states.find((state) => !state.loading)
+  expect(firstReady?.scope.includesAt('three', nextTime)).toBe(true)
 })
 
 it('never resolves old ticks against reused IDs on another server [DON-412]', async () => {

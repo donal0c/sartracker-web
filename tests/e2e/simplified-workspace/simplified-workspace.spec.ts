@@ -418,7 +418,6 @@ test.describe('Simplified workspace', () => {
     await expect(warning).toBeVisible()
     await expect(warning).toContainText('Rescue Team')
     expect((await warning.innerText()).match(/history from Mission start/gu)).toHaveLength(1)
-    await warning.screenshot({ path: 'tmp/don-412/start-warning.png' })
     await page.getByTestId('acknowledge-start-warning').click()
     await expect(warning).toHaveCount(0)
   })

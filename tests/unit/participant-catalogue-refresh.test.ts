@@ -99,6 +99,21 @@ describe('Traccar catalogue refresh [DON-330]', () => {
     expect(latest().rosterError).toBeNull()
   })
 
+  it('gives active group recovery advice after starting with a fresh individual on reconnect [DON-412]', async () => {
+    let idle = true
+    const { runtime, latest, store } = await setup(async () => ({
+      groups: [], groupReadError: '503', devices: [device('fresh', null)], rosterComplete: true,
+    }), () => idle)
+    runtime.supersedeCatalogue()
+    await runtime.refreshCatalogue()
+    runtime.toggleDraftDevice('fresh')
+    const draft = runtime.takeDraftSnapshot()
+    idle = false
+    store.selectMissionParticipants.mockResolvedValue([{ id: 'fresh' }])
+    await runtime.selectInitialParticipants('active', 'Coordinator', draft)
+    expect(latest().rosterError).toContain('before adding a group')
+  })
+
   it('uses the live mission phase for review refresh, active outage and recovery [DON-412]', async () => {
     let idle = true
     const { runtime, latest, setSource, store } = await setup(async () => WITH_MISC, () => idle)

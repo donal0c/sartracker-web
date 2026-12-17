@@ -325,75 +325,86 @@ export async function startParticipantRuntime(
   }> = []
   const rosterReconciliationWaiters: Array<() => void> = []
 
-  const controller: ParticipantRuntimeController = {
-    refreshMission: async (missionId) => {
-      backfillRefreshToken += 1
-      const previousMissionId = activeMissionId
-      const missionChanged = activeMissionId !== missionId
-      if (missionChanged) {
-        hydrationRetry = null
-        invalidateCatalogueRefresh()
-        missionGeneration += 1
-        selectionGeneration += 1
-        lastReconciledMissionGeneration = -1
-        pendingMembershipWrite = null
-        membershipFinishFence = null
-        hydrationBlockedRosterObservations = []
-        fencedRosterObservations = []
-        pendingAbsences.clear()
-        pendingGroupNotices.clear()
-        membershipWriteError = null
-        saving = false
-        participants = []
-        membershipEvents = []
-        backfillCheckpoints = []
-        membershipNotices = []
-        if (previousMissionId !== null) {
-          draftDeviceIds = []
-          draftGroupIds = []
-          draftTouched = false
-        }
+  let enrollingGeneration: number | null = null
+
+  /** Read the participant boundaries together, accepting only the latest mission read. */
+  async function hydrateMission(missionId: string | null): Promise<void> {
+    backfillRefreshToken += 1
+    const previousMissionId = activeMissionId
+    const missionChanged = activeMissionId !== missionId
+    if (missionChanged) {
+      hydrationRetry = null
+      invalidateCatalogueRefresh()
+      missionGeneration += 1
+      selectionGeneration += 1
+      lastReconciledMissionGeneration = -1
+      pendingMembershipWrite = null
+      membershipFinishFence = null
+      hydrationBlockedRosterObservations = []
+      fencedRosterObservations = []
+      pendingAbsences.clear()
+      pendingGroupNotices.clear()
+      membershipWriteError = null
+      saving = false
+      participants = []
+      membershipEvents = []
+      backfillCheckpoints = []
+      membershipNotices = []
+      if (previousMissionId !== null) {
+        draftDeviceIds = []
+        draftGroupIds = []
+        draftTouched = false
       }
-      const token = ++refreshToken
-      activeMissionId = missionId
-      membershipLoaded = false
-      checkpointsLoaded = false
-      error = null
-      if (missionId === null) {
+    }
+    const token = ++refreshToken
+    activeMissionId = missionId
+    membershipLoaded = false
+    checkpointsLoaded = false
+    error = null
+    if (missionId === null) {
+      participants = []
+      membershipEvents = []
+      backfillCheckpoints = []
+      loading = false
+      publishRuntime()
+      return
+    }
+    loading = true
+    publishRuntime()
+    try {
+      const [nextParticipants, nextEvents, nextCheckpoints] = await Promise.all([
+        dependencies.participantStore.listMissionParticipants(missionId),
+        dependencies.participantStore.listGroupMembershipEvents(missionId),
+        dependencies.participantStore.listParticipantBackfillCheckpoints(missionId),
+      ])
+      if (token !== refreshToken || activeMissionId !== missionId) return
+      participants = nextParticipants
+      membershipEvents = nextEvents
+      backfillCheckpoints = nextCheckpoints
+      membershipLoaded = true
+      checkpointsLoaded = true
+    } catch (runtimeError) {
+      if (token === refreshToken && activeMissionId === missionId) {
         participants = []
         membershipEvents = []
         backfillCheckpoints = []
+        error = toErrorMessage(runtimeError)
+      }
+    } finally {
+      if (token === refreshToken && activeMissionId === missionId) {
         loading = false
         publishRuntime()
-        return
       }
-      loading = true
-      publishRuntime()
-      try {
-        const [nextParticipants, nextEvents, nextCheckpoints] = await Promise.all([
-          dependencies.participantStore.listMissionParticipants(missionId),
-          dependencies.participantStore.listGroupMembershipEvents(missionId),
-          dependencies.participantStore.listParticipantBackfillCheckpoints(missionId),
-        ])
-        if (token !== refreshToken || activeMissionId !== missionId) return
-        participants = nextParticipants
-        membershipEvents = nextEvents
-        backfillCheckpoints = nextCheckpoints
-        membershipLoaded = true
-        checkpointsLoaded = true
-      } catch (runtimeError) {
-        if (token === refreshToken && activeMissionId === missionId) {
-          participants = []
-          membershipEvents = []
-          backfillCheckpoints = []
-          error = toErrorMessage(runtimeError)
-        }
-      } finally {
-        if (token === refreshToken && activeMissionId === missionId) {
-          loading = false
-          publishRuntime()
-        }
-      }
+    }
+  }
+
+  const controller: ParticipantRuntimeController = {
+    refreshMission: async (missionId) => {
+      // The bridge can run at any point after the new mission is published.
+      // Enrolment owns the read through replay so an older event list cannot
+      // overwrite a join or release deferred fixes against an empty scope.
+      if (missionId === activeMissionId && enrollingGeneration === selectionGeneration) return
+      await hydrateMission(missionId)
     },
     refreshBackfillCheckpoints: async (missionId) => {
       if (activeMissionId !== missionId) return
@@ -654,12 +665,12 @@ export async function startParticipantRuntime(
       const selection = draft ?? controller.takeDraftSnapshot()
       checkSelection(selection, true)
       const operationGeneration = ++selectionGeneration
+      enrollingGeneration = operationGeneration
+      // Discard any bridge read that began before the selection write.
+      refreshToken += 1
+      backfillRefreshToken += 1
       if (activeMissionId !== missionId) {
         invalidateCatalogueRefresh()
-        // A selection can switch missions before the bridge refresh arrives.
-        // Discard both kinds of pending reads, even if the same ID later returns.
-        refreshToken += 1
-        backfillRefreshToken += 1
         membershipLoaded = false
         checkpointsLoaded = false
         missionGeneration += 1
@@ -696,15 +707,21 @@ export async function startParticipantRuntime(
         draftTouched = false
         defaultGroupWentMissing = false
         lastReconciledMissionGeneration = -1
-        await controller.refreshMission(missionId)
+        await hydrateMission(missionId)
         if (activeMissionId !== missionId || selectionGeneration !== operationGeneration) return selected
-        const held = (startObservations ?? []).filter((observation) => observation.missionId === missionId)
-        startObservations = null
         if (!membershipLoaded) {
+          const held = (startObservations ?? []).filter((observation) => observation.missionId === missionId)
           hydrationBlockedRosterObservations.push(...held.map((observation) => ({ ...observation, missionGeneration })))
           throw new Error(error ?? 'The saved participant list could not be checked.')
         }
-        await queueHeldObservations(held)
+        // A poll can arrive while a previous join is being persisted. Keep
+        // buffering until the last batch is recorded before releasing fixes.
+        while (startObservations?.length) {
+          const held = startObservations.splice(0).filter((observation) => observation.missionId === missionId)
+          await queueHeldObservations(held)
+          if (activeMissionId !== missionId || selectionGeneration !== operationGeneration) return selected
+        }
+        startObservations = null
         return selected
       } catch (runtimeError) {
         if (activeMissionId === missionId && selectionGeneration === operationGeneration) {
@@ -714,6 +731,7 @@ export async function startParticipantRuntime(
         }
         throw runtimeError
       } finally {
+        if (enrollingGeneration === operationGeneration) enrollingGeneration = null
         if (activeMissionId === missionId && selectionGeneration === operationGeneration) {
           saving = false
           publishRuntime()
@@ -1615,7 +1633,9 @@ export async function startParticipantRuntime(
 
   /** Why groups cannot be ticked right now, in words a coordinator can act on. */
   function groupSelectionBlockedMessage(): string {
-    if (groupsNeedRefresh) return 'Refresh the groups before starting, or untick them and choose individual devices.'
+    if (groupsNeedRefresh) return isStartStep()
+      ? 'Refresh the groups before starting, or untick them and choose individual devices.'
+      : 'Refresh the groups before adding a group, or add individual devices.'
     if (catalogueFromEarlierConnection) return 'Tracking reconnected. Refresh the groups and devices before selecting anyone.'
     return rosterCompleteForGroups() && rosterOlderThanGroups()
       ? STALE_ROSTER_SELECTION_MESSAGE
