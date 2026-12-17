@@ -102,6 +102,10 @@ test.describe('M18 coordinate converter', () => {
     await expect(t('coordinate-converter-dialog')).toHaveCount(0)
     await expectMapTargetAt(page, [-9.464944, 52.179337])
     await expect(t('what3words-marker')).toHaveCount(0)
+    await page.locator('.maplibregl-canvas').first().click({ position: { x: 200, y: 170 }, timeout: 2000 })
+    await expect(t('what3words-position')).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(t('what3words-position')).toBeHidden()
   })
 
   test('an independently checked point opens only an editable draft in the active mission', async ({ page }, info) => {
@@ -133,6 +137,21 @@ test.describe('M18 coordinate converter', () => {
         Math.abs(centre.lng + 9.464944) < 0.00001
     })).toBe(true)
     await page.screenshot({ path: info.outputPath('preview.png') })
+    const canvas = page.locator('.maplibregl-canvas').first()
+    const point = { x: 340, y: 170 }
+    await canvas.click({ position: point, button: 'right', timeout: 2000 })
+    await expect(t('marker-dialog')).toBeHidden()
+    await canvas.hover({ position: point })
+    await page.mouse.down()
+    await canvas.hover({ position: { x: 430, y: 180 } })
+    await page.mouse.up()
+    await expect.poll(() => page.evaluate(() => window.__SARTRACKER_MAP__?.getCenter().lng)).not.toBeCloseTo(-9.464944, 4)
+    const zoom = await page.evaluate(() => window.__SARTRACKER_MAP__!.getZoom())
+    await page.mouse.wheel(0, -180)
+    await expect.poll(() => page.evaluate(() => window.__SARTRACKER_MAP__!.getZoom())).toBeGreaterThan(zoom)
+    await expect(t('what3words-position')).toBeVisible()
+    await t('what3words-preview').click()
+    await expectMapTargetAt(page, [-9.464944, 52.179337])
     await t('what3words-verified').check()
     await t('what3words-marker').click()
     await expect(t('marker-dialog')).toBeVisible()
@@ -185,6 +204,28 @@ test.describe('M18 coordinate converter', () => {
     await expect(page.getByText(/Could not confirm removal/)).toBeVisible()
     await expect(page.getByRole('button', { name: 'Clear temporary key' })).toBeVisible()
     expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain('synthetic-only')
+  })
+
+  test('leaving Mapping cancels only its own pending key test', async ({ page }) => {
+    await page.getByTestId('open-settings-workspace').click()
+    await page.evaluate(() => {
+      Object.defineProperty(window, 'sartrackerElectron', { value: {
+        async what3words({ action, id }: { action: string, id: string }) {
+          if (action === 'test') {
+            document.body.dataset.pendingTest = id
+            return new Promise(() => {})
+          }
+          if (action === 'cancel') document.body.dataset.cancelledTest = id
+          return { code: 'idle' }
+        },
+      } })
+    })
+    await page.getByTestId('settings-section-mapping').click()
+    await page.getByRole('button', { name: 'Test active key online' }).click()
+    await page.getByTestId('settings-section-advanced').click()
+    const id = await page.locator('body').getAttribute('data-pending-test')
+    expect(id).toBeTruthy()
+    await expect(page.locator('body')).toHaveAttribute('data-cancelled-test', id!)
   })
 
   test('converts pasted DD and DMS coordinate pairs from the first field', async ({ page }) => {

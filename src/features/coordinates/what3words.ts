@@ -23,8 +23,9 @@ export const wordMessages = {
 
 export type WordAction =
   | { action: 'save' | 'session', key: string }
-  | { action: 'test' | 'status' | 'clearSession' | 'remove' | 'cancel' }
-  | { action: 'lookup', words: string }
+  | { action: 'status' | 'clearSession' | 'remove' }
+  | { action: 'test' | 'cancel', id: string }
+  | { action: 'lookup', words: string, id: string }
 
 export type WordReply =
   | { code: keyof typeof wordMessages }

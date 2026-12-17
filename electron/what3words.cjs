@@ -41,17 +41,26 @@ async function convert(fetchFn, words, key, signal) {
 /** Keep all key material in main. Reject overlapping changes, including during a lookup. */
 function createWhat3words({ store, fetchFn = fetch }) {
   let session = null
-  let busy = false
-  let pending = null
+  let active = null
   return async function request(input) {
     const action = input?.action
     if (action === 'status') return { code: session === null ? 'idle' : 'session' }
     if (action === 'cancel') {
-      pending?.abort()
+      if (active?.id && active.id === input.id) {
+        const obsolete = active
+        active = null
+        obsolete.controller.abort()
+      }
       return { code: 'cancelled' }
     }
-    if (busy) return { code: 'busy' }
-    busy = true
+    if (active) return { code: 'busy' }
+    const online = action === 'lookup' || action === 'test'
+    if (online && (typeof input.id !== 'string' || !input.id || input.id.length > 128)) {
+      return { code: 'invalid' }
+    }
+    const operation = { id: online ? input.id : null, controller: new AbortController() }
+    const { signal } = operation.controller
+    active = operation
     try {
       if (action === 'save' || action === 'session') {
         if (!validKey(input.key)) return { code: 'rejected' }
@@ -75,24 +84,22 @@ function createWhat3words({ store, fetchFn = fetch }) {
       if (action !== 'test' && action !== 'lookup') return { code: 'invalid' }
       const words = action === 'test' ? TEST_WORDS : address(input.words)
       if (!words) return { code: 'address' }
-      pending = new AbortController()
-      const key = session ?? await store.read(pending.signal)
-      if (pending.signal.aborted) return { code: 'cancelled' }
+      const key = session ?? await store.read(signal)
+      if (signal.aborted) return { code: 'cancelled' }
       if (key === null) return { code: 'missing' }
       if (!validKey(key)) return { code: 'storage' }
       if (process.env.SARTRACKER_ELECTRON_BLOCK_NETWORK === '1') return { code: 'network' }
       const result = await convert(fetchFn, words, key, AbortSignal.any([
-        pending.signal, AbortSignal.timeout(10000),
+        signal, AbortSignal.timeout(10000),
       ]))
-      if (pending.signal.aborted) return { code: 'cancelled' }
+      if (signal.aborted) return { code: 'cancelled' }
       return action === 'test' && result.code === 'found' ? { code: 'tested' } : result
     } catch {
-      if (pending?.signal.aborted) return { code: 'cancelled' }
+      if (signal.aborted) return { code: 'cancelled' }
       if (action === 'remove') return { code: 'removeFailed' }
       return { code: 'storage' }
     } finally {
-      pending = null
-      busy = false
+      if (active === operation) active = null
     }
   }
 }

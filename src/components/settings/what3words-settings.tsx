@@ -11,27 +11,39 @@ export function What3wordsSettings() {
   const [confirm, setConfirm] = useState(false)
   const [entered, setEntered] = useState(false)
   const enabled = !!window.sartrackerElectron?.what3words
+  const pending = useRef<{ testId: string | null } | null>(null)
 
   useEffect(() => {
     if (!enabled) return
     let current = true
     void requestWords({ action: 'status' }).then(reply => {
-      if (current) setTemporary(reply.code === 'session')
+      if (current && !pending.current) setTemporary(reply.code === 'session')
     })
-    return () => { current = false }
+    return () => {
+      current = false
+      if (pending.current?.testId) void requestWords({ action: 'cancel', id: pending.current.testId })
+      pending.current = null
+    }
   }, [enabled])
 
   /** Clear the masked field before IPC, even on failure. */
   async function run(action: WordAction['action']) {
-    if (!input.current || busy || action === 'lookup') return
+    if (!input.current || pending.current || action === 'lookup' || action === 'cancel') return
+    const operation = { testId: action === 'test' ? crypto.randomUUID() : null }
+    pending.current = operation
     const key = input.current.value.trim()
     input.current.value = ''
     setEntered(false)
     setMessage('')
     setBusy(true)
     setConfirm(false)
-    const result = await requestWords(action === 'save' || action === 'session' ? { action, key } : { action })
-    setTemporary((await requestWords({ action: 'status' })).code === 'session')
+    const result = await requestWords(action === 'save' || action === 'session' ? { action, key }
+      : action === 'test' ? { action, id: operation.testId! } : { action })
+    if (pending.current !== operation) return
+    const status = await requestWords({ action: 'status' })
+    if (pending.current !== operation) return
+    pending.current = null
+    setTemporary(status.code === 'session')
     setMessage(result.code === 'found' ? wordMessages.invalid : wordMessages[result.code])
     setBusy(false)
   }

@@ -8,12 +8,12 @@ export function What3wordsLookup({ onConfirm }: { onConfirm: (position: Coordina
   const [words, setWords] = useState('')
   const [reply, setReply] = useState<WordReply | null>(null)
   const [busy, setBusy] = useState(false)
-  const request = useRef({ attempt: 0, pending: false })
+  const request = useRef<{ id: string | null }>({ id: null })
   useEffect(() => {
     const state = request.current
     return () => {
-      state.attempt++
-      if (state.pending) void requestWords({ action: 'cancel' })
+      if (state.id) void requestWords({ action: 'cancel', id: state.id })
+      state.id = null
     }
   }, [])
 
@@ -23,9 +23,8 @@ export function What3wordsLookup({ onConfirm }: { onConfirm: (position: Coordina
 
   /** Invalidate first so even a response racing cancellation cannot publish a result. */
   function edit(value: string) {
-    request.current.attempt++
-    if (request.current.pending) void requestWords({ action: 'cancel' })
-    request.current.pending = false
+    if (request.current.id) void requestWords({ action: 'cancel', id: request.current.id })
+    request.current.id = null
     setBusy(false)
     setWords(value)
     setReply(null)
@@ -34,14 +33,14 @@ export function What3wordsLookup({ onConfirm }: { onConfirm: (position: Coordina
   /** Send only on the explicit online action, never on a keystroke. */
   async function lookup() {
     // Keep focus inside the modal so Escape and Tab work during and after IPC.
-    if (request.current.pending) return
-    const id = ++request.current.attempt
-    request.current.pending = true
+    if (request.current.id) return
+    const id = crypto.randomUUID()
+    request.current.id = id
     setReply(null)
     setBusy(true)
-    const result = await requestWords({ action: 'lookup', words })
-    if (id !== request.current.attempt) return
-    request.current.pending = false
+    const result = await requestWords({ action: 'lookup', words, id })
+    if (id !== request.current.id) return
+    request.current.id = null
     setBusy(false)
     setReply(result)
   }

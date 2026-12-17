@@ -11,7 +11,7 @@ const { createWordKeyStore } = require('../../electron/what3words-key.cjs')
 const key = 'synthetic-only'
 const words = 'test.three.words'
 const coordinates = { lat: 52.1, lng: -9.5 }
-const lookup = { action: 'lookup', words }
+const lookup = { action: 'lookup', words, id: 'one' }
 const valid = () => Response.json({ words, coordinates, ignored: key })
 const folders: string[] = []
 
@@ -33,7 +33,7 @@ function fixture() {
 describe('what3words desktop boundary', () => {
   it('only sends an explicit, exact request with a header and no redirects', async () => {
     const { request, fetchFn } = fixture()
-    expect(await request({ action: 'lookup', words: '///Test.three.words' }))
+    expect(await request({ ...lookup, words: '///Test.three.words' }))
       .toEqual({ code: 'found', latitude: 52.1, longitude: -9.5 })
     expect(fetchFn).toHaveBeenCalledWith(
       'https://api.what3words.com/v3/convert-to-coordinates?words=test.three.words',
@@ -44,7 +44,7 @@ describe('what3words desktop boundary', () => {
   it('rejects malformed input, missing keys and unavailable secure storage locally', async () => {
     const { request, fetchFn, store } = fixture()
     for (const input of ['a.b.c.extra', 'one.two', 'x.y.z?key=more', 42]) {
-      expect(await request({ action: 'lookup', words: input })).toEqual({ code: 'address' })
+      expect(await request({ ...lookup, words: input })).toEqual({ code: 'address' })
     }
     store.read.mockResolvedValueOnce(null)
     expect(await request(lookup)).toEqual({ code: 'missing' })
@@ -84,7 +84,7 @@ describe('what3words desktop boundary', () => {
     expect(await request({ action: 'save', key })).toEqual({ code: 'saved' })
     expect(store.save).toHaveBeenCalledWith(key)
     fetchFn.mockResolvedValueOnce(Response.json({ words: 'filled.count.soap', coordinates }))
-    expect(await request({ action: 'test' })).toEqual({ code: 'tested' })
+    expect(await request({ action: 'test', id: 'test' })).toEqual({ code: 'tested' })
     expect(fetchFn.mock.calls[1]?.[0]).toContain('words=filled.count.soap')
     expect(fetchFn.mock.calls[1]?.[1].headers).toEqual({ 'X-Api-Key': key })
     expect(await request({ action: 'remove' })).toEqual({ code: 'removed' })
@@ -104,6 +104,25 @@ describe('what3words desktop boundary', () => {
     expect(await request({ action: 'status' })).toEqual({ code: 'idle' })
   })
 
+  it('releases a cancelled request immediately without disturbing a newer operation', async () => {
+    const { request, fetchFn } = fixture()
+    let finishOld!: (value: Response) => void
+    let finishNew!: (value: Response) => void
+    fetchFn.mockImplementationOnce(() => new Promise(resolve => { finishOld = resolve }))
+    fetchFn.mockImplementationOnce(() => new Promise(resolve => { finishNew = resolve }))
+    await request({ action: 'session', key })
+    const old = request(lookup)
+    await request({ action: 'cancel', id: 'one' })
+    expect(await request({ action: 'session', key: 'next' })).toEqual({ code: 'session' })
+    const next = request({ ...lookup, id: 'two' })
+    await request({ action: 'cancel', id: 'one' })
+    finishOld(valid())
+    expect(await old).toEqual({ code: 'cancelled' })
+    expect(await request({ action: 'remove' })).toEqual({ code: 'busy' })
+    finishNew(valid())
+    expect((await next).code).toBe('found')
+  })
+
   it('rejects empty keys, serialises work and cancels in-flight network access', async () => {
     const { request, fetchFn, store } = fixture()
     expect(await request({ action: 'save', key: '' })).toEqual({ code: 'rejected' })
@@ -117,7 +136,7 @@ describe('what3words desktop boundary', () => {
     expect(await request(lookup)).toEqual({ code: 'busy' })
     expect(store.remove).not.toHaveBeenCalled()
     expect(fetchFn).toHaveBeenCalledTimes(1)
-    await request({ action: 'cancel' })
+    await request({ action: 'cancel', id: 'one' })
     expect(await pending).toEqual({ code: 'cancelled' })
     expect((await request(lookup)).code).toBe('found')
   })
@@ -143,7 +162,7 @@ describe('what3words desktop boundary', () => {
       return { stdin: { on: vi.fn(), end: vi.fn() } }
     })
     const pending = request(lookup)
-    await request({ action: 'cancel' })
+    await request({ action: 'cancel', id: 'one' })
     expect(await pending).toEqual({ code: 'cancelled' })
     expect(await request(lookup)).toEqual({ code: 'missing' })
     expect(fetchFn).not.toHaveBeenCalled()
@@ -152,7 +171,7 @@ describe('what3words desktop boundary', () => {
   it('cancels while unlocking the keyring without sending a stale request', async () => {
     const { request, fetchFn } = fixture()
     const pending = request(lookup)
-    expect(await request({ action: 'cancel' })).toEqual({ code: 'cancelled' })
+    expect(await request({ action: 'cancel', id: 'one' })).toEqual({ code: 'cancelled' })
     expect(await pending).toEqual({ code: 'cancelled' })
     expect(fetchFn).not.toHaveBeenCalled()
   })

@@ -72,7 +72,7 @@ export function What3wordsPosition({ position, missionId, onClose }: PositionPro
           <button type="button" className="sar-action-primary px-3 py-2 disabled:opacity-50"
             data-testid="what3words-marker" disabled={!verified} onClick={openDraft}>Open marker draft</button>
         </>}
-        <button type="button" className="sar-button ml-auto px-3 py-2" onClick={onClose}>Close</button>
+        <button type="button" className="sar-button ml-auto px-3 py-2" data-testid="what3words-close" onClick={onClose}>Close</button>
       </div>
       {preview && !attached && !verified && <p role="status" className="mt-2 text-sm">
         {target?.id === targetId ? 'Waiting for the map…' : 'The ring has expired. Show it again to check the point.'}

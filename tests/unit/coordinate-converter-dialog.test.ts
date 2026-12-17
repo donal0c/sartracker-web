@@ -30,13 +30,12 @@ describe('CoordinateConverterDialog marker workflow', () => {
     useMissionStore.setState(useMissionStore.getInitialState())
   })
 
-  it.each(['mission change', 'marker exception'])('protects the confirmed point on %s', async scenario => {
+  it.each(['mission change', 'marker exception', 'ring expiry'])('protects the confirmed point on %s', async scenario => {
     const controller = createController()
     setUpActiveMission(controller)
     useMarkerStore.setState({ activeMissionId: 'mission-1' })
-    vi.stubGlobal('sartrackerElectron', {
-      what3words: async () => ({ code: 'found', latitude: 52.179337, longitude: -9.464944 }),
-    })
+    const what3words = vi.fn(async () => ({ code: 'found', latitude: 52.179337, longitude: -9.464944 }))
+    vi.stubGlobal('sartrackerElectron', { what3words })
     render(React.createElement(CoordinateConverterDialog))
     act(() => getElement('[data-testid="coordinate-mode-w3w"] input').click())
     setInputValue('[data-testid="coordinate-input-w3w"]', 'test.three.words')
@@ -45,6 +44,21 @@ describe('CoordinateConverterDialog marker workflow', () => {
     act(() => getButton('[data-testid="what3words-preview"]').click())
     const map = useMapTargetStore.getState()
     expect(map.activeTarget).not.toBeNull()
+    if (scenario === 'ring expiry') {
+      act(() => map.markTargetAttached(map.activeTarget!.id))
+      act(() => map.clearActiveTarget(map.activeTarget!.id))
+      expect(host?.textContent).toContain('ring has expired')
+      expect(getElement('[data-testid="what3words-verified"]')).toHaveProperty('disabled', true)
+      act(() => getButton('[data-testid="what3words-preview"]').click())
+      const again = useMapTargetStore.getState().activeTarget
+      expect(again?.id).not.toBe(map.activeTarget?.id)
+      expect(again).toMatchObject({ latitude: 52.179337, longitude: -9.464944 })
+      expect(what3words).toHaveBeenCalledTimes(1)
+      act(() => getButton('[data-testid="what3words-close"]').click())
+      expect(useMapTargetStore.getState().activeTarget).toBeNull()
+      expect(useCoordinateToolStore.getState().open).toBe(false)
+      return
+    }
     if (scenario === 'marker exception') {
       act(() => map.markTargetAttached(map.activeTarget!.id))
       act(() => getElement('[data-testid="what3words-verified"]').click())
