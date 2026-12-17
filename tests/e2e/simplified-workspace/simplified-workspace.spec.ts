@@ -404,6 +404,25 @@ test.describe('Simplified workspace', () => {
     })
   }
 
+  test('a refused Start selection opens the running mission with one named recovery message [DON-412]', async ({ page }) => {
+    await open(page)
+    await page.evaluate(async () => {
+      const { getBrowserHarnessStore } = await import('/src/features/browser-validation/browser-harness-store.ts')
+      getBrowserHarnessStore().selectMissionParticipants = async () => { throw new Error('Could not save the selection.') }
+    })
+    await page.getByTestId('mission-name-input').fill('Selection failure')
+    await page.getByTestId('participant-group-picker').getByLabel(/Rescue Team/).check()
+    await page.getByTestId('mission-start-btn').click()
+    await expect(page.getByTestId('ws-mission-phase')).toContainText('Running')
+    const warning = page.getByRole('alert').filter({ hasText: 'Could not confirm enrolment' })
+    await expect(warning).toBeVisible()
+    await expect(warning).toContainText('Rescue Team')
+    expect((await warning.innerText()).match(/history from Mission start/gu)).toHaveLength(1)
+    await warning.screenshot({ path: 'tmp/don-412/start-warning.png' })
+    await page.getByTestId('acknowledge-start-warning').click()
+    await expect(warning).toHaveCount(0)
+  })
+
   test('a participant warning opens Mission and stays on the Mission button, without locking Tracking', async ({ page }) => {
     const setRosterError = (message: string | null) => page.evaluate(async (value) => {
       const path = '/src/features/participants/participant-store.ts'

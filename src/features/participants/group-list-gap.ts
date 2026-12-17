@@ -39,7 +39,7 @@ export function describeGroupListGap(input: GroupListGapInput): string | null {
   }
   const unreadable = input.rejectedGroupCount > 0
   const orphaned = input.groups.filter((group) =>
-    group.parent_group_id != null && !listed.has(group.parent_group_id))
+    group.parent_group_id != null && group.parent_group_id !== '' && !listed.has(group.parent_group_id))
   if (!unreadable && unlistedGroupIds.length === 0 && orphaned.length === 0) return null
 
   const sentences: string[] = []

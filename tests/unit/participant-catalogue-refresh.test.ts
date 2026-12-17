@@ -43,12 +43,13 @@ function deferred<T>() {
   return { promise, resolve }
 }
 
-async function setup(initialSource: ParticipantCatalogueSource | null) {
+async function setup(initialSource: ParticipantCatalogueSource | null, isIdle?: () => boolean) {
   const states: ParticipantRuntimeState[] = []
   const store = createStore()
   let source = initialSource
   const runtime = await startParticipantRuntime({
     participantStore: store,
+    ...(isIdle ? { isIdle } : {}),
     applyRuntime: (state) => states.push(state),
     readCatalogueSource: () => source,
   })
@@ -61,6 +62,51 @@ async function setup(initialSource: ParticipantCatalogueSource | null) {
 }
 
 describe('Traccar catalogue refresh [DON-330]', () => {
+  it('offers Retry on reconnect while old devices cannot be selected [DON-412]', async () => {
+    const { runtime, latest } = await setup(async () => WITH_MISC)
+    runtime.supersedeCatalogue()
+    runtime.reportRosterError('Group read failed with HTTP 503. Individual devices remain available.')
+    expect(latest().catalogueError).toMatch(/tracking.*refresh/iu)
+    expect(latest().rosterError).not.toContain('remain available')
+    await runtime.refreshCatalogue()
+    expect(latest().catalogueError).toBeNull()
+    expect(latest().rosterError).toBeNull()
+  })
+
+  it('uses the live mission phase for review refresh, active outage and recovery [DON-412]', async () => {
+    let idle = true
+    const { runtime, latest, setSource, store } = await setup(async () => WITH_MISC, () => idle)
+    await runtime.refreshMission('finished')
+    await runtime.refreshCatalogue()
+    expect(latest().availableDevices.map((row) => row.device_id)).toEqual(['k1', 'm1'])
+    expect(store.recordGroupMembershipEvents).not.toHaveBeenCalled()
+    setSource(async () => ({ groups: [], groupReadError: '503', devices: [device('fresh', null)], rosterComplete: true }))
+    await runtime.refreshCatalogue()
+    runtime.toggleDraftDevice('fresh')
+    const draft = runtime.takeDraftSnapshot()
+    idle = false
+    store.selectMissionParticipants.mockResolvedValue([{ id: 'fresh' }])
+    await runtime.selectInitialParticipants('active', 'Coordinator', draft)
+    expect(latest().rosterError).toBeNull()
+    const input = { kind: 'group' as const, ref: { traccar_group_id: KMRT.group_id, name: KMRT.name }, confirmed_by: 'Coordinator' }
+    await runtime.addParticipant(input)
+    expect(store.addMissionParticipant).not.toHaveBeenCalled()
+    setSource(async () => WITH_MISC)
+    await runtime.refreshCatalogue({ startStep: true })
+    expect(latest().availableDevices.map((row) => row.device_id)).toEqual(['fresh'])
+    expect(latest().rosterError).toBeNull()
+    await runtime.addParticipant(input)
+    expect(store.addMissionParticipant).toHaveBeenCalledOnce()
+  })
+
+  it('keeps an empty Start from interrupting a pending settings change [DON-412]', async () => {
+    const { runtime } = await setup(null)
+    const end = runtime.beginTrackingChange()
+    expect(() => runtime.beginStart(runtime.takeDraftSnapshot())).toThrow(/tracking settings/iu)
+    end()
+    runtime.beginStart(runtime.takeDraftSnapshot())()
+  })
+
   it('keeps listed groups but uses the fresh complete device list after a group outage [DON-412]', async () => {
     const { runtime, latest } = await setup(async () => ({
       groups: [], groupReadError: '503', devices: [device('fresh', KMRT.group_id)], rosterComplete: true,

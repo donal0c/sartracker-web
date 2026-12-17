@@ -251,6 +251,28 @@ describe('startParticipantRuntime [DON-271]', () => {
     expect(states.at(-1)?.availableDevices).toEqual([])
   })
 
+  it('replays a held roster before overlapping polls waiting for one retry [DON-412]', async () => {
+    const held = createDeferred<readonly MissionParticipant[]>()
+    const store = createStore()
+    store.listMissionParticipants.mockRejectedValueOnce(new Error('busy')).mockRejectedValueOnce(new Error('still busy'))
+      .mockReturnValueOnce(held.promise)
+    const rosters: string[] = []
+    const runtime = await startParticipantRuntime({
+      participantStore: store,
+      applyRuntime: (state) => {
+        const id = state.availableDevices[0]?.device_id
+        if (id && id !== rosters.at(-1)) rosters.push(id)
+      },
+    })
+    await runtime.refreshMission('mission-1')
+    await runtime.applyRoster([device('first', null)])
+    const second = runtime.applyRoster([device('second', null)])
+    const third = runtime.applyRoster([device('third', null)])
+    held.resolve([])
+    await Promise.all([second, third])
+    expect(rosters).toEqual(['first', 'second', 'third'])
+  })
+
   it('retries failed participant hydration on the next roster observation', async () => {
     const store = createStore()
     store.listMissionParticipants

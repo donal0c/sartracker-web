@@ -3,9 +3,15 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { createRequire } from 'node:module'
 
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 
 import { startParticipantRuntime } from '../../src/features/participants/start-participant-runtime'
+import { createParticipationScope } from '../../src/features/participants/participation-scope'
+import type { ParticipantRuntimeState } from '../../src/features/participants/participant-store'
+import { useMissionStore } from '../../src/features/mission/mission-store'
+import { startTrackingRuntime } from '../../src/features/tracking/start-tracking-runtime'
+import { normalizeTraccarPosition } from '../../src/features/tracking/traccar-normalization'
+import positions from '../fixtures/traccar-positions.json'
 
 const require = createRequire(import.meta.url)
 const { createElectronMissionStore } = require('../../electron/mission-store.cjs') as {
@@ -13,7 +19,8 @@ const { createElectronMissionStore } = require('../../electron/mission-store.cjs
 }
 
 type RealStore = Parameters<typeof startParticipantRuntime>[0]['participantStore'] & {
-  readonly createMission: (input: { readonly name: string; readonly start_time: string }) => Promise<{ readonly id: string }>
+  readonly createMission: (input: { readonly name: string; readonly start_time: string }) => Promise<NonNullable<ReturnType<typeof useMissionStore.getState>['currentMission']>>
+  readonly listPositions: (missionId: string) => Promise<readonly { device_id: string, source_position_id: string }[]>
   readonly finishMission: (missionId: string) => Promise<unknown>
   readonly upsertParticipantBackfillCheckpoint: (input: unknown) => Promise<unknown>
   readonly prepareClose: () => Promise<void>
@@ -42,13 +49,14 @@ function radio(deviceId: string, groupId: string | null) {
 }
 
 /** Exercise the real all-or-nothing selection and backfill writes. */
-async function prepareStart() {
+async function prepareStart(readCurrentMissionId?: () => string | null, applyRuntime: (state: ParticipantRuntimeState) => void = () => undefined) {
   directory = await mkdtemp(path.join(tmpdir(), 'sartracker-start-'))
   const db = store = createElectronMissionStore({ userDataPath: directory })
   const hill = { group_id: '101', name: 'Hill Team', parent_group_id: null }
   const fresh = [radio('one', hill.group_id), radio('solo', null)]
   const runtime = await startParticipantRuntime({
-    participantStore: db, applyRuntime: () => undefined,
+    participantStore: db, applyRuntime,
+    ...(readCurrentMissionId ? { readCurrentMissionId } : {}),
     readCatalogueSource: () => source,
   })
   async function source() {
@@ -62,6 +70,89 @@ async function prepareStart() {
   const mission = await db.createMission({ name: 'New mission', start_time: '2026-12-02T09:00:00.000Z' })
   return { db, runtime, hill, draft, mission }
 }
+
+it.each(['before', 'after'])('records the first poll %s bridge refresh at its observation time, never in the Start roster [DON-412]', async (timing) => {
+  let published: string | null = null
+  const { db, runtime, mission, hill, draft } = await prepareStart(() => published)
+  const release = runtime.beginStart(draft)
+  await runtime.applyRoster([radio('pre-start', hill.group_id)], '2026-12-02T10:00:00.000Z')
+  published = mission.id
+  if (timing === 'after') await runtime.refreshMission(mission.id)
+  const observed = '2026-12-02T10:01:00.000Z'
+  const roster = [radio('one', hill.group_id), radio('two', hill.group_id), radio('solo', null)]
+  await runtime.applyRoster(roster, observed)
+  if (timing === 'before') await runtime.refreshMission(mission.id)
+  await expect(runtime.runWithMembershipFinishFence(mission.id, () => db.finishMission(mission.id))).rejects.toThrow(/still starting/iu)
+  await runtime.selectInitialParticipants(mission.id, 'Coordinator', draft)
+  release()
+  await runtime.applyRoster(roster, '2026-12-02T10:02:00.000Z')
+  const events = await db.listGroupMembershipEvents(mission.id)
+  expect(events.some((row) => row.traccar_device_id === 'pre-start')).toBe(false)
+  expect(events.filter((row) => row.traccar_device_id === 'two')).toEqual([
+    expect.objectContaining({ change: 'member', observed_at: observed }),
+  ])
+  const participants = await db.listMissionParticipants(mission.id)
+  expect(participants.find((p) => p.kind === 'group')?.starting_member_device_ids_json)
+    .toEqual('["one"]')
+  const scope = createParticipationScope({ participants, membershipEvents: events })
+  expect(scope.includesAt('two', '2026-12-02T10:00:59.999Z')).toBe(false)
+  expect(scope.includesAt('two', observed)).toBe(true)
+  expect((await db.listParticipantBackfillCheckpoints(mission.id)).map((row) => row.traccar_device_id))
+    .not.toContain('two')
+})
+
+it.each(['current', 'history'])('retains the first eligible %s fix through Start without a later fetch [DON-412]', async (pathway) => {
+  let state: ParticipantRuntimeState
+  let notify = () => {}
+  const { db, runtime, mission, hill, draft } = await prepareStart(
+    () => useMissionStore.getState().currentMission?.id ?? null,
+    (value) => { state = value; notify() },
+  )
+  const release = runtime.beginStart(draft)
+  useMissionStore.setState({ phase: 'active', currentMission: mission })
+  await runtime.refreshMission(mission.id)
+  type Dependencies = Parameters<typeof startTrackingRuntime>[0]
+  let poll!: Parameters<Dependencies['createPoller']>[1]
+  const observed = '2026-12-02T10:01:00.000Z'
+  const stop = await startTrackingRuntime({
+    config: { baseUrl: 'http://synthetic.invalid' }, createClient: vi.fn().mockReturnValue({}),
+    createPoller: (_client, hooks) => { poll = hooks; return { start: vi.fn(), stop: vi.fn() } },
+    cache: { read: vi.fn().mockResolvedValue(null), write: vi.fn() },
+    missionStore: db as unknown as Dependencies['missionStore'],
+    applySnapshot: vi.fn(), applyStatus: vi.fn(), missionModelEnabled: true, writeCache: false,
+    applyParticipantRoster: (devices, options) => runtime.applyRoster(devices, observed, options),
+    readParticipationScope: () => state.scope,
+    readParticipationScopeStatus: () => state.loading ? 'loading' : state.error ? 'error' : 'ready',
+    subscribeParticipationScope: (listener) => { notify = listener; return () => { notify = () => {} } },
+    now: () => new Date(observed),
+  })
+  try {
+    const fix = { ...normalizeTraccarPosition(positions[0]!, 'live'), device_id: 'two', id: '201', timestamp: observed }
+    const earlier = { ...fix, id: '200', timestamp: '2026-12-02T10:00:59.000Z' }
+    const snapshot = {
+      devices: [radio('one', hill.group_id), radio('two', hill.group_id), radio('solo', null)],
+      positions: [fix], breadcrumbs: [earlier, fix],
+    }
+    const context = { historyResetKey: mission.id, missionEvidenceId: mission.id }
+    const transfer = { missionId: mission.id, claim: vi.fn(), complete: vi.fn() }
+    if (pathway === 'current') {
+      poll.onCurrentSnapshot(snapshot, context, transfer)
+      expect(transfer.claim).toHaveBeenCalledOnce()
+      expect(transfer.complete).not.toHaveBeenCalled()
+    } else {
+      await poll.onSnapshot(snapshot, context)
+    }
+    await runtime.selectInitialParticipants(mission.id, 'Coordinator', draft)
+    release()
+    await vi.waitFor(async () => {
+      expect((await db.listPositions(mission.id)).map((row) => row.source_position_id)).toEqual(['201'])
+      if (pathway === 'current') expect(transfer.complete).toHaveBeenCalledOnce()
+    })
+  } finally {
+    await stop()
+    useMissionStore.setState({ phase: 'idle', currentMission: null })
+  }
+})
 
 it('never resolves old ticks against reused IDs on another server [DON-412]', async () => {
   const { db, runtime, hill, draft, mission } = await prepareStart()

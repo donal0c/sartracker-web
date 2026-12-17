@@ -20,6 +20,7 @@ import type { MissionTimerState } from './mission-timers'
 import { useMissionTimer } from './use-mission-timer'
 import { useGovernanceAdminRoster, type AdminRosterStatus } from './use-governance-admin-roster'
 import { useParticipantStore } from '../participants/participant-store'
+import { StartSelectionRefused } from '../participants/start-participant-runtime'
 import { isMissionModelEnabled } from '../runtime/mission-model-flag'
 import { getAppRuntimeController } from '../runtime/app-runtime-controller'
 import type { ParticipantHistoryRetryOutcome } from '../tracking/participant-history-retry'
@@ -298,7 +299,9 @@ export function useMissionControlViewModel(): MissionControlViewModel {
           useParticipantStore.setState({
             startWarning: {
               missionId: mission.id,
-              message: `Mission started. Could not confirm enrolment${names ? ` for ${names}` : ''}. Check People and add anyone missing with history from Mission start. ${toErrorMessage(error)}`,
+              message: error instanceof StartSelectionRefused
+                ? error.message
+                : `Mission started. Could not confirm enrolment${names ? ` for ${names}` : ''}. Check People and add anyone missing with history from Mission start. ${toErrorMessage(error)}`,
             },
           })
           return
