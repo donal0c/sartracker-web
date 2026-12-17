@@ -37,6 +37,8 @@ export function What3wordsLookup() {
 
   /** Send only on the explicit online action, never on a keystroke. */
   async function lookup() {
+    // Keep focus inside the modal so Escape and Tab work during and after IPC.
+    if (request.current.pending) return
     const id = ++request.current.attempt
     request.current.pending = true
     setReply(null)
@@ -58,7 +60,7 @@ export function What3wordsLookup() {
       </label>
       <p className="sar-helper-text">Lookup sends these words and the team key to what3words. Check permission first. A valid address can still be the wrong place.</p>
       <div className="flex flex-wrap gap-3">
-        <button className="sar-action-primary px-4 py-2 text-sm" type="button" disabled={busy}
+        <button className="sar-action-primary px-4 py-2 text-sm aria-disabled:opacity-50" type="button" aria-disabled={busy}
           data-testid="what3words-lookup" onClick={() => void lookup()}>Look up online</button>
         <button className="sar-button px-4 py-2 text-sm" type="button" onClick={() => edit('')}>Reset</button>
       </div>

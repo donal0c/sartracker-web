@@ -62,7 +62,10 @@ test.describe('M18 coordinate converter', () => {
       Object.defineProperty(window, 'sartrackerElectron', { value: {
         async what3words({ words }: { words?: string }) {
           if (words === 'old.test.words') await new Promise(resolve => setTimeout(resolve, 300))
-          if (words === 'bad.test.words') return { code: 'address' }
+          if (words === 'bad.test.words') {
+            await new Promise(resolve => setTimeout(resolve, 30))
+            return { code: 'address' }
+          }
           return { code: 'found', latitude: 52.179337, longitude: -9.464944 }
         },
       } })
@@ -77,6 +80,10 @@ test.describe('M18 coordinate converter', () => {
     await expect(t('what3words-status')).toContainText('Check the three words')
     await page.waitForTimeout(400)
     await expect(t('what3words-preview')).toHaveCount(0)
+    await page.keyboard.press('Escape')
+    await expect(t('coordinate-converter-dialog')).toBeHidden({ timeout: 1000 })
+    await t('open-coordinate-converter').click()
+    await t('coordinate-mode-w3w').click()
     await t('coordinate-input-w3w').fill('new.test.words')
     await t('what3words-lookup').click()
     await expect(t('what3words-preview')).toBeVisible()
