@@ -2,6 +2,7 @@ const { randomUUID } = require('node:crypto')
 const { normalizeLegacyRosterAttestation, readLegacyRosterAttestation } = require('../shared/legacy-roster-attestation.mjs')
 const {
   evaluateParticipantBackfill,
+  indexSelectionMembership,
   parseStartingMemberDeviceIds,
   resolveParticipantBackfillScope,
 } = require('../shared/participant-backfill-completeness.mjs')
@@ -112,6 +113,7 @@ function createParticipantStore(options) {
         let teamId = null
         let deviceId = null
         let requiredMemberDeviceIds = []
+        let membershipEventIds = []
         if (kind === 'group') {
           teamId = createOrGetTeam(db, mission.id, input?.ref, addedAt).id
           if (!Array.isArray(input?.ref?.member_device_ids)) {
@@ -119,7 +121,7 @@ function createParticipantStore(options) {
           }
           const memberDeviceIds = normalizeDeviceIdArray(input.ref.member_device_ids)
           requiredMemberDeviceIds = memberDeviceIds
-          synchronizeObservedGroupMembership(
+          membershipEventIds = synchronizeObservedGroupMembership(
             db,
             mission.id,
             teamId,
@@ -191,6 +193,7 @@ function createParticipantStore(options) {
           kind,
           traccar_device_id: deviceId,
           mission_team_id: teamId,
+          ...(teamId === null ? {} : { membership_event_ids: membershipEventIds }),
           effective_from: effectiveFrom,
           effective_from_defaulted: input?.effective_from === undefined,
           confirmed_by: actor,
@@ -483,30 +486,32 @@ function synchronizeObservedGroupMembership(
   }
 
   const observed = new Set(observedDeviceIds)
+  const eventIds = []
   for (const [deviceId, change] of latestByDevice) {
     if (change === 'member' && !observed.has(deviceId)) {
-      insertMembershipEvent(db, {
+      eventIds.push(insertMembershipEvent(db, {
         missionId,
         missionTeamId,
         deviceId,
         change: 'left',
         observedAt,
         recordedAt,
-      })
+      }).id)
     }
   }
   for (const deviceId of observed) {
     if (latestByDevice.get(deviceId) !== 'member') {
-      insertMembershipEvent(db, {
+      eventIds.push(insertMembershipEvent(db, {
         missionId,
         missionTeamId,
         deviceId,
         change: 'member',
         observedAt,
         recordedAt,
-      })
+      }).id)
     }
   }
+  return eventIds
 }
 
 /** Adds only uncovered adjacent fixed windows for an authorized history interval. */
@@ -633,7 +638,12 @@ function assertMissionParticipantBackfillComplete(db, missionId) {
 /** Reads all participant backfill inputs once so projection and Finish share one evaluator. */
 function readParticipantBackfillEvaluations(db, missionId, participants) {
   const evidence = readParticipantBackfillEvidence(db, missionId)
-  const attestations = db.prepare("SELECT id, mission_id, event_type, timestamp, details_json FROM mission_events WHERE mission_id = ? AND event_type = 'participant_roster_attested'").all(missionId)
+  const audits = db.prepare(`SELECT id, mission_id, event_type, timestamp, details_json
+    FROM mission_events WHERE mission_id = ? AND event_type IN (
+      'participant_roster_attested', 'participants_selected', 'participant_added', 'group_membership_changed'
+    ) ORDER BY rowid`).all(missionId)
+  const attestations = audits.filter((event) => event.event_type === 'participant_roster_attested')
+  const membershipAtSelection = indexSelectionMembership(missionId, audits, participants, evidence.membershipEvents)
   return new Map(participants.map((participant) => [
     participant.id,
     evaluateParticipantBackfill({
@@ -647,7 +657,8 @@ function readParticipantBackfillEvaluations(db, missionId, participants) {
         startingMemberDeviceIdsJson: participant.starting_member_device_ids_json,
         ...readLegacyRosterAttestation(attestations, missionId, participant.id),
       },
-      ...evidence,
+      checkpoints: evidence.checkpoints,
+      membershipEvents: membershipAtSelection(participant),
     }),
   ]))
 }
@@ -665,10 +676,11 @@ function readParticipantBackfillEvidence(db, missionId) {
     reconciledUntil: checkpoint.reconciled_until,
     completed: checkpoint.completed,
   }))
-  const membershipEvents = db.prepare(`SELECT mission_id, mission_team_id,
+  const membershipEvents = db.prepare(`SELECT id, mission_id, mission_team_id,
       traccar_device_id, change, observed_at, COALESCE(sequence, rowid) AS sequence
     FROM mission_group_membership_events
     WHERE mission_id = ?`).all(missionId).map((event) => ({
+    id: event.id,
     missionId: event.mission_id,
     teamId: event.mission_team_id,
     deviceId: event.traccar_device_id,

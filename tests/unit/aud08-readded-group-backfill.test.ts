@@ -71,6 +71,79 @@ afterEach(async () => {
 })
 
 describe('AUD-08 re-added group backfill completeness [DON-271]', () => {
+  it.each(['participants_selected', 'group_membership_changed'])(
+    'keeps an ambiguous join required without its %s audit and allows explicit recovery [DON-418]',
+    async (missing) => {
+      vi.useFakeTimers()
+      const boundary = '2026-08-20T09:00:00.000Z'
+      setClock(boundary)
+      const store = await createStore()
+      const mission = await store.createMission({ name: 'Unlinked observations', start_time: missionStart })
+      const ref = { traccar_group_id: '101', name: 'Hill', member_device_ids: [] }
+      const [group] = await store.selectMissionParticipants({
+        mission_id: mission.id, selected_by: 'Coordinator', devices: [], groups: [ref],
+      })
+      await store.recordGroupMembershipEvents({ mission_id: mission.id, events: [{
+        mission_team_id: group!.mission_team_id, traccar_device_id: 'live', change: 'member', observed_at: boundary,
+      }] })
+      const raw = new Database((await store.info()).database_path)
+      try {
+        expect(raw.prepare('DELETE FROM mission_events WHERE mission_id = ? AND event_type = ?')
+          .run(mission.id, missing).changes).toBe(1)
+      } finally { raw.close() }
+      await expect(store.finishMission(mission.id)).rejects.toThrow(/no download is scheduled/i)
+      setClock('2026-08-20T10:00:00.000Z')
+      await store.removeMissionParticipant({ mission_id: mission.id, participant_id: group!.id, removed_by: 'Coordinator' })
+      await store.addMissionParticipant({
+        mission_id: mission.id, kind: 'group', ref: { ...ref, member_device_ids: ['live'] },
+        effective_from: missionStart, confirmed_by: 'Coordinator',
+      })
+      await expect(store.finishMission(mission.id)).rejects.toThrow(/incomplete/i)
+      await completeLatestPendingCheckpoint(store, mission.id, 'live')
+      await expect(store.finishMission(mission.id)).resolves.toMatchObject({ status: 'finished' })
+    },
+  )
+
+  it('recovers a live join on restart and requires its real history on an explicit backdated re-add [DON-418]', async () => {
+    vi.useFakeTimers()
+    const boundary = '2026-08-20T09:00:00.000Z'
+    setClock(boundary)
+    const store = await createStore()
+    const mission = await store.createMission({ name: 'Group recovery', start_time: missionStart })
+    const ref = { traccar_group_id: '101', name: 'Hill', member_device_ids: ['first'] }
+    const [initial] = await store.selectMissionParticipants({
+      mission_id: mission.id, selected_by: 'Coordinator', devices: [], groups: [ref],
+    })
+    await store.recordGroupMembershipEvents({ mission_id: mission.id, events: [{
+      mission_team_id: initial!.mission_team_id, traccar_device_id: 'live', change: 'member', observed_at: boundary,
+    }] })
+    await completeLatestPendingCheckpoint(store, mission.id, 'first')
+    await store.removeMissionParticipant({ mission_id: mission.id, participant_id: initial!.id, removed_by: 'Coordinator' })
+    await store.prepareClose()
+    store.close()
+    stores = stores.filter((candidate) => candidate !== store)
+    const reopened = await reopenStore(directories.at(-1)!)
+    expect(await reopened.listMissionParticipants(mission.id)).toMatchObject([{
+      backfill_member_count: 1, backfill_completed_count: 1,
+    }])
+
+    // Both the join and the subsequent departure are retained history for the
+    // re-add, even when the clock did not advance between transactions.
+    await reopened.addMissionParticipant({
+      mission_id: mission.id, kind: 'group', ref, effective_from: missionStart, confirmed_by: 'Coordinator',
+    })
+    expect(await reopened.listMissionParticipants(mission.id)).toMatchObject([
+      { backfill_member_count: 1, backfill_completed_count: 1 },
+      { backfill_member_count: 2, backfill_completed_count: 1 },
+    ])
+    expect(await reopened.listParticipantBackfillCheckpoints(mission.id)).toContainEqual(expect.objectContaining({
+      traccar_device_id: 'live', window_from: missionStart, window_to: boundary, completed: 0,
+    }))
+    await expect(reopened.finishMission(mission.id)).rejects.toThrow(/incomplete/i)
+    await completeLatestPendingCheckpoint(reopened, mission.id, 'live')
+    await expect(reopened.finishMission(mission.id)).resolves.toMatchObject({ status: 'finished' })
+  })
+
   it('isolates a corrupt starting roster without hiding healthy participants', async () => {
     vi.useFakeTimers()
     setClock('2026-08-20T09:00:00.000Z')
