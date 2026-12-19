@@ -14,7 +14,7 @@ export function useParticipantSectionSummary(): MissionSectionSummary {
   const membershipNotices = useParticipantStore((state) => state.membershipNotices)
   const envelopeWarning = useParticipantStore((state) => state.envelope.warning)
   const rosterError = useParticipantStore((state) => state.rosterError)
-  const error = useParticipantStore((state) => state.error)
+  const error = useParticipantStore((state) => state.error ?? state.changeNotices[0] ?? null)
   return useMemo(() => describeParticipantSection({
     participants, membershipNotices, envelopeWarning, rosterError, error,
   }), [participants, membershipNotices, envelopeWarning, rosterError, error])

@@ -284,6 +284,25 @@ test.describe('mission participants [DON-271]', () => {
     expect(retainedEvidenceDeviceIds).toContain('2')
   })
 
+  test('keeps a rejected change visible until checked by the coordinator [DON-420]', async ({ page }) => {
+    await openParticipantPickers(page)
+    await page.getByTestId('participant-device-picker').getByText('Alpha Team', { exact: true }).click()
+    await page.getByTestId('mission-name-input').fill('Roster check')
+    await page.getByTestId('mission-start-btn').click()
+    await openMissionSections(page, ['participants'])
+    await page.getByTestId('participant-add-ref').selectOption('1')
+    await page.getByTestId('participant-history-start-now').check()
+    await page.getByTestId('participant-add-btn').click()
+    const warning = page.getByTestId('participant-change-notice')
+    await expect(warning).toContainText(/add.*Alpha Team.*already active/i)
+    await injectTwoDeviceSnapshot(page)
+    await expect(warning).toBeVisible()
+    await warning.screenshot({ path: 'test-results/don-420-change.png' })
+    await page.getByTestId('participant-change-ack').click()
+    await expect(warning).toHaveCount(0)
+    await expectShown(page.getByTestId('participant-active-list'), 'Alpha Team')
+  })
+
   test('requires an explicit history start for a late add and backfills the lookback From mission start [DON-291]', async ({ page }) => {
     await openMissionPanel(page)
     await page.getByTestId('mission-name-input').fill('Lookback Late Add')

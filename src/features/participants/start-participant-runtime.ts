@@ -207,6 +207,8 @@ export type ParticipantRuntimeController = {
     finish: () => Promise<Result>,
   ) => Promise<Result>
   readonly clearMembershipNotices: () => void
+  readonly acknowledgeChangeNotices: () => void
+  readonly retryParticipantRead: () => Promise<void>
   /**
    * What removing this participant would do now: how many people stop being
    * recorded, and whether the roster behind that count was read completely.
@@ -301,6 +303,7 @@ export async function startParticipantRuntime(
   let rosterReadError: string | null = null
   let membershipWriteError: string | null = null
   let error: string | null = null
+  let changeNotices: readonly string[] = []
   let catalogueRefreshing = false
   let catalogueError: string | null = null
   // A poll can restore devices without confirming the groups on this login.
@@ -354,6 +357,8 @@ export async function startParticipantRuntime(
     membershipEvents = []
     backfillCheckpoints = []
     membershipNotices = []
+    changeNotices = []
+    error = null
   }
 
   /** Read the participant boundaries together, accepting only the latest mission read. */
@@ -371,8 +376,8 @@ export async function startParticipantRuntime(
     const token = ++refreshToken
     membershipLoaded = false
     checkpointsLoaded = false
-    error = null
     if (missionId === null) {
+      error = null
       participants = []
       membershipEvents = []
       backfillCheckpoints = []
@@ -394,6 +399,7 @@ export async function startParticipantRuntime(
       backfillCheckpoints = nextCheckpoints
       membershipLoaded = true
       checkpointsLoaded = true
+      error = null
     } catch (runtimeError) {
       if (token === refreshToken && activeMissionId === missionId) {
         participants = []
@@ -735,7 +741,9 @@ export async function startParticipantRuntime(
         }
       }
     },
-    addParticipant: async (input) => mutate(async (missionId) => {
+    addParticipant: async (input) => mutate(input.kind === 'device'
+      ? `add ${deviceLabel(input.ref)}`
+      : `add group ${input.ref.name} (${input.ref.traccar_group_id})`, async (missionId) => {
       const participantRef = input.ref
       if (input.kind === 'group' && groupsNeedRefresh) {
         throw new Error('Refresh the groups before adding a group, or add individual devices.')
@@ -759,13 +767,13 @@ export async function startParticipantRuntime(
         ...observedInput,
       })
     }),
-    resolveLegacyRoster: async (input) => mutate(async (missionId) => {
+    resolveLegacyRoster: async (input) => mutate(`confirm the earlier roster for ${participantLabel(input.participant_id)}`, async (missionId) => {
       if (!dependencies.participantStore.resolveLegacyParticipantRoster) {
         throw new Error('Legacy roster recovery is unavailable in this runtime.')
       }
       return dependencies.participantStore.resolveLegacyParticipantRoster({ ...input, mission_id: missionId })
     }),
-    removeParticipant: async (participantId, removedBy, reason) => mutate(async (missionId) =>
+    removeParticipant: async (participantId, removedBy, reason) => mutate(`remove ${participantLabel(participantId)}`, async (missionId) =>
       dependencies.participantStore.removeMissionParticipant({
         mission_id: missionId,
         participant_id: participantId,
@@ -856,19 +864,43 @@ export async function startParticipantRuntime(
       membershipNotices = []
       publishRuntime()
     },
+    acknowledgeChangeNotices: () => {
+      changeNotices = []
+      publishRuntime()
+    },
+    retryParticipantRead: async () => {
+      if (activeMissionId !== null && error !== null && !saving && !loading) {
+        await retryHydration(activeMissionId)
+      }
+    },
   }
 
   publishRuntime()
   return controller
 
+  /** Keep the name and ID that the coordinator acted on, even if discovery changes. */
+  function deviceLabel(id: string): string {
+    const name = knownDeviceNames.get(id)
+    return name ? `${name} (device ${id})` : `device ${id}`
+  }
+
+  /** Identify a removal even after the saved list has changed. */
+  function participantLabel(id: string): string {
+    const row = participants.find(participant => participant.id === id)
+    if (!row) return `participant ${id}`
+    return row.traccar_device_id !== null ? deviceLabel(row.traccar_device_id)
+      : `group ${row.team_name ?? ''} (${row.traccar_group_id ?? id})`
+  }
+
+  /** A rejected reply cannot prove whether the store committed. Always re-read before recording. */
   async function mutate(
+    action: string,
     operation: (missionId: string) => Promise<MissionParticipant>,
   ): Promise<MissionParticipant | null> {
     const missionId = activeMissionId
-    if (missionId === null || saving) return null
+    if (missionId === null || saving || starting || loading || error !== null || !membershipLoaded || !checkpointsLoaded) return null
     const operationMissionGeneration = missionGeneration
     saving = true
-    error = null
     publishRuntime()
     try {
       const result = await operation(missionId)
@@ -876,13 +908,17 @@ export async function startParticipantRuntime(
         activeMissionId !== missionId ||
         missionGeneration !== operationMissionGeneration
       ) return result
-      await controller.refreshMission(missionId)
+      await retryHydration(missionId, 'after-change')
       return result
     } catch (runtimeError) {
       if (
         activeMissionId === missionId &&
         missionGeneration === operationMissionGeneration
-      ) error = toErrorMessage(runtimeError)
+      ) {
+        const notice = `Could not confirm the request to ${action}. ${toErrorMessage(runtimeError)}`
+        if (!changeNotices.includes(notice)) changeNotices = [...changeNotices, notice]
+        await retryHydration(missionId, 'after-change')
+      }
       return null
     } finally {
       if (
@@ -936,9 +972,10 @@ export async function startParticipantRuntime(
       // The bridge may have read an empty mission before enrolment. Keep
       // tracking's deferred evidence queue closed to flushes until the
       // selected participants and all intervening membership events are ready.
-      loading: loading || starting,
+      loading: loading || starting || saving,
       boundariesLoaded: membershipLoaded && checkpointsLoaded,
       saving,
+      changeNotices,
       rosterError: currentRosterError(),
       catalogueRefreshing,
       catalogueError: catalogueError ?? (reconnectError !== null && isStartStep() && !catalogueRefreshing
@@ -963,6 +1000,18 @@ export async function startParticipantRuntime(
     catalogueRefreshing = false
   }
 
+  /** Polls share a retry. A write must supersede any read started before its reply. */
+  async function retryHydration(missionId: string, reason: 'retry' | 'after-change' = 'retry'): Promise<void> {
+    if (reason === 'after-change') hydrationRetry = null
+    const retry = hydrationRetry ??= controller.refreshMission(missionId)
+    try {
+      await retry
+      if (hydrationRetry !== retry && activeMissionId === missionId) await hydrationRetry
+    } finally {
+      if (hydrationRetry === retry) hydrationRetry = null
+    }
+  }
+
   /** Applies one accepted roster observation without crossing the finish cutoff again. */
   async function applyRosterObservation(
     roster: RosterValue,
@@ -974,11 +1023,8 @@ export async function startParticipantRuntime(
     const observedConnection = connection
     const generation = missionGeneration
     if ((error !== null || hydrationRetry !== null) && missionIdBeforeRefresh !== null) {
-      // refreshMission clears the error while reading. Every following roster
-      // must wait for that same answer instead of bypassing a pending retry.
-      const retry = hydrationRetry ??= controller.refreshMission(missionIdBeforeRefresh)
-      await retry
-      if (hydrationRetry === retry) hydrationRetry = null
+      // Every following roster must wait for the same saved list.
+      await retryHydration(missionIdBeforeRefresh)
       if (activeMissionId !== missionIdBeforeRefresh || generation !== missionGeneration || observedConnection !== connection) return
       if (error !== null) {
         // Held, not accepted: the accepted roster is untouched until it is [DON-402].

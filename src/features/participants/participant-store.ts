@@ -48,6 +48,7 @@ export type ParticipantRuntimeState = {
   /** Ticked radios the latest (incomplete) roster does not list, shown so they can be unticked [DON-402]. */
   readonly unlistedDraftDevices: readonly { readonly deviceId: string, readonly name: string }[]
   readonly membershipNotices: readonly string[]
+  readonly changeNotices: readonly string[]
   readonly scope: ParticipationScope
   readonly envelope: ParticipantEnvelopeAssessment
   readonly loading: boolean
@@ -91,6 +92,7 @@ const EMPTY_PARTICIPANT_RUNTIME: ParticipantRuntimeState = {
   rosterLastKnown: false,
   unlistedDraftDevices: [],
   membershipNotices: [],
+  changeNotices: [],
   scope: EMPTY_PARTICIPATION_SCOPE,
   envelope: assessParticipantEnvelope([]),
   loading: false,

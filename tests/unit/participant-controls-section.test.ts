@@ -141,6 +141,7 @@ describe('ParticipantControlsSection [DON-271]', () => {
       })
       useParticipantStore.setState({
         controller: { addParticipant } as unknown as ParticipantRuntimeController,
+        boundariesLoaded: true,
         availableDevices: [{
           device_id: '11', name: 'History Hotel', status: 'offline', last_seen: null,
           unique_id: 'hist-11', category: null, group_id: null,
@@ -324,6 +325,7 @@ describe('ParticipantControlsSection [DON-271]', () => {
       useParticipantStore.setState({
         controller: controller as ParticipantRuntimeController,
         participants: [groupRow, deviceRow],
+        boundariesLoaded: true,
         availableDevices: [alice],
       })
       useTrackingStore.setState({ status: { ...useTrackingStore.getInitialState().status, mode: 'online' } })
@@ -338,6 +340,13 @@ describe('ParticipantControlsSection [DON-271]', () => {
       }
       return { calls, fn }
     }
+
+    it('disables removal until the saved list can be checked [DON-420]', () => {
+      renderRunning(removeCalls().fn)
+      act(() => { useParticipantStore.setState({ boundariesLoaded: false, error: 'Read failed' }) })
+      expect(document.querySelector<HTMLButtonElement>('[data-testid="participant-remove-part-kmrt"]')?.disabled).toBe(true)
+      expect(document.querySelector('[data-testid="participant-error"]')?.textContent).toContain('Reload saved list')
+    })
 
     it('one click on Remove does not remove; it asks, naming the group and how many people', () => {
       const remove = removeCalls()

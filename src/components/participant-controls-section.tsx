@@ -44,12 +44,15 @@ export function ParticipantControlsSection({ phase, lookbackRequested = false, v
   const availableGroups = useParticipantStore((state) => state.availableGroups)
   const membershipNotices = useParticipantStore((state) => state.membershipNotices)
   const envelope = useParticipantStore((state) => state.envelope)
-  const saving = useParticipantStore((state) => state.saving)
+  const checking = useParticipantStore((state) => state.saving || state.loading)
+  const boundariesLoaded = useParticipantStore((state) => state.boundariesLoaded)
+  const changeNotices = useParticipantStore((state) => state.changeNotices)
   const rosterError = useParticipantStore((state) => state.rosterError)
   const defaultGroupId = useParticipantStore((state) => state.defaultGroupId)
   const defaultGroupMissingMessage = useParticipantStore((state) => state.defaultGroupMissingMessage)
   const draftNotice = useParticipantStore((state) => state.draftNotice)
   const error = useParticipantStore((state) => state.error)
+  const saving = checking || error !== null || !boundariesLoaded
   const catalogueRefreshing = useParticipantStore((state) => state.catalogueRefreshing)
   const catalogueError = useParticipantStore((state) => state.catalogueError)
   const groupListGap = useGroupListGap()
@@ -276,7 +279,25 @@ export function ParticipantControlsSection({ phase, lookbackRequested = false, v
           {simplified ? 'Got it' : 'Acknowledge membership notices'}
         </button>
       ) : null}
-      {error !== null ? <p className="text-xs text-rose-300" data-testid="participant-error" role="alert">{error}</p> : null}
+      {error !== null ? (
+        <div className="sar-inline-alert space-y-2 p-2 text-xs text-rose-200" data-testid="participant-error" role="alert">
+          <p>Cannot check who is taking part. Recording may have gaps. {error}</p>
+          <button className="sar-button px-2 py-1" data-testid="participant-read-retry" disabled={checking}
+            onClick={() => void controller?.retryParticipantRead()} type="button">
+            {checking ? 'Checking saved list…' : 'Reload saved list'}
+          </button>
+        </div>
+      ) : null}
+      {changeNotices.length > 0 ? (
+        <div className="sar-inline-alert space-y-2 p-2 text-xs text-amber-100" data-testid="participant-change-notice" role="alert">
+          {changeNotices.map(notice => <p key={notice}>{notice}</p>)}
+          <p>Check who is taking part before trying again.</p>
+          <button className="sar-button px-2 py-1" data-testid="participant-change-ack" disabled={saving}
+            onClick={() => controller?.acknowledgeChangeNotices()} type="button">
+            I’ve checked the list
+          </button>
+        </div>
+      ) : null}
       {groupHistoryProblems.map((participant) => (
         <p className="sar-inline-alert p-2 text-xs text-amber-100" data-testid="participant-history-problem" key={participant.id}>
           Earlier positions for {participant.removed_at === null ? '' : 'removed group '}{participant.team_name ?? participant.traccar_group_id ?? 'this group'} could not be loaded: {participant.backfill_scope_error}
@@ -294,7 +315,7 @@ export function ParticipantControlsSection({ phase, lookbackRequested = false, v
 
   if (part === 'warnings') {
     const anyWarning = envelope.warning !== null || rosterError !== null || membershipNotices.length > 0
-      || error !== null || groupHistoryProblems.length > 0 || legacyRosters.length > 0 || removedGroupHistory.length > 0
+      || error !== null || changeNotices.length > 0 || groupHistoryProblems.length > 0 || legacyRosters.length > 0 || removedGroupHistory.length > 0
     return anyWarning ? <div className="space-y-2" data-testid="participant-warnings">{warnings}</div> : null
   }
 

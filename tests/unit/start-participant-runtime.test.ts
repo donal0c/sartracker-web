@@ -58,7 +58,10 @@ describe('startParticipantRuntime [DON-271]', () => {
     store.addMissionParticipant.mockRejectedValueOnce(new Error('Already active'))
     await runtime.addParticipant({ kind: 'device', ref: 'device-1', confirmed_by: 'Operator',
       effective_from: GROUP_PARTICIPANT.effective_from })
-    expect(states.at(-1)).toMatchObject({ boundariesLoaded: true, error: 'Already active' })
+    expect(states.at(-1)).toMatchObject({ boundariesLoaded: true, error: null,
+      changeNotices: [expect.stringMatching(/add.*device-1.*Already active/i)] })
+    await runtime.applyRoster([])
+    expect(states.at(-1)).toMatchObject({ changeNotices: [expect.stringContaining('Already active')] })
     store.listParticipantBackfillCheckpoints.mockRejectedValueOnce(new Error('Unavailable'))
     await expect(runtime.refreshBackfillCheckpoints('mission-1')).rejects.toThrow('Unavailable')
     expect(states.at(-1)).toMatchObject({ boundariesLoaded: false })
@@ -78,6 +81,68 @@ describe('startParticipantRuntime [DON-271]', () => {
     old.resolve([])
     await stale
     expect(states.at(-1)).toMatchObject({ activeMissionId: 'mission-2', boundariesLoaded: false })
+  })
+
+  it('checks uncertain removals, keeps the notice through failed reads and polls, and blocks further edits [DON-420]', async () => {
+    const store = createStore({ participants: [GROUP_PARTICIPANT] })
+    const states: unknown[] = []
+    const runtime = await startParticipantRuntime({ participantStore: store, applyRuntime: state => states.push(state) })
+    await runtime.refreshMission('mission-1')
+    store.removeMissionParticipant.mockRejectedValueOnce(new Error('Lost reply'))
+    store.listMissionParticipants.mockRejectedValueOnce(new Error('Read failed'))
+    const pending = runtime.removeParticipant(GROUP_PARTICIPANT.id, 'Operator')
+    expect(states.at(-1)).toMatchObject({ loading: true })
+    await pending
+    const changeNotices = [expect.stringMatching(/remove.*Hill Team.*Lost reply/i)]
+    expect(states.at(-1)).toMatchObject({ changeNotices, error: 'Read failed', boundariesLoaded: false })
+    await runtime.addParticipant({ kind: 'device', ref: 'device-2', confirmed_by: 'Operator' })
+    expect(store.addMissionParticipant).not.toHaveBeenCalled()
+    store.listMissionParticipants.mockResolvedValueOnce([])
+    await runtime.applyRoster([])
+    expect(states.at(-1)).toMatchObject({ changeNotices, participants: [], error: null, boundariesLoaded: true })
+    runtime.acknowledgeChangeNotices()
+    expect(states.at(-1)).toMatchObject({ changeNotices: [] })
+  })
+
+  it('shares a manual retry with an arriving poll and leaves a new mission clear [DON-420]', async () => {
+    const store = createStore()
+    const states: unknown[] = []
+    const runtime = await startParticipantRuntime({ participantStore: store, applyRuntime: state => states.push(state) })
+    await runtime.refreshMission('mission-1')
+    store.removeMissionParticipant.mockRejectedValueOnce(new Error('Lost reply'))
+    store.listMissionParticipants.mockRejectedValueOnce(new Error('Read failed'))
+    await runtime.removeParticipant(GROUP_PARTICIPANT.id, 'Operator')
+    const read = createDeferred<readonly MissionParticipant[]>()
+    store.listMissionParticipants.mockReturnValueOnce(read.promise)
+    const retry = runtime.retryParticipantRead()
+    const poll = runtime.applyRoster([])
+    expect(store.listMissionParticipants).toHaveBeenCalledTimes(3)
+    expect(states.at(-1)).toMatchObject({ loading: true, boundariesLoaded: false, error: 'Read failed' })
+    read.resolve([GROUP_PARTICIPANT])
+    await Promise.all([retry, poll])
+    expect(states.at(-1)).toMatchObject({ error: null, boundariesLoaded: true,
+      changeNotices: [expect.stringContaining('Lost reply')] })
+    await runtime.refreshMission('mission-2')
+    expect(states.at(-1)).toMatchObject({ changeNotices: [] })
+  })
+
+  it('verifies a change with a fresh read even if a poll began recovery before the reply [DON-420]', async () => {
+    const store = createStore()
+    const states: unknown[] = []
+    const runtime = await startParticipantRuntime({ participantStore: store, applyRuntime: state => states.push(state) })
+    await runtime.refreshMission('mission-1')
+    const write = createDeferred<MissionParticipant>()
+    store.removeMissionParticipant.mockReturnValueOnce(write.promise)
+    const removal = runtime.removeParticipant(GROUP_PARTICIPANT.id, 'Operator')
+    store.listParticipantBackfillCheckpoints.mockRejectedValueOnce(new Error('Read failed'))
+    await expect(runtime.refreshBackfillCheckpoints('mission-1')).rejects.toThrow('Read failed')
+    const stale = createDeferred<readonly MissionParticipant[]>()
+    store.listMissionParticipants.mockReturnValueOnce(stale.promise).mockResolvedValueOnce([])
+    const poll = runtime.applyRoster([])
+    write.resolve({ ...GROUP_PARTICIPANT, removed_at: '2026-08-23T12:00:00.000Z' })
+    stale.resolve([GROUP_PARTICIPANT])
+    await Promise.all([removal, poll])
+    expect(states.at(-1)).toMatchObject({ error: null, boundariesLoaded: true, participants: [] })
   })
 
   it('refreshes backfill checkpoints without entering the participant loading state', async () => {

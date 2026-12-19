@@ -2261,10 +2261,10 @@ describe('startTrackingRuntime', () => {
       lastSuccessAt: null, warning: 'OFFLINE MODE — showing last known positions.',
     })
 
-    await pollerHooks?.onSnapshot(SNAPSHOT, {
+    await expect(pollerHooks?.onSnapshot(SNAPSHOT, {
       historyResetKey: 'mission-1',
       missionEvidenceId: 'mission-1',
-    })
+    })).rejects.toThrow('Evidence marker unavailable.')
 
     expect(applySnapshot).not.toHaveBeenCalled()
     expect(applyStatus).toHaveBeenLastCalledWith(expect.objectContaining({
@@ -2281,7 +2281,7 @@ describe('startTrackingRuntime', () => {
     stop()
   })
 
-  it('persists a deferred live snapshot after participant scope hydration', async () => {
+  it.each([false, true])('persists a deferred live snapshot after participant scope hydration (trusted map: %s)', async (trustedMap) => {
     useMissionStore.setState({
       phase: 'active',
       currentMission: {
@@ -2291,10 +2291,10 @@ describe('startTrackingRuntime', () => {
       },
     })
     const addPositionsBulk = vi.fn().mockResolvedValue(undefined)
-    let scopeStatus: 'loading' | 'ready' = 'loading'
+    let scopeStatus: 'loading' | 'ready' = trustedMap ? 'ready' : 'loading'
     let notifyScopeChanged = () => undefined
     let pollerHooks: {
-      readonly onSnapshot: (snapshot: TrackingSnapshot) => Promise<void>
+      readonly onSnapshot: (snapshot: TrackingSnapshot, context?: { missionEvidenceId: string }) => Promise<void>
     } | undefined
     const selectedDeviceId = SNAPSHOT.devices[0]!.device_id
     const selectedScope = createParticipationScope({
@@ -2335,6 +2335,10 @@ describe('startTrackingRuntime', () => {
       now: () => new Date('2026-04-06T10:35:00.000Z'),
     })
 
+    if (trustedMap) {
+      await pollerHooks?.onSnapshot(SNAPSHOT)
+      scopeStatus = 'loading'
+    }
     await pollerHooks?.onSnapshot(SNAPSHOT, { missionEvidenceId: 'mission-1' })
     expect(addPositionsBulk).not.toHaveBeenCalled()
 
@@ -2712,6 +2716,10 @@ describe('startTrackingRuntime', () => {
   it('does not clear a persistence failure while participant scope blocks a later write', async () => {
     setActiveMission()
     const applyStatus = vi.fn()
+    const applySnapshot = vi.fn()
+    const recordMissionEvidenceLoss = vi.fn().mockResolvedValue(undefined)
+    const recordDiagnosticEvent = vi.fn()
+    const addPositionsBulk = vi.fn().mockRejectedValueOnce(new Error('disk unavailable')).mockResolvedValue(1)
     let scopeStatus: 'ready' | 'error' = 'ready'
     let pollerHooks: {
       readonly onSnapshot: (snapshot: TrackingSnapshot, context?: {
@@ -2742,13 +2750,15 @@ describe('startTrackingRuntime', () => {
       missionStore: createMissionStoreStub({
         getActiveMission: vi.fn().mockResolvedValue({ id: 'mission-1' }),
         listPositions: vi.fn().mockResolvedValue([]),
-        addPositionsBulk: vi.fn().mockRejectedValue(new Error('disk unavailable')),
+        addPositionsBulk,
       }),
-      applySnapshot: vi.fn(),
+      applySnapshot,
       applyStatus,
-      recordMissionEvidenceLoss: vi.fn().mockResolvedValue(undefined),
+      recordMissionEvidenceLoss,
+      recordDiagnosticEvent,
       missionModelEnabled: true,
-      readParticipationScope: () => scope,
+      readParticipationScope: () => scopeStatus === 'ready' ? scope
+        : createParticipationScope({ participants: [], membershipEvents: [] }),
       readParticipationScopeStatus: () => scopeStatus,
       writeCache: false,
       now: () => new Date('2026-04-06T10:35:00.000Z'),
@@ -2767,10 +2777,17 @@ describe('startTrackingRuntime', () => {
     }))
 
     scopeStatus = 'error'
+    applySnapshot.mockClear()
     await pollerHooks?.onSnapshot(SNAPSHOT, {
       historyResetKey: 'mission-1',
       missionEvidenceId: 'mission-1',
     })
+    expect(applySnapshot).toHaveBeenCalledWith(expect.objectContaining({ devices: [SNAPSHOT.devices[0]] }))
+    expect(addPositionsBulk).toHaveBeenCalledTimes(1)
+    expect(recordMissionEvidenceLoss).toHaveBeenCalledTimes(2)
+    expect(recordDiagnosticEvent).not.toHaveBeenCalledWith(expect.objectContaining({
+      event: 'tracking_mission_persistence_recovered',
+    }))
     expect(applyStatus).toHaveBeenLastCalledWith(expect.objectContaining({
       warning: expect.stringMatching(/mission breadcrumb storage failed.*participant selection unavailable/i),
     }))
