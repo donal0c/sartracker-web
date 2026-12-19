@@ -88,12 +88,12 @@ describe('startParticipantRuntime [DON-271]', () => {
     const states: unknown[] = []
     const runtime = await startParticipantRuntime({ participantStore: store, applyRuntime: state => states.push(state) })
     await runtime.refreshMission('mission-1')
-    store.removeMissionParticipant.mockRejectedValueOnce(new Error('Lost reply'))
-    store.listMissionParticipants.mockRejectedValueOnce(new Error('Read failed'))
+    store.removeMissionParticipant.mockRejectedValueOnce(new Error("Error invoking remote method 'sartracker:mission-store:remove-mission-participant': Error: Lost reply"))
+    store.listMissionParticipants.mockRejectedValueOnce(new Error("Error invoking remote method 'sartracker:mission-store:list-mission-participants': Error: Read failed"))
     const pending = runtime.removeParticipant(GROUP_PARTICIPANT.id, 'Operator')
     expect(states.at(-1)).toMatchObject({ loading: true })
     await pending
-    const changeNotices = [expect.stringMatching(/remove.*Hill Team.*Lost reply/i)]
+    const changeNotices = ['Could not confirm the request to remove group Hill Team (group-1). Lost reply']
     expect(states.at(-1)).toMatchObject({ changeNotices, error: 'Read failed', boundariesLoaded: false })
     await runtime.addParticipant({ kind: 'device', ref: 'device-2', confirmed_by: 'Operator' })
     expect(store.addMissionParticipant).not.toHaveBeenCalled()

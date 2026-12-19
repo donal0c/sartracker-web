@@ -134,7 +134,7 @@ describe('ParticipantControlsSection [DON-271]', () => {
   describe('history start for participants added after Start [DON-291]', () => {
     const missionStart = '2026-09-27T06:10:39.479Z'
 
-    function renderActiveMission(addParticipant: ParticipantRuntimeController['addParticipant']): void {
+    async function renderActiveMission(addParticipant: ParticipantRuntimeController['addParticipant']): Promise<void> {
       useMissionStore.setState({
         phase: 'active',
         currentMission: { id: 'mission-1', name: 'Lookback', start_time: missionStart } as never,
@@ -148,11 +148,12 @@ describe('ParticipantControlsSection [DON-271]', () => {
         } as never],
       })
       render(React.createElement(ParticipantControlsSection, { phase: 'active' }))
+      await act(async () => { await import('../../src/components/participant-add-form') })
       changeSelect('[data-testid="participant-add-ref"]', '11')
     }
 
-    it('keeps Add disabled until the coordinator chooses where history starts', () => {
-      renderActiveMission(async () => null)
+    it('keeps Add disabled until the coordinator chooses where history starts', async () => {
+      await renderActiveMission(async () => null)
       expect(addButton().disabled).toBe(true)
       expect(document.querySelector('[data-testid="participant-history-start-mission"]')?.closest('label')?.textContent)
         .toContain(new Date(missionStart).toLocaleString())
@@ -162,7 +163,7 @@ describe('ParticipantControlsSection [DON-271]', () => {
 
     it('adds a late participant from the exact mission start when chosen', async () => {
       const calls: unknown[] = []
-      renderActiveMission(async (input) => {
+      await renderActiveMission(async (input) => {
         calls.push(input)
         return null
       })
@@ -173,7 +174,7 @@ describe('ParticipantControlsSection [DON-271]', () => {
 
     it('adds From now without an effective time so the store stamps the add time', async () => {
       const calls: Array<Record<string, unknown>> = []
-      renderActiveMission(async (input) => {
+      await renderActiveMission(async (input) => {
         calls.push(input as Record<string, unknown>)
         return null
       })
@@ -239,12 +240,13 @@ describe('ParticipantControlsSection [DON-271]', () => {
       expect(host?.textContent).toBe('')
     })
 
-    it('lists people with Remove and the add form in plain words, without repeating the warnings', () => {
+    it('lists people with Remove and the add form in plain words, without repeating the warnings', async () => {
       useParticipantStore.setState({
         participants: [group],
         envelope: { activeDeviceCount: 6, warning: 'Tracking scope is wider than this mission.' } as never,
       })
       render(React.createElement(ParticipantControlsSection, { phase: 'active', variant: 'simplified', part: 'admin' }))
+      await act(async () => { await import('../../src/components/participant-add-form') })
       const management = document.querySelector('[data-testid="participant-management"]')?.textContent ?? ''
       expect(management).toContain('Hill Team')
       expect(management).toContain('Remove')
