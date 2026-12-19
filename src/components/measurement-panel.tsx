@@ -90,7 +90,7 @@ export function MeasurementPanel({
       ? draftStart === null
         ? 'Click the first point on the map.'
         : 'Click the second point to complete the measurement.'
-      : 'Ready to measure distance and bearing.'
+      : 'Ready to measure distance and true bearing.'
 
   return (
     <section
@@ -125,7 +125,7 @@ export function MeasurementPanel({
           data-testid="measurement-hidden-hint"
           role="status"
         >
-          Measurements are switched off in Layers. The line shows while you measure, then leaves the map; its distance and bearing stay here. Tick Measurements in Layers to keep the lines on the map.
+          Measurements are switched off in Layers. The line shows while you measure, then leaves the map; its distance and true bearing stay here. Tick Measurements in Layers to keep the lines on the map.
         </p>
       )}
 

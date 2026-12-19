@@ -257,7 +257,7 @@ export function formatMeasurementLabel(
   trueBearing: number,
 ): string {
   assertValidBearing(trueBearing, 'measure')
-  return `${formatDistance(distanceM)} ${formatBearingDegrees(trueBearing, 0)}°`
+  return `${formatDistance(distanceM)} True ${formatBearingDegrees(trueBearing, 0)}°`
 }
 
 /**

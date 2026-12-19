@@ -166,7 +166,7 @@ async function uncoveredMapPoints(canvas) {
 
 /**
  * The distance and bearing of the one measurement this probe makes. Measure
- * numbers its rows ("#1 1.79 km 113°", DON-407); only exactly one row numbered
+ * numbers its rows ("#1 1.79 km True 113°", DON-407); only exactly one row numbered
  * #1 has that prefix removed. Anything else is passed through unchanged so the
  * oracle rejects it rather than the collector hiding it.
  * @param {readonly string[]} rows

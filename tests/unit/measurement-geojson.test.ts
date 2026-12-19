@@ -29,8 +29,9 @@ describe('measurement geojson', () => {
     expect(collection.features[1]?.properties?.featureKind).toBe('preview')
   })
 
-  it('formats the permanent measurement label with distance and map bearing only', () => {
-    expect(formatMeasurementLabel(1532, 94.5)).toBe('1.53 km 95°')
+  it('formats the permanent measurement label with distance and explicit true bearing [DON-424]', () => {
+    expect(formatMeasurementLabel(1532, 94.5)).toBe('1.53 km True 95°')
+    expect(formatMeasurementLabel(100, 359.9)).toBe('100 m True 0°')
   })
 
   it.each([Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -0.001, 360.001])(
