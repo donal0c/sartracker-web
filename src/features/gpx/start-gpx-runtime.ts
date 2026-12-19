@@ -6,7 +6,6 @@ import type {
   UpsertGpxTrackImportInput,
 } from '../../infrastructure/mission-store/tauri-mission-store'
 import { writeGpxImportColorMetadata } from './gpx-style'
-import { digestGpxSource, parseGpxFile } from './gpx-parser'
 import {
   describeGpxMapCoverage,
   describeGpxMapRefreshFailure,
@@ -755,6 +754,11 @@ export async function startGpxRuntime(
           importing: false,
         }
         publishRuntime()
+        return operationResult('stale')
+      }
+      // Only a renderer file import needs the XML parser. Keep it off the startup path.
+      const { digestGpxSource, parseGpxFile } = await import('./gpx-parser')
+      if (missionToken !== missionGeneration || state.activeMissionId !== missionId) {
         return operationResult('stale')
       }
       const existingByPath = new Map(state.imports.map((entry) => [entry.source_path, entry]))
