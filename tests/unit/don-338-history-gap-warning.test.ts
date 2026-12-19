@@ -115,6 +115,14 @@ describe('[DON-338] history gap wording', () => {
     )
   })
 
+  it('[DON-422] distinguishes missing history from an uncertain save in a mixed warning', () => {
+    const missing = gap('1', 'Alpha', '2026-11-21T09:00:00.000Z', '2026-11-21T09:30:00.000Z')
+    const uncertain = gap('2', 'Bravo', '2026-11-21T10:00:00.000Z', '2026-11-21T11:00:00.000Z')
+    const warning = describeHistoryGapsForOperator([missing, { ...uncertain, reason: 'unconfirmed' }], NOW_MS, ZONE)
+    expect(warning).toContain('Alpha: 09:00–09:30 (missing)')
+    expect(warning).toContain('Bravo: 10:00–11:00 (unconfirmed)')
+  })
+
   it('bounds a long device list with a count', () => {
     expect(listNamesBounded(['A', 'B'])).toBe('A, B')
     expect(listNamesBounded(['A', 'B', 'C', 'D', 'E', 'F', 'G'])).toBe('A, B, C, D, E and 2 more')

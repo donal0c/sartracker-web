@@ -92,6 +92,7 @@ async function createRealStoreHarness(options: {
   readonly intervalMs: number
   readonly rule: RequestRule
   readonly rejectWrite?: (chunk: BreadcrumbHistoryChunk) => boolean
+  readonly beforeWrite?: (chunk: BreadcrumbHistoryChunk) => Promise<void> | undefined
   readonly missionStartMs?: number
   readonly reconcilerOptions?: Partial<BreadcrumbHistoryReconcilerOptions>
 }) {
@@ -160,6 +161,7 @@ async function createRealStoreHarness(options: {
       }))
   }
   const persist = async (chunk: BreadcrumbHistoryChunk): Promise<void> => {
+    if (options.beforeWrite) await options.beforeWrite(chunk)
     if (options.rejectWrite?.(chunk)) throw new Error('SQLITE_BUSY')
     await realStore.persistTrackingPositionsBulk({
       mission_id: mission.id,
@@ -271,6 +273,30 @@ describe('history catch-up against the real mission store [DON-338 review]', () 
     expect(harness.reconciler.getProgress().historyGaps).toEqual([])
     expect(await harness.storedCount('1')).toBe(harness.serverFixCount('1'))
     expect(Date.parse((await harness.checkpointOf('1'))!.reconciled_until)).toBeGreaterThanOrEqual(NOW_MS)
+  })
+
+  it('[DON-422] rejoins SQLite when a gap heals while the earlier prefix is waiting to commit', async () => {
+    const original = MISSION_START_MS + 2 * HOUR_MS
+    let broken = true
+    let release!: () => void
+    const prefix = new Promise<void>((resolve) => { release = resolve })
+    const harness = await createRealStoreHarness({
+      deviceCount: 1, intervalMs: MINUTE_MS,
+      rule: ({ fromMs }) => ({ error: broken && fromMs === original ? new Error('HTTP 503') : null }),
+      beforeWrite: (chunk) => +chunk.from === MISSION_START_MS ? prefix : undefined,
+      reconcilerOptions: { antiEntropyRecentWindowMs: HOUR_MS, antiEntropyOlderChunksPerTick: 1 },
+    })
+    harness.reconciler.reconcile({ devices: [createDevice(1)], from: new Date(original), until: new Date(NOW_MS) })
+    for (let second = 0; second < 60; second++) await vi.advanceTimersByTimeAsync(SECOND_MS)
+    expect(harness.reconciler.getProgress().historyGaps).toHaveLength(1)
+    broken = false
+    for (let second = 0; second < 300; second++) await harness.runFor(SECOND_MS)
+    expect(harness.reconciler.getProgress().historyGaps).toEqual([])
+    release()
+    for (let second = 0; second < 300; second++) await harness.runFor(SECOND_MS)
+    const checkpoint = await harness.checkpointOf('1')
+    expect(checkpoint?.history_from).toBe(new Date(MISSION_START_MS).toISOString())
+    expect(Date.parse(checkpoint!.reconciled_until)).toBeGreaterThanOrEqual(NOW_MS)
   })
 
   it('never reports catch-up complete while a history gap is unfilled (finding 1)', async () => {

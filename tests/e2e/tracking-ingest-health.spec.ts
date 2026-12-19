@@ -14,28 +14,35 @@ test.describe('BCP-01 current-position ingest health', () => {
     await expect(page.getByTestId('mission-control')).toHaveAttribute('data-mission-phase', 'active')
   })
 
-  test('names an unconfirmed history range without blaming the server [DON-422]', async ({ page }, testInfo) => {
-    await page.evaluate(async () => {
-      const { describeHistoryGapsForOperator } = await import('/src/features/tracking/history-gap-warning.ts')
-      const { applyTrackingStatus } = await import('/src/features/tracking/tracking-store.ts')
-      const to = '2026-11-21T10:00:00.000Z'
-      applyTrackingStatus({
-        mode: 'online', consecutiveFailures: 0, recovered: false, lastSuccessAt: to,
-        warningCodes: ['history_incomplete'],
-        warning: describeHistoryGapsForOperator([{
-          deviceId: '1', deviceName: 'Alpha', from: '2026-11-21T08:00:00.000Z', to,
-          phase: 'initial', reason: 'unconfirmed', attempts: 3, lastError: 'SQLITE_BUSY',
-        }], Date.parse(to)),
-      })
+  for (const mixed of [false, true]) {
+    test(`names an unconfirmed history range without blaming the server (mixed ${mixed}) [DON-422]`, async ({ page }, testInfo) => {
+      await page.evaluate(async (includeMissing) => {
+        const { describeHistoryGapsForOperator } = await import('/src/features/tracking/history-gap-warning.ts')
+        const { applyTrackingStatus } = await import('/src/features/tracking/tracking-store.ts')
+        const to = '2026-11-21T10:00:00.000Z'
+        applyTrackingStatus({
+          mode: 'online', consecutiveFailures: 0, recovered: false, lastSuccessAt: to,
+          warningCodes: ['history_incomplete'],
+          warning: describeHistoryGapsForOperator([{
+            deviceId: '1', deviceName: 'Alpha', from: '2026-11-21T08:00:00.000Z', to,
+            phase: 'initial', reason: 'unconfirmed', attempts: 3, lastError: 'SQLITE_BUSY',
+          }, ...(includeMissing ? [{
+            deviceId: '2', deviceName: 'Bravo', from: to, to: '2026-11-21T10:05:00.000Z',
+            phase: 'initial' as const, reason: 'slow' as const, attempts: 3, lastError: 'timeout',
+          }] : [])], Date.parse(to)),
+        })
+      }, mixed)
+      await openWorkspacePanel(page, 'tracking')
+      const warning = page.getByTestId('ws-tracking-happened')
+      await expect(warning).toBeVisible()
+      await expect(warning).toContainText(mixed
+        ? 'Alpha: 08:00–10:00 (unconfirmed); Bravo: 10:00–10:05 (missing)'
+        : 'Alpha: 08:00–10:00. Trail may be missing fixes')
+      await expect(warning).toContainText('rechecking automatically')
+      await expect(warning).not.toContainText('SQLITE_BUSY')
+      await page.getByTestId('ws-tracking-panel').screenshot({ path: testInfo.outputPath('history-gap.png') })
     })
-    await openWorkspacePanel(page, 'tracking')
-    const warning = page.getByTestId('ws-tracking-happened')
-    await expect(warning).toBeVisible()
-    await expect(warning).toContainText('Alpha: 08:00–10:00. Trail may be missing fixes')
-    await expect(warning).toContainText('rechecking automatically')
-    await expect(warning).not.toContainText('SQLITE_BUSY')
-    await page.getByTestId('ws-tracking-panel').screenshot({ path: testInfo.outputPath('history-gap.png') })
-  })
+  }
 
   test('keeps valid fixes visible beside rejection, roster, and unverified-time warnings [DON-267]', async ({
     page,
