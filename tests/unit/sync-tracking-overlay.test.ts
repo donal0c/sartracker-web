@@ -1,3 +1,4 @@
+import type { GeoJSONSourceDiff } from 'maplibre-gl'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 import { createFakeSourceEvents } from '../support/fake-source-events'
@@ -430,6 +431,50 @@ describe('tracking overlay marker configuration', () => {
   })
 
   describe('breadcrumb trails', () => {
+    it.each(['line', 'dots'] as const)('keeps the %s marker aligned across history-only publications [DON-425]', async (breadcrumbTrailMode) => {
+      const { syncTrackingOverlay } = await import('../../src/features/tracking/sync-tracking-overlay')
+      const { annotateTrackingSnapshotHealth } = await import('../../src/features/tracking/tracking-snapshot-health')
+      map = createMockMap()
+      const style = { deviceColors: {}, breadcrumbSize: 8, breadcrumbTrailMode }
+      const devices = [
+        { device_id: 'alpha', name: 'Alpha', status: 'online' as const, last_seen: null, unique_id: null, category: null },
+      ]
+      const current = {
+        ...trackingFix('alpha', 'current', 1), timestamp_source: 'fix' as const, fix_time_unverified: false,
+        data_origin: 'cache' as const, device_cache_stale: true,
+      }
+      const positions = [current]
+      const older = trackingFix('alpha', 'older', 0)
+      const tied = { ...trackingFix('alpha', 'tie', 1), lon: -9.71 }
+      const newer = trackingFix('alpha', 'newer', 2)
+      const now = new Date(Date.parse(newer.timestamp) + 5 * 60_000)
+      // A detached history response can reuse both arrays from the current poll.
+      const publish = (breadcrumbs: ReturnType<typeof trackingFix>[]) => {
+        const snapshot = annotateTrackingSnapshotHealth({ devices, positions, breadcrumbs }, { now })
+        expect(snapshot.positions).toBe(positions)
+        syncTrackingOverlay(map as never, snapshot, [], [], true, style)
+      }
+      publish([older])
+      const source = map.sourceHandles.get('tracking')!
+      for (const [history, expected] of [
+        [[older, tied, newer], newer],
+        [[older, tied], current],
+        [[older], current],
+      ] as const) {
+        publish([...history])
+        const diff = source.updateData.mock.lastCall?.[0] as GeoJSONSourceDiff
+        expect(diff.remove).toContain('device:alpha')
+        expect(diff.add).toContainEqual(expect.objectContaining({
+          id: 'device:alpha',
+          geometry: { type: 'Point', coordinates: [expected.lon, expected.lat] },
+          properties: expect.objectContaining({
+            sourcePositionId: expected.id, timestamp: expected.timestamp, dataOrigin: 'cache', stale: true,
+          }),
+        }))
+      }
+      expect(source.setData).not.toHaveBeenCalled()
+    })
+
     it('updates only the changed device trail instead of replacing the whole large source', async () => {
       map = createMockMap()
       const { syncTrackingOverlay } = await import(
