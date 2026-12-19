@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 
 import type {
   Helicopter,
@@ -18,16 +18,22 @@ const SLOT_CONFIG: readonly {
   { slotKey: 'slot_4', title: 'Air Corps 2', color: 'bg-fuchsia-400' },
 ]
 
+/** Keep drafts local to this mission, including when a previous write finishes late. */
 export function HelicopterPanel() {
+  const activeMissionId = useHelicopterStore((state) => state.activeMissionId)
+  return <MissionHelicopterPanel key={activeMissionId} activeMissionId={activeMissionId} />
+}
+
+/** Untouched slots always read the latest saved data. Only edits live in local state. */
+function MissionHelicopterPanel({ activeMissionId }: { activeMissionId: string | null }) {
   const controller = useHelicopterStore((state) => state.controller)
   const helicopters = useHelicopterStore((state) => state.helicopters)
-  const activeMissionId = useHelicopterStore((state) => state.activeMissionId)
   const loading = useHelicopterStore((state) => state.loading)
   const saving = useHelicopterStore((state) => state.saving)
   const error = useHelicopterStore((state) => state.error)
-  const [drafts, setDrafts] = useState<Record<HelicopterSlotKey, HelicopterDraftState>>(
-    createEmptyDraftState,
-  )
+  const [edits, setEdits] = useState<Partial<Record<HelicopterSlotKey, HelicopterDraftState>>>({})
+  const saved = useMemo(() => createDraftStateFromHelicopters(helicopters), [helicopters])
+  const drafts = { ...saved, ...edits }
   const [expandedSlots, setExpandedSlots] = useState<Set<HelicopterSlotKey>>(new Set())
   const [showEmptySlots, setShowEmptySlots] = useState(false)
 
@@ -44,10 +50,6 @@ export function HelicopterPanel() {
       }),
     [helicopters, showEmptySlots],
   )
-
-  useEffect(() => {
-    setDrafts(createDraftStateFromHelicopters(helicopters))
-  }, [helicopters])
 
   return (
     <section
@@ -143,7 +145,7 @@ export function HelicopterPanel() {
 
               {isExpanded ? (
               <>
-              <div className="mt-3 grid gap-2 sm:grid-cols-2">
+              <fieldset disabled={loading} className="mt-3 grid min-w-0 gap-2 sm:grid-cols-2">
                 <Field
                   label="Call Sign"
                   testId={`helicopter-call-sign-${slot.slotKey}`}
@@ -192,7 +194,7 @@ export function HelicopterPanel() {
                   value={values.last_update}
                   onChange={(value) => updateDraft(slot.slotKey, 'last_update', value)}
                 />
-              </div>
+              </fieldset>
 
               <div className="mt-3 flex gap-2">
                 <button
@@ -207,7 +209,7 @@ export function HelicopterPanel() {
                 <button
                   className="rounded-lg border border-stone-600 bg-stone-800 px-3 py-2 text-xs font-semibold text-stone-200 disabled:opacity-40"
                   data-testid={`helicopter-clear-${slot.slotKey}`}
-                  disabled={controller === null || helicopter === null || saving}
+                  disabled={controller === null || helicopter === null || loading || saving}
                   onClick={() => void clearSlot(slot.slotKey)}
                   type="button"
                 >
@@ -260,13 +262,23 @@ export function HelicopterPanel() {
     field: keyof HelicopterDraftState,
     value: string,
   ): void {
-    setDrafts((current) => ({
+    setEdits((current) => ({
       ...current,
       [slotKey]: {
-        ...current[slotKey],
+        ...(current[slotKey] ?? saved[slotKey]),
         [field]: value,
       },
     }))
+  }
+
+  /** Retire only the submitted edit. Typing during a write creates a new object. */
+  function finishEdit(slotKey: HelicopterSlotKey): void {
+    setEdits((current) => {
+      if (!current[slotKey] || current[slotKey] !== edits[slotKey]) return current
+      const next = { ...current }
+      delete next[slotKey]
+      return next
+    })
   }
 
   async function saveSlot(slotKey: HelicopterSlotKey): Promise<void> {
@@ -276,7 +288,7 @@ export function HelicopterPanel() {
 
     const helicopter = helicoptersBySlot.get(slotKey) ?? null
     const draft = drafts[slotKey]
-    await controller.upsertSlot({
+    const result = await controller.upsertSlot({
       id: helicopter?.id ?? null,
       slot_key: slotKey,
       call_sign: draft.call_sign.trim(),
@@ -288,6 +300,7 @@ export function HelicopterPanel() {
       heading: parseOptionalNumber(draft.heading),
       last_update: normalizeString(draft.last_update),
     })
+    if (result !== null) finishEdit(slotKey)
   }
 
   async function clearSlot(slotKey: HelicopterSlotKey): Promise<void> {
@@ -295,7 +308,7 @@ export function HelicopterPanel() {
       return
     }
 
-    await controller.clearSlot(slotKey)
+    if (await controller.clearSlot(slotKey)) finishEdit(slotKey)
   }
 }
 
@@ -320,7 +333,7 @@ function Field(props: {
     <label className="grid gap-1 text-[11px] font-medium text-stone-300">
       <span>{props.label}</span>
       <input
-        className="rounded-lg border border-stone-700 bg-stone-950 px-3 py-2 text-sm text-stone-100"
+        className="w-full min-w-0 rounded-lg border border-stone-700 bg-stone-950 px-3 py-2 text-sm text-stone-100"
         data-testid={props.testId}
         onChange={(event) => props.onChange(event.target.value)}
         value={props.value}

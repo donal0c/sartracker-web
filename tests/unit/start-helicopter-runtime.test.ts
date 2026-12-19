@@ -3,6 +3,30 @@ import { describe, expect, it, vi } from 'vitest'
 import { startHelicopterRuntime } from '../../src/features/helicopters/start-helicopter-runtime'
 
 describe('startHelicopterRuntime', () => {
+  it.each(['save', 'clear'] as const)('ignores a late %s after switching missions', async (action) => {
+    const applyRuntime = vi.fn()
+    const first = createHelicopter('heli-1', 'slot_1', 'Rescue 118')
+    const second = { ...first, mission_id: 'mission-2', id: 'heli-2', call_sign: 'New aircraft' }
+    let finish!: () => void
+    const pending = new Promise<void>((resolve) => { finish = resolve })
+    const controller = await startHelicopterRuntime({
+      helicopterStore: {
+        listHelicopters: vi.fn().mockResolvedValueOnce([first]).mockResolvedValueOnce([second]),
+        upsertHelicopter: async () => { await pending; return first },
+        deleteHelicopter: async () => { await pending; throw new Error('Old mission error') },
+      },
+      applyRuntime,
+    })
+    await controller.refreshMission('mission-1')
+    const result = action === 'save' ? controller.upsertSlot(first) : controller.clearSlot('slot_1')
+    await controller.refreshMission('mission-2')
+    const before = applyRuntime.mock.lastCall?.[0]
+    finish()
+    expect(await result).toBe(action === 'save' ? null : false)
+    expect(before).toMatchObject({ saving: false, helicopters: [second] })
+    expect(applyRuntime.mock.lastCall?.[0]).toBe(before)
+  })
+
   it('loads persisted helicopter slots for the selected mission', async () => {
     const applyRuntime = vi.fn()
     const controller = await startHelicopterRuntime({
