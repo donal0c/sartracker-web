@@ -15,6 +15,13 @@ function device(deviceId: string, groupId: string | null): NormalizedTrackingDev
 }
 
 describe('describeGroupListGap [DON-402]', () => {
+  it('names an invisible parent even with no devices in that group [DON-412]', () => {
+    expect(describeGroupListGap({
+      groups: [{ ...HILL, parent_group_id: '23' }], devices: [],
+      rejectedGroupCount: 0, groupsObserved: true, devicesCurrent: true,
+    })).toMatch(/Hill Team.*parent.*23.*administrator/iu)
+  })
+
   it('says nothing when every device group is listed and no group row was lost', () => {
     expect(describeGroupListGap({
       groups: [HILL, VALLEY],

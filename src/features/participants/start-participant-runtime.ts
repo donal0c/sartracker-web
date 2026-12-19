@@ -46,6 +46,10 @@ type ParticipantStoreBoundary = {
 }
 
 type StartParticipantRuntimeDependencies = {
+  /** A finished mission may still supply evidence for review while Start is open. */
+  readonly isIdle?: () => boolean
+  /** Mission publication can precede the participant bridge during Start. */
+  readonly readCurrentMissionId?: () => string | null
   readonly participantStore: ParticipantStoreBoundary
   readonly applyRuntime: (runtime: ParticipantRuntimeState) => void
   readonly now?: () => Date
@@ -53,10 +57,17 @@ type StartParticipantRuntimeDependencies = {
   readonly readCatalogueSource?: () => ParticipantCatalogueSource | null
 }
 
+/** A refused selection with the recovery instructions already included. */
+export class StartSelectionRefused extends Error {}
+
 /** The groups and devices ticked in the pre-start picker. */
 export type ParticipantDraftSnapshot = {
   readonly groupIds: readonly string[]
   readonly deviceIds: readonly string[]
+  readonly groups: SelectMissionParticipantsInput['groups']
+  readonly names: string
+  readonly connection: symbol
+  readonly blocked: string | null
 }
 
 /** How complete one observed Traccar group list was [DON-402]. */
@@ -150,8 +161,8 @@ export type ParticipantRuntimeController = {
    */
   readonly refreshCatalogue: (options?: CatalogueRefreshOptions) => Promise<void>
   /**
-   * Accepts one catalogue read (the startup read, or any refresh): its groups
-   * and devices together, or neither. A failed, malformed or partial read
+   * Accepts a catalogue read. A complete device list alone can refresh the
+   * Start picker if the groups endpoint fails. A malformed or partial read
    * keeps the previous complete catalogue and its ticks, and the returned
    * message says why; a first read with no previous catalogue is applied as
    * master applies it. Returns null when it was accepted cleanly [DON-402].
@@ -172,6 +183,10 @@ export type ParticipantRuntimeController = {
    * change that follows may clear the live draft (DON-292).
    */
   readonly takeDraftSnapshot: () => ParticipantDraftSnapshot
+  /** Refuse invalid Start before creation and hold the connection through enrolment. */
+  readonly beginStart: (draft: ParticipantDraftSnapshot) => () => void
+  /** Exclude Start while settings are being saved or applied, including reconnects. */
+  readonly beginTrackingChange: () => () => void
   readonly selectInitialParticipants: (
     missionId: string,
     selectedBy: string,
@@ -206,6 +221,12 @@ export async function startParticipantRuntime(
 ): Promise<ParticipantRuntimeController> {
   const now = dependencies.now ?? (() => new Date())
   let activeMissionId: string | null = null
+  let connection = Symbol()
+  let starting = false
+  let startObservations: Omit<FencedRosterObservation, 'missionGeneration'>[] | null = null
+  let trackingChanges = 0
+  let groupsNeedRefresh = false
+  let hydrationRetry: Promise<void> | null = null
   let participants: readonly MissionParticipant[] = []
   let membershipEvents: readonly GroupMembershipEvent[] = []
   let backfillCheckpoints: readonly ParticipantBackfillCheckpoint[] = []
@@ -282,6 +303,8 @@ export async function startParticipantRuntime(
   let error: string | null = null
   let catalogueRefreshing = false
   let catalogueError: string | null = null
+  // A poll can restore devices without confirming the groups on this login.
+  let reconnectError: string | null = null
   let catalogueRefreshToken = 0
   let refreshToken = 0
   let backfillRefreshToken = 0
@@ -302,74 +325,97 @@ export async function startParticipantRuntime(
   }> = []
   const rosterReconciliationWaiters: Array<() => void> = []
 
-  const controller: ParticipantRuntimeController = {
-    refreshMission: async (missionId) => {
-      backfillRefreshToken += 1
-      const previousMissionId = activeMissionId
-      const missionChanged = activeMissionId !== missionId
-      if (missionChanged) {
-        invalidateCatalogueRefresh()
-        missionGeneration += 1
-        selectionGeneration += 1
-        lastReconciledMissionGeneration = -1
-        pendingMembershipWrite = null
-        membershipFinishFence = null
-        hydrationBlockedRosterObservations = []
-        fencedRosterObservations = []
-        pendingAbsences.clear()
-        pendingGroupNotices.clear()
-        membershipWriteError = null
-        saving = false
-        participants = []
-        membershipEvents = []
-        backfillCheckpoints = []
-        membershipNotices = []
-        if (previousMissionId !== null) {
-          draftDeviceIds = []
-          draftGroupIds = []
-          draftTouched = false
-        }
+  let enrollingGeneration: number | null = null
+
+  /**
+   * Either the bridge or Start can switch missions first. Retire only the
+   * previous mission's state, keeping discovery and the captured Start polls.
+   * Already queued writes remain serialized and check their own generation.
+   */
+  function switchMission(missionId: string | null): void {
+    activeMissionId = missionId
+    missionGeneration += 1
+    invalidateCatalogueRefresh()
+    hydrationRetry = null
+    inFlightRosterApplicationCount = 0
+    lastReconciledMissionGeneration = -1
+    pendingMembershipWrite = null
+    membershipFinishFence = null
+    hydrationBlockedRosterObservations = []
+    fencedRosterObservations = []
+    pendingAbsences.clear()
+    pendingGroupNotices.clear()
+    membershipWriteError = null
+    membershipLoaded = false
+    checkpointsLoaded = false
+    saving = false
+    loading = missionId !== null
+    participants = []
+    membershipEvents = []
+    backfillCheckpoints = []
+    membershipNotices = []
+  }
+
+  /** Read the participant boundaries together, accepting only the latest mission read. */
+  async function hydrateMission(missionId: string | null): Promise<void> {
+    backfillRefreshToken += 1
+    if (activeMissionId !== missionId) {
+      selectionGeneration += 1
+      if (activeMissionId !== null) {
+        draftDeviceIds = []
+        draftGroupIds = []
+        draftTouched = false
       }
-      const token = ++refreshToken
-      activeMissionId = missionId
-      membershipLoaded = false
-      checkpointsLoaded = false
-      error = null
-      if (missionId === null) {
+      switchMission(missionId)
+    }
+    const token = ++refreshToken
+    membershipLoaded = false
+    checkpointsLoaded = false
+    error = null
+    if (missionId === null) {
+      participants = []
+      membershipEvents = []
+      backfillCheckpoints = []
+      loading = false
+      publishRuntime()
+      return
+    }
+    loading = true
+    publishRuntime()
+    try {
+      const [nextParticipants, nextEvents, nextCheckpoints] = await Promise.all([
+        dependencies.participantStore.listMissionParticipants(missionId),
+        dependencies.participantStore.listGroupMembershipEvents(missionId),
+        dependencies.participantStore.listParticipantBackfillCheckpoints(missionId),
+      ])
+      if (token !== refreshToken || activeMissionId !== missionId) return
+      participants = nextParticipants
+      membershipEvents = nextEvents
+      backfillCheckpoints = nextCheckpoints
+      membershipLoaded = true
+      checkpointsLoaded = true
+    } catch (runtimeError) {
+      if (token === refreshToken && activeMissionId === missionId) {
         participants = []
         membershipEvents = []
         backfillCheckpoints = []
+        error = toErrorMessage(runtimeError)
+      }
+    } finally {
+      if (token === refreshToken && activeMissionId === missionId) {
         loading = false
         publishRuntime()
-        return
       }
-      loading = true
-      publishRuntime()
-      try {
-        const [nextParticipants, nextEvents, nextCheckpoints] = await Promise.all([
-          dependencies.participantStore.listMissionParticipants(missionId),
-          dependencies.participantStore.listGroupMembershipEvents(missionId),
-          dependencies.participantStore.listParticipantBackfillCheckpoints(missionId),
-        ])
-        if (token !== refreshToken || activeMissionId !== missionId) return
-        participants = nextParticipants
-        membershipEvents = nextEvents
-        backfillCheckpoints = nextCheckpoints
-        membershipLoaded = true
-        checkpointsLoaded = true
-      } catch (runtimeError) {
-        if (token === refreshToken && activeMissionId === missionId) {
-          participants = []
-          membershipEvents = []
-          backfillCheckpoints = []
-          error = toErrorMessage(runtimeError)
-        }
-      } finally {
-        if (token === refreshToken && activeMissionId === missionId) {
-          loading = false
-          publishRuntime()
-        }
-      }
+    }
+  }
+
+  const controller: ParticipantRuntimeController = {
+    refreshMission: async (missionId) => {
+      // The bridge can run at any point after the new mission is published.
+      // Enrolment owns the read through replay so an older event list cannot
+      // overwrite a join or release deferred fixes against an empty scope.
+      if (missionId === activeMissionId && enrollingGeneration === selectionGeneration) return
+      await hydrateMission(missionId)
     },
     refreshBackfillCheckpoints: async (missionId) => {
       if (activeMissionId !== missionId) return
@@ -405,6 +451,15 @@ export async function startParticipantRuntime(
         readStartedAt: options.readStartedAt ?? null,
         lastKnown: options.lastKnown === true,
       }
+      if (startObservations !== null) {
+        const missionId = dependencies.readCurrentMissionId ? dependencies.readCurrentMissionId() : activeMissionId
+        if (missionId !== null) {
+          // Start has published the new mission but not yet loaded its frozen
+          // selection. Preserve every poll's time, including identical polls.
+          startObservations.push({ missionId, roster, observedAt, rosterObservationId: options.rosterObservationId ?? null })
+          return
+        }
+      }
       const fence = membershipFinishFence
       if (
         fence !== null &&
@@ -425,11 +480,12 @@ export async function startParticipantRuntime(
         }
         return
       }
+      const generation = missionGeneration
       inFlightRosterApplicationCount += 1
       try {
         await applyRosterObservation(roster, observedAt, false, options.rosterObservationId ?? null)
       } finally {
-        inFlightRosterApplicationCount -= 1
+        if (generation === missionGeneration) inFlightRosterApplicationCount -= 1
         notifyRosterReconciliationWaiters()
       }
     },
@@ -438,12 +494,12 @@ export async function startParticipantRuntime(
       publishRuntime()
     },
     supersedeCatalogue: () => {
-      invalidateCatalogueRefresh()
+      invalidateConnection()
       if (groupsObserved || acceptedRoster !== null) catalogueFromEarlierConnection = true
       publishRuntime()
     },
     clearCatalogue: () => {
-      invalidateCatalogueRefresh()
+      invalidateConnection()
       // With no group list, the next reply is a first reply anyway.
       catalogueFromEarlierConnection = false
       // A second clear in the same outage keeps what the first one saw [DON-402].
@@ -467,7 +523,8 @@ export async function startParticipantRuntime(
       publishRuntime()
     },
     resetConnection: () => {
-      invalidateCatalogueRefresh()
+      invalidateConnection()
+      hydrationBlockedRosterObservations = []
       catalogueFromEarlierConnection = false
       const droppedGroups = draftGroupIds
       const droppedDeviceCount = draftDeviceIds.length
@@ -495,7 +552,9 @@ export async function startParticipantRuntime(
       publishRuntime()
     },
     reportRosterError: (message) => {
-      rosterReadError = message
+      const reconnect = catalogueFromEarlierConnection && !groupsNeedRefresh
+      reconnectError = reconnect ? message : null
+      rosterReadError = reconnect ? null : message
       publishRuntime()
     },
     refreshCatalogue: async (refreshOptions) => {
@@ -575,64 +634,66 @@ export async function startParticipantRuntime(
       defaultGroupName = groupId === null ? null : name ?? null
       publishRuntime()
     },
-    // As on master: the ticks are taken at the Start click and each ticked
-    // group is resolved to its radios after the mission is created. Only the
-    // derived team default (decision A) and the accepted roster are new
-    // [DON-402]; the Start races stay with DON-412.
-    takeDraftSnapshot: () => ({ groupIds: [...effectiveDraftGroupIds()], deviceIds: [...draftDeviceIds] }),
-    selectInitialParticipants: async (missionId, selectedBy, draft) => {
-      const selectedGroupIds = draft?.groupIds ?? effectiveDraftGroupIds()
-      const selectedDeviceIds = draft?.deviceIds ?? draftDeviceIds
-      if (selectedGroupIds.length > 0 && !canSelectGroups()) {
-        const selectionError = new Error(groupSelectionBlockedMessage())
-        rosterReadError = selectionError.message
-        error = selectionError.message
+    takeDraftSnapshot: () => {
+      const groupIds = [...effectiveDraftGroupIds()]
+      const groups = groupIds.map((id) => ({
+        traccar_group_id: id,
+        name: groupLabel(id),
+        member_device_ids: currentGroupMembers(id),
+      }))
+      const covered = new Set(groups.flatMap((group) => group.member_device_ids))
+      const deviceIds = draftDeviceIds.filter((id) => !covered.has(id))
+      const names = [
+        ...groups.map((group) => group.name),
+        ...deviceIds.map((id) => knownDeviceNames.get(id) ?? `Device ${id}`),
+      ].join(', ')
+      const missing = groupIds.some((id) => !availableGroups.some((group) => group.group_id === id))
+      const blocked = catalogueFromEarlierConnection && !groupsNeedRefresh && names
+        ? 'The tracking connection changed. Refresh the list and check the ticks again.'
+        : groupIds.length > 0 && (groupsNeedRefresh || !canSelectGroups()) ? groupSelectionBlockedMessage()
+          : missing ? 'A ticked group is unavailable. Refresh the list and check the ticks again.' : null
+      return { groupIds, deviceIds, groups, names, connection, blocked }
+    },
+    beginStart: (draft) => {
+      if (starting) throw new Error('A mission is already starting.')
+      if (trackingChanges > 0) {
+        throw new Error(`Tracking settings are changing. ${draft.names ? `Check ${draft.names} and try again.` : 'Try again when the settings have been applied.'}`)
+      }
+      checkSelection(draft, false)
+      starting = true
+      startObservations = []
+      return () => {
+        starting = false
+        startObservations = null
         publishRuntime()
-        throw selectionError
       }
+    },
+    beginTrackingChange: () => {
+      if (starting) throw new Error('A mission is starting. Check who is taking part before changing tracking settings.')
+      trackingChanges += 1
+      return () => { trackingChanges -= 1 }
+    },
+    selectInitialParticipants: async (missionId, selectedBy, draft) => {
+      const selection = draft ?? controller.takeDraftSnapshot()
+      checkSelection(selection, true)
       const operationGeneration = ++selectionGeneration
-      if (activeMissionId !== missionId) {
-        invalidateCatalogueRefresh()
-        // A selection can switch missions before the bridge refresh arrives.
-        // Discard both kinds of pending reads, even if the same ID later returns.
-        refreshToken += 1
-        backfillRefreshToken += 1
-        membershipLoaded = false
-        checkpointsLoaded = false
-        missionGeneration += 1
-        lastReconciledMissionGeneration = -1
-        pendingMembershipWrite = null
-        hydrationBlockedRosterObservations = []
-        membershipWriteError = null
-        participants = []
-        membershipEvents = []
-        backfillCheckpoints = []
-        membershipNotices = []
-        loading = true
-      }
+      enrollingGeneration = operationGeneration
+      // Discard any bridge read that began before the selection write.
+      refreshToken += 1
+      backfillRefreshToken += 1
+      if (activeMissionId !== missionId) switchMission(missionId)
       saving = true
       error = null
-      activeMissionId = missionId
       publishRuntime()
       try {
         const selected = await dependencies.participantStore.selectMissionParticipants({
           mission_id: missionId,
-          groups: selectedGroupIds.map((groupId) => {
-            const group = requireGroup(availableGroups, groupId)
-            return {
-              traccar_group_id: group.group_id,
-              name: group.name,
-              member_device_ids: [...currentGroupMembers(groupId)],
-            }
-          }),
-          devices: selectedDeviceIds.map((deviceId) => ({ traccar_device_id: deviceId })),
+          groups: selection.groups,
+          devices: selection.deviceIds.map((deviceId) => ({ traccar_device_id: deviceId })),
           selected_by: selectedBy,
         })
-        if (selectedGroupIds.length + selectedDeviceIds.length > 0 && selected.length === 0) {
-          throw new Error(
-            'The mission started, but no participants were recorded from the pre-start selection. '
-              + 'Add the groups and devices under Participants, choosing History from: Mission start.',
-          )
+        if (selection.groupIds.length + selection.deviceIds.length > 0 && selected.length === 0) {
+          throw new Error('No participants were recorded from the pre-start selection.')
         }
         if (activeMissionId !== missionId || selectionGeneration !== operationGeneration) {
           return selected
@@ -642,7 +703,22 @@ export async function startParticipantRuntime(
         draftNotice = null
         draftTouched = false
         defaultGroupWentMissing = false
-        await controller.refreshMission(missionId)
+        lastReconciledMissionGeneration = -1
+        await hydrateMission(missionId)
+        if (activeMissionId !== missionId || selectionGeneration !== operationGeneration) return selected
+        if (!membershipLoaded) {
+          const held = (startObservations ?? []).filter((observation) => observation.missionId === missionId)
+          hydrationBlockedRosterObservations.push(...held.map((observation) => ({ ...observation, missionGeneration })))
+          throw new Error(error ?? 'The saved participant list could not be checked.')
+        }
+        // A poll can arrive while a previous join is being persisted. Keep
+        // buffering until the last batch is recorded before releasing fixes.
+        while (startObservations?.length) {
+          const held = startObservations.splice(0).filter((observation) => observation.missionId === missionId)
+          await queueHeldObservations(held)
+          if (activeMissionId !== missionId || selectionGeneration !== operationGeneration) return selected
+        }
+        startObservations = null
         return selected
       } catch (runtimeError) {
         if (activeMissionId === missionId && selectionGeneration === operationGeneration) {
@@ -652,6 +728,7 @@ export async function startParticipantRuntime(
         }
         throw runtimeError
       } finally {
+        if (enrollingGeneration === operationGeneration) enrollingGeneration = null
         if (activeMissionId === missionId && selectionGeneration === operationGeneration) {
           saving = false
           publishRuntime()
@@ -660,6 +737,9 @@ export async function startParticipantRuntime(
     },
     addParticipant: async (input) => mutate(async (missionId) => {
       const participantRef = input.ref
+      if (input.kind === 'group' && groupsNeedRefresh) {
+        throw new Error('Refresh the groups before adding a group, or add individual devices.')
+      }
       if (input.kind === 'group' && !canSelectGroups()) {
         throw incompleteRosterSelectionError()
       }
@@ -693,6 +773,7 @@ export async function startParticipantRuntime(
         ...(reason === undefined ? {} : { reason }),
       })),
     runWithMembershipFinishFence: async <Result>(missionId: string, finish: () => Promise<Result>) => {
+      if (starting) throw new Error('The mission is still starting. Wait for the list of people before finishing.')
       if (activeMissionId !== missionId) {
         throw new Error('Mission cannot be finished until its participant scope is loaded.')
       }
@@ -852,14 +933,28 @@ export async function startParticipantRuntime(
       membershipNotices,
       scope,
       envelope: assessParticipantEnvelope(scope.operationalDeviceIdsAt(now().toISOString())),
-      loading,
+      // The bridge may have read an empty mission before enrolment. Keep
+      // tracking's deferred evidence queue closed to flushes until the
+      // selected participants and all intervening membership events are ready.
+      loading: loading || starting,
       boundariesLoaded: membershipLoaded && checkpointsLoaded,
       saving,
       rosterError: currentRosterError(),
       catalogueRefreshing,
-      catalogueError,
+      catalogueError: catalogueError ?? (reconnectError !== null && isStartStep() && !catalogueRefreshing
+        ? 'Tracking reconnected but the lists could not be refreshed. Retry before selecting anyone.'
+        : null),
       error,
     })
+  }
+
+  /** Clear only the old connection's catalogue notices and in-flight reads. */
+  function invalidateConnection(): void {
+    connection = Symbol()
+    reconnectError = null
+    catalogueError = null
+    groupsNeedRefresh = false
+    invalidateCatalogueRefresh()
   }
 
   /** Abandons any catalogue refresh in flight; its answer will be discarded. */
@@ -876,9 +971,15 @@ export async function startParticipantRuntime(
     rosterObservationId: string | null = null,
   ): Promise<void> {
     const missionIdBeforeRefresh = activeMissionId
-    if (error !== null && missionIdBeforeRefresh !== null) {
-      await controller.refreshMission(missionIdBeforeRefresh)
-      if (activeMissionId !== missionIdBeforeRefresh) return
+    const observedConnection = connection
+    const generation = missionGeneration
+    if ((error !== null || hydrationRetry !== null) && missionIdBeforeRefresh !== null) {
+      // refreshMission clears the error while reading. Every following roster
+      // must wait for that same answer instead of bypassing a pending retry.
+      const retry = hydrationRetry ??= controller.refreshMission(missionIdBeforeRefresh)
+      await retry
+      if (hydrationRetry === retry) hydrationRetry = null
+      if (activeMissionId !== missionIdBeforeRefresh || generation !== missionGeneration || observedConnection !== connection) return
       if (error !== null) {
         // Held, not accepted: the accepted roster is untouched until it is [DON-402].
         hydrationBlockedRosterObservations.push({
@@ -897,10 +998,18 @@ export async function startParticipantRuntime(
     hydrationBlockedRosterObservations = hydrationBlockedRosterObservations.filter(
       (observation) => !recoveredObservations.includes(observation),
     )
-    for (const observation of recoveredObservations) {
-      await acceptRosterObservation(observation.roster, observation.observedAt, false, observation.rosterObservationId)
-    }
-    await acceptRosterObservation(roster, observedAt, forceReconciliation, rosterObservationId)
+    if (generation !== missionGeneration || observedConnection !== connection) return
+    // Queue the entire batch before yielding to the next caller of this retry.
+    const recovered = queueHeldObservations(recoveredObservations)
+    await Promise.all([recovered, acceptRosterObservation(roster, observedAt, forceReconciliation, rosterObservationId)])
+  }
+
+  /** Enqueue in observation order. The existing reconciliation queue serializes the writes. */
+  async function queueHeldObservations(
+    held: readonly Pick<FencedRosterObservation, 'roster' | 'observedAt' | 'rosterObservationId'>[],
+  ): Promise<void> {
+    await Promise.all(held.map(({ roster, observedAt, rosterObservationId }) =>
+      acceptRosterObservation(roster, observedAt, true, rosterObservationId)))
   }
 
   /** Publishes and queues one roster observation after participant scope is available. */
@@ -1270,6 +1379,17 @@ export async function startParticipantRuntime(
     return defaultOffered() && defaultGroupId !== null ? [defaultGroupId, ...draftGroupIds] : draftGroupIds
   }
 
+  /** Never resolve a tick against another login, even on the same server. */
+  function checkSelection(draft: ParticipantDraftSnapshot, created: boolean): void {
+    const problem = draft.connection !== connection && draft.names
+      ? 'The tracking server or account changed.'
+      : draft.blocked
+    if (!problem) return
+    throw new StartSelectionRefused(created
+      ? `${problem} The mission started without ${draft.names}. Check the connection and add them under People with history from Mission start.`
+      : `${problem} Mission not started. Check the selection for ${draft.names} and try again.`)
+  }
+
   /** A group's radios in the accepted roster. */
   function currentGroupMembers(groupId: string): readonly string[] {
     return rosterDevices().filter((device) => device.group_id === groupId).map((device) => device.device_id)
@@ -1311,8 +1431,8 @@ export async function startParticipantRuntime(
   }
 
   /**
-   * The one acceptance path for a catalogue read [DON-402]. Groups and devices
-   * from one read are applied together, or not at all: a failed device read,
+   * A complete device list alone can refresh Start during a group outage.
+   * Otherwise groups and devices are applied together: a failed device read,
    * a malformed group row or a partial device list keeps the group list and
    * device list already accepted, whatever read they came from, and every
    * tick, and says they may be out of date. Only a complete, valid reply can
@@ -1327,10 +1447,20 @@ export async function startParticipantRuntime(
    * the roster look older than them.
    */
   async function acceptCatalogue(catalogue: ParticipantCatalogue, startStep: boolean): Promise<string | null> {
+    const forStart = dependencies.isIdle?.() ?? (startStep || membershipFinishFence?.status === 'finished')
     if (catalogue.devices === null) {
       return `Traccar groups and devices could not both be read, so the lists already shown are kept and may be out of date. (${catalogue.deviceReadError ?? 'unknown error'})`
     }
     const rejectedGroups = catalogue.groupsRejectedCount ?? 0
+    if (catalogue.groupReadError !== undefined) {
+      groupsNeedRefresh = true
+      if ((activeMissionId === null || forStart) && catalogue.rosterComplete) {
+        acceptRosterValue({
+          devices: catalogue.devices, complete: true, readStartedAt: catalogue.readStartedAt ?? null, lastKnown: false,
+        })
+      }
+      return `Traccar groups could not be refreshed. The group list may be out of date. Retry to check the groups. (${catalogue.groupReadError})`
+    }
     const partial = rejectedGroups > 0 || !catalogue.rosterComplete
     if (partial && groupsObserved && !catalogueFromEarlierConnection) {
       const unread = [
@@ -1342,7 +1472,8 @@ export async function startParticipantRuntime(
     // No group list is kept (a first reply, or the first after a disconnect
     // or connection change): groups and devices are applied together, as on
     // master, so an old device list never fills a new group list [DON-402].
-    const devicesApplied = activeMissionId === null || startStep
+    const devicesApplied = activeMissionId === null || forStart
+    groupsNeedRefresh = false
     replaceAvailableGroups(catalogue.groups, rejectedGroups, devicesApplied ? catalogue.readStartedAt : undefined)
     const readStartedAt = catalogue.readStartedAt ?? null
     if (activeMissionId === null) {
@@ -1350,7 +1481,7 @@ export async function startParticipantRuntime(
         complete: catalogue.rosterComplete,
         ...(readStartedAt === null ? {} : { readStartedAt }),
       })
-    } else if (startStep) {
+    } else if (forStart) {
       // No mission is running (a finished one may be open): the list is only
       // for the next Start, so no membership of the open mission is reconciled.
       acceptRosterValue({ devices: catalogue.devices, complete: catalogue.rosterComplete, readStartedAt, lastKnown: false })
@@ -1375,6 +1506,7 @@ export async function startParticipantRuntime(
     // known from it, so group ticks wait for a roster accepted after it [DON-402].
     groupsUnreadDevicesSequence = devicesUnread && activeMissionId === null ? rosterAcceptSequence : null
     groupsEverObserved = true
+    reconnectError = null
     catalogueFromEarlierConnection = false
     availableGroups = [...groups]
     groupsRejectedCount = rejectedCount
@@ -1476,6 +1608,8 @@ export async function startParticipantRuntime(
 
   /** Groups can be ticked: the accepted roster is complete for the listed groups and no older than them. */
   function canSelectGroups(): boolean {
+    // Keep an offered default visible through a group outage. The snapshot
+    // refuses group enrolment until a complete refresh confirms its identity.
     return rosterCompleteForGroups() && !rosterOlderThanGroups() && !catalogueFromEarlierConnection
   }
 
@@ -1496,15 +1630,25 @@ export async function startParticipantRuntime(
 
   /** Why groups cannot be ticked right now, in words a coordinator can act on. */
   function groupSelectionBlockedMessage(): string {
+    if (groupsNeedRefresh) return isStartStep()
+      ? 'Refresh the groups before starting, or untick them and choose individual devices.'
+      : 'Refresh the groups before adding a group, or add individual devices.'
+    if (catalogueFromEarlierConnection) return 'Tracking reconnected. Refresh the groups and devices before selecting anyone.'
     return rosterCompleteForGroups() && rosterOlderThanGroups()
       ? STALE_ROSTER_SELECTION_MESSAGE
       : incompleteRosterSelectionError().message
   }
 
+  /** Finished missions can remain open while the next Start is being prepared. */
+  function isStartStep(): boolean {
+    return dependencies.isIdle?.() ?? (activeMissionId === null || membershipFinishFence?.status === 'finished')
+  }
+
   /** Combines roster read/completeness and durable reconciliation failures for the operator. */
   function currentRosterError(): string | null {
-    return rosterReadError ?? membershipWriteError ?? (
-      acceptedRoster !== null && !canSelectGroups()
+    const idle = isStartStep()
+    return rosterReadError ?? membershipWriteError ?? (idle ? null : reconnectError) ?? (
+      acceptedRoster !== null && ((groupsNeedRefresh && idle) || !canSelectGroups())
         ? groupSelectionBlockedMessage()
         : null
     )
@@ -1735,15 +1879,6 @@ function membershipNotice(
   )?.team_name ?? 'selected group'
   const direction = event.change === 'member' ? 'joined' : 'left'
   return `${event.traccar_device_id} ${direction} ${teamName}; mission participation changed from ${event.observed_at}. No earlier evidence was invented.`
-}
-
-function requireGroup(
-  groups: readonly NormalizedTraccarGroup[],
-  groupId: string,
-): NormalizedTraccarGroup {
-  const group = groups.find((candidate) => candidate.group_id === groupId)
-  if (group === undefined) throw new Error(`Selected Traccar group is unavailable: ${groupId}`)
-  return group
 }
 
 function toggleId(values: readonly string[], id: string): readonly string[] {

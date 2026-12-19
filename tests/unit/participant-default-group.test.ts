@@ -151,7 +151,7 @@ describe('team default group pre-ticked at Start [DON-296]', () => {
     runtime.toggleDraftDevice('kmrt-1')
     expect(latest().draftDeviceIds).toEqual(['kmrt-1'])
     expect(startCheck(latest)).toBeNull()
-    expect(runtime.takeDraftSnapshot()).toEqual({ groupIds: [], deviceIds: ['kmrt-1'] })
+    expect(runtime.takeDraftSnapshot()).toMatchObject({ groupIds: [], deviceIds: ['kmrt-1'] })
   })
 
   it('unticks a group the coordinator chose when the server stops listing it, and names it [DON-402]', async () => {
@@ -438,7 +438,7 @@ describe('team default group pre-ticked at Start [DON-296]', () => {
 
     // The Start handler takes the ticks at the click, creates the mission, then enrols.
     const draft = runtime.takeDraftSnapshot()
-    expect(draft).toEqual({ groupIds: [KMRT.group_id], deviceIds: ['solo-1'] })
+    expect(draft).toMatchObject({ groupIds: [KMRT.group_id], deviceIds: ['solo-1'] })
     await runtime.selectInitialParticipants('mission-1', 'Mission coordinator', draft)
 
     expect(store.selectMissionParticipants).toHaveBeenCalledWith({

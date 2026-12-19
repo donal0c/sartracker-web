@@ -495,7 +495,9 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
     setError(null)
     setFeedback(null)
 
+    let endChange: (() => void) | undefined
     try {
+      endChange = useParticipantStore.getState().controller?.beginTrackingChange()
       const saved = await saveAppSettings(draft)
       setRecoveryNotice(saved.settingsRecoveryNotice ?? null)
       persistCoordinateDisplayMode(coordinateDisplayMode)
@@ -506,6 +508,7 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
       const controller = getAppRuntimeController()
       onClose()
       if (controller !== null) {
+        const releaseSave = endChange
         window.setTimeout(() => {
           controller.reloadSettings({ forceConnect }).then(
             () => useSettingsApplyStore.getState().clearFailure(),
@@ -515,12 +518,14 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
                 `Settings were saved but could not be applied to the running app: ${toErrorMessage(reloadError)} Open Devices and use Reconnect, or restart SAR Tracker.`,
               )
             },
-          )
+          ).finally(releaseSave)
         }, 0)
+        endChange = undefined
       }
     } catch (saveError) {
       setError(toErrorMessage(saveError))
     } finally {
+      endChange?.()
       setSaving(false)
     }
   }

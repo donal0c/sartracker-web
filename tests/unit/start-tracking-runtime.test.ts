@@ -860,10 +860,11 @@ describe('startTrackingRuntime', () => {
     expect(message).not.toMatch(/cannot be ticked/u)
   })
 
-  it('keeps an older usable preload when a newer refresh fails [DON-402]', async () => {
+  it('keeps older preload groups without overwriting fresh devices during a group outage [DON-412]', async () => {
     type CatalogueSource = () => Promise<unknown>
     let registered: CatalogueSource | null = null
     const applyParticipantCatalogue = vi.fn().mockResolvedValue(null)
+    const applyParticipantGroups = vi.fn()
     const partial = { accepted: [{ group_id: '101', name: 'Hill Team', parent_group_id: null }], rejectedCount: 1 }
     const heldPreload = createDeferred<typeof partial>()
     const client = {
@@ -886,6 +887,7 @@ describe('startTrackingRuntime', () => {
       missionModelEnabled: true,
       applyParticipantRoster: vi.fn(),
       applyParticipantCatalogue,
+      applyParticipantGroups,
       registerParticipantCatalogueSource: (source: CatalogueSource) => {
         registered = source
         return () => undefined
@@ -893,9 +895,12 @@ describe('startTrackingRuntime', () => {
     } as Parameters<typeof startTrackingRuntime>[0])
     await vi.waitFor(() => expect(client.getGroupsWithReport).toHaveBeenCalledTimes(1))
 
-    await expect((registered as unknown as CatalogueSource)()).rejects.toThrow(/503/u)
+    await expect((registered as unknown as CatalogueSource)()).resolves.toMatchObject({
+      devices: SNAPSHOT.devices, groupReadError: expect.stringMatching(/503/u),
+    })
     heldPreload.resolve(partial)
-    await vi.waitFor(() => expect(applyParticipantCatalogue).toHaveBeenCalledWith(expect.objectContaining({ groups: partial.accepted, groupsRejectedCount: 1 })))
+    await vi.waitFor(() => expect(applyParticipantGroups).toHaveBeenCalledWith(partial.accepted, expect.objectContaining({ rejectedCount: 1 })))
+    expect(applyParticipantCatalogue).not.toHaveBeenCalled()
   })
 
   it('applies nothing from a startup read whose device read fails, as on master, and reports it; the refresh returns no devices [DON-402]', async () => {

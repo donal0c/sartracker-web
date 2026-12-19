@@ -305,7 +305,12 @@ export async function startAppRuntime(
         throw new Error('App runtime has already been disposed.')
       }
 
-      await reloadSettings(options)
+      const endChange = useParticipantStore.getState().controller?.beginTrackingChange()
+      try {
+        await reloadSettings(options)
+      } finally {
+        endChange?.()
+      }
     },
     isTrackingConnected: () => trackingConnectionApplied,
     retryParticipantHistory: async () => {

@@ -3,9 +3,15 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { createRequire } from 'node:module'
 
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 
 import { startParticipantRuntime } from '../../src/features/participants/start-participant-runtime'
+import { createParticipationScope } from '../../src/features/participants/participation-scope'
+import type { ParticipantRuntimeState } from '../../src/features/participants/participant-store'
+import { useMissionStore } from '../../src/features/mission/mission-store'
+import { startTrackingRuntime } from '../../src/features/tracking/start-tracking-runtime'
+import { normalizeTraccarPosition } from '../../src/features/tracking/traccar-normalization'
+import positions from '../fixtures/traccar-positions.json'
 
 const require = createRequire(import.meta.url)
 const { createElectronMissionStore } = require('../../electron/mission-store.cjs') as {
@@ -13,7 +19,8 @@ const { createElectronMissionStore } = require('../../electron/mission-store.cjs
 }
 
 type RealStore = Parameters<typeof startParticipantRuntime>[0]['participantStore'] & {
-  readonly createMission: (input: { readonly name: string; readonly start_time: string }) => Promise<{ readonly id: string }>
+  readonly createMission: (input: { readonly name: string; readonly start_time: string }) => Promise<NonNullable<ReturnType<typeof useMissionStore.getState>['currentMission']>>
+  readonly listPositions: (missionId: string) => Promise<readonly { device_id: string, source_position_id: string }[]>
   readonly finishMission: (missionId: string) => Promise<unknown>
   readonly upsertParticipantBackfillCheckpoint: (input: unknown) => Promise<unknown>
   readonly prepareClose: () => Promise<void>
@@ -40,6 +47,224 @@ function radio(deviceId: string, groupId: string | null) {
     unique_id: `radio-${deviceId}`, category: null, group_id: groupId,
   }
 }
+
+/** Exercise the real all-or-nothing selection and backfill writes. */
+async function prepareStart(readCurrentMissionId?: () => string | null, applyRuntime: (state: ParticipantRuntimeState) => void = () => undefined) {
+  directory = await mkdtemp(path.join(tmpdir(), 'sartracker-start-'))
+  const db = store = createElectronMissionStore({ userDataPath: directory })
+  const hill = { group_id: '101', name: 'Hill Team', parent_group_id: null }
+  const fresh = [radio('one', hill.group_id), radio('solo', null)]
+  const runtime = await startParticipantRuntime({
+    participantStore: db, applyRuntime,
+    ...(readCurrentMissionId ? { readCurrentMissionId } : {}),
+    readCatalogueSource: () => source,
+  })
+  async function source() {
+    return { groups: [hill], devices: [radio('new', hill.group_id)], rosterComplete: true }
+  }
+  runtime.applyGroups([hill])
+  await runtime.applyRoster(fresh)
+  runtime.toggleDraftGroup(hill.group_id)
+  runtime.toggleDraftDevice('solo')
+  const draft = runtime.takeDraftSnapshot()
+  const mission = await db.createMission({ name: 'New mission', start_time: '2026-12-02T09:00:00.000Z' })
+  return { db, runtime, hill, draft, mission }
+}
+
+it.each(['before', 'after'])('records the first poll %s bridge refresh at its observation time, never in the Start roster [DON-412]', async (timing) => {
+  let published: string | null = null
+  const { db, runtime, mission, hill, draft } = await prepareStart(() => published)
+  const release = runtime.beginStart(draft)
+  await runtime.applyRoster([radio('pre-start', hill.group_id)], '2026-12-02T10:00:00.000Z')
+  published = mission.id
+  if (timing === 'after') await runtime.refreshMission(mission.id)
+  const observed = '2026-12-02T10:01:00.000Z'
+  const roster = [radio('one', hill.group_id), radio('two', hill.group_id), radio('solo', null)]
+  await runtime.applyRoster(roster, observed)
+  if (timing === 'before') await runtime.refreshMission(mission.id)
+  await expect(runtime.runWithMembershipFinishFence(mission.id, () => db.finishMission(mission.id))).rejects.toThrow(/still starting/iu)
+  await runtime.selectInitialParticipants(mission.id, 'Coordinator', draft)
+  release()
+  await runtime.applyRoster(roster, '2026-12-02T10:02:00.000Z')
+  const events = await db.listGroupMembershipEvents(mission.id)
+  expect(events.some((row) => row.traccar_device_id === 'pre-start')).toBe(false)
+  expect(events.filter((row) => row.traccar_device_id === 'two')).toEqual([
+    expect.objectContaining({ change: 'member', observed_at: observed }),
+  ])
+  const participants = await db.listMissionParticipants(mission.id)
+  expect(participants.find((p) => p.kind === 'group')?.starting_member_device_ids_json)
+    .toEqual('["one"]')
+  const scope = createParticipationScope({ participants, membershipEvents: events })
+  expect(scope.includesAt('two', '2026-12-02T10:00:59.999Z')).toBe(false)
+  expect(scope.includesAt('two', observed)).toBe(true)
+  expect((await db.listParticipantBackfillCheckpoints(mission.id)).map((row) => row.traccar_device_id))
+    .not.toContain('two')
+})
+
+it.each([
+  ['current', 'before enrolment'],
+  ['history', 'before enrolment'],
+  ['current', 'during the participant read'],
+  ['current', 'during the membership write'],
+])('retains the first eligible %s fix when the bridge loads %s [DON-412]', async (pathway, timing) => {
+  let state: ParticipantRuntimeState
+  let notify = () => {}
+  const { db, runtime, mission, hill, draft } = await prepareStart(
+    () => useMissionStore.getState().currentMission?.id ?? null,
+    (value) => { state = value; notify() },
+  )
+  const release = runtime.beginStart(draft)
+  useMissionStore.setState({ phase: 'active', currentMission: mission })
+  await runtime.refreshMission(mission.id)
+  type Dependencies = Parameters<typeof startTrackingRuntime>[0]
+  let poll!: Parameters<Dependencies['createPoller']>[1]
+  const observed = '2026-12-02T10:01:00.000Z'
+  const recordMissionEvidenceLoss = vi.fn().mockResolvedValue(undefined)
+  const stop = await startTrackingRuntime({
+    config: { baseUrl: 'http://synthetic.invalid' }, createClient: vi.fn().mockReturnValue({}),
+    createPoller: (_client, hooks) => { poll = hooks; return { start: vi.fn(), stop: vi.fn() } },
+    cache: { read: vi.fn().mockResolvedValue(null), write: vi.fn() },
+    missionStore: db as unknown as Dependencies['missionStore'],
+    recordMissionEvidenceLoss,
+    applySnapshot: vi.fn(), applyStatus: vi.fn(), missionModelEnabled: true, writeCache: false,
+    applyParticipantRoster: (devices, options) => runtime.applyRoster(devices, observed, options),
+    readParticipationScope: () => state.scope,
+    readParticipationScopeStatus: () => state.loading ? 'loading' : state.error ? 'error' : 'ready',
+    subscribeParticipationScope: (listener) => { notify = listener; return () => { notify = () => {} } },
+    now: () => new Date(observed),
+  })
+  try {
+    const fix = { ...normalizeTraccarPosition(positions[0]!, 'live'), device_id: 'two', id: '201', timestamp: observed }
+    const earlier = { ...fix, id: '200', timestamp: '2026-12-02T10:00:59.000Z' }
+    const snapshot = {
+      devices: [radio('one', hill.group_id), radio('two', hill.group_id), radio('solo', null)],
+      positions: [fix], breadcrumbs: [earlier, fix],
+    }
+    const context = { historyResetKey: mission.id, missionEvidenceId: mission.id }
+    const transfer = { missionId: mission.id, claim: vi.fn(), complete: vi.fn() }
+    if (pathway === 'current') {
+      poll.onCurrentSnapshot(snapshot, context, transfer)
+      expect(transfer.claim).toHaveBeenCalledOnce()
+      expect(transfer.complete).not.toHaveBeenCalled()
+    } else {
+      await poll.onSnapshot(snapshot, context)
+    }
+    // Let the bridge read real SQLite rows, but delay its reply until after
+    // enrolment. A stale event list must never replace a newly recorded join.
+    const reply = Promise.withResolvers<void>()
+    let bridge: Promise<void> | undefined
+    const read = db.listGroupMembershipEvents.bind(db)
+    const write = db.recordGroupMembershipEvents.bind(db)
+    let bridgeStarted = false
+    function runBridge() {
+      bridgeStarted = true
+      bridge = runtime.refreshMission(mission.id)
+    }
+    vi.spyOn(db, 'listGroupMembershipEvents').mockImplementation(async (id) => {
+      const events = await read(id)
+      if (bridgeStarted) await reply.promise
+      else if (timing === 'during the participant read') runBridge()
+      return events
+    })
+    vi.spyOn(db, 'recordGroupMembershipEvents').mockImplementation(async (input) => {
+      if (timing === 'during the membership write') runBridge()
+      return write(input)
+    })
+    try {
+      await runtime.selectInitialParticipants(mission.id, 'Coordinator', draft)
+    } finally {
+      release()
+      reply.resolve()
+      await bridge
+    }
+    if (timing !== 'before enrolment') expect(bridgeStarted).toBe(true)
+    expect(state!).toMatchObject({ error: null, loading: false })
+    await vi.waitFor(async () => {
+      expect((await db.listPositions(mission.id)).map((row) => row.source_position_id)).toEqual(['201'])
+      if (pathway === 'current') expect(transfer.complete).toHaveBeenCalledOnce()
+    })
+    await runtime.refreshMission(mission.id)
+    expect(state!.scope.includesAt('two', observed)).toBe(true)
+    expect(recordMissionEvidenceLoss).not.toHaveBeenCalled()
+  } finally {
+    await stop()
+    useMissionStore.setState({ phase: 'idle', currentMission: null })
+  }
+})
+
+it('keeps evidence buffered for another member seen while Start is recording the first join [DON-412]', async () => {
+  const states: ParticipantRuntimeState[] = []
+  const { db, runtime, mission, hill, draft } = await prepareStart(undefined, (state) => states.push(state))
+  const release = runtime.beginStart(draft)
+  await runtime.refreshMission(mission.id)
+  const roster = [radio('one', hill.group_id), radio('two', hill.group_id)]
+  await runtime.applyRoster(roster, '2026-12-02T10:01:00.000Z')
+  const nextTime = '2026-12-02T10:01:10.000Z'
+  const write = db.recordGroupMembershipEvents.bind(db)
+  let nextPoll: Promise<void> | undefined
+  vi.spyOn(db, 'recordGroupMembershipEvents').mockImplementation(async (input) => {
+    if (input.events.some((event) => event.traccar_device_id === 'two')) {
+      nextPoll = runtime.applyRoster([...roster, radio('three', hill.group_id)], nextTime)
+    }
+    return write(input)
+  })
+  states.length = 0
+  await runtime.selectInitialParticipants(mission.id, 'Coordinator', draft)
+  release()
+  await nextPoll
+  const firstReady = states.find((state) => !state.loading)
+  expect(firstReady?.scope.includesAt('three', nextTime)).toBe(true)
+})
+
+it('never resolves old ticks against reused IDs on another server [DON-412]', async () => {
+  const { db, runtime, hill, draft, mission } = await prepareStart()
+  runtime.resetConnection()
+  runtime.applyGroups([{ ...hill, name: 'Other Team' }])
+  await runtime.applyRoster([radio('other', hill.group_id), radio('solo', null)])
+  await expect(runtime.selectInitialParticipants(mission.id, 'Coordinator', draft))
+    .rejects.toThrow(/server.*Hill Team.*Radio solo.*add/iu)
+  expect(await db.listMissionParticipants(mission.id)).toEqual([])
+})
+
+it.each(['partial', 'overlap', 'replacement'])('enrols exactly the radios shown at Start after a %s roster arrives [DON-412]', async (change) => {
+  const { db, runtime, hill, draft, mission } = await prepareStart()
+  await runtime.applyRoster(change === 'partial' ? [] : [
+    radio(change === 'replacement' ? 'other' : 'one', hill.group_id), radio('solo', change === 'overlap' ? hill.group_id : null),
+  ], undefined, { complete: change !== 'partial' })
+  await runtime.selectInitialParticipants(mission.id, 'Coordinator', draft)
+  expect((await db.listParticipantBackfillCheckpoints(mission.id)).map((row) => row.traccar_device_id).sort())
+    .toEqual(['one', 'solo'])
+})
+
+it.each(['before', 'after'])('refreshes a finished review and finishes the next mission when the bridge loads %s enrolment [DON-412]', async (timing) => {
+  const states: ParticipantRuntimeState[] = []
+  const { db, runtime, mission, hill } = await prepareStart(undefined, (state) => states.push(state))
+  await runtime.refreshMission(mission.id)
+  await runtime.runWithMembershipFinishFence(mission.id, () => db.finishMission(mission.id))
+  await runtime.refreshCatalogue()
+  runtime.clearDraft()
+  runtime.toggleDraftGroup(hill.group_id)
+  const draft = runtime.takeDraftSnapshot()
+  const release = runtime.beginStart(draft)
+  const next = await db.createMission({ name: 'Next mission', start_time: '2026-12-02T10:00:00.000Z' })
+  if (timing === 'before') await runtime.refreshMission(next.id)
+  await runtime.selectInitialParticipants(next.id, 'Coordinator', draft)
+  release()
+  if (timing === 'after') await runtime.refreshMission(next.id)
+  const checkpoints = await db.listParticipantBackfillCheckpoints(next.id)
+  expect(checkpoints.map((row) => row.traccar_device_id)).toEqual(['new'])
+  // The poll owns the roster again. A group refresh must not replace it.
+  await runtime.applyRoster([radio('new', hill.group_id), radio('live', hill.group_id)])
+  await runtime.refreshCatalogue()
+  expect.soft(states.at(-1)?.availableDevices.map((row) => row.device_id)).toEqual(['new', 'live'])
+  for (const checkpoint of checkpoints) {
+    await db.upsertParticipantBackfillCheckpoint({ ...checkpoint, reconciled_until: checkpoint.window_to, completed: true })
+  }
+  await expect(runtime.runWithMembershipFinishFence(next.id, () => db.finishMission(next.id)))
+    .resolves.toMatchObject({ id: next.id, status: 'finished' })
+  expect((await db.listGroupMembershipEvents(next.id)).map((row) => row.traccar_device_id).sort()).toEqual(['live', 'new'])
+  expect(await db.listGroupMembershipEvents(mission.id)).toEqual([])
+})
 
 it('a roster discarded by the Finish fence never makes stale radios eligible for the next Start [DON-402]', async () => {
   directory = await mkdtemp(path.join(tmpdir(), 'sartracker-finish-fence-'))

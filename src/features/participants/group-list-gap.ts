@@ -38,9 +38,14 @@ export function describeGroupListGap(input: GroupListGapInput): string | null {
     if (!unlistedGroupIds.includes(groupId)) unlistedGroupIds.push(groupId)
   }
   const unreadable = input.rejectedGroupCount > 0
-  if (!unreadable && unlistedGroupIds.length === 0) return null
+  const orphaned = input.groups.filter((group) =>
+    group.parent_group_id != null && group.parent_group_id !== '' && !listed.has(group.parent_group_id))
+  if (!unreadable && unlistedGroupIds.length === 0 && orphaned.length === 0) return null
 
   const sentences: string[] = []
+  for (const group of orphaned) {
+    sentences.push(`The parent group of '${group.name}' is missing (parent group ID ${group.parent_group_id}).`)
+  }
   if (unreadable) {
     sentences.push(
       `${plural(input.rejectedGroupCount, 'group')} from the tracking server could not be read, so this list may be missing groups.`,

@@ -63,6 +63,8 @@ export type ParticipantRuntimeState = {
 }
 
 type ParticipantStoreState = ParticipantRuntimeState & {
+  /** Survives panel changes and participant reloads for this mission only. */
+  readonly startWarning: { readonly missionId: string, readonly message: string } | null
   readonly controller: ParticipantRuntimeController | null
   /** The live Traccar catalogue reader, registered by the tracking runtime. */
   readonly catalogueSource: ParticipantCatalogueSource | null
@@ -102,6 +104,7 @@ const EMPTY_PARTICIPANT_RUNTIME: ParticipantRuntimeState = {
 
 export const useParticipantStore = create<ParticipantStoreState>((set) => ({
   ...EMPTY_PARTICIPANT_RUNTIME,
+  startWarning: null,
   controller: null,
   catalogueSource: null,
   applyRuntime: (runtime) => set(runtime),
@@ -116,7 +119,7 @@ export function applyParticipantRuntime(runtime: ParticipantRuntimeState): void 
 /** Registers or clears the participant controller and its safety scope. */
 export function applyParticipantController(controller: ParticipantRuntimeController | null): void {
   useParticipantStore.setState(controller === null
-    ? { ...EMPTY_PARTICIPANT_RUNTIME, controller: null }
+    ? { ...EMPTY_PARTICIPANT_RUNTIME, controller: null, startWarning: null }
     : { controller })
 }
 

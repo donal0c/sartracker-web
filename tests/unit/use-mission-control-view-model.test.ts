@@ -275,6 +275,25 @@ describe('useMissionControlViewModel', () => {
     expect(getModel().pauseResumeLabel).toBe('Pause')
   })
 
+  it('stops before creation if the tracking account changes during the name check [DON-412]', async () => {
+    const { startParticipantRuntime } = await import('../../src/features/participants/start-participant-runtime')
+    const runtime = await startParticipantRuntime({ participantStore: {} as never, applyRuntime: vi.fn() })
+    runtime.applyGroups([{ group_id: '10', name: 'Hill Team', parent_group_id: null }])
+    await runtime.applyRoster([])
+    runtime.toggleDraftGroup('10')
+    const controller = createController({ hasMissionNameConflict: vi.fn(async () => {
+      runtime.supersedeCatalogue()
+      return false
+    }) })
+    useMissionStore.setState({ controller, phase: 'idle' })
+    useParticipantStore.setState({ controller: runtime })
+    const { getModel } = renderHook()
+    act(() => getModel().setMissionName('Account changed'))
+    await act(async () => getModel().startMission())
+    expect(controller.startMission).not.toHaveBeenCalled()
+    expect(getModel().startError).toMatch(/server.*Hill Team.*again/iu)
+  })
+
   it('commits the draft captured before mission creation [DON-271] [DON-292]', async () => {
     const controller = createController()
     const draft = { groupIds: ['group-1'], deviceIds: ['device-2'] }
@@ -293,6 +312,7 @@ describe('useMissionControlViewModel', () => {
     useParticipantStore.setState({
       controller: {
         takeDraftSnapshot,
+        beginStart: () => vi.fn(),
         selectInitialParticipants,
       } as never,
     })
@@ -322,13 +342,17 @@ describe('useMissionControlViewModel', () => {
   })
 
   it('keeps mission-start input visible when initial participant persistence fails', async () => {
-    const controller = createController()
+    const controller = createController({ startMission: vi.fn(async () => {
+      const currentMission = createMission()
+      useMissionStore.setState({ phase: 'active', currentMission })
+      return currentMission
+    }) })
     const selectInitialParticipants = vi.fn().mockRejectedValue(
       new Error('Participant selection could not be saved.'),
     )
     useMissionStore.setState({ controller, phase: 'idle' })
     useParticipantStore.setState({
-      controller: { selectInitialParticipants, takeDraftSnapshot: () => ({ groupIds: [], deviceIds: [] }) } as never,
+      controller: { selectInitialParticipants, beginStart: () => vi.fn(), takeDraftSnapshot: () => ({ names: 'Hill Team' }) } as never,
     })
     const { getModel } = renderHook()
     act(() => {
@@ -339,6 +363,13 @@ describe('useMissionControlViewModel', () => {
     await act(async () => getModel().startMission())
 
     expect(getModel().startError).toMatch(/participant selection could not be saved/i)
+    expect(getModel().startError).toMatch(/mission started.*Hill Team.*People.*Mission start/iu)
+    act(() => useMissionStore.setState({ phase: 'idle', currentMission: null }))
+    expect(getModel().startError).toBeNull()
+    act(() => useMissionStore.setState({ phase: 'active', currentMission: createMission() }))
+    expect(getModel().startError).toContain('Hill Team')
+    act(() => getModel().acknowledgeStartWarning())
+    expect(getModel().startError).toBeNull()
     expect(getModel().missionName).toBe('Recoverable Selection Mission')
     expect(getModel().startOffsetHours).toBe('2')
   })

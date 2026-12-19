@@ -245,7 +245,14 @@ export async function startMissionBrowserHarness(): Promise<void> {
   }
 
   await applyAppRuntimeController({
-    reloadSettings,
+    reloadSettings: async (options) => {
+      const endChange = useParticipantStore.getState().controller?.beginTrackingChange()
+      try {
+        await reloadSettings(options)
+      } finally {
+        endChange?.()
+      }
+    },
     isTrackingConnected: () => trackingConnectionApplied,
     // The browser harness never downloads participant history, so it says so
     // rather than pretend a retry started (DON-376).

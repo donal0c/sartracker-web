@@ -20,6 +20,7 @@ import type { MissionTimerState } from './mission-timers'
 import { useMissionTimer } from './use-mission-timer'
 import { useGovernanceAdminRoster, type AdminRosterStatus } from './use-governance-admin-roster'
 import { useParticipantStore } from '../participants/participant-store'
+import { StartSelectionRefused } from '../participants/start-participant-runtime'
 import { isMissionModelEnabled } from '../runtime/mission-model-flag'
 import { getAppRuntimeController } from '../runtime/app-runtime-controller'
 import type { ParticipantHistoryRetryOutcome } from '../tracking/participant-history-retry'
@@ -59,6 +60,7 @@ export type MissionControlViewModel = {
   readonly startOffsetHours: string
   readonly setStartOffsetHours: (hours: string) => void
   readonly startError: string | null
+  readonly acknowledgeStartWarning: () => void
   readonly actionError: string | null
   readonly rosterError: string | null
   readonly rosterStatus: AdminRosterStatus
@@ -139,6 +141,7 @@ export function useMissionControlViewModel(): MissionControlViewModel {
   const governanceEvidenceHealth = useMissionStore((state) => state.governanceEvidenceHealth)
   const governanceController = useMissionStore((state) => state.governanceController)
   const participantController = useParticipantStore((state) => state.controller)
+  const startWarning = useParticipantStore((state) => state.startWarning)
   const openReviewWorkspace = useMissionReviewWorkspaceStore((state) => state.openWorkspace)
   const focusModeActive = useFocusModeStore((state) => state.active)
   const timerState = useMissionTimer(currentMission)
@@ -154,6 +157,7 @@ export function useMissionControlViewModel(): MissionControlViewModel {
   // Only one Finish check runs at a time, so a second press cannot replace
   // the real refusal with a transient guard message.
   const finishInFlight = useRef(false)
+  const startInFlight = useRef(false)
   // Any newer mission message (a Finish attempt, a Pause or Resume failure)
   // supersedes a Try again result still on its way.
   const messageGeneration = useRef(0)
@@ -241,7 +245,7 @@ export function useMissionControlViewModel(): MissionControlViewModel {
   }
 
   async function startMission(): Promise<void> {
-    if (controller === null) {
+    if (controller === null || startInFlight.current || phase !== 'idle') {
       return
     }
 
@@ -260,33 +264,48 @@ export function useMissionControlViewModel(): MissionControlViewModel {
       return
     }
 
-    const hasConflict = await controller.hasMissionNameConflict(normalizedName)
-    if (hasConflict && !duplicateAcknowledged) {
-      setDuplicateWarning(
-        'Mission name already exists. Starting anyway will create a separate mission record.',
-      )
-      setDuplicateAcknowledged(true)
-      return
-    }
-
+    startInFlight.current = true
+    let release: (() => void) | undefined
     try {
-      // Capture the pre-start selection before the mission exists: the mission
-      // change that follows refreshes the participant runtime (DON-292).
+      // Capture before the first await: even the name lookup can span a poll.
       const participantDraft = isMissionModelEnabled()
         ? participantController?.takeDraftSnapshot()
         : undefined
+      const hasConflict = await controller.hasMissionNameConflict(normalizedName)
+      if (hasConflict && !duplicateAcknowledged) {
+        setDuplicateWarning(
+          'Mission name already exists. Starting anyway will create a separate mission record.',
+        )
+        setDuplicateAcknowledged(true)
+        return
+      }
+      if (participantDraft !== undefined) {
+        if (useParticipantStore.getState().controller !== participantController) {
+          throw new Error('Tracking changed. Check who is taking part and try again.')
+        }
+        release = participantController?.beginStart(participantDraft)
+      }
       const mission = await controller.startMission({
         name: normalizedName,
         ...(parsedOffset === 0
           ? {}
           : { startTime: new Date(Date.now() - parsedOffset * 60 * 60 * 1000).toISOString() }),
       })
-      if (isMissionModelEnabled()) {
-        await participantController?.selectInitialParticipants(
-          mission.id,
-          'Mission coordinator',
-          participantDraft,
-        )
+      if (participantDraft !== undefined) {
+        try {
+          await participantController?.selectInitialParticipants(mission.id, 'Mission coordinator', participantDraft)
+        } catch (error) {
+          const names = participantDraft.names
+          useParticipantStore.setState({
+            startWarning: {
+              missionId: mission.id,
+              message: error instanceof StartSelectionRefused
+                ? error.message
+                : `Mission started. Could not confirm enrolment${names ? ` for ${names}` : ''}. Check People and add anyone missing with history from Mission start. ${toErrorMessage(error)}`,
+            },
+          })
+          return
+        }
       }
 
       setMissionNameState('')
@@ -296,6 +315,9 @@ export function useMissionControlViewModel(): MissionControlViewModel {
       setDuplicateAcknowledged(false)
     } catch (error) {
       setStartError(toErrorMessage(error))
+    } finally {
+      release?.()
+      startInFlight.current = false
     }
   }
 
@@ -626,7 +648,8 @@ export function useMissionControlViewModel(): MissionControlViewModel {
     setMissionName,
     startOffsetHours,
     setStartOffsetHours,
-    startError,
+    startError: startWarning && startWarning.missionId === currentMission?.id ? startWarning.message : startError,
+    acknowledgeStartWarning: () => useParticipantStore.setState({ startWarning: null }),
     actionError,
     rosterError,
     rosterStatus,

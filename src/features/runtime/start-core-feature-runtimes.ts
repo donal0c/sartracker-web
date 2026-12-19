@@ -226,6 +226,8 @@ export async function startCoreFeatureRuntimes(
     missionModelEnabled && hasParticipantStoreBoundary(options.missionStore)
       ? await startParticipant({
           participantStore: options.missionStore,
+          isIdle: () => useMissionStore.getState().phase === 'idle',
+          readCurrentMissionId: () => useMissionStore.getState().currentMission?.id ?? null,
           applyRuntime: applyParticipantRuntime,
           readCatalogueSource: () => useParticipantStore.getState().catalogueSource,
         })
