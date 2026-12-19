@@ -26,6 +26,8 @@ type StartOutingRuntimeDependencies = {
   readonly applyRuntime: (runtime: OutingRuntimeState) => void
 }
 
+export type OutingCorrection = Pick<EditOutingBoundariesInput, 'started_at' | 'ended_at' | 'label'>
+
 export type OutingRuntimeController = {
   readonly refreshMission: (missionId: string | null) => Promise<void>
   readonly startOuting: (input?: { readonly label?: string; readonly started_at?: string }) => Promise<Outing | null>
@@ -33,7 +35,7 @@ export type OutingRuntimeController = {
   readonly renameOuting: (outingId: string, label: string) => Promise<Outing | null>
   readonly editOutingBoundaries: (
     outingId: string,
-    boundaries: Pick<EditOutingBoundariesInput, 'started_at' | 'ended_at'>,
+    boundaries: OutingCorrection,
   ) => Promise<Outing | null>
   readonly clearError: () => void
 }
@@ -158,13 +160,13 @@ export async function startOutingRuntime(
         mission_id: missionId,
         outing_id: outingId,
         label,
-      })),
+      }), 'editor'),
     editOutingBoundaries: async (outingId, boundaries) => mutate(async (missionId) =>
       dependencies.outingStore.editOutingBoundaries({
         mission_id: missionId,
         outing_id: outingId,
         ...boundaries,
-      })),
+      }), 'editor'),
     clearError: () => {
       error = null
       publishRuntime()
@@ -182,7 +184,11 @@ export async function startOutingRuntime(
     }
   }
 
-  async function mutate(operation: (missionId: string) => Promise<Outing>): Promise<Outing | null> {
+  /** The editor reports rejected corrections inline so the coordinator can retry the same draft. */
+  async function mutate(
+    operation: (missionId: string) => Promise<Outing>,
+    reportTo: 'section' | 'editor' = 'section',
+  ): Promise<Outing | null> {
     const missionId = activeMissionId
     const generation = missionGeneration
     if (
@@ -221,6 +227,7 @@ export async function startOutingRuntime(
         requestedMissionId === missionId &&
         missionGeneration === generation
       ) {
+        if (reportTo === 'editor') throw runtimeError
         error = toErrorMessage(runtimeError)
       }
       return null

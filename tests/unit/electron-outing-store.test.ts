@@ -30,7 +30,7 @@ type ElectronOutingStore = {
   readonly createOuting: (input: { readonly mission_id: string; readonly label: string; readonly started_at?: string }) => Promise<Outing>
   readonly endOuting: (input: { readonly mission_id: string; readonly outing_id: string; readonly ended_at?: string }) => Promise<Outing>
   readonly renameOuting: (input: { readonly mission_id: string; readonly outing_id: string; readonly label: string }) => Promise<Outing>
-  readonly editOutingBoundaries: (input: { readonly mission_id: string; readonly outing_id: string; readonly started_at?: string; readonly ended_at?: string | null }) => Promise<Outing>
+  readonly editOutingBoundaries: (input: { readonly mission_id: string; readonly outing_id: string; readonly label?: string; readonly started_at?: string; readonly ended_at?: string | null }) => Promise<Outing>
   readonly listOutings: (missionId: string) => Promise<readonly Outing[]>
   readonly listMissionEvents: (missionId: string) => Promise<readonly { readonly event_type: string; readonly details_json: string | null }[]>
 }
@@ -59,6 +59,65 @@ async function createStore(options: { readonly failAfterMutation?: boolean } = {
 }
 
 describe('Electron outing store', () => {
+  it('preserves adjacent fixes and time history on rename and commits combined edits atomically [DON-417]', async () => {
+    const store = await createStore()
+    const start = '2026-10-25T01:30:42.123Z'
+    const join = '2026-10-25T01:30:54.987Z'
+    const { id: mission_id } = await store.createMission({ name: 'Autumn', start_time: start })
+    const first = await store.createOuting({ mission_id, label: 'First', started_at: start })
+    const key = { mission_id, outing_id: first.id }
+    await store.endOuting({ ...key, ended_at: join })
+    const second = await store.createOuting({ mission_id, label: 'Second', started_at: join })
+    const db = new (require('better-sqlite3'))((await store.info()).database_path)
+    const { readOutingFixSummary } = require('../../electron/outing-fix-summary-query.cjs')
+    try {
+      db.prepare(`INSERT INTO devices (id, mission_id, device_id, name, color, status)
+        VALUES ('row', ?, 'radio', 'Radio', '#123456', 'online')`).run(mission_id)
+      const insert = db.prepare(`INSERT INTO positions (
+        id, mission_id, device_id, lat, lon, timestamp, data_origin, received_at,
+        source_kind, timestamp_source, timestamp_provenance_recorded_at
+      ) VALUES (?, ?, 'radio', 52, -9.7, ?, 'live', ?, 'traccar', 'fix', ?)`)
+      for (const time of [start, '2026-10-25T01:30:54.986Z', join]) {
+        insert.run(time, mission_id, time, time, time)
+      }
+      const snapshot = () => ({
+        fixes: readOutingFixSummary(db, { missionId: mission_id }),
+        coverage: db.prepare('SELECT * FROM coverage_invalidations').all(),
+        times: db.prepare("SELECT * FROM mission_events WHERE event_type != 'outing_renamed'").all(),
+      })
+      const before = snapshot()
+      expect(before.fixes).toMatchObject({
+        outings: [{ outing_id: first.id, accepted_fix_count: 2 }, { outing_id: second.id, accepted_fix_count: 1 }],
+        unassigned_accepted_fix_count: 0,
+      })
+      await store.renameOuting({ ...key, label: 'Renamed' })
+      expect(snapshot()).toEqual(before)
+      expect(await store.listOutings(mission_id)).toMatchObject([
+        { label: 'Renamed', started_at: start, ended_at: join }, second,
+      ])
+      const events = await store.listMissionEvents(mission_id)
+      expect(events.filter(event => event.event_type === 'outing_renamed')).toHaveLength(1)
+      const correction = { ...key, label: 'Corrected', started_at: '2026-10-25T01:30:43.123Z' }
+      await expect(store.editOutingBoundaries({ ...correction, ended_at: '2026-10-25T01:30:54.988Z' }))
+        .rejects.toThrow(/overlap/i)
+      db.exec(`CREATE TRIGGER reject_name BEFORE UPDATE OF label ON outings
+        BEGIN SELECT RAISE(ABORT, 'name write failed'); END`)
+      await expect(store.editOutingBoundaries(correction)).rejects.toThrow('name write failed')
+      expect(snapshot()).toEqual(before)
+      expect(await store.listMissionEvents(mission_id)).toEqual(events)
+      expect((await store.listOutings(mission_id))[0]).toMatchObject({ label: 'Renamed', started_at: start, ended_at: join })
+      db.exec('DROP TRIGGER reject_name')
+      expect(await store.editOutingBoundaries(correction)).toMatchObject({
+        label: correction.label, started_at: correction.started_at, ended_at: join,
+      })
+      const after = await store.listMissionEvents(mission_id)
+      expect(after.filter(event => event.event_type === 'outing_renamed')).toHaveLength(2)
+      expect(after.filter(event => event.event_type === 'outing_boundaries_edited')).toHaveLength(1)
+    } finally {
+      db.close()
+    }
+  })
+
   it('migrates additively to schema v10 and manages audited adjacent outings', async () => {
     const store = await createStore()
     await expect(store.info()).resolves.toMatchObject({ schema_version: CURRENT_SCHEMA_VERSION })

@@ -60,6 +60,7 @@ export type RenameOutingInput = {
 export type EditOutingBoundariesInput = {
   readonly mission_id: string
   readonly outing_id: string
+  readonly label?: string
   readonly started_at?: string
   readonly ended_at?: string | null
 }

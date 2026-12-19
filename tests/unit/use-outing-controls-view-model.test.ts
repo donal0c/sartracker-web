@@ -61,11 +61,10 @@ describe('useOutingControlsViewModel [DON-270]', () => {
       await getModel().startOuting('Night search')
       await getModel().endOuting('outing-1')
       await getModel().renameOuting('outing-1', 'Night search A')
-      await getModel().editBoundaries(
-        'outing-1',
-        '2026-08-23T19:00:00.000Z',
-        '2026-08-23T23:00:00.000Z',
-      )
+      await getModel().editBoundaries('outing-1', {
+        started_at: '2026-08-23T19:00:00.000Z',
+        ended_at: '2026-08-23T23:00:00.000Z',
+      })
     })
 
     expect(controller.startOuting).toHaveBeenCalledWith({ label: 'Night search' })

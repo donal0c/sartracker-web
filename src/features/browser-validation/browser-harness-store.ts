@@ -598,6 +598,7 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
       const timestamp = new Date().toISOString()
       const outing = {
         ...existing,
+        label: input.label === undefined ? existing.label : normalizeHarnessOutingLabel(input.label),
         started_at: input.started_at === undefined
           ? existing.started_at
           : normalizeHarnessOutingBoundary(input.started_at),
@@ -608,20 +609,36 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
             : normalizeHarnessOutingBoundary(input.ended_at),
         updated_at: timestamp,
       }
+      if (Date.parse(outing.started_at) > Date.parse(timestamp)) throw new Error('Outing start cannot be in the future.')
+      if (outing.ended_at !== null && Date.parse(outing.ended_at) > Date.parse(timestamp)) {
+        throw new Error('Outing end cannot be in the future.')
+      }
       assertHarnessOutingWindow(mission, outing, state.outings)
       assertHarnessRecordedSearchPassesFitOuting(
         outing,
         state.searchAssignments,
         state.searchPasses,
       )
-      state = {
-        ...state,
-        outings: state.outings.map((candidate) => candidate.id === outing.id ? outing : candidate),
-        missionEvents: appendEvent(state.missionEvents, mission.id, 'outing_boundaries_edited', timestamp, {
+      let events = state.missionEvents
+      if (outing.started_at !== existing.started_at || outing.ended_at !== existing.ended_at) {
+        events = appendEvent(events, mission.id, 'outing_boundaries_edited', timestamp, {
           outing_id: outing.id,
           before: { started_at: existing.started_at, ended_at: existing.ended_at },
           after: { started_at: outing.started_at, ended_at: outing.ended_at },
-        }),
+        })
+      }
+      if (outing.label !== existing.label) {
+        events = appendEvent(events, mission.id, 'outing_renamed', timestamp, {
+          outing_id: outing.id,
+          before: { label: existing.label },
+          after: { label: outing.label },
+        })
+      }
+      if (events === state.missionEvents) return existing
+      state = {
+        ...state,
+        outings: state.outings.map((candidate) => candidate.id === outing.id ? outing : candidate),
+        missionEvents: events,
       }
       save()
       return outing
