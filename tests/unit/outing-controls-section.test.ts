@@ -103,6 +103,27 @@ describe('OutingControlsSection mission scope [DON-270]', () => {
     expect(host?.querySelector('[data-testid="outing-edit-panel"]')).not.toBeNull()
   })
 
+  it('never sends the open draft over a newly ended outing on repeat Edit', async () => {
+    const controller = await openEditor({ ...precise, ended_at: null })
+    act(() => useOutingStore.setState({ outings: [precise] }))
+    act(() => click('[data-testid="outing-edit-outing-a"]'))
+    await save()
+    expect(controller.editOutingBoundaries).not.toHaveBeenCalled()
+    expect(controller.renameOuting).not.toHaveBeenCalled()
+  })
+
+  it('allows cancelling when writes become unavailable except while saving', async () => {
+    await openEditor(precise)
+    const cancel = host?.querySelector<HTMLButtonElement>('[data-testid="outing-edit-panel"] button[type="button"]')
+    act(() => useOutingStore.setState({ saving: true }))
+    expect(cancel?.matches(':disabled')).toBe(true)
+    act(() => useOutingStore.setState({ saving: false, loading: true }))
+    expect(host?.querySelector('[data-testid="outing-edit-save"]')?.matches(':disabled')).toBe(true)
+    expect(cancel?.matches(':disabled')).toBe(false)
+    act(() => cancel?.click())
+    expect(host?.querySelector('[data-testid="outing-edit-panel"]')).toBeNull()
+  })
+
   it('suppresses and clears an edit draft when the UI mission identity changes', async () => {
     await openEditor(createOuting('mission-a'))
 

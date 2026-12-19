@@ -20,8 +20,11 @@ export function OutingControlsSection() {
 function MissionScopedOutingControls({ model }: { readonly model: OutingControlsViewModel }) {
   const [newLabel, setNewLabel] = useState('')
   const [editing, setEditing] = useState<Outing | null>(null)
-  const editingInScope = editing && model.outings.some((outing) =>
+  const current = editing && model.outings.find((outing) =>
     outing.id === editing.id && outing.mission_id === editing.mission_id)
+  // Both End now and the Finish offer can replace the record while its draft is open.
+  const draftCurrent = current && editing && current.label === editing.label
+    && current.started_at === editing.started_at && current.ended_at === editing.ended_at
 
   return (
     <section className="sar-module space-y-3 p-3" data-testid="outing-controls-section">
@@ -106,7 +109,7 @@ function MissionScopedOutingControls({ model }: { readonly model: OutingControls
                 <button
                   className="sar-button px-2 py-1 text-[10px] uppercase"
                   data-testid={`outing-edit-${outing.id}`}
-                  disabled={model.saving}
+                  disabled={model.saving || Boolean(draftCurrent && editing?.id === outing.id)}
                   onClick={() => setEditing(outing)}
                   type="button"
                 >
@@ -123,7 +126,12 @@ function MissionScopedOutingControls({ model }: { readonly model: OutingControls
         </div>
       </div>
 
-      {editing && editingInScope ? (
+      {current && !draftCurrent && !model.saving ? (
+        <p className="text-xs text-amber-200" role="status">
+          This outing changed. The previous draft was not saved. Select Edit to check the latest times.
+        </p>
+      ) : null}
+      {editing && draftCurrent ? (
         <LazyScreenBoundary screen="Outing editor" key={editing.id}>
           <Suspense fallback={<p role="status">Opening outing editor…</p>}>
             <OutingEditor outing={editing} model={model} close={() => setEditing(null)} />

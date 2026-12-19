@@ -90,6 +90,37 @@ test.describe('BCP-03 explicit outings [DON-270]', () => {
       .toEqual(['outing_boundaries_edited', 'outing_renamed'])
   })
 
+  for (const via of ['End now', 'Finish offer']) {
+    test(`renaming after ${via} cannot restore an old blank end`, async ({ page }) => {
+      await page.getByTestId('outing-start-btn').click()
+      const edit = page.getByTestId('outing-controls-section').getByRole('button', { name: 'Edit' })
+      await edit.click()
+      await page.getByTestId('outing-edit-label').fill('Old draft')
+      await page.clock.setFixedTime(new Date('2026-10-25T02:10:00.001Z'))
+      if (via === 'End now') {
+        await page.getByTestId('outing-end-btn').click()
+      } else {
+        await page.getByTestId('mission-finish-btn').click()
+        await page.getByTestId('outing-finish-offer').getByRole('button').click()
+        await expect(page.getByTestId('outing-finish-offer')).toHaveCount(0)
+        await page.getByTestId('mission-finish-dialog').getByRole('button', { name: 'Cancel' }).click()
+      }
+      await expect(page.getByTestId('outing-no-active-notice')).toBeVisible()
+      await expect(page.getByTestId('outing-edit-panel')).toHaveCount(0)
+      await expect(page.getByText('The previous draft was not saved.', { exact: false })).toBeVisible()
+      const closed = await savedMission(page)
+      await edit.click()
+      await expect(page.getByTestId('outing-edit-label')).toHaveValue('Outing 1')
+      await expect(page.getByTestId('outing-edit-end')).toHaveValue('2026-10-25T02:10:00.001')
+      await page.getByTestId('outing-edit-label').fill('Correct name')
+      await page.getByTestId('outing-edit-save').click()
+      await expect(page.getByTestId('outing-edit-panel')).toHaveCount(0)
+      const saved = await savedMission(page)
+      expect(saved.outings).toEqual([{ ...closed.outings[0], label: 'Correct name' }])
+      expect(saved.missionEvents.slice(closed.missionEvents.length).map(event => event.event_type)).toEqual(['outing_renamed'])
+    })
+  }
+
   test('distinguishes an incomplete end from deliberately reopening an outing', async ({ page }) => {
     await page.getByTestId('outing-start-btn').click()
     await expect(page.getByTestId('outing-end-btn')).toBeEnabled()

@@ -117,9 +117,9 @@ export default function OutingEditor({ outing, model, close }: {
   }
 
   return (
-    <form onSubmit={event => { event.preventDefault(); void save() }} data-testid="outing-edit-panel">
-      <fieldset className="min-w-0 space-y-3 border border-sky-500/30 bg-sky-950/30 p-3"
-        disabled={model.saving || !model.canMutate}>
+    <form className="space-y-3 border border-sky-500/30 bg-sky-950/30 p-3"
+      onSubmit={event => { event.preventDefault(); void save() }} data-testid="outing-edit-panel">
+      <fieldset className="min-w-0 space-y-3" disabled={model.saving || !model.canMutate}>
         <label className="block text-[11px] text-stone-300">
           Label
           <input className="sar-input mt-1 w-full px-2 py-1" data-testid="outing-edit-label"
@@ -127,13 +127,14 @@ export default function OutingEditor({ outing, model, close }: {
         </label>
         <TimeField field="start" time={start} change={setStart} />
         <TimeField field="end" time={end} change={setEnd} />
-        {error && <p className="text-xs text-rose-300" role="alert">Could not save outing. {error}</p>}
-        <div className="flex gap-2">
-          <button className="sar-action-primary flex-1 px-2 py-2 text-[11px] font-bold uppercase"
-            data-testid="outing-edit-save" type="submit">Save audited correction</button>
-          <button className="sar-button flex-1 px-2 py-2 text-[11px]" onClick={close} type="button">Cancel</button>
-        </div>
       </fieldset>
+      {error && <p className="text-xs text-rose-300" role="alert">Could not save outing. {error}</p>}
+      <div className="flex gap-2">
+        <button className="sar-action-primary flex-1 px-2 py-2 text-[11px] font-bold uppercase"
+          disabled={model.saving || !model.canMutate} data-testid="outing-edit-save" type="submit">Save audited correction</button>
+        <button className="sar-button flex-1 px-2 py-2 text-[11px]" disabled={model.saving}
+          onClick={close} type="button">Cancel</button>
+      </div>
     </form>
   )
 }
