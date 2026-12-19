@@ -1282,6 +1282,9 @@ window.addEventListener('beforeunload', (event) => {
 })
 
 contextBridge.exposeInMainWorld('sartrackerElectron', {
+  what3words(input) {
+    return ipcRenderer.invoke('sartracker:what3words', input)
+  },
   loadAppSettings() {
     return ipcRenderer.invoke(LOAD_SETTINGS_CHANNEL)
   },

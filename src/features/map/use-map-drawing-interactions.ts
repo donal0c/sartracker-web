@@ -273,6 +273,7 @@ export function useMapDrawingInteractions(
     }
 
     const handleDoubleClick = (event: MouseEvent) => {
+      if (shouldIgnoreDrawingMapClick(currentMissionId, missionPhase, event.target)) return
       if (activeTool !== 'line' && activeTool !== 'search_area') {
         return
       }
@@ -288,6 +289,7 @@ export function useMapDrawingInteractions(
     }
 
     const handleContextMenu = (event: MouseEvent) => {
+      if (shouldIgnoreDrawingMapClick(currentMissionId, missionPhase, event.target)) return
       if (activeTool !== 'line' && activeTool !== 'search_area') {
         return
       }

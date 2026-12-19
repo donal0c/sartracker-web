@@ -3,6 +3,7 @@ import 'maplibre-gl/dist/maplibre-gl.css'
 import { useEffect, useState } from 'react'
 
 import { CoordinateBar } from './coordinate-bar'
+import { useCoordinateToolStore } from '../features/coordinates/coordinate-tool-store'
 import { BasemapSwitcher } from './basemap-switcher'
 import { DrawingToolbar } from './drawing-toolbar'
 import { FocusModeCoordinateMirror } from './focus-mode-coordinate-mirror'
@@ -38,6 +39,7 @@ export function MapView() {
 }
 
 function MapLibreMapView() {
+  const converting = useCoordinateToolStore(state => state.open)
   const focusModeActive = useFocusModeStore((state) => state.active)
   const {
     activeBasemapId,
@@ -74,7 +76,8 @@ function MapLibreMapView() {
         onCheckCoverage={isOfficialMapId(activeBasemapId) ? officialView.check : checkCurrentViewCoverage}
       />
       <DrawingToolbar />
-      <div className="h-full w-full" data-testid="map-container" ref={containerRef} />
+      <div className="h-full w-full" data-testid="map-container" ref={containerRef}
+        data-map-interaction-boundary={converting || undefined} />
       <MapDegradedAlert mapHealth={mapHealth} offlineReadiness={offlineMapReadiness} />
       <GpxMapCoverageNotice />
       <MapScaleReadout mapRef={mapRef} />

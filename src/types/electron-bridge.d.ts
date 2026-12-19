@@ -57,6 +57,7 @@ export type SupportBundleExportOptions = {
 }
 
 export type SarTrackerElectronBridge = {
+  readonly what3words?: import('../features/coordinates/what3words').WordRequest
   readonly checkOfficialMapView?: (request: OfficialMapViewRequest) => Promise<OfficialMapViewQualification>
   readonly onOfficialMapPackagesChanged?: (listener: () => void) => () => void
   readonly loadAppSettings: () => Promise<AppSettings>

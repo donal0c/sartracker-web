@@ -15,6 +15,8 @@ import { createMarkerDraftFromIrishGridReference } from '../features/markers/mar
 import { useMarkerStore } from '../features/markers/marker-store'
 import { useMissionStore } from '../features/mission/mission-store'
 import { DialogOverlay } from './dialog-overlay'
+import { What3wordsLookup } from './what3words-lookup'
+import { What3wordsPosition } from './what3words-position'
 
 const COORDINATE_CONVERTER_TITLE_ID = 'coordinate-converter-title'
 
@@ -30,6 +32,11 @@ export function CoordinateConverterDialog() {
   const missionPhase = useMissionStore((state) => state.phase)
   const [draft, setDraft] = useState(createCoordinateConverterDraft)
   const [result, setResult] = useState<CoordinateConversionResult | null>(null)
+  const [confirmed, setConfirmed] = useState<{
+    position: CoordinateConversionResult
+    missionId: string | null
+    phase: typeof missionPhase
+  } | null>(null)
   const resultRef = useRef<CoordinateConversionResult | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [copiedKind, setCopiedKind] = useState<CoordinateClipboardKind | null>(null)
@@ -46,6 +53,14 @@ export function CoordinateConverterDialog() {
     setError(null)
     setCopiedKind(null)
   }, [open])
+
+  useEffect(() => {
+    setConfirmed(null)
+  }, [open, missionId, missionPhase])
+
+  if (open && confirmed && confirmed.missionId === missionId && confirmed.phase === missionPhase) {
+    return <What3wordsPosition position={confirmed.position} missionId={missionId} onClose={closeDialog} />
+  }
 
   return (
     <DialogOverlay
@@ -143,15 +158,9 @@ export function CoordinateConverterDialog() {
           ) : null}
 
           {draft.mode === 'w3w' ? (
-            <Field
-              label="What3Words"
-              onChange={(value) => updateDraft({ w3wWords: value })}
-              testId="coordinate-input-w3w"
-              value={draft.w3wWords}
-            />
-          ) : null}
-
-          <div className="flex gap-3">
+            <What3wordsLookup key={`${missionId}:${missionPhase}`}
+              onConfirm={position => setConfirmed({ position, missionId, phase: missionPhase })} />
+          ) : <div className="flex gap-3">
             <button
               className="border border-emerald-400/30 bg-emerald-400/10 px-4 py-2 text-sm font-semibold text-emerald-100 transition hover:bg-emerald-400/20"
               data-testid="coordinate-convert-btn"
@@ -185,7 +194,7 @@ export function CoordinateConverterDialog() {
             >
               Reset
             </button>
-          </div>
+          </div>}
 
           {error !== null ? <p className="text-sm text-rose-300">{error}</p> : null}
 
@@ -211,11 +220,6 @@ export function CoordinateConverterDialog() {
                 onCopy={() => void copyValue('dms')}
                 testId="coordinate-result-dms"
                 value={result.dmsDisplay}
-              />
-              <StaticResultCard
-                label="W3W"
-                testId="coordinate-result-w3w"
-                value={result.w3wDisplay}
               />
 
               <div className="md:col-span-3 flex flex-wrap justify-end gap-3">
@@ -360,19 +364,6 @@ function ResultCard(props: {
           {props.copied ? 'Copied' : 'Copy'}
         </button>
       </div>
-      <p className="mt-2 font-mono text-sm text-stone-100">{props.value}</p>
-    </div>
-  )
-}
-
-function StaticResultCard(props: {
-  readonly label: string
-  readonly value: string
-  readonly testId: string
-}) {
-  return (
-    <div className="sar-module p-4" data-testid={props.testId}>
-      <p className="sar-section-label">{props.label}</p>
       <p className="mt-2 font-mono text-sm text-stone-100">{props.value}</p>
     </div>
   )

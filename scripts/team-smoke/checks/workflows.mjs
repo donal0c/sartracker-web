@@ -19,6 +19,7 @@ import {
   connectProvider,
   finishMission,
   missionPhase,
+  openSettingsSection,
   placeMarker,
   resumeIfPrompted,
   returnReplayToLive,
@@ -221,7 +222,10 @@ export default [
     check: 'Coordinate conversion and rejection',
     id: 'coordinates',
     async run(ctx) {
-      const app = await launchApp(ctx, { profile: path.join(ctx.runDir, 'profile'), label: 'coordinates' })
+      const app = await launchApp(ctx, {
+        profile: path.join(ctx.runDir, 'profile'), label: 'coordinates',
+        env: { SARTRACKER_ELECTRON_BLOCK_NETWORK: '1' },
+      })
       const t = (id) => app.page.getByTestId(id)
       await t('open-coordinate-converter').click()
       await delay(500)
@@ -270,8 +274,33 @@ export default [
         rejected.push(bad)
       }
       await app.shot('rejections')
+      // DON-403: exercise the installed IPC boundary without keys or online requests.
+      await t('coordinate-mode-w3w').click()
+      await t('coordinate-input-w3w').fill('only.two')
+      await t('what3words-lookup').click()
+      await t('what3words-status').filter({ hasText: 'Check the three words' }).waitFor()
+      expectProduct(await resultOf('coordinate-result-dd') === null && await resultOf('what3words-confirm') === null &&
+        await resultOf('what3words-preview') === null,
+        'An invalid address kept a previous conversion or map action.')
+      const converter = t('coordinate-converter-dialog')
+      await converter.getByRole('button', { name: 'Close', exact: true }).click()
+      await converter.waitFor({ state: 'hidden' })
+      await t('open-settings-workspace').click()
+      await openSettingsSection(app.page, 'mapping')
+      const key = t('what3words-key')
+      expectProduct(await key.getAttribute('type') === 'password', 'The what3words key is not masked.')
+      await key.fill('synthetic-only')
+      await app.page.getByRole('button', { name: 'Use until quit' }).click()
+      const clear = app.page.getByRole('button', { name: 'Clear temporary key' })
+      await clear.waitFor()
+      expectProduct(await key.inputValue() === '', 'The key field did not clear.')
+      await app.page.getByRole('button', { name: 'Test active key online' }).click()
+      await app.page.getByText('Could not reach what3words.', { exact: false }).waitFor()
+      await clear.click()
+      await clear.waitFor({ state: 'detached' })
+      await app.page.getByText('Temporary key cleared.', { exact: false }).waitFor()
       await app.stop()
-      return `DD↔IG round trip (Q 99842 04015); pasted DD pair → V 80009 85011; DMS pair → Q 99842 04015; V 80 84 → V 80500 84500; rejected latitude 95, ${rejected.map((v) => `"${v}"`).join(', ')}.`
+      return `DD↔IG round trip (Q 99842 04015); pasted DD pair → V 80009 85011; DMS pair → Q 99842 04015; V 80 84 → V 80500 84500; rejected latitude 95, ${rejected.map((v) => `"${v}"`).join(', ')}. what3words rejected malformed input without a preview, masked and cleared synthetic entry, reported blocked network and cleared the temporary key.`
     },
   },
   {

@@ -21,7 +21,7 @@ describe('coordinate converter', () => {
     expect(result.ddDisplay).toBe('52.179336, -9.464944')
     expect(result.dmsDisplay).toBe('52°10\'45.609"N, 9°27\'53.800"W')
     expect(result.irishGridRef).toBe('Q 99842 04015')
-    expect(result.w3wDisplay).toBe('W3W unavailable offline')
+    expect(result).not.toHaveProperty('w3wDisplay')
   })
 
   it('preserves the parsed Irish Grid easting and northing instead of re-projecting at grid-square edges', () => {
@@ -144,14 +144,14 @@ describe('coordinate converter', () => {
     ).toThrow(/Use a decimal point/i)
   })
 
-  it('keeps W3W decision-gated until API, licensing, and offline behavior are settled', () => {
+  it('keeps the online request separate from offline conversions', () => {
     expect(() =>
       convertCoordinates({
         ...createCoordinateConverterDraft(),
         mode: 'w3w',
         w3wWords: 'filled.count.soap',
       }),
-    ).toThrow(/W3W conversion is not available/)
+    ).toThrow(/online lookup/)
   })
 
   describe('sign-vs-direction conflict (DON-172 / B2-PARSERS)', () => {
