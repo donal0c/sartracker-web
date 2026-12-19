@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { trackingServerKey } from '../../shared/tracking-server.mjs'
 
 import { getAppRuntimeController } from '../features/runtime/app-runtime-controller'
 import { WorkspaceOverlay, WorkspaceHeader } from './workspace-overlay'
@@ -79,6 +80,7 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
   // The saved (running) server and account the listed groups come from; a
   // default is saved with it [DON-402]. Never includes a secret.
   const [listedGroupsConnection, setListedGroupsConnection] = useState<TrackingConnectionKey | null>(null)
+  const unfinished = useMissionStore((state) => state.phase !== 'idle')
   const traccarGroupsRefreshing = useParticipantStore((state) => state.catalogueRefreshing)
   const traccarGroupsRefreshError = useParticipantStore((state) => state.catalogueError)
   const [coordinatorRosterText, setCoordinatorRosterText] = useState('')
@@ -378,6 +380,7 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
       case 'tracking-sources':
         return (
           <TrackingSourcesSection
+            serverLocked={unfinished && trackingServerKey(listedGroupsConnection?.baseUrl ?? '') !== null}
             availableTraccarGroups={availableTraccarGroups}
             draft={currentDraft}
             traccarGroupListGap={traccarGroupListGap}

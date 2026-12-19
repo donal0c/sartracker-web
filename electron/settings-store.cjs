@@ -1,6 +1,7 @@
 const fs = require('node:fs/promises')
 const path = require('node:path')
 const { createHash, randomUUID } = require('node:crypto')
+const { changesTrackingServer, includesCredentials, SERVER_LOCK_MESSAGE } = require('../shared/tracking-server.mjs')
 
 const { syncDirectoryDurably, writeFileDurably } = require('./durable-file.cjs')
 const { isPackageIdentityCurrent } = require('./official-map-package.cjs')
@@ -237,6 +238,17 @@ function createElectronSettingsStore(options) {
       }
       if (history.length > 0) next.adminRosterHistory = history
 
+      // Check inside the serialized save, after map preparation and before
+      // either file changes. SQLite also sees a mission held for recovery.
+      if (changesTrackingServer(previous.dataSource.baseUrl, next.dataSource.baseUrl)) {
+        let mission
+        try {
+          mission = await options.getActiveMission()
+        } catch {
+          throw new Error('Could not check for an unfinished mission. Tracking server unchanged. Try again.')
+        }
+        if (mission !== null) throw new Error(SERVER_LOCK_MESSAGE)
+      }
       const credentialGeneration = await updateSecrets(
         input.dataSource,
         previous.credentialGeneration,
@@ -924,42 +936,10 @@ function isParsableHttpUrl(value) {
 
 function baseUrlIncludesCredentials(baseUrl) {
   try {
-    const parsed = new URL(normalizeBaseUrl(baseUrl))
-    return (
-      parsed.username !== '' ||
-      parsed.password !== '' ||
-      containsCredentialParameters(parsed.search.slice(1)) ||
-      containsCredentialParameters(parsed.hash.slice(1))
-    )
+    return includesCredentials(new URL(normalizeBaseUrl(baseUrl)))
   } catch {
     return false
   }
-}
-
-function containsCredentialParameters(value) {
-  if (value === '') {
-    return false
-  }
-  const credentialKeyPattern = /^(?:session|password|secret|token|credential|api[-_]?key|authorization|(?:access|auth|refresh|id)[-_]?token)$/i
-  const parameters = new URLSearchParams(value)
-  for (const [rawKey] of parameters) {
-    let key = rawKey
-    for (let index = 0; index < 3; index += 1) {
-      if (credentialKeyPattern.test(key)) {
-        return true
-      }
-      try {
-        const decoded = decodeURIComponent(key)
-        if (decoded === key) {
-          break
-        }
-        key = decoded
-      } catch {
-        break
-      }
-    }
-  }
-  return false
 }
 
 async function normalizeOfficialMaps(input, now, decodeTile, previousOfficialMaps, sourceMetadata) {

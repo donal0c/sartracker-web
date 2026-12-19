@@ -30,6 +30,7 @@ export function TextField(props: {
   readonly testId?: string
   readonly error: string | undefined
   readonly type?: string
+  readonly readOnly?: boolean
 }) {
   return (
     <label className="block space-y-2">
@@ -41,6 +42,7 @@ export function TextField(props: {
         data-testid={props.testId}
         onChange={(event) => props.onChange(event.target.value)}
         type={props.type ?? 'text'}
+        readOnly={props.readOnly}
         value={props.value}
       />
       {props.error ? <span className="text-xs text-rose-300">{props.error}</span> : null}

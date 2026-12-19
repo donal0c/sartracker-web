@@ -1,4 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
+import { changesTrackingServer, SERVER_LOCK_MESSAGE } from '../../../shared/tracking-server.mjs'
+import { useMissionStore } from '../../features/mission/mission-store'
 
 import { isTauriRuntimeAvailable } from '../../lib/tauri-runtime'
 import { isElectronRuntimeAvailable } from '../../lib/desktop-runtime'
@@ -45,6 +47,10 @@ export async function loadAppSettings(): Promise<AppSettings> {
  */
 export async function saveAppSettings(input: AppSettingsDraft): Promise<AppSettings> {
   if (isTauriRuntimeAvailable()) {
+    if (useMissionStore.getState().phase !== 'idle' &&
+      changesTrackingServer((await loadAppSettings()).dataSource.baseUrl, input.dataSource.baseUrl)) {
+      throw new Error(SERVER_LOCK_MESSAGE)
+    }
     return notifySettingsUpdated(await invoke<AppSettings>('save_app_settings', { input }))
   }
 
@@ -52,6 +58,12 @@ export async function saveAppSettings(input: AppSettingsDraft): Promise<AppSetti
     return notifySettingsUpdated(await getElectronSettingsBridge().saveAppSettings(input))
   }
 
+  // Keep the browser read and write synchronous so a stale draft cannot
+  // replace an address another save has just configured.
+  if (useMissionStore.getState().phase !== 'idle' &&
+    changesTrackingServer(readBrowserSettings().dataSource.baseUrl, input.dataSource.baseUrl)) {
+    throw new Error(SERVER_LOCK_MESSAGE)
+  }
   const next = toBrowserSettings(input)
   updateBrowserSecret(input)
   window.localStorage.setItem(BROWSER_SETTINGS_STORAGE_KEY, JSON.stringify(withoutBrowserSecretState(next)))

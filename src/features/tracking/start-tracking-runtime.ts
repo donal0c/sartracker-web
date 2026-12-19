@@ -1,3 +1,4 @@
+import { changesTrackingServer, SERVER_LOCK_MESSAGE } from '../../../shared/tracking-server.mjs'
 import { createDeviceColor } from './tracking-color'
 import { createRuntimeCleanup } from '../runtime/runtime-cleanup'
 import { createCurrentTransportFreshness } from './current-transport-freshness'
@@ -758,6 +759,8 @@ export async function startTrackingRuntime(
   // one resets the draft, because provider IDs are not identities across
   // servers or accounts [DON-402]. Kept in memory only.
   let lastConnection: TrackingRuntimeConfig | null = dependencies.config
+  // Keep the address through a disconnect, never the previous mission's lock.
+  let missionServer = dependencies.config?.baseUrl ?? ''
   /** Replaces the registered catalogue reader with one bound to the current client. */
   function registerCatalogueSourceForCurrentClient(): void {
     unregisterCatalogueSource()
@@ -1345,6 +1348,7 @@ export async function startTrackingRuntime(
   }
 
   const unsubscribeMissionWake = useMissionStore.subscribe((state, previousState) => {
+    if (state.phase === 'idle') missionServer = dependencies.config?.baseUrl ?? ''
     const missionId = state.currentMission?.id ?? null
     const previousMissionId = previousState.currentMission?.id ?? null
     if (missionId !== previousMissionId) {
@@ -1540,6 +1544,10 @@ export async function startTrackingRuntime(
   /** Changes transport settings while one runtime retains all evidence custody. */
   async function reconfigure(next: StartTrackingRuntimeDependencies): Promise<void> {
     if (!acceptingRuntimeUpdates) throw new Error('Tracking runtime has already been disposed.')
+    const unfinished = useMissionStore.getState().phase !== 'idle'
+    if (unfinished && next.config !== null && changesTrackingServer(missionServer, next.config.baseUrl)) {
+      throw new Error(SERVER_LOCK_MESSAGE)
+    }
     // Construct the client before retiring a working transport. A malformed
     // configuration must not stop the existing current-position request path.
     const nextClient = next.config === null ? null : next.createClient({
@@ -1551,6 +1559,7 @@ export async function startTrackingRuntime(
     const candidate = nextClient === null
       ? { start: () => undefined, stop: async () => undefined }
       : createOwnedPoller(next, nextClient)
+    if (!unfinished || next.config !== null) missionServer = next.config?.baseUrl ?? ''
     const serverChanged = dependencies.config?.baseUrl !== next.config?.baseUrl
     // Traccar lists groups and devices per account, so a different server or
     // account than the draft was built against is a different list [DON-402].
