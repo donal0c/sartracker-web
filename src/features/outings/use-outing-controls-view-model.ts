@@ -15,6 +15,7 @@ export type OutingControlsViewModel = {
   readonly summaryError: string | null
   readonly mutationError: string | null
   readonly retry: () => Promise<void>
+  readonly acknowledge: () => void
   readonly canMutate: boolean
   readonly nextDefaultLabel: string
   readonly noActiveOutingNotice: string | null
@@ -28,19 +29,12 @@ export type OutingControlsViewModel = {
 
 /** Adapts outing runtime state into explicit coordinator-owned UI actions. */
 export function useOutingControlsViewModel(): OutingControlsViewModel {
-  const currentMission = useMissionStore((state) => state.currentMission)
-  const governanceMission = useMissionStore((state) => state.governanceMission)
-  const runtimeMissionId = useOutingStore((state) => state.activeMissionId)
-  const outings = useOutingStore((state) => state.outings)
-  const fixSummary = useOutingStore((state) => state.fixSummary)
-  const loading = useOutingStore((state) => state.loading)
-  const saving = useOutingStore((state) => state.saving)
-  const error = useOutingStore((state) => state.error)
-  const summaryError = useOutingStore((state) => state.summaryError)
-  const mutationError = useOutingStore((state) => state.mutationError)
-  const controller = useOutingStore((state) => state.controller)
+  const mission = useMissionStore(state => state.currentMission ?? state.governanceMission)
+  const {
+    activeMissionId: runtimeMissionId, outings, fixSummary, loading, saving,
+    error, summaryError, mutationError, controller,
+  } = useOutingStore()
   const enabled = isMissionModelEnabled()
-  const mission = currentMission ?? governanceMission
   const missionId = mission?.id ?? null
   const runtimeMatchesMission = missionId !== null && runtimeMissionId === missionId
   const scopedOutings = runtimeMatchesMission ? outings : []
@@ -75,6 +69,9 @@ export function useOutingControlsViewModel(): OutingControlsViewModel {
     error: scopedError,
     summaryError: runtimeMatchesMission ? summaryError : null,
     mutationError: runtimeMatchesMission ? mutationError : null,
+    acknowledge: () => {
+      if (runtimeMatchesMission && stillCurrent()) controller?.acknowledge(missionId)
+    },
     retry: async () => {
       if (enabled && runtimeMatchesMission && stillCurrent()) await controller?.retry(missionId)
     },

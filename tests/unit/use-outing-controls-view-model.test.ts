@@ -88,6 +88,8 @@ describe('useOutingControlsViewModel [DON-270]', () => {
     expect(controller.startOuting).toHaveBeenCalledOnce()
     act(() => useMissionStore.setState({ currentMission: createMission({ id: 'mission-2' }) }))
     await before.retry()
+    before.acknowledge()
+    expect(controller.acknowledge).not.toHaveBeenCalled()
     expect(controller.retry).not.toHaveBeenCalled()
     expect(getModel()).toMatchObject({ summaryError: null, mutationError: null })
   })
@@ -190,6 +192,7 @@ function createController() {
     renameOuting: vi.fn(),
     editOutingBoundaries: vi.fn(),
     retry: vi.fn(),
+    acknowledge: vi.fn(),
   }
 }
 

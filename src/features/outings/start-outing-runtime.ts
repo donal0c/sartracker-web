@@ -38,6 +38,7 @@ export type OutingRuntimeController = {
     boundaries: OutingCorrection,
   ) => Promise<Outing | null>
   readonly retry: (missionId: string) => Promise<void>
+  readonly acknowledge: (missionId: string) => void
 }
 
 /**
@@ -83,7 +84,7 @@ export async function startOutingRuntime(
       // Invalidate first. Neither the old worker nor its cancellation gates the list.
       if (previousRequestId !== null) {
         void dependencies.outingStore.cancelOutingFixSummary(previousRequestId)
-          .catch(reason => console.warn('Could not cancel the old outing count.', reason))
+          .catch(console.warn)
       }
       if (missionId === null) return
 
@@ -96,11 +97,16 @@ export async function startOutingRuntime(
         if (token !== refreshToken) return
         outings = []
         error = toErrorMessage(reason)
-        console.error('Could not load outings.', reason)
+        console.error('Outing list', reason)
       }
       loading = false
       publishRuntime()
       if (token === refreshToken && error === null) void readSummary(missionId)
+    },
+    acknowledge: (missionId) => {
+      if (missionId !== activeMissionId || trailOutings === null || savingGeneration === missionGeneration) return
+      mutationError = null
+      publishRuntime()
     },
     retry: async (missionId) => {
       if (missionId !== activeMissionId || loading || savingGeneration === missionGeneration) return
@@ -150,7 +156,7 @@ export async function startOutingRuntime(
     } catch (reason) {
       if (activeSummaryRequestId !== requestId) return
       summaryError = toErrorMessage(reason)
-      console.warn('Could not load outing fix counts.', reason)
+      console.warn('Outing counts', reason)
     }
     activeSummaryRequestId = null
     publishRuntime()
@@ -176,28 +182,14 @@ export async function startOutingRuntime(
     publishRuntime()
     try {
       const result = await operation(missionId)
-      if (
-        activeMissionId !== missionId ||
-        missionGeneration !== generation
-      ) {
-        return null
-      }
+      if (missionGeneration !== generation) return null
       await controller.refreshMission(missionId)
-      if (
-        activeMissionId !== missionId ||
-        missionGeneration !== generation
-      ) {
-        return null
-      }
-      return result
+      return missionGeneration === generation ? result : null
     } catch (runtimeError) {
-      if (
-        activeMissionId === missionId &&
-        missionGeneration === generation
-      ) {
-        if (reportTo === 'editor') throw runtimeError
+      if (missionGeneration === generation) {
+        if (reportTo === 'editor') throw new Error(toErrorMessage(runtimeError), { cause: runtimeError })
         mutationError = toErrorMessage(runtimeError)
-        console.error('Could not confirm the outing change.', runtimeError)
+        console.error('Outing change', runtimeError)
         // A reply may be lost after commit. Re-read before allowing another
         // Start or End, without replaying the write or assuming it failed.
         await controller.refreshMission(missionId)
@@ -245,6 +237,8 @@ function nextDefaultLabel(outings: readonly Outing[]): string {
   return `Outing ${outings.length + 1}`
 }
 
+/** Keep the store's reason without Electron's internal channel name. */
 function toErrorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
+  return (error instanceof Error ? error.message : String(error))
+    .replace(/^Error invoking remote method '[^']+': (?:[A-Za-z]*Error: )?/u, '')
 }

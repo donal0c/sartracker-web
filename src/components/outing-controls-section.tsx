@@ -50,7 +50,7 @@ function MissionScopedOutingControls({ model }: { readonly model: OutingControls
         <p className="text-xs text-stone-300" role="status">Loading outing lifecycle…</p>
       ) : model.error !== null ? (
         <div className="space-y-2 text-xs text-rose-300" data-testid="outing-list-error" role="alert">
-          <p>Outing list unavailable. Reload to check which outings are open. {model.error}</p>
+          <p>Outing list unavailable. {model.error}</p>
           <button type="button" className="sar-button px-3 py-2" data-testid="outing-list-retry"
             disabled={model.saving} onClick={() => void model.retry()}>Retry outing list</button>
         </div>
@@ -92,7 +92,10 @@ function MissionScopedOutingControls({ model }: { readonly model: OutingControls
 
       {model.mutationError !== null ? (
         <p className="border border-rose-400/30 bg-rose-400/10 p-2 text-xs text-rose-300" role="alert" data-testid="outing-mutation-error">
-          Could not confirm the change. Check the saved times before trying again. {model.mutationError}
+          Change unconfirmed. Check saved times before retrying. {model.mutationError}
+          {!model.loading && !model.saving && model.error === null ? (
+            <button type="button" className="sar-button mt-2 block px-3 py-2" onClick={model.acknowledge}>Times checked</button>
+          ) : null}
         </p>
       ) : null}
 
@@ -157,9 +160,10 @@ function MissionScopedOutingControls({ model }: { readonly model: OutingControls
 /** Offers, but never forces, closing an explicit outing before mission finish. */
 export function OpenOutingFinishOffer() {
   const model = useOutingControlsViewModel()
+  const [attempted, setAttempted] = useState<string>()
   if (!model.enabled) return null
   if (model.error !== null) {
-    return <p role="alert" className="text-xs text-rose-300">Outing list unavailable. Cancel and retry in Outings to check for an open outing.</p>
+    return <p role="alert" className="text-xs text-rose-300">Outing list unavailable. Cancel and retry in Outings.</p>
   }
   if (model.activeOuting === null) return null
   return (
@@ -167,10 +171,17 @@ export function OpenOutingFinishOffer() {
       <p className="text-xs text-amber-100">
         {model.activeOuting.label} is still open. Finishing the mission won’t invent an end time.
       </p>
-      <button className="sar-button mt-2 px-3 py-2 text-[11px] font-bold uppercase" disabled={!model.canMutate || model.saving} onClick={() => void model.endOuting(model.activeOuting?.id ?? '')} type="button">
+      <button className="sar-button mt-2 px-3 py-2 text-[11px] font-bold uppercase" disabled={!model.canMutate || model.saving}
+        onClick={() => {
+          if (!model.activeOuting) return
+          setAttempted(model.activeOuting.id)
+          void model.endOuting(model.activeOuting.id)
+        }} type="button">
         End outing now
       </button>
-      {model.mutationError !== null ? <p role="alert" className="text-xs text-rose-300">Could not confirm the change. Check Outings. {model.mutationError}</p> : null}
+      {attempted === model.activeOuting.id && model.mutationError !== null ? (
+        <p role="alert" className="text-xs text-rose-300">{model.mutationError}</p>
+      ) : null}
     </div>
   )
 }

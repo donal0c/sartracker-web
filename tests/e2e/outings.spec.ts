@@ -77,6 +77,27 @@ test.describe('BCP-03 explicit outings [DON-270]', () => {
     expect((await savedMission(page)).missionEvents).toEqual(saved.missionEvents)
   })
 
+  test('clears only a checked change and shows only this Finish attempt [DON-419]', async ({ page }, testInfo) => {
+    await page.getByTestId('outing-start-btn').click()
+    await page.getByTestId('outing-end-btn').click()
+    const warning = page.getByTestId('outing-mutation-error')
+    await expect(warning).toContainText('after its start')
+    await page.getByTestId('mission-finish-btn').click()
+    const offer = page.getByTestId('outing-finish-offer')
+    await expect(offer).toBeVisible()
+    await expect(offer.getByRole('alert')).toHaveCount(0)
+    await offer.getByRole('button').click()
+    await expect(offer.getByRole('alert')).toContainText('after its start')
+    await page.getByTestId('mission-finish-dialog').getByRole('button', { name: 'Cancel' }).click()
+    const saved = await savedMission(page)
+    await page.getByTestId('outing-controls-section').screenshot({ path: testInfo.outputPath('acknowledge.png') })
+    await warning.getByRole('button', { name: 'Times checked' }).click()
+    await expect(warning).toHaveCount(0)
+    await expect(page.getByTestId('mission-outings-section')).toHaveAttribute('data-forced', 'false')
+    await expect(page.getByTestId('outing-end-btn')).toBeEnabled()
+    expect(await savedMission(page)).toEqual(saved)
+  })
+
   test('keeps outing boundaries explicit and Unassigned visible', async ({ page }) => {
     await expect(page.getByTestId('outing-no-active-notice')).toHaveText(
       'No active outing — new fixes will be recorded as Unassigned.',

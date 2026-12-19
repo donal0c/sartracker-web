@@ -23,6 +23,25 @@ const SUMMARY: OutingFixSummary = {
 }
 
 describe('startOutingRuntime [DON-270]', () => {
+  it('acknowledges only a verified mission change and retains independent errors [DON-419]', async () => {
+    const store = createStore()
+    const states: unknown[] = []
+    const runtime = await startOutingRuntime({ outingStore: store, applyRuntime: state => states.push(state) })
+    await runtime.refreshMission('mission-1')
+    store.endOuting.mockRejectedValueOnce(new Error("Error invoking remote method 'test': Error: Reply lost"))
+    store.listOutings.mockRejectedValueOnce(new Error("Error invoking remote method 'read': Error: Read failed"))
+    await runtime.endOuting(FIRST_OUTING.id)
+    runtime.acknowledge('mission-1')
+    expect(states.at(-1)).toMatchObject({ error: 'Read failed', mutationError: 'Reply lost' })
+    store.readOutingFixSummary.mockRejectedValueOnce(new Error('Count failed'))
+    await runtime.retry('mission-1')
+    runtime.acknowledge('mission-2')
+    expect(states.at(-1)).toMatchObject({ error: null, mutationError: 'Reply lost' })
+    runtime.acknowledge('mission-1')
+    expect(states.at(-1)).toMatchObject({ summaryError: 'Count failed', mutationError: null })
+    expect(store.endOuting).toHaveBeenCalledOnce()
+  })
+
   it('keeps verified boundaries on rejected edits but requires a complete reload after failure [DON-400]', async () => {
     const store = createStore()
     const states: unknown[] = []
@@ -159,8 +178,8 @@ describe('startOutingRuntime [DON-270]', () => {
     const states: unknown[] = []
     const runtime = await startOutingRuntime({ outingStore: store, applyRuntime: state => states.push(state) })
     await runtime.refreshMission('mission-1')
-    store.renameOuting.mockRejectedValueOnce(new Error('Name write failed'))
-    await expect(runtime.renameOuting('outing-1', 'Night')).rejects.toThrow('Name write failed')
+    store.renameOuting.mockRejectedValueOnce(new Error("Error invoking remote method 'rename': Error: Name write failed"))
+    await expect(runtime.renameOuting('outing-1', 'Night')).rejects.toThrow(/^Name write failed$/u)
     const changes = { label: 'Night', ended_at: '2026-08-23T23:00:00.777Z' }
     store.editOutingBoundaries.mockRejectedValueOnce(new Error('Time write failed'))
     await expect(runtime.editOutingBoundaries('outing-1', changes)).rejects.toThrow('Time write failed')
