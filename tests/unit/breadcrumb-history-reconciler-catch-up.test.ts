@@ -236,7 +236,7 @@ describe('breadcrumb history catch-up does not stall [DON-338]', () => {
       expect(harness.requests.every((request) => request.toMs - request.fromMs <= 2 * HOUR_MS)).toBe(true)
     })
 
-    it('does not split a window for an error that a smaller window cannot fix', async () => {
+    it('backs off without splitting during an outage and reports the exact deferred range [DON-422]', async () => {
       const harness = createHarness({
         deviceCount: 1,
         intervalMs: 10 * SECOND_MS,
@@ -249,7 +249,12 @@ describe('breadcrumb history catch-up does not stall [DON-338]', () => {
       expect(failedWindows.length).toBeGreaterThan(1)
       expect(failedWindows.every((request) => request.toMs - request.fromMs === 2 * HOUR_MS)).toBe(true)
       expect(harness.reconciler.getProgress().failedDeviceNames).toEqual(['Tracker 1'])
-      expect(harness.reconciler.getProgress().historyGaps).toEqual([])
+      expect(harness.reconciler.getProgress().historyGaps).toMatchObject([{
+        from: new Date(MISSION_START_MS + 2 * HOUR_MS).toISOString(),
+        to: new Date(MISSION_START_MS + 10 * HOUR_MS).toISOString(),
+        reason: 'unconfirmed',
+        attempts: 12,
+      }])
     })
 
     it('records a window that cannot be fetched at any size as a visible gap, moves on, and fills it later', async () => {
@@ -286,7 +291,7 @@ describe('breadcrumb history catch-up does not stall [DON-338]', () => {
       // Nothing is invented: the gap's own fixes are not claimed as stored.
       expect(harness.missingIds(harness.onTimeIds('1', badFromMs, badToMs)).length).toBeGreaterThan(0)
       expect(harness.warn).toHaveBeenCalledWith(
-        'Tracking breadcrumb history window could not be fetched at any size; recorded as a gap.',
+        'Tracking breadcrumb history window incomplete; recorded as a gap.',
         expect.objectContaining({ deviceName: 'Tracker 1', reason: 'oversized' }),
       )
 

@@ -35,6 +35,70 @@ describe('breadcrumb history reconciler', () => {
     vi.useRealTimers()
   })
 
+  it('[DON-422] keeps exponential backoff across windows during an outage, including rejected wave members', async () => {
+    const fetchBreadcrumbs = vi.fn().mockResolvedValue([])
+    const reconciler = createBreadcrumbHistoryReconciler({
+      fetchBreadcrumbs,
+      onChunks: () => [{ status: 'rejected', reason: new Error('database unavailable') }],
+      onChunk: vi.fn(),
+      onProgress: vi.fn(),
+      shouldContinue: () => true,
+      logger: { warn: vi.fn() },
+    })
+    reconciler.reconcile({ devices: [DEVICE], from: new Date(0), until: new Date(86_400_000) })
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(fetchBreadcrumbs).toHaveBeenCalledTimes(6)
+    expect(reconciler.getProgress().historyGaps).toMatchObject([
+      { from: new Date(0).toISOString(), to: new Date(14_400_000).toISOString() },
+    ])
+    reconciler.reset()
+  })
+
+  it('[DON-422] restores a 10 h trail on the first sweep after a one-minute outage', async () => {
+    const hour = 3_600_000
+    vi.setSystemTime(10 * hour)
+    const reconciler = createBreadcrumbHistoryReconciler({
+      fetchBreadcrumbs: async (_id, from, to) => {
+        if (Date.now() < 10 * hour + 60_000 && +from < 4 * hour && +to > 2 * hour) {
+          throw new Error('HTTP 503')
+        }
+        return []
+      },
+      onChunks: () => undefined,
+      onChunk: vi.fn(), onProgress: vi.fn(),
+      shouldContinue: () => true, logger: { warn: vi.fn() },
+    })
+    reconciler.reconcile({ devices: [DEVICE], from: new Date(0), until: new Date(10 * hour) })
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(reconciler.getProgress().historyGaps).toMatchObject([
+      { from: new Date(2 * hour).toISOString(), to: new Date(4 * hour).toISOString() },
+    ])
+    await vi.advanceTimersByTimeAsync(300_000)
+    expect(reconciler.getProgress()).toMatchObject({ complete: true, historyGaps: [] })
+    reconciler.reset()
+  })
+
+  it('[DON-422] retries an unavailable range in halves and isolates a persistently failing slice', async () => {
+    const hour = 3_600_000
+    const fetchBreadcrumbs = vi.fn(async (_id: string, from: Date, to: Date) => {
+      if (+from === 0 && +to > 300_000) throw new Error('HTTP 503')
+      return []
+    })
+    const reconciler = createBreadcrumbHistoryReconciler({
+      fetchBreadcrumbs, onChunk: vi.fn(), onProgress: vi.fn(),
+      shouldContinue: () => true, logger: { warn: vi.fn() },
+    })
+    reconciler.reconcile({ devices: [DEVICE], from: new Date(0), until: new Date(2 * hour) })
+    await vi.advanceTimersByTimeAsync(310_000)
+    expect(fetchBreadcrumbs).toHaveBeenNthCalledWith(4, '1', new Date(0), new Date(hour))
+    expect(reconciler.getProgress().historyGaps).toMatchObject([
+      { from: new Date(0).toISOString(), to: new Date(hour).toISOString() },
+    ])
+    await vi.advanceTimersByTimeAsync(2 * hour)
+    expect(reconciler.getProgress().historyGaps).toEqual([])
+    reconciler.reset()
+  })
+
   it('drains bounded chunks once without waiting for a steady-poll timer', async () => {
     const fetchBreadcrumbs = vi.fn().mockResolvedValue([])
     const onChunk = vi.fn()
