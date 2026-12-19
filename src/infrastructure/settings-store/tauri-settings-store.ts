@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import { changesTrackingServer, SERVER_LOCK_MESSAGE } from '../../../shared/tracking-server.mjs'
 import { useMissionStore } from '../../features/mission/mission-store'
+import { useSettingsApplyStore } from '../../features/settings/settings-apply-store'
 
 import { isTauriRuntimeAvailable } from '../../lib/tauri-runtime'
 import { isElectronRuntimeAvailable } from '../../lib/desktop-runtime'
@@ -21,6 +22,7 @@ import { createElectronTraccarFetch } from '../traccar-http/electron-traccar-fet
 
 const BROWSER_SETTINGS_STORAGE_KEY = 'sartracker:browser-settings'
 const browserSecrets: Partial<Record<TrackingAuthMode, string>> = {}
+let tauriSaveTail = Promise.resolve()
 
 type TestConnectionResult = {
   readonly ok: boolean
@@ -47,11 +49,16 @@ export async function loadAppSettings(): Promise<AppSettings> {
  */
 export async function saveAppSettings(input: AppSettingsDraft): Promise<AppSettings> {
   if (isTauriRuntimeAvailable()) {
-    if (useMissionStore.getState().phase !== 'idle' &&
-      changesTrackingServer((await loadAppSettings()).dataSource.baseUrl, input.dataSource.baseUrl)) {
-      throw new Error(SERVER_LOCK_MESSAGE)
-    }
-    return notifySettingsUpdated(await invoke<AppSettings>('save_app_settings', { input }))
+    const save = tauriSaveTail.then(async () => {
+      const previous = await loadAppSettings()
+      if (useMissionStore.getState().phase !== 'idle' &&
+        changesTrackingServer(previous.dataSource.baseUrl, input.dataSource.baseUrl)) {
+        throw new Error(SERVER_LOCK_MESSAGE)
+      }
+      return notifySettingsUpdated(await invoke<AppSettings>('save_app_settings', { input }))
+    })
+    tauriSaveTail = save.then(() => undefined, () => undefined)
+    return save
   }
 
   if (isElectronRuntimeAvailable()) {
@@ -201,6 +208,7 @@ function resolveBrowserTrackingDisabledReason(input: {
 }
 
 function notifySettingsUpdated(settings: AppSettings): AppSettings {
+  useSettingsApplyStore.getState().recordSavedServer(settings.dataSource.baseUrl)
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new Event('sartracker:settings-updated'))
   }

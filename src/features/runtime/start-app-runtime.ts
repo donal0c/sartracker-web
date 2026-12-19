@@ -38,6 +38,7 @@ import {
 } from '../tracking/polling-manager'
 import { applyTrackingSnapshot, applyTrackingStatus } from '../tracking/tracking-store'
 import { readTrackingRuntimeConfig } from '../tracking/tracking-runtime-config'
+import { useSettingsApplyStore } from '../settings/settings-apply-store'
 import type { TrackingRuntimeMissionStore, TrackingRuntimeStop } from '../tracking/start-tracking-runtime'
 import { PARTICIPANT_HISTORY_RETRY_NOT_CONNECTED } from '../tracking/participant-history-retry'
 import { DEFAULT_DEVICE_STALE_THRESHOLD_MS } from '../tracking/tracking-snapshot-health'
@@ -371,9 +372,11 @@ export async function startAppRuntime(
       startTrackingRuntime: async (input) => {
         if (trackingSession?.reconfigure !== undefined) {
           await trackingSession.reconfigure(input)
+          useSettingsApplyStore.getState().recordAppliedServer(input.config?.baseUrl)
           return () => undefined
         }
         const started = await resolvedDependencies.startTrackingRuntime(input)
+        useSettingsApplyStore.getState().recordAppliedServer(input.config?.baseUrl)
         if (started.reconfigure !== undefined) {
           trackingSession = started
           return () => undefined

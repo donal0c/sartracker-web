@@ -1,4 +1,4 @@
-import { changesTrackingServer, SERVER_LOCK_MESSAGE } from '../../../shared/tracking-server.mjs'
+import { changesTrackingServer, SERVER_LOCK_MESSAGE, trackingServerKey } from '../../../shared/tracking-server.mjs'
 import { createDeviceColor } from './tracking-color'
 import { createRuntimeCleanup } from '../runtime/runtime-cleanup'
 import { createCurrentTransportFreshness } from './current-transport-freshness'
@@ -1560,7 +1560,7 @@ export async function startTrackingRuntime(
       ? { start: () => undefined, stop: async () => undefined }
       : createOwnedPoller(next, nextClient)
     if (!unfinished || next.config !== null) missionServer = next.config?.baseUrl ?? ''
-    const serverChanged = dependencies.config?.baseUrl !== next.config?.baseUrl
+    const serverChanged = normalizedServerUrl(dependencies.config?.baseUrl) !== normalizedServerUrl(next.config?.baseUrl)
     // Traccar lists groups and devices per account, so a different server or
     // account than the draft was built against is a different list [DON-402].
     const connectionReplaced = next.config !== null && lastConnection !== null &&
@@ -2911,9 +2911,10 @@ function isSameConnection(previous: TrackingRuntimeConfig, next: TrackingRuntime
     (previous.email ?? '').trim().toLowerCase() === (next.email ?? '').trim().toLowerCase()
 }
 
-/** A server URL without surrounding space or trailing slashes. */
-function normalizedServerUrl(baseUrl: string): string {
-  return baseUrl.trim().replace(/\/+$/u, '')
+/** Match valid addresses canonically, keeping malformed values distinct from a disconnect. */
+function normalizedServerUrl(baseUrl?: string): string | undefined {
+  if (baseUrl === undefined) return undefined
+  return trackingServerKey(baseUrl) ?? baseUrl.trim().replace(/\/+$/u, '')
 }
 
 /** Reads the group list with its unreadable-row count when the client reports one [DON-402]. */

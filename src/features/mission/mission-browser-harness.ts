@@ -8,6 +8,7 @@ import {
 } from '../browser-validation/browser-harness-api'
 import { startCoreFeatureRuntimes } from '../runtime/start-core-feature-runtimes'
 import { applyAppRuntimeController } from '../runtime/app-runtime-controller'
+import { useSettingsApplyStore } from '../settings/settings-apply-store'
 import { useMissionStore } from './mission-store'
 import { isTauriRuntimeAvailable } from '../../lib/tauri-runtime'
 import { isElectronRuntimeAvailable } from '../../lib/desktop-runtime'
@@ -242,6 +243,7 @@ export async function startMissionBrowserHarness(): Promise<void> {
     }
     previousTrackingStop()
     trackingConnectionApplied = trackingConfig !== null
+    useSettingsApplyStore.getState().recordAppliedServer(trackingConfig?.baseUrl)
   }
 
   await applyAppRuntimeController({

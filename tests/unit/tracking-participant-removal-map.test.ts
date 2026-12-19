@@ -323,6 +323,7 @@ describe('removing participants from a running mission [DON-374]', () => {
         },
         applySnapshot,
         applyStatus: vi.fn(),
+        resetParticipantConnection: vi.fn(),
         writeCache: false,
         missionModelEnabled: true,
         // A poll during a participation reload with no trusted scope records evidence loss.
@@ -352,6 +353,14 @@ describe('removing participants from a running mission [DON-374]', () => {
       return createDeviceFeatureCollection(applySnapshot.mock.calls.at(-1)![0]).features
         .map((feature) => feature.properties.deviceId).sort()
     }
+
+    it('keeps markers and participant selection across equivalent server addresses [DON-415]', async () => {
+      const { state, applySnapshot, runtime, dependencies, snapshot } = await start({})
+      await state.hooks!.onSnapshot(snapshot, { historyResetKey: MISSION })
+      await runtime.reconfigure!({ ...dependencies, config: { baseUrl: 'http://SYNTHETIC.invalid:80/' } } as never)
+      expect(drawn(applySnapshot)).toEqual(['alpha', 'bravo'])
+      expect(dependencies.resetParticipantConnection).not.toHaveBeenCalled()
+    })
 
     it('after a reconnect to the same server', async () => {
       const { nowMs, state, applySnapshot, runtime, dependencies, snapshot } = await start({})

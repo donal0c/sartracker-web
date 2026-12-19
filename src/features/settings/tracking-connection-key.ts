@@ -1,3 +1,4 @@
+import { trackingServerKey } from '../../../shared/tracking-server.mjs'
 import type { DataSourceSettings, TrackingAuthMode } from './settings-types'
 
 /**
@@ -30,5 +31,6 @@ export function trackingConnectionKeyOf(
  */
 export function isSameTrackingConnection(a: TrackingConnectionKey, b: TrackingConnectionKey): boolean {
   if (a.authMode !== 'basic' || b.authMode !== 'basic') return false
-  return a.baseUrl === b.baseUrl && a.account === b.account
+  const server = trackingServerKey(a.baseUrl)
+  return server !== null && server === trackingServerKey(b.baseUrl) && a.account === b.account
 }

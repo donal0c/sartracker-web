@@ -22,7 +22,7 @@ import {
   type SettingsSectionId,
 } from '../features/settings/settings-sections'
 import { describeTrackingStopOnSave } from '../features/settings/settings-save-intent'
-import { useSettingsApplyStore } from '../features/settings/settings-apply-store'
+import { hasTrackingServerMismatch, SERVER_MISMATCH_MESSAGE, useSettingsApplyStore } from '../features/settings/settings-apply-store'
 import {
   loadAppSettings,
   saveAppSettings,
@@ -80,6 +80,8 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
   // The saved (running) server and account the listed groups come from; a
   // default is saved with it [DON-402]. Never includes a secret.
   const [listedGroupsConnection, setListedGroupsConnection] = useState<TrackingConnectionKey | null>(null)
+  const [hasSavedServer, setHasSavedServer] = useState(false)
+  const serverMismatch = useSettingsApplyStore(hasTrackingServerMismatch)
   const unfinished = useMissionStore((state) => state.phase !== 'idle')
   const traccarGroupsRefreshing = useParticipantStore((state) => state.catalogueRefreshing)
   const traccarGroupsRefreshError = useParticipantStore((state) => state.catalogueError)
@@ -139,6 +141,7 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
           const loadedCoordinateDisplayMode = readCoordinateDisplayMode()
           setRecoveryNotice(settings.settingsRecoveryNotice ?? null)
           setListedGroupsConnection(trackingConnectionKeyOf(settings.dataSource))
+          setHasSavedServer(trackingServerKey(settings.dataSource.baseUrl) !== null)
           setDraft(loadedDraft)
           setCoordinatorRosterText(formatRosterInput(settings.missionDefaults.coordinatorRoster))
           setAdminRosterText(formatRosterInput(settings.missionDefaults.adminRoster))
@@ -380,12 +383,12 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
       case 'tracking-sources':
         return (
           <TrackingSourcesSection
-            serverLocked={unfinished && trackingServerKey(listedGroupsConnection?.baseUrl ?? '') !== null}
-            availableTraccarGroups={availableTraccarGroups}
+            serverLocked={unfinished && hasSavedServer}
+            availableTraccarGroups={serverMismatch ? [] : availableTraccarGroups}
             draft={currentDraft}
             traccarGroupListGap={traccarGroupListGap}
             traccarGroupsConnection={listedGroupsConnection}
-            traccarGroupsRefreshError={traccarGroupsRefreshError}
+            traccarGroupsRefreshError={serverMismatch ? SERVER_MISMATCH_MESSAGE : traccarGroupsRefreshError}
             traccarGroupsRefreshing={traccarGroupsRefreshing}
             setDraft={setDraft}
             validationContext={settingsValidationContext}
@@ -502,6 +505,7 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
     try {
       endChange = useParticipantStore.getState().controller?.beginTrackingChange()
       const saved = await saveAppSettings(draft)
+      setHasSavedServer(trackingServerKey(saved.dataSource.baseUrl) !== null)
       setRecoveryNotice(saved.settingsRecoveryNotice ?? null)
       persistCoordinateDisplayMode(coordinateDisplayMode)
       const savedDraft = createSettingsDraft(saved)

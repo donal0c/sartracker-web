@@ -54,7 +54,7 @@ describe('SettingsWorkspace', () => {
     host = null
     vi.clearAllMocks()
     vi.unstubAllGlobals()
-    useSettingsApplyStore.setState({ failure: null })
+    useSettingsApplyStore.setState(useSettingsApplyStore.getInitialState())
   })
 
   it('says when saved settings were damaged and set aside, until Save repairs them [M-47] [DON-360]', async () => {
@@ -352,6 +352,54 @@ describe('SettingsWorkspace', () => {
       expect(notice?.textContent).toContain('Settings were saved')
       consoleError.mockRestore()
     })
+  })
+
+  it('does not offer groups from the old server after a failed switch [DON-415]', async () => {
+    const { SettingsWorkspace } = await import('../../src/components/settings-workspace')
+    const { useParticipantStore } = await import('../../src/features/participants/participant-store')
+    arrangeDefaults({
+      ...DEFAULT_APP_SETTINGS, dataSource: { ...DEFAULT_APP_SETTINGS.dataSource, baseUrl: 'https://two.invalid' },
+    })
+    useSettingsApplyStore.getState().recordAppliedServer('https://one.invalid')
+    useSettingsApplyStore.getState().recordSavedServer('https://two.invalid')
+    useParticipantStore.setState({ availableGroups: [{ group_id: '3', name: 'Old team', parent_group_id: null }] })
+    try {
+      render(React.createElement(SettingsWorkspace, { open: true, onClose: vi.fn() }))
+      const groups = await waitForElement('[data-testid="settings-default-participant-group"]')
+      expect(groups.textContent).not.toContain('Old team')
+      expect(document.querySelector('[data-testid="settings-default-group-refresh-error"]')?.textContent)
+        .toContain('People → All devices → Reconnect')
+    } finally { act(() => useParticipantStore.setState({ availableGroups: [] })) }
+  })
+
+  it('keeps the first saved address locked when reopening Settings fails [DON-415]', async () => {
+    const { SettingsWorkspace } = await import('../../src/components/settings-workspace')
+    const { useMissionStore } = await import('../../src/features/mission/mission-store')
+    arrangeDefaults()
+    useMissionStore.setState({ phase: 'active' })
+    const saved = { ...DEFAULT_APP_SETTINGS, dataSource: {
+      ...DEFAULT_APP_SETTINGS.dataSource, providerType: 'traccar_http', baseUrl: 'https://one.invalid',
+      email: 'training', secretPresent: true,
+    } }
+    mocks.saveAppSettings.mockResolvedValue(saved)
+    const props = { open: true, onClose: vi.fn() }
+    try {
+      render(React.createElement(SettingsWorkspace, props))
+      const input = await waitForInput('[data-testid="settings-provider-url"]')
+      expect(input.readOnly).toBe(false)
+      await act(async () => { getButton('[data-testid="settings-provider-traccar"]').click() })
+      setInputValue(input, saved.dataSource.baseUrl)
+      setInputValue(await waitForInput('[data-testid="settings-provider-email"]'), 'training')
+      setInputValue(await waitForInput('[data-testid="settings-provider-secret"]'), 'test')
+      await act(async () => { getButton('[data-testid="settings-save"]').click() })
+      expect(props.onClose).toHaveBeenCalledOnce()
+      await act(async () => { root?.render(React.createElement(SettingsWorkspace, { ...props, open: false })) })
+      mocks.loadAppSettings.mockRejectedValueOnce(new Error('Read failed'))
+      await act(async () => { root?.render(React.createElement(SettingsWorkspace, props)) })
+      const reopened = await waitForInput('[data-testid="settings-provider-url"]')
+      expect(reopened.value).toBe(saved.dataSource.baseUrl)
+      expect(reopened.readOnly).toBe(true)
+    } finally { act(() => useMissionStore.setState({ phase: 'idle' })) }
   })
 
   it('closes after a successful save', async () => {

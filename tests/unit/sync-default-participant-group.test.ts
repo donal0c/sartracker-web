@@ -46,6 +46,7 @@ describe('team default group follows Settings [DON-296]', () => {
     }) as AppSettings
     for (const [settingsValue, otherConnection] of [
       [on('https://a.example.test/', 'Coordinator', connection), false],
+      [on('https://A.example.test:443/', 'Coordinator', connection), false],
       [on('https://b.example.test', 'coordinator', connection), true],
       [on('https://a.example.test', 'someone-else', connection), true],
       [on('https://a.example.test', 'coordinator', undefined), true],

@@ -5,6 +5,7 @@ import type {
 } from '../../infrastructure/mission-store/tauri-mission-store'
 import type { AutosaveSyncReason } from '../persistence/autosave-status-store'
 import type { MissionRuntimeState } from './mission-store'
+import { hasTrackingServerMismatch, SERVER_MISMATCH_MESSAGE, useSettingsApplyStore } from '../settings/settings-apply-store'
 import { isMissionNameWithinBound, MAX_MISSION_NAME_BYTES } from '../../lib/mission-name'
 
 type StartMissionRuntimeDependencies = {
@@ -70,6 +71,7 @@ export async function startMissionRuntime(
         throw new Error('Resolve the current mission before starting a new one.')
       }
 
+      if (hasTrackingServerMismatch(useSettingsApplyStore.getState())) throw new Error(SERVER_MISMATCH_MESSAGE)
       const mission = await dependencies.missionStore.createMission(
         buildCreateMissionInput(input, dependencies.now?.()),
       )
