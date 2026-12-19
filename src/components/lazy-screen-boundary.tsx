@@ -10,7 +10,7 @@ type LazyScreenBoundaryState = { readonly error: Error | null }
  * replaced by a plain message; the top bar, alarms and banners stay up.
  */
 export class LazyScreenBoundary extends Component<
-  { readonly screen: string; readonly children: ReactNode },
+  { readonly screen: string; readonly children: ReactNode; readonly onRetry?: () => void },
   LazyScreenBoundaryState
 > {
   override state: LazyScreenBoundaryState = { error: null }
@@ -46,6 +46,12 @@ export class LazyScreenBoundary extends Component<
         role="alert"
       >
         <p className="font-bold">{this.props.screen} could not be loaded.</p>
+        {this.props.onRetry ? (
+          <button type="button" className="sar-button my-2 px-3 py-1" onClick={() => {
+            this.props.onRetry?.()
+            this.setState({ error: null })
+          }}>Retry</button>
+        ) : null}
         <p className="mt-1">
           The map, tracking and alarms still work. Restart SAR Tracker to bring {this.props.screen} back. If it
           happens again, reinstall SAR Tracker.

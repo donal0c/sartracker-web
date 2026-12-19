@@ -102,6 +102,78 @@ it.each(['before', 'after'])('records the first poll %s bridge refresh at its ob
     .not.toContain('two')
 })
 
+it.each(['manual', 'poll', 'delayed add reply'])('replays a held join before recording or Finish on %s recovery [DON-420]', async (recovery) => {
+  let state: ParticipantRuntimeState
+  let notify = () => {}
+  const { db, runtime, mission, hill } = await prepareStart(undefined, value => { state = value; notify() })
+  const adding = recovery === 'delayed add reply'
+  if (adding) runtime.toggleDraftGroup(hill.group_id)
+  await runtime.selectInitialParticipants(mission.id, 'Coordinator', runtime.takeDraftSnapshot())
+  useMissionStore.setState({ phase: 'active', currentMission: mission })
+  type Dependencies = Parameters<typeof startTrackingRuntime>[0]
+  let poll!: Parameters<Dependencies['createPoller']>[1]
+  let observed = '2026-12-02T10:01:00.000Z'
+  const recordMissionEvidenceLoss = vi.fn().mockResolvedValue(undefined)
+  const reply = Promise.withResolvers<void>()
+  let pending: Promise<void> | undefined
+  const stop = await startTrackingRuntime({
+    config: { baseUrl: 'http://synthetic.invalid' }, createClient: vi.fn().mockReturnValue({}),
+    createPoller: (_client, hooks) => { poll = hooks; return { start: vi.fn(), stop: vi.fn() } },
+    cache: { read: vi.fn().mockResolvedValue(null), write: vi.fn() },
+    missionStore: db as unknown as Dependencies['missionStore'], recordMissionEvidenceLoss,
+    applySnapshot: vi.fn(), applyStatus: vi.fn(), missionModelEnabled: true, writeCache: false,
+    applyParticipantRoster: (devices, options) => pending = runtime.applyRoster(devices, observed, options),
+    readParticipationScope: () => state.scope,
+    readParticipationScopeStatus: () => state.loading ? 'loading' : state.error ? 'error' : 'ready',
+    subscribeParticipationScope: listener => { notify = listener; return () => { notify = () => {} } },
+    now: () => new Date(observed),
+  })
+  try {
+    let change: ReturnType<typeof runtime.addParticipant> | undefined
+    if (adding) {
+      const saved = Promise.withResolvers<string>()
+      const add = db.addMissionParticipant.bind(db)
+      vi.spyOn(db, 'addMissionParticipant').mockImplementationOnce(async input => {
+        const row = await add(input)
+        saved.resolve(row.added_at)
+        await reply.promise
+        return row
+      })
+      change = runtime.addParticipant({ kind: 'group', ref: { traccar_group_id: hill.group_id, name: hill.name }, confirmed_by: 'Coordinator' })
+      observed = new Date(Date.parse(await saved.promise) + 30_000).toISOString()
+    } else {
+      vi.spyOn(db, 'listMissionParticipants').mockRejectedValueOnce(new Error('busy')).mockRejectedValueOnce(new Error('busy'))
+      await runtime.refreshMission(mission.id)
+    }
+    const fix = { ...normalizeTraccarPosition(positions[0]!, 'live'), device_id: 'two', id: '201', timestamp: observed }
+    const devices = [radio('one', hill.group_id), radio('two', hill.group_id), radio('solo', null)]
+    const transfer = { missionId: mission.id, claim: vi.fn(), complete: vi.fn() }
+    poll.onCurrentSnapshot({ devices, positions: [fix], breadcrumbs: [fix] },
+      { historyResetKey: mission.id, missionEvidenceId: mission.id }, transfer)
+    await pending
+    if (adding) {
+      expect(state!.loading).toBe(true)
+      reply.resolve()
+      await change
+    } else {
+      expect(state!.error).toBe('busy')
+      if (recovery === 'manual') await runtime.retryParticipantRead()
+      else await runtime.applyRoster(devices, '2026-12-02T10:02:00.000Z')
+    }
+    await vi.waitFor(() => expect(transfer.complete).toHaveBeenCalledOnce())
+    expect((await db.listGroupMembershipEvents(mission.id)).filter(row => row.traccar_device_id === 'two'))
+      .toEqual([expect.objectContaining({ observed_at: observed })])
+    expect.soft((await db.listPositions(mission.id)).map(row => row.source_position_id)).toEqual(['201'])
+    expect.soft(state!.scope.includesAt('two', observed)).toBe(true)
+    expect(recordMissionEvidenceLoss).not.toHaveBeenCalled()
+    await expect(runtime.runWithMembershipFinishFence(mission.id, async () => 'checked')).resolves.toBe('checked')
+  } finally {
+    reply.resolve()
+    await stop()
+    useMissionStore.setState({ phase: 'idle', currentMission: null })
+  }
+})
+
 it.each([
   ['current', 'before enrolment'],
   ['history', 'before enrolment'],

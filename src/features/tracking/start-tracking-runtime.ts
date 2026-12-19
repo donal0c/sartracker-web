@@ -600,6 +600,8 @@ export async function startTrackingRuntime(
   const { createDeferredMissionEvidenceQueue } = await import('./deferred-mission-evidence')
   const deferredMissionEvidence = createDeferredMissionEvidenceQueue<TrackingSnapshot>({
     capacity: 8,
+    isPaused: missionId => useMissionStore.getState().currentMission?.id === missionId &&
+      readParticipationScopeStatus() !== 'ready',
     beginObservation: dependencies.beginMissionEvidenceObservation ?? ((missionId) => ({
       missionId,
       complete: () => undefined,
@@ -1151,38 +1153,37 @@ export async function startTrackingRuntime(
           snapshot,
           historyResetKey: snapshotMissionId,
         }
+      } else if (publishOperational) {
+        deferredOperationalSnapshot = null
+        publishOperationalSnapshot(operationalSnapshot)
+      }
+
+      // A recently trusted selection can keep the map useful during a read.
+      // Only a verified selection can decide which fixes enter mission history.
+      const scopeStatus = readParticipationScopeStatus()
+      if (operationalSnapshot === null || scopeStatus !== 'ready') {
         if (missionEvidenceAccepted && missionEvidenceId !== null) {
-          if (readParticipationScopeStatus() === 'error') {
-            sideEffects.push(applyMissionPersistenceResult({
-              status: 'rejected',
-              reason: new Error('Participant selection is unavailable.'),
-            }, missionEvidenceId))
+          if (scopeStatus === 'error') {
+            missionPersistenceResultIndex = sideEffects.length
+            sideEffects.push(Promise.reject(new Error('Participant selection is unavailable.')))
           } else if (!deferredMissionEvidence.enqueue(missionEvidenceId, snapshot)) {
-            sideEffects.push(applyMissionPersistenceResult({
-              status: 'rejected',
-              reason: new Error(
-                'Mission evidence scope closed before deferred evidence was retained.',
-              ),
-            }, missionEvidenceId))
+            missionPersistenceResultIndex = sideEffects.length
+            sideEffects.push(Promise.reject(new Error(
+              'Mission evidence scope closed before deferred evidence was retained.',
+            )))
           }
         }
         if (publishOperational) refreshTrackingStatus()
-      } else {
-        if (publishOperational) {
-          deferredOperationalSnapshot = null
-          publishOperationalSnapshot(operationalSnapshot)
-        }
-        if (missionEvidenceAccepted) {
-          const missionEvidenceSnapshot = filterMissionEvidenceSnapshot(snapshot)
-          missionPersistenceResultIndex = sideEffects.length
-          sideEffects.push(enqueueMissionPersistence(
-            limitSnapshotForMissionPersistence(
-              missionEvidenceSnapshot,
-              dependencies.maxPersistedPositionsPerSnapshot,
-            ),
-            missionEvidenceId,
-          ))
-        }
+      } else if (missionEvidenceAccepted) {
+        const missionEvidenceSnapshot = filterMissionEvidenceSnapshot(snapshot)
+        missionPersistenceResultIndex = sideEffects.length
+        sideEffects.push(enqueueMissionPersistence(
+          limitSnapshotForMissionPersistence(
+            missionEvidenceSnapshot,
+            dependencies.maxPersistedPositionsPerSnapshot,
+          ),
+          missionEvidenceId,
+        ))
       }
       const shouldWriteTrackingCache =
         dependencies.writeCache !== false && context?.suppressTrackingCache !== true && publishOperational
@@ -1339,9 +1340,7 @@ export async function startTrackingRuntime(
       }
       const currentMissionId = useMissionStore.getState().currentMission?.id
       if (currentMissionId !== undefined) {
-        void deferredMissionEvidence.flushMission(currentMissionId).catch((error) => {
-          logger.warn('Deferred mission evidence settlement failed.', error)
-        })
+        deferredMissionEvidence.requestFlushMission(currentMissionId)
       }
       if (reason === 'status') {
         poller.requestPollNow?.()

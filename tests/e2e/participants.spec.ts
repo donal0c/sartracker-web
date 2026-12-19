@@ -178,12 +178,15 @@ test.describe('mission participants [DON-271]', () => {
   })
 
   test('keeps pre-start selections for a mission started after finishing an earlier one [DON-292]', async ({ page }) => {
+    await page.route('**/participant-add-form.tsx*', route => route.abort(), { times: 1 })
     await giveHillTeamARadio(page)
     await openMissionPanel(page)
     await page.getByTestId('mission-name-input').fill('Earlier Mission')
     await page.getByTestId('mission-start-btn').click()
     await expect(page.getByTestId('mission-control')).toHaveAttribute('data-mission-phase', 'active')
     await openMissionSections(page, ['participants'])
+    await page.getByTestId('lazy-screen-load-failure').getByRole('button', { name: 'Retry' }).click()
+    await expect(page.getByTestId('participant-add-btn')).toBeVisible()
     await page.getByTestId('mission-finish-btn').click()
     await page.getByTestId('mission-finish-dialog').getByRole('button', { name: 'Confirm Finish' }).click()
     await openMissionSections(page, ['participants'])
@@ -201,6 +204,7 @@ test.describe('mission participants [DON-271]', () => {
 
     await expectShown(page.getByTestId('participant-active-list'), 'Hill Team')
     await expectShown(page.getByTestId('participant-active-list'), 'Alpha Team')
+    await expect(page.getByTestId('participant-add-btn')).toBeVisible()
     const recorded = await page.evaluate(() => {
       const state = window.__SARTRACKER_BROWSER_HARNESS__?.readState()
       const mission = state?.missions.find((entry) => entry.name === 'Second Mission')
@@ -282,6 +286,46 @@ test.describe('mission participants [DON-271]', () => {
       window.__SARTRACKER_BROWSER_HARNESS__?.readState().positions.map((position) => position.device_id),
     )
     expect(retainedEvidenceDeviceIds).toContain('2')
+  })
+
+  test('contains a missing add form without losing the list or map [DON-420]', async ({ page }) => {
+    await page.route('**/participant-add-form.tsx*', route => route.abort())
+    await openParticipantPickers(page)
+    await page.getByTestId('participant-device-picker').getByText('Alpha Team', { exact: true }).click()
+    await page.getByTestId('mission-name-input').fill('Missing form check')
+    await page.getByTestId('mission-start-btn').click()
+    await openMissionSections(page, ['participants'])
+    const failure = page.getByTestId('lazy-screen-load-failure')
+    await expect(failure).toContainText('Add participant could not be loaded')
+    await expectShown(page.getByTestId('participant-active-list'), 'Alpha Team')
+    await expect(page.getByTestId('app-title')).toBeVisible()
+    await page.unroute('**/participant-add-form.tsx*')
+    await failure.getByRole('button', { name: 'Retry' }).click()
+    await expect(page.getByTestId('participant-add-btn')).toBeVisible()
+  })
+
+  test('keeps a rejected change visible until checked by the coordinator [DON-420]', async ({ page }) => {
+    await openParticipantPickers(page)
+    await page.getByTestId('participant-device-picker').getByText('Alpha Team', { exact: true }).click()
+    await page.getByTestId('mission-name-input').fill('Roster check')
+    await page.getByTestId('mission-start-btn').click()
+    await openMissionSections(page, ['participants'])
+    await page.getByTestId('participant-add-ref').selectOption('1')
+    await page.getByTestId('participant-history-start-now').check()
+    await page.getByTestId('participant-add-btn').click()
+    const warning = page.getByTestId('participant-change-notice')
+    await expect(warning).toContainText(/add.*Alpha Team.*already active/i)
+    await page.getByTestId('mission-participants-section-toggle').click()
+    await expect(warning).toBeVisible()
+    await openMissionSections(page, ['participants'])
+    await expect(page.getByTestId('participant-add-ref')).toHaveValue('1')
+    await expect(page.getByTestId('participant-history-start-now')).toBeChecked()
+    await injectTwoDeviceSnapshot(page)
+    await expect(warning).toBeVisible()
+    await warning.screenshot({ path: 'test-results/don-420-change.png' })
+    await page.getByTestId('participant-change-ack').click()
+    await expect(warning).toHaveCount(0)
+    await expectShown(page.getByTestId('participant-active-list'), 'Alpha Team')
   })
 
   test('requires an explicit history start for a late add and backfills the lookback From mission start [DON-291]', async ({ page }) => {

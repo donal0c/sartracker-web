@@ -2261,10 +2261,10 @@ describe('startTrackingRuntime', () => {
       lastSuccessAt: null, warning: 'OFFLINE MODE — showing last known positions.',
     })
 
-    await pollerHooks?.onSnapshot(SNAPSHOT, {
+    await expect(pollerHooks?.onSnapshot(SNAPSHOT, {
       historyResetKey: 'mission-1',
       missionEvidenceId: 'mission-1',
-    })
+    })).rejects.toThrow('Evidence marker unavailable.')
 
     expect(applySnapshot).not.toHaveBeenCalled()
     expect(applyStatus).toHaveBeenLastCalledWith(expect.objectContaining({
@@ -2281,7 +2281,7 @@ describe('startTrackingRuntime', () => {
     stop()
   })
 
-  it('persists a deferred live snapshot after participant scope hydration', async () => {
+  it.each([false, true])('persists a deferred live snapshot after participant scope hydration (trusted map: %s)', async (trustedMap) => {
     useMissionStore.setState({
       phase: 'active',
       currentMission: {
@@ -2291,10 +2291,10 @@ describe('startTrackingRuntime', () => {
       },
     })
     const addPositionsBulk = vi.fn().mockResolvedValue(undefined)
-    let scopeStatus: 'loading' | 'ready' = 'loading'
+    let scopeStatus: 'loading' | 'ready' = trustedMap ? 'ready' : 'loading'
     let notifyScopeChanged = () => undefined
     let pollerHooks: {
-      readonly onSnapshot: (snapshot: TrackingSnapshot) => Promise<void>
+      readonly onSnapshot: (snapshot: TrackingSnapshot, context?: { missionEvidenceId: string }) => Promise<void>
     } | undefined
     const selectedDeviceId = SNAPSHOT.devices[0]!.device_id
     const selectedScope = createParticipationScope({
@@ -2335,6 +2335,10 @@ describe('startTrackingRuntime', () => {
       now: () => new Date('2026-04-06T10:35:00.000Z'),
     })
 
+    if (trustedMap) {
+      await pollerHooks?.onSnapshot(SNAPSHOT)
+      scopeStatus = 'loading'
+    }
     await pollerHooks?.onSnapshot(SNAPSHOT, { missionEvidenceId: 'mission-1' })
     expect(addPositionsBulk).not.toHaveBeenCalled()
 
@@ -2347,7 +2351,7 @@ describe('startTrackingRuntime', () => {
     stop()
   })
 
-  it('holds every deferred accepted snapshot under a mission token until participant-scoped persistence settles', async () => {
+  it.each([false, true])('holds deferred fixes until participant-scoped persistence settles (edit during write: %s)', async (editing) => {
     useMissionStore.setState({
       phase: 'active',
       currentMission: {
@@ -2357,6 +2361,9 @@ describe('startTrackingRuntime', () => {
       },
     })
     const addPositionsBulk = vi.fn().mockResolvedValue(undefined)
+    const firstWrite = createDeferred<void>()
+    const recordMissionEvidenceLoss = vi.fn().mockResolvedValue(undefined)
+    if (editing) addPositionsBulk.mockReturnValueOnce(firstWrite.promise)
     const observations: Array<{ complete: ReturnType<typeof vi.fn> }> = []
     let settleMissionEvidence: ((missionId: string) => Promise<void>) | undefined
     let scopeStatus: 'loading' | 'ready' = 'loading'
@@ -2414,6 +2421,7 @@ describe('startTrackingRuntime', () => {
         observations.push(observation)
         return observation
       },
+      recordMissionEvidenceLoss,
       registerMissionEvidenceSettler: (settler) => {
         settleMissionEvidence = settler
         return () => undefined
@@ -2425,9 +2433,19 @@ describe('startTrackingRuntime', () => {
     await pollerHooks?.onSnapshot({
       devices: [SNAPSHOT.devices[0]!], positions: [firstFix], breadcrumbs: [firstFix],
     }, { missionEvidenceId: 'mission-1' })
+    if (editing) {
+      scopeStatus = 'ready'
+      notifyScopeChanged()
+      await vi.waitFor(() => expect(addPositionsBulk).toHaveBeenCalledOnce())
+      scopeStatus = 'loading'
+      notifyScopeChanged()
+    }
     await pollerHooks?.onSnapshot({
       devices: [SNAPSHOT.devices[0]!], positions: [secondFix], breadcrumbs: [secondFix],
     }, { missionEvidenceId: 'mission-1' })
+    firstWrite.resolve()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(recordMissionEvidenceLoss).not.toHaveBeenCalled()
 
     expect(observations).toHaveLength(2)
     expect(observations[0]?.complete).not.toHaveBeenCalled()
@@ -2447,6 +2465,7 @@ describe('startTrackingRuntime', () => {
       input.positions.map((position: { readonly source_position_id: string }) =>
         position.source_position_id))
     expect(persistedIds).toEqual(expect.arrayContaining(['deferred-fix-1', 'deferred-fix-2']))
+    expect(recordMissionEvidenceLoss).not.toHaveBeenCalled()
     await stop()
   })
 
@@ -2712,6 +2731,10 @@ describe('startTrackingRuntime', () => {
   it('does not clear a persistence failure while participant scope blocks a later write', async () => {
     setActiveMission()
     const applyStatus = vi.fn()
+    const applySnapshot = vi.fn()
+    const recordMissionEvidenceLoss = vi.fn().mockResolvedValue(undefined)
+    const recordDiagnosticEvent = vi.fn()
+    const addPositionsBulk = vi.fn().mockRejectedValueOnce(new Error('disk unavailable')).mockResolvedValue(1)
     let scopeStatus: 'ready' | 'error' = 'ready'
     let pollerHooks: {
       readonly onSnapshot: (snapshot: TrackingSnapshot, context?: {
@@ -2742,13 +2765,15 @@ describe('startTrackingRuntime', () => {
       missionStore: createMissionStoreStub({
         getActiveMission: vi.fn().mockResolvedValue({ id: 'mission-1' }),
         listPositions: vi.fn().mockResolvedValue([]),
-        addPositionsBulk: vi.fn().mockRejectedValue(new Error('disk unavailable')),
+        addPositionsBulk,
       }),
-      applySnapshot: vi.fn(),
+      applySnapshot,
       applyStatus,
-      recordMissionEvidenceLoss: vi.fn().mockResolvedValue(undefined),
+      recordMissionEvidenceLoss,
+      recordDiagnosticEvent,
       missionModelEnabled: true,
-      readParticipationScope: () => scope,
+      readParticipationScope: () => scopeStatus === 'ready' ? scope
+        : createParticipationScope({ participants: [], membershipEvents: [] }),
       readParticipationScopeStatus: () => scopeStatus,
       writeCache: false,
       now: () => new Date('2026-04-06T10:35:00.000Z'),
@@ -2767,10 +2792,17 @@ describe('startTrackingRuntime', () => {
     }))
 
     scopeStatus = 'error'
+    applySnapshot.mockClear()
     await pollerHooks?.onSnapshot(SNAPSHOT, {
       historyResetKey: 'mission-1',
       missionEvidenceId: 'mission-1',
     })
+    expect(applySnapshot).toHaveBeenCalledWith(expect.objectContaining({ devices: [SNAPSHOT.devices[0]] }))
+    expect(addPositionsBulk).toHaveBeenCalledTimes(1)
+    expect(recordMissionEvidenceLoss).toHaveBeenCalledTimes(2)
+    expect(recordDiagnosticEvent).not.toHaveBeenCalledWith(expect.objectContaining({
+      event: 'tracking_mission_persistence_recovered',
+    }))
     expect(applyStatus).toHaveBeenLastCalledWith(expect.objectContaining({
       warning: expect.stringMatching(/mission breadcrumb storage failed.*participant selection unavailable/i),
     }))

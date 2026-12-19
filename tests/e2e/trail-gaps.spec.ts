@@ -36,7 +36,9 @@ test('switches real gap geometry in both map layers without a solid underlay [DO
           kind: 'device', ref: 'alpha', effective_from: new Date(Date.now() - 60_000).toISOString(),
           confirmed_by: 'Operator',
         })
-        return useParticipantStore.getState().error
+        const { changeNotices, error } = useParticipantStore.getState()
+        if (error !== null) throw new Error(`Rejected add left a participant read error: ${error}`)
+        return changeNotices.at(-1)
       }
       const { useOutingStore } = await import('/src/features/outings/outing-store.ts')
       const { outings, controller } = useOutingStore.getState()
@@ -90,6 +92,12 @@ test('switches real gap geometry in both map layers without a solid underlay [DO
       await expect.poll(probe).toEqual({ live: true, history: true, solid: false })
     }
     expect(await reload()).toBeNull()
+    if (scope === 'participants') {
+      const notice = page.getByTestId('participant-change-notice')
+      await expect(notice).toBeVisible()
+      await expect(notice).toContainText(/add.*alpha.*already active/i)
+      await expect(page.getByTestId('participant-error')).toHaveCount(0)
+    }
     await expect.poll(probe).toEqual({ live: true, history: true, solid: false })
   }
   // A participant read error opens Mission so the operator can investigate.

@@ -16,6 +16,37 @@ function createDeferred<T>(): {
 }
 
 describe('deferred mission evidence queue [DON-276]', () => {
+  it.each(['resume', 'stop'])('holds queued fixes through an edit during a write until %s [DON-420]', async (end) => {
+    let loading = false
+    const first = createDeferred<void>()
+    const persist = vi.fn().mockReturnValueOnce(first.promise).mockResolvedValue(undefined)
+    const markEvidenceLoss = vi.fn().mockResolvedValue(undefined)
+    const complete = vi.fn()
+    const queue = createDeferredMissionEvidenceQueue<string>({
+      capacity: 3, persist, markEvidenceLoss, isPaused: () => loading,
+      beginObservation: missionId => ({ missionId, complete }),
+    })
+    queue.enqueue('mission-1', 'first')
+    queue.requestFlushMission('mission-1')
+    loading = true
+    queue.enqueue('mission-1', 'second')
+    first.resolve()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(persist).toHaveBeenCalledTimes(1)
+    expect(queue.pendingCount()).toBe(1)
+    expect(complete).toHaveBeenCalledOnce()
+    if (end === 'resume') {
+      loading = false
+      await queue.flushMission('mission-1')
+      expect(persist).toHaveBeenLastCalledWith('mission-1', 'second')
+      expect(markEvidenceLoss).not.toHaveBeenCalled()
+    } else {
+      await queue.settleForStop(() => false)
+      expect(markEvidenceLoss).toHaveBeenCalledWith('mission-1', 'renderer_pending_evidence_lost')
+    }
+    expect(complete).toHaveBeenCalledTimes(2)
+  })
+
   it('does not allow an unreserved enqueue to steal transport capacity [A-R14]', async () => {
     const persist = vi.fn().mockResolvedValue(undefined)
     const queue = createDeferredMissionEvidenceQueue<string>({ capacity: 1,
