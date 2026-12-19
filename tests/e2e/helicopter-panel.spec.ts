@@ -14,6 +14,48 @@ test.describe('M23 helicopter layer parity', () => {
     await expect(page.getByTestId('mission-control')).toHaveAttribute('data-mission-phase', 'active')
   })
 
+  for (const action of ['save', 'clear']) {
+    test(`${action} affects only the selected helicopter`, async ({ page }) => {
+      await openWorkspacePanel(page, 'tools')
+      await page.getByTestId('helicopter-add-slot').click()
+      for (const slot of [1, 2]) {
+        await page.getByTestId(`helicopter-toggle-slot_${slot}`).click()
+      }
+      await page.getByTestId('helicopter-call-sign-slot_1').fill('Rescue 118')
+      await page.getByTestId('helicopter-lat-slot_1').fill('52.0599')
+      await page.getByTestId('helicopter-lon-slot_1').fill('-9.5045')
+      if (action === 'clear') {
+        await page.getByTestId('helicopter-save-slot_1').click()
+        await expect(page.getByTestId('helicopter-clear-slot_1')).toBeEnabled()
+        await page.getByTestId('helicopter-call-sign-slot_1').fill('Pending edit')
+      }
+
+      const callSign = page.getByTestId('helicopter-call-sign-slot_2')
+      const latitude = page.getByTestId('helicopter-lat-slot_2')
+      const longitude = page.getByTestId('helicopter-lon-slot_2')
+      const slot = page.getByTestId('helicopter-slot-slot_2')
+      const latBox = await latitude.boundingBox()
+      const lonBox = await longitude.boundingBox()
+      const slotBox = await slot.boundingBox()
+      if (!latBox || !lonBox || !slotBox) throw new Error('Missing helicopter coordinate controls')
+      expect(latBox.x + latBox.width).toBeLessThanOrEqual(lonBox.x)
+      expect(lonBox.x + lonBox.width).toBeLessThanOrEqual(slotBox.x + slotBox.width)
+      await callSign.fill('Rescue 115')
+      await latitude.fill('53.10')
+      await page.getByTestId(`helicopter-${action}-slot_1`).click()
+      await expect(page.getByTestId('helicopter-panel')).toContainText(action === 'save' ? '1 ACTIVE' : '0 ACTIVE')
+      await expect(page.getByTestId('helicopter-call-sign-slot_1')).toHaveValue(action === 'save' ? 'Rescue 118' : '')
+      await expect(callSign).toHaveValue('Rescue 115')
+      await expect(latitude).toHaveValue('53.10')
+      await longitude.fill('-9.61')
+      await expect(page.getByTestId('helicopter-save-slot_2')).toBeEnabled()
+      await page.getByTestId('helicopter-save-slot_2').click()
+      await expect.poll(() => page.evaluate(() =>
+        window.__SARTRACKER_BROWSER_HARNESS__?.readState().helicopters?.find((h) => h.slot_key === 'slot_2'),
+      )).toMatchObject({ call_sign: 'Rescue 115', lat: 53.1, lon: -9.61 })
+    })
+  }
+
   test('persists helicopter slots, renders the overlay, and supports visibility toggles', async ({
     page,
   }) => {

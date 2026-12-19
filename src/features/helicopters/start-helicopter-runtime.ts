@@ -29,6 +29,7 @@ const EMPTY_RUNTIME: HelicopterRuntimeState = {
   helicopters: [],
   loading: false,
   saving: false,
+  clearingSlot: null,
   error: null,
 }
 
@@ -42,12 +43,16 @@ export async function startHelicopterRuntime(
 
   return {
     refreshMission: async (missionId) => {
+      // Do not race a list read against this mission's pending write.
+      if (state.saving && missionId === state.activeMissionId) return
       const token = ++refreshToken
       state = {
         ...state,
         activeMissionId: missionId,
         helicopters: missionId === state.activeMissionId ? state.helicopters : [],
         loading: missionId !== null,
+        saving: false,
+        clearingSlot: null,
         error: null,
       }
       publishRuntime()
@@ -91,9 +96,10 @@ export async function startHelicopterRuntime(
     },
     upsertSlot: async (input) => {
       const missionId = state.activeMissionId
-      if (missionId === null || state.saving) {
+      if (missionId === null || state.saving || state.loading) {
         return null
       }
+      const token = refreshToken
 
       state = {
         ...state,
@@ -107,6 +113,7 @@ export async function startHelicopterRuntime(
           ...input,
           mission_id: missionId,
         })
+        if (token !== refreshToken) return null
         state = {
           ...state,
           helicopters: upsertHelicopter(state.helicopters, helicopter),
@@ -116,19 +123,22 @@ export async function startHelicopterRuntime(
         publishRuntime()
         return helicopter
       } catch (error) {
+        console.error('Helicopter save failed', error)
+        if (token !== refreshToken) return null
         state = {
           ...state,
           saving: false,
           error: toErrorMessage(error),
         }
         publishRuntime()
-        throw error
+        return null
       }
     },
     clearSlot: async (slotKey) => {
-      if (state.saving) {
+      if (state.saving || state.loading) {
         return false
       }
+      const token = refreshToken
 
       const helicopter = state.helicopters.find((entry) => entry.slot_key === slotKey)
       if (helicopter === undefined) {
@@ -138,30 +148,36 @@ export async function startHelicopterRuntime(
       state = {
         ...state,
         saving: true,
+        clearingSlot: slotKey,
         error: null,
       }
       publishRuntime()
 
       try {
         const didDelete = await dependencies.helicopterStore.deleteHelicopter(helicopter.id)
+        if (token !== refreshToken) return false
         state = {
           ...state,
           helicopters: didDelete
             ? state.helicopters.filter((entry) => entry.id !== helicopter.id)
             : state.helicopters,
           saving: false,
-          error: null,
+          clearingSlot: null,
+          error: didDelete ? null : 'Could not clear this helicopter. Check the slot before trying again.',
         }
         publishRuntime()
         return didDelete
       } catch (error) {
+        console.error('Helicopter clear failed', error)
+        if (token !== refreshToken) return false
         state = {
           ...state,
           saving: false,
+          clearingSlot: null,
           error: toErrorMessage(error),
         }
         publishRuntime()
-        throw error
+        return false
       }
     },
   }
