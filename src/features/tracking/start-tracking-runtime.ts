@@ -600,6 +600,8 @@ export async function startTrackingRuntime(
   const { createDeferredMissionEvidenceQueue } = await import('./deferred-mission-evidence')
   const deferredMissionEvidence = createDeferredMissionEvidenceQueue<TrackingSnapshot>({
     capacity: 8,
+    isPaused: missionId => useMissionStore.getState().currentMission?.id === missionId &&
+      readParticipationScopeStatus() !== 'ready',
     beginObservation: dependencies.beginMissionEvidenceObservation ?? ((missionId) => ({
       missionId,
       complete: () => undefined,
@@ -1338,9 +1340,7 @@ export async function startTrackingRuntime(
       }
       const currentMissionId = useMissionStore.getState().currentMission?.id
       if (currentMissionId !== undefined) {
-        void deferredMissionEvidence.flushMission(currentMissionId).catch((error) => {
-          logger.warn('Deferred mission evidence settlement failed.', error)
-        })
+        deferredMissionEvidence.requestFlushMission(currentMissionId)
       }
       if (reason === 'status') {
         poller.requestPollNow?.()

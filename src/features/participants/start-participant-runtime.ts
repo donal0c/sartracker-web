@@ -397,6 +397,20 @@ export async function startParticipantRuntime(
       participants = nextParticipants
       membershipEvents = nextEvents
       backfillCheckpoints = nextCheckpoints
+      // The first ready publication flushes deferred fixes synchronously.
+      // Include observations made during the write, failed reads and replay.
+      if (pendingMembershipWrite !== null && membershipWriteError !== null) {
+        if (!await persistMembershipWrite(pendingMembershipWrite)) throw new Error(membershipWriteError)
+        if (token !== refreshToken || activeMissionId !== missionId) return
+        if (pendingRosterObservations.length > 0) await drainRosterReconciliation()
+        if (token !== refreshToken || activeMissionId !== missionId) return
+        if (membershipWriteError !== null) throw new Error(membershipWriteError)
+      }
+      while (hydrationBlockedRosterObservations.length > 0) {
+        await queueHeldObservations(hydrationBlockedRosterObservations.splice(0))
+        if (token !== refreshToken || activeMissionId !== missionId) return
+        if (membershipWriteError !== null) throw new Error(membershipWriteError)
+      }
       membershipLoaded = true
       checkpointsLoaded = true
       error = null
@@ -420,7 +434,7 @@ export async function startParticipantRuntime(
       // The bridge can run at any point after the new mission is published.
       // Enrolment owns the read through replay so an older event list cannot
       // overwrite a join or release deferred fixes against an empty scope.
-      if (missionId === activeMissionId && enrollingGeneration === selectionGeneration) return
+      if (missionId === activeMissionId && (saving || enrollingGeneration === selectionGeneration)) return
       await hydrateMission(missionId)
     },
     refreshBackfillCheckpoints: async (missionId) => {
@@ -437,12 +451,14 @@ export async function startParticipantRuntime(
           token !== backfillRefreshToken ||
           missionRefreshVersion !== refreshToken
         ) return
+        if (!membershipLoaded || loading || saving) return
         participants = nextParticipants
         backfillCheckpoints = nextCheckpoints
         checkpointsLoaded = true
+        error = null
         publishRuntime()
       } catch (runtimeError) {
-        if (activeMissionId === missionId && token === backfillRefreshToken) {
+        if (activeMissionId === missionId && token === backfillRefreshToken && membershipLoaded && !loading && !saving) {
           checkpointsLoaded = false
           error = toErrorMessage(runtimeError)
           publishRuntime()
@@ -745,12 +761,6 @@ export async function startParticipantRuntime(
       ? `add ${deviceLabel(input.ref)}`
       : `add group ${input.ref.name} (${input.ref.traccar_group_id})`, async (missionId) => {
       const participantRef = input.ref
-      if (input.kind === 'group' && groupsNeedRefresh) {
-        throw new Error('Refresh the groups before adding a group, or add individual devices.')
-      }
-      if (input.kind === 'group' && !canSelectGroups()) {
-        throw incompleteRosterSelectionError()
-      }
       const observedInput = typeof participantRef !== 'string'
         ? {
             ...input,
@@ -766,13 +776,12 @@ export async function startParticipantRuntime(
         mission_id: missionId,
         ...observedInput,
       })
-    }),
-    resolveLegacyRoster: async (input) => mutate(`confirm the earlier roster for ${participantLabel(input.participant_id)}`, async (missionId) => {
-      if (!dependencies.participantStore.resolveLegacyParticipantRoster) {
-        throw new Error('Legacy roster recovery is unavailable in this runtime.')
-      }
-      return dependencies.participantStore.resolveLegacyParticipantRoster({ ...input, mission_id: missionId })
-    }),
+    }, input.kind === 'group' && (groupsNeedRefresh || !canSelectGroups()) ? groupSelectionBlockedMessage() : null),
+    resolveLegacyRoster: async (input) => mutate(
+      `confirm the earlier roster for ${participantLabel(input.participant_id)}`,
+      missionId => dependencies.participantStore.resolveLegacyParticipantRoster!({ ...input, mission_id: missionId }),
+      dependencies.participantStore.resolveLegacyParticipantRoster ? null : 'Legacy roster recovery is unavailable in this runtime.',
+    ),
     removeParticipant: async (participantId, removedBy, reason) => mutate(`remove ${participantLabel(participantId)}`, async (missionId) =>
       dependencies.participantStore.removeMissionParticipant({
         mission_id: missionId,
@@ -782,6 +791,7 @@ export async function startParticipantRuntime(
       })),
     runWithMembershipFinishFence: async <Result>(missionId: string, finish: () => Promise<Result>) => {
       if (starting) throw new Error('The mission is still starting. Wait for the list of people before finishing.')
+      if (saving) throw new Error('Wait for the participant change to finish, then try Finish again.')
       if (activeMissionId !== missionId) {
         throw new Error('Mission cannot be finished until its participant scope is loaded.')
       }
@@ -800,7 +810,7 @@ export async function startParticipantRuntime(
         const hydrationBlocked = hydrationBlockedRosterObservations.some((observation) =>
           observation.missionId === fence.missionId &&
           observation.missionGeneration === fence.missionGeneration)
-        if (hydrationBlocked) {
+        if (hydrationBlocked || loading || error !== null) {
           throw unresolvedMembershipFinishError(error)
         }
         const pendingWrite = pendingMembershipWrite
@@ -889,26 +899,41 @@ export async function startParticipantRuntime(
     const row = participants.find(participant => participant.id === id)
     if (!row) return `participant ${id}`
     return row.traccar_device_id !== null ? deviceLabel(row.traccar_device_id)
-      : `group ${row.team_name ?? ''} (${row.traccar_group_id ?? id})`
+      : row.team_name ? `group ${row.team_name} (${row.traccar_group_id ?? id})` : `group ${row.traccar_group_id ?? id}`
   }
 
   /** A rejected reply cannot prove whether the store committed. Always re-read before recording. */
   async function mutate(
     action: string,
     operation: (missionId: string) => Promise<MissionParticipant>,
+    unavailable: string | null = null,
   ): Promise<MissionParticipant | null> {
     const missionId = activeMissionId
-    if (missionId === null || saving || starting || loading || error !== null || !membershipLoaded || !checkpointsLoaded) return null
+    if (missionId === null || saving || starting || loading || error !== null || !membershipLoaded || !checkpointsLoaded || membershipFinishFence) return null
+    if (unavailable !== null) {
+      const notice = `Cannot ${action}. ${unavailable}`
+      if (!changeNotices.includes(notice)) changeNotices = [...changeNotices, notice]
+      publishRuntime()
+      return null
+    }
     const operationMissionGeneration = missionGeneration
+    const operationConnection = connection
     saving = true
+    membershipLoaded = false
+    lastReconciledMissionGeneration = -1
     publishRuntime()
     try {
+      if (rosterReconciliationRunning || inFlightRosterApplicationCount > 0) {
+        await waitForRosterReconciliation()
+        if (activeMissionId !== missionId || missionGeneration !== operationMissionGeneration) return null
+        if (connection !== operationConnection) throw new Error('Tracking connection changed. Check the list again.')
+      }
       const result = await operation(missionId)
       if (
         activeMissionId !== missionId ||
         missionGeneration !== operationMissionGeneration
       ) return result
-      await retryHydration(missionId, 'after-change')
+      await hydrateMission(missionId)
       return result
     } catch (runtimeError) {
       if (
@@ -917,7 +942,7 @@ export async function startParticipantRuntime(
       ) {
         const notice = `Could not confirm the request to ${action}. ${toErrorMessage(runtimeError)}`
         if (!changeNotices.includes(notice)) changeNotices = [...changeNotices, notice]
-        await retryHydration(missionId, 'after-change')
+        await hydrateMission(missionId)
       }
       return null
     } finally {
@@ -1000,13 +1025,11 @@ export async function startParticipantRuntime(
     catalogueRefreshing = false
   }
 
-  /** Polls share a retry. A write must supersede any read started before its reply. */
-  async function retryHydration(missionId: string, reason: 'retry' | 'after-change' = 'retry'): Promise<void> {
-    if (reason === 'after-change') hydrationRetry = null
+  /** Manual and poll retries share the same saved list and replay. */
+  async function retryHydration(missionId: string): Promise<void> {
     const retry = hydrationRetry ??= controller.refreshMission(missionId)
     try {
       await retry
-      if (hydrationRetry !== retry && activeMissionId === missionId) await hydrationRetry
     } finally {
       if (hydrationRetry === retry) hydrationRetry = null
     }
@@ -1020,34 +1043,16 @@ export async function startParticipantRuntime(
     rosterObservationId: string | null = null,
   ): Promise<void> {
     const missionIdBeforeRefresh = activeMissionId
-    const observedConnection = connection
-    const generation = missionGeneration
-    if ((error !== null || hydrationRetry !== null) && missionIdBeforeRefresh !== null) {
-      // Every following roster must wait for the same saved list.
-      await retryHydration(missionIdBeforeRefresh)
-      if (activeMissionId !== missionIdBeforeRefresh || generation !== missionGeneration || observedConnection !== connection) return
-      if (error !== null) {
-        // Held, not accepted: the accepted roster is untouched until it is [DON-402].
-        hydrationBlockedRosterObservations.push({
-          missionId: missionIdBeforeRefresh,
-          missionGeneration,
-          roster,
-          observedAt,
-          rosterObservationId,
-        })
-        return
-      }
+    if (missionIdBeforeRefresh !== null && (error !== null || loading || (saving && !membershipLoaded))) {
+      hydrationBlockedRosterObservations.push({
+        missionId: missionIdBeforeRefresh, missionGeneration, roster, observedAt, rosterObservationId,
+      })
+      if (saving) return
+      if (loading) await hydrationRetry
+      else await retryHydration(missionIdBeforeRefresh)
+      return
     }
-    const recoveredObservations = hydrationBlockedRosterObservations.filter((observation) =>
-      observation.missionId === activeMissionId &&
-      observation.missionGeneration === missionGeneration)
-    hydrationBlockedRosterObservations = hydrationBlockedRosterObservations.filter(
-      (observation) => !recoveredObservations.includes(observation),
-    )
-    if (generation !== missionGeneration || observedConnection !== connection) return
-    // Queue the entire batch before yielding to the next caller of this retry.
-    const recovered = queueHeldObservations(recoveredObservations)
-    await Promise.all([recovered, acceptRosterObservation(roster, observedAt, forceReconciliation, rosterObservationId)])
+    await acceptRosterObservation(roster, observedAt, forceReconciliation, rosterObservationId)
   }
 
   /** Enqueue in observation order. The existing reconciliation queue serializes the writes. */

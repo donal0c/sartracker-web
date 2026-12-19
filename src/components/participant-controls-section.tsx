@@ -428,13 +428,20 @@ export function ParticipantControlsSection({ phase, lookbackRequested = false, v
 
 const ParticipantAddForm = lazy(() => import('./participant-add-form'))
 // Chromium caches a failed module URL, so retry needs a distinct local entry.
-const RetryAddForm = lazy(import.meta.glob<typeof import('./participant-add-form')>(
+const loadRetryForm = import.meta.glob<typeof import('./participant-add-form')>(
   './participant-add-form.tsx', { query: '?retry' },
-)['./participant-add-form.tsx']!)
+)['./participant-add-form.tsx']!
+let retryFormLoaded = false
+const RetryAddForm = lazy(async () => {
+  const form = await loadRetryForm()
+  retryFormLoaded = true
+  return form
+})
 
 /** Keep the list and alerts usable even if the secondary form cannot load. */
 function LateAdd(props: { readonly saving: boolean; readonly simplified: boolean; readonly catalogueStatus: ReactNode }) {
-  const [retry, setRetry] = useState(false)
+  // Reuse only the loaded code across missions. Drafts remain local to the form.
+  const [retry, setRetry] = useState(() => retryFormLoaded)
   const Form = retry ? RetryAddForm : ParticipantAddForm
   return (
     <LazyScreenBoundary screen="Add participant" {...(retry ? {} : { onRetry: () => setRetry(true) })}>

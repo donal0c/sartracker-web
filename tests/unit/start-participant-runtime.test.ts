@@ -66,11 +66,11 @@ describe('startParticipantRuntime [DON-271]', () => {
     await expect(runtime.refreshBackfillCheckpoints('mission-1')).rejects.toThrow('Unavailable')
     expect(states.at(-1)).toMatchObject({ boundariesLoaded: false })
     await runtime.refreshBackfillCheckpoints('mission-1')
-    expect(states.at(-1)).toMatchObject({ boundariesLoaded: true })
+    expect(states.at(-1)).toMatchObject({ boundariesLoaded: true, error: null })
     store.listGroupMembershipEvents.mockRejectedValueOnce(new Error('Read failed'))
     await runtime.refreshMission('mission-1')
     await runtime.refreshBackfillCheckpoints('mission-1')
-    expect(states.at(-1)).toMatchObject({ boundariesLoaded: false })
+    expect(states.at(-1)).toMatchObject({ boundariesLoaded: false, error: 'Read failed', participants: [] })
     await runtime.refreshMission('mission-1')
     expect(states.at(-1)).toMatchObject({ boundariesLoaded: true })
     const old = createDeferred<readonly GroupMembershipEvent[]>()
@@ -126,7 +126,7 @@ describe('startParticipantRuntime [DON-271]', () => {
     expect(states.at(-1)).toMatchObject({ changeNotices: [] })
   })
 
-  it('verifies a change with a fresh read even if a poll began recovery before the reply [DON-420]', async () => {
+  it('does not start a stale read when a poll or bridge arrives before a change reply [DON-420]', async () => {
     const store = createStore()
     const states: unknown[] = []
     const runtime = await startParticipantRuntime({ participantStore: store, applyRuntime: state => states.push(state) })
@@ -136,13 +136,92 @@ describe('startParticipantRuntime [DON-271]', () => {
     const removal = runtime.removeParticipant(GROUP_PARTICIPANT.id, 'Operator')
     store.listParticipantBackfillCheckpoints.mockRejectedValueOnce(new Error('Read failed'))
     await expect(runtime.refreshBackfillCheckpoints('mission-1')).rejects.toThrow('Read failed')
-    const stale = createDeferred<readonly MissionParticipant[]>()
-    store.listMissionParticipants.mockReturnValueOnce(stale.promise).mockResolvedValueOnce([])
+    const reads = store.listMissionParticipants.mock.calls.length
     const poll = runtime.applyRoster([])
+    await runtime.refreshMission('mission-1')
+    expect(store.listMissionParticipants).toHaveBeenCalledTimes(reads)
+    store.listMissionParticipants.mockResolvedValueOnce([])
     write.resolve({ ...GROUP_PARTICIPANT, removed_at: '2026-08-23T12:00:00.000Z' })
-    stale.resolve([GROUP_PARTICIPANT])
     await Promise.all([removal, poll])
+    expect(store.listMissionParticipants).toHaveBeenCalledTimes(reads + 1)
     expect(states.at(-1)).toMatchObject({ error: null, boundariesLoaded: true, participants: [] })
+  })
+
+  it.each(['add', 'remove'])('holds concurrent rosters until the saved group %s is known [DON-420]', async (action) => {
+    const store = createStore({ participants: action === 'add' ? [] : [GROUP_PARTICIPANT] })
+    const states: unknown[] = []
+    const runtime = await startParticipantRuntime({ participantStore: store, applyRuntime: state => states.push(state) })
+    const first = device('device-1', 'group-1')
+    const second = device('device-2', 'group-1')
+    await runtime.refreshMission('mission-1')
+    await runtime.applyRoster([first])
+    const reply = createDeferred<MissionParticipant>()
+    store.addMissionParticipant.mockReturnValueOnce(reply.promise)
+    store.removeMissionParticipant.mockReturnValueOnce(reply.promise)
+    const change = action === 'add'
+      ? runtime.addParticipant({ kind: 'group', ref: { traccar_group_id: 'group-1', name: 'Hill Team' }, confirmed_by: 'Operator' })
+      : runtime.removeParticipant(GROUP_PARTICIPANT.id, 'Operator')
+    const during = runtime.applyRoster([first, second], '2026-08-23T12:00:00.000Z')
+    expect.soft(store.recordGroupMembershipEvents).not.toHaveBeenCalled()
+    store.listMissionParticipants.mockResolvedValueOnce(action === 'add' ? [GROUP_PARTICIPANT] : [])
+    const offset = states.length
+    reply.resolve(GROUP_PARTICIPANT)
+    await Promise.all([during, change])
+    const firstReady = states.slice(offset).find(state => !(state as { loading: boolean }).loading)
+    if (action === 'add') {
+      expect(firstReady).toMatchObject({ membershipEvents: [INITIAL_MEMBERSHIP, expect.objectContaining({
+        traccar_device_id: 'device-2', observed_at: '2026-08-23T12:00:00.000Z', change: 'member',
+      })] })
+    }
+    await runtime.applyRoster([first, second], '2026-08-23T12:01:00.000Z')
+    expect(store.recordGroupMembershipEvents).toHaveBeenCalledTimes(action === 'add' ? 1 : 0)
+  })
+
+  it('lets a pending membership write finish before editing and never duplicates its reply [DON-420]', async () => {
+    const store = createStore()
+    const states: unknown[] = []
+    const runtime = await startParticipantRuntime({ participantStore: store, applyRuntime: state => states.push(state) })
+    await runtime.refreshMission('mission-1')
+    const write = createDeferred<readonly GroupMembershipEvent[]>()
+    store.recordGroupMembershipEvents.mockReturnValueOnce(write.promise)
+    const poll = runtime.applyRoster([device('device-1', 'group-1'), device('device-2', 'group-1')])
+    const change = runtime.removeParticipant(GROUP_PARTICIPANT.id, 'Operator')
+    expect(store.removeMissionParticipant).not.toHaveBeenCalled()
+    const join = { ...INITIAL_MEMBERSHIP, sequence: 2, id: 'join', traccar_device_id: 'device-2' }
+    store.listGroupMembershipEvents.mockResolvedValueOnce([INITIAL_MEMBERSHIP, join])
+    store.listMissionParticipants.mockResolvedValueOnce([])
+    write.resolve([join])
+    await Promise.all([poll, change])
+    expect(store.removeMissionParticipant).toHaveBeenCalledOnce()
+    expect(states.at(-1)).toMatchObject({ loading: false, membershipEvents: [INITIAL_MEMBERSHIP, join] })
+  })
+
+  it('keeps recovery closed after a failed held join until the original write succeeds [DON-420]', async () => {
+    const store = createStore()
+    const states: unknown[] = []
+    const runtime = await startParticipantRuntime({ participantStore: store, applyRuntime: state => states.push(state) })
+    store.listMissionParticipants.mockRejectedValueOnce(new Error('Read failed'))
+    await runtime.refreshMission('mission-1')
+    store.recordGroupMembershipEvents.mockRejectedValueOnce(new Error('Write failed'))
+    await runtime.applyRoster([device('device-1', 'group-1'), device('device-2', 'group-1')], '2026-08-23T12:00:00.000Z')
+    expect(states.at(-1)).toMatchObject({ error: expect.stringContaining('Write failed'), boundariesLoaded: false })
+    await runtime.retryParticipantRead()
+    expect(states.at(-1)).toMatchObject({ error: null, boundariesLoaded: true, membershipEvents: [
+      INITIAL_MEMBERSHIP, expect.objectContaining({ traccar_device_id: 'device-2', observed_at: '2026-08-23T12:00:00.000Z' }),
+    ] })
+    expect(store.recordGroupMembershipEvents).toHaveBeenCalledTimes(2)
+  })
+
+  it('rejects incomplete group choices without interrupting recording or reloading the saved list [DON-420]', async () => {
+    const store = createStore()
+    const states: unknown[] = []
+    const runtime = await startParticipantRuntime({ participantStore: store, applyRuntime: state => states.push(state) })
+    await runtime.refreshMission('mission-1')
+    states.length = 0
+    await runtime.addParticipant({ kind: 'group', ref: { traccar_group_id: '2', name: 'Training' }, confirmed_by: 'Operator' })
+    expect(store.addMissionParticipant).not.toHaveBeenCalled()
+    expect(store.listMissionParticipants).toHaveBeenCalledOnce()
+    expect(states).toEqual([expect.objectContaining({ loading: false, changeNotices: [expect.stringContaining('Training')] })])
   })
 
   it('refreshes backfill checkpoints without entering the participant loading state', async () => {

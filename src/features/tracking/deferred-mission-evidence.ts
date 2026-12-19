@@ -7,6 +7,7 @@ export type MissionEvidenceObservation = {
 
 type DeferredMissionEvidenceQueueDependencies<Payload> = {
   readonly capacity: number
+  readonly isPaused?: (missionId: string) => boolean
   readonly beginObservation: (missionId: string) => MissionEvidenceObservation
   readonly persist: (missionId: string, payload: Payload) => Promise<unknown>
   readonly onPersistenceFailure?: (missionId: string, error: unknown) => void
@@ -192,10 +193,15 @@ export function createDeferredMissionEvidenceQueue<Payload>(
         entry.missionId === missionId && entry.payloadKey === payloadKey)
   }
 
+  /** An earlier flush request must not outlive a change in participant readiness. */
+  function canFlush(entry: DeferredMissionEvidenceEntry<Payload>): boolean {
+    return statesByMission.get(entry.missionId)?.flushRequested === true &&
+      (!accepting || !dependencies.isPaused?.(entry.missionId))
+  }
+
   /** Selects the next entry whose mission has explicitly requested persistence. */
   function takeNextFlushableEntry(): DeferredMissionEvidenceEntry<Payload> | null {
-    const index = queuedEntries.findIndex((entry) =>
-      statesByMission.get(entry.missionId)?.flushRequested === true)
+    const index = queuedEntries.findIndex(canFlush)
     if (index < 0) return null
     return queuedEntries.splice(index, 1)[0] ?? null
   }
@@ -231,8 +237,7 @@ export function createDeferredMissionEvidenceQueue<Payload>(
     pumpInFlight = operation
     void operation.finally(() => {
       if (pumpInFlight === operation) pumpInFlight = null
-      if (queuedEntries.some((entry) =>
-        statesByMission.get(entry.missionId)?.flushRequested === true)) {
+      if (queuedEntries.some(canFlush)) {
         startPump()
       }
     })
@@ -303,6 +308,9 @@ export function createDeferredMissionEvidenceQueue<Payload>(
     state.flushRequested = true
     startPump()
     while (retainedCount(missionId) > 0) {
+      if (accepting && dependencies.isPaused?.(missionId)) {
+        throw new Error('Participant selection changed during recording. Retry once participants are available.')
+      }
       await waitForStateChange(state)
       state = statesByMission.get(missionId) ?? state
     }

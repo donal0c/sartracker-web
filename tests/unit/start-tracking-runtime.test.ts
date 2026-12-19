@@ -2351,7 +2351,7 @@ describe('startTrackingRuntime', () => {
     stop()
   })
 
-  it('holds every deferred accepted snapshot under a mission token until participant-scoped persistence settles', async () => {
+  it.each([false, true])('holds deferred fixes until participant-scoped persistence settles (edit during write: %s)', async (editing) => {
     useMissionStore.setState({
       phase: 'active',
       currentMission: {
@@ -2361,6 +2361,9 @@ describe('startTrackingRuntime', () => {
       },
     })
     const addPositionsBulk = vi.fn().mockResolvedValue(undefined)
+    const firstWrite = createDeferred<void>()
+    const recordMissionEvidenceLoss = vi.fn().mockResolvedValue(undefined)
+    if (editing) addPositionsBulk.mockReturnValueOnce(firstWrite.promise)
     const observations: Array<{ complete: ReturnType<typeof vi.fn> }> = []
     let settleMissionEvidence: ((missionId: string) => Promise<void>) | undefined
     let scopeStatus: 'loading' | 'ready' = 'loading'
@@ -2418,6 +2421,7 @@ describe('startTrackingRuntime', () => {
         observations.push(observation)
         return observation
       },
+      recordMissionEvidenceLoss,
       registerMissionEvidenceSettler: (settler) => {
         settleMissionEvidence = settler
         return () => undefined
@@ -2429,9 +2433,19 @@ describe('startTrackingRuntime', () => {
     await pollerHooks?.onSnapshot({
       devices: [SNAPSHOT.devices[0]!], positions: [firstFix], breadcrumbs: [firstFix],
     }, { missionEvidenceId: 'mission-1' })
+    if (editing) {
+      scopeStatus = 'ready'
+      notifyScopeChanged()
+      await vi.waitFor(() => expect(addPositionsBulk).toHaveBeenCalledOnce())
+      scopeStatus = 'loading'
+      notifyScopeChanged()
+    }
     await pollerHooks?.onSnapshot({
       devices: [SNAPSHOT.devices[0]!], positions: [secondFix], breadcrumbs: [secondFix],
     }, { missionEvidenceId: 'mission-1' })
+    firstWrite.resolve()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(recordMissionEvidenceLoss).not.toHaveBeenCalled()
 
     expect(observations).toHaveLength(2)
     expect(observations[0]?.complete).not.toHaveBeenCalled()
@@ -2451,6 +2465,7 @@ describe('startTrackingRuntime', () => {
       input.positions.map((position: { readonly source_position_id: string }) =>
         position.source_position_id))
     expect(persistedIds).toEqual(expect.arrayContaining(['deferred-fix-1', 'deferred-fix-2']))
+    expect(recordMissionEvidenceLoss).not.toHaveBeenCalled()
     await stop()
   })
 
