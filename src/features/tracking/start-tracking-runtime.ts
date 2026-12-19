@@ -520,14 +520,7 @@ export async function startTrackingRuntime(
   let droppedPersistedBreadcrumbCount = 0
   let lastDroppedBreadcrumbDiagnosticKey: string | null = null
   let nextBreadcrumbQueryRequestSequence = 0
-  let initialPersistedBreadcrumbs:
-    | {
-        readonly missionId: string | null
-        readonly promise: Promise<
-          Awaited<ReturnType<typeof getInitialPersistedBreadcrumbs>>
-        >
-      }
-    | null = null
+  let selectedSeedController: AbortController | undefined
   let participantBackfillInFlight = false
   let participantBackfillTask: Promise<void> | null = null
   const participantBackfillRetryStates = new Map<string, ParticipantBackfillRetryState>()
@@ -799,7 +792,7 @@ export async function startTrackingRuntime(
       catalogueReadGuard(readSequence),
     )
   }
-  const hooks: Parameters<TrackingRuntimePollerFactory>[1] = {
+  const hooks = {
     onTrailStoreAgreementChange: (awaitingAgreement) => {
       if (
         runtimeGeneration !== activeTrackingRuntimeGeneration ||
@@ -835,49 +828,6 @@ export async function startTrackingRuntime(
         logger.warn('History request target could not be saved; retrieval will retry without a completeness claim.', error)
         throw error
       }
-    },
-    getInitialBreadcrumbs: async (signal?: AbortSignal) => {
-      const seed = await loadInitialPersistedBreadcrumbs(signal)
-      droppedPersistedBreadcrumbCount = seed.droppedPositionCount
-      const droppedBreadcrumbDiagnosticKey =
-        seed.droppedPositionCount > 0
-          ? `${seed.missionId ?? 'no-mission'}:${seed.droppedPositionCount}`
-          : null
-      if (
-        droppedBreadcrumbDiagnosticKey !== null &&
-        droppedBreadcrumbDiagnosticKey !== lastDroppedBreadcrumbDiagnosticKey
-      ) {
-        lastDroppedBreadcrumbDiagnosticKey = droppedBreadcrumbDiagnosticKey
-        void dependencies.recordDiagnosticEvent?.({
-          level: 'warn',
-          category: 'tracking',
-          event: 'tracking_breadcrumb_rows_dropped',
-          fields: {
-            droppedPositionCount: seed.droppedPositionCount,
-          },
-        })
-      }
-      refreshTrackingStatus()
-      if (seed.missionId !== null) {
-        persistedPositionKeyCache = {
-          missionId: seed.missionId,
-          keys: new Set(
-            seed.positions.flatMap((position) =>
-              createIncomingPositionCacheKeys(position),
-            ),
-          ),
-        }
-      }
-      return seed.positions
-    },
-    getInitialBreadcrumbTotals: async (signal?: AbortSignal) => {
-      return (await loadInitialPersistedBreadcrumbs(signal)).totalObservedByDevice
-    },
-    getInitialBreadcrumbSelectionMetadata: async (signal?: AbortSignal) => {
-      return (await loadInitialPersistedBreadcrumbs(signal)).selectionMetadataByDevice
-    },
-    getInitialHistoryCheckpoints: async (signal?: AbortSignal) => {
-      return (await loadInitialPersistedBreadcrumbs(signal)).historyCheckpointsByDevice
     },
     ...(dependencies.missionStore.listBreadcrumbPositions === undefined
       ? {}
@@ -1286,7 +1236,7 @@ export async function startTrackingRuntime(
     onPollDiagnostic: (entry) => {
       dependencies.recordTrackingPollDiagnostic?.(entry)
     },
-  }
+  } satisfies Partial<Parameters<TrackingRuntimePollerFactory>[1]>
   let poller = createOwnedPoller()
 
   /** Gives old transports evidence settlement rights without publication rights. */
@@ -1298,8 +1248,10 @@ export async function startTrackingRuntime(
     // Legacy adapters without per-callback context stay bound to their
     // construction identity. Native pollers provide an explicit mission key.
     const fallbackMissionId = currentOperationalMissionId()
+    const seedController = new AbortController()
     const candidate = nextDependencies.createPoller(nextClient, {
       ...hooks,
+      ...createSeedHooks(seedController.signal),
       onCurrentSnapshot: (snapshot, context, observation) => hooks.onCurrentSnapshot(snapshot, {
         ...context, suppressOperationalPublication: generation !== pollerGeneration,
       }, observation),
@@ -1318,6 +1270,8 @@ export async function startTrackingRuntime(
       },
     })
     pollerGeneration = generation
+    selectedSeedController?.abort()
+    selectedSeedController = seedController
     // A new poller seeds its trail from the store, so a read-back the retired
     // one still owed is no longer needed.
     if (trailAwaitingStoreAgreement) {
@@ -1425,6 +1379,7 @@ export async function startTrackingRuntime(
       clearBreadcrumbTransferStatus()
       if (clearActiveBreadcrumbTransferStatus === clearBreadcrumbTransferStatus) clearActiveBreadcrumbTransferStatus = null
       acceptingRuntimeUpdates = false
+      selectedSeedController?.abort()
       settleParticipantHistoryRetry(PARTICIPANT_HISTORY_RETRY_RESTARTING)
       unregisterCatalogueSource()
       cacheReadActive = false
@@ -1591,6 +1546,7 @@ export async function startTrackingRuntime(
     client = nextClient
     if (nextClient === null) {
       pollerGeneration++
+      selectedSeedController?.abort()
     }
     // Any new client is a new connection: a different server or account, a
     // new password or token, or a plain reconnect. Answers already in flight
@@ -2239,7 +2195,9 @@ export async function startTrackingRuntime(
     signal?: AbortSignal,
   ): Promise<Awaited<ReturnType<typeof getInitialPersistedBreadcrumbs>>> {
     throwIfBreadcrumbQueryAborted(signal)
-    const activeMission = await dependencies.missionStore.getActiveMission()
+    // Reload can replace dependencies before cancellation reaches this query.
+    const { missionStore } = dependencies
+    const activeMission = await missionStore.getActiveMission()
     throwIfBreadcrumbQueryAborted(signal)
     if (activeMission?.id !== expectedMissionId) {
       throw new Error(
@@ -2253,14 +2211,14 @@ export async function startTrackingRuntime(
       breadcrumbTransferProgress = { missionId: expectedMissionId, state: 'loading', receivedPositions: 0, totalPositions: 0 }
       refreshTrackingStatus()
     }
-    const unsubscribeProgress = dependencies.missionStore.subscribeBreadcrumbQueryProgress?.(requestId, (progress) => {
+    const unsubscribeProgress = missionStore.subscribeBreadcrumbQueryProgress?.(requestId, (progress) => {
       if (signal?.aborted || !acceptingRuntimeUpdates
         || runtimeGeneration !== activeTrackingRuntimeGeneration) return
       breadcrumbTransferProgress = { ...progress, missionId: expectedMissionId, state: 'loading' }
       refreshTrackingStatus()
     })
     const cancelActiveQuery = () => {
-      void dependencies.missionStore.cancelBreadcrumbQuery?.(requestId).catch(
+      void missionStore.cancelBreadcrumbQuery?.(requestId).catch(
         () => undefined,
       )
     }
@@ -2271,7 +2229,7 @@ export async function startTrackingRuntime(
       let canonical: Awaited<ReturnType<typeof getInitialPersistedBreadcrumbs>>
       try {
         canonical = await getInitialPersistedBreadcrumbs(
-          dependencies.missionStore,
+          missionStore,
           expectedMissionId,
           requestId,
         )
@@ -2282,7 +2240,7 @@ export async function startTrackingRuntime(
         throw error
       }
       throwIfBreadcrumbQueryAborted(signal)
-      const currentMission = await dependencies.missionStore.getActiveMission()
+      const currentMission = await missionStore.getActiveMission()
       throwIfBreadcrumbQueryAborted(signal)
       if (currentMission?.id !== expectedMissionId) {
         throw new Error(
@@ -2305,41 +2263,80 @@ export async function startTrackingRuntime(
     }
   }
 
-  async function loadInitialPersistedBreadcrumbs(signal?: AbortSignal): Promise<
-    Awaited<ReturnType<typeof getInitialPersistedBreadcrumbs>>
-  > {
-    throwIfBreadcrumbQueryAborted(signal)
-    const activeMission = await dependencies.missionStore.getActiveMission()
-    throwIfBreadcrumbQueryAborted(signal)
-    const missionId = activeMission?.id ?? null
-    if (
-      initialPersistedBreadcrumbs === null ||
-      initialPersistedBreadcrumbs.missionId !== missionId
-    ) {
-      initialPersistedBreadcrumbs = {
-        missionId,
-        promise: missionId === null
-          ? getInitialPersistedBreadcrumbs(dependencies.missionStore, null)
-          : enqueueBreadcrumbStorageQuery(missionId, signal),
-      }
+  /** Each poller shares only its current seed attempt, never the mission's first read. */
+  function createSeedHooks(retired: AbortSignal) {
+    type Seed = Awaited<ReturnType<typeof getInitialPersistedBreadcrumbs>>
+    let pending: { signal: AbortSignal | undefined; promise: Promise<Seed> } | undefined
+
+    /** Join the four parallel hooks before even looking up the active mission. */
+    function loadInitialPersistedBreadcrumbs(signal?: AbortSignal): Promise<Seed> {
+      if (pending && pending.signal === signal) return pending.promise
+      const combined = signal ? AbortSignal.any([retired, signal]) : retired
+      const promise = readSeed(combined).finally(() => {
+        if (pending?.promise === promise) pending = undefined
+      })
+      pending = { signal, promise }
+      return promise
     }
-    const pendingLoad = initialPersistedBreadcrumbs
-    try {
-      const seed = await pendingLoad.promise
+
+    /** Reject a late result even when a transport doesn't cancel its own seed. */
+    async function readSeed(signal: AbortSignal): Promise<Seed> {
+      throwIfBreadcrumbQueryAborted(signal)
+      const mission = await dependencies.missionStore.getActiveMission()
+      throwIfBreadcrumbQueryAborted(signal)
+      const seed = await (mission === null
+        ? getInitialPersistedBreadcrumbs(dependencies.missionStore, null)
+        : enqueueBreadcrumbStorageQuery(mission.id, signal))
       throwIfBreadcrumbQueryAborted(signal)
       return seed
-    } catch (error) {
-      // A worker timeout or transient read failure must remain visible for this
-      // poll, but it must not poison the mission for the rest of the runtime.
-      // Only clear the promise we awaited so a newer mission load cannot be
-      // invalidated by an older request settling late.
-      if (initialPersistedBreadcrumbs === pendingLoad) {
-        initialPersistedBreadcrumbs = null
-      }
-      if (signal?.aborted === true) {
+    }
+
+    return {
+      getInitialBreadcrumbs: async (signal?: AbortSignal) => {
+        const seed = await loadInitialPersistedBreadcrumbs(signal)
+        throwIfBreadcrumbQueryAborted(retired)
         throwIfBreadcrumbQueryAborted(signal)
-      }
-      throw error
+        droppedPersistedBreadcrumbCount = seed.droppedPositionCount
+        const droppedBreadcrumbDiagnosticKey =
+          seed.droppedPositionCount > 0
+            ? `${seed.missionId ?? 'no-mission'}:${seed.droppedPositionCount}`
+            : null
+        if (
+          droppedBreadcrumbDiagnosticKey !== null &&
+          droppedBreadcrumbDiagnosticKey !== lastDroppedBreadcrumbDiagnosticKey
+        ) {
+          lastDroppedBreadcrumbDiagnosticKey = droppedBreadcrumbDiagnosticKey
+          void dependencies.recordDiagnosticEvent?.({
+            level: 'warn',
+            category: 'tracking',
+            event: 'tracking_breadcrumb_rows_dropped',
+            fields: {
+              droppedPositionCount: seed.droppedPositionCount,
+            },
+          })
+        }
+        refreshTrackingStatus()
+        if (seed.missionId !== null) {
+          persistedPositionKeyCache = {
+            missionId: seed.missionId,
+            keys: new Set(
+              seed.positions.flatMap((position) =>
+                createIncomingPositionCacheKeys(position),
+              ),
+            ),
+          }
+        }
+        return seed.positions
+      },
+      getInitialBreadcrumbTotals: async (signal?: AbortSignal) => {
+        return (await loadInitialPersistedBreadcrumbs(signal)).totalObservedByDevice
+      },
+      getInitialBreadcrumbSelectionMetadata: async (signal?: AbortSignal) => {
+        return (await loadInitialPersistedBreadcrumbs(signal)).selectionMetadataByDevice
+      },
+      getInitialHistoryCheckpoints: async (signal?: AbortSignal) => {
+        return (await loadInitialPersistedBreadcrumbs(signal)).historyCheckpointsByDevice
+      },
     }
   }
 
