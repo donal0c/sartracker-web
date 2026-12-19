@@ -14,7 +14,10 @@ export type OutingRuntimeState = {
   /** Verified outing times for the map. Null until the list itself loads. */
   readonly trailOutings: readonly Outing[] | null
   readonly saving: boolean
+  /** Only a failed list read makes the outing times unknown. */
   readonly error: string | null
+  readonly summaryError: string | null
+  readonly mutationError: string | null
 }
 
 type OutingStoreState = OutingRuntimeState & {
@@ -31,6 +34,8 @@ const EMPTY_OUTING_RUNTIME: OutingRuntimeState = {
   trailOutings: null,
   saving: false,
   error: null,
+  summaryError: null,
+  mutationError: null,
 }
 
 export const useOutingStore = create<OutingStoreState>((set) => ({

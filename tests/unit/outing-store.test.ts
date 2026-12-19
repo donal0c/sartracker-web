@@ -17,6 +17,8 @@ describe('outing store [DON-270]', () => {
       fixSummary: null,
       loading: true,
       saving: false,
+      summaryError: null,
+      mutationError: null,
       error: null,
     })
     applyOutingController(controller)

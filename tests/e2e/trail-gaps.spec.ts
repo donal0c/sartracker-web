@@ -41,7 +41,7 @@ test('switches real gap geometry in both map layers without a solid underlay [DO
       const { useOutingStore } = await import('/src/features/outings/outing-store.ts')
       const { outings, controller } = useOutingStore.getState()
       await controller!.endOuting(outings[0]!.id, outings[0]!.started_at)
-      return useOutingStore.getState().error
+      return useOutingStore.getState().mutationError
     }, scope)
     expect(rejected).toContain(scope === 'participants' ? 'already active' : 'after its start')
     await expect(page.getByTestId('ws-tracking-headline')).not.toContainText('Live trails unavailable')
@@ -81,7 +81,11 @@ test('switches real gap geometry in both map layers without a solid underlay [DO
       const count = reload('count')
       await expect.poll(probe).toEqual({ live: true, history: true, solid: false })
       releaseRead()
-      expect(await count).toBe('Count failed')
+      expect(await count).toBeNull()
+      await expect.poll(() => page.evaluate(async () => {
+        const { useOutingStore } = await import('/src/features/outings/outing-store.ts')
+        return useOutingStore.getState().summaryError
+      })).toBe('Count failed')
       await expect(page.getByTestId('ws-tracking-headline')).not.toContainText('Live trails unavailable')
       await expect.poll(probe).toEqual({ live: true, history: true, solid: false })
     }

@@ -27,6 +27,56 @@ test.describe('BCP-03 explicit outings [DON-270]', () => {
     await expect(page.getByTestId('outing-controls-section')).toBeVisible()
   })
 
+  test('separates unavailable counts, rejected actions and unreadable outings [DON-419]', async ({ page }, testInfo) => {
+    await page.evaluate(async () => {
+      const { getBrowserHarnessStore } = await import('/src/features/browser-validation/browser-harness-store.ts')
+      const store = getBrowserHarnessStore()
+      const read = store.readOutingFixSummary
+      Object.assign(store, { readOutingFixSummary: async () => {
+        Object.assign(store, { readOutingFixSummary: read })
+        throw new Error('Count timed out')
+      } })
+    })
+    await page.getByTestId('outing-start-btn').click()
+    const panel = page.getByTestId('outing-controls-section')
+    await expect(page.getByTestId('outing-summary-error')).toContainText('Fix counts unavailable')
+    await expect(page.getByTestId('active-outing-label')).toHaveText('Active: Outing 1')
+    await expect(page.getByTestId('outing-unassigned-row')).toContainText('Accepted fixes: Unavailable')
+    await expect(panel.locator('[data-testid^="outing-row-"]')).toContainText('Accepted fixes: Unavailable')
+    await panel.screenshot({ path: testInfo.outputPath('counts.png') })
+    await panel.getByRole('button', { name: 'Edit' }).click()
+    await page.getByTestId('outing-edit-label').fill('Still drafting')
+    await page.getByTestId('outing-summary-retry').click()
+    await expect(page.getByTestId('outing-unassigned-row')).toContainText('Accepted fixes: 0')
+    await expect(page.getByTestId('outing-edit-label')).toHaveValue('Still drafting')
+    await expect(page.getByTestId('outing-edit-label')).toBeVisible()
+    await page.getByTestId('outing-edit-panel').getByRole('button', { name: 'Cancel' }).click()
+    await page.getByTestId('outing-end-btn').click()
+    await expect(page.getByTestId('outing-mutation-error')).toContainText('after its start')
+    await page.evaluate(async () => {
+      const { getBrowserHarnessStore } = await import('/src/features/browser-validation/browser-harness-store.ts')
+      const store = getBrowserHarnessStore()
+      const read = store.listOutings
+      Object.assign(store, { listOutings: async () => {
+        Object.assign(store, { listOutings: read })
+        throw new Error('List read failed')
+      } })
+    })
+    await page.clock.setFixedTime(new Date('2026-10-25T02:10:00.001Z'))
+    await page.getByTestId('outing-end-btn').click()
+    await expect(page.getByTestId('outing-list-error')).toBeVisible()
+    await expect(page.getByTestId('outing-start-btn')).toHaveCount(0)
+    await expect(page.getByTestId('outing-end-btn')).toHaveCount(0)
+    await expect(page.getByTestId('outing-no-active-notice')).toHaveCount(0)
+    await panel.screenshot({ path: testInfo.outputPath('list.png') })
+    const saved = await savedMission(page)
+    expect(saved.outings[0]?.ended_at).toBe('2026-10-25T02:10:00.001Z')
+    await page.getByTestId('outing-list-retry').click()
+    await expect(page.getByTestId('outing-start-btn')).toBeVisible()
+    await expect(page.getByTestId('outing-start-btn')).toBeEnabled()
+    expect((await savedMission(page)).missionEvents).toEqual(saved.missionEvents)
+  })
+
   test('keeps outing boundaries explicit and Unassigned visible', async ({ page }) => {
     await expect(page.getByTestId('outing-no-active-notice')).toHaveText(
       'No active outing — new fixes will be recorded as Unassigned.',

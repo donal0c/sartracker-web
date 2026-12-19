@@ -49,7 +49,11 @@ function MissionScopedOutingControls({ model }: { readonly model: OutingControls
       {model.loading ? (
         <p className="text-xs text-stone-300" role="status">Loading outing lifecycle…</p>
       ) : model.error !== null ? (
-        <p className="text-xs text-rose-300" role="status">Outing lifecycle unavailable.</p>
+        <div className="space-y-2 text-xs text-rose-300" data-testid="outing-list-error" role="alert">
+          <p>Outing list unavailable. Reload to check which outings are open. {model.error}</p>
+          <button type="button" className="sar-button px-3 py-2" data-testid="outing-list-retry"
+            disabled={model.saving} onClick={() => void model.retry()}>Retry outing list</button>
+        </div>
       ) : model.noActiveOutingNotice !== null ? (
         <p className="sar-inline-alert p-2 text-xs text-amber-200" data-testid="outing-no-active-notice" role="status">
           {model.noActiveOutingNotice}
@@ -86,13 +90,21 @@ function MissionScopedOutingControls({ model }: { readonly model: OutingControls
         </div>
       ) : null}
 
-      {model.error !== null ? (
-        <p className="border border-rose-400/30 bg-rose-400/10 p-2 text-xs text-rose-300" role="alert">
-          {model.error}
+      {model.mutationError !== null ? (
+        <p className="border border-rose-400/30 bg-rose-400/10 p-2 text-xs text-rose-300" role="alert" data-testid="outing-mutation-error">
+          Could not confirm the change. Check the saved times before trying again. {model.mutationError}
         </p>
       ) : null}
 
-      <div className="space-y-2" data-testid="outing-fix-summary">
+      {model.summaryError !== null ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-amber-200" role="status" data-testid="outing-summary-error">
+          Fix counts unavailable.
+          <button type="button" className="sar-button px-3 py-2" data-testid="outing-summary-retry"
+            disabled={model.saving} onClick={() => void model.retry()}>Retry counts</button>
+        </div>
+      ) : null}
+
+      <div className="space-y-2" data-testid="outing-fix-summary" hidden={model.error !== null}>
         {model.outings.map((outing) => (
           <div className="sar-readout p-2" data-testid={`outing-row-${outing.id}`} key={outing.id}>
             <div className="flex items-start justify-between gap-2">
@@ -102,7 +114,7 @@ function MissionScopedOutingControls({ model }: { readonly model: OutingControls
                   {formatLocal(outing.started_at)} — {outing.ended_at === null ? 'Open' : formatLocal(outing.ended_at)}
                 </p>
                 <p className="mt-1 font-mono text-[11px] text-sky-200">
-                  Accepted fixes: {formatCount(model.fixCountFor(outing.id))}
+                  Accepted fixes: {formatCount(model.fixCountFor(outing.id), model.summaryError)}
                 </p>
               </div>
               {model.canMutate ? (
@@ -122,7 +134,7 @@ function MissionScopedOutingControls({ model }: { readonly model: OutingControls
         <div className="border border-amber-400/30 bg-amber-400/10 p-2" data-testid="outing-unassigned-row">
           <p className="text-xs font-bold text-amber-200">Unassigned</p>
           <p className="mt-1 text-[10px] text-stone-300">Accepted fixes outside every explicit outing window</p>
-          <p className="mt-1 font-mono text-[11px] text-amber-100">Accepted fixes: {formatCount(model.unassignedFixCount)}</p>
+          <p className="mt-1 font-mono text-[11px] text-amber-100">Accepted fixes: {formatCount(model.unassignedFixCount, model.summaryError)}</p>
         </div>
       </div>
 
@@ -145,7 +157,11 @@ function MissionScopedOutingControls({ model }: { readonly model: OutingControls
 /** Offers, but never forces, closing an explicit outing before mission finish. */
 export function OpenOutingFinishOffer() {
   const model = useOutingControlsViewModel()
-  if (!model.enabled || model.activeOuting === null) return null
+  if (!model.enabled) return null
+  if (model.error !== null) {
+    return <p role="alert" className="text-xs text-rose-300">Outing list unavailable. Cancel and retry in Outings to check for an open outing.</p>
+  }
+  if (model.activeOuting === null) return null
   return (
     <div className="mt-3 border border-amber-400/30 bg-amber-400/10 p-3" data-testid="outing-finish-offer">
       <p className="text-xs text-amber-100">
@@ -154,11 +170,13 @@ export function OpenOutingFinishOffer() {
       <button className="sar-button mt-2 px-3 py-2 text-[11px] font-bold uppercase" disabled={!model.canMutate || model.saving} onClick={() => void model.endOuting(model.activeOuting?.id ?? '')} type="button">
         End outing now
       </button>
+      {model.mutationError !== null ? <p role="alert" className="text-xs text-rose-300">Could not confirm the change. Check Outings. {model.mutationError}</p> : null}
     </div>
   )
 }
 
-function formatCount(count: number | null): string {
+function formatCount(count: number | null, error: string | null): string {
+  if (error !== null) return 'Unavailable'
   return count === null ? 'Loading…' : count.toLocaleString()
 }
 

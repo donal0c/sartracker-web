@@ -58,16 +58,22 @@ export function describeParticipantSection(input: ParticipantSectionInput): Miss
 export function describeOutingSection(input: {
   readonly activeOutingLabel: string | null
   readonly error: string | null
+  readonly mutationError?: string | null
+  readonly summaryError?: string | null
   /** While loading, a missing outing is unknown, not absent. */
   readonly loading?: boolean
 }): MissionSectionSummary {
   return {
-    summary: input.loading === true && input.activeOutingLabel === null
+    summary: input.error !== null ? 'Outing list unavailable'
+      : input.loading === true && input.activeOutingLabel === null
       ? 'Loading outings…'
       : input.activeOutingLabel === null
       ? 'No outing open'
       : `Active: ${input.activeOutingLabel}`,
-    attention: input.error === null ? [] : ['outing error'],
+    attention: input.error !== null ? ['outing error'] : [
+      ...(input.mutationError != null ? ['outing change unconfirmed'] : []),
+      ...(input.summaryError != null ? ['fix counts unavailable'] : []),
+    ],
   }
 }
 

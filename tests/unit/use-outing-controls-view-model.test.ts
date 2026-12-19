@@ -25,6 +25,8 @@ describe('useOutingControlsViewModel [DON-270]', () => {
       },
       loading: false,
       saving: false,
+      mutationError: null,
+      summaryError: null,
       error: null,
       controller: createController(),
     })
@@ -74,6 +76,20 @@ describe('useOutingControlsViewModel [DON-270]', () => {
       started_at: '2026-08-23T19:00:00.000Z',
       ended_at: '2026-08-23T23:00:00.000Z',
     })
+  })
+
+  it('permits retrying an action with unavailable counts and ignores a stale retry [DON-419]', async () => {
+    const controller = createController()
+    useOutingStore.setState({ controller, summaryError: 'Timeout', mutationError: 'End failed', fixSummary: null })
+    const { getModel } = renderHook()
+    const before = getModel()
+    expect(before.canMutate).toBe(true)
+    await before.startOuting('Day')
+    expect(controller.startOuting).toHaveBeenCalledOnce()
+    act(() => useMissionStore.setState({ currentMission: createMission({ id: 'mission-2' }) }))
+    await before.retry()
+    expect(controller.retry).not.toHaveBeenCalled()
+    expect(getModel()).toMatchObject({ summaryError: null, mutationError: null })
   })
 
   it('keeps finalized mission outing bookkeeping read-only', () => {
@@ -132,7 +148,7 @@ describe('useOutingControlsViewModel [DON-270]', () => {
     })
     expect(controller.startOuting).not.toHaveBeenCalled()
 
-    act(() => useOutingStore.setState({ loading: false, error: 'Summary unavailable' }))
+    act(() => useOutingStore.setState({ loading: false, error: 'List unavailable' }))
 
     expect(getModel().canMutate).toBe(false)
     await act(async () => {
@@ -173,7 +189,7 @@ function createController() {
     endOuting: vi.fn(),
     renameOuting: vi.fn(),
     editOutingBoundaries: vi.fn(),
-    clearError: vi.fn(),
+    retry: vi.fn(),
   }
 }
 
