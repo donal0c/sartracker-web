@@ -354,6 +354,132 @@ test.describe('M8 drawing workflows', () => {
     await expect(page.getByText('Updated Landing Zone')).toBeVisible()
   })
 
+  for (const interruption of [
+    'pointercancel', 'lostpointercapture', 'blur', 'tool change', 'pan already disabled',
+    'missed release', 'drawing refresh', 'mouse re-entry', 'chorded buttons', 'secondary release',
+  ] as const) {
+    test(`DON-426: ${interruption} preserves pan state and label position`, async ({ page }) => {
+      await armMapTool(page, 'text_label')
+      await clickMap(page, { x: 540, y: 220 })
+      await page.getByTestId('drawing-text-label-text-input').fill('Ridge')
+      await page.getByTestId('drawing-save-btn').click()
+      await expect(page.getByTestId('drawing-dialog')).toBeHidden()
+      const before = await readTextLabelCoordinates(page, 'Ridge')
+      expect(before).not.toBeNull()
+      const panEnabled = () => page.evaluate(() =>
+        (window as Window & { __SARTRACKER_MAP__: import('maplibre-gl').Map }).__SARTRACKER_MAP__.dragPan.isEnabled())
+      if (interruption === 'pan already disabled') {
+        await page.evaluate(() =>
+          (window as Window & { __SARTRACKER_MAP__: import('maplibre-gl').Map }).__SARTRACKER_MAP__.dragPan.disable())
+      }
+      const initiallyEnabled = await panEnabled()
+      expect(initiallyEnabled).toBe(interruption !== 'pan already disabled')
+      const canvas = page.locator('.maplibregl-canvas').first()
+      await canvas.hover({ position: { x: 540, y: 220 }, force: true })
+      await canvas.evaluate(element => {
+        window.addEventListener('pointerdown', event => {
+          element.setAttribute('data-pointer-id', String(event.pointerId))
+        }, { once: true, capture: true })
+      })
+      await page.mouse.down()
+      const pointerId = Number(await canvas.getAttribute('data-pointer-id'))
+      await canvas.hover({ position: { x: 610, y: 270 }, force: true })
+      expect(await panEnabled()).toBe(false)
+      if (interruption === 'blur') {
+        await canvas.dispatchEvent('pointerdown', { pointerId: pointerId + 1 })
+        await canvas.dispatchEvent('pointercancel', { pointerId: pointerId + 1 })
+        await canvas.dispatchEvent('pointerup', { pointerId: pointerId + 1 })
+        expect(await panEnabled()).toBe(false)
+      }
+      if (interruption === 'tool change') {
+        await page.getByTestId('drawing-toolbar-expand').dispatchEvent('click')
+        await page.getByTestId('drawing-tool-line').dispatchEvent('click')
+      } else if (interruption === 'blur') {
+        await page.evaluate(() => window.dispatchEvent(new Event('blur')))
+      } else if (interruption === 'missed release') {
+        await canvas.dispatchEvent('pointerdown', { pointerId, button: 0, clientX: 650, clientY: 400 })
+      } else if (interruption === 'mouse re-entry' || interruption === 'chorded buttons') {
+        await canvas.dispatchEvent('pointermove', {
+          pointerId, pointerType: 'mouse', buttons: interruption === 'mouse re-entry' ? 0 : 2,
+          clientX: 650, clientY: 400,
+        })
+      } else if (interruption === 'secondary release') {
+        await canvas.dispatchEvent('pointerup', {
+          pointerId, pointerType: 'mouse', button: 2, buttons: 0, clientX: 650, clientY: 400,
+        })
+      } else if (interruption === 'drawing refresh') {
+        await page.evaluate(async () => {
+          const { useDrawingStore } = await import('/src/features/drawings/drawing-store.ts')
+          useDrawingStore.setState({ drawings: [...useDrawingStore.getState().drawings] })
+        })
+      } else {
+        await canvas.dispatchEvent(interruption === 'pan already disabled' ? 'pointercancel' : interruption, { pointerId })
+      }
+      await expect.poll(panEnabled).toBe(initiallyEnabled)
+      await page.mouse.up()
+      expect(await panEnabled()).toBe(initiallyEnabled)
+      expect(await readTextLabelCoordinates(page, 'Ridge')).toEqual(before)
+      if (interruption === 'tool change') {
+        const points = () => page.evaluate(async () => {
+          const { useDrawingStore } = await import('/src/features/drawings/drawing-store.ts')
+          return useDrawingStore.getState().sketch?.points.length ?? 0
+        })
+        expect(await points()).toBe(0)
+        await clickMap(page, { x: 620, y: 310 })
+        expect(await points()).toBe(1)
+      }
+      if (interruption === 'pointercancel') {
+        const centre = () => page.evaluate(() =>
+          (window as Window & { __SARTRACKER_MAP__: import('maplibre-gl').Map }).__SARTRACKER_MAP__.getCenter().toArray())
+        const start = await centre()
+        await canvas.hover({ position: { x: 470, y: 310 }, force: true })
+        await page.mouse.down()
+        await canvas.hover({ position: { x: 560, y: 310 }, force: true })
+        await page.mouse.up()
+        await expect.poll(centre).not.toEqual(start)
+        await page.screenshot({ path: test.info().outputPath('pan-restored.png') })
+      }
+    })
+  }
+
+  test('DON-426: a new primary touch recovers a missed release and a fresh mouse click still works', async ({ page }) => {
+    await armMapTool(page, 'text_label')
+    await clickMap(page, { x: 540, y: 220 })
+    await page.getByTestId('drawing-text-label-text-input').fill('Ridge')
+    await page.getByTestId('drawing-save-btn').click()
+    await expect(page.getByTestId('drawing-dialog')).toBeHidden()
+    const before = await readTextLabelCoordinates(page, 'Ridge')
+    expect(before).not.toBeNull()
+    const canvas = page.locator('.maplibregl-canvas').first()
+    const box = await canvas.boundingBox()
+    const origin = { clientX: box!.x + 540, clientY: box!.y + 220, button: 0, buttons: 1, isPrimary: true }
+    const panEnabled = () => page.evaluate(() =>
+      (window as Window & { __SARTRACKER_MAP__: import('maplibre-gl').Map }).__SARTRACKER_MAP__.dragPan.isEnabled())
+    const touch = { ...origin, pointerType: 'touch', pointerId: 7 }
+    await canvas.dispatchEvent('pointerdown', touch)
+    expect(await panEnabled()).toBe(false)
+    await canvas.dispatchEvent('pointerdown', { ...touch, pointerId: 8, clientX: 650, isPrimary: false })
+    expect(await panEnabled()).toBe(false)
+    await canvas.dispatchEvent('pointerdown', { ...touch, pointerId: 9, clientX: 650 })
+    expect(await panEnabled()).toBe(true)
+    await canvas.dispatchEvent('pointerup', { ...touch, pointerId: 9, clientX: 650, buttons: 0 })
+
+    // Chromium mouse ID 1. Cancellation produces no trailing click.
+    const mouse = { ...origin, pointerType: 'mouse', pointerId: 1 }
+    await canvas.dispatchEvent('pointerdown', mouse)
+    expect(await panEnabled()).toBe(false)
+    await canvas.dispatchEvent('pointercancel', mouse)
+    expect(await panEnabled()).toBe(true)
+    await canvas.dispatchEvent('pointerdown', { ...touch, pointerId: 10 })
+    expect(await panEnabled()).toBe(false)
+    await page.getByTestId('drawing-toolbar-expand').click()
+    await expect(page.getByTestId('drawing-toolbar-collapse')).toBeVisible()
+    expect(await panEnabled()).toBe(false)
+    await canvas.dispatchEvent('pointercancel', { ...touch, pointerId: 10 })
+    expect(await panEnabled()).toBe(true)
+    expect(await readTextLabelCoordinates(page, 'Ridge')).toEqual(before)
+  })
+
   test('DON-205: drags a long text label from visible text away from the anchor', async ({
     page,
   }) => {
