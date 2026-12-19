@@ -40,6 +40,21 @@ export type BackfillCompleteness = {
 
 export function parseStartingMemberDeviceIds(serialized: string): readonly string[]
 
+type SelectionRow = {
+  id: string
+  kind: 'device' | 'group'
+  added_at: string
+  effective_from: string
+  starting_member_device_ids_json?: string | null
+}
+
+export function indexSelectionMembership(
+  missionId: string,
+  audits: readonly { mission_id: string, event_type: string, timestamp: string, details_json: string | null }[],
+  participants: readonly SelectionRow[],
+  events: readonly (BackfillMembershipEvent & { id: string })[],
+): (row: SelectionRow) => readonly BackfillMembershipEvent[]
+
 export function resolveParticipantBackfillScope(input: {
   participant: BackfillParticipant
   checkpoints: readonly BackfillCheckpoint[]

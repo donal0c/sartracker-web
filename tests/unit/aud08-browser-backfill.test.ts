@@ -40,6 +40,31 @@ describe('AUD-08 browser participant backfill completeness [DON-271]', () => {
     })).rejects.toThrow(/group member device ids are required/i)
   })
 
+  it('keeps a same-time live join out of Start but schedules it on explicit re-add [DON-418]', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-08-20T09:00:00.000Z'))
+    const store = getBrowserHarnessStore()
+    const mission = await store.createMission({ name: 'Same-time history', start_time: missionStart })
+    const ref = { traccar_group_id: '101', name: 'Hill', member_device_ids: [] }
+    const [initial] = await store.selectMissionParticipants({
+      mission_id: mission.id, selected_by: 'Coordinator', devices: [], groups: [ref],
+    })
+    await store.recordGroupMembershipEvents({ mission_id: mission.id, events: [{
+      mission_team_id: initial!.mission_team_id!, traccar_device_id: 'live', change: 'member', observed_at: initial!.added_at,
+    }] })
+    await store.removeMissionParticipant({ mission_id: mission.id, participant_id: initial!.id, removed_by: 'Coordinator' })
+    await store.addMissionParticipant({
+      mission_id: mission.id, kind: 'group', ref, effective_from: missionStart, confirmed_by: 'Coordinator',
+    })
+    expect(await store.listMissionParticipants(mission.id)).toMatchObject([
+      { backfill_member_count: 0 }, { backfill_member_count: 1 },
+    ])
+    expect(await store.listParticipantBackfillCheckpoints(mission.id)).toMatchObject([{
+      traccar_device_id: 'live', window_from: missionStart, window_to: initial!.added_at, completed: 0,
+    }])
+    await expect(store.finishMission(mission.id)).rejects.toThrow(/incomplete/i)
+  })
+
   it('schedules departed members required by a backdated group re-add', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-08-20T09:00:00.000Z'))
@@ -56,6 +81,11 @@ describe('AUD-08 browser participant backfill completeness [DON-271]', () => {
     const readded = await store.addMissionParticipant({ mission_id: mission.id, kind: 'group',
       ref: { traccar_group_id: '101', name: 'Team', member_device_ids: ['22'] },
       effective_from: missionStart, confirmed_by: 'Coordinator' })
+    // A subsequent live join at this same instant does not belong to the
+    // retained history that the re-add explicitly requested [DON-418].
+    await store.recordGroupMembershipEvents({ mission_id: mission.id, events: [{
+      mission_team_id: readded.mission_team_id!, traccar_device_id: '33', change: 'member', observed_at: readded.added_at,
+    }] })
     const checkpoints = await store.listParticipantBackfillCheckpoints(mission.id)
     expect(checkpoints).toEqual(expect.arrayContaining([expect.objectContaining({
       traccar_device_id: '11', window_from: '2026-08-20T09:00:00.000Z', window_to: '2026-08-20T11:00:00.000Z', completed: 0,

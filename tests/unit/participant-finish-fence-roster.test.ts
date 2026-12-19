@@ -31,6 +31,7 @@ let directory: string | null = null
 let store: RealStore | null = null
 
 afterEach(async () => {
+  vi.useRealTimers()
   if (store !== null) {
     await store.prepareClose()
     store.close()
@@ -236,9 +237,14 @@ it.each(['partial', 'overlap', 'replacement'])('enrols exactly the radios shown 
     .toEqual(['one', 'solo'])
 })
 
-it.each(['before', 'after'])('refreshes a finished review and finishes the next mission when the bridge loads %s enrolment [DON-412]', async (timing) => {
+const enrolmentCases = ['before', 'after'].flatMap((timing) => [-1, 0, 1].map((offset) => ({ timing, offset })))
+it.each(enrolmentCases)('finishes the next mission at $offset ms with refresh $timing enrolment [DON-412, DON-418]', async ({ timing, offset }) => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  const enrolment = Date.parse('2026-12-02T11:00:00.000Z')
+  vi.setSystemTime(enrolment - 2)
   const states: ParticipantRuntimeState[] = []
-  const { db, runtime, mission, hill } = await prepareStart(undefined, (state) => states.push(state))
+  let published: string | null = null
+  const { db, runtime, mission, hill } = await prepareStart(() => published, (state) => states.push(state))
   await runtime.refreshMission(mission.id)
   await runtime.runWithMembershipFinishFence(mission.id, () => db.finishMission(mission.id))
   await runtime.refreshCatalogue()
@@ -247,19 +253,41 @@ it.each(['before', 'after'])('refreshes a finished review and finishes the next 
   const draft = runtime.takeDraftSnapshot()
   const release = runtime.beginStart(draft)
   const next = await db.createMission({ name: 'Next mission', start_time: '2026-12-02T10:00:00.000Z' })
+  published = next.id
   if (timing === 'before') await runtime.refreshMission(next.id)
+  const roster = [radio('new', hill.group_id), radio('live', hill.group_id)]
+  // A poll can arrive after publication while the selection write is pending.
+  if (offset < 0) {
+    vi.setSystemTime(enrolment + offset)
+    await runtime.applyRoster(roster)
+  }
+  vi.setSystemTime(enrolment)
   await runtime.selectInitialParticipants(next.id, 'Coordinator', draft)
   release()
   if (timing === 'after') await runtime.refreshMission(next.id)
   const checkpoints = await db.listParticipantBackfillCheckpoints(next.id)
   expect(checkpoints.map((row) => row.traccar_device_id)).toEqual(['new'])
   // The poll owns the roster again. A group refresh must not replace it.
-  await runtime.applyRoster([radio('new', hill.group_id), radio('live', hill.group_id)])
+  vi.setSystemTime(enrolment + Math.max(0, offset))
+  await runtime.applyRoster(roster)
   await runtime.refreshCatalogue()
   expect.soft(states.at(-1)?.availableDevices.map((row) => row.device_id)).toEqual(['new', 'live'])
+  const events = await db.listGroupMembershipEvents(next.id)
+  const observed = new Date(enrolment + offset).toISOString()
+  expect(events.find((row) => row.traccar_device_id === 'new')?.observed_at).toBe(new Date(enrolment).toISOString())
+  expect(events.filter((row) => row.traccar_device_id === 'live')).toEqual([
+    expect.objectContaining({ observed_at: observed, change: 'member' }),
+  ])
+  expect(states.at(-1)?.scope.includesAt('live', new Date(enrolment + offset - 1).toISOString())).toBe(false)
+  expect(states.at(-1)?.scope.includesAt('live', observed)).toBe(true)
+  expect(await db.listParticipantBackfillCheckpoints(next.id)).toEqual(checkpoints)
+  await expect(db.finishMission(next.id)).rejects.toThrow(/incomplete/i)
   for (const checkpoint of checkpoints) {
     await db.upsertParticipantBackfillCheckpoint({ ...checkpoint, reconciled_until: checkpoint.window_to, completed: true })
   }
+  expect.soft(await db.listMissionParticipants(next.id)).toMatchObject([{
+    starting_member_device_ids_json: '["new"]', backfill_member_count: 1, backfill_completed_count: 1,
+  }])
   await expect(runtime.runWithMembershipFinishFence(next.id, () => db.finishMission(next.id)))
     .resolves.toMatchObject({ id: next.id, status: 'finished' })
   expect((await db.listGroupMembershipEvents(next.id)).map((row) => row.traccar_device_id).sort()).toEqual(['live', 'new'])

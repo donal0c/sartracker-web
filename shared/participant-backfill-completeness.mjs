@@ -13,6 +13,58 @@ export function parseStartingMemberDeviceIds(serialized) {
   return [...new Set(value.map((deviceId) => deviceId.trim()))].sort()
 }
 
+/**
+ * A poll can be observed while Start is saving, then written after selection.
+ * Only the selection transaction knows which history it authorised. Use audit
+ * append order and linked event IDs, never observed_at, to exclude later writes
+ * from that selection alone. Leave unlinked events and legacy scopes intact.
+ */
+export function indexSelectionMembership(missionId, audits, participants, events) {
+  const allEvents = () => events
+  const eventOrder = new Map()
+  const additions = new Map()
+  let initial
+  for (const [order, audit] of audits.entries()) {
+    if (audit.mission_id !== missionId) continue
+    const type = audit.event_type
+    if (!['participants_selected', 'participant_added', 'group_membership_changed'].includes(type)) continue
+    let details
+    try {
+      details = JSON.parse(audit.details_json)
+    } catch {
+      return allEvents
+    }
+    if (type === 'participants_selected') {
+      if (initial || !Number.isSafeInteger(details?.group_count)) return allEvents
+      initial = { order, timestamp: audit.timestamp, details }
+      continue
+    }
+    if (type === 'participant_added') {
+      const id = details?.participant_id
+      if (typeof id !== 'string' || additions.has(id)) return allEvents
+      additions.set(id, { order, timestamp: audit.timestamp, details })
+    }
+    const ids = type === 'participant_added' ? details.membership_event_ids : details?.event_ids
+    if (ids === undefined) continue // Old re-adds did not link their membership changes.
+    if (!Array.isArray(ids) || (type === 'group_membership_changed' && ids.length !== details.event_count)) return allEvents
+    for (const id of ids) {
+      if (typeof id !== 'string' || eventOrder.has(id)) return allEvents
+      eventOrder.set(id, order)
+    }
+  }
+  // Start has a single batch audit without participant IDs. Match only a
+  // complete batch, never guess which row was inserted if evidence is missing.
+  const batch = participants.filter((row) => row.kind === 'group' && !additions.has(row.id))
+  if (initial && batch.length !== initial.details.group_count) initial = undefined
+  return (row) => {
+    if (row.kind !== 'group' || row.starting_member_device_ids_json == null) return events
+    const selection = additions.get(row.id) ?? initial
+    if (!selection || selection.timestamp !== row.added_at ||
+        selection.details.effective_from !== row.effective_from) return events
+    return events.filter((event) => (eventOrder.get(event.id) ?? -1) <= selection.order)
+  }
+}
+
 /** Evaluates a participant's fixed backfill coverage and legacy scope provenance. */
 export function evaluateParticipantBackfill(input) {
   const scope = resolveParticipantBackfillScope(input)

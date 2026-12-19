@@ -83,7 +83,7 @@ import {
   isTelemetryEventType,
 } from '../mission-review/audit-events'
 import { normalizeTrackingIsoTimestamp } from '../tracking/tracking-timestamp'
-import { evaluateParticipantBackfill } from '../../../shared/participant-backfill-completeness.mjs'
+import { evaluateParticipantBackfill, indexSelectionMembership } from '../../../shared/participant-backfill-completeness.mjs'
 import { recordBrowserHistoryReceipts, type BrowserHistoryReceipt } from './browser-history-receipts'
 
 const MAX_SEARCH_OPERATION_ID_LENGTH = 200
@@ -829,6 +829,9 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
       })
       const prospectiveBackfill = readHarnessParticipantBackfillEvaluations(mission.id, {
         ...state,
+        // This selection is still being made. Every retained change precedes
+        // it, even if a previous selection has the same wall-clock time.
+        missionEvents: [],
         missionParticipants: [participant],
         groupMembershipEvents: [...state.groupMembershipEvents, ...observedMembershipEvents],
       }).get(participant.id)
@@ -876,6 +879,7 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
           addedAt,
           {
             participant_id: participant.id,
+            membership_event_ids: observedMembershipEvents.map((event) => event.id),
             effective_from: effectiveFrom,
             confirmed_by: input.confirmed_by,
           },
@@ -1023,7 +1027,7 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
             input.mission_id,
             'group_membership_changed',
             timestamp,
-            { event_count: inserted.length },
+            { event_count: inserted.length, event_ids: inserted.map((event) => event.id) },
           ),
         }
         save()
@@ -4512,22 +4516,16 @@ function pruneTrackingPersistence(
     .sort((left, right) => Date.parse(left.timestamp) - Date.parse(right.timestamp))
     .slice(-maxPositions)
   const keptPositionIds = new Set(keptPositions.map((position) => position.id))
-  const keptPositionEvents = state.missionEvents
-    .filter((event) => event.event_type === 'position_recorded')
-    .filter((event) => {
-      const positionId = readPositionIdFromEvent(event)
-      return positionId !== null && keptPositionIds.has(positionId)
-    })
-  const nonPositionEvents = state.missionEvents.filter(
-    (event) => event.event_type !== 'position_recorded',
-  )
-
   return {
     ...state,
     positions: keptPositions,
-    missionEvents: [...nonPositionEvents, ...keptPositionEvents].sort(
-      (left, right) => Date.parse(left.timestamp) - Date.parse(right.timestamp),
-    ),
+    // Keep transaction order for selection and membership audits. Timestamp
+    // ordering belongs to display reads, not the retained evidence.
+    missionEvents: state.missionEvents.filter((event) => {
+      if (event.event_type !== 'position_recorded') return true
+      const positionId = readPositionIdFromEvent(event)
+      return positionId !== null && keptPositionIds.has(positionId)
+    }),
   }
 }
 
@@ -4692,6 +4690,7 @@ function readHarnessParticipantBackfillEvaluations(
     completed: checkpoint.completed,
   }))
   const membershipEvents = state.groupMembershipEvents.map((event) => ({
+    id: event.id,
     missionId: event.mission_id,
     teamId: event.mission_team_id,
     deviceId: event.traccar_device_id,
@@ -4699,8 +4698,9 @@ function readHarnessParticipantBackfillEvaluations(
     observedAt: event.observed_at,
     sequence: event.sequence,
   }))
-  return new Map(state.missionParticipants
-    .filter((participant) => participant.mission_id === missionId)
+  const participants = state.missionParticipants.filter((participant) => participant.mission_id === missionId)
+  const membershipAtSelection = indexSelectionMembership(missionId, state.missionEvents, participants, membershipEvents)
+  return new Map(participants
     .map((participant) => [
       participant.id,
       evaluateParticipantBackfill({
@@ -4715,7 +4715,7 @@ function readHarnessParticipantBackfillEvaluations(
           ...readLegacyRosterAttestation(state.missionEvents, missionId, participant.id),
         },
         checkpoints,
-        membershipEvents,
+        membershipEvents: membershipAtSelection(participant),
       }),
     ]))
 }
