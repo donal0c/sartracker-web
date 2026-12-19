@@ -22,7 +22,7 @@ import {
   type SettingsSectionId,
 } from '../features/settings/settings-sections'
 import { describeTrackingStopOnSave } from '../features/settings/settings-save-intent'
-import { hasTrackingServerMismatch, SERVER_MISMATCH_MESSAGE, useSettingsApplyStore } from '../features/settings/settings-apply-store'
+import { hasTrackingServerMismatch, SERVER_MISMATCH_MESSAGE, SETTINGS_RETRY_MESSAGE, useSettingsApplyStore } from '../features/settings/settings-apply-store'
 import {
   loadAppSettings,
   saveAppSettings,
@@ -522,7 +522,7 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
             (reloadError: unknown) => {
               console.error('Runtime settings reload failed after saving settings.', reloadError)
               useSettingsApplyStore.getState().reportFailure(
-                `Settings were saved but could not be applied to the running app: ${toErrorMessage(reloadError)} Open Devices and use Reconnect, or restart SAR Tracker.`,
+                `Settings were saved but could not be applied to the running app: ${toErrorMessage(reloadError)} ${SETTINGS_RETRY_MESSAGE}`,
               )
             },
           ).finally(releaseSave)

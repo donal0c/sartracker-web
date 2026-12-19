@@ -1,8 +1,11 @@
 import { create } from 'zustand'
 import { trackingServerKey } from '../../../shared/tracking-server.mjs'
 
+export const SETTINGS_RETRY_MESSAGE =
+  'Choose Settings → Save & Close to retry, or restart SAR Tracker.'
+
 export const SERVER_MISMATCH_MESSAGE =
-  'Tracking is still using a different server. Choose People → All devices → Reconnect or restart SAR Tracker before starting a mission.'
+  'Tracking is still using a different server. Start is blocked. ' + SETTINGS_RETRY_MESSAGE
 
 type SettingsApplyStoreState = {
   /** Why saved settings could not be applied to the running app, if they could not. */

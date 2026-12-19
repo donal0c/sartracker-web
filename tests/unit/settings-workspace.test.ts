@@ -350,6 +350,8 @@ describe('SettingsWorkspace', () => {
       expect(notice?.getAttribute('role')).toBe('alert')
       expect(notice?.textContent).toContain('IPC down')
       expect(notice?.textContent).toContain('Settings were saved')
+      expect(notice?.textContent).toContain('Settings → Save & Close')
+      expect(notice?.textContent).not.toContain('Reconnect')
       consoleError.mockRestore()
     })
   })
@@ -368,7 +370,7 @@ describe('SettingsWorkspace', () => {
       const groups = await waitForElement('[data-testid="settings-default-participant-group"]')
       expect(groups.textContent).not.toContain('Old team')
       expect(document.querySelector('[data-testid="settings-default-group-refresh-error"]')?.textContent)
-        .toContain('People → All devices → Reconnect')
+        .toContain('Settings → Save & Close')
     } finally { act(() => useParticipantStore.setState({ availableGroups: [] })) }
   })
 
