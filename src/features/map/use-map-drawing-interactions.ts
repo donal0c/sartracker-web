@@ -44,7 +44,7 @@ export function useMapDrawingInteractions(
   const interactionMode = useMapInteractionMode()
   const currentMissionId = useMissionStore((state) => state.currentMission?.id ?? null)
   const missionPhase = useMissionStore((state) => state.phase)
-  const suppressLabelDragClickRef = useRef(false)
+  const suppressLabelDragClickRef = useRef<number | null>(null)
 
   useEffect(() => {
     const map = options.mapRef.current
@@ -109,7 +109,29 @@ export function useMapDrawingInteractions(
     }
 
     const panClickGuard = createMapPanClickGuard()
-    let labelDrag: ReturnType<typeof createTextLabelDragState> | null = null
+    let labelDrag: {
+      pointerId: number
+      restorePan: boolean
+      drag: ReturnType<typeof createTextLabelDragState>
+    } | null = null
+
+    /** Release only the pan suspension owned by this gesture. */
+    const releaseLabelDrag = () => {
+      const active = labelDrag
+      labelDrag = null
+      if (active?.restorePan) map.dragPan.enable()
+      return active?.drag
+    }
+
+    /** A cancellation or effect teardown must never save a new position. */
+    const cancelLabelDrag = (event?: PointerEvent) => {
+      if (!labelDrag || (event && event.pointerId !== labelDrag.pointerId)) return
+      // The browser may still emit a click after a tool switch or lost capture.
+      suppressLabelDragClickRef.current = labelDrag.pointerId
+      panClickGuard.cancel()
+      releaseLabelDrag()
+    }
+    const handleBlur = () => cancelLabelDrag()
 
     const resolveMapPoint = (event: MouseEvent) => {
       const containerBounds = mapContainer.getBoundingClientRect()
@@ -132,6 +154,10 @@ export function useMapDrawingInteractions(
     }
 
     const handlePointerDown = (event: PointerEvent) => {
+      // The previous release may have happened outside the window.
+      if (labelDrag && event.pointerId !== labelDrag.pointerId) return
+      cancelLabelDrag()
+      if (suppressLabelDragClickRef.current === event.pointerId) suppressLabelDragClickRef.current = null
       if (event.button !== 0) {
         panClickGuard.cancel()
         return
@@ -139,7 +165,6 @@ export function useMapDrawingInteractions(
 
       if (shouldIgnoreDrawingMapClick(currentMissionId, missionPhase, event.target)) {
         panClickGuard.cancel()
-        labelDrag = null
         return
       }
 
@@ -163,13 +188,18 @@ export function useMapDrawingInteractions(
           renderedLabelDrawingIds: readRenderedTextLabelDrawingIds(map, resolved.point),
         })
         if (labelId !== null) {
-          labelDrag = createTextLabelDragState(labelId, resolved.point)
-          map.dragPan.disable()
+          labelDrag = {
+            pointerId: event.pointerId,
+            restorePan: map.dragPan.isEnabled(),
+            drag: createTextLabelDragState(labelId, resolved.point),
+          }
+          if (labelDrag.restorePan) map.dragPan.disable()
         }
       }
     }
 
     const handlePointerMove = (event: PointerEvent) => {
+      if (labelDrag && event.pointerId !== labelDrag.pointerId) return
       const resolved = resolveMapPoint(event)
       if (resolved === null) {
         return
@@ -178,30 +208,33 @@ export function useMapDrawingInteractions(
       panClickGuard.recordPointerMove(resolved.point)
 
       if (labelDrag !== null) {
-        labelDrag.recordMove(resolved.point)
+        labelDrag.drag.recordMove(resolved.point)
       }
     }
 
     const handlePointerUp = (event: PointerEvent) => {
+      if (labelDrag && event.pointerId !== labelDrag.pointerId) return
       panClickGuard.recordPointerUp()
 
-      if (labelDrag !== null) {
-        const activeDrag = labelDrag
-        labelDrag = null
-        map.dragPan.enable()
-
-        if (activeDrag.hasMoved()) {
-          suppressLabelDragClickRef.current = true
-          const resolved = resolveMapPoint(event)
-          if (resolved !== null) {
-            const lngLat = map.unproject([resolved.point.x, resolved.point.y])
-            void controller.moveTextLabel(activeDrag.drawingId, lngLat.lng, lngLat.lat)
-          }
+      const activeDrag = releaseLabelDrag()
+      if (activeDrag?.hasMoved()) {
+        suppressLabelDragClickRef.current = event.pointerId
+        const resolved = resolveMapPoint(event)
+        if (resolved !== null) {
+          const lngLat = map.unproject([resolved.point.x, resolved.point.y])
+          void controller.moveTextLabel(activeDrag.drawingId, lngLat.lng, lngLat.lat)
         }
       }
     }
 
     const handleClick = (event: MouseEvent) => {
+      if (event instanceof PointerEvent && suppressLabelDragClickRef.current === event.pointerId) {
+        suppressLabelDragClickRef.current = null
+        event.preventDefault()
+        event.stopImmediatePropagation()
+        return
+      }
+
       if (
         interactionMode === 'measurement_armed' ||
         shouldIgnoreDrawingMapClick(currentMissionId, missionPhase, event.target)
@@ -210,13 +243,6 @@ export function useMapDrawingInteractions(
       }
 
       if (panClickGuard.consumeClickSuppression()) {
-        return
-      }
-
-      if (suppressLabelDragClickRef.current) {
-        suppressLabelDragClickRef.current = false
-        event.preventDefault()
-        event.stopImmediatePropagation()
         return
       }
 
@@ -307,6 +333,9 @@ export function useMapDrawingInteractions(
     window.addEventListener('pointerdown', handlePointerDown, true)
     window.addEventListener('pointermove', handlePointerMove, true)
     window.addEventListener('pointerup', handlePointerUp, true)
+    window.addEventListener('pointercancel', cancelLabelDrag, true)
+    window.addEventListener('lostpointercapture', cancelLabelDrag, true)
+    window.addEventListener('blur', handleBlur)
     window.addEventListener('click', handleClick, true)
     window.addEventListener('dblclick', handleDoubleClick, true)
     window.addEventListener('contextmenu', handleContextMenu, true)
@@ -315,6 +344,10 @@ export function useMapDrawingInteractions(
       window.removeEventListener('pointerdown', handlePointerDown, true)
       window.removeEventListener('pointermove', handlePointerMove, true)
       window.removeEventListener('pointerup', handlePointerUp, true)
+      window.removeEventListener('pointercancel', cancelLabelDrag, true)
+      window.removeEventListener('lostpointercapture', cancelLabelDrag, true)
+      window.removeEventListener('blur', handleBlur)
+      cancelLabelDrag()
       window.removeEventListener('click', handleClick, true)
       window.removeEventListener('dblclick', handleDoubleClick, true)
       window.removeEventListener('contextmenu', handleContextMenu, true)
