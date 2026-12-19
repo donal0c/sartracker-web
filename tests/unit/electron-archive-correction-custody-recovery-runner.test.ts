@@ -222,6 +222,20 @@ describe('archive correction custody recovery runner', () => {
     writeCorrectionAttachmentCustody(database, plan)
     database.close()
 
+    // A late cancellation must never reclaim a later operation's attachment pair.
+    if (residue === 'pair') {
+      const stale = startArchiveCorrectionAttachmentRecovery({
+        databasePath,
+        expectedCorrection: {
+          missionId, archiveId, finalizedEpoch: plan.finalizedEpoch, operationId: 'stale',
+        },
+        createUtilityProcess: createNodeUtilityProcess,
+      }) as RecoveryOperation
+      await expect(stale).rejects.toMatchObject({ code: 'ARCHIVE_CORRECTION_ATTACHMENT_RECOVERY_REQUIRED' })
+      await stale.workerExited
+      expect(lstatSync(targetPath).ino).toBe(lstatSync(peerPath).ino)
+    }
+
     const operation = startArchiveCorrectionAttachmentRecovery({
       databasePath,
       createUtilityProcess: createNodeUtilityProcess,

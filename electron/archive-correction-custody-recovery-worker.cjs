@@ -76,6 +76,13 @@ function recover(request) {
     database.pragma('synchronous = FULL')
     database.pragma('foreign_keys = ON')
     const plan = readCorrectionAttachmentCustody(database)
+    if (request.expectedCorrection !== undefined) {
+      const expected = request.expectedCorrection
+      if (plan === null || plan.missionId !== expected.missionId || plan.archiveId !== expected.archiveId
+        || plan.operationId !== expected.operationId || plan.finalizedEpoch !== expected.finalizedEpoch) {
+        throw new Error('Interrupted correction does not match the recorded attachment custody.')
+      }
+    }
     if (plan === null) return Object.freeze({ recovered: 0 })
     const targetIdentity = enterExistingCorrectionAttachmentRoot(plan.missionId)
     if (targetIdentity.dev !== plan.targetIdentity.dev
@@ -152,10 +159,14 @@ function validateStartEnvelope(message) {
   }
 }
 
-/** Validates the sole cwd-relative database name. */
+/** Validates the cwd-relative database name and optional interrupted correction identity. */
 function validateRequest(request) {
   if (request === null || typeof request !== 'object' || Array.isArray(request)
-    || Object.keys(request).join(',') !== 'databaseName'
+    || Object.keys(request).some(key => !['databaseName', 'expectedCorrection'].includes(key))
+    || ('expectedCorrection' in request && (
+      !request.expectedCorrection || typeof request.expectedCorrection !== 'object'
+      || Object.keys(request.expectedCorrection).sort().join(',') !== 'archiveId,finalizedEpoch,missionId,operationId'
+    ))
     || typeof request.databaseName !== 'string'
     || path.basename(request.databaseName) !== request.databaseName
     || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/u.test(request.databaseName)) {

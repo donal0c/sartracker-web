@@ -624,7 +624,7 @@ function assertMissionLiveReviewAvailable(database, missionId) {
   if (storageState === 'recovery_required') {
     throw createAccessError(
       'MISSION_REVIEW_CORRECTION_RECOVERY_REQUIRED',
-      'Archive correction attachment custody recovery requires operator review before opening Review.',
+      'Wait for archive custody recovery before opening Review. If still blocked, restart SAR Tracker when safe. If the warning persists, export a support bundle and contact support.',
     )
   }
   throw createAccessError(

@@ -7,7 +7,7 @@ import type {
   MissionArchiveProgress,
   MissionArchiveVerificationInput,
 } from '../../infrastructure/mission-store/tauri-mission-store'
-import { readMissionArchiveErrorCode } from './mission-archive-error'
+import { ARCHIVE_RECOVERY_GUIDANCE, isCorrectionRecoveryBlocked, readMissionArchiveErrorCode } from './mission-archive-error'
 import { sameMissionArchiveImmutableIdentity } from './mission-archive-identity'
 
 const VERIFICATION_TITLE_ID = 'mission-archive-verification-title'
@@ -25,6 +25,7 @@ type VerificationDialogState =
   | 'failure'
 
 type VerificationFailure =
+  | 'recovery'
   | 'cancelled'
   | 'invalid-result'
   | 'status-unknown'
@@ -190,7 +191,7 @@ export function MissionArchiveVerificationDialog({
       const cancelled = cancellationRequestedRef.current
         && code === 'ARCHIVE_VERIFICATION_RETRYABLE'
       cancellationRequestedRef.current = false
-      setFailure(code === 'ARCHIVE_VERIFICATION_RESULT_INVALID'
+      setFailure(isCorrectionRecoveryBlocked(code) ? 'recovery' : code === 'ARCHIVE_VERIFICATION_RESULT_INVALID'
         ? 'invalid-result'
         : code === 'ARCHIVE_VERIFICATION_STATUS_UNKNOWN'
           ? 'status-unknown'
@@ -352,7 +353,7 @@ export function MissionArchiveVerificationDialog({
             <p className="mt-2 text-sm leading-relaxed text-stone-200">
               {failureMessage(failure)}
             </p>
-            {failure === 'invalid-result' || failure === 'status-unknown' ? null : (
+            {failure === 'invalid-result' || failure === 'status-unknown' || failure === 'recovery' ? null : (
               <button
                 className="sar-button mt-4 w-full px-4 py-3 text-sm font-semibold"
                 data-testid="archive-verification-retry"
@@ -473,6 +474,7 @@ function validTerminalArchive(result: MissionArchiveInfo, sealed: MissionArchive
 
 /** Returns one closed heading without reflecting backend failure text. */
 function failureHeading(failure: VerificationFailure | null): string {
+  if (failure === 'recovery') return 'Archive verification is blocked'
   if (failure === 'cancelled') return 'Archive verification cancelled safely'
   if (failure === 'invalid-result') return 'Archive verification returned an invalid terminal result'
   if (failure === 'status-unknown') return 'Archive verification status needs refresh'
@@ -482,6 +484,7 @@ function failureHeading(failure: VerificationFailure | null): string {
 
 /** Keeps sealed-vs-verified truth explicit after every failed retry. */
 function failureMessage(failure: VerificationFailure | null): string {
+  if (failure === 'recovery') return ARCHIVE_RECOVERY_GUIDANCE
   if (failure === 'cancelled') {
     return 'The archive remains sealed and the live mission remains intact. Re-enter both original credentials when ready.'
   }

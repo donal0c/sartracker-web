@@ -638,12 +638,9 @@ function createElectronMissionStore(options) {
   let archiveCorrectionAttachmentRecoveryFailure = null
   let archiveCorrectionAttachmentRecoveryShutdownRequested = false
   let archiveCorrectionAttachmentRecoveryPromise = Promise.resolve()
-  const existingCorrectionRecoveryFailure = db.prepare(
-    'SELECT value FROM metadata WHERE key = ?',
-  ).get(ARCHIVE_CORRECTION_RECOVERY_METADATA_KEY)
-  if (existingCorrectionRecoveryFailure?.value === ARCHIVE_REHYDRATE_COMMIT_UNVERIFIED) {
-    archiveCorrectionAttachmentRecoveryFailure = ARCHIVE_REHYDRATE_COMMIT_UNVERIFIED
-  } else if (hasCorrectionAttachmentCustody(db)) {
+
+  /** Publish the archive barrier synchronously, leaving attachment proof off the callout path. */
+  function startCorrectionRecovery(expectedCorrection) {
     try {
       db.prepare(`INSERT INTO metadata (key, value) VALUES (?, 'pending')
         ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run(
@@ -651,6 +648,7 @@ function createElectronMissionStore(options) {
       )
       const operation = archiveCorrectionAttachmentRecoveryRunner({
         databasePath,
+        expectedCorrection,
         createUtilityProcess: createArchiveCorrectionUtilityProcess,
       })
       activeArchiveWorkerOperations.add(operation)
@@ -681,6 +679,14 @@ function createElectronMissionStore(options) {
     } catch {
       markArchiveCorrectionAttachmentRecoveryRequired()
     }
+  }
+  const existingCorrectionRecoveryFailure = db.prepare(
+    'SELECT value FROM metadata WHERE key = ?',
+  ).get(ARCHIVE_CORRECTION_RECOVERY_METADATA_KEY)
+  if (existingCorrectionRecoveryFailure?.value === ARCHIVE_REHYDRATE_COMMIT_UNVERIFIED) {
+    archiveCorrectionAttachmentRecoveryFailure = ARCHIVE_REHYDRATE_COMMIT_UNVERIFIED
+  } else if (hasCorrectionAttachmentCustody(db)) {
+    startCorrectionRecovery()
   } else {
     // A cleared SQLite custody record is the durable completion point. A
     // leftover marker means the utility committed reconciliation before main
@@ -1307,6 +1313,9 @@ function createElectronMissionStore(options) {
       const unlockPredecessor = archiveUnlockReconciliationTail
       await waitForArchiveFamilyTurn(familyPredecessor, signal)
       await waitForArchiveFamilyTurn(unlockPredecessor, signal)
+      // The preceding correction can install a new recovery barrier as it exits.
+      await assertArchiveCorrectionAttachmentRecoveryReady()
+      if (signal?.aborted === true) throw createArchiveCancellationError()
       if (archiveFamilyTail === familyPredecessor
         && archiveUnlockReconciliationTail === unlockPredecessor) break
     }
@@ -1325,6 +1334,7 @@ function createElectronMissionStore(options) {
     const admission = {
       operationId,
       released: false,
+      cancellationRequested: false,
       cancel: null,
       workerExited: Promise.resolve(),
       turnCompletion,
@@ -1340,7 +1350,7 @@ function createElectronMissionStore(options) {
     await archiveCorrectionAttachmentRecoveryPromise
     if (archiveCorrectionAttachmentRecoveryFailure === null) return
     const error = new Error(
-      'Archive correction attachment custody recovery requires operator review before archive work can start.',
+      'Archive work is blocked. Restart SAR Tracker when safe. If still blocked, export a support bundle and contact support.',
     )
     error.code = archiveCorrectionAttachmentRecoveryFailure
     throw error
@@ -3196,9 +3206,10 @@ function createElectronMissionStore(options) {
               faultInjection: archiveCorrectionFaultInjection,
               createUtilityProcess: createArchiveCorrectionUtilityProcess,
             })
-            admission.cancel = typeof operation?.cancel === 'function'
-              ? operation.cancel
-              : null
+            admission.cancel = () => {
+              admission.cancellationRequested = true
+              operation.cancel?.()
+            }
             admission.workerExited = Promise.resolve(operation?.workerExited ?? operation)
             const terminal = await awaitArchiveWorker(operation)
             if (!isCommittedArchiveCorrection(
@@ -3220,9 +3231,8 @@ function createElectronMissionStore(options) {
             }
             return terminal
           } catch (error) {
-            if (hasCorrectionAttachmentRecoveryResidue()
-              && archiveCorrectionAttachmentRecoveryFailure
-                !== ARCHIVE_REHYDRATE_COMMIT_UNVERIFIED) {
+            const residue = hasCorrectionAttachmentRecoveryResidue()
+            if (residue && archiveCorrectionAttachmentRecoveryFailure !== ARCHIVE_REHYDRATE_COMMIT_UNVERIFIED) {
               markArchiveCorrectionAttachmentRecoveryRequired()
             }
             const committedCorrection = isCommittedArchiveCorrection(
@@ -3231,8 +3241,8 @@ function createElectronMissionStore(options) {
               rehydrationInput.archiveId,
               rehydrationInput.operationId,
             )
-            if (!committedCorrection
-              && getMission(db, rehydrationInput.missionId).status === 'finished') {
+            const status = getMission(db, rehydrationInput.missionId).status
+            if (!committedCorrection && status === 'finished') {
               markArchiveCorrectionCommitUnverified()
               if (error?.code === ARCHIVE_REHYDRATE_COMMIT_UNVERIFIED) throw error
               const failure = new Error(
@@ -3243,9 +3253,6 @@ function createElectronMissionStore(options) {
               throw failure
             }
             if (committedCorrection) {
-              if (hasCorrectionAttachmentRecoveryResidue()) {
-                markArchiveCorrectionAttachmentRecoveryRequired()
-              }
               if (error?.code === 'ARCHIVE_REHYDRATE_CLEANUP_REQUIRED') throw error
               const failure = new Error(
                 'Archive correction failed after commit before custody cleanup was proven.',
@@ -3254,11 +3261,13 @@ function createElectronMissionStore(options) {
               failure.cause = error
               throw failure
             }
-            if (error?.code === 'ARCHIVE_REHYDRATE_CLEANUP_REQUIRED') {
-              if (hasCorrectionAttachmentRecoveryResidue()) {
-                markArchiveCorrectionAttachmentRecoveryRequired()
-              }
-              throw error
+            if (residue && status === 'finalized' && !archiveCorrectionAttachmentRecoveryShutdownRequested
+              && archiveCorrectionAttachmentRecoveryFailure !== ARCHIVE_REHYDRATE_COMMIT_UNVERIFIED
+              && (error?.code === 'ARCHIVE_CANCELLED'
+                || (error?.code === 'ARCHIVE_REHYDRATE_CLEANUP_REQUIRED'
+                  && (admission.cancellationRequested || rehydrationInput.signal?.aborted)))) {
+              const { missionId, archiveId, operationId, finalizedEpoch } = rehydrationInput
+              startCorrectionRecovery({ missionId, archiveId, operationId, finalizedEpoch })
             }
             throw error
           }
@@ -8366,7 +8375,7 @@ async function unlockFinalizedMission(
   }
   if (mission.storage_state === 'recovery_required') {
     const error = new Error(
-      'Archive correction attachment custody recovery requires operator review before unlocking.',
+      'Wait for archive recovery before unlocking. If still blocked, restart SAR Tracker when safe. If the warning persists, export a support bundle and contact support.',
     )
     error.code = 'ARCHIVE_CORRECTION_ATTACHMENT_RECOVERY_REQUIRED'
     throw error
@@ -12947,7 +12956,7 @@ function assertMissionArchiveCorrectionWritable(db, missionId) {
   assertArchiveCorrectionWriterIdleForDatabase(db, missionId)
   if (readMissionLiveReviewStorageState(db, missionId) !== 'recovery_required') return
   const error = new Error(
-    'Archive correction attachment custody recovery requires operator review before writes.',
+    'Wait for archive recovery before editing. If still blocked, restart SAR Tracker when safe. If the warning persists, export a support bundle and contact support.',
   )
   error.code = 'ARCHIVE_CORRECTION_ATTACHMENT_RECOVERY_REQUIRED'
   throw error

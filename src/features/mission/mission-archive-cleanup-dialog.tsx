@@ -12,7 +12,7 @@ import type {
   ResumeMissionCleanupInput,
   StartMissionCleanupInput,
 } from '../../infrastructure/mission-store/tauri-mission-store'
-import { readMissionArchiveErrorCode } from './mission-archive-error'
+import { ARCHIVE_RECOVERY_GUIDANCE, isCorrectionRecoveryBlocked, readMissionArchiveErrorCode } from './mission-archive-error'
 import { MAX_MISSION_NAME_BYTES } from '../../lib/mission-name'
 
 const CLEANUP_TITLE_ID = 'mission-archive-cleanup-title'
@@ -253,7 +253,7 @@ export function MissionArchiveCleanupDialog({
         || code === 'ARCHIVE_CLEANUP_CANCELLED'
         || code === 'ARCHIVE_CANCELLED'
       cancellationRequestedRef.current = false
-      setFailureMessage(cancelled
+      setFailureMessage(isCorrectionRecoveryBlocked(code) ? ARCHIVE_RECOVERY_GUIDANCE : cancelled
         ? 'Cleanup was cancelled safely at its last durable restart point. No archive bytes changed.'
         : cleanupFailureMessage(code))
       setResumeAvailable(false)
@@ -338,7 +338,7 @@ export function MissionArchiveCleanupDialog({
         || code === 'ARCHIVE_CLEANUP_CANCELLED'
         || code === 'ARCHIVE_CANCELLED'
       cancellationRequestedRef.current = false
-      setFailureMessage(cancelled
+      setFailureMessage(isCorrectionRecoveryBlocked(code) ? ARCHIVE_RECOVERY_GUIDANCE : cancelled
         ? 'Cleanup recovery was cancelled safely at its durable restart point. The mission remains blocked.'
         : 'Cleanup recovery failed at its durable cursor. The verified archive remains intact; retry Resume cleanup after checking the safety checklist.')
       setDialogState('failure')

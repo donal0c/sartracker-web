@@ -5,6 +5,28 @@ const SYNTHETIC_ARCHIVE_PASSPHRASE = 'Synthetic!Archive123'
 const MISSION_NAME = 'Archive Review Browser Proof'
 
 test.describe('C9 archive-backed Mission Review operator flow [DON-253 / BCP-16]', () => {
+  test('explains blocked archive recovery while a new callout remains available', async ({ page }) => {
+    await openBrowserHarness(page)
+    await page.evaluate(async () => {
+      const { useMissionStore } = await import('/src/features/mission/mission-store.ts')
+      useMissionStore.setState({
+        governanceMission: {
+          id: 'recovery-fixture', name: 'Training search', status: 'finished',
+          storage_state: 'recovery_required',
+        },
+      })
+    })
+    await openMissionPanel(page)
+    const warning = page.getByTestId('mission-correction-recovery-required')
+    await expect(warning).toBeVisible()
+    await expect(warning).toContainText('restart SAR Tracker when safe')
+    await expect(warning).toContainText('export a support bundle')
+    await expect(page.getByTestId('mission-finalize-btn')).toHaveCount(0)
+    await page.getByTestId('mission-name-input').fill('New callout')
+    await expect(page.getByTestId('mission-start-btn')).toBeEnabled()
+    await page.getByTestId('ws-mission-host').screenshot({ path: test.info().outputPath('recovery.png') })
+  })
+
   test('opens a verified archive read-only, keeps the residual warning visible, and closes back to live review', async ({
     page,
   }) => {

@@ -195,6 +195,20 @@ describe('MissionArchiveCustodyDialog [DON-248]', () => {
     expect(getButton('archive-cancel').textContent).toMatch(/close/iu)
   })
 
+  it('explains recovery instead of offering a fresh credential when archive work is blocked', async () => {
+    render(createProps({
+      finalize: vi.fn().mockRejectedValue(new Error(
+        'private detail (ARCHIVE_CORRECTION_ATTACHMENT_RECOVERY_REQUIRED).',
+      )),
+    }))
+    enterValidPassphrase()
+    await issueAndConfirmRecoveryCode()
+    await clickAndFlush('archive-finalize')
+    expect(readDialogText()).toMatch(/restart SAR Tracker.*support bundle/iu)
+    expect(readDialogText()).not.toContain('private detail')
+    expect(document.querySelector('[data-testid="archive-restart-custody"]')).toBeNull()
+  })
+
   it('consumes a failed confirmation attempt, hides backend detail, and cannot reuse its code', async () => {
     const props = createProps({
       finalize: vi.fn().mockRejectedValue(Object.assign(new Error('secret-bearing backend error'), {

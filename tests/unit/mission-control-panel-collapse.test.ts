@@ -184,6 +184,10 @@ describe('MissionControlPanel collapse behavior', () => {
       })
       act(() => root?.render(React.createElement(MissionControlPanel)))
       expect(query('[data-testid="mission-finalize-btn"]')).toBeNull()
+      if (storageState === 'recovery_required') {
+        expect(query('[data-testid="mission-correction-recovery-required"]')?.textContent)
+          .toMatch(/wait.*restart SAR Tracker.*support bundle/iu)
+      }
     }
   })
 

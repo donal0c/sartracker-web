@@ -12,7 +12,7 @@ import type {
   ResumeMissionCleanupInput,
   StartMissionCleanupInput,
 } from '../../infrastructure/mission-store/tauri-mission-store'
-import { readMissionArchiveErrorCode } from './mission-archive-error'
+import { ARCHIVE_RECOVERY_GUIDANCE, isCorrectionRecoveryBlocked, readMissionArchiveErrorCode } from './mission-archive-error'
 import { useFocusModeStore } from '../focus-mode/focus-mode-store'
 import { useMissionReviewWorkspaceStore } from '../mission-review/mission-review-workspace-store'
 import { useMissionStore, type MissionRuntimePhase } from './mission-store'
@@ -721,6 +721,7 @@ type FinishHistoryBlock = {
 }
 
 function toErrorMessage(error: unknown): string {
+  if (isCorrectionRecoveryBlocked(readMissionArchiveErrorCode(error))) return ARCHIVE_RECOVERY_GUIDANCE
   return error instanceof Error ? error.message : 'Mission action failed.'
 }
 

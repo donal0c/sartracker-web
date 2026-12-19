@@ -466,7 +466,8 @@ export function MissionArchiveReviewControl(props: MissionArchiveReviewControlPr
       ) : null}
       {props.error !== null || safeError !== null ? (
         <p className="mt-3 text-xs font-semibold text-rose-200" role="alert">
-          {safeError ?? props.error ?? 'Archive Review failed safely.'}
+          {props.recoveryRequired === 'live_source_resume' && props.error !== null
+            ? props.error : safeError ?? props.error ?? 'Archive Review failed safely.'}
         </p>
       ) : null}
     </section>

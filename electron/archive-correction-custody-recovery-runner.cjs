@@ -10,7 +10,7 @@ const DEFAULT_WORKER_PATH = path.join(__dirname, 'archive-correction-custody-rec
 const CANCEL_GRACE_MS = 2_000
 const READY_TIMEOUT_MS = 5_000
 
-/** Starts utility-process startup reconciliation for correction attachment custody. */
+/** Starts utility-process reconciliation at startup or after a cancelled correction. */
 function startArchiveCorrectionAttachmentRecovery(input) {
   const request = normalizeRequest(input)
   const workerExited = createDeferred()
@@ -72,7 +72,10 @@ function startArchiveCorrectionAttachmentRecovery(input) {
             utility.postMessage({
               type: 'start',
               directoryIdentity,
-              request: { databaseName: path.basename(request.databasePath) },
+              request: {
+                databaseName: path.basename(request.databasePath),
+                ...(request.expectedCorrection === undefined ? {} : { expectedCorrection: request.expectedCorrection }),
+              },
             })
           } catch {
             rejectOnce(createFailure())
@@ -122,11 +125,11 @@ function startArchiveCorrectionAttachmentRecovery(input) {
   return completion
 }
 
-/** Validates the bounded startup recovery request. */
+/** Validates the bounded startup or interrupted correction recovery request. */
 function normalizeRequest(input) {
   if (input === null || typeof input !== 'object' || Array.isArray(input)
     || Object.keys(input).some((key) => ![
-      'databasePath', 'workerPath', 'createUtilityProcess',
+      'databasePath', 'workerPath', 'createUtilityProcess', 'expectedCorrection',
     ].includes(key))
     || typeof input.databasePath !== 'string'
     || !path.isAbsolute(input.databasePath)
@@ -142,8 +145,18 @@ function normalizeRequest(input) {
       && typeof input.createUtilityProcess !== 'function')) {
     throw createFailure()
   }
+  const expected = input.expectedCorrection
+  if (expected !== undefined && (
+    expected === null || typeof expected !== 'object' || Array.isArray(expected)
+    || Object.keys(expected).sort().join(',') !== 'archiveId,finalizedEpoch,missionId,operationId'
+    || ![expected.missionId, expected.archiveId, expected.operationId].every(
+      id => typeof id === 'string' && /^[A-Za-z0-9_-]{1,200}$/u.test(id),
+    )
+    || !Number.isSafeInteger(expected.finalizedEpoch) || expected.finalizedEpoch < 1
+  )) throw createFailure()
   return Object.freeze({
     databasePath: input.databasePath,
+    expectedCorrection: expected === undefined ? undefined : Object.freeze({ ...expected }),
     workerPath: input.workerPath ?? DEFAULT_WORKER_PATH,
     createUtilityProcess: input.createUtilityProcess,
   })
@@ -174,7 +187,7 @@ function createFailure(code = 'ARCHIVE_CORRECTION_ATTACHMENT_RECOVERY_REQUIRED')
   const error = new Error(
     code === 'ARCHIVE_CANCELLED'
       ? 'Archive correction attachment custody recovery was cancelled.'
-      : 'Archive correction attachment custody recovery requires operator review before retry.',
+      : 'Archive recovery failed. Restart SAR Tracker when safe. If still blocked, export a support bundle and contact support.',
   )
   error.code = code
   return error

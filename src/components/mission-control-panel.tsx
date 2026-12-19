@@ -4,6 +4,7 @@ import { ResumeMissionChoice } from './workspace/resume-mission-choice'
 
 import { useMissionControlViewModel, type HistoryRetryState } from '../features/mission/use-mission-control-view-model'
 import { formatMissionDuration } from '../features/mission/mission-timers'
+import { ARCHIVE_RECOVERY_GUIDANCE } from '../features/mission/mission-archive-error'
 import { selectMissionPhasePresentation } from '../features/mission/mission-phase-presentation'
 import {
   OpenOutingFinishOffer,
@@ -599,7 +600,7 @@ export function MissionControlPanel({
                   className="max-w-xs text-right text-[12px] leading-relaxed text-amber-200"
                   data-testid="mission-correction-recovery-required"
                 >
-                  Archive custody recovery is still running or needs operator review. Mission controls remain locked until it settles.
+                  Archive controls are locked. {ARCHIVE_RECOVERY_GUIDANCE}
                 </p>
               ) : null}
             </div>

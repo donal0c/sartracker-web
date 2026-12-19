@@ -754,6 +754,24 @@ describe('mission archive review runtime orchestration [DON-253 / BCP-16]', () =
     })
   })
 
+  it('explains an interrupted restore without claiming a correction was committed', async () => {
+    const harness = createHarness({
+      restoreMissionForCorrection: vi.fn().mockRejectedValue(
+        new Error('private detail (ARCHIVE_REHYDRATE_CLEANUP_REQUIRED).'),
+      ),
+    })
+    const controller = await startMissionArchiveReviewRuntime(harness.dependencies)
+    await controller.openArchive({
+      archiveId: VERIFIED_V2_ID, containerVersion: 2, slotType: 'passphrase', secret: SECRET,
+    })
+    await expect(controller.restoreForCorrection({
+      admin_name: 'Duty Admin', reason: 'Interrupted by a callout.',
+    })).rejects.toThrow(/interrupted/iu)
+    const { error } = harness.latestState()
+    expect(error).toMatch(/wait.*if still blocked.*restart SAR Tracker.*support bundle/iu)
+    expect(error).not.toMatch(/committed|private detail/iu)
+  })
+
   it('keeps committed custody recovery visible when correction bytes need operator recovery', async () => {
     const restoreMissionForCorrection = vi.fn(async () => ({
       ...MISSION,
