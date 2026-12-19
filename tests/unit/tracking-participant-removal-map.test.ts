@@ -273,10 +273,10 @@ describe('removing participants from a running mission [DON-374]', () => {
     const MISSION = 'mission-don-374'
 
     /** Two device participants; Bravo optionally removed. */
-    function scopeWith(bravoRemoved: boolean, nowMs: number): ParticipationScope {
+    function scopeWith(bravoRemoved: boolean, nowMs: number, missionId = MISSION): ParticipationScope {
       const from = new Date(nowMs - 30 * 60_000).toISOString()
       const base = {
-        mission_id: MISSION, kind: 'device' as const, display_name: null, traccar_group_id: null,
+        mission_id: missionId, kind: 'device' as const, display_name: null, traccar_group_id: null,
         effective_from: from, effective_to: null, confirmed_by: 'Coordinator', confirmed_at: from,
         removed_by: null, removed_at: null, mission_team_id: null,
       }
@@ -295,6 +295,7 @@ describe('removing participants from a running mission [DON-374]', () => {
       const nowMs = Date.now()
       setActiveMission(MISSION, new Date(nowMs - 60 * 60_000).toISOString())
       const state = {
+        missionId: MISSION as string | null,
         scope: scopeWith(false, nowMs),
         status: 'ready' as 'ready' | 'loading',
         notify: (() => undefined) as (reason?: 'scope' | 'status') => void,
@@ -313,7 +314,7 @@ describe('removing participants from a running mission [DON-374]', () => {
         }),
         cache: { read: vi.fn().mockResolvedValue(options.cache ?? null), write: vi.fn() },
         missionStore: {
-          getActiveMission: vi.fn().mockResolvedValue({ id: MISSION }),
+          getActiveMission: async () => state.missionId === null ? null : { id: state.missionId },
           listPositions: vi.fn().mockResolvedValue([]),
           listDevices: vi.fn().mockResolvedValue([]),
           upsertDevice: vi.fn().mockResolvedValue(undefined),
@@ -322,13 +323,14 @@ describe('removing participants from a running mission [DON-374]', () => {
         },
         applySnapshot,
         applyStatus: vi.fn(),
+        resetParticipantConnection: vi.fn(),
         writeCache: false,
         missionModelEnabled: true,
         // A poll during a participation reload with no trusted scope records evidence loss.
         recordMissionEvidenceLoss: vi.fn().mockResolvedValue(undefined),
         logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
         readParticipationScope: () => state.scope,
-        readParticipationScopeMissionId: () => MISSION,
+        readParticipationScopeMissionId: () => state.missionId,
         readParticipationScopeStatus: () => state.status,
         subscribeParticipationScope: (listener: (reason?: 'scope' | 'status') => void) => {
           state.notify = listener
@@ -352,6 +354,14 @@ describe('removing participants from a running mission [DON-374]', () => {
         .map((feature) => feature.properties.deviceId).sort()
     }
 
+    it('keeps markers and participant selection across equivalent server addresses [DON-415]', async () => {
+      const { state, applySnapshot, runtime, dependencies, snapshot } = await start({})
+      await state.hooks!.onSnapshot(snapshot, { historyResetKey: MISSION })
+      await runtime.reconfigure!({ ...dependencies, config: { baseUrl: 'http://SYNTHETIC.invalid:80/' } } as never)
+      expect(drawn(applySnapshot)).toEqual(['alpha', 'bravo'])
+      expect(dependencies.resetParticipantConnection).not.toHaveBeenCalled()
+    })
+
     it('after a reconnect to the same server', async () => {
       const { nowMs, state, applySnapshot, runtime, dependencies, snapshot } = await start({})
       await state.hooks!.onSnapshot(snapshot, { historyResetKey: MISSION })
@@ -362,20 +372,44 @@ describe('removing participants from a running mission [DON-374]', () => {
       expect(drawn(applySnapshot)).toEqual(['alpha'])
     })
 
-    it('clears the old server\'s markers on a server change, so a reused device id cannot keep a removed person', async () => {
+    it('blocks a live server switch and clears the old markers when changing servers between missions', async () => {
       const { nowMs, state, applySnapshot, runtime, dependencies, snapshot } = await start({})
-      await state.hooks!.onSnapshot(snapshot, { historyResetKey: MISSION })
-      await runtime.reconfigure!({ ...dependencies, config: { baseUrl: 'http://other-synthetic.invalid' } } as never)
+      const original = state.hooks!
+      await original.onSnapshot(snapshot, { historyResetKey: MISSION })
+      const switchServer = () => runtime.reconfigure!({
+        ...dependencies, config: { baseUrl: 'http://other-synthetic.invalid' },
+      } as never)
+      await expect(switchServer()).rejects.toThrow(/server address locked/i)
+      expect(state.hooks).toBe(original)
+      expect(drawn(applySnapshot)).toEqual(['alpha', 'bravo'])
+
+      state.missionId = null
+      useMissionStore.setState({ phase: 'idle', currentMission: null })
+      await switchServer()
+      expect(state.hooks).not.toBe(original)
+      expect(drawn(applySnapshot)).toEqual([])
+      const next = 'mission-new-server'
+      state.missionId = next
+      state.scope = scopeWith(true, nowMs, next)
+      setActiveMission(next, new Date(nowMs - 30 * 60_000).toISOString())
+      // Even if the old poll finishes late, its reused ids must not cross over.
+      await original.onSnapshot(snapshot, { historyResetKey: MISSION })
       expect(drawn(applySnapshot)).toEqual([])
       // A scope refresh before the new server answers draws nothing and does
       // not create a trusted scope that a later fallback poll could use.
-      state.scope = scopeWith(true, nowMs)
       const published = applySnapshot.mock.calls.length
       state.notify('scope')
       expect(applySnapshot.mock.calls.length).toBe(published)
       state.status = 'loading'
-      await state.hooks!.onSnapshot(snapshot, { historyResetKey: MISSION })
+      const reused = {
+        ...snapshot, devices: snapshot.devices.map((row) => ({ ...row, name: 'New ' + row.device_id })),
+      }
+      await state.hooks!.onSnapshot(reused, { historyResetKey: next })
       expect(drawn(applySnapshot)).toEqual([])
+      state.status = 'ready'
+      await state.hooks!.onSnapshot(reused, { historyResetKey: next })
+      expect(drawn(applySnapshot)).toEqual(['alpha'])
+      expect(applySnapshot.mock.calls.at(-1)![0].devices.map((row) => row.name)).toEqual(['New alpha'])
     })
 
     it('when the map shows the startup cache and no poll has arrived', async () => {

@@ -6674,9 +6674,13 @@ function createMissionStoreStub(overrides: Record<string, unknown> = {}) {
     devices: [selectedDevice], positions, breadcrumbs: [],
   })
   await hooksByPoller[0]!.onSnapshot(snapshot([oldFix]), context)
+  // Server replacement is now only allowed between missions [DON-415].
+  if (switchProvider) useMissionStore.setState({ phase: 'idle', currentMission: null })
   await stop.reconfigure!({ ...dependencies,
     config: { baseUrl: switchProvider ? 'http://replacement.invalid' : dependencies.config.baseUrl } })
-  await hooksByPoller[1]!.onSnapshot(snapshot([]), context)
+  if (switchProvider) setActiveMission('mission-2')
+  const nextContext = switchProvider ? { ...context, historyResetKey: 'mission-2' } : context
+  await hooksByPoller[1]!.onSnapshot(snapshot([]), nextContext)
   if (!switchProvider) {
     const retained = dependencies.applySnapshot.mock.calls.at(-1)![0]
     expect(buildDeviceWorkspaceRows(retained, [])[0]).toMatchObject({
@@ -6691,7 +6695,7 @@ function createMissionStoreStub(overrides: Record<string, unknown> = {}) {
     expect(buildDeviceWorkspaceRows(dependencies.applySnapshot.mock.calls.at(-1)![0], [])[0]?.sourceDisplay).toBe('Live')
   }
   await hooksByPoller[0]!.onSnapshot(snapshot([oldFix]), context)
-  await hooksByPoller[1]!.onSnapshot(snapshot([]), context)
+  await hooksByPoller[1]!.onSnapshot(snapshot([]), nextContext)
   try {
     expect(dependencies.applySnapshot.mock.calls.at(-1)![0].positions.map((fix) => fix.id))
       .toEqual(switchProvider ? [] : ['fresh'])

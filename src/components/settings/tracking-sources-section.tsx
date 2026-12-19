@@ -1,3 +1,4 @@
+import { SERVER_LOCK_MESSAGE } from '../../../shared/tracking-server.mjs'
 import type { AppSettingsDraft } from '../../features/settings/settings-types'
 import type { SettingsValidationContext } from '../../features/settings/settings-validation'
 import type { NormalizedTraccarGroup } from '../../features/tracking/tracking-types'
@@ -18,6 +19,7 @@ import {
 } from '../../features/settings/settings-draft-edit'
 
 type TrackingSourcesSectionProps = {
+  readonly serverLocked: boolean
   readonly draft: AppSettingsDraft
   readonly setDraft: SettingsDraftSetter
   readonly validationErrors: SettingsValidationErrors
@@ -66,7 +68,7 @@ export function TrackingSourcesSection(props: TrackingSourcesSectionProps) {
         description="Where live positions come from. Passwords and keys are never saved with mission records."
         testId="settings-data-sources"
       >
-        {validationContext?.hostedBrowserMode === true ? (
+        {validationContext?.hostedBrowserMode === true && !props.serverLocked ? (
           <div
             className="sar-inline-alert px-4 py-3 text-sm leading-relaxed"
             data-testid="hosted-traccar-url-guidance"
@@ -132,6 +134,7 @@ export function TrackingSourcesSection(props: TrackingSourcesSectionProps) {
         <TextField
           label="Provider base URL"
           testId="settings-provider-url"
+          readOnly={props.serverLocked}
           value={draft.dataSource.baseUrl}
           error={validationErrors.baseUrl}
           onChange={(value) =>
@@ -141,6 +144,10 @@ export function TrackingSourcesSection(props: TrackingSourcesSectionProps) {
             }))
           }
         />
+
+        {props.serverLocked && (
+          <p className="sar-inline-alert px-3 py-2 text-sm" data-testid="settings-server-lock">{SERVER_LOCK_MESSAGE}</p>
+        )}
 
         <div className="space-y-2">
           <p className="sar-section-label">

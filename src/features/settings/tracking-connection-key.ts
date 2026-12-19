@@ -1,3 +1,4 @@
+import { trackingServerKey } from '../../../shared/tracking-server.mjs'
 import type { DataSourceSettings, TrackingAuthMode } from './settings-types'
 
 /**
@@ -29,6 +30,10 @@ export function trackingConnectionKeyOf(
  * A token login is never the same as anything, so it never auto-ticks [DON-402].
  */
 export function isSameTrackingConnection(a: TrackingConnectionKey, b: TrackingConnectionKey): boolean {
-  if (a.authMode !== 'basic' || b.authMode !== 'basic') return false
-  return a.baseUrl === b.baseUrl && a.account === b.account
+  if (a.authMode !== 'basic' || b.authMode !== 'basic' || a.account !== b.account) return false
+  // The browser can list a team without a configured server. Keep exact
+  // matches, but never treat two different unusable addresses as the same.
+  if (typeof a.baseUrl === 'string' && a.baseUrl === b.baseUrl) return true
+  const server = trackingServerKey(a.baseUrl)
+  return server !== null && server === trackingServerKey(b.baseUrl)
 }

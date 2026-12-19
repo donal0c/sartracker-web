@@ -3,6 +3,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AutosaveStore } from '../../src/features/persistence/mission-autosave'
 import type { MissionStore } from '../../src/infrastructure/mission-store/tauri-mission-store'
 import { startAppRuntime } from '../../src/features/runtime/start-app-runtime'
+import { startMissionRuntime } from '../../src/features/mission/start-mission-runtime'
+import { useSettingsApplyStore } from '../../src/features/settings/settings-apply-store'
+import { createSettingsDraft, DEFAULT_APP_SETTINGS } from '../../src/features/settings/settings-types'
+import { saveAppSettings } from '../../src/infrastructure/settings-store/tauri-settings-store'
 import type { CoreFeatureRuntimeHandles } from '../../src/features/runtime/start-core-feature-runtimes'
 import { useMissionStore } from '../../src/features/mission/mission-store'
 import { useIngestHealthStore } from '../../src/features/tracking/ingest-health-store'
@@ -34,6 +38,7 @@ describe('app runtime startup', () => {
     coverageFlagState.enabled = false
     vi.unstubAllGlobals()
     useMissionStore.setState(useMissionStore.getInitialState())
+    useSettingsApplyStore.setState(useSettingsApplyStore.getInitialState())
     window.localStorage.clear()
     useIngestHealthStore.setState(useIngestHealthStore.getInitialState())
     useParticipantStore.setState(useParticipantStore.getInitialState())
@@ -1247,6 +1252,56 @@ describe('app runtime startup', () => {
     expect(stopTracking).toHaveBeenCalledTimes(2)
     expect(stopAutosave).toHaveBeenCalledOnce()
     expect(coreDispose).toHaveBeenCalledOnce()
+  })
+
+  it('blocks Start after a saved server switch until the new server is applied [DON-415]', async () => {
+    const missionStore = createMissionStoreStub()
+    vi.mocked(missionStore.getRecoverableMission).mockResolvedValue(null)
+    vi.mocked(missionStore.createMission).mockResolvedValue({
+      id: 'm', name: 'Training', status: 'active', start_time: '2026-04-06T09:00:00Z',
+      pause_time: null, finish_time: null, paused_seconds: 0, notes: null, schema_version: 1,
+    })
+    const start = await startMissionRuntime({ missionStore, applyRuntime: vi.fn() })
+    const tracking = Object.assign(vi.fn(), { reconfigure: vi.fn() })
+    const read = vi.fn().mockResolvedValue(createBootstrapSettings())
+    const runtime = await startAppRuntime({
+      registerServiceWorker: vi.fn(), isTauriRuntimeAvailable: () => true,
+      createMissionStore: () => missionStore, readRuntimeBootstrapSettings: read,
+      startMissionAutosave: () => createAutosaveController(),
+      startCoreFeatureRuntimes: vi.fn().mockResolvedValue(createCoreFeatureRuntimeHandles(vi.fn())),
+      startTrackingRuntime: vi.fn().mockResolvedValue(tracking),
+    })
+    try {
+      const first = createBootstrapSettings().trackingConfig
+      const second = { ...first, baseUrl: 'https://second.invalid' }
+      const draft = createSettingsDraft(DEFAULT_APP_SETTINGS)
+      const changed = { ...draft, dataSource: { ...draft.dataSource, providerType: 'traccar_http' as const, ...second } }
+      await saveAppSettings(changed)
+      const held = Promise.withResolvers<ReturnType<typeof createBootstrapSettings>>()
+      read.mockReturnValueOnce(held.promise).mockRejectedValueOnce(new Error('Read failed'))
+      const superseded = runtime!.reloadSettings()
+      await expect(runtime!.reloadSettings()).rejects.toThrow('Read failed')
+      held.resolve({ ...createBootstrapSettings(), trackingConfig: second })
+      await superseded
+      useSettingsApplyStore.getState().clearFailure()
+      await saveAppSettings({ ...changed, missionDefaults: { ...draft.missionDefaults, autoRefreshIntervalSeconds: 30 } })
+      await expect(start.startMission({ name: 'Training' })).rejects.toThrow(/Settings → Save & Close/)
+      expect(missionStore.createMission).not.toHaveBeenCalled()
+      read.mockResolvedValue({ ...createBootstrapSettings(), trackingConfig: second })
+      tracking.reconfigure.mockRejectedValueOnce(new Error('Bad configuration'))
+      await expect(runtime!.reloadSettings()).rejects.toThrow('Bad configuration')
+      await expect(start.startMission({ name: 'Training' })).rejects.toThrow(/server/i)
+      await runtime!.reloadSettings({ forceConnect: false })
+      await start.startMission({ name: 'Training' })
+      expect(missionStore.createMission).toHaveBeenCalledOnce()
+      await start.finishMission()
+      // Stopping tracking was applied. A mission without live tracking remains allowed.
+      await saveAppSettings(draft)
+      read.mockResolvedValue({ ...createBootstrapSettings(), trackingConfig: null })
+      await runtime!.reloadSettings()
+      await start.startMission({ name: 'Offline training' })
+      expect(missionStore.createMission).toHaveBeenCalledTimes(2)
+    } finally { await runtime!.dispose() }
   })
 
   it('keeps the working autosave service after tracking reconfiguration throws [A-R13]', async () => {

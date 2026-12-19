@@ -1173,6 +1173,7 @@ function registerIpcHandlers(
   ipcMain.handle(SAVE_SETTINGS_CHANNEL, (event, input) => {
     validateIpcSender(event)
     return settingsStore.saveAppSettings(input, {
+      getActiveMission: () => missionStore.getActiveMission(),
       withOfficialMapMutation: (operation) => officialMapProxy.withPackageMutation(operation),
     })
   })
