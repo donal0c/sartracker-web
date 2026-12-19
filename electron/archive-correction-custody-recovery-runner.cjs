@@ -8,6 +8,7 @@ const {
 
 const DEFAULT_WORKER_PATH = path.join(__dirname, 'archive-correction-custody-recovery-worker.cjs')
 const CANCEL_GRACE_MS = 2_000
+const TERMINAL_EXIT_GRACE_MS = 100
 const READY_TIMEOUT_MS = 5_000
 
 /** Starts utility-process reconciliation at startup or after a cancelled correction. */
@@ -39,7 +40,16 @@ function startArchiveCorrectionAttachmentRecovery(input) {
       })
       assertUtilityProcess(utility)
       const kill = () => {
-        try { utility.kill() } catch {}
+        try { return utility.kill() } catch { return false }
+      }
+      // Electron can keep the parent port alive after the worker closes SQLite
+      // and posts its final result. Reap only then, still waiting for real exit.
+      const reapAfterTerminal = () => {
+        if (terminationTimer !== null) clearTimeout(terminationTimer)
+        terminationTimer = setTimeout(() => {
+          const terminated = kill()
+          if (terminal !== null && terminated) completionTerminationRequested = true
+        }, TERMINAL_EXIT_GRACE_MS)
       }
       const cancel = () => {
         if (terminal !== null) {
@@ -85,11 +95,13 @@ function startArchiveCorrectionAttachmentRecovery(input) {
         }
         if (message?.type === 'complete' && isComplete(message)) {
           terminal = Object.freeze({ recovered: message.recovered })
+          reapAfterTerminal()
           return
         }
         if (message?.type === 'error'
           && message.code === 'ARCHIVE_CORRECTION_ATTACHMENT_RECOVERY_REQUIRED') {
           rejectOnce(createFailure())
+          reapAfterTerminal()
           return
         }
         rejectOnce(createFailure())

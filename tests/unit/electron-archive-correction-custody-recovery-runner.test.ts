@@ -40,6 +40,33 @@ afterEach(async () => {
 })
 
 describe('archive correction custody recovery runner', () => {
+  it.each(['complete', 'error'])('reaps a utility kept alive by Electron after %s', async (type) => {
+    vi.useFakeTimers()
+    try {
+      const utility = fakeUtility()
+      const databasePath = testDatabasePath()
+      const operation = startArchiveCorrectionAttachmentRecovery({
+        databasePath, createUtilityProcess: () => utility,
+      }) as RecoveryOperation
+      emitReady(utility, databasePath)
+      const result = operation.catch(error => error.code)
+      utility.emit('message', type === 'complete'
+        ? { type, recovered: 1 }
+        : { type, code: 'ARCHIVE_CORRECTION_ATTACHMENT_RECOVERY_REQUIRED' })
+      const exited = vi.fn()
+      void operation.workerExited.then(exited)
+      await vi.advanceTimersByTimeAsync(500)
+      expect(utility.kill).toHaveBeenCalledOnce()
+      expect(exited).not.toHaveBeenCalled()
+      utility.emit('exit', 1)
+      await expect(result).resolves.toEqual(type === 'complete'
+        ? { recovered: 1 } : 'ARCHIVE_CORRECTION_ATTACHMENT_RECOVERY_REQUIRED')
+      expect(exited).toHaveBeenCalledOnce()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('waits for an identity-bound utility result and physical exit', async () => {
     const utility = fakeUtility()
     const databasePath = testDatabasePath()

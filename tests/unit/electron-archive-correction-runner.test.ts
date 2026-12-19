@@ -22,6 +22,29 @@ afterEach(async () => {
 })
 
 describe('archive correction utility runner', () => {
+  it('reaps a completed utility kept alive by Electron without a cancellation request', async () => {
+    vi.useFakeTimers()
+    try {
+      const utility = fakeUtility()
+      const input = correctionInput(utility)
+      const operation = startArchiveCorrectionWorker(input)
+      emitReady(utility, input.databasePath)
+      utility.emit('message', {
+        type: 'complete', missionId: input.missionId, archiveId: input.archiveId,
+        operationId: input.operationId,
+      })
+      const completed = vi.fn()
+      void operation.then(completed)
+      await vi.advanceTimersByTimeAsync(500)
+      expect(utility.kill).toHaveBeenCalledOnce()
+      expect(completed).not.toHaveBeenCalled()
+      utility.emit('exit', 1)
+      await expect(operation).resolves.toEqual({ missionId: input.missionId, archiveId: input.archiveId })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('sends no authority until an exact cwd identity READY handshake', () => {
     const utility = fakeUtility()
     const input = correctionInput(utility)
