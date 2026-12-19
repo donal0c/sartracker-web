@@ -112,6 +112,24 @@ describe('startOutingRuntime [DON-270]', () => {
     })
   })
 
+  it('returns edit failures to the draft and allows retry without filling omitted times [DON-417]', async () => {
+    const store = createStore()
+    const states: unknown[] = []
+    const runtime = await startOutingRuntime({ outingStore: store, applyRuntime: state => states.push(state) })
+    await runtime.refreshMission('mission-1')
+    store.renameOuting.mockRejectedValueOnce(new Error('Name write failed'))
+    await expect(runtime.renameOuting('outing-1', 'Night')).rejects.toThrow('Name write failed')
+    const changes = { label: 'Night', ended_at: '2026-08-23T23:00:00.777Z' }
+    store.editOutingBoundaries.mockRejectedValueOnce(new Error('Time write failed'))
+    await expect(runtime.editOutingBoundaries('outing-1', changes)).rejects.toThrow('Time write failed')
+    expect(states.at(-1)).toMatchObject({ error: null, saving: false, outings: [FIRST_OUTING], fixSummary: SUMMARY })
+    await runtime.editOutingBoundaries('outing-1', changes)
+    expect(store.editOutingBoundaries).toHaveBeenLastCalledWith({
+      mission_id: 'mission-1', outing_id: 'outing-1', ...changes,
+    })
+    expect(store.listOutings).toHaveBeenCalledTimes(2)
+  })
+
   it('uses explicit lifecycle mutations and refreshes derived state', async () => {
     const store = createStore()
     const runtime = await startOutingRuntime({

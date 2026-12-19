@@ -2,6 +2,7 @@ import type { Outing } from '../../infrastructure/mission-store/tauri-mission-st
 import { useMissionStore } from '../mission/mission-store'
 import { isMissionModelEnabled } from '../runtime/mission-model-flag'
 import { useOutingStore } from './outing-store'
+import type { OutingCorrection } from './start-outing-runtime'
 
 export type OutingControlsViewModel = {
   readonly enabled: boolean
@@ -19,11 +20,7 @@ export type OutingControlsViewModel = {
   readonly startOuting: (label?: string, startedAt?: string) => Promise<boolean>
   readonly endOuting: (outingId: string, endedAt?: string) => Promise<boolean>
   readonly renameOuting: (outingId: string, label: string) => Promise<boolean>
-  readonly editBoundaries: (
-    outingId: string,
-    startedAt: string,
-    endedAt: string | null,
-  ) => Promise<boolean>
+  readonly editBoundaries: (outingId: string, changes: OutingCorrection) => Promise<boolean>
 }
 
 /** Adapts outing runtime state into explicit coordinator-owned UI actions. */
@@ -95,12 +92,9 @@ export function useOutingControlsViewModel(): OutingControlsViewModel {
       if (!canMutate) return false
       return (await controller.renameOuting(outingId, label)) !== null
     },
-    editBoundaries: async (outingId, startedAt, endedAt) => {
+    editBoundaries: async (outingId, changes) => {
       if (!canMutate) return false
-      return (await controller.editOutingBoundaries(outingId, {
-        started_at: startedAt,
-        ended_at: endedAt,
-      })) !== null
+      return (await controller.editOutingBoundaries(outingId, changes)) !== null
     },
   }
 }

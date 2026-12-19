@@ -1,10 +1,13 @@
-import { useState } from 'react'
+import { lazy, Suspense, useState } from 'react'
 
 import type { Outing } from '../infrastructure/mission-store/tauri-mission-store'
 import {
   type OutingControlsViewModel,
   useOutingControlsViewModel,
 } from '../features/outings/use-outing-controls-view-model'
+import { LazyScreenBoundary } from './lazy-screen-boundary'
+
+const OutingEditor = lazy(() => import('./outing-editor'))
 
 /** Renders explicit coordinator-owned outing boundaries and truthful fix counts. */
 export function OutingControlsSection() {
@@ -17,34 +20,8 @@ export function OutingControlsSection() {
 function MissionScopedOutingControls({ model }: { readonly model: OutingControlsViewModel }) {
   const [newLabel, setNewLabel] = useState('')
   const [editing, setEditing] = useState<Outing | null>(null)
-  const [editLabel, setEditLabel] = useState('')
-  const [editStart, setEditStart] = useState('')
-  const [editEnd, setEditEnd] = useState('')
-  const editingInScope = editing === null
-    ? null
-    : model.outings.find((outing) =>
-      outing.id === editing.id && outing.mission_id === editing.mission_id) ?? null
-
-  function beginEdit(outing: Outing): void {
-    setEditing(outing)
-    setEditLabel(outing.label)
-    setEditStart(toLocalDateTimeInput(outing.started_at))
-    setEditEnd(outing.ended_at === null ? '' : toLocalDateTimeInput(outing.ended_at))
-  }
-
-  async function saveEdit(): Promise<void> {
-    if (editingInScope === null) return
-    if (editLabel.trim() !== editingInScope.label) {
-      const renamed = await model.renameOuting(editingInScope.id, editLabel.trim())
-      if (!renamed) return
-    }
-    const corrected = await model.editBoundaries(
-      editingInScope.id,
-      toUtcIso(editStart),
-      editEnd.trim() === '' ? null : toUtcIso(editEnd),
-    )
-    if (corrected) setEditing(null)
-  }
+  const editingInScope = editing && model.outings.some((outing) =>
+    outing.id === editing.id && outing.mission_id === editing.mission_id)
 
   return (
     <section className="sar-module space-y-3 p-3" data-testid="outing-controls-section">
@@ -129,7 +106,8 @@ function MissionScopedOutingControls({ model }: { readonly model: OutingControls
                 <button
                   className="sar-button px-2 py-1 text-[10px] uppercase"
                   data-testid={`outing-edit-${outing.id}`}
-                  onClick={() => beginEdit(outing)}
+                  disabled={model.saving}
+                  onClick={() => setEditing(outing)}
                   type="button"
                 >
                   Edit
@@ -145,25 +123,12 @@ function MissionScopedOutingControls({ model }: { readonly model: OutingControls
         </div>
       </div>
 
-      {editingInScope !== null ? (
-        <div className="space-y-3 border border-sky-500/30 bg-sky-950/30 p-3" data-testid="outing-edit-panel">
-          <label className="block text-[11px] text-stone-300">
-            Label
-            <input className="sar-input mt-1 w-full px-2 py-1" data-testid="outing-edit-label" onChange={(event) => setEditLabel(event.target.value)} value={editLabel} />
-          </label>
-          <label className="block text-[11px] text-stone-300">
-            Start (local time)
-            <input className="sar-input mt-1 w-full px-2 py-1" data-testid="outing-edit-start" onChange={(event) => setEditStart(event.target.value)} type="datetime-local" value={editStart} />
-          </label>
-          <label className="block text-[11px] text-stone-300">
-            End (local time; blank keeps it open)
-            <input className="sar-input mt-1 w-full px-2 py-1" data-testid="outing-edit-end" onChange={(event) => setEditEnd(event.target.value)} type="datetime-local" value={editEnd} />
-          </label>
-          <div className="flex gap-2">
-            <button className="sar-action-primary flex-1 px-2 py-2 text-[11px] font-bold uppercase" data-testid="outing-edit-save" onClick={() => void saveEdit()} type="button">Save audited correction</button>
-            <button className="sar-button flex-1 px-2 py-2 text-[11px]" onClick={() => setEditing(null)} type="button">Cancel</button>
-          </div>
-        </div>
+      {editing && editingInScope ? (
+        <LazyScreenBoundary screen="Outing editor" key={editing.id}>
+          <Suspense fallback={<p role="status">Opening outing editor…</p>}>
+            <OutingEditor outing={editing} model={model} close={() => setEditing(null)} />
+          </Suspense>
+        </LazyScreenBoundary>
       ) : null}
     </section>
   )
@@ -190,17 +155,5 @@ function formatCount(count: number | null): string {
 }
 
 function formatLocal(timestamp: string): string {
-  return new Date(timestamp).toLocaleString()
-}
-
-function toLocalDateTimeInput(timestamp: string): string {
-  const date = new Date(timestamp)
-  const local = new Date(date.getTime() - date.getTimezoneOffset() * 60_000)
-  return local.toISOString().slice(0, 16)
-}
-
-function toUtcIso(localTimestamp: string): string {
-  const date = new Date(localTimestamp)
-  if (Number.isNaN(date.getTime())) throw new Error('Outing boundary must be a valid local date and time.')
-  return date.toISOString()
+  return new Date(timestamp).toLocaleString('en-IE', { timeZone: 'Europe/Dublin', timeZoneName: 'shortOffset' })
 }

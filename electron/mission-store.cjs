@@ -2276,7 +2276,13 @@ function createElectronMissionStore(options) {
     },
     editOutingBoundaries: async (input) => runCoverageMutation(
       input.mission_id,
-      () => outingStore.editOutingBoundaries(input),
+      // The two audited operations share one commit when the operator saves both fields.
+      () => input.label === undefined
+        ? outingStore.editOutingBoundaries(input)
+        : db.transaction(() => {
+          outingStore.editOutingBoundaries(input)
+          return outingStore.renameOuting(input)
+        })(),
     ),
     listOutings: async (missionId) => readLiveMissionReviewFacet(
       missionId,

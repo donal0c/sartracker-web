@@ -1,16 +1,26 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 
 import { openMissionSections } from './helpers/mission-sections'
 import { openMissionPanel } from './helpers/workspace-panels'
 
+/** Inspect the saved browser mission independently of the editor. */
+async function savedMission(page: Page) {
+  return page.evaluate(() => JSON.parse(window.sessionStorage.getItem('sartracker:browser-harness') ?? '{}') as {
+    outings: { label: string; started_at: string; ended_at: string | null }[]
+    missionEvents: { event_type: string }[]
+  })
+}
+
 test.describe('BCP-03 explicit outings [DON-270]', () => {
+  test.use({ timezoneId: 'America/New_York' })
   test.beforeEach(async ({ page }) => {
+    await page.clock.setFixedTime(new Date('2026-10-25T01:30:42.123Z'))
     await page.goto('/?missionHarness=1&missionModel=1')
     await page.getByTestId('app-title').waitFor({ state: 'visible', timeout: 10_000 })
     await page.waitForSelector('canvas', { timeout: 15_000 })
     await openMissionPanel(page)
     await page.getByTestId('mission-name-input').fill('Outing Model Test')
-    await page.getByTestId('mission-offset-input').fill('1')
+    await page.getByTestId('mission-offset-input').fill('0')
     await page.getByTestId('mission-start-btn').click()
     // Outings fold to one line during a mission; open it as an operator would [DON-300].
     await openMissionSections(page, ['outings'])
@@ -29,31 +39,76 @@ test.describe('BCP-03 explicit outings [DON-270]', () => {
     await expect(page.getByTestId('active-outing-label')).toHaveText('Active: Night search')
 
     const firstOutingRow = page.locator('[data-testid^="outing-row-"]').first()
+    const before = await savedMission(page)
     await firstOutingRow.getByRole('button', { name: 'Edit' }).click()
     await page.getByTestId('outing-edit-label').fill('Night search A')
     await page.getByTestId('outing-edit-save').click()
     await expect(firstOutingRow).toContainText('Night search A')
+    await expect(page.getByTestId('outing-edit-panel')).toHaveCount(0)
+    expect((await savedMission(page)).outings).toEqual([{ ...before.outings[0], label: 'Night search A' }])
 
+    await page.clock.setFixedTime(new Date('2026-10-25T01:30:54.987Z'))
     await page.getByTestId('outing-end-btn').click()
     await expect(page.getByTestId('outing-no-active-notice')).toBeVisible()
     await page.getByTestId('outing-start-btn').click()
     await expect(page.getByTestId('active-outing-label')).toHaveText('Active: Outing 2')
 
-    const overlappingStart = await page.evaluate(() => {
-      const raw = window.sessionStorage.getItem('sartracker:browser-harness')
-      const state = raw === null ? null : JSON.parse(raw) as {
-        outings?: Array<{ started_at: string }>
-      }
-      const startedAt = state?.outings?.[0]?.started_at
-      if (startedAt === undefined) throw new Error('First outing was not persisted.')
-      const date = new Date(startedAt)
-      const local = new Date(date.getTime() - date.getTimezoneOffset() * 60_000)
-      return local.toISOString().slice(0, 16)
-    })
+    const adjacent = await savedMission(page)
+    expect(adjacent.outings[0]?.ended_at).toBe(adjacent.outings[1]?.started_at)
+    await firstOutingRow.getByRole('button', { name: 'Edit' }).click()
+    await expect(page.getByTestId('outing-edit-start')).toHaveValue('2026-10-25T01:30:42.123')
+    await expect(page.getByTestId('outing-edit-end')).toHaveValue('2026-10-25T01:30:54.987')
+    await page.getByTestId('outing-edit-label').fill('Closed outing')
+    await page.getByTestId('outing-edit-save').click()
+    await expect(page.getByTestId('outing-edit-panel')).toHaveCount(0)
+    const renamed = await savedMission(page)
+    expect(renamed.outings).toEqual([{ ...adjacent.outings[0], label: 'Closed outing' }, adjacent.outings[1]])
+    expect(renamed.missionEvents.filter(event => event.event_type === 'outing_boundaries_edited')).toHaveLength(0)
     await page.locator('[data-testid^="outing-row-"]').nth(1).getByRole('button', { name: 'Edit' }).click()
-    await page.getByTestId('outing-edit-start').fill(overlappingStart)
+    await page.getByTestId('outing-edit-label').fill('Rejected rename')
+    await page.getByTestId('outing-edit-start').fill('2026-10-25T01:30:45.123')
+    await page.getByTestId('outing-edit-save').click()
+    await expect(page.getByTestId('outing-edit-panel').getByRole('alert')).toContainText(/occurrence/i)
+    await page.getByTestId('outing-edit-start-offset').selectOption('0')
     await page.getByTestId('outing-edit-save').click()
     await expect(page.getByTestId('outing-controls-section').getByRole('alert')).toContainText(/overlap/u)
+    expect((await savedMission(page)).outings).toEqual(renamed.outings)
+    expect((await savedMission(page)).missionEvents).toEqual(renamed.missionEvents)
+    await expect(page.getByTestId('outing-edit-label')).toHaveValue('Rejected rename')
+    await page.clock.setFixedTime(new Date('2026-10-25T01:31:00.000Z'))
+    await page.getByTestId('outing-edit-label').fill('Corrected')
+    await page.getByTestId('outing-edit-start').fill('2026-10-25T01:30:55.001')
+    await page.getByTestId('outing-edit-start-offset').selectOption('0')
+    await page.getByTestId('outing-edit-save').click()
+    await expect(page.getByTestId('outing-edit-panel')).toHaveCount(0)
+    const corrected = await savedMission(page)
+    expect(corrected.outings).toEqual([renamed.outings[0], {
+      ...renamed.outings[1], label: 'Corrected', started_at: '2026-10-25T01:30:55.001Z',
+      updated_at: '2026-10-25T01:31:00.000Z',
+    }])
+    expect(corrected.missionEvents.slice(renamed.missionEvents.length).map(event => event.event_type))
+      .toEqual(['outing_boundaries_edited', 'outing_renamed'])
+  })
+
+  test('distinguishes an incomplete end from deliberately reopening an outing', async ({ page }) => {
+    await page.getByTestId('outing-start-btn').click()
+    await expect(page.getByTestId('outing-end-btn')).toBeEnabled()
+    await page.clock.setFixedTime(new Date('2026-10-25T02:10:00.001Z'))
+    await page.getByTestId('outing-end-btn').click()
+    await expect(page.getByTestId('outing-no-active-notice')).toBeVisible()
+    const closed = await savedMission(page)
+    await page.getByTestId('outing-controls-section').getByRole('button', { name: 'Edit' }).click()
+    const end = page.getByTestId('outing-edit-end')
+    await end.press('Backspace')
+    expect(await end.evaluate((input: HTMLInputElement) => input.validity.badInput)).toBe(true)
+    await page.getByTestId('outing-edit-save').click()
+    await expect(page.getByTestId('outing-edit-panel')).toBeVisible()
+    expect((await savedMission(page)).outings).toEqual(closed.outings)
+    await end.fill('2026-10-25T02:10:00.001')
+    await end.fill('')
+    await page.getByTestId('outing-edit-save').click()
+    await expect(page.getByTestId('active-outing-label')).toBeVisible()
+    expect((await savedMission(page)).outings).toEqual([{ ...closed.outings[0], ended_at: null }])
   })
 
   test('offers but never forces ending an open outing before mission finish', async ({ page }) => {

@@ -13,6 +13,7 @@ describe('OutingControlsSection mission scope [DON-270]', () => {
   let host: HTMLDivElement | null = null
 
   beforeEach(() => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
     useMissionStore.setState({ currentMission: createMission('mission-a'), governanceMission: null })
     useOutingStore.setState({
       activeMissionId: 'mission-a',
@@ -30,12 +31,81 @@ describe('OutingControlsSection mission scope [DON-270]', () => {
     host?.remove()
     root = null
     host = null
+    vi.unstubAllGlobals()
   })
 
-  it('suppresses and clears an edit draft when the UI mission identity changes', () => {
-    renderSection()
+  const precise = {
+    ...createOuting('mission-a'),
+    started_at: '2026-11-21T10:15:42.123Z',
+    ended_at: '2026-11-21T11:30:12.987Z',
+  }
 
-    act(() => click('[data-testid="outing-edit-outing-a"]'))
+  it('renames without writing either exact time [DON-417]', async () => {
+    const controller = await openEditor(precise)
+    fill('label', '  New name  ')
+    await save()
+    expect(controller.renameOuting).toHaveBeenCalledWith('outing-a', 'New name')
+    expect(controller.editOutingBoundaries).not.toHaveBeenCalled()
+    expect(host?.querySelector('[data-testid="outing-edit-panel"]')).toBeNull()
+  })
+
+  it('does nothing on unchanged save in the second Dublin hour', async () => {
+    const controller = await openEditor({ ...precise, started_at: '2026-10-25T01:30:00.000Z' })
+    await save()
+    expect(controller.renameOuting).not.toHaveBeenCalled()
+    expect(controller.editOutingBoundaries).not.toHaveBeenCalled()
+    expect(host?.querySelector('[data-testid="outing-edit-panel"]')).toBeNull()
+  })
+
+  it('refuses a nonexistent Dublin spring time before either write', async () => {
+    const controller = await openEditor(precise)
+    fill('label', 'Changed')
+    fill('start', '2027-03-28T01:30')
+    await save()
+    expect(host?.querySelector('[role="alert"]')?.textContent).toContain('does not exist')
+    expect(controller.renameOuting).not.toHaveBeenCalled()
+    expect(controller.editOutingBoundaries).not.toHaveBeenCalled()
+  })
+
+  it('reports a rejected rename and retries without writing times', async () => {
+    const controller = await openEditor(precise)
+    controller.renameOuting.mockRejectedValueOnce(new Error('Write refused'))
+    fill('label', 'Retry this')
+    await save()
+    expect(host?.querySelector('[role="alert"]')?.textContent).toContain('Write refused')
+    await save()
+    expect(controller.renameOuting).toHaveBeenLastCalledWith('outing-a', 'Retry this')
+    expect(controller.editOutingBoundaries).not.toHaveBeenCalled()
+    expect(host?.querySelector('[data-testid="outing-edit-panel"]')).toBeNull()
+  })
+
+  it.each([
+    ['start', '2026-11-21T10:17:00.125', { started_at: '2026-11-21T10:17:00.125Z' }],
+    ['end', '2026-11-21T11:29:45.456', { ended_at: '2026-11-21T11:29:45.456Z' }],
+    ['end', '', { ended_at: null }],
+  ] as const)('sends only the changed %s (%s)', async (field, value, patch) => {
+    const controller = await openEditor(precise)
+    fill(field, value)
+    await save()
+    expect(controller.editOutingBoundaries.mock.calls[0]).toStrictEqual(['outing-a', patch])
+  })
+
+  it('keeps a failed combined edit open without a separate rename', async () => {
+    const controller = await openEditor(precise)
+    controller.editOutingBoundaries.mockResolvedValue(null)
+    fill('label', 'New name')
+    fill('end', '2026-11-21T11:31')
+    await save()
+    expect(controller.renameOuting).not.toHaveBeenCalled()
+    expect(controller.editOutingBoundaries.mock.calls[0]).toStrictEqual([
+      'outing-a', { label: 'New name', ended_at: '2026-11-21T11:31:00.000Z' },
+    ])
+    expect(host?.querySelector('[data-testid="outing-edit-panel"]')).not.toBeNull()
+  })
+
+  it('suppresses and clears an edit draft when the UI mission identity changes', async () => {
+    await openEditor(createOuting('mission-a'))
+
     expect(host?.querySelector('[data-testid="outing-edit-panel"]')).not.toBeNull()
 
     act(() => useMissionStore.setState({ currentMission: createMission('mission-b') }))
@@ -51,6 +121,33 @@ describe('OutingControlsSection mission scope [DON-270]', () => {
     }))
     expect(host?.querySelector('[data-testid="outing-edit-panel"]')).toBeNull()
   })
+
+  /** Wait for the editor even when it is loaded separately from the map. */
+  async function openEditor(outing: Outing) {
+    const controller = createController()
+    controller.renameOuting.mockResolvedValue(outing)
+    controller.editOutingBoundaries.mockResolvedValue(outing)
+    useOutingStore.setState({ outings: [outing], controller })
+    renderSection()
+    act(() => click('[data-testid="outing-edit-outing-a"]'))
+    await act(async () => vi.dynamicImportSettled())
+    return controller
+  }
+
+  /** Drive React through native input events. */
+  function fill(field: string, value: string): void {
+    const input = host?.querySelector<HTMLInputElement>(`[data-testid="outing-edit-${field}"]`)
+    if (!input) throw new Error('Missing input')
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, value)
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+  }
+
+  /** Flush async writes before inspecting the model. */
+  async function save(): Promise<void> {
+    await act(async () => click('[data-testid="outing-edit-save"]'))
+  }
 
   function renderSection(): void {
     host = document.createElement('div')
