@@ -111,6 +111,7 @@ export function useMapDrawingInteractions(
     const panClickGuard = createMapPanClickGuard()
     let labelDrag: {
       pointerId: number
+      pointerType: string
       restorePan: boolean
       drag: ReturnType<typeof createTextLabelDragState>
     } | null = null
@@ -154,10 +155,16 @@ export function useMapDrawingInteractions(
     }
 
     const handlePointerDown = (event: PointerEvent) => {
-      // The previous release may have happened outside the window.
-      if (labelDrag && event.pointerId !== labelDrag.pointerId) return
-      cancelLabelDrag()
+      // This press cannot produce a trailing click from an earlier gesture.
       if (suppressLabelDragClickRef.current === event.pointerId) suppressLabelDragClickRef.current = null
+      // A new primary touch can have a different ID after a missed release.
+      // A second finger or a different device must leave the drag alone.
+      if (labelDrag) {
+        const newPrimary = event.isPrimary && event.pointerType === labelDrag.pointerType
+        if (event.pointerId !== labelDrag.pointerId && !newPrimary) return
+        panClickGuard.cancel()
+        releaseLabelDrag()
+      }
       if (event.button !== 0) {
         panClickGuard.cancel()
         return
@@ -190,6 +197,7 @@ export function useMapDrawingInteractions(
         if (labelId !== null) {
           labelDrag = {
             pointerId: event.pointerId,
+            pointerType: event.pointerType,
             restorePan: map.dragPan.isEnabled(),
             drag: createTextLabelDragState(labelId, resolved.point),
           }
@@ -200,6 +208,11 @@ export function useMapDrawingInteractions(
 
     const handlePointerMove = (event: PointerEvent) => {
       if (labelDrag && event.pointerId !== labelDrag.pointerId) return
+      // Re-entry or releasing left while another button is still pressed.
+      if (labelDrag?.pointerType === 'mouse' && (event.buttons & 1) === 0) {
+        cancelLabelDrag(event)
+        return
+      }
       const resolved = resolveMapPoint(event)
       if (resolved === null) {
         return
@@ -214,6 +227,10 @@ export function useMapDrawingInteractions(
 
     const handlePointerUp = (event: PointerEvent) => {
       if (labelDrag && event.pointerId !== labelDrag.pointerId) return
+      if (labelDrag?.pointerType === 'mouse' && event.button !== 0) {
+        cancelLabelDrag(event)
+        return
+      }
       panClickGuard.recordPointerUp()
 
       const activeDrag = releaseLabelDrag()
