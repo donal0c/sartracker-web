@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 
-import type { Helicopter } from '../../infrastructure/mission-store/tauri-mission-store'
+import type { Helicopter, HelicopterSlotKey } from '../../infrastructure/mission-store/tauri-mission-store'
 import type { HelicopterRuntimeController } from './start-helicopter-runtime'
 
 export type HelicopterRuntimeState = {
@@ -8,6 +8,7 @@ export type HelicopterRuntimeState = {
   readonly helicopters: readonly Helicopter[]
   readonly loading: boolean
   readonly saving: boolean
+  readonly clearingSlot: HelicopterSlotKey | null
   readonly error: string | null
 }
 
@@ -22,6 +23,7 @@ const EMPTY_RUNTIME: HelicopterRuntimeState = {
   helicopters: [],
   loading: false,
   saving: false,
+  clearingSlot: null,
   error: null,
 }
 

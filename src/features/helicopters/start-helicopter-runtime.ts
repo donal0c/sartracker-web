@@ -29,6 +29,7 @@ const EMPTY_RUNTIME: HelicopterRuntimeState = {
   helicopters: [],
   loading: false,
   saving: false,
+  clearingSlot: null,
   error: null,
 }
 
@@ -51,6 +52,7 @@ export async function startHelicopterRuntime(
         helicopters: missionId === state.activeMissionId ? state.helicopters : [],
         loading: missionId !== null,
         saving: false,
+        clearingSlot: null,
         error: null,
       }
       publishRuntime()
@@ -146,6 +148,7 @@ export async function startHelicopterRuntime(
       state = {
         ...state,
         saving: true,
+        clearingSlot: slotKey,
         error: null,
       }
       publishRuntime()
@@ -159,6 +162,7 @@ export async function startHelicopterRuntime(
             ? state.helicopters.filter((entry) => entry.id !== helicopter.id)
             : state.helicopters,
           saving: false,
+          clearingSlot: null,
           error: didDelete ? null : 'Could not clear this helicopter. Check the slot before trying again.',
         }
         publishRuntime()
@@ -169,6 +173,7 @@ export async function startHelicopterRuntime(
         state = {
           ...state,
           saving: false,
+          clearingSlot: null,
           error: toErrorMessage(error),
         }
         publishRuntime()

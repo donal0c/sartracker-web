@@ -43,6 +43,7 @@ function MissionHelicopterPanel({ activeMissionId }: { activeMissionId: string |
   const helicopters = useHelicopterStore((state) => state.helicopters)
   const loading = useHelicopterStore((state) => state.loading)
   const saving = useHelicopterStore((state) => state.saving)
+  const clearingSlot = useHelicopterStore((state) => state.clearingSlot)
   const error = useHelicopterStore((state) => state.error)
   const [edits, setEdits] = useState<Partial<Record<HelicopterSlotKey, HelicopterDraftState>>>({})
   const [expandedSlots, setExpandedSlots] = useState<Set<HelicopterSlotKey>>(new Set())
@@ -155,7 +156,7 @@ function MissionHelicopterPanel({ activeMissionId }: { activeMissionId: string |
 
               {isExpanded ? (
               <>
-              <fieldset disabled={loading} className="mt-3 grid min-w-0 gap-2 sm:grid-cols-2">
+              <fieldset disabled={loading || clearingSlot === slot.slotKey} className="mt-3 grid min-w-0 gap-2 sm:grid-cols-2">
                 {FIELDS.map(([field, label]) => (
                   <label key={field} className="grid gap-1 text-[11px] font-medium text-stone-300">
                     <span>{label}</span>
@@ -246,10 +247,11 @@ function MissionHelicopterPanel({ activeMissionId }: { activeMissionId: string |
     }))
   }
 
-  /** Retire only the submitted edit. Typing during a write creates a new object. */
-  function finishEdit(slotKey: HelicopterSlotKey): void {
+  /** Clear retires the whole draft. Save keeps edits typed since submission. */
+  function finishEdit(slotKey: HelicopterSlotKey, action: 'save' | 'clear'): void {
     setEdits((current) => {
-      if (!current[slotKey] || current[slotKey] !== edits[slotKey]) return current
+      if (!current[slotKey]) return current
+      if (action === 'save' && current[slotKey] !== edits[slotKey]) return current
       const next = { ...current }
       delete next[slotKey]
       return next
@@ -275,7 +277,7 @@ function MissionHelicopterPanel({ activeMissionId }: { activeMissionId: string |
       heading: parseOptionalNumber(draft.heading),
       last_update: normalizeString(draft.last_update),
     })
-    if (result !== null) finishEdit(slotKey)
+    if (result !== null) finishEdit(slotKey, 'save')
   }
 
   async function clearSlot(slotKey: HelicopterSlotKey): Promise<void> {
@@ -283,7 +285,7 @@ function MissionHelicopterPanel({ activeMissionId }: { activeMissionId: string |
       return
     }
 
-    if (await controller.clearSlot(slotKey)) finishEdit(slotKey)
+    if (await controller.clearSlot(slotKey)) finishEdit(slotKey, 'clear')
   }
 }
 

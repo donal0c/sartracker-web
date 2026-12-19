@@ -17,15 +17,15 @@ let root: Root
 const save = vi.fn()
 const clear = vi.fn()
 
-/** Find a control in the first slot. */
-function control(name: string) {
-  return host.querySelector<HTMLInputElement>(`[data-testid="helicopter-${name}-slot_1"]`)!
+/** Find a control in a helicopter slot. */
+function control(name: string, slot = 1) {
+  return host.querySelector<HTMLInputElement>(`[data-testid="helicopter-${name}-slot_${slot}"]`)!
 }
 
 /** Dispatch an input change through React's actual controlled field. */
-function edit(value: string) {
+function edit(value: string, slot = 1) {
   act(() => {
-    const field = control('call-sign')
+    const field = control('call-sign', slot)
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, value)
     field.dispatchEvent(new Event('input', { bubbles: true }))
   })
@@ -76,11 +76,45 @@ it('keeps unsaved details on a collapsed, assigned aircraft when another is save
   expect(control('call-sign').value).toBe('Draft')
 })
 
+it('cannot bring back a deleted aircraft by typing during Clear and revealing the empty slot', async () => {
+  let finish!: () => void
+  clear.mockReturnValueOnce(new Promise((resolve) => { finish = () => resolve(true) }))
+  act(() => control('clear').click())
+  const locked = control('call-sign').matches(':disabled')
+  if (!locked) edit('Replacement')
+  await act(async () => finish())
+  expect(control('call-sign')).toBeNull()
+  act(() => host.querySelector<HTMLButtonElement>('[data-testid="helicopter-add-slot"]')!.click())
+  expect(control('lat').value).toBe('')
+  expect(control('lon').value).toBe('')
+  expect(control('call-sign').value).toBe('')
+  expect(locked).toBe(true)
+  expect(control('call-sign').matches(':disabled')).toBe(false)
+})
+
+it('keeps only the clearing slot locked, including after reopening the panel', async () => {
+  let finish!: () => void
+  clear.mockReturnValueOnce(new Promise((resolve) => { finish = () => resolve(true) }))
+  act(() => control('clear').click())
+  act(() => root.render(null))
+  act(() => root.render(createElement(HelicopterPanel)))
+  act(() => control('toggle').click())
+  act(() => host.querySelector<HTMLButtonElement>('[data-testid="helicopter-add-slot"]')!.click())
+  act(() => control('toggle', 2).click())
+  expect(control('lat').matches(':disabled')).toBe(true)
+  expect(control('call-sign', 2).matches(':disabled')).toBe(false)
+  edit('Rescue 115', 2)
+  await act(async () => finish())
+  expect(control('lat').value).toBe('')
+  expect(control('call-sign', 2).value).toBe('Rescue 115')
+})
+
 it('retains the edit and reports a refused deletion', async () => {
   clear.mockResolvedValueOnce(false)
   await act(async () => control('clear').click())
   expect(control('call-sign').value).toBe('Draft')
   expect(host.textContent).toContain('Could not clear this helicopter')
+  expect(control('call-sign').matches(':disabled')).toBe(false)
 })
 
 it('keeps later edits when the earlier save completes', async () => {
@@ -89,6 +123,7 @@ it('keeps later edits when the earlier save completes', async () => {
     finish = () => resolve({ ...assigned, call_sign: 'Draft' })
   }))
   act(() => control('save').click())
+  expect(control('call-sign').matches(':disabled')).toBe(false)
   edit('Newer draft')
   await act(async () => finish())
   expect(control('call-sign').value).toBe('Newer draft')
@@ -100,6 +135,7 @@ it.each(['save', 'clear'])('shows a failed %s and keeps the edit for retry', asy
   operation.mockRejectedValueOnce(new Error('Write failed'))
   await act(async () => control(action).click())
   expect(host.textContent).toContain('Write failed')
+  expect(control('call-sign').matches(':disabled')).toBe(false)
   expect(control('call-sign').value).toBe('Draft')
   operation.mockResolvedValueOnce(action === 'save' ? { ...assigned, call_sign: 'Saved' } : true)
   await act(async () => control(action).click())
