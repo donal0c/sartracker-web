@@ -2661,26 +2661,20 @@ export function createPollingManager(
     const historyFrom = chunk.historyFrom.toISOString()
     const reconciledUntil = chunk.to.toISOString()
     const existing = initialHistoryCheckpointsByDevice[chunk.deviceId]
-    if (
-      existing !== undefined &&
-      historyFrom < existing.historyFrom &&
-      reconciledUntil < existing.historyFrom
-    ) {
-      return
-    }
+    // A write beyond a gap saves fixes but cannot move the contiguous
+    // checkpoint. Reselecting a device must resume at the hole [DON-422].
+    const from = chunk.from.toISOString()
+    if (from > (existing?.reconciledUntil ?? historyFrom)) return
+    if (existing !== undefined && historyFrom < existing.historyFrom && from > historyFrom) return
     if (existing !== undefined && historyFrom > existing.historyFrom) {
       return
     }
     initialHistoryCheckpointsByDevice = {
       ...initialHistoryCheckpointsByDevice,
       [chunk.deviceId]: {
-        historyFrom: existing === undefined
-          ? historyFrom
-          : historyFrom < existing.historyFrom
-            ? historyFrom
-            : existing.historyFrom,
+        historyFrom,
         reconciledUntil:
-          existing !== undefined && existing.reconciledUntil > reconciledUntil
+          existing?.historyFrom === historyFrom && existing.reconciledUntil > reconciledUntil
             ? existing.reconciledUntil
             : reconciledUntil,
       },

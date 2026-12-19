@@ -35,6 +35,7 @@ describe('operator manual describes current behaviour [DON-301]', () => {
     // DON-300's short labels belonged to the old top bar; DON-341 moved Diagnostics into More.
     ['DON-341 top bar names where Diagnostics went', '<strong>More</strong> (Review and replay, Diagnostics, Help, Weather and Theme)'],
     ['DON-338 history gap warning', 'could not be loaded from the tracking server and is <strong>missing from the map</strong>'],
+    ['DON-422 unconfirmed history', 'It continues loading later history and checks the gap again automatically'],
     ['DON-338 unreadable roster rows', 'DEVICE ROSTER INCOMPLETE'],
     ['DON-338 refused fixes', 'MISSION STORAGE REFUSED FIXES'],
     ['DON-338 reused position ids', 'TRACKING SERVER REUSED POSITION IDS'],

@@ -120,12 +120,19 @@ export function describeHistoryGapsForOperator(
   retry: HistoryRetryState = 'retrying',
 ): string | null {
   if (gaps.length === 0) return null
+  if (gaps.some((gap) => gap.reason === 'unconfirmed')) {
+    if (gaps.some((gap) => gap.reason !== 'unconfirmed')) {
+      return `Breadcrumb history incomplete for ${nameRangesBounded(gaps, nowMs, timeZone, true)}. Some history is missing from the map; ${historyRetryClause(retry, 'rechecking automatically')}.`
+    }
+    return `Breadcrumb history incomplete for ${nameRangesBounded(gaps, nowMs, timeZone)}. Trail may be missing fixes; ${historyRetryClause(retry, 'rechecking automatically')}.`
+  }
   const verb = gaps.length === 1 ? 'is' : 'are'
   return `Breadcrumb history incomplete for ${nameRangesBounded(gaps, nowMs, timeZone)} could not be loaded from Traccar and ${verb} missing from the map; ${historyRetryClause(retry, 'still retrying')}.`
 }
 
 /** One device time range named to the operator. */
 type NamedDeviceRange = {
+  readonly reason?: BreadcrumbHistoryGap['reason']
   readonly deviceId: string
   readonly deviceName: string
   readonly from: string
@@ -145,11 +152,13 @@ function nameRangesBounded(
   ranges: readonly NamedDeviceRange[],
   nowMs: number,
   timeZone: string,
+  labelStatus = false,
 ): string {
   const shown = ranges.slice(0, MAX_NAMED_GAP_RANGES)
   const pieces: { readonly deviceId: string; readonly name: string; readonly ranges: string[] }[] = []
   for (const entry of shown) {
-    const range = formatOperatorClockRange(entry.from, entry.to, nowMs, timeZone)
+    const label = labelStatus ? (entry.reason === 'unconfirmed' ? ' (unconfirmed)' : ' (missing)') : ''
+    const range = formatOperatorClockRange(entry.from, entry.to, nowMs, timeZone) + label
     const last = pieces.at(-1)
     if (last !== undefined && last.deviceId === entry.deviceId) {
       last.ranges.push(range)

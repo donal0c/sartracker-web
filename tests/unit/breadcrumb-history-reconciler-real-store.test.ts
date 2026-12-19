@@ -91,6 +91,8 @@ async function createRealStoreHarness(options: {
   readonly deviceCount: number
   readonly intervalMs: number
   readonly rule: RequestRule
+  readonly rejectWrite?: (chunk: BreadcrumbHistoryChunk) => boolean
+  readonly beforeWrite?: (chunk: BreadcrumbHistoryChunk) => Promise<void> | undefined
   readonly missionStartMs?: number
   readonly reconcilerOptions?: Partial<BreadcrumbHistoryReconcilerOptions>
 }) {
@@ -159,6 +161,8 @@ async function createRealStoreHarness(options: {
       }))
   }
   const persist = async (chunk: BreadcrumbHistoryChunk): Promise<void> => {
+    if (options.beforeWrite) await options.beforeWrite(chunk)
+    if (options.rejectWrite?.(chunk)) throw new Error('SQLITE_BUSY')
     await realStore.persistTrackingPositionsBulk({
       mission_id: mission.id,
       positions: chunk.positions.map((position) => ({
@@ -232,6 +236,67 @@ describe('history catch-up against the real mission store [DON-338 review]', () 
       await rm(userDataPath, { recursive: true, force: true })
       userDataPath = undefined
     }
+  })
+
+  it.each(['HTTP 503', 'Network error', 'write'])('[DON-422] repairs %s without checkpointing past missing history', async (failure) => {
+    const from = MISSION_START_MS + 2 * HOUR_MS
+    const to = from + 2 * HOUR_MS
+    let broken = true
+    const affected = (id: string, start: number, end: number) =>
+      broken && id === '1' && start < to && end > from
+    const harness = await createRealStoreHarness({
+      deviceCount: 2,
+      intervalMs: MINUTE_MS,
+      rule: ({ deviceId, fromMs, toMs }) => ({
+        error: failure !== 'write' && affected(deviceId, fromMs, toMs) ? new Error(failure) : null,
+      }),
+      rejectWrite: (chunk) => failure === 'write' && affected(chunk.deviceId, +chunk.from, +chunk.to),
+    })
+    // Let SQLite writes settle between fake clock jumps.
+    for (let second = 0; second < 90; second++) await harness.runFor(SECOND_MS)
+    expect(harness.reconciler.getProgress()).toMatchObject({
+      complete: false,
+      pendingDeviceCount: 0,
+      failedDeviceNames: ['Tracker 1'],
+      historyGaps: [{ from: new Date(from).toISOString(), to: new Date(to).toISOString(), attempts: 3 }],
+    })
+    expect((await harness.checkpointOf('1'))?.reconciled_until).toBe(new Date(from).toISOString())
+    // Both endpoints are included in adjacent successful writes.
+    const missing = (to - from) / MINUTE_MS - 1
+    expect(await harness.storedCount('1')).toBe(harness.serverFixCount('1') - missing)
+    expect(await harness.storedCount('2')).toBe(harness.serverFixCount('2'))
+    broken = false
+    for (let tick = 0; tick < 8; tick++) {
+      for (let step = 0; step < 60; step++) await harness.runFor(TICK_MS / 60)
+      if (Date.parse((await harness.checkpointOf('1'))!.reconciled_until) >= NOW_MS) break
+    }
+    expect(harness.reconciler.getProgress().historyGaps).toEqual([])
+    expect(await harness.storedCount('1')).toBe(harness.serverFixCount('1'))
+    expect(Date.parse((await harness.checkpointOf('1'))!.reconciled_until)).toBeGreaterThanOrEqual(NOW_MS)
+  })
+
+  it('[DON-422] rejoins SQLite when a gap heals while the earlier prefix is waiting to commit', async () => {
+    const original = MISSION_START_MS + 2 * HOUR_MS
+    let broken = true
+    let release!: () => void
+    const prefix = new Promise<void>((resolve) => { release = resolve })
+    const harness = await createRealStoreHarness({
+      deviceCount: 1, intervalMs: MINUTE_MS,
+      rule: ({ fromMs }) => ({ error: broken && fromMs === original ? new Error('HTTP 503') : null }),
+      beforeWrite: (chunk) => +chunk.from === MISSION_START_MS ? prefix : undefined,
+      reconcilerOptions: { antiEntropyRecentWindowMs: HOUR_MS, antiEntropyOlderChunksPerTick: 1 },
+    })
+    harness.reconciler.reconcile({ devices: [createDevice(1)], from: new Date(original), until: new Date(NOW_MS) })
+    for (let second = 0; second < 60; second++) await vi.advanceTimersByTimeAsync(SECOND_MS)
+    expect(harness.reconciler.getProgress().historyGaps).toHaveLength(1)
+    broken = false
+    for (let second = 0; second < 300; second++) await harness.runFor(SECOND_MS)
+    expect(harness.reconciler.getProgress().historyGaps).toEqual([])
+    release()
+    for (let second = 0; second < 300; second++) await harness.runFor(SECOND_MS)
+    const checkpoint = await harness.checkpointOf('1')
+    expect(checkpoint?.history_from).toBe(new Date(MISSION_START_MS).toISOString())
+    expect(Date.parse(checkpoint!.reconciled_until)).toBeGreaterThanOrEqual(NOW_MS)
   })
 
   it('never reports catch-up complete while a history gap is unfilled (finding 1)', async () => {
@@ -517,16 +582,21 @@ describe('history catch-up against the real mission store [DON-338 review]', () 
         return { error: null }
       },
     })
-    await harness.runFor(5 * MINUTE_MS)
-    expect(harness.reconciler.getProgress().historyGaps).toHaveLength(1)
-    expect(harness.reconciler.getProgress().phase).toBe('initial')
+    for (let second = 0; second < 300; second++) await harness.runFor(SECOND_MS)
+    // Both failures now have visible ranges, including the HTTP 500 [DON-422].
+    expect(harness.reconciler.getProgress().historyGaps).toMatchObject([
+      { reason: 'oversized' }, { reason: 'unconfirmed' },
+    ])
 
     server.gapBroken = false
     await harness.runFor(2 * TICK_MS + POLL_MS)
 
     const progress = harness.reconciler.getProgress()
-    expect(progress.historyGaps).toEqual([])
     // The still-failing initial window stays visible.
+    expect(progress.historyGaps).toHaveLength(1)
+    expect(Date.parse(progress.historyGaps[0]!.from)).toBeGreaterThan(gapMs + MINUTE_MS)
+    expect(Date.parse(progress.historyGaps[0]!.from)).toBeLessThanOrEqual(brokenMs)
+    expect(Date.parse(progress.historyGaps[0]!.to)).toBeGreaterThanOrEqual(brokenMs)
     expect(progress.complete).toBe(false)
     expect(progress.failedDeviceNames).toContain('Tracker 1')
     expect(harness.maxInFlightByDevice.get('1')).toBe(1)

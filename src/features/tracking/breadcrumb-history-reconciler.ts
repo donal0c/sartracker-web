@@ -18,8 +18,8 @@ const DEFAULT_ANTI_ENTROPY_OLDER_CHUNKS_PER_TICK = 3
 // DON-338 (ING-2): a window the proxy rejects as too large or too slow is
 // split, never retried unchanged. Windows at or below this width are not split.
 const DEFAULT_MIN_WINDOW_MS = 5 * 60 * 1000
-// Attempts at the smallest window before it is recorded as a visible gap and
-// catch-up moves on to the rest of that device's history.
+// Attempts before deferring a range. Size and timeout errors first narrow
+// to the smallest window. Other downloads and writes back off at full width.
 const DEFAULT_MIN_WINDOW_ATTEMPTS = 3
 // A split window grows back (doubles) after this many consecutive successes.
 const WINDOW_GROWTH_SUCCESS_COUNT = 4
@@ -77,13 +77,13 @@ export type BreadcrumbHistoryChunk = {
   readonly positions: readonly NormalizedTrackingPosition[]
 }
 
-/** Why a history window could not be fetched: the reply was over the size limit, or too slow. */
-export type BreadcrumbHistoryGapReason = 'oversized' | 'slow'
+/** Unconfirmed covers both interrupted downloads and missing write acknowledgements. */
+export type BreadcrumbHistoryGapReason = 'oversized' | 'slow' | 'unconfirmed'
 
 /**
- * A device time range whose history could not be fetched at any window size.
+ * A device time range whose download or write could not be confirmed.
  * Its fixes are neither invented nor claimed as stored; the range is retried
- * on every anti-entropy tick until a fetch covering it succeeds [DON-338].
+ * by the anti-entropy sweep until a covering write succeeds [DON-338].
  */
 export type BreadcrumbHistoryGap = {
   readonly deviceId: string
@@ -160,7 +160,8 @@ type DeviceReconciliationJob = {
   /** Current request width; halves on an oversized or slow reply. */
   windowMs: number
   consecutiveSuccessCount: number
-  minWindowFailureCount: number
+  windowFailureCount: number
+  unconfirmedInWindow?: boolean
 }
 
 type HistoryGapRecord = {
@@ -174,6 +175,8 @@ type HistoryGapRecord = {
   attempts: number
   lastError: string
   lastAttemptAtMs: number
+  repairWidthMs?: number
+  repairSuccesses?: number
 }
 
 /** A queued re-check range; `failedInTurn` marks a range that failed in that turn and waits at the back. */
@@ -568,9 +571,14 @@ export function createBreadcrumbHistoryReconciler(
     const lastError = describeError(error)
     const nowMs = Date.now()
     const gaps = gapsByDeviceId.get(gap.deviceId) ?? []
-    const touching = gaps.filter((record) => record.fromMs <= gap.toMs && record.toMs >= gap.fromMs)
+    // Keep distinct touching ranges when only one is confirmed missing.
+    const touching = gaps.filter((record) =>
+      (record.fromMs < gap.toMs && record.toMs > gap.fromMs) ||
+      ((record.fromMs === gap.toMs || record.toMs === gap.fromMs) &&
+        (record.reason === 'unconfirmed') === (gap.reason === 'unconfirmed')))
     const merged: HistoryGapRecord = touching[0] ?? { ...gap, attempts: 0, lastError, lastAttemptAtMs: nowMs }
     for (const record of touching.slice(1)) {
+      if (record.reason === 'unconfirmed') merged.reason = record.reason
       merged.fromMs = Math.min(merged.fromMs, record.fromMs)
       merged.toMs = Math.max(merged.toMs, record.toMs)
       merged.attempts += record.attempts
@@ -580,7 +588,11 @@ export function createBreadcrumbHistoryReconciler(
     merged.toMs = Math.max(merged.toMs, gap.toMs)
     merged.attempts += attempts
     merged.lastError = lastError
-    merged.reason = gap.reason
+    if (merged.reason !== 'unconfirmed') merged.reason = gap.reason
+    if (gap.reason === 'unconfirmed') {
+      merged.repairWidthMs ??= Math.max(minWindowMs, Math.floor((gap.toMs - gap.fromMs) / 2))
+      merged.repairSuccesses = 0
+    }
     merged.lastAttemptAtMs = nowMs
     if (gap.phase === 'initial') merged.phase = 'initial'
     const remaining = gaps.filter((record) => !touching.includes(record))
@@ -588,7 +600,7 @@ export function createBreadcrumbHistoryReconciler(
     remaining.sort((left, right) => left.fromMs - right.fromMs)
     gapsByDeviceId.set(gap.deviceId, remaining)
     options.logger.warn(
-      'Tracking breadcrumb history window could not be fetched at any size; recorded as a gap.',
+      'Tracking breadcrumb history window incomplete; recorded as a gap.',
       {
         deviceId: gap.deviceId,
         deviceName: gap.deviceName,
@@ -639,7 +651,8 @@ export function createBreadcrumbHistoryReconciler(
     toMs: number,
   ): void => {
     clearHistoryGapsCoveredBy(job.deviceId, fromMs, toMs)
-    job.minWindowFailureCount = 0
+    job.windowFailureCount = 0
+    job.unconfirmedInWindow = false
     job.consecutiveSuccessCount += 1
     if (
       job.windowMs < chunkMs &&
@@ -654,7 +667,7 @@ export function createBreadcrumbHistoryReconciler(
    * Handles a failed history fetch for an initial window. An oversized or slow
    * reply splits the window; at the smallest width it is retried a bounded
    * number of times, then recorded as a gap so the device's remaining history
-   * still catches up. Any other failure keeps the window and backs off.
+   * still catches up. Other failures back off before deferring the full range.
    */
   const handleInitialFetchFailure = (
     job: DeviceReconciliationJob,
@@ -675,7 +688,8 @@ export function createBreadcrumbHistoryReconciler(
     const widthMs = toMs - fromMs
     if (widthMs > minWindowMs) {
       job.windowMs = Math.max(minWindowMs, Math.floor(widthMs / 2))
-      job.minWindowFailureCount = 0
+      job.windowFailureCount = 0
+      job.unconfirmedInWindow = false
       job.retryAtMs = 0
       deviceQueue.push(job.deviceId)
       options.logger.warn('Tracking breadcrumb history window failed; splitting it.', {
@@ -689,11 +703,17 @@ export function createBreadcrumbHistoryReconciler(
       })
       return
     }
-    job.minWindowFailureCount += 1
-    if (job.minWindowFailureCount < minWindowAttempts) {
-      markJobFailed(job, drainGeneration, error)
-      return
-    }
+    markJobFailed(job, drainGeneration, error, reason)
+  }
+
+  /** Move only the scan past this interval. Repair and checkpoint rejoin still owe it. */
+  const deferWindow = (
+    job: DeviceReconciliationJob,
+    reason: BreadcrumbHistoryGapReason,
+    error: unknown,
+  ): void => {
+    const fromMs = job.cursorMs
+    const toMs = Math.min(fromMs + job.windowMs, job.targetMs)
     recordHistoryGap({
       deviceId: job.deviceId,
       deviceName: job.deviceName,
@@ -702,15 +722,20 @@ export function createBreadcrumbHistoryReconciler(
       toMs,
       phase: 'initial',
       reason,
-    }, job.minWindowFailureCount, error)
+    }, job.windowFailureCount, error)
     rejoinCursorMsByDeviceId.set(
       job.deviceId,
       Math.min(rejoinCursorMsByDeviceId.get(job.deviceId) ?? Number.POSITIVE_INFINITY, fromMs),
     )
     job.cursorMs = toMs
-    job.minWindowFailureCount = 0
-    job.failureCount = 0
-    job.retryAtMs = 0
+    job.windowFailureCount = 0
+    job.unconfirmedInWindow = false
+    // Keep the outage backoff across windows until a write succeeds. A
+    // size-specific failure can still try the next interval immediately.
+    if (reason !== 'unconfirmed') {
+      job.failureCount = 0
+      job.retryAtMs = 0
+    }
     failedDeviceIds.delete(job.deviceId)
     if (job.cursorMs >= job.targetMs) {
       completeInitialJob(job)
@@ -803,6 +828,7 @@ export function createBreadcrumbHistoryReconciler(
     job: DeviceReconciliationJob,
     drainGeneration: number,
     error: unknown,
+    reason: BreadcrumbHistoryGapReason = 'unconfirmed',
   ): void => {
     if (!isCurrentJob(job, drainGeneration)) {
       return
@@ -813,6 +839,13 @@ export function createBreadcrumbHistoryReconciler(
       maxRetryMs,
     )
     job.retryAtMs = Date.now() + retryDelayMs
+    job.consecutiveSuccessCount = 0
+    job.windowFailureCount += 1
+    if (reason === 'unconfirmed') job.unconfirmedInWindow = true
+    if (job.windowFailureCount >= minWindowAttempts) {
+      deferWindow(job, job.unconfirmedInWindow ? 'unconfirmed' : reason, error)
+      return
+    }
     failedDeviceIds.add(job.deviceId)
     deviceQueue.push(job.deviceId)
     options.logger.warn('Tracking breadcrumb reconciliation failed for device.', {
@@ -1112,7 +1145,7 @@ export function createBreadcrumbHistoryReconciler(
   }
 
   /** The outcome of one re-check request for the device's turn. */
-  type TurnRequestOutcome = 'done' | 'narrowed' | 'failed' | 'stop'
+  type TurnRequestOutcome = 'done' | 'narrowed' | 'failed' | 'outage' | 'stop'
 
   /**
    * Fetches and commits the head of a recent or older lane at the device's
@@ -1252,6 +1285,7 @@ export function createBreadcrumbHistoryReconciler(
       return 'done'
     }
     if (!isCurrent()) return 'stop'
+    const advance = prepareRejoin(lanes.deviceId, window)
     try {
       await options.onChunk({
         phase: 'anti_entropy',
@@ -1267,9 +1301,7 @@ export function createBreadcrumbHistoryReconciler(
       return 'stop'
     }
     if (!isCurrent()) return 'stop'
-    if (rejoinCursorMsByDeviceId.get(lanes.deviceId) === window.fromMs) {
-      rejoinCursorMsByDeviceId.set(lanes.deviceId, window.toMs)
-    }
+    advance()
     clearHistoryGapsCoveredBy(lanes.deviceId, window.fromMs, window.toMs)
     lanes.successCount += 1
     if (lanes.windowMs < chunkMs && lanes.successCount >= WINDOW_GROWTH_SUCCESS_COUNT) {
@@ -1277,6 +1309,23 @@ export function createBreadcrumbHistoryReconciler(
       lanes.successCount = 0
     }
     return 'done'
+  }
+
+  /**
+   * Capture the contiguous prefix before a write. SQLite can save the fixes
+   * without advancing its checkpoint if earlier history is still pending.
+   * A scope expansion during this write also invalidates the old prefix.
+   */
+  const prepareRejoin = (deviceId: string, window: TimeRange): (() => void) => {
+    const origin = historyFromFor(deviceId, window.fromMs)
+    const prefix = jobsByDeviceId.get(deviceId)
+    const contiguous = prefix === undefined || prefix.cursorMs >= window.fromMs
+    return () => {
+      if (contiguous && rejoinCursorMsByDeviceId.get(deviceId) === window.fromMs &&
+        historyFromFor(deviceId, window.fromMs) === origin) {
+        rejoinCursorMsByDeviceId.set(deviceId, window.toMs)
+      }
+    }
   }
 
   /** The history start a device's checkpoint is keyed by; a gap keeps its own. */
@@ -1293,8 +1342,8 @@ export function createBreadcrumbHistoryReconciler(
    * frozen time that is no longer a gap (filled, trimmed, cleared) is
    * skipped, never fetched as a gap. When the cycle has nothing left, the
    * next one starts at the earliest gap with a fresh snapshot. One
-   * smallest-width slice per request, so a still-failing slice never blocks
-   * the rest of a gap.
+   * slice per request. Ordinary outages try half the failed interval first
+   * and narrow after failure. Size and timeout gaps are already at the floor.
    */
   const nextGapSlice = (lanes: DeviceLanes): { readonly gap: HistoryGapRecord; readonly window: TimeRange } | null => {
     const gaps = gapsByDeviceId.get(lanes.deviceId) ?? []
@@ -1307,7 +1356,7 @@ export function createBreadcrumbHistoryReconciler(
       for (const frozen of lanes.gapCycle ?? []) {
         for (const gap of gaps) {
           const fromMs = Math.max(frozen.fromMs, gap.fromMs, lanes.gapCursorMs)
-          const toMs = Math.min(frozen.toMs, gap.toMs, fromMs + minWindowMs)
+          const toMs = Math.min(frozen.toMs, gap.toMs, fromMs + (gap.repairWidthMs ?? minWindowMs))
           if (toMs > fromMs && (best === null || fromMs < best.window.fromMs)) best = { gap, window: { fromMs, toMs } }
         }
       }
@@ -1328,6 +1377,13 @@ export function createBreadcrumbHistoryReconciler(
     isCurrent: () => boolean,
   ): Promise<TurnRequestOutcome> => {
     lanes.gapCursorMs = window.toMs
+    const noteFailure = (error: unknown, reason: BreadcrumbHistoryGapReason): void => {
+      gap.attempts += 1
+      gap.lastError = describeError(error)
+      if (gap.reason !== 'unconfirmed') gap.reason = reason
+      gap.repairSuccesses = 0
+      gap.repairWidthMs = Math.max(minWindowMs, Math.floor((window.toMs - window.fromMs) / 2))
+    }
     gap.lastAttemptAtMs = Date.now()
     let positions: readonly NormalizedTrackingPosition[]
     try {
@@ -1336,9 +1392,8 @@ export function createBreadcrumbHistoryReconciler(
       positions = fetched
     } catch (error) {
       if (!isCurrent()) return 'stop'
-      gap.attempts += 1
-      gap.lastError = describeError(error)
-      gap.reason = classifyHistoryWindowFailure(error) ?? gap.reason
+      const reason = classifyHistoryWindowFailure(error)
+      noteFailure(error, reason ?? gap.reason)
       options.logger.warn('Tracking breadcrumb history gap is still unfetchable.', {
         deviceId: gap.deviceId,
         deviceName: gap.deviceName,
@@ -1348,9 +1403,10 @@ export function createBreadcrumbHistoryReconciler(
         retryDelayMs: antiEntropyIntervalMs,
         error: gap.lastError,
       })
-      return 'failed'
+      return reason === null ? 'outage' : 'failed'
     }
     if (!isCurrent()) return 'stop'
+    const advance = prepareRejoin(lanes.deviceId, window)
     try {
       await options.onChunk({
         phase: 'anti_entropy',
@@ -1364,10 +1420,21 @@ export function createBreadcrumbHistoryReconciler(
         positions,
       })
     } catch (error) {
-      if (isCurrent()) markAntiEntropyFailed(lanes, error)
+      if (isCurrent()) {
+        noteFailure(error, 'unconfirmed')
+        markAntiEntropyFailed(lanes, error)
+      }
       return 'stop'
     }
     if (!isCurrent()) return 'stop'
+    advance()
+    if (gap.reason === 'unconfirmed' && gap.repairWidthMs !== undefined) {
+      gap.repairSuccesses = (gap.repairSuccesses ?? 0) + 1
+      if (gap.repairSuccesses >= WINDOW_GROWTH_SUCCESS_COUNT) {
+        gap.repairWidthMs = Math.min(chunkMs, gap.repairWidthMs * 2)
+        gap.repairSuccesses = 0
+      }
+    }
     clearHistoryGapsCoveredBy(gap.deviceId, window.fromMs, window.toMs)
     return 'done'
   }
@@ -1402,10 +1469,10 @@ export function createBreadcrumbHistoryReconciler(
    * the turn in progress plus ceil(S / g) turns (S x L when n < L); one
    * behind the cursor waits for the next cycle, frozen at the gaps then.
    * Gaps that appear or extend during the cycle never lengthen it, so every
-   * cycle ends while gaps keep growing. What can still delay it: a gap split
-   * mid-cycle can add one partial slice per split; persistence failure,
-   * cancellation or a mission change ends a turn early; and a suspension
-   * makes no turns at all.
+   * cycle ends while gaps keep growing. A gap split mid-cycle can add one
+   * partial slice per split. An ordinary outage limits the gap lane to one
+   * failure per turn. Persistence failure, cancellation or a mission change
+   * ends a turn early. A suspension makes no turns at all.
    */
   const runDeviceTurn = async (deviceId: string, batchGeneration: number): Promise<void> => {
     const known = lanesByDeviceId.get(deviceId)
@@ -1425,6 +1492,7 @@ export function createBreadcrumbHistoryReconciler(
     let failed = false
     const triedGapSlices = new Set<number>()
     let rejoinFailedThisTurn = false
+    let outage = false
     let laneIndex = lanes.nextLaneIndex
     let idleLanes = 0
     while (isCurrent() && idleLanes < RECHECK_LANES.length) {
@@ -1433,7 +1501,7 @@ export function createBreadcrumbHistoryReconciler(
       laneIndex = (laneIndex + 1) % RECHECK_LANES.length
       let outcome: TurnRequestOutcome
       if (lane === 'gap') {
-        const next = nextGapSlice(lanes)
+        const next = outage ? null : nextGapSlice(lanes)
         if (next === null || triedGapSlices.has(next.window.fromMs)) {
           idleLanes += 1
           continue
@@ -1443,6 +1511,7 @@ export function createBreadcrumbHistoryReconciler(
         lanes.nextLaneIndex = laneIndex
         requestCount += 1
         outcome = await fetchGapSlice(lanes, next.gap, next.window, isCurrent)
+        if (outcome === 'outage') outage = true
       } else if (lane === 'rejoin') {
         const window = rejoinFailedThisTurn ? null : nextRejoinWindow(lanes)
         if (window === null) {
@@ -1475,7 +1544,7 @@ export function createBreadcrumbHistoryReconciler(
         )
       }
       if (outcome === 'stop') return
-      if (outcome === 'failed') failed = true
+      if (outcome === 'failed' || outcome === 'outage') failed = true
       // Narrower windows need more requests to cover the same plan; the time budget still bounds a slow device.
       if (outcome === 'narrowed') requestBudget = Math.max(requestBudget, requestBudgetFor(lanes))
     }
@@ -1647,6 +1716,9 @@ export function createBreadcrumbHistoryReconciler(
         if (completedDevice !== undefined) {
           if (initialRange.historyFromMs < completedDevice.missionStartMs) {
             completedDevicesById.delete(device.device_id)
+            // SQLite rewinds the contiguous checkpoint when establishing
+            // an earlier history origin. Rejoin the previously read suffix.
+            rejoinCursorMsByDeviceId.set(device.device_id, completedDevice.missionStartMs)
             initialStartedAtMs ??= Date.now()
             const expansionJob: DeviceReconciliationJob = {
               deviceId: device.device_id,
@@ -1666,7 +1738,7 @@ export function createBreadcrumbHistoryReconciler(
               retryAtMs: 0,
               windowMs: chunkMs,
               consecutiveSuccessCount: 0,
-              minWindowFailureCount: 0,
+              windowFailureCount: 0,
             }
             jobsByDeviceId.set(device.device_id, expansionJob)
             deviceQueue.push(device.device_id)
@@ -1696,7 +1768,7 @@ export function createBreadcrumbHistoryReconciler(
               retryAtMs: 0,
               windowMs: chunkMs,
               consecutiveSuccessCount: 0,
-              minWindowFailureCount: 0,
+              windowFailureCount: 0,
             }
             jobsByDeviceId.set(device.device_id, expansionJob)
             failedDeviceIds.delete(device.device_id)
@@ -1731,7 +1803,7 @@ export function createBreadcrumbHistoryReconciler(
           retryAtMs: 0,
           windowMs: chunkMs,
           consecutiveSuccessCount: 0,
-          minWindowFailureCount: 0,
+          windowFailureCount: 0,
         }
         if (initialRange.cursorMs >= targetMs) {
           completeInitialJob(job)
@@ -1810,10 +1882,10 @@ function describeError(error: unknown): string {
 /**
  * Classifies a fetch failure a smaller window can fix: the proxy's size limit
  * or a timeout. Anything else (server error, network down, authentication)
- * returns null and is retried unchanged with backoff. Shared with the
+ * returns null and backs off before the reconciler defers the range. Shared with the
  * participant history backfill.
  */
-export function classifyHistoryWindowFailure(error: unknown): BreadcrumbHistoryGapReason | null {
+export function classifyHistoryWindowFailure(error: unknown): 'oversized' | 'slow' | null {
   const message = describeError(error)
   if (/too large/iu.test(message)) {
     return 'oversized'
@@ -1912,7 +1984,8 @@ function publishHistoryGaps(
       })
     }
     for (const record of records) {
-      if (current !== null && record.fromMs <= current.toMs) {
+      if (current !== null && record.fromMs <= current.toMs &&
+        (record.reason === 'unconfirmed') === (current.record.reason === 'unconfirmed')) {
         current.toMs = Math.max(current.toMs, record.toMs)
         current.attempts = Math.max(current.attempts, record.attempts)
         if (record.lastAttemptAtMs >= current.lastAttemptAtMs) {

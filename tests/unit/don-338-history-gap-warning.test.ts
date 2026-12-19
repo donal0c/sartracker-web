@@ -115,6 +115,14 @@ describe('[DON-338] history gap wording', () => {
     )
   })
 
+  it('[DON-422] distinguishes missing history from an uncertain save in a mixed warning', () => {
+    const missing = gap('1', 'Alpha', '2026-11-21T09:00:00.000Z', '2026-11-21T09:30:00.000Z')
+    const uncertain = gap('2', 'Bravo', '2026-11-21T10:00:00.000Z', '2026-11-21T11:00:00.000Z')
+    const warning = describeHistoryGapsForOperator([missing, { ...uncertain, reason: 'unconfirmed' }], NOW_MS, ZONE)
+    expect(warning).toContain('Alpha: 09:00–09:30 (missing)')
+    expect(warning).toContain('Bravo: 10:00–11:00 (unconfirmed)')
+  })
+
   it('bounds a long device list with a count', () => {
     expect(listNamesBounded(['A', 'B'])).toBe('A, B')
     expect(listNamesBounded(['A', 'B', 'C', 'D', 'E', 'F', 'G'])).toBe('A, B, C, D, E and 2 more')
@@ -145,7 +153,7 @@ describe('[DON-338] history gap warning through the real poller and reconciler',
 
   /** Starts a poller whose history fetches fail per `server`, polling every 30 minutes. */
   function startPoller(
-    server: { mode: 'ok' | 'gap' | 'down'; hold?: Promise<void> },
+    server: { mode: 'ok' | 'gap' | 'down' | 'write'; hold?: Promise<void>; absent?: boolean },
     mission: { pollingMode: 'active' | 'paused'; currentFixesDown: boolean } = { pollingMode: 'active', currentFixesDown: false },
   ) {
     const onStatusChange = vi.fn()
@@ -186,9 +194,15 @@ describe('[DON-338] history gap warning through the real poller and reconciler',
       getHistoryResetKey: () => 'mission-1',
       getPollingMode: () => mission.pollingMode,
       getInitialBreadcrumbFrom: () => new Date(START_MS),
+      getParticipantDeviceIds: () => server.absent ? [] : ['1'],
       getInitialBreadcrumbs: async () => [],
       // Answers as the store does: every observation sent was kept [DON-338].
-      persistHistoryChunk: vi.fn(async (input: TrackingHistoryChunkPersistenceInput) => ({ changed: false, keptPositions: input.positions })),
+      persistHistoryChunk: vi.fn(async (input: TrackingHistoryChunkPersistenceInput) => {
+        if (server.mode === 'write' && input.reconciledFrom === new Date(START_MS).toISOString()) {
+          throw new Error('SQLITE_BUSY')
+        }
+        return { changed: false, keptPositions: input.positions }
+      }),
       getCanonicalBreadcrumbs,
       onPollDiagnostic,
       onSnapshot,
@@ -213,8 +227,30 @@ describe('[DON-338] history gap warning through the real poller and reconciler',
     const cacheWritingHistoryFlushes = () => onSnapshot.mock.calls
       .filter((call) => (call[1] as { readonly suppressTrackingCache?: boolean } | undefined)?.suppressTrackingCache === false)
       .length
-    return { poller, latest, all, getCanonicalBreadcrumbs, initialOutcomes, cacheWritingHistoryFlushes }
+    return { poller, latest, all, getCanonicalBreadcrumbs, initialOutcomes, cacheWritingHistoryFlushes, client }
   }
+
+  it('[DON-422] names unconfirmed writes and resumes before the gap even after reselection', async () => {
+    const server = { mode: 'write' as 'write' | 'ok', absent: false }
+    const { poller, latest, client, initialOutcomes } = startPoller(server)
+    poller.start()
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(latest()?.mode).toBe('online')
+    expect(latest()?.warning).toContain('Alpha: 08:00–10:00')
+    expect(latest()?.warning).not.toContain('could not be loaded from Traccar')
+    expect(initialOutcomes()).not.toContain('complete')
+    server.absent = true
+    poller.requestPollNow()
+    await vi.advanceTimersByTimeAsync(0)
+    server.absent = false
+    server.mode = 'ok'
+    vi.mocked(client.getBreadcrumbs).mockClear()
+    poller.requestPollNow()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(client.getBreadcrumbs).toHaveBeenCalledWith('1', new Date(START_MS), new Date(START_MS + 7_200_000), expect.any(AbortSignal))
+    expect(latest()?.warning).not.toContain('Breadcrumb history incomplete')
+    poller.stop()
+  })
 
   it('raises a re-check failure when the re-check publishes, not at the next poll, then clears it', async () => {
     const server: { mode: 'ok' | 'gap' | 'down' } = { mode: 'ok' }
