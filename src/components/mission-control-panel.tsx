@@ -480,6 +480,7 @@ export function MissionControlPanel({
             <MissionSectionDisclosure
               collapsible={sectionsCollapsible}
               section={outingSection}
+              keepOpenAfterAttention
               testId="mission-outings-section"
               title="Outings"
             >
@@ -492,6 +493,7 @@ export function MissionControlPanel({
           <MissionSectionDisclosure
             collapsible={sectionsCollapsible}
             section={outingSection}
+            keepOpenAfterAttention
             testId="mission-outings-section"
             title="Outings"
           >
@@ -825,10 +827,12 @@ function FinishedMissionFold(props: { readonly fold: boolean; readonly needsRevi
  * (for example outings that failed to load) shows them unfolded.
  */
 function MoreMissionOptions(props: { readonly open: boolean; readonly children: ReactNode }) {
-  if (props.open) return <div className="text-[13px]" data-testid="ws-more-mission-options">{props.children}</div>
+  // Keep the editor mounted when a slow count fails or a retry clears its warning.
+  const [expanded, setExpanded] = useState(false)
   return (
-    <details className="text-[13px]" data-testid="ws-more-mission-options">
-      <summary className="cursor-pointer select-none py-1 font-semibold text-stone-200">More mission options</summary>
+    <details className="text-[13px]" data-testid="ws-more-mission-options"
+      open={props.open || expanded} onToggle={event => setExpanded(event.currentTarget.open)}>
+      <summary hidden={props.open} className="cursor-pointer select-none py-1 font-semibold text-stone-200">More mission options</summary>
       <div className="mt-2">{props.children}</div>
     </details>
   )

@@ -25,7 +25,10 @@ export function useOutingSectionSummary(): MissionSectionSummary & { readonly en
   const model = useOutingControlsViewModel()
   const activeOutingLabel = model.activeOuting?.label ?? null
   return useMemo(() => ({
-    ...describeOutingSection({ activeOutingLabel, error: model.error, loading: model.loading }),
+    ...describeOutingSection({
+      activeOutingLabel, error: model.error, loading: model.loading,
+      mutationError: model.mutationError, summaryError: model.summaryError,
+    }),
     enabled: model.enabled,
-  }), [activeOutingLabel, model.error, model.loading, model.enabled])
+  }), [activeOutingLabel, model.error, model.loading, model.enabled, model.mutationError, model.summaryError])
 }

@@ -37,7 +37,8 @@ export type OutingRuntimeController = {
     outingId: string,
     boundaries: OutingCorrection,
   ) => Promise<Outing | null>
-  readonly clearError: () => void
+  readonly retry: (missionId: string) => Promise<void>
+  readonly acknowledge: (missionId: string) => void
 }
 
 /**
@@ -54,9 +55,9 @@ export async function startOutingRuntime(
   let loading = false
   let savingGeneration: number | null = null
   let error: string | null = null
-  let requestedMissionId: string | null = null
+  let summaryError: string | null = null
+  let mutationError: string | null = null
   let missionGeneration = 0
-  let hydratedGeneration: number | null = null
   let refreshToken = 0
   let summarySequence = 0
   let activeSummaryRequestId: string | null = null
@@ -66,82 +67,51 @@ export async function startOutingRuntime(
   const controller: OutingRuntimeController = {
     refreshMission: async (missionId) => {
       const token = ++refreshToken
-      trailOutings = null
-      const missionChanged = missionId !== requestedMissionId
-      if (missionChanged) {
-        requestedMissionId = missionId
+      if (missionId !== activeMissionId) {
         missionGeneration += 1
         activeMissionId = missionId
         outings = []
-        fixSummary = null
-        hydratedGeneration = null
-        loading = missionId !== null
-        error = null
-        publishRuntime()
+        mutationError = null
       }
-      const generation = missionGeneration
       const previousRequestId = activeSummaryRequestId
       activeSummaryRequestId = null
-      if (previousRequestId !== null) {
-        if (!missionChanged) publishRuntime()
-        await dependencies.outingStore.cancelOutingFixSummary(previousRequestId).catch(() => false)
-      }
-      if (
-        token !== refreshToken ||
-        generation !== missionGeneration ||
-        missionId !== requestedMissionId
-      ) {
-        return
-      }
-
-      activeMissionId = missionId
-      error = null
-      if (missionId === null) {
-        outings = []
-        fixSummary = null
-        loading = false
-        publishRuntime()
-        return
-      }
-
-      loading = true
+      trailOutings = null
       fixSummary = null
-      hydratedGeneration = null
+      summaryError = null
+      error = null
+      loading = missionId !== null
       publishRuntime()
-      const requestId = `outing-summary-${++summarySequence}`
-      activeSummaryRequestId = requestId
-      try {
-        // Start both reads in parallel. Capture count errors immediately
-        // so a slower list can still publish its verified boundaries.
-        const summary = readSummary(missionId, requestId)
-        const nextOutings = await dependencies.outingStore.listOutings(missionId)
-        if (token !== refreshToken || missionId !== activeMissionId) return
-        trailOutings = nextOutings
-        publishRuntime()
-        const result = await summary
-        if (token !== refreshToken || missionId !== activeMissionId) {
-          return
-        }
-        if ('error' in result) throw result.error
-        outings = nextOutings
-        fixSummary = result.value
-        hydratedGeneration = generation
-      } catch (runtimeError) {
-        if (token !== refreshToken || missionId !== activeMissionId) {
-          return
-        }
-        outings = []
-        fixSummary = null
-        error = toErrorMessage(runtimeError)
-      } finally {
-        if (activeSummaryRequestId === requestId) {
-          activeSummaryRequestId = null
-        }
-        if (token === refreshToken && missionId === activeMissionId) {
-          loading = false
-          publishRuntime()
-        }
+      // Invalidate first. Neither the old worker nor its cancellation gates the list.
+      if (previousRequestId !== null) {
+        void dependencies.outingStore.cancelOutingFixSummary(previousRequestId)
+          .catch(console.warn)
       }
+      if (missionId === null) return
+
+      try {
+        const nextOutings = await dependencies.outingStore.listOutings(missionId)
+        if (token !== refreshToken) return
+        trailOutings = nextOutings
+        outings = nextOutings
+      } catch (reason) {
+        if (token !== refreshToken) return
+        outings = []
+        error = toErrorMessage(reason)
+        console.error('Outing list', reason)
+      }
+      loading = false
+      publishRuntime()
+      if (token === refreshToken && error === null) void readSummary(missionId)
+    },
+    acknowledge: (missionId) => {
+      if (missionId !== activeMissionId || trailOutings === null || savingGeneration === missionGeneration) return
+      mutationError = null
+      publishRuntime()
+    },
+    retry: async (missionId) => {
+      if (missionId !== activeMissionId || loading || savingGeneration === missionGeneration) return
+      if (error !== null) await controller.refreshMission(missionId)
+      else if (summaryError !== null) await readSummary(missionId)
     },
     startOuting: async (input = {}) => mutate(async (missionId) =>
       dependencies.outingStore.createOuting({
@@ -167,21 +137,29 @@ export async function startOutingRuntime(
         outing_id: outingId,
         ...boundaries,
       }), 'editor'),
-    clearError: () => {
-      error = null
-      publishRuntime()
-    },
   }
 
   return controller
 
-  /** Counts still gate the editing UI, independently of map readiness. */
-  async function readSummary(missionId: string, requestId: string) {
-    try {
-      return { value: await dependencies.outingStore.readOutingFixSummary({ missionId }, requestId) }
-    } catch (error) {
-      return { error }
+  /** Only the latest count can update the verified list's statistics. */
+  async function readSummary(missionId: string): Promise<void> {
+    const requestId = `outing-summary-${++summarySequence}`
+    activeSummaryRequestId = requestId
+    if (summaryError !== null) {
+      summaryError = null
+      publishRuntime()
     }
+    try {
+      const result = await dependencies.outingStore.readOutingFixSummary({ missionId }, requestId)
+      if (activeSummaryRequestId !== requestId) return
+      fixSummary = result
+    } catch (reason) {
+      if (activeSummaryRequestId !== requestId) return
+      summaryError = toErrorMessage(reason)
+      console.warn('Outing counts', reason)
+    }
+    activeSummaryRequestId = null
+    publishRuntime()
   }
 
   /** The editor reports rejected corrections inline so the coordinator can retry the same draft. */
@@ -193,42 +171,28 @@ export async function startOutingRuntime(
     const generation = missionGeneration
     if (
       missionId === null ||
-      missionId !== requestedMissionId ||
-      hydratedGeneration !== generation ||
+      trailOutings === null ||
       loading ||
       savingGeneration === generation
     ) {
       return null
     }
     savingGeneration = generation
-    error = null
+    mutationError = null
     publishRuntime()
     try {
       const result = await operation(missionId)
-      if (
-        activeMissionId !== missionId ||
-        requestedMissionId !== missionId ||
-        missionGeneration !== generation
-      ) {
-        return null
-      }
+      if (missionGeneration !== generation) return null
       await controller.refreshMission(missionId)
-      if (
-        activeMissionId !== missionId ||
-        requestedMissionId !== missionId ||
-        missionGeneration !== generation
-      ) {
-        return null
-      }
-      return result
+      return missionGeneration === generation ? result : null
     } catch (runtimeError) {
-      if (
-        activeMissionId === missionId &&
-        requestedMissionId === missionId &&
-        missionGeneration === generation
-      ) {
-        if (reportTo === 'editor') throw runtimeError
-        error = toErrorMessage(runtimeError)
+      if (missionGeneration === generation) {
+        if (reportTo === 'editor') throw new Error(toErrorMessage(runtimeError), { cause: runtimeError })
+        mutationError = toErrorMessage(runtimeError)
+        console.error('Outing change', runtimeError)
+        // A reply may be lost after commit. Re-read before allowing another
+        // Start or End, without replaying the write or assuming it failed.
+        await controller.refreshMission(missionId)
       }
       return null
     } finally {
@@ -248,6 +212,8 @@ export async function startOutingRuntime(
       trailOutings,
       saving: savingGeneration === missionGeneration,
       error,
+      summaryError,
+      mutationError,
     })
   }
 }
@@ -271,6 +237,8 @@ function nextDefaultLabel(outings: readonly Outing[]): string {
   return `Outing ${outings.length + 1}`
 }
 
+/** Keep the store's reason without Electron's internal channel name. */
 function toErrorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
+  return (error instanceof Error ? error.message : String(error))
+    .replace(/^Error invoking remote method '[^']+': (?:[A-Za-z]*Error: )?/u, '')
 }

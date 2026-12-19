@@ -23,6 +23,25 @@ const SUMMARY: OutingFixSummary = {
 }
 
 describe('startOutingRuntime [DON-270]', () => {
+  it('acknowledges only a verified mission change and retains independent errors [DON-419]', async () => {
+    const store = createStore()
+    const states: unknown[] = []
+    const runtime = await startOutingRuntime({ outingStore: store, applyRuntime: state => states.push(state) })
+    await runtime.refreshMission('mission-1')
+    store.endOuting.mockRejectedValueOnce(new Error("Error invoking remote method 'test': Error: Reply lost"))
+    store.listOutings.mockRejectedValueOnce(new Error("Error invoking remote method 'read': Error: Read failed"))
+    await runtime.endOuting(FIRST_OUTING.id)
+    runtime.acknowledge('mission-1')
+    expect(states.at(-1)).toMatchObject({ error: 'Read failed', mutationError: 'Reply lost' })
+    store.readOutingFixSummary.mockRejectedValueOnce(new Error('Count failed'))
+    await runtime.retry('mission-1')
+    runtime.acknowledge('mission-2')
+    expect(states.at(-1)).toMatchObject({ error: null, mutationError: 'Reply lost' })
+    runtime.acknowledge('mission-1')
+    expect(states.at(-1)).toMatchObject({ summaryError: 'Count failed', mutationError: null })
+    expect(store.endOuting).toHaveBeenCalledOnce()
+  })
+
   it('keeps verified boundaries on rejected edits but requires a complete reload after failure [DON-400]', async () => {
     const store = createStore()
     const states: unknown[] = []
@@ -30,18 +49,17 @@ describe('startOutingRuntime [DON-270]', () => {
     await runtime.refreshMission('mission-1')
     store.endOuting.mockRejectedValueOnce(new Error('End before start'))
     await runtime.endOuting(FIRST_OUTING.id, FIRST_OUTING.started_at)
-    expect(states.at(-1)).toMatchObject({ trailOutings: [FIRST_OUTING], error: 'End before start' })
+    expect(states.at(-1)).toMatchObject({ trailOutings: [FIRST_OUTING], error: null, mutationError: 'End before start' })
     store.listOutings.mockRejectedValueOnce(new Error('Read failed'))
     await runtime.refreshMission('mission-1')
-    runtime.clearError()
-    expect(states.at(-1)).toMatchObject({ trailOutings: null, error: null })
-    await runtime.refreshMission('mission-1')
+    expect(states.at(-1)).toMatchObject({ trailOutings: null, error: 'Read failed' })
+    await runtime.retry('mission-1')
     expect(states.at(-1)).toMatchObject({ trailOutings: [FIRST_OUTING] })
     await runtime.refreshMission(null)
     expect(states.at(-1)).toMatchObject({ trailOutings: null })
   })
 
-  it('uses verified outing times while counts are pending or fail, keeping edits blocked [DON-400]', async () => {
+  it('keeps verified times editable during a slow count and after timeout [DON-419]', async () => {
     const store = createStore()
     let failCount!: (error: Error) => void
     store.readOutingFixSummary.mockImplementationOnce(() => new Promise((_resolve, reject) => { failCount = reject }))
@@ -49,21 +67,19 @@ describe('startOutingRuntime [DON-270]', () => {
     const runtime = await startOutingRuntime({ outingStore: store, applyRuntime: state => states.push(state) })
     const pending = runtime.refreshMission('mission-1')
     await vi.waitFor(() => expect(states.at(-1)).toMatchObject({
-      trailOutings: [FIRST_OUTING], loading: true, fixSummary: null, outings: [],
+      trailOutings: [FIRST_OUTING], loading: false, fixSummary: null, outings: [FIRST_OUTING],
     }))
-    expect(await runtime.startOuting()).toBeNull()
     failCount(new Error('Count failed'))
     await pending
     expect(states.at(-1)).toMatchObject({
-      trailOutings: [FIRST_OUTING], error: 'Count failed', loading: false, fixSummary: null, outings: [],
+      trailOutings: [FIRST_OUTING], error: null, summaryError: 'Count failed', loading: false, fixSummary: null, outings: [FIRST_OUTING],
     })
-    expect(await runtime.startOuting()).toBeNull()
-    expect(store.createOuting).not.toHaveBeenCalled()
-    await runtime.refreshMission('mission-1')
+    expect(await runtime.endOuting(FIRST_OUTING.id)).not.toBeNull()
+    expect(store.endOuting).toHaveBeenCalledOnce()
     expect(states.at(-1)).toMatchObject({ trailOutings: [FIRST_OUTING], outings: [FIRST_OUTING], fixSummary: SUMMARY })
   })
 
-  it('awaits verified times even when the count fails before the list returns [DON-400]', async () => {
+  it('retries counts alone without invalidating verified times or clearing an action error [DON-419]', async () => {
     const store = createStore()
     let release!: (outings: Outing[]) => void
     store.listOutings.mockImplementationOnce(() => new Promise(resolve => { release = resolve }))
@@ -74,7 +90,52 @@ describe('startOutingRuntime [DON-270]', () => {
     await Promise.resolve()
     release([FIRST_OUTING])
     await pending
-    expect(states.at(-1)).toMatchObject({ trailOutings: [FIRST_OUTING], error: 'Count failed' })
+    expect(states.at(-1)).toMatchObject({ trailOutings: [FIRST_OUTING], summaryError: 'Count failed' })
+    store.endOuting.mockRejectedValueOnce(new Error('End failed'))
+    store.readOutingFixSummary.mockRejectedValueOnce(new Error('Count still unavailable'))
+    await runtime.endOuting(FIRST_OUTING.id)
+    expect(states.at(-1)).toMatchObject({ summaryError: 'Count still unavailable', mutationError: 'End failed' })
+    await runtime.retry('mission-2')
+    expect(store.readOutingFixSummary).toHaveBeenCalledTimes(2)
+    await runtime.retry('mission-1')
+    expect(store.listOutings).toHaveBeenCalledTimes(2)
+    expect(states.at(-1)).toMatchObject({ fixSummary: SUMMARY, summaryError: null, mutationError: 'End failed' })
+  })
+
+  it('checks for committed Start and End actions after lost replies without repeating writes [DON-419]', async () => {
+    const store = createStore()
+    const closed = { ...FIRST_OUTING, ended_at: '2026-08-23T23:00:00.000Z' }
+    store.listOutings.mockResolvedValueOnce([]).mockResolvedValueOnce([FIRST_OUTING]).mockResolvedValueOnce([closed])
+    store.createOuting.mockRejectedValueOnce(new Error('Start reply lost'))
+    store.endOuting.mockRejectedValueOnce(new Error('End reply lost'))
+    const states: unknown[] = []
+    const runtime = await startOutingRuntime({ outingStore: store, applyRuntime: state => states.push(state) })
+    await runtime.refreshMission('mission-1')
+    await runtime.startOuting()
+    expect(states.at(-1)).toMatchObject({ outings: [FIRST_OUTING], mutationError: 'Start reply lost' })
+    await runtime.endOuting(FIRST_OUTING.id)
+    expect(states.at(-1)).toMatchObject({ outings: [closed], trailOutings: [closed], mutationError: 'End reply lost' })
+    expect(store.createOuting).toHaveBeenCalledOnce()
+    expect(store.endOuting).toHaveBeenCalledOnce()
+  })
+
+  it('finishes saving without waiting for counts and discards late results after a switch [DON-419]', async () => {
+    const store = createStore()
+    const states: unknown[] = []
+    const runtime = await startOutingRuntime({ outingStore: store, applyRuntime: state => states.push(state) })
+    await runtime.refreshMission('mission-1')
+    let release!: (summary: OutingFixSummary) => void
+    store.readOutingFixSummary.mockImplementationOnce(() => new Promise(resolve => { release = resolve }))
+    store.listOutings.mockResolvedValueOnce([{ ...FIRST_OUTING, ended_at: '2026-08-23T23:00:00.000Z' }])
+    const save = runtime.endOuting(FIRST_OUTING.id)
+    await vi.waitFor(() => expect(states.at(-1)).toMatchObject({ saving: false, loading: false, fixSummary: null }))
+    expect(await save).not.toBeNull()
+    store.listOutings.mockResolvedValueOnce([])
+    store.readOutingFixSummary.mockRejectedValueOnce(new Error('New count failed'))
+    await runtime.refreshMission('mission-2')
+    release(SUMMARY)
+    await Promise.resolve()
+    expect(states.at(-1)).toMatchObject({ activeMissionId: 'mission-2', outings: [], fixSummary: null, summaryError: 'New count failed' })
   })
 
   it('ignores a late list from another mission [DON-400]', async () => {
@@ -117,8 +178,8 @@ describe('startOutingRuntime [DON-270]', () => {
     const states: unknown[] = []
     const runtime = await startOutingRuntime({ outingStore: store, applyRuntime: state => states.push(state) })
     await runtime.refreshMission('mission-1')
-    store.renameOuting.mockRejectedValueOnce(new Error('Name write failed'))
-    await expect(runtime.renameOuting('outing-1', 'Night')).rejects.toThrow('Name write failed')
+    store.renameOuting.mockRejectedValueOnce(new Error("Error invoking remote method 'rename': Error: Name write failed"))
+    await expect(runtime.renameOuting('outing-1', 'Night')).rejects.toThrow(/^Name write failed$/u)
     const changes = { label: 'Night', ended_at: '2026-08-23T23:00:00.777Z' }
     store.editOutingBoundaries.mockRejectedValueOnce(new Error('Time write failed'))
     await expect(runtime.editOutingBoundaries('outing-1', changes)).rejects.toThrow('Time write failed')
@@ -240,7 +301,7 @@ describe('startOutingRuntime [DON-270]', () => {
     expect(states.at(-1)?.activeMissionId).toBe('mission-b')
   })
 
-  it('publishes a new mission empty and loading before awaiting stale summary cancellation', async () => {
+  it('clears prior data immediately and loads a new mission without waiting for cancellation', async () => {
     let releaseSecondSummary: (summary: OutingFixSummary) => void = () => undefined
     let releaseCancellation: (cancelled: boolean) => void = () => undefined
     const store = createStore()
@@ -268,9 +329,10 @@ describe('startOutingRuntime [DON-270]', () => {
     const heldARefresh = runtime.refreshMission('mission-a')
     await Promise.resolve()
     const missionBRefresh = runtime.refreshMission('mission-b')
-    await Promise.resolve()
     const stateDuringCancellation = states.at(-1)
 
+    await missionBRefresh
+    expect(states.at(-1)).toMatchObject({ activeMissionId: 'mission-b', loading: false })
     releaseCancellation(true)
     releaseSecondSummary(SUMMARY)
     await Promise.all([heldARefresh, missionBRefresh])
@@ -352,16 +414,10 @@ describe('startOutingRuntime [DON-270]', () => {
   })
 
   it('clears prior mission outings and blocks mutations until hydration completes', async () => {
-    let releaseMissionBSummary: (summary: OutingFixSummary) => void = () => undefined
+    let releaseMissionBList!: (outings: Outing[]) => void
     const store = createStore()
-    store.listOutings.mockImplementation((missionId) => Promise.resolve(
-      missionId === 'mission-a' ? [{ ...FIRST_OUTING, mission_id: 'mission-a' }] : [],
-    ))
-    store.readOutingFixSummary
-      .mockResolvedValueOnce(SUMMARY)
-      .mockImplementationOnce(() =>
-        new Promise((resolve) => { releaseMissionBSummary = resolve }))
-      .mockResolvedValue(SUMMARY)
+    store.listOutings.mockResolvedValueOnce([{ ...FIRST_OUTING, mission_id: 'mission-a' }])
+      .mockImplementationOnce(() => new Promise(resolve => { releaseMissionBList = resolve }))
     const states: Array<{
       readonly activeMissionId: string | null
       readonly outings: readonly Outing[]
@@ -381,7 +437,7 @@ describe('startOutingRuntime [DON-270]', () => {
     await Promise.resolve()
     const createCallsDuringHydration = store.createOuting.mock.calls.length
 
-    releaseMissionBSummary(SUMMARY)
+    releaseMissionBList([])
     const [, blockedResult] = await Promise.all([missionBRefresh, blockedMutation])
 
     expect(stateDuringHydration).toMatchObject({
@@ -396,7 +452,7 @@ describe('startOutingRuntime [DON-270]', () => {
 
   it('keeps mutations blocked when mission hydration fails', async () => {
     const store = createStore()
-    store.readOutingFixSummary.mockRejectedValueOnce(new Error('Summary unavailable'))
+    store.listOutings.mockRejectedValueOnce(new Error('List unavailable'))
     const states: Array<{
       readonly activeMissionId: string | null
       readonly loading: boolean
@@ -413,7 +469,7 @@ describe('startOutingRuntime [DON-270]', () => {
     expect(states.at(-1)).toMatchObject({
       activeMissionId: 'mission-b',
       loading: false,
-      error: 'Summary unavailable',
+      error: 'List unavailable',
     })
     expect(result).toBeNull()
     expect(store.createOuting).not.toHaveBeenCalled()

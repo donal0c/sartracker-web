@@ -9,6 +9,7 @@ type MissionSectionDisclosureProps = {
   readonly section: MissionSectionSummary
   /** Collapsing applies only while a mission is running or paused. */
   readonly collapsible: boolean
+  readonly keepOpenAfterAttention?: boolean
   readonly children: ReactNode
   /**
    * Simplified panel (DON-368): the button that opens the fold, for example
@@ -48,6 +49,8 @@ export function MissionSectionDisclosure(props: MissionSectionDisclosureProps) {
     )
   }
   const forced = props.section.attention.length > 0
+  // Keep an outing draft or freshly reloaded times visible after a successful retry.
+  if (forced && !expanded && props.keepOpenAfterAttention) setExpanded(true)
   const open = forced || expanded
   return (
     <div
