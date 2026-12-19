@@ -10,6 +10,7 @@ import type {
   MissionStore,
 } from '../../infrastructure/mission-store/tauri-mission-store'
 import { sameMissionArchiveImmutableIdentity } from '../mission/mission-archive-identity'
+import { ARCHIVE_RECOVERY_GUIDANCE, archiveRecoveryGuidance, isCorrectionRecoveryBlocked, readMissionArchiveErrorCode } from '../mission/mission-archive-error'
 import { readMissionCorrectionEvidenceRecoveryFailure } from '../tracking/ingest-evidence-finalization-boundary'
 
 export type MissionArchiveReviewSession = ArchiveReviewPublicSession
@@ -91,7 +92,7 @@ const SAFE_OPEN_FAILURE = 'Archive Review failed safely before opening.'
 const SAFE_CLOSE_FAILURE = 'Archive review plaintext cleanup failed safely.'
 const SAFE_AUDIT_RETRY_FAILURE = 'Archive Review plaintext was removed; mutation-denial audit completion is pending.'
 const SAFE_LIVE_RESUME_FAILURE = 'Live mission review failed to resume after archive cleanup.'
-const SAFE_CUSTODY_RECOVERY_FAILURE = 'Archive correction committed; attachment custody recovery is required.'
+const SAFE_CUSTODY_RECOVERY_FAILURE = `Archive correction committed. Attachment custody recovery is required. ${ARCHIVE_RECOVERY_GUIDANCE}`
 const SAFE_EVIDENCE_RECOVERY_FAILURE = 'Archive correction committed; renderer evidence recovery is required.'
 const INVALID_VERIFICATION_RESULT = 'ARCHIVE_VERIFICATION_RESULT_INVALID'
 const VERIFICATION_STATUS_UNKNOWN = 'ARCHIVE_VERIFICATION_STATUS_UNKNOWN'
@@ -441,7 +442,7 @@ export async function startMissionArchiveReviewRuntime(
         })
       }
       return verified
-    } catch {
+    } catch (error) {
       let reconciled: MissionArchiveInfo | null = null
       try {
         const published = await refreshTimeline()
@@ -460,6 +461,10 @@ export async function startMissionArchiveReviewRuntime(
       if (reconciled !== null
         && sameMissionArchiveImmutableIdentity(reconciled, archive)
         && archiveVerificationRetryAvailability(reconciled).available) {
+        const code = readMissionArchiveErrorCode(error)
+        if (isCorrectionRecoveryBlocked(code)) {
+          throw Object.assign(new Error(archiveRecoveryGuidance(code)), { code })
+        }
         throw Object.assign(
           new Error('Archive verification failed safely. Authoritative status remains sealed.'),
           { code: VERIFICATION_RETRYABLE },
@@ -847,6 +852,7 @@ export async function startMissionArchiveReviewRuntime(
           })
           throw new Error(surfacedFailure)
         }
+        let restoreFailure = 'Archive correction restore failed safely.'
         let plaintextClosed = false
         try {
           plaintextClosed = await dependencies.archiveReview.close({ sessionId: session.sessionId }) === true
@@ -863,13 +869,19 @@ export async function startMissionArchiveReviewRuntime(
             error: SAFE_CLOSE_FAILURE,
           })
         } else {
+          const code = readMissionArchiveErrorCode(error)
+          if (code === 'ARCHIVE_REHYDRATE_CLEANUP_REQUIRED') {
+            restoreFailure = `Archive correction was interrupted. ${ARCHIVE_RECOVERY_GUIDANCE}`
+          } else if (isCorrectionRecoveryBlocked(code)) {
+            restoreFailure = archiveRecoveryGuidance(code)
+          }
           apply({
             phase: 'error',
             activeSession: null,
             activeOperationId: null,
             activeArchiveId: session.archiveId,
             recoveryRequired: 'live_source_resume',
-            error: 'Archive correction restore failed safely. Live Mission Review may need to be resumed.',
+            error: `${restoreFailure} Live Mission Review may need to be resumed.`,
           })
           try {
             await dependencies.switchMissionReviewSource({ source: 'live' })
@@ -877,7 +889,7 @@ export async function startMissionArchiveReviewRuntime(
             // The explicit recovery state remains visible for the operator.
           }
         }
-        throw new Error('Archive correction restore failed safely.')
+        throw new Error(restoreFailure)
       }
     } finally {
       activeCorrectionOperationId = null

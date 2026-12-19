@@ -13,7 +13,7 @@ import type {
   MissionArchiveProgress,
   MissionArchiveRecoveryIssuance,
 } from '../../infrastructure/mission-store/tauri-mission-store'
-import { readMissionArchiveErrorCode } from './mission-archive-error'
+import { type ArchiveRecoveryCode, archiveRecoveryGuidance, isCorrectionRecoveryBlocked, readMissionArchiveErrorCode } from './mission-archive-error'
 
 const ARCHIVE_CUSTODY_TITLE_ID = 'mission-archive-custody-title'
 const MAX_SECRET_CODE_UNITS = 1024
@@ -57,7 +57,7 @@ type OutstandingOperation = {
   readonly stage: 'issued' | 'active'
 }
 
-type FailureKind = 'cancelled' | 'expired' | 'operation' | 'issuance' | 'invalid-result'
+type FailureKind = 'cancelled' | 'expired' | 'operation' | 'issuance' | 'invalid-result' | ArchiveRecoveryCode
 
 /**
  * Collects archive credentials, displays a per-archive recovery code once, and
@@ -275,7 +275,7 @@ export function MissionArchiveCustodyDialog({
         setDialogState('sealed-but-unverified')
         return
       }
-      setFailureKind(cancelled ? 'cancelled' : 'operation')
+      setFailureKind(isCorrectionRecoveryBlocked(errorCode) ? errorCode : cancelled ? 'cancelled' : 'operation')
       setDialogState('failure')
     }
   }
@@ -429,7 +429,7 @@ export function MissionArchiveCustodyDialog({
             <p className="mt-2 text-sm leading-relaxed text-stone-200">
               {failureMessage(failureKind)}
             </p>
-            {failureKind !== 'invalid-result' ? (
+            {failureKind !== 'invalid-result' && !isCorrectionRecoveryBlocked(failureKind) ? (
               <button
                 className="sar-button mt-4 w-full px-4 py-3 text-sm font-semibold"
                 data-testid="archive-restart-custody"
@@ -593,6 +593,7 @@ function archiveWorkHeading(state: MissionArchiveCustodyDialogState): string {
 
 /** Returns a closed failure heading without reflecting backend text. */
 function failureHeading(kind: FailureKind | null): string {
+  if (isCorrectionRecoveryBlocked(kind)) return 'Archive work is blocked'
   if (kind === 'invalid-result') return 'Archive result could not be trusted'
   if (kind === 'expired') return 'Recovery-code issuance expired'
   if (kind === 'cancelled') return 'Archive operation cancelled safely'
@@ -602,6 +603,7 @@ function failureHeading(kind: FailureKind | null): string {
 
 /** Returns one actionable closed failure message. */
 function failureMessage(kind: FailureKind | null): string {
+  if (isCorrectionRecoveryBlocked(kind)) return archiveRecoveryGuidance(kind)
   if (kind === 'invalid-result') return 'The archive result did not match this mission. Close this dialog and refresh the mission timeline before relying on its status or retrying.'
   if (kind === 'expired') {
     return 'The expired issuance was invalidated. Start again to generate a fresh recovery code.'

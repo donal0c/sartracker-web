@@ -9,6 +9,7 @@ const {
 
 const DEFAULT_WORKER_PATH = path.join(__dirname, 'archive-correction-worker.cjs')
 const CANCEL_GRACE_MS = 2_000
+const TERMINAL_EXIT_GRACE_MS = 100
 const READY_TIMEOUT_MS = 5_000
 const FAILURE_CODES = new Set([
   'ARCHIVE_CANCELLED',
@@ -58,7 +59,16 @@ function startArchiveCorrectionWorker(input) {
       assertUtilityProcess(utility)
 
       const kill = () => {
-        try { utility.kill() } catch {}
+        try { return utility.kill() } catch { return false }
+      }
+      // Electron can keep the parent port alive after the worker closes SQLite
+      // and posts its final result. Reap only then, still waiting for real exit.
+      const reapAfterTerminal = () => {
+        if (terminationTimer !== null) clearTimeout(terminationTimer)
+        terminationTimer = setTimeout(() => {
+          const terminated = kill()
+          if (terminal !== null && terminated) completionTerminationRequested = true
+        }, TERMINAL_EXIT_GRACE_MS)
       }
       const cancel = () => {
         if (terminal !== null) {
@@ -110,6 +120,7 @@ function startArchiveCorrectionWorker(input) {
             return
           }
           terminal = Object.freeze({ missionId: message.missionId, archiveId: message.archiveId })
+          reapAfterTerminal()
           return
         }
         if (message?.type === 'error') {
@@ -117,6 +128,7 @@ function startArchiveCorrectionWorker(input) {
             ? message.code
             : 'ARCHIVE_REHYDRATE_FAILED'
           rejectOnce(createFailure(code))
+          reapAfterTerminal()
           return
         }
         rejectOnce(createFailure('ARCHIVE_REHYDRATE_FAILED'))

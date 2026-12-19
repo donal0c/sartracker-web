@@ -40,6 +40,33 @@ afterEach(async () => {
 })
 
 describe('archive correction custody recovery runner', () => {
+  it.each(['complete', 'error'])('reaps a utility kept alive by Electron after %s', async (type) => {
+    vi.useFakeTimers()
+    try {
+      const utility = fakeUtility()
+      const databasePath = testDatabasePath()
+      const operation = startArchiveCorrectionAttachmentRecovery({
+        databasePath, createUtilityProcess: () => utility,
+      }) as RecoveryOperation
+      emitReady(utility, databasePath)
+      const result = operation.catch(error => error.code)
+      utility.emit('message', type === 'complete'
+        ? { type, recovered: 1 }
+        : { type, code: 'ARCHIVE_CORRECTION_ATTACHMENT_RECOVERY_REQUIRED' })
+      const exited = vi.fn()
+      void operation.workerExited.then(exited)
+      await vi.advanceTimersByTimeAsync(500)
+      expect(utility.kill).toHaveBeenCalledOnce()
+      expect(exited).not.toHaveBeenCalled()
+      utility.emit('exit', 1)
+      await expect(result).resolves.toEqual(type === 'complete'
+        ? { recovered: 1 } : 'ARCHIVE_CORRECTION_ATTACHMENT_RECOVERY_REQUIRED')
+      expect(exited).toHaveBeenCalledOnce()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('waits for an identity-bound utility result and physical exit', async () => {
     const utility = fakeUtility()
     const databasePath = testDatabasePath()
@@ -221,6 +248,20 @@ describe('archive correction custody recovery runner', () => {
     if (residue === 'pair') linkSync(peerPath, targetPath)
     writeCorrectionAttachmentCustody(database, plan)
     database.close()
+
+    // A late cancellation must never reclaim a later operation's attachment pair.
+    if (residue === 'pair') {
+      const stale = startArchiveCorrectionAttachmentRecovery({
+        databasePath,
+        expectedCorrection: {
+          missionId, archiveId, finalizedEpoch: plan.finalizedEpoch, operationId: 'stale',
+        },
+        createUtilityProcess: createNodeUtilityProcess,
+      }) as RecoveryOperation
+      await expect(stale).rejects.toMatchObject({ code: 'ARCHIVE_CORRECTION_ATTACHMENT_RECOVERY_REQUIRED' })
+      await stale.workerExited
+      expect(lstatSync(targetPath).ino).toBe(lstatSync(peerPath).ino)
+    }
 
     const operation = startArchiveCorrectionAttachmentRecovery({
       databasePath,

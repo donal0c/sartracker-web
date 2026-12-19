@@ -624,7 +624,9 @@ function assertMissionLiveReviewAvailable(database, missionId) {
   if (storageState === 'recovery_required') {
     throw createAccessError(
       'MISSION_REVIEW_CORRECTION_RECOVERY_REQUIRED',
-      'Archive correction attachment custody recovery requires operator review before opening Review.',
+      isCorrectionCommitUnverified(database)
+        ? CORRECTION_UNVERIFIED_GUIDANCE
+        : 'Wait for archive custody recovery before opening Review. If still blocked, restart SAR Tracker when safe. If the warning persists, export a support bundle and contact support.',
     )
   }
   throw createAccessError(
@@ -640,7 +642,18 @@ function createAccessError(code, message) {
   return error
 }
 
+const CORRECTION_UNVERIFIED_GUIDANCE =
+  'SAR Tracker cannot confirm whether an archive correction was saved. Leave the mission files untouched. Export a support bundle and contact support.'
+
+/** Distinguishes uncertain commit evidence from a retryable attachment check. */
+function isCorrectionCommitUnverified(database) {
+  return prepareCached(database, `SELECT value FROM metadata
+    WHERE key = 'archive_correction_attachment_recovery_failure'`).get()?.value === 'ARCHIVE_REHYDRATE_COMMIT_UNVERIFIED'
+}
+
 module.exports = {
+  CORRECTION_UNVERIFIED_GUIDANCE,
+  isCorrectionCommitUnverified,
   assertMissionLiveReviewAvailable,
   readMissionLiveReviewStorageState,
 }

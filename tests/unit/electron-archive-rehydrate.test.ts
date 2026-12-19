@@ -1,4 +1,4 @@
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { fork } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
@@ -1713,6 +1713,7 @@ describe('archived mission correction rehydration', () => {
       await expect(store.getMission(mission.id)).resolves.toMatchObject({
         status: 'finished',
         storage_state: 'recovery_required',
+        archive_recovery_code: 'ARCHIVE_REHYDRATE_COMMIT_UNVERIFIED',
       })
       await store.prepareClose()
       store.close()
@@ -1724,6 +1725,7 @@ describe('archived mission correction rehydration', () => {
       await expect(store.getMission(mission.id)).resolves.toMatchObject({
         status: 'finished',
         storage_state: 'recovery_required',
+        archive_recovery_code: 'ARCHIVE_REHYDRATE_COMMIT_UNVERIFIED',
       })
     } finally {
       await store.prepareClose()
@@ -1985,13 +1987,43 @@ describe('archived mission correction rehydration', () => {
     }
   }, 60_000)
 
-  it('rolls back unlock and fences later archive work when atomic custody clear fails', async () => {
+  it.each(['journal failure', 'cancel', 'forced preemption', 'changed bytes'])(
+    'protects attachment custody on %s and permits only proven recovery', async (scenario) => {
     const userDataPath = mkdtempSync(path.join(tmpdir(), 'sartracker-rehydrate-post-commit-cleanup-'))
     temporaryDirectories.add(userDataPath)
-    const store = createElectronMissionStore({
+    let releaseRecovery: (() => void) | undefined
+    let correctionExited = false
+    const recoveries: boolean[] = []
+    const store = createElectronMissionStoreWithoutUtility({
       userDataPath,
       readAdminRoster: async () => ['Duty Admin'],
-      archiveCorrectionFaultInjection: { failAttachmentJournalRemoval: true },
+      archiveCorrectionFaultInjection: { failAttachmentJournalRemoval: scenario === 'journal failure' },
+      createArchiveCorrectionUtilityProcess: (input: Parameters<typeof createNodeUtilityProcess>[0]) => {
+        if (scenario === 'journal failure') return createNodeUtilityProcess(input)
+        if (path.basename(input.modulePath) === 'archive-correction-worker.cjs') {
+          const child = createNodeUtilityProcess({
+            ...input, modulePath: path.resolve('tests/fixtures/cancel-after-attachment-pair.cjs'),
+          })
+          child.once('exit', () => { correctionExited = true })
+          if (scenario === 'forced preemption') {
+            const send = child.postMessage
+            child.postMessage = (message) => {
+              if ((message as { type: string }).type !== 'cancel') send(message)
+            }
+          }
+          return child
+        }
+        recoveries.push(correctionExited)
+        const child = createNodeUtilityProcess(input)
+        const send = child.postMessage
+        child.postMessage = (message) => {
+          releaseRecovery = () => {
+            releaseRecovery = undefined
+            send(message)
+          }
+        }
+        return child
+      },
     })
     const custody = {
       passphrase: 'Post Commit Restore 2026!',
@@ -2050,7 +2082,8 @@ describe('archived mission correction rehydration', () => {
         sizeBytes: attachmentBytes.length,
         references,
       }
-      await expect(store.unlockFinalizedMission({
+      const controller = new AbortController()
+      const correction = store.unlockFinalizedMission({
         mission_id: mission.id,
         archive_id: archiveId,
         snapshot_path: snapshotPath,
@@ -2059,7 +2092,51 @@ describe('archived mission correction rehydration', () => {
         attachment_mappings: [mapping],
         admin_name: 'Duty Admin',
         reason: 'Prove the post-commit custody fence.',
-      })).rejects.toMatchObject({ code: 'ARCHIVE_REHYDRATE_CLEANUP_REQUIRED' })
+        signal: controller.signal,
+      })
+      const rejected = expect(correction).rejects.toMatchObject({ code: 'ARCHIVE_REHYDRATE_CLEANUP_REQUIRED' })
+      if (scenario !== 'journal failure') {
+        const directory = path.dirname(attachmentPath)
+        await vi.waitFor(() => expect(readdirSync(directory).filter(name =>
+          name.includes('correction-'))).toHaveLength(2), { timeout: 5000 })
+        const target = readdirSync(directory).find(name => name.startsWith('correction-'))!
+        if (scenario === 'changed bytes') writeFileSync(path.join(directory, target), 'unproven')
+        if (scenario !== 'forced preemption') {
+          controller.abort()
+          await rejected
+        }
+        const next = await store.createMission({ name: 'New callout' })
+        await rejected
+        expect(next).toMatchObject({ status: 'active' })
+        expect(recoveries).toEqual([true])
+        await store.finishMission(next.id)
+        const finalizedNext = store.finalizeMission(next.id, custody)
+        await vi.waitFor(() => expect(releaseRecovery).toBeDefined(), { timeout: 5000 })
+        releaseRecovery?.()
+        if (scenario === 'changed bytes') {
+          await expect(finalizedNext).rejects.toMatchObject({
+            code: 'ARCHIVE_CORRECTION_ATTACHMENT_RECOVERY_REQUIRED',
+            message: expect.stringMatching(/restart SAR Tracker/iu),
+          })
+          expect(readFileSync(path.join(directory, target), 'utf8')).toBe('unproven')
+        } else {
+          await expect(finalizedNext).resolves.toMatchObject({ mission: { status: 'finalized' } })
+          expect(readdirSync(directory).filter(name => name.includes('correction-'))).toEqual([])
+          await expect(store.getMission(mission.id)).resolves.toMatchObject({
+            status: 'finalized', storage_state: 'archived',
+          })
+          const db = new Database(path.join(userDataPath, 'mission-store.sqlite'))
+          try {
+            expect(db.prepare('SELECT key FROM metadata WHERE key IN (?, ?)').all(
+              CORRECTION_ATTACHMENT_CUSTODY_KEY, 'archive_correction_attachment_recovery_failure',
+            )).toEqual([])
+          } finally {
+            db.close()
+          }
+          return
+        }
+      }
+      await rejected
       await expect(store.getMission(mission.id)).resolves.toMatchObject({
         status: 'finalized',
         storage_state: 'recovery_required',
@@ -2095,6 +2172,7 @@ describe('archived mission correction rehydration', () => {
         reason: 'A second correction must remain blocked.',
       })).rejects.toThrow(/finalized|recovery/iu)
     } finally {
+      releaseRecovery?.()
       await store.prepareClose()
       store.close()
     }

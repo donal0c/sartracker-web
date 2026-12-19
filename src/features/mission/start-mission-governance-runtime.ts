@@ -192,7 +192,8 @@ export async function startMissionGovernanceRuntime(
 
   /** Rechecks a restart-visible custody blocker until the store clears it. */
   function scheduleRecoveryRefresh(): void {
-    if (governanceMission?.storage_state !== 'recovery_required') {
+    if (governanceMission?.storage_state !== 'recovery_required'
+      || governanceMission.archive_recovery_code === 'ARCHIVE_REHYDRATE_COMMIT_UNVERIFIED') {
       if (recoveryRefreshTimer !== null) {
         clearTimeout(recoveryRefreshTimer)
         recoveryRefreshTimer = null

@@ -150,12 +150,13 @@ export function MissionArchiveReviewControl(props: MissionArchiveReviewControlPr
   })
   const [restoring, setRestoring] = useState(false)
   const [safeError, setSafeError] = useState<string | null>(null)
+  const [sessionFailure, setSessionFailure] = useState<{ key: string | null, message: string } | null>(null)
   const correctionSessionKey = props.activeSession === null
     ? null
     : `${props.activeSession.sessionId}\0${props.activeSession.archiveId}\0${props.activeSession.missionId}`
   const correctionAdmin = correctionDraft.key === correctionSessionKey ? correctionDraft.admin : ''
   const correctionReason = correctionDraft.key === correctionSessionKey ? correctionDraft.reason : ''
-  const sessionSafeError = correctionDraft.key === correctionSessionKey ? safeError : null
+  const sessionSafeError = sessionFailure?.key === correctionSessionKey ? sessionFailure.message : null
 
   const selectedArchive = useMemo(() => {
     for (const entry of props.timeline) {
@@ -226,11 +227,13 @@ export function MissionArchiveReviewControl(props: MissionArchiveReviewControlPr
                 || correctionAdmin.trim() === '' || correctionReason.trim() === ''}
               onClick={() => {
                 setRestoring(true)
-                setSafeError(null)
+                setSessionFailure(null)
                 void props.onRestoreForCorrection({
                   admin_name: correctionAdmin.trim(),
                   reason: correctionReason.trim(),
-                }).catch(() => setSafeError('Archive correction restore failed safely.'))
+                }).catch(() => setSessionFailure({
+                  key: correctionSessionKey, message: 'Archive correction restore failed safely.',
+                }))
                   .finally(() => setRestoring(false))
               }}
               type="button"
@@ -245,9 +248,9 @@ export function MissionArchiveReviewControl(props: MissionArchiveReviewControlPr
           disabled={props.phase === 'closing'}
           onClick={() => {
             setSecret('')
-            void props.onCloseArchiveReview().catch(() => setSafeError(
-              'Archive Review plaintext cleanup failed safely.',
-            ))
+            void props.onCloseArchiveReview().catch(() => setSessionFailure({
+              key: correctionSessionKey, message: 'Archive Review plaintext cleanup failed safely.',
+            }))
           }}
           type="button"
         >
@@ -466,7 +469,8 @@ export function MissionArchiveReviewControl(props: MissionArchiveReviewControlPr
       ) : null}
       {props.error !== null || safeError !== null ? (
         <p className="mt-3 text-xs font-semibold text-rose-200" role="alert">
-          {safeError ?? props.error ?? 'Archive Review failed safely.'}
+          {props.recoveryRequired === 'live_source_resume' && props.error !== null
+            ? props.error : safeError ?? props.error ?? 'Archive Review failed safely.'}
         </p>
       ) : null}
     </section>
