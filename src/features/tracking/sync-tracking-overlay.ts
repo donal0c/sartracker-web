@@ -504,24 +504,16 @@ function syncIncrementalTrackingSource(
     previous.snapshot.breadcrumbs,
     snapshot.breadcrumbs,
   )
-  const deviceFeaturesChanged = previous.snapshot.devices !== snapshot.devices ||
+  // History can supply the newest marker fix even when the current poll is unchanged.
+  const deviceFeaturesChanged = changedBreadcrumbDeviceIds.size > 0 ||
+    previous.snapshot.devices !== snapshot.devices ||
     previous.snapshot.positions !== snapshot.positions ||
     previous.attentionKey !== attentionKey
-  if (!deviceFeaturesChanged && changedBreadcrumbDeviceIds.size === 0) return
+  if (!deviceFeaturesChanged) return
 
-  const remove: Array<string | number> = []
-  const add: GeoJSON.Feature[] = []
-  let deviceFeatureIds = previous.deviceFeatureIds
-  if (deviceFeaturesChanged) {
-    remove.push(...previous.deviceFeatureIds)
-    const deviceFeatures = createDeviceFeatureCollection(
-      snapshot,
-      style,
-      attentionByDevice,
-    ).features
-    add.push(...deviceFeatures)
-    deviceFeatureIds = readFeatureIds(deviceFeatures)
-  }
+  const remove: Array<string | number> = [...previous.deviceFeatureIds]
+  const add: GeoJSON.Feature[] = createDeviceFeatureCollection(snapshot, style, attentionByDevice).features
+  const deviceFeatureIds = readFeatureIds(add)
 
   const lineFeatureIdsByDevice = new Map(previous.lineFeatureIdsByDevice)
   for (const deviceId of changedBreadcrumbDeviceIds) {

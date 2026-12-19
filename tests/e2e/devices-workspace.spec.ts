@@ -65,6 +65,34 @@ test.describe('M19 devices workspace', () => {
     await openWorkspacePanel(page, 'people')
   })
 
+  for (const mode of ['line', 'dots']) test(`moves the rendered ${mode} marker on history alone [DON-425]`, async ({ page }) => {
+    await page.getByTestId('open-devices-workspace').click()
+    await page.getByTestId(`breadcrumb-mode-${mode}`).click()
+    await page.getByTestId('workspace-close-btn').click()
+    await page.evaluate(() => { window.__SARTRACKER_MAP__!.jumpTo({ center: [-9.74406, 51.99917], zoom: 16 }) })
+
+    const markerAt = (lat: number) => page.evaluate((latitude) => {
+      const map = window.__SARTRACKER_MAP__!
+      const point = map.project([-9.74406, latitude])
+      return map.queryRenderedFeatures(point, { layers: ['tracking-devices-circle'] })
+        .find(feature => feature.properties.deviceId === 'alpha')?.properties.sourcePositionId
+    }, lat)
+    await expect.poll(() => markerAt(51.99917)).toBe('pos-alpha')
+    await page.evaluate(async () => {
+      // Reuse the actual store arrays. Passing a second fixture from Node would clone both.
+      const { useTrackingStore } = await import('/src/features/tracking/tracking-store.ts')
+      const { snapshot, applySnapshot } = useTrackingStore.getState()
+      const current = snapshot.positions.find(position => position.device_id === 'alpha')!
+      const latest = {
+        ...current, id: 'later-history', lat: 51.99967,
+        timestamp: new Date(Date.parse(current.timestamp) + 10_000).toISOString(),
+      }
+      applySnapshot({ ...snapshot, breadcrumbs: [...snapshot.breadcrumbs, latest] })
+    })
+    await expect.poll(() => markerAt(51.99967)).toBe('later-history')
+    await expect.poll(() => markerAt(51.99917)).toBeUndefined()
+  })
+
   test('opens the dedicated workspace, renders the roster, and supports selection plus zoom', async ({
     page,
   }) => {
