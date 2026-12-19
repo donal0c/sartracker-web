@@ -63,7 +63,7 @@ describe('MeasurementPanel two-stage clear confirmation', () => {
 
     expect(removeMeasurement).not.toHaveBeenCalled()
     const confirmation = query('[data-testid="measurement-remove-confirmation-m-1"]')
-    expect(confirmation?.textContent).toContain('Remove measurement #1 (1.76 km 51°)?')
+    expect(confirmation?.textContent).toContain('Remove measurement #1 (1.76 km True 51°)?')
     expect(document.activeElement?.getAttribute('data-testid')).toBe('measurement-remove-keep-btn-m-1')
 
     click('[data-testid="measurement-remove-keep-btn-m-1"]')
@@ -90,12 +90,12 @@ describe('MeasurementPanel two-stage clear confirmation', () => {
   it('gives rows with identical readouts distinct numbers and accessible names [DON-407]', () => {
     setupRemovable()
 
-    expect(query('[data-testid="measurement-item-m-1"] p')?.textContent).toBe('#1 1.76 km 51°')
-    expect(query('[data-testid="measurement-item-m-2"] p')?.textContent).toBe('#2 1.76 km 51°')
+    expect(query('[data-testid="measurement-item-m-1"] p')?.textContent).toBe('#1 1.76 km True 51°')
+    expect(query('[data-testid="measurement-item-m-2"] p')?.textContent).toBe('#2 1.76 km True 51°')
     expect(query('[data-testid="measurement-remove-btn-m-1"]')?.getAttribute('aria-label'))
-      .toBe('Remove measurement #1, 1.76 km 51°')
+      .toBe('Remove measurement #1, 1.76 km True 51°')
     expect(query('[data-testid="measurement-remove-btn-m-2"]')?.getAttribute('aria-label'))
-      .toBe('Remove measurement #2, 1.76 km 51°')
+      .toBe('Remove measurement #2, 1.76 km True 51°')
   })
 
   it('moves focus to the next surviving Remove, then to the list heading when none is left [DON-407]', () => {
@@ -112,7 +112,7 @@ describe('MeasurementPanel two-stage clear confirmation', () => {
 
   it('closes Clear all when the last measurement is removed, without clearing a draft [DON-407]', () => {
     const { clearMeasurements } = setupRemovable([
-      { id: 'm-1', number: 1, label: '1.76 km 51°' },
+      { id: 'm-1', number: 1, label: '1.76 km True 51°' },
     ])
     act(() => useMeasurementStore.setState({ mode: 'armed', draftStart: [-9.7, 51.97] }))
 
@@ -136,8 +136,8 @@ describe('MeasurementPanel two-stage clear confirmation', () => {
   /** Renders the panel with a controller whose removeMeasurement updates the store, as the runtime does. */
   function setupRemovable(
     measurements: readonly { id: string; number: number; label: string }[] = [
-      { id: 'm-1', number: 1, label: '1.76 km 51°' },
-      { id: 'm-2', number: 2, label: '1.76 km 51°' },
+      { id: 'm-1', number: 1, label: '1.76 km True 51°' },
+      { id: 'm-2', number: 2, label: '1.76 km True 51°' },
     ],
   ) {
     const clearMeasurements = vi.fn()

@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { openMissionPanel, openWorkspacePanel } from './helpers/workspace-panels'
+import { expandAllLayers } from './helpers/layers'
 import { armMapTool } from './helpers/map-tools'
 
 test.describe('M9 measurement workflows', () => {
@@ -42,9 +43,7 @@ test.describe('M9 measurement workflows', () => {
     await expect(page.getByTestId('drawing-toolbar-collapse')).toHaveAttribute('aria-expanded', 'true')
     await expect(page.getByTestId('measurement-count')).toHaveText('1')
     await expect(page.getByTestId('measurement-list')).toContainText(/km|m/)
-    await expect(page.getByTestId('measurement-list')).toContainText('°')
-    await expect(page.getByTestId('measurement-list')).not.toContainText('T ')
-    await expect(page.getByTestId('measurement-list')).not.toContainText('M ')
+    await expect(page.getByTestId('measurement-list')).toContainText(/True \d+°/)
 
     await page.getByTestId('drawing-tool-measure').click()
     await clickMap(page, { x: 650, y: 200 })
@@ -92,8 +91,8 @@ test.describe('M9 measurement workflows', () => {
     await expect(items).toHaveCount(2)
     const firstLabel = (await items.nth(0).locator('p').textContent())?.trim() ?? ''
     const secondLabel = (await items.nth(1).locator('p').textContent())?.trim() ?? ''
-    expect(firstLabel).toMatch(/^#1 \d.*(km|m) \d+°$/)
-    expect(secondLabel).toMatch(/^#2 \d.*(km|m) \d+°$/)
+    expect(firstLabel).toMatch(/^#1 \d.*(km|m) True \d+°$/)
+    expect(secondLabel).toMatch(/^#2 \d.*(km|m) True \d+°$/)
     await expect.poll(() => readRenderedMeasurements(page)).toEqual({
       lineLabels: [firstLabel, secondLabel],
       labelLabels: [firstLabel, secondLabel],
@@ -110,6 +109,8 @@ test.describe('M9 measurement workflows', () => {
 
     // Escape on the Remove question closes only the question (DON-407 r3).
     await items.nth(0).getByRole('button', { name: /^Remove measurement #1/ }).click()
+    await expect(page.getByRole('group', { name: 'Remove measurement #1?' }))
+      .toContainText(`Remove measurement #1 (${firstLabel.slice(3)})?`)
     await expect(page.getByRole('button', { name: 'Keep measurement #1' })).toBeFocused()
     await page.keyboard.press('Escape')
     await expect(page.getByRole('button', { name: 'Keep measurement #1' })).toBeHidden()
@@ -199,7 +200,7 @@ test.describe('M9 measurement workflows', () => {
     await expect(page.getByTestId('drawing-toolbar-active-mode')).toContainText('Search Area')
   })
 
-  test('arms measurement from the Map Tools toolbar', async ({ page }) => {
+  test('measures from Map Tools and shows the same true bearing in Layers [DON-424]', async ({ page }) => {
     await expect(page.getByTestId('drawing-toolbar')).toContainText('Map Tools')
 
     await page.getByTestId('drawing-tool-measure').click()
@@ -210,7 +211,20 @@ test.describe('M9 measurement workflows', () => {
     await clickMap(page, { x: 820, y: 300 })
     await expect(page.getByTestId('measurement-mode')).toHaveText('idle')
     await expect(page.getByTestId('measurement-count')).toHaveText('1')
-    await expect(page.getByTestId('measurement-list')).toContainText('°')
+    const readout = page.getByTestId(/^measurement-readout-/)
+    await expect(readout).toHaveText(/^#1 .* True \d+°$/)
+    const label = await readout.innerText()
+    await page.getByTestId('drawing-toolbar-collapse').click()
+    await openWorkspacePanel(page, 'layers')
+    await expandAllLayers(page)
+    const row = page.getByTestId(/^layer-select-feature-measurement-/)
+    await expect(row).toHaveText(label)
+    await row.scrollIntoViewIfNeeded()
+    await expect(row).toBeInViewport()
+    expect(await row.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
+    await row.click()
+    await expect(page.getByTestId('layer-inspector-title')).toHaveText(label)
+    await page.screenshot({ path: 'tmp/don-424/layers.png' })
   })
 
   test('with Map Tools off, what a tool is drawing still shows; choosing a tool changes nothing in Layers; a saved drawing shows its own layer [DON-406]', async ({
@@ -230,7 +244,7 @@ test.describe('M9 measurement workflows', () => {
       .toBeGreaterThan(0)
     await clickMap(page, { x: 820, y: 300 })
     await expect(page.getByTestId('measurement-count')).toHaveText('1')
-    await expect(page.getByTestId('measurement-list')).toContainText('°')
+    await expect(page.getByTestId('measurement-list')).toContainText(/True \d+°/)
     await expect(page.getByTestId('measurement-mode')).toHaveText('idle')
     expect((await readVisibilityState(page)).groupVisibility.mapTools).toBe(false)
     // Measure is put down: with Measurements off, the finished line leaves the map.
