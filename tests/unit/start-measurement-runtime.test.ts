@@ -24,7 +24,7 @@ describe('startMeasurementRuntime', () => {
     expect(runtime?.mode).toBe('idle')
     expect(runtime?.draftStart).toBeNull()
     expect(runtime?.measurements).toHaveLength(1)
-    expect(runtime?.measurements[0]?.label).toMatch(/^\d+(\.\d+)? (m|km) \d+°$/)
+    expect(runtime?.measurements[0]?.label).toMatch(/^\d+(\.\d+)? (m|km) True \d+°$/)
 
     const ignoredResult = controller.registerPoint(-9.67, 51.99)
     expect(ignoredResult).toBeNull()

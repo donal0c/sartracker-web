@@ -49,8 +49,8 @@ describe('layer catalog builder', () => {
       .find((node) => node.id === MEASUREMENTS_LAYER_NODE_ID)
     const labels = layer?.children.map((node) => node.displayLabel) ?? []
     expect(labels).toHaveLength(2)
-    expect(labels[0]).toMatch(/^#1 \S+ (m|km) \d+°$/)
-    expect(labels[1]).toMatch(/^#2 \S+ (m|km) \d+°$/)
+    expect(labels[0]).toMatch(/^#1 \S+ (m|km) True \d+°$/)
+    expect(labels[1]).toMatch(/^#2 \S+ (m|km) True \d+°$/)
     // Same readout, still two different names.
     expect(labels[0]?.slice(3)).toBe(labels[1]?.slice(3))
   })

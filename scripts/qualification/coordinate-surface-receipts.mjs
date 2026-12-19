@@ -61,7 +61,7 @@ export function validateCoordinateSurface(facts) {
       || typeof facts.sourceId !== 'string' || !facts.sourceId
       || canonicalJson(facts.renderedGeometry) !== canonicalJson(facts.geometry)) throw new Error('Rendered bearing feature differs from persisted identity or geometry.')
   const measurement = lineFacts({ type: 'LineString', coordinates: facts.measurement?.coordinates })
-  const display = /^(\d+(?:\.\d+)?)\s*(km|m)\s+(\d+(?:\.\d+)?)°$/u.exec(facts.measurement?.text?.trim() ?? '')
+  const display = /^(\d+(?:\.\d+)?)\s*(km|m)\s+True\s+(\d+(?:\.\d+)?)°$/u.exec(facts.measurement?.text?.trim() ?? '')
   if (facts.measurement?.count !== '1' || !display
       || Math.abs(Number(display[1]) * (display[2] === 'km' ? 1000 : 1) - measurement.metres) > (display[2] === 'km' ? 5.1 : 0.6)
       || Number(display[3]) >= 360

@@ -20,7 +20,7 @@ function facts(degreesEast = BEARING_FIXTURE.degreesEast) {
   bearingMetadata: { inputBearing: 90, inputBearingType: 'magnetic',
     declination: { model: 'WMM2025', observationDate: '2026-12-04', degreesEast } },
   renderedGeometry: { type: 'LineString', coordinates: [start, [lon / rad, lat / rad]] },
-  sourceId: 'drawings', drawingId: 'bearing-id', persistedDrawingId: 'bearing-id', measurement: { count: '1', text: '2.00 km 88°', coordinates: [start, [lon / rad, lat / rad]] } }
+  sourceId: 'drawings', drawingId: 'bearing-id', persistedDrawingId: 'bearing-id', measurement: { count: '1', text: '2.00 km True 88°', coordinates: [start, [lon / rad, lat / rad]] } }
 }
 describe('packaged coordinate operator surface oracle', () => {
   it('checks golden grid vectors, magnetic sign and independent geometry math', () => {
@@ -45,18 +45,21 @@ describe('packaged coordinate operator surface oracle', () => {
       (value) => { value.renderedGeometry.coordinates[1] = [-8, 51] },
       (value) => { value.rejected[0].goToDisabled = false },
       (value) => { value.drawingId = 'another' },
-      (value) => { value.measurement.text = '3.00 km 88°' },
-      (value) => { value.measurement.text = '2.00 km 448°' },
+      (value) => { value.measurement.text = '3.00 km True 88°' },
+      (value) => { value.measurement.text = '2.00 km 88°' },
+      (value) => { value.measurement.text = '2.00 km Magnetic 88°' },
+      (value) => { value.measurement.text = '2.00 km True 90°' },
+      (value) => { value.measurement.text = '2.00 km True 448°' },
     ]
     for (const mutate of mutations) { const value = facts(); mutate(value); expect(() => validateCoordinateSurface(value)).toThrow() }
   })
   it('reads the single #1 measurement readout from the numbered Measure list, not its Remove control [DON-407]', () => {
-    expect(() => validateCoordinateSurface({ ...facts(), measurement: { ...facts().measurement, text: '#1 2.00 km 88°\n\nRemove' } })).toThrow()
-    expect(measurementReadoutText(['#1 2.00 km 88°'])).toBe('2.00 km 88°')
-    expect(validateCoordinateSurface({ ...facts(), measurement: { ...facts().measurement, text: measurementReadoutText(['#1 2.00 km 88°']) } }).status).toBe('PASS')
+    expect(() => validateCoordinateSurface({ ...facts(), measurement: { ...facts().measurement, text: '#1 2.00 km True 88°\n\nRemove' } })).toThrow()
+    expect(measurementReadoutText(['#1 2.00 km True 88°'])).toBe('2.00 km True 88°')
+    expect(validateCoordinateSurface({ ...facts(), measurement: { ...facts().measurement, text: measurementReadoutText(['#1 2.00 km True 88°']) } }).status).toBe('PASS')
   })
   it('passes anything other than exactly one #1 readout through unchanged, so the oracle still rejects it [DON-407]', () => {
-    for (const rows of [['#2 2.00 km 94.5°'], ['#1 2.00 km 94.5°', '#2 1.00 km 10°'], [], ['2.00 km 94.5° Remove']]) {
+    for (const rows of [['#2 2.00 km True 88°'], ['#1 2.00 km True 88°', '#2 1.00 km True 10°'], [], ['2.00 km True 88° Remove']]) {
       const text = measurementReadoutText(rows)
       expect(() => validateCoordinateSurface({ ...facts(), measurement: { ...facts().measurement, text } })).toThrow()
     }
