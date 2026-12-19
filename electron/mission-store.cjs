@@ -111,6 +111,8 @@ const {
 } = require('./mission-finalization-boundary.cjs')
 const {
   assertMissionLiveReviewAvailable: assertMissionLiveReviewSnapshotAvailable,
+  CORRECTION_UNVERIFIED_GUIDANCE,
+  isCorrectionCommitUnverified,
   readMissionLiveReviewStorageState,
 } = require('./mission-live-review-access.cjs')
 const {
@@ -1350,7 +1352,9 @@ function createElectronMissionStore(options) {
     await archiveCorrectionAttachmentRecoveryPromise
     if (archiveCorrectionAttachmentRecoveryFailure === null) return
     const error = new Error(
-      'Archive work is blocked. Restart SAR Tracker when safe. If still blocked, export a support bundle and contact support.',
+      archiveCorrectionAttachmentRecoveryFailure === ARCHIVE_REHYDRATE_COMMIT_UNVERIFIED
+        ? CORRECTION_UNVERIFIED_GUIDANCE
+        : 'Archive work is blocked. Restart SAR Tracker when safe. If still blocked, export a support bundle and contact support.',
     )
     error.code = archiveCorrectionAttachmentRecoveryFailure
     throw error
@@ -6268,9 +6272,12 @@ function getActiveMission(db) {
 
 /** Projects the current cleanup epoch without adding a mutable mission column. */
 function projectMissionStorageState(db, mission) {
+  const storageState = readMissionLiveReviewStorageState(db, mission.id)
   return {
     ...mission,
-    storage_state: readMissionLiveReviewStorageState(db, mission.id),
+    storage_state: storageState,
+    ...(storageState === 'recovery_required' && isCorrectionCommitUnverified(db)
+      ? { archive_recovery_code: ARCHIVE_REHYDRATE_COMMIT_UNVERIFIED } : {}),
   }
 }
 
@@ -8374,10 +8381,8 @@ async function unlockFinalizedMission(
     )
   }
   if (mission.storage_state === 'recovery_required') {
-    const error = new Error(
-      'Wait for archive recovery before unlocking. If still blocked, restart SAR Tracker when safe. If the warning persists, export a support bundle and contact support.',
-    )
-    error.code = 'ARCHIVE_CORRECTION_ATTACHMENT_RECOVERY_REQUIRED'
+    const error = correctionRecoveryBlocker(db)
+    error.code = mission.archive_recovery_code ?? ARCHIVE_CORRECTION_ATTACHMENT_RECOVERY_REQUIRED
     throw error
   }
   if (mission.storage_state === 'archived') {
@@ -12955,11 +12960,17 @@ function assertArchiveCorrectionWriterIdleForDatabase(db, missionId) {
 function assertMissionArchiveCorrectionWritable(db, missionId) {
   assertArchiveCorrectionWriterIdleForDatabase(db, missionId)
   if (readMissionLiveReviewStorageState(db, missionId) !== 'recovery_required') return
-  const error = new Error(
-    'Wait for archive recovery before editing. If still blocked, restart SAR Tracker when safe. If the warning persists, export a support bundle and contact support.',
-  )
-  error.code = 'ARCHIVE_CORRECTION_ATTACHMENT_RECOVERY_REQUIRED'
-  throw error
+  throw correctionRecoveryBlocker(db)
+}
+
+/** Explains why an archive correction still blocks editing or unlocking. */
+function correctionRecoveryBlocker(db) {
+  const uncertain = isCorrectionCommitUnverified(db)
+  const error = new Error(uncertain ? CORRECTION_UNVERIFIED_GUIDANCE
+    : 'Wait for archive recovery. If still blocked, restart SAR Tracker when safe. If the warning persists, export a support bundle and contact support.')
+  // Evidence outbox replay pauses on this exact code for both kinds of block.
+  error.code = ARCHIVE_CORRECTION_ATTACHMENT_RECOVERY_REQUIRED
+  return error
 }
 
 /** Rejects finished-mission bookkeeping while its immutable archive is being sealed. */

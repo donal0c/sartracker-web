@@ -1,9 +1,17 @@
 const ARCHIVE_ERROR_CODE = /^ARCHIVE_[A-Z0-9_]{1,80}$/u
 const ARCHIVE_ERROR_MESSAGE_SUFFIX = /\((ARCHIVE_[A-Z0-9_]{1,80})\)\.?$/u
 export const ARCHIVE_RECOVERY_GUIDANCE = 'Wait for archive recovery. If still blocked, restart SAR Tracker when safe. If the warning persists, export a support bundle and contact support.'
+export type ArchiveRecoveryCode = 'ARCHIVE_CORRECTION_ATTACHMENT_RECOVERY_REQUIRED' | 'ARCHIVE_REHYDRATE_COMMIT_UNVERIFIED'
+
+/** A restart can retry attachment checks but cannot prove an uncertain correction. */
+export function archiveRecoveryGuidance(code?: ArchiveRecoveryCode): string {
+  return code === 'ARCHIVE_REHYDRATE_COMMIT_UNVERIFIED'
+    ? 'SAR Tracker cannot confirm whether an archive correction was saved. Leave the mission files untouched. Export a support bundle and contact support.'
+    : ARCHIVE_RECOVERY_GUIDANCE
+}
 
 /** Match only durable correction blockers, never ordinary cancellation or a bad credential. */
-export function isCorrectionRecoveryBlocked(code: string | null): boolean {
+export function isCorrectionRecoveryBlocked(code: string | null): code is ArchiveRecoveryCode {
   return code === 'ARCHIVE_CORRECTION_ATTACHMENT_RECOVERY_REQUIRED'
     || code === 'ARCHIVE_REHYDRATE_COMMIT_UNVERIFIED'
 }

@@ -25,6 +25,7 @@ export type Mission = {
   readonly notes: string | null
   readonly schema_version: number
   readonly storage_state?: MissionStorageState
+  readonly archive_recovery_code?: 'ARCHIVE_REHYDRATE_COMMIT_UNVERIFIED'
   /** Explicit browser-validation correction epoch when no desktop review signal exists. */
   readonly correction_authorized?: boolean
 }

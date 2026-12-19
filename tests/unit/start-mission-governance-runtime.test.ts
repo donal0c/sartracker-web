@@ -42,6 +42,20 @@ describe('startMissionGovernanceRuntime', () => {
     vi.useRealTimers()
   })
 
+  it('does not poll for an uncertain correction that requires support', async () => {
+    vi.useFakeTimers()
+    const listMissions = vi.fn().mockResolvedValue([{
+      ...FINISHED_MISSION, storage_state: 'recovery_required',
+      archive_recovery_code: 'ARCHIVE_REHYDRATE_COMMIT_UNVERIFIED',
+    }])
+    await startMissionGovernanceRuntime({
+      missionStore: createMissionGovernanceStoreStub({ listMissions }),
+      applyRuntime: vi.fn(),
+    })
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(listMissions).toHaveBeenCalledOnce()
+  })
+
   it('refreshes a recovery-required governance mission after startup custody recovery settles', async () => {
     vi.useFakeTimers()
     const recoveryMission = { ...FINISHED_MISSION, storage_state: 'recovery_required' as const }

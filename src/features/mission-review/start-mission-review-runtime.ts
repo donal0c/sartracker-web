@@ -13,7 +13,7 @@ import type {
   Outing,
 } from '../../infrastructure/mission-store/tauri-mission-store'
 import { rankGovernanceCandidates } from '../mission/start-mission-governance-runtime'
-import { ARCHIVE_RECOVERY_GUIDANCE } from '../mission/mission-archive-error'
+import { archiveRecoveryGuidance } from '../mission/mission-archive-error'
 import type { LayerCatalogStore } from '../../infrastructure/layer-catalog-store/tauri-layer-catalog-store'
 import type { ArchiveReviewPublicSession } from '../../infrastructure/archive-review/archive-review-types'
 import type { ArchiveReviewAttachmentPage } from '../../infrastructure/archive-review/electron-archive-review-source'
@@ -1060,7 +1060,7 @@ export async function startMissionReviewRuntime(
 function liveReviewUnavailableMessage(mission: Mission): string | null {
   if (mission.storage_state === undefined || mission.storage_state === 'live') return null
   if (mission.storage_state === 'recovery_required') {
-    return `Live Review is unavailable. ${ARCHIVE_RECOVERY_GUIDANCE}`
+    return `Live Review is unavailable. ${archiveRecoveryGuidance(mission.archive_recovery_code)}`
   }
   if (mission.storage_state === 'archived') {
     return 'This mission is stored in its verified archive. Open it from Saved Mission Archives for read-only Review.'

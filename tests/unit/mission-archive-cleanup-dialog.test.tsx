@@ -36,6 +36,24 @@ describe('MissionArchiveCleanupDialog [DON-253]', () => {
     vi.restoreAllMocks()
   })
 
+  it.each(['ARCHIVE_CORRECTION_ATTACHMENT_RECOVERY_REQUIRED', 'ARCHIVE_REHYDRATE_COMMIT_UNVERIFIED'])(
+    'explains %s when eligibility cannot load', async (code) => {
+      render(createProps({
+        loadState: vi.fn().mockRejectedValue(new Error(`private detail (${code}).`)),
+      }))
+      await flush()
+      expect(state()).toBe('failure')
+      expect(readText()).toMatch(/export a support bundle and contact support/iu)
+      expect(readText()).not.toContain('private detail')
+      if (code === 'ARCHIVE_REHYDRATE_COMMIT_UNVERIFIED') {
+        expect(readText()).toMatch(/cannot confirm/iu)
+        expect(readText()).not.toMatch(/restart SAR Tracker|wait for archive/iu)
+      } else {
+        expect(readText()).toMatch(/restart SAR Tracker when safe/iu)
+      }
+    },
+  )
+
   it('states the exact scope and renders every fail-closed blocker without a destructive action', async () => {
     const blockers: MissionCleanupBlocker[] = [
       'archive_custody_busy',

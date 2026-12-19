@@ -25,6 +25,19 @@ test.describe('C9 archive-backed Mission Review operator flow [DON-253 / BCP-16]
     await page.getByTestId('mission-name-input').fill('New callout')
     await expect(page.getByTestId('mission-start-btn')).toBeEnabled()
     await page.getByTestId('ws-mission-host').screenshot({ path: test.info().outputPath('recovery.png') })
+    await page.evaluate(async () => {
+      const { useMissionStore } = await import('/src/features/mission/mission-store.ts')
+      useMissionStore.setState({
+        governanceMission: {
+          ...useMissionStore.getState().governanceMission,
+          archive_recovery_code: 'ARCHIVE_REHYDRATE_COMMIT_UNVERIFIED',
+        },
+      })
+    })
+    await expect(warning).toContainText('cannot confirm whether an archive correction was saved')
+    await expect(warning).not.toContainText('restart')
+    await expect(page.getByTestId('mission-start-btn')).toBeEnabled()
+    await page.getByTestId('ws-mission-host').screenshot({ path: test.info().outputPath('uncertain.png') })
   })
 
   test('opens a verified archive read-only, keeps the residual warning visible, and closes back to live review', async ({

@@ -1713,6 +1713,7 @@ describe('archived mission correction rehydration', () => {
       await expect(store.getMission(mission.id)).resolves.toMatchObject({
         status: 'finished',
         storage_state: 'recovery_required',
+        archive_recovery_code: 'ARCHIVE_REHYDRATE_COMMIT_UNVERIFIED',
       })
       await store.prepareClose()
       store.close()
@@ -1724,6 +1725,7 @@ describe('archived mission correction rehydration', () => {
       await expect(store.getMission(mission.id)).resolves.toMatchObject({
         status: 'finished',
         storage_state: 'recovery_required',
+        archive_recovery_code: 'ARCHIVE_REHYDRATE_COMMIT_UNVERIFIED',
       })
     } finally {
       await store.prepareClose()

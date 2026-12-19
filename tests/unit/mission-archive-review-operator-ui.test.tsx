@@ -308,6 +308,25 @@ describe('Mission archive review operator UI [DON-253 / BCP-16]', () => {
     })
   })
 
+  it.each(['close', 'resume'])('drops the old restore warning after %s', async mode => {
+    renderControl(createControlProps({
+      phase: 'open', activeSession: V2_SESSION,
+      onRestoreForCorrection: vi.fn().mockRejectedValue(new Error('private detail')),
+    }))
+    changeInput('archive-review-correction-admin', 'Duty Admin')
+    changeInput('archive-review-correction-reason', 'Correct a recorded clue.')
+    await clickAndFlush('archive-review-restore-correction')
+    expect(text()).toContain('Archive correction restore failed safely.')
+    if (mode === 'resume') {
+      renderControl(createControlProps({
+        phase: 'error', recoveryRequired: 'live_source_resume', error: 'Wait for archive recovery.',
+      }))
+      expect(text()).toContain('Wait for archive recovery.')
+    }
+    renderControl(createControlProps())
+    expect(text()).not.toMatch(/restore failed|wait for archive recovery|private detail/iu)
+  })
+
   it('clears correction authority and reason when the open session identity changes', async () => {
     renderControl(createControlProps({ activeSession: V2_SESSION }))
     changeInput('archive-review-correction-admin', 'Duty Admin')

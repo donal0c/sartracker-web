@@ -10,7 +10,7 @@ import type {
   MissionStore,
 } from '../../infrastructure/mission-store/tauri-mission-store'
 import { sameMissionArchiveImmutableIdentity } from '../mission/mission-archive-identity'
-import { ARCHIVE_RECOVERY_GUIDANCE, isCorrectionRecoveryBlocked, readMissionArchiveErrorCode } from '../mission/mission-archive-error'
+import { ARCHIVE_RECOVERY_GUIDANCE, archiveRecoveryGuidance, isCorrectionRecoveryBlocked, readMissionArchiveErrorCode } from '../mission/mission-archive-error'
 import { readMissionCorrectionEvidenceRecoveryFailure } from '../tracking/ingest-evidence-finalization-boundary'
 
 export type MissionArchiveReviewSession = ArchiveReviewPublicSession
@@ -463,7 +463,7 @@ export async function startMissionArchiveReviewRuntime(
         && archiveVerificationRetryAvailability(reconciled).available) {
         const code = readMissionArchiveErrorCode(error)
         if (isCorrectionRecoveryBlocked(code)) {
-          throw Object.assign(new Error(ARCHIVE_RECOVERY_GUIDANCE), { code })
+          throw Object.assign(new Error(archiveRecoveryGuidance(code)), { code })
         }
         throw Object.assign(
           new Error('Archive verification failed safely. Authoritative status remains sealed.'),
@@ -873,7 +873,7 @@ export async function startMissionArchiveReviewRuntime(
           if (code === 'ARCHIVE_REHYDRATE_CLEANUP_REQUIRED') {
             restoreFailure = `Archive correction was interrupted. ${ARCHIVE_RECOVERY_GUIDANCE}`
           } else if (isCorrectionRecoveryBlocked(code)) {
-            restoreFailure = `Archive correction is blocked. ${ARCHIVE_RECOVERY_GUIDANCE}`
+            restoreFailure = archiveRecoveryGuidance(code)
           }
           apply({
             phase: 'error',
