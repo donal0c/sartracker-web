@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
+import { projectReplayMap } from '../../src/features/mission-review/replay-map-projection'
 
 afterEach(() => { vi.unstubAllGlobals(); vi.resetModules() })
 
@@ -18,6 +19,28 @@ it('returns the true bounds and per-object limitations without losing valid trac
   subject.send({ finish: true })
   expect(subject.replies).toHaveBeenLastCalledWith({ blob: expect.any(Blob), bounds: [-9, 52, -9, 52],
     limitations: [expect.objectContaining({ evidenceId: 'bad' })] })
+})
+
+it('projects before acknowledging and preserves full GeoJSON across batches [DON-428]', async () => {
+  const subject = await worker()
+  const fix = { evidence_id: 'a', source_type: 'traccar_fix' as const, track_id: 'Á 🧭', lat: 52, lon: -9, effective_at: '2026-09-09T10:00:00Z' }
+  const invalid = { ...fix, evidence_id: 'bad', lat: NaN }
+  const newest = { ...fix, evidence_id: 'b', lat: 53, effective_at: '2026-09-09T11:00:00Z' }
+  const gpx = { ...fix, evidence_id: 'c', source_type: 'gpx_point' as const, lon: -8 }
+  const objects = [{ object_id: 'area', object_type: 'drawing', operation: 'created',
+    state: { geometry_json: JSON.stringify({ type: 'LineString', coordinates: [[-10, 52], [-9, 54]] }) } }] as const
+  const expected = projectReplayMap([fix, invalid, newest, gpx, fix], objects)
+  const read = vi.fn(() => fix.lat)
+  subject.send({ tracks: [{ ...fix, get lat() { return read() } }] })
+  expect(read).toHaveBeenCalled()
+  subject.send({ tracks: [invalid] })
+  subject.send({ tracks: [newest, gpx, fix] })
+  subject.send({ objects })
+  subject.send({ finish: true })
+  const result = subject.replies.mock.lastCall![0]
+  expect(result.bounds).toEqual([-10, 52, -8, 54])
+  expect(result.limitations).toEqual(expected.limitations)
+  expect(await result.blob.text()).toEqual(JSON.stringify({ type: expected.type, features: expected.features }))
 })
 
 it('returns null bounds for a valid empty replay', async () => {

@@ -16,10 +16,17 @@ export type ReplayProjectedCollection = FeatureCollection & { readonly limitatio
 
 /** Projects exact dated dots and retained object geometry; it never interpolates missing routes. */
 export function projectReplayMap(tracks: readonly Track[], objects: readonly ReplayObject[]): ReplayProjectedCollection {
+  const latest = new Map<string, Track>()
+  const dots = projectReplayTracks(tracks, latest)
+  const remainder = projectReplayRemainder(latest, objects)
+  return { type: 'FeatureCollection', features: dots.features.concat(remainder.features),
+    limitations: dots.limitations.concat(remainder.limitations) }
+}
+
+/** Projects one batch, carrying only the last known valid fix per device across batches. */
+export function projectReplayTracks(tracks: readonly Track[], latest: Map<string, Track>): ReplayProjectedCollection {
   const features: Feature[] = []
   const limitations: ReplayProjectionLimitation[] = []
-  const latest = new Map<string, Track>()
-  const drawingGeometry = new Map<string, unknown>()
   for (const track of tracks) {
     try { assertCoordinate([track.lon, track.lat]) } catch {
       limitations.push({ code: 'track_not_projected', evidenceId: track.evidence_id,
@@ -33,6 +40,14 @@ export function projectReplayMap(tracks: readonly Track[], objects: readonly Rep
       if (previous === undefined || Date.parse(previous.effective_at) < Date.parse(track.effective_at)) latest.set(track.track_id, track)
     }
   }
+  return { type: 'FeatureCollection', features, limitations }
+}
+
+/** Emits current markers once and keeps drawing deduplication global to the entire snapshot. */
+export function projectReplayRemainder(latest: ReadonlyMap<string, Track>, objects: readonly ReplayObject[]): ReplayProjectedCollection {
+  const features: Feature[] = []
+  const limitations: ReplayProjectionLimitation[] = []
+  const drawingGeometry = new Map<string, unknown>()
   for (const track of latest.values()) features.push({ type: 'Feature', geometry: { type: 'Point', coordinates: [track.lon, track.lat] },
     properties: { category: 'current', label: `${track.track_id} · last known at selected time`, time: track.effective_at } })
   // Admit drawings before mirrored search-area records, but only deduplicate shapes actually drawn.

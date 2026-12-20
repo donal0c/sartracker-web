@@ -8,7 +8,7 @@ export type ReplayMapProjection = {
 }
 
 /** Feeds bounded batches to a disposable worker without blocking current-position rendering. */
-export async function projectReplayMapAsync(tracks: readonly MissionReplayTrackRecord[], objects: MissionReplayReadResult['objects'], isCurrent: () => boolean): Promise<ReplayMapProjection> {
+export function createReplayMapProjector(isCurrent: () => boolean) {
   const worker = new Worker(new URL('./replay-map-worker.ts', import.meta.url), { type: 'module' })
   /** Waits for each worker acknowledgement before admitting another batch. */
   const send = (message: unknown, finish = false): Promise<ReplayMapProjection | null> => new Promise((resolve, reject) => {
@@ -20,7 +20,8 @@ export async function projectReplayMapAsync(tracks: readonly MissionReplayTrackR
     function cleanup(): void { clearInterval(cancellation); clearTimeout(timeout); worker.onmessage = null; worker.onerror = null }
     worker.onmessage = (event: MessageEvent<ReplayMapProjection & { ready?: boolean; error?: string }>) => {
       cleanup()
-      if (event.data.error) reject(new Error(event.data.error))
+      if (!event.data) reject(new Error('Replay map worker returned invalid evidence.'))
+      else if (event.data.error) reject(new Error(event.data.error))
       else if (!finish && event.data.ready === true) resolve(null)
       else if (finish && event.data.blob instanceof Blob && Array.isArray(event.data.limitations)
         && event.data.limitations.every((entry) => entry && typeof entry.evidenceId === 'string'
@@ -31,17 +32,23 @@ export async function projectReplayMapAsync(tracks: readonly MissionReplayTrackR
     worker.onerror = () => { cleanup(); reject(new Error('Replay map worker failed. Re-seek the selected time.')) }
     try { worker.postMessage(message) } catch (error) { cleanup(); reject(error) }
   })
-  try {
+  /** Do not admit another page until the worker has encoded this page. */
+  async function addTracks(tracks: readonly MissionReplayTrackRecord[]): Promise<void> {
     for (let offset = 0; offset < tracks.length; offset += 500) {
       if (!isCurrent()) throw new Error('Replay map request was superseded.')
       await send({ tracks: tracks.slice(offset, offset + 500) })
     }
+  }
+  /** Only request the final collection after the loader verifies all evidence. */
+  async function finish(objects: MissionReplayReadResult['objects']): Promise<ReplayMapProjection> {
     for (const object of objects) {
       if (!isCurrent()) throw new Error('Replay map request was superseded.')
       await send({ objects: [object] })
     }
+    if (!isCurrent()) throw new Error('Replay map request was superseded.')
     const result = await send({ finish: true }, true)
     if (result === null) throw new Error('Replay map worker did not return evidence.')
     return result
-  } finally { worker.terminate() }
+  }
+  return { addTracks, finish, dispose: () => worker.terminate() }
 }

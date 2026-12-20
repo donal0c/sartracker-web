@@ -80,7 +80,14 @@ describe('startMissionReviewRuntime', () => {
     expect(applyRuntime.mock.calls.at(-1)![0].error).toBe('Review unavailable')
   })
 
-  it('keeps map continuation ownership separate from interactive table pagination', async () => {
+  it('keeps map continuation ownership separate from interactive table pagination', async ({ onTestFinished }) => {
+    const terminate = vi.fn()
+    vi.stubGlobal('Worker', class {
+      terminate = terminate
+      onmessage?: (event: MessageEvent) => void
+      postMessage() { this.onmessage?.(new MessageEvent('message', { data: { ready: true } })) }
+    })
+    onTestFinished(() => { vi.unstubAllGlobals() })
     const first = { ...replayResult('2026-04-10T08:20:00.000Z', 'first'), totalTrackCount: 2, nextCursor: 'next' }
     let resolveMap!: (value: typeof first) => void
     const pendingMap = new Promise<typeof first>((resolve) => { resolveMap = resolve })
@@ -96,11 +103,14 @@ describe('startMissionReviewRuntime', () => {
     const mapRequest = readMissionReplayTrackChunk.mock.calls[0]![1]
     await runtime.loadNextReplayChunk()
     expect(cancelMissionReplay).not.toHaveBeenCalledWith(mapRequest)
+    expect(terminate).not.toHaveBeenCalled()
     expect(applyRuntime.mock.calls.at(-1)![0].replay.loadingMore).toBe(false)
     runtime.returnToLive()
     expect(cancelMissionReplay).toHaveBeenCalledWith(mapRequest)
+    expect(terminate).toHaveBeenCalledOnce()
     resolveMap(first)
     await seek
+    expect(terminate).toHaveBeenCalledOnce()
   })
   it('loads the preferred mission review snapshot', async () => {
     const applyRuntime = vi.fn()
