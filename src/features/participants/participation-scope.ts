@@ -27,16 +27,52 @@ export type ParticipationScope = {
   ) => TrackingSnapshot
 }
 
-/**
- * Builds an immutable in-memory participation policy. No per-fix store query is
- * needed: direct windows and append-only group observations are evaluated here.
- */
-export function createParticipationScope(input: {
+type ScopeInput = {
   readonly participants: readonly MissionParticipant[]
   readonly membershipEvents: readonly GroupMembershipEvent[]
   readonly backfillCheckpoints?: readonly ParticipantBackfillCheckpoint[]
   readonly observedCurrentDeviceIds?: readonly string[]
-}): ParticipationScope {
+}
+
+/**
+ * Roster read times and last-seen changes still publish a new scope to listeners.
+ * Reuse the indexes only for identical immutable policy inputs in this runtime.
+ */
+export function createParticipationScopePublisher(): (input: ScopeInput) => ParticipationScope {
+  let previous: { input: ScopeInput; scope: ParticipationScope } | undefined
+  return (input) => {
+    const last = previous?.input
+    const currentIds = input.observedCurrentDeviceIds ?? []
+    if (!previous || !last || last.participants !== input.participants ||
+        last.membershipEvents !== input.membershipEvents ||
+        last.backfillCheckpoints !== input.backfillCheckpoints ||
+        currentIds.length !== (last.observedCurrentDeviceIds?.length ?? 0) ||
+        currentIds.some((id, i) => last.observedCurrentDeviceIds?.[i] !== id)) {
+      previous = { input, scope: createParticipationScope(input) }
+    }
+    return { ...previous.scope }
+  }
+}
+
+type Trail = TrackingSnapshot['breadcrumbs']
+
+/** Allocate a filtered trail only after the first exclusion. */
+function filterTrail(trail: Trail, accept: (fix: Trail[number]) => boolean): Trail {
+  const first = trail.findIndex(fix => !accept(fix))
+  if (first === -1) return trail
+  const kept = trail.slice(0, first)
+  for (let i = first + 1; i < trail.length; i++) {
+    const fix = trail[i]!
+    if (accept(fix)) kept.push(fix)
+  }
+  return kept
+}
+
+/**
+ * Builds an immutable in-memory participation policy. No per-fix store query is
+ * needed: direct windows and append-only group observations are evaluated here.
+ */
+export function createParticipationScope(input: ScopeInput): ParticipationScope {
   const directParticipantsByDevice = new Map<string, MissionParticipant[]>()
   const groupParticipantsByTeam = new Map<string, MissionParticipant[]>()
   const membershipEventsByDevice = new Map<string, GroupMembershipEvent[]>()
@@ -85,6 +121,29 @@ export function createParticipationScope(input: {
       ) return true
     }
     return false
+  }
+
+  const liveTrails = new WeakMap<Trail, { ids: ReadonlySet<string>; result: Trail }>()
+  const evidenceTrails = new WeakMap<Trail, Trail>()
+
+  /** Recheck the live set every poll, including time boundaries and clock reversals. */
+  function liveTrail(trail: Trail, ids: ReadonlySet<string>): Trail {
+    const cached = liveTrails.get(trail)
+    if (cached && ids.size === cached.ids.size && [...ids].every(id => cached.ids.has(id))) {
+      return cached.result
+    }
+    const result = filterTrail(trail, fix => ids.has(fix.device_id) && includesAt(fix.device_id, fix.timestamp))
+    liveTrails.set(trail, { ids, result })
+    return result
+  }
+
+  /** Evidence depends only on the fix time and the policy, never on live visibility. */
+  function evidenceTrail(trail: Trail): Trail {
+    const cached = evidenceTrails.get(trail)
+    if (cached) return cached
+    const result = filterTrail(trail, fix => includesAt(fix.device_id, fix.timestamp))
+    evidenceTrails.set(trail, result)
+    return result
   }
 
   function activeDeviceIdsAt(timestamp: string): readonly string[] {
@@ -154,26 +213,20 @@ export function createParticipationScope(input: {
         positions: snapshot.positions.filter((position) => activeDeviceIds.has(position.device_id)),
         // The map draws a dot at the newest trail point, so a removed person's
         // trail must leave the live map with their dot.
-        breadcrumbs: snapshot.breadcrumbs.filter((position) =>
-          activeDeviceIds.has(position.device_id) &&
-          includesAt(position.device_id, position.timestamp)),
+        breadcrumbs: liveTrail(snapshot.breadcrumbs, activeDeviceIds),
         ...(snapshot.rawBreadcrumbsForPersistence === undefined
           ? {}
           : {
-              rawBreadcrumbsForPersistence: snapshot.rawBreadcrumbsForPersistence.filter(
-                (position) => includesAt(position.device_id, position.timestamp),
-              ),
+              rawBreadcrumbsForPersistence: evidenceTrail(snapshot.rawBreadcrumbsForPersistence),
         }),
       }
     },
     filterEvidenceSnapshot: (snapshot, observedAt = new Date().toISOString()) => {
       const positions = snapshot.positions.filter((position) =>
         includesAt(position.device_id, position.timestamp))
-      const breadcrumbs = snapshot.breadcrumbs.filter((position) =>
-        includesAt(position.device_id, position.timestamp))
-      const rawBreadcrumbsForPersistence = snapshot.rawBreadcrumbsForPersistence?.filter(
-        (position) => includesAt(position.device_id, position.timestamp),
-      )
+      const breadcrumbs = evidenceTrail(snapshot.breadcrumbs)
+      const rawBreadcrumbsForPersistence = snapshot.rawBreadcrumbsForPersistence === undefined
+        ? undefined : evidenceTrail(snapshot.rawBreadcrumbsForPersistence)
       // A device whose window closed before any saved poll still has in-window
       // fixes to store; its device record must be written first, or the store
       // has no device to file them under [M-34].

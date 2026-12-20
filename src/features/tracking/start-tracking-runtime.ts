@@ -1804,10 +1804,9 @@ export async function startTrackingRuntime(
   function createCurrentMissionEvidenceSnapshot(
     snapshot: TrackingSnapshot,
   ): TrackingSnapshot {
-    const evidenceSnapshot = filterCanonicalFixTimeEvidenceSnapshot(snapshot)
     return {
-      devices: evidenceSnapshot.devices,
-      positions: evidenceSnapshot.positions,
+      devices: snapshot.devices,
+      positions: filterCanonicalFixTimeEvidencePositions(snapshot.positions),
       breadcrumbs: [],
       rawBreadcrumbsForPersistence: [],
     }

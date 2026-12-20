@@ -104,11 +104,16 @@ describe('startTrackingRuntime', () => {
     await expect(stop()).rejects.toThrow()
     expect(unregister).not.toHaveBeenCalled()
     const observation = { missionId: 'mission-1', complete: vi.fn(), claim: vi.fn() }
-    hooks.onCurrentSnapshot(SNAPSHOT, { historyResetKey: 'mission-1', missionEvidenceId: 'mission-1' }, observation)
+    // A current-only evidence transfer must not scan retained trail timestamps [DON-427].
+    const readSource = vi.fn(() => 'fix' as const)
+    const trail = [{ ...SNAPSHOT.breadcrumbs[0]!, get timestamp_source() { return readSource() } }]
+    hooks.onCurrentSnapshot({ ...SNAPSHOT, breadcrumbs: trail },
+      { historyResetKey: 'mission-1', missionEvidenceId: 'mission-1' }, observation)
     await vi.waitFor(() => expect(persist).toHaveBeenCalledOnce())
     await stop()
     expect(observation.claim).toHaveBeenCalledOnce()
     expect(observation.complete).toHaveBeenCalledOnce()
+    expect(readSource).not.toHaveBeenCalled()
     expect(unregister).toHaveBeenCalledOnce()
     expect(markLoss).not.toHaveBeenCalled()
   })
@@ -1507,6 +1512,8 @@ describe('startTrackingRuntime', () => {
     const freshFix = { ...oldFix, id: 'fresh-current', lat: oldFix.lat + 0.01 }
     const observation = { missionId: 'mission-1', claim: vi.fn(), complete: vi.fn() }
     pollerHooks!.onCurrentSnapshot({ ...SNAPSHOT, positions: [oldFix] }, context, observation)
+    const firstTrail = applySnapshot.mock.calls.at(-1)?.[0].breadcrumbs
+    expect(firstTrail).toEqual(SNAPSHOT.breadcrumbs.filter(fix => fix.device_id === selectedDeviceId))
 
     scopeStatus = 'loading'
     pollerHooks!.onCurrentSnapshot({
@@ -1514,6 +1521,7 @@ describe('startTrackingRuntime', () => {
       positions: [freshFix, SNAPSHOT.positions[1]!],
     }, context, { missionId: 'mission-1', claim: vi.fn(), complete: vi.fn() })
 
+    expect(applySnapshot.mock.calls.at(-1)?.[0].breadcrumbs).toBe(firstTrail)
     expect(applySnapshot.mock.calls.at(-1)?.[0].positions).toEqual([
       expect.objectContaining({ id: 'fresh-current', device_id: selectedDeviceId }),
     ])

@@ -13,7 +13,7 @@ import type {
 import { assessParticipantEnvelope } from './participant-envelope'
 import type { ParticipantCatalogue, ParticipantCatalogueSource } from './participant-catalogue'
 import type { ParticipantRuntimeState } from './participant-store'
-import { createParticipationScope } from './participation-scope'
+import { createParticipationScopePublisher } from './participation-scope'
 import { devicesStoppingOnRemoval, type ParticipantRemovalPreview } from './participant-removal-prompt'
 
 type ParticipantStoreBoundary = {
@@ -222,6 +222,7 @@ export async function startParticipantRuntime(
   dependencies: StartParticipantRuntimeDependencies,
 ): Promise<ParticipantRuntimeController> {
   const now = dependencies.now ?? (() => new Date())
+  const publishScope = createParticipationScopePublisher()
   let activeMissionId: string | null = null
   let connection = Symbol()
   let starting = false
@@ -957,7 +958,7 @@ export async function startParticipantRuntime(
   }
 
   function publishRuntime(): void {
-    const scope = createParticipationScope({
+    const scope = publishScope({
       participants,
       membershipEvents,
       backfillCheckpoints,

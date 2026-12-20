@@ -1,5 +1,7 @@
+import { getNewestBreadcrumbMsByDevice } from '../tracking/newest-known-fix'
 import {
-  annotateTrackingSnapshotHealth,
+  annotatePositionHealth,
+  DEFAULT_CACHE_STALE_TTL_MS,
   DEFAULT_DEVICE_STALE_THRESHOLD_MS,
   isPositionExpired,
 } from '../tracking/tracking-snapshot-health'
@@ -62,20 +64,19 @@ export function createOperationalPositionRetention(): OperationalPositionRetenti
         }
       }
 
-      const refreshedPositions = [...positionsByDevice.values()].map((position) => annotateTrackingSnapshotHealth({
-        devices: [],
-        positions: [position],
-        // The device's breadcrumbs keep a breadcrumb-ahead-of-clock warning on
-        // a retained marker; marker selection draws that breadcrumb [DON-349].
-        breadcrumbs: filtered.breadcrumbs.filter((breadcrumb) => breadcrumb.device_id === position.device_id),
-      }, {
-        now: observedAt,
-        deviceStaleThresholdMs: DEFAULT_DEVICE_STALE_THRESHOLD_MS,
+      // Share the marker index, including ahead-of-clock breadcrumbs [DON-349].
+      const newest = getNewestBreadcrumbMsByDevice(filtered.breadcrumbs)
+      const refreshedPositions = [...positionsByDevice.values()].map((position) => annotatePositionHealth(
+        position,
+        newest.get(position.device_id),
+        observedAt,
+        DEFAULT_DEVICE_STALE_THRESHOLD_MS,
         // Per-device provenance survives omitted rows; it must not be reset to
         // unknown age merely because a later provider poll is partial.
-        cacheAgeMs: cacheWrittenAtByDevice.has(position.device_id)
+        cacheWrittenAtByDevice.has(position.device_id)
           ? Math.max(0, observedAt.getTime() - cacheWrittenAtByDevice.get(position.device_id)!) : null,
-      }).positions[0]!)
+        DEFAULT_CACHE_STALE_TTL_MS,
+      ))
       const incomingDeviceIds = new Set(
         filtered.positions.map((position) => position.device_id),
       )

@@ -97,7 +97,7 @@ export function isTrackingCacheUsable(
  * is ahead of the clock is flagged too, because that breadcrumb wins the marker
  * [DON-349 M-06].
  */
-function annotatePositionHealth(
+export function annotatePositionHealth(
   position: NormalizedTrackingPosition,
   newestBreadcrumbMs: number | undefined,
   now: Date,
