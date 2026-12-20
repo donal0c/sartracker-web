@@ -65,7 +65,7 @@ export async function loadReplayMap(input: {
       seen.add(objectCursor)
       if (!input.store.readMissionReplayObjectChunk) throw new Error('Object continuation is unavailable.')
       const page = await input.store.readMissionReplayObjectChunk({ ...query, objectCursor }, input.requestId())
-      if (!isCurrent()) return
+      projector.checkActive()
       if (page.missionId !== first.missionId || page.selectedTime !== first.selectedTime || page.totalObjectCount !== first.totalObjectCount) throw new Error('Replay object snapshot changed. Re-seek the selected time.')
       objects.push(...page.objects)
       objectCursor = page.nextObjectCursor
@@ -84,7 +84,7 @@ export async function loadReplayMap(input: {
         const page = await input.store.readMissionReplayObjectChunk({ ...query,
           objectDetails: { objectType: object.object_type, objectId: object.object_id, offset },
         }, input.requestId())
-        if (!isCurrent()) return
+        projector.checkActive()
         const detail = page.objectDetails
         if (page.missionId !== first.missionId || page.selectedTime !== first.selectedTime || !detail || detail.objectId !== object.object_id || detail.objectType !== object.object_type
           || detail.versionSequence !== object.version_sequence || detail.offset !== offset
@@ -121,7 +121,7 @@ export async function loadReplayMap(input: {
     if (isCurrent()) input.publish({ status: 'error', data: null, loaded: trackCount + objects.length, total,
       message: error instanceof Error ? error.message : 'Replay map could not be loaded.' })
   } finally {
-    if (projector && !input.signal?.aborted) {
+    if (projector) {
       input.signal?.removeEventListener('abort', projector.dispose)
       projector.dispose()
     }

@@ -13,7 +13,7 @@ function recordingProjector() {
   const finish = vi.fn(async () => projection)
   return { tracks, finish, createProjector: () => ({
     addTracks: async (batch: MissionReplayReadResult['tracks']) => { tracks.push(...batch) },
-    finish, dispose: vi.fn(),
+    finish, checkActive: vi.fn(), dispose: vi.fn(),
   }) }
 }
 /** Builds one real-shaped track for pagination and cancellation tests. */
@@ -33,6 +33,36 @@ function emptyReplay(): MissionReplayReadResult {
 }
 
 describe('replay map loading [DON-215]', () => {
+  it.each([false, true])('reports a worker failure during a page read, after a track batch=%s [DON-428]', async (hasTracks) => {
+    const first = { ...emptyReplay(), tracks: hasTracks ? [track('first')] : [], totalTrackCount: hasTracks ? 1 : 0,
+      totalObjectCount: 2, nextObjectCursor: 'next' }
+    const publish = vi.fn()
+    const terminate = vi.fn()
+    let fail!: () => void
+    const post = vi.fn()
+    vi.stubGlobal('Worker', class {
+      terminate = terminate
+      onerror?: () => void
+      onmessage?: (event: MessageEvent) => void
+      constructor() { fail = () => this.onerror?.() }
+      postMessage(message: { finish?: boolean }) {
+        post(message)
+        this.onmessage?.(new MessageEvent('message', { data: message.finish ? projection : { ready: true } }))
+      }
+    })
+    const read = vi.fn(async () => {
+      fail()
+      return { ...first, nextObjectCursor: 'last', summarizedObjectCount: 0, objects: [{ object_type: 'marker',
+        object_id: 'marker', version_sequence: 1, operation: 'created', effective_at: first.selectedTime,
+        recorded_at: first.selectedTime, completeness: 'complete' as const, state: { lat: 52, lon: -9, type: 'clue' } }] }
+    })
+    await loadReplayMap({ first, store: { readMissionReplayObjectChunk: read }, requestId: () => 'r', isCurrent: () => true, publish })
+    expect(read).toHaveBeenCalledOnce()
+    expect(publish).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'error', data: null, message: expect.stringContaining('worker failed') }))
+    expect(post).toHaveBeenCalledTimes(hasTracks ? 1 : 0)
+    expect(terminate).toHaveBeenCalledOnce()
+  })
+
   it('terminates the worker when superseded before a batch acknowledgement [DON-428]', async () => {
     vi.useFakeTimers()
     try {
