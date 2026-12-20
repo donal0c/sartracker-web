@@ -35,7 +35,8 @@ type ScopeInput = {
 }
 
 /**
- * Roster read times and last-seen changes still publish a new scope to listeners.
+ * Keep notifying even on metadata-only refreshes. The clock may have crossed
+ * a membership boundary for exact dots, removal prompts or a trusted live map.
  * Reuse the indexes only for identical immutable policy inputs in this runtime.
  */
 export function createParticipationScopePublisher(): (input: ScopeInput) => ParticipationScope {
