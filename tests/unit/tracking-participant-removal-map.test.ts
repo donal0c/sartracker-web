@@ -291,7 +291,7 @@ describe('removing participants from a running mission [DON-374]', () => {
     }
 
     /** Starts the runtime with a controllable scope, status and optional cache. */
-    async function start(options: { readonly cache?: string }) {
+    async function start(options: { readonly cache?: string; readonly now?: () => Date }) {
       const nowMs = Date.now()
       setActiveMission(MISSION, new Date(nowMs - 60 * 60_000).toISOString())
       const state = {
@@ -301,11 +301,13 @@ describe('removing participants from a running mission [DON-374]', () => {
         notify: (() => undefined) as (reason?: 'scope' | 'status') => void,
         hooks: undefined as undefined | {
           readonly onSnapshot: (snapshot: TrackingSnapshot, context?: TrackingSnapshotContext) => void | Promise<void>
+          readonly onCurrentSnapshot: Parameters<Parameters<typeof startTrackingRuntime>[0]['createPoller']>[1]['onCurrentSnapshot']
           readonly onStatusChange: (status: Record<string, unknown>) => void
         },
       }
       const applySnapshot = vi.fn<(snapshot: TrackingSnapshot) => void>()
       const dependencies = {
+        now: options.now,
         config: { baseUrl: 'http://synthetic.invalid' },
         createClient: vi.fn().mockReturnValue({}),
         createPoller: vi.fn().mockImplementation((_client: unknown, pollerHooks: typeof state.hooks) => {
@@ -353,6 +355,40 @@ describe('removing participants from a running mission [DON-374]', () => {
       return createDeviceFeatureCollection(applySnapshot.mock.calls.at(-1)![0]).features
         .map((feature) => feature.properties.deviceId).sort()
     }
+
+    it('checks roster refreshes without rescanning a trail and hides a trail-only radio at expiry [DON-427]', async () => {
+      let now = Date.now()
+      const { state, snapshot, applySnapshot } = await start({ now: () => new Date(now) })
+      // Bravo is due to leave in one second. No new history, policy or poll at expiry.
+      state.scope = scopeWith(true, now + 2_000)
+      let trailReads = 0
+      const trail = Array.from({ length: 1_000 }, (_, i) => ({
+        ...snapshot.breadcrumbs[1]!, id: String(i),
+        get device_id() { trailReads++; return 'bravo' },
+      }))
+      const current = {
+        devices: snapshot.devices.slice(0, 1), positions: snapshot.positions.slice(0, 1),
+        breadcrumbs: trail, rawBreadcrumbsForPersistence: [],
+      }
+      await state.hooks!.onSnapshot(current, { historyResetKey: MISSION, missionEvidenceId: null })
+      expect(applySnapshot.mock.calls.at(-1)![0].breadcrumbs).toHaveLength(1_000)
+      // Another current publication must reuse the trail index too.
+      trailReads = 0
+      state.hooks!.onCurrentSnapshot({ ...current, positions: [...current.positions] },
+        { historyResetKey: MISSION, missionEvidenceId: null },
+        { missionId: MISSION, claim: vi.fn(), complete: vi.fn() })
+      expect(trailReads).toBe(0)
+      const calls = applySnapshot.mock.calls.length
+      state.notify('scope')
+      state.notify('scope')
+      expect(applySnapshot).toHaveBeenCalledTimes(calls)
+      expect(trailReads).toBe(0)
+      now += 1_000
+      state.notify('scope')
+      expect(applySnapshot).toHaveBeenCalledTimes(calls + 1)
+      expect(applySnapshot.mock.calls.at(-1)![0].breadcrumbs).toEqual([])
+      expect(drawn(applySnapshot)).toEqual(['alpha'])
+    })
 
     it('keeps markers and participant selection across equivalent server addresses [DON-415]', async () => {
       const { state, applySnapshot, runtime, dependencies, snapshot } = await start({})

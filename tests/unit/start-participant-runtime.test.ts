@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import { startParticipantRuntime } from '../../src/features/participants/start-participant-runtime'
+import type { ParticipationScope } from '../../src/features/participants/participation-scope'
 import type {
   GroupMembershipEvent,
   MissionParticipant,
@@ -34,6 +35,30 @@ const INITIAL_MEMBERSHIP: GroupMembershipEvent = {
 }
 
 describe('startParticipantRuntime [DON-271]', () => {
+  it('keeps partially filtered history through roster refreshes but rechecks new membership for the same radio [DON-427]', async () => {
+    const store = createStore()
+    const scopes: ParticipationScope[] = []
+    const now = '2026-08-23T11:00:00.000Z'
+    const runtime = await startParticipantRuntime({
+      participantStore: store, applyRuntime: state => scopes.push(state.scope), now: () => new Date(now),
+    })
+    await runtime.refreshMission('mission-1')
+    const early = position('early', 'device-1', '2026-08-23T09:00:00.000Z')
+    const later = position('later', 'device-1', '2026-08-23T10:30:00.000Z')
+    const devices = [device('device-1', 'group-1')]
+    const snapshot = { devices, positions: [later], breadcrumbs: [early, later] }
+    await runtime.applyRoster(devices, now, { complete: true, readStartedAt: 1 })
+    const initial = scopes.at(-1)!
+    const visible = initial.filterSnapshot(snapshot, now).breadcrumbs
+    expect(visible).toEqual([later])
+    await runtime.applyRoster(devices, now, { complete: true, readStartedAt: 2 })
+    expect(scopes.at(-1)).not.toBe(initial)
+    expect(scopes.at(-1)!.filterSnapshot(snapshot, now).breadcrumbs).toBe(visible)
+    store.listGroupMembershipEvents.mockResolvedValueOnce([{ ...INITIAL_MEMBERSHIP, observed_at: now }])
+    await runtime.refreshMission('mission-1')
+    expect(scopes.at(-1)!.filterSnapshot(snapshot, now).breadcrumbs).toEqual([])
+  })
+
   it('discards an old load after changing the selection mission twice [DON-400]', async () => {
     const store = createStore()
     const states: unknown[] = []

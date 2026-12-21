@@ -89,6 +89,24 @@ const ACTIVE_PARTICIPANT_SCOPE = createParticipationScope({
 })
 
 describe('operational position retention', () => {
+  it('updates health without rereading unchanged history on omitted polls [DON-427]', () => {
+    let reads = 0
+    const breadcrumbs = Array.from({ length: 1_000 }, (_, i) => ({
+      ...POSITION, id: String(i),
+      get timestamp() { reads++; return POSITION.timestamp },
+    }))
+    const retention = createOperationalPositionRetention()
+    retention.apply({ ...FIRST_SNAPSHOT, breadcrumbs }, ACTIVE_PARTICIPANT_SCOPE,
+      new Date('2026-04-06T11:00:00Z'), 'mission-1')
+    reads = 0
+    const omitted = { ...EMPTY_SNAPSHOT, breadcrumbs }
+    expect(retention.apply(omitted, ACTIVE_PARTICIPANT_SCOPE,
+      new Date('2026-04-06T11:01:00Z'), 'mission-1').positions).toEqual([POSITION])
+    expect(retention.apply(omitted, ACTIVE_PARTICIPANT_SCOPE,
+      new Date('2026-04-06T11:05:00Z'), 'mission-1').positions).toEqual([])
+    expect(reads).toBe(0)
+  })
+
   it('keeps a marker whose fix time is ahead of a slow laptop clock when a later poll omits the device [DON-349 M-06]', () => {
     // The laptop clock is three minutes slow, so every fix looks future-dated.
     // That is labelled, not a reason to drop the marker or its warning.

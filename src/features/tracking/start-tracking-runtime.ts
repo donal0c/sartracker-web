@@ -570,6 +570,7 @@ export async function startTrackingRuntime(
   let lastPublishedOperational: {
     readonly snapshot: TrackingSnapshot
     readonly contextKey: string
+    readonly trailDeviceIds: ReadonlySet<string>
   } | null = null
   let liveCurrentSnapshotContextKey: string | null | undefined
   let cacheReadActive = true
@@ -1593,10 +1594,26 @@ export async function startTrackingRuntime(
     }
   }
 
+  /**
+   * Roster notifications can arrive on every poll. Include radios shown only
+   * by a trail, but index them once per immutable trail, even for cached maps.
+   */
+  function rememberOperationalSnapshot(snapshot: TrackingSnapshot): void {
+    let trailDeviceIds: ReadonlySet<string>
+    if (lastPublishedOperational?.snapshot.breadcrumbs === snapshot.breadcrumbs) {
+      trailDeviceIds = lastPublishedOperational.trailDeviceIds
+    } else {
+      const ids = new Set<string>()
+      for (const fix of snapshot.breadcrumbs) ids.add(fix.device_id)
+      trailDeviceIds = ids
+    }
+    lastPublishedOperational = { snapshot, contextKey: currentOperationalContextKey(), trailDeviceIds }
+  }
+
   /** Publishes one participant-scoped map snapshot without awaiting durable work. */
   function publishOperationalSnapshot(snapshot: TrackingSnapshot): void {
     deferredOperationalSnapshot = null
-    lastPublishedOperational = { snapshot, contextKey: currentOperationalContextKey() }
+    rememberOperationalSnapshot(snapshot)
     cachedOperationalDataWarning = describeCachedOperationalData(snapshot)
     dependencies.applySnapshot(currentTransportFreshness.decorate(snapshot))
     refreshTrackingStatus()
@@ -1692,7 +1709,7 @@ export async function startTrackingRuntime(
         }
       } else {
         cachedOperationalDataWarning = describeCachedOperationalData(operationalCachedSnapshot)
-        lastPublishedOperational = { snapshot: operationalCachedSnapshot, contextKey: currentOperationalContextKey() }
+        rememberOperationalSnapshot(operationalCachedSnapshot)
         dependencies.applySnapshot(currentTransportFreshness.decorate(operationalCachedSnapshot))
       }
       // Cold-start visibility: until the first live poll succeeds, the operator
@@ -1804,10 +1821,9 @@ export async function startTrackingRuntime(
   function createCurrentMissionEvidenceSnapshot(
     snapshot: TrackingSnapshot,
   ): TrackingSnapshot {
-    const evidenceSnapshot = filterCanonicalFixTimeEvidenceSnapshot(snapshot)
     return {
-      devices: evidenceSnapshot.devices,
-      positions: evidenceSnapshot.positions,
+      devices: snapshot.devices,
+      positions: filterCanonicalFixTimeEvidencePositions(snapshot.positions),
       breadcrumbs: [],
       rawBreadcrumbsForPersistence: [],
     }
@@ -2547,15 +2563,12 @@ export async function startTrackingRuntime(
     if (scope === undefined || typeof scope.operationalDeviceIdsAt !== 'function') return
     const observedAt = now().toISOString()
     const takingPart = new Set(scope.operationalDeviceIdsAt(observedAt))
-    const shown = [
-      ...last.snapshot.devices,
-      ...last.snapshot.positions,
-      ...last.snapshot.breadcrumbs,
-    ]
     // A later poll that falls back to the trusted scope must not redraw
     // someone this removal took off the map.
     trustedOperationalScope = { contextKey: last.contextKey, scope, acceptedAt: now().getTime() }
-    if (shown.every((entry) => takingPart.has(entry.device_id))) return
+    if (last.snapshot.devices.every(device => takingPart.has(device.device_id)) &&
+        last.snapshot.positions.every(position => takingPart.has(position.device_id)) &&
+        [...last.trailDeviceIds].every(id => takingPart.has(id))) return
     publishOperationalSnapshot(scope.filterSnapshot(last.snapshot, observedAt))
   }
 

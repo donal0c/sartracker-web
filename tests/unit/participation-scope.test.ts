@@ -8,6 +8,48 @@ import type {
 } from '../../src/infrastructure/mission-store/tauri-mission-store'
 
 describe('participation scope [DON-271]', () => {
+  it('reuses unchanged trails only for the same live selection and history [DON-427]', () => {
+    const scope = createParticipationScope({
+      participants: [
+        participant({ removed_at: '2026-08-20T11:00:00.000Z' }),
+        participant({ kind: 'group', traccar_device_id: null, mission_team_id: 'team-101' }),
+      ],
+      membershipEvents: [membership({ sequence: 1 })],
+    })
+    const before = '2026-08-20T10:59:59.999Z'
+    const end = '2026-08-20T11:00:00.000Z'
+    const breadcrumbs = [position('11'), position('12')]
+    const snapshot = { devices: [], positions: [], breadcrumbs, rawBreadcrumbsForPersistence: breadcrumbs }
+    expect(scope.filterSnapshot(snapshot, before).breadcrumbs).toBe(breadcrumbs)
+    const reduced = scope.filterSnapshot(snapshot, end)
+    expect(reduced.breadcrumbs).toEqual([breadcrumbs[1]])
+    expect(scope.filterSnapshot(snapshot, end).breadcrumbs).toBe(reduced.breadcrumbs)
+    expect(reduced.rawBreadcrumbsForPersistence).toBe(breadcrumbs)
+    expect(scope.filterEvidenceSnapshot(snapshot, end).breadcrumbs).toBe(breadcrumbs)
+    expect(scope.filterSnapshot(snapshot, before).breadcrumbs).toBe(breadcrumbs)
+
+    const late = position('12', '2026-08-20T10:55:00.000Z')
+    const changed = { ...snapshot, breadcrumbs: [breadcrumbs[0]!, late] }
+    expect(scope.filterSnapshot(changed, end).breadcrumbs).toEqual([late])
+  })
+
+  it('rechecks which radio is live when the count stays the same [DON-427]', () => {
+    const change = '2026-08-20T11:00:00.000Z'
+    const scope = createParticipationScope({
+      participants: [
+        participant({ removed_at: change }),
+        participant({ id: 'participant-12', traccar_device_id: '12', effective_from: change }),
+      ],
+      membershipEvents: [],
+    })
+    const before = position('11')
+    const after = position('12', change)
+    const snapshot = { devices: [], positions: [], breadcrumbs: [before, after] }
+    expect(scope.filterSnapshot(snapshot, before.timestamp).breadcrumbs).toEqual([before])
+    expect(scope.filterSnapshot(snapshot, change).breadcrumbs).toEqual([after])
+    expect(scope.filterEvidenceSnapshot(snapshot, change).breadcrumbs).toEqual([before, after])
+  })
+
   it('evaluates direct participant windows at each fix timestamp', () => {
     const scope = createParticipationScope({
       participants: [participant({
