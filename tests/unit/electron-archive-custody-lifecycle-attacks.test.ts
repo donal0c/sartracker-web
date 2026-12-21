@@ -1,7 +1,9 @@
+import { spawnSync } from 'node:child_process'
 import {
   mkdirSync,
   mkdtempSync,
   rmSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { randomUUID } from 'node:crypto'
@@ -9,10 +11,13 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 const require = createRequire(import.meta.url)
 const Database = require('better-sqlite3')
+const { canonicalJson } = require('../../electron/archive-container.cjs')
+const { startArchiveCustodyOperation } = require('../../electron/archive-custody-operation-runner.cjs')
+const { readArchiveCleanupMembershipGeneration } = require('../../electron/archive-cleanup-membership.cjs')
 const {
   ACTIVE_ARCHIVE_CUSTODY_JOURNAL_KEY,
   createArchiveCustodyJournal,
@@ -21,7 +26,9 @@ const {
   readonly createArchiveCustodyJournal: (input: {
     readonly db: InstanceType<typeof Database>
     readonly archiveDirectory: string
+    readonly runCustodyOperation?: (ticket: unknown) => Promise<unknown>
   }) => {
+    readonly reconcileActive: () => Promise<{ state: string }>
     readonly planBuildingWithinTransaction: (
       input: Readonly<Record<string, unknown>>,
     ) => Readonly<Record<string, unknown>>
@@ -38,6 +45,7 @@ const { createElectronMissionStore } = require('../../electron/mission-store.cjs
     readonly readAdminRoster?: () => Promise<readonly string[]>
     readonly archiveLifecycleFaultInjection?: {
       readonly afterRequestBeforeWorker?: boolean
+      readonly afterPublishBeforeSeal?: boolean
     }
     readonly startArchiveVerifyWorker?: (
       input: Readonly<Record<string, unknown>>,
@@ -57,7 +65,7 @@ type MissionStore = {
   readonly finishMission: (missionId: string) => Promise<Readonly<Record<string, unknown>>>
   readonly finalizeMission: (
     missionId: string,
-    custody: typeof custody,
+    credentials: typeof custody,
   ) => Promise<{
     readonly mission: Readonly<Record<string, unknown>>
     readonly archive: Readonly<Record<string, unknown>>
@@ -135,6 +143,9 @@ function insertJournalOwnedArchiveRequest(
           operation_id: operationId,
           archive_kind: archiveKind,
           archive_relative_path: `${archiveId}.sararch`,
+          cleanup_membership_generation: readArchiveCleanupMembershipGeneration(db, missionId),
+          previous_archive_id: null,
+          previous_archive_sha256: null,
           protected_finalization_epoch: protectedFinalizationEpoch,
         }),
         requestedAt,
@@ -166,6 +177,18 @@ function insertJournalOwnedArchiveRequest(
   }
 }
 
+/** A distinct, well-formed operation claims the very same mission and fence time. */
+function competingTerminalClaim(active: Readonly<Record<string, unknown>>, operationId: string) {
+  const archiveId = randomUUID()
+  return canonicalJson({
+    ...active, operationId, archiveId, requestEventId: randomUUID(),
+    requestEventRowid: Number(active.requestEventRowid) + 100,
+    temporaryRelativePath: `.staging/${operationId}/${archiveId}.sararch.tmp`,
+    finalRelativePath: `${archiveId}.sararch`,
+    revision: 3, state: 'staging_removed', settledAt: active.updatedAt,
+  })
+}
+
 afterEach(() => {
   for (const directory of temporaryDirectories) {
     rmSync(directory, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
@@ -174,6 +197,385 @@ afterEach(() => {
 })
 
 describe('archive custody lifecycle attacks', () => {
+  it('survives process death at failure settlement twice, then verifies another mission and retries', async () => {
+    const userDataPath = mkdtempSync(path.join(tmpdir(), 'sartracker-fence-crash-'))
+    temporaryDirectories.add(userDataPath)
+    const first = createElectronMissionStore({ userDataPath })
+    const affected = await first.createMission({ name: 'Interrupted mission' })
+    await first.finishMission(affected.id)
+    const other = await first.createMission({ name: 'Independent mission' })
+    await first.finishMission(other.id)
+    await closeStore(first)
+
+    for (const id of [affected.id, other.id]) {
+      const child = spawnSync(process.execPath, [
+        require.resolve('./fixtures/archive-fence-crash.cjs'), userDataPath, id,
+      ], { encoding: 'utf8', timeout: 15_000 })
+      expect(child.status, child.stderr).toBe(73)
+      const db = openDatabase(userDataPath, { readonly: true })
+      try {
+        expect(db.prepare('SELECT mission_id FROM mission_finalization_fences').all())
+          .toEqual([{ mission_id: affected.id }])
+        expect(db.prepare(`SELECT key FROM metadata WHERE key GLOB 'archive_custody_operation:*'`)
+          .all()).toEqual([])
+        expect(JSON.parse(db.prepare('SELECT value FROM metadata WHERE key = ?')
+          .get(ACTIVE_ARCHIVE_CUSTODY_JOURNAL_KEY).value)).toMatchObject({
+          missionId: affected.id, state: 'staging_cleanup_planned',
+        })
+        expect(db.prepare(`SELECT id FROM mission_events WHERE event_type = 'mission_archive_failed'`)
+          .all()).toEqual([])
+      } finally {
+        db.close()
+      }
+    }
+
+    for (const id of [other.id, affected.id]) {
+      const reopened = createElectronMissionStore({ userDataPath })
+      try {
+        await expect(reopened.finalizeMission(id, custody)).resolves.toMatchObject({
+          mission: { id, status: 'finalized' }, archive: { status: 'verified' },
+        })
+      } finally {
+        await closeStore(reopened)
+      }
+    }
+    const db = openDatabase(userDataPath, { readonly: true })
+    try {
+      expect(db.prepare('SELECT * FROM mission_finalization_fences').all()).toEqual([])
+      expect(db.prepare(`SELECT mission_id, json_extract(details_json, '$.custody_outcome') outcome
+        FROM mission_events WHERE event_type = 'mission_archive_failed'`).all())
+        .toEqual([{ mission_id: affected.id, outcome: 'staging_removed' }])
+    } finally {
+      db.close()
+    }
+  }, 60_000)
+
+  it.each(['direct', 'finalized_recovery', 'finalized'] as const)(
+    'repairs a proven pre-upgrade %s failure exactly once', async (kind) => {
+      const userDataPath = mkdtempSync(path.join(tmpdir(), 'sartracker-fence-upgrade-'))
+      temporaryDirectories.add(userDataPath)
+      const initial = createElectronMissionStore({
+        userDataPath, archiveLifecycleFaultInjection: { afterRequestBeforeWorker: true },
+      })
+      const affected = await initial.createMission({ name: 'Interrupted archive' })
+      await initial.finishMission(affected.id)
+      const control = await initial.createMission({ name: 'Independent mission' })
+      await initial.finishMission(control.id)
+      if (kind === 'finalized') {
+        await expect(initial.finalizeMission(affected.id, custody)).rejects.toMatchObject({
+          code: 'ARCHIVE_SIMULATED_INTERRUPTION',
+        })
+      }
+      await closeStore(initial)
+      if (kind !== 'finalized') insertJournalOwnedArchiveRequest(userDataPath, affected.id, kind)
+      const db = openDatabase(userDataPath)
+      try {
+        // The previous release committed this transition alone.
+        const journal = createArchiveCustodyJournal({
+          db, archiveDirectory: path.join(userDataPath, 'archives'),
+          runCustodyOperation: (ticket) => startArchiveCustodyOperation({ ticket }),
+        })
+        const { operationId } = JSON.parse(db.prepare('SELECT value FROM metadata WHERE key = ?')
+          .get(ACTIVE_ARCHIVE_CUSTODY_JOURNAL_KEY).value)
+        await expect(journal.reconcileActive()).resolves.toMatchObject({ state: 'staging_removed' })
+        // A review and another mission's archive must not block recovery.
+        const append = db.prepare(`INSERT INTO mission_events (id, mission_id, event_type, timestamp,
+          details_json, recorded_at, recording_completeness) VALUES (?, ?, ?, ?, '{}', ?, 'complete')`)
+        const timestamp = new Date().toISOString()
+        append.run(randomUUID(), affected.id, 'mission_archive_review_opened', timestamp, timestamp)
+        append.run(randomUUID(), control.id, 'mission_archive_verified_v2', timestamp, timestamp)
+        const reopened = createElectronMissionStore({ userDataPath })
+        try {
+          await expect(reopened.finalizeMission(control.id, custody)).resolves.toMatchObject({
+            archive: { status: 'verified' },
+          })
+        } finally {
+          await closeStore(reopened)
+        }
+        await closeStore(createElectronMissionStore({ userDataPath }))
+        expect(db.prepare('SELECT * FROM mission_finalization_fences').all()).toEqual([])
+        expect(db.prepare(`SELECT json_extract(details_json, '$.operation_id') operation_id
+          FROM mission_events WHERE event_type = 'mission_archive_failed'`).all())
+          .toEqual([{ operation_id: operationId }])
+      } finally {
+        db.close()
+      }
+    }, 30_000,
+  )
+
+  it.each([
+    'absent', 'wrong id', 'duplicate request', 'damaged request', 'missing request',
+    'contradictory registration', 'stripped to ZIP fields', 'second terminal claim',
+  ] as const)(
+    'protects an older fence when custody evidence is %s', async (damage) => {
+      const userDataPath = mkdtempSync(path.join(tmpdir(), 'sartracker-fence-ambiguous-'))
+      temporaryDirectories.add(userDataPath)
+      const initial = createElectronMissionStore({ userDataPath })
+      const mission = await initial.createMission({ name: 'Unresolved archive' })
+      await initial.finishMission(mission.id)
+      await closeStore(initial)
+      const { operationId, requestedAt } = insertJournalOwnedArchiveRequest(userDataPath, mission.id, 'direct')
+      const db = openDatabase(userDataPath)
+      try {
+        const journal = createArchiveCustodyJournal({
+          db, archiveDirectory: path.join(userDataPath, 'archives'),
+          runCustodyOperation: (ticket) => startArchiveCustodyOperation({ ticket }),
+        })
+        await journal.reconcileActive()
+        const key = `archive_custody_operation:${operationId}`
+        if (damage === 'absent') db.prepare('DELETE FROM metadata WHERE key = ?').run(key)
+        if (damage === 'second terminal claim') {
+          const other = randomUUID()
+          db.prepare(`INSERT INTO metadata (key, value)
+            SELECT ?, json_set(value, '$.operationId', ?) FROM metadata WHERE key = ?`)
+            .run(`archive_custody_operation:${other}`, other, key)
+        }
+        if (damage === 'wrong id') {
+          db.prepare("UPDATE metadata SET value = json_set(value, '$.requestEventId', ?) WHERE key = ?")
+            .run(randomUUID(), key)
+        }
+        if (damage === 'duplicate request') {
+          db.prepare(`INSERT INTO mission_events (id, mission_id, event_type, timestamp,
+            details_json, recorded_at, recording_completeness)
+            VALUES (?, ?, 'mission_archive_requested', ?, '{"archive_kind":"direct","resulting_status":"finished"}', ?, 'complete')`)
+            .run(randomUUID(), mission.id, requestedAt, requestedAt)
+        }
+        if (damage === 'damaged request') {
+          db.prepare(`UPDATE mission_events SET details_json = '{"archive_id":'
+            WHERE event_type = 'mission_archive_requested'`).run()
+        }
+        if (damage === 'missing request') {
+          db.prepare("DELETE FROM mission_events WHERE event_type = 'mission_archive_requested'").run()
+        }
+        if (damage === 'contradictory registration') {
+          db.prepare(`INSERT INTO mission_archives (id, mission_id, request_event_rowid,
+            request_event_id, archive_kind, container_version, relative_path, created_at, status, slots_json)
+            SELECT ?, mission_id, rowid, id, 'direct', 1, 'another.zip', timestamp, 'sealed', '[]'
+            FROM mission_events WHERE event_type = 'mission_archive_requested'`).run(randomUUID())
+        }
+        if (damage === 'stripped to ZIP fields') {
+          db.prepare(`UPDATE mission_events SET details_json = '{"archive_kind":"direct","resulting_status":"finished"}'
+            WHERE event_type = 'mission_archive_requested'`).run()
+        }
+        const reopened = createElectronMissionStore({ userDataPath })
+        try {
+          await expect(reopened.finalizeMission(mission.id, custody)).rejects.toMatchObject({
+            code: 'ARCHIVE_CUSTODY_RECOVERY_REQUIRED',
+          })
+          expect(db.prepare('SELECT requested_at FROM mission_finalization_fences').all())
+            .toEqual([{ requested_at: requestedAt }])
+          expect(db.prepare("SELECT id FROM mission_events WHERE event_type = 'mission_archive_failed'")
+            .all()).toEqual([])
+        } finally {
+          await closeStore(reopened)
+        }
+      } finally {
+        db.close()
+      }
+    }, 30_000,
+  )
+
+  it.each([
+    ...['{}', '[]', 'null', '{"requestEventId":5}', '{"requestEventId":""}',
+      '{"requestEventId":"invalid"}'].map((value) => ['settled', value]),
+    ['settled', 'same fence'], ['active', '{}'], ['active', 'same fence'], ['ZIP', '{}'],
+    ['ZIP', 'mission_archived'], ['active', 'mission_unlocked'],
+    ...['mission_archive_succeeded', 'mission_archived', 'mission_archive_supplement_recorded',
+      'mission_archive_verified_v2', 'mission_archive_verification_failed_v2', 'mission_unlocked']
+      .map((event) => ['settled', event]),
+  ])('protects the %s request when competing evidence is %s', async (phase, evidence) => {
+    const userDataPath = mkdtempSync(path.join(tmpdir(), 'sartracker-competing-claim-'))
+    temporaryDirectories.add(userDataPath)
+    const initial = createElectronMissionStore({ userDataPath })
+    const mission = await initial.createMission({ name: 'Interrupted archive' })
+    await initial.finishMission(mission.id)
+    await closeStore(initial)
+    const { requestedAt, operationId } = insertJournalOwnedArchiveRequest(userDataPath, mission.id, 'direct')
+    const db = openDatabase(userDataPath)
+    try {
+      const active = JSON.parse(db.prepare('SELECT value FROM metadata WHERE key = ?')
+        .get(ACTIVE_ARCHIVE_CUSTODY_JOURNAL_KEY).value)
+      if (phase === 'ZIP') {
+        db.prepare('DELETE FROM metadata WHERE key = ?').run(ACTIVE_ARCHIVE_CUSTODY_JOURNAL_KEY)
+        db.prepare(`UPDATE mission_events SET details_json = '{"archive_kind":"direct","resulting_status":"finished"}'
+          WHERE event_type = 'mission_archive_requested'`).run()
+      } else if (phase === 'settled') {
+        await createArchiveCustodyJournal({
+          db, archiveDirectory: path.join(userDataPath, 'archives'),
+          runCustodyOperation: (ticket) => startArchiveCustodyOperation({ ticket }),
+        }).reconcileActive()
+      }
+      if (evidence.startsWith('mission_')) {
+        // A later row can have the same timestamp. No registry backfill has happened yet.
+        db.prepare(`INSERT INTO mission_events (id, mission_id, event_type, timestamp,
+          details_json, recorded_at, recording_completeness) VALUES (?, ?, ?, ?, ?, ?, 'complete')`)
+          .run(randomUUID(), mission.id, evidence, requestedAt, JSON.stringify({
+            archive_id: active.archiveId, archive_path: path.join(userDataPath, 'archives', 'old.zip'),
+          }), requestedAt)
+        expect(db.prepare('SELECT * FROM mission_archives').all()).toEqual([])
+      } else {
+        const other = randomUUID()
+        const value = evidence === 'same fence'
+          ? competingTerminalClaim(active, other)
+          : evidence
+        db.prepare('INSERT INTO metadata (key, value) VALUES (?, ?)')
+          .run(`archive_custody_operation:${other}`, value)
+      }
+      const reopened = createElectronMissionStore({
+        userDataPath, archiveLifecycleFaultInjection: { afterRequestBeforeWorker: true },
+      })
+      try {
+        await expect(reopened.finalizeMission(mission.id, custody)).rejects.toMatchObject({
+          code: 'ARCHIVE_CUSTODY_RECOVERY_REQUIRED',
+        })
+        expect(db.prepare('SELECT requested_at FROM mission_finalization_fences').all())
+          .toEqual([{ requested_at: requestedAt }])
+        expect(db.prepare("SELECT id FROM mission_events WHERE event_type = 'mission_archive_failed'")
+          .all()).toEqual([])
+        if (phase === 'active') {
+          expect(JSON.parse(db.prepare('SELECT value FROM metadata WHERE key = ?')
+            .get(ACTIVE_ARCHIVE_CUSTODY_JOURNAL_KEY).value)).toMatchObject({ operationId })
+        }
+      } finally {
+        await closeStore(reopened)
+      }
+    } finally {
+      db.close()
+    }
+  })
+
+  it.each(['direct', 'before epoch', 'with epoch'] as const)(
+    'retains legacy ZIP interruption recovery for %s requests', async (variant) => {
+      const userDataPath = mkdtempSync(path.join(tmpdir(), 'sartracker-fence-zip-'))
+      temporaryDirectories.add(userDataPath)
+      const initial = createElectronMissionStore({ userDataPath })
+      const mission = await initial.createMission({ name: 'Interrupted ZIP' })
+      await initial.finishMission(mission.id)
+      await closeStore(initial)
+      const db = openDatabase(userDataPath)
+      try {
+        const time = '2026-08-29T11:00:00.000Z'
+        const details = variant === 'direct'
+          ? { resulting_status: 'finished', archive_kind: 'direct' }
+          : {
+              resulting_status: 'finalized', archive_kind: 'finalized_recovery',
+              replaces_archive_path: 'previous.zip',
+              ...(variant === 'with epoch' ? { finalization_epoch: 2 } : {}),
+            }
+        db.prepare('UPDATE missions SET status = ? WHERE id = ?').run(details.resulting_status, mission.id)
+        db.prepare('INSERT INTO mission_finalization_fences VALUES (?, ?)').run(mission.id, time)
+        db.prepare(`INSERT INTO mission_events (id, mission_id, event_type, timestamp,
+          details_json, recorded_at, recording_completeness)
+          VALUES (?, ?, 'mission_archive_requested', ?, ?, ?, 'complete')`)
+          .run(randomUUID(), mission.id, time, JSON.stringify(details), time)
+        await closeStore(createElectronMissionStore({ userDataPath }))
+        expect(db.prepare('SELECT * FROM mission_finalization_fences').all()).toEqual([])
+        expect(JSON.parse(db.prepare(`SELECT details_json FROM mission_events
+          WHERE event_type = 'mission_archive_failed'`).get().details_json)).toMatchObject(details)
+      } finally {
+        db.close()
+      }
+    },
+  )
+
+  it('keeps failure recovery retryable while a separate correction commit is unverified', async () => {
+    const userDataPath = mkdtempSync(path.join(tmpdir(), 'sartracker-fence-correction-'))
+    temporaryDirectories.add(userDataPath)
+    const initial = createElectronMissionStore({
+      userDataPath, archiveLifecycleFaultInjection: { afterRequestBeforeWorker: true },
+    })
+    const mission = await initial.createMission({ name: 'Interrupted before creation' })
+    await initial.finishMission(mission.id)
+    await expect(initial.finalizeMission(mission.id, custody)).rejects.toMatchObject({
+      code: 'ARCHIVE_SIMULATED_INTERRUPTION',
+    })
+    await closeStore(initial)
+    const db = openDatabase(userDataPath)
+    try {
+      const key = 'archive_correction_attachment_recovery_failure'
+      const unverified = 'ARCHIVE_REHYDRATE_COMMIT_UNVERIFIED'
+      db.prepare('INSERT INTO metadata (key, value) VALUES (?, ?)').run(key, unverified)
+      const blocked = createElectronMissionStore({ userDataPath })
+      try {
+        await vi.waitFor(() => {
+          expect(db.prepare("SELECT value FROM metadata WHERE key = 'archive_custody_recovery_failure'")
+            .get()).toEqual({ value: 'ARCHIVE_FINALIZATION_STORAGE_NOT_LIVE' })
+        }, { timeout: 5000 })
+        expect(db.prepare('SELECT value FROM metadata WHERE key = ?').get(key)).toEqual({ value: unverified })
+        expect(db.prepare('SELECT mission_id FROM mission_finalization_fences').all())
+          .toEqual([{ mission_id: mission.id }])
+        expect(db.prepare('SELECT value FROM metadata WHERE key = ?')
+          .get(ACTIVE_ARCHIVE_CUSTODY_JOURNAL_KEY)).toBeDefined()
+      } finally {
+        await closeStore(blocked)
+      }
+      // Remove only the injected blocker in this synthetic database.
+      db.prepare('DELETE FROM metadata WHERE key = ? AND value = ?').run(key, unverified)
+      const recovered = createElectronMissionStore({ userDataPath })
+      try {
+        await expect(recovered.finalizeMission(mission.id, custody)).resolves.toMatchObject({
+          archive: { status: 'verified' },
+        })
+      } finally {
+        await closeStore(recovered)
+      }
+    } finally {
+      db.close()
+    }
+  }, 30_000)
+
+  it.each(['missing', 'quarantined'] as const)(
+    'retries a failed recovery write after the published file is %s', async (outcome) => {
+      const userDataPath = mkdtempSync(path.join(tmpdir(), 'sartracker-fence-write-'))
+      temporaryDirectories.add(userDataPath)
+      const initial = createElectronMissionStore({
+        userDataPath, archiveLifecycleFaultInjection: { afterPublishBeforeSeal: true },
+      })
+      const mission = await initial.createMission({ name: 'Published archive' })
+      await initial.finishMission(mission.id)
+      await expect(initial.finalizeMission(mission.id, custody)).rejects.toMatchObject({
+        code: 'ARCHIVE_SIMULATED_INTERRUPTION',
+      })
+      await closeStore(initial)
+      const db = openDatabase(userDataPath)
+      try {
+        const readActive = () => JSON.parse(db.prepare('SELECT value FROM metadata WHERE key = ?')
+          .get(ACTIVE_ARCHIVE_CUSTODY_JOURNAL_KEY).value)
+        const { operationId, finalRelativePath } = readActive()
+        if (outcome === 'missing') unlinkSync(path.join(userDataPath, 'archives', finalRelativePath))
+        db.exec(`CREATE TRIGGER refuse_seal BEFORE INSERT ON mission_archives
+          BEGIN SELECT RAISE(ABORT, 'injected seal failure'); END;
+          CREATE TRIGGER refuse_delete BEFORE DELETE ON mission_finalization_fences
+          BEGIN SELECT RAISE(ABORT, 'injected write failure'); END;`)
+        const blocked = createElectronMissionStore({ userDataPath })
+        try {
+          await expect(blocked.finalizeMission(mission.id, custody)).rejects.toThrow(/custody recovery/iu)
+          expect(readActive()).toMatchObject({ operationId, state: 'quarantine_planned' })
+          expect(db.prepare('SELECT mission_id FROM mission_finalization_fences').all())
+            .toEqual([{ mission_id: mission.id }])
+          expect(db.prepare('SELECT key FROM metadata WHERE key = ?')
+            .get(`archive_custody_operation:${operationId}`)).toBeUndefined()
+        } finally {
+          await closeStore(blocked)
+        }
+        db.exec('DROP TRIGGER refuse_seal; DROP TRIGGER refuse_delete;')
+        const recovered = createElectronMissionStore({ userDataPath })
+        try {
+          await expect(recovered.finalizeMission(mission.id, custody)).resolves.toMatchObject({
+            archive: { status: 'verified' },
+          })
+          expect(db.prepare(`SELECT json_extract(details_json, '$.custody_outcome') outcome
+            FROM mission_events WHERE event_type = 'mission_archive_failed'`).all())
+            .toEqual([{ outcome }])
+        } finally {
+          await closeStore(recovered)
+        }
+      } finally {
+        db.close()
+      }
+    }, 30_000,
+  )
+
   it('keeps a custody conflict as a durable global archive-lane blocker across restarts', async () => {
     const userDataPath = mkdtempSync(path.join(tmpdir(), 'sartracker-custody-conflict-'))
     temporaryDirectories.add(userDataPath)
@@ -292,8 +694,8 @@ describe('archive custody lifecycle attacks', () => {
   it('blocks correction unlock until delayed verification commits a reviewable predecessor', async () => {
     const userDataPath = mkdtempSync(path.join(tmpdir(), 'sartracker-verify-epoch-'))
     temporaryDirectories.add(userDataPath)
-    let signalProofReady = () => undefined
-    let releaseProof = () => undefined
+    let signalProofReady: () => void = () => undefined
+    let releaseProof: () => void = () => undefined
     const proofReady = new Promise<void>((resolve) => { signalProofReady = resolve })
     const holdProof = new Promise<void>((resolve) => { releaseProof = resolve })
     const delayedVerifier = (input: Readonly<Record<string, unknown>>) => {

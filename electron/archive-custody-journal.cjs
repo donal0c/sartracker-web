@@ -830,6 +830,27 @@ function registryArchiveExists(db, archiveId) {
     !== undefined
 }
 
+/** A damaged record cannot exclude a competing claim, even when it is valid JSON. */
+function hasOtherArchiveCustodyClaim(db, requestId, missionId, requestedAt, terminal = null) {
+  const rows = db.prepare('SELECT key, value FROM metadata WHERE key = ? OR key GLOB ?')
+    .iterate(ACTIVE_ARCHIVE_CUSTODY_JOURNAL_KEY, TERMINAL_ARCHIVE_CUSTODY_JOURNAL_PREFIX + '*')
+  for (const row of rows) {
+    if (terminal !== null && row.key === TERMINAL_ARCHIVE_CUSTODY_JOURNAL_PREFIX + terminal.operationId) continue
+    const active = row.key === ACTIVE_ARCHIVE_CUSTODY_JOURNAL_KEY
+    let claim
+    try {
+      claim = parseJournalValue(row.value, active ? 'active' : 'terminal')
+    } catch {
+      return true
+    }
+    if ((!active && row.key !== TERMINAL_ARCHIVE_CUSTODY_JOURNAL_PREFIX + claim.operationId)
+      || claim.requestEventId === requestId
+      || (claim.missionId === missionId && claim.fenceRequestedAt === requestedAt)
+      || claim.archiveId === terminal?.archiveId) return true
+  }
+  return false
+}
+
 /** Creates the metadata-backed single-active-operation custody state machine. */
 function createArchiveCustodyJournal({
   db,
@@ -1180,7 +1201,7 @@ function createArchiveCustodyJournal({
     },
 
     /** Recovers exactly one journalled side effect without enumerating the archive root. */
-    async reconcileActive(input = {}) {
+    async reconcileActive(input = {}, onFailureWithinTransaction = null) {
       requireExactRecord(
         input,
         input.signal === undefined ? [] : ['signal'],
@@ -1189,6 +1210,19 @@ function createArchiveCustodyJournal({
       if (input.signal?.aborted === true) throw createAbortError()
       let active = readActiveWithToken()
       if (active === null) return null
+
+      /** Keep the store's failure audit and exact fence release in the terminal write. */
+      function settleFailure(current, state, lastErrorCode) {
+        const terminal = terminalize(
+          current, state, normalizeTimestamp(now(), 'Archive journal settlement time'), lastErrorCode,
+        )
+        if (state !== 'conflict' && onFailureWithinTransaction !== null) {
+          if (onFailureWithinTransaction(terminal) !== undefined) {
+            throw new Error('Archive custody failure settlement must be synchronous.')
+          }
+        }
+        return terminal
+      }
 
       if (active.record.state === 'publish_prepared' && registryMatchesJournal(db, active.record)) {
         const transaction = db.transaction(() => {
@@ -1277,10 +1311,9 @@ function createArchiveCustodyJournal({
             active.record.revision,
             ['staging_cleanup_planned'],
           )
-          return terminalize(
+          return settleFailure(
             current,
             terminalState,
-            normalizeTimestamp(now(), 'Archive journal settlement time'),
             terminalState === 'conflict' ? `cleanup_${result.outcome}` : null,
           )
         })
@@ -1336,12 +1369,7 @@ function createArchiveCustodyJournal({
               'registry_appeared_during_quarantine',
             )
           }
-          return terminalize(
-            current,
-            terminalState,
-            normalizeTimestamp(now(), 'Archive journal settlement time'),
-            lastErrorCode,
-          )
+          return settleFailure(current, terminalState, lastErrorCode)
         })
         return transaction.immediate()
       }
@@ -1361,4 +1389,5 @@ module.exports = {
   ARCHIVE_CUSTODY_BLOCKING_CONFLICT_KEY,
   ArchiveCustodyJournalError,
   createArchiveCustodyJournal,
+  hasOtherArchiveCustodyClaim,
 }
