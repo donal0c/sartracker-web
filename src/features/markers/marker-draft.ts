@@ -112,7 +112,6 @@ export function createMarkerDraftFromIrishGridReference(
  * Creates an editable draft from a persisted marker.
  */
 export function createMarkerDraftFromMarker(marker: Marker): MarkerDraft {
-  const enteredIrishGridRef = readEnteredIrishGridReference(marker)
   return {
     id: marker.id,
     type: marker.type,
@@ -124,8 +123,7 @@ export function createMarkerDraftFromMarker(marker: Marker): MarkerDraft {
       irishGridE: marker.irish_grid_e,
       irishGridN: marker.irish_grid_n,
       wgs84Display: formatWGS84Degrees(marker.lat, marker.lon),
-      tm65GridRef: enteredIrishGridRef ?? describeIrishGridRef(marker.lat, marker.lon),
-      enteredIrishGridRef,
+      ...readMarkerGridReference(marker),
     },
     subjectCategory: marker.subject_category ?? '',
     clueType: marker.clue_type ?? '',
@@ -315,6 +313,15 @@ function createMarkerDraftCoordinates(
   }
 }
 
+/** Keep the same verified precision in the marker dialog and Mission Review. */
+export function readMarkerGridReference(marker: Marker): Pick<MarkerDraftCoordinates, 'tm65GridRef' | 'enteredIrishGridRef'> {
+  const enteredIrishGridRef = readEnteredIrishGridReference(marker)
+  return {
+    enteredIrishGridRef,
+    tm65GridRef: enteredIrishGridRef ?? describeIrishGridRef(marker.lat, marker.lon),
+  }
+}
+
 /** Uses provenance only if it still describes the stored position and its ITM projection. */
 function readEnteredIrishGridReference(marker: Marker): string | null {
   const reference = marker.entered_irish_grid_ref
@@ -343,6 +350,7 @@ function readEnteredIrishGridReference(marker: Marker): string | null {
  * "Outside Ireland" label rather than crashing the edit dialog.
  */
 function describeIrishGridRef(lat: number, lon: number): string {
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return 'Invalid'
   if (!isWithinIreland(lat, lon)) {
     return 'Outside Ireland'
   }

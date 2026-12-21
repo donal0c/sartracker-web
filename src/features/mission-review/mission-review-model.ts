@@ -9,6 +9,7 @@ import type {
   MissionStoreInfo,
 } from '../../infrastructure/mission-store/tauri-mission-store'
 import { buildLayerCatalogTree } from '../layers/layer-catalog-builder'
+import { readMarkerGridReference } from '../markers/marker-draft'
 import type {
   LayerCatalogMetadataEntry,
   LayerCatalogRootNode,
@@ -208,7 +209,8 @@ function buildMarkerRow(
     { label: 'Updated', value: formatTimestamp(marker.updated_at) },
     { label: 'Latitude', value: latDisplay },
     { label: 'Longitude', value: lonDisplay },
-    { label: 'Irish Grid', value: formatIrishGrid(marker.irish_grid_e, marker.irish_grid_n) },
+    { label: 'Irish Grid', value: readMarkerGridReference(marker).tm65GridRef },
+    { label: 'ITM', value: formatItm(marker.irish_grid_e, marker.irish_grid_n) },
     ...buildMarkerSpecificDetails(marker),
   ]
 
@@ -465,9 +467,9 @@ function formatCoordinate(value: number): string {
 }
 
 /**
- * Formats Irish Grid easting/northing with validation.
+ * The legacy irish_grid_e/n fields store ITM. Keep the recorded values unchanged.
  */
-function formatIrishGrid(easting: number, northing: number): string {
+function formatItm(easting: number, northing: number): string {
   if (!Number.isFinite(easting) || !Number.isFinite(northing)) {
     return 'Invalid'
   }

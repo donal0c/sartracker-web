@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { openMissionPanel, openWorkspacePanel } from './helpers/workspace-panels'
+import { openMissionPanel, openMissionReview, openWorkspacePanel } from './helpers/workspace-panels'
 import { enlargeCasualty, readStar } from '../../scripts/team-smoke/lib/casualty-size.mjs'
 
 test.describe('M6 marker workflows', () => {
@@ -148,6 +148,20 @@ test.describe('M6 marker workflows', () => {
       hazard_type: 'Water Hazard',
       entered_irish_grid_ref: 'V 80 84',
     })
+    await openMissionReview(page)
+    await page.getByRole('button', { name: 'Marker Log' }).click()
+    const detail = page.getByTestId('mission-review-marker-detail')
+    const grid = detail.locator('dl div').filter({ has: page.getByText('Irish Grid', { exact: true }) })
+    await expect(grid.locator('dd')).toHaveText('V 80 84')
+    const itm = detail.locator('dl div').filter({ has: page.getByText('ITM', { exact: true }) })
+    await expect(itm.locator('dd')).toHaveText('480476, 584560')
+    // The marker table used to widen the docked detail panel and clip the last digits.
+    const review = page.getByTestId('mission-review-workspace')
+    expect(await review.evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0)
+    await grid.scrollIntoViewIfNeeded()
+    await expect(grid.locator('dd')).toBeInViewport({ ratio: 1 })
+    await expect(itm.locator('dd')).toBeInViewport({ ratio: 1 })
+    await page.screenshot({ path: test.info().outputPath('live-marker-grid.png') })
   })
 
   test('reads the exact grid reference on a saved marker made from the converter [DON-393]', async ({ page }) => {
