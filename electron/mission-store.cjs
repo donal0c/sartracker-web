@@ -7618,8 +7618,7 @@ function recoverSettledArchiveFence(db, journal) {
     const terminal = journal.readTerminal(details.operation_id)
     if (terminal === null || terminal.operationId !== details.operation_id
       || terminal.missionId !== fence.mission_id || terminal.fenceRequestedAt !== fence.requested_at
-      || terminal.requestEventId !== requests[0].id
-      || hasOtherArchiveCustodyClaim(db, terminal.requestEventId, terminal.operationId)) return null
+      || terminal.requestEventId !== requests[0].id) return null
     recordArchiveFailureWithinTransaction(db, terminal, 'ARCHIVE_CREATE_INTERRUPTED')
     return terminal
   }).immediate()
@@ -7633,18 +7632,26 @@ function readFencedArchiveRequests(db, missionId, requestedAt) {
     .all(missionId, requestedAt)
 }
 
+/** Successful legacy writes can precede registry backfill. Ignore read-only and denied operations. */
+function hasLaterArchiveTransition(db, missionId, requestEventRowid) {
+  // Select later lifecycle events by rowid to avoid scanning the full mission history.
+  return db.prepare(`SELECT 1 FROM mission_events WHERE +mission_id = ? AND rowid > ?
+    AND event_type IN ('mission_archive_requested', 'mission_finalize_requested',
+      'mission_archive_failed', 'mission_archive_succeeded', 'mission_archived',
+      'mission_archive_sealed_v2', 'mission_archive_supplement_recorded',
+      'mission_archive_verified_v2', 'mission_archive_verification_failed_v2',
+      'mission_finalized', 'mission_unlocked') LIMIT 1`).get(missionId, requestEventRowid) !== undefined
+}
+
 /** A safe failure releases only its own request. It never authorizes sealing or cleanup. */
 function recordArchiveFailureWithinTransaction(db, terminal, errorCode) {
-  // Select later lifecycle events by rowid to avoid scanning the full mission history.
   if (!db.inTransaction || !['staging_removed', 'quarantined', 'missing'].includes(terminal.state)
     || readFencedArchiveRequests(db, terminal.missionId, terminal.fenceRequestedAt).length !== 1
+    || hasOtherArchiveCustodyClaim(db, terminal.requestEventId, terminal.missionId, terminal.fenceRequestedAt, terminal)
     || db.prepare(`SELECT 1 FROM mission_archives
       WHERE id = ? OR creation_operation_id = ? OR relative_path = ? OR request_event_id = ?`)
       .get(terminal.archiveId, terminal.operationId, terminal.finalRelativePath, terminal.requestEventId)
-    || db.prepare(`SELECT 1 FROM mission_events WHERE +mission_id = ? AND rowid > ?
-      AND event_type IN ('mission_archive_failed', 'mission_archive_sealed_v2', 'mission_finalized',
-        'mission_archive_requested', 'mission_finalize_requested') LIMIT 1`)
-      .get(terminal.missionId, terminal.requestEventRowid)) {
+    || hasLaterArchiveTransition(db, terminal.missionId, terminal.requestEventRowid)) {
     throw new Error('Archive failure does not have an unambiguous unregistered request.')
   }
   const expectedMissionStatuses = terminal.archiveKind === 'finalized'
@@ -13135,7 +13142,7 @@ function hasUnsettledJournalArchiveFence(db) {
     if (requests.length !== 1 || requests[0].event_type !== 'mission_finalize_requested') return true
     const details = readEventDetails(requests[0].details_json)
     return details.resulting_status !== 'finished' || Object.keys(details).length !== 1
-      || hasOtherArchiveCustodyClaim(db, requests[0].id)
+      || hasOtherArchiveCustodyClaim(db, requests[0].id, fence.mission_id, fence.requested_at)
   })
 }
 
@@ -13176,7 +13183,8 @@ function recoverInterruptedDirectArchiveFences(db, migrationTime) {
     if (readFencedArchiveRequests(db, fence.mission_id, fence.requested_at).length !== 1
       || !['finished', 'finalized'].includes(requestedDetails.resulting_status)
       || !['direct', 'finalized_recovery'].includes(requestedDetails.archive_kind)
-      || hasOtherArchiveCustodyClaim(db, fence.event_id)
+      || hasOtherArchiveCustodyClaim(db, fence.event_id, fence.mission_id, fence.requested_at)
+      || hasLaterArchiveTransition(db, fence.mission_id, fence.event_rowid)
       || db.prepare('SELECT 1 FROM mission_archives WHERE request_event_id = ?').get(fence.event_id)
       || Object.keys(requestedDetails).some((key) => ![
         'resulting_status', 'archive_kind', 'finalization_epoch', 'replaces_archive_path',

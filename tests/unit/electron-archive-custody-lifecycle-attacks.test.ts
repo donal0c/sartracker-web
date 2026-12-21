@@ -15,6 +15,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 const require = createRequire(import.meta.url)
 const Database = require('better-sqlite3')
+const { canonicalJson } = require('../../electron/archive-container.cjs')
 const { startArchiveCustodyOperation } = require('../../electron/archive-custody-operation-runner.cjs')
 const { readArchiveCleanupMembershipGeneration } = require('../../electron/archive-cleanup-membership.cjs')
 const {
@@ -176,6 +177,18 @@ function insertJournalOwnedArchiveRequest(
   }
 }
 
+/** A distinct, well-formed operation claims the very same mission and fence time. */
+function competingTerminalClaim(active: Readonly<Record<string, unknown>>, operationId: string) {
+  const archiveId = randomUUID()
+  return canonicalJson({
+    ...active, operationId, archiveId, requestEventId: randomUUID(),
+    requestEventRowid: Number(active.requestEventRowid) + 100,
+    temporaryRelativePath: `.staging/${operationId}/${archiveId}.sararch.tmp`,
+    finalRelativePath: `${archiveId}.sararch`,
+    revision: 3, state: 'staging_removed', settledAt: active.updatedAt,
+  })
+}
+
 afterEach(() => {
   for (const directory of temporaryDirectories) {
     rmSync(directory, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
@@ -265,6 +278,12 @@ describe('archive custody lifecycle attacks', () => {
         const { operationId } = JSON.parse(db.prepare('SELECT value FROM metadata WHERE key = ?')
           .get(ACTIVE_ARCHIVE_CUSTODY_JOURNAL_KEY).value)
         await expect(journal.reconcileActive()).resolves.toMatchObject({ state: 'staging_removed' })
+        // A review and another mission's archive must not block recovery.
+        const append = db.prepare(`INSERT INTO mission_events (id, mission_id, event_type, timestamp,
+          details_json, recorded_at, recording_completeness) VALUES (?, ?, ?, ?, '{}', ?, 'complete')`)
+        const timestamp = new Date().toISOString()
+        append.run(randomUUID(), affected.id, 'mission_archive_review_opened', timestamp, timestamp)
+        append.run(randomUUID(), control.id, 'mission_archive_verified_v2', timestamp, timestamp)
         const reopened = createElectronMissionStore({ userDataPath })
         try {
           await expect(reopened.finalizeMission(control.id, custody)).resolves.toMatchObject({
@@ -355,6 +374,75 @@ describe('archive custody lifecycle attacks', () => {
       }
     }, 30_000,
   )
+
+  it.each([
+    ...['{}', '[]', 'null', '{"requestEventId":5}', '{"requestEventId":""}',
+      '{"requestEventId":"invalid"}'].map((value) => ['settled', value]),
+    ['settled', 'same fence'], ['active', '{}'], ['active', 'same fence'], ['ZIP', '{}'],
+    ['ZIP', 'mission_archived'], ['active', 'mission_unlocked'],
+    ...['mission_archive_succeeded', 'mission_archived', 'mission_archive_supplement_recorded',
+      'mission_archive_verified_v2', 'mission_archive_verification_failed_v2', 'mission_unlocked']
+      .map((event) => ['settled', event]),
+  ])('protects the %s request when competing evidence is %s', async (phase, evidence) => {
+    const userDataPath = mkdtempSync(path.join(tmpdir(), 'sartracker-competing-claim-'))
+    temporaryDirectories.add(userDataPath)
+    const initial = createElectronMissionStore({ userDataPath })
+    const mission = await initial.createMission({ name: 'Interrupted archive' })
+    await initial.finishMission(mission.id)
+    await closeStore(initial)
+    const { requestedAt, operationId } = insertJournalOwnedArchiveRequest(userDataPath, mission.id, 'direct')
+    const db = openDatabase(userDataPath)
+    try {
+      const active = JSON.parse(db.prepare('SELECT value FROM metadata WHERE key = ?')
+        .get(ACTIVE_ARCHIVE_CUSTODY_JOURNAL_KEY).value)
+      if (phase === 'ZIP') {
+        db.prepare('DELETE FROM metadata WHERE key = ?').run(ACTIVE_ARCHIVE_CUSTODY_JOURNAL_KEY)
+        db.prepare(`UPDATE mission_events SET details_json = '{"archive_kind":"direct","resulting_status":"finished"}'
+          WHERE event_type = 'mission_archive_requested'`).run()
+      } else if (phase === 'settled') {
+        await createArchiveCustodyJournal({
+          db, archiveDirectory: path.join(userDataPath, 'archives'),
+          runCustodyOperation: (ticket) => startArchiveCustodyOperation({ ticket }),
+        }).reconcileActive()
+      }
+      if (evidence.startsWith('mission_')) {
+        // A later row can have the same timestamp. No registry backfill has happened yet.
+        db.prepare(`INSERT INTO mission_events (id, mission_id, event_type, timestamp,
+          details_json, recorded_at, recording_completeness) VALUES (?, ?, ?, ?, ?, ?, 'complete')`)
+          .run(randomUUID(), mission.id, evidence, requestedAt, JSON.stringify({
+            archive_id: active.archiveId, archive_path: path.join(userDataPath, 'archives', 'old.zip'),
+          }), requestedAt)
+        expect(db.prepare('SELECT * FROM mission_archives').all()).toEqual([])
+      } else {
+        const other = randomUUID()
+        const value = evidence === 'same fence'
+          ? competingTerminalClaim(active, other)
+          : evidence
+        db.prepare('INSERT INTO metadata (key, value) VALUES (?, ?)')
+          .run(`archive_custody_operation:${other}`, value)
+      }
+      const reopened = createElectronMissionStore({
+        userDataPath, archiveLifecycleFaultInjection: { afterRequestBeforeWorker: true },
+      })
+      try {
+        await expect(reopened.finalizeMission(mission.id, custody)).rejects.toMatchObject({
+          code: 'ARCHIVE_CUSTODY_RECOVERY_REQUIRED',
+        })
+        expect(db.prepare('SELECT requested_at FROM mission_finalization_fences').all())
+          .toEqual([{ requested_at: requestedAt }])
+        expect(db.prepare("SELECT id FROM mission_events WHERE event_type = 'mission_archive_failed'")
+          .all()).toEqual([])
+        if (phase === 'active') {
+          expect(JSON.parse(db.prepare('SELECT value FROM metadata WHERE key = ?')
+            .get(ACTIVE_ARCHIVE_CUSTODY_JOURNAL_KEY).value)).toMatchObject({ operationId })
+        }
+      } finally {
+        await closeStore(reopened)
+      }
+    } finally {
+      db.close()
+    }
+  })
 
   it.each(['direct', 'before epoch', 'with epoch'] as const)(
     'retains legacy ZIP interruption recovery for %s requests', async (variant) => {

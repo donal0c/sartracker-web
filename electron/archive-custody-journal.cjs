@@ -830,16 +830,25 @@ function registryArchiveExists(db, archiveId) {
     !== undefined
 }
 
-/** Only for interrupted upgrades where a missing or competing journal key cannot be trusted. */
-function hasOtherArchiveCustodyClaim(db, requestId, exceptOperationId = null) {
-  const exceptKey = exceptOperationId === null ? '' : TERMINAL_ARCHIVE_CUSTODY_JOURNAL_PREFIX + exceptOperationId
-  return db.prepare(`SELECT 1 FROM metadata
-    WHERE (key = ? OR key GLOB ?) AND key <> ?
-      AND CASE WHEN json_valid(value) THEN json_extract(value, '$.requestEventId') = ?
-        ELSE 1 END LIMIT 1`).get(
-    ACTIVE_ARCHIVE_CUSTODY_JOURNAL_KEY, TERMINAL_ARCHIVE_CUSTODY_JOURNAL_PREFIX + '*',
-    exceptKey, requestId,
-  ) !== undefined
+/** A damaged record cannot exclude a competing claim, even when it is valid JSON. */
+function hasOtherArchiveCustodyClaim(db, requestId, missionId, requestedAt, terminal = null) {
+  const rows = db.prepare('SELECT key, value FROM metadata WHERE key = ? OR key GLOB ?')
+    .iterate(ACTIVE_ARCHIVE_CUSTODY_JOURNAL_KEY, TERMINAL_ARCHIVE_CUSTODY_JOURNAL_PREFIX + '*')
+  for (const row of rows) {
+    if (terminal !== null && row.key === TERMINAL_ARCHIVE_CUSTODY_JOURNAL_PREFIX + terminal.operationId) continue
+    const active = row.key === ACTIVE_ARCHIVE_CUSTODY_JOURNAL_KEY
+    let claim
+    try {
+      claim = parseJournalValue(row.value, active ? 'active' : 'terminal')
+    } catch {
+      return true
+    }
+    if ((!active && row.key !== TERMINAL_ARCHIVE_CUSTODY_JOURNAL_PREFIX + claim.operationId)
+      || claim.requestEventId === requestId
+      || (claim.missionId === missionId && claim.fenceRequestedAt === requestedAt)
+      || claim.archiveId === terminal?.archiveId) return true
+  }
+  return false
 }
 
 /** Creates the metadata-backed single-active-operation custody state machine. */
