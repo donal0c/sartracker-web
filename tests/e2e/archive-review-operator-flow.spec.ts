@@ -44,7 +44,18 @@ test.describe('C9 archive-backed Mission Review operator flow [DON-253 / BCP-16]
     page,
   }) => {
     await openBrowserHarness(page)
-    const archive = await createVerifiedSyntheticArchive(page)
+    const archive = await createVerifiedSyntheticArchive(page, async () => {
+      await page.getByTestId('open-coordinate-converter').click()
+      await page.getByTestId('coordinate-input-irish-grid-ref').fill('V 80269 84392')
+      await page.getByTestId('coordinate-convert-btn').click()
+      await page.getByTestId('coordinate-create-marker-btn').click()
+      const dialog = page.getByTestId('marker-dialog')
+      await expect(dialog).toContainText('V 80269 84392')
+      await expect(dialog).toContainText('480245, 584452')
+      await page.getByTestId('marker-name-input').fill('Grid readback')
+      await page.getByTestId('marker-save-btn').click()
+      await expect(dialog).toBeHidden()
+    })
 
     await openMissionReview(page)
     const workspace = page.getByTestId('mission-review-workspace')
@@ -74,6 +85,15 @@ test.describe('C9 archive-backed Mission Review operator flow [DON-253 / BCP-16]
     await expect(workspace.getByText('Database Path', { exact: true })).toHaveCount(0)
     await expect(workspace.getByText('Backup Path', { exact: true })).toHaveCount(0)
     await expect(page.getByTestId(/^mission-review-open-path-/u)).toHaveCount(0)
+
+    await page.getByRole('button', { name: 'Marker Log' }).click()
+    const detail = page.getByTestId('mission-review-marker-detail')
+    for (const [label, value] of [['Irish Grid', 'V 80269 84392'], ['ITM', '480245, 584452']] as const) {
+      const row = detail.locator('dl div').filter({ has: page.getByText(label, { exact: true }) })
+      await expect(row.locator('dd')).toHaveText(value)
+      await row.scrollIntoViewIfNeeded()
+    }
+    await page.screenshot({ path: test.info().outputPath('archived-marker-grid.png') })
 
     await page.getByRole('button', { name: 'Replay', exact: true }).click()
     await openMissionPanel(page)
@@ -281,7 +301,7 @@ async function openBrowserHarness(page: Page): Promise<void> {
   await page.waitForSelector('canvas', { timeout: 20_000 })
 }
 
-async function createVerifiedSyntheticArchive(page: Page): Promise<{
+async function createVerifiedSyntheticArchive(page: Page, duringMission?: () => Promise<void>): Promise<{
   readonly archiveId: string
   readonly archivePath: string
   readonly missionId: string
@@ -291,6 +311,7 @@ async function createVerifiedSyntheticArchive(page: Page): Promise<{
   await page.getByTestId('mission-name-input').fill(MISSION_NAME)
   await page.getByTestId('mission-start-btn').click()
   await expect(page.getByTestId('mission-control')).toHaveAttribute('data-mission-phase', 'active')
+  await duringMission?.()
   await openMissionPanel(page)
   await page.getByTestId('mission-finish-btn').click()
   await page

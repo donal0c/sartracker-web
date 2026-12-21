@@ -840,7 +840,7 @@ function MarkerLogTab(props: {
   const selectedMarker = props.selectedMarker
 
   return (
-    <div className={`grid gap-5 ${props.compact ? '' : 'lg:grid-cols-[minmax(0,1.2fr)_minmax(22rem,0.8fr)]'}`}>
+    <div className={`grid grid-cols-1 gap-5 ${props.compact ? '' : 'lg:grid-cols-[minmax(0,1.2fr)_minmax(22rem,0.8fr)]'}`}>
       <section className="rounded-2xl border border-stone-800 bg-stone-900/30 p-5">
         <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_10rem]">
           <input
@@ -868,14 +868,14 @@ function MarkerLogTab(props: {
           </select>
         </div>
 
-        <div className="mt-4 overflow-hidden rounded-2xl border border-stone-800 bg-stone-950/20">
-          <div className="grid grid-cols-[6rem_minmax(0,1fr)_9rem_9rem] border-b border-stone-800 px-4 py-3 text-[11px] font-bold uppercase tracking-wider text-stone-400">
+        <div className="mt-4 overflow-x-auto rounded-2xl border border-stone-800 bg-stone-950/20">
+          <div className="grid min-w-[32rem] grid-cols-[6rem_minmax(0,1fr)_9rem_9rem] border-b border-stone-800 px-4 py-3 text-[11px] font-bold uppercase tracking-wider text-stone-400">
             <span>Type</span>
             <span>Name</span>
             <span>Created</span>
             <span>Updated</span>
           </div>
-          <div className="max-h-[34rem] overflow-y-auto" data-testid="mission-review-marker-log">
+          <div className="max-h-[34rem] min-w-[32rem] overflow-y-auto" data-testid="mission-review-marker-log">
             {props.markers.map((marker) => (
               <button
                 className={`grid w-full grid-cols-[6rem_minmax(0,1fr)_9rem_9rem] border-b border-stone-800/70 px-4 py-3 text-left text-sm ${

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { createMarkerDraftFromIrishGridReference } from '../../src/features/markers/marker-draft'
 
 import type {
   Device,
@@ -15,6 +16,34 @@ import {
 } from '../../src/features/mission-review/mission-review-model'
 
 describe('mission review model', () => {
+  it('keeps entered Irish Grid precision separate from stored ITM in the Marker Log [DON-429]', () => {
+    const fromGrid = (reference: string): Marker => {
+      const { lat, lon, irishGridE, irishGridN } = createMarkerDraftFromIrishGridReference(reference).coordinates
+      return {
+        ...createMarker(), id: reference, lat, lon, irish_grid_e: irishGridE, irish_grid_n: irishGridN,
+        entered_irish_grid_ref: reference,
+      }
+    }
+    const coarse = fromGrid('V 80 84')
+    // At this grid line a round trip through WGS84 would floor the northing one metre lower.
+    const boundary = fromGrid('V 83219 81074')
+    const rows = buildMissionReviewSnapshot({
+      mission: createMission(), info: createStoreInfo(), events: [], devices: [],
+      breadcrumbCount: 0, drawings: [], gpxImports: [], layerMetadata: [],
+      markers: [
+        fromGrid('V 80269 84392'), coarse, boundary,
+        { ...boundary, id: 'legacy', entered_irish_grid_ref: null },
+        { ...boundary, id: 'stale', entered_irish_grid_ref: 'V 83219 81075' },
+        { ...boundary, id: 'offshore', lat: 50, irish_grid_e: 123, irish_grid_n: 456 },
+      ],
+    }).markerRows
+    expect(rows[0]?.detailRows).toContainEqual({ label: 'ITM', value: '480245, 584452' })
+    expect(rows.map(row => row.detailRows.find(detail => detail.label === 'Irish Grid')?.value))
+      .toEqual(['V 80269 84392', 'V 80 84', 'V 83219 81074', 'V 83219 81073', 'V 83219 81073', 'Outside Ireland'])
+    expect(rows[5]?.detailRows).toContainEqual({ label: 'ITM', value: '123, 456' })
+    expect(rows[1]).toMatchObject({ lat: coarse.lat, lon: coarse.lon })
+  })
+
   it('builds summary counts and readable audit rows', () => {
     const snapshot = buildMissionReviewSnapshot({
       mission: createMission(),
@@ -168,6 +197,7 @@ describe('mission review model', () => {
     })
 
     expect(snapshot.markerRows[0]?.coordinateDisplay).toBe('Invalid, Invalid')
+    expect(snapshot.markerRows[0]?.detailRows).toContainEqual({ label: 'Irish Grid', value: 'Invalid' })
     expect(snapshot.markerRows[0]?.detailRows.find((r) => r.label === 'Latitude')?.value).toBe('Invalid')
   })
 
