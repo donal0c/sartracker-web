@@ -56,10 +56,11 @@ export type RangeRingDrawingDraft = {
   readonly name: string
   readonly description: string
   readonly center: LonLat | null
-  readonly mode: RangeRingMode
+  readonly textOnly?: boolean
+  readonly mode: RangeRingMode | null
   readonly manualRadiusM: string
   readonly manualRingCount: string
-  readonly lpbCategory: LpbCategoryId
+  readonly lpbCategory: LpbCategoryId | null
 }
 
 export type BearingLineDrawingDraft = {
@@ -80,6 +81,7 @@ export type SearchSectorDrawingDraft = {
   readonly name: string
   readonly description: string
   readonly center: LonLat | null
+  readonly textOnly?: boolean
   readonly startBearing: string
   readonly endBearing: string
   readonly radiusM: string

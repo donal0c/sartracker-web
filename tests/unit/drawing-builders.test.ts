@@ -122,6 +122,13 @@ describe('drawing builders', () => {
     expect(input.geometry_json).toContain('"MultiPolygon"')
     expect(input.metadata_json).toContain('"lpbCategory":"hiker"')
     expect(input.metadata_json).toContain('8000')
+    const original = { ...input, id: 'template' } as Drawing
+    const draft = createDraftFromDrawing(original)
+    if (draft.type !== 'range_ring') throw new Error('Expected ring')
+    expect(draft).toMatchObject({ textOnly: false, mode: 'lpb', lpbCategory: 'hiker' })
+    const changed = buildDrawingInput({ missionId: 'mission-1', displayOrder: 3, original,
+      draft: { ...draft, lpbCategory: 'hunter' } })
+    expect(JSON.parse(changed.metadata_json ?? '{}')).toMatchObject({ lpbCategory: 'hunter', radiiM: [1200, 3000, 5500, 10000] })
   })
 
   it('rejects manual range-ring counts above the renderer safety bound', () => {
@@ -258,6 +265,42 @@ describe('drawing builders', () => {
       .toMatchObject({ description: 'Updated', geometry_json: original.geometry_json, metadata_json: null })
     const changed = draft.type === 'range_ring' ? { ...draft, manualRadiusM: '200' } : { ...draft, radiusM: '200' }
     expect(() => buildDrawingInput({ ...args, draft: changed })).toThrow(/centre/i)
+  })
+
+  it.each([
+    { kind: 'search_sector', endBearing: 90, radiusM: 1000 },
+    { kind: 'search_sector', startBearing: 0, radiusM: 1000 },
+    { kind: 'search_sector', startBearing: 0, endBearing: 90 },
+    { kind: 'search_sector', startBearing: -1, endBearing: 90, radiusM: 1000 },
+    { kind: 'search_sector', startBearing: 0, endBearing: '90', radiusM: 1000 },
+    { kind: 'search_sector', startBearing: 0, endBearing: 90, radiusM: 0 },
+    { kind: 'range_ring', mode: 'manual' },
+    { kind: 'range_ring', mode: 'manual', radiiM: [] },
+    { kind: 'range_ring', mode: 'manual', radiiM: [500, 1001] },
+    { kind: 'range_ring', mode: 'manual', radiiM: [null] },
+    { kind: 'range_ring', radiiM: [500] },
+    { kind: 'range_ring', mode: 'lpb', lpbCategory: 'hiker', radiiM: [800] },
+    { kind: 'range_ring', mode: 'lpb', lpbCategory: 'constructor', radiiM: [800, 2000, 4000, 8000] },
+    { kind: 'range_ring', mode: 'lpb', radiiM: [800, 2000, 4000, 8000] },
+    { kind: 'range_ring', mode: 'lpb', lpbCategory: 'hiker', radiiM: [800, 2000, 4000, 8000] },
+    { kind: 'range_ring', mode: 'lpb', lpbCategory: 'hiker', radiiM: [800, 2000, 4000, 8000], labels: ['25%', '50%', '75%', '95%'] },
+    { kind: 'range_ring', mode: 'lpb', lpbCategory: 'hiker', radiiM: [900, 2000, 4000, 8000], labels: ['25%', '50%', '75%', '95%'] },
+  ])('allows only text edits when saved shape inputs are unusable (%j)', (metadata) => {
+    const original = { id: 'legacy', type: metadata.kind, name: 'Old', label: 'Recorded label',
+      metadata_json: JSON.stringify({ ...metadata, center: [-9.744, 51.999] }),
+      geometry_json: '{"type":"Polygon","coordinates":[]}' } as Drawing
+    const args = { missionId: 'm', displayOrder: 1, original }
+    const draft = createDraftFromDrawing(original)
+    if (draft.type !== 'range_ring' && draft.type !== 'search_sector') throw new Error('Expected ring or sector')
+    expect(draft).toMatchObject({ textOnly: true, center: [-9.744, 51.999] })
+    expect(isDrawingDraftSaveable(draft)).toBe(true)
+    expect(buildDrawingInput({ ...args, draft: { ...draft, description: 'Updated' } }))
+      .toMatchObject({ description: 'Updated', geometry_json: original.geometry_json,
+        metadata_json: original.metadata_json, label: original.label })
+    const changed = draft.type === 'range_ring'
+      ? { ...createRangeRingDraft([0, 0]), id: original.id, name: 'New', manualRadiusM: '200' }
+      : { ...createSearchSectorDraft([0, 0]), id: original.id, name: 'New', radiusM: '200' }
+    expect(() => buildDrawingInput({ ...args, draft: changed })).toThrow(/shape/i)
   })
 
   it('uses the WGS84 distance for new lines while retaining older readings on rename', () => {

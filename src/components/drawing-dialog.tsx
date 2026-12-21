@@ -389,16 +389,19 @@ function SearchAreaSection(props: {
   )
 }
 
-/** A missing centre still allows a text-only edit of the retained drawing. */
-function MissingDrawingCenter() {
-  return <p role="alert">The original centre is unavailable. You can edit the name and description. To change the shape, draw a new one.</p>
+/** Incomplete recorded inputs still allow a descriptive edit. */
+function UnavailableDrawingShape({ missingCenter }: { missingCenter: boolean }) {
+  const reason = missingCenter ? 'The original centre is unavailable.' : 'The saved shape settings cannot be used.'
+  return <p role="alert">{reason} You can edit the name and description. To change the shape, draw a new one.</p>
 }
 
 function RangeRingSection(props: {
   readonly draft: Extract<DrawingDraft, { type: 'range_ring' }>
   readonly onChange: (draft: Extract<DrawingDraft, { type: 'range_ring' }>) => void
 }) {
-  if (props.draft.center === null) return <MissingDrawingCenter />
+  if (props.draft.center === null || props.draft.textOnly || props.draft.lpbCategory === null) {
+    return <UnavailableDrawingShape missingCenter={props.draft.center === null} />
+  }
   const ringCategory = LPB_CATEGORIES[props.draft.lpbCategory]
 
   return (
@@ -585,7 +588,9 @@ function SearchSectorSection(props: {
     draft: DrawingDraftUpdate<Extract<DrawingDraft, { type: 'search_sector' }>>,
   ) => void
 }) {
-  if (props.draft.center === null) return <MissingDrawingCenter />
+  if (props.draft.center === null || props.draft.textOnly) {
+    return <UnavailableDrawingShape missingCenter={props.draft.center === null} />
+  }
   const gridReference = formatGridReference(props.draft.center)
 
   return (

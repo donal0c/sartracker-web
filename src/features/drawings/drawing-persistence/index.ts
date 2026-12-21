@@ -43,6 +43,7 @@ export function buildDrawingInput({
                 && sameNumberInput(draft.manualRingCount, saved.manualRingCount))) {
             return editDrawingDescription(original, draft)
           }
+          if (saved.textOnly) throw new DrawingInputValidationError('The original centre or shape settings are unavailable. Draw a new shape.')
         }
         return buildRangeRingDrawingInput(missionId, displayOrder, draft)
       case 'bearing_line':
@@ -59,6 +60,7 @@ export function buildDrawingInput({
             && sameNumberInput(draft.endBearing, saved.endBearing)) {
             return editDrawingDescription(original, draft)
           }
+          if (saved.textOnly) throw new DrawingInputValidationError('The original centre or shape settings are unavailable. Draw a new shape.')
         }
         return buildSearchSectorDrawingInput(missionId, displayOrder, draft)
       case 'text_label':

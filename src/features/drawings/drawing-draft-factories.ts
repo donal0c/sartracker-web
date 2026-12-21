@@ -20,6 +20,7 @@ export function isDrawingDraftSaveable(draft: DrawingDraft): boolean {
   }
 
   if (draft.type === 'range_ring') {
+    if (draft.textOnly) return true
     if (draft.mode === 'manual') {
       const radius = Number(draft.manualRadiusM)
       return draft.manualRadiusM.trim() !== '' && Number.isFinite(radius) && radius > 0
