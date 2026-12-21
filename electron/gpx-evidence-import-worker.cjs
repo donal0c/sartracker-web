@@ -41,7 +41,7 @@ async function run() {
     await beforeWrite()
     database = new Database(databasePath)
     database.pragma('foreign_keys = ON')
-    database.pragma('journal_mode = WAL')
+    requireDurableGpxWrites(database)
     const imports = []
     const failures = []
     if (workerData.receiptsStarted !== true) {
@@ -159,6 +159,20 @@ async function run() {
   } finally {
     database?.close()
     parentPort.close()
+  }
+}
+
+/** FULL is connection-local. Check this writer before even the first receipt [DON-432]. */
+function requireDurableGpxWrites(database) {
+  try {
+    const journal = database.pragma('journal_mode = WAL', { simple: true })
+    database.pragma('synchronous = FULL')
+    const synchronous = database.pragma('synchronous', { simple: true })
+    if (journal === 'wal' && synchronous === 2) return
+    throw new Error(`Unexpected SQLite settings (journal=${journal}, synchronous=${synchronous}).`)
+  } catch (error) {
+    console.error('GPX storage check failed.', error)
+    throw new Error('SAR Tracker cannot confirm safe storage for this import. Keep the original GPX files and check the disk before retrying.')
   }
 }
 
