@@ -1,10 +1,11 @@
 import type { Drawing } from '../../../infrastructure/mission-store/tauri-mission-store'
-import { geodesicSectorPoints } from '../drawing-math'
+import { geodesicSectorPoints, MAX_GEODESIC_DISTANCE_M } from '../drawing-math'
 import type { SearchSectorDrawingDraft } from '../drawing-types'
 import {
   assertValidName,
   normalizeOptionalText,
   parsePersistedDrawing,
+  recordedCenter,
   parseRequiredBearing,
   parseRequiredPositiveNumber,
   toMutableCoordinate,
@@ -19,12 +20,15 @@ export function buildSearchSectorDrawingInput(
   draft: SearchSectorDrawingDraft,
 ) {
   assertValidName(draft.name)
+  const { center } = draft
+  if (center === null) throw new RangeError('The original centre is unavailable. Draw a new shape.')
+  if (draft.textOnly) throw new RangeError('The saved shape settings cannot be used. Draw a new shape.')
   const startBearing = parseRequiredBearing(draft.startBearing, 'Start bearing')
   const endBearing = parseRequiredBearing(draft.endBearing, 'End bearing')
   const radiusM = parseRequiredPositiveNumber(draft.radiusM, 'Radius')
   const points = geodesicSectorPoints(
-    draft.center[0],
-    draft.center[1],
+    center[0],
+    center[1],
     startBearing,
     endBearing,
     radiusM,
@@ -43,7 +47,7 @@ export function buildSearchSectorDrawingInput(
     } satisfies GeoJSON.Polygon),
     metadata_json: JSON.stringify({
       kind: 'search_sector',
-      center: draft.center,
+      center,
       startBearing,
       endBearing,
       radiusM,
@@ -60,15 +64,20 @@ export function createSearchSectorDraftFromDrawing(
 ): SearchSectorDrawingDraft {
   const parsed = parsePersistedDrawing(drawing)
   const metadata = parsed.metadata?.kind === 'search_sector' ? parsed.metadata : null
+  const center = recordedCenter(metadata?.center)
+  const complete = center !== null && metadata !== null
+    && [metadata.startBearing, metadata.endBearing].every(value => Number.isFinite(value) && value >= 0 && value <= 360)
+    && Number.isFinite(metadata.radiusM) && metadata.radiusM > 0 && metadata.radiusM <= MAX_GEODESIC_DISTANCE_M
 
   return {
     id: parsed.id,
     type: 'search_sector',
     name: parsed.name,
     description: parsed.description ?? '',
-    center: metadata?.center ?? [0, 0],
-    startBearing: metadata?.startBearing.toString() ?? '0',
-    endBearing: metadata?.endBearing.toString() ?? '90',
-    radiusM: metadata?.radiusM.toString() ?? '1000',
+    center,
+    textOnly: !complete,
+    startBearing: complete ? String(metadata.startBearing) : '',
+    endBearing: complete ? String(metadata.endBearing) : '',
+    radiusM: complete ? String(metadata.radiusM) : '',
   }
 }

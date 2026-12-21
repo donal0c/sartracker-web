@@ -33,13 +33,32 @@ export function parsePersistedDrawing(drawing: Drawing): PersistedDrawing {
   }
 }
 
-/** Keeps all stored bearing evidence and style for a non-geometric edit. */
+/** Keep missing or unusable centres distinct from a recorded [0, 0]. */
+export function recordedCenter(value: unknown): LonLat | null {
+  if (!Array.isArray(value) || value.length !== 2) return null
+  try {
+    return toLonLat(value)
+  } catch {
+    return null
+  }
+}
+
+/** Treats formatting-only edits as identical without treating a blank input as zero. */
+export function sameNumberInput(current: string, saved: string): boolean {
+  if (current === saved) return true
+  const recorded = Number(saved)
+  return current.trim() !== '' && saved.trim() !== '' && Number.isFinite(recorded) && Number(current) === recorded
+}
+
+/** Keeps all stored drawing evidence and style for a non-geometric edit. */
 export function editDrawingDescription(drawing: Drawing, draft: { readonly name: string; readonly description: string }) {
   assertValidName(draft.name)
   const { id, mission_id, type, color, width, distance_m, temporary_measure, label,
     display_order, geometry_json, metadata_json } = drawing
   return {
-    id, mission_id, type, color, width, distance_m, label,
+    id, mission_id, type, color, width, distance_m,
+    // These tools use the name as the map label. Keep custom and measurement labels intact.
+    label: (type === 'range_ring' || type === 'search_sector') && label === drawing.name ? draft.name.trim() : label,
     display_order, geometry_json, metadata_json,
     temporary_measure: temporary_measure === null ? null : Boolean(temporary_measure),
     name: draft.name.trim(),

@@ -253,8 +253,8 @@ function LineSection(props: {
   readonly original: Drawing | undefined
   readonly onChange: (draft: Extract<DrawingDraft, { type: 'line' }>) => void
 }) {
-  const distanceM = calculatePolylineDistance(props.draft.points)
-  const trueBearing = calculateEndpointBearing(props.draft.points)
+  const distanceM = props.original === undefined ? calculatePolylineDistance(props.draft.points) : props.original.distance_m
+  const trueBearing = props.original === undefined ? calculateEndpointBearing(props.draft.points) : Number.NaN
   const startPoint = props.draft.points[0]
   const endPoint = props.draft.points.at(-1)
   const bearings = props.original === undefined && startPoint !== undefined && Number.isFinite(trueBearing)
@@ -270,7 +270,7 @@ function LineSection(props: {
           {
             label: 'Distance',
             testId: 'drawing-line-distance-readout',
-            value: formatDialogDistance(distanceM),
+            value: distanceM === null ? 'Unavailable' : formatDialogDistance(distanceM),
           },
           {
             label: props.original === undefined ? 'Bearing to endpoint' : 'Recorded label',
@@ -389,10 +389,19 @@ function SearchAreaSection(props: {
   )
 }
 
+/** Incomplete recorded inputs still allow a descriptive edit. */
+function UnavailableDrawingShape({ missingCenter }: { missingCenter: boolean }) {
+  const reason = missingCenter ? 'The original centre is unavailable.' : 'The saved shape settings cannot be used.'
+  return <p role="alert">{reason} You can edit the name and description. To change the shape, draw a new one.</p>
+}
+
 function RangeRingSection(props: {
   readonly draft: Extract<DrawingDraft, { type: 'range_ring' }>
   readonly onChange: (draft: Extract<DrawingDraft, { type: 'range_ring' }>) => void
 }) {
+  if (props.draft.center === null || props.draft.textOnly || props.draft.lpbCategory === null) {
+    return <UnavailableDrawingShape missingCenter={props.draft.center === null} />
+  }
   const ringCategory = LPB_CATEGORIES[props.draft.lpbCategory]
 
   return (
@@ -579,6 +588,9 @@ function SearchSectorSection(props: {
     draft: DrawingDraftUpdate<Extract<DrawingDraft, { type: 'search_sector' }>>,
   ) => void
 }) {
+  if (props.draft.center === null || props.draft.textOnly) {
+    return <UnavailableDrawingShape missingCenter={props.draft.center === null} />
+  }
   const gridReference = formatGridReference(props.draft.center)
 
   return (

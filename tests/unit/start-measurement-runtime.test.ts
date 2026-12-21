@@ -4,6 +4,19 @@ import { startMeasurementRuntime } from '../../src/features/measurements/start-m
 import type { MeasurementRuntimeState } from '../../src/features/measurements/measurement-types'
 
 describe('startMeasurementRuntime', () => {
+  it('displays the WGS84 distance and true bearing with a geodesic midpoint', () => {
+    // Python GeographicLib 2.1 Direct from the Reeks, true east, 5 km and 10 km.
+    const controller = startMeasurementRuntime({ applyRuntime: vi.fn() })
+    controller.refreshMission('mission-1')
+    controller.armMeasurement()
+    controller.registerPoint(-9.744, 51.999)
+    const measurement = controller.registerPoint(-9.598396437345652, 51.998910013373354)
+    expect(measurement).toMatchObject({
+      distanceM: expect.closeTo(10000, 3), trueBearing: expect.closeTo(90, 7), label: '10.00 km True 90°',
+      midpoint: [expect.closeTo(-9.671198145687868, 8), expect.closeTo(51.998977503323104, 8)],
+    })
+  })
+
   it('arms, captures two points, and returns to idle after the one-shot measurement', () => {
     const applyRuntime = vi.fn<(runtime: MeasurementRuntimeState) => void>()
     const controller = startMeasurementRuntime({ applyRuntime })

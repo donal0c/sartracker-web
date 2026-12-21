@@ -1,5 +1,5 @@
 import type { Drawing } from '../../../infrastructure/mission-store/tauri-mission-store'
-import { formatDistance, geodesicCirclePoints } from '../drawing-math'
+import { formatDistance, geodesicCirclePoints, MAX_GEODESIC_DISTANCE_M } from '../drawing-math'
 import {
   LPB_CATEGORIES,
   LPB_PERCENTILE_ORDER,
@@ -8,12 +8,14 @@ import {
 } from '../lpb-data'
 import {
   MAX_MANUAL_RANGE_RING_COUNT,
+  type DrawingMetadata,
   type RangeRingDrawingDraft,
 } from '../drawing-types'
 import {
   assertValidName,
   normalizeOptionalText,
   parsePersistedDrawing,
+  recordedCenter,
   parseRequiredPositiveInteger,
   parseRequiredPositiveNumber,
   toMutableCoordinate,
@@ -28,12 +30,17 @@ export function buildRangeRingDrawingInput(
   draft: RangeRingDrawingDraft,
 ) {
   assertValidName(draft.name)
+  const { center } = draft
+  if (center === null) throw new RangeError('The original centre is unavailable. Draw a new shape.')
+  if (draft.textOnly || draft.mode === null || draft.lpbCategory === null) {
+    throw new RangeError('The saved shape settings cannot be used. Draw a new shape.')
+  }
   const ringSpec =
     draft.mode === 'lpb'
       ? buildLpbRingSpec(draft.lpbCategory)
       : buildManualRingSpec(draft.manualRadiusM, draft.manualRingCount)
   const coordinates = ringSpec.radiiM.map((radiusM) => [
-    geodesicCirclePoints(draft.center[0], draft.center[1], radiusM).map(toMutableCoordinate),
+    geodesicCirclePoints(center[0], center[1], radiusM).map(toMutableCoordinate),
   ])
 
   return {
@@ -53,7 +60,7 @@ export function buildRangeRingDrawingInput(
       radiiM: ringSpec.radiiM,
       colors: ringSpec.colors,
       labels: ringSpec.labels,
-      center: draft.center,
+      center,
       lpbCategory: draft.mode === 'lpb' ? draft.lpbCategory : null,
     }),
     label: draft.name.trim(),
@@ -68,18 +75,35 @@ export function createRangeRingDraftFromDrawing(
 ): RangeRingDrawingDraft {
   const parsed = parsePersistedDrawing(drawing)
   const metadata = parsed.metadata?.kind === 'range_ring' ? parsed.metadata : null
+  const center = recordedCenter(metadata?.center)
+  const complete = center !== null && metadata !== null && hasRecordedRingInputs(metadata)
 
   return {
     id: parsed.id,
     type: 'range_ring',
     name: parsed.name,
     description: parsed.description ?? '',
-    center: metadata?.center ?? [0, 0],
-    mode: metadata?.mode ?? 'manual',
-    manualRadiusM: metadata?.radiiM[0]?.toString() ?? '500',
-    manualRingCount: metadata?.radiiM.length.toString() ?? '3',
-    lpbCategory: metadata?.lpbCategory ?? 'hiker',
+    center,
+    textOnly: !complete,
+    mode: complete ? metadata.mode : null,
+    manualRadiusM: complete ? String(metadata.radiiM[0]) : '',
+    manualRingCount: complete ? String(metadata.radiiM.length) : '',
+    // Hiker is only the initial selection when switching a custom ring to LPB.
+    lpbCategory: complete ? (metadata.mode === 'manual' ? 'hiker' : metadata.lpbCategory) : null,
   }
+}
+
+/** Only offer editable settings that represent the recorded radii and LPB percentiles. */
+function hasRecordedRingInputs(metadata: Extract<DrawingMetadata, { kind: 'range_ring' }>): boolean {
+  const { mode, radiiM, lpbCategory, labels, colors } = metadata
+  if (!Array.isArray(radiiM) || !radiiM.length || radiiM.length > MAX_MANUAL_RANGE_RING_COUNT
+    || !radiiM.every(radius => Number.isFinite(radius) && radius > 0 && radius <= MAX_GEODESIC_DISTANCE_M)) return false
+  if (mode === 'manual') return radiiM.every((radius, index) => radius === radiiM[0]! * (index + 1))
+  if (mode !== 'lpb' || typeof lpbCategory !== 'string' || !Object.hasOwn(LPB_CATEGORIES, lpbCategory)) return false
+  const template = buildLpbRingSpec(lpbCategory)
+  return radiiM.length === template.radiiM.length && radiiM.every((radius, index) => radius === template.radiiM[index])
+    && Array.isArray(labels) && labels.length === template.labels.length && labels.every((label, index) => label === template.labels[index])
+    && Array.isArray(colors) && colors.length === template.colors.length && colors.every((color, index) => color === template.colors[index])
 }
 
 function buildManualRingSpec(radiusInput: string, countInput: string) {

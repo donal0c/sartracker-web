@@ -201,6 +201,46 @@ test.describe('M8 drawing workflows', () => {
     })
   }
 
+  for (const fixture of [
+    { type: 'search_sector', missing: 'centre', metadata: null },
+    { type: 'search_sector', missing: 'radius', metadata: { kind: 'search_sector', center: [-9.744, 51.999], startBearing: 0, endBearing: 90 } },
+    { type: 'range_ring', missing: 'LPB category', metadata: { kind: 'range_ring', center: [-9.744, 51.999], mode: 'lpb', radiiM: [800] } },
+  ] as const) {
+    test(`preserves a ${fixture.type} with no saved ${fixture.missing} on a text edit [DON-430]`, async ({ page }) => {
+      const recorded = await page.evaluate(async ({ type, metadata }) => {
+        const { getBrowserHarnessStore } = await import('/src/features/browser-validation/browser-harness-store.ts')
+        const { useDrawingStore } = await import('/src/features/drawings/drawing-store.ts')
+        const { activeMissionId } = useDrawingStore.getState()
+        if (activeMissionId === null) throw new Error('Mission was not loaded.')
+        return getBrowserHarnessStore().upsertDrawing({
+          id: 'old-sector', mission_id: activeMissionId, display_order: 0,
+          type, name: 'Recorded shape', label: 'Original label',
+          geometry_json: type === 'search_sector'
+            ? '{"type":"Polygon","coordinates":[[[-9.744,51.999],[-9.744,52.044],[-9.671,51.999],[-9.744,51.999]]]}'
+            : '{"type":"MultiPolygon","coordinates":[[[[-9.744,52.006],[-9.732,51.999],[-9.744,51.992],[-9.756,51.999],[-9.744,52.006]]]]}',
+          metadata_json: metadata === null ? null : JSON.stringify(metadata),
+        })
+      }, fixture)
+      await page.reload()
+      await page.getByRole('button', { name: 'Resume Drawing Mission' }).click()
+      await expect(page.getByTestId('mission-control')).toHaveAttribute('data-mission-phase', 'active')
+      await openWorkspacePanel(page, 'layers')
+      await page.getByTestId('layer-tree-search').fill('Recorded shape')
+      await page.getByTestId('layer-tree').getByRole('button', { name: 'Recorded shape', exact: true }).click()
+      await page.getByTestId('layer-edit-drawing-btn').click()
+      const dialog = page.getByTestId('drawing-dialog')
+      await expect(dialog).toContainText(fixture.metadata === null ? 'The original centre is unavailable' : 'The saved shape settings cannot be used')
+      await expect(page.getByTestId('drawing-range-ring-lpb-category-input')).toHaveCount(0)
+      await expect(page.getByTestId('drawing-sector-grid-readout')).toHaveCount(0)
+      await page.screenshot({ path: test.info().outputPath('legacy-shape.png') })
+      await page.getByTestId('drawing-name-input').fill('Renamed shape')
+      await page.getByTestId('drawing-save-btn').click()
+      await expect(dialog).toBeHidden()
+      expect((await readMissionDrawings(page)).find((drawing) => drawing.name === 'Renamed shape'))
+        .toMatchObject({ geometry_json: recorded.geometry_json, metadata_json: recorded.metadata_json, label: recorded.label })
+    })
+  }
+
   test('creates a search sector and supports escape cancellation', async ({ page }) => {
     await armMapTool(page, 'search_sector')
     await clickMap(page, { x: 360, y: 260 })

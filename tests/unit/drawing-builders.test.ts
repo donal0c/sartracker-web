@@ -122,6 +122,13 @@ describe('drawing builders', () => {
     expect(input.geometry_json).toContain('"MultiPolygon"')
     expect(input.metadata_json).toContain('"lpbCategory":"hiker"')
     expect(input.metadata_json).toContain('8000')
+    const original = { ...input, id: 'template' } as Drawing
+    const draft = createDraftFromDrawing(original)
+    if (draft.type !== 'range_ring') throw new Error('Expected ring')
+    expect(draft).toMatchObject({ textOnly: false, mode: 'lpb', lpbCategory: 'hiker' })
+    const changed = buildDrawingInput({ missionId: 'mission-1', displayOrder: 3, original,
+      draft: { ...draft, lpbCategory: 'hunter' } })
+    expect(JSON.parse(changed.metadata_json ?? '{}')).toMatchObject({ lpbCategory: 'hunter', radiiM: [1200, 3000, 5500, 10000] })
   })
 
   it('rejects manual range-ring counts above the renderer safety bound', () => {
@@ -174,10 +181,10 @@ describe('drawing builders', () => {
       inputBearingType: 'magnetic',
       declination: { model: 'WMM2025', observationDate: '2026-12-04', degreesEast: expect.closeTo(-2.162, 3) },
     })
-    // Independent spherical endpoint at 87.838 degrees from the BGS WMM2025 value.
+    // Python GeographicLib 2.1 WGS84 Direct at 87.838 degrees from BGS WMM2025.
     const [lon, lat] = JSON.parse(input.geometry_json).coordinates[1]
-    expect(lon).toBeCloseTo(-9.48976926, 6)
-    expect(lat).toBeCloseTo(52.06023869, 6)
+    expect(lon).toBeCloseTo(-9.48983010, 6)
+    expect(lat).toBeCloseTo(52.06023814, 6)
   })
 
   it('rejects an empty bearing instead of persisting an implicit north bearing', () => {
@@ -221,6 +228,106 @@ describe('drawing builders', () => {
     const corrected = buildDrawingInput({ ...args, draft: { ...draft, inputBearing: '0', observationDate: '2026-12-04' } })
     expect(JSON.parse(corrected.geometry_json).coordinates[1][0]).toBeLessThan(-9.5044)
     expect(corrected.label).toContain('357.8°T / 0.0°M')
+  })
+
+  it.each(['range_ring', 'search_sector'] as const)('preserves a recorded %s until its radius changes', (type) => {
+    const center = [-9.744, 51.999]
+    const arc = [center, [-9.744, 52.044], [-9.670894646156512, 51.99897737316542], center]
+    const ring = type === 'range_ring'
+    const original = {
+      id: 'legacy', mission_id: 'mission-1', type, name: 'Old', description: null, display_order: 1,
+      distance_m: null, color: null, width: null, temporary_measure: null, label: 'Recorded label',
+      geometry_json: JSON.stringify(ring ? { type: 'MultiPolygon', coordinates: [[arc]] } : { type: 'Polygon', coordinates: [arc] }),
+      metadata_json: JSON.stringify(ring
+        ? { kind: type, center, mode: 'manual', radiiM: [5000], labels: ['5 km'], colors: [] }
+        : { kind: type, center, startBearing: 0, endBearing: 90, radiusM: 5000 }),
+    } as Drawing
+    const args = { missionId: original.mission_id, displayOrder: 1, original }
+    const draft = createDraftFromDrawing(original)
+    if (draft.type !== 'range_ring' && draft.type !== 'search_sector') throw new Error('Expected ring or sector')
+    const withRadius = (radius: string) => draft.type === 'range_ring'
+      ? { ...draft, manualRadiusM: radius } : { ...draft, radiusM: radius }
+    expect(buildDrawingInput({ ...args, draft: { ...withRadius('5000.0'), description: 'Updated' } }))
+      .toMatchObject({ description: 'Updated', geometry_json: original.geometry_json,
+        metadata_json: original.metadata_json, label: original.label })
+    const changed = JSON.parse(buildDrawingInput({ ...args, draft: withRadius('20000') }).geometry_json)
+    const east = ring ? changed.coordinates[0][0][16] : changed.coordinates[0].at(-2)
+    expect(east).toEqual([expect.closeTo(-9.452794042437956, 8), expect.closeTo(51.998640054788524, 8)])
+  })
+
+  it.each(['range_ring', 'search_sector'] as const)('never invents a missing %s centre', (type) => {
+    const original = { id: 'legacy', type, name: 'Old', metadata_json: null, geometry_json: '{"type":"Polygon","coordinates":[]}' } as Drawing
+    const args = { missionId: 'm', displayOrder: 1, original }
+    const draft = createDraftFromDrawing(original)
+    if (draft.type !== 'range_ring' && draft.type !== 'search_sector') throw new Error('Expected ring or sector')
+    expect(draft.center).toBeNull()
+    expect(buildDrawingInput({ ...args, draft: { ...draft, description: 'Updated' } }))
+      .toMatchObject({ description: 'Updated', geometry_json: original.geometry_json, metadata_json: null })
+    const changed = draft.type === 'range_ring' ? { ...draft, manualRadiusM: '200' } : { ...draft, radiusM: '200' }
+    expect(() => buildDrawingInput({ ...args, draft: changed })).toThrow(/centre/i)
+  })
+
+  it.each([
+    { kind: 'search_sector', endBearing: 90, radiusM: 1000 },
+    { kind: 'search_sector', startBearing: 0, radiusM: 1000 },
+    { kind: 'search_sector', startBearing: 0, endBearing: 90 },
+    { kind: 'search_sector', startBearing: -1, endBearing: 90, radiusM: 1000 },
+    { kind: 'search_sector', startBearing: 0, endBearing: '90', radiusM: 1000 },
+    { kind: 'search_sector', startBearing: 0, endBearing: 90, radiusM: 0 },
+    { kind: 'range_ring', mode: 'manual' },
+    { kind: 'range_ring', mode: 'manual', radiiM: [] },
+    { kind: 'range_ring', mode: 'manual', radiiM: [500, 1001] },
+    { kind: 'range_ring', mode: 'manual', radiiM: [null] },
+    { kind: 'range_ring', radiiM: [500] },
+    { kind: 'range_ring', mode: 'lpb', lpbCategory: 'hiker', radiiM: [800] },
+    { kind: 'range_ring', mode: 'lpb', lpbCategory: 'constructor', radiiM: [800, 2000, 4000, 8000] },
+    { kind: 'range_ring', mode: 'lpb', radiiM: [800, 2000, 4000, 8000] },
+    { kind: 'range_ring', mode: 'lpb', lpbCategory: 'hiker', radiiM: [800, 2000, 4000, 8000] },
+    { kind: 'range_ring', mode: 'lpb', lpbCategory: 'hiker', radiiM: [800, 2000, 4000, 8000], labels: ['25%', '50%', '75%', '95%'] },
+    { kind: 'range_ring', mode: 'lpb', lpbCategory: 'hiker', radiiM: [900, 2000, 4000, 8000], labels: ['25%', '50%', '75%', '95%'] },
+  ])('allows only text edits when saved shape inputs are unusable (%j)', (metadata) => {
+    const original = { id: 'legacy', type: metadata.kind, name: 'Old', label: 'Recorded label',
+      metadata_json: JSON.stringify({ ...metadata, center: [-9.744, 51.999] }),
+      geometry_json: '{"type":"Polygon","coordinates":[]}' } as Drawing
+    const args = { missionId: 'm', displayOrder: 1, original }
+    const draft = createDraftFromDrawing(original)
+    if (draft.type !== 'range_ring' && draft.type !== 'search_sector') throw new Error('Expected ring or sector')
+    expect(draft).toMatchObject({ textOnly: true, center: [-9.744, 51.999] })
+    expect(isDrawingDraftSaveable(draft)).toBe(true)
+    expect(buildDrawingInput({ ...args, draft: { ...draft, description: 'Updated' } }))
+      .toMatchObject({ description: 'Updated', geometry_json: original.geometry_json,
+        metadata_json: original.metadata_json, label: original.label })
+    const changed = draft.type === 'range_ring'
+      ? { ...createRangeRingDraft([0, 0]), id: original.id, name: 'New', manualRadiusM: '200' }
+      : { ...createSearchSectorDraft([0, 0]), id: original.id, name: 'New', radiusM: '200' }
+    expect(() => buildDrawingInput({ ...args, draft: changed })).toThrow(/shape/i)
+  })
+
+  it('uses the WGS84 distance for new lines while retaining older readings on rename', () => {
+    const args = { missionId: 'm', displayOrder: 1 }
+    const draft = { ...createLineDraft([[-9.744, 51.999], [-9.671198145687868, 51.998977503323104]]),
+      name: 'East', observationDate: '2026-12-04' }
+    const fresh = buildDrawingInput({ ...args, draft })
+    expect(fresh.distance_m).toBeCloseTo(5000, 3)
+    expect(fresh.label).toContain('5.00 km @ 90.0°T')
+    const original = { ...fresh, id: 'legacy', distance_m: 4979, label: '4.98 km @ 90.0°T',
+      metadata_json: '{"kind":"line","distanceM":4979,"trueBearing":90}' } as Drawing
+    const renamed = buildDrawingInput({ ...args, original, draft: { ...createDraftFromDrawing(original), name: 'Renamed' } })
+    expect(renamed).toMatchObject({ name: 'Renamed', distance_m: 4979, label: original.label,
+      geometry_json: original.geometry_json, metadata_json: original.metadata_json })
+  })
+
+  it('retains historic LPB distances, labels and a genuine zero centre', () => {
+    const original = {
+      id: 'lpb', type: 'range_ring', name: 'Old', label: 'Old',
+      geometry_json: '{"type":"MultiPolygon","coordinates":[[[[0,0.01],[0.01,0],[0,-0.01],[-0.01,0],[0,0.01]]]]}',
+      metadata_json: '{"kind":"range_ring","center":[0,0],"mode":"lpb","lpbCategory":"hiker","radiiM":[1100],"labels":["25%"],"colors":[]}',
+    } as Drawing
+    const draft = createDraftFromDrawing(original)
+    expect(draft).toMatchObject({ center: [0, 0] })
+    const edited = buildDrawingInput({ missionId: 'm', displayOrder: 1, original, draft: { ...draft, name: 'New' } })
+    expect(edited).toMatchObject({ name: 'New', label: 'New', geometry_json: original.geometry_json,
+      metadata_json: original.metadata_json })
   })
 
   it('builds search sectors with polygon geometry', () => {

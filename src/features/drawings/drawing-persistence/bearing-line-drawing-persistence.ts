@@ -16,6 +16,7 @@ import {
   DrawingInputValidationError,
   normalizeOptionalText,
   parsePersistedDrawing,
+  sameNumberInput,
   parseRequiredBearing,
   parseRequiredPositiveNumber,
 } from './shared'
@@ -122,11 +123,4 @@ export function bearingLineHasSameInputs(draft: BearingLineDrawingDraft, origina
     && sameNumberInput(draft.inputBearing, saved.inputBearing)
     && sameNumberInput(draft.distanceM, saved.distanceM)
     && draft.observationDate === saved.observationDate
-}
-
-/** Treats formatting-only edits as identical without treating a blank input as zero. */
-function sameNumberInput(current: string, saved: string): boolean {
-  if (current === saved) return true
-  const recorded = Number(saved)
-  return current.trim() !== '' && saved.trim() !== '' && Number.isFinite(recorded) && Number(current) === recorded
 }

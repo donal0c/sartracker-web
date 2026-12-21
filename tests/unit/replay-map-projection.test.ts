@@ -45,6 +45,8 @@ describe('replay map projection [DON-215]', () => {
       metadata_json: JSON.stringify({ kind: 'range_ring', mode: 'lpb', center: [-9.7,52], radiiM: [800,2000], colors: ['#22C55E','#EAB308'], labels: ['25%','50%'], lpbCategory: 'hiker' }),
     } }])
     expect(result.features.filter((feature) => feature.properties?.featureKind === 'label').map((feature) => feature.properties?.label)).toEqual(['25%','50%'])
+    expect(result.features.filter((feature) => feature.properties?.featureKind === 'label').map((feature) => feature.geometry))
+      .toEqual([1, 2].map(() => ({ type: 'Point', coordinates: polygon[0]![1] })))
   })
   it('preserves recorded annotation text instead of replacing it with the object name', () => {
     const result = projectReplayMap([], [{ object_type: 'drawing', object_id: 'label', operation: 'created', state: {

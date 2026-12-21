@@ -11,6 +11,7 @@ import {
 import {
   DrawingInputValidationError,
   editDrawingDescription,
+  sameNumberInput,
   type BuildDrawingInputArgs,
   parsePersistedDrawing,
 } from './shared'
@@ -34,6 +35,16 @@ export function buildDrawingInput({
       case 'search_area':
         return buildSearchAreaDrawingInput(missionId, displayOrder, draft)
       case 'range_ring':
+        if (original?.type === 'range_ring' && original.id === draft.id) {
+          const saved = createRangeRingDraftFromDrawing(original)
+          if (draft.center?.[0] === saved.center?.[0] && draft.center?.[1] === saved.center?.[1] && draft.mode === saved.mode
+            && (draft.mode === 'lpb' ? draft.lpbCategory === saved.lpbCategory
+              : sameNumberInput(draft.manualRadiusM, saved.manualRadiusM)
+                && sameNumberInput(draft.manualRingCount, saved.manualRingCount))) {
+            return editDrawingDescription(original, draft)
+          }
+          if (saved.textOnly) throw new DrawingInputValidationError('The original centre or shape settings are unavailable. Draw a new shape.')
+        }
         return buildRangeRingDrawingInput(missionId, displayOrder, draft)
       case 'bearing_line':
         if (original?.type === 'bearing_line' && bearingLineHasSameInputs(draft, original)) {
@@ -41,6 +52,16 @@ export function buildDrawingInput({
         }
         return buildBearingLineDrawingInput(missionId, displayOrder, draft)
       case 'search_sector':
+        if (original?.type === 'search_sector' && original.id === draft.id) {
+          const saved = createSearchSectorDraftFromDrawing(original)
+          if (draft.center?.[0] === saved.center?.[0] && draft.center?.[1] === saved.center?.[1]
+            && sameNumberInput(draft.radiusM, saved.radiusM)
+            && sameNumberInput(draft.startBearing, saved.startBearing)
+            && sameNumberInput(draft.endBearing, saved.endBearing)) {
+            return editDrawingDescription(original, draft)
+          }
+          if (saved.textOnly) throw new DrawingInputValidationError('The original centre or shape settings are unavailable. Draw a new shape.')
+        }
         return buildSearchSectorDrawingInput(missionId, displayOrder, draft)
       case 'text_label':
         return buildTextLabelDrawingInput(missionId, displayOrder, draft)

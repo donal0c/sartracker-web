@@ -3,7 +3,7 @@ import { canonicalJson } from './control-plane.mjs'
 // Standard WMM2025 from the BGS calculator and NOAA's offline reference code.
 export const BEARING_FIXTURE = { origin: [-9.5044, 52.0599], observationDate: '2026-12-04', degreesEast: -2.162 }
 
-/** Independently invert the documented local-radius great circle using the WGS84 ECEF norm at the origin. */
+/** Independent Vincenty inverse for the local probe lines. Fail closed if convergence fails. */
 function lineFacts(geometry) {
   if (geometry?.type !== 'LineString' || geometry.coordinates?.length !== 2) throw new Error('Coordinate probe must retain one exact two-point bearing line.')
   for (const point of geometry.coordinates) {
@@ -11,16 +11,37 @@ function lineFacts(geometry) {
         || Math.abs(point[0]) > 180 || Math.abs(point[1]) > 90) throw new Error('Coordinate probe retained an unsafe coordinate.')
   }
   const [[lon1, lat1], [lon2, lat2]] = geometry.coordinates.map(point => point.map(value => value * Math.PI / 180))
-  const a = Math.sin((lat2 - lat1) / 2) ** 2 + Math.cos(lat1) * Math.cos(lat2) * Math.sin((lon2 - lon1) / 2) ** 2
-  // The product specifies a local geocentric-radius great circle, not the
-  // mean-radius Turf convention or an ellipsoidal Vincenty inverse. Compute
-  // that radius independently from ECEF coordinates rather than importing it.
-  const eccentricitySquared = (1 / 298.257223563) * (2 - 1 / 298.257223563)
-  const primeVertical = 6378137 / Math.sqrt(1 - eccentricitySquared * Math.sin(lat1) ** 2)
-  const radius = Math.hypot(primeVertical * Math.cos(lat1), primeVertical * (1 - eccentricitySquared) * Math.sin(lat1))
-  return { metres: 2 * radius * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)),
-    degrees: (Math.atan2(Math.sin(lon2 - lon1) * Math.cos(lat2), Math.cos(lat1) * Math.sin(lat2)
-      - Math.sin(lat1) * Math.cos(lat2) * Math.cos(lon2 - lon1)) * 180 / Math.PI + 360) % 360 }
+  const f = 1 / 298.257223563
+  const b = 6378137 * (1 - f)
+  const u1 = Math.atan((1 - f) * Math.tan(lat1))
+  const u2 = Math.atan((1 - f) * Math.tan(lat2))
+  const [s1, s2, c1, c2] = [Math.sin(u1), Math.sin(u2), Math.cos(u1), Math.cos(u2)]
+  const delta = lon2 - lon1
+  let lambda = delta
+  for (let iteration = 0; iteration < 32; iteration++) {
+    const east = c2 * Math.sin(lambda)
+    const north = c1 * s2 - s1 * c2 * Math.cos(lambda)
+    const sinSigma = Math.hypot(east, north)
+    if (sinSigma === 0) throw new Error('Coordinate probe requires distinct points.')
+    const cosSigma = s1 * s2 + c1 * c2 * Math.cos(lambda)
+    const sigma = Math.atan2(sinSigma, cosSigma)
+    const sinAlpha = c1 * east / sinSigma
+    const cosSqAlpha = Math.max(0, 1 - sinAlpha ** 2)
+    const mid = cosSqAlpha === 0 ? 0 : cosSigma - 2 * s1 * s2 / cosSqAlpha
+    const C = f / 16 * cosSqAlpha * (4 + f * (4 - 3 * cosSqAlpha))
+    const next = delta + (1 - C) * f * sinAlpha * (sigma + C * sinSigma
+      * (mid + C * cosSigma * (2 * mid ** 2 - 1)))
+    if (Math.abs(next - lambda) < 1e-13) {
+      const uSq = cosSqAlpha * (6378137 ** 2 - b ** 2) / b ** 2
+      const A = 1 + uSq / 16384 * (4096 + uSq * (-768 + uSq * (320 - 175 * uSq)))
+      const B = uSq / 1024 * (256 + uSq * (-128 + uSq * (74 - 47 * uSq)))
+      const correction = B * sinSigma * (mid + B / 4 * (cosSigma * (2 * mid ** 2 - 1)
+        - B / 6 * mid * (4 * sinSigma ** 2 - 3) * (4 * mid ** 2 - 3)))
+      return { metres: b * A * (sigma - correction), degrees: (Math.atan2(east, north) * 180 / Math.PI + 360) % 360 }
+    }
+    lambda = next
+  }
+  throw new Error('Independent WGS84 inverse did not converge.')
 }
 
 /** Verify actual UI text and persisted/rendered line against fixed production golden vectors and independent math. */

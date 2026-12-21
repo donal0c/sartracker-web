@@ -18,9 +18,14 @@ describe('vite manual chunk strategy', () => {
     )
   })
 
-  it('splits proj4 into a dedicated geodesy vendor chunk', () => {
+  it('splits projections and WGS84 geodesics into a shared offline geodesy chunk', () => {
+    expect(createManualChunk('/workspace/src/features/coordinates/coordinate-tool.ts')).toBe('app-geodesy')
+    expect(createManualChunk('/workspace/src/features/drawings/drawing-math.ts')).toBe('app-geodesy')
+    expect(createManualChunk('/workspace/node_modules/geographiclib-geodesic/geographiclib-geodesic.min.js')).toBe(
+      'app-geodesy',
+    )
     expect(createManualChunk('/workspace/node_modules/proj4/dist/proj4.js')).toBe(
-      'geodesy-vendor',
+      'app-geodesy',
     )
   })
 })
