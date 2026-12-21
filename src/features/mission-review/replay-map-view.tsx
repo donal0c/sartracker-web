@@ -293,7 +293,12 @@ export function ReplayMapView({ evidence }: { readonly evidence: ReplayMapState 
       const report = (text: string) => { current.popup = openMapNotice(map, event.lngLat, text) }
       if (typeof feature.properties?.batch === 'string') {
         const batch = current.batches?.[feature.properties.batch]
-        if (!batch) return report('Replay point details unavailable. Re-seek the selected time.')
+        if (!batch) {
+          const updating = current.evidence === 'pending'
+            || (current.evidence === 'ready' && !map.isSourceLoaded(REPLAY_EVIDENCE_SOURCE))
+          return report(updating ? 'Replay map is still updating. Click the point again when it settles.'
+            : 'Replay point details unavailable. Re-seek the selected time.')
+        }
         current.inspection = new AbortController()
         inspectReplayDots(map, event.point, batch, feature.properties.category, current.inspection.signal, report)
       } else report(`${feature.properties?.label ?? feature.properties?.objectName ?? 'Evidence'} ${feature.properties?.time ?? ''}`)

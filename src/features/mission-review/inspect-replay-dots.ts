@@ -20,6 +20,7 @@ export function inspectReplayDots(map: maplibregl.Map, point: maplibregl.Point, 
   const id = REPLAY_INSPECTION_PREFIX + crypto.randomUUID()
   const style = map.style
   let closed = false
+  let contentReady = false
   const failure = 'Could not identify the selected dot. Retry the point or re-seek the selected time.'
   const timer = window.setTimeout(() => finish(failure), 10_000)
 
@@ -30,7 +31,8 @@ export function inspectReplayDots(map: maplibregl.Map, point: maplibregl.Point, 
     window.clearTimeout(timer)
     map.off('movestart', cancel)
     map.off('move', cancel)
-    map.off('idle', inspect)
+    map.off('sourcedata', onContent)
+    map.off('render', inspect)
     map.off('error', failed)
     signal.removeEventListener('abort', cancel)
     if (map.style !== style) return
@@ -50,9 +52,14 @@ export function inspectReplayDots(map: maplibregl.Map, point: maplibregl.Point, 
     if ('sourceId' in event && event.sourceId === id) finish(failure)
   }
 
-  /** Query the original ordered features after their transparent tiles have rendered. */
+  /** Source metadata can precede indexing. Ignore other sources and unrelated tiles. */
+  function onContent(event: maplibregl.MapSourceDataEvent): void {
+    if (!closed && event.sourceId === id && event.sourceDataType === 'content') contentReady = true
+  }
+
+  /** Await only the inspection tiles. Offline raster requests can prevent global idle. */
   function inspect(): void {
-    if (closed || map.style !== style || !map.getLayer(id) || !map.isSourceLoaded(id)) return
+    if (closed || !contentReady || map.style !== style || !map.getLayer(id) || !map.isSourceLoaded(id)) return
     const [hit] = map.queryRenderedFeatures(point, { layers: [id] })
     finish(hit ? `${hit.properties.label} ${hit.properties.time}` : failure)
   }
@@ -60,7 +67,8 @@ export function inspectReplayDots(map: maplibregl.Map, point: maplibregl.Point, 
   signal.addEventListener('abort', cancel, { once: true })
   map.on('movestart', cancel)
   map.on('move', cancel)
-  map.on('idle', inspect)
+  map.on('sourcedata', onContent)
+  map.on('render', inspect)
   map.on('error', failed)
   try {
     map.addSource(id, { type: 'geojson', data: unpackReplayDots(batch, category) })

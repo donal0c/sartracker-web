@@ -22,12 +22,20 @@ function begin() {
   return { map, pending, abort, reply, id: map.addSource.mock.calls[0]![0] }
 }
 
-it('waits for loaded tiles, picks the rendered hit and releases the temporary source [DON-431]', () => {
+it('waits for local content and rendered inspection tiles without requiring basemap idle [DON-431]', () => {
   const { map, pending, reply, id } = begin()
+  pending.sourcedata!({ sourceId: 'basemap', sourceDataType: 'content' })
+  pending.sourcedata!({ sourceId: id, sourceDataType: 'metadata' })
+  pending.render!()
+  expect(map.queryRenderedFeatures).not.toHaveBeenCalled()
+  pending.sourcedata!({ sourceId: id, sourceDataType: 'content' })
   map.isSourceLoaded.mockReturnValueOnce(false)
-  pending.idle!()
+  pending.render!()
   expect(reply).not.toHaveBeenCalled()
-  pending.idle!()
+  pending.render!()
+  expect(map.isSourceLoaded).toHaveBeenCalledWith(id)
+  expect(map.off).toHaveBeenCalledWith('sourcedata', pending.sourcedata)
+  expect(map.off).toHaveBeenCalledWith('render', pending.render)
   expect(reply).toHaveBeenCalledWith('Team B 10:03')
   expect(map.queryRenderedFeatures).toHaveBeenCalledWith({ x: 10, y: 30 }, { layers: [id] })
   expect(map.removeLayer).toHaveBeenCalledWith(id)
@@ -36,11 +44,12 @@ it('waits for loaded tiles, picks the rendered hit and releases the temporary so
 })
 
 it.each(['movestart', 'move', 'abort', 'new style'])('discards late results after %s [DON-431]', (event) => {
-  const { map, pending, abort, reply } = begin()
+  const { map, pending, abort, reply, id } = begin()
+  pending.sourcedata!({ sourceId: id, sourceDataType: 'content' })
   if (event === 'new style') map.style = {}
   else if (event === 'abort') abort.abort()
   else pending[event]!()
-  pending.idle!()
+  pending.render!()
   vi.advanceTimersByTime(11_000)
   expect(reply).not.toHaveBeenCalled()
   expect(map.queryRenderedFeatures).not.toHaveBeenCalled()
@@ -53,8 +62,13 @@ it.each(['timeout', 'tile error', 'no hit'])('warns without misidentifying a poi
   expect(reply).not.toHaveBeenCalled()
   if (failure === 'timeout') vi.advanceTimersByTime(11_000)
   else if (failure === 'tile error') pending.error!({ sourceId: id })
-  else { map.queryRenderedFeatures.mockReturnValueOnce([]); pending.idle!() }
-  pending.idle!()
+  else {
+    pending.sourcedata!({ sourceId: id, sourceDataType: 'content' })
+    map.queryRenderedFeatures.mockReturnValueOnce([])
+    pending.render!()
+  }
+  pending.sourcedata!({ sourceId: id, sourceDataType: 'content' })
+  pending.render!()
   expect(reply).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('Could not identify'))
   expect(map.removeSource).toHaveBeenCalledOnce()
 })

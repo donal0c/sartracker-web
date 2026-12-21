@@ -284,7 +284,11 @@ test.describe('M15 mission review workspace', () => {
     await expect(page.getByTestId('mission-replay-workspace')).toContainText('Live map context')
   })
 
-  test('DON-431: overlapping batches keep the topmost dated point at different zooms', async ({ page }) => {
+  test('DON-431: overlapping batches remain inspectable at different zooms while basemap tiles stall', async ({ page }) => {
+    // Keep raster requests pending until the test page closes. Replay
+    // evidence and clicks must work even when the map cannot reach idle.
+    let stalledTiles = 0
+    await page.context().route('https://tile.opentopomap.org/**', () => { stalledTiles++ })
     await page.evaluate(async () => {
       const start = Date.parse('2026-04-10T16:00:00.000Z')
       await window.__SARTRACKER_BROWSER_HARNESS__!.injectTrackingSnapshot({
@@ -315,6 +319,7 @@ test.describe('M15 mission review workspace', () => {
       }).toPass({ timeout: 10_000 })
     }
     await inspect('last known at selected time')
+    expect(stalledTiles).toBeGreaterThan(0)
     await map.getByLabel('Current at selected time').uncheck()
     await expect(popup).toHaveCount(0)
     await inspect('bravo 2026-04-10T16:16:39.000Z')
