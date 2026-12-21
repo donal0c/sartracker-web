@@ -1,5 +1,5 @@
 import type { MissionReplayReadInput, MissionReplayReadResult, MissionStore } from '../../infrastructure/mission-store/tauri-mission-store'
-import { projectReplayMapAsync, type ReplayMapProjection } from './project-replay-map-async'
+import { createReplayMapProjector, type ReplayMapProjection } from './project-replay-map-async'
 
 export type ReplayMapState = {
   readonly status: 'loading' | 'ready' | 'partial' | 'error'
@@ -15,11 +15,14 @@ export async function loadReplayMap(input: {
   readonly store: Pick<MissionStore, 'readMissionReplayTrackChunk' | 'readMissionReplayObjectChunk'>
   readonly requestId: () => string
   readonly isCurrent: () => boolean
+  readonly signal?: AbortSignal
   readonly publish: (state: ReplayMapState) => void
-  readonly project?: typeof projectReplayMapAsync
+  readonly createProjector?: typeof createReplayMapProjector
 }): Promise<void> {
   const first = input.first
-  const tracks = [...first.tracks]
+  const isCurrent = () => !input.signal?.aborted && input.isCurrent()
+  let trackCount = first.tracks.length
+  let projector: ReturnType<typeof createReplayMapProjector> | undefined
   const objects = [...first.objects]
   const total = first.totalTrackCount + first.totalObjectCount
   const query: MissionReplayReadInput = {
@@ -30,39 +33,46 @@ export async function loadReplayMap(input: {
     ...(first.outingFilterIds.length ? { outingIds: first.outingFilterIds } : {}),
   }
   const publishProgress = () => input.publish({ status: 'loading', data: null,
-    loaded: tracks.length + objects.length, total, message: 'Loading selected-time map evidence…' })
+    loaded: trackCount + objects.length, total, message: 'Loading selected-time map evidence…' })
   try {
-    if (!input.isCurrent()) return
+    if (!isCurrent()) return
     publishProgress()
+    if (!isCurrent()) return
+    projector = (input.createProjector ?? createReplayMapProjector)(isCurrent)
+    // Release encoded map bytes immediately, even if a cancelled store read has not settled.
+    input.signal?.addEventListener('abort', projector.dispose, { once: true })
+    if (trackCount) await projector.addTracks(first.tracks)
     let cursor = first.nextCursor
     const seen = new Set<string>()
-    while (cursor !== null && input.isCurrent()) {
+    while (cursor !== null && isCurrent()) {
       if (seen.has(cursor)) throw new Error('Replay track continuation repeated. Re-seek the selected time.')
       seen.add(cursor)
       if (!input.store.readMissionReplayTrackChunk) throw new Error('Track continuation is unavailable.')
       const page = await input.store.readMissionReplayTrackChunk({ ...query, cursor }, input.requestId())
-      if (!input.isCurrent()) return
+      if (!isCurrent()) return
       if (page.missionId !== first.missionId || page.selectedTime !== first.selectedTime || page.totalTrackCount !== first.totalTrackCount) throw new Error('Replay map snapshot changed. Re-seek the selected time.')
-      tracks.push(...page.tracks)
+      trackCount += page.tracks.length
+      await projector.addTracks(page.tracks)
+      if (!isCurrent()) return
       cursor = page.nextCursor
       publishProgress()
       await new Promise<void>((resolve) => setTimeout(resolve, 0))
     }
     let objectCursor = first.nextObjectCursor
     seen.clear()
-    while (objectCursor !== null && input.isCurrent()) {
+    while (objectCursor !== null && isCurrent()) {
       if (seen.has(objectCursor)) throw new Error('Replay object continuation repeated. Re-seek the selected time.')
       seen.add(objectCursor)
       if (!input.store.readMissionReplayObjectChunk) throw new Error('Object continuation is unavailable.')
       const page = await input.store.readMissionReplayObjectChunk({ ...query, objectCursor }, input.requestId())
-      if (!input.isCurrent()) return
+      projector.checkActive()
       if (page.missionId !== first.missionId || page.selectedTime !== first.selectedTime || page.totalObjectCount !== first.totalObjectCount) throw new Error('Replay object snapshot changed. Re-seek the selected time.')
       objects.push(...page.objects)
       objectCursor = page.nextObjectCursor
       publishProgress()
       await new Promise<void>((resolve) => setTimeout(resolve, 0))
     }
-    for (let index = 0; index < objects.length && input.isCurrent(); index += 1) {
+    for (let index = 0; index < objects.length && isCurrent(); index += 1) {
       const object = objects[index]!
       if (object.state._state_details_omitted !== true || (object.object_type !== 'marker'
         && object.object_type !== 'drawing' && object.object_type !== 'search_area')) continue
@@ -70,11 +80,11 @@ export async function loadReplayMap(input: {
       let offset: number | null = 0
       let totalCharacters: number | undefined
       const fragments: string[] = []
-      while (offset !== null && input.isCurrent()) {
+      while (offset !== null && isCurrent()) {
         const page = await input.store.readMissionReplayObjectChunk({ ...query,
           objectDetails: { objectType: object.object_type, objectId: object.object_id, offset },
         }, input.requestId())
-        if (!input.isCurrent()) return
+        projector.checkActive()
         const detail = page.objectDetails
         if (page.missionId !== first.missionId || page.selectedTime !== first.selectedTime || !detail || detail.objectId !== object.object_id || detail.objectType !== object.object_type
           || detail.versionSequence !== object.version_sequence || detail.offset !== offset
@@ -88,7 +98,7 @@ export async function loadReplayMap(input: {
         offset = detail.nextOffset
         await new Promise<void>((resolve) => setTimeout(resolve, 0))
       }
-      if (!input.isCurrent()) return
+      if (!isCurrent()) return
       const serialized = fragments.join('')
       if (typeof object.state._state_sha256 === 'string') {
         const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(serialized))
@@ -99,16 +109,21 @@ export async function loadReplayMap(input: {
       if (state === null || typeof state !== 'object' || Array.isArray(state)) throw new Error('Replay object geometry is invalid.')
       objects[index] = { ...object, state: state as Readonly<Record<string, unknown>> }
     }
-    if (!input.isCurrent()) return
-    if (tracks.length !== first.totalTrackCount || objects.length !== first.totalObjectCount) throw new Error('Required map evidence is missing from the page chain.')
+    if (!isCurrent()) return
+    if (trackCount !== first.totalTrackCount || objects.length !== first.totalObjectCount) throw new Error('Required map evidence is missing from the page chain.')
     const limitations = first.limitations.filter((entry) => !['large_object_details_summarized', 'undated_gpx_static', 'outing_filter_choices_paged', 'static_gpx_summary_truncated'].includes(entry.code))
-    const data = await (input.project ?? projectReplayMapAsync)(tracks, objects, input.isCurrent)
-    if (!input.isCurrent()) return
+    const data = await projector.finish(objects)
+    if (!isCurrent()) return
     const hasLimitations = limitations.length > 0 || data.limitations.length > 0
     input.publish({ status: hasLimitations ? 'partial' : 'ready', data, loaded: total, total,
       message: hasLimitations ? 'Map loaded with evidence limitations; see the warnings below.' : 'Selected-time dated evidence loaded. Undated GPX is excluded from this timeline.' })
   } catch (error) {
-    if (input.isCurrent()) input.publish({ status: 'error', data: null, loaded: tracks.length + objects.length, total,
+    if (isCurrent()) input.publish({ status: 'error', data: null, loaded: trackCount + objects.length, total,
       message: error instanceof Error ? error.message : 'Replay map could not be loaded.' })
+  } finally {
+    if (projector) {
+      input.signal?.removeEventListener('abort', projector.dispose)
+      projector.dispose()
+    }
   }
 }

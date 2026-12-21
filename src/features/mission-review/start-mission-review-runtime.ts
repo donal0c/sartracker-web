@@ -313,6 +313,7 @@ export async function startMissionReviewRuntime(
   let replayToken = 0
   let activeReplayRequestId: string | null = null
   let activeReplayMapRequestId: string | null = null
+  let activeReplayMapProjection: AbortController | null = null
   let replayObjectPageCursors: readonly (string | null)[] = [null]
   let replayObjectPageIndex = 0
   const searchOperationTokens: Record<SearchOperationPageKind, number> = {
@@ -808,7 +809,10 @@ export async function startMissionReviewRuntime(
         },
       }
       publishRuntime()
-      if (includeMap) await loadReplayMap({
+      if (!includeMap || currentToken !== replayToken) return
+      activeReplayMapProjection = new AbortController()
+      await loadReplayMap({
+        signal: activeReplayMapProjection.signal,
         first: result,
         store: dependencies.missionStore,
         requestId: () => {
@@ -822,7 +826,12 @@ export async function startMissionReviewRuntime(
           state = { ...state, replay: { ...state.replay, mapEvidence } }
           publishRuntime()
         },
-      }).finally(() => { if (currentToken === replayToken) activeReplayMapRequestId = null })
+      }).finally(() => {
+        if (currentToken === replayToken) {
+          activeReplayMapRequestId = null
+          activeReplayMapProjection = null
+        }
+      })
     } catch (error) {
       if (currentToken !== replayToken) return
       if (activeReplayRequestId === requestId) activeReplayRequestId = null
@@ -1032,6 +1041,10 @@ export async function startMissionReviewRuntime(
   }
 
   function cancelActiveReplayRead(includeMap = true): void {
+    if (includeMap) {
+      activeReplayMapProjection?.abort()
+      activeReplayMapProjection = null
+    }
     if (includeMap && activeReplayMapRequestId !== null) {
       const mapRequestId = activeReplayMapRequestId
       activeReplayMapRequestId = null
