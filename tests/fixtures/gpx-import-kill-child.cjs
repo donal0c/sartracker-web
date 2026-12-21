@@ -8,7 +8,11 @@ async function run() {
     readAdminRoster: async () => [],
     gpxEvidenceImportFaultInjection: { pauseAfter },
   })
-  await store.importGpxEvidencePaths({ missionId, paths: [sourcePath] })
+  const result = await store.importGpxEvidencePaths({ missionId, paths: [sourcePath] })
+  if (pauseAfter === 'acknowledged') {
+    process.send({ imported: result.imports.length, failures: result.failures.length })
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0)
+  }
   await store.prepareClose()
   store.close()
 }

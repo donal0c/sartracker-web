@@ -17,6 +17,7 @@ const Database = require('better-sqlite3') as new (path: string, options?: Reado
 const { createElectronMissionStore } = require('../../electron/mission-store.cjs') as {
   readonly createElectronMissionStore: (options: Readonly<Record<string, unknown>>) => {
     createMission(input: { readonly name: string }): Promise<{ readonly id: string }>
+    importGpxEvidencePaths(input: { missionId: string, paths: string[] }): Promise<unknown>
     prepareClose(): Promise<void>
     close(): void
   }
@@ -33,24 +34,30 @@ describe('GPX import forced-kill recovery [DON-274]', () => {
     root = null
   })
 
-  for (const phase of ['pending', 'retained'] as const) {
-    it(`recovers an actual SIGKILL after the source receipt becomes ${phase}`, async () => {
+  for (const phase of ['pending', 'retained', 'acknowledged'] as const) {
+    it(`recovers an actual SIGKILL at the ${phase} boundary [DON-432]`, async () => {
       root = await mkdtemp(path.join(tmpdir(), `sartracker-gpx-kill-${phase}-`))
       const store = createElectronMissionStore({ userDataPath: root, readAdminRoster: async () => [] })
       const mission = await store.createMission({ name: `Forced kill ${phase}` })
       await store.prepareClose()
       store.close()
       const sourcePath = path.join(root, `${phase}.gpx`)
-      await writeFile(sourcePath, `<gpx version="1.1"><trk><trkseg>
-        <trkpt lat="52" lon="-9.7"/><trkpt lat="52.01" lon="-9.71"/>
-      </trkseg></trk></gpx>`)
+      const points = Array.from({ length: 60 }, (_, i) => `<trkpt lat="${52 + i / 1000}" lon="-9.7"/>`).join('')
+      const source = `<gpx version="1.1"><trk><trkseg>${points}</trkseg></trk></gpx>`
+      await writeFile(sourcePath, source)
 
       child = fork(
         path.join(process.cwd(), 'tests/fixtures/gpx-import-kill-child.cjs'),
         [root, mission.id, sourcePath, phase],
         { silent: true },
       )
-      await waitForReceiptStatus(path.join(root, 'mission-store.sqlite'), phase, child)
+      const databasePath = path.join(root, 'mission-store.sqlite')
+      if (phase === 'acknowledged') {
+        const [result] = await once(child, 'message', { signal: AbortSignal.timeout(5_000) })
+        expect(result).toEqual({ imported: 1, failures: 0 })
+      } else {
+        await waitForReceiptStatus(databasePath, phase, child)
+      }
       child.kill('SIGKILL')
       const [, signal] = await once(child, 'exit') as [number | null, NodeJS.Signals | null]
       expect(signal).toBe('SIGKILL')
@@ -59,30 +66,54 @@ describe('GPX import forced-kill recovery [DON-274]', () => {
         userDataPath: root,
         readAdminRoster: async () => [],
       })
-      await waitForRecoveredReceipt(path.join(root, 'mission-store.sqlite'), mission.id)
-      await recoveredStore.prepareClose()
-      recoveredStore.close()
-      const database = new Database(path.join(root, 'mission-store.sqlite'), { readonly: true })
-      const failure = database.prepare(`SELECT content_sha256, source_bytes_base64, reason
-        FROM gpx_import_failures WHERE mission_id = ?`).get(mission.id)
-      const receipt = database.prepare(`SELECT status FROM gpx_import_source_receipts
-        WHERE mission_id = ?`).get(mission.id)
-      database.close()
-
-      expect(receipt).toMatchObject({ status: 'failed' })
-      expect(failure?.reason).toMatch(phase === 'retained'
-        ? /after source bytes were retained/u
-        : /before source bytes were retained/u)
-      if (phase === 'retained') {
-        expect(failure?.content_sha256).toMatch(/^[a-f0-9]{64}$/u)
-        expect(failure?.source_bytes_base64).toBeTypeOf('string')
-      } else {
-        expect(failure?.content_sha256).toBeNull()
-        expect(failure?.source_bytes_base64).toBeNull()
+      const database = new Database(databasePath, { readonly: true })
+      try {
+        if (phase !== 'acknowledged') await waitForRecoveredReceipt(databasePath, mission.id)
+        const published = phase === 'acknowledged'
+        expect(database.prepare('SELECT status, completed_files, failed_files FROM gpx_import_batches').get())
+          .toEqual(published
+            ? { status: 'completed', completed_files: 1, failed_files: 0 }
+            : { status: 'interrupted', completed_files: 0, failed_files: 1 })
+        expect(database.prepare('SELECT status FROM gpx_import_source_receipts').get())
+          .toEqual({ status: published ? 'settled' : 'failed' })
+        expect(database.prepare('SELECT COUNT(*) AS n FROM gpx_import_failures').get()).toEqual({ n: published ? 0 : 1 })
+        const revisions = database.prepare('SELECT COUNT(*) AS n FROM gpx_import_revisions')
+        expect(revisions.get()).toEqual({ n: published ? 1 : 0 })
+        if (published) {
+          expect(database.prepare('SELECT source_bytes_base64 FROM gpx_import_revisions').get())
+            .toEqual({ source_bytes_base64: Buffer.from(source).toString('base64') })
+        }
+        await recoveredStore.importGpxEvidencePaths({ missionId: mission.id, paths: [sourcePath] })
+        expect(revisions.get()).toEqual({ n: 1 })
+        expect(database.prepare('SELECT COUNT(*) AS n FROM gpx_evidence_points').get()).toEqual({ n: 60 })
+        expect(database.prepare("SELECT COUNT(*) AS n FROM gpx_import_source_receipts WHERE status = 'settled'").get())
+          .toEqual({ n: published ? 2 : 1 })
+        if (published) return
+        checkInterruptedSource(database, mission.id, phase)
+      } finally {
+        database.close()
+        await recoveredStore.prepareClose()
+        recoveredStore.close()
       }
     }, 15_000)
   }
 })
+
+/** Checks what was retained before the unsuccessful attempt stopped. */
+function checkInterruptedSource(database: InstanceType<typeof Database>, missionId: string, phase: 'pending' | 'retained') {
+  const failure = database.prepare(`SELECT content_sha256, source_bytes_base64, reason
+    FROM gpx_import_failures WHERE mission_id = ?`).get(missionId)
+  expect(failure?.reason).toMatch(phase === 'retained'
+    ? /after source bytes were retained/u
+    : /before source bytes were retained/u)
+  if (phase === 'retained') {
+    expect(failure?.content_sha256).toMatch(/^[a-f0-9]{64}$/u)
+    expect(failure?.source_bytes_base64).toBeTypeOf('string')
+  } else {
+    expect(failure?.content_sha256).toBeNull()
+    expect(failure?.source_bytes_base64).toBeNull()
+  }
+}
 
 /** Waits for the bounded startup recovery turns to publish explicit failure evidence. */
 async function waitForRecoveredReceipt(databasePath: string, missionId: string): Promise<void> {
