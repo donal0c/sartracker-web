@@ -26,6 +26,7 @@ import { recordDiagnosticEvent } from '../diagnostics/diagnostic-event-log'
 import { recordTrackingPollLedgerEntry } from '../diagnostics/tracking-poll-ledger'
 import { startExactBreadcrumbDotRuntime } from '../tracking/start-exact-breadcrumb-dot-runtime'
 import { useExactBreadcrumbDotStore } from '../tracking/exact-breadcrumb-dot-store'
+import { interruptRejectedTrails } from '../tracking/suspect-fixes'
 import { applyCurrentPositionRejections } from '../tracking/ingest-health-store'
 import { useStationaryAttentionStore } from '../tracking/stationary-attention-store'
 import { registerParticipantCatalogueSource, useParticipantStore } from '../participants/participant-store'
@@ -172,7 +173,11 @@ export async function startMissionBrowserHarness(): Promise<void> {
             }))
           },
           ...hooks,
-          onCurrentPositionRejections: applyCurrentPositionRejections,
+          onCurrentPositionRejections: (rows, context) => {
+            interruptRejectedTrails(context.missionId, rows, false)
+            applyCurrentPositionRejections(rows)
+          },
+          onBreadcrumbRejections: (rows, context) => interruptRejectedTrails(context.missionId, rows, false),
         }),
       cache: electronRuntime
         ? createElectronTrackingCache()

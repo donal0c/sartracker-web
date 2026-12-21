@@ -574,6 +574,7 @@ function readRejectedDeviceId(row: unknown): string | null {
  */
 function classifyRejectionReason(error: unknown): CurrentPositionRejectionReason {
   const message = error instanceof Error ? error.message : String(error)
+  if (message === 'Suspect Traccar position 0,0.') return 'suspect_zero_pair'
   if (/latitude|longitude/iu.test(message)) {
     return 'invalid_coordinates'
   }

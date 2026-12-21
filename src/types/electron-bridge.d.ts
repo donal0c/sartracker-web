@@ -121,6 +121,7 @@ export type SarTrackerElectronBridge = {
   readonly onCoverageChanged?: (listener: (event: {
     readonly missionId: string
     readonly changeSeq: number
+    readonly projectedRejectionId?: string
   }) => void) => () => void
   /** Tile-worker failure; `code` is allow-listed by main and preload, never raw error text. */
   readonly onCoverageRendererFailed?: (

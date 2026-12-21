@@ -64,6 +64,40 @@ function setActiveMission(missionId = 'mission-1'): void {
 }
 
 describe('startTrackingRuntime', () => {
+  it.each([false, true])('keeps a cache-only contact during a suspect restart, omitted=%s [DON-400]', async omitted => {
+    setActiveMission()
+    const zeroTime = '2026-04-06T10:35:00.000Z'
+    if (omitted) useMissionStore.setState({ currentMission: { ...useMissionStore.getState().currentMission!,
+      suspect_fixes: [{ deviceId: SNAPSHOT.devices[0]!.device_id, time: Date.parse(zeroTime) }] } })
+    const applySnapshot = vi.fn()
+    let hooks!: Parameters<Parameters<typeof startTrackingRuntime>[0]['createPoller']>[1]
+    const write = vi.fn()
+    const upsertDevicesBulk = vi.fn().mockResolvedValue([])
+    const addPosition = vi.fn()
+    const stop = await startTrackingRuntime({
+      config: { baseUrl: 'http://synthetic.invalid' }, createClient: () => ({}),
+      createPoller: (_client, input) => { hooks = input; return { start: vi.fn(), stop: vi.fn() } },
+      cache: { read: vi.fn().mockResolvedValue(JSON.stringify({ ...CACHED_SNAPSHOT,
+        mission_id: 'mission-1', cached_at: '2026-04-06T10:31:00.000Z' })), write },
+      missionStore: createMissionStoreStub({ getActiveMission: async () => ({ id: 'mission-1' }), upsertDevicesBulk, addPosition }),
+      applySnapshot, applyStatus: vi.fn(), now: () => new Date('2026-04-06T10:40:00Z'),
+    })
+    try {
+      const devices = omitted ? [{ ...SNAPSHOT.devices[0]!, last_seen: zeroTime, status: 'online' as const }]
+        : [{ ...SNAPSHOT.devices[0]!, suspect_contact: true as const, last_seen: null, status: 'unknown' as const }]
+      await hooks.onSnapshot({ devices, positions: [], breadcrumbs: [] }, { historyResetKey: 'mission-1', missionEvidenceId: 'mission-1' })
+      expect(JSON.parse(write.mock.calls.at(-1)![0])).toMatchObject({
+        devices: [{ last_seen: CACHED_SNAPSHOT.positions[0]!.timestamp }],
+        positions: [{ timestamp: CACHED_SNAPSHOT.positions[0]!.timestamp }],
+      })
+      expect(upsertDevicesBulk).toHaveBeenCalledWith(expect.objectContaining({ devices: [expect.objectContaining({ suspect_contact: true })] }))
+      expect(applySnapshot.mock.calls.at(-1)![0]).toMatchObject({
+        devices: [{ last_seen: CACHED_SNAPSHOT.positions[0]!.timestamp }],
+        positions: [{ timestamp: CACHED_SNAPSHOT.positions[0]!.timestamp, data_origin: 'cache', device_cache_stale: true }],
+      })
+      expect(addPosition).not.toHaveBeenCalled()
+    } finally { await stop() }
+  })
   it('retains request diagnostics on replacement client configuration [A-R21]', async () => {
     const recordDiagnostic = vi.fn()
     const createClient = vi.fn().mockReturnValue({})

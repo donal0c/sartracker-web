@@ -123,7 +123,7 @@ const {
 
 const { createZipArchive, readZipArchive } = require('./zip-archive.cjs')
 const { createOutingStore } = require('./outing-store.cjs')
-const { readTrailPauses, invalidateTrailGeometry } = require('./trail-boundaries.cjs')
+const { readTrailPauses, readSuspectFixes, invalidateTrailGeometry } = require('./trail-boundaries.cjs')
 const {
   assertLegacyMissionObjectBackfillSettled,
   backfillLegacyMissionObjectVersions,
@@ -1267,6 +1267,14 @@ function createElectronMissionStore(options) {
       }
       assertMissionArchiveCorrectionWritable(db, envelope.missionId)
       recordRejectedAnomaly(db, envelope)
+      // Outbox custody can precede projection by many replay passes. Verify
+      // this exact cut after commit, including idempotent redelivery.
+      if (envelope.reasonClass === 'suspect_zero_pair' && db.prepare(`SELECT 1 FROM ingest_anomalies
+        WHERE mission_id = ? AND kind = 'rejected' AND anomaly_key = ? AND device_id = ?
+          AND reason_class = 'suspect_zero_pair' AND canonical_payload_json = ?`)
+        .get(envelope.missionId, envelope.anomalyKey, envelope.deviceId, JSON.stringify(envelope.canonicalEvidence))) {
+        onCoverageChanged(envelope.missionId, readCoverageChangeSequence(envelope.missionId), envelope.deliveryId)
+      }
     },
   })
   void ingestAnomalyOutbox.initialize().catch(() => undefined)
@@ -4942,6 +4950,10 @@ function migrate(db, archiveDirectory) {
           9007199254740991)
       )`).run(migrationTime)
 
+    // A partial index keeps recovery and tile rebuilds proportional to suspect rows.
+    db.exec(`CREATE INDEX IF NOT EXISTS idx_positions_zero_pair
+      ON positions(mission_id, device_id, timestamp) WHERE lat = 0 AND lon = 0`)
+    repairZeroPairCoverage(db, migrationTime)
     repairCoverageAfterUnfencedReplayGenerations(db, migrationTime)
 
     // Install after synchronous schema migration. Later bounded/background
@@ -4982,6 +4994,25 @@ function repairCoverageAfterUnfencedReplayGenerations(db, migrationTime) {
   for (const row of unfenced) {
     invalidateCoverageForMissedProvenancePromotions(db, row.mission_id, migrationTime)
     writeCoveragePromotionFence(db, row.mission_id)
+  }
+}
+
+/** Old writers can still add zeros. Expire derived geometry once per changed
+ * inventory, leaving original evidence and sealed archive membership intact. */
+function repairZeroPairCoverage(db, updatedAt, selectedMissionId = null) {
+  const inventory = db.prepare(`SELECT mission_id, COUNT(*) AS n FROM positions
+    WHERE lat = 0 AND lon = 0 AND mission_id IN (SELECT id FROM missions WHERE status <> 'finalized')
+    ${selectedMissionId ? 'AND mission_id = ?' : ''}
+    GROUP BY mission_id`).all(...(selectedMissionId ? [selectedMissionId] : []))
+  for (const { mission_id: missionId, n } of inventory) {
+    const key = 'coverage_zero_pairs:' + missionId
+    if (db.prepare('SELECT value FROM metadata WHERE key = ?').get(key)?.value === String(n)) continue
+    const devices = db.prepare(`SELECT DISTINCT device_id FROM positions
+      WHERE mission_id = ? AND lat = 0 AND lon = 0`).all(missionId).map(row => row.device_id)
+    if (invalidateTrailGeometry(db, missionId, updatedAt, '', devices)) {
+      bumpCoverageChangeSequence(db, missionId, updatedAt)
+    }
+    db.prepare('INSERT OR REPLACE INTO metadata (key, value) VALUES (?, ?)').run(key, String(n))
   }
 }
 
@@ -5542,10 +5573,8 @@ async function recordIngestRejections(db, outbox, input) {
       // returned below; anomaly content is deliberately never logged here.
     }
   }
-  return {
-    acknowledgedDeliveryIds,
-    health: await getIngestEvidenceHealth(db, outbox, input.mission_id),
-  }
+  const health = await getIngestEvidenceHealth(db, outbox, input.mission_id)
+  return { acknowledgedDeliveryIds, health }
 }
 
 /** Combines durable ledger counts with outbox health, excluding evidence content. */
@@ -6263,7 +6292,9 @@ function getMission(db, missionId) {
 function withTrailPauses(db, mission) {
   if (!mission) return mission
   const pauses = readTrailPauses(db, mission.id)
-  return pauses.length ? { ...mission, trail_pauses: pauses } : mission
+  const suspectFixes = readSuspectFixes(db, mission.id)
+  return { ...mission, ...(pauses.length ? { trail_pauses: pauses } : {}),
+    ...(suspectFixes.length ? { suspect_fixes: suspectFixes } : {}) }
 }
 
 function getActiveMission(db) {
@@ -8530,6 +8561,7 @@ async function unlockFinalizedMission(
   const transaction = db.transaction(() => {
     const currentBoundary = assertMissionUnlockEpoch(db, missionId, finalizedEpoch)
     db.prepare('UPDATE missions SET status = ? WHERE id = ?').run('finished', missionId)
+    repairZeroPairCoverage(db, timestamp, missionId)
     insertEventWithId(
       db,
       deriveArchiveLifecycleEventId(currentBoundary.archiveId, 'mission-unlocked'),
@@ -8617,6 +8649,18 @@ function assertCurrentFinalizedArchiveReviewable(db, missionId) {
   }
 }
 
+/** A rejected first poll has no current timestamp. Keep the durable contact
+ * unless a legacy zero could have supplied it, then use a proven fix only. */
+function rosterContact(db, missionId, device, existing) {
+  if (!device.suspect_contact || device.last_seen != null) return device.last_seen ?? null
+  const zero = db.prepare(`SELECT 1 FROM positions WHERE mission_id = ? AND device_id = ?
+    AND lat = 0 AND lon = 0 LIMIT 1`).get(missionId, device.device_id)
+  if (!zero && existing?.last_seen != null) return existing.last_seen
+  return db.prepare(`SELECT timestamp FROM positions WHERE mission_id = ? AND device_id = ?
+    AND timestamp_source = 'fix' AND (lat <> 0 OR lon <> 0)
+    ORDER BY timestamp DESC LIMIT 1`).get(missionId, device.device_id)?.timestamp ?? null
+}
+
 function upsertDevice(db, input) {
   ensureWritableMission(db, input.mission_id)
   const id = randomUUID()
@@ -8624,7 +8668,7 @@ function upsertDevice(db, input) {
   // Electron intentionally diverges from the legacy Rust reference: last_seen remains
   // current on every poll, while device_updated describes only an operator-visible change.
   const existing = db
-    .prepare('SELECT id, name, color, status FROM devices WHERE mission_id = ? AND device_id = ?')
+    .prepare('SELECT id, name, color, status, last_seen FROM devices WHERE mission_id = ? AND device_id = ?')
     .get(input.mission_id, input.device_id)
   const transaction = db.transaction(() => {
     db.prepare(`INSERT INTO devices (
@@ -8635,7 +8679,7 @@ function upsertDevice(db, input) {
         status = excluded.status, group_id = excluded.group_id, unique_id = excluded.unique_id`)
       .run(
         id, input.mission_id, input.device_id, input.name, input.color,
-        input.last_seen ?? null, input.status, input.group_id ?? null,
+        rosterContact(db, input.mission_id, input, existing), input.status, input.group_id ?? null,
         input.unique_id ?? null,
       )
     if (existing === undefined && input.participant_provenance === 'legacy_auto') {
@@ -8697,7 +8741,7 @@ function upsertDevicesBulk(db, input) {
   }
 
   const existsStmt = db.prepare(
-    'SELECT id, name, color, status FROM devices WHERE mission_id = ? AND device_id = ?',
+    'SELECT id, name, color, status, last_seen FROM devices WHERE mission_id = ? AND device_id = ?',
   )
   const upsertStmt = db.prepare(`INSERT INTO devices (
       id, mission_id, device_id, name, color, last_seen, status, group_id, unique_id
@@ -8719,7 +8763,7 @@ function upsertDevicesBulk(db, input) {
         device.device_id,
         device.name,
         device.color,
-        device.last_seen ?? null,
+        rosterContact(db, input.mission_id, device, existing),
         device.status,
         device.group_id ?? null,
         device.unique_id ?? null,
@@ -8784,6 +8828,12 @@ function addPosition(db, input, coverageFaultInjection = {}) {
   ensureWritableMission(db, input.mission_id)
   validateLatLon(input.lat, input.lon, 'Position')
   getDevice(db, input.mission_id, input.device_id)
+  if (input.lat === 0 && input.lon === 0) {
+    db.transaction(() => recordStoreRejectedPosition(db, {
+      missionId: input.mission_id, reasonClass: 'suspect_zero_pair', receivedAt: now(), position: input,
+    }))()
+    return new RetainedPositionRejection(new Error('Suspect tracking position 0,0 rejected.'))
+  }
   const timestamp = normalizePositionTimestamp(input.timestamp)
   const dataOrigin = input.data_origin ?? 'live'
   const sourcePositionId = normalizeSourcePositionId(input.source_position_id)
@@ -9183,6 +9233,9 @@ function validateBulkPositionRow(position, requireFixTimeProvenance) {
   } catch (error) {
     return refuse('store_invalid_coordinates', error)
   }
+  if (position.lat === 0 && position.lon === 0) {
+    return refuse('suspect_zero_pair', 'Suspect tracking position 0,0 rejected.')
+  }
   let timestamp
   try {
     timestamp = normalizePositionTimestamp(position.timestamp)
@@ -9530,7 +9583,7 @@ function listRecentPositions(db, missionId, perDeviceLimit) {
     .map((row) => row.device_id)
   const selectRecent = db.prepare(`
     SELECT * FROM positions
-    WHERE mission_id = ? AND device_id = ?
+    WHERE mission_id = ? AND device_id = ? AND (lat <> 0 OR lon <> 0)
     ORDER BY timestamp DESC, rowid DESC
     LIMIT ?
   `)
@@ -9553,6 +9606,7 @@ function latestPositions(db, missionId) {
       FROM positions AS candidate
       WHERE candidate.mission_id = device.mission_id
         AND candidate.device_id = device.device_id
+        AND (candidate.lat <> 0 OR candidate.lon <> 0)
       ORDER BY candidate.timestamp DESC, candidate.id DESC
       LIMIT 1
     )

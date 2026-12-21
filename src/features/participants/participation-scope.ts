@@ -205,13 +205,18 @@ export function createParticipationScope(input: ScopeInput): ParticipationScope 
       // their last fix was taken while they were still taking part; what was
       // recorded stays in the mission record and Review [DON-374].
       const activeDeviceIds = new Set(operationalDeviceIdsAt(observedAt))
+      // Recovered history in a suspect cache is not a new current observation.
+      const ineligible = new Set(snapshot.devices.filter(d => d.suspect_contact && d.last_seen &&
+        !includesAt(d.device_id, d.last_seen)).map(d => d.device_id))
       return {
         ...snapshot,
-        devices: snapshot.devices.filter((device) => activeDeviceIds.has(device.device_id)),
+        devices: snapshot.devices.filter((device) => activeDeviceIds.has(device.device_id))
+          .map(device => ineligible.has(device.device_id) ? { ...device, last_seen: null } : device),
         // Current positions describe where selected participants are now. Their
         // source fix can predate a late selection or observation-time group
         // membership change, so historical evidence windows must not hide them.
-        positions: snapshot.positions.filter((position) => activeDeviceIds.has(position.device_id)),
+        positions: snapshot.positions.filter((position) => activeDeviceIds.has(position.device_id) &&
+          !(position.data_origin === 'cache' && ineligible.has(position.device_id))),
         // The map draws a dot at the newest trail point, so a removed person's
         // trail must leave the live map with their dot.
         breadcrumbs: liveTrail(snapshot.breadcrumbs, activeDeviceIds),

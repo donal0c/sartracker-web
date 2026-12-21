@@ -40,7 +40,7 @@ function listExactBreadcrumbDotPageSnapshot(db, query) {
   const countDevicePositions = db.prepare(
     `SELECT COUNT(*) AS total
      FROM positions
-     WHERE mission_id = ? AND device_id = ? AND timestamp_source = 'fix'
+     WHERE mission_id = ? AND device_id = ? AND timestamp_source = 'fix' AND (lat <> 0 OR lon <> 0)
        AND timestamp >= ?`,
   )
   const totalPositionCount = deviceIds.reduce(
@@ -70,7 +70,7 @@ function listExactBreadcrumbDotPageSnapshot(db, query) {
         `SELECT id, source_position_id, device_id, lat, lon, timestamp, data_origin,
                 ${POSITION_IDENTITY_SQL} AS position_identity
          FROM positions
-         WHERE mission_id = ? AND device_id = ? AND timestamp_source = 'fix'
+         WHERE mission_id = ? AND device_id = ? AND timestamp_source = 'fix' AND (lat <> 0 OR lon <> 0)
            AND timestamp >= ?${pageSelection.whereSql}
          ORDER BY timestamp ${pageSelection.order},
                   position_identity ${pageSelection.order}
@@ -179,7 +179,7 @@ function readOutsidePage(db, query, start, devices, page, total) {
       const after = upper === null && first !== null
       const strict = reuseBoth || (after && first === last)
       const select = db.prepare(`SELECT id, lon, lat, timestamp FROM positions
-        WHERE mission_id = ? AND device_id = ? AND timestamp_source = 'fix'
+        WHERE mission_id = ? AND device_id = ? AND timestamp_source = 'fix' AND (lat <> 0 OR lon <> 0)
         AND timestamp ${strict ? '>' : '>='} ? ${upper === null ? '' : 'AND timestamp <= ?'}
         ORDER BY timestamp`)
       for (const device of devices) {
@@ -335,7 +335,7 @@ function hasPositionBeyond(db, missionId, missionStart, deviceIds, key, directio
     return db.prepare(
       `SELECT 1 AS found
        FROM positions
-       WHERE mission_id = ? AND device_id = ? AND timestamp_source = 'fix'
+       WHERE mission_id = ? AND device_id = ? AND timestamp_source = 'fix' AND (lat <> 0 OR lon <> 0)
          AND timestamp >= ? AND ${boundary.sql}
        LIMIT 1`,
     ).get(missionId, deviceId, missionStart, ...boundary.parameters) !== undefined

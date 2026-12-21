@@ -1,10 +1,13 @@
 import { changesTrackingServer, SERVER_LOCK_MESSAGE, trackingServerKey } from '../../../shared/tracking-server.mjs'
+import { rememberSuspectFixes } from './suspect-fixes'
+import { getNewestBreadcrumbByDevice } from './newest-known-fix'
 import { createDeviceColor } from './tracking-color'
 import { createRuntimeCleanup } from '../runtime/runtime-cleanup'
 import { createCurrentTransportFreshness } from './current-transport-freshness'
 import { mergeDeferredTrackingCache } from './merge-deferred-tracking-cache'
 import { HISTORY_PIECE_ROW_BUDGET } from './split-history-chunk'
 import {
+  cachedTrailCuts,
   createCachedTrackingSnapshot,
   limitTrackingCacheBreadcrumbs,
   parseTrackingCachePayload,
@@ -15,6 +18,7 @@ import {
   calculateCacheAgeMs,
   DEFAULT_DEVICE_STALE_THRESHOLD_MS,
   isTrackingCacheUsable,
+  restoreSuspectContacts,
 } from './tracking-snapshot-health'
 import type {
   NormalizedTrackingDevice,
@@ -300,6 +304,7 @@ export type TrackingRuntimeMissionStore = {
     readonly color: string
     readonly status: 'online' | 'offline' | 'unknown'
     readonly last_seen?: string | null
+    readonly suspect_contact?: true
     readonly group_id?: string | null
     readonly unique_id?: string | null
     readonly participant_provenance?: 'legacy_auto'
@@ -312,6 +317,7 @@ export type TrackingRuntimeMissionStore = {
       readonly color: string
       readonly status: 'online' | 'offline' | 'unknown'
       readonly last_seen?: string | null
+      readonly suspect_contact?: true
       readonly group_id?: string | null
       readonly unique_id?: string | null
     }[]
@@ -573,6 +579,12 @@ export async function startTrackingRuntime(
     readonly trailDeviceIds: ReadonlySet<string>
   } | null = null
   let liveCurrentSnapshotContextKey: string | null | undefined
+  const currentContacts = new Set<string>()
+  let savedCutIndex: {
+    rows: readonly { deviceId: string; time: number | null }[]
+    times: Map<string, Set<number>>
+    latest: Map<string, number>
+  } | undefined
   let cacheReadActive = true
   let pendingMissionCache: {
     readonly snapshot: TrackingSnapshot
@@ -703,7 +715,9 @@ export async function startTrackingRuntime(
   } catch (error) {
     cacheReadPromise = Promise.reject(error)
   }
-  void cacheReadPromise.then(
+  let startupContacts: readonly NormalizedTrackingPosition[] = []
+  let startupCachedAt: string | null = null
+  const cacheReady = cacheReadPromise.then(
     (cachedContents) => {
       if (!cacheReadActive || !acceptingRuntimeUpdates ||
         runtimeGeneration !== activeTrackingRuntimeGeneration) return
@@ -1079,7 +1093,10 @@ export async function startTrackingRuntime(
     onCurrentSnapshot: (snapshot, context, observation) => {
       const publishOperational = !context.suppressOperationalPublication &&
         isOperationalMissionCurrent(context.historyResetKey)
-      if (publishOperational) applyParticipantRosterWithoutBlocking(snapshot.devices, context)
+      if (publishOperational) {
+        applyParticipantRosterWithoutBlocking(snapshot.devices, context)
+        snapshot = protectOmittedContacts(snapshot)
+      }
       const missionEvidenceId = context.missionEvidenceId === undefined
         ? context.historyResetKey
         : context.missionEvidenceId
@@ -1108,6 +1125,7 @@ export async function startTrackingRuntime(
       // An accepted empty current response is still authoritative. It must
       // prevent a slower startup cache read from resurrecting stale positions.
       liveCurrentSnapshotContextKey = context.historyResetKey
+      for (const fix of snapshot.positions) currentContacts.add(fix.device_id)
       currentTransportFreshness.observeCurrent(snapshot)
       const operationalSnapshot = filterOperationalSnapshot(
         snapshot,
@@ -1137,7 +1155,10 @@ export async function startTrackingRuntime(
         // must fence a slower startup cache read just like the current path.
         liveCurrentSnapshotContextKey = snapshotMissionId
       }
-      if (publishOperational) applyParticipantRosterWithoutBlocking(snapshot.devices, context)
+      if (publishOperational) {
+        applyParticipantRosterWithoutBlocking(snapshot.devices, context)
+        snapshot = protectOmittedContacts(snapshot)
+      }
       const missionEvidenceId = context?.missionEvidenceId === undefined
         ? context?.historyResetKey ?? null
         : context.missionEvidenceId
@@ -1313,6 +1334,7 @@ export async function startTrackingRuntime(
       operationalPositionRetention.reset()
       trustedOperationalScope = null
       liveCurrentSnapshotContextKey = undefined
+      currentContacts.clear()
       currentTransportFreshness.reset()
       cachedOperationalDataWarning = null
       refreshTrackingStatus()
@@ -1522,6 +1544,8 @@ export async function startTrackingRuntime(
       !isSameConnection(lastConnection, next.config)
     if (serverChanged) {
       // Provider-local device ids are not identities across different servers.
+      currentContacts.clear()
+      startupContacts = []
       operationalPositionRetention.reset()
       pendingMissionCache = null
       trackingCacheMissionWarningActive = false
@@ -1610,8 +1634,62 @@ export async function startTrackingRuntime(
     lastPublishedOperational = { snapshot, contextKey: currentOperationalContextKey(), trailDeviceIds }
   }
 
+  /** Index a recovery record once, independent of how often the roster polls. */
+  function savedContacts() {
+    const saved = useMissionStore.getState().currentMission?.suspect_fixes
+    if (!saved?.length) return undefined
+    if (savedCutIndex?.rows !== saved) {
+      const times = new Map<string, Set<number>>()
+      const latest = new Map<string, number>()
+      for (const { deviceId, time } of saved) {
+        if (time === null) continue
+        const values = times.get(deviceId) ?? new Set<number>()
+        values.add(time)
+        times.set(deviceId, values)
+        latest.set(deviceId, Math.max(time, latest.get(deviceId) ?? -Infinity))
+      }
+      savedCutIndex = { rows: saved, times, latest }
+    }
+    return savedCutIndex
+  }
+
+  /** A roster can repeat the rejected packet time while the current response
+   * omits that radio. Guard only an exact match, before cache and roster writes. */
+  function protectOmittedContacts(snapshot: TrackingSnapshot): TrackingSnapshot {
+    const times = savedContacts()?.times
+    if (!times) return snapshot
+    const present = new Set(snapshot.positions.map(p => p.device_id))
+    const newest = getNewestBreadcrumbByDevice(snapshot.breadcrumbs)
+    let changed = false
+    const devices = snapshot.devices.map(device => {
+      const id = device.device_id
+      if (device.suspect_contact || !device.last_seen || present.has(id) || currentContacts.has(id)) return device
+      const time = Date.parse(device.last_seen)
+      if ((newest.get(id)?.ms ?? -Infinity) > time || !times.get(id)?.has(time)) return device
+      changed = true
+      return { ...device, suspect_contact: true as const, last_seen: null, status: 'unknown' as const }
+    })
+    return changed ? { ...snapshot, devices } : snapshot
+  }
+
   /** Publishes one participant-scoped map snapshot without awaiting durable work. */
   function publishOperationalSnapshot(snapshot: TrackingSnapshot): void {
+    const saved = savedContacts()
+    const previous = saved && new Map(saved.latest)
+    if (previous) for (const id of currentContacts) previous.delete(id)
+    snapshot = restoreSuspectContacts(snapshot, now(), previous)
+    if (startupCachedAt && cacheReadMissionId === currentOperationalMissionId() &&
+      isTrackingCacheUsable(startupCachedAt, now()) && snapshot.devices.some(d => d.suspect_contact && !d.last_seen)) {
+      // Some contacts exist only in the cache (including unverified clocks).
+      // Keep the original cache age and never submit them as mission evidence.
+      const scope = trustedOperationalScope?.scope
+      const age = Math.floor(calculateCacheAgeMs(startupCachedAt, now()) / 1000)
+      const prior = startupContacts.filter(p => !currentContacts.has(p.device_id) &&
+        (dependencies.missionModelEnabled !== true || scope?.includesAt(p.device_id, p.timestamp)))
+        .map(p => ({ ...p, cache_age_seconds: age }))
+      const restored = restoreSuspectContacts({ ...snapshot, breadcrumbs: prior }, now())
+      snapshot = { ...snapshot, devices: restored.devices, positions: restored.positions }
+    }
     deferredOperationalSnapshot = null
     rememberOperationalSnapshot(snapshot)
     cachedOperationalDataWarning = describeCachedOperationalData(snapshot)
@@ -1656,13 +1734,18 @@ export async function startTrackingRuntime(
     cachedMissionId: string | null,
   ): void {
     if (cachedContents === null) return
+    const cachedSnapshot = safelyParseCachedSnapshot(cachedContents, logger)
+    if (cachedSnapshot?.mission_id === cachedMissionId && isTrackingCacheUsable(cachedSnapshot.cached_at, now())) {
+      startupCachedAt = cachedSnapshot.cached_at
+      startupContacts = cachedSnapshot.positions.some(p => p.lat === 0 && p.lon === 0)
+        ? createCachedTrackingSnapshot(cachedSnapshot).positions : cachedSnapshot.positions
+    }
     // A live response has priority over a late cache read, even when the
     // participant scope is temporarily unavailable and the response is being
     // retained behind the last trusted scope.
     if (liveCurrentSnapshotContextKey !== undefined &&
       liveCurrentSnapshotContextKey === cachedMissionId) return
 
-    const cachedSnapshot = safelyParseCachedSnapshot(cachedContents, logger)
     const cacheMatchesMission = cachedSnapshot?.mission_id !== undefined &&
       cachedSnapshot.mission_id === cachedMissionId &&
       isOperationalMissionCurrent(cachedMissionId)
@@ -1689,8 +1772,10 @@ export async function startTrackingRuntime(
     if (cachedSnapshot !== null &&
       (cacheMatchesMission || cacheMatchesRecovery) &&
       isTrackingCacheUsable(cachedSnapshot.cached_at, now())) {
+      const cuts = cachedTrailCuts(cachedSnapshot)
+      rememberSuspectFixes(cachedMissionId, cuts)
       const healthyCachedSnapshot = annotateTrackingSnapshotHealth(
-        createCachedTrackingSnapshot(cachedSnapshot),
+        createCachedTrackingSnapshot(cachedSnapshot, cuts),
         {
           now: now(),
           cacheAgeMs: calculateCacheAgeMs(cachedSnapshot.cached_at, now()),
@@ -1800,6 +1885,16 @@ export async function startTrackingRuntime(
     return trackingCacheWriteLane.enqueue(
       JSON.stringify([missionId, createTrackingCacheDataKey(snapshot)]),
       async () => {
+        // A suspect first poll can beat both the restart seed and cache read.
+        // Wait only on the disk lane. Never submit cached fixes as new evidence.
+        let contact = restoreSuspectContacts(snapshot, now())
+        if (missionId === cacheReadMissionId && contact.devices.some(d => d.suspect_contact && !d.last_seen)) {
+          await cacheReady
+          if (startupCachedAt && isTrackingCacheUsable(startupCachedAt, now())) {
+            const prior = startupContacts.filter(p => !currentContacts.has(p.device_id))
+            contact = restoreSuspectContacts({ ...contact, breadcrumbs: prior }, now())
+          }
+        }
         // Thinned with the live line's rule; its simplification is persisted
         // so a restore discloses it [DON-338].
         const limited = await limitTrackingCacheBreadcrumbs(snapshot.breadcrumbs, {
@@ -1808,8 +1903,8 @@ export async function startTrackingRuntime(
         return serializeTrackingCachePayload({
           mission_id: missionId,
           cached_at: cachedAt,
-          devices: snapshot.devices,
-          positions: snapshot.positions,
+          devices: contact.devices,
+          positions: contact.positions,
           breadcrumbs: limited.breadcrumbs,
           ...(limited.metadata === undefined ? {} : { breadcrumb_metadata: limited.metadata }),
         })
@@ -3124,6 +3219,7 @@ function createMissionEvidencePayloadKey(snapshot: TrackingSnapshot): string {
       name: device.name,
       status: device.status,
       last_seen: device.last_seen,
+      suspect_contact: device.suspect_contact,
       group_id: device.group_id ?? null,
       unique_id: device.unique_id,
     })),
@@ -3271,6 +3367,7 @@ async function persistTrackingSnapshot(
           color: createDeviceColor(device.device_id),
           status: device.status,
           last_seen: device.last_seen,
+          ...(device.suspect_contact ? { suspect_contact: true as const } : {}),
           group_id: device.group_id ?? null,
           unique_id: device.unique_id,
         })),
@@ -3285,6 +3382,7 @@ async function persistTrackingSnapshot(
           color: createDeviceColor(device.device_id),
           status: device.status,
           last_seen: device.last_seen,
+          ...(device.suspect_contact ? { suspect_contact: true as const } : {}),
           group_id: device.group_id ?? null,
           unique_id: device.unique_id,
           ...(legacyAutoParticipants ? { participant_provenance: 'legacy_auto' as const } : {}),
@@ -3545,6 +3643,7 @@ async function getInitialPersistedBreadcrumbs(
       const lon = Number(position.lon)
       const timestamp = safelyNormalizePersistedTrackingTimestamp(position.timestamp)
       if (
+        (lat === 0 && lon === 0) ||
         !Number.isFinite(lat) ||
         lat < -90 ||
         lat > 90 ||

@@ -419,6 +419,20 @@ export function createPollingManager(
   // still-pending answer [DON-402].
   let latestDevicesFresh = false
   let latestCurrentPositions: readonly NormalizedTrackingPosition[] = []
+  const suspectContacts = new Set<string>()
+
+  /** Roster lastUpdate can be the rejected packet, including on a detached refresh.
+   * Preserve roster provenance for membership but only show an accepted contact. */
+  function protectContacts(devices: readonly NormalizedTrackingDevice[]): readonly NormalizedTrackingDevice[] {
+    if (!suspectContacts.size) return devices
+    const times = new Map(latestCurrentPositions.map(p => [p.device_id, p.timestamp]))
+    const protectedDevices = devices.map(device => suspectContacts.has(device.device_id)
+      ? { ...device, status: 'unknown' as const, suspect_contact: true as const, last_seen: times.get(device.device_id) ?? null }
+      : device)
+    const fetch = rosterFetchByDevices.get(devices)
+    if (fetch !== undefined) rosterFetchByDevices.set(protectedDevices, fetch)
+    return protectedDevices
+  }
   const pendingHistoryRenderPositions: NormalizedTrackingPosition[] = []
   const pendingHistoryMissionPersistencePositions: NormalizedTrackingPosition[] = []
   let initialHistoryCheckpointsByDevice: Readonly<
@@ -1626,7 +1640,7 @@ export function createPollingManager(
     latestDevicesFresh = resolved === accepted
     if (resolved === accepted) latestDevicesFromCompleteRoster = complete
     else if (resolved !== latestDevices) latestDevicesFromCompleteRoster = false
-    latestDevices = resolved
+    latestDevices = protectContacts(resolved)
   }
 
   const poll = async (generation: number) => {
@@ -1641,6 +1655,7 @@ export function createPollingManager(
         // Provider device metadata may be reused, but positions and fallback
         // coordinates belong to the mission that accepted their response.
         latestCurrentPositions = []
+        suspectContacts.clear()
         initialSeedAbortController?.abort()
         initialSeedAbortController = null
         historyTransportAbortController.abort(
@@ -1813,7 +1828,7 @@ export function createPollingManager(
       }
 
       const rosterBaseline = latestDevices
-      const devices = resolveCurrentPositionDevices(
+      const resolvedDevices = resolveCurrentPositionDevices(
         currentPositionResult.devices,
         currentPositionResult.accepted,
         latestDevices,
@@ -1823,6 +1838,7 @@ export function createPollingManager(
         acceptedPositions,
         currentPositionResult.rejected,
         latestCurrentPositions,
+        suspectContacts,
       )
       if (currentPositionResult.rosterFailure !== null) {
         logger.warn('Tracking device roster refresh failed; using last-known metadata.', {
@@ -1845,14 +1861,19 @@ export function createPollingManager(
       lastSuccessAt = now().toISOString()
       // Same provenance rule as the detached callback: the poll was checked
       // current above, and its roster request was made for this mission.
-      if (devices === currentPositionResult.devices && devices !== rosterBaseline) {
+      if (resolvedDevices === currentPositionResult.devices && resolvedDevices !== rosterBaseline) {
         latestDevicesFromCompleteRoster = currentPositionResult.rosterComplete
-      } else if (devices !== rosterBaseline) {
+      } else if (resolvedDevices !== rosterBaseline) {
         latestDevicesFromCompleteRoster = false
       }
-      latestDevicesFresh = currentPositionResult.rosterFresh && devices === currentPositionResult.devices
-      latestDevices = devices
+      latestDevicesFresh = currentPositionResult.rosterFresh && resolvedDevices === currentPositionResult.devices
+      for (const fix of acceptedPositions) suspectContacts.delete(fix.device_id)
+      for (const rejection of currentPositionResult.rejected) {
+        if (rejection.reason === 'suspect_zero_pair' && rejection.deviceId !== null) suspectContacts.add(rejection.deviceId)
+      }
       latestCurrentPositions = positions
+      const devices = protectContacts(resolvedDevices)
+      latestDevices = devices
       latestParticipantRosterAuthoritative = currentPositionResult.rosterComplete
       latestRosterWarning = currentPositionResult.rosterWarning
 
@@ -2754,8 +2775,9 @@ function retainLastAcceptedCurrentPositions(
   accepted: readonly NormalizedTrackingPosition[],
   rejected: readonly CurrentPositionRejection[],
   previous: readonly NormalizedTrackingPosition[],
+  suspectContacts: ReadonlySet<string>,
 ): readonly NormalizedTrackingPosition[] {
-  if (rejected.length === 0 || previous.length === 0) {
+  if ((!rejected.length && !suspectContacts.size) || previous.length === 0) {
     return accepted
   }
 
@@ -2764,10 +2786,10 @@ function retainLastAcceptedCurrentPositions(
     rejected.flatMap((entry) => entry.deviceId === null ? [] : [entry.deviceId]),
   )
   const rejectionScopeUnknown = rejected.some((entry) => entry.deviceId === null)
-  const retainEveryUnreplacedDevice = accepted.length === 0 || rejectionScopeUnknown
+  const retainEveryUnreplacedDevice = (rejected.length > 0 && accepted.length === 0) || rejectionScopeUnknown
   const retained = previous.filter((position) =>
     !acceptedDeviceIds.has(position.device_id) &&
-    (retainEveryUnreplacedDevice || rejectedDeviceIds.has(position.device_id)),
+    (retainEveryUnreplacedDevice || rejectedDeviceIds.has(position.device_id) || suspectContacts.has(position.device_id)),
   )
 
   return retained.length === 0 ? accepted : [...accepted, ...retained]

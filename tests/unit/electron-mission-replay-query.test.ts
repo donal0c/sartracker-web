@@ -82,6 +82,17 @@ type ReplayChunk = {
 }
 
 describe('mission replay query [DON-278]', () => {
+  it('flags suspect tracking evidence on every page only once it was known [DON-400]', () => {
+    const db = createReplayDatabase(':memory:')
+    try {
+      insertPosition(db, ['fix-first', '2026-08-27T08:01:00Z', '2026-08-27T08:01:01Z'])
+      insertPosition(db, ['zero', '2026-08-27T08:03:00Z', '2026-08-27T08:03:01Z'])
+      db.prepare("UPDATE positions SET lat = 0, lon = 0 WHERE id = 'zero'").run()
+      const input = { missionId: 'mission-1', selectedTime: '2026-08-27T09:00:00Z', trackLimit: 1 }
+      expect(readMissionReplayState(db, input)).toMatchObject({ hasSuspectTracking: true, tracks: [{ evidence_id: 'fix-first' }] })
+      expect(readMissionReplayState(db, { ...input, selectedTime: '2026-08-27T08:02:00Z' })).not.toHaveProperty('hasSuspectTracking')
+    } finally { db.close() }
+  })
   it.each(['generation', 'eligible-position-count', 'eligible-track-count'] as const)(
     'retains only the exact failed %s comparison without changing the public rejection', async (guard) => {
       const directory = mkdtempSync(path.join(tmpdir(), 'replay-guard-'))

@@ -12,7 +12,7 @@ function readOutingFixSummary(database, input) {
     // Count only fixes the map draws: the trail and whole-history layers admit
     // rows with authoritative fix-time provenance only [DON-338 LIF-11].
     for (const position of database.prepare(
-      "SELECT timestamp FROM positions WHERE mission_id = ? AND timestamp_source = 'fix'",
+      "SELECT timestamp FROM positions WHERE mission_id = ? AND timestamp_source = 'fix' AND (lat <> 0 OR lon <> 0)",
     ).iterate(missionId)) {
       totalAcceptedFixCount += 1
       const outingIndex = findContainingOutingIndex(outingRows, position.timestamp)

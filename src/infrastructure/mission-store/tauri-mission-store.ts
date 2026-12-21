@@ -20,6 +20,7 @@ export type Mission = {
   readonly start_time: string
   readonly pause_time: string | null
   readonly trail_pauses?: readonly string[]
+  readonly suspect_fixes?: readonly import('../../../shared/trail-path.mjs').SuspectFix[]
   readonly finish_time: string | null
   readonly paused_seconds: number
   readonly notes: string | null
@@ -681,6 +682,7 @@ export type MissionReplayReadResult = {
   readonly trackCursor: string
   readonly previousCursor: string | null
   readonly totalTrackCount: number
+  readonly hasSuspectTracking?: true
   readonly staticGpxPointCount: number
   readonly availableDeviceIds: readonly string[]
   readonly availableOutingIds: readonly string[]
@@ -943,6 +945,7 @@ export type UpsertDeviceInput = {
   readonly color: string
   readonly status: DeviceStatus
   readonly last_seen?: string | null
+  readonly suspect_contact?: true
   readonly group_id?: string | null
   readonly unique_id?: string | null
   readonly participant_provenance?: 'legacy_auto'

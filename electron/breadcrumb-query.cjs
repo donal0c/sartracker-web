@@ -36,14 +36,14 @@ function listBreadcrumbPositionsFromReadSnapshot(db, missionId, perDeviceLimit) 
     .prepare(
       `SELECT device_id, COUNT(*) AS total
        FROM positions
-       WHERE mission_id = ? AND timestamp_source = 'fix'
+       WHERE mission_id = ? AND timestamp_source = 'fix' AND (lat <> 0 OR lon <> 0)
        GROUP BY device_id
        ORDER BY device_id ASC`,
     )
     .all(missionId)
   const selectDevicePositions = db.prepare(
     `SELECT rowid, source_position_id, timestamp, lat, lon FROM positions
-     WHERE mission_id = ? AND device_id = ? AND timestamp_source = 'fix'
+     WHERE mission_id = ? AND device_id = ? AND timestamp_source = 'fix' AND (lat <> 0 OR lon <> 0)
      ORDER BY timestamp ASC, rowid ASC`,
   )
   const positions = []

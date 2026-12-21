@@ -1,4 +1,17 @@
-const { createTrailBoundaries } = require('../shared/trail-path.mjs')
+const { createTrailBoundaries, suspectTime } = require('../shared/trail-path.mjs')
+
+/** Project earlier accepted rows and newer rejection evidence without altering either. */
+function readSuspectFixes(db, missionId) {
+  const cuts = db.prepare(`SELECT device_id AS deviceId, timestamp FROM positions
+    WHERE mission_id = ? AND lat = 0 AND lon = 0`).all(missionId)
+    .map(row => ({ deviceId: row.deviceId, time: suspectTime(row) }))
+  for (const row of db.prepare(`SELECT device_id, canonical_payload_json FROM ingest_anomalies
+    WHERE mission_id = ? AND kind = 'rejected' AND reason_class = 'suspect_zero_pair'
+    AND device_id IS NOT NULL`).iterate(missionId)) {
+    cuts.push({ deviceId: row.device_id, time: suspectTime(JSON.parse(row.canonical_payload_json)) })
+  }
+  return [...new Map(cuts.map(cut => [JSON.stringify(cut), cut])).values()]
+}
 
 /** Recovery holds are automatic, not a coordinator stopping and restarting a search. */
 function readTrailPauses(db, missionId) {
@@ -26,6 +39,7 @@ function readTrailBoundaries(db, missionId) {
       FROM mission_group_membership_events WHERE mission_id = ?`).all(missionId),
     db.prepare(`SELECT traccar_device_id, window_from, window_to
       FROM participant_backfill_checkpoints WHERE mission_id = ?`).all(missionId),
+    readSuspectFixes(db, missionId),
   )
   // An outing edit can move a boundary between two unassigned fixes
   // without moving either fix. Read it in the same transaction as the rows.
@@ -53,4 +67,4 @@ function invalidateTrailGeometry(db, missionId, updatedAt, from, devices) {
   return affected
 }
 
-module.exports = { readTrailPauses, readTrailBoundaries, invalidateTrailGeometry }
+module.exports = { readTrailPauses, readTrailBoundaries, readSuspectFixes, invalidateTrailGeometry }

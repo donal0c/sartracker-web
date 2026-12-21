@@ -1,9 +1,9 @@
 import {
   normalizeTraccarDevice,
-  normalizeTraccarPosition,
+  readLegacyCachedPosition,
 } from './traccar-normalization'
 import { thinDeviceTrailToBudget } from './breadcrumb-accumulator'
-import { MAX_THINNED_SPACING_MS } from '../../../shared/trail-path.mjs'
+import { createTrailBoundaries, MAX_THINNED_SPACING_MS } from '../../../shared/trail-path.mjs'
 import {
   createCacheBreadcrumbMetadata,
   createUnknownCacheSimplificationMetadata,
@@ -152,6 +152,12 @@ export async function limitTrackingCacheBreadcrumbs(
   }
 }
 
+/** Extract hard boundaries before any filtering or cache simplification. */
+export function cachedTrailCuts(payload: TrackingCachePayload) {
+  return [payload.positions, payload.breadcrumbs].flatMap(rows =>
+    rows.filter(p => p.lat === 0 && p.lon === 0).map(p => ({ deviceId: p.device_id, time: Date.parse(p.timestamp) })))
+}
+
 /**
  * Builds the snapshot a cache restore publishes [DON-338]. The trail is shown
  * as exact only when the cache positively records that nothing was dropped and
@@ -160,18 +166,28 @@ export async function limitTrackingCacheBreadcrumbs(
  * or metadata that does not match the trail is disclosed as simplification
  * unknown, with no accuracy promise.
  */
-export function createCachedTrackingSnapshot(payload: TrackingCachePayload): TrackingSnapshot {
+export function createCachedTrackingSnapshot(payload: TrackingCachePayload, cuts = cachedTrailCuts(payload)): TrackingSnapshot {
+  const breadcrumbs = payload.breadcrumbs.filter(p => p.lat !== 0 || p.lon !== 0)
+  const affected = new Set(payload.positions.filter(p => p.lat === 0 && p.lon === 0).map(p => p.device_id))
+  const positions = payload.positions.filter(p => p.lat !== 0 || p.lon !== 0)
+  const prior = new Map<string, NormalizedTrackingPosition>()
+  if (affected.size) for (const fix of breadcrumbs) {
+    if (affected.has(fix.device_id) && fix.timestamp > (prior.get(fix.device_id)?.timestamp ?? '')) prior.set(fix.device_id, fix)
+  }
+  for (const fix of positions) prior.delete(fix.device_id)
   const recorded = payload.breadcrumb_metadata
-  const breadcrumbMetadata = payload.breadcrumbs.length === 0
+  const breadcrumbMetadata = breadcrumbs.length === 0
     ? undefined
     : recorded !== undefined && recorded !== null &&
-        isCacheBreadcrumbMetadataConsistent(recorded, payload.breadcrumbs)
+        isCacheBreadcrumbMetadataConsistent(recorded, breadcrumbs)
       ? recorded
-      : createUnknownCacheSimplificationMetadata(payload.breadcrumbs)
+      : createUnknownCacheSimplificationMetadata(breadcrumbs)
   return {
-    devices: payload.devices,
-    positions: payload.positions,
-    breadcrumbs: payload.breadcrumbs,
+    devices: payload.devices.map(d => affected.has(d.device_id)
+      ? { ...d, status: 'unknown', suspect_contact: true, last_seen: prior.get(d.device_id)?.timestamp ?? null } : d),
+    positions: positions.concat([...prior.values()]),
+    breadcrumbs,
+    ...(cuts.length ? { trailBoundaries: createTrailBoundaries([], [], [], [], [], cuts) } : {}),
     ...(breadcrumbMetadata === undefined ? {} : { breadcrumbMetadata }),
   }
 }
@@ -288,6 +304,7 @@ function normalizeCachedDevice(entry: Record<string, unknown>): NormalizedTracki
     )
     return {
       device_id: deviceId,
+      ...(entry.suspect_contact === true ? { suspect_contact: true as const } : {}),
       name:
         readOptionalString(entry.name, 'Cached tracking device name') ??
         `Device ${deviceId}`,
@@ -373,7 +390,7 @@ function normalizeCachedPosition(
     }
   }
 
-  return normalizeTraccarPosition(entry, 'cache')
+  return readLegacyCachedPosition(entry)
 }
 
 function readTimestampProvenance(

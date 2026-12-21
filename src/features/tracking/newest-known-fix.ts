@@ -7,6 +7,7 @@ import type { NormalizedTrackingPosition } from './tracking-types'
  */
 function usableFixTimeMs(fix: NormalizedTrackingPosition): number | null {
   if (
+    (fix.lat === 0 && fix.lon === 0) ||
     !Number.isFinite(fix.lat) ||
     !Number.isFinite(fix.lon) ||
     fix.lat < -90 ||
@@ -31,7 +32,7 @@ const newestBreadcrumbIndexByInput = new WeakMap<
 /**
  * Finds the newest usable breadcrumb per device, caching by array identity.
  */
-function getNewestBreadcrumbByDevice(
+export function getNewestBreadcrumbByDevice(
   breadcrumbs: readonly NormalizedTrackingPosition[],
 ): ReadonlyMap<string, NewestBreadcrumb> {
   const cached = newestBreadcrumbIndexByInput.get(breadcrumbs)
@@ -94,6 +95,7 @@ export function selectNewestKnownFixes(
     const breadcrumb = newestBreadcrumbByDevice.get(position.device_id)
     const positionMs = usableFixTimeMs(position)
     if (positionMs === null) {
+      if (breadcrumb === undefined && position.lat === 0 && position.lon === 0) continue
       selected.push(breadcrumb === undefined ? position : withPositionHealth(breadcrumb.fix, position))
       continue
     }

@@ -170,6 +170,8 @@ export function MissionReplayTab(props: {
       </section>
       <section className="rounded-2xl border border-stone-800 bg-stone-900/30 p-5" data-testid="mission-replay-exact-track-evidence">
         <p className="text-[11px] font-bold uppercase tracking-wider text-stone-400">Exact dated track evidence loaded</p>
+        {(result.hasSuspectTracking || result.tracks.some(track => track.source_type === 'traccar_fix' && track.lat === 0 && track.lon === 0)) &&
+          <p className="mt-2 text-sm text-amber-200">Traccar reports of exactly 0,0 are suspect. They remain in this record and are excluded from the map.</p>}
         {result.tracks.length === 0 ? <p className="mt-3 text-sm text-stone-400">{result.deviceFilterIds.length > 0 || result.outingFilterIds.length > 0
           ? 'No precisely dated track evidence matched the active display filters at this time.'
           : 'No precisely dated track evidence was known and eligible at this time.'}</p> : <div className="mt-3 max-h-80 space-y-2 overflow-y-auto">

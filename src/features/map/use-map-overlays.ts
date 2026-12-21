@@ -14,6 +14,7 @@ import { useExactBreadcrumbDotStore } from '../tracking/exact-breadcrumb-dot-sto
 import { useTrackingStylePreferences } from '../tracking/tracking-style-store'
 import { useTrailSnapshot } from './use-trail-snapshot'
 import { useTrackingMapUpdateStore } from '../tracking/tracking-map-update-store'
+import { useWithheldTrails } from '../tracking/suspect-fixes'
 import { useCoverageStore } from '../tracking/coverage-store'
 import {
   isCoverageOverlayAttached,
@@ -63,6 +64,7 @@ export function useMapOverlays(options: UseMapOverlaysOptions): void {
   const exactBreadcrumbDotState = useExactBreadcrumbDotStore((state) => state.state)
   const attentionByDevice = useStationaryAttentionStore((state) => state.byDevice)
   const coverageState = useCoverageStore((state) => state.state)
+  const withheldTrails = useWithheldTrails(coverageState)
   const coverageController = useCoverageStore((state) => state.controller)
   const omittedCoverageDeviceIds = useCoverageFilterStore((state) => state.omittedDeviceIds)
   const omittedCoveragePeriodKeys = useCoverageFilterStore((state) => state.omittedPeriodKeys)
@@ -141,7 +143,7 @@ export function useMapOverlays(options: UseMapOverlaysOptions): void {
         }
         activation = await syncCoverageOverlay(map, catalog, {
           dotsOnly: trackingStyle.breadcrumbTrailMode === 'dots',
-          omittedDeviceIds: omittedCoverageDeviceIds,
+          omittedDeviceIds: omittedCoverageDeviceIds.concat(JSON.parse(withheldTrails) as string[]),
           omittedPeriodKeys: omittedCoveragePeriodKeys,
         }, signal)
         await coverageController?.notifySelectionApplied(selectCoverageChunkKeys(manifest, {
@@ -181,6 +183,7 @@ export function useMapOverlays(options: UseMapOverlaysOptions): void {
     coverageCatalog,
     trackingStyle.breadcrumbTrailMode,
     coverageSelectionSignature,
+    withheldTrails,
     coverageController,
     omittedCoverageDeviceIds,
     omittedCoveragePeriodKeys,

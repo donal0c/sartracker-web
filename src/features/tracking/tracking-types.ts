@@ -11,6 +11,8 @@ export type NormalizedTrackingDevice = {
   readonly name: string
   readonly status: TrackingDeviceStatus
   readonly last_seen: string | null
+  /** Roster contact may be the rejected packet. Never use it to imply a new location. */
+  readonly suspect_contact?: true
   readonly unique_id: string | null
   readonly category: string | null
   /** Current Traccar group membership observed with this roster snapshot. */

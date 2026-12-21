@@ -44,6 +44,23 @@ test.describe('BCP-01 current-position ingest health', () => {
     })
   }
 
+  test('People explains a suspect zero pair and keeps the previous time [DON-400]', async ({ page }, testInfo) => {
+    await page.evaluate(async () => {
+      const { applyTrackingSnapshot } = await import('/src/features/tracking/tracking-store.ts')
+      const { applyCurrentPositionRejections } = await import('/src/features/tracking/ingest-health-store.ts')
+      const { normalizeTraccarPosition, normalizeTraccarDevice } = await import('/src/features/tracking/traccar-normalization.ts')
+      const fixTime = '2026-09-01T10:00:00Z'
+      applyTrackingSnapshot({ devices: [normalizeTraccarDevice({ id: 1, name: 'Alpha', lastUpdate: fixTime })],
+        positions: [{ ...normalizeTraccarPosition({ id: 1, deviceId: 1, latitude: 52, longitude: -9, fixTime }, 'live'),
+          device_cache_stale: true }], breadcrumbs: [] })
+      applyCurrentPositionRejections([{ deviceId: '1', reason: 'suspect_zero_pair', rowIndex: 0 }])
+    })
+    await openDevicesWorkspace(page)
+    await expect(page.getByTestId('device-ingest-warning-1')).toContainText('0,0')
+    await expect(page.getByTestId('device-fix-time-1')).toContainText('11:00:00')
+    await page.screenshot({ path: testInfo.outputPath('zero.png') })
+  })
+
   test('keeps valid fixes visible beside rejection, roster, and unverified-time warnings [DON-267]', async ({
     page,
   }) => {
