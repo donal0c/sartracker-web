@@ -2301,6 +2301,22 @@ describe('electron mission store', () => {
     await expect(store.listIngestAnomalies(mission.id)).resolves.toHaveLength(1)
   })
 
+  it('quarantines zeros without contact refresh, retaining rejected history through Finish [DON-400]', async () => {
+    store = await createStore()
+    const { id } = await store.createMission({ name: 'Suspect fix' })
+    await store.upsertDevice({ mission_id: id, device_id: '1', name: 'One', color: '#00AAFF', status: 'unknown' })
+    const fix = { device_id: '1', lat: 52, lon: 0, timestamp_source: 'fix' as const, timestamp: '2026-09-01T10:00:00.000Z' }
+    const zero = { ...fix, lat: 0, timestamp: '2026-09-01T10:02:00.000Z' }
+    await expect(store.persistTrackingPositionsBulk({ mission_id: id, positions: [fix, zero], checkpoints: [] }))
+      .resolves.toMatchObject({ insertedPositionCount: 1, rejectedPositionCount: 1 })
+    await expect(store.addPosition({ ...zero, mission_id: id })).rejects.toThrow(/0,0/)
+    await expect(store.latestPositions(id)).resolves.toMatchObject([{ lat: 52, timestamp: fix.timestamp }])
+    await expect(store.listIngestAnomalies(id)).resolves.toMatchObject([{ kind: 'rejected', reason_class: 'suspect_zero_pair' }])
+    await store.pauseMission(id)
+    await expect(store.resumeMission(id)).resolves.toMatchObject({ suspect_fixes: [{ deviceId: '1', time: Date.parse(zero.timestamp) }] })
+    await expect(store.finishMission(id)).resolves.toMatchObject({ status: 'finished' })
+  })
+
   it('projects renderer rejections through an acked idempotent durable outbox [DON-268]', async () => {
     store = await createStore()
     const mission = await store.createMission({ name: 'Rejected Evidence Mission' })

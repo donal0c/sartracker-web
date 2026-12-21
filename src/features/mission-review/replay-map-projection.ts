@@ -28,6 +28,11 @@ export function projectReplayTracks(tracks: readonly Track[], latest: Map<string
   const features: Feature[] = []
   const limitations: ReplayProjectionLimitation[] = []
   for (const track of tracks) {
+    if (track.source_type === 'traccar_fix' && track.lat === 0 && track.lon === 0) {
+      limitations.push({ code: 'track_not_projected', evidenceId: track.evidence_id,
+        message: 'Suspect tracking position 0,0 excluded. Check the last known fix time.' })
+      continue
+    }
     try { assertCoordinate([track.lon, track.lat]) } catch {
       limitations.push({ code: 'track_not_projected', evidenceId: track.evidence_id,
         message: `Track record ${track.evidence_id} has an invalid map coordinate and is not drawn.` })

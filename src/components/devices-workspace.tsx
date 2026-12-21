@@ -550,7 +550,7 @@ function DeviceRow({ zoomRef, ...props }: {
           className={warningClass}
           data-testid={`device-ingest-warning-${props.row.deviceId}`}
         >
-          Position row rejected
+          {props.row.ingestWarning.includes('0,0') ? 'Position 0,0 rejected' : 'Position row rejected'}
         </p>
       )}
     </div>

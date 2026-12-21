@@ -36,6 +36,7 @@ type ManifestChunk = {
 }
 
 type PromotionStore = {
+  readonly recordIngestRejections: (input: unknown) => Promise<{ coverageSequence: number }>
   readonly prepareClose: () => Promise<void>
   readonly close: () => void
   readonly createMission: (input: { readonly name: string; readonly start_time: string }) => Promise<{ readonly id: string }>
@@ -302,6 +303,53 @@ describe('legacy fix-time provenance promotion keeps coverage attested [DON-282]
     } finally {
       db.close()
     }
+  })
+
+  it('interrupts a previously built join on late rejection and leaves repeated delivery stable [DON-400]', async () => {
+    directory = await mkdtemp(path.join(tmpdir(), 'sartracker-zero-late-'))
+    await reopen()
+    const { id } = await store!.createMission({ name: 'Late', start_time: '2026-08-20T09:00:00.000Z' })
+    await store!.upsertDevice({ mission_id: id, device_id: 'a', name: 'A', color: '#ff0000', status: 'online' })
+    await store!.addPositionsBulk({ mission_id: id, positions: [1, 3].map(i => ({
+      source_position_id: String(i), device_id: 'a', lat: i, lon: 0, timestamp_source: 'fix',
+      timestamp: `2026-08-20T10:0${i}:00.000Z`,
+    })) })
+    const first = await buildCoverage(id, 'joined')
+    const batch = { mission_id: id, rejections: [{ deliveryId: 'late', anomalyKey: 'late-zero', deviceId: 'a',
+      sourcePositionId: '2', reasonClass: 'suspect_zero_pair', receivedAt: '2026-08-20T10:05:00.000Z',
+      canonicalEvidence: { latitude: 0, longitude: 0, fix_time: '2026-08-20T10:02:00.000Z' } }] }
+    const { coverageSequence } = await store!.recordIngestRejections(batch)
+    expect(coverageSequence).toBeGreaterThan(0)
+    const split = await buildCoverage(id, 'split')
+    expect(split[0]!.contentRev).toBeGreaterThan(first[0]!.contentRev)
+    expect(countsByDevice(split)).toEqual({ a: 2 })
+    await store!.recordIngestRejections(batch)
+    expect(readRevisions(id)).toEqual({ a: split[0]!.contentRev })
+  })
+
+  it('repairs derived zero-pair coverage once, preserving the original row [DON-400]', async () => {
+    directory = await mkdtemp(path.join(tmpdir(), 'sartracker-zero-'))
+    await reopen()
+    const { id } = await store!.createMission({ name: 'Historic', start_time: '2026-08-20T09:00:00.000Z' })
+    await store!.upsertDevice({ mission_id: id, device_id: 'a', name: 'A', color: '#ff0000', status: 'online' })
+    await store!.addPositionsBulk({ mission_id: id, positions: [1, 2, 3].map(i => ({
+      source_position_id: String(i), device_id: 'a', lat: i, lon: 0, timestamp_source: 'fix',
+      timestamp: `2026-08-20T10:0${i}:00.000Z`,
+    })) })
+    const first = await buildCoverage(id, 'pre-upgrade')
+    const db = openRaw()
+    db.exec("DROP INDEX idx_positions_zero_pair; UPDATE positions SET lat = 0 WHERE source_position_id = '2'")
+    const before = db.prepare("SELECT * FROM positions WHERE source_position_id = '2'").get()
+    db.close()
+    await reopen()
+    const repaired = await buildCoverage(id, 'upgrade')
+    expect(countsByDevice(repaired)).toEqual({ a: 2 })
+    expect(repaired[0]!.contentRev).toBeGreaterThan(first[0]!.contentRev)
+    await reopen()
+    expect((await buildCoverage(id, 'stable'))[0]!.contentRev).toBe(repaired[0]!.contentRev)
+    const after = openRaw(true)
+    try { expect(after.prepare("SELECT * FROM positions WHERE source_position_id = '2'").get()).toEqual(before) }
+    finally { after.close() }
   })
 
   it('leaves fresh current-format missions untouched by the repair', async () => {

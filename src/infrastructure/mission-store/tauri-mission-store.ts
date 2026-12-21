@@ -20,6 +20,7 @@ export type Mission = {
   readonly start_time: string
   readonly pause_time: string | null
   readonly trail_pauses?: readonly string[]
+  readonly suspect_fixes?: readonly import('../../../shared/trail-path.mjs').SuspectFix[]
   readonly finish_time: string | null
   readonly paused_seconds: number
   readonly notes: string | null
@@ -1302,6 +1303,7 @@ export type MissionStore = {
     readonly rejections: readonly IngestRejectionEnvelope[]
   }) => Promise<{
     readonly acknowledgedDeliveryIds: readonly string[]
+    readonly coverageSequence?: number
     readonly health: IngestEvidenceHealth
   }>
   readonly recordIngestEvidenceLoss?: (input: {

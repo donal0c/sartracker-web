@@ -288,7 +288,7 @@ export function createBreadcrumbPointFeatureCollection(
     }
   }
 
-  const features: GeoJsonBreadcrumbPointFeature[] = snapshot.breadcrumbs.map((breadcrumb) => ({
+  const features: GeoJsonBreadcrumbPointFeature[] = snapshot.breadcrumbs.filter(p => p.lat !== 0 || p.lon !== 0).map((breadcrumb) => ({
     type: 'Feature',
     geometry: {
       type: 'Point',
@@ -319,7 +319,7 @@ export function createExactBreadcrumbDotFeatureCollection(
   })[],
   style: Pick<TrackingStylePreferences, 'deviceColors'> = { deviceColors: {} },
 ): FeatureCollection<Point> {
-  const features: GeoJsonExactBreadcrumbPointFeature[] = positions.map((position) => {
+  const features: GeoJsonExactBreadcrumbPointFeature[] = positions.filter(p => p.lat !== 0 || p.lon !== 0).map((position) => {
     const sourcePositionId = position.source_position_id?.trim() || null
     return {
       type: 'Feature',

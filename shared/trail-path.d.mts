@@ -1,4 +1,6 @@
 export const CHECK_IN_MS: number
+export type SuspectFix = { readonly deviceId: string, readonly time: number | null }
+export function suspectTime(evidence?: Readonly<Record<string, unknown>>): number | null
 export const LONG_SILENCE_MS: number
 export const MAX_THINNED_SPACING_MS: number
 export type TrailBoundaries = {
@@ -17,6 +19,7 @@ export function createTrailBoundaries(
     observed_at: string, change: string, sequence: number,
   }[],
   checkpoints: readonly { traccar_device_id: string, window_from: string, window_to: string }[],
+  suspectFixes?: readonly SuspectFix[],
 ): TrailBoundaries
 type Fix = { readonly timestamp: string, readonly lat: number, readonly lon: number }
 export function createTrailPath(

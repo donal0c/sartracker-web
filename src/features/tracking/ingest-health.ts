@@ -1,4 +1,5 @@
 export type CurrentPositionRejectionReason =
+  | 'suspect_zero_pair'
   | 'invalid_coordinates'
   | 'invalid_identity'
   | 'invalid_numeric_field'
@@ -74,6 +75,8 @@ export function formatCurrentPositionRejectionReason(
   reason: CurrentPositionRejectionReason,
 ): string {
   switch (reason) {
+    case 'suspect_zero_pair':
+      return 'suspect position 0,0'
     case 'invalid_coordinates':
       return 'invalid coordinates'
     case 'invalid_identity':

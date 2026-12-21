@@ -9,7 +9,7 @@ export const MAX_THINNED_SPACING_MS = CHECK_IN_MS - 1
  * group observations with selection windows, then union with direct and
  * backfilled windows. A switch of team without loss of scope is continuous.
  */
-export function createTrailBoundaries(pauses, outings, participants, events, checkpoints) {
+export function createTrailBoundaries(pauses, outings, participants, events, checkpoints, suspectFixes = []) {
   const common = pauses.map(Date.parse)
   for (const outing of outings) {
     common.push(Date.parse(outing.started_at))
@@ -56,11 +56,27 @@ export function createTrailBoundaries(pauses, outings, participants, events, che
     if (Number.isFinite(end)) cuts.push(end)
     if (cuts.length) byDevice.set(id, [...common, ...cuts].sort((a, b) => a - b))
   }
+  const affected = new Set()
+  for (const { deviceId, time } of suspectFixes) {
+    if (!byDevice.has(deviceId)) byDevice.set(deviceId, [...common])
+    // Break on either side of an exact timestamp tie. Without a usable
+    // clock we cannot safely join any two fixes for this device.
+    byDevice.get(deviceId).push(time ?? NaN, time === null ? NaN : time + 1)
+    affected.add(deviceId)
+  }
+  for (const id of affected) byDevice.get(id).sort((a, b) => a - b)
   // Checkpoint progress often replaces every input record without moving
   // any actual cuts. Only the resulting geometry should expire the line cache.
   return Object.assign(id => byDevice.get(id) ?? common, {
     key: JSON.stringify([common, [...byDevice]]),
   })
+}
+
+/** Read the rejected row's clock only to interrupt lines, never to create a fix. */
+export function suspectTime(evidence) {
+  const value = evidence?.fix_time ?? evidence?.timestamp ?? evidence?.device_time ?? evidence?.server_time
+  const time = typeof value === 'string' && /T.*(?:Z|[+-]\d\d:\d\d)$/iu.test(value.trim()) ? Date.parse(value) : NaN
+  return Number.isFinite(time) ? time : null
 }
 
 /** Great-circle distance between validated WGS84 fixes. Only needed at a silence. */
@@ -85,6 +101,10 @@ export function createTrailPath(rows, boundaries = [], longSilenceMs = LONG_SILE
   let boundary = 0
   let coordinates
   for (const row of rows) {
+    if (row.lat === 0 && row.lon === 0) {
+      previousTime = undefined
+      continue
+    }
     const time = Date.parse(row.timestamp)
     const elapsed = time - previousTime
     // Restart the search after corrupt or out-of-order cache rows.

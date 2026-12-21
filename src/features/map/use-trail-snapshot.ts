@@ -4,6 +4,7 @@ import { useMissionStore } from '../mission/mission-store'
 import { useOutingStore } from '../outings/outing-store'
 import { useParticipantStore } from '../participants/participant-store'
 import { isMissionModelEnabled } from '../runtime/mission-model-flag'
+import { useSuspectFixes } from '../tracking/suspect-fixes'
 import { useTrackingStore } from '../tracking/tracking-store'
 import type { TrackingSnapshot } from '../tracking/tracking-types'
 
@@ -32,9 +33,12 @@ export function useTrailSnapshot(): TrackingSnapshot {
   const checkpoints = useParticipantStore(state => state.activeMissionId === id ? state.backfillCheckpoints : null)
   const trailBoundariesPending = useTrailBoundaryStatus(id ?? null) !== 'ready'
   const pauses = mission?.trail_pauses
+  const saved = mission?.suspect_fixes
+  const live = useSuspectFixes(id ?? null)
   const trailBoundaries = useMemo(() => createTrailBoundaries(
     pauses ?? [], outings ?? [], participants ?? [], events ?? [], checkpoints ?? [],
-  ), [pauses, outings, participants, events, checkpoints])
+    [...(saved ?? []), ...(live ?? [])],
+  ), [pauses, outings, participants, events, checkpoints, saved, live])
   return useMemo(() => ({ ...snapshot, trailBoundaries, trailBoundariesPending }),
     [snapshot, trailBoundaries, trailBoundariesPending])
 }

@@ -1,4 +1,7 @@
 import { describe, expect, it } from 'vitest'
+import { restoreSuspectContacts } from '../../src/features/tracking/tracking-snapshot-health'
+import { withheldTrails } from '../../src/features/tracking/suspect-fixes'
+import type { CoverageState } from '../../src/features/tracking/coverage-controller'
 import { createTrailBoundaries } from '../../shared/trail-path.mjs'
 import {
   createCachedTrackingSnapshot, parseTrackingCachePayload, serializeTrackingCachePayload,
@@ -30,6 +33,56 @@ function draw(breadcrumbs: TrackingSnapshot['breadcrumbs'], extra: Partial<Track
 }
 
 describe('unknown trail paths [DON-400]', () => {
+  it('does not rejoin a valid-zero-valid disk cache without a mission', () => {
+    const disk = serializeTrackingCachePayload({ mission_id: null, cached_at: fix(3).timestamp, devices: [], positions: [],
+      breadcrumbs: [fix(0), { ...fix(1, 0), lon: 0 }, fix(2, 52.01)] })
+    const cached = createCachedTrackingSnapshot(parseTrackingCachePayload(disk))
+    expect(cached.breadcrumbs).toHaveLength(2)
+    expect(draw(cached.breadcrumbs, cached).map(f => f.geometry.type)).toEqual(['Point', 'Point'])
+  })
+
+  it('restores a stale saved fix when the first response after restart is suspect', () => {
+    const saved = fix(0)
+    const snapshot: TrackingSnapshot = { devices: [{ device_id: 'alpha', name: 'A', unique_id: null, category: null,
+      status: 'unknown', last_seen: null, suspect_contact: true }], positions: [], breadcrumbs: [saved] }
+    const restored = restoreSuspectContacts(snapshot, new Date(fix(10).timestamp))
+    expect(restored.positions).toMatchObject([{ ...saved, device_cache_stale: true }])
+    expect(restored.devices[0]?.last_seen).toBe(saved.timestamp)
+    const legacy = restoreSuspectContacts({ ...snapshot,
+      devices: [{ ...snapshot.devices[0]!, suspect_contact: undefined, status: 'online', last_seen: fix(10).timestamp }],
+    }, new Date(fix(10).timestamp), new Set(['alpha']))
+    expect(legacy.positions).toMatchObject([{ ...saved, device_cache_stale: true }])
+    expect(legacy.devices[0]).toMatchObject({ status: 'unknown', last_seen: saved.timestamp })
+    expect(snapshot.positions).toEqual([])
+  })
+
+  it('withholds old tiles for a newly rejected device until its replacement has reached the map', () => {
+    const key = { device_id: 'a', period_kind: 'unassigned' as const, period_id: '' }
+    const state: CoverageState = { status: 'partial', missionId: 'm', rendererGeneration: '1',
+      changeSeq: 5, latestObservedChangeSeq: 5, tileCatalog: null, delivered: {}, deliveredFixCount: 0, totalFixCount: 2,
+      manifest: { changeSeq: 5, enumerated: true, pendingInvalidation: false, backfillIncomplete: false, outings: [],
+        chunks: [{ key, contentRev: 4, builtRev: 4, fixCount: 2, exactCount: 2, fixDigest: null }] } }
+    const pending = new Map([['a', 5]])
+    expect(withheldTrails(state, pending)).toEqual(['a'])
+    const current = { ...state, delivered: { ['a\0unassigned\0']: 4 } }
+    expect(withheldTrails(current, new Map([['a', Infinity]]))).toEqual(['a'])
+    expect(withheldTrails(current, pending)).toEqual([])
+  })
+  it('breaks only the affected trail, even after thinning removes intermediate rows', () => {
+    const trailBoundaries = createTrailBoundaries([], [], [], [], [],
+      [{ deviceId: 'alpha', time: Date.parse(fix(1).timestamp) }])
+    expect(draw([fix(0), fix(2, 52.01)], { trailBoundaries }).map(f => f.geometry.type)).toEqual(['Point', 'Point'])
+    expect(draw([fix(0, 52, 'b'), fix(2, 52.01, 'b')], { trailBoundaries })).toHaveLength(1)
+    expect(draw([fix(0), { ...fix(1, 0), lon: 0 }, fix(2, 52.01)]).map(f => f.geometry.type)).toEqual(['Point', 'Point'])
+  })
+
+  it('restores a cached zero as a break, keeping the prior real fix with its timestamp', () => {
+    const zero = { ...fix(1, 0), lon: 0 }
+    const snapshot = createCachedTrackingSnapshot({ cached_at: fix(2).timestamp, devices: [], positions: [zero],
+      breadcrumbs: [fix(0), zero] })
+    expect(snapshot.positions).toMatchObject([{ timestamp: fix(0).timestamp, lat: 52 }])
+    expect(snapshot.breadcrumbs).toHaveLength(1)
+  })
   it('withholds short and long live joins while boundary lists are missing, then restores them', () => {
     const route = [fix(0), fix(6, 52.001), fix(26, 52.01)]
     expect(draw(route)).toHaveLength(3)

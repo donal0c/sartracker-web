@@ -308,6 +308,20 @@ async function seed(fixes: readonly FixtureFix[], outings: readonly FixtureOutin
 }
 
 describe('whole-history line is unchanged by the memory rewrite [DON-338 COV-1 golden]', () => {
+  it('leaves separate dots across both a legacy zero and a delayed rejection [DON-400]', async () => {
+    const fixes = await seed([0, 2, 4].map((minute, i) => fix('a', i, minute * MINUTE, 52.1 + i * 0.01, -9.7)))
+    fixture!.insertFixes([fix('a', 4, MINUTE, 0, 0)])
+    const writer = new Database(fixture!.databasePath, {})
+    try {
+      writer.exec(`INSERT INTO ingest_anomalies VALUES
+        ('${MISSION_ID}', 'a', 'rejected', 'suspect_zero_pair', '{"fix_time":"${iso(3 * MINUTE)}"}')`)
+    } finally { writer.close() }
+    await expectGoldenIdentity({
+      fixes: () => fixes, breakBefore: [iso(2 * MINUTE), iso(4 * MINUTE)],
+      steps: [{ chunks: [{ key: unassigned('a'), contentRev: 1 }] }],
+    })
+  })
+
   it('reads outing cuts in the chunk snapshot even after the build began [DON-400]', async () => {
     await seed([])
     const connection = new Database(fixture!.databasePath, {})

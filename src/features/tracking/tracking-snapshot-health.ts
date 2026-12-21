@@ -2,7 +2,24 @@ import type {
   NormalizedTrackingPosition,
   TrackingSnapshot,
 } from './tracking-types'
-import { getNewestBreadcrumbMsByDevice } from './newest-known-fix'
+import { getNewestBreadcrumbByDevice, getNewestBreadcrumbMsByDevice } from './newest-known-fix'
+
+/** A first current poll after restart can be suspect. Show eligible saved history
+ * only after participation filtering and never feed it back into evidence writes. */
+export function restoreSuspectContacts(snapshot: TrackingSnapshot, now: Date, previous?: ReadonlySet<string>): TrackingSnapshot {
+  if (!previous?.size && !snapshot.devices.some(d => d.suspect_contact)) return snapshot
+  const present = new Set(snapshot.positions.map(p => p.device_id))
+  const fixes = getNewestBreadcrumbByDevice(snapshot.breadcrumbs)
+  const restored: NormalizedTrackingPosition[] = []
+  const devices = snapshot.devices.map(device => {
+    if ((!device.suspect_contact && !previous?.has(device.device_id)) || present.has(device.device_id)) return device
+    const prior = fixes.get(device.device_id)?.fix
+    if (prior) restored.push(annotatePositionHealth(prior, undefined, now, DEFAULT_DEVICE_STALE_THRESHOLD_MS,
+      prior.cache_age_seconds === null ? null : prior.cache_age_seconds * 1000, DEFAULT_CACHE_STALE_TTL_MS))
+    return { ...device, status: 'unknown' as const, suspect_contact: true as const, last_seen: prior?.timestamp ?? null }
+  })
+  return { ...snapshot, devices, positions: snapshot.positions.concat(restored) }
+}
 
 export const DEFAULT_DEVICE_STALE_THRESHOLD_MS = 5 * 60 * 1000
 export const DEFAULT_CACHE_STALE_TTL_MS = 5 * 60 * 1000

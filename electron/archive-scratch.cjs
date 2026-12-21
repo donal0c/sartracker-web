@@ -454,7 +454,10 @@ function installPostLoadObjects(source, scratch) {
   const objects = source.prepare(`SELECT type, name, sql FROM sqlite_master
     WHERE type IN ('index', 'trigger') AND name NOT LIKE 'sqlite_%' AND sql IS NOT NULL
     ORDER BY type, name`).all()
-  const indexes = objects.filter((row) => row.type === 'index')
+  // The live-only zero-pair lookup is derived and is not part of the v13
+  // archive contract. Omit only the exact known index, never arbitrary SQL.
+  const indexes = objects.filter(row => row.type === 'index' && !(row.name === 'idx_positions_zero_pair'
+    && normalizeSchemaSql(row.sql) === 'CREATE INDEX idx_positions_zero_pair ON positions(mission_id, device_id, timestamp) WHERE lat = 0 AND lon = 0'))
   const triggers = objects.filter((row) => row.type === 'trigger')
   if (indexes.some((row) => !EXPECTED_INDEX_NAMES.includes(row.name))
     || triggers.some((row) => !expectedTriggerNames.includes(row.name))) {

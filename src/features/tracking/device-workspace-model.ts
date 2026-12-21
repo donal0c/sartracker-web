@@ -99,7 +99,7 @@ export function buildDeviceWorkspaceRows(
         fixTime: position?.timestamp ?? null,
         sourceDisplay: describeSource(
           position,
-          connectionMode !== 'online' || unconfirmedCurrentDeviceIds.has(device.device_id),
+          connectionMode !== 'online' || device.suspect_contact === true || unconfirmedCurrentDeviceIds.has(device.device_id),
         ),
         fixTimeUnverified: position?.fix_time_unverified === true,
         ingestWarning: rejected === undefined

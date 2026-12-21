@@ -1,10 +1,12 @@
 import { changesTrackingServer, SERVER_LOCK_MESSAGE, trackingServerKey } from '../../../shared/tracking-server.mjs'
+import { rememberSuspectFixes } from './suspect-fixes'
 import { createDeviceColor } from './tracking-color'
 import { createRuntimeCleanup } from '../runtime/runtime-cleanup'
 import { createCurrentTransportFreshness } from './current-transport-freshness'
 import { mergeDeferredTrackingCache } from './merge-deferred-tracking-cache'
 import { HISTORY_PIECE_ROW_BUDGET } from './split-history-chunk'
 import {
+  cachedTrailCuts,
   createCachedTrackingSnapshot,
   limitTrackingCacheBreadcrumbs,
   parseTrackingCachePayload,
@@ -15,6 +17,7 @@ import {
   calculateCacheAgeMs,
   DEFAULT_DEVICE_STALE_THRESHOLD_MS,
   isTrackingCacheUsable,
+  restoreSuspectContacts,
 } from './tracking-snapshot-health'
 import type {
   NormalizedTrackingDevice,
@@ -1612,6 +1615,8 @@ export async function startTrackingRuntime(
 
   /** Publishes one participant-scoped map snapshot without awaiting durable work. */
   function publishOperationalSnapshot(snapshot: TrackingSnapshot): void {
+    const saved = useMissionStore.getState().currentMission?.suspect_fixes
+    snapshot = restoreSuspectContacts(snapshot, now(), saved && new Set(saved.map(cut => cut.deviceId)))
     deferredOperationalSnapshot = null
     rememberOperationalSnapshot(snapshot)
     cachedOperationalDataWarning = describeCachedOperationalData(snapshot)
@@ -1689,8 +1694,10 @@ export async function startTrackingRuntime(
     if (cachedSnapshot !== null &&
       (cacheMatchesMission || cacheMatchesRecovery) &&
       isTrackingCacheUsable(cachedSnapshot.cached_at, now())) {
+      const cuts = cachedTrailCuts(cachedSnapshot)
+      rememberSuspectFixes(cachedMissionId, cuts)
       const healthyCachedSnapshot = annotateTrackingSnapshotHealth(
-        createCachedTrackingSnapshot(cachedSnapshot),
+        createCachedTrackingSnapshot(cachedSnapshot, cuts),
         {
           now: now(),
           cacheAgeMs: calculateCacheAgeMs(cachedSnapshot.cached_at, now()),
@@ -3545,6 +3552,7 @@ async function getInitialPersistedBreadcrumbs(
       const lon = Number(position.lon)
       const timestamp = safelyNormalizePersistedTrackingTimestamp(position.timestamp)
       if (
+        (lat === 0 && lon === 0) ||
         !Number.isFinite(lat) ||
         lat < -90 ||
         lat > 90 ||

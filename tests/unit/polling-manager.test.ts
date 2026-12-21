@@ -1146,6 +1146,26 @@ describe('polling manager', () => {
     poller.stop()
   })
 
+  it('keeps the previous fix and contact age despite an online roster with a zero pair [DON-400]', async () => {
+    const client = createClient({
+      getDevices: vi.fn().mockResolvedValueOnce(NORMALIZED_DEVICES)
+        .mockResolvedValue(NORMALIZED_DEVICES.map(device => ({ ...device, last_seen: '2026-04-06T10:39:00.000Z' }))),
+      getCurrentPositionsWithReport: vi.fn()
+        .mockResolvedValueOnce({ accepted: NORMALIZED_POSITIONS, rejected: [] })
+        .mockResolvedValue({ accepted: [], rejected: [{ deviceId: '1', reason: 'suspect_zero_pair', rowIndex: 0 }] }),
+      getBreadcrumbs: async () => [],
+    })
+    const onSnapshot = vi.fn()
+    const poller = createPollingManager(client, { intervalMs: 5000, staleThresholdMs: 300000,
+      onSnapshot, onStatusChange: vi.fn(), now: () => new Date('2026-04-06T10:39:00Z') })
+    poller.start()
+    await vi.advanceTimersByTimeAsync(10000)
+    poller.stop()
+    const snapshot = onSnapshot.mock.calls.at(-1)?.[0]
+    expect(snapshot.positions[0]).toMatchObject({ timestamp: NORMALIZED_POSITIONS[0].timestamp, device_cache_stale: true })
+    expect(snapshot.devices[0]).toMatchObject({ last_seen: NORMALIZED_DEVICES[0].last_seen, status: 'unknown' })
+  })
+
   it('retains last accepted current positions while reporting an all-invalid poll [DON-268]', async () => {
     const rejected = {
       deviceId: '1',

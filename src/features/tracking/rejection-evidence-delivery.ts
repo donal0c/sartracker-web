@@ -1,3 +1,4 @@
+import { confirmSuspectCoverage, interruptRejectedTrails } from './suspect-fixes'
 import type { CurrentPositionRejection } from './ingest-health'
 import type {
   IngestEvidenceHealth,
@@ -15,6 +16,7 @@ type RejectionEvidenceMissionStore = {
     readonly rejections: readonly IngestRejectionEnvelope[]
   }) => Promise<{
     readonly acknowledgedDeliveryIds: readonly string[]
+    readonly coverageSequence?: number
     readonly health: IngestEvidenceHealth
   }>
   readonly recordIngestEvidenceLoss?: (input: {
@@ -179,6 +181,7 @@ export function createRejectionEvidenceDelivery(
     context: RejectionEvidenceObservationContext,
   ): void {
     if (!accepting) return
+    interruptRejectedTrails(context.missionId, rejections)
     const finalizationPhase = context.missionId === null
       ? undefined
       : finalizationPhaseByMission.get(context.missionId)
@@ -505,6 +508,9 @@ export function createRejectionEvidenceDelivery(
         }
       }
       if (removedCount > 0) syncPendingMarker(first.missionId)
+      if (result.coverageSequence !== undefined && !hasPendingMission(first.missionId)) {
+        confirmSuspectCoverage(first.missionId, result.coverageSequence)
+      }
       if (!disposed) {
         publishEvidenceHealth(first.missionId, result.health)
         if (removedCount === 0 && pendingByMissionAndAnomaly.size > 0) {

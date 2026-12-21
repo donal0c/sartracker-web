@@ -326,6 +326,19 @@ describe('traccar client', () => {
     )
   })
 
+  it('rejects only the exact zero pair and retains current and delayed evidence [DON-400]', async () => {
+    const rows = [[0, '-0'], [0, 1], [-1, 0], [1e-10, 0], [-32, 151]].map(([latitude, longitude], index) =>
+      ({ ...positionsFixture[0], id: 400 + index, latitude, longitude }))
+    const client = createTraccarClient({ baseUrl: 'http://test:8082', logger: { warn: vi.fn() } },
+      async () => createJsonResponse(rows))
+    for (const result of [await client.getCurrentPositionsWithReport(),
+      await client.getBreadcrumbsWithReport('1', new Date(0), new Date())]) {
+      expect(result.accepted.map(row => row.id)).toEqual(['401', '402', '403', '404'])
+      expect(result.rejected).toMatchObject([{ deviceId: '1', reason: 'suspect_zero_pair',
+        canonicalEvidence: { latitude: 0, longitude: '-0', fix_time: positionsFixture[0].fixTime } }])
+    }
+  })
+
   it('returns structured per-device rejections without withholding valid current fixes [DON-267]', async () => {
     const logger = { warn: vi.fn() }
     const fetchFn: TraccarFetch = vi.fn(async () =>

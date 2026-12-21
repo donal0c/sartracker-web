@@ -1,3 +1,5 @@
+import { useMissionStore } from '../mission/mission-store'
+import { useSuspectFixes } from '../tracking/suspect-fixes'
 import { useTrailBoundaryStatus } from '../map/use-trail-snapshot'
 import { useTrackingStore } from '../tracking/tracking-store'
 import { useExactBreadcrumbDotStore } from '../tracking/exact-breadcrumb-dot-store'
@@ -7,6 +9,11 @@ const LOADING = {
   word: 'Loading dots',
   issue: 'Breadcrumb dots are loading. Trail lines are hidden.',
   advice: 'Wait for dots to load or choose Show solid line.',
+}
+const SUSPECT = {
+  word: 'Trail gap at 0,0 report',
+  issue: 'Tracking history includes a rejected 0,0 report. The route across that gap is unknown.',
+  advice: 'Check the last good fix time and contact the team. Do not count the gap as searched.',
 }
 const DRAWING = {
   ...LOADING,
@@ -35,6 +42,9 @@ const LINES_FAILED = {
 export function useTrailDisplayProblem(missionId: string | null): TrailDisplayProblem | null {
   const dotsOnly = useTrackingStyleStore((state) => state.breadcrumbTrailMode === 'dots')
   const boundaries = useTrailBoundaryStatus(missionId)
+  const saved = useMissionStore(state => state.currentMission?.suspect_fixes)
+  const live = useSuspectFixes(missionId)
+  const warning = saved?.length || live?.length ? SUSPECT : null
   const hasFixes = useTrackingStore(state => state.snapshot.breadcrumbs.length > 0)
   const dotProblem = useExactBreadcrumbDotStore(({ state, historyPending }) => {
     if (!dotsOnly || state.status === 'inactive' || state.missionId !== missionId) return null
@@ -42,7 +52,7 @@ export function useTrailDisplayProblem(missionId: string | null): TrailDisplayPr
     if (state.status === 'loading') return LOADING
     return historyPending ? DRAWING : null
   })
-  if (dotsOnly || !missionId || !hasFixes) return dotProblem
+  if (dotsOnly || !missionId || !hasFixes) return dotProblem ?? warning
   if (boundaries === 'failed') return LINES_FAILED
-  return boundaries === 'loading' ? LINES_LOADING : null
+  return boundaries === 'loading' ? LINES_LOADING : warning
 }

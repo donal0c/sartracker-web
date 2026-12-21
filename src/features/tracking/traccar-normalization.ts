@@ -80,6 +80,20 @@ export function normalizeTraccarPosition(
   raw: RawTraccarPosition,
   dataOrigin: TrackingDataOrigin,
 ): NormalizedTrackingPosition {
+  return readPosition(raw, dataOrigin, false)
+}
+
+/** Preserve an older cache's raw zero pair only until its trail breaks are extracted. */
+export function readLegacyCachedPosition(raw: RawTraccarPosition): NormalizedTrackingPosition {
+  return readPosition(raw, 'cache', true)
+}
+
+/** Apply the same coordinate parsing and clock rules at both input boundaries. */
+function readPosition(
+  raw: RawTraccarPosition,
+  dataOrigin: TrackingDataOrigin,
+  legacyCache: boolean,
+): NormalizedTrackingPosition {
   const latitude = asFiniteNumber(raw.latitude, 'Traccar position latitude')
   if (latitude < -90 || latitude > 90) {
     throw new Error('Traccar position latitude must be between -90 and 90.')
@@ -92,6 +106,7 @@ export function normalizeTraccarPosition(
 
   const id = String(asPositiveInteger(raw.id, 'Traccar position id'))
   const deviceId = String(asPositiveInteger(raw.deviceId, 'Traccar position deviceId'))
+  if (!legacyCache && latitude === 0 && longitude === 0) throw new Error('Suspect Traccar position 0,0.')
   const timestampResolution = resolveTimestamp(raw)
   const attributes = asRecord(raw.attributes)
   const battery = readOptionalBattery(attributes)
@@ -129,10 +144,6 @@ export function normalizeTraccarBreadcrumbPosition(
   raw: RawTraccarPosition,
   dataOrigin: TrackingDataOrigin,
 ): NormalizedTrackingPosition {
-  if (raw.fixTime == null) {
-    throw new Error('Traccar breadcrumb position fixTime is required for exact history evidence.')
-  }
-
   const position = normalizeTraccarPosition(raw, dataOrigin)
   if (position.timestamp_source !== 'fix' || position.fix_time_unverified === true) {
     throw new Error('Traccar breadcrumb position fixTime is required for exact history evidence.')
