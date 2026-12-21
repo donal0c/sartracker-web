@@ -184,7 +184,7 @@ export function createCachedTrackingSnapshot(payload: TrackingCachePayload, cuts
       : createUnknownCacheSimplificationMetadata(breadcrumbs)
   return {
     devices: payload.devices.map(d => affected.has(d.device_id)
-      ? { ...d, status: 'unknown', last_seen: prior.get(d.device_id)?.timestamp ?? null } : d),
+      ? { ...d, status: 'unknown', suspect_contact: true, last_seen: prior.get(d.device_id)?.timestamp ?? null } : d),
     positions: positions.concat([...prior.values()]),
     breadcrumbs,
     ...(cuts.length ? { trailBoundaries: createTrailBoundaries([], [], [], [], [], cuts) } : {}),
@@ -304,6 +304,7 @@ function normalizeCachedDevice(entry: Record<string, unknown>): NormalizedTracki
     )
     return {
       device_id: deviceId,
+      ...(entry.suspect_contact === true ? { suspect_contact: true as const } : {}),
       name:
         readOptionalString(entry.name, 'Cached tracking device name') ??
         `Device ${deviceId}`,

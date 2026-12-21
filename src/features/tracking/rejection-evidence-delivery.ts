@@ -1,4 +1,5 @@
 import { confirmSuspectCoverage, interruptRejectedTrails } from './suspect-fixes'
+import { suspectTime } from '../../../shared/trail-path.mjs'
 import type { CurrentPositionRejection } from './ingest-health'
 import type {
   IngestEvidenceHealth,
@@ -508,8 +509,10 @@ export function createRejectionEvidenceDelivery(
         }
       }
       if (removedCount > 0) syncPendingMarker(first.missionId)
-      if (result.coverageSequence !== undefined && !hasPendingMission(first.missionId)) {
-        confirmSuspectCoverage(first.missionId, result.coverageSequence)
+      if (result.coverageSequence !== undefined) {
+        confirmSuspectCoverage(first.missionId, result.coverageSequence, pending.flatMap(row =>
+          row.reasonClass === 'suspect_zero_pair' && row.deviceId !== null && acknowledged.has(row.deliveryId)
+            ? [{ deviceId: row.deviceId, time: suspectTime(row.canonicalEvidence) }] : []))
       }
       if (!disposed) {
         publishEvidenceHealth(first.missionId, result.health)

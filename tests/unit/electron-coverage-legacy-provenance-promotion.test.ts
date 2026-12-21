@@ -339,10 +339,14 @@ describe('legacy fix-time provenance promotion keeps coverage attested [DON-282]
     const first = await buildCoverage(id, 'pre-upgrade')
     const db = openRaw()
     db.exec("DROP INDEX idx_positions_zero_pair; UPDATE positions SET lat = 0 WHERE source_position_id = '2'")
+    db.exec("UPDATE devices SET last_seen = '2026-08-20T10:02:00.000Z' WHERE device_id = 'a'")
     const before = db.prepare("SELECT * FROM positions WHERE source_position_id = '2'").get()
     db.close()
     await reopen()
     const repaired = await buildCoverage(id, 'upgrade')
+    const suspect = { mission_id: id, device_id: 'a', name: 'A', color: '#ff0000',
+      status: 'unknown', last_seen: null, suspect_contact: true }
+    await expect(store!.upsertDevice(suspect)).resolves.toMatchObject({ last_seen: '2026-08-20T10:03:00.000Z' })
     expect(countsByDevice(repaired)).toEqual({ a: 2 })
     expect(repaired[0]!.contentRev).toBeGreaterThan(first[0]!.contentRev)
     await reopen()

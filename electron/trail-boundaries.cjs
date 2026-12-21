@@ -10,7 +10,7 @@ function readSuspectFixes(db, missionId) {
     AND device_id IS NOT NULL`).iterate(missionId)) {
     cuts.push({ deviceId: row.device_id, time: suspectTime(JSON.parse(row.canonical_payload_json)) })
   }
-  return cuts
+  return [...new Map(cuts.map(cut => [JSON.stringify(cut), cut])).values()]
 }
 
 /** Recovery holds are automatic, not a coordinator stopping and restarting a search. */

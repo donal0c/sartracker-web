@@ -1152,7 +1152,8 @@ describe('polling manager', () => {
         .mockResolvedValue(NORMALIZED_DEVICES.map(device => ({ ...device, last_seen: '2026-04-06T10:39:00.000Z' }))),
       getCurrentPositionsWithReport: vi.fn()
         .mockResolvedValueOnce({ accepted: NORMALIZED_POSITIONS, rejected: [] })
-        .mockResolvedValue({ accepted: [], rejected: [{ deviceId: '1', reason: 'suspect_zero_pair', rowIndex: 0 }] }),
+        .mockResolvedValueOnce({ accepted: [], rejected: [{ deviceId: '1', reason: 'suspect_zero_pair', rowIndex: 0 }] })
+        .mockResolvedValue({ accepted: [], rejected: [] }),
       getBreadcrumbs: async () => [],
     })
     const onSnapshot = vi.fn()

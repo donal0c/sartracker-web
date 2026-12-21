@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { projectReplayMap } from '../../src/features/mission-review/replay-map-projection'
+import { projectReplayMap, projectReplayTracks } from '../../src/features/mission-review/replay-map-projection'
 
   it('keeps the previous marker and GPX origin while warning about historic tracking zeros [DON-400]', () => {
     const origin = { evidence_id: 'zero', source_type: 'traccar_fix' as const, track_id: 'a', lat: 0, lon: 0, effective_at: '2026-09-09T10:01:00Z' }
@@ -8,6 +8,9 @@ import { projectReplayMap } from '../../src/features/mission-review/replay-map-p
     expect(result.features.map(feature => feature.properties?.category)).toEqual(['breadcrumbs', 'gpx', 'current'])
     expect(result.features.at(-1)?.geometry).toMatchObject({ coordinates: [0, 52] })
     expect(result.limitations).toMatchObject([{ evidenceId: 'zero', message: expect.stringContaining('0,0') }])
+    const latest = new Map()
+    expect(projectReplayTracks([origin, origin], latest).limitations).toHaveLength(1)
+    expect(projectReplayTracks([origin], latest).limitations).toHaveLength(0)
   })
 
 describe('replay map projection [DON-215]', () => {

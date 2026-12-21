@@ -23,14 +23,20 @@ export function projectReplayMap(tracks: readonly Track[], objects: readonly Rep
     limitations: dots.limitations.concat(remainder.limitations) }
 }
 
+// The worker supplies one latest-fix map per projection across all its pages.
+const warnedAboutZero = new WeakSet<Map<string, Track>>()
+
 /** Projects one batch, carrying only the last known valid fix per device across batches. */
 export function projectReplayTracks(tracks: readonly Track[], latest: Map<string, Track>): ReplayProjectedCollection {
   const features: Feature[] = []
   const limitations: ReplayProjectionLimitation[] = []
   for (const track of tracks) {
     if (track.source_type === 'traccar_fix' && track.lat === 0 && track.lon === 0) {
-      limitations.push({ code: 'track_not_projected', evidenceId: track.evidence_id,
-        message: 'Suspect tracking position 0,0 excluded. Check the last known fix time.' })
+      if (!warnedAboutZero.has(latest)) {
+        warnedAboutZero.add(latest)
+        limitations.push({ code: 'track_not_projected', evidenceId: track.evidence_id,
+          message: 'Suspect tracking reports at 0,0 excluded. Check the last known fix time.' })
+      }
       continue
     }
     try { assertCoordinate([track.lon, track.lat]) } catch {

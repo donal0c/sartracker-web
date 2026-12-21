@@ -99,6 +99,7 @@ function readMissionReplayStateWithinSnapshot(database, input, archiveSessionDir
     trackCursor: '0',
     previousCursor: null,
     totalTrackCount: trackResult.totalTrackCount,
+    ...(hasSuspectTracking(database, normalized) ? { hasSuspectTracking: true } : {}),
     staticGpxPointCount: trackResult.staticGpxPointCount,
     staticGpxEvidence: staticGpxEvidence.rows,
     nextCursor: trackResult.nextCursor,
@@ -625,6 +626,15 @@ function countReplayTrackRows(database, input, eligiblePositionCount) {
       input.selectedTime, ...outingFilter.params,
     )
   return eligiblePositionCount + Number(row?.count ?? 0)
+}
+
+/** Keep the same warning across track pages without leaking future evidence. */
+function hasSuspectTracking(database, input) {
+  const filter = sqlIdFilter('device_id', input.deviceIds)
+  return database.prepare(`SELECT 1 FROM positions WHERE mission_id = ? AND lat = 0 AND lon = 0
+    AND timestamp_source = 'fix' AND received_at <= ? AND timestamp <= ?
+    AND COALESCE(timestamp_provenance_recorded_at, received_at) <= ?${filter.sql} LIMIT 1`)
+    .get(input.missionId, input.selectedTime, input.selectedTime, input.selectedTime, ...filter.params) !== undefined
 }
 
 /** Aggregates exact-replay eligibility and explicit legacy gaps in one mission scan. */

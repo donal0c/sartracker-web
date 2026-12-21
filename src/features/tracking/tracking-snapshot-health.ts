@@ -6,14 +6,20 @@ import { getNewestBreadcrumbByDevice, getNewestBreadcrumbMsByDevice } from './ne
 
 /** A first current poll after restart can be suspect. Show eligible saved history
  * only after participation filtering and never feed it back into evidence writes. */
-export function restoreSuspectContacts(snapshot: TrackingSnapshot, now: Date, previous?: ReadonlySet<string>): TrackingSnapshot {
+export function restoreSuspectContacts(snapshot: TrackingSnapshot, now: Date, previous?: ReadonlyMap<string, number>): TrackingSnapshot {
   if (!previous?.size && !snapshot.devices.some(d => d.suspect_contact)) return snapshot
-  const present = new Set(snapshot.positions.map(p => p.device_id))
+  const present = new Map(snapshot.positions.map(p => [p.device_id, p.timestamp]))
   const fixes = getNewestBreadcrumbByDevice(snapshot.breadcrumbs)
   const restored: NormalizedTrackingPosition[] = []
   const devices = snapshot.devices.map(device => {
-    if ((!device.suspect_contact && !previous?.has(device.device_id)) || present.has(device.device_id)) return device
+    const current = present.get(device.device_id)
+    if (current) return device.suspect_contact && !device.last_seen ? { ...device, last_seen: current } : device
     const prior = fixes.get(device.device_id)?.fix
+    if (!device.suspect_contact) {
+      const cut = previous?.get(device.device_id)
+      if (cut === undefined || (prior && Date.parse(prior.timestamp) > cut) ||
+        (device.status === 'offline' && device.last_seen && Date.parse(device.last_seen) > cut)) return device
+    }
     if (prior) restored.push(annotatePositionHealth(prior, undefined, now, DEFAULT_DEVICE_STALE_THRESHOLD_MS,
       prior.cache_age_seconds === null ? null : prior.cache_age_seconds * 1000, DEFAULT_CACHE_STALE_TTL_MS))
     return { ...device, status: 'unknown' as const, suspect_contact: true as const, last_seen: prior?.timestamp ?? null }
@@ -88,6 +94,7 @@ export function annotateTrackingSnapshotHealth(
     breadcrumbs: snapshot.breadcrumbs,
     rawBreadcrumbsForPersistence: snapshot.rawBreadcrumbsForPersistence,
     breadcrumbMetadata: snapshot.breadcrumbMetadata,
+    ...(snapshot.trailBoundaries ? { trailBoundaries: snapshot.trailBoundaries } : {}),
   }
 }
 

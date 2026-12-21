@@ -64,6 +64,31 @@ function setActiveMission(missionId = 'mission-1'): void {
 }
 
 describe('startTrackingRuntime', () => {
+  it('keeps a previous contact on disk during a suspect restart without replaying it as new evidence [DON-400]', async () => {
+    setActiveMission()
+    let hooks!: Parameters<Parameters<typeof startTrackingRuntime>[0]['createPoller']>[1]
+    const write = vi.fn()
+    const upsertDevicesBulk = vi.fn().mockResolvedValue([])
+    const addPosition = vi.fn()
+    const stop = await startTrackingRuntime({
+      config: { baseUrl: 'http://synthetic.invalid' }, createClient: () => ({}),
+      createPoller: (_client, input) => { hooks = input; return { start: vi.fn(), stop: vi.fn() } },
+      cache: { read: vi.fn().mockResolvedValue(JSON.stringify({ ...CACHED_SNAPSHOT,
+        mission_id: 'mission-1', cached_at: '2026-04-06T10:31:00.000Z' })), write },
+      missionStore: createMissionStoreStub({ getActiveMission: async () => ({ id: 'mission-1' }), upsertDevicesBulk, addPosition }),
+      applySnapshot: vi.fn(), applyStatus: vi.fn(), now: () => new Date('2026-04-06T10:40:00Z'),
+    })
+    try {
+      const devices = [{ ...SNAPSHOT.devices[0]!, suspect_contact: true as const, last_seen: null, status: 'unknown' as const }]
+      await hooks.onSnapshot({ devices, positions: [], breadcrumbs: [] }, { historyResetKey: 'mission-1', missionEvidenceId: 'mission-1' })
+      expect(JSON.parse(write.mock.calls.at(-1)![0])).toMatchObject({
+        devices: [{ last_seen: CACHED_SNAPSHOT.positions[0]!.timestamp }],
+        positions: [{ timestamp: CACHED_SNAPSHOT.positions[0]!.timestamp }],
+      })
+      expect(upsertDevicesBulk).toHaveBeenCalledWith(expect.objectContaining({ devices: [expect.objectContaining({ suspect_contact: true })] }))
+      expect(addPosition).not.toHaveBeenCalled()
+    } finally { await stop() }
+  })
   it('retains request diagnostics on replacement client configuration [A-R21]', async () => {
     const recordDiagnostic = vi.fn()
     const createClient = vi.fn().mockReturnValue({})

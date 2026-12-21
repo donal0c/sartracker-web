@@ -174,10 +174,10 @@ export async function startMissionBrowserHarness(): Promise<void> {
           },
           ...hooks,
           onCurrentPositionRejections: (rows, context) => {
-            interruptRejectedTrails(context.missionId, rows)
+            interruptRejectedTrails(context.missionId, rows, false)
             applyCurrentPositionRejections(rows)
           },
-          onBreadcrumbRejections: (rows, context) => interruptRejectedTrails(context.missionId, rows),
+          onBreadcrumbRejections: (rows, context) => interruptRejectedTrails(context.missionId, rows, false),
         }),
       cache: electronRuntime
         ? createElectronTrackingCache()

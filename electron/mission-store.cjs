@@ -5569,8 +5569,15 @@ async function recordIngestRejections(db, outbox, input) {
     }
   }
   const health = await getIngestEvidenceHealth(db, outbox, input.mission_id)
-  const sequence = health.state === 'healthy' && health.pendingCount === 0
-    ? db.prepare('SELECT change_seq FROM coverage_missions WHERE mission_id = ?').get(input.mission_id)?.change_seq
+  // An old evidence loss remains visible but cannot disprove a newer cut.
+  // Outbox custody alone is insufficient: attest the actual projected rows.
+  const suspect = rejections.filter(row => row.reasonClass === 'suspect_zero_pair')
+  const projected = suspect.length && db.prepare(`SELECT 1 FROM ingest_anomalies WHERE mission_id = ?
+    AND kind = 'rejected' AND anomaly_key = ? AND device_id = ? AND reason_class = 'suspect_zero_pair'
+    AND canonical_payload_json = ?`)
+  const sequence = projected && suspect.every(row =>
+    projected.get(input.mission_id, row.anomalyKey, row.deviceId, JSON.stringify(row.canonicalEvidence)))
+    ? db.prepare('SELECT change_seq FROM coverage_missions WHERE mission_id = ?').get(input.mission_id)?.change_seq ?? 0
     : undefined
   return { acknowledgedDeliveryIds, health, ...(sequence === undefined ? {} : { coverageSequence: sequence }) }
 }
@@ -8647,6 +8654,18 @@ function assertCurrentFinalizedArchiveReviewable(db, missionId) {
   }
 }
 
+/** A rejected first poll has no current timestamp. Keep the durable contact
+ * unless a legacy zero could have supplied it, then use a proven fix only. */
+function rosterContact(db, missionId, device, existing) {
+  if (!device.suspect_contact || device.last_seen != null) return device.last_seen ?? null
+  const zero = db.prepare(`SELECT 1 FROM positions WHERE mission_id = ? AND device_id = ?
+    AND lat = 0 AND lon = 0 LIMIT 1`).get(missionId, device.device_id)
+  if (!zero && existing?.last_seen != null) return existing.last_seen
+  return db.prepare(`SELECT timestamp FROM positions WHERE mission_id = ? AND device_id = ?
+    AND timestamp_source = 'fix' AND (lat <> 0 OR lon <> 0)
+    ORDER BY timestamp DESC LIMIT 1`).get(missionId, device.device_id)?.timestamp ?? null
+}
+
 function upsertDevice(db, input) {
   ensureWritableMission(db, input.mission_id)
   const id = randomUUID()
@@ -8654,7 +8673,7 @@ function upsertDevice(db, input) {
   // Electron intentionally diverges from the legacy Rust reference: last_seen remains
   // current on every poll, while device_updated describes only an operator-visible change.
   const existing = db
-    .prepare('SELECT id, name, color, status FROM devices WHERE mission_id = ? AND device_id = ?')
+    .prepare('SELECT id, name, color, status, last_seen FROM devices WHERE mission_id = ? AND device_id = ?')
     .get(input.mission_id, input.device_id)
   const transaction = db.transaction(() => {
     db.prepare(`INSERT INTO devices (
@@ -8665,7 +8684,7 @@ function upsertDevice(db, input) {
         status = excluded.status, group_id = excluded.group_id, unique_id = excluded.unique_id`)
       .run(
         id, input.mission_id, input.device_id, input.name, input.color,
-        input.last_seen ?? null, input.status, input.group_id ?? null,
+        rosterContact(db, input.mission_id, input, existing), input.status, input.group_id ?? null,
         input.unique_id ?? null,
       )
     if (existing === undefined && input.participant_provenance === 'legacy_auto') {
@@ -8727,7 +8746,7 @@ function upsertDevicesBulk(db, input) {
   }
 
   const existsStmt = db.prepare(
-    'SELECT id, name, color, status FROM devices WHERE mission_id = ? AND device_id = ?',
+    'SELECT id, name, color, status, last_seen FROM devices WHERE mission_id = ? AND device_id = ?',
   )
   const upsertStmt = db.prepare(`INSERT INTO devices (
       id, mission_id, device_id, name, color, last_seen, status, group_id, unique_id
@@ -8749,7 +8768,7 @@ function upsertDevicesBulk(db, input) {
         device.device_id,
         device.name,
         device.color,
-        device.last_seen ?? null,
+        rosterContact(db, input.mission_id, device, existing),
         device.status,
         device.group_id ?? null,
         device.unique_id ?? null,

@@ -1,5 +1,8 @@
 import { useMissionStore } from '../mission/mission-store'
-import { useSuspectFixes } from '../tracking/suspect-fixes'
+import { usePendingCuts, useSuspectFixes } from '../tracking/suspect-fixes'
+import { useParticipantStore } from '../participants/participant-store'
+import type { ParticipationScope } from '../participants/participation-scope'
+import { isMissionModelEnabled } from '../runtime/mission-model-flag'
 import { useTrailBoundaryStatus } from '../map/use-trail-snapshot'
 import { useTrackingStore } from '../tracking/tracking-store'
 import { useExactBreadcrumbDotStore } from '../tracking/exact-breadcrumb-dot-store'
@@ -38,13 +41,31 @@ const LINES_FAILED = {
   advice: 'Use recorded dots to check individual fixes. Do not assume the path between them.',
 }
 
+/** A shared server can report radios that never took part in this search. */
+export function hasSuspectTrail(
+  rows: readonly { deviceId: string; time: number | null }[] | undefined,
+  scope: ParticipationScope | null, now: string,
+): boolean {
+  if (!rows?.length) return false
+  if (!scope) return true
+  const participants = new Set(scope.historicalDeviceIdsThrough(now))
+  return rows.some(row => participants.has(row.deviceId))
+}
+
 /** Keep the map notice, headline and advice in step for the active mission. */
 export function useTrailDisplayProblem(missionId: string | null): TrailDisplayProblem | null {
   const dotsOnly = useTrackingStyleStore((state) => state.breadcrumbTrailMode === 'dots')
   const boundaries = useTrailBoundaryStatus(missionId)
   const saved = useMissionStore(state => state.currentMission?.suspect_fixes)
   const live = useSuspectFixes(missionId)
-  const warning = saved?.length || live?.length ? SUSPECT : null
+  const pending = usePendingCuts(missionId)
+  const selection = useParticipantStore(state => state.scope)
+  const scope = missionId && isMissionModelEnabled() ? selection : null
+  const now = new Date().toISOString()
+  const hidden = pending?.size && hasSuspectTrail(live?.filter(row => pending.has(row.deviceId)), scope, now)
+  const warning = hidden
+    ? { ...SUSPECT, issue: 'A 0,0 report left a trail gap. Earlier tracks for affected radios are hidden until verified.' }
+    : hasSuspectTrail(saved, scope, now) || hasSuspectTrail(live, scope, now) ? SUSPECT : null
   const hasFixes = useTrackingStore(state => state.snapshot.breadcrumbs.length > 0)
   const dotProblem = useExactBreadcrumbDotStore(({ state, historyPending }) => {
     if (!dotsOnly || state.status === 'inactive' || state.missionId !== missionId) return null

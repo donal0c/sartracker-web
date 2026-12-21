@@ -1838,6 +1838,7 @@ export function createPollingManager(
         acceptedPositions,
         currentPositionResult.rejected,
         latestCurrentPositions,
+        suspectContacts,
       )
       if (currentPositionResult.rosterFailure !== null) {
         logger.warn('Tracking device roster refresh failed; using last-known metadata.', {
@@ -2774,8 +2775,9 @@ function retainLastAcceptedCurrentPositions(
   accepted: readonly NormalizedTrackingPosition[],
   rejected: readonly CurrentPositionRejection[],
   previous: readonly NormalizedTrackingPosition[],
+  suspectContacts: ReadonlySet<string>,
 ): readonly NormalizedTrackingPosition[] {
-  if (rejected.length === 0 || previous.length === 0) {
+  if ((!rejected.length && !suspectContacts.size) || previous.length === 0) {
     return accepted
   }
 
@@ -2784,10 +2786,10 @@ function retainLastAcceptedCurrentPositions(
     rejected.flatMap((entry) => entry.deviceId === null ? [] : [entry.deviceId]),
   )
   const rejectionScopeUnknown = rejected.some((entry) => entry.deviceId === null)
-  const retainEveryUnreplacedDevice = accepted.length === 0 || rejectionScopeUnknown
+  const retainEveryUnreplacedDevice = (rejected.length > 0 && accepted.length === 0) || rejectionScopeUnknown
   const retained = previous.filter((position) =>
     !acceptedDeviceIds.has(position.device_id) &&
-    (retainEveryUnreplacedDevice || rejectedDeviceIds.has(position.device_id)),
+    (retainEveryUnreplacedDevice || rejectedDeviceIds.has(position.device_id) || suspectContacts.has(position.device_id)),
   )
 
   return retained.length === 0 ? accepted : [...accepted, ...retained]

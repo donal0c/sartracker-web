@@ -46,7 +46,8 @@ const tempPaths: string[] = []
 const smallFixtureSha256BySchema = new Map([
   [13, 'fbf4f7e6fed1493b46349303ccdd096568eda5696d54bab17e6fa5b5e56fa00b'],
   [14, '5049a3e1b5b672de08105bbd76ab536810ac44b3d7465c34477ff20cbd8ea773'],
-  [15, '9ba9ac086f63ad843b329aca84ba9b2f5505ac06269b41f4b55a14f7591f32cc'],
+  // DON-400 adds only idx_positions_zero_pair. Every fixture table has identical rows.
+  [15, 'fdc57123b3b19a7e869630e701df4fc527f1d686b67f3ff8990a24b6ea47f1fd'],
 ])
 
 afterEach(async () => {
@@ -162,6 +163,8 @@ describe('generateMissionStoreFixture [DON-242]', () => {
     const fixtureDatabase = new Database(outputPath, { readonly: true })
     try {
       // Additive request metadata changes the deterministic database bytes, not evidence rows.
+      expect(fixtureDatabase.prepare("SELECT sql FROM sqlite_master WHERE name='idx_positions_zero_pair'").pluck().get())
+        .toContain('WHERE lat = 0 AND lon = 0')
       expect(fixtureDatabase.prepare('PRAGMA table_info(tracking_history_checkpoints)').all())
         .toEqual(expect.arrayContaining([
           expect.objectContaining({ name: 'requested_from', notnull: 0 }),

@@ -5,8 +5,9 @@ const { bumpCoverageChangeSequence } = require('./coverage-ledger.cjs')
 /** Expire even an already-built short join when late evidence interrupts it. */
 function interruptSuspectTrail(db, input, deviceId) {
   if (input.reasonClass !== 'suspect_zero_pair' || deviceId === null) return
-  invalidateTrailGeometry(db, input.missionId, input.receivedAt, '', [deviceId])
-  bumpCoverageChangeSequence(db, input.missionId, input.receivedAt)
+  if (invalidateTrailGeometry(db, input.missionId, input.receivedAt, '', [deviceId])) {
+    bumpCoverageChangeSequence(db, input.missionId, input.receivedAt)
+  }
 }
 
 const {

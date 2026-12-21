@@ -2301,6 +2301,33 @@ describe('electron mission store', () => {
     await expect(store.listIngestAnomalies(mission.id)).resolves.toHaveLength(1)
   })
 
+  it('preserves the prior contact only on suspect roster writes [DON-400]', async () => {
+    store = await createStore()
+    const { id } = await store.createMission({ name: 'Suspect restart' })
+    const device = { mission_id: id, device_id: '1', name: 'One', color: '#00AAFF', status: 'unknown' }
+    const last_seen = '2026-09-01T10:00:00.000Z'
+    await store.upsertDevice({ ...device, last_seen })
+    const suspect = { ...device, last_seen: null, suspect_contact: true }
+    await store.upsertDevicesBulk({ mission_id: id, devices: [suspect] })
+    await expect(store.listDevices(id)).resolves.toMatchObject([{ last_seen }])
+    await expect(store.upsertDevice(suspect)).resolves.toMatchObject({ last_seen })
+    await expect(store.upsertDevice({ ...device, last_seen: null })).resolves.toMatchObject({ last_seen: null })
+  })
+
+  it('confirms projected coverage despite unrelated earlier evidence loss [DON-400]', async () => {
+    store = await createStore()
+    const { id } = await store.createMission({ name: 'Earlier loss' })
+    await store.upsertDevice({ mission_id: id, device_id: 'tracker-1', name: 'One', color: '#00AAFF', status: 'unknown' })
+    await store.recordIngestEvidenceLoss({ mission_id: id, reason: 'renderer_pending_capacity_exhausted' })
+    const zero = { ...createRejectionEnvelope('zero'), reasonClass: 'suspect_zero_pair',
+      canonicalEvidence: { latitude: 0, longitude: 0, fixTime: '2026-09-01T10:00:00.000Z' } }
+    await expect(store.recordIngestRejections({ mission_id: id, rejections: [zero] }))
+      .resolves.toMatchObject({ coverageSequence: expect.any(Number), health: { state: 'critical' } })
+    await expect(store.recordIngestRejections({ mission_id: id, rejections: [
+      { ...zero, canonicalEvidence: { ...zero.canonicalEvidence, fix_time: '2026-09-01T10:01:00.000Z' } },
+    ] })).resolves.not.toHaveProperty('coverageSequence')
+  })
+
   it('quarantines zeros without contact refresh, retaining rejected history through Finish [DON-400]', async () => {
     store = await createStore()
     const { id } = await store.createMission({ name: 'Suspect fix' })

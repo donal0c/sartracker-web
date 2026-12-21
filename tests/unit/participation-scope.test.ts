@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { createParticipationScope } from '../../src/features/participants/participation-scope'
+import { hasSuspectTrail } from '../../src/features/workspace/trail-display-problem'
 import type {
   GroupMembershipEvent,
   MissionParticipant,
@@ -8,6 +9,17 @@ import type {
 } from '../../src/infrastructure/mission-store/tauri-mission-store'
 
 describe('participation scope [DON-271]', () => {
+  it('limits suspect trail notices and recovered cache contacts to eligible participants [DON-400]', () => {
+    const now = '2026-08-20T11:00:00.000Z'
+    const scope = createParticipationScope({ participants: [participant({ effective_from: now })], membershipEvents: [] })
+    expect(hasSuspectTrail([{ deviceId: 'other', time: Date.parse(now) }], scope, now)).toBe(false)
+    expect(hasSuspectTrail([{ deviceId: '11', time: Date.parse(now) }], scope, now)).toBe(true)
+    const prior = { ...position('11', '2026-08-20T10:00:00.000Z'), data_origin: 'cache' as const }
+    const device = { device_id: '11', name: 'Radio', unique_id: null, category: null,
+      status: 'unknown' as const, last_seen: prior.timestamp, suspect_contact: true as const }
+    expect(scope.filterSnapshot({ devices: [device], positions: [prior], breadcrumbs: [prior] }, now))
+      .toMatchObject({ devices: [{ last_seen: null }], positions: [], breadcrumbs: [] })
+  })
   it('reuses unchanged trails only for the same live selection and history [DON-427]', () => {
     const scope = createParticipationScope({
       participants: [

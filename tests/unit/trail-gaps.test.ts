@@ -48,12 +48,18 @@ describe('unknown trail paths [DON-400]', () => {
     const restored = restoreSuspectContacts(snapshot, new Date(fix(10).timestamp))
     expect(restored.positions).toMatchObject([{ ...saved, device_cache_stale: true }])
     expect(restored.devices[0]?.last_seen).toBe(saved.timestamp)
+    const retained = restoreSuspectContacts({ ...snapshot, positions: [saved] }, new Date(fix(1).timestamp))
+    expect(retained.devices[0]?.last_seen).toBe(saved.timestamp)
     const legacy = restoreSuspectContacts({ ...snapshot,
-      devices: [{ ...snapshot.devices[0]!, suspect_contact: undefined, status: 'online', last_seen: fix(10).timestamp }],
-    }, new Date(fix(10).timestamp), new Set(['alpha']))
+      devices: [{ ...snapshot.devices[0]!, suspect_contact: undefined, status: 'online', last_seen: fix(1).timestamp }],
+    }, new Date(fix(10).timestamp), new Map([['alpha', Date.parse(fix(1).timestamp)]]))
     expect(legacy.positions).toMatchObject([{ ...saved, device_cache_stale: true }])
     expect(legacy.devices[0]).toMatchObject({ status: 'unknown', last_seen: saved.timestamp })
     expect(snapshot.positions).toEqual([])
+    const recovered = { ...snapshot, devices: [{ ...snapshot.devices[0]!, suspect_contact: undefined,
+      status: 'offline' as const, last_seen: fix(9).timestamp }], breadcrumbs: [fix(5)] }
+    expect(restoreSuspectContacts(recovered, new Date(fix(10).timestamp),
+      new Map([['alpha', Date.parse(fix(1).timestamp)]])).devices).toEqual(recovered.devices)
   })
 
   it('withholds old tiles for a newly rejected device until its replacement has reached the map', () => {
