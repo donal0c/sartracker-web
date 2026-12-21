@@ -70,6 +70,7 @@ const {
 } = require('./archive-registry.cjs')
 const {
   ACTIVE_ARCHIVE_CUSTODY_JOURNAL_KEY,
+  hasOtherArchiveCustodyClaim,
   createArchiveCustodyJournal,
 } = require('./archive-custody-journal.cjs')
 const {
@@ -7433,7 +7434,20 @@ async function finalizeMissionWithEncryptedArchive(input) {
     }
     let settlement
     try {
-      settlement = await archiveCustodyJournal.reconcileActive()
+      settlement = await archiveCustodyJournal.reconcileActive({}, (terminal) => {
+        if (terminal.operationId !== operationId || terminal.archiveId !== archiveId
+          || terminal.missionId !== missionId || terminal.fenceRequestedAt !== requestedAt
+          || terminal.requestEventId !== requestIdentity.requestEventId
+          || terminal.requestEventRowid !== requestIdentity.requestEventRowid) {
+          throw new Error('Mission archive request changed before failure settlement.')
+        }
+        recordArchiveFailureWithinTransaction(db, terminal, stableArchiveFailureCode(
+          error, 'ARCHIVE_CREATE_FAILED',
+        ))
+      })
+      if (settlement === null || settlement.state === 'registered') {
+        throw new Error('Missing or registered archive cannot settle as a failed request.')
+      }
     } catch (settlementError) {
       const failure = new Error(
         'Mission archive creation stopped and custody recovery requires review before retrying.',
@@ -7450,21 +7464,6 @@ async function finalizeMissionWithEncryptedArchive(input) {
       failure.cause = error
       throw failure
     }
-    db.transaction(() => {
-      const fence = db.prepare(`SELECT requested_at FROM mission_finalization_fences
-        WHERE mission_id = ?`).get(missionId)
-      if (fence?.requested_at !== requestedAt) return
-      appendEvent(db, missionId, 'mission_archive_failed', {
-        archive_id: archiveId,
-        operation_id: operationId,
-        resulting_status: getMission(db, missionId).status,
-        archive_kind: 'finalized',
-        error_code: stableArchiveFailureCode(error, 'ARCHIVE_CREATE_FAILED'),
-        custody_outcome: settlement?.state ?? 'none',
-      })
-      db.prepare(`DELETE FROM mission_finalization_fences
-        WHERE mission_id = ? AND requested_at = ?`).run(missionId, requestedAt)
-    }).immediate()
     throw error
   }
 }
@@ -7513,7 +7512,7 @@ function deliverArchiveProgressBestEffort(observer, ...args) {
 /** Resumes or safely settles the one durable pre-registration custody operation after restart. */
 async function recoverInterruptedArchiveCustody(input) {
   const active = input.archiveCustodyJournal.readActive()
-  if (active === null) return null
+  if (active === null) return recoverSettledArchiveFence(input.db, input.archiveCustodyJournal)
   if (input.signal?.aborted === true) {
     const error = new Error('Archive custody recovery was cancelled.')
     error.name = 'AbortError'
@@ -7585,6 +7584,13 @@ async function recoverInterruptedArchiveCustody(input) {
 
   const settlement = await input.archiveCustodyJournal.reconcileActive({
     signal: input.signal,
+  }, (terminal) => {
+    if (terminal.operationId !== active.operationId) {
+      throw new Error('Interrupted archive operation changed during recovery.')
+    }
+    recordArchiveFailureWithinTransaction(input.db, terminal, stableArchiveFailureCode(
+      recoveryError, 'ARCHIVE_CREATE_INTERRUPTED',
+    ))
   })
   if (settlement === null) return null
   if (settlement.state === 'registered') {
@@ -7595,47 +7601,92 @@ async function recoverInterruptedArchiveCustody(input) {
     error.code = 'ARCHIVE_CUSTODY_RECOVERY_REQUIRED'
     throw error
   }
-  recordInterruptedArchiveFailure(input.db, active, settlement, recoveryError)
   return settlement
 }
 
-/** Clears only the exact interrupted fence after custody reached a safe terminal outcome. */
-function recordInterruptedArchiveFailure(db, active, settlement, cause) {
-  db.transaction(() => {
-    const expectedMissionStatuses = active.archiveKind === 'finalized'
-      ? ['finished']
-      : active.archiveKind === 'finalized_recovery'
-        ? ['finalized']
-        : ['finished', 'finalized']
-    assertEncryptedArchiveRequestStillCurrent(db, {
-      missionId: active.missionId,
-      requestedAt: active.fenceRequestedAt,
-      requestEventId: active.requestEventId,
-      requestEventRowid: active.requestEventRowid,
-      archiveId: active.archiveId,
-      operationId: active.operationId,
-      archiveKind: active.archiveKind,
-      expectedMissionStatuses,
-      protectedFinalizationEpoch: active.protectedFinalizationEpoch,
-      previousArchiveId: active.previousArchiveId,
-      previousArchiveSha256: active.previousArchiveSha256,
-    })
-    appendEvent(db, active.missionId, 'mission_archive_failed', {
-      archive_id: active.archiveId,
-      operation_id: active.operationId,
-      archive_kind: active.archiveKind,
-      protected_finalization_epoch: active.protectedFinalizationEpoch,
-      resulting_status: getMission(db, active.missionId).status,
-      custody_outcome: settlement.state,
-      error_code: stableArchiveFailureCode(cause, 'ARCHIVE_CREATE_INTERRUPTED'),
-    })
-    const removed = db.prepare(`DELETE FROM mission_finalization_fences
-      WHERE mission_id = ? AND requested_at = ?`)
-      .run(active.missionId, active.fenceRequestedAt)
-    if (removed.changes !== 1) {
-      throw new Error('Interrupted archive fence changed before safe settlement.')
-    }
+/** Older stores could commit a terminal failure while leaving its exact fence behind. */
+function recoverSettledArchiveFence(db, journal) {
+  return db.transaction(() => {
+    if (journal.readActive() !== null || journal.hasBlockingConflict()) return null
+    const fences = db.prepare('SELECT mission_id, requested_at FROM mission_finalization_fences LIMIT 2').all()
+    if (fences.length !== 1) return null
+    const [fence] = fences
+    const requests = readFencedArchiveRequests(db, fence.mission_id, fence.requested_at)
+    if (requests.length !== 1) return null
+    const details = readEventDetails(requests[0].details_json)
+    if (!isJournalArchiveRequest(details)) return null
+    const terminal = journal.readTerminal(details.operation_id)
+    if (terminal === null || terminal.operationId !== details.operation_id
+      || terminal.missionId !== fence.mission_id || terminal.fenceRequestedAt !== fence.requested_at
+      || terminal.requestEventId !== requests[0].id
+      || hasOtherArchiveCustodyClaim(db, terminal.requestEventId, terminal.operationId)) return null
+    recordArchiveFailureWithinTransaction(db, terminal, 'ARCHIVE_CREATE_INTERRUPTED')
+    return terminal
   }).immediate()
+}
+
+/** Match both request kinds before treating a timestamp as a unique fence owner. */
+function readFencedArchiveRequests(db, missionId, requestedAt) {
+  return db.prepare(`SELECT id, event_type, details_json FROM mission_events
+    WHERE mission_id = ? AND timestamp = ?
+      AND event_type IN ('mission_archive_requested', 'mission_finalize_requested') LIMIT 2`)
+    .all(missionId, requestedAt)
+}
+
+/** A safe failure releases only its own request. It never authorizes sealing or cleanup. */
+function recordArchiveFailureWithinTransaction(db, terminal, errorCode) {
+  // Select later lifecycle events by rowid to avoid scanning the full mission history.
+  if (!db.inTransaction || !['staging_removed', 'quarantined', 'missing'].includes(terminal.state)
+    || readFencedArchiveRequests(db, terminal.missionId, terminal.fenceRequestedAt).length !== 1
+    || db.prepare(`SELECT 1 FROM mission_archives
+      WHERE id = ? OR creation_operation_id = ? OR relative_path = ? OR request_event_id = ?`)
+      .get(terminal.archiveId, terminal.operationId, terminal.finalRelativePath, terminal.requestEventId)
+    || db.prepare(`SELECT 1 FROM mission_events WHERE +mission_id = ? AND rowid > ?
+      AND event_type IN ('mission_archive_failed', 'mission_archive_sealed_v2', 'mission_finalized',
+        'mission_archive_requested', 'mission_finalize_requested') LIMIT 1`)
+      .get(terminal.missionId, terminal.requestEventRowid)) {
+    throw new Error('Archive failure does not have an unambiguous unregistered request.')
+  }
+  const expectedMissionStatuses = terminal.archiveKind === 'finalized'
+    ? ['finished']
+    : terminal.archiveKind === 'finalized_recovery'
+      ? ['finalized']
+      : ['finished', 'finalized']
+  const details = assertEncryptedArchiveRequestIdentity(db, {
+    missionId: terminal.missionId,
+    requestedAt: terminal.fenceRequestedAt,
+    requestEventId: terminal.requestEventId,
+    requestEventRowid: terminal.requestEventRowid,
+    archiveId: terminal.archiveId,
+    operationId: terminal.operationId,
+    archiveKind: terminal.archiveKind,
+    expectedMissionStatuses,
+    protectedFinalizationEpoch: terminal.protectedFinalizationEpoch,
+    previousArchiveId: terminal.previousArchiveId,
+    previousArchiveSha256: terminal.previousArchiveSha256,
+  })
+  const mission = getMission(db, terminal.missionId)
+  if (details.resulting_status !== mission.status
+    || (terminal.protectedFinalizationEpoch !== null
+      && (mission.status !== 'finalized'
+        || readLatestMissionFinalizedEpoch(db, terminal.missionId) !== terminal.protectedFinalizationEpoch))) {
+    throw new Error('Archive request no longer matches the protected mission state.')
+  }
+  appendEvent(db, terminal.missionId, 'mission_archive_failed', {
+    archive_id: terminal.archiveId,
+    operation_id: terminal.operationId,
+    archive_kind: terminal.archiveKind,
+    protected_finalization_epoch: terminal.protectedFinalizationEpoch,
+    resulting_status: mission.status,
+    custody_outcome: terminal.state,
+    error_code: errorCode,
+  })
+  const removed = db.prepare(`DELETE FROM mission_finalization_fences
+    WHERE mission_id = ? AND requested_at = ?`)
+    .run(terminal.missionId, terminal.fenceRequestedAt)
+  if (removed.changes !== 1) {
+    throw new Error('Interrupted archive fence changed before safe settlement.')
+  }
 }
 
 /** Commits one published archive, lifecycle transition, exact fence removal, and journal settlement. */
@@ -7882,6 +7933,15 @@ function assertPublishedIdentityMatchesReceipt(targetIdentity, receipt) {
 
 /** Revalidates all immutable request and PR5 fence identities before a custody transition. */
 function assertEncryptedArchiveRequestStillCurrent(db, input) {
+  const details = assertEncryptedArchiveRequestIdentity(db, input)
+  return assertArchiveCleanupMembershipGeneration(db, {
+    missionId: input.missionId,
+    expectedGeneration: details.cleanup_membership_generation,
+  })
+}
+
+/** Late telemetry can invalidate sealing without changing ownership of a failed request. */
+function assertEncryptedArchiveRequestIdentity(db, input) {
   const mission = getMission(db, input.missionId)
   if (!input.expectedMissionStatuses.includes(mission.status)) {
     throw new Error('Mission state changed while the encrypted archive was being created.')
@@ -7914,10 +7974,7 @@ function assertEncryptedArchiveRequestStillCurrent(db, input) {
     || details?.previous_archive_sha256 !== input.previousArchiveSha256) {
     throw new Error('Mission archive request or evidence fence changed before custody transition.')
   }
-  return assertArchiveCleanupMembershipGeneration(db, {
-    missionId: input.missionId,
-    expectedGeneration: details.cleanup_membership_generation,
-  })
+  return details
 }
 
 /** Projects one registry row for the application API without exposing custody internals. */
@@ -13070,15 +13127,16 @@ function activeJournalRequestIntegrityIsInvalid(db) {
   return !isJournalArchiveRequest(details) || !journalOwnsArchiveFence(identity, row, details)
 }
 
-/** Detects a journal-shaped fence that cannot be treated as a legacy interrupted ZIP. */
+/** After direct ZIP migration only the exact legacy finalization request can resume without custody. */
 function hasUnsettledJournalArchiveFence(db) {
-  const rows = db.prepare(`SELECT event.details_json
-    FROM mission_finalization_fences AS fence
-    INNER JOIN mission_events AS event
-      ON event.mission_id = fence.mission_id
-      AND event.event_type IN ('mission_archive_requested', 'mission_finalize_requested')
-      AND event.timestamp = fence.requested_at`).all()
-  return rows.some((row) => isJournalArchiveRequest(readEventDetails(row.details_json)))
+  const fences = db.prepare('SELECT mission_id, requested_at FROM mission_finalization_fences').all()
+  return fences.some((fence) => {
+    const requests = readFencedArchiveRequests(db, fence.mission_id, fence.requested_at)
+    if (requests.length !== 1 || requests[0].event_type !== 'mission_finalize_requested') return true
+    const details = readEventDetails(requests[0].details_json)
+    return details.resulting_status !== 'finished' || Object.keys(details).length !== 1
+      || hasOtherArchiveCustodyClaim(db, requests[0].id)
+  })
 }
 
 /** Recovers a legacy direct-archive crash without weakening a journal-owned fence. */
@@ -13112,6 +13170,18 @@ function recoverInterruptedDirectArchiveFences(db, migrationTime) {
       if (!journalOwnsArchiveFence(activeIdentity, fence, requestedDetails)) {
         unresolvedJournalFence = true
       }
+      continue
+    }
+    // Missing or damaged journal details are not proof that this was a ZIP.
+    if (readFencedArchiveRequests(db, fence.mission_id, fence.requested_at).length !== 1
+      || !['finished', 'finalized'].includes(requestedDetails.resulting_status)
+      || !['direct', 'finalized_recovery'].includes(requestedDetails.archive_kind)
+      || hasOtherArchiveCustodyClaim(db, fence.event_id)
+      || db.prepare('SELECT 1 FROM mission_archives WHERE request_event_id = ?').get(fence.event_id)
+      || Object.keys(requestedDetails).some((key) => ![
+        'resulting_status', 'archive_kind', 'finalization_epoch', 'replaces_archive_path',
+      ].includes(key))) {
+      unresolvedJournalFence = true
       continue
     }
     insertEvent(db, fence.mission_id, 'mission_archive_failed', migrationTime, {
