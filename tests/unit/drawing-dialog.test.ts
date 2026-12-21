@@ -133,6 +133,21 @@ describe('DrawingDialog vertices readout', () => {
     useDrawingStore.setState(useDrawingStore.getInitialState())
   })
 
+  it.each([[1000, '1.00 km'], [null, 'Unavailable']] as const)('shows the recorded distance (%s) during line edits', async (distance_m, text) => {
+    const original: Drawing = { ...RETAINED_BEARING, type: 'line', distance_m, metadata_json: null }
+    useDrawingStore.setState({ dialog: { mode: 'edit', original, draft: createDraftFromDrawing(original) } })
+    await renderDialog()
+    expect(document.querySelector('[data-testid="drawing-line-distance-readout"]')?.textContent).toContain(text)
+  })
+
+  it.each(['range_ring', 'search_sector'] as const)('explains why a %s without a centre cannot be redrawn', async (type) => {
+    const original = { ...RETAINED_BEARING, type, metadata_json: null }
+    useDrawingStore.setState({ dialog: { mode: 'edit', original, draft: createDraftFromDrawing(original) } })
+    await renderDialog()
+    expect(document.body.textContent).toContain('The original centre is unavailable')
+    expect(document.querySelector('[data-testid="drawing-save-btn"]')?.hasAttribute('disabled')).toBe(false)
+  })
+
   it('does not render a Vertices readout for line drawings', async () => {
     useDrawingStore.setState({ dialog: { mode: 'create', draft: LINE_DRAFT } })
     await renderDialog()

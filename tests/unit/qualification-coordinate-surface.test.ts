@@ -2,25 +2,22 @@ import { describe, expect, it } from 'vitest'
 import { BEARING_FIXTURE, validateCoordinateSurface } from '../../scripts/qualification/coordinate-surface-receipts.mjs'
 import { measurementReadoutText } from '../../scripts/qualification/coordinate-surface-probe.mjs'
 
-/** Independent local-radius endpoint at 2 km on the BGS-derived true bearing. */
+/** Python GeographicLib 2.1 WGS84 Direct, 2 km at the BGS-derived true bearing. */
 function facts(degreesEast = BEARING_FIXTURE.degreesEast) {
-  const rad = Math.PI / 180; const start = [...BEARING_FIXTURE.origin]; const theta = (90 + degreesEast) * rad
-  const equatorial = 6378137; const polar = 6356752.314245179
-  const radius = Math.sqrt(((equatorial ** 2 * Math.cos(start[1] * rad)) ** 2 + (polar ** 2 * Math.sin(start[1] * rad)) ** 2)
-    / ((equatorial * Math.cos(start[1] * rad)) ** 2 + (polar * Math.sin(start[1] * rad)) ** 2))
-  const delta = 2000 / radius
-  const lat = Math.asin(Math.sin(start[1] * rad) * Math.cos(delta) + Math.cos(start[1] * rad) * Math.sin(delta) * Math.cos(theta))
-  const lon = start[0] * rad + Math.atan2(Math.sin(theta) * Math.sin(delta) * Math.cos(start[1] * rad), Math.cos(delta) - Math.sin(start[1] * rad) * Math.sin(lat))
+  const start = [...BEARING_FIXTURE.origin]
+  const end = degreesEast === -2.1626
+    ? [-9.475259992360384, 52.060574676509674]
+    : [-9.475259980961047, 52.06057448841195]
   return { conversions: [
     { mode: 'dd', input: ['52.179337', '-9.464944'], grid: 'Q 99842 04015' },
     { mode: 'ig', input: ['Q 99842 04015'], dd: '52.179336, -9.464945' },
     { mode: 'dms', input: ['52°10\'45.613"N', '9°27\'53.798"W'], grid: 'Q 99842 04015' },
   ], rejected: ['NaN', 'Infinity', '91', '-91'].map(input => ({ input, goToDisabled: true, error: 'Latitude must be valid.' })),
-  conversionLabel: 'True 87.8° / Magnetic 90.0° (WMM2025, 2026-12-04, 2.162° west)', geometry: { type: 'LineString', coordinates: [start, [lon / rad, lat / rad]] },
+  conversionLabel: 'True 87.8° / Magnetic 90.0° (WMM2025, 2026-12-04, 2.162° west)', geometry: { type: 'LineString', coordinates: [start, [...end]] },
   bearingMetadata: { inputBearing: 90, inputBearingType: 'magnetic',
     declination: { model: 'WMM2025', observationDate: '2026-12-04', degreesEast } },
-  renderedGeometry: { type: 'LineString', coordinates: [start, [lon / rad, lat / rad]] },
-  sourceId: 'drawings', drawingId: 'bearing-id', persistedDrawingId: 'bearing-id', measurement: { count: '1', text: '2.00 km True 88°', coordinates: [start, [lon / rad, lat / rad]] } }
+  renderedGeometry: { type: 'LineString', coordinates: [start, [...end]] },
+  sourceId: 'drawings', drawingId: 'bearing-id', persistedDrawingId: 'bearing-id', measurement: { count: '1', text: '2.00 km True 88°', coordinates: [start, [...end]] } }
 }
 describe('packaged coordinate operator surface oracle', () => {
   it('checks golden grid vectors, magnetic sign and independent geometry math', () => {
@@ -33,6 +30,10 @@ describe('packaged coordinate operator surface oracle', () => {
   })
   it('rejects wrong datum output, declination sign, geometry, rendered identity and unsafe input acceptance', () => {
     const mutations = [
+      (value) => { // The old spherical endpoint overshoots by more than 8 m.
+        value.geometry.coordinates[1] = [-9.475138295884335, 52.06057556873739]
+        value.renderedGeometry.coordinates[1] = [...value.geometry.coordinates[1]]
+      },
       (value) => { value.conversions[0].grid = 'Q 00000 00000' },
       (value) => { value.conversionLabel = 'True 94.5° / Magnetic 90.0°' },
       (value) => { value.conversionLabel = 'True 87.8° / Magnetic 90.0° (WMM2025, 2026-12-04, 2.162° east)' },

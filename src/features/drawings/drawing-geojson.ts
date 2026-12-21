@@ -3,7 +3,7 @@ import type { Feature, FeatureCollection, GeoJsonProperties, Geometry, Point } f
 import type { Drawing } from '../../infrastructure/mission-store/tauri-mission-store'
 import {
   assertValidWgs84Coordinate,
-  geodesicBearingEndpoint,
+  assertPositiveDistance,
   type LonLat,
 } from './drawing-math'
 import { parsePersistedDrawing } from './drawing-builders'
@@ -139,7 +139,7 @@ export function createDrawingFeatureCollection(
         if (metadata !== null) {
           const radiusM = metadata.radiiM[index]
           const labelText = metadata.labels[index] ?? ringLabel
-          const labelCoordinate = resolveRangeRingLabelCoordinate(metadata.center, radiusM)
+          const labelCoordinate = resolveRangeRingLabelCoordinate(outerRing, metadata.center, radiusM)
           if (labelCoordinate !== null) {
             features.push(
               createLabelFeature({
@@ -374,7 +374,9 @@ function createPreviewVertexFeature(
   }
 }
 
+/** Clockwise rings start north. Keep labels on the stored perimeter, including legacy rings. */
 function resolveRangeRingLabelCoordinate(
+  ring: readonly number[][],
   center: LonLat,
   radiusM: number | undefined,
 ): LonLat | null {
@@ -383,7 +385,10 @@ function resolveRangeRingLabelCoordinate(
   }
 
   try {
-    return geodesicBearingEndpoint(center[0], center[1], 90, radiusM)
+    assertValidWgs84Coordinate(center[0], center[1], 'Ring centre')
+    assertPositiveDistance(radiusM, 'radiusM', 'Ring label')
+    const east = ring[Math.round((ring.length - 1) / 4)]
+    return east === undefined ? null : toLonLat(east)
   } catch {
     return null
   }

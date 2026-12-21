@@ -17,6 +17,42 @@ import {
 } from '../../src/features/drawings/drawing-math'
 
 describe('drawing geodesic math', () => {
+  // Python GeographicLib 2.1, Geodesic.WGS84.Direct(lat, lon, azi, metres).
+  // Invert the fixed coordinates, never the product's own endpoint.
+  it.each([
+    [-9.744, 51.999, 90, 5000, -9.671198145687868, 51.998977503323104],
+    [-9.744, 51.999, 90, 20000, -9.452794042437956, 51.998640054788524],
+    [-7.5, 53, 0, 5000, -7.5, 53.04492900167662],
+    [-7.5, 53, 90, 5000, -7.425525696225213, 52.999976679874834],
+    [-7.5, 53, 0, 20000, -7.5, 53.179713959073126],
+    [-7.5, 53, 90, 20000, -7.202104389978725, 52.9996268797802],
+    [179.99, -34, 121, 20000, -179.82423328949264, -34.09272366901783],
+  ] as const)('checks WGS84 at %d, %d on %d° for %d m', (lon, lat, bearing, metres, x, y) => {
+    const [east, north] = geodesicBearingEndpoint(lon, lat, bearing, metres)
+    expect(east).toBeCloseTo(x, 8)
+    expect(north).toBeCloseTo(y, 8)
+    expect(geodesicDistance(lon, lat, x, y)).toBeCloseTo(metres, 3)
+    expect(geodesicBearing(lon, lat, x, y)).toBeCloseTo(bearing, 7)
+  })
+
+  it('uses the WGS84 shortest path near antipodes and recognises equivalent positions', () => {
+    // Python GeographicLib 2.1 Inverse(0, 0, 0.001, 179.999).
+    expect(geodesicDistance(0, 0, 179.999, 0.001)).toBeCloseTo(20003820.79219665, 3)
+    expect(geodesicBearing(0, 0, 179.999, 0.001)).toBeCloseTo(0.09486171375751155, 7)
+    expect(geodesicBearing(-180, 51, 180, 51)).toBeNull()
+    expect(geodesicBearing(0, 90, 12, 90)).toBeNull()
+  })
+
+  it('plots WGS84 ring vertices and a sector crossing north in clockwise order', () => {
+    const ring = geodesicCirclePoints(-9.744, 51.999, 5000, 4)
+    const sector = geodesicSectorPoints(-9.744, 51.999, 270, 90, 5000, 2)
+    const north = [-9.744, expect.closeTo(52.04393664605519, 8)]
+    const east = [expect.closeTo(-9.671198145687868, 8), expect.closeTo(51.998977503323104, 8)]
+    const west = [expect.closeTo(-9.816801854312132, 8), expect.closeTo(51.998977503323104, 8)]
+    expect(ring).toEqual([north, east, expect.any(Array), west, north])
+    expect(sector).toEqual([[-9.744, 51.999], west, north, east, [-9.744, 51.999]])
+  })
+
   it('displays north as zero at both drawing and Measure precision', () => {
     expect(formatBearingDegrees(360)).toBe('0.0')
     expect(formatBearingDegrees(359.99)).toBe('0.0')
@@ -298,16 +334,11 @@ async function runInfinityProbe(): Promise<{
   const child = spawn(
     process.execPath,
     [
+      '--experimental-strip-types',
       '--input-type=module',
       '-e',
       `
-        import { readFileSync } from 'node:fs'
-        import ts from 'typescript'
-        const source = readFileSync('src/features/drawings/drawing-math.ts', 'utf8')
-        const compiled = ts.transpileModule(source, {
-          compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
-        }).outputText
-        const module = await import('data:text/javascript;base64,' + Buffer.from(compiled).toString('base64'))
+        const module = await import('./src/features/drawings/drawing-math.ts')
         try {
           module.geodesicCirclePoints(-9.5, 52, 1_000, Number.POSITIVE_INFINITY)
           process.exitCode = 1

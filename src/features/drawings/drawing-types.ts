@@ -55,7 +55,7 @@ export type RangeRingDrawingDraft = {
   readonly type: 'range_ring'
   readonly name: string
   readonly description: string
-  readonly center: LonLat
+  readonly center: LonLat | null
   readonly mode: RangeRingMode
   readonly manualRadiusM: string
   readonly manualRingCount: string
@@ -79,7 +79,7 @@ export type SearchSectorDrawingDraft = {
   readonly type: 'search_sector'
   readonly name: string
   readonly description: string
-  readonly center: LonLat
+  readonly center: LonLat | null
   readonly startBearing: string
   readonly endBearing: string
   readonly radiusM: string

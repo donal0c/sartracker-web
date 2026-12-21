@@ -87,6 +87,9 @@ describe('drawing geojson', () => {
     expect(collection.features.filter((feature) => feature.geometry.type === 'LineString')).toHaveLength(2)
     expect(collection.features.filter((feature) => feature.geometry.type === 'Polygon')).toHaveLength(0)
     expect(collection.features.filter((feature) => feature.geometry.type === 'Point')).toHaveLength(2)
+    // Anchor to the saved east vertex, even for rings drawn by older versions.
+    expect(collection.features.filter((feature) => feature.geometry.type === 'Point').map((feature) => feature.geometry))
+      .toEqual([{ type: 'Point', coordinates: [-9.69, 52] }, { type: 'Point', coordinates: [-9.68, 51.99] }])
   })
 
   it('creates text labels as label-only point features so the visible point layer does not draw a marker dot', () => {

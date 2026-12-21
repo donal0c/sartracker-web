@@ -14,6 +14,7 @@ import {
   assertValidName,
   normalizeOptionalText,
   parsePersistedDrawing,
+  recordedCenter,
   parseRequiredPositiveInteger,
   parseRequiredPositiveNumber,
   toMutableCoordinate,
@@ -28,12 +29,14 @@ export function buildRangeRingDrawingInput(
   draft: RangeRingDrawingDraft,
 ) {
   assertValidName(draft.name)
+  const { center } = draft
+  if (center === null) throw new RangeError('The original centre is unavailable. Draw a new shape.')
   const ringSpec =
     draft.mode === 'lpb'
       ? buildLpbRingSpec(draft.lpbCategory)
       : buildManualRingSpec(draft.manualRadiusM, draft.manualRingCount)
   const coordinates = ringSpec.radiiM.map((radiusM) => [
-    geodesicCirclePoints(draft.center[0], draft.center[1], radiusM).map(toMutableCoordinate),
+    geodesicCirclePoints(center[0], center[1], radiusM).map(toMutableCoordinate),
   ])
 
   return {
@@ -53,7 +56,7 @@ export function buildRangeRingDrawingInput(
       radiiM: ringSpec.radiiM,
       colors: ringSpec.colors,
       labels: ringSpec.labels,
-      center: draft.center,
+      center,
       lpbCategory: draft.mode === 'lpb' ? draft.lpbCategory : null,
     }),
     label: draft.name.trim(),
@@ -74,10 +77,10 @@ export function createRangeRingDraftFromDrawing(
     type: 'range_ring',
     name: parsed.name,
     description: parsed.description ?? '',
-    center: metadata?.center ?? [0, 0],
+    center: recordedCenter(metadata?.center),
     mode: metadata?.mode ?? 'manual',
-    manualRadiusM: metadata?.radiiM[0]?.toString() ?? '500',
-    manualRingCount: metadata?.radiiM.length.toString() ?? '3',
+    manualRadiusM: metadata?.radiiM?.[0]?.toString() ?? '500',
+    manualRingCount: metadata?.radiiM?.length.toString() ?? '3',
     lpbCategory: metadata?.lpbCategory ?? 'hiker',
   }
 }

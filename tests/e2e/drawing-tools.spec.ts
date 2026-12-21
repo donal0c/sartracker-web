@@ -201,6 +201,37 @@ test.describe('M8 drawing workflows', () => {
     })
   }
 
+  test('preserves a sector with no saved centre on a text edit [DON-430]', async ({ page }) => {
+    const recorded = await page.evaluate(async () => {
+      const { getBrowserHarnessStore } = await import('/src/features/browser-validation/browser-harness-store.ts')
+      const { useDrawingStore } = await import('/src/features/drawings/drawing-store.ts')
+      const { activeMissionId } = useDrawingStore.getState()
+      if (activeMissionId === null) throw new Error('Mission was not loaded.')
+      return getBrowserHarnessStore().upsertDrawing({
+        id: 'old-sector', mission_id: activeMissionId, display_order: 0,
+        type: 'search_sector', name: 'Recorded sector', label: 'Original label',
+        geometry_json: '{"type":"Polygon","coordinates":[[[-9.744,51.999],[-9.744,52.044],[-9.671,51.999],[-9.744,51.999]]]}',
+        metadata_json: null,
+      })
+    })
+    await page.reload()
+    await page.getByRole('button', { name: 'Resume Drawing Mission' }).click()
+    await expect(page.getByTestId('mission-control')).toHaveAttribute('data-mission-phase', 'active')
+    await openWorkspacePanel(page, 'layers')
+    await page.getByTestId('layer-tree-search').fill('Recorded sector')
+    await page.getByTestId('layer-tree').getByRole('button', { name: 'Recorded sector', exact: true }).click()
+    await page.getByTestId('layer-edit-drawing-btn').click()
+    const dialog = page.getByTestId('drawing-dialog')
+    await expect(dialog).toContainText('The original centre is unavailable')
+    await expect(page.getByTestId('drawing-sector-grid-readout')).toHaveCount(0)
+    await page.screenshot({ path: test.info().outputPath('legacy-sector.png') })
+    await page.getByTestId('drawing-name-input').fill('Renamed sector')
+    await page.getByTestId('drawing-save-btn').click()
+    await expect(dialog).toBeHidden()
+    expect((await readMissionDrawings(page)).find((drawing) => drawing.name === 'Renamed sector'))
+      .toMatchObject({ geometry_json: recorded.geometry_json, metadata_json: null, label: recorded.label })
+  })
+
   test('creates a search sector and supports escape cancellation', async ({ page }) => {
     await armMapTool(page, 'search_sector')
     await clickMap(page, { x: 360, y: 260 })

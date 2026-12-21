@@ -1,9 +1,8 @@
-const WGS84_A = 6_378_137.0
-const WGS84_F = 1 / 298.257223563
-const WGS84_B = WGS84_A * (1 - WGS84_F)
+import geographiclib from 'geographiclib-geodesic'
 
+const { WGS84 } = geographiclib.Geodesic
+const WGS84_A = 6_378_137
 const DEG_TO_RAD = Math.PI / 180
-const RAD_TO_DEG = 180 / Math.PI
 const WGS84_LON_MIN = -180
 const WGS84_LON_MAX = 180
 const WGS84_LAT_MIN = -90
@@ -107,21 +106,21 @@ function assertFiniteNumber(value: number, name: string, context: string): void 
   }
 }
 
-function normalizeLongitude(longitude: number): number {
-  return ((longitude + 180) % 360 + 360) % 360 - 180
+/** Solve the shortest WGS84 geodesic. Never substitute a spherical result. */
+function inverse(lon1: number, lat1: number, lon2: number, lat2: number) {
+  const { s12, azi1 } = WGS84.Inverse(lat1, lon1, lat2, lon2)
+  if (s12 === undefined || azi1 === undefined || !Number.isFinite(s12) || !Number.isFinite(azi1)) {
+    throw new RangeError('Unable to calculate the WGS84 distance and bearing.')
+  }
+  return { distance: s12, bearing: s12 === 0 ? null : normalizeBearing(azi1) }
 }
 
-function earthRadiusAtLat(latRad: number): number {
-  const cosLat = Math.cos(latRad)
-  const sinLat = Math.sin(latRad)
-  const numerator = (WGS84_A * WGS84_A * cosLat) ** 2 + (WGS84_B * WGS84_B * sinLat) ** 2
-  const denominator = (WGS84_A * cosLat) ** 2 + (WGS84_B * sinLat) ** 2
-
-  if (denominator < 1e-10) {
-    return WGS84_B
-  }
-
-  return Math.sqrt(numerator / denominator)
+/** GeographicLib uses latitude first, while all drawing APIs use longitude first. */
+function direct(lon: number, lat: number, bearing: number, metres: number): LonLat {
+  const { lat2, lon2 } = WGS84.Direct(lat, lon, bearing, metres)
+  if (lat2 === undefined || lon2 === undefined) throw new RangeError('Unable to calculate the WGS84 endpoint.')
+  assertValidWgs84Coordinate(lon2, lat2, 'WGS84 endpoint')
+  return [lon2 === 180 ? -180 : lon2, lat2]
 }
 
 export function normalizeBearing(bearing: number): number {
@@ -172,30 +171,10 @@ export function geodesicBearing(
   assertValidWgs84Coordinate(originLon, originLat, 'geodesicBearing')
   assertValidWgs84Coordinate(destLon, destLat, 'geodesicBearing')
 
-  const lat1 = originLat * DEG_TO_RAD
-  const lat2 = destLat * DEG_TO_RAD
-  const dLon = (destLon - originLon) * DEG_TO_RAD
-
-  const x = Math.sin(dLon) * Math.cos(lat2)
-  const y =
-    Math.cos(lat1) * Math.sin(lat2) -
-    Math.sin(lat1) * Math.cos(lat2) * Math.cos(dLon)
-
-  if (x === 0 && y === 0) {
-    return null
-  }
-
-  return normalizeBearing(Math.atan2(x, y) * RAD_TO_DEG)
+  return inverse(originLon, originLat, destLon, destLat).bearing
 }
 
-/**
- * Computes the WGS84 endpoint reached by travelling `distanceM` metres along a great
- * circle from the origin at the given true bearing.
- *
- * A negative `distanceM` is rejected: it would reflect the endpoint to the opposite
- * side of the origin (because `sin(-d) = -sin(d)`), silently placing a computed point
- * in the wrong direction. A zero distance is allowed and returns the origin.
- */
+/** Travel along the WGS84 geodesic at the given initial true bearing. */
 export function geodesicBearingEndpoint(
   originLon: number,
   originLat: number,
@@ -210,27 +189,10 @@ export function geodesicBearingEndpoint(
     return [originLon, originLat]
   }
 
-  const bearingRad = bearing * DEG_TO_RAD
-  const lat1 = originLat * DEG_TO_RAD
-  const lon1 = originLon * DEG_TO_RAD
-  const earthRadius = earthRadiusAtLat(lat1)
-  const angularDistance = distanceM / earthRadius
-
-  let sinLat2 =
-    Math.sin(lat1) * Math.cos(angularDistance) +
-    Math.cos(lat1) * Math.sin(angularDistance) * Math.cos(bearingRad)
-  sinLat2 = Math.max(-1, Math.min(1, sinLat2))
-  const lat2 = Math.asin(sinLat2)
-  const lon2 =
-    lon1 +
-    Math.atan2(
-      Math.sin(bearingRad) * Math.sin(angularDistance) * Math.cos(lat1),
-      Math.cos(angularDistance) - Math.sin(lat1) * Math.sin(lat2),
-    )
-
-  return [normalizeLongitude(lon2 * RAD_TO_DEG), lat2 * RAD_TO_DEG]
+  return direct(originLon, originLat, bearing, distanceM)
 }
 
+/** Length of the shortest WGS84 geodesic in metres. */
 export function geodesicDistance(
   lon1: number,
   lat1: number,
@@ -240,15 +202,7 @@ export function geodesicDistance(
   assertValidWgs84Coordinate(lon1, lat1, 'geodesicDistance')
   assertValidWgs84Coordinate(lon2, lat2, 'geodesicDistance')
 
-  const lat1Rad = lat1 * DEG_TO_RAD
-  const lat2Rad = lat2 * DEG_TO_RAD
-  const dLat = (lat2 - lat1) * DEG_TO_RAD
-  const dLon = (lon2 - lon1) * DEG_TO_RAD
-  const a =
-    Math.sin(dLat / 2) ** 2 +
-    Math.cos(lat1Rad) * Math.cos(lat2Rad) * Math.sin(dLon / 2) ** 2
-  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))
-  return earthRadiusAtLat((lat1Rad + lat2Rad) / 2) * c
+  return inverse(lon1, lat1, lon2, lat2).distance
 }
 
 /**
@@ -267,30 +221,10 @@ export function geodesicCirclePoints(
   assertPositiveDistance(radiusM, 'radiusM', 'geodesicCirclePoints')
   assertValidGeodesicSegments(segments, 'geodesicCirclePoints')
 
-  const latRad = centerLat * DEG_TO_RAD
-  const earthRadius = earthRadiusAtLat(latRad)
-  const angularDistance = radiusM / earthRadius
-  const lonRad = centerLon * DEG_TO_RAD
   const points: LonLat[] = []
-
   for (let index = 0; index <= segments; index += 1) {
-    const bearing = (360 * index) / segments
-    const bearingRad = bearing * DEG_TO_RAD
-    let sinLat2 =
-      Math.sin(latRad) * Math.cos(angularDistance) +
-      Math.cos(latRad) * Math.sin(angularDistance) * Math.cos(bearingRad)
-    sinLat2 = Math.max(-1, Math.min(1, sinLat2))
-    const lat2 = Math.asin(sinLat2)
-    const lon2 =
-      lonRad +
-      Math.atan2(
-        Math.sin(bearingRad) * Math.sin(angularDistance) * Math.cos(latRad),
-        Math.cos(angularDistance) - Math.sin(latRad) * Math.sin(lat2),
-      )
-
-    points.push([normalizeLongitude(lon2 * RAD_TO_DEG), lat2 * RAD_TO_DEG])
+    points.push(direct(centerLon, centerLat, (360 * index) / segments, radiusM))
   }
-
   return points
 }
 
@@ -352,28 +286,10 @@ export function geodesicSectorPoints(
   assertValidGeodesicSegments(segments, 'geodesicSectorPoints')
 
   const angleRange = calculateSectorArcLength(startBearing, endBearing)
-  const lat1 = centerLat * DEG_TO_RAD
-  const lon1 = centerLon * DEG_TO_RAD
-  const earthRadius = earthRadiusAtLat(lat1)
-  const angularDistance = radiusM / earthRadius
   const points: LonLat[] = [[centerLon, centerLat]]
-
   for (let index = 0; index <= segments; index += 1) {
     const angle = startBearing + (angleRange * index) / segments
-    const angleRad = normalizeBearing(angle) * DEG_TO_RAD
-    let sinLat2 =
-      Math.sin(lat1) * Math.cos(angularDistance) +
-      Math.cos(lat1) * Math.sin(angularDistance) * Math.cos(angleRad)
-    sinLat2 = Math.max(-1, Math.min(1, sinLat2))
-    const lat2 = Math.asin(sinLat2)
-    const lon2 =
-      lon1 +
-      Math.atan2(
-        Math.sin(angleRad) * Math.sin(angularDistance) * Math.cos(lat1),
-        Math.cos(angularDistance) - Math.sin(lat1) * Math.sin(lat2),
-      )
-
-    points.push([normalizeLongitude(lon2 * RAD_TO_DEG), lat2 * RAD_TO_DEG])
+    points.push(direct(centerLon, centerLat, normalizeBearing(angle), radiusM))
   }
 
   points.push([centerLon, centerLat])

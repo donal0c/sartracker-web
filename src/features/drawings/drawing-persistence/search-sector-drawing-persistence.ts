@@ -5,6 +5,7 @@ import {
   assertValidName,
   normalizeOptionalText,
   parsePersistedDrawing,
+  recordedCenter,
   parseRequiredBearing,
   parseRequiredPositiveNumber,
   toMutableCoordinate,
@@ -19,12 +20,14 @@ export function buildSearchSectorDrawingInput(
   draft: SearchSectorDrawingDraft,
 ) {
   assertValidName(draft.name)
+  const { center } = draft
+  if (center === null) throw new RangeError('The original centre is unavailable. Draw a new shape.')
   const startBearing = parseRequiredBearing(draft.startBearing, 'Start bearing')
   const endBearing = parseRequiredBearing(draft.endBearing, 'End bearing')
   const radiusM = parseRequiredPositiveNumber(draft.radiusM, 'Radius')
   const points = geodesicSectorPoints(
-    draft.center[0],
-    draft.center[1],
+    center[0],
+    center[1],
     startBearing,
     endBearing,
     radiusM,
@@ -43,7 +46,7 @@ export function buildSearchSectorDrawingInput(
     } satisfies GeoJSON.Polygon),
     metadata_json: JSON.stringify({
       kind: 'search_sector',
-      center: draft.center,
+      center,
       startBearing,
       endBearing,
       radiusM,
@@ -66,9 +69,9 @@ export function createSearchSectorDraftFromDrawing(
     type: 'search_sector',
     name: parsed.name,
     description: parsed.description ?? '',
-    center: metadata?.center ?? [0, 0],
-    startBearing: metadata?.startBearing.toString() ?? '0',
-    endBearing: metadata?.endBearing.toString() ?? '90',
-    radiusM: metadata?.radiusM.toString() ?? '1000',
+    center: recordedCenter(metadata?.center),
+    startBearing: metadata?.startBearing?.toString() ?? '0',
+    endBearing: metadata?.endBearing?.toString() ?? '90',
+    radiusM: metadata?.radiusM?.toString() ?? '1000',
   }
 }

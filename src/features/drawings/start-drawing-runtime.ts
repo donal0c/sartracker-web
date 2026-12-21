@@ -162,12 +162,13 @@ export async function startDrawingRuntime(
 
       try {
         const original = dialog.original
-        if (original?.type === 'line' || original?.type === 'bearing_line') {
+        if (original?.type === 'line' || original?.type === 'bearing_line'
+          || original?.type === 'range_ring' || original?.type === 'search_sector') {
           const current = state.drawings.find((drawing) => drawing.id === original.id)
           if (current === undefined || current.updated_at !== original.updated_at
             || current.geometry_json !== original.geometry_json || current.metadata_json !== original.metadata_json
             || current.label !== original.label) {
-            throw new RangeError('This line changed while it was open. Reopen it before saving.')
+            throw new RangeError('This drawing changed while it was open. Reopen it before saving.')
           }
         }
         const input = buildDrawingInput({

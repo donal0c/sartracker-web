@@ -253,8 +253,8 @@ function LineSection(props: {
   readonly original: Drawing | undefined
   readonly onChange: (draft: Extract<DrawingDraft, { type: 'line' }>) => void
 }) {
-  const distanceM = calculatePolylineDistance(props.draft.points)
-  const trueBearing = calculateEndpointBearing(props.draft.points)
+  const distanceM = props.original === undefined ? calculatePolylineDistance(props.draft.points) : props.original.distance_m
+  const trueBearing = props.original === undefined ? calculateEndpointBearing(props.draft.points) : Number.NaN
   const startPoint = props.draft.points[0]
   const endPoint = props.draft.points.at(-1)
   const bearings = props.original === undefined && startPoint !== undefined && Number.isFinite(trueBearing)
@@ -270,7 +270,7 @@ function LineSection(props: {
           {
             label: 'Distance',
             testId: 'drawing-line-distance-readout',
-            value: formatDialogDistance(distanceM),
+            value: distanceM === null ? 'Unavailable' : formatDialogDistance(distanceM),
           },
           {
             label: props.original === undefined ? 'Bearing to endpoint' : 'Recorded label',
@@ -389,10 +389,16 @@ function SearchAreaSection(props: {
   )
 }
 
+/** A missing centre still allows a text-only edit of the retained drawing. */
+function MissingDrawingCenter() {
+  return <p role="alert">The original centre is unavailable. You can edit the name and description. To change the shape, draw a new one.</p>
+}
+
 function RangeRingSection(props: {
   readonly draft: Extract<DrawingDraft, { type: 'range_ring' }>
   readonly onChange: (draft: Extract<DrawingDraft, { type: 'range_ring' }>) => void
 }) {
+  if (props.draft.center === null) return <MissingDrawingCenter />
   const ringCategory = LPB_CATEGORIES[props.draft.lpbCategory]
 
   return (
@@ -579,6 +585,7 @@ function SearchSectorSection(props: {
     draft: DrawingDraftUpdate<Extract<DrawingDraft, { type: 'search_sector' }>>,
   ) => void
 }) {
+  if (props.draft.center === null) return <MissingDrawingCenter />
   const gridReference = formatGridReference(props.draft.center)
 
   return (
