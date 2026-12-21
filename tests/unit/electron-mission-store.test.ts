@@ -2314,18 +2314,41 @@ describe('electron mission store', () => {
     await expect(store.upsertDevice({ ...device, last_seen: null })).resolves.toMatchObject({ last_seen: null })
   })
 
-  it('confirms projected coverage despite unrelated earlier evidence loss [DON-400]', async () => {
-    store = await createStore()
+  it('confirms projected rows independently of a failed sibling and earlier evidence loss [DON-400]', async () => {
+    const injection = { failStage: false }
+    const changed = vi.fn().mockImplementationOnce(() => { injection.failStage = true })
+    store = await createStore({ onCoverageChanged: changed, ingestEvidenceFaultInjection: injection })
     const { id } = await store.createMission({ name: 'Earlier loss' })
     await store.upsertDevice({ mission_id: id, device_id: 'tracker-1', name: 'One', color: '#00AAFF', status: 'unknown' })
     await store.recordIngestEvidenceLoss({ mission_id: id, reason: 'renderer_pending_capacity_exhausted' })
-    const zero = { ...createRejectionEnvelope('zero'), reasonClass: 'suspect_zero_pair',
-      canonicalEvidence: { latitude: 0, longitude: 0, fixTime: '2026-09-01T10:00:00.000Z' } }
-    await expect(store.recordIngestRejections({ mission_id: id, rejections: [zero] }))
-      .resolves.toMatchObject({ coverageSequence: expect.any(Number), health: { state: 'critical' } })
-    await expect(store.recordIngestRejections({ mission_id: id, rejections: [
+    const zero = { ...createRejectionEnvelope('rejection-0123456789abcdef'), reasonClass: 'suspect_zero_pair',
+      canonicalEvidence: { latitude: 0, longitude: 0, fix_time: '2026-09-01T10:00:00.000Z' } }
+    const other = { ...zero, deliveryId: 'rejection-fedcba9876543210', deviceId: 'other', anomalyKey: 'other' }
+    await expect(store.recordIngestRejections({ mission_id: id, rejections: [zero, other] }))
+      .resolves.toMatchObject({ acknowledgedDeliveryIds: [zero.deliveryId], health: { state: 'critical' } })
+    expect(changed.mock.calls).toEqual([[id, expect.any(Number), zero.deliveryId]])
+    injection.failStage = false
+    await store.recordIngestRejections({ mission_id: id, rejections: [other] })
+    expect(changed).toHaveBeenLastCalledWith(id, expect.any(Number), other.deliveryId)
+    await store.recordIngestRejections({ mission_id: id, rejections: [
       { ...zero, canonicalEvidence: { ...zero.canonicalEvidence, fix_time: '2026-09-01T10:01:00.000Z' } },
-    ] })).resolves.not.toHaveProperty('coverageSequence')
+    ] })
+    expect(changed).toHaveBeenCalledTimes(2)
+  })
+
+  it('signals only committed suspect coverage after a deferred projection recovers [DON-400]', async () => {
+    const changed = vi.fn()
+    const injection = { failProjection: true }
+    store = await createStore({ onCoverageChanged: changed, ingestEvidenceFaultInjection: injection })
+    const { id } = await store.createMission({ name: 'Deferred' })
+    const zero = { ...createRejectionEnvelope('rejection-0123456789abcdef'), reasonClass: 'suspect_zero_pair',
+      canonicalEvidence: { latitude: 0, longitude: 0, fix_time: '2026-09-01T10:00:00.000Z' } }
+    await expect(store.recordIngestRejections({ mission_id: id, rejections: [zero] }))
+      .resolves.toMatchObject({ acknowledgedDeliveryIds: [zero.deliveryId], health: { pendingCount: 1 } })
+    expect(changed).not.toHaveBeenCalled()
+    injection.failProjection = false
+    await store.getIngestEvidenceHealth(id)
+    expect(changed.mock.calls).toEqual([[id, expect.any(Number), zero.deliveryId]])
   })
 
   it('quarantines zeros without contact refresh, retaining rejected history through Finish [DON-400]', async () => {
@@ -4986,6 +5009,7 @@ describe('electron mission store', () => {
   })
 
   async function createStore(options: {
+    readonly onCoverageChanged?: (missionId: string, changeSeq: number, projectedRejectionId?: string) => void
     readonly readAdminRoster?: () => Promise<readonly string[]>
     readonly backupFaultInjection?: {
       readonly afterTemporaryBackup?: boolean

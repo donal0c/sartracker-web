@@ -17,7 +17,6 @@ type RejectionEvidenceMissionStore = {
     readonly rejections: readonly IngestRejectionEnvelope[]
   }) => Promise<{
     readonly acknowledgedDeliveryIds: readonly string[]
-    readonly coverageSequence?: number
     readonly health: IngestEvidenceHealth
   }>
   readonly recordIngestEvidenceLoss?: (input: {
@@ -32,6 +31,9 @@ type RejectionEvidenceMissionStore = {
 }
 
 type RejectionEvidenceDeliveryDependencies = {
+  readonly subscribeProjection?: (listener: (event: {
+    readonly missionId: string; readonly changeSeq: number; readonly projectedRejectionId?: string
+  }) => void) => () => void
   readonly missionStore: RejectionEvidenceMissionStore
   readonly applyRejections: (rejections: readonly CurrentPositionRejection[]) => void
   readonly applyEvidenceHealth: (health: IngestEvidenceHealth) => void
@@ -104,6 +106,15 @@ export function createRejectionEvidenceDelivery(
 ): RejectionEvidenceDelivery {
   const pendingByMissionAndAnomaly = new Map<string, PendingRejectionEnvelope>()
   const acknowledgedMissionAnomalies = new Set<string>()
+  // Keep only the cut identity after durable custody. The outbox owns retries.
+  const awaitingProjection = new Map<string, { missionId: string; deviceId: string; time: number | null }>()
+  const unsubscribeProjection = dependencies.subscribeProjection?.(({ missionId, changeSeq, projectedRejectionId }) => {
+    if (!projectedRejectionId || !Number.isSafeInteger(changeSeq) || changeSeq < 0) return
+    const cut = awaitingProjection.get(projectedRejectionId)
+    if (!cut || cut.missionId !== missionId) return
+    awaitingProjection.delete(projectedRejectionId)
+    confirmSuspectCoverage(missionId, changeSeq, [{ deviceId: cut.deviceId, time: cut.time }])
+  })
   const createDeliveryId = dependencies.createDeliveryId ?? createRejectedPositionDeliveryId
   const setTimeoutFn = dependencies.setTimeout ?? globalThis.setTimeout
   const clearTimeoutFn = dependencies.clearTimeout ?? globalThis.clearTimeout
@@ -217,13 +228,14 @@ export function createRejectionEvidenceDelivery(
         continue
       }
       nextDeliverySequence += 1
+      const deliveryId = createDeliveryId(context.missionId, rejection.anomalyKey, nextDeliverySequence)
+      if (dependencies.subscribeProjection && rejection.reason === 'suspect_zero_pair' && rejection.deviceId !== null) {
+        awaitingProjection.set(deliveryId, { missionId: context.missionId,
+          deviceId: rejection.deviceId, time: suspectTime(rejection.canonicalEvidence) })
+      }
       pendingByMissionAndAnomaly.set(pendingKey, {
         missionId: context.missionId,
-        deliveryId: createDeliveryId(
-          context.missionId,
-          rejection.anomalyKey,
-          nextDeliverySequence,
-        ),
+        deliveryId,
         anomalyKey: rejection.anomalyKey,
         deviceId: rejection.deviceId,
         sourcePositionId: rejection.sourcePositionId ?? null,
@@ -285,6 +297,8 @@ export function createRejectionEvidenceDelivery(
       retryTimer = null
     }
     disposed = true
+    unsubscribeProjection?.()
+    awaitingProjection.clear()
     disposing = false
   }
 
@@ -509,11 +523,6 @@ export function createRejectionEvidenceDelivery(
         }
       }
       if (removedCount > 0) syncPendingMarker(first.missionId)
-      if (result.coverageSequence !== undefined) {
-        confirmSuspectCoverage(first.missionId, result.coverageSequence, pending.flatMap(row =>
-          row.reasonClass === 'suspect_zero_pair' && row.deviceId !== null && acknowledged.has(row.deliveryId)
-            ? [{ deviceId: row.deviceId, time: suspectTime(row.canonicalEvidence) }] : []))
-      }
       if (!disposed) {
         publishEvidenceHealth(first.missionId, result.health)
         if (removedCount === 0 && pendingByMissionAndAnomaly.size > 0) {

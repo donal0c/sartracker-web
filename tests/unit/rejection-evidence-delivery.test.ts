@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import * as cuts from '../../src/features/tracking/suspect-fixes'
 
 import {
   REJECTION_EVIDENCE_DELIVERY_BATCH_HYPOTHESIS,
@@ -8,6 +9,35 @@ import {
 import type { CurrentPositionRejection } from '../../src/features/tracking/ingest-health'
 
 describe('rejection evidence delivery [DON-268]', () => {
+  it('tracks a deferred cut after custody acknowledgement independently of other deliveries [DON-400]', async () => {
+    let projected!: (event: { missionId: string; changeSeq: number; projectedRejectionId?: string }) => void
+    const unsubscribe = vi.fn()
+    const confirmation = vi.spyOn(cuts, 'confirmSuspectCoverage')
+    const recordIngestRejections = vi.fn().mockResolvedValue({
+      acknowledgedDeliveryIds: ['delivery-1', 'delivery-2'], health: degraded(),
+    })
+    const delivery = createRejectionEvidenceDelivery({
+      missionStore: { recordIngestRejections }, applyRejections: vi.fn(), applyEvidenceHealth: vi.fn(),
+      createDeliveryId: (_missionId, _key, index) => `delivery-${index}`,
+      subscribeProjection: listener => { projected = listener; return unsubscribe },
+    })
+    try {
+      delivery.record(['a', 'b'].map(deviceId => ({ ...createRejection(deviceId), deviceId,
+        reason: 'suspect_zero_pair' as const, canonicalEvidence: { fix_time: '2026-09-01T10:00:00Z' } })), observation('mission-1'))
+      await vi.waitFor(() => expect(recordIngestRejections).toHaveBeenCalledOnce())
+      projected({ missionId: 'other', changeSeq: 2, projectedRejectionId: 'delivery-1' })
+      projected({ missionId: 'mission-1', changeSeq: 3 })
+      expect(confirmation).not.toHaveBeenCalled()
+      projected({ missionId: 'mission-1', changeSeq: 4, projectedRejectionId: 'delivery-1' })
+      projected({ missionId: 'mission-1', changeSeq: 5, projectedRejectionId: 'delivery-2' })
+      projected({ missionId: 'mission-1', changeSeq: 5, projectedRejectionId: 'delivery-2' })
+      const time = Date.parse('2026-09-01T10:00:00Z')
+      expect(confirmation.mock.calls).toEqual([
+        ['mission-1', 4, [{ deviceId: 'a', time }]], ['mission-1', 5, [{ deviceId: 'b', time }]],
+      ])
+    } finally { confirmation.mockRestore(); await delivery.dispose() }
+    expect(unsubscribe).toHaveBeenCalledOnce()
+  })
   it('tells main durably when it starts and stops holding a mission\'s evidence [DON-318]', async () => {
     const calls: string[] = []
     let releaseDelivery: (() => void) | undefined

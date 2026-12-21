@@ -169,6 +169,8 @@ export async function startAppRuntime(
   const rejectionEvidenceDelivery = missionStore.recordIngestRejections === undefined
     ? null
     : createRejectionEvidenceDelivery({
+        ...(window.sartrackerElectron?.onCoverageChanged
+          ? { subscribeProjection: window.sartrackerElectron.onCoverageChanged } : {}),
         missionStore: {
           recordIngestRejections: missionStore.recordIngestRejections,
           ...(missionStore.recordIngestEvidenceLoss === undefined

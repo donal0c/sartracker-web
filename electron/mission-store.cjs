@@ -1266,10 +1266,15 @@ function createElectronMissionStore(options) {
         throw new Error('Injected ingest anomaly projection failure.')
       }
       assertMissionArchiveCorrectionWritable(db, envelope.missionId)
-      const before = readCoverageChangeSequence(envelope.missionId)
       recordRejectedAnomaly(db, envelope)
-      const after = readCoverageChangeSequence(envelope.missionId)
-      if (after > before) onCoverageChanged(envelope.missionId, after)
+      // Outbox custody can precede projection by many replay passes. Verify
+      // this exact cut after commit, including idempotent redelivery.
+      if (envelope.reasonClass === 'suspect_zero_pair' && db.prepare(`SELECT 1 FROM ingest_anomalies
+        WHERE mission_id = ? AND kind = 'rejected' AND anomaly_key = ? AND device_id = ?
+          AND reason_class = 'suspect_zero_pair' AND canonical_payload_json = ?`)
+        .get(envelope.missionId, envelope.anomalyKey, envelope.deviceId, JSON.stringify(envelope.canonicalEvidence))) {
+        onCoverageChanged(envelope.missionId, readCoverageChangeSequence(envelope.missionId), envelope.deliveryId)
+      }
     },
   })
   void ingestAnomalyOutbox.initialize().catch(() => undefined)
@@ -5569,17 +5574,7 @@ async function recordIngestRejections(db, outbox, input) {
     }
   }
   const health = await getIngestEvidenceHealth(db, outbox, input.mission_id)
-  // An old evidence loss remains visible but cannot disprove a newer cut.
-  // Outbox custody alone is insufficient: attest the actual projected rows.
-  const suspect = rejections.filter(row => row.reasonClass === 'suspect_zero_pair')
-  const projected = suspect.length && db.prepare(`SELECT 1 FROM ingest_anomalies WHERE mission_id = ?
-    AND kind = 'rejected' AND anomaly_key = ? AND device_id = ? AND reason_class = 'suspect_zero_pair'
-    AND canonical_payload_json = ?`)
-  const sequence = projected && suspect.every(row =>
-    projected.get(input.mission_id, row.anomalyKey, row.deviceId, JSON.stringify(row.canonicalEvidence)))
-    ? db.prepare('SELECT change_seq FROM coverage_missions WHERE mission_id = ?').get(input.mission_id)?.change_seq ?? 0
-    : undefined
-  return { acknowledgedDeliveryIds, health, ...(sequence === undefined ? {} : { coverageSequence: sequence }) }
+  return { acknowledgedDeliveryIds, health }
 }
 
 /** Combines durable ledger counts with outbox health, excluding evidence content. */

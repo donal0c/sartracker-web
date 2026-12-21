@@ -36,7 +36,7 @@ type ManifestChunk = {
 }
 
 type PromotionStore = {
-  readonly recordIngestRejections: (input: unknown) => Promise<{ coverageSequence: number }>
+  readonly recordIngestRejections: (input: unknown) => Promise<{ acknowledgedDeliveryIds: readonly string[] }>
   readonly prepareClose: () => Promise<void>
   readonly close: () => void
   readonly createMission: (input: { readonly name: string; readonly start_time: string }) => Promise<{ readonly id: string }>
@@ -318,8 +318,7 @@ describe('legacy fix-time provenance promotion keeps coverage attested [DON-282]
     const batch = { mission_id: id, rejections: [{ deliveryId: 'late', anomalyKey: 'late-zero', deviceId: 'a',
       sourcePositionId: '2', reasonClass: 'suspect_zero_pair', receivedAt: '2026-08-20T10:05:00.000Z',
       canonicalEvidence: { latitude: 0, longitude: 0, fix_time: '2026-08-20T10:02:00.000Z' } }] }
-    const { coverageSequence } = await store!.recordIngestRejections(batch)
-    expect(coverageSequence).toBeGreaterThan(0)
+    await expect(store!.recordIngestRejections(batch)).resolves.toMatchObject({ acknowledgedDeliveryIds: ['late'] })
     const split = await buildCoverage(id, 'split')
     expect(split[0]!.contentRev).toBeGreaterThan(first[0]!.contentRev)
     expect(countsByDevice(split)).toEqual({ a: 2 })

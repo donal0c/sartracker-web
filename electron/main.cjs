@@ -1953,10 +1953,15 @@ async function startElectronApp(startupWatchdog) {
         const settings = await settingsStore.loadAppSettings()
         return settings.missionDefaults.adminRoster
       },
-      onCoverageChanged: (missionId, changeSeq) => {
+      onCoverageChanged: (missionId, changeSeq, deliveryId) => {
+        // Only the opaque renderer-generated token may accompany a revision.
+        const event = { missionId, changeSeq }
+        if (typeof deliveryId === 'string' && /^rejection-[0-9a-f]{16}$/u.test(deliveryId)) {
+          event.projectedRejectionId = deliveryId
+        }
         for (const window of BrowserWindow.getAllWindows()) {
           if (!window.webContents.isDestroyed()) {
-            window.webContents.send(COVERAGE_CHANGED_CHANNEL, { missionId, changeSeq })
+            window.webContents.send(COVERAGE_CHANGED_CHANNEL, event)
           }
         }
       },

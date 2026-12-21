@@ -1305,7 +1305,6 @@ export type MissionStore = {
     readonly rejections: readonly IngestRejectionEnvelope[]
   }) => Promise<{
     readonly acknowledgedDeliveryIds: readonly string[]
-    readonly coverageSequence?: number
     readonly health: IngestEvidenceHealth
   }>
   readonly recordIngestEvidenceLoss?: (input: {
