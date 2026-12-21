@@ -16,6 +16,29 @@ describe('mission replay object-page limitation [DON-278]', () => {
     host = null
   })
 
+  it('avoids formatting the same track page on progress updates and refreshes changed pages [DON-431]', async () => {
+    host = document.createElement('div')
+    const root = createRoot(host)
+    let reads = 0
+    const track = { evidence_id: 'p', source_type: 'traccar_fix', track_id: 'team',
+      get effective_at() { reads++; return REPLAY_TIME }, recorded_at: REPLAY_TIME,
+      lat: 52, lon: -9, elevation: null, accuracy: null, time_authority: 'fixTime', completeness: 'complete' } as const
+    const initial = replayState([], '0')
+    const render = (tracks: MissionReplayReadResult['tracks']) => act(async () => root.render(createElement(MissionReplayTab, {
+      controller: null, missionEndTime: REPLAY_TIME, replay: { ...initial,
+        result: { ...initial.result!, tracks, totalTrackCount: 1 } },
+    })))
+    const page = [track]
+    await render(page)
+    const first = reads
+    expect(first).toBeGreaterThan(0)
+    await render(page)
+    expect(reads).toBe(first)
+    await render([{ ...track, track_id: 'next team' }])
+    expect(host.querySelector('[data-testid="mission-replay-track-p"]')?.textContent).toContain('next team')
+    await act(async () => root.unmount())
+  })
+
   it('removes the visible large-state warning when the displayed page is not summarized', async () => {
     host = document.createElement('div')
     document.body.append(host)

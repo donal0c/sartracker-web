@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import maplibregl, { type GeoJSONSource } from 'maplibre-gl'
 import type { ReplayMapState } from './load-replay-map'
+import { inspectReplayDots, REPLAY_INSPECTION_PREFIX } from './inspect-replay-dots'
 import { createRasterStyle } from '../map/map-style'
 import { refuseStylelessMapWrites } from '../map/refuse-styleless-map-writes'
 import { ensureMarkerImages } from '../markers/sync-marker-overlay'
@@ -28,6 +29,9 @@ type ReplayStyle = {
   readonly abort: AbortController
   raster: SourceStatus
   evidence: SourceStatus | 'unsubmitted'
+  inspection?: AbortController
+  batches?: NonNullable<ReplayMapState['data']>['inspection']
+  popup?: maplibregl.Popup
 }
 
 /** React effects and icon decodes may finish after the map has lost or replaced its style. */
@@ -85,7 +89,6 @@ export function ReplayMapView({ evidence }: { readonly evidence: ReplayMapState 
     }
 
     let session: ReplayStyle | null = null
-    let popup: maplibregl.Popup | null = null
     let disposed = false
     let loadedStyle: maplibregl.Style | null = null
     let contextLost = false
@@ -118,10 +121,10 @@ export function ReplayMapView({ evidence }: { readonly evidence: ReplayMapState 
     const invalidateStyle = () => {
       stopRasterCheck()
       if (readyStyle.current === session) readyStyle.current = null
+      session?.inspection?.abort()
+      session?.popup?.remove()
       session?.abort.abort()
       session = null
-      popup?.remove()
-      popup = null
     }
 
     /** Fences this renderer before releasing it, including queued snapshot callbacks. */
@@ -174,6 +177,8 @@ export function ReplayMapView({ evidence }: { readonly evidence: ReplayMapState 
     map.on('error', (event) => {
       if (disposed || contextLost || ('style' in event && event.style !== map.style)) return
       const sourceId = 'sourceId' in event && typeof event.sourceId === 'string' ? event.sourceId : 'map'
+      // The short-lived picking layer reports its own warning at the click.
+      if (sourceId.startsWith(REPLAY_INSPECTION_PREFIX)) return
       const isBasemap = basemapSources.has(sourceId)
       const isEvidence = sourceId === REPLAY_EVIDENCE_SOURCE
       if (session && isCurrentStyle(session)) {
@@ -278,11 +283,25 @@ export function ReplayMapView({ evidence }: { readonly evidence: ReplayMapState 
     })
     map.on('click', (event) => {
       if (recovering || !session || !isCurrentStyle(session)) return
+      const current = session
+      current.inspection?.abort()
+      current.popup?.remove()
       const layers = replayHitLayers(map)
       if (!layers.length) return
       const [feature] = map.queryRenderedFeatures(event.point, { layers })
       if (!feature) return
-      popup = openMapNotice(map, event.lngLat, `${feature.properties?.label ?? feature.properties?.objectName ?? 'Evidence'} ${feature.properties?.time ?? ''}`)
+      const report = (text: string) => { current.popup = openMapNotice(map, event.lngLat, text) }
+      if (typeof feature.properties?.batch === 'string') {
+        const batch = current.batches?.[feature.properties.batch]
+        if (!batch) {
+          const updating = current.evidence === 'pending'
+            || (current.evidence === 'ready' && !map.isSourceLoaded(REPLAY_EVIDENCE_SOURCE))
+          return report(updating ? 'Replay map is still updating. Click the point again when it settles.'
+            : 'Replay point details unavailable. Re-seek the selected time.')
+        }
+        current.inspection = new AbortController()
+        inspectReplayDots(map, event.point, batch, feature.properties.category, current.inspection.signal, report)
+      } else report(`${feature.properties?.label ?? feature.properties?.objectName ?? 'Evidence'} ${feature.properties?.time ?? ''}`)
     })
     return dispose
   }, [basemap, retry])
@@ -293,15 +312,22 @@ export function ReplayMapView({ evidence }: { readonly evidence: ReplayMapState 
     const source = map.getSource<GeoJSONSource>(REPLAY_EVIDENCE_SOURCE)
     if (!source) return
     const url = evidence.data ? URL.createObjectURL(evidence.data.blob) : null
+    current.batches = evidence.data?.inspection
     current.evidence = 'pending'
     source.setData(url ?? EMPTY_REPLAY_EVIDENCE)
     const bounds = evidence.data?.bounds
     if (bounds) map.fitBounds([[bounds[0], bounds[1]], [bounds[2], bounds[3]]], { padding: 40, maxZoom: 15, duration: 0 })
-    return () => { if (url) URL.revokeObjectURL(url) }
+    return () => {
+      current.inspection?.abort()
+      current.popup?.remove()
+      if (url) URL.revokeObjectURL(url)
+    }
   }, [styleVersion, evidence.data])
   useEffect(() => {
     const current = readyStyle.current
-    if (current && isCurrentStyle(current)) applyReplayLayerFilters(current.map, hidden)
+    if (!current || !isCurrentStyle(current)) return
+    applyReplayLayerFilters(current.map, hidden)
+    return () => { current.inspection?.abort(); current.popup?.remove() }
   }, [styleVersion, hidden])
   return <section className="space-y-3" data-testid="mission-replay-map">
     <p role={evidence.status === 'error' ? 'alert' : 'status'}>{evidence.message}</p>

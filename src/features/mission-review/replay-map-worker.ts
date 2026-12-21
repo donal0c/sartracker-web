@@ -5,6 +5,8 @@ import type { MissionReplayReadResult, MissionReplayTrackRecord } from '../../in
 const latest = new Map<string, MissionReplayTrackRecord>()
 const objects: MissionReplayReadResult['objects'][number][] = []
 const parts: Blob[] = []
+const inspection: Record<string, Uint8Array<ArrayBuffer>> = {}
+const encoder = new TextEncoder()
 const limitations: ReplayProjectionLimitation[] = []
 const bounds: [number, number, number, number] = [180, 90, -180, -90]
 
@@ -25,15 +27,47 @@ function append(data: ReplayProjectedCollection): void {
   parts.push(new Blob([parts.length ? ',' : '', JSON.stringify(data.features).slice(1, -1)]))
 }
 
+/**
+ * Avoid a full feature and label index for every dot at every tile zoom. A MultiPoint
+ * draws all its coordinates in order. Never regroup across intervening categories,
+ * since that would change the topmost dot. Keep short runs inline to avoid a swarm
+ * of tiny Blobs on interleaved GPX and live tracks.
+ */
+function packDots(data: ReplayProjectedCollection): ReplayProjectedCollection {
+  const features: GeoJSON.Feature[] = []
+  for (let start = 0; start < data.features.length;) {
+    const category = data.features[start]!.properties!.category
+    let end = start + 1
+    while (end < data.features.length && data.features[end]!.properties!.category === category) end++
+    const run = data.features.slice(start, end)
+    if (run.length < 16) features.push(...run)
+    else {
+      // The key must never resolve to a different snapshot during source replacement.
+      const batch = crypto.randomUUID()
+      const coordinates = run.map(({ geometry }) => {
+        if (geometry.type !== 'Point') throw new Error('Unexpected Replay track geometry.')
+        return geometry.coordinates
+      })
+      inspection[batch] = encoder.encode(JSON.stringify(run.map(({ properties }, index) =>
+        [coordinates[index], properties!.label, properties!.time])))
+      features.push({ type: 'Feature', geometry: { type: 'MultiPoint', coordinates }, properties: { category, batch } })
+    }
+    start = end
+  }
+  return { ...data, features }
+}
+
 /** Builds large GeoJSON away from the live renderer and hands MapLibre a Blob URL. */
 self.onmessage = (event: MessageEvent<{ tracks?: MissionReplayTrackRecord[]; objects?: MissionReplayReadResult['objects']; finish?: boolean }>) => {
   try {
-    if (event.data.tracks) append(projectReplayTracks(event.data.tracks, latest))
+    if (event.data.tracks) append(packDots(projectReplayTracks(event.data.tracks, latest)))
     if (event.data.objects) objects.push(...event.data.objects)
     if (!event.data.finish) { self.postMessage({ ready: true }); return }
     append(projectReplayRemainder(latest, objects))
     const blob = new Blob(['{"type":"FeatureCollection","features":[', ...parts, ']}'], { type: 'application/geo+json' })
-    self.postMessage({ blob, bounds: parts.length ? bounds : null, limitations })
+    const transfer = Object.values(inspection).map((batch) => batch.buffer)
+    if (transfer.length) self.postMessage({ blob, bounds, limitations, inspection }, { transfer })
+    else self.postMessage({ blob, bounds: parts.length ? bounds : null, limitations })
   } catch (error) {
     self.postMessage({ error: error instanceof Error ? error.message : 'Map projection failed.' })
   }

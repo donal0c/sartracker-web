@@ -35,7 +35,8 @@ const fake = vi.hoisted(() => ({
   rasterTilesLoaded: true,
   workerLoaded: true,
   evidenceTilesLoaded: true,
-  setFilter: vi.fn(), queryRenderedFeatures: vi.fn(() => []),
+  setFilter: vi.fn(), queryRenderedFeatures: vi.fn<() => { properties: { batch: string } }[]>(() => []),
+  notice: vi.fn(() => ({ remove: vi.fn() })),
   decode: vi.fn(async () => ({})),
   createRasterStyle: vi.fn<(id: string) => ModelStyle>(() => ({
     sources: { basemap: {} }, layers: [{ id: 'basemap-layer', type: 'raster' }],
@@ -45,6 +46,7 @@ const fake = vi.hoisted(() => ({
 }))
 vi.mock('../../src/infrastructure/settings-store/tauri-settings-store', () => ({ loadAppSettings: fake.loadAppSettings }))
 vi.mock('../../src/features/map/official-map-protocol', () => ({ registerOfficialMapProtocol: fake.registerOfficialMapProtocol }))
+vi.mock('../../src/features/map/map-notice-popup', () => ({ openMapNotice: fake.notice }))
 vi.mock('../../src/features/diagnostics/diagnostic-event-log', () => ({ recordDiagnosticEvent: vi.fn() }))
 vi.mock('../../src/features/runtime/runtime-fault-reload', () => ({ reloadRuntimeFaultShell: vi.fn() }))
 vi.mock('../../src/features/map/map-overlay-primitives', () => ({ loadSvgIcon: fake.decode }))
@@ -181,6 +183,20 @@ async function mount(renderStyle = true) {
   if (renderStyle) await act(async () => emit('style.load'))
   return { host, render }
 }
+
+it('distinguishes a retired point during refresh from unavailable details after loading [DON-431]', async () => {
+  const { render } = await mount()
+  await render(loaded)
+  const click = () => {
+    fake.queryRenderedFeatures.mockReturnValueOnce([{ properties: { batch: 'retired' } }])
+    act(() => emit('click', { point: { x: 10, y: 10 }, lngLat: [-9, 52] }))
+  }
+  click()
+  expect(fake.notice).toHaveBeenLastCalledWith(fake.map, [-9, 52], expect.stringContaining('Click the point again'))
+  act(() => emit('sourcedata', { sourceId: 'review-evidence', isSourceLoaded: true, sourceDataType: 'content' }))
+  click()
+  expect(fake.notice).toHaveBeenLastCalledWith(fake.map, [-9, 52], expect.stringContaining('Re-seek'))
+})
 
 it('clears a transient basemap failure when that source finishes loading', async () => {
   const { host } = await mount()
