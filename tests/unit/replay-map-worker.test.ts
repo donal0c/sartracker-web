@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { projectReplayMap } from '../../src/features/mission-review/replay-map-projection'
+import { unpackReplayDots } from '../../src/features/mission-review/inspect-replay-dots'
 
 afterEach(() => { vi.unstubAllGlobals(); vi.resetModules() })
 
@@ -41,6 +42,34 @@ it('projects before acknowledging and preserves full GeoJSON across batches [DON
   expect(result.bounds).toEqual([-10, 52, -8, 54])
   expect(result.limitations).toEqual(expected.limitations)
   expect(await result.blob.text()).toEqual(JSON.stringify({ type: expected.type, features: expected.features }))
+})
+
+it('indexes runs of exact dots together and retains every original hit in drawing order [DON-431]', async () => {
+  const subject = await worker()
+  const tracks = Array.from({ length: 1_000 }, (_, i) => ({
+    evidence_id: String(i), source_type: i >= 200 && i < 300 ? 'gpx_point' as const : 'traccar_fix' as const,
+    track_id: 'Éire ' + i % 2, lat: i === 250 ? NaN : 52, lon: -9 + (i % 3) / 1000,
+    effective_at: new Date(1700000000000 + i).toISOString(),
+  }))
+  const expected = projectReplayMap(tracks, [])
+  subject.send({ tracks: tracks.slice(0, 500) })
+  subject.send({ tracks: tracks.slice(500) })
+  subject.send({ finish: true })
+  const result = subject.replies.mock.lastCall![0]
+  const { features } = JSON.parse(await result.blob.text()) as GeoJSON.FeatureCollection
+  expect(features).toHaveLength(6)
+  expect(result.limitations).toEqual(expected.limitations)
+  expect(result.bounds).toEqual([-9, 52, -8.998, 52])
+  const restored = []
+  for (const feature of features) {
+    if (feature.geometry.type !== 'MultiPoint') { restored.push(feature); continue }
+    const batch = result.inspection[feature.properties!.batch]
+    const original = unpackReplayDots(batch, feature.properties!.category)
+    expect(original.features.map(({ geometry }) => geometry.coordinates)).toEqual(feature.geometry.coordinates)
+    expect(original.features.every(({ properties }) => properties!.category === feature.properties!.category)).toBe(true)
+    restored.push(...original.features)
+  }
+  expect(restored).toEqual(expected.features)
 })
 
 it('returns null bounds for a valid empty replay', async () => {

@@ -1,0 +1,74 @@
+import type maplibregl from 'maplibre-gl'
+
+export const REPLAY_INSPECTION_PREFIX = 'review-hit-'
+
+/** Rehydrate only the selected run of worker-validated points for native picking. */
+export function unpackReplayDots(batch: Uint8Array, category: string): GeoJSON.FeatureCollection<GeoJSON.Point> {
+  const rows: [number[], string, string][] = JSON.parse(new TextDecoder().decode(batch))
+  return { type: 'FeatureCollection', features: rows.map(([coordinates, label, time]) => ({
+    type: 'Feature', geometry: { type: 'Point', coordinates }, properties: { category, label, time },
+  })) }
+}
+
+/**
+ * Resolve a MultiPoint hit with MapLibre's own tile clipping, pitch, radius
+ * and draw order. Only the clicked run is indexed as individual points. A
+ * nearest-coordinate guess could identify the wrong person on dense routes.
+ */
+export function inspectReplayDots(map: maplibregl.Map, point: maplibregl.Point, batch: Uint8Array, category: string,
+  signal: AbortSignal, report: (text: string) => void): void {
+  const id = REPLAY_INSPECTION_PREFIX + crypto.randomUUID()
+  const style = map.style
+  let closed = false
+  const failure = 'Could not identify the selected dot. Retry the point or re-seek the selected time.'
+  const timer = window.setTimeout(() => finish(failure), 10_000)
+
+  /** Ignore late responses and remove inspection work on map or selection changes. */
+  function cancel(): void {
+    if (closed) return
+    closed = true
+    window.clearTimeout(timer)
+    map.off('movestart', cancel)
+    map.off('move', cancel)
+    map.off('idle', inspect)
+    map.off('error', failed)
+    signal.removeEventListener('abort', cancel)
+    if (map.style !== style) return
+    if (map.getLayer(id)) map.removeLayer(id)
+    if (map.getSource(id)) map.removeSource(id)
+  }
+
+  /** Only report a hit from this style at the original camera position. */
+  function finish(message: string): void {
+    if (closed) return
+    cancel()
+    if (!signal.aborted && map.style === style) report(message)
+  }
+
+  /** Never inspect partially loaded tiles. */
+  function failed(event: maplibregl.ErrorEvent): void {
+    if ('sourceId' in event && event.sourceId === id) finish(failure)
+  }
+
+  /** Query the original ordered features after their transparent tiles have rendered. */
+  function inspect(): void {
+    if (closed || map.style !== style || !map.getLayer(id) || !map.isSourceLoaded(id)) return
+    const [hit] = map.queryRenderedFeatures(point, { layers: [id] })
+    finish(hit ? `${hit.properties.label} ${hit.properties.time}` : failure)
+  }
+
+  signal.addEventListener('abort', cancel, { once: true })
+  map.on('movestart', cancel)
+  map.on('move', cancel)
+  map.on('idle', inspect)
+  map.on('error', failed)
+  try {
+    map.addSource(id, { type: 'geojson', data: unpackReplayDots(batch, category) })
+    if (closed) return
+    map.addLayer({ id, source: id, type: 'circle', paint: {
+      'circle-radius': 3, 'circle-stroke-width': 1, 'circle-opacity': 0, 'circle-stroke-opacity': 0,
+    } })
+  } catch {
+    finish(failure)
+  }
+}

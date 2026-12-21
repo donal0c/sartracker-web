@@ -3,6 +3,7 @@ import type { ReplayProjectionLimitation } from './replay-map-projection'
 
 export type ReplayMapProjection = {
   readonly blob: Blob
+  readonly inspection?: Readonly<Record<string, Uint8Array>>
   readonly bounds: readonly [number, number, number, number] | null
   readonly limitations: readonly ReplayProjectionLimitation[]
 }
@@ -42,7 +43,10 @@ export function createReplayMapProjector(isCurrent: () => boolean) {
       if (!event.data) reject(new Error('Replay map worker returned invalid evidence.'))
       else if (event.data.error) reject(new Error(event.data.error))
       else if (!finish && event.data.ready === true) resolve(null)
-      else if (finish && event.data.blob instanceof Blob && Array.isArray(event.data.limitations)
+      else if (finish && event.data.blob instanceof Blob
+        && (event.data.inspection === undefined || (event.data.inspection !== null && typeof event.data.inspection === 'object'
+          && Object.values(event.data.inspection).every((batch) => batch instanceof Uint8Array && batch.byteLength > 0)))
+        && Array.isArray(event.data.limitations)
         && event.data.limitations.every((entry) => entry && typeof entry.evidenceId === 'string'
           && typeof entry.message === 'string' && ['object_not_projected', 'track_not_projected'].includes(entry.code)) && (event.data.bounds === null ||
         (Array.isArray(event.data.bounds) && event.data.bounds.length === 4 && event.data.bounds.every(Number.isFinite)))) resolve(event.data)

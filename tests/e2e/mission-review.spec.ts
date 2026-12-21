@@ -284,6 +284,49 @@ test.describe('M15 mission review workspace', () => {
     await expect(page.getByTestId('mission-replay-workspace')).toContainText('Live map context')
   })
 
+  test('DON-431: overlapping batches keep the topmost dated point at different zooms', async ({ page }) => {
+    await page.evaluate(async () => {
+      const start = Date.parse('2026-04-10T16:00:00.000Z')
+      await window.__SARTRACKER_BROWSER_HARNESS__!.injectTrackingSnapshot({
+        devices: ['alpha', 'bravo'].map((device_id) => ({ device_id, name: device_id, status: 'online' as const,
+          last_seen: '2026-04-10T17:00:00.000Z', unique_id: null, category: null })),
+        positions: [],
+        breadcrumbs: Array.from({ length: 1_000 }, (_, i) => ({
+          id: 'dot-' + i, device_id: i % 2 ? 'bravo' : 'alpha', lat: 52, lon: -9,
+          altitude: null, speed: null, battery: null, accuracy: null,
+          timestamp: new Date(start + i * 1_000).toISOString(),
+          source: null, data_origin: 'live' as const, cache_age_seconds: null, device_cache_stale: false,
+        })),
+      })
+    })
+    await openMissionReview(page)
+    await page.getByRole('button', { name: 'Replay', exact: true }).click()
+    await page.getByTestId('mission-replay-seek').click()
+    const map = page.getByTestId('mission-replay-map')
+    await expect(map).toContainText('1,000 / 1,000 selected-time records read')
+    const popup = map.locator('.sar-map-popup')
+    const inspect = async (label: string) => {
+      await expect(async () => {
+        const canvas = map.locator('canvas')
+        await canvas.scrollIntoViewIfNeeded()
+        const position = await canvas.evaluate((node) => ({ x: node.clientWidth / 2, y: node.clientHeight / 2 }))
+        await canvas.click({ position })
+        await expect(popup).toContainText(label, { timeout: 1_000 })
+      }).toPass({ timeout: 10_000 })
+    }
+    await inspect('last known at selected time')
+    await map.getByLabel('Current at selected time').uncheck()
+    await expect(popup).toHaveCount(0)
+    await inspect('bravo 2026-04-10T16:16:39.000Z')
+    await popup.locator('button').click()
+    await map.getByRole('button', { name: 'Zoom out' }).click()
+    await inspect('bravo 2026-04-10T16:16:39.000Z')
+    await map.getByLabel('Breadcrumbs').uncheck()
+    await expect(popup).toHaveCount(0)
+    await page.getByTestId('mission-replay-return-live').click()
+    await expect(map).toHaveCount(0)
+  })
+
   test('DON-278: browser replay later then earlier restores the exact 500-point page', async ({ page }) => {
     await page.evaluate(async () => {
       const harness = window.__SARTRACKER_BROWSER_HARNESS__

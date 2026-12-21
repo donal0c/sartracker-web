@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { memo, useState } from 'react'
 import { ReplayMapView } from '../features/mission-review/replay-map-view'
 
 import type {
@@ -13,6 +13,16 @@ import {
   parseDublinDateTimeLocal,
   type DublinLocalTimeChoice,
 } from '../features/mission-review/dublin-local-time'
+
+/** Keep the same page and its local-time formatting across map progress and live updates. */
+const ReplayTrackRows = memo(function ReplayTrackRows(result: Pick<NonNullable<MissionReplayRuntimeState['result']>, 'tracks' | 'timezone'>) {
+  return result.tracks.map((track) => <div className="grid gap-1 rounded-xl border border-stone-800 bg-stone-950/40 p-3 text-xs text-stone-300 md:grid-cols-[minmax(9rem,1fr)_minmax(12rem,1.5fr)]" data-testid={`mission-replay-track-${track.evidence_id}`} key={track.evidence_id}>
+    <strong className="text-stone-100">{track.source_type === 'traccar_fix' ? 'Traccar fixTime' : 'GPX source time'}</strong>
+    <span>{formatReplayTime(track.effective_at, result.timezone)}</span>
+    <span className="font-mono">{track.lat.toFixed(6)}, {track.lon.toFixed(6)}</span>
+    <span className="font-mono text-stone-500">{track.track_id}</span>
+  </div>)
+})
 
 /** Read-only data-known-at-T surface that never mutates the operational live map. */
 export function MissionReplayTab(props: {
@@ -163,12 +173,7 @@ export function MissionReplayTab(props: {
         {result.tracks.length === 0 ? <p className="mt-3 text-sm text-stone-400">{result.deviceFilterIds.length > 0 || result.outingFilterIds.length > 0
           ? 'No precisely dated track evidence matched the active display filters at this time.'
           : 'No precisely dated track evidence was known and eligible at this time.'}</p> : <div className="mt-3 max-h-80 space-y-2 overflow-y-auto">
-          {result.tracks.map((track) => <div className="grid gap-1 rounded-xl border border-stone-800 bg-stone-950/40 p-3 text-xs text-stone-300 md:grid-cols-[minmax(9rem,1fr)_minmax(12rem,1.5fr)]" data-testid={`mission-replay-track-${track.evidence_id}`} key={track.evidence_id}>
-            <strong className="text-stone-100">{track.source_type === 'traccar_fix' ? 'Traccar fixTime' : 'GPX source time'}</strong>
-            <span>{formatReplayTime(track.effective_at, result.timezone)}</span>
-            <span className="font-mono">{track.lat.toFixed(6)}, {track.lon.toFixed(6)}</span>
-            <span className="font-mono text-stone-500">{track.track_id}</span>
-          </div>)}
+          <ReplayTrackRows tracks={result.tracks} timezone={result.timezone} />
         </div>}
       </section>
       <section className="rounded-2xl border border-stone-800 bg-stone-900/30 p-5" data-testid="mission-replay-static-gpx-evidence">
