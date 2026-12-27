@@ -265,7 +265,7 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
                 Fix before saving: {blockingSections.map((section) => section.label).join(', ')}.
               </p>
             ) : pendingMap ? (
-              <p role="status" className="text-xs font-semibold">Discovery checked. Save to use this map.</p>
+              <p role="status" className="text-xs font-semibold text-amber-300">Review coverage in Mapping before saving.</p>
             ) : (
               <p className="text-[11px] text-stone-500">
                 Secrets stay out of mission SQLite and browser storage.

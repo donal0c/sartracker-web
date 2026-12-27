@@ -15,8 +15,21 @@ import type { ArchiveReviewBridge } from '../infrastructure/archive-review/archi
 import type { BreadcrumbQueryTransport } from '../infrastructure/mission-store/breadcrumb-query-client'
 import type { OfficialMapViewRequest, OfficialMapViewQualification } from '../features/map/official-map-view-qualification'
 
+export type DiscoveryPreview = {
+  readonly sampled: number
+  readonly uncertain: number
+  readonly bounds: readonly [number, number, number, number]
+  readonly outline: readonly (readonly [number, number])[]
+  readonly currentBounds: readonly [number, number, number, number] | null
+  readonly ticket: string
+  readonly free: number
+  readonly estimate: number
+  readonly artwork: string | null
+  readonly replacing: boolean
+}
+
 export type OfficialMapImportProgress = {
-  readonly phase: 'copy' | 'integrity' | 'tiles' | 'hash'
+  readonly phase: 'preview' | 'source' | 'prepare' | 'copy' | 'integrity' | 'tiles' | 'hash'
   readonly completed: number
   readonly total: number | null
 }
@@ -98,7 +111,9 @@ export type SarTrackerElectronBridge = {
   readonly onOfficialMapPackageProgress?: (listener: (progress: OfficialMapImportProgress) => void) => () => void
   readonly cancelOfficialMapPackageImport?: () => Promise<void>
   readonly discardOfficialMapPackageImport?: (packagePath: string) => Promise<void>
+  readonly previewDiscoveryGeoTiff?: (sourcePath: string) => Promise<DiscoveryPreview>
   readonly importOfficialMapPackage?: (input: {
+    readonly ticket?: string
     readonly sourcePath: string
     readonly mapId: string
   }) => Promise<{

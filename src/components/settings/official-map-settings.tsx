@@ -131,6 +131,11 @@ export function OfficialMapPackageStatus({
   )
 }
 
+/** Reveal the result when its card mounts, without moving focus or scrolling on unrelated edits. */
+function revealPendingResult(element: HTMLParagraphElement | null) {
+  element?.scrollIntoView?.({ block: 'center', inline: 'nearest' })
+}
+
 function OfficialMapPackageManifestCard({
   mapPackage,
   coverageCheck,
@@ -165,7 +170,11 @@ function OfficialMapPackageManifestCard({
         File size cannot confirm coverage. Before leaving, select {manifest.mapLabel} and use Maps → Check View at your destination.
       </p>
 
-      {manifest.statusMessage !== '' && manifest.status !== 'ready' ? (
+      {manifest.status === 'pending' ? (
+        <p ref={revealPendingResult} role="status" className="mt-2 font-semibold leading-relaxed text-amber-300">
+          {manifest.statusMessage}
+        </p>
+      ) : manifest.statusMessage !== '' && manifest.status !== 'ready' ? (
         <p className="mt-2 text-stone-300">{manifest.statusMessage}</p>
       ) : null}
 

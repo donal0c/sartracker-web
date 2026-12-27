@@ -1459,7 +1459,9 @@ function registerMissionStoreHandlers(missionStore, fileSystem, archiveReviewSes
   })
   ipcMain.handle(MISSION_STORE_CHANNELS.createMission, (event, input) => {
     validateIpcSender(event)
-    return missionStore.createMission(normalizeMissionCreateForIpc(input))
+    const mission = normalizeMissionCreateForIpc(input)
+    electronRuntimeContext.mapInstaller?.interruptGeoTiff()
+    return missionStore.createMission(mission)
   })
   const ownedQueryMethods = new Set([
     'startBreadcrumbQuery',
@@ -1507,6 +1509,7 @@ function registerMissionStoreHandlers(missionStore, fileSystem, archiveReviewSes
     }
     ipcMain.handle(channel, (event, ...args) => {
       validateIpcSender(event)
+      if (methodName === 'resumeMission') electronRuntimeContext.mapInstaller?.interruptGeoTiff()
       return missionStore[methodName](...args)
     })
   }
@@ -1949,6 +1952,7 @@ async function startElectronApp(startupWatchdog) {
   })
   const settingsStore = createElectronSettingsStore({
     userDataPath,
+    getActiveMission: () => missionStore.getActiveMission(),
     safeStorage,
     runtimeLog,
   })

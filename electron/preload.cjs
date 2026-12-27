@@ -1330,6 +1330,9 @@ contextBridge.exposeInMainWorld('sartrackerElectron', {
   chooseOfficialMapPackagePath() {
     return ipcRenderer.invoke(CHOOSE_OFFICIAL_MAP_PACKAGE_PATH_CHANNEL)
   },
+  previewDiscoveryGeoTiff(sourcePath) {
+    return ipcRenderer.invoke(IMPORT_OFFICIAL_MAP_PACKAGE_CHANNEL, { sourcePath, mapId: 'official_discovery_topo', preview: true })
+  },
   importOfficialMapPackage(input) {
     return ipcRenderer.invoke(IMPORT_OFFICIAL_MAP_PACKAGE_CHANNEL, input)
   },

@@ -1162,19 +1162,24 @@
           </div>
           <h3>One-time setup (desktop app)</h3>
           <ol>
-            <li>Ask your team’s map administrator for the prepared Discovery <code>.mbtiles</code> file. You can install and use it offline.</li>
+            <li>Use one licensed Discovery colour map with its position built in (<code>.tif</code> or <code>.tiff</code>), or a prepared <code>.mbtiles</code> file. Both work offline.</li>
             <li>Open <strong>Settings → Mapping</strong>.</li>
             <li>For offline maps alone, leave the online source at <strong>None</strong>. If you also use the optional online service, press <strong>Choose MapGenie File</strong> and select the team’s private source file.</li>
-            <li>Before a mission, leave enough free space for another copy of the file plus 1 GiB for tracking. Keep the original with the map administrator. Leave the existing map installed.</li>
+            <li>Set up before a mission. Leave the existing map installed. Keep the original so you can install it again. Allow room for the new copy plus 1 GiB for tracking.</li>
             <li>Save any tracking password or token changes separately before adding a map. If you have already added one, remove only the <strong>Pending</strong> copy, save the login change and add the map again.</li>
-            <li>Press <strong>Add Discovery Package</strong> and pick the prepared <code>.mbtiles</code> file. Keep the drive connected. The app copies the file, checks the database, reads each tile and checks the copy against the original. Large maps can take several minutes.</li>
+            <li>Press <strong>Add Discovery map</strong> and pick your file. Keep the drive connected. A prepared package is copied and checked automatically.</li>
+            <li>For a GeoTIFF, check the map sample, area and estimated space. Choose only the Discovery map. Relief and slope images can cover the same area. The solid outline includes the whole purchase, even blank areas. The dashed outline shows the current map’s limits when known.</li>
+            <li>Press <strong>Prepare Discovery offline</strong>. Large maps can take a long time. The app builds the local file and checks every tile. If a call comes in, cancel and return to your saved map.</li>
             <li>Use <strong>Cancel import</strong> to stop, or <strong>Remove</strong> on the <strong>Pending</strong> copy to discard it after checking. The saved map stays in place. If copying or checking fails, check the drive and free space before trying again.</li>
-            <li>Press <strong>Save &amp; Close</strong> to replace the installed Discovery package. Reopen <strong>Settings → Mapping</strong> and confirm <strong>Ready</strong> under <strong>Official offline packages</strong>. After an interruption, check which map is there before trying again. Unfinished copies are cleared on restart.</li>
+            <li>The preview samples a few places. Review the pending copy for a count across the full area. Blank, partial or uncertain tiles can include edges, transparent areas and broad solid fills. The package total also includes overview tiles. Neither count proves coverage.</li>
+            <li>Saving replaces your installed map, so a smaller purchase can remove coverage. Even where the outlines overlap, a tile can contain gaps. If unsure, remove the pending copy.</li>
+            <li>Press <strong>Save &amp; Close</strong> to use this map. Remove the drive and reopen <strong>Settings → Mapping</strong>. Confirm <strong>Ready</strong> under <strong>Official offline packages</strong>. After an interruption, check which map is there before trying again. Unfinished copies are cleared on restart.</li>
             <li>In <strong>Maps</strong>, choose <strong>Discovery Topo</strong>. Move to your destination and use <strong>Check View</strong> at the zoom you need.</li>
           </ol>
           <p>
-            Raw Discovery files (<code>.zip</code>, <code>.tif</code>) are not accepted. An admin must prepare
-            an <code>.mbtiles</code> package first. File size and <strong>Check package bounds</strong>
+            For an archive, separate sheets or an unsupported file, ask for a single north-up ITM colour GeoTIFF
+            with built-in positioning, or a prepared <code>.mbtiles</code> package. Keep supporting files with the original.
+            File size and <strong>Check package bounds</strong>
             cannot confirm that there is useful map detail at your destination.
           </p>
           <p>

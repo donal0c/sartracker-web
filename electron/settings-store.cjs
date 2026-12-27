@@ -107,6 +107,7 @@ function createElectronSettingsStore(options) {
   let saveTail = Promise.resolve()
   const mapInstaller = createMapInstaller({
     userDataPath, decodeTile, now, statfs: options.statfs,
+    getActiveMission: options.getActiveMission,
     withSavedMaps: (operation) => runExclusive(async () => {
       const saved = await readPersisted(true)
       if (saved.settingsRecovery) throw new Error('Official map package recovery needs repaired settings. Save settings first.')

@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import type { OfficialMapImportProgress } from '../../types/electron-bridge'
+import type { DiscoveryPreview, OfficialMapImportProgress } from '../../types/electron-bridge'
+import { DiscoveryReview } from './discovery-preview'
 
 import type { AppSettingsDraft, CoordinateDisplayMode } from '../../features/settings/settings-types'
 import type { SettingsValidationContext } from '../../features/settings/settings-validation'
@@ -40,13 +41,14 @@ type MappingSectionProps = {
 export function MappingSection(props: MappingSectionProps) {
   const { draft, setDraft, validationContext, onError } = props
   const [choosingSource, setChoosingSource] = useState(false)
+  const [review, setReview] = useState<{ file: string; preview: DiscoveryPreview } | null>(null)
   const pending = draft.officialMaps.packages.find((entry) => entry.status === 'pending')
 
   return (
     <>
       <SettingsGroup
         title="Official maps"
-        description="Use Add Discovery Package for the offline map prepared by your team. MapGenie is optional and needs an internet connection."
+        description="Choose the single Discovery GeoTIFF (.tif or .tiff) or a prepared .mbtiles file. MapGenie is optional and needs an internet connection."
       >
         <div
           className="border border-[var(--sar-line)] bg-[var(--sar-panel-sunken)] px-4 py-3 text-sm text-stone-200"
@@ -146,11 +148,15 @@ export function MappingSection(props: MappingSectionProps) {
               }}
               type="button"
             >
-              Add Discovery Package
+              Add Discovery map
             </button>
           </div>
         ) : null}
 
+        {review && !props.busy && (
+          <DiscoveryReview preview={review.preview}
+            dismiss={() => setReview(null)} prepare={() => void handleChoosePackage(review)} />
+        )}
         <fieldset disabled={props.busy}>
           <OfficialMapPackageStatus
             draft={draft}
@@ -223,7 +229,7 @@ export function MappingSection(props: MappingSectionProps) {
   }
 
   /** Imports an offline discovery package chosen through the desktop chooser. */
-  async function handleChoosePackage(): Promise<void> {
+  async function handleChoosePackage(confirmed?: NonNullable<typeof review>): Promise<void> {
     let unsubscribe: (() => void) | undefined
     const signal = props.beginImport()
     if (!signal) return
@@ -237,13 +243,22 @@ export function MappingSection(props: MappingSectionProps) {
       if (importer === undefined) {
         throw new Error('Official map package import is only available in the Electron app.')
       }
-      const packagePath = await chooser()
+      setReview(null)
+      const packagePath = confirmed?.file ?? await chooser()
       if (packagePath !== null && !signal.aborted) {
+        if (/\.tiff?$/iu.test(packagePath) && !confirmed) {
+          props.onProgress({ phase: 'preview', completed: 0, total: null })
+          const preview = await window.sartrackerElectron?.previewDiscoveryGeoTiff?.(packagePath)
+          if (!preview) throw new Error('Discovery GeoTIFF setup is unavailable. Use a prepared map package.')
+          if (!signal.aborted) setReview({ file: packagePath, preview })
+          return
+        }
         unsubscribe = window.sartrackerElectron?.onOfficialMapPackageProgress?.((progress) => {
           if (!signal.aborted) props.onProgress(progress)
         })
         if (unsubscribe) signal.addEventListener('abort', unsubscribe, { once: true })
-        const imported = await importer({ sourcePath: packagePath, mapId: 'official_discovery_topo' })
+        const imported = await importer({ sourcePath: packagePath, mapId: 'official_discovery_topo',
+          ...(confirmed ? { ticket: confirmed.preview.ticket } : {}) })
         if (signal.aborted) {
           // A check may finish just before the cancellation reaches Electron.
           await window.sartrackerElectron?.discardOfficialMapPackageImport?.(imported.packagePath)

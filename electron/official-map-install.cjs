@@ -5,6 +5,7 @@ const path = require('node:path')
 const { randomUUID, createHash } = require('node:crypto')
 const { syncDirectoryDurably, removeFileDurably, writeFileDurably } = require('./durable-file.cjs')
 const { inspectOfficialMapPackageInWorker } = require('./official-map-package-inspector.cjs')
+const { runGeoTiff } = require('./discovery-tiff-worker.cjs')
 const { isPackageIdentityCurrent, readPackageIdentity } = require('./official-map-package.cjs')
 
 // Keep the same live-store headroom as the archive attachment viewer.
@@ -79,10 +80,51 @@ async function copyPackage(sourcePath, destination, initial, signal, progress, s
 }
 
 /** One installer per single-instance desktop profile. Only Save can publish a candidate. */
-function createMapInstaller({ userDataPath, decodeTile, now, withSavedMaps, statfs }) {
+function createMapInstaller({ userDataPath, decodeTile, now, withSavedMaps, statfs, getActiveMission }) {
   const directory = path.resolve(userDataPath, 'official-map-packages')
   let active = null
   let pending = null
+  let selection = null
+  let converting = false
+  let converted = null
+
+  /** Setup must yield to a callout even if a removable drive is slow. */
+  function interruptGeoTiff() {
+    selection = null
+    if (converting) active?.abort()
+  }
+
+  async function requireIdle() {
+    if (await getActiveMission?.()) throw new Error('Discovery: Prepare and save maps outside an active mission.')
+  }
+
+  /** Keep the filesystem identity and the saved package in the main process only. */
+  async function preview(sourcePath) {
+    if (active || pending) throw new Error('Discovery: Finish the current map import first.')
+    active = new AbortController()
+    converting = true
+    selection = null
+    const { signal } = active
+    try {
+      await requireIdle()
+      const { identity, bounds, outline, estimate, artwork, sampled, uncertain, free } =
+        await runGeoTiff({ sourcePath, directory: userDataPath }, signal)
+      const previous = await withSavedMaps(packages => packages.find(entry =>
+        replaces({ mapId: 'official_discovery_topo' }, entry)))
+      signal.throwIfAborted()
+      const ticket = randomUUID()
+      selection = { sourcePath, identity, ticket, previous }
+      return { bounds, outline, estimate, artwork, sampled, uncertain, free, ticket,
+        replacing: Boolean(previous), currentBounds: previous?.bounds ?? null }
+    } catch (error) {
+      if (signal.aborted) throw new Error(CANCELLED)
+      if (error.message?.startsWith('Discovery:') || error.message?.startsWith('Official map package ')) throw error
+      throw new Error('Discovery: Could not preview the map. Check the drive and file.')
+    } finally {
+      converting = false
+      active = null
+    }
+  }
 
   /** Only touch our own staged names in the real application directory. */
   async function library() {
@@ -187,6 +229,7 @@ function createMapInstaller({ userDataPath, decodeTile, now, withSavedMaps, stat
   /** Check again just before settings publication, after any slow unrelated work. */
   async function checkCandidate(candidate) {
     if (!candidate) return
+    if (candidate === converted) await requireIdle()
     await checkSpace(directory, 0, statfs)
     if (pending !== candidate || !isPackageIdentityCurrent(candidate.packagePath, candidate.attestation)) {
       throw new Error(CHANGED)
@@ -194,8 +237,15 @@ function createMapInstaller({ userDataPath, decodeTile, now, withSavedMaps, stat
   }
 
   /** Separate copy, full validation and hash comparison, without mutating the live map. */
-  async function stage(sourcePath, mapId, report) {
+  async function stage(sourcePath, mapId, report, ticket) {
     if (active) throw new Error('Official map package import already running.')
+    const tiff = /\.tiff?$/iu.test(sourcePath)
+    const selected = selection
+    selection = null
+    if (tiff && (!selected || selected.sourcePath !== sourcePath || selected.ticket !== ticket)) {
+      throw new Error('Preview this Discovery map again before preparing it.')
+    }
+    converting = tiff
     active = new AbortController()
     const { signal } = active
     const packagePath = path.join(directory, 'sar-import-' + randomUUID() + '.mbtiles')
@@ -204,7 +254,8 @@ function createMapInstaller({ userDataPath, decodeTile, now, withSavedMaps, stat
     let ownsMarker = false
     try {
       await recover()
-      const initial = await snapshot(sourcePath)
+      if (tiff) await requireIdle()
+      const initial = tiff ? { size: 0 } : await snapshot(sourcePath)
       await fs.mkdir(directory, { recursive: true })
       await library()
       await checkSpace(directory, initial.size, statfs)
@@ -225,22 +276,33 @@ function createMapInstaller({ userDataPath, decodeTile, now, withSavedMaps, stat
       await syncDirectoryDurably(userDataPath)
       const destination = await fs.open(packagePath, 'wx', 0o600)
       ownsFile = true
-      const digest = await copyPackage(sourcePath, destination, initial, signal, progress, statfs, directory)
-        .finally(() => destination.close())
+      let digest, comparison
+      if (tiff) {
+        await destination.close()
+        comparison = await runGeoTiff({ sourcePath, packagePath, identity: selected.identity,
+          previous: selected.previous }, signal, report)
+        initial.size = comparison.size
+      } else {
+        digest = await copyPackage(sourcePath, destination, initial, signal, progress, statfs, directory)
+          .finally(() => destination.close())
+      }
       await syncDirectoryDurably(directory)
       signal.throwIfAborted()
       progress('integrity', 0)
       const metadata = await inspectOfficialMapPackageInWorker(packagePath, {
         decodeTile, now, signal, sizeBytes: initial.size, onProgress: progress,
       })
-      if (metadata.sizeBytes !== initial.size || metadata.attestation.sha256 !== digest) throw new Error(CHANGED)
+      if (metadata.sizeBytes !== initial.size || (!tiff && metadata.attestation.sha256 !== digest)) throw new Error(CHANGED)
+      if (tiff) await requireIdle()
       await checkSpace(directory, 0, statfs)
       signal.throwIfAborted()
       pending = { mapId, packagePath, status: 'ready', ...metadata }
+      converted = tiff ? pending : null
       const { bounds, minZoom, maxZoom, tileCount, tileFormat, createdAt, verifiedAt } = metadata
       return { packagePath, sizeBytes: initial.size, replacedExisting: false,
         details: { bounds, minZoom, maxZoom, tileCount, tileFormat, createdAt, verifiedAt },
-        message: 'File checked. Saving replaces the installed Discovery package.' }
+        message: tiff ? describeComparison(selected.previous, comparison)
+          : 'File checked. Saving replaces the installed Discovery package.' }
     } catch (error) {
       if (ownsMarker) {
         try {
@@ -251,13 +313,29 @@ function createMapInstaller({ userDataPath, decodeTile, now, withSavedMaps, stat
         }
       }
       if (signal.aborted) throw new Error(CANCELLED)
-      if (error.message?.startsWith('Official map package ') || error.message?.startsWith('Not enough free disk space')) throw error
+      if (error.message?.startsWith('Official map package ') || error.message?.startsWith('Not enough free disk space') ||
+        error.message?.startsWith('Discovery:')) throw error
       throw new Error('Official map package could not be copied. Check the source drive and laptop disk space, then try again.')
     } finally {
+      converting = false
       active = null
     }
   }
-  return { stage, cancel, discard, abandon, recover, candidateFor, checkCandidate, replaces, published, prepare }
+  return { preview, interruptGeoTiff, stage, cancel, discard, abandon, recover, candidateFor, checkCandidate, replaces, published, prepare }
+}
+
+/** Counts are intentionally about occupied tiles, never a claim of continuous imagery. */
+function describeComparison(previous, { total, complete, lost }) {
+  const detail = 'Discovery prepared. ' + (total > complete
+    ? (total - complete).toLocaleString() + ' of ' + total.toLocaleString() +
+      ' detail tiles are blank, partial or uncertain, including edges.'
+    : 'No obvious gaps found in ' + total.toLocaleString() + ' detail tiles.') +
+    ' Smaller gaps can be missed. Check your destination by eye.'
+  if (!previous) return detail
+  const warning = lost === null ? 'The old area could not be compared.' :
+    lost === 0 ? 'No obvious loss found. Check edges and gaps by eye.' :
+    lost.toLocaleString() + ' old tiles may lose detail or coverage.'
+  return 'Saving replaces your current map. ' + warning + ' ' + detail
 }
 
 module.exports = { createMapInstaller }

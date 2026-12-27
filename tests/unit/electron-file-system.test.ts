@@ -557,7 +557,7 @@ describe('Electron filesystem service', () => {
     })
     expect(dialog.showOpenDialog).toHaveBeenNthCalledWith(2, {
       properties: ['openFile'],
-      filters: [{ name: 'Official map packages', extensions: ['mbtiles'] }],
+      filters: [{ name: 'Discovery maps', extensions: ['mbtiles', 'tif', 'tiff'] }],
     })
   })
 
@@ -591,10 +591,10 @@ describe('Electron filesystem service', () => {
     ).rejects.toThrow('Official map package must be a .mbtiles file.')
   })
 
-  it('explains raw Discovery source files cannot be imported as beta packages', async () => {
+  it('requires a preview before GeoTIFF conversion and explains unsupported archives', async () => {
     const service = await createService()
-    const geoTiffPath = path.join(userDataPath!, 'Discovery_RGB_95pct_C70_high30.1953.tif')
-    const zipPath = path.join(userDataPath!, 'Discovery_National.zip')
+    const geoTiffPath = path.join(userDataPath!, 'region.tif')
+    const zipPath = path.join(userDataPath!, 'region.zip')
     await writeFile(geoTiffPath, 'raw geotiff')
     await writeFile(zipPath, 'raw zip')
 
@@ -604,7 +604,7 @@ describe('Electron filesystem service', () => {
         mapId: 'official_discovery_topo',
       }),
     ).rejects.toThrow(
-      'This beta cannot import raw Discovery .tif/.tiff source files. Use Add Discovery Package with a prepared .mbtiles package, such as reeks-standard-60km-z16.mbtiles, or ask the map admin to prepare one from the licensed source.',
+      'Preview this Discovery map again',
     )
 
     await expect(
@@ -613,7 +613,7 @@ describe('Electron filesystem service', () => {
         mapId: 'official_discovery_topo',
       }),
     ).rejects.toThrow(
-      'This beta cannot import raw Discovery .zip source files. Use Add Discovery Package with a prepared .mbtiles package, such as reeks-standard-60km-z16.mbtiles, or ask the map admin to prepare one from the licensed source.',
+      'Choose a single Discovery GeoTIFF or a prepared .mbtiles package. Archives cannot be imported.',
     )
   })
 
