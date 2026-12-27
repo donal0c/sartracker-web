@@ -1,10 +1,10 @@
-import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { createRequire } from 'node:module'
 import { deflateSync } from 'node:zlib'
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { buildFieldReadinessChecklist } from '../../src/features/map/field-readiness-checklist'
 import {
@@ -27,6 +27,10 @@ type SqliteDatabase = {
 }
 
 type SettingsStore = {
+  readonly mapInstaller: {
+    readonly recover: () => Promise<void>
+    readonly cancel: () => void
+  }
   readonly loadAppSettings: () => Promise<AppSettings>
   readonly saveAppSettings: (input: AppSettingsDraft) => Promise<AppSettings>
 }
@@ -75,6 +79,7 @@ const { createElectronSettingsStore } = require('../../electron/settings-store.c
 }
 const { createElectronFileSystem } = require('../../electron/file-system.cjs') as {
   readonly createElectronFileSystem: (options: {
+    readonly mapInstaller: SettingsStore['mapInstaller']
     readonly dialog: {
       readonly showOpenDialog: () => Promise<{
         readonly canceled: boolean
@@ -90,7 +95,7 @@ const { createElectronFileSystem } = require('../../electron/file-system.cjs') a
     readonly importOfficialMapPackage: (input: {
       readonly mapId: string
       readonly sourcePath: string
-    }) => Promise<{ readonly packagePath: string; readonly replacedExisting: boolean }>
+    }, progress?: (event: {phase: string, completed: number}) => void) => Promise<{ readonly packagePath: string; readonly replacedExisting: boolean }>
   }
 }
 const { createElectronOfficialMapProxy } = require('../../electron/official-map-proxy.cjs') as {
@@ -214,7 +219,7 @@ describe('official map freshness and required-view qualification', () => {
     }
   })
 
-  it('withdraws a live reader after same-path replacement until Save revalidates it', async () => {
+  it('keeps the previous reader through failed, cancelled and interrupted updates and switches only on Save', async () => {
     const rootPath = await mkdtemp(path.join(tmpdir(), 'sartracker-map-replace-'))
     temporaryDirectory = rootPath
     const userDataPath = path.join(rootPath, 'user-data')
@@ -232,6 +237,7 @@ describe('official map freshness and required-view qualification', () => {
     await store.saveAppSettings(createPackageDraft(packagePath))
     const proxy = createProxy(() => store.loadAppSettings())
     const fileSystem = createElectronFileSystem({
+      mapInstaller: store.mapInstaller,
       dialog: {
         showOpenDialog: async () => ({ canceled: false, filePaths: [replacementPath] }),
       },
@@ -246,20 +252,78 @@ describe('official map freshness and required-view qualification', () => {
       expect(Buffer.from(before.bytesBase64, 'base64').equals(PNG_A)).toBe(true)
 
       await fileSystem.chooseOfficialMapPackagePath()
-      await fileSystem.importOfficialMapPackage({
+      const request = {
         mapId: 'official_discovery_topo',
         sourcePath: replacementPath,
-      })
-
-      await expect(proxy.fetchOfficialMapTile(TILE_URL)).rejects.toThrow(
-        'Official map package is unreadable.',
-      )
-
-      await store.saveAppSettings(createPackageDraft(packagePath))
+      }
+      const expectPrevious = async () => {
+        expect((await createStore(userDataPath).loadAppSettings()).officialMaps.packages[0])
+          .toMatchObject({ packagePath, status: 'ready' })
+        expect(Buffer.from((await proxy.fetchOfficialMapTile(TILE_URL)).bytesBase64, 'base64')).toEqual(PNG_A)
+      }
+      const malformed = path.join(userDataPath, 'malformed.mbtiles')
+      await writeFile(malformed, 'invalid')
+      await expect(fileSystem.importOfficialMapPackage({ ...request, sourcePath: malformed })).rejects.toThrow()
+      for (const phase of ['copy', 'tiles']) {
+        await expect(fileSystem.importOfficialMapPackage(request, (progress) => {
+          if (progress.phase === phase && progress.completed > 0) store.mapInstaller.cancel()
+        })).rejects.toThrow(/cancelled/iu)
+        await expectPrevious()
+        expect(await readdir(path.dirname(packagePath))).toEqual([path.basename(packagePath)])
+      }
+      const interrupted = await fileSystem.importOfficialMapPackage(request)
+      await createStore(userDataPath).mapInstaller.recover()
+      await expect(access(interrupted.packagePath)).rejects.toThrow()
+      await expectPrevious()
+      const changed = await fileSystem.importOfficialMapPackage(request)
+      await writeFile(changed.packagePath, 'changed')
+      await expect(store.saveAppSettings(createPackageDraft(changed.packagePath))).rejects.toThrow(/changed/iu)
+      await expectPrevious()
+      const phases = new Set<string>()
+      const replacement = await fileSystem.importOfficialMapPackage(request, ({ phase }) => phases.add(phase))
+      expect([...phases]).toEqual(['copy', 'integrity', 'tiles', 'hash'])
+      await expectPrevious()
+      const updates = createPackageDraft(replacement.packagePath)
+      updates.officialMaps.packages = [
+        ...createPackageDraft(packagePath).officialMaps.packages,
+        ...updates.officialMaps.packages,
+      ]
+      const fs = require('node:fs/promises') as typeof import('node:fs/promises')
+      const interruptedCleanup = vi.spyOn(fs, 'rm').mockRejectedValueOnce(new Error('interrupted'))
+      try {
+        const published = await store.saveAppSettings(updates)
+        expect(published).toMatchObject({
+          mapNotice: expect.stringContaining('Settings saved'),
+          officialMaps: { packages: [{ packagePath: replacement.packagePath, status: 'ready' }] },
+        })
+      } finally {
+        interruptedCleanup.mockRestore()
+      }
+      await expect(access(packagePath)).resolves.toBeUndefined()
+      const restarted = createStore(userDataPath)
+      await restarted.mapInstaller.recover()
+      expect((await restarted.loadAppSettings()).officialMaps.packages[0])
+        .toMatchObject({ packagePath: replacement.packagePath, status: 'ready' })
+      expect(await readdir(path.dirname(packagePath))).toEqual([path.basename(replacement.packagePath)])
       proxy.invalidateSettings()
       const afterSave = await proxy.fetchOfficialMapTile(TILE_URL)
       expect(Buffer.from(afterSave.bytesBase64, 'base64').equals(PNG_B)).toBe(true)
       expect(Buffer.from(afterSave.bytesBase64, 'base64').equals(PNG_A)).toBe(false)
+      // Another normal replacement must retire only the managed slot, leaving
+      // a separately registered package of the same kind untouched.
+      const other = path.join(userDataPath, 'separate.mbtiles')
+      createMbtilesPackage(other, [{ x: TARGET_TILE.x, y: TARGET_TILE.y, bytes: PNG_A }])
+      const last = await fileSystem.importOfficialMapPackage(request)
+      const draft = createPackageDraft(last.packagePath)
+      draft.officialMaps.packages = [
+        ...createPackageDraft(replacement.packagePath).officialMaps.packages,
+        ...draft.officialMaps.packages,
+        ...createPackageDraft(other).officialMaps.packages,
+      ]
+      const saved = await store.saveAppSettings(draft)
+      expect(saved.officialMaps.packages.map((entry) => entry.packagePath)).toEqual([last.packagePath, other])
+      expect(await readdir(path.dirname(packagePath))).toEqual([path.basename(last.packagePath)])
+      await expect(access(other)).resolves.toBeUndefined()
     } finally {
       proxy.close()
     }

@@ -19,7 +19,6 @@ const { MAX_ATTACHMENT_BYTES } = require('./archive-attachments.cjs')
  * new files keep importing and the operator is told [DON-350] [M-40].
  */
 const MAX_WATCHED_GPX_LISTING_PATHS = 1_000
-const OFFICIAL_MAP_PACKAGE_DIRECTORY = 'official-map-packages'
 
 /**
  * Creates Electron main-process filesystem helpers behind narrow IPC handlers.
@@ -105,44 +104,15 @@ function createElectronFileSystem(options) {
       }
       return selectedPath
     },
-    importOfficialMapPackage: async (input) => {
+    importOfficialMapPackage: async (input, report) => {
       const sourcePath = normalizeRequiredPath(input?.sourcePath, 'Official map package')
       assertAllowedPath(sourcePath, 'Official map package')
       if (path.extname(sourcePath).toLowerCase() !== '.mbtiles') {
         throw new Error(getOfficialMapPackageExtensionError(sourcePath))
       }
 
-      const sourceStat = await fs.stat(sourcePath).catch((error) => {
-        if (error?.code === 'ENOENT') {
-          throw new Error('Official map package file was not found.')
-        }
-        throw error
-      })
-      if (!sourceStat.isFile()) {
-        throw new Error('Official map package path is not a file.')
-      }
-
       const mapId = normalizeOfficialMapId(input?.mapId)
-      const destinationDirectory = path.join(options.userDataPath, OFFICIAL_MAP_PACKAGE_DIRECTORY)
-      const destinationPath = path.join(destinationDirectory, `${mapId}.mbtiles`)
-      await fs.mkdir(destinationDirectory, { recursive: true })
-      await assertEnoughDiskSpace(options, destinationDirectory, sourceStat.size)
-
-      const replacedExisting = await fs.stat(destinationPath)
-        .then((stat) => stat.isFile())
-        .catch(() => false)
-      const temporaryPath = `${destinationPath}.tmp-${process.pid}-${Date.now()}`
-      await fs.copyFile(sourcePath, temporaryPath)
-      await fs.rename(temporaryPath, destinationPath)
-
-      return {
-        packagePath: destinationPath,
-        sizeBytes: sourceStat.size,
-        replacedExisting,
-        message: replacedExisting
-          ? 'Official map package replaced in SAR Tracker storage.'
-          : 'Official map package copied into SAR Tracker storage.',
-      }
+      return options.mapInstaller.stage(sourcePath, mapId, report)
     },
     readGpxFiles: async (paths) => {
       const normalizedPaths = normalizeGpxImportPaths(paths)
@@ -260,19 +230,6 @@ function createElectronFileSystem(options) {
         throw new Error(`Failed to open path with default application: ${errorMessage}`)
       }
     },
-  }
-}
-
-async function assertEnoughDiskSpace(options, directoryPath, requiredBytes) {
-  const statfs = options.statfs ?? fs.statfs
-  if (typeof statfs !== 'function') {
-    return
-  }
-
-  const stats = await statfs(directoryPath)
-  const availableBytes = Number(stats.bavail) * Number(stats.bsize)
-  if (Number.isFinite(availableBytes) && availableBytes < requiredBytes) {
-    throw new Error('Not enough free disk space to import the official map package.')
   }
 }
 

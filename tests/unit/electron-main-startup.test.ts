@@ -1195,11 +1195,11 @@ describe('Electron main startup', () => {
     })).rejects.toThrow('Traccar request timed out after 50 ms.')
   })
 
-  it('runs failed imports inside the official map mutation guard [DON-7]', async () => {
+  it('keeps the active map readable while a separate candidate is checked [DON-144]', async () => {
     const officialMapProxy = { close: vi.fn(), fetchOfficialMapTile: vi.fn(), invalidateSettings: vi.fn(),
       withPackageMutation: vi.fn((operation: () => Promise<unknown>) => operation()) }
     const importPackage = vi.fn(async () => {
-      expect(officialMapProxy.withPackageMutation).toHaveBeenCalledOnce()
+      expect(officialMapProxy.withPackageMutation).not.toHaveBeenCalled()
       throw new Error('Synthetic import failure')
     })
     const electronMock = createElectronMock(vi.fn(), undefined, true)
@@ -1217,7 +1217,7 @@ describe('Electron main startup', () => {
       ([channel]) => channel === 'sartracker:import-official-map-package',
     )?.[1]
     await expect(handler(createPackagedSenderEvent(), {sourcePath: 'synthetic'})).rejects.toThrow('Synthetic import failure')
-    expect(officialMapProxy.withPackageMutation).toHaveBeenCalledOnce()
+    expect(officialMapProxy.withPackageMutation).not.toHaveBeenCalled()
   })
 
   it('guards map settings changes without interrupting unrelated saves [DON-7]', async () => {

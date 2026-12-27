@@ -53,6 +53,7 @@ async function run() {
     parentPort.postMessage({ type: 'ready', workerThreadId: threadId })
     const result = await inspectOfficialMapPackage(workerData.packagePath, {
       decodeTile: decodeTileInParent,
+      onHashProgress: (completed) => parentPort.postMessage({ type: 'hash', completed }),
       now: workerData.now === undefined ? undefined : new Date(workerData.now),
     })
     parentPort.postMessage({ type: 'result', result })

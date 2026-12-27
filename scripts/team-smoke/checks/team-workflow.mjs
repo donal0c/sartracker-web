@@ -29,7 +29,7 @@ const TEAM_GROUP = 'KMRT Hasty'
 const HOUR = 3_600_000
 const ROLL_BACK_HOURS = 48
 const BACKFILL_BUDGET_MS = 15 * 60_000
-const VERIFY_TIMEOUT_MS = 5 * 60_000
+const VERIFY_TIMEOUT_MS = 15 * 60_000
 const GROUP_LIST_TIMEOUT_MS = 45_000
 const GROUP_RECORDING_TIMEOUT_MS = 150_000
 /** DON-330: a group created in Traccar after SAR Tracker started. */
@@ -401,7 +401,7 @@ async function importDiscovery(app) {
   await t('choose-official-map-package').click()
   await t('official-map-package-status').getByText(/0\/1 ready/u).waitFor({ timeout: VERIFY_TIMEOUT_MS })
   await t('settings-save').click()
-  const closed = await t('settings-save').waitFor({ state: 'detached', timeout: VERIFY_TIMEOUT_MS }).then(() => true, () => false)
+  const closed = await t('settings-save').waitFor({ state: 'detached', timeout: 5 * 60_000 }).then(() => true, () => false)
   expectProduct(closed, 'Save & Close did not complete after adding the Discovery package.')
 }
 

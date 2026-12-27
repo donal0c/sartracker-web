@@ -50,7 +50,7 @@ async function inspectOfficialMapPackage(packagePath, options = {}) {
     // range is the one the tiles actually cover, never the unverified declaration.
     const scan = await scanTiles(database, metadata, options.decodeTile)
 
-    const sha256 = await hashPackage(packagePath)
+    const sha256 = await hashPackage(packagePath, options.onHashProgress)
     const finalIdentity = readPackageIdentity(packagePath)
     if (finalIdentity !== initial.identity) {
       throw packageFailure('Official map package changed during verification.')
@@ -316,11 +316,17 @@ function hasUniqueTileAddressIndex(database) {
 }
 
 /** Hashes package bytes through a stream so verification never loads the package in memory. */
-function hashPackage(packagePath) {
+function hashPackage(packagePath, onProgress) {
   return new Promise((resolve, reject) => {
     const hash = crypto.createHash('sha256')
     const stream = fs.createReadStream(packagePath, { highWaterMark: 1024 * 1024 })
-    stream.on('data', (chunk) => hash.update(chunk))
+    let completed = 0
+    onProgress?.(0)
+    stream.on('data', (chunk) => {
+      hash.update(chunk)
+      completed += chunk.length
+      onProgress?.(completed)
+    })
     stream.once('error', () => reject(packageFailure('Official map package could not be hashed.')))
     stream.once('end', () => resolve(hash.digest('hex')))
   })

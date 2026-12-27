@@ -17,6 +17,8 @@ const CHOOSE_GPX_DIRECTORY_PATH_CHANNEL = 'sartracker:choose-gpx-directory-path'
 const CHOOSE_OFFICIAL_MAP_SOURCE_FILE_PATH_CHANNEL = 'sartracker:choose-official-map-source-file-path'
 const CHOOSE_OFFICIAL_MAP_PACKAGE_PATH_CHANNEL = 'sartracker:choose-official-map-package-path'
 const IMPORT_OFFICIAL_MAP_PACKAGE_CHANNEL = 'sartracker:import-official-map-package'
+const MAP_IMPORT_PROGRESS = 'sartracker:official-map-package-progress'
+const CANCEL_MAP_IMPORT = 'sartracker:cancel-official-map-package-import'
 const LIST_GPX_DIRECTORY_PATHS_CHANNEL = 'sartracker:list-gpx-directory-paths'
 const LIST_WATCHED_GPX_DIRECTORY_PATHS_CHANNEL = 'sartracker:list-watched-gpx-directory-paths'
 // Must match electron/gpx-watched-folder-ipc.cjs [DON-337].
@@ -1329,6 +1331,14 @@ contextBridge.exposeInMainWorld('sartrackerElectron', {
   },
   importOfficialMapPackage(input) {
     return ipcRenderer.invoke(IMPORT_OFFICIAL_MAP_PACKAGE_CHANNEL, input)
+  },
+  cancelOfficialMapPackageImport() {
+    return ipcRenderer.invoke(CANCEL_MAP_IMPORT)
+  },
+  onOfficialMapPackageProgress(listener) {
+    const handler = (_event, progress) => listener(progress)
+    ipcRenderer.on(MAP_IMPORT_PROGRESS, handler)
+    return () => ipcRenderer.removeListener(MAP_IMPORT_PROGRESS, handler)
   },
   listGpxDirectoryPaths(directoryPath) {
     return ipcRenderer.invoke(

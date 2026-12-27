@@ -1146,8 +1146,10 @@
             <li>Keep the team’s private MapGenie source file in a secure, accessible location on the computer. Have the prepared <code>.mbtiles</code> map package ready.</li>
             <li>Open <strong>Settings → Mapping</strong>.</li>
             <li>Press <strong>Choose MapGenie File</strong> and pick the source file.</li>
-            <li>Press <strong>Add Discovery Package</strong> and pick the <code>.mbtiles</code> file. The app imports a copy of the package into its own storage.</li>
-            <li>Press <strong>Save &amp; Close</strong>. Reopen <strong>Settings → Mapping</strong> and check the package status under <strong>Official offline packages</strong>.</li>
+            <li>Before a mission, leave enough free space for another copy of the file plus 1 GiB for tracking. Keep the original with the map administrator. Leave the existing map installed.</li>
+            <li>Press <strong>Add Discovery Package</strong> and pick the prepared <code>.mbtiles</code> file. Keep the drive connected. The app copies the file, checks the database, reads each tile and checks the copy against the original. Large maps can take several minutes.</li>
+            <li>Use <strong>Cancel import</strong> to stop, or <strong>Remove</strong> on the <strong>Pending</strong> copy to discard it after checking. The saved map stays in place. If copying or checking fails, check the drive and free space before trying again.</li>
+            <li>Press <strong>Save &amp; Close</strong> to replace the installed Discovery package. Reopen <strong>Settings → Mapping</strong> and confirm <strong>Ready</strong> under <strong>Official offline packages</strong>. After an interruption, check which map is there before trying again. Unfinished copies are cleared on restart.</li>
             <li>In <strong>Maps</strong>, choose <strong>Discovery Topo</strong>.</li>
           </ol>
           <p>

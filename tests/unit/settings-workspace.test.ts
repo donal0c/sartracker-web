@@ -696,7 +696,7 @@ describe('SettingsWorkspace', () => {
       sourcePath: '/Volumes/team/reeks-standard-60km-z16.mbtiles',
       mapId: 'official_discovery_topo',
     })
-    expect(document.body.textContent).toContain('Pending validation after save')
+    expect(document.body.textContent).toContain('Save & Close to use this map')
     expect(document.body.textContent).toContain('copied into SAR Tracker storage')
 
     await act(async () => {
@@ -870,4 +870,5 @@ async function openSection(section: string): Promise<void> {
   await act(async () => {
     ;(button as HTMLButtonElement).click()
   })
+  if (section === 'mapping') await waitForElement('[data-testid="official-map-package-status"]')
 }

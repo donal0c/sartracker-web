@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import type { OfficialMapImportProgress } from '../../types/electron-bridge'
 
 import type { AppSettingsDraft, CoordinateDisplayMode } from '../../features/settings/settings-types'
 import type { SettingsValidationContext } from '../../features/settings/settings-validation'
@@ -20,6 +21,8 @@ import {
 } from '../../features/settings/settings-draft-edit'
 
 type MappingSectionProps = {
+  readonly busy: boolean
+  readonly onProgress: (progress: OfficialMapImportProgress | null) => void
   readonly draft: AppSettingsDraft
   readonly setDraft: SettingsDraftSetter
   readonly validationContext: SettingsValidationContext | undefined
@@ -36,7 +39,7 @@ type MappingSectionProps = {
 export function MappingSection(props: MappingSectionProps) {
   const { draft, setDraft, validationContext, onError } = props
   const [choosingSource, setChoosingSource] = useState(false)
-  const [choosingPackage, setChoosingPackage] = useState(false)
+  const pending = draft.officialMaps.packages.find((entry) => entry.status === 'pending')
 
   return (
     <>
@@ -133,29 +136,39 @@ export function MappingSection(props: MappingSectionProps) {
             <button
               className="sar-button px-4 py-3 text-[11px] font-bold uppercase tracking-wider disabled:opacity-40"
               data-testid="choose-official-map-package"
-              disabled={choosingPackage}
+              disabled={props.busy || pending !== undefined}
               onClick={() => {
                 void handleChoosePackage()
               }}
               type="button"
             >
-              {choosingPackage ? 'Choosing…' : 'Add Discovery Package'}
+              Add Discovery Package
             </button>
           </div>
         ) : null}
 
-        <OfficialMapPackageStatus
-          draft={draft}
-          onRemove={(packageId) =>
-            updateDraft(setDraft, (current) => ({
-              ...current,
-              officialMaps: {
-                ...current.officialMaps,
-                packages: current.officialMaps.packages.filter((mapPackage) => mapPackage.id !== packageId),
-              },
-            }))
-          }
-        />
+        <fieldset disabled={props.busy}>
+          <OfficialMapPackageStatus
+            draft={draft}
+            onRemove={async (packageId) => {
+              if (pending?.id === packageId) {
+                try {
+                  await window.sartrackerElectron?.cancelOfficialMapPackageImport?.()
+                } catch {
+                  onError('Could not clear the pending map. Restart and check Settings.')
+                  return
+                }
+              }
+              updateDraft(setDraft, (current) => ({
+                ...current,
+                officialMaps: {
+                  ...current.officialMaps,
+                  packages: current.officialMaps.packages.filter((mapPackage) => mapPackage.id !== packageId),
+                },
+              }))
+            }}
+          />
+        </fieldset>
       </SettingsGroup>
 
       <SettingsGroup
@@ -207,7 +220,7 @@ export function MappingSection(props: MappingSectionProps) {
 
   /** Imports an offline discovery package chosen through the desktop chooser. */
   async function handleChoosePackage(): Promise<void> {
-    setChoosingPackage(true)
+    let unsubscribe: (() => void) | undefined
     onError(null)
     try {
       const chooser = window.sartrackerElectron?.chooseOfficialMapPackagePath
@@ -220,6 +233,8 @@ export function MappingSection(props: MappingSectionProps) {
       }
       const packagePath = await chooser()
       if (packagePath !== null) {
+        props.onProgress({ phase: 'copy', completed: 0, total: null })
+        unsubscribe = window.sartrackerElectron?.onOfficialMapPackageProgress?.(props.onProgress)
         const imported = await importer({ sourcePath: packagePath, mapId: 'official_discovery_topo' })
         updateDraft(setDraft, (current) => ({
           ...current,
@@ -230,14 +245,17 @@ export function MappingSection(props: MappingSectionProps) {
               packagePath: imported.packagePath,
               message: imported.message,
               sizeBytes: imported.sizeBytes,
+              details: imported.details,
             }),
           },
         }))
       }
     } catch (chooseError) {
-      onError(toErrorMessage(chooseError))
+      const message = toErrorMessage(chooseError).replace(/^Error invoking remote method '[^']+': Error: /u, '')
+      onError(message)
     } finally {
-      setChoosingPackage(false)
+      unsubscribe?.()
+      props.onProgress(null)
     }
   }
 }

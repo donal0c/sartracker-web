@@ -1,0 +1,21 @@
+import type { OfficialMapImportProgress } from '../../types/electron-bridge'
+
+/** Report measured bytes or accepted tiles. The native integrity check has no percentage. */
+export function MapImportProgress({ progress, cancel }: {
+  readonly progress: OfficialMapImportProgress
+  readonly cancel: () => void
+}) {
+  const { phase, completed, total } = progress
+  const label = phase === 'copy' ? 'Copying Discovery' : 'Checking file contents'
+  return (
+    <div className="flex flex-wrap items-center gap-3 text-xs text-stone-100">
+      <span data-testid="official-map-import-progress">
+        {phase === 'integrity' ? 'Checking map database…' :
+          phase === 'tiles' ? `Checked ${completed.toLocaleString()} tiles` :
+          `${label} · ${total ? Math.floor(completed / total * 100) : 0}%`}
+      </span>
+      <button className="sar-button px-3 py-2" type="button" onClick={cancel}
+        data-testid="cancel-official-map-package">Cancel import</button>
+    </div>
+  )
+}

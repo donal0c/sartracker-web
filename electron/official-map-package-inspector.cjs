@@ -4,7 +4,7 @@ const path = require('node:path')
 const { Worker } = require('node:worker_threads')
 
 const DEFAULT_WORKER_PATH = path.join(__dirname, 'official-map-package-worker.cjs')
-const DEFAULT_TIMEOUT_MS = 120_000
+const DEFAULT_IDLE_TIMEOUT_MS = 120_000
 const DEFAULT_HANDSHAKE_TIMEOUT_MS = 10_000
 const MAX_TIMEOUT_MS = 300_000
 const MAX_TILE_BYTES = 4 * 1024 * 1024
@@ -30,7 +30,7 @@ function inspectOfficialMapPackageInWorker(packagePath, options = {}) {
   if (typeof options.decodeTile !== 'function') {
     return Promise.reject(new Error('Official map package tile decoder is unavailable.'))
   }
-  const timeoutMs = normalizeTimeout(options.timeoutMs, DEFAULT_TIMEOUT_MS)
+  const timeoutMs = normalizeTimeout(options.timeoutMs, DEFAULT_IDLE_TIMEOUT_MS)
   const handshakeTimeoutMs = normalizeTimeout(
     options.handshakeTimeoutMs,
     Math.min(DEFAULT_HANDSHAKE_TIMEOUT_MS, timeoutMs),
@@ -59,6 +59,8 @@ function inspectOfficialMapPackageInWorker(packagePath, options = {}) {
     let handshakeTimer = null
     let operationTimer = null
     let abortHandler = null
+    let tiles = 0
+    let hashBytes = -1
 
     const cleanup = () => {
       if (handshakeTimer !== null) clearTimeout(handshakeTimer)
@@ -84,7 +86,7 @@ function inspectOfficialMapPackageInWorker(packagePath, options = {}) {
     const rejectTimeout = () => {
       rejectAndTerminate(new Error(
         ready
-          ? `Official map package verification timed out after ${timeoutMs} ms.`
+          ? 'Official map package verification timed out waiting for progress.'
           : `Official map package verification handshake timed out after ${handshakeTimeoutMs} ms.`,
       ))
     }
@@ -100,13 +102,13 @@ function inspectOfficialMapPackageInWorker(packagePath, options = {}) {
     }
 
     const handleTile = (message) => {
-      if (!ready || tileRequestInFlight || resultReceived) {
+      if (!ready || tileRequestInFlight || resultReceived || hashBytes !== -1) {
         rejectAndTerminate(new Error('Official map package verification worker protocol failed.'))
         return
       }
       if (
         !Number.isSafeInteger(message?.requestId)
-        || message.requestId < 1
+        || message.requestId !== tiles + 1
         || typeof message.format !== 'string'
         || Object.prototype.toString.call(message.bytes) !== '[object Uint8Array]'
         || message.bytes.byteLength < 1
@@ -127,6 +129,9 @@ function inspectOfficialMapPackageInWorker(packagePath, options = {}) {
             rejectAndTerminate(new Error('Official map package tile decoder rejected a tile.'))
             return
           }
+          operationTimer.refresh()
+          tiles += 1
+          options.onProgress?.('tiles', tiles)
           post({ type: 'tile-decode-result', requestId: message.requestId, accepted: true })
         })
         .catch(() => {
@@ -144,11 +149,32 @@ function inspectOfficialMapPackageInWorker(packagePath, options = {}) {
         }
         ready = true
         if (handshakeTimer !== null) clearTimeout(handshakeTimer)
-        operationTimer = setTimeout(rejectTimeout, timeoutMs)
+        // SQLite's initial integrity_check is one native call, with no row
+        // progress until it finishes. Allow extra time for a large local file.
+        const integrityMs = options.timeoutMs === undefined && Number.isSafeInteger(options.sizeBytes)
+          ? Math.max(timeoutMs, Math.ceil(options.sizeBytes / (8 * 1024 * 1024)) * 1000)
+          : timeoutMs
+        operationTimer = setTimeout(rejectTimeout, Math.min(integrityMs, 2_147_483_647))
         return
       }
       if (message?.type === 'tile') {
+        if (ready && tiles === 0) {
+          clearTimeout(operationTimer)
+          operationTimer = setTimeout(rejectTimeout, timeoutMs)
+        }
         handleTile(message)
+        return
+      }
+      if (message?.type === 'hash') {
+        if (!ready || resultReceived || tileRequestInFlight || !tiles ||
+            !Number.isSafeInteger(message.completed) || message.completed <= hashBytes ||
+            message.completed > (options.sizeBytes ?? Number.MAX_SAFE_INTEGER)) {
+          rejectAndTerminate(new Error('Official map package verification worker protocol failed.'))
+          return
+        }
+        operationTimer.refresh()
+        hashBytes = message.completed
+        options.onProgress?.('hash', hashBytes)
         return
       }
       if (message?.type === 'result') {

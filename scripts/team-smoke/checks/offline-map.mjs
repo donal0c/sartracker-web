@@ -18,7 +18,7 @@ import { delay, launchApp } from '../lib/app.mjs'
 import { bodyText, closeWorkspace, openSettingsSection, waitForBasemapLabel } from '../lib/operator.mjs'
 import { NotTested, expectProduct } from '../lib/results.mjs'
 
-const VERIFY_TIMEOUT_MS = 5 * 60_000
+const VERIFY_TIMEOUT_MS = 15 * 60_000
 
 export default [
   {
@@ -46,10 +46,10 @@ export default [
       await delay(800)
       await openSettingsSection(first.page, 'mapping')
       await t('choose-official-map-package').click()
-      // Choosing adds a pending (unverified) package; Save & Close verifies it.
+      // Choosing verifies a separate copy. Save & Close publishes it.
       await t('official-map-package-status').getByText(/0\/1 ready/u).waitFor({ timeout: VERIFY_TIMEOUT_MS })
       await t('settings-save').click()
-      const closed = await t('settings-save').waitFor({ state: 'detached', timeout: VERIFY_TIMEOUT_MS }).then(() => true, () => false)
+      const closed = await t('settings-save').waitFor({ state: 'detached', timeout: 5 * 60_000 }).then(() => true, () => false)
       if (!closed) await first.shot('save-did-not-close')
       expectProduct(closed, `Save & Close did not complete: ${(await bodyText(first.page)).slice(0, 300)}`)
       const stored = await waitForStoredPackage(profile, VERIFY_TIMEOUT_MS)
