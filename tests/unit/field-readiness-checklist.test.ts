@@ -63,6 +63,12 @@ function createInput(overrides?: Partial<FieldReadinessInput>): FieldReadinessIn
 }
 
 describe('field readiness checklist', () => {
+  it('reports the checked native tile level for an enlarged Discovery view', () => {
+    const qualification = { ...createInput().qualification!, zoom: 18, sourceZoom: 16 }
+    const result = buildFieldReadinessChecklist(createInput({ qualification, viewZoom: 18 }))
+    expect(result.summaryDetail).toContain('tile z16')
+    expect(result.summaryDetail).not.toContain('tile z18')
+  })
   it('explains an unsupported tilted view without claiming the map is absent', () => {
     const input = { ...createInput({ viewBounds: null }),
       viewUnavailableReason: 'Return to a flat map view before checking offline coverage.' }
@@ -157,6 +163,17 @@ describe('field readiness checklist', () => {
   })
 
   describe('view coverage', () => {
+    it('matches coverage across a seam to all current Discovery registrations in order', () => {
+      const west = createReadyPackage({ bounds: [-10.8, 51.2, -10, 52.5] })
+      const east = createReadyPackage({ id: 'east', bounds: [-10, 51.2, -9.2, 52.5] })
+      const input = createInput({ officialMaps: createOfficialMaps({ packages: [west, east] }) })
+      const packageIdentities = [west, east].map(pack => ({ id: pack.id, sha256: pack.attestation!.sha256 }))
+      const qualification = { ...input.qualification!, packageIdentities }
+      expect(buildFieldReadinessChecklist({ ...input, qualification }).verdict).toBe('ready')
+      expect(buildFieldReadinessChecklist({ ...input, qualification: { ...qualification, status: 'partial' } }).verdict).toBe('not_ready')
+      expect(buildFieldReadinessChecklist({ ...input, qualification: { ...qualification, packageIdentities: [packageIdentities[0]!] } }).verdict).toBe('not_ready')
+      expect(buildFieldReadinessChecklist({ ...input, qualification: { ...qualification, packageIdentities: [...packageIdentities].reverse() } }).verdict).toBe('not_ready')
+    })
     it('passes when view is inside package bounds', () => {
       const result = buildFieldReadinessChecklist(createInput())
       const coverageItem = result.items.find((i) => i.id === 'view_covered')

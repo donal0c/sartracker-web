@@ -1,6 +1,7 @@
 import type { GetResourceResponse, RequestParameters } from 'maplibre-gl'
 
 import { OFFICIAL_MAP_TILE_PROTOCOL } from './official-map-export'
+import { recordDiscoveryTile, resetDiscoveryTiles } from './discovery-notice'
 
 type ProtocolRegistry = {
   readonly addProtocol: (
@@ -26,7 +27,10 @@ export function registerOfficialMapProtocol(registry: ProtocolRegistry): () => v
     released = true
     const remaining = (registrationCounts.get(registry) ?? 1) - 1
     registrationCounts.set(registry, remaining)
-    if (remaining === 0) registry.removeProtocol(OFFICIAL_MAP_TILE_PROTOCOL)
+    if (remaining === 0) {
+      resetDiscoveryTiles()
+      registry.removeProtocol(OFFICIAL_MAP_TILE_PROTOCOL)
+    }
   }
   if (count > 0) return release
   registry.addProtocol(OFFICIAL_MAP_TILE_PROTOCOL, async (request) => {
@@ -35,14 +39,15 @@ export function registerOfficialMapProtocol(registry: ProtocolRegistry): () => v
       throw new Error('Electron official map bridge is not available.')
     }
 
-    let response
-    try { response = await bridge.fetchOfficialMapTile(request.url) }
-    catch (error) {
+    try {
+      const response = await bridge.fetchOfficialMapTile(request.url)
+      const data = base64ToArrayBuffer(response.bytesBase64)
+      recordDiscoveryTile(request.url, response)
+      return { data }
+    } catch (error) {
+      recordDiscoveryTile(request.url, null)
       window.dispatchEvent(new Event('sartracker:official-map-tile-failed'))
       throw error
-    }
-    return {
-      data: base64ToArrayBuffer(response.bytesBase64),
     }
   })
 

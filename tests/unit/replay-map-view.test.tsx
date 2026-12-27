@@ -5,6 +5,7 @@ import { OperationalShellErrorBoundary } from '../../src/components/operational-
 import type { ReplayMapState } from '../../src/features/mission-review/load-replay-map'
 import { ReplayMapView } from '../../src/features/mission-review/replay-map-view'
 import { BASEMAP_STORAGE_KEY } from '../../src/lib/map-preferences'
+import { recordDiscoveryTile, resetDiscoveryTiles } from '../../src/features/map/discovery-notice'
 import {
   DEFAULT_APP_SETTINGS,
   type AppSettings,
@@ -64,6 +65,11 @@ vi.mock('maplibre-gl', () => ({ default: {
     on(name: string, handler: (event: MapEvent) => void) {
       this.handlers.set(name, [...(this.handlers.get(name) ?? []), handler])
     }
+    off(name: string, handler: (event: MapEvent) => void) {
+      this.handlers.set(name, (this.handlers.get(name) ?? []).filter(fn => fn !== handler))
+    }
+    getBounds() { return { getWest: () => 1, getEast: () => 10, getNorth: () => -1, getSouth: () => -10 } }
+    getZoom() { return 1 }
     emit(name: string, event: MapEvent = {}) { this.handlers.get(name)?.forEach((handler) => handler(event)) }
     listenerCount(name: string) { return this.handlers.get(name)?.length ?? 0 }
     lose() {
@@ -134,6 +140,7 @@ beforeEach(() => {
   })
 })
 afterEach(() => {
+  resetDiscoveryTiles()
   cleanup?.()
   fake.map = null
   fake.decode.mockReset()
@@ -252,6 +259,12 @@ it('replays over Discovery when the operator chose it and its offline package is
   expect(host.querySelector('[data-testid="mission-replay-map-canvas"]')?.getAttribute('data-basemap-id'))
     .toBe('official_discovery_topo')
   expect(host.textContent).not.toContain('unavailable')
+  recordDiscoveryTile('sartracker-official-map://tile/official_discovery_topo/2/2/2.png', { sourceZoom: 1 })
+  await act(async () => {
+    emit('moveend')
+    await new Promise(resolve => requestAnimationFrame(resolve))
+  })
+  expect(host.querySelector('[data-testid="discovery-detail-notice"]')?.textContent).toContain('Enlarged from z1')
 })
 
 it('replays over the online default with the visible reason when the Discovery package is missing [DON-314]', async () => {

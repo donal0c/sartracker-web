@@ -6,6 +6,7 @@ import { createRasterStyle } from '../map/map-style'
 import { refuseStylelessMapWrites } from '../map/refuse-styleless-map-writes'
 import { ensureMarkerImages } from '../markers/sync-marker-overlay'
 import { registerOfficialMapProtocol } from '../map/official-map-protocol'
+import { watchDiscovery } from '../map/discovery-notice'
 import { loadAppSettings } from '../../infrastructure/settings-store/tauri-settings-store'
 import { resolveReplayBasemap, type ReplayBasemap } from './resolve-replay-basemap'
 import { openMapNotice } from '../map/map-notice-popup'
@@ -66,6 +67,7 @@ export function ReplayMapView({ evidence }: { readonly evidence: ReplayMapState 
   const [retry, setRetry] = useState(0)
   const [hidden, setHidden] = useState<readonly string[]>([])
   const [basemap, setBasemap] = useState<ReplayBasemap | null>(null)
+  const [detail, setDetail] = useState('')
   useEffect(() => registerOfficialMapProtocol(maplibregl), [])
   useEffect(() => {
     let cancelled = false
@@ -88,6 +90,7 @@ export function ReplayMapView({ evidence }: { readonly evidence: ReplayMapState 
       return () => { cancelled = true }
     }
 
+    const stopDiscovery = basemap.mapId === 'official_discovery_topo' ? watchDiscovery(map, setDetail) : null
     let session: ReplayStyle | null = null
     let disposed = false
     let loadedStyle: maplibregl.Style | null = null
@@ -131,6 +134,7 @@ export function ReplayMapView({ evidence }: { readonly evidence: ReplayMapState 
     const dispose = () => {
       if (disposed) return
       disposed = true
+      stopDiscovery?.()
       invalidateStyle()
       try {
         map.remove()
@@ -343,6 +347,7 @@ export function ReplayMapView({ evidence }: { readonly evidence: ReplayMapState 
       </label>)}
     </div>
     {basemap?.notice ? <p role="status" className="text-amber-200" data-testid="replay-basemap-notice">{basemap.notice}</p> : null}
+    {detail && graphics === 'available' && <p role="status" className="text-amber-200" data-testid="discovery-detail-notice">Discovery · {detail}</p>}
     {graphics !== 'available' && <div className="space-y-2 rounded-xl border border-amber-500 p-3">
       <p role="alert" className="text-amber-200">
         Replay map unavailable.{graphics === 'restoring' && ' Restoring the basemap and selected-time evidence.'}

@@ -30,6 +30,8 @@ export type ElectronTraccarHttpResponse = {
 }
 
 export type ElectronOfficialMapTileResponse = {
+  readonly sourceZoom?: number
+  readonly discovery?: 'overview' | 'online' | 'missing'
   readonly contentType: string
   readonly bytesBase64: string
 }

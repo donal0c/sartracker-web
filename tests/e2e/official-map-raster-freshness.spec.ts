@@ -36,6 +36,7 @@ async function openSyntheticMap(page: Page, variant: Variant): Promise<void> {
         decoderPolicy: 'native-raster-256-or-512-opaque-v1', sha256: initial.repeat(64), identity: initial},
     }]}}
     const bridge = {
+      archiveReview: { supported: false },
       loadAppSettings: async () => structuredClone(settings),
       fetchOfficialMapTile: async () => {
         if (variant === 'missing') throw new Error('Synthetic package is missing')

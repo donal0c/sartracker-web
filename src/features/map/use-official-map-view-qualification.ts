@@ -5,6 +5,7 @@ import { createCheckingOfflineMapCoverage, createUncheckedOfflineMapCoverage,
   createUnavailableOfflineMapCoverage, type OfflineMapCoverage } from './offline-map-coverage'
 import { officialMapViewKey, readOfficialMapViewRequest, type OfficialMapViewQualification } from './official-map-view-qualification'
 import { refreshOfficialMapRaster, type OfficialMapRasterRecovery } from './official-map-raster-refresh'
+import { resetDiscoveryTiles } from './discovery-notice'
 
 type State = {
   readonly mapId: RenderableMapId
@@ -65,6 +66,7 @@ export function useOfficialMapViewQualification(activeMapId: RenderableMapId, ma
     }
     /** Withdraws readiness and removes resident raster tiles after native file changes. */
     function packagesChanged(): void {
+      resetDiscoveryTiles()
       invalidate()
       window.dispatchEvent(new Event('sartracker:settings-updated'))
       revision += 1
@@ -121,7 +123,7 @@ export function useOfficialMapViewQualification(activeMapId: RenderableMapId, ma
         status: complete ? 'complete' : result.status === 'partial' ? 'partial' : result.status === 'error' ? 'error' : 'missing',
         tone: complete ? 'success' : 'danger',
         label: complete ? 'Current view tiles verified' : 'Official offline coverage incomplete',
-        detail: `${result.usableTiles}/${result.totalTiles} local tiles at tile z${result.zoom}. ${result.message}`,
+        detail: `${result.usableTiles}/${result.totalTiles} local tiles at tile z${result.sourceZoom ?? result.zoom}. ${result.message}`,
         cachedTiles: result.usableTiles, totalTiles: result.totalTiles, zoom: result.zoom,
       }})
     } catch (error) {
