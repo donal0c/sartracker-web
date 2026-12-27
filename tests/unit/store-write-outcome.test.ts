@@ -37,6 +37,7 @@ describe('store write outcome warnings [DON-338]', () => {
     expect(rejected).toMatchObject({ code: 'mission_storage_rows_rejected' })
     expect(rejected?.text).toMatch(/2 fixes were refused/)
     expect(reused).toMatchObject({ code: 'source_position_id_reused' })
-    expect(reused?.text).toMatch(/1 position id was reused/)
+    expect(reused?.text).toContain('1 conflicting fix was not saved to the trail')
+    expect(reused?.text).toContain('The first fix for each ID was kept')
   })
 })

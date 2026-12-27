@@ -182,7 +182,7 @@ describe('tracking persist loop with the real mission store [DON-338]', () => {
 
     await vi.waitFor(() => expect(runtime.statuses.at(-1)?.warningCodes)
       .toContain('source_position_id_reused'))
-    expect(runtime.statuses.at(-1)!.warning).toMatch(/1 position id was reused/i)
+    expect(runtime.statuses.at(-1)!.warning).toContain('1 conflicting fix was not saved to the trail')
     await expect(runtime.realStore.countPositions(runtime.missionId)).resolves.toBe(3)
   })
 })

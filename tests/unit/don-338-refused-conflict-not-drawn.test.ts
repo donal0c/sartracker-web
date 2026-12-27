@@ -17,7 +17,9 @@ import {
   type TrackingPollerClient,
 } from '../../src/features/tracking/polling-manager'
 import { readRefusedSourcePositions } from '../../src/features/tracking/store-refused-positions'
+import { buildStoreWriteWarnings, mergeStoreWriteTotals, type StoreWriteTotals } from '../../src/features/tracking/store-write-outcome'
 import { syncTrackingOverlay } from '../../src/features/tracking/sync-tracking-overlay'
+import { createDeviceFeatureCollection } from '../../src/features/tracking/tracking-geojson'
 import {
   createCachedTrackingSnapshot,
   limitTrackingCacheBreadcrumbs,
@@ -180,6 +182,7 @@ function persistHistoryLikeRuntime(
   } = {},
 ) {
   let conflicts = 0
+  let totals: StoreWriteTotals | null = null
   let lost = options.lostAcknowledgements ?? 0
   let listDropped = false
   const sentIds: string[] = []
@@ -227,6 +230,7 @@ function persistHistoryLikeRuntime(
         .filter(([key]) => key !== 'refusedSourceIdentityConflicts'))
     }
     const refused = readRefusedSourcePositions(answer, scoped)
+    totals = mergeStoreWriteTotals(totals, missionId, acknowledgement)
     return {
       changed: acknowledgement.changedPositionCount > 0,
       keptPositions: scoped.filter((position) => !refused.includes(position)),
@@ -234,6 +238,7 @@ function persistHistoryLikeRuntime(
   }
   return {
     persistHistoryChunk,
+    conflictWarning: () => buildStoreWriteWarnings(totals, missionId)[1],
     /** Every observation sent to the store, as `id@lat`. */
     sentIds: () => [...sentIds],
     conflicts: async () => {
@@ -273,6 +278,7 @@ async function persistLikeRuntime(
 }
 
 type ProviderSchedule = {
+  readonly currentAfterFirstRequest?: NormalizedTrackingPosition
   /** What Traccar answers for device 1 on each successive history request; the last repeats. */
   readonly responses: readonly (readonly NormalizedTrackingPosition[])[]
   /** Overrides `responses` with an answer chosen at request time. */
@@ -301,7 +307,8 @@ function startPoller(
   const client: TrackingPollerClient = {
     authenticate: vi.fn().mockResolvedValue(undefined),
     getDevices: vi.fn().mockResolvedValue(options.devices ?? [DEVICE]),
-    getCurrentPositions: vi.fn().mockResolvedValue([]),
+    getCurrentPositions: vi.fn(async () => request > 0 && schedule.currentAfterFirstRequest
+      ? [schedule.currentAfterFirstRequest] : []),
     getBreadcrumbs: vi.fn(async (deviceId: string, from: Date, to: Date) => {
       const response = schedule.respond?.(deviceId)
         ?? schedule.responses[Math.min(request, schedule.responses.length - 1)]
@@ -442,7 +449,35 @@ async function roundTripCache(snapshot: TrackingSnapshot): Promise<TrackingSnaps
   })))
 }
 
-describe('[DON-338] a source-id conflict the store refused is never drawn', () => {
+describe('[DON-338] a source-id conflict the store refused is never drawn on the trail', () => {
+  for (const live of [true, false]) {
+    it(`explains why the marker may differ from the stored trail (current conflict: ${live}) [DON-434]`, async () => {
+      const { realStore, missionId } = await openRealStore()
+      const persistence = persistHistoryLikeRuntime(realStore, missionId)
+      const reused = fix('17', new Date(NOW_MS - 10_000).toISOString(), 52.3)
+      // Both conflicts reuse the same ID. Repeated polls must count each fix once.
+      const started = startPoller({
+        responses: [[ORIGINAL_17, FIX_18], [ORIGINAL_17, FIX_18, CONFLICT_17, reused]],
+        currentAfterFirstRequest: live ? reused : FIX_18,
+      }, { persistHistoryChunk: persistence.persistHistoryChunk })
+      await pollUntil(started, 3)
+
+      expect(await persistence.conflicts()).toBeGreaterThan(0)
+      await expect(storeKeptLine(realStore, missionId)).resolves.toEqual(STORE_KEPT_LINE)
+      const snapshot = started.snapshots.at(-1)!
+      for (const view of [snapshot, await roundTripCache(snapshot)]) {
+        expectStoreKeptLineInEveryRenderer(view)
+        expect(view.breadcrumbs.map(point => point.lat)).not.toContain(reused.lat)
+        expect(createDeviceFeatureCollection(view).features[0]?.geometry.coordinates)
+          .toEqual([-9.7, live ? reused.lat : FIX_18.lat])
+      }
+      const warning = persistence.conflictWarning()
+      expect(warning?.text).not.toContain('not on the map')
+      expect(warning?.text).toContain('2 conflicting fixes were not saved to the trail')
+      expect(warning?.text).toContain('marker may still show')
+    })
+  }
+
   it('keeps the store\'s first row when the conflict arrives in a later poll (real poller, real store, both renderers)', async () => {
     const { realStore, missionId } = await openRealStore()
     const persistence = persistHistoryLikeRuntime(realStore, missionId)

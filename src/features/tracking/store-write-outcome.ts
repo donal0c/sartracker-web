@@ -78,16 +78,16 @@ export function buildStoreWriteWarnings(
       ? {
           code: 'mission_storage_rows_rejected',
           text: `MISSION STORAGE REFUSED FIXES — ${formatCount(rejected, 'fix was', 'fixes were')} refused by mission storage `
-            + 'because a value was missing or invalid. They are not on the map; the other fixes were saved. '
+            + 'because a value was missing or invalid. Refused fixes are missing from the saved trail. '
             + 'Each refusal is listed in the mission ingest anomalies.',
         }
       : null,
     reused > 0
       ? {
           code: 'source_position_id_reused',
-          text: `TRACKING SERVER REUSED POSITION IDS — ${formatCount(reused, 'position id was', 'position ids were')} reused `
-            + 'for a different fix. The fix stored first was kept and the new one is not on the map. '
-            + 'The tracking server may have been reset or restored; check with whoever runs it.',
+          text: `TRACKING SERVER REUSED POSITION IDS — ${formatCount(reused, 'conflicting fix was', 'conflicting fixes were')} `
+            + 'not saved to the trail. The first fix for each ID was kept. A device marker may still show a conflicting fix. '
+            + 'Check positions independently and ask the server operator about a reset or restore.',
         }
       : null,
   ]

@@ -39,6 +39,7 @@ describe('operator manual describes current behaviour [DON-301]', () => {
     ['DON-338 unreadable roster rows', 'DEVICE ROSTER INCOMPLETE'],
     ['DON-338 refused fixes', 'MISSION STORAGE REFUSED FIXES'],
     ['DON-338 reused position ids', 'TRACKING SERVER REUSED POSITION IDS'],
+    ['DON-434 conflicting fix', 'A device marker may still show a conflicting fix even though it was not saved to the trail'],
     ['DON-338 history line updating', 'Updating — the newest positions are being added to the history line'],
     ['DON-338 history warning on every tab', '<strong>MISSION HISTORY</strong> warning appears in the strip under the top bar'],
     ['DON-338 history gap warning while paused', '<em>retries resume when live tracking resumes</em>'],
