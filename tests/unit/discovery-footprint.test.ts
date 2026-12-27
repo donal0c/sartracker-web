@@ -46,6 +46,19 @@ it.each([256, 512])('clips to the requested area on %i pixel images', async widt
   expect(await qualifyOfficialMapView(input, fixture(1, 0, width))).toMatchObject({ status: 'complete', usableTiles: 1 })
 })
 
+it.each([0, 255])('withholds certainty for a large flat patch of %i inside a varied opaque tile', async value => {
+  const options = fixture(0)
+  const image = pixels(0)
+  for (let y = 28; y < 78; y++) {
+    for (let x = 20; x < 70; x++) {
+      const start = (y * 256 + x) * 4
+      image.bitmap.fill(value, start, start + 3)
+    }
+  }
+  options.decodeBitmap = () => image
+  expect(await qualifyOfficialMapView(input, options)).toMatchObject({ status: 'partial', usableTiles: 0 })
+})
+
 it('does not certify translucent or solid white areas or call white missing', async () => {
   for (const alpha of [127, 255]) {
     expect(await qualifyOfficialMapView(input, fixture(256, alpha))).toMatchObject({ status: 'partial', usableTiles: 0 })

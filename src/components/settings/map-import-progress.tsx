@@ -6,11 +6,14 @@ export function MapImportProgress({ progress, cancel }: {
   readonly cancel: () => void
 }) {
   const { phase, completed, total } = progress
-  const label = phase === 'copy' ? 'Copying Discovery' : 'Checking file contents'
+  const label = phase === 'prepare' ? 'Preparing all supplied detail' :
+    phase === 'source' ? 'Reading the original map' :
+    phase === 'copy' ? 'Copying Discovery' : 'Checking file contents'
   return (
     <div className="flex flex-wrap items-center gap-3 text-xs text-stone-100">
       <span data-testid="official-map-import-progress">
-        {phase === 'integrity' ? 'Checking map database…' :
+        {phase === 'preview' ? 'Checking map position and colours…' :
+          phase === 'integrity' ? 'Checking map database…' :
           phase === 'tiles' ? `Checked ${completed.toLocaleString()} tiles` :
           `${label} · ${total ? Math.floor(completed / total * 100) : 0}%`}
       </span>

@@ -25,6 +25,7 @@ const MAX_WATCHED_GPX_LISTING_PATHS = 1_000
  */
 function createElectronFileSystem(options) {
   const allowedFiles = new Set()
+  let chosenMap = null
   const allowedDirectories = new Set([normalizeResolvedPath(options.userDataPath)])
   const externalFiles = new Set()
   const externalDirectories = new Set()
@@ -96,19 +97,28 @@ function createElectronFileSystem(options) {
     chooseOfficialMapPackagePath: async () => {
       const result = await showOpenDialog(options, {
         properties: ['openFile'],
-        filters: [{ name: 'Official map packages', extensions: ['mbtiles'] }],
+        filters: [{ name: 'Discovery maps', extensions: ['mbtiles', 'tif', 'tiff'] }],
       })
       const selectedPath = result.canceled ? null : result.filePaths[0] ?? null
       if (selectedPath !== null) {
         // This picker grants import only. Do not resolve a removable drive
         // synchronously on the main thread or authorise external launching.
-        allowedFiles.add(normalizeResolvedPath(selectedPath))
+        chosenMap = normalizeResolvedPath(selectedPath)
+        allowedFiles.add(chosenMap)
       }
       return selectedPath
     },
     importOfficialMapPackage: async (input, report) => {
       const sourcePath = normalizeRequiredPath(input?.sourcePath, 'Official map package')
       assertAllowedPath(sourcePath, 'Official map package')
+      if (/\.tiff?$/iu.test(sourcePath)) {
+        if (input.mapId !== 'official_discovery_topo' || chosenMap !== normalizeResolvedPath(sourcePath)) {
+          throw new Error('Preview this Discovery map again before preparing it.')
+        }
+        if (input.preview === true) return options.mapInstaller.preview(sourcePath)
+        return options.mapInstaller.stage(sourcePath, input.mapId, report, input.ticket)
+      }
+      if (input.preview === true) throw new Error('Choose a Discovery GeoTIFF to preview.')
       if (path.extname(sourcePath).toLowerCase() !== '.mbtiles') {
         throw new Error(getOfficialMapPackageExtensionError(sourcePath))
       }
@@ -386,11 +396,8 @@ function normalizeOfficialMapId(input) {
 
 function getOfficialMapPackageExtensionError(sourcePath) {
   const extension = path.extname(sourcePath).toLowerCase()
-  if (extension === '.tif' || extension === '.tiff') {
-    return 'This beta cannot import raw Discovery .tif/.tiff source files. Use Add Discovery Package with a prepared .mbtiles package, such as reeks-standard-60km-z16.mbtiles, or ask the map admin to prepare one from the licensed source.'
-  }
   if (extension === '.zip') {
-    return 'This beta cannot import raw Discovery .zip source files. Use Add Discovery Package with a prepared .mbtiles package, such as reeks-standard-60km-z16.mbtiles, or ask the map admin to prepare one from the licensed source.'
+    return 'Choose a single Discovery GeoTIFF or a prepared .mbtiles package. Archives cannot be imported.'
   }
   return 'Official map package must be a .mbtiles file.'
 }

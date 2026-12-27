@@ -95,7 +95,25 @@ unit test keeps this table, the template and the publisher in agreement.
 | Large mission opens responsive | One representative large mission opens and stays responsive | Manual with a large fixture |
 | Packaged soak | CI packaged soak green; plus one overnight installed soak when tracking or storage changed | CI link; overnight log |
 | Strict responsiveness (<200 ms) | Release workflow strict responsiveness step green | CI link |
-| Offline map package | The package the team actually holds imports, renders offline, and survives restart | team-smoke `offline-map` with `--map-package`; rendered tiles by eye from its screenshots |
+| Offline map package | The package the team actually holds imports, renders offline, and survives restart | team-smoke `offline-map` with `--map-package` and visual checks of rendered tiles. For Discovery GeoTIFF setup, also check the [supplier-file workflow](#discovery-geotiff-setup). |
+
+### Discovery GeoTIFF setup
+
+Run `electron:smoke:official-map-qualification` on the packaged desktop with
+network access blocked. It prepares a synthetic region, removes the source,
+saves the local copy and checks the pixel at the ITM origin. Keep this evidence
+separate from the team's private supplier-file check.
+
+Before a mission, follow **Settings → Mapping → Add Discovery map** on the
+intended laptop. Check the sample, estimated space and outlines. Reject a
+replacement with reduced coverage. Test cancellation, interruption and a
+callout during preparation. Verify the last saved map survives restart.
+Then save the full purchase and restart with the drive and network disconnected.
+
+Check the centre, edges, joins and known gaps against independent controls,
+including Replay. Inspect black and white fills by eye. Neither installation
+nor Check View establishes survey accuracy. Record runtime, peak space and
+uncertainty privately. Keep imagery and team details out of public evidence.
 
 ### Marker attachment viewer (DON-394)
 

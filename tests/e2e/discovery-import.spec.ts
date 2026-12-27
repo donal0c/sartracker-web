@@ -2,6 +2,39 @@ import { expect, test } from '@playwright/test'
 import { DEFAULT_APP_SETTINGS } from '../../src/features/settings/settings-types'
 import type { OfficialMapImportProgress } from '../../src/types/electron-bridge'
 
+test('GeoTIFF setup shows both areas, waits for confirmation and warns about lost detail [DON-144]', async ({ page }, info) => {
+  await page.goto('/?missionHarness=1')
+  await expect(page.getByTestId('app-title')).toContainText('SAR Tracker')
+  await page.evaluate((settings) => {
+    Object.defineProperty(window, 'sartrackerElectron', { value: {
+      archiveReview: { supported: false },
+      loadAppSettings: async () => settings,
+      chooseOfficialMapPackagePath: async () => '/synthetic/region.tif',
+      previewDiscoveryGeoTiff: async () => ({
+        bounds: [-8, 53, -7, 54], outline: [[-8, 54], [-7, 54], [-7, 53], [-8, 53]],
+        free: 8 * 1024 ** 3, estimate: 200 * 1024 ** 2, ticket: 'preview', artwork: null,
+        replacing: true, currentBounds: [-8.5, 52.8, -7.5, 53.8],
+      }),
+      importOfficialMapPackage: async ({ ticket }: { ticket: string }) => {
+        if (ticket !== 'preview') throw new Error('Review required')
+        return { packagePath: '/synthetic/new.mbtiles', sizeBytes: 12345,
+          message: 'Saving replaces your current map. 75 old tiles may lose detail or coverage.' }
+      },
+    } })
+  }, DEFAULT_APP_SETTINGS)
+  await page.getByTestId('open-settings-workspace').click()
+  await page.getByTestId('settings-section-mapping').click()
+  await page.getByRole('button', { name: 'Add Discovery map' }).click()
+  const preview = page.getByTestId('discovery-preview')
+  await expect(preview).toContainText('replace')
+  await expect(preview.locator('polygon')).toHaveCount(2)
+  await preview.scrollIntoViewIfNeeded()
+  await page.screenshot({ path: info.outputPath('preview.png') })
+  await page.getByTestId('prepare-discovery-geotiff').click()
+  await expect(page.getByTestId('official-map-package-status')).toContainText('75 old tiles')
+  await expect(page.getByTestId('settings-save')).toBeEnabled()
+})
+
 test('Discovery import shows real counts and can be cancelled before Save [DON-144]', async ({ page }, info) => {
   await page.goto('/?missionHarness=1')
   await expect(page.getByTestId('app-title')).toContainText('SAR Tracker')

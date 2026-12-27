@@ -8,6 +8,8 @@ import { mkdtemp, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:f
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { PNG } from 'pngjs'
+import { discoveryTiff } from '../tests/fixtures/discovery-tiff.ts'
 
 import {
   buildSyntheticViewRequest,
@@ -52,6 +54,7 @@ async function main() {
   await mkdir(userDataDir, { recursive: true })
 
   const validPackagePath = path.join(evidenceDir, 'synthetic-valid.mbtiles')
+  const regionPath = path.join(evidenceDir, 'synthetic-region.tif')
   const missingPackagePath = path.join(evidenceDir, 'synthetic-missing-target.mbtiles')
   const invalidPackagePath = path.join(evidenceDir, 'synthetic-invalid-tile.mbtiles')
   const replacementPackagePath = path.join(evidenceDir, 'synthetic-replacement.mbtiles')
@@ -62,6 +65,7 @@ async function main() {
   let app
   let page = null
   try {
+    await writeFile(regionPath, discoveryTiff())
     validFixture = createSyntheticMbtilesPackage(validPackagePath, { variant: 'a' })
     missingFixture = createSyntheticMbtilesPackage(missingPackagePath, { missingTile: true })
     invalidFixture = createSyntheticMbtilesPackage(invalidPackagePath, {
@@ -75,6 +79,7 @@ async function main() {
       env: {
         ...process.env,
         SARTRACKER_ELECTRON_BLOCK_NETWORK: '1',
+        SARTRACKER_ELECTRON_TEST_OFFICIAL_MAP_PACKAGE_PATH: regionPath,
         SARTRACKER_ELECTRON_USER_DATA_PATH: userDataDir,
       },
     })
@@ -152,6 +157,9 @@ async function main() {
     const currentSettings = await loadOfficialMapSettings(page)
     const resetSettings = await saveSettings(page, resetOfficialMapsSettings(currentSettings))
     assertProviderReset(resetSettings)
+    diagnosticPhase = 'regional-geotiff'
+    const region = await verifyRegion(page, regionPath, evidenceDir)
+    diagnosticPhase = 'prepared-package'
     const registered = await savePackage(page, validPackagePath)
     assertReadyPackage(registered, 'initial synthetic package')
     const initialTile = await fetchSyntheticTile(page)
@@ -275,6 +283,7 @@ async function main() {
 
     summaryPayload = {
       schema: 'sartracker-war11-official-map-qualification-v1',
+      region,
       runtime,
       buildIdentity,
       blockedNetwork,
@@ -464,6 +473,33 @@ async function main() {
   if (workflowError !== null) throw workflowError
 }
 
+/** Exercise packaged picker, preview, conversion, native validation, publication and source removal. */
+async function verifyRegion(page, sourcePath, evidenceDir) {
+  const candidate = await page.evaluate(async mapId => {
+    const bridge = window.sartrackerElectron
+    const sourcePath = await bridge.chooseOfficialMapPackagePath()
+    const preview = await bridge.previewDiscoveryGeoTiff(sourcePath)
+    if (!preview.artwork || preview.replacing) throw new Error('Regional preview missing or unexpectedly replacing a map.')
+    return bridge.importOfficialMapPackage({ sourcePath, ticket: preview.ticket, mapId })
+  }, SYNTHETIC_MAP_ID)
+  await rm(sourcePath)
+  const saved = await savePackage(page, candidate.packagePath)
+  assertReadyPackage(saved, 'regional GeoTIFF')
+  const z = 16
+  const x = (180 - 8) / 360 * 2 ** z
+  const y = (1 - Math.asinh(Math.tan(53.5 * Math.PI / 180)) / Math.PI) / 2 * 2 ** z
+  const tile = await fetchSyntheticTile(page, { z, x: Math.floor(x), y: Math.floor(y) })
+  const bytes = Buffer.from(tile.bytesBase64, 'base64')
+  const { data } = PNG.sync.read(bytes)
+  const index = (Math.floor(y % 1 * 256) * 256 + Math.floor(x % 1 * 256)) * 4
+  const centre = Array.from(data.subarray(index, index + 4))
+  if (Math.abs(centre[0] - 128) > 1 || Math.abs(centre[1] - 128) > 1 || centre[2] !== 0 || centre[3] !== 255) {
+    throw new Error('Regional GeoTIFF does not show the expected colour at the ITM origin.')
+  }
+  await writeFile(path.join(evidenceDir, 'regional-origin.png'), bytes)
+  return { centre, tiles: candidate.details.tileCount, sourceRemoved: true }
+}
+
 /** Saves one package through the renderer bridge and production settings IPC. */
 async function savePackage(page, packagePath) {
   return page.evaluate(async ({ mapId, nextPackagePath }) => {
@@ -626,14 +662,14 @@ async function loadOfficialMapSettings(page) {
 }
 
 /** Fetches one local tile via the production renderer-to-main IPC bridge. */
-async function fetchSyntheticTile(page) {
+async function fetchSyntheticTile(page, target = SYNTHETIC_TARGET_TILE) {
   return page.evaluate(async (tile) => {
     const bridge = window.sartrackerElectron
     if (bridge?.fetchOfficialMapTile === undefined) throw new Error('Official map tile bridge is unavailable.')
     return bridge.fetchOfficialMapTile(
       `sartracker-official-map://tile/${tile.mapId}/${tile.z}/${tile.x}/${tile.y}.png`,
     )
-  }, { ...SYNTHETIC_TARGET_TILE, mapId: SYNTHETIC_MAP_ID })
+  }, { ...target, mapId: SYNTHETIC_MAP_ID })
 }
 
 /** Captures a failed or successful tile request without hiding stale-content evidence. */
