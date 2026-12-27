@@ -3,12 +3,20 @@ import { DEFAULT_APP_SETTINGS } from '../../src/features/settings/settings-types
 import type { OfficialMapImportProgress } from '../../src/types/electron-bridge'
 
 test('GeoTIFF setup shows both areas, waits for confirmation and warns about lost detail [DON-144]', async ({ page }, info) => {
+  await page.setViewportSize({ width: 1024, height: 600 })
   await page.goto('/?missionHarness=1')
   await expect(page.getByTestId('app-title')).toContainText('SAR Tracker')
   await page.evaluate((settings) => {
     Object.defineProperty(window, 'sartrackerElectron', { value: {
       archiveReview: { supported: false },
-      loadAppSettings: async () => settings,
+      loadAppSettings: async () => ({
+        ...settings, officialMaps: { ...settings.officialMaps, packages: [{
+          id: 'existing-region', sourceType: 'mbtiles', mapId: 'official_discovery_topo',
+          packagePath: '/synthetic/saved.mbtiles', status: 'ready', bounds: [-8.5, 52.8, -7.5, 53.8],
+          minZoom: 8, maxZoom: 16, tileCount: 950, tileFormat: 'png', sizeBytes: 123456,
+          createdAt: '', verifiedAt: '', message: '',
+        }] },
+      }),
       chooseOfficialMapPackagePath: async () => '/synthetic/region.tif',
       previewDiscoveryGeoTiff: async () => ({
         bounds: [-8, 53, -7, 54], outline: [[-8, 54], [-7, 54], [-7, 53], [-8, 53]],
@@ -19,7 +27,9 @@ test('GeoTIFF setup shows both areas, waits for confirmation and warns about los
       importOfficialMapPackage: async ({ ticket }: { ticket: string }) => {
         if (ticket !== 'preview') throw new Error('Review required')
         return { packagePath: '/synthetic/new.mbtiles', sizeBytes: 12345,
-          message: 'Saving replaces your current map. 75 old tiles may lose detail or coverage.' }
+          message: 'Saving replaces your current map. 75 old tiles may lose detail or coverage. Discovery prepared. ' +
+            '39,000 of 1,000,000 detail tiles are blank, partial or uncertain, including edges. ' +
+            'Smaller gaps can be missed. Check your destination by eye.' }
       },
     } })
   }, DEFAULT_APP_SETTINGS)
@@ -34,8 +44,16 @@ test('GeoTIFF setup shows both areas, waits for confirmation and warns about los
   await preview.scrollIntoViewIfNeeded()
   await page.screenshot({ path: info.outputPath('preview.png') })
   await page.getByTestId('prepare-discovery-geotiff').click()
-  await expect(page.getByTestId('official-map-package-status')).toContainText('75 old tiles')
+  const status = page.getByTestId('official-map-package-status')
+  await expect(status).toContainText('1/2 ready')
+  const result = status.getByText('Saving replaces your current map.', { exact: false })
+  await expect(result).toContainText('39,000 of 1,000,000')
+  // Do not scroll after preparation. The operator must see the actual warning before saving.
+  await expect(result).toBeInViewport({ ratio: 1 })
+  await expect(page.getByText('Review coverage in Mapping before saving.')).toBeInViewport({ ratio: 1 })
+  await expect(page.getByTestId('settings-save')).toBeInViewport({ ratio: 1 })
   await expect(page.getByTestId('settings-save')).toBeEnabled()
+  await page.screenshot({ path: info.outputPath('replacement-result.png') })
 })
 
 test('Discovery import shows real counts and can be cancelled before Save [DON-144]', async ({ page }, info) => {

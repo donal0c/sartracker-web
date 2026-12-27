@@ -710,6 +710,7 @@ describe('SettingsWorkspace', () => {
     render(React.createElement(SettingsWorkspace, { open: true, onClose: vi.fn() }))
     await openSection('mapping')
     await act(async () => getButton('[data-testid="choose-official-map-package"]').click())
+    expect(document.body.textContent).toContain('Review coverage in Mapping before saving.')
     await openSection('tracking-sources')
     const secret = await waitForInput('[data-testid="settings-provider-secret"]')
     expect(getButton('[data-testid="settings-save"]').disabled).toBe(false)
