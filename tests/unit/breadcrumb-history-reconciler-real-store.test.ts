@@ -224,7 +224,7 @@ async function createRealStoreHarness(options: {
 
 describe('history catch-up against the real mission store [DON-338 review]', () => {
   beforeEach(() => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'] })
     vi.setSystemTime(NOW_MS)
   })
 
@@ -236,6 +236,30 @@ describe('history catch-up against the real mission store [DON-338 review]', () 
       await rm(userDataPath, { recursive: true, force: true })
       userDataPath = undefined
     }
+  })
+
+  it('[DON-435] keeps the original mission range through a write retry after a clock rollback', async () => {
+    const from = new Date(NOW_MS - 4 * HOUR_MS)
+    const until = new Date(NOW_MS - 2 * HOUR_MS)
+    let busy = true
+    const harness = await createRealStoreHarness({
+      deviceCount: 1, intervalMs: MINUTE_MS, missionStartMs: +from,
+      rule: () => ({ error: null }),
+      rejectWrite: () => busy,
+    })
+    harness.reconciler.reconcile({ devices: [createDevice(1)], from, until })
+    await vi.advanceTimersByTimeAsync(500)
+    expect(await harness.checkpointOf('1')).toBeUndefined()
+    busy = false
+    vi.setSystemTime(Date.now() - HOUR_MS)
+    await vi.advanceTimersByTimeAsync(500)
+    expect(harness.requests).toHaveLength(2)
+    expect(await harness.checkpointOf('1')).toMatchObject({
+      history_from: from.toISOString(),
+      reconciled_until: until.toISOString(),
+    })
+    expect(await harness.storedCount('1')).toBe(121)
+    harness.reconciler.reset()
   })
 
   it.each(['HTTP 503', 'Network error', 'write'])('[DON-422] repairs %s without checkpointing past missing history', async (failure) => {
