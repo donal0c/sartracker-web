@@ -35,6 +35,89 @@ describe('breadcrumb history reconciler', () => {
     vi.useRealTimers()
   })
 
+  it('[DON-435] retries the same range on time after rollback while another tracker progresses', async () => {
+    const fetchBreadcrumbs = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue([])
+    const reconciler = createBreadcrumbHistoryReconciler({
+      fetchBreadcrumbs, onChunk: vi.fn(), onProgress: vi.fn(),
+      shouldContinue: () => true, logger: { warn: vi.fn() },
+    })
+    const from = new Date('2026-04-06T00:00:00Z')
+    const until = new Date('2026-04-06T02:00:00Z')
+    reconciler.reconcile({ devices: [DEVICE, { ...DEVICE, device_id: '2' }], from, until })
+    await vi.advanceTimersByTimeAsync(500)
+    vi.setSystemTime(Date.now() - 3_600_000)
+    await vi.advanceTimersByTimeAsync(499)
+    expect(fetchBreadcrumbs).toHaveBeenCalledTimes(2)
+    expect(reconciler.getProgress().completedDeviceCount).toBe(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(fetchBreadcrumbs).toHaveBeenNthCalledWith(3, '1', from, until)
+    expect(reconciler.getProgress()).toMatchObject({ completedDeviceCount: 2, elapsedMs: 1_000 })
+    reconciler.reset()
+  })
+
+  it('[DON-435] a forward step cannot bypass write backoff and suspension cancels the wakeup', async () => {
+    const fetchBreadcrumbs = vi.fn().mockResolvedValue([])
+    const reconciler = createBreadcrumbHistoryReconciler({
+      fetchBreadcrumbs, onChunks: () => [{ status: 'rejected', reason: new Error('write failed') }],
+      onChunk: vi.fn(), onProgress: vi.fn(), shouldContinue: () => true, logger: { warn: vi.fn() },
+    })
+    const poll = { devices: [DEVICE], from: new Date(0), until: new Date(1_000) }
+    reconciler.reconcile(poll)
+    await vi.advanceTimersByTimeAsync(100)
+    vi.setSystemTime(Date.now() + 3_600_000)
+    reconciler.reconcile(poll)
+    await vi.advanceTimersByTimeAsync(899)
+    expect(fetchBreadcrumbs).toHaveBeenCalledTimes(1)
+    reconciler.suspend()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(fetchBreadcrumbs).toHaveBeenCalledTimes(1)
+    reconciler.reconcile(poll)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(fetchBreadcrumbs).toHaveBeenCalledTimes(2)
+    reconciler.reset()
+  })
+
+  it('[DON-435] wakes a new tracker before a longer retry on another tracker', async () => {
+    const fetchBreadcrumbs = vi.fn().mockRejectedValue(new Error('offline'))
+    const reconciler = createBreadcrumbHistoryReconciler({
+      fetchBreadcrumbs, onChunk: vi.fn(), onProgress: vi.fn(),
+      shouldContinue: () => true, logger: { warn: vi.fn() },
+    })
+    const range = { from: new Date(0), until: new Date(1_000) }
+    reconciler.reconcile({ devices: [DEVICE], ...range })
+    await vi.advanceTimersByTimeAsync(1_100)
+    reconciler.reconcile({ devices: [DEVICE, { ...DEVICE, device_id: '2' }], ...range })
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(fetchBreadcrumbs.mock.calls.map(([id]) => id)).toEqual(['1', '1', '2', '2'])
+    await vi.advanceTimersByTimeAsync(900)
+    expect(fetchBreadcrumbs.mock.calls.map(([id]) => id)).toEqual(['1', '1', '2', '2', '1'])
+    reconciler.reset()
+  })
+
+  it('[DON-435] a rollback cannot extend a device’s recheck time budget', async () => {
+    let elapsed = 0
+    const fetchBreadcrumbs = vi.fn(async () => {
+      elapsed += 100
+      return []
+    })
+    const options = {
+      fetchBreadcrumbs, onChunk: vi.fn(), onProgress: vi.fn(),
+      shouldContinue: () => true, logger: { warn: vi.fn() },
+      monotonicNow: () => elapsed, antiEntropyDeviceTimeBudgetMs: 100,
+    }
+    const reconciler = createBreadcrumbHistoryReconciler(options)
+    reconciler.reconcile({ devices: [DEVICE], from: new Date(0), until: new Date(6 * 3_600_000) })
+    await vi.advanceTimersByTimeAsync(0)
+    fetchBreadcrumbs.mockClear().mockImplementationOnce(async () => {
+      vi.setSystemTime(Date.now() - 3_600_000)
+      elapsed += 100
+      return []
+    })
+    await vi.advanceTimersByTimeAsync(300_000)
+    expect(fetchBreadcrumbs).toHaveBeenCalledTimes(1)
+    reconciler.reset()
+  })
+
   it('[DON-422] keeps exponential backoff across windows during an outage, including rejected wave members', async () => {
     const fetchBreadcrumbs = vi.fn().mockResolvedValue([])
     const reconciler = createBreadcrumbHistoryReconciler({

@@ -500,7 +500,7 @@ function pendingDeviceNamesHas(progress: BreadcrumbHistoryProgress, name: string
 
 describe('history reconciler scheduling invariants under random schedules [DON-338 round 4]', () => {
   beforeEach(() => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'] })
   })
 
   afterEach(() => {

@@ -885,6 +885,7 @@ export function createPollingManager(
     maxConcurrency: HISTORY_TRANSPORT_BACKGROUND_MAX_CONCURRENCY,
     shouldContinue: isHistoryReconciliationCurrent,
     logger,
+    monotonicNow,
     setTimeout: scheduleTimeout,
     clearTimeout: clearScheduledTimeout,
   })

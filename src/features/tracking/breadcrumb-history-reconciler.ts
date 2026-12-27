@@ -61,8 +61,9 @@ export type BreadcrumbHistoryReconcilerOptions = {
   readonly minWindowAttempts?: number
   /** Fixed re-check requests per device per tick; by default twice the plan at the current width, at least 12. */
   readonly antiEntropyRequestsPerDevicePerTick?: number
-  /** Wall-clock budget for one device's re-check work in one tick; defaults to the tick interval. */
+  /** Elapsed time budget for one device's re-check work in one tick; defaults to the tick interval. */
   readonly antiEntropyDeviceTimeBudgetMs?: number
+  readonly monotonicNow?: () => number
   readonly setTimeout?: typeof globalThis.setTimeout
   readonly clearTimeout?: typeof globalThis.clearTimeout
 }
@@ -293,6 +294,9 @@ export function createBreadcrumbHistoryReconciler(
   const fixedRequestBudget = options.antiEntropyRequestsPerDevicePerTick === undefined
     ? null
     : normalizePositiveInteger(options.antiEntropyRequestsPerDevicePerTick, 1)
+  // Only elapsed durations and retry deadlines use this clock. Range and
+  // gap evidence timestamps must remain real dates.
+  const monotonicNow = options.monotonicNow ?? (() => performance.now())
   const scheduleTimeout = options.setTimeout ?? globalThis.setTimeout.bind(globalThis)
   const clearScheduledTimeout =
     options.clearTimeout ?? globalThis.clearTimeout.bind(globalThis)
@@ -306,7 +310,7 @@ export function createBreadcrumbHistoryReconciler(
   const deviceQueue: string[] = []
   let generation = 0
   let draining = false
-  let retryTimer: ReturnType<typeof setTimeout> | null = null
+  let retryTimer: { handle: ReturnType<typeof setTimeout>, deadlineMs: number } | null = null
   let antiEntropyTimer: ReturnType<typeof setTimeout> | null = null
   const lanesByDeviceId = new Map<string, DeviceLanes>()
   // Where each device's rejoin walk resumes: the start of the earliest gap
@@ -424,7 +428,7 @@ export function createBreadcrumbHistoryReconciler(
           : antiEntropyCompletedChunkCount,
       pendingDeviceCount: Math.max(0, totalDeviceCount - completedDeviceCount),
       failedDeviceCount: failedNames.length,
-      elapsedMs: startedAtMs === null ? 0 : Math.max(0, Date.now() - startedAtMs),
+      elapsedMs: startedAtMs === null ? 0 : Math.max(0, monotonicNow() - startedAtMs),
       pendingDeviceNames: pendingJobs.map((job) => job.deviceName),
       failedDeviceNames: failedNames,
       historyGaps: publishHistoryGaps(gapsByDeviceId),
@@ -545,17 +549,19 @@ export function createBreadcrumbHistoryReconciler(
     }
   }
 
-  const scheduleDrain = (delayMs: number): void => {
-    if (retryTimer !== null || !options.shouldContinue()) {
+  /** A newly selected device can need a retry before the pending wakeup. */
+  const scheduleDrain = (deadlineMs: number): void => {
+    if (!options.shouldContinue() || (retryTimer !== null && retryTimer.deadlineMs <= deadlineMs)) {
       return
     }
+    if (retryTimer !== null) clearScheduledTimeout(retryTimer.handle)
     const scheduledGeneration = generation
-    retryTimer = scheduleTimeout(() => {
+    const handle = scheduleTimeout(() => {
+      if (scheduledGeneration !== generation || retryTimer?.deadlineMs !== deadlineMs) return
       retryTimer = null
-      if (scheduledGeneration === generation) {
-        startDrain()
-      }
-    }, delayMs)
+      startDrain()
+    }, Math.max(0, Math.ceil(deadlineMs - monotonicNow())))
+    retryTimer = { handle, deadlineMs }
   }
 
   /**
@@ -780,7 +786,7 @@ export function createBreadcrumbHistoryReconciler(
           !deviceQueue.includes(job.deviceId)
         ) {
           deviceQueue.push(job.deviceId)
-          scheduleDrain(0)
+          scheduleDrain(monotonicNow())
         }
         return
       }
@@ -838,7 +844,7 @@ export function createBreadcrumbHistoryReconciler(
       retryBaseMs * 2 ** (job.failureCount - 1),
       maxRetryMs,
     )
-    job.retryAtMs = Date.now() + retryDelayMs
+    job.retryAtMs = monotonicNow() + retryDelayMs
     job.consecutiveSuccessCount = 0
     job.windowFailureCount += 1
     if (reason === 'unconfirmed') job.unconfirmedInWindow = true
@@ -998,7 +1004,7 @@ export function createBreadcrumbHistoryReconciler(
         if (job === undefined) {
           continue
         }
-        if (job.retryAtMs > Date.now()) {
+        if (job.retryAtMs > monotonicNow()) {
           earliestRetryAtMs = Math.min(earliestRetryAtMs, job.retryAtMs)
           deviceQueue.push(deviceId)
           continue
@@ -1012,7 +1018,7 @@ export function createBreadcrumbHistoryReconciler(
 
       if (eligibleJobs.length === 0) {
         if (Number.isFinite(earliestRetryAtMs)) {
-          scheduleDrain(Math.max(0, earliestRetryAtMs - Date.now()))
+          scheduleDrain(earliestRetryAtMs)
         }
         break
       }
@@ -1486,7 +1492,7 @@ export function createBreadcrumbHistoryReconciler(
       batchGeneration === generation && options.shouldContinue() && lanesByDeviceId.get(deviceId) === lanes
     lanes.turn += 1
     const turn = lanes.turn
-    const startedAtMs = Date.now()
+    const startedAtMs = monotonicNow()
     let requestBudget = requestBudgetFor(lanes)
     let requestCount = 0
     let failed = false
@@ -1496,7 +1502,7 @@ export function createBreadcrumbHistoryReconciler(
     let laneIndex = lanes.nextLaneIndex
     let idleLanes = 0
     while (isCurrent() && idleLanes < RECHECK_LANES.length) {
-      if (requestCount > 0 && (requestCount >= requestBudget || Date.now() - startedAtMs >= antiEntropyDeviceTimeBudgetMs)) break
+      if (requestCount > 0 && (requestCount >= requestBudget || monotonicNow() - startedAtMs >= antiEntropyDeviceTimeBudgetMs)) break
       const lane = RECHECK_LANES[laneIndex]!
       laneIndex = (laneIndex + 1) % RECHECK_LANES.length
       let outcome: TurnRequestOutcome
@@ -1554,7 +1560,7 @@ export function createBreadcrumbHistoryReconciler(
         deviceId,
         deviceName: lanes.deviceName,
         requestCount,
-        elapsedMs: Date.now() - startedAtMs,
+        elapsedMs: monotonicNow() - startedAtMs,
       })
     } else if (!failed) {
       antiEntropyFailedDeviceIds.delete(deviceId)
@@ -1608,7 +1614,7 @@ export function createBreadcrumbHistoryReconciler(
       scheduleAntiEntropy()
       return
     }
-    antiEntropyStartedAtMs ??= Date.now()
+    antiEntropyStartedAtMs ??= monotonicNow()
     scheduleAntiEntropy()
 
     const deviceIds = [...new Set([
@@ -1651,7 +1657,7 @@ export function createBreadcrumbHistoryReconciler(
       }
     }
     if (retryTimer !== null) {
-      clearScheduledTimeout(retryTimer)
+      clearScheduledTimeout(retryTimer.handle)
       retryTimer = null
     }
     if (antiEntropyTimer !== null) {
@@ -1719,7 +1725,7 @@ export function createBreadcrumbHistoryReconciler(
             // SQLite rewinds the contiguous checkpoint when establishing
             // an earlier history origin. Rejoin the previously read suffix.
             rejoinCursorMsByDeviceId.set(device.device_id, completedDevice.missionStartMs)
-            initialStartedAtMs ??= Date.now()
+            initialStartedAtMs ??= monotonicNow()
             const expansionJob: DeviceReconciliationJob = {
               deviceId: device.device_id,
               deviceName: device.name,
@@ -1790,7 +1796,7 @@ export function createBreadcrumbHistoryReconciler(
           })
           continue
         }
-        initialStartedAtMs ??= Date.now()
+        initialStartedAtMs ??= monotonicNow()
         const job: DeviceReconciliationJob = {
           deviceId: device.device_id,
           deviceName: device.name,
