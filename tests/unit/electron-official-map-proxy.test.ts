@@ -6,6 +6,7 @@ import { createRequire } from 'node:module'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { DEFAULT_APP_SETTINGS } from '../../src/features/settings/settings-types'
+import { stripedBitmap } from '../fixtures/discovery-bitmap'
 
 const require = createRequire(import.meta.url)
 type SqliteStatement = {
@@ -41,6 +42,7 @@ const { createElectronOfficialMapProxy, NO_COVERAGE_TILE_BASE64 } = (await impor
 )) as {
   readonly NO_COVERAGE_TILE_BASE64: string
   readonly createElectronOfficialMapProxy: (options: {
+    readonly decodeBitmap?: typeof stripedBitmap
     readonly loadSettings: () => Promise<unknown>
     readonly fetch: typeof fetch
     readonly decodeOfficialMapTile?: (bytes: Uint8Array, format: string) => boolean | Promise<boolean>
@@ -229,6 +231,7 @@ describe('Electron official map proxy', () => {
       close: vi.fn(),
     }))
     const proxy = createElectronOfficialMapProxy({
+      decodeBitmap: stripedBitmap,
       loadSettings,
       fetch: vi.fn() as never,
       createMbtilesReader: createReader,
@@ -324,6 +327,7 @@ describe('Electron official map proxy', () => {
       await mutation
 
       await expect(proxy.fetchOfficialMapTile(url)).resolves.toEqual({
+        discovery: 'overview',
         contentType: 'image/png',
         bytesBase64: NO_COVERAGE_TILE_BASE64,
       })
@@ -374,6 +378,7 @@ describe('Electron official map proxy', () => {
     )
 
     expect(response).toEqual({
+      discovery: 'online',
       contentType: 'image/png',
       bytesBase64: 'AQIDBA==',
     })
@@ -449,12 +454,14 @@ describe('Electron official map proxy', () => {
     await expect(
       proxy.fetchOfficialMapTile('sartracker-official-map://tile/official_discovery_topo/12/1935/1344.png'),
     ).resolves.toEqual({
+      discovery: 'overview',
       contentType: 'image/png',
       bytesBase64: 'ChQeKA==',
     })
     await expect(
       proxy.fetchOfficialMapTile('sartracker-official-map://tile/official_discovery_topo/12/1936/1344.png'),
     ).resolves.toEqual({
+      discovery: 'overview',
       contentType: 'image/png',
       bytesBase64: 'MjxGUA==',
     })
@@ -548,6 +555,7 @@ describe('Electron official map proxy', () => {
     await expect(
       proxy.fetchOfficialMapTile('sartracker-official-map://tile/official_discovery_topo/12/1935/1344.png'),
     ).resolves.toEqual({
+      discovery: 'overview',
       contentType: 'image/png',
       bytesBase64: 'AQIDBA==',
     })
@@ -555,6 +563,7 @@ describe('Electron official map proxy', () => {
     await expect(
       proxy.fetchOfficialMapTile('sartracker-official-map://tile/official_discovery_topo/12/1935/1344.png'),
     ).resolves.toEqual({
+      discovery: 'overview',
       contentType: 'image/png',
       bytesBase64: 'BQYHCA==',
     })
@@ -613,6 +622,7 @@ describe('Electron official map proxy', () => {
     )
 
     expect(response).toEqual({
+      discovery: 'online',
       contentType: 'image/png',
       bytesBase64: 'AQIDBA==',
     })

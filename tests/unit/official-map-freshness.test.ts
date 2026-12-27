@@ -7,6 +7,7 @@ import { deflateSync } from 'node:zlib'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { buildFieldReadinessChecklist } from '../../src/features/map/field-readiness-checklist'
+import { stripedBitmap } from '../fixtures/discovery-bitmap'
 import {
   createSettingsDraft,
   DEFAULT_APP_SETTINGS,
@@ -95,6 +96,7 @@ const { createElectronFileSystem } = require('../../electron/file-system.cjs') a
 }
 const { createElectronOfficialMapProxy } = require('../../electron/official-map-proxy.cjs') as {
   readonly createElectronOfficialMapProxy: (options: {
+    readonly decodeBitmap: typeof stripedBitmap
     readonly decodeOfficialMapTile: (bytes: Uint8Array, format: string) => boolean | Promise<boolean>
     readonly fetch: typeof fetch
     readonly loadSettings: () => Promise<AppSettings>
@@ -334,6 +336,7 @@ function createProxy(
   } = {},
 ): MapProxy {
   return createElectronOfficialMapProxy({
+    decodeBitmap: stripedBitmap,
     decodeOfficialMapTile: options.decodeOfficialMapTile ?? decodeOpaqueTile,
     fetch: (async () => {
       throw new Error('Network fallback must not be used by this probe.')

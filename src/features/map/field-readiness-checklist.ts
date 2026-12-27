@@ -66,7 +66,7 @@ export function buildFieldReadinessChecklist(input: FieldReadinessInput): FieldR
         ? 'Not field ready'
         : 'Partially ready',
     summaryDetail: allPassed
-      ? `${mapLabel}: local tiles checked for this view at tile z${input.viewZoom}. Recheck after moving or changing maps; other areas and zooms are not certified.`
+      ? `${mapLabel}: local tiles checked for this view at tile z${input.qualification?.sourceZoom ?? input.viewZoom}. Recheck after moving or changing maps. Other areas and zooms are not certified.`
       : criticalFailed
         ? `${mapLabel}: no ready offline package. Import or reconnect before field deployment.`
         : `${mapLabel}: some checks did not pass. Review items below before relying on offline maps.`,

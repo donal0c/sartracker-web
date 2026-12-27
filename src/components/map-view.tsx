@@ -20,6 +20,7 @@ import { isOfficialMapId } from '../lib/map-config'
 import { useOfflineMapCoverage } from '../features/map/use-offline-map-coverage'
 import { useMapController } from '../features/map/use-map-controller'
 import { useOfflineMapReadiness } from '../features/map/use-offline-map-readiness'
+import { watchDiscovery } from '../features/map/discovery-notice'
 import { loadAppSettings } from '../infrastructure/settings-store/tauri-settings-store'
 import {
   MAP_CATALOGUE_GROUPS,
@@ -58,6 +59,12 @@ function MapLibreMapView() {
   const officialView = useOfficialMapViewQualification(activeBasemapId, mapRef)
   const fieldReadiness = useFieldReadinessChecklist(activeBasemapId, mapRef, officialView.qualification)
   const catalogueGroups = useOfficialMapCatalogueGroups()
+  const [detail, setDetail] = useState('')
+  useEffect(() => {
+    if (activeBasemapId === 'official_discovery_topo' && mapRef.current) {
+      return watchDiscovery(mapRef.current, setDetail)
+    }
+  }, [activeBasemapId, mapRef])
 
   if (rendererFailure !== null) {
     return <MapRendererUnavailable reason={rendererFailure} />
@@ -78,7 +85,8 @@ function MapLibreMapView() {
       <DrawingToolbar />
       <div className="h-full w-full" data-testid="map-container" ref={containerRef}
         data-map-interaction-boundary={converting || undefined} />
-      <MapDegradedAlert mapHealth={mapHealth} offlineReadiness={offlineMapReadiness} />
+      <MapDegradedAlert mapHealth={mapHealth} offlineReadiness={offlineMapReadiness}
+        discoveryDetail={activeBasemapId === 'official_discovery_topo' ? detail : ''} />
       <GpxMapCoverageNotice />
       <MapScaleReadout mapRef={mapRef} />
       {!focusModeActive ? (

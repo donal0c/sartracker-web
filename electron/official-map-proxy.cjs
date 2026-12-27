@@ -4,6 +4,7 @@ const Database = require('better-sqlite3')
 const { isPackageIdentityCurrent, verifyPackageAttestation } = require('./official-map-package.cjs')
 const { decodeOfficialMapTile } = require('./official-map-tile-decoder.cjs')
 const { qualifyOfficialMapView, readViewTileRange } = require('./official-map-view-qualification.cjs')
+const { readDiscoveryTile, cropDiscoveryTile } = require('./discovery-zoom.cjs')
 
 const OFFICIAL_MAP_TILE_PATTERN = /^\/?tile\/([^/]+)\/(\d+)\/(\d+)\/(\d+)\.png$/
 const WEB_MERCATOR_HALF_WORLD_METRES = 20037508.342789244
@@ -96,6 +97,7 @@ function createElectronOfficialMapProxy(options) {
         const result = await qualifyOfficialMapView(input, {
           packages,
           readTile: mbtilesReaders.readTile,
+          decodeBitmap: options.decodeBitmap,
           isCurrent,
         })
         if (generation !== settingsGeneration) throw new Error('Official map package changed during the check. Check View again.')
@@ -162,10 +164,11 @@ async function fetchOfficialMapTile(options, url, mbtilesReaders, loadOfficialMa
     throw new Error(localTile.message)
   }
   if (localTile.status === 'miss' && !hasConfiguredMapGenieFallback(officialMaps, tile)) {
-    return createNoCoverageTileResponse()
+    return { ...createNoCoverageTileResponse(), ...(tile.mapId === 'official_discovery_topo' ? { discovery: 'missing' } : {}) }
   }
 
-  return fetchMapGenieTile(options, officialMaps, tile, localTile.status === 'miss')
+  const online = await fetchMapGenieTile(options, officialMaps, tile, localTile.status === 'miss')
+  return tile.mapId === 'official_discovery_topo' ? { ...online, discovery: 'online' } : online
 }
 
 function createNoCoverageTileResponse() {
@@ -252,6 +255,21 @@ async function readLocalPackageTile(officialMaps, tile, mbtilesReaders) {
     return { status: 'package_error', message: 'Official map package is unreadable.' }
   }
 
+  if (tile.mapId === 'official_discovery_topo') {
+    const row = await readDiscoveryTile(readyPackages, tile, mbtilesReaders.readTile)
+    if (row.status === 'package_error') return { status: 'package_error', message: 'Official map package is unreadable.' }
+    if (row.status !== 'hit') return { status: 'miss' }
+    if (row.source.z < tile.z) {
+      return { status: 'hit', response: {
+        sourceZoom: row.source.z, contentType: 'image/png',
+        bytesBase64: cropDiscoveryTile(row, tile).toString('base64'),
+      } }
+    }
+    return { status: 'hit', response: {
+      ...(row.pack.maxZoom > tile.z ? { discovery: 'overview' } : {}),
+      contentType: contentTypeForTileFormat(row.pack.tileFormat), bytesBase64: Buffer.from(row.bytes).toString('base64'),
+    } }
+  }
   for (const mapPackage of readyPackages) {
     const row = await mbtilesReaders.readTile(mapPackage, tile)
     if (row.status === 'hit') {

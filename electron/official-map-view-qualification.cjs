@@ -1,3 +1,5 @@
+const { createFootprintReader, projectBounds } = require('./discovery-footprint.cjs')
+const { readDiscoveryTile } = require('./discovery-zoom.cjs')
 const MAP_IDS = new Set(['official_discovery_topo', 'official_premium_basemap',
   'official_aerial_imagery', 'official_high_resolution_imagery'])
 const LATITUDE_LIMIT = 85.05112878
@@ -6,6 +8,7 @@ const MAX_VIEW_TILES = 4096
 /** Checks every required local tile; online fallback and no-coverage images cannot qualify. */
 async function qualifyOfficialMapView(input, options) {
   const range = readViewTileRange(input)
+  if (input.mapId === 'official_discovery_topo') return qualifyDiscovery(input, options)
   const packages = options.packages.filter(mapPackage =>
     mapPackage.mapId === input.mapId && mapPackage.status === 'ready' &&
     mapPackage.attestation?.version === 1 &&
@@ -42,6 +45,75 @@ async function qualifyOfficialMapView(input, options) {
   }
 }
 
+/** Check the displayed imagery and the finest local footprint, without substituting a network response. */
+async function qualifyDiscovery(input, options) {
+  const packages = options.packages.filter(pack => pack.mapId === input.mapId && pack.status === 'ready')
+  if (packages.some(pack => pack.attestation?.version !== 1 || !Number.isInteger(pack.maxZoom))) {
+    throw new Error('Validate the Discovery package in Settings before checking this view.')
+  }
+  const finest = packages.length ? Math.max(...packages.map(pack => pack.maxZoom)) : input.zoom
+  const sourceZoom = Math.min(input.zoom, finest)
+  const reader = createFootprintReader(options.decodeBitmap)
+  const current = () => packages.every(options.isCurrent)
+  let changed = !current()
+  /** Count fully covered tile intersections, keeping ambiguous pixels separate from absent pixels. */
+  async function checkLevel(zoom) {
+    const range = readViewTileRange({ ...input, zoom })
+    const result = { total: tileCount(range), covered: 0, visible: false, uncertain: false, lower: false }
+    if (!packages.length) return result
+    for (let x = range.west; !changed && x <= range.east; x++) {
+      for (let y = range.north; !changed && y <= range.south; y++) {
+        const tile = { mapId: input.mapId, z: zoom, x, y }
+        const row = await readDiscoveryTile(packages, tile, options.readTile)
+        if (row.status === 'package_error') throw new Error('Cannot read the Discovery package. Check it in Settings.')
+        if (row.status === 'hit') {
+          // Clip to this requested region even for a lower-level fallback shared by neighbouring tiles.
+          const footprint = await reader.check(row.bytes, input.bounds, row.source, tile)
+          result.visible ||= footprint !== 'missing'
+          result.uncertain ||= footprint === 'uncertain'
+          result.lower ||= row.source.z < zoom
+          if (footprint === 'complete' && row.source.z === zoom) result.covered++
+        }
+        await new Promise(resolve => setImmediate(resolve))
+        changed ||= !current()
+      }
+    }
+    return result
+  }
+  try {
+    const view = await checkLevel(sourceZoom)
+    const overview = sourceZoom < finest
+    const tooWide = overview && tileCount(tileRange(input.bounds, finest)) > MAX_VIEW_TILES
+    const detail = overview && view.visible && !tooWide && !changed ? await checkLevel(finest) : null
+    const incompleteDetail = tooWide || (detail && detail.covered !== detail.total)
+    const usableTiles = changed ? 0 : view.covered
+    const status = changed ? 'error' : !incompleteDetail && usableTiles === view.total ? 'complete'
+      : view.visible || detail?.visible ? 'partial' : 'missing'
+    const notes = []
+    if (changed) notes.push('Offline package changed during the check. Check View again.')
+    else {
+      if (sourceZoom < input.zoom && view.visible) notes.push(view.lower ? 'Enlarged. No extra detail.' : `Enlarged from z${sourceZoom}. No extra detail.`)
+      if (overview) notes.push(`Overview at z${sourceZoom}.`)
+      if (tooWide) notes.push(`Too wide to check z${finest}. Zoom in and check again.`)
+      if (detail) notes.push(`${detail.covered}/${detail.total} local tiles verified at z${finest}.`)
+      if (view.lower || detail?.lower) notes.push('Some areas have only lower resolution maps.')
+      if (view.uncertain || detail?.uncertain) notes.push('Solid areas cannot be verified.')
+      if (status === 'complete') notes.push('Local images cover this view. Check paths and labels by eye.')
+      else if (status === 'partial') notes.push('Offline coverage is incomplete or uncertain. Keep an alternative map available.')
+      else notes.push('Required local tiles are missing or unusable. Keep an alternative map available.')
+    }
+    return {
+      mapId: input.mapId, zoom: input.zoom, bounds: { ...input.bounds }, status, totalTiles: view.total, usableTiles,
+      ...(input.zoom !== sourceZoom ? { sourceZoom } : {}),
+      checkedAt: (options.now?.() ?? new Date()).toISOString(),
+      packageIdentities: packages.map(pack => ({ id: pack.id, sha256: pack.attestation.sha256 })),
+      message: notes.join(' '),
+    }
+  } finally {
+    await reader.close()
+  }
+}
+
 /** Validates bounded geographic input before allocating or reading tiles. */
 function readViewTileRange(input) {
   if (!MAP_IDS.has(input?.mapId) || !Number.isInteger(input?.zoom) || input.zoom < 0 || input.zoom > 19) {
@@ -53,17 +125,25 @@ function readViewTileRange(input) {
       bounds.south < -LATITUDE_LIMIT || bounds.north > LATITUDE_LIMIT || bounds.south >= bounds.north) {
     throw new Error('Official map view bounds are invalid or cross the date line.')
   }
-  const axis = 2 ** input.zoom
-  const x = longitude => Math.max(0, Math.min(axis - 1, Math.floor((longitude + 180) / 360 * axis)))
-  const y = latitude => {
-    const radians = latitude * Math.PI / 180
-    return Math.max(0, Math.min(axis - 1, Math.floor((1 - Math.asinh(Math.tan(radians)) / Math.PI) / 2 * axis)))
-  }
-  const range = {west: x(bounds.west), east: x(bounds.east), north: y(bounds.north), south: y(bounds.south)}
-  if ((range.east - range.west + 1) * (range.south - range.north + 1) > MAX_VIEW_TILES) {
+  const range = tileRange(bounds, input.zoom)
+  if (range.east < range.west || range.south < range.north) throw new Error('Official map view is too small to check.')
+  if (tileCount(range) > MAX_VIEW_TILES) {
     throw new Error('Official map view is too large to check. Zoom in and check a smaller area.')
   }
   return range
+}
+
+/** Include tiles with positive intersection, excluding shared east and south edges. */
+function tileRange(bounds, zoom) {
+  const view = projectBounds(bounds, zoom)
+  const clamp = index => Math.max(0, Math.min(2 ** zoom - 1, index))
+  return { west: clamp(Math.floor(view.west)), east: clamp(Math.ceil(view.east) - 1),
+    north: clamp(Math.floor(view.north)), south: clamp(Math.ceil(view.south) - 1) }
+}
+
+/** Count before reading so a broad overview cannot schedule an unbounded detailed scan. */
+function tileCount(range) {
+  return (range.east - range.west + 1) * (range.south - range.north + 1)
 }
 
 module.exports = {qualifyOfficialMapView, readViewTileRange}

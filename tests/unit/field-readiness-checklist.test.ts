@@ -63,6 +63,12 @@ function createInput(overrides?: Partial<FieldReadinessInput>): FieldReadinessIn
 }
 
 describe('field readiness checklist', () => {
+  it('reports the checked native tile level for an enlarged Discovery view', () => {
+    const qualification = { ...createInput().qualification!, zoom: 18, sourceZoom: 16 }
+    const result = buildFieldReadinessChecklist(createInput({ qualification, viewZoom: 18 }))
+    expect(result.summaryDetail).toContain('tile z16')
+    expect(result.summaryDetail).not.toContain('tile z18')
+  })
   it('explains an unsupported tilted view without claiming the map is absent', () => {
     const input = { ...createInput({ viewBounds: null }),
       viewUnavailableReason: 'Return to a flat map view before checking offline coverage.' }

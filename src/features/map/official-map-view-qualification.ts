@@ -9,6 +9,7 @@ export type OfficialMapViewRequest = {
 }
 
 export type OfficialMapViewQualification = OfficialMapViewRequest & {
+  readonly sourceZoom?: number
   readonly status: 'complete' | 'partial' | 'missing' | 'error'
   readonly totalTiles: number
   readonly usableTiles: number

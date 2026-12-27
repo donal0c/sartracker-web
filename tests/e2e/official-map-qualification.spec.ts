@@ -24,7 +24,10 @@ async function openWithOfficialPackage(page: Page): Promise<void> {
     let notifyChanged: () => void = () => undefined
     const bridge = {
       loadAppSettings: async () => structuredClone(settings),
-      fetchOfficialMapTile: async () => ({contentType: 'image/png', bytesBase64: png}),
+      fetchOfficialMapTile: async (url: string) => ({
+        contentType: 'image/png', bytesBase64: png,
+        ...(url.includes('/17/') ? {sourceZoom: 16} : {}),
+      }),
       checkOfficialMapView: async (request: {mapId: string; bounds: {west: number; south: number; east: number; north: number}; zoom: number}) => ({
         ...request, status: settings.officialMaps.packages[0]!.status === 'ready' ? 'complete' : 'missing',
         totalTiles: 4, usableTiles: settings.officialMaps.packages[0]!.status === 'ready' ? 4 : 0,
@@ -48,6 +51,21 @@ async function openWithOfficialPackage(page: Page): Promise<void> {
     window.dispatchEvent(new Event('sartracker:settings-updated'))
   }, {defaults: DEFAULT_APP_SETTINGS, mapPackage, png: NO_COVERAGE_TILE_BASE64})
 }
+
+test('Discovery identifies enlarged imagery and clears the notice at native scale', async ({ page }, testInfo) => {
+  await openWithOfficialPackage(page)
+  await page.getByTestId('basemap-menu-toggle').click()
+  await page.getByTestId('basemap-btn-official_discovery_topo').click()
+  const zoom = (level: number) => page.evaluate(value => {
+    const map = (window as unknown as {__SARTRACKER_MAP__: {setZoom: (zoom: number) => void}}).__SARTRACKER_MAP__
+    map.setZoom(value)
+  }, level)
+  await zoom(16)
+  await expect(page.getByTestId('discovery-detail-notice')).toContainText('Enlarged from z16')
+  await page.screenshot({path: testInfo.outputPath('enlarged.png')})
+  await zoom(15)
+  await expect(page.getByTestId('discovery-detail-notice')).toHaveCount(0)
+})
 
 test('official map readiness follows checked tiles, movement, and package removal', async ({page}) => {
   await openWithOfficialPackage(page)
