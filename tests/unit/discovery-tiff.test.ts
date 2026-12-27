@@ -9,7 +9,7 @@ import { wgs84ToITM } from '../../src/lib/coordinates'
 
 const require = createRequire(import.meta.url)
 const { runGeoTiff } = require('../../electron/discovery-tiff-worker.cjs')
-const { inspectOfficialMapPackage } = require('../../electron/official-map-package.cjs')
+const { inspectOfficialMapPackage, readPackageIdentity } = require('../../electron/official-map-package.cjs')
 const { PNG } = require('pngjs')
 const { openRaster } = require('../../electron/discovery-tiff.cjs')
 const { createElectronSettingsStore } = require('../../electron/settings-store.cjs')
@@ -53,6 +53,49 @@ async function setup() {
   }
   return { sourcePath, store, buildStore, controls, preview, stage, save }
 }
+
+it('preserves settings repair guidance during preview', async () => {
+  const { preview } = await setup()
+  writeFileSync(join(dir, 'settings.json'), '{')
+  await expect(preview()).rejects.toThrow('Save settings first')
+})
+
+it('keeps the candidate when the previous database cannot supply a reliable comparison', async () => {
+  const sourcePath = source(discoveryTiff())
+  const { identity } = await runGeoTiff({ sourcePath })
+  const old = join(dir, 'previous.mbtiles')
+  new Database(old).exec('create table other(a)').close()
+  const attestation = { version: 1, schemaVersion: 1, decoderPolicy: 'native-raster-256-or-512-opaque-v1',
+    identity: readPackageIdentity(old), sha256: 'a'.repeat(64) }
+  for (const maxZoom of [16, 16.5]) {
+    const packagePath = join(dir, 'candidate' + maxZoom + '.mbtiles')
+    writeFileSync(packagePath, '')
+    const result = await runGeoTiff({ sourcePath, identity, packagePath,
+      previous: { packagePath: old, attestation, maxZoom } })
+    expect(result.lost).toBeNull()
+    expect(result.size).toBeGreaterThan(0)
+  }
+})
+
+it('rejects a predictor applied to raw strips before any pixel can be altered', async () => {
+  const image = layoutTiff('strips')
+  for (let i = 0; i < image.readUInt16BE(8); i++) {
+    if (image.readUInt16BE(10 + 12 * i) === 317) image.writeUInt16BE(2, 18 + 12 * i)
+  }
+  await expect(runGeoTiff({ sourcePath: source(image) })).rejects.toThrow(/Discovery/)
+})
+
+it.each(['alpha', 'white-edge'] as const)('reports mixed %s areas on first preview and preparation', async layout => {
+  const { sourcePath, preview, stage } = await setup()
+  writeFileSync(sourcePath, layoutTiff(layout))
+  const result = await preview()
+  expect(result.sampled).toBe(9)
+  expect(result.uncertain).toBe(9)
+  const prepared = await stage(result.ticket)
+  expect(prepared.message).toContain('9 of 9 detail tiles')
+  expect(prepared.message).toContain('blank, partial or uncertain')
+  expect(prepared.message).not.toContain('colour variation')
+})
 
 it('uses no disposable SQLite sidecar that could survive a sudden shutdown', async () => {
   const raw = Buffer.alloc(1024 * 1024 * 3)

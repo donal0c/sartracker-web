@@ -162,7 +162,8 @@ function openRaster(fd, size) {
   check((indexed ? samples === 1 : scalar(262) === 2 && [3, 4].includes(samples)) &&
     (samples === 4 ? scalar(338) === 2 : !tags.has(338)) && bits.length === samples &&
     bits.every(bit => bit === 8) && formats.every(v => v === 1) && [1, samples].includes(formats.length) &&
-    [1, 8, 32946].includes(compression) && [1, 2].includes(predictor) && scalar(284, 1) === 1 &&
+    [1, 8, 32946].includes(compression) && (predictor === 1 || compression !== 1 && predictor === 2) &&
+    scalar(284, 1) === 1 &&
     scalar(274, 1) === 1 && scalar(266, 1) === 1 && !tags.has(34675) && !tags.has(32997) && !tags.has(32998),
     'Choose an upright 8-bit colour map, uncompressed or Deflate. Relief and slope layers are not supported.')
   const palette = indexed ? values(320, 768) : null

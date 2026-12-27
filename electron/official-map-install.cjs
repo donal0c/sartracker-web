@@ -107,18 +107,18 @@ function createMapInstaller({ userDataPath, decodeTile, now, withSavedMaps, stat
     const { signal } = active
     try {
       await requireIdle()
-      const { identity, bounds, outline, estimate, artwork, free } =
+      const { identity, bounds, outline, estimate, artwork, sampled, uncertain, free } =
         await runGeoTiff({ sourcePath, directory: userDataPath }, signal)
       const previous = await withSavedMaps(packages => packages.find(entry =>
         replaces({ mapId: 'official_discovery_topo' }, entry)))
       signal.throwIfAborted()
       const ticket = randomUUID()
       selection = { sourcePath, identity, ticket, previous }
-      return { bounds, outline, estimate, artwork, free, ticket,
+      return { bounds, outline, estimate, artwork, sampled, uncertain, free, ticket,
         replacing: Boolean(previous), currentBounds: previous?.bounds ?? null }
     } catch (error) {
       if (signal.aborted) throw new Error(CANCELLED)
-      if (error.message?.startsWith('Discovery:')) throw error
+      if (error.message?.startsWith('Discovery:') || error.message?.startsWith('Official map package ')) throw error
       throw new Error('Discovery: Could not preview the map. Check the drive and file.')
     } finally {
       converting = false
@@ -325,8 +325,12 @@ function createMapInstaller({ userDataPath, decodeTile, now, withSavedMaps, stat
 }
 
 /** Counts are intentionally about occupied tiles, never a claim of continuous imagery. */
-function describeComparison(previous, { varied, lost }) {
-  const detail = 'Discovery prepared. ' + varied.toLocaleString() + ' tiles contain colour variation. Gaps may remain inside tiles.'
+function describeComparison(previous, { total, complete, lost }) {
+  const detail = 'Discovery prepared. ' + (total > complete
+    ? (total - complete).toLocaleString() + ' of ' + total.toLocaleString() +
+      ' detail tiles are blank, partial or uncertain, including edges.'
+    : 'No obvious gaps found in ' + total.toLocaleString() + ' detail tiles.') +
+    ' Smaller gaps can be missed. Check your destination by eye.'
   if (!previous) return detail
   const warning = lost === null ? 'The old area could not be compared.' :
     lost === 0 ? 'No obvious loss found. Check edges and gaps by eye.' :

@@ -43,22 +43,24 @@ function inspect({ bitmap, width }, bounds, tile, requested) {
  * This is a warning heuristic, never proof that every smaller feature exists.
  */
 function overlapsFlatPatch(bitmap, width, left, top, right, bottom) {
-  // Any square of at least 16 pixels must intersect a row divisible by 16.
+  // Match equal fractions of a map tile on both standard and high-density images.
+  const whiteMin = 40 * width / 256, blackMin = 16 * width / 256
+  // Every qualifying square must intersect at least one sampled row.
   // Cheaply avoid the full scan on ordinary artwork without broad solid runs.
   let possible = false
-  for (let y = 0; !possible && y < width; y += 16) {
+  for (let y = 0; !possible && y < width; y += blackMin) {
     let blackRun = 0, whiteRun = 0
     for (let i = y * width * 4; i < (y + 1) * width * 4; i += 4) {
       const grey = bitmap[i] === bitmap[i + 1] && bitmap[i] === bitmap[i + 2] && bitmap[i + 3] === 255
       blackRun = grey && bitmap[i] === 0 ? blackRun + 1 : 0
       whiteRun = grey && bitmap[i] === 255 ? whiteRun + 1 : 0
-      if (blackRun >= 16 || whiteRun >= 40) { possible = true; break }
+      if (blackRun >= blackMin || whiteRun >= whiteMin) { possible = true; break }
     }
   }
   if (!possible) return false
   const white = new Uint16Array(width + 1)
   const black = new Uint16Array(width + 1)
-  for (let y = 0; y < Math.min(width, bottom + 39); y++) {
+  for (let y = 0; y < Math.min(width, bottom + whiteMin - 1); y++) {
     let nwWhite = 0, nwBlack = 0
     for (let x = 0; x < width; x++) {
       const i = (y * width + x) * 4
@@ -70,11 +72,28 @@ function overlapsFlatPatch(bitmap, width, left, top, right, bottom) {
       nwWhite = aboveWhite
       nwBlack = aboveBlack
       if (x >= left && y >= top &&
-        ((white[x + 1] >= 40 && x < right + 39 && y < bottom + 39) ||
-        (black[x + 1] >= 16 && x < right + 15 && y < bottom + 15))) return true
+        ((white[x + 1] >= whiteMin && x < right + whiteMin - 1 && y < bottom + whiteMin - 1) ||
+        (black[x + 1] >= blackMin && x < right + blackMin - 1 && y < bottom + blackMin - 1))) return true
     }
   }
   return false
+}
+
+/** Apply the same conservative checks to the preview and every generated detail tile. */
+function inspectNativeTile(pixels) {
+  let first = -1, distinct = false, opaque = true
+  for (let i = 0; i < pixels.length; i++) {
+    const pixel = pixels[i]
+    if (pixel >>> 24 !== 255) opaque = false
+    if (distinct && !opaque) break
+    if (distinct || !(pixel >>> 24)) continue
+    const rgb = pixel & 0xffffff
+    if (first < 0) first = rgb
+    if (rgb !== first) distinct = true
+  }
+  const complete = distinct && opaque &&
+    !overlapsFlatPatch(new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.byteLength), 256, 0, 0, 256, 256)
+  return { first, distinct, complete }
 }
 
 if (parentPort && workerData === 'inspect-discovery') {
@@ -121,4 +140,4 @@ function createFootprintReader(decode = decodeBitmap) {
   }
 }
 
-module.exports = { createFootprintReader, projectBounds, overlapsFlatPatch }
+module.exports = { createFootprintReader, projectBounds, inspectNativeTile }

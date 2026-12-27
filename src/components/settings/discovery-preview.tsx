@@ -47,14 +47,19 @@ export function DiscoveryReview({ preview, prepare, dismiss }: {
         {preview.artwork && <img width="144" height="144" src={'data:image/png;base64,' + preview.artwork}
           alt="Sample from the supplied image" />}
         <div className="min-w-48 flex-1 space-y-1">
-          <p>All supplied detail · {south.toFixed(3)}–{north.toFixed(3)}°N, {Math.abs(west).toFixed(3)}–{Math.abs(east).toFixed(3)}°W</p>
+          <p>File limits · {south.toFixed(3)}–{north.toFixed(3)}°N, {Math.abs(west).toFixed(3)}–{Math.abs(east).toFixed(3)}°W</p>
           <p>{preview.artwork ? `Rough estimate · ${size(preview.estimate * 0.65)} to ${size(preview.estimate * 1.5)} extra`
             : 'No visible sample. Space estimate unavailable.'}</p>
           <p>{size(preview.free)} free · 1 GiB reserved for tracking</p>
           <p className="text-xs">Actual size can vary. Setup stops if space runs low.</p>
         </div>
       </div>
-      <p>Confirm this is your licensed Discovery map. The outline can include gaps. A relief or slope image can have the same location.</p>
+      {preview.uncertain > 0 && (
+        <p role="status" className="font-semibold text-amber-300">
+          {preview.uncertain} of {preview.sampled} samples are blank, partial or uncertain, including edges.
+        </p>
+      )}
+      <p>The preview can miss gaps. Check that you chose your licensed Discovery map. Relief and slope images can have the same location.</p>
       {preview.replacing && <p className="font-semibold text-amber-300">
         Saving will replace your current map. You may lose detail inside the outline and any coverage outside it.
         Keep your current map if unsure.

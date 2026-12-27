@@ -4,53 +4,44 @@ const { createHash } = require('node:crypto')
 const { Worker, workerData, parentPort } = require('node:worker_threads')
 const { openRaster, snapshot, check, DiscoveryError } = require('./discovery-tiff.cjs')
 const { extent, buildPyramid, sampleMap } = require('./discovery-pyramid.cjs')
-const { overlapsFlatPatch } = require('./discovery-footprint.cjs')
+const { inspectNativeTile } = require('./discovery-footprint.cjs')
 
 const FAILED = 'Discovery: Could not read the colour map or write the local copy. Check the drive, file and disk space.'
 const CHANGED = 'The map changed. Choose the file again.'
 
-/** Keep a conservative, bounded index of varied native tiles. Never certify a gap from a coarse parent. */
-function detailIndex(plan, replacing) {
+/** Count only fully opaque native tiles with no detected flat fills. Empty tiles stay in the denominator. */
+function detailIndex(plan) {
   const cells = new Uint8Array(plan.total)
-  let varied = 0
+  let complete = 0
   let first = -1
   let multiple = false
   function record(x, y, pixels) {
-    let colour = -1
-    let opaque = true
-    let distinct = false
-    for (let i = 0; i < pixels.length; i++) {
-      const pixel = pixels[i]
-      if (pixel >>> 24 !== 255) opaque = false
-      if (distinct || !(pixel >>> 24)) continue
-      const rgb = pixel & 0xffffff
-      if (first < 0) first = rgb
-      if (rgb !== first) multiple = true
-      if (colour < 0) colour = rgb
-      if (rgb !== colour) {
-        distinct = true
-        varied++
-        if (!replacing || !opaque) return
-      }
-    }
-    if (distinct && opaque && !overlapsFlatPatch(new Uint8Array(pixels.buffer), 256, 0, 0, 256, 256)) {
+    const result = inspectNativeTile(pixels)
+    if (first < 0) first = result.first
+    if (result.distinct || (result.first >= 0 && result.first !== first)) multiple = true
+    if (result.complete) {
+      complete++
       cells[(y - plan.y0) * (plan.x1 - plan.x0) + x - plan.x0] = 1
     }
   }
   function compare(previous) {
     check(multiple, 'Only one visible colour or no map was found. Check the original file.')
-    const result = { varied, lost: null }
+    const result = { total: plan.total, complete, lost: null }
     if (!previous) return result
     const { packagePath, attestation, maxZoom } = previous
     const { isPackageIdentityCurrent } = require('./official-map-package.cjs')
-    if (!isPackageIdentityCurrent(packagePath, attestation)) return result
+    if (!Number.isInteger(maxZoom) || maxZoom < 0 || maxZoom > 30 ||
+      !isPackageIdentityCurrent(packagePath, attestation)) return result
     const Database = require('better-sqlite3')
-    const db = new Database(packagePath, { readonly: true, fileMustExist: true })
+    let db
     try {
+      db = new Database(packagePath, { readonly: true, fileMustExist: true })
       const addresses = db.prepare('SELECT tile_column, tile_row FROM tiles WHERE zoom_level=?')
       let lost = 0
+      let seen = false
       const scale = 2 ** (plan.maxZoom - maxZoom)
       for (const row of addresses.iterate(maxZoom)) {
+        seen = true
         const x = row.tile_column * scale - plan.x0
         const y = (2 ** maxZoom - 1 - row.tile_row) * scale - plan.y0
         const width = plan.x1 - plan.x0
@@ -62,8 +53,13 @@ function detailIndex(plan, replacing) {
         }
         if (!covered) lost++
       }
-      if (isPackageIdentityCurrent(packagePath, attestation)) result.lost = lost
-    } finally { db.close() }
+      if (seen && isPackageIdentityCurrent(packagePath, attestation)) result.lost = lost
+    } catch {
+      // Only comparison is optional. The new package still requires full independent validation.
+      result.lost = null
+    } finally {
+      try { db?.close() } catch { result.lost = null }
+    }
     return result
   }
   return { record, compare }
@@ -112,7 +108,7 @@ function prepare(image, plan, file, digest, report, previous) {
       BEGIN;`)
     const insert = db.prepare('INSERT INTO tiles VALUES (?,?,?,?)')
     let sinceCheck = 0
-    const detail = detailIndex(plan, Boolean(previous))
+    const detail = detailIndex(plan)
     buildPyramid(image, plan, (z, x, y, bytes, pixels) => {
       if (z === plan.maxZoom) detail.record(x, y, pixels)
       if ((sinceCheck += bytes.length + 8192) > 8 * 1024 ** 2) {

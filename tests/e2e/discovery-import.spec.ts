@@ -13,6 +13,7 @@ test('GeoTIFF setup shows both areas, waits for confirmation and warns about los
       previewDiscoveryGeoTiff: async () => ({
         bounds: [-8, 53, -7, 54], outline: [[-8, 54], [-7, 54], [-7, 53], [-8, 53]],
         free: 8 * 1024 ** 3, estimate: 200 * 1024 ** 2, ticket: 'preview', artwork: null,
+        sampled: 49, uncertain: 44,
         replacing: true, currentBounds: [-8.5, 52.8, -7.5, 53.8],
       }),
       importOfficialMapPackage: async ({ ticket }: { ticket: string }) => {
@@ -27,6 +28,8 @@ test('GeoTIFF setup shows both areas, waits for confirmation and warns about los
   await page.getByRole('button', { name: 'Add Discovery map' }).click()
   const preview = page.getByTestId('discovery-preview')
   await expect(preview).toContainText('replace')
+  await expect(preview).toContainText('44 of 49 samples')
+  await expect(preview).toContainText('blank, partial or uncertain')
   await expect(preview.locator('polygon')).toHaveCount(2)
   await preview.scrollIntoViewIfNeeded()
   await page.screenshot({ path: info.outputPath('preview.png') })

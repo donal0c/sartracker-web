@@ -2,6 +2,7 @@
 const proj4 = require('proj4')
 const { deflateSync, crc32 } = require('node:zlib')
 const { check } = require('./discovery-tiff.cjs')
+const { inspectNativeTile } = require('./discovery-footprint.cjs')
 
 const { ITM_PROJ: itm } = require('../shared/itm.mjs')
 const geographic = proj4(itm, 'EPSG:4326')
@@ -205,11 +206,14 @@ function sampleMap(image, plan) {
   const encode = encoder()
   const pixels = new Uint32Array(65536)
   const side = image.columns === 1 || image.w * image.h > 512 ** 2 ? 3 : 7
-  let best = 0, artwork = null, bytes = 0
-  for (let y = 0; y < side; y++) for (let x = 0; x < side; x++) {
-    const fy = (y + 0.5) / side, fx = (x + 0.5) / side
+  const cols = Math.min(side, plan.x1 - plan.x0), rows = Math.min(side, plan.y1 - plan.y0)
+  const sampled = rows * cols
+  let best = 0, artwork = null, bytes = 0, uncertain = 0
+  for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) {
+    const fy = (y + 0.5) / rows, fx = (x + 0.5) / cols
     pixels.fill(0)
     sample(Math.floor(plan.x0 + (plan.x1 - plan.x0) * fx), Math.floor(plan.y0 + (plan.y1 - plan.y0) * fy), pixels)
+    if (!inspectNativeTile(pixels).complete) uncertain++
     const png = encode(pixels)
     if (png) {
       bytes += png.length
@@ -222,9 +226,9 @@ function sampleMap(image, plan) {
   // Several small PNGs share a page. Allow for indexes and overview tiles
   // (roughly one third more tiles), whose blended colours can cost much more
   // than the indexed detail. This is a planning estimate, never a disk gate.
-  const mean = bytes / (side * side)
+  const mean = bytes / sampled
   const estimate = Math.max(1_048_576, Math.ceil(plan.total * (mean * 1.6 + Math.min(mean * 1.2, 8192))))
-  return { estimate, artwork }
+  return { estimate, artwork, sampled, uncertain }
 }
 
 module.exports = { extent, buildPyramid, sampleMap }

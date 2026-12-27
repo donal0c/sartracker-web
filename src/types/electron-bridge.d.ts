@@ -16,6 +16,8 @@ import type { BreadcrumbQueryTransport } from '../infrastructure/mission-store/b
 import type { OfficialMapViewRequest, OfficialMapViewQualification } from '../features/map/official-map-view-qualification'
 
 export type DiscoveryPreview = {
+  readonly sampled: number
+  readonly uncertain: number
   readonly bounds: readonly [number, number, number, number]
   readonly outline: readonly (readonly [number, number])[]
   readonly currentBounds: readonly [number, number, number, number] | null
