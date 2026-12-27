@@ -408,7 +408,20 @@ describe('renderer pending-evidence marker at the real persistence boundary [DON
     // module through one handler that calls validateIpcSender first.
     const main = readFileSync('electron/main.cjs', 'utf8')
     expect(main).toContain(`setRendererEvidencePending: '${channel}'`)
-    expect(main).toMatch(/ipcMain\.handle\(channel, \(event, \.\.\.args\) => \{\s*validateIpcSender\(event\)\s*return missionStore\[methodName\]\(\.\.\.args\)/u)
+    // Only resuming a mission interrupts map preparation. Evidence dispatch
+    // must still follow sender validation directly with the original arguments.
+    expect(main).toContain([
+      'for (const [methodName, channel] of Object.entries(MISSION_STORE_CHANNELS)) {',
+      '    if (ownedQueryMethods.has(methodName)) {',
+      '      continue',
+      '    }',
+      '    ipcMain.handle(channel, (event, ...args) => {',
+      '      validateIpcSender(event)',
+      "      if (methodName === 'resumeMission') electronRuntimeContext.mapInstaller?.interruptGeoTiff()",
+      '      return missionStore[methodName](...args)',
+      '    })',
+      '  }',
+    ].join('\n'))
     const ownedQueryMethods = /const ownedQueryMethods = new Set\(\[([\s\S]*?)\]\)/u.exec(main)?.[1] ?? ''
     expect(ownedQueryMethods).not.toContain('setRendererEvidencePending')
   })
