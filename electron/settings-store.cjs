@@ -7,6 +7,7 @@ const { syncDirectoryDurably, writeFileDurably } = require('./durable-file.cjs')
 const { isPackageIdentityCurrent } = require('./official-map-package.cjs')
 const { inspectOfficialMapPackageInWorker } = require('./official-map-package-inspector.cjs')
 const { decodeOfficialMapTile } = require('./official-map-tile-decoder.cjs')
+const { createMapInstaller } = require('./official-map-install.cjs')
 
 const SETTINGS_FILE_NAME = 'settings.json'
 // A damaged settings.json is renamed to settings.json.corrupt-<timestamp> and
@@ -104,8 +105,17 @@ function createElectronSettingsStore(options) {
   const decodeTile = options.decodeOfficialMapTile ?? decodeOfficialMapTile
   const runtimeLog = options.runtimeLog
   let saveTail = Promise.resolve()
+  const mapInstaller = createMapInstaller({
+    userDataPath, decodeTile, now, statfs: options.statfs,
+    withSavedMaps: (operation) => runExclusive(async () => {
+      const saved = await readPersisted(true)
+      if (saved.settingsRecovery) throw new Error('Official map package recovery needs repaired settings. Save settings first.')
+      return operation(saved.officialMaps.packages)
+    }),
+  })
 
   return {
+    mapInstaller,
     loadAppSettings,
     saveAppSettings,
     loadRuntimeBootstrapSettings,
@@ -201,14 +211,30 @@ function createElectronSettingsStore(options) {
     const sourceMetadata = await readOfficialMapSourceMetadata(input.officialMaps)
 
     const persist = async () => {
+      const candidate = mapInstaller.candidateFor(
+        readOfficialMapPackageKeys(input.officialMaps?.packages), previous.officialMaps.packages,
+      )
+      // A late map identity or space check can still fail at settings rename.
+      // A separate credential generation cannot be rolled back by that rename.
+      if (candidate && (input.dataSource.clearSecret || readOptionalString(input.dataSource.secretInput).trim())) {
+        throw new Error('Save tracking login changes separately. Remove the pending map, save, then add the map again.')
+      }
+      await mapInstaller.prepare(candidate, previous.officialMaps.packages)
+      const requestedMaps = candidate ? {
+        ...input.officialMaps,
+        // The proxy uses the first matching tile. Preserve independent
+        // registrations without letting an older file shadow this update.
+        packages: [candidate, ...input.officialMaps.packages.filter((item) =>
+          !mapInstaller.replaces(candidate, item) && item?.packagePath !== candidate.packagePath)],
+      } : input.officialMaps
       const next = {
         missionDefaults: normalizeMissionDefaults(input.missionDefaults),
         dataSource: normalizeDataSource(input.dataSource),
         officialMaps: await normalizeOfficialMaps(
-          input.officialMaps,
+          requestedMaps,
           now,
           decodeTile,
-          previous.officialMaps,
+          candidate ? { packages: [candidate, ...previous.officialMaps.packages] } : previous.officialMaps,
           sourceMetadata,
         ),
         weather: normalizeWeather(input.weather),
@@ -256,7 +282,9 @@ function createElectronSettingsStore(options) {
       if (credentialGeneration !== undefined) {
         next.credentialGeneration = credentialGeneration
       }
-      await writeJsonAtomically(settingsPath, next)
+      await writeJsonAtomically(settingsPath, next, {
+        beforeRename: () => mapInstaller.checkCandidate(candidate),
+      })
       if (gap !== null) {
         logSettingsEvent({
           level: 'warn',
@@ -264,12 +292,27 @@ function createElectronSettingsStore(options) {
           fields: { setAsideFileName: gap.setAsideFileName },
         })
       }
-      await removeDeletedAppOwnedOfficialMapPackages(previous.officialMaps.packages, next.officialMaps.packages, userDataPath)
-
-      return toView(
+      // Publication is already durable. A cleanup warning must not prevent
+      // the renderer from applying the committed revision.
+      let mapNotice
+      if (candidate && !isPackageIdentityCurrent(candidate.packagePath, candidate.attestation)) {
+        next.officialMaps.packages = next.officialMaps.packages.map(revalidateOfficialMapPackage)
+        mapNotice = 'Settings saved but the map changed during activation. Do not rely on it. Reinstall from the original.'
+      } else {
+        try {
+          await removeDeletedAppOwnedOfficialMapPackages(previous.officialMaps.packages, next.officialMaps.packages, userDataPath)
+          await mapInstaller.published(candidate)
+        } catch {
+          mapNotice = 'Settings saved. An old map file may still use disk space. Restart SAR Tracker and check the available space.'
+        }
+      }
+      const view = toView(
         next,
         await hasSecret(next.dataSource.authMode, next.credentialGeneration),
       )
+      if (!mapNotice) return view
+      logSettingsEvent({ level: 'warn', event: 'map_cleanup_failed', fields: {} })
+      return { ...view, mapNotice }
     }
 
     const withOfficialMapMutation = options?.withOfficialMapMutation
@@ -779,7 +822,7 @@ async function writeJsonAtomically(filePath, payload, options = {}) {
           // ignore — permission hardening is best-effort (see DON-177 scope)
         }
       }
-      : undefined,
+      : options.beforeRename,
   })
 }
 
@@ -1224,6 +1267,7 @@ async function validateOfficialMapPackage(input) {
     }
 
     const metadata = await inspectOfficialMapPackageInWorker(input.packagePath, {
+      sizeBytes: stats.size,
       decodeTile: input.decodeTile,
       now: input.now,
     })

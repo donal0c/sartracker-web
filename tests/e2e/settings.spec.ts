@@ -184,7 +184,7 @@ test.describe('M12 settings workspace', () => {
     await expect(page.getByTestId('settings-workspace')).toBeVisible()
     await expect(page.getByTestId('settings-section-tracking-sources')).toHaveAttribute('aria-current', 'page')
     await page.getByTestId('settings-section-mapping').click()
-    await expect(page.getByTestId('official-map-source-status')).toContainText('Official maps are not configured.')
+    await expect(page.getByTestId('official-map-source-status')).toContainText('Online MapGenie is not configured.')
     await page.getByTestId('settings-section-tracking-sources').click()
 
     await page.getByRole('button', { name: 'Traccar HTTP' }).click()

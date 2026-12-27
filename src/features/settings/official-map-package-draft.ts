@@ -1,11 +1,13 @@
-import type { AppSettingsDraft } from './settings-types'
+import type { AppSettingsDraft, OfficialMapPackageSettings } from './settings-types'
 
-/** Adds a just-imported package as pending until the next save validates it. */
+/** Keep the current registration alongside the checked candidate until Save. */
 export function addPendingOfficialMapPackage(input: {
   readonly packages: AppSettingsDraft['officialMaps']['packages']
   readonly packagePath: string
   readonly message: string
   readonly sizeBytes: number
+  readonly details: Pick<OfficialMapPackageSettings,
+    'bounds' | 'minZoom' | 'maxZoom' | 'tileCount' | 'tileFormat' | 'createdAt' | 'verifiedAt'> | undefined
 }): AppSettingsDraft['officialMaps']['packages'] {
   const normalizedPath = input.packagePath.trim()
   if (normalizedPath === '') {
@@ -26,7 +28,8 @@ export function addPendingOfficialMapPackage(input: {
     sizeBytes: input.sizeBytes,
     createdAt: '',
     verifiedAt: '',
-    message: `${input.message} Pending validation after save.`,
+    ...input.details,
+    message: `${input.message} Save & Close to use this map. Remove this pending copy to keep your current map.`,
   }
 
   return [

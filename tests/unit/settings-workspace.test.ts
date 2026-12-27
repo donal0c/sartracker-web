@@ -644,6 +644,82 @@ describe('SettingsWorkspace', () => {
     expect(packageStatus.textContent).not.toContain('reeks-standard-60km-z16.mbtiles')
   })
 
+  it('lets the operator close Settings when the drive hangs and ignores late replies [DON-144]', async () => {
+    const { SettingsWorkspace } = await import('../../src/components/settings-workspace')
+    arrangeDefaults()
+    const onClose = vi.fn()
+    let finish!: () => void
+    const hung = new Promise<void>((resolve) => { finish = resolve })
+    let choose!: () => void
+    const chooser = new Promise<void>((resolve) => { choose = resolve })
+    const unsubscribe = vi.fn()
+    const bridge = {
+      chooseOfficialMapPackagePath: vi.fn(async () => {
+        await chooser
+        return '/synthetic/source.mbtiles'
+      }),
+      onOfficialMapPackageProgress: () => unsubscribe,
+      importOfficialMapPackage: async () => {
+        await hung
+        return { packagePath: '/synthetic/late.mbtiles', message: 'File checked.', sizeBytes: 12345 }
+      },
+      cancelOfficialMapPackageImport: vi.fn().mockResolvedValue(undefined),
+      discardOfficialMapPackageImport: vi.fn().mockResolvedValue(undefined),
+    }
+    Object.defineProperty(window, 'sartrackerElectron', { configurable: true, value: bridge })
+    mocks.isElectronRuntimeAvailable.mockReturnValue(true)
+    render(React.createElement(SettingsWorkspace, { open: true, onClose }))
+    await openSection('mapping')
+    await act(async () => getButton('[data-testid="choose-official-map-package"]').click())
+    const add = getButton('[data-testid="choose-official-map-package"]')
+    expect(add.disabled).toBe(true)
+    await act(async () => {
+      add.click()
+      choose()
+    })
+    expect(bridge.chooseOfficialMapPackagePath).toHaveBeenCalledOnce()
+    await act(async () => getButton('[data-testid="cancel-official-map-package"]').click())
+    expect(bridge.cancelOfficialMapPackageImport).toHaveBeenCalledOnce()
+    expect(unsubscribe).toHaveBeenCalledOnce()
+    expect(getButton('[data-testid="settings-save"]').disabled).toBe(false)
+    await act(async () => getButton('[data-testid="workspace-close-btn"]').click())
+    expect(onClose).toHaveBeenCalledOnce()
+    await act(async () => finish())
+    expect(bridge.discardOfficialMapPackageImport).toHaveBeenCalledWith('/synthetic/late.mbtiles')
+    expect(document.body.textContent).not.toContain('Save & Close to use this map')
+    expect(getButton('[data-testid="choose-official-map-package"]').disabled).toBe(false)
+  })
+
+  it('keeps new tracking credentials separate from pending map saves', async () => {
+    const { SettingsWorkspace } = await import('../../src/components/settings-workspace')
+    arrangeDefaults({
+      ...DEFAULT_APP_SETTINGS,
+      dataSource: {
+        ...DEFAULT_APP_SETTINGS.dataSource, providerType: 'traccar_http', secretPresent: true,
+        baseUrl: 'https://tracking.example.test', email: 'operator@example.test',
+      },
+    })
+    mocks.isElectronRuntimeAvailable.mockReturnValue(true)
+    const bridge = {
+      chooseOfficialMapPackagePath: async () => '/synthetic/source.mbtiles',
+      importOfficialMapPackage: async () => ({
+        packagePath: '/synthetic/copy.mbtiles', message: 'File checked.', sizeBytes: 12345,
+      }),
+    }
+    Object.defineProperty(window, 'sartrackerElectron', { configurable: true, value: bridge })
+    render(React.createElement(SettingsWorkspace, { open: true, onClose: vi.fn() }))
+    await openSection('mapping')
+    await act(async () => getButton('[data-testid="choose-official-map-package"]').click())
+    await openSection('tracking-sources')
+    const secret = await waitForInput('[data-testid="settings-provider-secret"]')
+    expect(getButton('[data-testid="settings-save"]').disabled).toBe(false)
+    setInputValue(secret, 'synthetic-new')
+    expect(document.body.textContent).toContain('Save tracking login changes separately')
+    expect(getButton('[data-testid="settings-save"]').disabled).toBe(true)
+    setInputValue(secret, '')
+    expect(getButton('[data-testid="settings-save"]').disabled).toBe(false)
+  })
+
   it('lets an Electron admin choose a MapGenie source file and Discovery MBTiles package', async () => {
     const onClose = vi.fn()
     const { SettingsWorkspace } = await import('../../src/components/settings-workspace')
@@ -652,7 +728,7 @@ describe('SettingsWorkspace', () => {
       chooseOfficialMapPackagePath: vi.fn().mockResolvedValue('/Volumes/team/reeks-standard-60km-z16.mbtiles'),
       importOfficialMapPackage: vi.fn().mockResolvedValue({
         packagePath: '/Users/test/Library/Application Support/SAR Tracker/official-map-packages/official_discovery_topo.mbtiles',
-        sizeBytes: 1_100_000_000,
+        sizeBytes: 5 * 1024 ** 3,
         replacedExisting: false,
         message: 'Official map package copied into SAR Tracker storage.',
       }),
@@ -696,7 +772,9 @@ describe('SettingsWorkspace', () => {
       sourcePath: '/Volumes/team/reeks-standard-60km-z16.mbtiles',
       mapId: 'official_discovery_topo',
     })
-    expect(document.body.textContent).toContain('Pending validation after save')
+    expect(document.body.textContent).toContain('Save & Close to use this map')
+    expect(document.body.textContent).toContain('5.00 GB')
+    expect(document.body.textContent).not.toMatch(/National|Mission Area|Kerry\/West/u)
     expect(document.body.textContent).toContain('copied into SAR Tracker storage')
 
     await act(async () => {
@@ -870,4 +948,8 @@ async function openSection(section: string): Promise<void> {
   await act(async () => {
     ;(button as HTMLButtonElement).click()
   })
+  if (section === 'mapping') {
+    await act(async () => vi.dynamicImportSettled())
+    await waitForElement('[data-testid="official-map-package-status"]')
+  }
 }

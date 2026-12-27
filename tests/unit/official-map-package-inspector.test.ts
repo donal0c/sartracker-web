@@ -97,6 +97,21 @@ describe('official map package worker inspector', () => {
     ).rejects.not.toThrow(packagePath)
   })
 
+  it('lets a healthy scan outlive the inactivity limit but stops a stalled decoder', async () => {
+    const packagePath = await createPackage(6)
+    const inspected = await inspectOfficialMapPackageInWorker(packagePath, {
+      decodeTile: async () => { await delay(55); return true },
+      timeoutMs: 200,
+      handshakeTimeoutMs: 2000,
+    })
+    expect(inspected.tileCount).toBe(6)
+    await expect(inspectOfficialMapPackageInWorker(packagePath, {
+      decodeTile: () => new Promise<boolean>(() => undefined),
+      timeoutMs: 200,
+      handshakeTimeoutMs: 2000,
+    })).rejects.toThrow(/timed out/iu)
+  })
+
   it('fails closed for worker startup errors and handshake timeouts', async () => {
     const packagePath = await createPackage()
     const missingWorker = path.join(temporaryDirectories[0] ?? os.tmpdir(), 'missing-worker.cjs')

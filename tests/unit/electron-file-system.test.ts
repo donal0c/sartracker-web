@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { access, mkdir, mkdtemp, readFile, realpath, rm, symlink, truncate, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { createRequire } from 'node:module'
@@ -33,8 +33,12 @@ const { createElectronMissionStore } = require('../../electron/mission-store.cjs
     }[]>
   }
 }
+const { createElectronSettingsStore } = require('../../electron/settings-store.cjs') as {
+  readonly createElectronSettingsStore: (options: Record<string, unknown>) => { readonly mapInstaller: unknown }
+}
 const { createElectronFileSystem } = require('../../electron/file-system.cjs') as {
   readonly createElectronFileSystem: (options: {
+    readonly mapInstaller: unknown
     readonly userDataPath: string
     readonly dialog: {
       readonly showOpenDialog: (...args: unknown[]) => Promise<{
@@ -557,40 +561,21 @@ describe('Electron filesystem service', () => {
     })
   })
 
-  it('imports official map packages into app-owned storage with duplicate replacement', async () => {
+  it('rejects malformed or journalled USB copies without disturbing the original or active map', async () => {
     const service = await createService()
     const sourcePath = path.join(userDataPath!, 'usb', 'Reeks Standard 60km.mbtiles')
     await mkdir(path.dirname(sourcePath), { recursive: true })
     await writeFile(sourcePath, 'first package')
 
-    const imported = await service.importOfficialMapPackage({
-      sourcePath,
-      mapId: 'official_discovery_topo',
-    })
-
-    expect(imported).toMatchObject({
-      packagePath: path.join(userDataPath!, 'official-map-packages', 'official_discovery_topo.mbtiles'),
-      sizeBytes: 13,
-      replacedExisting: false,
-      message: 'Official map package copied into SAR Tracker storage.',
-    })
-    await expect(readFile(imported.packagePath, 'utf8')).resolves.toBe('first package')
-    await rm(sourcePath)
-    await expect(access(sourcePath)).rejects.toThrow()
-    await expect(readFile(imported.packagePath, 'utf8')).resolves.toBe('first package')
-
-    await writeFile(sourcePath, 'replacement package')
-    const replacement = await service.importOfficialMapPackage({
-      sourcePath,
-      mapId: 'official_discovery_topo',
-    })
-
-    expect(replacement).toMatchObject({
-      packagePath: imported.packagePath,
-      sizeBytes: 19,
-      replacedExisting: true,
-    })
-    await expect(readFile(imported.packagePath, 'utf8')).resolves.toBe('replacement package')
+    const active = path.join(userDataPath!, 'official-map-packages', 'official_discovery_topo.mbtiles')
+    await mkdir(path.dirname(active))
+    await writeFile(active, 'active')
+    const request = { sourcePath, mapId: 'official_discovery_topo' }
+    await expect(service.importOfficialMapPackage(request)).rejects.toThrow(/Official map package/u)
+    await writeFile(sourcePath + '-wal', 'sidecar')
+    await expect(service.importOfficialMapPackage(request)).rejects.toThrow(/sidecar/u)
+    expect(await readFile(sourcePath, 'utf8')).toBe('first package')
+    expect(await readFile(active, 'utf8')).toBe('active')
   })
 
   it('rejects invalid package paths before copying', async () => {
@@ -634,7 +619,7 @@ describe('Electron filesystem service', () => {
 
   it('preflights disk space before copying official map packages', async () => {
     const service = await createService({
-      statfs: vi.fn().mockResolvedValue({ bavail: 1, bsize: 1 }),
+      statfs: vi.fn().mockResolvedValue({ bavail: 1024 ** 3, bsize: 1 }),
     })
     const sourcePath = path.join(userDataPath!, 'reeks.mbtiles')
     await writeFile(sourcePath, 'package larger than one byte')
@@ -645,6 +630,21 @@ describe('Electron filesystem service', () => {
         mapId: 'official_discovery_topo',
       }),
     ).rejects.toThrow('Not enough free disk space to import the official map package.')
+  })
+
+  it('does not resolve a selected map synchronously on a stalled drive', async () => {
+    const sourcePath = path.join(tmpdir(), 'removable-drive', 'offline.mbtiles')
+    const service = await createService({
+      dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: [sourcePath] }) },
+    })
+    const fs = require('node:fs') as typeof import('node:fs')
+    const resolve = vi.spyOn(fs, 'realpathSync')
+    try {
+      await expect(service.chooseOfficialMapPackagePath()).resolves.toBe(sourcePath)
+      expect(resolve).not.toHaveBeenCalledWith(sourcePath)
+    } finally {
+      resolve.mockRestore()
+    }
   })
 
   async function createService(overrides?: Partial<{
@@ -664,7 +664,7 @@ describe('Electron filesystem service', () => {
         showOpenDialog: vi.fn().mockResolvedValue({ canceled: true, filePaths: [] }),
       },
       shell: overrides?.shell ?? { openPath: vi.fn().mockResolvedValue('') },
-      statfs: overrides?.statfs,
+      mapInstaller: createElectronSettingsStore({ userDataPath, statfs: overrides?.statfs }).mapInstaller,
       getBrowserWindow: () => null,
     })
   }

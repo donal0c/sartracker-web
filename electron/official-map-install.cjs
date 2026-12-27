@@ -1,0 +1,263 @@
+'use strict'
+
+const fs = require('node:fs/promises')
+const path = require('node:path')
+const { randomUUID, createHash } = require('node:crypto')
+const { syncDirectoryDurably, removeFileDurably, writeFileDurably } = require('./durable-file.cjs')
+const { inspectOfficialMapPackageInWorker } = require('./official-map-package-inspector.cjs')
+const { isPackageIdentityCurrent, readPackageIdentity } = require('./official-map-package.cjs')
+
+// Keep the same live-store headroom as the archive attachment viewer.
+const RESERVE = 1024 ** 3
+const NAME = /^sar-import-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.mbtiles$/u
+const CHANGED = 'Official map package changed. Choose the original file and try again.'
+const CANCELLED = 'Official map package import cancelled. Saved maps unchanged.'
+
+/** Refuse unknown capacity and leave the active package in place throughout. */
+async function checkSpace(directory, remaining, statfs = fs.statfs) {
+  const stats = await statfs(directory).catch(() => null)
+  if (!Number.isSafeInteger(stats?.bavail) || !Number.isSafeInteger(stats?.bsize) || stats.bsize <= 0) {
+    throw new Error('Official map package free space could not be checked. Check the laptop disk.')
+  }
+  if (stats.bavail * stats.bsize < remaining + RESERVE) {
+    throw new Error('Not enough free disk space to import the official map package. Leave another 1 GiB free for tracking.')
+  }
+}
+
+/** Check the removable source asynchronously. Never silently omit a live journal. */
+async function snapshot(sourcePath) {
+  for (const suffix of ['-wal', '-shm', '-journal']) {
+    const sidecar = await fs.lstat(sourcePath + suffix).catch((error) => {
+      if (error.code !== 'ENOENT') throw error
+    })
+    if (sidecar) throw new Error('Official map package has a SQLite journal sidecar. Ask for a finished package.')
+  }
+  const stat = await fs.lstat(sourcePath, { bigint: true })
+  if (!stat.isFile() || !Number.isSafeInteger(Number(stat.size))) {
+    throw new Error('Official map package must be a regular file.')
+  }
+  return { size: Number(stat.size), identity: identity(stat) }
+}
+
+/** Match both the opened handle and the path, including changes in place. */
+function identity(stat) {
+  return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':')
+}
+
+/** Copy a bounded amount per turn and flush before the worker opens the candidate. */
+async function copyPackage(sourcePath, destination, initial, signal, progress, statfs, directory) {
+  const source = await fs.open(sourcePath, 'r')
+  const hash = createHash('sha256')
+  try {
+    if (identity(await source.stat({ bigint: true })) !== initial.identity) throw new Error(CHANGED)
+    const buffer = Buffer.allocUnsafe(1024 * 1024)
+    let completed = 0
+    let nextCheck = 64 * 1024 * 1024
+    progress('copy', 0)
+    while (completed < initial.size) {
+      signal.throwIfAborted()
+      const { bytesRead } = await source.read(buffer, 0, Math.min(buffer.length, initial.size - completed))
+      if (!bytesRead) throw new Error(CHANGED)
+      signal.throwIfAborted()
+      const chunk = buffer.subarray(0, bytesRead)
+      hash.update(chunk)
+      await destination.writeFile(chunk)
+      completed += bytesRead
+      progress('copy', completed)
+      if (completed >= nextCheck) {
+        await checkSpace(directory, initial.size - completed, statfs)
+        nextCheck = completed + 64 * 1024 * 1024
+      }
+    }
+    signal.throwIfAborted()
+    if ((await snapshot(sourcePath)).identity !== initial.identity) throw new Error(CHANGED)
+    await destination.sync()
+    return hash.digest('hex')
+  } finally {
+    await source.close()
+  }
+}
+
+/** One installer per single-instance desktop profile. Only Save can publish a candidate. */
+function createMapInstaller({ userDataPath, decodeTile, now, withSavedMaps, statfs }) {
+  const directory = path.resolve(userDataPath, 'official-map-packages')
+  let active = null
+  let pending = null
+
+  /** Only touch our own staged names in the real application directory. */
+  async function library() {
+    const stat = await fs.lstat(directory).catch((error) => {
+      if (error.code !== 'ENOENT') throw error
+    })
+    if (stat && !stat.isDirectory()) throw new Error('Official map package storage is unavailable.')
+    return Boolean(stat)
+  }
+
+  /** Resolve interruption on either side of the atomic settings rename. */
+  function recover() {
+    return withSavedMaps(async (packages) => {
+      if (!await library()) return
+      const saved = new Set(packages.map((entry) => path.resolve(entry.packagePath)))
+      for (const name of await fs.readdir(directory)) {
+        if (!name.endsWith('.pending') || !NAME.test(name.slice(0, -8))) continue
+        const marker = path.join(directory, name)
+        const candidate = marker.slice(0, -8)
+        if (!saved.has(candidate)) {
+          await removeFileDurably(candidate)
+        } else {
+          // Settings reached disk first. Only clean up a retired file if
+          // neither its identity nor the verified replacement has changed.
+          const current = packages.find((entry) => entry.packagePath === candidate)
+          if (!current || !isPackageIdentityCurrent(candidate, current.attestation)) continue
+          const markerStat = await fs.lstat(marker)
+          if (!markerStat.isFile() || markerStat.size > 4096) continue
+          const previous = JSON.parse(await fs.readFile(marker, 'utf8'))
+          for (const { name, identity } of previous) {
+            if (typeof name !== 'string' || (!NAME.test(name) && name !== current.mapId + '.mbtiles')) continue
+            const file = path.join(directory, name)
+            if (saved.has(file)) continue
+            let unchanged = false
+            try { unchanged = readPackageIdentity(file) === identity } catch { /* Missing or uncertain. */ }
+            if (unchanged) await removeFileDurably(file)
+          }
+        }
+        await removeFileDurably(marker)
+      }
+      pending = null
+    })
+  }
+
+  /** A delayed cancel must never delete an already checked copy. */
+  async function cancel() {
+    active?.abort()
+  }
+
+  /** The owning window is leaving. Never wait here for a blocked device read. */
+  async function abandon() {
+    if (active) active.abort()
+    else if (pending) await discard(pending.packagePath)
+  }
+
+  /** Only discard the named unsaved copy. A late reply cannot touch another import. */
+  async function discard(packagePath) {
+    if (!active && pending && pending.packagePath === packagePath) {
+      try { await recover() } catch {
+        throw new Error('Official map package cleanup failed. Restart to clear the unfinished copy.')
+      }
+    }
+  }
+
+  /** Reuse only main-process evidence and only while the same bytes remain selected. */
+  function candidateFor(packages, previous) {
+    let candidate = null
+    for (const [mapId, file] of packages) {
+      if (path.dirname(path.resolve(file)) !== directory || !NAME.test(path.basename(file))) continue
+      if (previous.some((entry) => entry.packagePath === file && entry.mapId === mapId)) continue
+      if (pending?.packagePath !== file || pending.mapId !== mapId) throw new Error(CHANGED)
+      candidate = pending
+    }
+    return candidate
+  }
+
+  /** Replace the managed slot only. Retain independent registrations. */
+  function replaces(candidate, entry) {
+    if (!candidate || candidate.mapId !== entry?.mapId || typeof entry.packagePath !== 'string') return false
+    const name = path.basename(entry.packagePath)
+    return path.dirname(entry.packagePath) === directory && entry.packagePath !== candidate.packagePath &&
+      (NAME.test(name) || name === candidate.mapId + '.mbtiles')
+  }
+
+  /** The durable settings reference now owns this copy. */
+  async function published(candidate) {
+    if (!candidate) return
+    pending = null
+    await removeFileDurably(candidate.packagePath + '.pending')
+  }
+
+  /** Write only names and identities from the last saved managed slot, never renderer input. */
+  async function prepare(candidate, previous) {
+    if (!candidate) return
+    await checkCandidate(candidate)
+    const retired = previous
+      .filter((entry) => replaces(candidate, entry) && isPackageIdentityCurrent(entry.packagePath, entry.attestation))
+      .map((entry) => ({ name: path.basename(entry.packagePath), identity: entry.attestation.identity }))
+    await writeFileDurably(candidate.packagePath + '.pending', JSON.stringify(retired))
+  }
+
+  /** Check again just before settings publication, after any slow unrelated work. */
+  async function checkCandidate(candidate) {
+    if (!candidate) return
+    await checkSpace(directory, 0, statfs)
+    if (pending !== candidate || !isPackageIdentityCurrent(candidate.packagePath, candidate.attestation)) {
+      throw new Error(CHANGED)
+    }
+  }
+
+  /** Separate copy, full validation and hash comparison, without mutating the live map. */
+  async function stage(sourcePath, mapId, report) {
+    if (active) throw new Error('Official map package import already running.')
+    active = new AbortController()
+    const { signal } = active
+    const packagePath = path.join(directory, 'sar-import-' + randomUUID() + '.mbtiles')
+    const marker = packagePath + '.pending'
+    let ownsFile = false
+    let ownsMarker = false
+    try {
+      await recover()
+      const initial = await snapshot(sourcePath)
+      await fs.mkdir(directory, { recursive: true })
+      await library()
+      await checkSpace(directory, initial.size, statfs)
+      signal.throwIfAborted()
+      let lastPhase
+      let lastReport = 0
+      const progress = (phase, completed) => {
+        const time = performance.now()
+        const total = phase === 'copy' || phase === 'hash' ? initial.size : null
+        if (phase === lastPhase && completed !== total && time - lastReport < 200) return
+        lastReport = time
+        lastPhase = phase
+        report?.({ phase, completed, total })
+      }
+      await fs.writeFile(marker, '[]', { flag: 'wx', mode: 0o600 })
+      ownsMarker = true
+      await syncDirectoryDurably(directory)
+      await syncDirectoryDurably(userDataPath)
+      const destination = await fs.open(packagePath, 'wx', 0o600)
+      ownsFile = true
+      const digest = await copyPackage(sourcePath, destination, initial, signal, progress, statfs, directory)
+        .finally(() => destination.close())
+      await syncDirectoryDurably(directory)
+      signal.throwIfAborted()
+      progress('integrity', 0)
+      const metadata = await inspectOfficialMapPackageInWorker(packagePath, {
+        decodeTile, now, signal, sizeBytes: initial.size, onProgress: progress,
+      })
+      if (metadata.sizeBytes !== initial.size || metadata.attestation.sha256 !== digest) throw new Error(CHANGED)
+      await checkSpace(directory, 0, statfs)
+      signal.throwIfAborted()
+      pending = { mapId, packagePath, status: 'ready', ...metadata }
+      const { bounds, minZoom, maxZoom, tileCount, tileFormat, createdAt, verifiedAt } = metadata
+      return { packagePath, sizeBytes: initial.size, replacedExisting: false,
+        details: { bounds, minZoom, maxZoom, tileCount, tileFormat, createdAt, verifiedAt },
+        message: 'File checked. Saving replaces the installed Discovery package.' }
+    } catch (error) {
+      if (ownsMarker) {
+        try {
+          if (ownsFile) await removeFileDurably(packagePath)
+          await removeFileDurably(marker)
+        } catch {
+          throw new Error('Official map package was not installed. Restart to clear the unfinished copy.')
+        }
+      }
+      if (signal.aborted) throw new Error(CANCELLED)
+      if (error.message?.startsWith('Official map package ') || error.message?.startsWith('Not enough free disk space')) throw error
+      throw new Error('Official map package could not be copied. Check the source drive and laptop disk space, then try again.')
+    } finally {
+      active = null
+    }
+  }
+  return { stage, cancel, discard, abandon, recover, candidateFor, checkCandidate, replaces, published, prepare }
+}
+
+module.exports = { createMapInstaller }

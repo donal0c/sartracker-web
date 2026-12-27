@@ -1143,18 +1143,20 @@
           </div>
           <h3>One-time setup (desktop app)</h3>
           <ol>
-            <li>Keep the team’s private MapGenie source file in a secure, accessible location on the computer. Have the prepared <code>.mbtiles</code> map package ready.</li>
+            <li>Ask your team’s map administrator for the prepared Discovery <code>.mbtiles</code> file. You can install and use it offline.</li>
             <li>Open <strong>Settings → Mapping</strong>.</li>
-            <li>Press <strong>Choose MapGenie File</strong> and pick the source file.</li>
-            <li>Press <strong>Add Discovery Package</strong> and pick the <code>.mbtiles</code> file. The app imports a copy of the package into its own storage.</li>
-            <li>Press <strong>Save &amp; Close</strong>. Reopen <strong>Settings → Mapping</strong> and check the package status under <strong>Official offline packages</strong>.</li>
-            <li>In <strong>Maps</strong>, choose <strong>Discovery Topo</strong>.</li>
+            <li>For offline maps alone, leave the online source at <strong>None</strong>. If you also use the optional online service, press <strong>Choose MapGenie File</strong> and select the team’s private source file.</li>
+            <li>Before a mission, leave enough free space for another copy of the file plus 1 GiB for tracking. Keep the original with the map administrator. Leave the existing map installed.</li>
+            <li>Save any tracking password or token changes separately before adding a map. If you have already added one, remove only the <strong>Pending</strong> copy, save the login change and add the map again.</li>
+            <li>Press <strong>Add Discovery Package</strong> and pick the prepared <code>.mbtiles</code> file. Keep the drive connected. The app copies the file, checks the database, reads each tile and checks the copy against the original. Large maps can take several minutes.</li>
+            <li>Use <strong>Cancel import</strong> to stop, or <strong>Remove</strong> on the <strong>Pending</strong> copy to discard it after checking. The saved map stays in place. If copying or checking fails, check the drive and free space before trying again.</li>
+            <li>Press <strong>Save &amp; Close</strong> to replace the installed Discovery package. Reopen <strong>Settings → Mapping</strong> and confirm <strong>Ready</strong> under <strong>Official offline packages</strong>. After an interruption, check which map is there before trying again. Unfinished copies are cleared on restart.</li>
+            <li>In <strong>Maps</strong>, choose <strong>Discovery Topo</strong>. Move to your destination and use <strong>Check View</strong> at the zoom you need.</li>
           </ol>
           <p>
             Raw Discovery files (<code>.zip</code>, <code>.tif</code>) are not accepted. An admin must prepare
-            an <code>.mbtiles</code> package first. Packages are labelled <strong>Standard</strong> (under 2 GB,
-            the Kerry/West area, recommended), <strong>Mission Area</strong> (2–4 GB) or <strong>National</strong>
-            (over 4 GB, prepared in advance, never during a mission).
+            an <code>.mbtiles</code> package first. File size and <strong>Check package bounds</strong>
+            cannot confirm that there is useful map detail at your destination.
           </p>
           <p>
             SAR Tracker remembers the map you chose. On the next start it opens on OpenTopoMap for a
@@ -1201,7 +1203,7 @@
               <tr><td>Package shows <em>missing</em></td><td>The file is no longer there. Re-import it from the USB.</td></tr>
               <tr><td>Package shows <em>unreadable</em></td><td>The file is damaged. Get a fresh copy from the map admin.</td></tr>
               <tr><td>View is outside the package</td><td>Pan to the search area, or import a wider package.</td></tr>
-              <tr><td>Official maps say <em>Not configured</em></td><td>No MapGenie file has been chosen yet (or you are in the hosted test copy, which only has public maps).</td></tr>
+              <tr><td>Online source says <em>Not configured</em></td><td>This is normal without MapGenie. Check the offline package separately in Settings → Mapping.</td></tr>
             </tbody>
           </table>
           <p>

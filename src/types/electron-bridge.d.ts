@@ -2,6 +2,7 @@ import type { WatchedGpxDirectoryListing } from '../features/gpx/start-gpx-runti
 import type {
   AppSettings,
   AppSettingsDraft,
+  OfficialMapPackageSettings,
   RuntimeBootstrapSettings,
 } from '../features/settings/settings-types'
 import type { LayerCatalogStore } from '../infrastructure/layer-catalog-store/tauri-layer-catalog-store'
@@ -13,6 +14,12 @@ import type { DiagnosticEvent } from '../features/diagnostics/diagnostic-event-l
 import type { ArchiveReviewBridge } from '../infrastructure/archive-review/archive-review-types'
 import type { BreadcrumbQueryTransport } from '../infrastructure/mission-store/breadcrumb-query-client'
 import type { OfficialMapViewRequest, OfficialMapViewQualification } from '../features/map/official-map-view-qualification'
+
+export type OfficialMapImportProgress = {
+  readonly phase: 'copy' | 'integrity' | 'tiles' | 'hash'
+  readonly completed: number
+  readonly total: number | null
+}
 
 export type ElectronTraccarHttpRequest = {
   readonly url: string
@@ -88,6 +95,9 @@ export type SarTrackerElectronBridge = {
   readonly chooseGpxDirectoryPath: () => Promise<string | null>
   readonly chooseOfficialMapSourceFilePath?: () => Promise<string | null>
   readonly chooseOfficialMapPackagePath?: () => Promise<string | null>
+  readonly onOfficialMapPackageProgress?: (listener: (progress: OfficialMapImportProgress) => void) => () => void
+  readonly cancelOfficialMapPackageImport?: () => Promise<void>
+  readonly discardOfficialMapPackageImport?: (packagePath: string) => Promise<void>
   readonly importOfficialMapPackage?: (input: {
     readonly sourcePath: string
     readonly mapId: string
@@ -95,6 +105,8 @@ export type SarTrackerElectronBridge = {
     readonly packagePath: string
     readonly sizeBytes: number
     readonly replacedExisting: boolean
+    readonly details?: Pick<OfficialMapPackageSettings,
+      'bounds' | 'minZoom' | 'maxZoom' | 'tileCount' | 'tileFormat' | 'createdAt' | 'verifiedAt'>
     readonly message: string
   }>
   readonly listGpxDirectoryPaths: (directoryPath: string) => Promise<readonly string[]>
