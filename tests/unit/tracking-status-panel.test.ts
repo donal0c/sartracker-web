@@ -265,7 +265,7 @@ describe('TrackingStatusPanel', () => {
     )
   })
 
-  it('shows persistent degraded evidence health and first-accepted conflict truth [DON-268]', () => {
+  it('shows persistent degraded evidence health and distinguishes the trail from the marker [DON-268]', () => {
     useTrackingStore.setState({ status: { mode: 'online', consecutiveFailures: 0, recovered: false, lastSuccessAt: null, warning: null } })
     useIngestHealthStore.getState().applyEvidenceHealth({
       state: 'degraded',
@@ -289,9 +289,10 @@ describe('TrackingStatusPanel', () => {
     expect(getText('[data-testid="ingest-evidence-health-warning"]')).toContain(
       'finalization and archive export are blocked',
     )
-    expect(getText('[data-testid="position-conflict-warning"]')).toContain(
-      'first accepted fix remains displayed',
-    )
+    const conflict = getText('[data-testid="position-conflict-warning"]')
+    expect(conflict).toContain('1 conflicting fix was recorded separately')
+    expect(conflict).toContain('saved trail keeps the first fix')
+    expect(conflict).toContain('marker may still show a conflicting fix')
   })
 
   it('does not call current positions live in the evidence warning while tracking is not connected [DON-375]', () => {

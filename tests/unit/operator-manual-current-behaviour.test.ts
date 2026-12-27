@@ -57,7 +57,8 @@ describe('operator manual describes current behaviour [DON-301]', () => {
   it.each([
     ['repairable evidence blocks; only a known loss can be acknowledged', 'An admin <em>cannot</em> wave this through'],
     ['a later loss invalidates the acknowledgement', 'the earlier record no longer counts'],
-    ['first accepted fix on a source conflict', 'keeps the first accepted fix'],
+    ['first accepted fix on a source conflict', 'The saved trail keeps the first accepted fix'],
+    ['saved source conflict and marker', 'The device marker may still show the conflicting fix'],
     ['legacy roster recovery', 'Resolve legacy roster'],
     ['every share is reviewed and redacted', 'a person must look through it first'],
     ['correction epoch exception for Search Passes', 'until the corrected archive is finalized'],

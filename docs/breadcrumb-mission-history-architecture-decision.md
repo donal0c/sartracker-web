@@ -79,7 +79,7 @@ This decision extends the existing SQLite mission-store architecture. It does no
 - Repeated SAR Tracker retrieval of the same immutable Traccar database row is
   not a new source observation or breadcrumb. Per-poll delivery accounting is
   transport diagnostics, not separate mission evidence (`SAR-DUP-001`).
-- If the same source identity ever arrives with different content, SAR Tracker preserves the first accepted fix as displayed truth, records the conflicting observation as an anomaly, and warns the operator. It never silently overwrites either observation.
+- If the same source identity ever arrives with different content, SAR Tracker preserves the first accepted fix in the saved trail, records the conflicting observation separately as an anomaly, and warns the operator. It never silently overwrites either observation. The device marker may still show the conflicting observation if it is the newest eligible fix across current positions and trail history.
 - Late or out-of-order fixes remain accepted when valid and are ordered by canonical `fixTime` while retaining receipt time separately.
 - Invalid/rejected fixes never become position truth, but their rejection and reason remain durable and operator-visible.
 - Rejected breadcrumb-history rows are reported with a bounded operator count and delivered to the same durable anomaly-evidence boundary without replacing the latest-current rejection summary. A response with no acceptable rows states the rejected count and reason rather than presenting an unexplained empty device history.

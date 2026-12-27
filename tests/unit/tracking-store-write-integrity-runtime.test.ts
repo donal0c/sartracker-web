@@ -13,7 +13,11 @@ import {
 } from '../../src/features/tracking/traccar-normalization'
 import type { TrackingConnectionStatus, TrackingSnapshot } from '../../src/features/tracking/tracking-types'
 import { startTrackingRuntime } from '../../src/features/tracking/start-tracking-runtime'
+import { createDeviceFeatureCollection } from '../../src/features/tracking/tracking-geojson'
+import { useMissionStore } from '../../src/features/mission/mission-store'
+import type { Mission } from '../../src/infrastructure/mission-store/tauri-mission-store'
 import type {
+  TrackingMissionEvidenceTransfer,
   TrackingHistoryChunkPersistenceInput,
   TrackingHistoryChunkPersistenceResult,
   TrackingSnapshotContext,
@@ -26,7 +30,7 @@ import type {
 
 type RealStore = {
   readonly close: () => void
-  readonly createMission: (input: { readonly name: string }) => Promise<{ readonly id: string }>
+  readonly createMission: (input: { readonly name: string }) => Promise<Mission>
   readonly upsertDevice: (input: Record<string, unknown>) => Promise<unknown>
   readonly persistTrackingPositionsBulk: (input: Record<string, unknown>) => Promise<{
     readonly changedPositionCount: number
@@ -53,6 +57,7 @@ let stopRuntime: (() => Promise<void>) | undefined
 
 afterEach(async () => {
   await stopRuntime?.()
+  useMissionStore.setState({ phase: 'idle', currentMission: null })
   stopRuntime = undefined
   store?.close()
   store = undefined
@@ -80,6 +85,8 @@ async function startWithRealStore(
 ): Promise<{
   readonly missionId: string
   readonly realStore: RealStore
+  readonly displayed: TrackingSnapshot[]
+  readonly current: (snapshot: TrackingSnapshot) => void
   readonly deliver: (snapshot: TrackingSnapshot) => Promise<void> | void
   readonly persistHistoryChunk: (
     input: TrackingHistoryChunkPersistenceInput,
@@ -93,10 +100,12 @@ async function startWithRealStore(
   store = realStore
   const mission = await realStore.createMission({ name: 'Runtime Write Integrity' })
   const statuses: TrackingConnectionStatus[] = []
+  const displayed: TrackingSnapshot[] = []
   const recordMissionEvidenceLoss = vi.fn().mockResolvedValue(undefined)
   let hooks:
     | {
         readonly onSnapshot: (snapshot: TrackingSnapshot, context?: TrackingSnapshotContext) => void | Promise<void>
+        readonly onCurrentSnapshot: (snapshot: TrackingSnapshot, context: TrackingSnapshotContext, transfer: TrackingMissionEvidenceTransfer) => void
         readonly onStatusChange: (status: TrackingConnectionStatus) => void
         readonly persistHistoryChunk: (
           input: TrackingHistoryChunkPersistenceInput,
@@ -120,7 +129,7 @@ async function startWithRealStore(
       persistTrackingPositionsBulk: async (input) =>
         wrapAcknowledgement(await realStore.persistTrackingPositionsBulk(input)) as never,
     },
-    applySnapshot: vi.fn(),
+    applySnapshot: snapshot => { displayed.push(snapshot) },
     applyStatus: (status) => { statuses.push(status) },
     writeCache: false,
     recordMissionEvidenceLoss,
@@ -131,6 +140,12 @@ async function startWithRealStore(
   return {
     missionId: mission.id,
     realStore,
+    displayed,
+    current: (snapshot) => {
+      useMissionStore.setState({ phase: 'active', currentMission: mission })
+      hooks!.onCurrentSnapshot(snapshot, { historyResetKey: mission.id },
+        { missionId: mission.id, claim: vi.fn(), complete: vi.fn() })
+    },
     deliver: (snapshot) => hooks!.onSnapshot(snapshot, { historyResetKey: mission.id }),
     persistHistoryChunk: (input) => hooks!.persistHistoryChunk(input),
     statuses,
@@ -158,10 +173,33 @@ describe('tracking persist loop with the real mission store [DON-338]', () => {
     const latest = runtime.statuses.at(-1)!
     expect(latest.warningCodes).not.toContain('mission_storage_failed')
     expect(latest.warning).toMatch(/1 fix was refused by mission storage/i)
+    expect(latest.warning).not.toContain('a value was missing or invalid')
     expect(runtime.recordMissionEvidenceLoss).not.toHaveBeenCalled()
     await expect(runtime.realStore.countPositions(runtime.missionId)).resolves.toBe(299)
     await expect(runtime.realStore.listIngestAnomalies(runtime.missionId)).resolves.toEqual([
       expect.objectContaining({ kind: 'rejected' }),
+    ])
+  })
+
+  it.each([true, false])('explains a conflict reported only by a current position (delayed: %s) [DON-434]', async delayed => {
+    const runtime = await startWithRealStore()
+    const first = snapshotOf(2, 'traccar')
+    await runtime.deliver(first)
+    await vi.waitFor(async () =>
+      expect(await runtime.realStore.countPositions(runtime.missionId)).toBe(2))
+
+    const original = first.breadcrumbs[0]!
+    const incoming = { ...original, lat: 53.4, timestamp: delayed ? original.timestamp : '2026-04-06T08:01:00.000Z' }
+    runtime.current({ ...first, positions: [incoming], rawBreadcrumbsForPersistence: [] })
+    await vi.waitFor(() => expect(runtime.statuses.at(-1)?.warningCodes).toContain('source_position_id_reused'))
+    const view = runtime.displayed.at(-1)!
+    expect(view.positions[0]?.lat).toBe(incoming.lat)
+    expect(createDeviceFeatureCollection(view).features[0]?.geometry.coordinates[1])
+      .toBe(delayed ? first.breadcrumbs[1]!.lat : incoming.lat)
+    expect(runtime.statuses.at(-1)?.warning).toContain('marker may still show a conflicting fix')
+    await expect(runtime.realStore.countPositions(runtime.missionId)).resolves.toBe(2)
+    await expect(runtime.realStore.listIngestAnomalies(runtime.missionId)).resolves.toEqual([
+      expect.objectContaining({ kind: 'conflict' }),
     ])
   })
 
