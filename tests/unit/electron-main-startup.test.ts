@@ -297,8 +297,16 @@ describe('Electron main startup', () => {
 
   it('turns an unguarded Electron reload into a drained reload', async () => {
     const electronMock = createElectronMock(vi.fn(), undefined, true)
+    const abandon = vi.fn(async () => undefined)
     Module._load = ((request: string, parent: NodeJS.Module | null, isMain: boolean) => {
       if (request === 'electron') return electronMock
+      if (request === './settings-store.cjs') {
+        const real = originalLoad(request, parent, isMain)
+        return { createElectronSettingsStore: (options: unknown) => {
+          const store = real.createElectronSettingsStore(options)
+          return { ...store, mapInstaller: { ...store.mapInstaller, abandon } }
+        } }
+      }
       return originalLoad(request, parent, isMain)
     }) as typeof Module._load
 
@@ -322,6 +330,7 @@ describe('Electron main startup', () => {
       { requestId: request.requestId, ok: true },
     )
     await vi.waitFor(() => expect(createdWindow.webContents.reload).toHaveBeenCalledOnce())
+    expect(abandon).toHaveBeenCalledOnce()
 
     const permittedUnloadEvent = { preventDefault: vi.fn() }
     unloadHandler(permittedUnloadEvent)

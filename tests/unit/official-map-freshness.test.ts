@@ -1,4 +1,4 @@
-import { access, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { createRequire } from 'node:module'
@@ -29,7 +29,9 @@ type SqliteDatabase = {
 type SettingsStore = {
   readonly mapInstaller: {
     readonly recover: () => Promise<void>
-    readonly cancel: () => void
+    readonly cancel: () => Promise<void>
+    readonly discard: (packagePath: string) => Promise<void>
+    readonly abandon: () => Promise<void>
   }
   readonly loadAppSettings: () => Promise<AppSettings>
   readonly saveAppSettings: (input: AppSettingsDraft) => Promise<AppSettings>
@@ -234,7 +236,12 @@ describe('official map freshness and required-view qualification', () => {
     createMbtilesPackage(replacementPath, [{ x: TARGET_TILE.x, y: TARGET_TILE.y, bytes: PNG_B }])
 
     const store = createStore(userDataPath)
-    await store.saveAppSettings(createPackageDraft(packagePath))
+    const initial = createPackageDraft(packagePath)
+    initial.dataSource.secretInput = 'synthetic-original'
+    await store.saveAppSettings(initial)
+    const credentialsPath = path.join(userDataPath, 'credentials.json')
+    const credentials = await readFile(credentialsPath)
+    const originalSettings = await readFile(path.join(userDataPath, 'settings.json'))
     const proxy = createProxy(() => store.loadAppSettings())
     const fileSystem = createElectronFileSystem({
       mapInstaller: store.mapInstaller,
@@ -264,16 +271,47 @@ describe('official map freshness and required-view qualification', () => {
       const malformed = path.join(userDataPath, 'malformed.mbtiles')
       await writeFile(malformed, 'invalid')
       await expect(fileSystem.importOfficialMapPackage({ ...request, sourcePath: malformed })).rejects.toThrow()
-      for (const phase of ['copy', 'tiles']) {
+      for (const phase of ['copy', 'integrity', 'tiles', 'hash']) {
         await expect(fileSystem.importOfficialMapPackage(request, (progress) => {
-          if (progress.phase === phase && progress.completed > 0) store.mapInstaller.cancel()
+          if (progress.phase === phase && (phase === 'integrity' || progress.completed > 0)) void store.mapInstaller.cancel()
         })).rejects.toThrow(/cancelled/iu)
         await expectPrevious()
         expect(await readdir(path.dirname(packagePath))).toEqual([path.basename(packagePath)])
       }
       const interrupted = await fileSystem.importOfficialMapPackage(request)
+      for (const change of [{ secretInput: 'synthetic-edit' }, { clearSecret: true }]) {
+        const combined = createPackageDraft(interrupted.packagePath)
+        Object.assign(combined.dataSource, change)
+        await expect(store.saveAppSettings(combined)).rejects.toThrow(/separately/iu)
+        expect(await readFile(credentialsPath)).toEqual(credentials)
+        expect(await readFile(path.join(userDataPath, 'settings.json'))).toEqual(originalSettings)
+        await expectPrevious()
+      }
+      await store.mapInstaller.cancel()
+      await store.mapInstaller.discard('not-the-current-candidate')
+      await expect(access(interrupted.packagePath)).resolves.toBeUndefined()
       await createStore(userDataPath).mapInstaller.recover()
       await expect(access(interrupted.packagePath)).rejects.toThrow()
+      await expectPrevious()
+      const onReload = await fileSystem.importOfficialMapPackage(request)
+      await store.mapInstaller.abandon()
+      await expect(access(onReload.packagePath)).rejects.toThrow()
+      await expectPrevious()
+      const abandoned = await fileSystem.importOfficialMapPackage(request)
+      const fs = require('node:fs/promises') as typeof import('node:fs/promises')
+      const rename = fs.rename
+      const saveFailure = vi.spyOn(fs, 'rename').mockImplementation(async (source, destination) => {
+        if (destination === path.join(userDataPath, 'settings.json')) throw new Error('interrupted settings rename')
+        return rename(source, destination)
+      })
+      try {
+        await expect(store.saveAppSettings(createPackageDraft(abandoned.packagePath)))
+          .rejects.toThrow('interrupted settings rename')
+      } finally {
+        saveFailure.mockRestore()
+      }
+      await store.mapInstaller.discard(abandoned.packagePath)
+      await expect(access(abandoned.packagePath)).rejects.toThrow()
       await expectPrevious()
       const changed = await fileSystem.importOfficialMapPackage(request)
       await writeFile(changed.packagePath, 'changed')
@@ -288,7 +326,6 @@ describe('official map freshness and required-view qualification', () => {
         ...createPackageDraft(packagePath).officialMaps.packages,
         ...updates.officialMaps.packages,
       ]
-      const fs = require('node:fs/promises') as typeof import('node:fs/promises')
       const interruptedCleanup = vi.spyOn(fs, 'rm').mockRejectedValueOnce(new Error('interrupted'))
       try {
         const published = await store.saveAppSettings(updates)
@@ -317,10 +354,12 @@ describe('official map freshness and required-view qualification', () => {
       const draft = createPackageDraft(last.packagePath)
       draft.officialMaps.packages = [
         ...createPackageDraft(replacement.packagePath).officialMaps.packages,
-        ...draft.officialMaps.packages,
         ...createPackageDraft(other).officialMaps.packages,
+        ...draft.officialMaps.packages,
       ]
       const saved = await store.saveAppSettings(draft)
+      expect(saved.dataSource.secretPresent).toBe(true)
+      expect(await readFile(credentialsPath)).toEqual(credentials)
       expect(saved.officialMaps.packages.map((entry) => entry.packagePath)).toEqual([last.packagePath, other])
       expect(await readdir(path.dirname(packagePath))).toEqual([path.basename(last.packagePath)])
       await expect(access(other)).resolves.toBeUndefined()

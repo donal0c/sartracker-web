@@ -80,7 +80,7 @@ async function copyPackage(sourcePath, destination, initial, signal, progress, s
 
 /** One installer per single-instance desktop profile. Only Save can publish a candidate. */
 function createMapInstaller({ userDataPath, decodeTile, now, withSavedMaps, statfs }) {
-  const directory = path.join(userDataPath, 'official-map-packages')
+  const directory = path.resolve(userDataPath, 'official-map-packages')
   let active = null
   let pending = null
 
@@ -127,10 +127,20 @@ function createMapInstaller({ userDataPath, decodeTile, now, withSavedMaps, stat
     })
   }
 
-  /** Cancel in flight or discard a checked, unsaved copy. Save and discard share a queue. */
+  /** A delayed cancel must never delete an already checked copy. */
   async function cancel() {
+    active?.abort()
+  }
+
+  /** The owning window is leaving. Never wait here for a blocked device read. */
+  async function abandon() {
     if (active) active.abort()
-    else if (pending) {
+    else if (pending) await discard(pending.packagePath)
+  }
+
+  /** Only discard the named unsaved copy. A late reply cannot touch another import. */
+  async function discard(packagePath) {
+    if (!active && pending && pending.packagePath === packagePath) {
       try { await recover() } catch {
         throw new Error('Official map package cleanup failed. Restart to clear the unfinished copy.')
       }
@@ -247,7 +257,7 @@ function createMapInstaller({ userDataPath, decodeTile, now, withSavedMaps, stat
       active = null
     }
   }
-  return { stage, cancel, recover, candidateFor, checkCandidate, replaces, published, prepare }
+  return { stage, cancel, discard, abandon, recover, candidateFor, checkCandidate, replaces, published, prepare }
 }
 
 module.exports = { createMapInstaller }

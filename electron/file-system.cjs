@@ -100,7 +100,9 @@ function createElectronFileSystem(options) {
       })
       const selectedPath = result.canceled ? null : result.filePaths[0] ?? null
       if (selectedPath !== null) {
-        allowFile(selectedPath)
+        // This picker grants import only. Do not resolve a removable drive
+        // synchronously on the main thread or authorise external launching.
+        allowedFiles.add(normalizeResolvedPath(selectedPath))
       }
       return selectedPath
     },

@@ -214,10 +214,18 @@ function createElectronSettingsStore(options) {
       const candidate = mapInstaller.candidateFor(
         readOfficialMapPackageKeys(input.officialMaps?.packages), previous.officialMaps.packages,
       )
+      // A late map identity or space check can still fail at settings rename.
+      // A separate credential generation cannot be rolled back by that rename.
+      if (candidate && (input.dataSource.clearSecret || readOptionalString(input.dataSource.secretInput).trim())) {
+        throw new Error('Save tracking login changes separately. Remove the pending map, save, then add the map again.')
+      }
       await mapInstaller.prepare(candidate, previous.officialMaps.packages)
       const requestedMaps = candidate ? {
         ...input.officialMaps,
-        packages: input.officialMaps.packages.filter((item) => !mapInstaller.replaces(candidate, item)),
+        // The proxy uses the first matching tile. Preserve independent
+        // registrations without letting an older file shadow this update.
+        packages: [candidate, ...input.officialMaps.packages.filter((item) =>
+          !mapInstaller.replaces(candidate, item) && item?.packagePath !== candidate.packagePath)],
       } : input.officialMaps
       const next = {
         missionDefaults: normalizeMissionDefaults(input.missionDefaults),

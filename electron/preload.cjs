@@ -19,6 +19,7 @@ const CHOOSE_OFFICIAL_MAP_PACKAGE_PATH_CHANNEL = 'sartracker:choose-official-map
 const IMPORT_OFFICIAL_MAP_PACKAGE_CHANNEL = 'sartracker:import-official-map-package'
 const MAP_IMPORT_PROGRESS = 'sartracker:official-map-package-progress'
 const CANCEL_MAP_IMPORT = 'sartracker:cancel-official-map-package-import'
+const DISCARD_MAP_IMPORT = 'sartracker:discard-official-map-package-import'
 const LIST_GPX_DIRECTORY_PATHS_CHANNEL = 'sartracker:list-gpx-directory-paths'
 const LIST_WATCHED_GPX_DIRECTORY_PATHS_CHANNEL = 'sartracker:list-watched-gpx-directory-paths'
 // Must match electron/gpx-watched-folder-ipc.cjs [DON-337].
@@ -1334,6 +1335,9 @@ contextBridge.exposeInMainWorld('sartrackerElectron', {
   },
   cancelOfficialMapPackageImport() {
     return ipcRenderer.invoke(CANCEL_MAP_IMPORT)
+  },
+  discardOfficialMapPackageImport(packagePath) {
+    return ipcRenderer.invoke(DISCARD_MAP_IMPORT, packagePath)
   },
   onOfficialMapPackageProgress(listener) {
     const handler = (_event, progress) => listener(progress)

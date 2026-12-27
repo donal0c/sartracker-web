@@ -22,6 +22,7 @@ import {
 
 type MappingSectionProps = {
   readonly busy: boolean
+  readonly beginImport: () => AbortSignal | null
   readonly onProgress: (progress: OfficialMapImportProgress | null) => void
   readonly draft: AppSettingsDraft
   readonly setDraft: SettingsDraftSetter
@@ -45,13 +46,16 @@ export function MappingSection(props: MappingSectionProps) {
     <>
       <SettingsGroup
         title="Official maps"
-        description="The standard Kerry/West operating-area package is recommended for most operations. Mission-area or national packages can be imported for specific deployments but are larger and should be prepared in advance."
+        description="Use Add Discovery Package for the offline map prepared by your team. MapGenie is optional and needs an internet connection."
       >
         <div
           className="border border-[var(--sar-line)] bg-[var(--sar-panel-sunken)] px-4 py-3 text-sm text-stone-200"
           data-testid="official-map-source-status"
         >
-          <p className="font-semibold text-stone-100">{draft.officialMaps.message}</p>
+          <p className="sar-section-label">Online MapGenie service</p>
+          <p className="font-semibold text-stone-100">
+            {draft.officialMaps.status === 'not_configured' ? 'Online MapGenie is not configured.' : draft.officialMaps.message}
+          </p>
           <dl className="mt-2 grid gap-2 text-xs text-stone-300 md:grid-cols-3">
             <div>
               <dt className="sar-section-label">Status</dt>
@@ -78,7 +82,7 @@ export function MappingSection(props: MappingSectionProps) {
         ) : null}
 
         <div className="space-y-2">
-          <p className="sar-section-label">Official map source</p>
+          <p className="sar-section-label">Online source (optional)</p>
           <div className="flex gap-3">
             <ChoiceButton
               active={draft.officialMaps.sourceType === 'none'}
@@ -153,7 +157,7 @@ export function MappingSection(props: MappingSectionProps) {
             onRemove={async (packageId) => {
               if (pending?.id === packageId) {
                 try {
-                  await window.sartrackerElectron?.cancelOfficialMapPackageImport?.()
+                  await window.sartrackerElectron?.discardOfficialMapPackageImport?.(pending.packagePath)
                 } catch {
                   onError('Could not clear the pending map. Restart and check Settings.')
                   return
@@ -221,6 +225,8 @@ export function MappingSection(props: MappingSectionProps) {
   /** Imports an offline discovery package chosen through the desktop chooser. */
   async function handleChoosePackage(): Promise<void> {
     let unsubscribe: (() => void) | undefined
+    const signal = props.beginImport()
+    if (!signal) return
     onError(null)
     try {
       const chooser = window.sartrackerElectron?.chooseOfficialMapPackagePath
@@ -232,10 +238,17 @@ export function MappingSection(props: MappingSectionProps) {
         throw new Error('Official map package import is only available in the Electron app.')
       }
       const packagePath = await chooser()
-      if (packagePath !== null) {
-        props.onProgress({ phase: 'copy', completed: 0, total: null })
-        unsubscribe = window.sartrackerElectron?.onOfficialMapPackageProgress?.(props.onProgress)
+      if (packagePath !== null && !signal.aborted) {
+        unsubscribe = window.sartrackerElectron?.onOfficialMapPackageProgress?.((progress) => {
+          if (!signal.aborted) props.onProgress(progress)
+        })
+        if (unsubscribe) signal.addEventListener('abort', unsubscribe, { once: true })
         const imported = await importer({ sourcePath: packagePath, mapId: 'official_discovery_topo' })
+        if (signal.aborted) {
+          // A check may finish just before the cancellation reaches Electron.
+          await window.sartrackerElectron?.discardOfficialMapPackageImport?.(imported.packagePath)
+          return
+        }
         updateDraft(setDraft, (current) => ({
           ...current,
           officialMaps: {
@@ -251,11 +264,14 @@ export function MappingSection(props: MappingSectionProps) {
         }))
       }
     } catch (chooseError) {
+      if (signal.aborted) return
       const message = toErrorMessage(chooseError).replace(/^Error invoking remote method '[^']+': Error: /u, '')
       onError(message)
     } finally {
-      unsubscribe?.()
-      props.onProgress(null)
+      if (!signal.aborted) {
+        unsubscribe?.()
+        props.onProgress(null)
+      }
     }
   }
 }

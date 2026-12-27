@@ -95,6 +95,7 @@ export type SarTrackerElectronBridge = {
   readonly chooseOfficialMapPackagePath?: () => Promise<string | null>
   readonly onOfficialMapPackageProgress?: (listener: (progress: OfficialMapImportProgress) => void) => () => void
   readonly cancelOfficialMapPackageImport?: () => Promise<void>
+  readonly discardOfficialMapPackageImport?: (packagePath: string) => Promise<void>
   readonly importOfficialMapPackage?: (input: {
     readonly sourcePath: string
     readonly mapId: string

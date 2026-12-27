@@ -112,6 +112,7 @@ const CHOOSE_OFFICIAL_MAP_PACKAGE_PATH_CHANNEL = 'sartracker:choose-official-map
 const IMPORT_OFFICIAL_MAP_PACKAGE_CHANNEL = 'sartracker:import-official-map-package'
 const MAP_IMPORT_PROGRESS = 'sartracker:official-map-package-progress'
 const CANCEL_MAP_IMPORT = 'sartracker:cancel-official-map-package-import'
+const DISCARD_MAP_IMPORT = 'sartracker:discard-official-map-package-import'
 const LIST_GPX_DIRECTORY_PATHS_CHANNEL = 'sartracker:list-gpx-directory-paths'
 const LIST_WATCHED_GPX_DIRECTORY_PATHS_CHANNEL = 'sartracker:list-watched-gpx-directory-paths'
 const INGEST_MARKER_ATTACHMENT_CHANNEL = 'sartracker:ingest-marker-attachment'
@@ -306,6 +307,7 @@ const electronRuntimeContext = {
   runtimeLog: null,
   startupEvidenceService: null,
   officialMapProxy: null,
+  mapInstaller: null,
   archiveReviewSessionManager: null,
   archiveReviewRendererLossFence: null,
   archiveCleanupStartupRecovery: null,
@@ -417,6 +419,7 @@ async function createWindow(
     // A renderer crash leaves the operator with a blank or frozen window; record
     // it so the next launch can surface a recovery notice with the exit reason.
     window.webContents.on('render-process-gone', (_event, details) => {
+      abandonMapImport(runtimeLog)
       // `clean-exit` fires on normal window teardown; only record genuine faults so a
       // normal quit never writes a spurious crash or trips the recovery notice.
       if (!isRendererFaultReason(details?.reason)) {
@@ -626,6 +629,13 @@ function reportDrainEscalationFailure(runtimeLog, error, context, fallbackShownF
   }
 }
 
+/** The incoming renderer cannot adopt progress or an unsaved copy from the old window. */
+function abandonMapImport(runtimeLog) {
+  void electronRuntimeContext.mapInstaller?.abandon().catch(() => {
+    appendRuntimeEvent(runtimeLog, { level: 'warn', event: 'map_import_cleanup_failed', fields: {} })
+  })
+}
+
 /**
  * Prevents renderer content from navigating the operational window or opening
  * auxiliary windows outside the controlled SAR Tracker shell.
@@ -656,6 +666,7 @@ function installWindowTeardownGuards(
     }).then(() => {
       allowNextUnload = true
       closeAllowed = true
+      abandonMapImport(runtimeLog)
       window.close()
     }).catch((error) => {
       closeInProgress = false
@@ -677,6 +688,7 @@ function installWindowTeardownGuards(
       return rendererTeardownCoordinator.ensureUnexpectedRendererLossFenced()
     }).then(() => {
       allowNextUnload = true
+      abandonMapImport(runtimeLog)
       return window.loadURL(targetUrl)
     }).then(() => {
       return rendererTeardownCoordinator.markRendererAvailable()
@@ -710,6 +722,7 @@ function installWindowTeardownGuards(
           reportUnsafeRendererRestore(error, runtimeLog)
         })
       })
+      abandonMapImport(runtimeLog)
       window.webContents.reload()
       reloadInProgress = false
     }).catch((error) => {
@@ -1281,6 +1294,10 @@ function registerIpcHandlers(
   ipcMain.handle(CANCEL_MAP_IMPORT, (event) => {
     validateIpcSender(event)
     return settingsStore.mapInstaller.cancel()
+  })
+  ipcMain.handle(DISCARD_MAP_IMPORT, (event, packagePath) => {
+    validateIpcSender(event)
+    return settingsStore.mapInstaller.discard(packagePath)
   })
   ipcMain.handle(LIST_GPX_DIRECTORY_PATHS_CHANNEL, (event, directoryPath) => {
     validateIpcSender(event)
@@ -1935,6 +1952,7 @@ async function startElectronApp(startupWatchdog) {
     safeStorage,
     runtimeLog,
   })
+  electronRuntimeContext.mapInstaller = settingsStore.mapInstaller
   void settingsStore.mapInstaller?.recover().catch(() => {
     appendRuntimeEvent(runtimeLog, { level: 'warn', event: 'map_import_cleanup_failed', fields: {} })
   })

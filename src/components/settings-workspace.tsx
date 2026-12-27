@@ -78,6 +78,7 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
   const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
   const [mapProgress, setMapProgress] = useState<OfficialMapImportProgress | null>(null)
+  const mapRequest = useRef<AbortController | null>(null)
   const importing = mapProgress !== null
   const [testing, setTesting] = useState(false)
   const [feedback, setFeedback] = useState<string | null>(null)
@@ -186,6 +187,8 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
   const errorCounts = useMemo(() => countValidationErrorsBySection(validationErrors), [validationErrors])
   const blockingSections = SETTINGS_SECTIONS.filter((section) => errorCounts[section.id] > 0)
   const hasValidationErrors = Object.keys(validationErrors).length > 0
+  const pendingMap = draft?.officialMaps.packages.find((entry) => entry.status === 'pending')
+  const separateLogin = Boolean(pendingMap && (draft?.dataSource.secretInput.trim() || draft?.dataSource.clearSecret))
 
   return (
     <>
@@ -253,11 +256,15 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
           <div className="space-y-3">
             {mapProgress ? (
               <MapImportProgress progress={mapProgress} cancel={() => void cancelImport()} />
+            ) : separateLogin ? (
+              <p className="text-xs font-semibold text-rose-300" role="alert">
+                Save tracking login changes separately. In Mapping, remove the pending map, save, then add it again.
+              </p>
             ) : blockingSections.length > 0 ? (
               <p className="text-xs font-semibold text-rose-300" data-testid="settings-blocking-errors">
                 Fix before saving: {blockingSections.map((section) => section.label).join(', ')}.
               </p>
-            ) : draft?.officialMaps.packages.some((entry) => entry.status === 'pending') ? (
+            ) : pendingMap ? (
               <p role="status" className="text-xs font-semibold">Discovery checked. Save to use this map.</p>
             ) : (
               <p className="text-[11px] text-stone-500">
@@ -325,7 +332,7 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
                   <button
                     className="border border-rose-400/60 bg-rose-900/80 px-3 py-1.5 text-[11px] font-bold uppercase tracking-wider text-rose-50 disabled:opacity-40"
                     data-testid="settings-stop-tracking-confirm"
-                    disabled={saving || importing || hasValidationErrors}
+                    disabled={saving || importing || separateLogin || hasValidationErrors}
                     onClick={() => {
                       const confirmed = pendingTrackingStop
                       setPendingTrackingStop(null)
@@ -356,7 +363,7 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
             <button
               className="sar-button px-4 py-2 text-[11px] font-bold uppercase tracking-wider disabled:opacity-40"
               data-testid="settings-save"
-              disabled={draft === null || saving || importing || hasValidationErrors}
+              disabled={draft === null || saving || importing || separateLogin || hasValidationErrors}
               onClick={() => handleSave(false)}
               type="button"
             >
@@ -369,6 +376,7 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
                 draft === null ||
                 saving ||
                 importing ||
+                separateLogin ||
                 hasValidationErrors ||
                 !draft.missionDefaults.autoRefreshEnabled
               }
@@ -421,7 +429,17 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
             <Suspense fallback={<p>Loading mapping settings…</p>}>
               <MappingSection
                 busy={saving || importing}
-                onProgress={setMapProgress}
+                beginImport={() => {
+                  if (mapRequest.current) return null
+                  const request = new AbortController()
+                  mapRequest.current = request
+                  setMapProgress({ phase: 'copy', completed: 0, total: null })
+                  return request.signal
+                }}
+                onProgress={(progress) => {
+                  if (progress === null) mapRequest.current = null
+                  setMapProgress(progress)
+                }}
                 coordinateDisplayMode={coordinateDisplayMode}
                 draft={currentDraft}
                 onCoordinateDisplayModeChange={setCoordinateDisplayMode}
@@ -474,10 +492,7 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
   }
 
   function handleRequestClose(): void {
-    if (importing) {
-      void cancelImport()
-      return
-    }
+    if (importing) cancelImport()
     if (!hasUnsavedSettingsDraft()) {
       onClose()
       return
@@ -488,20 +503,28 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
 
   /** Clear a pending candidate before discarding the local draft. */
   async function handleDiscardChanges(): Promise<void> {
-    if (draft?.officialMaps.packages.some((entry) => entry.status === 'pending') && !await cancelImport()) return
+    if (pendingMap) {
+      try {
+        await window.sartrackerElectron?.discardOfficialMapPackageImport?.(pendingMap.packagePath)
+      } catch {
+        setError('Could not clear the pending map. Restart and check Settings before trying again.')
+        return
+      }
+    }
     setShowDiscardConfirmation(false)
     onClose()
   }
 
-  /** The main process owns cancellation and cleanup, including across section changes. */
-  async function cancelImport(): Promise<boolean> {
-    try {
-      await window.sartrackerElectron?.cancelOfficialMapPackageImport?.()
-      return true
-    } catch {
-      setError('Could not clear the pending map. Restart and check Settings before trying again.')
-      return false
-    }
+  /** Return control immediately, even when the OS is still waiting for a removable drive. */
+  function cancelImport(): void {
+    if (!mapRequest.current) return
+    mapRequest.current.abort()
+    mapRequest.current = null
+    setMapProgress(null)
+    setError('Import cancelled. Saved maps unchanged. Cleanup may take a moment.')
+    void window.sartrackerElectron?.cancelOfficialMapPackageImport?.().catch(() => {
+      setError('Import stopped here. Restart SAR Tracker to clear the unfinished copy.')
+    })
   }
 
   function hasUnsavedSettingsDraft(): boolean {
@@ -536,7 +559,7 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
    * has closed, never only logged.
    */
   async function saveAndApply(forceConnect: boolean): Promise<void> {
-    if (draft === null || saving || importing || hasValidationErrors) {
+    if (draft === null || saving || importing || separateLogin || hasValidationErrors) {
       return
     }
 

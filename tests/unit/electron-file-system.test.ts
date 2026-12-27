@@ -632,6 +632,21 @@ describe('Electron filesystem service', () => {
     ).rejects.toThrow('Not enough free disk space to import the official map package.')
   })
 
+  it('does not resolve a selected map synchronously on a stalled drive', async () => {
+    const sourcePath = path.join(tmpdir(), 'removable-drive', 'offline.mbtiles')
+    const service = await createService({
+      dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: [sourcePath] }) },
+    })
+    const fs = require('node:fs') as typeof import('node:fs')
+    const resolve = vi.spyOn(fs, 'realpathSync')
+    try {
+      await expect(service.chooseOfficialMapPackagePath()).resolves.toBe(sourcePath)
+      expect(resolve).not.toHaveBeenCalledWith(sourcePath)
+    } finally {
+      resolve.mockRestore()
+    }
+  })
+
   async function createService(overrides?: Partial<{
     readonly dialog: {
       readonly showOpenDialog: (...args: unknown[]) => Promise<{

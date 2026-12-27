@@ -7,7 +7,6 @@ test('Discovery import shows real counts and can be cancelled before Save [DON-1
   await expect(page.getByTestId('app-title')).toContainText('SAR Tracker')
   await page.evaluate((settings) => {
     let progress: ((event: OfficialMapImportProgress) => void) | undefined
-    let cancel: (() => void) | undefined
     let attempt = 0
     Object.defineProperty(window, 'sartrackerElectron', { value: {
       archiveReview: { supported: false },
@@ -20,13 +19,13 @@ test('Discovery import shows real counts and can be cancelled before Save [DON-1
       importOfficialMapPackage: async () => {
         if (++attempt === 1) {
           progress?.({ phase: 'tiles', completed: 582, total: null })
-          await new Promise<void>((_, reject) => {
-            cancel = () => reject(new Error('Import cancelled. Saved maps unchanged.'))
-          })
+          // A hung external drive may never settle the original request.
+          await new Promise<void>(() => undefined)
         }
         return { packagePath: '/synthetic/copy.mbtiles', sizeBytes: 12345, message: 'File checked.' }
       },
-      cancelOfficialMapPackageImport: async () => cancel?.(),
+      cancelOfficialMapPackageImport: async () => undefined,
+      discardOfficialMapPackageImport: async () => undefined,
     } })
   }, DEFAULT_APP_SETTINGS)
   await page.getByTestId('open-settings-workspace').click()
@@ -39,6 +38,10 @@ test('Discovery import shows real counts and can be cancelled before Save [DON-1
   await page.screenshot({ path: info.outputPath('progress.png') })
   await page.getByTestId('cancel-official-map-package').click()
   await expect(page.getByTestId('settings-feedback')).toContainText('Saved maps unchanged')
+  await page.keyboard.press('Escape')
+  await expect(page.getByTestId('settings-workspace')).toBeHidden()
+  await page.getByTestId('open-settings-workspace').click()
+  await page.getByTestId('settings-section-mapping').click()
   await choose.click()
   const status = page.getByTestId('official-map-package-status')
   await expect(status).toContainText('Save & Close to use this map')
