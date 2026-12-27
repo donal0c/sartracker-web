@@ -378,7 +378,8 @@ Report PASS or FAIL for each item, then overall PASS/FAIL.`,
     })
     await openWorkspacePanel(page, 'tracking')
     await expect(page.getByTestId('ingest-evidence-health-warning')).toContainText('Current positions remain live')
-    await expect(page.getByTestId('position-conflict-warning')).toContainText('first accepted fix remains displayed')
+    await expect(page.getByTestId('position-conflict-warning')).toContainText('saved trail keeps the first fix')
+    await expect(page.getByTestId('position-conflict-warning')).toContainText('marker may still show a conflicting fix')
     await captureAndRegister(page, {
       testId: 'tracking-degraded-evidence-conflict',
       testName: 'Degraded evidence storage and source conflict warnings',
@@ -386,11 +387,11 @@ Report PASS or FAIL for each item, then overall PASS/FAIL.`,
       verificationPrompt: `Verify SAR Tracker evidence-health warnings:
 1. A critical evidence-health warning clearly says local evidence storage is unavailable
 2. It says current positions remain live and finalization/archive export are blocked
-3. A separate source-conflict warning says the first accepted fix remains displayed
+3. The source-conflict warning explains that the saved trail keeps the first fix and the marker may show a conflicting fix
 4. Current device markers remain visible on the map
 5. No raw source payload, coordinate, or device identifier is disclosed in the warnings
 Report PASS or FAIL for each item, then overall PASS/FAIL.`,
-      playwrightAssertions: ['evidence health warning visible', 'first accepted conflict truth visible'],
+      playwrightAssertions: ['evidence health warning visible', 'saved trail and device marker distinction visible'],
     })
   })
 

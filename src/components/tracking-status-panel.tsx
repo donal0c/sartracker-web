@@ -1,5 +1,6 @@
 import { useMemo } from 'react'
 import { describeCurrentPositionsFreshness } from '../features/tracking/current-positions-freshness'
+import { POSITION_CONFLICT_GUIDANCE } from '../features/tracking/store-write-outcome'
 import { useTrackingStore } from '../features/tracking/tracking-store'
 import { resolveMissionHistoryOmissions } from '../features/layers/breadcrumb-coverage-visibility'
 import { isCriticalTrackingTrustWarning } from '../features/tracking/tracking-trust-warning'
@@ -276,7 +277,8 @@ export function TrackingStatusPanel(props: TrackingStatusPanelProps = {}) {
           data-testid="position-conflict-warning"
         >
           POSITION SOURCE CONFLICT — {evidenceHealth.conflictCount}{' '}
-          {evidenceHealth.conflictCount === 1 ? 'conflicting observation was' : 'conflicting observations were'} retained. The first accepted fix remains displayed.
+          {evidenceHealth.conflictCount === 1 ? 'conflicting fix was' : 'conflicting fixes were'} recorded separately.
+          {' '}{POSITION_CONFLICT_GUIDANCE}
         </p>
       )}
 

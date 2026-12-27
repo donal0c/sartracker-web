@@ -39,6 +39,7 @@ describe('operator manual describes current behaviour [DON-301]', () => {
     ['DON-338 unreadable roster rows', 'DEVICE ROSTER INCOMPLETE'],
     ['DON-338 refused fixes', 'MISSION STORAGE REFUSED FIXES'],
     ['DON-338 reused position ids', 'TRACKING SERVER REUSED POSITION IDS'],
+    ['DON-434 conflicting fix', 'A device marker may still show a conflicting fix even though it was not saved to the trail'],
     ['DON-338 history line updating', 'Updating — the newest positions are being added to the history line'],
     ['DON-338 history warning on every tab', '<strong>MISSION HISTORY</strong> warning appears in the strip under the top bar'],
     ['DON-338 history gap warning while paused', '<em>retries resume when live tracking resumes</em>'],
@@ -56,7 +57,8 @@ describe('operator manual describes current behaviour [DON-301]', () => {
   it.each([
     ['repairable evidence blocks; only a known loss can be acknowledged', 'An admin <em>cannot</em> wave this through'],
     ['a later loss invalidates the acknowledgement', 'the earlier record no longer counts'],
-    ['first accepted fix on a source conflict', 'keeps the first accepted fix'],
+    ['first accepted fix on a source conflict', 'The saved trail keeps the first accepted fix'],
+    ['saved source conflict and marker', 'The device marker may still show the conflicting fix'],
     ['legacy roster recovery', 'Resolve legacy roster'],
     ['every share is reviewed and redacted', 'a person must look through it first'],
     ['correction epoch exception for Search Passes', 'until the corrected archive is finalized'],

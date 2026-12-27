@@ -14,6 +14,54 @@ test.describe('BCP-01 current-position ingest health', () => {
     await expect(page.getByTestId('mission-control')).toHaveAttribute('data-mission-phase', 'active')
   })
 
+  test('distinguishes a marker from the saved trail even with other refusals [DON-434]', async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 1024, height: 768 })
+    await page.evaluate(async () => {
+      const { buildStoreWriteWarnings } = await import('/src/features/tracking/store-write-outcome.ts')
+      const { combineTrackingWarnings } = await import('/src/features/tracking/tracking-warnings.ts')
+      const { applyIngestEvidenceHealth } = await import('/src/features/tracking/ingest-health-store.ts')
+      const { EMPTY_INGEST_EVIDENCE_HEALTH } = await import('/src/domain/tracking-ingest-evidence.ts')
+      applyIngestEvidenceHealth({ ...EMPTY_INGEST_EVIDENCE_HEALTH, conflictCount: 2, rejectedCount: 1,
+        affectedDeviceCount: 1, conflictDeviceIds: ['alpha'] })
+      const { applyTrackingStatus } = await import('/src/features/tracking/tracking-store.ts')
+      applyTrackingStatus({
+        mode: 'online', consecutiveFailures: 0, recovered: false, lastSuccessAt: new Date().toISOString(),
+        ...combineTrackingWarnings(...buildStoreWriteWarnings({
+          missionId: 'test', rejectedPositionTotal: 1, sourceIdentityConflictTotal: 2,
+        }, 'test')),
+      })
+    })
+    await openWorkspacePanel(page, 'tracking')
+    const warning = page.getByTestId('ws-tracking-happened')
+    await expect(warning).toBeVisible()
+    await expect(warning).toContainText('1 fix was refused')
+    await expect(warning).not.toContainText('other fixes were saved')
+    await expect(warning).toContainText('2 conflicting fixes')
+    await expect(warning).toContainText('not saved to the trail')
+    await expect(warning).toContainText('marker may still show')
+    const evidence = page.getByTestId('position-conflict-warning')
+    await expect(evidence).toContainText('2 conflicting fixes were recorded separately')
+    await expect(evidence).toContainText('marker may still show a conflicting fix')
+    await evidence.scrollIntoViewIfNeeded()
+    await page.screenshot({ path: testInfo.outputPath('conflict.png') })
+  })
+
+  test('explains saved conflicts before the first tracking write [DON-434]', async ({ page }, testInfo) => {
+    await page.evaluate(async () => {
+      const { applyIngestEvidenceHealth } = await import('/src/features/tracking/ingest-health-store.ts')
+      const { EMPTY_INGEST_EVIDENCE_HEALTH } = await import('/src/domain/tracking-ingest-evidence.ts')
+      applyIngestEvidenceHealth({ ...EMPTY_INGEST_EVIDENCE_HEALTH, conflictCount: 1,
+        affectedDeviceCount: 1, conflictDeviceIds: ['alpha'] })
+    })
+    await openWorkspacePanel(page, 'tracking')
+    const evidence = page.getByTestId('position-conflict-warning')
+    await expect(evidence).toBeVisible()
+    await expect(evidence).toContainText('saved trail keeps the first fix')
+    await expect(evidence).toContainText('marker may still show a conflicting fix')
+    await expect(page.getByTestId('ws-tracking-panel')).not.toContainText('TRACKING SERVER REUSED POSITION IDS')
+    await page.screenshot({ path: testInfo.outputPath('saved-conflict.png') })
+  })
+
   for (const mixed of [false, true]) {
     test(`names an unconfirmed history range without blaming the server (mixed ${mixed}) [DON-422]`, async ({ page }, testInfo) => {
       await page.evaluate(async (includeMissing) => {
@@ -193,7 +241,7 @@ test.describe('BCP-01 current-position ingest health', () => {
     })
     await openWorkspacePanel(page, 'tracking')
     await expect(page.getByTestId('ingest-evidence-health-warning')).toContainText('Current positions remain live')
-    await expect(page.getByTestId('position-conflict-warning')).toContainText('first accepted fix remains displayed')
+    await expect(page.getByTestId('position-conflict-warning')).toContainText('marker may still show a conflicting fix')
 
     // The same warning must not call positions live once tracking is not connected [DON-375].
     await page.evaluate(async () => {

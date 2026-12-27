@@ -8,6 +8,10 @@
 
 import type { TrackingWarning } from './tracking-warnings'
 
+/** Both the live write warning and the saved conflict alert can appear on their own. */
+export const POSITION_CONFLICT_GUIDANCE =
+  'The saved trail keeps the first fix for each ID. A device marker may still show a conflicting fix. Check positions independently.'
+
 /** The store-write fields of a tracking acknowledgement that the runtime reads. */
 export type StoreWriteOutcome = {
   /** Rows refused in this call (repeats on every re-delivery of the same row). */
@@ -78,16 +82,15 @@ export function buildStoreWriteWarnings(
       ? {
           code: 'mission_storage_rows_rejected',
           text: `MISSION STORAGE REFUSED FIXES — ${formatCount(rejected, 'fix was', 'fixes were')} refused by mission storage `
-            + 'because a value was missing or invalid. They are not on the map; the other fixes were saved. '
+            + 'and left out of the saved trail. '
             + 'Each refusal is listed in the mission ingest anomalies.',
         }
       : null,
     reused > 0
       ? {
           code: 'source_position_id_reused',
-          text: `TRACKING SERVER REUSED POSITION IDS — ${formatCount(reused, 'position id was', 'position ids were')} reused `
-            + 'for a different fix. The fix stored first was kept and the new one is not on the map. '
-            + 'The tracking server may have been reset or restored; check with whoever runs it.',
+          text: `TRACKING SERVER REUSED POSITION IDS — ${formatCount(reused, 'conflicting fix was', 'conflicting fixes were')} `
+            + `not saved to the trail. ${POSITION_CONFLICT_GUIDANCE} Ask the server operator about a reset or restore.`,
         }
       : null,
   ]
