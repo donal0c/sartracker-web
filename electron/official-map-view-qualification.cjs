@@ -1,5 +1,5 @@
 const { createFootprintReader, projectBounds } = require('./discovery-footprint.cjs')
-const { readDiscoveryTile } = require('./discovery-zoom.cjs')
+const { readDiscoveryTile, finestDiscoveryLevel } = require('./discovery-zoom.cjs')
 const MAP_IDS = new Set(['official_discovery_topo', 'official_premium_basemap',
   'official_aerial_imagery', 'official_high_resolution_imagery'])
 const LATITUDE_LIMIT = 85.05112878
@@ -48,10 +48,11 @@ async function qualifyOfficialMapView(input, options) {
 /** Check the displayed imagery and the finest local footprint, without substituting a network response. */
 async function qualifyDiscovery(input, options) {
   const packages = options.packages.filter(pack => pack.mapId === input.mapId && pack.status === 'ready')
-  if (packages.some(pack => pack.attestation?.version !== 1 || !Number.isInteger(pack.maxZoom))) {
+  if (packages.some(pack => pack.attestation?.version !== 1 || !Number.isInteger(pack.minZoom) ||
+      !Number.isInteger(pack.maxZoom) || pack.minZoom < 0 || pack.minZoom > pack.maxZoom || pack.maxZoom > 30)) {
     throw new Error('Validate the Discovery package in Settings before checking this view.')
   }
-  const finest = packages.length ? Math.max(...packages.map(pack => pack.maxZoom)) : input.zoom
+  const finest = packages.length ? finestDiscoveryLevel(packages) : input.zoom
   const sourceZoom = Math.min(input.zoom, finest)
   const reader = createFootprintReader(options.decodeBitmap)
   const current = () => packages.every(options.isCurrent)

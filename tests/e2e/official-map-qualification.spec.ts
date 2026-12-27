@@ -23,6 +23,7 @@ async function openWithOfficialPackage(page: Page): Promise<void> {
     const settings = {...defaults, officialMaps: {...defaults.officialMaps, packages: [mapPackage]}}
     let notifyChanged: () => void = () => undefined
     const bridge = {
+      archiveReview: { supported: false },
       loadAppSettings: async () => structuredClone(settings),
       fetchOfficialMapTile: async (url: string) => ({
         contentType: 'image/png', bytesBase64: png,

@@ -128,8 +128,9 @@ function checkViewCoverage(input: FieldReadinessInput): FieldReadinessCheckItem 
     }
   }
 
-  const readyPackage = findReadyPackage(activeMapId, officialMaps)
-  if (readyPackage === undefined || readyPackage.bounds === null) {
+  const ready = officialMaps.packages.filter(pack => pack.mapId === activeMapId && pack.status === 'ready')
+  const bounds = ready.flatMap(pack => pack.bounds ? [pack.bounds] : [])
+  if (!bounds.length || bounds.length !== ready.length) {
     return {
       id: 'view_covered',
       label: 'Current view covered',
@@ -138,19 +139,23 @@ function checkViewCoverage(input: FieldReadinessInput): FieldReadinessCheckItem 
     }
   }
 
-  const [west, south, east, north] = readyPackage.bounds
+  // The combined envelope is a rejection hint only. The native pixel check must prove every seam.
   const boundsCovered =
-    viewBounds.west >= west &&
-    viewBounds.east <= east &&
-    viewBounds.south >= south &&
-    viewBounds.north <= north
+    viewBounds.west >= Math.min(...bounds.map(box => box[0])) &&
+    viewBounds.east <= Math.max(...bounds.map(box => box[2])) &&
+    viewBounds.south >= Math.min(...bounds.map(box => box[1])) &&
+    viewBounds.north <= Math.max(...bounds.map(box => box[3]))
+  const identities = qualification?.packageIdentities ?? []
+  const current = activeMapId === 'official_discovery_topo'
+    ? identities.length === ready.length && ready.every((pack, index) =>
+        pack.id === identities[index]?.id && pack.attestation?.sha256 === identities[index]?.sha256)
+    : identities.length > 0 && identities.every(identity =>
+        ready.some(pack => pack.id === identity.id && pack.attestation?.sha256 === identity.sha256))
   const covered = boundsCovered && isOfficialMapId(activeMapId) && viewZoom !== undefined &&
     qualification?.status === 'complete' && qualification.totalTiles > 0 &&
     qualification.usableTiles === qualification.totalTiles &&
     officialMapViewKey(qualification) === officialMapViewKey({mapId: activeMapId, bounds: viewBounds, zoom: viewZoom}) &&
-    qualification.packageIdentities.length > 0 && qualification.packageIdentities.every(identity =>
-      officialMaps.packages.some(mapPackage => mapPackage.id === identity.id && mapPackage.status === 'ready' &&
-        mapPackage.attestation?.sha256 === identity.sha256))
+    current
 
   return {
     id: 'view_covered',

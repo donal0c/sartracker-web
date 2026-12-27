@@ -43,6 +43,7 @@ const { createElectronOfficialMapProxy, NO_COVERAGE_TILE_BASE64 } = (await impor
   readonly NO_COVERAGE_TILE_BASE64: string
   readonly createElectronOfficialMapProxy: (options: {
     readonly decodeBitmap?: typeof stripedBitmap
+    readonly nativeImage?: { createFromBuffer: (bytes: Buffer) => unknown }
     readonly loadSettings: () => Promise<unknown>
     readonly fetch: typeof fetch
     readonly decodeOfficialMapTile?: (bytes: Uint8Array, format: string) => boolean | Promise<boolean>
@@ -78,6 +79,37 @@ const { createElectronOfficialMapProxy, NO_COVERAGE_TILE_BASE64 } = (await impor
 }
 
 describe('Electron official map proxy', () => {
+  it('skips empty enlarged crops, prefers detail and labels a lower pack at its native limit', async () => {
+    const fetch = vi.fn()
+    const settings = createSettingsWithPackage('detail')
+    const detail = { ...settings.officialMaps.packages[0]!, minZoom: 15 }
+    const overview = { ...detail, minZoom: 9, maxZoom: 14, packagePath: 'overview' }
+    let overviewAvailable = true
+    const proxy = createElectronOfficialMapProxy({
+      fetch: fetch as never, isPackageCurrent: () => true, decodeOfficialMapTile: () => true,
+      loadSettings: async () => ({ officialMaps: { packages: [overview, detail] } }),
+      createMbtilesReader: path => ({
+        readTile: () => ({ status: 'hit', bytes: Buffer.of(path === 'detail' ? 0 : Number(overviewAvailable)) }),
+        close: vi.fn(),
+      }),
+      nativeImage: { createFromBuffer: bytes => ({
+        getSize: () => ({ width: 256, height: 256 }),
+        crop: ({width}: {width: number}) => ({
+          toBitmap: () => Buffer.alloc(width * width * 4, bytes[0]! * 255), toPNG: () => Buffer.of(1),
+        }),
+      }) },
+    })
+    const url = 'sartracker-official-map://tile/official_discovery_topo/'
+    try {
+      expect(await proxy.fetchOfficialMapTile(url + '14/7000/5000.png')).toMatchObject({ discovery: 'overview' })
+      expect(await proxy.fetchOfficialMapTile(url + '17/56000/40000.png')).toMatchObject({ sourceZoom: 14, bytesBase64: 'AQ==' })
+      overviewAvailable = false
+      expect(await proxy.fetchOfficialMapTile(url + '17/56001/40000.png')).toEqual({
+        discovery: 'missing', bytesBase64: NO_COVERAGE_TILE_BASE64, contentType: 'image/png',
+      })
+      expect(fetch).not.toHaveBeenCalled()
+    } finally { proxy.close() }
+  })
   let tempDir: string | null = null
 
   afterEach(async () => {

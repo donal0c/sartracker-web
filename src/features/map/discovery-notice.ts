@@ -4,7 +4,7 @@ import { latitudeToTileY, longitudeToTileX, type OfflineMapCoverageBounds } from
 import { parseOfficialMapTileUrl, type OfficialMapTileRequest } from './official-map-export'
 
 type Origin = Pick<ElectronOfficialMapTileResponse, 'discovery' | 'sourceZoom'>
-// Only non-default source information. Never keep imagery or treat this as proof of coverage.
+// Keep source exceptions and z19 hits for overzoom. Never keep imagery or use this as coverage proof.
 const observations = new Map<string, OfficialMapTileRequest & Origin>()
 
 /** Forget the previous installation, including recently visited parts of the map. */
@@ -13,12 +13,14 @@ export function resetDiscoveryTiles() {
 }
 
 /** Remember which requests used enlarged, overview, missing or online imagery. */
-export function recordDiscoveryTile(url: string, { discovery, sourceZoom }: Origin) {
+export function recordDiscoveryTile(url: string, origin: Origin | null) {
   if (!url.includes('/official_discovery_topo/')) return
   const tile = parseOfficialMapTileUrl(url)
   const key = `${tile.z}/${tile.x}/${tile.y}`
   observations.delete(key)
-  if (discovery === undefined && sourceZoom === undefined) return
+  if (!origin) return
+  const { discovery, sourceZoom } = origin
+  if (discovery === undefined && sourceZoom === undefined && tile.z !== 19) return
   observations.set(key, { ...tile, ...(discovery && { discovery }), ...(sourceZoom !== undefined && { sourceZoom }) })
   if (observations.size > 2048) observations.delete(observations.keys().next().value!)
 }
@@ -36,12 +38,13 @@ export function describeDiscovery(view: OfflineMapCoverageBounds, zoom: number):
     if (tile.z !== z || tile.x < west || tile.x > east || tile.y < north || tile.y > south) continue
     kinds.add(tile.discovery)
     if (tile.sourceZoom !== undefined) levels.add(tile.sourceZoom)
+    else if (zoom > z && tile.discovery !== 'missing') levels.add(z)
   }
   const notes = []
   if (kinds.has('missing')) notes.push('Offline imagery missing in places.')
   if (kinds.has('online')) notes.push('Uses online imagery.')
   if (kinds.has('overview')) notes.push(`Overview at z${z}.`)
-  if (levels.size || zoom > z) notes.push(`Enlarged from z${[...levels].sort((a,b) => a-b).join('/z') || z}. No extra detail.`)
+  if (levels.size) notes.push(`Enlarged from z${[...levels].sort((a,b) => a-b).join('/z')}. No extra detail.`)
   return notes.join(' ')
 }
 

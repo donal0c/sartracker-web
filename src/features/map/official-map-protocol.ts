@@ -39,15 +39,15 @@ export function registerOfficialMapProtocol(registry: ProtocolRegistry): () => v
       throw new Error('Electron official map bridge is not available.')
     }
 
-    let response
-    try { response = await bridge.fetchOfficialMapTile(request.url) }
-    catch (error) {
+    try {
+      const response = await bridge.fetchOfficialMapTile(request.url)
+      const data = base64ToArrayBuffer(response.bytesBase64)
+      recordDiscoveryTile(request.url, response)
+      return { data }
+    } catch (error) {
+      recordDiscoveryTile(request.url, null)
       window.dispatchEvent(new Event('sartracker:official-map-tile-failed'))
       throw error
-    }
-    recordDiscoveryTile(request.url, response)
-    return {
-      data: base64ToArrayBuffer(response.bytesBase64),
     }
   })
 

@@ -68,6 +68,7 @@ test.describe('map scale bar (DON-339 / M-01)', () => {
       ({ defaults, mapPackage, png }) => {
         const settings = { ...defaults, officialMaps: { ...defaults.officialMaps, packages: [mapPackage] } }
         const bridge = {
+          archiveReview: { supported: false },
           loadAppSettings: async () => structuredClone(settings),
           fetchOfficialMapTile: async () => ({ contentType: 'image/png', bytesBase64: png }),
           checkOfficialMapView: async (request: Record<string, unknown>) => ({

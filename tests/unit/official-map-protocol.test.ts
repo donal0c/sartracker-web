@@ -1,8 +1,24 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { registerOfficialMapProtocol } from '../../src/features/map/official-map-protocol'
+import { describeDiscovery } from '../../src/features/map/discovery-notice'
 
 describe('official map MapLibre protocol', () => {
+  it('withdraws earlier provenance after a failed reload', async () => {
+    const addProtocol = vi.fn()
+    const fetchOfficialMapTile = vi.fn().mockResolvedValueOnce({ discovery: 'online', bytesBase64: 'AQIDBA==' })
+      .mockRejectedValueOnce(new Error('Outage'))
+    Object.defineProperty(window, 'sartrackerElectron', { configurable: true, value: { fetchOfficialMapTile } })
+    const unregister = registerOfficialMapProtocol({ addProtocol, removeProtocol: vi.fn() })
+    const [, loadTile] = addProtocol.mock.calls[0]!
+    const request = { url: 'sartracker-official-map://tile/official_discovery_topo/19/262144/262144.png' }
+    const view = { west: 0, east: 0.0001, south: -0.0001, north: 0 }
+    await loadTile(request)
+    expect(describeDiscovery(view, 20)).toContain('online')
+    await expect(loadTile(request)).rejects.toThrow('Outage')
+    expect(describeDiscovery(view, 20)).toBe('')
+    unregister()
+  })
   afterEach(() => {
     Reflect.deleteProperty(window, 'sartrackerElectron')
   })

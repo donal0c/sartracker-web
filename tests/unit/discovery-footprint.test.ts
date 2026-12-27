@@ -9,6 +9,20 @@ const pack = { id: 'one', mapId, status: 'ready', minZoom: 0, maxZoom: 2,
 const bounds = { west: 5, east: 25, north: -5, south: -20 }
 const input = { mapId, zoom: 2, bounds }
 
+it('checks the highest displayable level of a higher resolution pack', async () => {
+  const options = { ...fixture(0), packages: [{ ...pack, maxZoom: 20 }] }
+  const area = { west: 0.00001, east: 0.0005, north: -0.00001, south: -0.0005 }
+  expect(await qualifyOfficialMapView({ ...input, zoom: 18, bounds: area }, options)).toMatchObject({
+    status: 'complete', message: expect.stringContaining('z19'),
+  })
+})
+
+it.each([null, -1, 3, 0.5])('does not trust an invalid minimum zoom %s', async minZoom => {
+  const options = { ...fixture(0), packages: [{ ...pack, minZoom }] }
+  await expect(qualifyOfficialMapView(input, options)).rejects.toThrow('Validate')
+  expect(options.readTile).not.toHaveBeenCalled()
+})
+
 /** Synthetic native bitmap with a transparent or uncertain western strip. */
 function pixels(edge: number, alpha = 0, width = 256) {
   const bitmap = Buffer.alloc(width * width * 4, 255)

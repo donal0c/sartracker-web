@@ -4,7 +4,7 @@ const Database = require('better-sqlite3')
 const { isPackageIdentityCurrent, verifyPackageAttestation } = require('./official-map-package.cjs')
 const { decodeOfficialMapTile } = require('./official-map-tile-decoder.cjs')
 const { qualifyOfficialMapView, readViewTileRange } = require('./official-map-view-qualification.cjs')
-const { readDiscoveryTile, cropDiscoveryTile } = require('./discovery-zoom.cjs')
+const { readDiscoveryTile, cropDiscoveryTile, finestDiscoveryLevel } = require('./discovery-zoom.cjs')
 
 const OFFICIAL_MAP_TILE_PATTERN = /^\/?tile\/([^/]+)\/(\d+)\/(\d+)\/(\d+)\.png$/
 const WEB_MERCATOR_HALF_WORLD_METRES = 20037508.342789244
@@ -156,7 +156,7 @@ async function fetchOfficialMapTile(options, url, mbtilesReaders, loadOfficialMa
   const officialMaps = await loadOfficialMaps()
   const tile = parseOfficialMapTileUrl(url)
 
-  const localTile = await readLocalPackageTile(officialMaps, tile, mbtilesReaders)
+  const localTile = await readLocalPackageTile(officialMaps, tile, mbtilesReaders, options.nativeImage)
   if (localTile.status === 'hit') {
     return localTile.response
   }
@@ -237,7 +237,7 @@ async function fetchMapGenieTile(options, officialMaps, tile, hadLocalMiss) {
   }
 }
 
-async function readLocalPackageTile(officialMaps, tile, mbtilesReaders) {
+async function readLocalPackageTile(officialMaps, tile, mbtilesReaders, nativeImage) {
   const packages = Array.isArray(officialMaps?.packages) ? officialMaps.packages : []
   const matchingPackages = packages.filter((mapPackage) => mapPackage?.mapId === tile.mapId)
   if (matchingPackages.length === 0) {
@@ -256,17 +256,18 @@ async function readLocalPackageTile(officialMaps, tile, mbtilesReaders) {
   }
 
   if (tile.mapId === 'official_discovery_topo') {
-    const row = await readDiscoveryTile(readyPackages, tile, mbtilesReaders.readTile)
+    const row = await readDiscoveryTile(readyPackages, tile, mbtilesReaders.readTile,
+      (hit, target) => cropDiscoveryTile(hit, target, nativeImage))
     if (row.status === 'package_error') return { status: 'package_error', message: 'Official map package is unreadable.' }
     if (row.status !== 'hit') return { status: 'miss' }
     if (row.source.z < tile.z) {
       return { status: 'hit', response: {
         sourceZoom: row.source.z, contentType: 'image/png',
-        bytesBase64: cropDiscoveryTile(row, tile).toString('base64'),
+        bytesBase64: row.bytes.toString('base64'),
       } }
     }
     return { status: 'hit', response: {
-      ...(row.pack.maxZoom > tile.z ? { discovery: 'overview' } : {}),
+      ...(finestDiscoveryLevel(readyPackages) > tile.z ? { discovery: 'overview' } : {}),
       contentType: contentTypeForTileFormat(row.pack.tileFormat), bytesBase64: Buffer.from(row.bytes).toString('base64'),
     } }
   }
