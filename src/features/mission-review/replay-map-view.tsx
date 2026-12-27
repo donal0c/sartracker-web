@@ -365,6 +365,7 @@ export function ReplayMapView({ evidence }: { readonly evidence: ReplayMapState 
       </p>
       <button type="button" className="rounded border border-stone-500 px-2 py-1 text-sm" onClick={() => {
         setGraphics('restoring')
+        setGridStatus('')
         setErrors({})
         setStyleVersion((version) => version + 1)
         setRetry((count) => count + 1)

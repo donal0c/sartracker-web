@@ -90,6 +90,8 @@ export default [
 /** Rehearse the offline crossing southwest of Carrauntoohil, with the supplied Reeks or national pack. */
 async function verifyIrishGrid(app, switchOff) {
   const t = id => app.page.getByTestId(id)
+  const close = t('ws-mission-close')
+  if (await close.isVisible()) await close.click()
   await app.page.evaluate(() => {
     window.__SARTRACKER_MAP__.jumpTo({ center: [-9.7478425032, 51.9955909199], zoom: 13, pitch: 0, bearing: 0 })
   })

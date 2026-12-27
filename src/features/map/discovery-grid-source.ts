@@ -1,6 +1,7 @@
 import { OFFICIAL_MAP_TILE_PROTOCOL, parseOfficialMapTileUrl } from './official-map-export'
 
 export const DISCOVERY = 'official_discovery_topo'
+export const GRID_UNCONFIRMED = 'Irish Grid hidden. Map source unconfirmed. Reopen Discovery to retry.'
 type Tile = { x: number; y: number; z: number }
 type Observation = { origin: 'local' | 'online' | 'missing' | 'unknown' }
 // A raster source object belongs to one camera and one installation. Never infer
@@ -47,7 +48,7 @@ export function discoveryGridStatus(source: object, visible: readonly Tile[]): s
   const origins = visible.map(tile => tiles?.get(key(tile))?.origin)
   if (origins.includes('online')) return 'Irish Grid hidden. This view uses online maps with possible printed lines. Check references with the cursor.'
   if (!origins.length || origins.some(origin => origin !== 'local' && origin !== 'missing')) {
-    return 'Irish Grid hidden. Map source unconfirmed. Reopen Discovery to retry.'
+    return GRID_UNCONFIRMED
   }
   return origins.includes('local') ? '' : 'Irish Grid hidden. Offline imagery missing throughout this view.'
 }
