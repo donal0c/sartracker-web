@@ -25,7 +25,10 @@ export default [
     check: 'Offline map package',
     id: 'offline-map',
     timeoutMs: 20 * 60_000,
-    manualSteps: ['Inspect the Discovery Topo screenshots (before and after restart) for rendered map tiles.'],
+    manualSteps: [
+      'Inspect the Discovery Topo screenshots (before and after restart) for rendered map tiles.',
+      'At the known Reeks crossing check readable E 080 and N 084 lines at the centre, then the same map without lines. Keep screenshots private.',
+    ],
     async run(ctx) {
       const source = ctx.options.mapPackage
       if (source === undefined) {
@@ -57,6 +60,7 @@ export default [
       await closeWorkspace(first.page)
       await selectDiscovery(first)
       await first.shot('discovery-before-restart')
+      await verifyIrishGrid(first, true)
       await first.stop()
 
       const second = await launchApp(ctx, { profile, label: 'offline-map-restart', env: { SARTRACKER_ELECTRON_BLOCK_NETWORK: '1' } })
@@ -72,15 +76,36 @@ export default [
       await second.shot('discovery-after-restart')
       expectProduct(afterRestart.includes('Discovery Topo'),
         `After restart the map is "${afterRestart}", not Discovery Topo.`)
+      await verifyIrishGrid(second, false)
       await second.stop()
       const restarted = await readStoredPackage(profile)
       expectProduct(restarted?.status === 'ready', `After restart the stored package is ${restarted?.status}.`)
 
       return `Team package sha256 ${sourceSha.slice(0, 16)}… imported offline and verified ready `
-        + `(z${stored.minZoom}–${stored.maxZoom}, ${stored.tileCount} tiles); Discovery Topo selected; still ready and still the map after restart.`
+        + `(z${stored.minZoom}–${stored.maxZoom}, ${stored.tileCount} tiles). Discovery Topo and Irish Grid verified before and after restart. Grid switched off before restart.`
     },
   },
 ]
+
+/** Rehearse the offline crossing southwest of Carrauntoohil, with the supplied Reeks or national pack. */
+async function verifyIrishGrid(app, switchOff) {
+  const t = id => app.page.getByTestId(id)
+  await app.page.evaluate(() => {
+    window.__SARTRACKER_MAP__.jumpTo({ center: [-9.7478425032, 51.9955909199], zoom: 13, pitch: 0, bearing: 0 })
+  })
+  const grid = t('map-container').getByTestId('irish-grid')
+  const visible = await grid.waitFor({ timeout: 20000 }).then(() => true, () => false)
+  await app.shot(switchOff ? 'irish-grid-default' : 'irish-grid-restarted')
+  expectProduct(visible, 'Default 1 km Irish Grid missing at the known Reeks crossing.')
+  const labels = await grid.locator('text').allTextContents()
+  expectProduct(labels.includes('E 080') && labels.includes('N 084'), 'Missing east or north kilometre label.')
+  if (!switchOff) return
+  await t('basemap-menu-toggle').click()
+  await t('irish-grid-toggle').uncheck()
+  await t('basemap-menu-toggle').click()
+  await app.shot('irish-grid-off')
+  expectProduct(await grid.count() === 0, 'Irish Grid still visible after switching off.')
+}
 
 /** Selects the Discovery Topo basemap and confirms the menu label changed. */
 async function selectDiscovery(app) {

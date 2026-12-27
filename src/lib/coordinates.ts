@@ -43,6 +43,12 @@ const IRELAND_LON_MAX = -5.8
 const CO_DOWN_LON_MAX = -5.3
 const CO_DOWN_LAT_MIN = 54.0
 const CO_DOWN_LAT_MAX = 54.95
+
+/** Rectangles for clipping display overlays to the same bounds as coordinate entry. */
+export const IRISH_DISPLAY_BOUNDS = [
+  { west: IRELAND_LON_MIN, east: IRELAND_LON_MAX, south: IRELAND_LAT_MIN, north: IRELAND_LAT_MAX },
+  { west: IRELAND_LON_MAX, east: CO_DOWN_LON_MAX, south: CO_DOWN_LAT_MIN, north: CO_DOWN_LAT_MAX },
+] as const
 // TM65 forward/inverse datum math can drift by about 1e-8 degrees at an edge.
 // Inverse acceptance tolerates 2e-8 degrees (under 2.3 mm) at an edge; outputs are not moved.
 const INVERSE_BOUNDARY_ROUNDOFF_DEGREES = 2e-8

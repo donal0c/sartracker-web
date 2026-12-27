@@ -2,6 +2,7 @@ import type { GetResourceResponse, RequestParameters } from 'maplibre-gl'
 
 import { OFFICIAL_MAP_TILE_PROTOCOL } from './official-map-export'
 import { recordDiscoveryTile, resetDiscoveryTiles } from './discovery-notice'
+import { receiveDiscoveryTile } from './discovery-grid-source'
 
 type ProtocolRegistry = {
   readonly addProtocol: (
@@ -43,8 +44,10 @@ export function registerOfficialMapProtocol(registry: ProtocolRegistry): () => v
       const response = await bridge.fetchOfficialMapTile(request.url)
       const data = base64ToArrayBuffer(response.bytesBase64)
       recordDiscoveryTile(request.url, response)
+      receiveDiscoveryTile(request, response.discovery === 'overview' ? 'local' : response.discovery ?? 'local')
       return { data }
     } catch (error) {
+      receiveDiscoveryTile(request, 'unknown')
       recordDiscoveryTile(request.url, null)
       window.dispatchEvent(new Event('sartracker:official-map-tile-failed'))
       throw error

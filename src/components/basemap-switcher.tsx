@@ -5,6 +5,7 @@ import {
   type RenderableMapId,
 } from '../lib/map-config'
 import type { MapHealth } from '../lib/map-health'
+import { IrishGridToggle } from './irish-grid-toggle'
 import { closeMapMenu, toggleMapMenu, useMapMenuStore } from '../features/map/map-menu-store'
 import type { FieldReadinessChecklist } from '../features/map/field-readiness-checklist'
 import type { OfflineMapCoverage } from '../features/map/offline-map-coverage'
@@ -68,6 +69,7 @@ export function BasemapSwitcher({
 
       {menuOpen ? (
         <div className="mt-2 grid min-w-56 gap-2 border-t border-[var(--sar-line)] pt-2">
+          {activeBasemapId === 'official_discovery_topo' && <IrishGridToggle />}
           {catalogueGroups.map((group) => (
             <section data-testid={`map-catalogue-group-${group.id}`} key={group.id}>
               <h3 className="mb-1 px-1 text-[12px] font-black uppercase tracking-[0.14em] text-stone-300">
@@ -146,7 +148,7 @@ export function BasemapSwitcher({
               </div>
             ) : null}
             <p className="text-[10px] font-semibold text-stone-300" data-testid="basemap-grid-note">
-              Grid lines: Discovery package/source dependent
+              Offline Discovery includes a 1 km Irish Grid. Printed online lines cannot be switched off.
             </p>
             {coverage !== undefined && onCheckCoverage !== undefined ? (
               <div data-testid="basemap-offline-coverage">

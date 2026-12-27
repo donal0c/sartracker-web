@@ -1085,6 +1085,25 @@
             <li><strong>Check View</strong> tests whether the map you are looking at can be drawn from local files. Run it after you pan or zoom.</li>
           </ul>
 
+          <h3>Irish Grid on Discovery Topo</h3>
+          <p>
+            On the offline map, the blue lines are 1 km apart on the Irish Grid (TM65).
+            Read eastings first, then northings. <strong>E 080</strong> and <strong>N 084</strong>
+            meet at 80,000 m east and 84,000 m north, or <strong>V 80000 84000</strong>.
+            These are full kilometre numbers. Use the cursor for the square letter and precise reference.
+            ITM coordinates use a different grid.
+          </p>
+          <p>
+            Open <strong>Maps</strong> and untick <strong>Irish Grid · 1 km (offline)</strong> to hide it.
+            Replay has the same switch. Changing either affects both views until you restart the app.
+            Lines return once the map settles. Zoom in from a country view, or zoom out if you are inside one square.
+          </p>
+          <p>
+            A grid across a gap does not mean you have map coverage. Use <strong>Check View</strong>.
+            If any part of the view uses online maps or the source is uncertain, the app hides its grid.
+            Lines printed on online maps cannot be switched off. Check their reference system before using them.
+          </p>
+
           <h3>Coordinates</h3>
           <p>
             The strip at the bottom, headed <strong>Cursor position</strong>, shows the position under the mouse
@@ -1419,6 +1438,7 @@
             <strong>Discovery Topo</strong> and its offline package is ready, Replay shows Discovery without
             a network connection. If the package is missing, unreadable or changed, Replay uses OpenTopoMap
             and a yellow notice above the map explains why.
+            On offline Discovery, the <strong>Irish Grid · 1 km (offline)</strong> switch also changes the live map.
           </p>
           <p>
             If Replay's graphics fail, <strong>Replay map unavailable</strong> appears and the mission

@@ -9,6 +9,7 @@ import { MAP_ALERTS_HEIGHT_VAR, usePublishMapOverlayHeight } from './map-overlay
 
 type MapDegradedAlertProps = {
   readonly discoveryDetail?: string
+  readonly gridStatus?: string
   readonly mapHealth: MapHealth
   readonly offlineReadiness: OfflineMapReadiness
 }
@@ -18,7 +19,7 @@ type MapDegradedAlertProps = {
  * overlay synchronization failures. Overlay warnings remain independent of
  * basemap state; successful and loading basemap states stay suppressed (DON-95).
  */
-export function MapDegradedAlert({ mapHealth, offlineReadiness, discoveryDetail }: MapDegradedAlertProps) {
+export function MapDegradedAlert({ mapHealth, offlineReadiness, discoveryDetail, gridStatus }: MapDegradedAlertProps) {
   const regionRef = useRef<HTMLDivElement>(null)
   // Map Tools stops above the warnings, so neither is drawn over the other (DON-369).
   usePublishMapOverlayHeight(regionRef, MAP_ALERTS_HEIGHT_VAR)
@@ -81,7 +82,7 @@ export function MapDegradedAlert({ mapHealth, offlineReadiness, discoveryDetail 
     </div>
   )
 
-  if (!showMapDegraded && !showOfflineWarning && !discoveryDetail && overlayWarnings.length === 0
+  if (!showMapDegraded && !showOfflineWarning && !discoveryDetail && !gridStatus && overlayWarnings.length === 0
     && startupMapNotice === null && drawingError === null && drawingFailures.length === 0) {
     return announcer
   }
@@ -149,6 +150,8 @@ export function MapDegradedAlert({ mapHealth, offlineReadiness, discoveryDetail 
           {mapHealth.message}
         </div>
       ) : null}
+      {gridStatus && <p role="status" data-testid="irish-grid-status"
+        className="shrink-0 border border-amber-300 bg-stone-950 px-3 py-1.5 text-xs font-bold text-amber-100">{gridStatus}</p>}
       {discoveryDetail && (
         <p role="status" data-testid="discovery-detail-notice"
           className="shrink-0 border border-amber-300 bg-stone-950 px-3 py-1.5 text-xs font-bold text-amber-100">
