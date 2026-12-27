@@ -33,7 +33,7 @@ test.describe('M2 map shell', () => {
     await expect(page.getByTestId('basemap-map-health')).toContainText('basemap')
     await expect(page.getByTestId('basemap-offline-readiness')).toBeVisible()
     await expect(page.getByTestId('basemap-grid-note')).toContainText(
-      'Grid lines: Discovery package/source dependent',
+      'Offline Discovery includes a 1 km Irish Grid',
     )
     await expect(page.getByTestId('check-offline-map-coverage')).toBeVisible()
   })

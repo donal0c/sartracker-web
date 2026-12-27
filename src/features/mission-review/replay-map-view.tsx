@@ -7,6 +7,9 @@ import { refuseStylelessMapWrites } from '../map/refuse-styleless-map-writes'
 import { ensureMarkerImages } from '../markers/sync-marker-overlay'
 import { registerOfficialMapProtocol } from '../map/official-map-protocol'
 import { watchDiscovery } from '../map/discovery-notice'
+import { DISCOVERY, observeDiscoveryRequest } from '../map/discovery-grid-source'
+import { watchIrishGrid } from '../map/irish-grid-display'
+import { IrishGridToggle } from '../../components/irish-grid-toggle'
 import { loadAppSettings } from '../../infrastructure/settings-store/tauri-settings-store'
 import { resolveReplayBasemap, type ReplayBasemap } from './resolve-replay-basemap'
 import { openMapNotice } from '../map/map-notice-popup'
@@ -68,6 +71,7 @@ export function ReplayMapView({ evidence }: { readonly evidence: ReplayMapState 
   const [hidden, setHidden] = useState<readonly string[]>([])
   const [basemap, setBasemap] = useState<ReplayBasemap | null>(null)
   const [detail, setDetail] = useState('')
+  const [gridStatus, setGridStatus] = useState('')
   useEffect(() => registerOfficialMapProtocol(maplibregl), [])
   useEffect(() => {
     let cancelled = false
@@ -82,7 +86,9 @@ export function ReplayMapView({ evidence }: { readonly evidence: ReplayMapState 
     const basemapLayers = basemapStyle.layers.map(({ id }) => id)
     let map: maplibregl.Map
     try {
-      map = new maplibregl.Map({ container: container.current, style: basemapStyle, center: [-9.7, 52], zoom: 10, attributionControl: {} })
+      map = new maplibregl.Map({ container: container.current, style: basemapStyle, center: [-9.7, 52], zoom: 10, attributionControl: {},
+        transformRequest: url => observeDiscoveryRequest(url, map?.style && map.getSource(DISCOVERY)),
+      })
     } catch (error) {
       let cancelled = false
       queueMicrotask(() => { if (!cancelled) setGraphics('unavailable') })
@@ -91,6 +97,7 @@ export function ReplayMapView({ evidence }: { readonly evidence: ReplayMapState 
     }
 
     const stopDiscovery = basemap.mapId === 'official_discovery_topo' ? watchDiscovery(map, setDetail) : null
+    const stopGrid = basemap.mapId === DISCOVERY ? watchIrishGrid(map, setGridStatus) : null
     let session: ReplayStyle | null = null
     let disposed = false
     let loadedStyle: maplibregl.Style | null = null
@@ -135,6 +142,7 @@ export function ReplayMapView({ evidence }: { readonly evidence: ReplayMapState 
       if (disposed) return
       disposed = true
       stopDiscovery?.()
+      stopGrid?.()
       invalidateStyle()
       try {
         map.remove()
@@ -341,12 +349,15 @@ export function ReplayMapView({ evidence }: { readonly evidence: ReplayMapState 
     {evidence.status === 'loading' && <p>{evidence.loaded.toLocaleString()} / {evidence.total.toLocaleString()} records loaded; map reconstruction is not complete.</p>}
     {evidence.data !== null && <p>{evidence.loaded.toLocaleString()} / {evidence.total.toLocaleString()} selected-time records read.</p>}
     <div className="flex flex-wrap gap-4">
+      {basemap?.mapId === DISCOVERY && <IrishGridToggle />}
       {(['breadcrumbs', 'current', 'gpx', 'objects'] as const).map((category) => <label key={category} className="flex items-center gap-2 text-sm">
         <input type="checkbox" checked={!hidden.includes(category)} onChange={(event) => setHidden(event.target.checked ? hidden.filter((value) => value !== category) : [...hidden, category])} />
         {category === 'current' ? 'Current at selected time' : category === 'gpx' ? 'Dated GPX' : category === 'objects' ? 'Markers and drawings' : 'Breadcrumbs'}
       </label>)}
     </div>
     {basemap?.notice ? <p role="status" className="text-amber-200" data-testid="replay-basemap-notice">{basemap.notice}</p> : null}
+    {gridStatus && graphics === 'available' && basemap?.mapId === DISCOVERY &&
+      <p role="status" className="text-amber-200" data-testid="irish-grid-status">{gridStatus}</p>}
     {detail && graphics === 'available' && <p role="status" className="text-amber-200" data-testid="discovery-detail-notice">Discovery · {detail}</p>}
     {graphics !== 'available' && <div className="space-y-2 rounded-xl border border-amber-500 p-3">
       <p role="alert" className="text-amber-200">
@@ -354,6 +365,7 @@ export function ReplayMapView({ evidence }: { readonly evidence: ReplayMapState 
       </p>
       <button type="button" className="rounded border border-stone-500 px-2 py-1 text-sm" onClick={() => {
         setGraphics('restoring')
+        setGridStatus('')
         setErrors({})
         setStyleVersion((version) => version + 1)
         setRetry((count) => count + 1)

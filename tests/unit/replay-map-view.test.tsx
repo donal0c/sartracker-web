@@ -70,6 +70,7 @@ vi.mock('maplibre-gl', () => ({ default: {
     }
     getBounds() { return { getWest: () => 1, getEast: () => 10, getNorth: () => -1, getSouth: () => -10 } }
     getZoom() { return 1 }
+    isMoving() { return false }
     emit(name: string, event: MapEvent = {}) { this.handlers.get(name)?.forEach((handler) => handler(event)) }
     listenerCount(name: string) { return this.handlers.get(name)?.length ?? 0 }
     lose() {
@@ -431,6 +432,22 @@ async function recoverThrough(host: HTMLElement, entry: 'restore' | 'retry') {
     await act(async () => emit('style.load'))
   }
 }
+
+it('drops the previous grid notice while a new Replay renderer recovers [DON-346]', async () => {
+  window.localStorage.setItem(BASEMAP_STORAGE_KEY, 'official_discovery_topo')
+  fake.loadAppSettings.mockResolvedValue(settingsWithDiscovery('ready'))
+  const { host, render } = await mount()
+  await render(loaded)
+  // The fake style has no Discovery source. The notice belongs only to that renderer.
+  act(() => emit('idle'))
+  expect(host.querySelector('[data-testid="irish-grid-status"]')?.textContent).toContain('unconfirmed')
+  await recoverThrough(host, 'retry')
+  act(() => emit('sourcedata', {sourceId: 'basemap', tile: {state: 'loaded'}}))
+  act(() => emit('sourcedata', {sourceId: 'review-evidence', isSourceLoaded: true, sourceDataType: 'content'}))
+  act(() => emit('render'))
+  expect(host.querySelector('[data-testid="mission-replay-map-canvas"]')?.getAttribute('aria-hidden')).toBe('false')
+  expect(host.querySelector('[data-testid="irish-grid-status"]')).toBeNull()
+})
 
 /** Checks that a partial map is visible while keeping the source warning. */
 function expectPartial(host: HTMLElement, warning: string) {

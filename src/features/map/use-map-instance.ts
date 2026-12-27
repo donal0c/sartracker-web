@@ -27,6 +27,7 @@ import { refuseStylelessMapWrites } from './refuse-styleless-map-writes'
 import { isTileErrorEvent } from './is-tile-error-event'
 import { reportTrackingSourceErrors } from './tracking-source-error-report'
 import { registerOfficialMapProtocol } from './official-map-protocol'
+import { DISCOVERY, observeDiscoveryRequest } from './discovery-grid-source'
 import { registerCoverageTileProtocol } from '../tracking/coverage-tile-protocol'
 import { useCoverageStore } from '../tracking/coverage-store'
 import { recordDiagnosticEvent } from '../diagnostics/diagnostic-event-log'
@@ -194,6 +195,7 @@ export function useMapInstance(): MapInstanceController {
         center: [...MAP_CENTER],
         zoom: MAP_DEFAULT_ZOOM,
         maxBounds: IRELAND_MAX_BOUNDS,
+        transformRequest: url => observeDiscoveryRequest(url, map?.style && map.getSource(DISCOVERY)),
       })
     } catch (error) {
       // MapLibre throws here when WebGL is unavailable or the GPU is

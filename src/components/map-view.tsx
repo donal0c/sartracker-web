@@ -21,6 +21,7 @@ import { useOfflineMapCoverage } from '../features/map/use-offline-map-coverage'
 import { useMapController } from '../features/map/use-map-controller'
 import { useOfflineMapReadiness } from '../features/map/use-offline-map-readiness'
 import { watchDiscovery } from '../features/map/discovery-notice'
+import { watchIrishGrid } from '../features/map/irish-grid-display'
 import { loadAppSettings } from '../infrastructure/settings-store/tauri-settings-store'
 import {
   MAP_CATALOGUE_GROUPS,
@@ -60,9 +61,12 @@ function MapLibreMapView() {
   const fieldReadiness = useFieldReadinessChecklist(activeBasemapId, mapRef, officialView.qualification)
   const catalogueGroups = useOfficialMapCatalogueGroups()
   const [detail, setDetail] = useState('')
+  const [gridStatus, setGridStatus] = useState('')
   useEffect(() => {
     if (activeBasemapId === 'official_discovery_topo' && mapRef.current) {
-      return watchDiscovery(mapRef.current, setDetail)
+      const stopDetail = watchDiscovery(mapRef.current, setDetail)
+      const stopGrid = watchIrishGrid(mapRef.current, setGridStatus)
+      return () => { stopDetail(); stopGrid() }
     }
   }, [activeBasemapId, mapRef])
 
@@ -86,6 +90,7 @@ function MapLibreMapView() {
       <div className="h-full w-full" data-testid="map-container" ref={containerRef}
         data-map-interaction-boundary={converting || undefined} />
       <MapDegradedAlert mapHealth={mapHealth} offlineReadiness={offlineMapReadiness}
+        gridStatus={activeBasemapId === 'official_discovery_topo' ? gridStatus : ''}
         discoveryDetail={activeBasemapId === 'official_discovery_topo' ? detail : ''} />
       <GpxMapCoverageNotice />
       <MapScaleReadout mapRef={mapRef} />
