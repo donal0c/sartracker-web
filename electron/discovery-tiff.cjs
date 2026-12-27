@@ -48,6 +48,8 @@ function directories(fd, size) {
   const suffix = order === 'II' ? 'LE' : 'BE'
   const u16 = (b, i) => b['readUInt16' + suffix](i)
   const u32 = (b, i) => b['readUInt32' + suffix](i)
+  const widths = [0, 1, 1, 2, 4, 8, 1, 1, 2, 4, 8, 4, 8, 4]
+  const reserved = []
   check(u16(header, 2) === 42, 'Choose a standard TIFF, not BigTIFF.')
   let offset = u32(header, 4)
   let primary
@@ -57,10 +59,18 @@ function directories(fd, size) {
     const count = u16(read(fd, offset, 2, size), 0)
     check(count && count <= 128)
     const table = read(fd, offset + 2, count * 12 + 4, size)
+    reserved.push([offset, offset + 6 + count * 12])
     const tags = new Map()
     for (let i = 0; i < count * 12; i += 12) {
       const key = u16(table, i)
       check(!tags.has(key))
+      const length = u32(table, i + 4) * widths[u16(table, i + 2)]
+      check(length > 0 && length <= 16 * 1024 ** 2)
+      if (length > 4) {
+        const start = u32(table, i + 8)
+        check(start >= 8 && start + length <= size)
+        reserved.push([start, start + length])
+      }
       tags.set(key, i)
     }
     const field = (tag, limit = 1, formats = [3, 4]) => {
@@ -87,10 +97,21 @@ function directories(fd, size) {
     check(width && height && width <= 500000 && height <= 500000 && !tags.has(330) && !tags.has(255))
     if (level === 0) {
       check(scalar(254, 0) === 0)
-      primary = { width, height, tags, scalar, field, values }
+      const ascii = tags.get(34737)
+      const asciiLength = ascii !== undefined && u16(table, ascii + 2) === 2 ? u32(table, ascii + 4) : 0
+      primary = { width, height, tags, scalar, field, values, asciiLength, reserved }
     } else {
       check(scalar(254) === 1 && width < primary.width && height < primary.height,
         'This file contains extra images or a mask. Ask for one self-contained colour map.')
+      // Reduced images never supply pixels or positions. Reject an obviously truncated
+      // purchase even when only the unused overview tables point beyond the end.
+      const tiled = tags.has(324)
+      const starts = field(tiled ? 324 : 273, 2000000)
+      const lengths = field(tiled ? 325 : 279, starts.n)
+      check(starts.n === lengths.n)
+      for (let j = 0; j < starts.n; j++) {
+        check(starts.at(j) >= 8 && lengths.at(j) && starts.at(j) + lengths.at(j) <= size)
+      }
     }
     offset = u32(table, count * 12)
   }
@@ -99,7 +120,7 @@ function directories(fd, size) {
 }
 
 /** Only an unambiguous EPSG identifier and unrotated outer corner are supported. */
-function position({ tags, values }) {
+function position({ tags, values, asciiLength }) {
   const reason = 'The position is unclear. Ask for a north-up ITM map with built-in coordinates (EPSG 2157, PixelIsArea).'
   check([33550, 33922, 34735].every(k => tags.has(k)) &&
     ![34264, 33920, 34736, 42112, 42113, 50844].some(k => tags.has(k)), reason)
@@ -113,7 +134,7 @@ function position({ tags, values }) {
     check(!seen.has(key), reason)
     seen.add(key)
     if ([1026, 2049, 3073].includes(key)) {
-      check(location === 34737 && count > 0 && tags.has(34737), reason)
+      check(location === 34737 && count > 0 && value + count <= asciiLength, reason)
     } else check(location === 0 && count === 1 && allowed.get(key) === value, reason)
     required.delete(key)
   }
@@ -156,11 +177,23 @@ function openRaster(fd, size) {
   const offsets = field(tiled ? 324 : 273, count)
   const lengths = field(tiled ? 325 : 279, count)
   check(count === offsets.n && count === lengths.n)
-  let total = 0
+  // Packed numeric sort supports unordered TIFF blocks with at most 16 MB of
+  // scratch. A classic offset (32 bits) and block index (21 bits) fit exactly.
+  const order = new Float64Array(count)
   for (let i = 0; i < count; i++) {
+    order[i] = offsets.at(i) * 2 ** 21 + i
+  }
+  order.sort()
+  image.reserved.sort((a, b) => a[0] - b[0])
+  let end = 8, meta = 0
+  for (const address of order) {
+    const i = address % (2 ** 21)
+    const start = offsets.at(i)
     const length = lengths.at(i)
-    total += length
-    check(offsets.at(i) >= 8 && length && length <= 16 * 1024 ** 2 && offsets.at(i) + length <= size && total <= size)
+    while (meta < image.reserved.length && image.reserved[meta][1] <= start) meta++
+    check(start >= end && length && length <= 16 * 1024 ** 2 && start + length <= size &&
+      (meta === image.reserved.length || start + length <= image.reserved[meta][0]))
+    end = start + length
   }
 
   /** Demand exact decoded size. Reject hidden trailing streams and missing blocks. */

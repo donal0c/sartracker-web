@@ -28,7 +28,7 @@ export function discoveryTiff(changes: Record<number, number[]> = {}, pixels?: B
   for (const [index, [name, values]] of fields.entries()) {
     const tag = Number(name)
     const start = 10 + index * 12
-    const width = [33550, 33922].includes(tag) ? 8 : tag === 34735 || tag < 273 || tag === 277 ? 2 : 4
+    const width = [33550, 33922].includes(tag) ? 8 : [273, 279, 324, 325].includes(tag) ? 4 : 2
     file.writeUInt16LE(tag, start)
     file.writeUInt16LE(width === 8 ? 12 : width === 4 ? 4 : 3, start + 2)
     file.writeUInt32LE(values.length, start + 4)

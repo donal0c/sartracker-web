@@ -74,12 +74,13 @@ function space(file) {
 function fingerprint(fd, size, report) {
   const hash = createHash('sha256')
   const buf = Buffer.allocUnsafe(1024 ** 2)
+  report('source', 0, size)
   for (let i = 0; i < size;) {
     const n = fs.readSync(fd, buf, 0, Math.min(buf.length, size - i), i)
     check(n > 0, CHANGED)
     hash.update(buf.subarray(0, n))
-    report('source', i, size)
     i += n
+    report('source', i, size)
   }
   return hash.digest('hex')
 }
@@ -88,11 +89,14 @@ function fingerprint(fd, size, report) {
 function prepare(image, plan, file, digest, report, previous) {
   const Database = require('better-sqlite3')
   space(file)
+  check(fs.lstatSync(file).isFile() && fs.statSync(file).size === 0, 'Choose the map again to start a new local copy.')
   const db = new Database(file, { fileMustExist: true })
   try {
+    // This exclusively created file has no previous content. Keep its tiny rollback
+    // journal in memory so only the disposable candidate remains after a power loss.
+    check(db.pragma('journal_mode=MEMORY', { simple: true }) === 'memory')
     db.exec(`
-      PRAGMA journal_mode=OFF;
-      PRAGMA synchronous=OFF;
+      PRAGMA synchronous=FULL;
       PRAGMA cache_size=-16384;
       CREATE TABLE tiles(zoom_level INTEGER, tile_column INTEGER, tile_row INTEGER, tile_data BLOB);
       CREATE UNIQUE INDEX tile_index ON tiles(zoom_level,tile_column,tile_row);

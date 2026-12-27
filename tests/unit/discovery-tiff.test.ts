@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createRequire } from 'node:module'
@@ -11,6 +11,7 @@ const require = createRequire(import.meta.url)
 const { runGeoTiff } = require('../../electron/discovery-tiff-worker.cjs')
 const { inspectOfficialMapPackage } = require('../../electron/official-map-package.cjs')
 const { PNG } = require('pngjs')
+const { openRaster } = require('../../electron/discovery-tiff.cjs')
 const { createElectronSettingsStore } = require('../../electron/settings-store.cjs')
 const { createElectronFileSystem } = require('../../electron/file-system.cjs')
 const Database = require('better-sqlite3')
@@ -52,6 +53,20 @@ async function setup() {
   }
   return { sourcePath, store, buildStore, controls, preview, stage, save }
 }
+
+it('uses no disposable SQLite sidecar that could survive a sudden shutdown', async () => {
+  const raw = Buffer.alloc(1024 * 1024 * 3)
+  for (let i = 0; i < raw.length; i += 3) raw[i] = i & 255
+  const sourcePath = source(discoveryTiff({ 256: [1024], 257: [1024], 322: [1024], 323: [1024] }, raw))
+  const packagePath = join(dir, 'candidate.mbtiles')
+  const { identity } = await runGeoTiff({ sourcePath })
+  writeFileSync(packagePath, '')
+  const entries = new Set<string>()
+  await runGeoTiff({ sourcePath, packagePath, identity }, undefined, ({ phase }: { phase: string }) => {
+    if (phase === 'prepare') for (const name of readdirSync(dir)) entries.add(name)
+  })
+  expect([...entries].sort()).toEqual(['candidate.mbtiles', 'region.tif'])
+})
 
 it('keeps the previous saved map through rejected replacement, mission start, discard and restart', async () => {
   const { sourcePath, store, buildStore, controls, preview, stage, save } = await setup()
@@ -127,6 +142,70 @@ it('matches production coordinate controls and nearest source colour on a rotate
     }
     expect(checked).toBeGreaterThan(400)
   } finally { db.close() }
+})
+
+it('rejects repeated strip addresses even with plausible sizes and room in the file', async () => {
+  const raw = Buffer.alloc(256 * 256 * 3)
+  const bytes = discoveryTiff({ 259: [1], 322: [], 323: [], 324: [], 325: [],
+    273: [4096, 4096], 278: [128], 279: [raw.length / 2, raw.length / 2] })
+  const file = Buffer.concat([bytes.subarray(0, 4096), raw])
+  await expect(runGeoTiff({ sourcePath: source(file) })).rejects.toThrow('Discovery')
+})
+
+it('checks horizontal predictor reset on every row and preserves all RGB samples', () => {
+  const raw = Buffer.alloc(256 * 256 * 3)
+  for (let i = 0; i < raw.length; i += 3) {
+    raw[i] = i % 768 === 0 ? 240 : 1
+    raw[i + 1] = i % 768 === 0 ? 5 : 255
+    raw[i + 2] = i % 768 === 0 ? 21 : 0
+  }
+  const file = source(discoveryTiff({ 317: [2] }, raw))
+  const fd = openSync(file, 'r')
+  try {
+    const pixels = openRaster(fd, statSync(file).size).block(0)
+    expect(pixels[256]).toBe(0xff1505f0)
+    expect(pixels[272]).toBe(0xff15f500)
+  } finally { closeSync(fd) }
+})
+
+it('preserves partial alpha and resolves palette entries without removing pure black or white', () => {
+  const palette = Array.from({ length: 768 }, (_, i) => (i % 256) * 257)
+  const indices = Buffer.alloc(65536)
+  indices[1] = 255
+  const indexed = source(discoveryTiff({ 258: [8], 262: [3], 277: [1], 320: palette }, indices))
+  const fd = openSync(indexed, 'r')
+  try {
+    const pixels = openRaster(fd, statSync(indexed).size).block(0)
+    expect(pixels[0]).toBe(0xff000000)
+    expect(pixels[1]).toBe(0xffffffff)
+  } finally { closeSync(fd) }
+  const rgba = Buffer.alloc(65536 * 4)
+  rgba.writeUInt32LE(0x7f445566, 0)
+  writeFileSync(indexed, discoveryTiff({ 258: [8, 8, 8, 8], 277: [4], 338: [2] }, rgba))
+  const next = openSync(indexed, 'r')
+  try {
+    expect(openRaster(next, statSync(indexed).size).block(0)[0]).toBe(0x7f445566)
+  } finally { closeSync(next) }
+})
+
+it('refuses to open an existing package as a disposable destination', async () => {
+  const sourcePath = source(discoveryTiff())
+  const { identity } = await runGeoTiff({ sourcePath })
+  const packagePath = join(dir, 'registered.mbtiles')
+  writeFileSync(packagePath, 'must survive')
+  await expect(runGeoTiff({ sourcePath, identity, packagePath })).rejects.toThrow('new local copy')
+  expect(readFileSync(packagePath, 'utf8')).toBe('must survive')
+})
+
+it.each([
+  [1, 1, 0, 3, 1024, 0, 1, 1, 1025, 0, 1, 2, 3072, 0, 1, 2157],
+  [1, 1, 0, 3, 1024, 0, 1, 1, 1025, 0, 1, 1, 3072, 0, 1, 29902],
+  [1, 1, 0, 4, 1024, 0, 1, 1, 1025, 0, 1, 1, 3072, 0, 1, 2157, 3076, 0, 1, 9002],
+  [1, 1, 0, 4, 1024, 0, 1, 1, 1025, 0, 1, 1, 3072, 0, 1, 2157, 3072, 0, 1, 29902],
+  [1, 1, 0, 4, 1024, 0, 1, 1, 1025, 0, 1, 1, 3072, 0, 1, 2157, 1026, 34737, 100, 0],
+].map(keys => ({ keys })))('refuses contradictory or unsupported GeoKeys $keys', async ({ keys }) => {
+  const sourcePath = source(discoveryTiff({ 34735: keys }))
+  await expect(runGeoTiff({ sourcePath })).rejects.toThrow('position')
 })
 
 it('refuses a positioning companion, truncated file, inflated excess and malformed block tables', async () => {
