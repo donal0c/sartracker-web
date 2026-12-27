@@ -4,29 +4,37 @@ const { createHash } = require('node:crypto')
 const { Worker, workerData, parentPort } = require('node:worker_threads')
 const { openRaster, snapshot, check, DiscoveryError } = require('./discovery-tiff.cjs')
 const { extent, buildPyramid, sampleMap } = require('./discovery-pyramid.cjs')
+const { overlapsFlatPatch } = require('./discovery-footprint.cjs')
 
 const FAILED = 'Discovery: Could not read the colour map or write the local copy. Check the drive, file and disk space.'
 const CHANGED = 'The map changed. Choose the file again.'
 
 /** Keep a conservative, bounded index of varied native tiles. Never certify a gap from a coarse parent. */
-function detailIndex(plan) {
+function detailIndex(plan, replacing) {
   const cells = new Uint8Array(plan.total)
   let varied = 0
   let first = -1
   let multiple = false
   function record(x, y, pixels) {
     let colour = -1
-    for (const pixel of pixels) {
-      if (!(pixel >>> 24)) continue
+    let opaque = true
+    let distinct = false
+    for (let i = 0; i < pixels.length; i++) {
+      const pixel = pixels[i]
+      if (pixel >>> 24 !== 255) opaque = false
+      if (distinct || !(pixel >>> 24)) continue
       const rgb = pixel & 0xffffff
       if (first < 0) first = rgb
       if (rgb !== first) multiple = true
       if (colour < 0) colour = rgb
       if (rgb !== colour) {
-        cells[(y - plan.y0) * (plan.x1 - plan.x0) + x - plan.x0] = 1
+        distinct = true
         varied++
-        return
+        if (!replacing || !opaque) return
       }
+    }
+    if (distinct && opaque && !overlapsFlatPatch(new Uint8Array(pixels.buffer), 256, 0, 0, 256, 256)) {
+      cells[(y - plan.y0) * (plan.x1 - plan.x0) + x - plan.x0] = 1
     }
   }
   function compare(previous) {
@@ -104,7 +112,7 @@ function prepare(image, plan, file, digest, report, previous) {
       BEGIN;`)
     const insert = db.prepare('INSERT INTO tiles VALUES (?,?,?,?)')
     let sinceCheck = 0
-    const detail = detailIndex(plan)
+    const detail = detailIndex(plan, Boolean(previous))
     buildPyramid(image, plan, (z, x, y, bytes, pixels) => {
       if (z === plan.maxZoom) detail.record(x, y, pixels)
       if ((sinceCheck += bytes.length + 8192) > 8 * 1024 ** 2) {

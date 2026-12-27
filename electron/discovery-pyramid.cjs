@@ -3,7 +3,7 @@ const proj4 = require('proj4')
 const { deflateSync, crc32 } = require('node:zlib')
 const { check } = require('./discovery-tiff.cjs')
 
-const itm = '+proj=tmerc +lat_0=53.5 +lon_0=-8 +k=0.99982 +x_0=600000 +y_0=750000 +ellps=GRS80 +towgs84=0,0,0,0,0,0,0 +units=m +no_defs'
+const { ITM_PROJ: itm } = require('../shared/itm.mjs')
 const geographic = proj4(itm, 'EPSG:4326')
 const mercator = proj4('EPSG:3857', itm)
 const circumference = 2 * Math.PI * 6378137
@@ -199,26 +199,31 @@ function buildPyramid(image, plan, put, progress) {
   }
   check(completed === plan.total)
 }
-/** Sample up to nine native tiles for an offline artwork check and a rough, non-binding estimate. */
+/** Spread samples across the extent. Limit repeated reads on large and full-width blocks. */
 function sampleMap(image, plan) {
   const sample = sampler(image, plan)
   const encode = encoder()
   const pixels = new Uint32Array(65536)
+  const side = image.columns === 1 || image.w * image.h > 512 ** 2 ? 3 : 7
   let best = 0, artwork = null, bytes = 0
-  for (const fy of [0.5, 0.25, 0.75]) for (const fx of [0.5, 0.25, 0.75]) {
+  for (let y = 0; y < side; y++) for (let x = 0; x < side; x++) {
+    const fy = (y + 0.5) / side, fx = (x + 0.5) / side
     pixels.fill(0)
     sample(Math.floor(plan.x0 + (plan.x1 - plan.x0) * fx), Math.floor(plan.y0 + (plan.y1 - plan.y0) * fy), pixels)
     const png = encode(pixels)
     if (png) {
-      bytes += png.length + 4096
+      bytes += png.length
       if (png.length > best) {
         best = png.length
         artwork = png.toString('base64')
       }
     }
   }
-  // Allow for sparse edges, coarser levels, SQLite pages and growth in colour count.
-  const estimate = Math.max(1_048_576, Math.ceil(plan.total * Math.max(4096, bytes / 9) * 1.6))
+  // Several small PNGs share a page. Allow for indexes and overview tiles
+  // (roughly one third more tiles), whose blended colours can cost much more
+  // than the indexed detail. This is a planning estimate, never a disk gate.
+  const mean = bytes / (side * side)
+  const estimate = Math.max(1_048_576, Math.ceil(plan.total * (mean * 1.6 + Math.min(mean * 1.2, 8192))))
   return { estimate, artwork }
 }
 

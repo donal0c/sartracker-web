@@ -326,9 +326,10 @@ function createMapInstaller({ userDataPath, decodeTile, now, withSavedMaps, stat
 
 /** Counts are intentionally about occupied tiles, never a claim of continuous imagery. */
 function describeComparison(previous, { varied, lost }) {
-  const detail = 'Discovery prepared. ' + varied.toLocaleString() + ' tiles contain varied detail. Gaps may remain inside tiles.'
+  const detail = 'Discovery prepared. ' + varied.toLocaleString() + ' tiles contain colour variation. Gaps may remain inside tiles.'
   if (!previous) return detail
   const warning = lost === null ? 'The old area could not be compared.' :
+    lost === 0 ? 'No obvious loss found. Check edges and gaps by eye.' :
     lost.toLocaleString() + ' old tiles may lose detail or coverage.'
   return 'Saving replaces your current map. ' + warning + ' ' + detail
 }

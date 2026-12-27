@@ -48,8 +48,10 @@ export function DiscoveryReview({ preview, prepare, dismiss }: {
           alt="Sample from the supplied image" />}
         <div className="min-w-48 flex-1 space-y-1">
           <p>All supplied detail · {south.toFixed(3)}–{north.toFixed(3)}°N, {Math.abs(west).toFixed(3)}–{Math.abs(east).toFixed(3)}°W</p>
-          <p>About {size(preview.estimate)} extra during setup · {size(preview.free)} free</p>
-          <p className="text-xs">The estimate can vary. Setup stops before using the last 1 GiB reserved for tracking.</p>
+          <p>{preview.artwork ? `Rough estimate · ${size(preview.estimate * 0.65)} to ${size(preview.estimate * 1.5)} extra`
+            : 'No visible sample. Space estimate unavailable.'}</p>
+          <p>{size(preview.free)} free · 1 GiB reserved for tracking</p>
+          <p className="text-xs">Actual size can vary. Setup stops if space runs low.</p>
         </div>
       </div>
       <p>Confirm this is your licensed Discovery map. The outline can include gaps. A relief or slope image can have the same location.</p>

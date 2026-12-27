@@ -43,6 +43,19 @@ function inspect({ bitmap, width }, bounds, tile, requested) {
  * This is a warning heuristic, never proof that every smaller feature exists.
  */
 function overlapsFlatPatch(bitmap, width, left, top, right, bottom) {
+  // Any square of at least 16 pixels must intersect a row divisible by 16.
+  // Cheaply avoid the full scan on ordinary artwork without broad solid runs.
+  let possible = false
+  for (let y = 0; !possible && y < width; y += 16) {
+    let blackRun = 0, whiteRun = 0
+    for (let i = y * width * 4; i < (y + 1) * width * 4; i += 4) {
+      const grey = bitmap[i] === bitmap[i + 1] && bitmap[i] === bitmap[i + 2] && bitmap[i + 3] === 255
+      blackRun = grey && bitmap[i] === 0 ? blackRun + 1 : 0
+      whiteRun = grey && bitmap[i] === 255 ? whiteRun + 1 : 0
+      if (blackRun >= 16 || whiteRun >= 40) { possible = true; break }
+    }
+  }
+  if (!possible) return false
   const white = new Uint16Array(width + 1)
   const black = new Uint16Array(width + 1)
   for (let y = 0; y < Math.min(width, bottom + 39); y++) {
@@ -108,4 +121,4 @@ function createFootprintReader(decode = decodeBitmap) {
   }
 }
 
-module.exports = { createFootprintReader, projectBounds }
+module.exports = { createFootprintReader, projectBounds, overlapsFlatPatch }

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createRequire } from 'node:module'
 import { afterEach, expect, it } from 'vitest'
-import { discoveryTiff } from '../fixtures/discovery-tiff'
+import { discoveryTiff, layoutTiff } from '../fixtures/discovery-tiff'
 import { DEFAULT_APP_SETTINGS, createSettingsDraft } from '../../src/features/settings/settings-types'
 import { wgs84ToITM } from '../../src/lib/coordinates'
 
@@ -141,6 +141,67 @@ it('matches production coordinate controls and nearest source colour on a rotate
       }
     }
     expect(checked).toBeGreaterThan(400)
+  } finally { db.close() }
+})
+
+it('rejects wide strips before decoding rows repeatedly from removable media', async () => {
+  const sourcePath = source(discoveryTiff({
+    256: [120000], 257: [1], 322: [], 323: [], 324: [], 325: [],
+    273: [4096], 278: [1], 279: [1],
+  }))
+  await expect(runGeoTiff({ sourcePath })).rejects.toThrow('tiled GeoTIFF')
+})
+
+it.each(['tiles', 'strips', 'palette', 'alpha'] as const)('places %s by ITM across padded blocks and short edges', async layout => {
+  const sourcePath = source(layoutTiff(layout))
+  const { identity } = await runGeoTiff({ sourcePath })
+  const packagePath = join(dir, 'candidate.mbtiles')
+  writeFileSync(packagePath, '')
+  await runGeoTiff({ sourcePath, packagePath, identity })
+  const db = new Database(packagePath, { readonly: true })
+  try {
+    const rows = db.prepare('select * from tiles where zoom_level=16').all()
+    let right = 0, bottom = 0, checked = 0
+    for (const { tile_row, tile_column, tile_data } of rows) {
+      const { data } = PNG.sync.read(tile_data)
+      for (let j = 0; j < 256; j += 3) for (let i = 0; i < 256; i += 5) {
+        const x = (tile_column + (i + 0.5) / 256) / 65536
+        const y = (65535 - tile_row + (j + 0.5) / 256) / 65536
+        const [px, py] = wgs84ToITM(Math.atan(Math.sinh(Math.PI * (1 - 2 * y))) * 180 / Math.PI, x * 360 - 180)
+        const sx = (px - 599744) / 2, sy = (750256 - py) / 2
+        if (Math.abs(sx - Math.round(sx)) < 0.001 || Math.abs(sy - Math.round(sy)) < 0.001) continue
+        const u = Math.floor(sx), v = Math.floor(sy)
+        const pos = (j * 256 + i) * 4
+        const inside = u >= 0 && v >= 0 && u < 300 && v < 300
+        if (inside && u >= 160) right++
+        if (inside && v >= 294) bottom++
+        const visible = inside && !(layout === 'alpha' && u >= 150)
+        if (data[pos + 3] !== (visible ? 255 : 0)) throw new Error('Unexpected alpha at ' + [u, v].join(','))
+        if (visible) {
+          const value = u % 256
+          if (data[pos] !== value || data[pos + 1] !== (layout === 'palette' ? value : v % 256) ||
+            data[pos + 2] !== (layout === 'palette' ? value : 9)) throw new Error('Wrong colour at ' + [u, v].join(','))
+          checked++
+        }
+      }
+    }
+    expect(checked).toBeGreaterThan(3000)
+    expect(right).toBeGreaterThan(0)
+    expect(bottom).toBeGreaterThan(0)
+  } finally { db.close() }
+})
+
+it.each(['white-edge', 'alpha'] as const)('does not count the mixed %s replacement as complete', async layout => {
+  const { preview, stage, sourcePath, save } = await setup()
+  writeFileSync(sourcePath, layoutTiff('tiles'))
+  const first = await stage((await preview()).ticket)
+  await save(first.packagePath)
+  writeFileSync(sourcePath, layoutTiff(layout))
+  const next = await stage((await preview()).ticket)
+  const db = new Database(first.packagePath, { readonly: true })
+  try {
+    const { n } = db.prepare('select count(*) as n from tiles where zoom_level=16').get()
+    expect(next.message).toContain(n + ' old tiles may lose')
   } finally { db.close() }
 })
 

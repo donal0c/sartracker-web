@@ -122,8 +122,10 @@ function directories(fd, size) {
 /** Only an unambiguous EPSG identifier and unrotated outer corner are supported. */
 function position({ tags, values, asciiLength }) {
   const reason = 'The position is unclear. Ask for a north-up ITM map with built-in coordinates (EPSG 2157, PixelIsArea).'
+  check(!tags.has(42112) && !tags.has(42113),
+    'Extra GDAL metadata or a no-data marker requires review. Ask for a prepared map package.')
   check([33550, 33922, 34735].every(k => tags.has(k)) &&
-    ![34264, 33920, 34736, 42112, 42113, 50844].some(k => tags.has(k)), reason)
+    ![34264, 33920, 34736, 50844].some(k => tags.has(k)), reason)
   const keys = values(34735, 128)
   check(keys[0] === 1 && keys[1] === 1 && [0, 1].includes(keys[2]) && keys.length === 4 + keys[3] * 4, reason)
   const required = new Map([[1024, 1], [1025, 1], [3072, 2157]])
@@ -166,6 +168,9 @@ function openRaster(fd, size) {
   const palette = indexed ? values(320, 768) : null
   check(indexed ? palette.length === 768 : !tags.has(320))
   const tiled = tags.has(322)
+  // Narrow strips are practical within the row cache. Very wide ones would
+  // repeatedly read full-width bands for adjacent tiles on the source drive.
+  check(tiled || width <= 16384, 'This file uses very wide strips. Ask for a tiled GeoTIFF or a prepared map package.')
   check(tiled ? ![273, 278, 279].some(k => tags.has(k)) : ![323, 324, 325].some(k => tags.has(k)))
   const w = tiled ? scalar(322) : width
   const h = tiled ? scalar(323) : Math.min(height, scalar(278, height))
@@ -201,7 +206,12 @@ function openRaster(fd, size) {
     const rows = tiled ? h : Math.min(h, height - index * h)
     const expected = w * rows * samples
     const data = read(fd, offsets.at(index), lengths.at(index), size)
-    const result = compression === 1 ? null : inflateSync(data, { maxOutputLength: expected, info: true })
+    let result
+    try {
+      if (compression !== 1) result = inflateSync(data, { maxOutputLength: expected, info: true })
+    } catch {
+      throw new DiscoveryError('Discovery: A compressed block is damaged or oversized. Ask for a fresh copy of the map.')
+    }
     const pixels = result ? result.buffer : data
     check(pixels.length === expected && (!result || result.engine.bytesWritten === data.length))
     if (predictor === 2) {
