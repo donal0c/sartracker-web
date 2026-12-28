@@ -146,8 +146,8 @@ describe('what3words desktop boundary', () => {
   })
 
   it('tells an absent Linux key from a failed helper, and aborts a blocked unlock', async () => {
-    const execute = vi.fn((_path, _args, _options, callback) => {
-      queueMicrotask(() => callback({ code: 1 }, '', ''))
+    const execute = vi.fn((_path, [command], _options, callback) => {
+      queueMicrotask(() => callback(command === 'lookup' ? { code: 1 } : null, '', ''))
       return { stdin: { on: vi.fn(), end: vi.fn() } }
     })
     const store = createWordKeyStore({ userDataPath: '/private/fake-profile', platform: 'linux', execute })
@@ -155,7 +155,10 @@ describe('what3words desktop boundary', () => {
     const request = createWhat3words({ store, fetchFn })
     expect(await request(lookup)).toEqual({ code: 'missing' })
     expect(await request({ action: 'remove' })).toEqual({ code: 'removed' })
-    expect(execute.mock.calls.map(call => call[1][0])).toEqual(['lookup', 'lookup'])
+    expect(execute.mock.calls.map(call => call[1][0])).toEqual(['lookup', 'search', 'lookup', 'search'])
+    const [read, search] = execute.mock.calls
+    expect(search![1]).toEqual(['search', '--all', ...read![1].slice(1)])
+    expect(search![2].signal).toBe(read![2].signal)
     execute.mockImplementationOnce((_path, _args, _options, callback) => {
       queueMicrotask(() => callback({ code: 1 }, '', key))
       return { stdin: { on: vi.fn(), end: vi.fn() } }
@@ -170,6 +173,51 @@ describe('what3words desktop boundary', () => {
     expect(await pending).toEqual({ code: 'cancelled' })
     expect(await request(lookup)).toEqual({ code: 'missing' })
     expect(fetchFn).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { reason: 'locked match', stdout: 'locked', stderr: '', error: null },
+    { reason: 'diagnostic', stdout: '', stderr: key, error: null },
+    { reason: 'failed search', stdout: '', stderr: '', error: { code: 1 } },
+  ])('does not confirm absence after a dismissed unlock and $reason', async ({ stdout, stderr, error }) => {
+    const execute = vi.fn((_path, [command], _options, callback) => {
+      if (command === 'lookup') callback({ code: 1 }, '', '')
+      else callback(error, stdout, stderr)
+      return { stdin: { on: vi.fn(), end: vi.fn() } }
+    })
+    const store = createWordKeyStore({ userDataPath: '/private/fake-profile', platform: 'linux', execute })
+    const fetchFn = vi.fn()
+    const request = createWhat3words({ store, fetchFn })
+    expect(await request(lookup)).toEqual({ code: 'storage' })
+    expect(await request({ action: 'test', id: 'example' })).toEqual({ code: 'storage' })
+    await request({ action: 'session', key: 'temporary' })
+    expect(await request({ action: 'remove' })).toEqual({ code: 'removeFailed' })
+    expect(await request({ action: 'status' })).toEqual({ code: 'session' })
+    expect(execute.mock.calls.map(call => call[1][0])).not.toContain('clear')
+    expect(fetchFn).not.toHaveBeenCalled()
+  })
+
+  it('does not start a search after the operator cancels a Linux lookup', async () => {
+    const execute = vi.fn((_path, _args, _options, callback) => {
+      callback({ code: 1 }, '', '')
+      return { stdin: { on: vi.fn(), end: vi.fn() } }
+    })
+    const store = createWordKeyStore({ userDataPath: '/private/fake-profile', platform: 'linux', execute })
+    const request = createWhat3words({ store, fetchFn: vi.fn() })
+    const pending = request(lookup)
+    await request({ action: 'cancel', id: lookup.id })
+    expect(await pending).toEqual({ code: 'cancelled' })
+    expect(execute).toHaveBeenCalledTimes(1)
+  })
+
+  it('withholds confirmation if a Linux entry remains after clear', async () => {
+    const execute = vi.fn((_path, [command], _options, callback) => {
+      callback(null, command === 'clear' ? '' : key, '')
+      return { stdin: { on: vi.fn(), end: vi.fn() } }
+    })
+    const store = createWordKeyStore({ userDataPath: '/private/fake-profile', platform: 'linux', execute })
+    await expect(store.remove()).rejects.toThrow('Secret Service unavailable')
+    expect(execute.mock.calls.map(call => call[1][0])).toEqual(['lookup', 'clear', 'search'])
   })
 
   it('keeps Linux temporary use explicit when secret-tool is absent and reloads only saved keys', async () => {
@@ -224,8 +272,8 @@ describe('what3words desktop boundary', () => {
 
   it('uses a bounded Linux helper with the key only on stdin and no plaintext fallback', async () => {
     const end = vi.fn()
-    const execute = vi.fn((_path, _args, _options, callback) => {
-      queueMicrotask(() => callback(null, key, ''))
+    const execute = vi.fn((_path, [command], _options, callback) => {
+      queueMicrotask(() => callback(null, command === 'lookup' ? key : '', ''))
       return { stdin: { on: vi.fn(), end } }
     })
     const store = createWordKeyStore({ userDataPath: '/private/fake-profile', platform: 'linux', execute })
