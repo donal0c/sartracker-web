@@ -114,9 +114,10 @@ export function useOfflineMapCoverage(
       }
       const basemap = getBasemapById(activeBasemapId)
       const source = rasterSource(map, basemap.id)
-      // MapLibre considers failed tiles settled too. Count missing tiles after
-      // requests finish, without reporting unfinished downloads as gaps.
-      if (!source || source.type !== 'raster' || !map.isSourceLoaded(basemap.id) || !Array.isArray(source.tiles) ||
+      // One error can make isSourceLoaded true while other tiles still download.
+      // Check this raster's tiles individually, allowing settled failures to be counted.
+      if (!source || source.type !== 'raster' || !map.isSourceLoaded(basemap.id) ||
+          !map.style.tileManagers[basemap.id]?.areTilesLoaded() || !Array.isArray(source.tiles) ||
           source.tiles.length !== 1 || source.tiles[0] !== basemap.tiles[0]) {
         return publish(createUnavailableOfflineMapCoverage('Wait for the selected map to load and check again.'))
       }

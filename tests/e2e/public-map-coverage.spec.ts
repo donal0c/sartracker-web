@@ -219,6 +219,44 @@ test('public Check View asks for a recheck while raster tiles are downloading', 
   await expect(coverage).toContainText('Current view cached')
 })
 
+test('public Check View waits for a slow centre tile after an edge tile fails and leaves the view', async ({page}) => {
+  await openPublicMap(page)
+  await page.waitForFunction(() => navigator.serviceWorker.controller)
+  await move(page, -7.41, 11)
+  let release!: () => void
+  const held = new Promise<void>(resolve => { release = resolve })
+  await page.context().route('https://tile.opentopomap.org/13/3925/2668.png', route =>
+    route.fulfill({status: 503, headers: {'Access-Control-Allow-Origin': '*'}}))
+  await page.context().route('https://tile.opentopomap.org/13/3927/2668.png', async route => {
+    await held
+    await route.fallback()
+  })
+  const coverage = page.getByTestId('basemap-offline-coverage')
+  try {
+    await page.evaluate(() => { window.__SARTRACKER_MAP__!.jumpTo({zoom: 12}) })
+    // MapLibre reports the source as loaded after the first error, even with a pending tile.
+    await page.waitForFunction(() => {
+      const map = window.__SARTRACKER_MAP__!
+      const manager = map.style.tileManagers.opentopomap!
+      return manager.getIds().some(id =>
+        manager.getTileByID(id)?.state === 'errored')
+    })
+    await page.setViewportSize({width: 640, height: 680})
+    await page.waitForFunction(() => {
+      const manager = window.__SARTRACKER_MAP__!.style.tileManagers.opentopomap!
+      const states = manager.getIds().map(id => manager.getTileByID(id)?.state)
+      return !states.includes('errored') && states.filter(state => state === 'loading').length === 1
+    })
+    await check(page)
+    await expect(coverage).toContainText('Wait for the selected map to load and check again.')
+  } finally {
+    release()
+  }
+  await page.waitForFunction(() => window.__SARTRACKER_MAP__!.style.tileManagers.opentopomap!.areTilesLoaded())
+  await check(page)
+  await expect(coverage).toContainText('Current view cached')
+})
+
 test('public Check View rejects a Vary entry saved for a different request', async ({page}) => {
   const { failures, requests } = await openPublicMap(page)
   await page.waitForFunction(() => navigator.serviceWorker.controller)
