@@ -6,9 +6,11 @@ import { loadAppSettings } from '../../infrastructure/settings-store/tauri-setti
 import { DEFAULT_APP_SETTINGS, type AppSettings } from '../settings/settings-types'
 import {
   buildFieldReadinessChecklist,
+  describeFieldCoverage,
   type FieldReadinessChecklist,
 } from './field-readiness-checklist'
 import { readOfficialMapViewRequest, type OfficialMapViewQualification } from './official-map-view-qualification'
+import type { OfflineMapCoverage } from './offline-map-coverage'
 
 type ChecklistState = {
   readonly settings: AppSettings
@@ -30,35 +32,37 @@ function reducer(state: ChecklistState, action: ChecklistAction): ChecklistState
 
 /**
  * Provides the consolidated field-readiness checklist for the active official map.
- * Returns null when the active map is a public fallback (checklist is not relevant).
+ * Share one settings snapshot with the map banner, even during package replacement.
  */
 export function useFieldReadinessChecklist(
   activeBasemapId: RenderableMapId,
   mapRef: RefObject<maplibregl.Map | null>,
   qualification: OfficialMapViewQualification | null,
-): FieldReadinessChecklist | null {
+  coverage: OfflineMapCoverage,
+) {
   const [state, dispatch] = useReducer(reducer, {
     settings: DEFAULT_APP_SETTINGS,
     moveSeq: 0,
   })
 
   useEffect(() => {
-    let cancelled = false
+    let revision = 0
 
     const refreshSettings = () => {
+      const request = ++revision
       void loadAppSettings()
         .then((nextSettings) => {
-          if (!cancelled) dispatch({ type: 'settings', settings: nextSettings })
+          if (request === revision) dispatch({ type: 'settings', settings: nextSettings })
         })
         .catch(() => {
-          if (!cancelled) dispatch({ type: 'settings', settings: DEFAULT_APP_SETTINGS })
+          if (request === revision) dispatch({ type: 'settings', settings: DEFAULT_APP_SETTINGS })
         })
     }
 
     refreshSettings()
     window.addEventListener('sartracker:settings-updated', refreshSettings)
     return () => {
-      cancelled = true
+      revision++
       window.removeEventListener('sartracker:settings-updated', refreshSettings)
     }
   }, [])
@@ -77,7 +81,7 @@ export function useFieldReadinessChecklist(
     }
   }, [handleMoveEnd, mapRef])
 
-  const checklist = useMemo(() => {
+  const checklist = useMemo<FieldReadinessChecklist | null>(() => {
     if (!isOfficialMapId(activeBasemapId)) {
       return null
     }
@@ -110,9 +114,11 @@ export function useFieldReadinessChecklist(
       viewZoom,
       viewUnavailableReason,
       qualification,
+      coverage,
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeBasemapId, state.settings, state.moveSeq, mapRef, qualification])
+  }, [activeBasemapId, state.settings, state.moveSeq, mapRef, qualification, coverage])
 
-  return checklist
+  return {checklist, officialMaps: state.settings.officialMaps,
+    viewCoverage: checklist ? describeFieldCoverage(checklist, coverage) : coverage}
 }

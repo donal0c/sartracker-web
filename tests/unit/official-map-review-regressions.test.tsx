@@ -96,7 +96,7 @@ describe('Claude map lifecycle regressions', () => {
         await pending
       })
       expect(harness.latest.coverage.status).toBe(status)
-      expect(harness.latest.qualification).toBeNull()
+      expect(harness.latest.result?.status).toBe(status)
     } finally { await harness.close() }
   })
 })

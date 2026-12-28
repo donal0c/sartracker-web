@@ -125,8 +125,8 @@ describe('offline map readiness', () => {
         },
       }),
     ).toEqual({
-      detail: 'Discovery Topo: Official package validated. Check View before relying on this area.',
-      label: 'Official package validated',
+      detail: 'Discovery Topo: use Maps → Check View before relying on offline detail.',
+      label: 'Offline map installed · Current view not checked',
       status: 'limited',
       tone: 'warning',
     })

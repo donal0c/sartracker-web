@@ -50,7 +50,7 @@ describe('official view qualification lifecycle', () => {
         checkedAt: new Date().toISOString(), packageIdentities: [], message: 'All tiles checked'})
       await pending
     })
-    expect(latest!.qualification).toBeNull()
+    expect(latest!.result).toBeNull()
     expect(latest!.coverage.status).toBe('unchecked')
     await act(async () => root.unmount())
   })
@@ -157,10 +157,10 @@ describe('official view qualification lifecycle', () => {
     await act(async () => root.render(<Probe />))
     await act(async () => latest!.check())
     expect(latest!.coverage.status).toBe('complete')
-    expect(latest!.qualification).not.toBeNull()
+    expect(latest!.result?.status).toBe('complete')
     await act(async () => window.dispatchEvent(new Event('sartracker:official-map-tile-failed')))
     expect(latest!.coverage.status).toBe('unchecked')
-    expect(latest!.qualification).toBeNull()
+    expect(latest!.result).toBeNull()
     await act(async () => root.unmount())
   })
 
@@ -199,7 +199,7 @@ describe('official view qualification lifecycle', () => {
     expect(latest!.coverage.status).toBe('missing')
     await act(async () => latest!.check())
     expect(latest!.coverage.status).toBe('complete')
-    expect(latest!.qualification).not.toBeNull()
+    expect(latest!.result?.status).toBe('complete')
     await act(async () => root.unmount())
   })
 
@@ -234,7 +234,11 @@ describe('official view qualification lifecycle', () => {
     activeMapId = 'official_premium_basemap'
     await act(async () => root.render(<Probe />))
     expect(latest!.coverage.status).toBe('unchecked')
-    expect(latest!.qualification).toBeNull()
+    expect(latest!.result).toBeNull()
+    activeMapId = 'official_discovery_topo'
+    await act(async () => root.render(<Probe />))
+    expect(latest!.coverage.status).toBe('unchecked')
+    expect(latest!.result).toBeNull()
     await act(async () => window.dispatchEvent(new Event('sartracker:official-map-tile-failed')))
     expect(latest!.coverage.status).toBe('unchecked')
     await act(async () => root.unmount())
@@ -278,13 +282,13 @@ describe('official view qualification lifecycle', () => {
       await queuedBareTileFailure
     })
     expect(latest!.coverage.status).toBe('unchecked')
-    expect(latest!.qualification).toBeNull()
+    expect(latest!.result).toBeNull()
 
     await act(async () => latest!.check())
     expect(latest!.coverage.status).toBe('missing')
     await act(async () => window.dispatchEvent(new Event('sartracker:official-map-tile-failed')))
     expect(latest!.coverage.status).toBe('missing')
-    expect(latest!.qualification).toBeNull()
+    expect(latest!.result?.status).toBe('missing')
     await act(async () => root.unmount())
   })
 })

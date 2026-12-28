@@ -152,10 +152,10 @@ export function BasemapSwitcher({
             </p>
             {coverage !== undefined && onCheckCoverage !== undefined ? (
               <div data-testid="basemap-offline-coverage">
-                <div className="flex items-center justify-between gap-2">
+                <div className="grid gap-1">
                   <span className="font-semibold text-stone-100">{coverage.label}</span>
                   <button
-                    className="border border-stone-400 px-2 py-1 text-[10px] font-black uppercase tracking-[0.14em] text-stone-100 transition hover:border-amber-300 hover:bg-white/10 disabled:cursor-wait disabled:opacity-60"
+                    className="whitespace-nowrap border border-stone-400 px-2 py-1 text-[10px] font-black uppercase tracking-[0.14em] text-stone-100 transition hover:border-amber-300 hover:bg-white/10 disabled:cursor-wait disabled:opacity-60"
                     data-testid="check-offline-map-coverage"
                     disabled={checkingCoverage}
                     onClick={onCheckCoverage}

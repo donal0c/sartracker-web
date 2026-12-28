@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import {
   buildFieldReadinessChecklist,
+  describeFieldCoverage,
   type FieldReadinessInput,
 } from '../../src/features/map/field-readiness-checklist'
 import type { OfficialMapPackageSettings, OfficialMapSettings } from '../../src/features/settings/settings-types'
@@ -79,7 +80,23 @@ describe('field readiness checklist', () => {
   it('does not certify saved metadata without a fresh native current-view check', () => {
     const result = buildFieldReadinessChecklist(createInput({ qualification: undefined }))
     expect(result.verdict).toBe('not_ready')
-    expect(result.summaryLabel).not.toBe('Field ready')
+    expect(result.summaryLabel).toBe('Current view not checked')
+  })
+  it.each([
+    ['missing', 0, 'No offline detail verified', 'danger'],
+    ['partial', 0, 'No offline detail verified', 'danger'],
+    ['partial', 2, 'Partial or uncertain coverage', 'warning'],
+    ['partial', 6, 'Partial or uncertain coverage', 'warning'],
+    ['error', 0, 'Coverage check failed', 'danger'],
+  ] as const)('explains %s at %i/6 without implying field readiness', (status, usableTiles, summaryLabel, tone) => {
+    const qualification = { ...createInput().qualification!, status, usableTiles, totalTiles: 6,
+      message: 'Keep an alternative map available.' }
+    const result = buildFieldReadinessChecklist(createInput({ qualification }))
+    expect(result).toMatchObject({verdict: 'not_ready', summaryLabel, tone})
+    for (const change of [{viewZoom: 13}, {viewBounds: {...qualification.bounds, west: -10.6}},
+      {officialMaps: createOfficialMaps({packages: [createReadyPackage({id: 'replacement'})]})}]) {
+      expect(buildFieldReadinessChecklist(createInput({qualification, ...change})).summaryLabel).toBe('Current view not checked')
+    }
   })
   it('rejects a check for another zoom or package revision', () => {
     expect(buildFieldReadinessChecklist(createInput({viewZoom: 13})).verdict).toBe('not_ready')
@@ -163,6 +180,34 @@ describe('field readiness checklist', () => {
   })
 
   describe('view coverage', () => {
+    it('shows why a current tile pass was rejected and drops a stale pass', () => {
+      const coverage = {label: 'Current view tiles verified', tone: 'success', status: 'complete',
+        detail: 'Every required tile checked.', cachedTiles: 10, totalTiles: 10, zoom: 12} as const
+      for (const [pack, reason] of [
+        [createReadyPackage({bounds: [-10, 51.2, -9.2, 52.5]}), 'Pan to the mission area'],
+        [createReadyPackage({verifiedAt: ''}), 'Save Settings'],
+      ] as const) {
+        const input = createInput({officialMaps: createOfficialMaps({packages: [pack]}), coverage})
+        const checklist = buildFieldReadinessChecklist(input)
+        expect(checklist).toMatchObject({currentResult: true, verdict: 'not_ready', tone: 'danger'})
+        expect(describeFieldCoverage(checklist, coverage)).toMatchObject({
+          tone: 'danger', label: 'View checked · Not field ready', detail: expect.stringContaining(reason),
+        })
+        const stale = buildFieldReadinessChecklist({...input, viewZoom: 13})
+        expect(describeFieldCoverage(stale, coverage)).toMatchObject({status: 'unchecked', cachedTiles: null})
+      }
+    })
+    it('matches only eligible packages for other official maps and reports a zoom with no local tiles', () => {
+      const mapId = 'official_premium_basemap'
+      const pack = createReadyPackage({mapId})
+      const officialMaps = createOfficialMaps({packages: [pack, {...pack, id: 'other', maxZoom: 9}]})
+      const qualification = {...createInput().qualification!, mapId} as const
+      const input = createInput({activeMapId: mapId, officialMaps, qualification})
+      expect(buildFieldReadinessChecklist(input).verdict).toBe('ready')
+      expect(buildFieldReadinessChecklist({...input, viewZoom: 17, qualification: {
+        ...qualification, zoom: 17, status: 'missing', usableTiles: 0, packageIdentities: [],
+      }}).summaryLabel).toBe('No offline detail verified')
+    })
     it('matches coverage across a seam to all current Discovery registrations in order', () => {
       const west = createReadyPackage({ bounds: [-10.8, 51.2, -10, 52.5] })
       const east = createReadyPackage({ id: 'east', bounds: [-10, 51.2, -9.2, 52.5] })
@@ -307,7 +352,7 @@ describe('field readiness checklist', () => {
   })
 
   describe('overall verdict logic', () => {
-    it('returns partially ready when package is ready but view is outside bounds', () => {
+    it('does not infer partial coverage from bounds', () => {
       const result = buildFieldReadinessChecklist(
         createInput({
           viewBounds: { west: -11.5, south: 51.0, east: -9.0, north: 53.0 },
@@ -316,7 +361,7 @@ describe('field readiness checklist', () => {
 
       expect(result.verdict).toBe('not_ready')
       expect(result.tone).toBe('warning')
-      expect(result.summaryLabel).toBe('Partially ready')
+      expect(result.summaryLabel).toBe('Current view not checked')
     })
 
     it('returns danger tone when package itself is not ready', () => {

@@ -40,13 +40,14 @@ export function useOfficialMapViewQualification(activeMapId: RenderableMapId, ma
     // result is separately rejected if a rendering failure occurred in flight.
     if (current.mapId === activeMapId && status === 'checking') return
     const preservePublishedNegative = current.mapId === activeMapId &&
-      current.qualification === null &&
       (status === 'missing' || status === 'partial' || status === 'error' || status === 'unavailable')
     if (preservePublishedNegative) return
     invalidate()
   }, [activeMapId, invalidate])
 
   useEffect(() => {
+    // Dropping the displayed result alone would restore it when switching back.
+    if (stateRef.current.mapId !== activeMapId) invalidate()
     const map = mapRef.current
     let refreshPending = false
     let failedAttempts = 0
@@ -111,15 +112,15 @@ export function useOfficialMapViewQualification(activeMapId: RenderableMapId, ma
       const nativeCheck = window.sartrackerElectron?.checkOfficialMapView
       if (nativeCheck === undefined) throw new Error('Official offline tile checks require the Electron app.')
       const result = await nativeCheck(request)
-      if (requestGeneration !== generation.current ||
-          officialMapViewKey(request) !== officialMapViewKey(readOfficialMapViewRequest(activeMapId, map))) return
+      if (requestGeneration !== generation.current) return
+      if (officialMapViewKey(request) !== officialMapViewKey(readOfficialMapViewRequest(activeMapId, map))) return invalidate()
       if (officialMapViewKey(result) !== officialMapViewKey(request)) throw new Error('Offline map check returned a different view. Check View again.')
       const complete = result.status === 'complete' && result.totalTiles > 0 && result.usableTiles === result.totalTiles
       if (complete && requestTileFailureSequence !== tileFailureSequence.current) {
         invalidate()
         return
       }
-      publishState({mapId: activeMapId, qualification: complete ? result : null, coverage: {
+      publishState({mapId: activeMapId, qualification: result, coverage: {
         status: complete ? 'complete' : result.status === 'partial' ? 'partial' : result.status === 'error' ? 'error' : 'missing',
         tone: complete ? 'success' : 'danger',
         label: complete ? 'Current view tiles verified' : 'Official offline coverage incomplete',
@@ -133,8 +134,8 @@ export function useOfficialMapViewQualification(activeMapId: RenderableMapId, ma
     }
   }, [activeMapId, invalidate, mapRef, publishState])
 
-  return {check,
-    qualification: state.mapId === activeMapId ? state.qualification : null,
+  const result = state.mapId === activeMapId ? state.qualification : null
+  return {check, result,
     coverage: state.mapId === activeMapId ? state.coverage : createUncheckedOfflineMapCoverage(),
   }
 }
