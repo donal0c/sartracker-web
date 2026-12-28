@@ -10,6 +10,7 @@ import { participantFirstIndices, verifyFixes, verifyLookbackFixes } from '../..
 import { startHistoryTraccar } from '../../scripts/team-smoke/lib/history-traccar.mjs'
 import { completedCheck, renderResultTable } from '../../scripts/team-smoke/lib/results.mjs'
 import workflows from '../../scripts/team-smoke/checks/workflows.mjs'
+import teamReports from '../../scripts/team-smoke/checks/team-reports.mjs'
 import tracking from '../../scripts/team-smoke/checks/tracking.mjs'
 import identity from '../../scripts/team-smoke/checks/identity.mjs'
 import { startMockTraccar } from '../../scripts/team-smoke/lib/mock-traccar.mjs'
@@ -145,6 +146,14 @@ describe('team smoke history oracle', () => {
 })
 
 describe('team smoke incomplete evidence', () => {
+  it('keeps both installed browser launches and Weather layout checks in the report [DON-340, DON-397]', () => {
+    const check = teamReports.find(entry => entry.id === 'don-343-settings-weather')
+    const result = completedCheck(check, 'Weather link clickable')
+    expect(result.result).toBe('NOT TESTED')
+    expect(result.evidence).toMatch(/1180.*1440.*Weather.*aligned with Help/iu)
+    expect(result.evidence).toMatch(/met\.ie.*yr\.no.*restart.*both.*system browser.*final address/iu)
+  })
+
   it('keeps mixed rows untested until the remaining operator checks are performed', () => {
     for (const id of ['lifecycle', 'markers-gpx', 'replay-basemaps']) {
       const check = [...tracking, ...workflows].find(entry => entry.id === id)

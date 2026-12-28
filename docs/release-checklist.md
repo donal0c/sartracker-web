@@ -99,9 +99,10 @@ unit test keeps this table, the template and the publisher in agreement.
 
 ### Installed Linux weather check
 
-For beta.13.9, use the exact installed draft `.deb` and a disposable profile.
-The automated smoke checks clickability and refusal of unsaved addresses.
-It does not launch the browser.
+Starting with beta.13.9, use the exact installed draft `.deb` and a disposable
+profile. The automated smoke checks the label and alignment at the current
+width, link clickability and refusal of unsaved addresses. It does not launch
+the browser.
 
 1. Open **More** at narrow and normal widths (1180 and 1440 px). Check the
    visible **Weather** label is complete and aligned with **Help** [DON-397].

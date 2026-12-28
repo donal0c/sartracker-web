@@ -35,7 +35,7 @@ import { expectProduct, NotTested } from '../lib/results.mjs'
 import { STORE_FILE, withStore } from '../lib/store.mjs'
 import { boundedEvaluate, parseDotSummary, verifyWholeTrailDrawn, WHOLE_TRAIL_UI } from '../lib/whole-trail.mjs'
 import { readTrailGap } from '../lib/trail-gap.mjs'
-import { moreMenuItem, openWorkspacePanel } from '../../workspace-panels.mjs'
+import { inspectWeatherItem, openWorkspacePanel } from '../../workspace-panels.mjs'
 
 /** How long a map may take to load its style and tiles; software rendering is slow. */
 const MAP_DRAW_TIMEOUT_MS = 120_000
@@ -62,8 +62,8 @@ function wholeTrailCheck(id, preset) {
 const SETTINGS_SECTIONS = ['mission-defaults', 'tracking-sources', 'mapping', 'weather-links', 'advanced']
 
 /**
- * DON-343 and DON-340 in the packaged app. Opening the saved link would start
- * the system browser on the test box, so that one click stays a manual step;
+ * DON-343, DON-397 and DON-340 in the packaged app. Both system browser
+ * launches stay manual so the operator can verify the loaded pages;
  * the allow-list is proved by asking the bridge for an unsaved address.
  */
 async function runSettingsMenuAndWeatherLinks(ctx) {
@@ -90,8 +90,11 @@ async function runSettingsMenuAndWeatherLinks(ctx) {
   expectProduct(closed, `Save & Close did not complete after adding a weather link: ${(await bodyText(app.page)).slice(0, 200)}`)
   await closeWorkspace(app.page)
 
-  // Weather is in the top bar's More menu (DON-341).
-  await (await moreMenuItem(app.page, 'weather-menu-trigger')).click()
+  const { weather, label, weatherLeft, helpLeft } = await inspectWeatherItem(app.page)
+  await app.shot('weather-label')
+  expectProduct(label === 'Weather', `More showed "${label}" instead of Weather (DON-397).`)
+  expectProduct(weatherLeft === helpLeft, `Weather and Help start at different positions (${weatherLeft} and ${helpLeft} px, DON-397).`)
+  await weather.click()
   const link = t('weather-link-open-0')
   const shown = await link.waitFor({ state: 'visible', timeout: 10_000 }).then(() => true, () => false)
   await app.shot('weather-menu-open')
@@ -115,7 +118,7 @@ async function runSettingsMenuAndWeatherLinks(ctx) {
   expectProduct(refusal !== null && /not one of the weather links saved in Settings/u.test(refusal),
     `The desktop bridge did not refuse an address that is not a saved weather link: ${refusal ?? 'it was opened'}.`)
   await app.stop()
-  return 'Settings opened as a five-section menu and every section was reachable; the saved weather link showed in the Weather menu, unclipped and clickable; the bridge refused an unsaved address.'
+  return 'All five Settings sections opened. More showed Weather aligned with Help. The saved link was unclipped and clickable. The bridge refused an unsaved address.'
 }
 
 export default [
@@ -123,7 +126,11 @@ export default [
     check: 'Settings, secrets and support bundle',
     id: 'don-343-settings-weather',
     timeoutMs: 5 * 60_000,
-    manualSteps: ['Click a saved weather link in the Weather menu and confirm it opens in the system web browser (DON-340).'],
+    manualSteps: [
+      'On the installed draft .deb with a disposable profile, check More at 1180 and 1440 px for Weather in full, aligned with Help (DON-397).',
+      'In Settings → Weather links, add Met Éireann (met.ie) and Yr (yr.no). Save & Close, restart the app and reopen Settings to verify both names and HTTPS addresses.',
+      'Open each from More → Weather in the system browser. Verify each loaded page and final address after redirects (SAR-FIELD-003, DON-340). Record tester, time, hash, widths, browser and both outcomes.',
+    ],
     run: runSettingsMenuAndWeatherLinks,
   },
   {
