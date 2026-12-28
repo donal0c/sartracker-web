@@ -71,21 +71,24 @@ test('a delayed tile in a superseded view cannot damage a complete view', async 
   await expect(health).toHaveText('OpenTopoMap basemap ready')
   let release!: () => void
   const hold = new Promise<void>(resolve => { release = resolve })
-  let pending = false
-  await page.route('https://tile.opentopomap.org/13/**', async route => {
-    pending = true
-    await hold
-    await route.fulfill({ status: 503 })
+  let response: Promise<void> | undefined
+  await page.route('https://tile.opentopomap.org/13/**', route => {
+    response = hold.then(() => route.fulfill({ status: 503 })).catch((error: unknown) => {
+      // Only a request cancelled by the intervening navigation is expected.
+      if (!route.request().failure()?.errorText.includes('ERR_ABORTED')) throw error
+    })
+    return response
   }, { times: 1 })
   try {
     await page.evaluate(() => { window.__SARTRACKER_MAP__!.jumpTo({ center: [-6.5, 52.3] }) })
-    await expect.poll(() => pending).toBe(true)
+    await expect.poll(() => response !== undefined).toBe(true)
     await expect(health).toContainText('Loading')
     await expect(alert).toBeHidden()
     await move(page, -7.72)
     await expect(health).toHaveText('OpenTopoMap basemap ready')
   } finally {
     release()
+    await response
   }
   await move(page, -7.7201)
   await expect(health).toHaveText('OpenTopoMap basemap ready')
@@ -96,7 +99,7 @@ test('a failed view stays degraded through repeated idle, then changing source c
   const requests = await openMap(page, 503, Infinity)
   const health = page.getByTestId('basemap-map-health')
   await expect(health).toContainText('Some tiles failed to load')
-  expect(requests.failures).toBeGreaterThan(5)
+  await expect.poll(() => requests.failures).toBeGreaterThan(5)
   await page.clock.setFixedTime(new Date(Date.now() + 35_000))
   await move(page, -7.7201)
   await expect(health).toContainText('Some tiles failed to load')

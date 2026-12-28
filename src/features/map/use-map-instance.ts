@@ -73,8 +73,9 @@ export function useMapInstance(): MapInstanceController {
   const initialStyleRef = useRef(createRasterStyle(initialBasemapId))
   const containerRef = useRef<HTMLDivElement | null>(null)
   const mapRef = useRef<maplibregl.Map | null>(null)
-  const previousBasemapIdRef = useRef<RenderableMapId | null>(null)
-  const previousStyleRetryVersionRef = useRef(0)
+  const requestedStyleRef = useRef(0)
+  const appliedStyleRef = useRef(0)
+  const checkStyleRef = useRef<(() => void) | null>(null)
   const activeBasemapIdRef = useRef<RenderableMapId>(initialBasemapId)
   const lastLoggedMapHealthRef = useRef<string | null>(null)
   const contextLostRef = useRef(false)
@@ -83,7 +84,7 @@ export function useMapInstance(): MapInstanceController {
   const pendingHoverCoordinateRef = useRef<HoverCoordinate>(EMPTY_HOVER_COORDINATE)
   const [activeBasemapId, setActiveBasemapId] = useState<RenderableMapId>(initialBasemapId)
   const [mapReadyVersion, setMapReadyVersion] = useState(0)
-  const [styleRetryVersion, setStyleRetryVersion] = useState(0)
+  const [styleVersion, setStyleVersion] = useState(0)
   const [hoverCoordinate, setHoverCoordinate] = useState<HoverCoordinate>(EMPTY_HOVER_COORDINATE)
   const [startupMapNotice, setStartupMapNotice] = useState<string | null>(null)
   const [rendererFailure, setRendererFailure] = useState<string | null>(null)
@@ -107,10 +108,11 @@ export function useMapInstance(): MapInstanceController {
   function applyBasemap(nextBasemapId: RenderableMapId) {
     persistBasemapPreference(nextBasemapId)
     const previousBasemapId = activeBasemapIdRef.current
-    if (nextBasemapId === previousBasemapId) {
-      if (styleFailureRef.current === null) return
-      setStyleRetryVersion((version) => version + 1)
-    }
+    if (nextBasemapId === previousBasemapId && styleFailureRef.current === null) return
+    // An idle event from the previous style may arrive before the React
+    // effect applies this choice, including when retrying the same map.
+    requestedStyleRef.current += 1
+    setStyleVersion(requestedStyleRef.current)
     activeBasemapIdRef.current = nextBasemapId
     styleFailureRef.current = null
     const label = getRenderableMapLabel(nextBasemapId)
@@ -273,29 +275,27 @@ export function useMapInstance(): MapInstanceController {
     // Idle includes failed tiles. During continuous overlay updates it may
     // never arrive, so also check the selected raster after its events settle.
     let checkTimer = 0
-    const inspect = (settled: boolean, moved = false) => {
-      if (styleFailureRef.current !== null || contextLostRef.current || map.isMoving()) return
-      const next = visibleBasemapHealth(map, activeBasemapIdRef.current, settled)
-      setMapHealth(current => {
-        if (!moved && next.status === 'loading' && current.status === 'degraded') return current
-        return current.message === next.message ? current : next
-      })
+    const canInspect = () => requestedStyleRef.current === appliedStyleRef.current &&
+      styleFailureRef.current === null && !contextLostRef.current && !map.isMoving()
+    const inspect = (settled: boolean) => {
+      if (!canInspect()) return
+      const { health, pending } = visibleBasemapHealth(map, activeBasemapIdRef.current, settled)
+      setMapHealth(current => current.message === health.message ? current : health)
+      // A final 404 with a cached parent can be silent. Recheck only
+      // while visible tiles are in flight, never to age out a failure.
+      if (pending) schedule(500)
     }
     const schedule = (delay = 150) => {
-      if (checkTimer || map.isMoving()) return
+      if (checkTimer || !canInspect()) return
       checkTimer = window.setTimeout(() => {
         checkTimer = 0
-        if (contextLostRef.current || styleFailureRef.current !== null || map.isMoving()) return
-        const id = activeBasemapIdRef.current
-        const pending = map.style && map.getSource(id) && !map.isSourceLoaded(id)
-        inspect(!pending && map.loaded())
-        // A final 404 with a cached parent can be silent. Recheck only
-        // while this raster still has work, never to age out a failure.
-        if (pending) schedule(500)
+        if (canInspect()) inspect(map.loaded())
       }, delay)
     }
+    checkStyleRef.current = () => schedule()
+    map.on('style.load', () => schedule())
     map.on('moveend', () => {
-      inspect(false, true)
+      inspect(false)
       schedule()
     })
     map.on('sourcedataloading', event => {
@@ -342,7 +342,6 @@ export function useMapInstance(): MapInstanceController {
     if (typeof window !== 'undefined') {
       ;(window as Window & { __SARTRACKER_MAP__?: maplibregl.Map }).__SARTRACKER_MAP__ = map
     }
-    previousBasemapIdRef.current = initialBasemapIdRef.current
 
     return () => {
       if (hoverCoordinateFrameRef.current !== null) {
@@ -358,30 +357,29 @@ export function useMapInstance(): MapInstanceController {
         delete (window as Window & { __SARTRACKER_MAP__?: maplibregl.Map }).__SARTRACKER_MAP__
       }
       mapRef.current = null
-      previousBasemapIdRef.current = null
+      checkStyleRef.current = null
     }
   }, [])
 
   useEffect(() => {
     const map = mapRef.current
 
-    if (map === null || (previousBasemapIdRef.current === activeBasemapId &&
-        previousStyleRetryVersionRef.current === styleRetryVersion)) {
+    if (map === null || styleVersion === 0 || styleVersion !== requestedStyleRef.current) {
       return
     }
 
-    previousBasemapIdRef.current = activeBasemapId
-    previousStyleRetryVersionRef.current = styleRetryVersion
+    appliedStyleRef.current = styleVersion
     return applyMapStylePreservingCamera(map, style, {
       onFailure: (message) => {
+        if (styleVersion !== requestedStyleRef.current) return
         styleFailureRef.current = message
         setMapHealth(createDegradedMapHealth(getRenderableMapLabel(activeBasemapId), message))
       },
       onUnchanged: () => {
-        if (!contextLostRef.current) setMapHealth(visibleBasemapHealth(map, activeBasemapId, map.loaded()))
+        checkStyleRef.current?.()
       },
     })
-  }, [activeBasemapId, style, styleRetryVersion])
+  }, [activeBasemapId, style, styleVersion])
 
   return {
     activeBasemapId,
