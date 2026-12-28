@@ -13,7 +13,7 @@ const mapPackage = {id: 'synthetic-official-map', sourceType: 'mbtiles', mapId: 
 
 /** Opens the app with one synthetic official Discovery package that the native check reports as complete. */
 async function openWithOfficialPackage(page: Page): Promise<void> {
-  await page.route(/^https?:\/\/(?!127\.0\.0\.1|localhost)/, route => route.fulfill({
+  await page.context().route(/^https?:\/\/(?!127\.0\.0\.1|localhost)/, route => route.fulfill({
     status: 200, contentType: 'image/png', body: Buffer.from(NO_COVERAGE_TILE_BASE64, 'base64'),
   }))
   await page.goto('/?missionHarness=1')
@@ -100,6 +100,10 @@ test('official map readiness follows checked tiles, movement, and package remova
   await page.screenshot({path: 'tmp/war-11/browser-package-removed.png', fullPage: true})
   await page.getByTestId('check-offline-map-coverage').click()
   await expect(page.getByTestId('basemap-offline-coverage')).toContainText('Official offline coverage incomplete')
+  // A no-coverage hatch still decodes. It must not earn a green basemap readiness claim.
+  const display = page.getByTestId('basemap-map-health')
+  await expect(display).toHaveText('Discovery Topo display loaded')
+  await expect(display.locator('.bg-emerald-400')).toHaveCount(0)
   await page.evaluate(() => window.dispatchEvent(new Event('sartracker:official-map-tile-failed')))
   await expect(page.getByTestId('basemap-offline-coverage')).toContainText('Official offline coverage incomplete')
   await expect(page.getByTestId('field-readiness-checklist')).not.toContainText('Field ready')

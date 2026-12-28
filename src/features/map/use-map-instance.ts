@@ -10,10 +10,9 @@ import {
 import {
   createDegradedMapHealth,
   createLoadingMapHealth,
-  createReadyMapHealth,
   type MapHealth,
 } from '../../lib/map-health'
-import { createTileHealthTracker } from '../../lib/tile-health-tracker'
+import { visibleBasemapHealth } from './visible-basemap-health'
 import {
   persistBasemapPreference,
   readStoredBasemap,
@@ -78,7 +77,7 @@ export function useMapInstance(): MapInstanceController {
   const previousStyleRetryVersionRef = useRef(0)
   const activeBasemapIdRef = useRef<RenderableMapId>(initialBasemapId)
   const lastLoggedMapHealthRef = useRef<string | null>(null)
-  const tileHealthTrackerRef = useRef(createTileHealthTracker())
+  const contextLostRef = useRef(false)
   const styleFailureRef = useRef<string | null>(null)
   const hoverCoordinateFrameRef = useRef<number | null>(null)
   const pendingHoverCoordinateRef = useRef<HoverCoordinate>(EMPTY_HOVER_COORDINATE)
@@ -113,9 +112,11 @@ export function useMapInstance(): MapInstanceController {
       setStyleRetryVersion((version) => version + 1)
     }
     activeBasemapIdRef.current = nextBasemapId
-    tileHealthTrackerRef.current.reset()
     styleFailureRef.current = null
-    setMapHealth(createLoadingMapHealth(getRenderableMapLabel(nextBasemapId)))
+    const label = getRenderableMapLabel(nextBasemapId)
+    setMapHealth(contextLostRef.current
+      ? createDegradedMapHealth(label, 'WebGL context lost')
+      : createLoadingMapHealth(label))
     setActiveBasemapId(nextBasemapId)
     void recordDiagnosticEvent({
       level: 'info',
@@ -269,49 +270,58 @@ export function useMapInstance(): MapInstanceController {
       }
       setHoverCoordinate(pendingHoverCoordinateRef.current)
     })
-    map.on('idle', () => {
-      if (styleFailureRef.current !== null) return
-      const tracker = tileHealthTrackerRef.current
-      setMapHealth((current) => {
-        if (current.status === 'degraded') {
-          if (tracker.shouldRecover(Date.now())) {
-            tracker.reset()
-            return createReadyMapHealth(getRenderableMapLabel(activeBasemapIdRef.current))
-          }
-          return current
-        }
-        tracker.reset()
-        return createReadyMapHealth(getRenderableMapLabel(activeBasemapIdRef.current))
+    // Idle includes failed tiles. During continuous overlay updates it may
+    // never arrive, so also check the selected raster after its events settle.
+    let checkTimer = 0
+    const inspect = (settled: boolean, moved = false) => {
+      if (styleFailureRef.current !== null || contextLostRef.current || map.isMoving()) return
+      const next = visibleBasemapHealth(map, activeBasemapIdRef.current, settled)
+      setMapHealth(current => {
+        if (!moved && next.status === 'loading' && current.status === 'degraded') return current
+        return current.message === next.message ? current : next
       })
+    }
+    const schedule = (delay = 150) => {
+      if (checkTimer || map.isMoving()) return
+      checkTimer = window.setTimeout(() => {
+        checkTimer = 0
+        if (contextLostRef.current || styleFailureRef.current !== null || map.isMoving()) return
+        const id = activeBasemapIdRef.current
+        const pending = map.style && map.getSource(id) && !map.isSourceLoaded(id)
+        inspect(!pending && map.loaded())
+        // A final 404 with a cached parent can be silent. Recheck only
+        // while this raster still has work, never to age out a failure.
+        if (pending) schedule(500)
+      }, delay)
+    }
+    map.on('moveend', () => {
+      inspect(false, true)
+      schedule()
     })
-    map.on('error', (event) => {
-      // Only count tile-level failures against the operator-facing trust
-      // signal. Maplibre also raises `error` for style errors, image-source
-      // errors, etc. — counting those caused the false-positive "tiles
-      // failed to load" badge tracked in sartracker-web-2xp.
-      if (!isTileErrorEvent(event)) {
-        return
-      }
-      // Late requests from the previous style must not replace the actionable
-      // application failure. An operator map choice clears this latch.
-      if (styleFailureRef.current !== null) return
-      const decision = tileHealthTrackerRef.current.recordError(Date.now())
-      if (decision === 'degrade') {
-        setMapHealth(
-          createDegradedMapHealth(getRenderableMapLabel(activeBasemapIdRef.current)),
-        )
-      }
+    map.on('sourcedataloading', event => {
+      if (event.sourceId === activeBasemapIdRef.current) schedule()
+    })
+    map.on('sourcedata', event => {
+      if (event.sourceId === activeBasemapIdRef.current) schedule()
+    })
+    map.on('error', event => {
+      if (isTileErrorEvent(event)) schedule()
+    })
+    map.on('idle', () => {
+      window.clearTimeout(checkTimer)
+      checkTimer = 0
+      inspect(true)
     })
     map.on('webglcontextlost', () => {
-      setMapHealth(
-        createDegradedMapHealth(
-          getRenderableMapLabel(activeBasemapIdRef.current),
-          'WebGL context lost',
-        ),
-      )
+      contextLostRef.current = true
+      if (styleFailureRef.current !== null) return
+      setMapHealth(createDegradedMapHealth(getRenderableMapLabel(activeBasemapIdRef.current), 'WebGL context lost'))
     })
     map.on('webglcontextrestored', () => {
+      contextLostRef.current = false
+      if (styleFailureRef.current !== null) return
       setMapHealth(createLoadingMapHealth(getRenderableMapLabel(activeBasemapIdRef.current)))
+      schedule()
     })
     const publishPendingHoverCoordinate = () => {
       hoverCoordinateFrameRef.current = null
@@ -339,6 +349,7 @@ export function useMapInstance(): MapInstanceController {
         window.cancelAnimationFrame(hoverCoordinateFrameRef.current)
         hoverCoordinateFrameRef.current = null
       }
+      window.clearTimeout(checkTimer)
       stopTrackingSourceErrorReport()
       mapElement.removeEventListener('pointermove', handlePointerMove)
       mapElement.removeEventListener('pointerleave', clearCursorReading)
@@ -367,7 +378,7 @@ export function useMapInstance(): MapInstanceController {
         setMapHealth(createDegradedMapHealth(getRenderableMapLabel(activeBasemapId), message))
       },
       onUnchanged: () => {
-        setMapHealth(createReadyMapHealth(getRenderableMapLabel(activeBasemapId)))
+        if (!contextLostRef.current) setMapHealth(visibleBasemapHealth(map, activeBasemapId, map.loaded()))
       },
     })
   }, [activeBasemapId, style, styleRetryVersion])
