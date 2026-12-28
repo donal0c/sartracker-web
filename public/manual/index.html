@@ -449,9 +449,9 @@
               Start a mission, follow teams on the map, record what they find and review the search.
             </p>
             <div class="meta-grid">
-              <div class="card"><span class="kpi">Checked</span><span class="kpi-value">16 December 2026</span></div>
-              <div class="card"><span class="kpi">App</span><span class="kpi-value">Post-13.8 preview</span></div>
-              <div class="card"><span class="kpi">Checked in</span><span class="kpi-value">Browser test copy</span></div>
+              <div class="card"><span class="kpi">Browser exercise checked</span><span class="kpi-value">16 December 2026</span></div>
+              <div class="card"><span class="kpi">App</span><span class="kpi-value">Beta 13.9</span></div>
+              <div class="card"><span class="kpi">Discovery setup checked</span><span class="kpi-value">28 December 2026 · Linux test</span></div>
               <div class="card"><span class="kpi">Data</span><span class="kpi-value">Simulated exercise</span></div>
             </div>
           </div>
@@ -1161,9 +1161,9 @@
             work without signal, set up and check the official offline map <em>before</em> you go.
           </div>
           <div class="note">
-            <strong>Desktop only.</strong> The setup steps reflect Settings and earlier verified releases. The browser exercise cannot test the desktop file picker or confirm your map coverage.
+            <strong>Desktop only.</strong> The Discovery examples below use a small fictional map in the Linux desktop app. Your area, file size and warnings will differ. The browser exercise cannot test the desktop file picker or confirm your map coverage.
           </div>
-          <h3>One-time setup (desktop app)</h3>
+          <h3 id="discovery-setup">One-time setup (desktop app)</h3>
           <ol>
             <li>Use one licensed Discovery colour map with its position built in (<code>.tif</code> or <code>.tiff</code>), or a prepared <code>.mbtiles</code> file. Both work offline.</li>
             <li>Open <strong>Settings → Mapping</strong>.</li>
@@ -1179,6 +1179,14 @@
             <li>Press <strong>Save &amp; Close</strong> to use this map. Remove the drive and reopen <strong>Settings → Mapping</strong>. Confirm <strong>Ready</strong> under <strong>Official offline packages</strong>. After an interruption, check which map is there before trying again. Unfinished copies are cleared on restart.</li>
             <li>In <strong>Maps</strong>, choose <strong>Discovery Topo</strong>. Move to your destination and use <strong>Check View</strong> at the zoom you need.</li>
           </ol>
+          <figure class="screenshot narrow">
+            <img src="assets/discovery-pending.png" alt="Pending Discovery training map with a warning about uncertain detail near the edges" />
+            <figcaption>Pending. Check the area before saving. Remove this copy to keep your current map.</figcaption>
+          </figure>
+          <figure class="screenshot narrow">
+            <img src="assets/discovery-ready.png" alt="Discovery Topo marked Ready after saving the training map" />
+            <figcaption>Ready confirms installation. Check your destination offline at the zoom you will use.</figcaption>
+          </figure>
           <p>
             For an archive, separate sheets or an unsupported file, ask for a single north-up ITM colour GeoTIFF
             with built-in positioning, or a prepared <code>.mbtiles</code> package. Keep supporting files with the original.
@@ -1664,8 +1672,8 @@
           </ul>
           <h3>Mapping</h3>
           <figure class="screenshot narrow">
-            <img src="assets/settings-mapping.png" alt="Mapping: official map source, offline packages and coordinate display" />
-            <figcaption>Mapping.</figcaption>
+            <img src="assets/settings-mapping.png" alt="Add Discovery map, a fictional sample, its area and an estimate of disk space" />
+            <figcaption>Mapping in the Linux desktop app. <a href="#discovery-setup">Check the file and prepare it offline</a> before travelling.</figcaption>
           </figure>
           <ul>
             <li><strong>Official maps</strong>: see <a href="#official-maps">Official and offline maps</a>.</li>
