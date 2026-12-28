@@ -14,6 +14,12 @@ const NAME = /^sar-import-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.mbtiles$/
 const CHANGED = 'Official map package changed. Choose the original file and try again.'
 const CANCELLED = 'Official map package import cancelled. Saved maps unchanged.'
 
+/** Match both current imports and the original fixed-name managed slot. */
+function isManagedPackagePath(directory, entry) {
+  const name = path.basename(entry.packagePath)
+  return path.dirname(entry.packagePath) === directory && (NAME.test(name) || name === entry.mapId + '.mbtiles')
+}
+
 /** Refuse unknown capacity and leave the active package in place throughout. */
 async function checkSpace(directory, remaining, statfs = fs.statfs) {
   const stats = await statfs(directory).catch(() => null)
@@ -204,9 +210,7 @@ function createMapInstaller({ userDataPath, decodeTile, now, withSavedMaps, stat
   /** Replace the managed slot only. Retain independent registrations. */
   function replaces(candidate, entry) {
     if (!candidate || candidate.mapId !== entry?.mapId || typeof entry.packagePath !== 'string') return false
-    const name = path.basename(entry.packagePath)
-    return path.dirname(entry.packagePath) === directory && entry.packagePath !== candidate.packagePath &&
-      (NAME.test(name) || name === candidate.mapId + '.mbtiles')
+    return entry.packagePath !== candidate.packagePath && isManagedPackagePath(directory, entry)
   }
 
   /** The durable settings reference now owns this copy. */
@@ -338,4 +342,4 @@ function describeComparison(previous, { total, complete, lost }) {
   return 'Saving replaces your current map. ' + warning + ' ' + detail
 }
 
-module.exports = { createMapInstaller }
+module.exports = { createMapInstaller, isManagedPackagePath }

@@ -109,7 +109,7 @@ describe('official view qualification lifecycle', () => {
       off: (name: string) => listeners.delete(name),
     }
     const mapRef = {current: map} as never
-    const check = vi.fn(async () => { throw new Error('Electron check unavailable') })
+    const check = vi.fn(async () => { throw new Error("Error invoking remote method 'check': Error: /private/map.mbtiles") })
     Object.defineProperty(window, 'sartrackerElectron', {configurable: true, value: {
       checkOfficialMapView: check,
       onOfficialMapPackagesChanged: () => () => undefined,
@@ -125,6 +125,8 @@ describe('official view qualification lifecycle', () => {
     await act(async () => root.render(<Probe />))
     await act(async () => latest!.check())
     expect(latest!.coverage.status).toBe('unavailable')
+    expect(latest!.coverage.detail).toContain('Check View')
+    expect(latest!.coverage.detail).not.toMatch(/remote method|private/)
     await act(async () => window.dispatchEvent(new Event('sartracker:official-map-tile-failed')))
     expect(latest!.coverage.status).toBe('unavailable')
     await act(async () => root.unmount())

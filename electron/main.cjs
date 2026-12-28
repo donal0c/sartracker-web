@@ -4,6 +4,7 @@ const {
   crashReporter,
   dialog,
   ipcMain,
+  powerMonitor,
   safeStorage,
   session,
   shell,
@@ -2127,6 +2128,8 @@ async function startElectronApp(startupWatchdog) {
     fields: { code: 'ARCHIVE_CLEANUP_STARTUP_FAILED' },
   }).catch(() => undefined))
   const officialMapProxy = createElectronOfficialMapProxy({
+    userDataPath,
+    powerMonitor,
     fetch,
     loadSettings: settingsStore.loadAppSettings,
     onPackagesChanged: () => {

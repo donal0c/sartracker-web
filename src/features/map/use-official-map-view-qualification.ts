@@ -13,6 +13,25 @@ type State = {
   readonly coverage: OfflineMapCoverage
 }
 
+/** Never echo Electron channel names, file paths or native exceptions to operators. */
+function nativeCheckFailure(error: unknown): Error {
+  const message = error instanceof Error ? error.message : ''
+  if (message.endsWith('Zoom in and check a smaller area.')) {
+    return new Error('This area is too large to check. Zoom in and press Check View again.')
+  }
+  if (message.endsWith('Save Settings to validate it again.') || message.endsWith('Check it in Settings.') ||
+      message.endsWith('Validate the Discovery package in Settings before checking this view.')) {
+    return new Error('The offline map could not be verified. Check it in Settings and save again before relying on it.')
+  }
+  if (message.endsWith('Check View when the update finishes.')) {
+    return new Error('The offline map is being updated. Press Check View when the update finishes.')
+  }
+  if (message.endsWith('Offline map check timed out. Check View again.')) {
+    return new Error('The offline map check took too long. Zoom in and press Check View again.')
+  }
+  return new Error('Could not verify this area. Press Check View again. Keep another map available until it passes.')
+}
+
 /** Keeps a native tile check bound to one unchanged view and package generation. */
 export function useOfficialMapViewQualification(activeMapId: RenderableMapId, mapRef: RefObject<maplibregl.Map | null>) {
   const generation = useRef(0)
@@ -111,7 +130,9 @@ export function useOfficialMapViewQualification(activeMapId: RenderableMapId, ma
       const request = readOfficialMapViewRequest(activeMapId, map)
       const nativeCheck = window.sartrackerElectron?.checkOfficialMapView
       if (nativeCheck === undefined) throw new Error('Official offline tile checks require the Electron app.')
-      const result = await nativeCheck(request)
+      let result: OfficialMapViewQualification
+      try { result = await nativeCheck(request) }
+      catch (error) { throw nativeCheckFailure(error) }
       if (requestGeneration !== generation.current) return
       if (officialMapViewKey(request) !== officialMapViewKey(readOfficialMapViewRequest(activeMapId, map))) return invalidate()
       if (officialMapViewKey(result) !== officialMapViewKey(request)) throw new Error('Offline map check returned a different view. Check View again.')

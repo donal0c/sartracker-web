@@ -109,7 +109,7 @@ function decodeBitmap(bytes) {
 }
 
 /** One bounded bitmap in flight. A failed worker cannot produce a positive check. */
-function createFootprintReader(decode = decodeBitmap) {
+function createFootprintReader(decode = decodeBitmap, signal) {
   let worker
   let pending
   let failed = false
@@ -118,6 +118,7 @@ function createFootprintReader(decode = decodeBitmap) {
     pending?.reject(new Error('Cannot inspect offline map pixels. Check View again.'))
     pending = null
   }
+  signal?.addEventListener('abort', fail, { once: true })
   return {
     async check(bytes, bounds, tile, requested) {
       if (!worker) {
@@ -136,7 +137,10 @@ function createFootprintReader(decode = decodeBitmap) {
         worker.postMessage({ image, bounds, tile, requested })
       })
     },
-    close: () => worker?.terminate(),
+    close: () => {
+      signal?.removeEventListener('abort', fail)
+      return worker?.terminate()
+    },
   }
 }
 

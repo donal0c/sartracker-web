@@ -18,6 +18,7 @@ async function qualifyOfficialMapView(input, options) {
   let changed = packages.some(mapPackage => !options.isCurrent(mapPackage))
   for (let x = range.west; !changed && x <= range.east; x += 1) {
     for (let y = range.north; y <= range.south; y += 1) {
+      options.signal?.throwIfAborted()
       for (const mapPackage of packages) {
         const result = await options.readTile(mapPackage, {mapId: input.mapId, z: input.zoom, x, y})
         if (result.status === 'hit') {
@@ -54,7 +55,7 @@ async function qualifyDiscovery(input, options) {
   }
   const finest = packages.length ? finestDiscoveryLevel(packages) : input.zoom
   const sourceZoom = Math.min(input.zoom, finest)
-  const reader = createFootprintReader(options.decodeBitmap)
+  const reader = createFootprintReader(options.decodeBitmap, options.signal)
   const current = () => packages.every(options.isCurrent)
   let changed = !current()
   /** Count fully covered tile intersections, keeping ambiguous pixels separate from absent pixels. */
@@ -64,8 +65,10 @@ async function qualifyDiscovery(input, options) {
     if (!packages.length) return result
     for (let x = range.west; !changed && x <= range.east; x++) {
       for (let y = range.north; !changed && y <= range.south; y++) {
+        options.signal?.throwIfAborted()
         const tile = { mapId: input.mapId, z: zoom, x, y }
         const row = await readDiscoveryTile(packages, tile, options.readTile)
+        options.signal?.throwIfAborted()
         if (row.status === 'package_error') throw new Error('Cannot read the Discovery package. Check it in Settings.')
         if (row.status === 'hit') {
           // Clip to this requested region even for a lower-level fallback shared by neighbouring tiles.

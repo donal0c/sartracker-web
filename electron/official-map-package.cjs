@@ -120,10 +120,10 @@ function isPackageIdentityCurrent(packagePath, attestation) {
 }
 
 /** Rehashes an attested package and confirms its identity before and after hashing. */
-async function verifyPackageAttestation(packagePath, attestation) {
+async function verifyPackageAttestation(packagePath, attestation, signal) {
   if (!isPackageIdentityCurrent(packagePath, attestation)) return false
   try {
-    const sha256 = await hashPackage(packagePath)
+    const sha256 = await hashPackage(packagePath, undefined, signal)
     if (!isPackageIdentityCurrent(packagePath, attestation)) return false
     return sha256 === attestation.sha256
   } catch {
@@ -316,10 +316,10 @@ function hasUniqueTileAddressIndex(database) {
 }
 
 /** Hashes package bytes through a stream so verification never loads the package in memory. */
-function hashPackage(packagePath, onProgress) {
+function hashPackage(packagePath, onProgress, signal) {
   return new Promise((resolve, reject) => {
     const hash = crypto.createHash('sha256')
-    const stream = fs.createReadStream(packagePath, { highWaterMark: 1024 * 1024 })
+    const stream = fs.createReadStream(packagePath, { highWaterMark: 1024 * 1024, signal })
     let completed = 0
     onProgress?.(0)
     stream.on('data', (chunk) => {

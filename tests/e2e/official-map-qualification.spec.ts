@@ -117,6 +117,44 @@ test('official map readiness follows checked tiles, movement, and package remova
   await page.screenshot({path: 'tmp/war-11/short-window-maps-menu-checked.png'})
 })
 
+test('moving during a check allows an immediate retry and keeps native errors private', async ({ page }, testInfo) => {
+  await openWithOfficialPackage(page)
+  await page.getByTestId('basemap-menu-toggle').click()
+  await page.getByTestId('basemap-btn-official_discovery_topo').click()
+  await page.getByTestId('basemap-menu-toggle').click()
+  await page.evaluate(() => {
+    const bridge = window.sartrackerElectron!
+    const check = bridge.checkOfficialMapView!
+    let release!: () => void
+    let count = 0
+    Object.defineProperty(bridge, 'checkOfficialMapView', {value: async (request: Parameters<typeof check>[0]) => {
+      count++
+      if (count === 1) await new Promise<void>(resolve => { release = resolve })
+      else if (count === 2) {
+        release()
+        throw new Error("Error invoking remote method 'check': Error: /private/map.mbtiles")
+      }
+      return check(request)
+    }})
+  })
+  const button = page.getByTestId('check-offline-map-coverage')
+  await button.click()
+  await expect(button).toBeDisabled()
+  await page.evaluate(() => {
+    const map = (window as unknown as {__SARTRACKER_MAP__: {panBy: (offset: number[], options: {duration: number}) => void}}).__SARTRACKER_MAP__
+    map.panBy([10, 0], {duration: 0})
+  })
+  await button.click()
+  const coverage = page.getByTestId('basemap-offline-coverage')
+  await expect(coverage).toContainText('Press Check View again')
+  await expect(coverage).not.toContainText(/remote method|private/)
+  await expect(page.getByTestId('field-readiness-checklist')).not.toContainText('Field ready')
+  await coverage.scrollIntoViewIfNeeded()
+  await page.screenshot({path: testInfo.outputPath('retry.png')})
+  await button.click()
+  await expect(page.getByTestId('field-readiness-checklist')).toContainText('Field ready')
+})
+
 test('a saved map with no verified detail warns on the map and in Maps', async ({page}, testInfo) => {
   await page.setViewportSize({width: 1024, height: 600})
   await openWithOfficialPackage(page)
