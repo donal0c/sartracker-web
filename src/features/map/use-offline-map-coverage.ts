@@ -20,6 +20,11 @@ export type OfflineMapCoverageController = {
 
 const unchecked = createUncheckedOfflineMapCoverage()
 
+/** MapLibre drops its style on context loss and getSource cannot run until it returns. */
+function rasterSource(map: maplibregl.Map, id: RenderableMapId) {
+  return map.style ? map.getSource<maplibregl.RasterTileSource>(id) : undefined
+}
+
 /** Provides a point-in-time cache check for one public map and camera. */
 export function useOfflineMapCoverage(
   activeBasemapId: RenderableMapId,
@@ -27,24 +32,43 @@ export function useOfflineMapCoverage(
 ): OfflineMapCoverageController {
   const [state, setState] = useState({basemapId: activeBasemapId, coverage: unchecked})
   const generation = useRef(0)
+  const contextLost = useRef(false)
 
   useEffect(() => {
     const map = mapRef.current
-    if (!map || isOfficialMapId(activeBasemapId)) return
+    if (!map) return
 
     /** Withdraw both published and pending results, even on a return to the same view. */
     function invalidate() {
       generation.current++
       setState(previous => previous.coverage === unchecked ? previous : {basemapId: activeBasemapId, coverage: unchecked})
     }
+    /** A map switch can recreate a style before the graphics context recovers. */
+    function loseContext() {
+      contextLost.current = true
+      invalidate()
+    }
+    /** Restoration still requires a new check, even for the same view. */
+    function restoreContext() {
+      contextLost.current = false
+      invalidate()
+    }
+    map.on('webglcontextlost', loseContext)
+    map.on('webglcontextrestored', restoreContext)
+    const stopWatchingContext = () => {
+      map.off('webglcontextlost', loseContext)
+      map.off('webglcontextrestored', restoreContext)
+    }
+    if (isOfficialMapId(activeBasemapId)) return stopWatchingContext
+
     /** A raster may reload in place without changing the map selection or camera. */
     function loading(event: {sourceId?: string}) {
       if (event.sourceId === activeBasemapId) invalidate()
     }
-    let source = map.getSource(activeBasemapId)
+    let source = rasterSource(map, activeBasemapId)
     /** A style update can also remove the raster without loading its replacement. */
     const checkSource = () => {
-      const current = map.style && map.getSource(activeBasemapId)
+      const current = rasterSource(map, activeBasemapId)
       if (current !== source) {
         source = current
         invalidate()
@@ -59,6 +83,7 @@ export function useOfflineMapCoverage(
     map.on('remove', invalidate)
     workers?.addEventListener('controllerchange', invalidate)
     return () => {
+      stopWatchingContext()
       map.off('movestart', invalidate)
       map.off('resize', invalidate)
       map.off('styledataloading', invalidate)
@@ -79,7 +104,7 @@ export function useOfflineMapCoverage(
     }
 
     try {
-      if (!map || isOfficialMapId(activeBasemapId) || map.isMoving()) {
+      if (!map || isOfficialMapId(activeBasemapId) || contextLost.current || map.isMoving()) {
         return publish(createUnavailableOfflineMapCoverage('Wait for the public map to settle and check again.'))
       }
       const worker = navigator.serviceWorker?.controller
@@ -88,8 +113,10 @@ export function useOfflineMapCoverage(
         return publish(createUnavailableOfflineMapCoverage('Public tile caching is unavailable. Keep internet access.'))
       }
       const basemap = getBasemapById(activeBasemapId)
-      const source = map.getSource<maplibregl.RasterTileSource>(basemap.id)
-      if (!source || source.type !== 'raster' || !source.loaded() ||
+      const source = rasterSource(map, basemap.id)
+      // MapLibre considers failed tiles settled too. Count missing tiles after
+      // requests finish, without reporting unfinished downloads as gaps.
+      if (!source || source.type !== 'raster' || !map.isSourceLoaded(basemap.id) || !Array.isArray(source.tiles) ||
           source.tiles.length !== 1 || source.tiles[0] !== basemap.tiles[0]) {
         return publish(createUnavailableOfflineMapCoverage('Wait for the selected map to load and check again.'))
       }
@@ -104,7 +131,7 @@ export function useOfflineMapCoverage(
         cache, view.urls, () => request === generation.current,
       )
       if (request !== generation.current) return
-      if (map !== mapRef.current || map.getSource(basemap.id) !== source ||
+      if (map !== mapRef.current || rasterSource(map, basemap.id) !== source ||
           navigator.serviceWorker.controller !== worker || map.isMoving()) {
         return publish(unchecked)
       }

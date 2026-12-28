@@ -10,13 +10,15 @@ const { NO_COVERAGE_TILE_BASE64 } = require('../../electron/official-map-no-cove
 }
 
 /** Intercept even worker requests. Only the local app can reach the network. */
-async function openPublicMap(page: Page) {
+async function openPublicMap(page: Page, varyAccept = false) {
   const requests = new Set<string>()
+  const acceptHeaders = new Set<string>()
   const failures = new Set<number>()
   const invalid: string[] = []
   await page.context().route(/^https?:\/\/(?!127\.0\.0\.1:)/, route => {
     const url = route.request().url()
     requests.add(url)
+    acceptHeaders.add(route.request().headers().accept ?? '')
     if (failures.has(Number(new URL(url).pathname.split('/')[1]))) return route.abort()
     const invalidType = invalid.shift()
     if (invalidType) return route.fulfill({
@@ -25,7 +27,7 @@ async function openPublicMap(page: Page) {
       body: '<html>Please sign in to Wi-Fi</html>',
     })
     return route.fulfill({
-      headers: { 'Access-Control-Allow-Origin': '*' },
+      headers: { 'Access-Control-Allow-Origin': '*', ...(varyAccept ? { Vary: 'Accept' } : {}) },
       contentType: 'image/png',
       body: Buffer.from(NO_COVERAGE_TILE_BASE64, 'base64'),
     })
@@ -34,7 +36,7 @@ async function openPublicMap(page: Page) {
   await page.waitForFunction(() => window.__SARTRACKER_MAP__?.loaded())
   await page.getByTestId('ws-mission-close').click()
   await page.getByTestId('basemap-menu-toggle').click()
-  return { requests, failures, invalid }
+  return { requests, failures, invalid, acceptHeaders }
 }
 
 /** Move to fresh territory and wait until MapLibre settles, including failed requests. */
@@ -114,17 +116,19 @@ test('public Check View excludes both login pages and broken image data without 
 })
 
 test('public tiles can be read offline and a resized or replaced map needs a new check', async ({page}) => {
-  const { requests, failures } = await openPublicMap(page)
+  const { requests, failures, acceptHeaders } = await openPublicMap(page, true)
   await page.waitForFunction(() => navigator.serviceWorker.controller)
   requests.clear()
   await move(page, -7.5, 12)
+  expect([...acceptHeaders]).toEqual(['image/webp,*/*'])
   const coverage = page.getByTestId('basemap-offline-coverage')
   const urls = await check(page)
   await expect(coverage).toContainText('Current view cached')
   failures.add(13)
   requests.clear()
   await page.context().setOffline(true)
-  const responses = await page.evaluate(urls => Promise.all(urls.map(async url => (await fetch(url)).ok)), urls)
+  const responses = await page.evaluate(({urls, accept}) => Promise.all(urls.map(async url =>
+    (await fetch(url, {headers: {accept}})).ok)), {urls, accept: [...acceptHeaders][0]!})
   expect(responses.length).toBeGreaterThan(0)
   expect(responses.every(Boolean)).toBe(true)
   expect(requests.size).toBe(0)
@@ -192,7 +196,81 @@ test('public Check View matches each public source even when rotated', async ({p
   }
 })
 
-for (const change of ['pan', 'switch back']) {
+test('public Check View asks for a recheck while raster tiles are downloading', async ({page}) => {
+  await openPublicMap(page)
+  await page.waitForFunction(() => navigator.serviceWorker.controller)
+  let release!: () => void
+  const held = new Promise<void>(resolve => { release = resolve })
+  await page.context().route('https://tile.opentopomap.org/13/**', async route => {
+    await held
+    await route.fallback()
+  })
+  const coverage = page.getByTestId('basemap-offline-coverage')
+  const settled = move(page, -7.91, 12)
+  try {
+    await page.waitForFunction(() => !window.__SARTRACKER_MAP__!.isSourceLoaded('opentopomap'))
+    await check(page)
+    await expect(coverage).toContainText('Wait for the selected map to load and check again.')
+  } finally {
+    release()
+    await settled
+  }
+  await check(page)
+  await expect(coverage).toContainText('Current view cached')
+})
+
+test('public Check View rejects a Vary entry saved for a different request', async ({page}) => {
+  const { failures, requests } = await openPublicMap(page)
+  await page.waitForFunction(() => navigator.serviceWorker.controller)
+  failures.add(13)
+  requests.clear()
+  await move(page, -7.22, 12)
+  const urls = [...requests].filter(url => new URL(url).pathname.startsWith('/13/'))
+  expect(urls.length).toBeGreaterThan(0)
+  await page.evaluate(async ({urls, png}) => {
+    const cache = await caches.open('sartracker-map-tiles-v1')
+    const bytes = Uint8Array.from(atob(png), char => char.charCodeAt(0))
+    for (const url of urls) {
+      await cache.put(url, new Response(bytes, {headers: {Vary: 'Accept', 'Content-Type': 'image/png'}}))
+    }
+  }, {urls, png: NO_COVERAGE_TILE_BASE64})
+  await check(page)
+  await expect(page.getByTestId('basemap-offline-coverage')).toContainText('Current view not cached')
+})
+
+/** Ask the real WebGL implementation to drop this page's map context. */
+async function loseContext(page: Page) {
+  return page.evaluateHandle(async () => {
+    const map = window.__SARTRACKER_MAP__!
+    const gl = map.getCanvas().getContext('webgl2')!
+    const lost = map.once('webglcontextlost')
+    const extension = gl.getExtension('WEBGL_lose_context')!
+    extension.loseContext()
+    await lost
+    return extension
+  })
+}
+
+test('public Check View withdraws a pass on context loss and refuses checks until recovery', async ({page}, info) => {
+  await openPublicMap(page)
+  await page.waitForFunction(() => navigator.serviceWorker.controller)
+  await move(page, -7.1, 12)
+  await check(page)
+  const coverage = page.getByTestId('basemap-offline-coverage')
+  await expect(coverage).toContainText('Current view cached')
+  const extension = await loseContext(page)
+  await expect(coverage).toContainText('Current view not checked')
+  await check(page)
+  await expect(coverage).toContainText('Coverage check unavailable')
+  await page.getByTestId('basemap-status-section').screenshot({path: info.outputPath('context-lost.png')})
+  await extension.evaluate(ext => ext.restoreContext())
+  await page.waitForFunction(() => window.__SARTRACKER_MAP__?.loaded())
+  await expect(coverage).toContainText('Current view not checked')
+  await check(page)
+  await expect(coverage).toContainText('Current view cached')
+})
+
+for (const change of ['pan', 'switch back', 'context loss']) {
   test('public Check View discards a late result after ' + change, async ({page}) => {
     await openPublicMap(page)
     await page.waitForFunction(() => navigator.serviceWorker.controller)
@@ -212,6 +290,8 @@ for (const change of ['pan', 'switch back']) {
     await expect(coverage).toContainText('Checking current view')
     if (change === 'pan') {
       await move(page, -8.1, 12)
+    } else if (change === 'context loss') {
+      await loseContext(page)
     } else {
       for (const id of ['openstreetmap', 'opentopomap']) {
         await page.getByTestId('basemap-btn-' + id).click()

@@ -8,7 +8,10 @@ export async function checkCachedRasterTiles(
   let unreadable = 0
   for (let index = 0; index < urls.length && isCurrent(); index += 2) {
     const results = await Promise.all(urls.slice(index, index + 2).map(async url => {
-      const response = await cache.match(url)
+      // MapLibre's ImageRequest sets this header before the worker sees the
+      // request. A bare URL can select the wrong variant under Vary: Accept.
+      const request = new Request(url, { headers: { Accept: 'image/webp,*/*' } })
+      const response = await cache.match(request)
       if (!response || !isCurrent()) return 'missing'
       if (!response.ok) return 'unreadable'
       const blob = await response.blob()
