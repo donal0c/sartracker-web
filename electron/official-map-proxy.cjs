@@ -1,7 +1,9 @@
 const fs = require('node:fs/promises')
 
 const Database = require('better-sqlite3')
-const { isPackageIdentityCurrent, verifyPackageAttestation } = require('./official-map-package.cjs')
+const { createMapCheckQueue } = require('./official-map-check-queue.cjs')
+const { isPackageIdentityCurrent } = require('./official-map-package.cjs')
+const { createDiscoveryPackageProof } = require('./discovery-package-proof.cjs')
 const { decodeOfficialMapTile } = require('./official-map-tile-decoder.cjs')
 const { qualifyOfficialMapView, readViewTileRange } = require('./official-map-view-qualification.cjs')
 const { readDiscoveryTile, cropDiscoveryTile, finestDiscoveryLevel } = require('./discovery-zoom.cjs')
@@ -29,7 +31,18 @@ function createElectronOfficialMapProxy(options) {
   let settingsLoadPromise = null
   let settingsGeneration = 0
   let mutationDepth = 0
-  let viewCheckRunning = false
+  const proof = createDiscoveryPackageProof(options.userDataPath)
+  const checks = createMapCheckQueue(async (input, signal, packageSignal) => {
+    try {
+      return await checkView(input, signal, packageSignal)
+    } catch (error) {
+      // Only a superseded view can leave its successful hash for a waiting view.
+      if (!signal.aborted || packageSignal.aborted) proof.clear()
+      throw error
+    }
+  })
+  options.powerMonitor?.on('suspend', invalidateSettings)
+  options.powerMonitor?.on('resume', invalidateSettings)
   let notificationPending = false
   const isCurrent = options.isPackageCurrent ?? (mapPackage =>
     isPackageIdentityCurrent(mapPackage.packagePath, mapPackage.attestation))
@@ -69,6 +82,36 @@ function createElectronOfficialMapProxy(options) {
     return cachedOfficialMaps
   }
 
+  /** Verify packages and every requested tile for this particular view. */
+  async function checkView(input, signal, packageSignal) {
+    const settings = await options.loadSettings()
+    signal.throwIfAborted()
+    const packages = settings?.officialMaps?.packages ?? []
+    const matching = packages.filter(pack => pack.mapId === input.mapId && pack.status === 'ready')
+    const verified = []
+    if (!matching.length) proof.clear()
+    for (const pack of matching) {
+      verified.push(await proof.verify(pack, signal, packageSignal))
+      signal.throwIfAborted()
+    }
+    mbtilesReaders.synchronize(packages)
+    const result = await qualifyOfficialMapView(input, {
+      packages,
+      readTile: mbtilesReaders.readTile,
+      decodeBitmap: options.decodeBitmap,
+      isCurrent,
+      signal,
+    })
+    signal.throwIfAborted()
+    if (!matching.every((pack, index) => proof.current(pack, verified[index]))) {
+      proof.clear()
+      throw new Error('Official map package changed during the check. Check View again.')
+    }
+    cachedOfficialMaps = settings.officialMaps
+    settingsLoaded = true
+    return result
+  }
+
   return {
     fetchOfficialMapTile: async (url) => {
       if (mutationDepth > 0) throw new Error('Official map packages are being updated. Wait for the update to finish.')
@@ -80,33 +123,7 @@ function createElectronOfficialMapProxy(options) {
     checkOfficialMapView: async (input) => {
       readViewTileRange(input)
       if (mutationDepth > 0) throw new Error('Official map packages are being updated. Check View when the update finishes.')
-      if (viewCheckRunning) throw new Error('An offline map check is still running. Wait for it to finish, then check this view.')
-      viewCheckRunning = true
-      try {
-        const generation = settingsGeneration
-        const settings = await options.loadSettings()
-        const packages = settings?.officialMaps?.packages ?? []
-        for (const mapPackage of packages) {
-          if (mapPackage.mapId === input.mapId && mapPackage.status === 'ready' &&
-              !(await verifyPackageAttestation(mapPackage.packagePath, mapPackage.attestation))) {
-            throw new Error('Official map package no longer matches its validation. Save Settings to validate it again.')
-          }
-        }
-        if (generation !== settingsGeneration) throw new Error('Official map package changed during the check. Check View again.')
-        mbtilesReaders.synchronize(packages)
-        const result = await qualifyOfficialMapView(input, {
-          packages,
-          readTile: mbtilesReaders.readTile,
-          decodeBitmap: options.decodeBitmap,
-          isCurrent,
-        })
-        if (generation !== settingsGeneration) throw new Error('Official map package changed during the check. Check View again.')
-        cachedOfficialMaps = settings.officialMaps
-        settingsLoaded = true
-        return result
-      } finally {
-        viewCheckRunning = false
-      }
+      return checks.submit(input)
     },
     invalidateSettings,
     withPackageMutation: async (operation) => {
@@ -121,6 +138,10 @@ function createElectronOfficialMapProxy(options) {
     },
     close: () => {
       if (monitor !== null) clearInterval(monitor)
+      options.powerMonitor?.off('suspend', invalidateSettings)
+      options.powerMonitor?.off('resume', invalidateSettings)
+      proof.clear()
+      checks.invalidate()
       settingsGeneration += 1
       cachedOfficialMaps = null
       settingsLoaded = false
@@ -132,6 +153,8 @@ function createElectronOfficialMapProxy(options) {
 
   /** Withdraws cached readers and notifies the renderer to discard its tiles and readiness proof. */
   function invalidateSettings() {
+    proof.clear()
+    checks.invalidate()
     settingsGeneration += 1
     cachedOfficialMaps = null
     settingsLoaded = false

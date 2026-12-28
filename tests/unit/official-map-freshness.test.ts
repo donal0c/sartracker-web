@@ -1,5 +1,7 @@
+import { EventEmitter } from 'node:events'
+import fs from 'node:fs'
 import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import os, { tmpdir } from 'node:os'
 import path from 'node:path'
 import { createRequire } from 'node:module'
 import { deflateSync } from 'node:zlib'
@@ -7,12 +9,12 @@ import { deflateSync } from 'node:zlib'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { buildFieldReadinessChecklist } from '../../src/features/map/field-readiness-checklist'
+import type { OfficialMapViewQualification } from '../../src/features/map/official-map-view-qualification'
 import { stripedBitmap } from '../fixtures/discovery-bitmap'
 import {
   createSettingsDraft,
   DEFAULT_APP_SETTINGS,
   type AppSettings,
-  type AppSettingsDraft,
 } from '../../src/features/settings/settings-types'
 
 const require = createRequire(import.meta.url)
@@ -35,7 +37,7 @@ type SettingsStore = {
     readonly abandon: () => Promise<void>
   }
   readonly loadAppSettings: () => Promise<AppSettings>
-  readonly saveAppSettings: (input: AppSettingsDraft) => Promise<AppSettings>
+  readonly saveAppSettings: (input: ReturnType<typeof createPackageDraft>) => Promise<AppSettings>
 }
 
 type MapProxy = {
@@ -43,11 +45,7 @@ type MapProxy = {
     readonly mapId: 'official_discovery_topo'
     readonly bounds: Bounds
     readonly zoom: number
-  }) => Promise<{
-    readonly status: string
-    readonly totalTiles: number
-    readonly usableTiles: number
-  }>
+  }) => Promise<OfficialMapViewQualification>
   readonly close: () => void
   readonly fetchOfficialMapTile: (url: string) => Promise<{
     readonly bytesBase64: string
@@ -103,6 +101,8 @@ const { createElectronFileSystem } = require('../../electron/file-system.cjs') a
 }
 const { createElectronOfficialMapProxy } = require('../../electron/official-map-proxy.cjs') as {
   readonly createElectronOfficialMapProxy: (options: {
+    readonly userDataPath?: string
+    readonly powerMonitor?: EventEmitter
     readonly decodeBitmap: typeof stripedBitmap
     readonly decodeOfficialMapTile: (bytes: Uint8Array, format: string) => boolean | Promise<boolean>
     readonly fetch: typeof fetch
@@ -122,6 +122,7 @@ let temporaryDirectory: string | null = null
 
 describe('official map freshness and required-view qualification', () => {
   afterEach(async () => {
+    vi.restoreAllMocks()
     if (temporaryDirectory !== null) {
       await rm(temporaryDirectory, { force: true, recursive: true })
       temporaryDirectory = null
@@ -370,6 +371,200 @@ describe('official map freshness and required-view qualification', () => {
     }
   })
 
+  it('reuses one managed Linux hash, never a coverage result, with fixed expiry and invalidation', async () => {
+    const { store, packagePath } = await managedFixture()
+    const settings = await store.saveAppSettings(createPackageDraft(packagePath))
+    const proxy = createProxy(async () => settings)
+    const view = {mapId: 'official_discovery_topo' as const, bounds: TARGET_BOUNDS, zoom: TARGET_TILE.z}
+    const reads = vi.spyOn(fs, 'createReadStream')
+    let now = Date.now() + 2000
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+    try {
+      await expect(proxy.checkOfficialMapView(view)).resolves.toMatchObject({status: 'complete'})
+      now += 299_999
+      await expect(proxy.checkOfficialMapView({...view, bounds: xyzTileBounds(view.zoom, TARGET_TILE.x + 1, TARGET_TILE.y)}))
+        .resolves.toMatchObject({status: 'missing'})
+      expect(reads).toHaveBeenCalledTimes(1)
+      now++
+      await proxy.checkOfficialMapView(view)
+      expect(reads).toHaveBeenCalledTimes(2)
+      now -= 500
+      await proxy.checkOfficialMapView(view)
+      expect(reads).toHaveBeenCalledTimes(3)
+      proxy.invalidateSettings()
+      await proxy.checkOfficialMapView(view)
+      expect(reads).toHaveBeenCalledTimes(4)
+      const restarted = createProxy(async () => settings)
+      try { await restarted.checkOfficialMapView(view) } finally { restarted.close() }
+      expect(reads).toHaveBeenCalledTimes(5)
+    } finally { proxy.close() }
+  })
+
+  it.each(['delete', 'replace', 'overwrite', 'sidecar', 'digest', 'policy'] as const)(
+    'rejects a warm proof after %s even with stale ready settings', async change => {
+      const { store, packagePath } = await managedFixture()
+      let settings = await store.saveAppSettings(createPackageDraft(packagePath))
+      const proxy = createProxy(async () => settings)
+      const view = {mapId: 'official_discovery_topo' as const, bounds: TARGET_BOUNDS, zoom: TARGET_TILE.z}
+      try {
+        await expect(proxy.checkOfficialMapView(view)).resolves.toMatchObject({status: 'complete'})
+        if (change === 'delete') await rm(packagePath)
+        if (change === 'replace') {
+          await fs.promises.rename(packagePath, packagePath + '.old')
+          createMbtilesPackage(packagePath, [{ x: TARGET_TILE.x, y: TARGET_TILE.y, bytes: PNG_B }])
+        }
+        if (change === 'overwrite') {
+          const bytes = await readFile(packagePath)
+          const stat = await fs.promises.stat(packagePath)
+          bytes[bytes.length - 1] = 123
+          await writeFile(packagePath, bytes)
+          await fs.promises.utimes(packagePath, stat.atime, stat.mtime)
+        }
+        if (change === 'sidecar') await writeFile(packagePath + '-wal', 'sidecar')
+        if (change === 'digest' || change === 'policy') {
+          settings = structuredClone(settings)
+          Object.assign(settings.officialMaps.packages[0]!.attestation!,
+            change === 'digest' ? {sha256: '0'.repeat(64)} : {decoderPolicy: 'unknown'})
+        }
+        await expect(proxy.checkOfficialMapView(view)).rejects.toThrow('validate it again')
+      } finally { proxy.close() }
+    })
+
+  it('drops proof on suspend and resume, and rehashes on unsupported storage and platforms', async () => {
+    const { store, packagePath } = await managedFixture()
+    const settings = await store.saveAppSettings(createPackageDraft(packagePath))
+    const powerMonitor = new EventEmitter()
+    const proxy = createProxy(async () => settings, {powerMonitor})
+    const view = {mapId: 'official_discovery_topo' as const, bounds: TARGET_BOUNDS, zoom: TARGET_TILE.z}
+    const reads = vi.spyOn(fs, 'createReadStream')
+    try {
+      await proxy.checkOfficialMapView(view)
+      powerMonitor.emit('suspend')
+      await proxy.checkOfficialMapView(view)
+      powerMonitor.emit('resume')
+      await proxy.checkOfficialMapView(view)
+      expect(reads).toHaveBeenCalledTimes(3)
+      vi.mocked(os.platform).mockReturnValue('win32')
+      await proxy.checkOfficialMapView(view)
+      await proxy.checkOfficialMapView(view)
+      vi.mocked(os.platform).mockReturnValue('linux')
+      vi.mocked(fs.statfsSync).mockReturnValue({...fs.statfsSync(packagePath), type: 0x6969})
+      await proxy.checkOfficialMapView(view)
+      await proxy.checkOfficialMapView(view)
+      expect(reads).toHaveBeenCalledTimes(7)
+    } finally { proxy.close() }
+    expect(powerMonitor.eventNames()).toEqual([])
+  })
+
+  it('rehashes independently registered files even on local Linux storage', async () => {
+    const { store, packagePath } = await managedFixture()
+    const external = path.join(temporaryDirectory!, 'outside.mbtiles')
+    await fs.promises.rename(packagePath, external)
+    const settings = await store.saveAppSettings(createPackageDraft(external))
+    const proxy = createProxy(async () => settings)
+    const reads = vi.spyOn(fs, 'createReadStream')
+    const view = {mapId: 'official_discovery_topo' as const, bounds: TARGET_BOUNDS, zoom: TARGET_TILE.z}
+    try {
+      await proxy.checkOfficialMapView(view)
+      await proxy.checkOfficialMapView(view)
+      expect(reads).toHaveBeenCalledTimes(2)
+    } finally { proxy.close() }
+  })
+
+  it('rejects a proof that expires while decoding and rehashes on retry', async () => {
+    const { store, packagePath } = await managedFixture()
+    const settings = await store.saveAppSettings(createPackageDraft(packagePath))
+    const reads = vi.spyOn(fs, 'createReadStream')
+    const proxy = createProxy(async () => settings, {decodeOfficialMapTile: () => {
+      vi.mocked(Date.now).mockReturnValue(Date.now() + 300_000)
+      return true
+    }})
+    const view = {mapId: 'official_discovery_topo' as const, bounds: TARGET_BOUNDS, zoom: TARGET_TILE.z}
+    try {
+      await expect(proxy.checkOfficialMapView(view)).rejects.toThrow('Check View again')
+      await expect(proxy.checkOfficialMapView(view)).resolves.toMatchObject({status: 'complete'})
+      expect(reads).toHaveBeenCalledTimes(2)
+    } finally { proxy.close() }
+  })
+
+  it('invalidating settings cancels both a shared hash and its waiting retry', async () => {
+    const { store, packagePath } = await managedFixture()
+    const settings = await store.saveAppSettings(createPackageDraft(packagePath))
+    const proxy = createProxy(async () => settings)
+    const view = {mapId: 'official_discovery_topo' as const, bounds: TARGET_BOUNDS, zoom: TARGET_TILE.z}
+    const started = deferred<void>()
+    const stream = fs.createReadStream(packagePath).pause()
+    const reads = vi.spyOn(fs, 'createReadStream').mockImplementationOnce(() => {
+      started.resolve()
+      return stream
+    })
+    try {
+      const first = proxy.checkOfficialMapView(view)
+      await started.promise
+      const checks = Promise.allSettled([first, proxy.checkOfficialMapView(view)])
+      proxy.invalidateSettings()
+      stream.resume()
+      expect(await checks).toMatchObject([{status: 'rejected'}, {status: 'rejected'}])
+      await expect(proxy.checkOfficialMapView(view)).resolves.toMatchObject({status: 'complete'})
+      expect(reads).toHaveBeenCalledTimes(2)
+    } finally {
+      stream.destroy()
+      proxy.close()
+    }
+  })
+
+  it('accepts a moved view before the first full-file hash finishes', async () => {
+    const { store, packagePath } = await managedFixture()
+    const settings = await store.saveAppSettings(createPackageDraft(packagePath))
+    const proxy = createProxy(async () => settings)
+    const view = {mapId: 'official_discovery_topo' as const, bounds: TARGET_BOUNDS, zoom: TARGET_TILE.z}
+    const started = deferred<void>()
+    const stream = fs.createReadStream(packagePath).pause()
+    const reads = vi.spyOn(fs, 'createReadStream').mockImplementationOnce(() => {
+      started.resolve()
+      return stream
+    })
+    try {
+      const first = proxy.checkOfficialMapView({...view, bounds: xyzTileBounds(view.zoom, TARGET_TILE.x + 1, TARGET_TILE.y)})
+      await started.promise
+      const checks = Promise.allSettled([first, proxy.checkOfficialMapView(view)])
+      stream.resume()
+      expect(await checks).toMatchObject([
+        {status: 'rejected'}, {status: 'fulfilled', value: {status: 'complete', usableTiles: 1}},
+      ])
+      expect(reads).toHaveBeenCalledTimes(1)
+    } finally {
+      reads.mockRestore()
+      stream.destroy()
+      proxy.close()
+    }
+  })
+
+  it('checks only the newest retry after movement while a previous tile is decoding', async () => {
+    const { store, packagePath } = await createFixture(PNG_A)
+    await store.saveAppSettings(createPackageDraft(packagePath))
+    const started = deferred<void>()
+    const release = deferred<boolean>()
+    const load = vi.fn(() => store.loadAppSettings())
+    const proxy = createProxy(load, { decodeOfficialMapTile: () => {
+      started.resolve()
+      return release.promise
+    } })
+    const view = {mapId: 'official_discovery_topo' as const, bounds: TARGET_BOUNDS, zoom: TARGET_TILE.z}
+    try {
+      const first = proxy.checkOfficialMapView(view)
+      await started.promise
+      const retries = Promise.allSettled([first, proxy.checkOfficialMapView(view),
+        proxy.checkOfficialMapView({...view, bounds: xyzTileBounds(view.zoom, TARGET_TILE.x + 1, TARGET_TILE.y)})])
+      release.resolve(true)
+      expect(await retries).toMatchObject([
+        {status: 'rejected'}, {status: 'rejected'},
+        {status: 'fulfilled', value: {status: 'missing', usableTiles: 0}},
+      ])
+      expect(load).toHaveBeenCalledTimes(2)
+    } finally { proxy.close() }
+  })
+
   it('withdraws an in-flight view proof during mutation and permits a fresh proof afterward', async () => {
     const { store, packagePath } = await createFixture(PNG_A)
     await store.saveAppSettings(createPackageDraft(packagePath))
@@ -435,10 +630,13 @@ function createStore(userDataPath: string): SettingsStore {
 function createProxy(
   loadSettings: () => Promise<AppSettings>,
   options: {
+    readonly powerMonitor?: EventEmitter
     readonly decodeOfficialMapTile?: (bytes: Uint8Array, format: string) => boolean | Promise<boolean>
   } = {},
 ): MapProxy {
   return createElectronOfficialMapProxy({
+    ...(temporaryDirectory && {userDataPath: temporaryDirectory}),
+    ...(options.powerMonitor && {powerMonitor: options.powerMonitor}),
     decodeBitmap: stripedBitmap,
     decodeOfficialMapTile: options.decodeOfficialMapTile ?? decodeOpaqueTile,
     fetch: (async () => {
@@ -448,10 +646,25 @@ function createProxy(
   })
 }
 
+/** Exercise Linux local storage eligibility over a real database on every build host. */
+async function managedFixture() {
+  const root = await fs.promises.realpath(await mkdtemp(path.join(tmpdir(), 'sartracker-managed-')))
+  temporaryDirectory = root
+  const directory = path.join(root, 'official-map-packages')
+  await mkdir(directory)
+  const packagePath = path.join(directory, 'official_discovery_topo.mbtiles')
+  createMbtilesPackage(packagePath, [{ x: TARGET_TILE.x, y: TARGET_TILE.y, bytes: PNG_A }])
+  vi.spyOn(os, 'platform').mockReturnValue('linux')
+  const now = Date.now()
+  vi.spyOn(Date, 'now').mockReturnValue(now + 2000)
+  vi.spyOn(fs, 'statfsSync').mockReturnValue({...fs.statfsSync(directory), type: 0xef53})
+  return {packagePath, store: createStore(root)}
+}
+
 /** Creates one fixture package and its temporary owning directory. */
 async function createFixture(
   tileBytes: Uint8Array,
-  tile = { x: TARGET_TILE.x, y: TARGET_TILE.y },
+  tile: {x: number; y: number} = TARGET_TILE,
 ): Promise<{ readonly packagePath: string; readonly store: SettingsStore }> {
   const rootPath = await mkdtemp(path.join(tmpdir(), 'sartracker-map-freshness-'))
   temporaryDirectory = rootPath
@@ -461,14 +674,12 @@ async function createFixture(
 }
 
 /** Creates a settings draft that registers one Discovery MBTiles package. */
-function createPackageDraft(packagePath: string): AppSettingsDraft {
+function createPackageDraft(packagePath: string) {
   const draft = createSettingsDraft(DEFAULT_APP_SETTINGS)
-  draft.officialMaps.packages = [{
-    sourceType: 'mbtiles',
-    mapId: 'official_discovery_topo',
-    packagePath,
-  }]
-  return draft
+  return {
+    ...draft, dataSource: {...draft.dataSource},
+    officialMaps: {...draft.officialMaps, packages: [{sourceType: 'mbtiles', mapId: 'official_discovery_topo', packagePath}]},
+  }
 }
 
 /** Creates a disposable MBTiles package with caller-controlled tile rows. */
