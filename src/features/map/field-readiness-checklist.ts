@@ -1,7 +1,7 @@
 import { getRenderableMapLabel, isOfficialMapId, type RenderableMapId } from '../../lib/map-config'
 import type { OfficialMapPackageSettings, OfficialMapSettings } from '../settings/settings-types'
 import { officialMapViewKey, type OfficialMapViewQualification } from './official-map-view-qualification'
-import type { OfflineMapCoverage } from './offline-map-coverage'
+import { createUncheckedOfflineMapCoverage, type OfflineMapCoverage } from './offline-map-coverage'
 
 export type FieldReadinessVerdict = 'ready' | 'not_ready'
 
@@ -83,6 +83,20 @@ export function buildFieldReadinessChecklist(input: FieldReadinessInput): FieldR
         : {tone: 'warning', summaryLabel: 'Partial or uncertain coverage', summaryDetail: 'Do not rely on this view alone. Zoom in and check again.'}
     }
     return {tone: 'danger', summaryLabel: 'Not field ready', summaryDetail: 'Review the failed checks before relying on this map.'}
+  }
+}
+
+/** Keep the Check View line consistent with the verdict for this exact view. */
+export function describeFieldCoverage(checklist: FieldReadinessChecklist, coverage: OfflineMapCoverage): OfflineMapCoverage {
+  const stale = !checklist.currentResult && ['complete', 'missing', 'partial', 'error'].includes(coverage.status)
+  if (stale) return createUncheckedOfflineMapCoverage()
+  if (coverage.status !== 'complete' || checklist.verdict === 'ready') return coverage
+  return {
+    ...coverage,
+    status: 'unavailable',
+    tone: 'danger',
+    label: 'View checked · Not field ready',
+    detail: checklist.items.filter(item => !item.passed).map(item => item.detail).join(' '),
   }
 }
 

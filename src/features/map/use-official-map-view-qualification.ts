@@ -136,7 +136,6 @@ export function useOfficialMapViewQualification(activeMapId: RenderableMapId, ma
 
   const result = state.mapId === activeMapId ? state.qualification : null
   return {check, result,
-    qualification: state.coverage.status === 'complete' ? result : null,
     coverage: state.mapId === activeMapId ? state.coverage : createUncheckedOfflineMapCoverage(),
   }
 }

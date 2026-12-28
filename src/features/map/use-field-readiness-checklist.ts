@@ -6,10 +6,11 @@ import { loadAppSettings } from '../../infrastructure/settings-store/tauri-setti
 import { DEFAULT_APP_SETTINGS, type AppSettings } from '../settings/settings-types'
 import {
   buildFieldReadinessChecklist,
+  describeFieldCoverage,
   type FieldReadinessChecklist,
 } from './field-readiness-checklist'
 import { readOfficialMapViewRequest, type OfficialMapViewQualification } from './official-map-view-qualification'
-import { createUncheckedOfflineMapCoverage, type OfflineMapCoverage } from './offline-map-coverage'
+import type { OfflineMapCoverage } from './offline-map-coverage'
 
 type ChecklistState = {
   readonly settings: AppSettings
@@ -118,9 +119,6 @@ export function useFieldReadinessChecklist(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeBasemapId, state.settings, state.moveSeq, mapRef, qualification, coverage])
 
-  // Never leave a stale native success beside a withdrawn field verdict.
-  const stale = qualification && !checklist?.currentResult
-  const rejected = coverage.status === 'complete' && checklist?.verdict !== 'ready'
   return {checklist, officialMaps: state.settings.officialMaps,
-    viewCoverage: stale || rejected ? createUncheckedOfflineMapCoverage() : coverage}
+    viewCoverage: checklist ? describeFieldCoverage(checklist, coverage) : coverage}
 }

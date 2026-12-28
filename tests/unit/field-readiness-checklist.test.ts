@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import {
   buildFieldReadinessChecklist,
+  describeFieldCoverage,
   type FieldReadinessInput,
 } from '../../src/features/map/field-readiness-checklist'
 import type { OfficialMapPackageSettings, OfficialMapSettings } from '../../src/features/settings/settings-types'
@@ -179,6 +180,23 @@ describe('field readiness checklist', () => {
   })
 
   describe('view coverage', () => {
+    it('shows why a current tile pass was rejected and drops a stale pass', () => {
+      const coverage = {label: 'Current view tiles verified', tone: 'success', status: 'complete',
+        detail: 'Every required tile checked.', cachedTiles: 10, totalTiles: 10, zoom: 12} as const
+      for (const [pack, reason] of [
+        [createReadyPackage({bounds: [-10, 51.2, -9.2, 52.5]}), 'Pan to the mission area'],
+        [createReadyPackage({verifiedAt: ''}), 'Save Settings'],
+      ] as const) {
+        const input = createInput({officialMaps: createOfficialMaps({packages: [pack]}), coverage})
+        const checklist = buildFieldReadinessChecklist(input)
+        expect(checklist).toMatchObject({currentResult: true, verdict: 'not_ready', tone: 'danger'})
+        expect(describeFieldCoverage(checklist, coverage)).toMatchObject({
+          tone: 'danger', label: 'View checked · Not field ready', detail: expect.stringContaining(reason),
+        })
+        const stale = buildFieldReadinessChecklist({...input, viewZoom: 13})
+        expect(describeFieldCoverage(stale, coverage)).toMatchObject({status: 'unchecked', cachedTiles: null})
+      }
+    })
     it('matches only eligible packages for other official maps and reports a zoom with no local tiles', () => {
       const mapId = 'official_premium_basemap'
       const pack = createReadyPackage({mapId})
