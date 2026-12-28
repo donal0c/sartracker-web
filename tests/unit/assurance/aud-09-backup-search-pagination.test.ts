@@ -128,9 +128,7 @@ describe('AUD-09 native backup and Search Operations pagination', () => {
     expect(eventsAfterBackup.filter((event) => event.event_type === 'mission_backup_synced'))
       .toHaveLength(1)
     const generationsAfterBackup = readGenerations()
-    expect(generationsAfterBackup?.generation).toBe(
-      Number(generationsBeforeBackup?.generation) + 1,
-    )
+    expect(generationsAfterBackup?.generation).toBe(generationsBeforeBackup?.generation)
     expect(generationsAfterBackup?.search_operations_generation).toBe(
       generationsBeforeBackup?.search_operations_generation,
     )

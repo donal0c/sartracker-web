@@ -13336,7 +13336,9 @@ function insertEventWithId(db, eventId, missionId, eventType, timestamp, details
       detailsJson === undefined || detailsJson === null ? null : JSON.stringify(detailsJson),
       recordedAt,
     )
-  bumpMissionReplayGeneration(db, missionId)
+  // A completed mirror adds an audit receipt only. Keep the current generation,
+  // including any evidence changes committed while the backup worker ran.
+  if (eventType !== 'mission_backup_synced') bumpMissionReplayGeneration(db, missionId)
   return eventId
 }
 

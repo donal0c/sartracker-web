@@ -23,6 +23,9 @@ const Database = require('better-sqlite3') as new (path: string) => {
 }
 
 type MissionEvidenceStore = {
+  syncBackup(trigger: string): Promise<string>
+  pauseMission(missionId: string): Promise<unknown>
+  listMissionEvents(missionId: string): Promise<readonly Readonly<Record<string, unknown>>[]>
   prepareClose(): Promise<void>
   close(): void
   info(): Promise<{ readonly schema_version: number; readonly database_path: string }>
@@ -153,6 +156,15 @@ const {
   readonly createElectronMissionStore: (options: {
     readonly userDataPath: string
     readonly evidenceVersionFaultInjection?: { readonly afterProjection?: boolean }
+    readonly backupFaultInjection?: { readonly corruptTemporaryBtreePageBeforeIntegrityCheck: boolean }
+    readonly storageDiagnostics?: {
+      startMission(): void
+      createOperation(): object
+      requested(): void
+      started(): void
+      phase(operation: unknown, stage: string): Promise<void>
+      completed(): void
+    }
     readonly gpxRetirementFaultInjection?: { readonly beforeTransaction?: () => void }
     readonly gpxShutdownJoinTimeoutMs?: number
     readonly startLegacyEvidenceBackfillWorker?: (input: Readonly<Record<string, unknown>>) => {
@@ -293,6 +305,104 @@ describe('mission evidence versioning [DON-277]', () => {
         { known_day: '2026-08-27', position_count: 1 },
       ])
     db.close()
+  })
+
+  it.each(['active', 'paused'] as const)(
+    'keeps the complete %s Replay across an interval backup and reopen [DON-431]', async status => {
+      store = await createStore()
+      const missionId = await seedPagedReplay(store)
+      if (status === 'paused') await store.pauseMission(missionId)
+      const read = { missionId, selectedTime: new Date().toISOString(), trackLimit: 2 }
+      const first = await store.readMissionReplay(read)
+      expect(first).toMatchObject({
+        missionLifecycle: { state: status }, totalTrackCount: 4, nextCursor: expect.any(String),
+      })
+      const next = { ...read, cursor: first.nextCursor }
+      const last = await store.readMissionReplayTrackChunk(next)
+      expect(last).toMatchObject({ tracks: [expect.anything(), expect.anything()], nextCursor: null })
+      const before = await store.listMissionEvents(missionId)
+      const mirrorPath = await store.syncBackup('interval')
+      const after = await store.listMissionEvents(missionId)
+      expect(after).toHaveLength(before.length + 1)
+      expect(after).toEqual(expect.arrayContaining([...before, expect.objectContaining({
+        event_type: 'mission_backup_synced', details_json: JSON.stringify({ backup_path: mirrorPath }),
+      })]))
+      const mirror = openDatabase(mirrorPath)
+      try {
+        expect(mirror.prepare('SELECT count(*) AS n FROM positions WHERE mission_id = ?')
+          .get(missionId)).toEqual({ n: 4 })
+        expect(mirror.prepare('SELECT id FROM mission_events WHERE mission_id = ?')
+          .all(missionId).map(row => row.id).sort()).toEqual(before.map(row => row.id).sort())
+      } finally {
+        mirror.close()
+      }
+      await expect(store.readMissionReplayTrackChunk(next)).resolves.toEqual(last)
+      await expect(store.readMissionReplay(read)).resolves.toEqual(first)
+      await store.prepareClose()
+      store.close()
+      store = createElectronMissionStore({ userDataPath: userDataPath! })
+      await expect(store.listMissionEvents(missionId)).resolves.toEqual(after)
+      await expect(store.readMissionReplay(read)).resolves.toEqual(first)
+      await expect(store.readMissionReplayTrackChunk(next)).resolves.toEqual(last)
+    },
+  )
+
+  it('rejects a stale Replay after a correction between mirror replacement and audit [DON-431]', async () => {
+    userDataPath = await mkdtemp(path.join(tmpdir(), 'sartracker-replay-correction-'))
+    const onRename = vi.fn<() => Promise<void>>()
+    const local = createElectronMissionStore({
+      userDataPath,
+      storageDiagnostics: {
+        startMission: vi.fn(),
+        createOperation: () => ({}),
+        requested: vi.fn(),
+        started: vi.fn(),
+        completed: vi.fn(),
+        async phase(_operation, stage) {
+          if (stage === 'renamed') await onRename()
+        },
+      },
+    })
+    store = local
+    const missionId = await seedPagedReplay(local)
+    const marker = await local.upsertMarker({ mission_id: missionId, ...SAMPLE_MARKER })
+    const read = { missionId, selectedTime: new Date().toISOString(), trackLimit: 2 }
+    const first = await local.readMissionReplay(read)
+    expect(first.nextCursor).toEqual(expect.any(String))
+    let correctedGeneration: unknown
+    onRename.mockImplementation(async () => {
+      await local.upsertMarker({
+        mission_id: missionId, ...SAMPLE_MARKER, id: marker.id, description: 'Corrected description',
+      })
+      correctedGeneration = (await local.readMissionReplay(read)).replayGeneration
+    })
+    await local.syncBackup('interval')
+    expect(onRename).toHaveBeenCalledOnce()
+    expect(correctedGeneration).toBeGreaterThan(Number(first.replayGeneration))
+    await expect(local.readMissionReplayTrackChunk({ ...read, cursor: first.nextCursor }))
+      .rejects.toThrow('Mission replay evidence changed while paging.')
+    await expect(local.readMissionReplay(read)).resolves.toMatchObject({
+      replayGeneration: correctedGeneration, totalTrackCount: 4,
+    })
+  })
+
+  it('still invalidates Replay when backup integrity fails [DON-431]', async () => {
+    userDataPath = await mkdtemp(path.join(tmpdir(), 'sartracker-replay-backup-fault-'))
+    store = createElectronMissionStore({
+      userDataPath,
+      backupFaultInjection: { corruptTemporaryBtreePageBeforeIntegrityCheck: true },
+    })
+    const missionId = await seedPagedReplay(store)
+    const read = { missionId, selectedTime: new Date().toISOString(), trackLimit: 2 }
+    const first = await store.readMissionReplay(read)
+    expect(first.nextCursor).toEqual(expect.any(String))
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    await expect(store.syncBackup('interval')).rejects.toMatchObject({ code: 'BACKUP_INTEGRITY_FAILED' })
+    const events = (await store.listMissionEvents(missionId)).map(event => event.event_type)
+    expect(events).toContain('mission_backup_integrity_failed')
+    expect(events).not.toContain('mission_backup_synced')
+    await expect(store.readMissionReplayTrackChunk({ ...read, cursor: first.nextCursor }))
+      .rejects.toThrow('Mission replay evidence changed while paging.')
   })
 
   it('records late fixTime provenance and invalidates an already-open replay chain [DON-278]', async () => {
@@ -4710,6 +4820,23 @@ describe('mission evidence versioning [DON-277]', () => {
     })
     inspection.close()
   }, 30_000)
+
+  /** Writes two pages through the real tracking store before taking a Replay snapshot. */
+  async function seedPagedReplay(local: MissionEvidenceStore): Promise<string> {
+    const { id } = await local.createMission({ name: 'Backup during Replay' })
+    await local.upsertDevice({
+      mission_id: id, device_id: 'device-1', name: 'Device 1', color: '#38bdf8', status: 'online',
+    })
+    await local.addPositionsBulk({
+      mission_id: id,
+      positions: [1, 2, 3, 4].map(index => ({
+        device_id: 'device-1', source_position_id: String(index),
+        lat: 52 + index / 100, lon: -9.7, timestamp_source: 'fix',
+        timestamp: `2026-08-27T08:0${index}:00Z`,
+      })),
+    })
+    return id
+  }
 
   async function createStore(
     faultInjection?: { readonly afterProjection?: boolean },
