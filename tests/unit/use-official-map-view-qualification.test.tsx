@@ -235,6 +235,10 @@ describe('official view qualification lifecycle', () => {
     await act(async () => root.render(<Probe />))
     expect(latest!.coverage.status).toBe('unchecked')
     expect(latest!.qualification).toBeNull()
+    activeMapId = 'official_discovery_topo'
+    await act(async () => root.render(<Probe />))
+    expect(latest!.coverage.status).toBe('unchecked')
+    expect(latest!.result).toBeNull()
     await act(async () => window.dispatchEvent(new Event('sartracker:official-map-tile-failed')))
     expect(latest!.coverage.status).toBe('unchecked')
     await act(async () => root.unmount())

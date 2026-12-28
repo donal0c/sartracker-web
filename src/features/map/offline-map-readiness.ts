@@ -7,6 +7,7 @@ import type {
   OfficialMapPackageSettings,
   OfficialMapSettings,
 } from '../settings/settings-types'
+import type { FieldReadinessChecklist } from './field-readiness-checklist'
 
 export type OfflineMapReadinessStatus = 'ready' | 'limited' | 'unavailable'
 
@@ -28,6 +29,7 @@ export type OfflineMapReadiness = {
 }
 
 export type OfficialMapReadinessInput = {
+  readonly checklist?: FieldReadinessChecklist | null
   readonly activeMapId: RenderableMapId
   readonly officialMaps: OfficialMapSettings
 }
@@ -94,7 +96,7 @@ export function describeOfficialMapReadiness(
   )
   const readyPackage = packages.find((mapPackage) => mapPackage.status === 'ready')
   if (readyPackage !== undefined) {
-    return describeReadyOfficialPackage(mapLabel, readyPackage)
+    return describeReadyOfficialPackage(mapLabel, readyPackage, input.checklist)
   }
 
   const missingPackage = packages.find((mapPackage) => mapPackage.status === 'missing')
@@ -140,6 +142,7 @@ export function describeOfficialMapReadiness(
 function describeReadyOfficialPackage(
   mapLabel: string,
   mapPackage: OfficialMapPackageSettings,
+  checklist?: FieldReadinessChecklist | null,
 ): OfflineMapReadiness {
   if (!hasCurrentValidationAttestation(mapPackage)) {
     return {
@@ -150,9 +153,16 @@ function describeReadyOfficialPackage(
     }
   }
 
+  if (checklist) return {
+    detail: checklist.summaryDetail,
+    label: checklist.verdict === 'ready' ? 'Offline coverage verified for this view'
+      : checklist.tone === 'danger' ? checklist.summaryLabel : `Offline map installed · ${checklist.summaryLabel}`,
+    tone: checklist.tone,
+    status: checklist.verdict === 'ready' ? 'ready' : checklist.tone === 'danger' ? 'unavailable' : 'limited',
+  }
   return {
-    detail: `${mapLabel}: Official package validated. Check View before relying on this area.`,
-    label: 'Official package validated',
+    detail: `${mapLabel}: use Maps → Check View before relying on offline detail.`,
+    label: 'Offline map installed · Current view not checked',
     status: 'limited',
     tone: 'warning',
   }

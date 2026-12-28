@@ -73,15 +73,18 @@ test('official map readiness follows checked tiles, movement, and package remova
   await page.getByTestId('basemap-menu-toggle').click()
   await page.getByTestId('basemap-btn-official_discovery_topo').click()
   await page.getByTestId('basemap-menu-toggle').click()
-  await expect(page.getByTestId('basemap-offline-readiness')).toContainText('Official package validated')
+  await expect(page.getByTestId('basemap-offline-readiness')).toContainText('Current view not checked')
   await expect(page.getByTestId('field-readiness-checklist')).not.toContainText('Field ready')
   await page.getByTestId('check-offline-map-coverage').click()
   await expect(page.getByTestId('basemap-offline-coverage')).toContainText('Current view tiles verified')
   await expect(page.getByTestId('field-readiness-checklist')).toContainText('Field ready')
+  await expect(page.getByTestId('map-offline-warning')).toHaveCount(0)
+  await expect(page.getByTestId('basemap-offline-readiness')).toHaveText('Offline coverage verified for this view')
   await page.screenshot({path: 'tmp/war-11/browser-view-checked.png', fullPage: true})
   await page.evaluate(() => window.dispatchEvent(new Event('sartracker:official-map-tile-failed')))
   await expect(page.getByTestId('basemap-offline-coverage')).toContainText('Current view not checked')
   await expect(page.getByTestId('field-readiness-checklist')).not.toContainText('Field ready')
+  await expect(page.getByTestId('map-offline-warning')).toContainText('Current view not checked')
   await page.getByTestId('check-offline-map-coverage').click()
   await expect(page.getByTestId('field-readiness-checklist')).toContainText('Field ready')
   await page.evaluate(() => {
@@ -108,6 +111,52 @@ test('official map readiness follows checked tiles, movement, and package remova
   await expect(page.getByTestId('basemap-offline-coverage')).toContainText('Current view tiles verified')
   await expect(page.getByTestId('field-readiness-checklist')).toContainText('Field ready')
   await page.screenshot({path: 'tmp/war-11/short-window-maps-menu-checked.png'})
+})
+
+test('a saved map with no verified detail warns on the map and in Maps', async ({page}, testInfo) => {
+  await page.setViewportSize({width: 1024, height: 600})
+  await openWithOfficialPackage(page)
+  await page.getByTestId('basemap-menu-toggle').click()
+  await page.getByTestId('basemap-btn-official_discovery_topo').click()
+  const warning = page.getByTestId('map-offline-warning')
+  const verdict = page.getByTestId('field-readiness-verdict')
+  const button = page.getByTestId('check-offline-map-coverage')
+  await expect(warning).toContainText('Current view not checked')
+  await page.getByTestId('basemap-menu-toggle').click()
+  await page.evaluate(() => {
+    const bridge = window.sartrackerElectron!
+    const check = bridge.checkOfficialMapView!
+    let usableTiles = 0
+    Object.defineProperty(bridge, 'checkOfficialMapView', {value: async (request: Parameters<typeof check>[0]) => ({
+      ...await check(request), status: 'partial', totalTiles: 6, usableTiles: usableTiles++,
+      message: 'Solid areas cannot be verified.',
+    })})
+  })
+  await button.click()
+  await expect(verdict).toHaveText('No offline detail verified')
+  await expect(warning).toContainText('No offline detail verified')
+  const coverage = page.getByTestId('basemap-offline-coverage')
+  await expect(coverage).toContainText('0/6 local tiles')
+  await expect(coverage).toContainText('Solid areas cannot be verified.')
+  await coverage.scrollIntoViewIfNeeded()
+  expect(await button.evaluate(element => {
+    const range = document.createRange()
+    range.selectNodeContents(element)
+    return range.getClientRects().length === 1 && element.scrollWidth <= element.clientWidth
+  })).toBe(true)
+  await page.screenshot({path: testInfo.outputPath('zero-detail.png')})
+  await page.evaluate(() => {
+    const map = (window as unknown as {__SARTRACKER_MAP__: {panBy: (offset: number[], options: {duration: number}) => void}}).__SARTRACKER_MAP__
+    map.panBy([10, 0], {duration: 0})
+  })
+  await expect(warning).toContainText('Current view not checked')
+  await expect(verdict).toHaveText('Current view not checked')
+  await button.click()
+  await expect(verdict).toHaveText('Partial or uncertain coverage')
+  await expect(warning).toContainText('Partial or uncertain coverage')
+  await page.evaluate(() => (window as unknown as {__WAR11_REMOVE_PACKAGE__: () => void}).__WAR11_REMOVE_PACKAGE__())
+  await expect(warning).toContainText('missing')
+  await expect(coverage).toContainText('Current view not checked')
 })
 
 // DON-392 (Codex review): on a short map the open Maps menu scrolls inside itself, so the official-map
@@ -142,7 +191,7 @@ test('on a short window the open Maps menu scrolls, and Check View and the field
     await page.getByTestId(testId).scrollIntoViewIfNeeded()
     await expect(page.getByTestId(testId), `${testId} can be scrolled into view`).toBeInViewport({ratio: 1})
   }
-  await expect(page.getByTestId('basemap-offline-readiness')).toContainText('Official package validated')
+  await expect(page.getByTestId('basemap-offline-readiness')).toContainText('Current view not checked')
   await page.getByTestId('check-offline-map-coverage').click()
   await expect(page.getByTestId('basemap-offline-coverage')).toContainText('Current view tiles verified')
   await page.getByTestId('field-readiness-checklist').scrollIntoViewIfNeeded()

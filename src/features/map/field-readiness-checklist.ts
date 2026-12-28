@@ -1,6 +1,7 @@
 import { getRenderableMapLabel, isOfficialMapId, type RenderableMapId } from '../../lib/map-config'
 import type { OfficialMapPackageSettings, OfficialMapSettings } from '../settings/settings-types'
 import { officialMapViewKey, type OfficialMapViewQualification } from './official-map-view-qualification'
+import type { OfflineMapCoverage } from './offline-map-coverage'
 
 export type FieldReadinessVerdict = 'ready' | 'not_ready'
 
@@ -14,6 +15,7 @@ export type FieldReadinessCheckItem = {
 }
 
 export type FieldReadinessChecklist = {
+  readonly currentResult: boolean
   readonly verdict: FieldReadinessVerdict
   readonly tone: FieldReadinessTone
   readonly summaryLabel: string
@@ -29,6 +31,7 @@ export type FieldReadinessInput = {
   readonly viewZoom?: number | undefined
   readonly viewUnavailableReason?: string | undefined
   readonly qualification?: OfficialMapViewQualification | null | undefined
+  readonly coverage?: OfflineMapCoverage
 }
 
 /**
@@ -42,7 +45,8 @@ export function buildFieldReadinessChecklist(input: FieldReadinessInput): FieldR
   const packageCheck = checkPackageReady(input.activeMapId, input.officialMaps)
   items.push(packageCheck)
 
-  const coverageCheck = checkViewCoverage(input)
+  const current = currentViewResult(input)
+  const coverageCheck = checkViewCoverage({...input, qualification: current})
   items.push(coverageCheck)
 
   const fallbackCheck = checkSourceFallback(input.activeMapId, input.officialMaps)
@@ -52,26 +56,33 @@ export function buildFieldReadinessChecklist(input: FieldReadinessInput): FieldR
   items.push(verifiedCheck)
 
   const allPassed = items.every((item) => item.passed)
-  const criticalFailed = !packageCheck.passed
-
-  const verdict: FieldReadinessVerdict = allPassed ? 'ready' : 'not_ready'
-  const tone: FieldReadinessTone = allPassed ? 'success' : criticalFailed ? 'danger' : 'warning'
-
+  const summary = describeView()
   return {
-    verdict,
-    tone,
-    summaryLabel: allPassed
-      ? 'Field ready'
-      : criticalFailed
-        ? 'Not field ready'
-        : 'Partially ready',
-    summaryDetail: allPassed
-      ? `${mapLabel}: local tiles checked for this view at tile z${input.qualification?.sourceZoom ?? input.viewZoom}. Recheck after moving or changing maps. Other areas and zooms are not certified.`
-      : criticalFailed
-        ? `${mapLabel}: no ready offline package. Import or reconnect before field deployment.`
-        : `${mapLabel}: some checks did not pass. Review items below before relying on offline maps.`,
+    verdict: allPassed ? 'ready' : 'not_ready',
+    currentResult: current !== null,
+    ...summary,
     items,
     lastVerifiedAt: getLastVerifiedAt(input.activeMapId, input.officialMaps),
+  }
+
+  /** Count only verified tiles. A full overview can still lack verified detail. */
+  function describeView(): Pick<FieldReadinessChecklist, 'tone' | 'summaryLabel' | 'summaryDetail'> {
+    if (!packageCheck.passed) return {tone: 'danger', summaryLabel: 'Not field ready', summaryDetail: packageCheck.detail}
+    if (allPassed) return {tone: 'success', summaryLabel: 'Field ready',
+      summaryDetail: `${mapLabel}: this view only, at tile z${current?.sourceZoom ?? input.viewZoom}. Recheck after moving or zooming.`}
+    if (input.coverage?.status === 'checking') return {tone: 'warning', summaryLabel: 'Checking current view',
+      summaryDetail: 'Wait for the result before relying on this map.'}
+    if (input.coverage?.status === 'unavailable' || current?.status === 'error') {
+      return {tone: 'danger', summaryLabel: 'Coverage check failed', summaryDetail: 'Use another map until the check succeeds.'}
+    }
+    if (!current) return {tone: 'warning', summaryLabel: 'Current view not checked',
+      summaryDetail: 'Use Maps → Check View at the zoom you need.'}
+    if (current.status !== 'complete') {
+      return current.usableTiles === 0
+        ? {tone: 'danger', summaryLabel: 'No offline detail verified', summaryDetail: 'Do not rely on this view. Use another map.'}
+        : {tone: 'warning', summaryLabel: 'Partial or uncertain coverage', summaryDetail: 'Do not rely on this view alone. Zoom in and check again.'}
+    }
+    return {tone: 'danger', summaryLabel: 'Not field ready', summaryDetail: 'Review the failed checks before relying on this map.'}
   }
 }
 
@@ -94,7 +105,7 @@ function checkPackageReady(
       id: 'package_ready',
       label: 'Official package registered',
       passed: true,
-      detail: `Local offline package is validated and ready.`,
+      detail: 'Offline map installed.',
     }
   }
 
@@ -117,8 +128,24 @@ function checkPackageReady(
   }
 }
 
-function checkViewCoverage(input: FieldReadinessInput): FieldReadinessCheckItem {
+/** Apply the same view and package checks to positive and negative results. */
+function currentViewResult(input: FieldReadinessInput): OfficialMapViewQualification | null {
   const {activeMapId, officialMaps, viewBounds, viewZoom, qualification} = input
+  if (!qualification || !viewBounds || viewZoom === undefined || !isOfficialMapId(activeMapId) ||
+      officialMapViewKey(qualification) !== officialMapViewKey({mapId: activeMapId, bounds: viewBounds, zoom: viewZoom})) return null
+  // Match the native checker: Discovery also examines other levels for finer detail.
+  const ready = officialMaps.packages.filter(pack => pack.mapId === activeMapId && pack.status === 'ready' &&
+    (activeMapId === 'official_discovery_topo' || (pack.minZoom !== null && pack.maxZoom !== null &&
+      viewZoom >= pack.minZoom && viewZoom <= pack.maxZoom && pack.attestation?.version === 1)))
+  const identities = qualification.packageIdentities
+  if (!ready.length && qualification.status !== 'missing') return null
+  const current = identities.length === ready.length && ready.every((pack, index) =>
+    pack.id === identities[index]?.id && pack.attestation !== undefined && pack.attestation.sha256 === identities[index]?.sha256)
+  return current ? qualification : null
+}
+
+function checkViewCoverage(input: FieldReadinessInput): FieldReadinessCheckItem {
+  const {activeMapId, officialMaps, viewBounds, qualification} = input
   if (viewBounds === null) {
     return {
       id: 'view_covered',
@@ -145,23 +172,15 @@ function checkViewCoverage(input: FieldReadinessInput): FieldReadinessCheckItem 
     viewBounds.east <= Math.max(...bounds.map(box => box[2])) &&
     viewBounds.south >= Math.min(...bounds.map(box => box[1])) &&
     viewBounds.north <= Math.max(...bounds.map(box => box[3]))
-  const identities = qualification?.packageIdentities ?? []
-  const current = activeMapId === 'official_discovery_topo'
-    ? identities.length === ready.length && ready.every((pack, index) =>
-        pack.id === identities[index]?.id && pack.attestation?.sha256 === identities[index]?.sha256)
-    : identities.length > 0 && identities.every(identity =>
-        ready.some(pack => pack.id === identity.id && pack.attestation?.sha256 === identity.sha256))
-  const covered = boundsCovered && isOfficialMapId(activeMapId) && viewZoom !== undefined &&
+  const covered = boundsCovered &&
     qualification?.status === 'complete' && qualification.totalTiles > 0 &&
-    qualification.usableTiles === qualification.totalTiles &&
-    officialMapViewKey(qualification) === officialMapViewKey({mapId: activeMapId, bounds: viewBounds, zoom: viewZoom}) &&
-    current
+    qualification.usableTiles === qualification.totalTiles
 
   return {
     id: 'view_covered',
     label: 'Current view covered',
     passed: covered,
-    detail: covered
+    detail: qualification && (covered || qualification.status !== 'complete')
       ? qualification.message
       : !boundsCovered ? 'The visible area extends beyond the offline package. Pan to the mission area or use a broader package.' :
         'Use Check View to verify actual local tiles for the current area and zoom. Saved bounds alone do not prove coverage.',
@@ -189,9 +208,9 @@ function checkSourceFallback(
   if (hasReadyPackage && !hasOnlineSource) {
     return {
       id: 'source_fallback',
-      label: 'Fallback source available',
+      label: 'Online fallback optional',
       passed: true,
-      detail: 'Offline package is ready. Online fallback is not configured but is not required when the package covers the mission area.',
+      detail: 'Online fallback is not configured. It is not required for verified offline areas.',
     }
   }
 
@@ -237,7 +256,7 @@ function checkLastVerified(
 
   return {
     id: 'last_verified',
-    label: 'Recently verified',
+    label: 'Package verified',
     passed: true,
     detail: `Last verified: ${formatVerifiedTimestamp(readyPackage.verifiedAt)}.`,
   }

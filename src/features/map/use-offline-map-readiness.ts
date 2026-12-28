@@ -5,8 +5,8 @@ import {
   isOfficialMapId,
   type RenderableMapId,
 } from '../../lib/map-config'
-import { loadAppSettings } from '../../infrastructure/settings-store/tauri-settings-store'
-import { DEFAULT_APP_SETTINGS, type AppSettings } from '../settings/settings-types'
+import type { OfficialMapSettings } from '../settings/settings-types'
+import type { FieldReadinessChecklist } from './field-readiness-checklist'
 import {
   describeOfflineMapReadiness,
   describeOfficialMapReadiness,
@@ -20,43 +20,21 @@ type ServiceWorkerNavigator = Navigator & {
 /**
  * Reads browser runtime support for viewed-tile offline map reuse.
  */
-export function useOfflineMapReadiness(activeBasemapId: RenderableMapId): OfflineMapReadiness {
-  const [settings, setSettings] = useState<AppSettings>(DEFAULT_APP_SETTINGS)
+export function useOfflineMapReadiness(
+  activeBasemapId: RenderableMapId,
+  officialMaps: OfficialMapSettings,
+  checklist: FieldReadinessChecklist | null,
+): OfflineMapReadiness {
   const [readiness, setReadiness] = useState(() =>
-    readOfflineMapReadiness(activeBasemapId, DEFAULT_APP_SETTINGS),
+    readOfflineMapReadiness(activeBasemapId),
   )
-
-  useEffect(() => {
-    let cancelled = false
-
-    const refreshSettings = () => {
-      void loadAppSettings()
-        .then((nextSettings) => {
-          if (!cancelled) {
-            setSettings(nextSettings)
-          }
-        })
-        .catch(() => {
-          if (!cancelled) {
-            setSettings(DEFAULT_APP_SETTINGS)
-          }
-        })
-    }
-
-    refreshSettings()
-    window.addEventListener('sartracker:settings-updated', refreshSettings)
-    return () => {
-      cancelled = true
-      window.removeEventListener('sartracker:settings-updated', refreshSettings)
-    }
-  }, [])
 
   useEffect(() => {
     let cancelled = false
 
     function updateReadiness(): void {
       if (!cancelled) {
-        setReadiness(readOfflineMapReadiness(activeBasemapId, settings))
+        setReadiness(readOfflineMapReadiness(activeBasemapId))
       }
     }
 
@@ -75,9 +53,11 @@ export function useOfflineMapReadiness(activeBasemapId: RenderableMapId): Offlin
       window.removeEventListener('offline', updateReadiness)
       serviceWorker?.removeEventListener('controllerchange', updateReadiness)
     }
-  }, [activeBasemapId, settings])
+  }, [activeBasemapId])
 
-  return readiness
+  return isOfficialMapId(activeBasemapId) || officialMaps.status !== 'configured'
+    ? describeOfficialMapReadiness({activeMapId: activeBasemapId, officialMaps, checklist})
+    : readiness
 }
 
 /**
@@ -85,15 +65,7 @@ export function useOfflineMapReadiness(activeBasemapId: RenderableMapId): Offlin
  */
 function readOfflineMapReadiness(
   activeBasemapId: RenderableMapId,
-  settings: AppSettings,
 ): OfflineMapReadiness {
-  if (isOfficialMapId(activeBasemapId) || settings.officialMaps.status !== 'configured') {
-    return describeOfficialMapReadiness({
-      activeMapId: activeBasemapId,
-      officialMaps: settings.officialMaps,
-    })
-  }
-
   const serviceWorker = (navigator as ServiceWorkerNavigator).serviceWorker
 
   return describeOfflineMapReadiness({

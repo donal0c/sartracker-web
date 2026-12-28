@@ -88,7 +88,7 @@ test.describe('map scale bar (DON-339 / M-01)', () => {
       { defaults: DEFAULT_APP_SETTINGS, mapPackage: syntheticDiscoveryPackage, png: NO_COVERAGE_TILE_BASE64 },
     )
     await selectBasemap(page, 'official_discovery_topo')
-    await expect(page.getByTestId('basemap-offline-readiness')).toContainText('Official package validated')
+    await expect(page.getByTestId('basemap-offline-readiness')).toContainText('Current view not checked')
     await expectScaleMatchesMapLibre(page)
   })
 

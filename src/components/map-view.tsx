@@ -52,13 +52,15 @@ function MapLibreMapView() {
     mapRef,
     rendererFailure,
   } = useMapController()
-  const offlineMapReadiness = useOfflineMapReadiness(activeBasemapId)
   const { coverage, checkCurrentViewCoverage } = useOfflineMapCoverage(
     activeBasemapId,
     mapRef,
   )
   const officialView = useOfficialMapViewQualification(activeBasemapId, mapRef)
-  const fieldReadiness = useFieldReadinessChecklist(activeBasemapId, mapRef, officialView.qualification)
+  const {checklist: fieldReadiness, officialMaps, viewCoverage} = useFieldReadinessChecklist(
+    activeBasemapId, mapRef, officialView.result, officialView.coverage,
+  )
+  const offlineMapReadiness = useOfflineMapReadiness(activeBasemapId, officialMaps, fieldReadiness)
   const catalogueGroups = useOfficialMapCatalogueGroups()
   const [detail, setDetail] = useState('')
   const [gridStatus, setGridStatus] = useState('')
@@ -79,7 +81,7 @@ function MapLibreMapView() {
       <BasemapSwitcher
         activeBasemapId={activeBasemapId}
         catalogueGroups={catalogueGroups}
-        coverage={isOfficialMapId(activeBasemapId) ? officialView.coverage : coverage}
+        coverage={isOfficialMapId(activeBasemapId) ? viewCoverage : coverage}
         fieldReadiness={fieldReadiness ?? undefined}
         mapHealth={mapHealth}
         offlineReadiness={offlineMapReadiness}
