@@ -114,17 +114,23 @@ export function useOfflineMapCoverage(
       }
       const basemap = getBasemapById(activeBasemapId)
       const source = rasterSource(map, basemap.id)
-      // One error can make isSourceLoaded true while other tiles still download.
-      // Check this raster's tiles individually, allowing settled failures to be counted.
-      if (!source || source.type !== 'raster' || !map.isSourceLoaded(basemap.id) ||
-          !map.style.tileManagers[basemap.id]?.areTilesLoaded() || !Array.isArray(source.tiles) ||
+      const manager = map.style?.tileManagers[basemap.id]
+      const waiting = createUnavailableOfflineMapCoverage('Wait for the selected map to load and check again.')
+      if (!source || source.type !== 'raster' || !source.loaded() || !manager || !Array.isArray(source.tiles) ||
           source.tiles.length !== 1 || source.tiles[0] !== basemap.tiles[0]) {
-        return publish(createUnavailableOfflineMapCoverage('Wait for the selected map to load and check again.'))
+        return publish(waiting)
       }
       const view = publicRasterView(map, source)
       if (!view) {
         return publish(createUnavailableOfflineMapCoverage('Cannot check this view. Level the map and try again.'))
       }
+      // One error can mark the whole source loaded. Before a render the tile
+      // manager can also still hold the previous camera's settled tiles.
+      const settled = view.tiles.every(id => {
+        const tile = manager.getTile(id)
+        return tile && !tile.aborted && (tile.state === 'loaded' || tile.state === 'errored')
+      })
+      if (!settled) return publish(waiting)
 
       publish(createCheckingOfflineMapCoverage())
       const cache = await window.caches.open(MAP_TILE_CACHE_NAME)
@@ -166,5 +172,5 @@ function publicRasterView(map: maplibregl.Map, source: maplibregl.RasterTileSour
   // Steep pitches can span several levels. The operator summary only describes one.
   if (zoom === undefined || tiles.some(tile => tile.canonical.z !== zoom)) return null
   const urls = tiles.map(tile => tile.canonical.url(source.tiles, map.getPixelRatio(), source.scheme))
-  return { zoom, urls: [...new Set(urls)] }
+  return { zoom, tiles, urls: [...new Set(urls)] }
 }

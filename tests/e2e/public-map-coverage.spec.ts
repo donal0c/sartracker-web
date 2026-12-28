@@ -219,6 +219,30 @@ test('public Check View asks for a recheck while raster tiles are downloading', 
   await expect(coverage).toContainText('Current view cached')
 })
 
+test('public Check View does not read the cache against a previous frame after a jump', async ({page}) => {
+  await openPublicMap(page)
+  await page.waitForFunction(() => navigator.serviceWorker.controller)
+  await move(page, -7.41, 11)
+  const reads = await page.getByTestId('check-offline-map-coverage').evaluate(button => {
+    if (!(button instanceof HTMLButtonElement)) throw new Error('Check View button missing')
+    const open = CacheStorage.prototype.open
+    let calls = 0
+    CacheStorage.prototype.open = function (name) {
+      calls++
+      return open.call(this, name)
+    }
+    try {
+      // Check in the same task as the camera jump, before MapLibre can queue the next frame.
+      window.__SARTRACKER_MAP__!.jumpTo({zoom: 12})
+      button.click()
+      return calls
+    } finally {
+      CacheStorage.prototype.open = open
+    }
+  })
+  expect(reads).toBe(0)
+})
+
 test('public Check View waits for a slow centre tile after an edge tile fails and leaves the view', async ({page}) => {
   await openPublicMap(page)
   await page.waitForFunction(() => navigator.serviceWorker.controller)
@@ -241,6 +265,8 @@ test('public Check View waits for a slow centre tile after an edge tile fails an
       return manager.getIds().some(id =>
         manager.getTileByID(id)?.state === 'errored')
     })
+    await check(page)
+    await expect(coverage).toContainText('Wait for the selected map to load and check again.')
     await page.setViewportSize({width: 640, height: 680})
     await page.waitForFunction(() => {
       const manager = window.__SARTRACKER_MAP__!.style.tileManagers.opentopomap!
@@ -255,6 +281,13 @@ test('public Check View waits for a slow centre tile after an edge tile fails an
   await page.waitForFunction(() => window.__SARTRACKER_MAP__!.style.tileManagers.opentopomap!.areTilesLoaded())
   await check(page)
   await expect(coverage).toContainText('Current view cached')
+  await page.setViewportSize({width: 1280, height: 720})
+  await page.waitForFunction(() => {
+    const manager = window.__SARTRACKER_MAP__!.style.tileManagers.opentopomap!
+    return manager.areTilesLoaded() && manager.getIds().some(id => manager.getTileByID(id)?.state === 'errored')
+  })
+  await check(page)
+  await expect(coverage).toContainText('Current view partially cached')
 })
 
 test('public Check View rejects a Vary entry saved for a different request', async ({page}) => {
