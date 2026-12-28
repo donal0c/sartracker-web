@@ -145,7 +145,7 @@ function MoreMenu(props: { readonly weather: ReactNode }) {
           <button data-testid="ws-open-review" onClick={() => { closeMenuTo(openReview) }} type="button">Review and replay</button>
           <button data-testid="open-diagnostics-workspace" onClick={() => { closeMenuTo(openDiagnostics) }} type="button">Diagnostics</button>
           <a data-testid="open-help-manual" href="./manual/index.html" rel="noreferrer" target="_blank">Help</a>
-          <div className="ws-menu-row">{props.weather}</div>
+          {props.weather}
           <div className="ws-menu-row"><ThemeToggle /></div>
           <p className="ws-menu-version">{APP_VERSION}</p>
         </div>
