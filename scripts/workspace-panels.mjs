@@ -98,6 +98,23 @@ export async function moreMenuItem(page, testId, { click = plainClick, timeoutMs
   return item
 }
 
+/** Read the rendered label and text positions, since a hidden span used to say Weather while WX showed. */
+export async function inspectWeatherItem(page) {
+  const weather = await moreMenuItem(page, 'weather-menu-trigger')
+  const help = page.getByTestId('ws-more-menu').getByTestId('open-help-manual')
+  const labelLeft = (element) => {
+    const range = document.createRange()
+    range.selectNodeContents(element)
+    return range.getBoundingClientRect().left
+  }
+  return {
+    weather,
+    label: await weather.innerText(),
+    weatherLeft: await weather.evaluate(labelLeft),
+    helpLeft: await help.evaluate(labelLeft),
+  }
+}
+
 /**
  * Reads the app version shown at the foot of the More menu, then closes the
  * menu again. The top bar itself shows no version (DON-341).

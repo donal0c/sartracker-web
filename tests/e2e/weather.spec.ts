@@ -1,10 +1,21 @@
 import { expect, test, type Page } from '@playwright/test'
+import { inspectWeatherItem } from '../../scripts/workspace-panels.mjs'
 
 test.describe('A3.9 weather links menu', () => {
   test.beforeEach(async ({ page }) => {
     await page.goto('/?missionHarness=1')
     await expect(page.getByTestId('app-title')).toContainText('SAR Tracker')
   })
+
+  for (const width of [1180, 1440, 1920]) {
+    test(`More shows Weather in full and aligned with Help at ${width}px [DON-397]`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 })
+      const { weather, label, weatherLeft, helpLeft } = await inspectWeatherItem(page)
+      await expect(weather).toBeInViewport({ ratio: 1 })
+      expect(label).toBe('Weather')
+      expect(weatherLeft).toBe(helpLeft)
+    })
+  }
 
   test('shows an explicit empty state when no weather links are configured', async ({ page }) => {
     await openWeatherMenu(page)
@@ -39,10 +50,12 @@ test.describe('A3.9 weather links menu', () => {
     await openWeatherMenu(page)
     await expect(page.getByTestId('weather-menu')).toContainText('Met Éireann')
 
+    // Verify the exact address requested without relying on a provider redirect.
+    await page.context().route('https://met.ie/**', (route) => route.fulfill({ body: 'Weather site' }))
     const popupPromise = page.waitForEvent('popup')
     await page.getByTestId('weather-link-open-0').click()
     const popup = await popupPromise
-    expect(popup.url()).toContain('https://www.met.ie')
+    await expect(popup).toHaveURL('https://met.ie/')
     await popup.close()
   })
 

@@ -71,12 +71,11 @@ export function WeatherMenu() {
   }, [open])
 
   return (
-    <div className="relative flex min-w-0 border-r border-[var(--sar-line)]">
+    <>
       <button
         aria-expanded={open}
         aria-haspopup="menu"
         aria-label="Open weather links menu"
-        className="sar-mast-button w-full"
         data-testid="weather-menu-trigger"
         onClick={() => {
           if (open) {
@@ -90,10 +89,7 @@ export function WeatherMenu() {
         ref={triggerRef}
         type="button"
       >
-        <span className="sar-mast-label-full">Weather</span>
-        <span aria-hidden="true" className="sar-mast-label-short">
-          Wx
-        </span>
+        Weather
       </button>
       {open && position !== null
         ? createPortal(
@@ -147,7 +143,7 @@ export function WeatherMenu() {
             document.body,
           )
         : null}
-    </div>
+    </>
   )
 
   /** Reads the saved weather links each time the menu opens. */

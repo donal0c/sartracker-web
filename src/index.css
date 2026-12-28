@@ -153,56 +153,6 @@ body {
       inset 1px 0 rgba(255, 255, 255, 0.035);
   }
 
-  .sar-mast-button {
-    min-width: 0;
-    border-left: 1px solid var(--sar-line);
-    background:
-      linear-gradient(180deg, rgba(255, 255, 255, 0.035), transparent),
-      rgba(9, 8, 7, 0.34);
-    color: var(--sar-text);
-    padding: 0 0.75rem;
-    font-size: 10px;
-    font-weight: 800;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    white-space: nowrap;
-    transition:
-      background-color 150ms ease,
-      color 150ms ease;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-  }
-
-  .sar-mast-label-short {
-    display: none;
-  }
-
-  .sar-mast-button:hover {
-    background: rgba(244, 183, 74, 0.11);
-    color: #fde9b5;
-  }
-
-  @media (max-width: 1400px) {
-    .sar-mast-button {
-      padding: 0 0.35rem;
-      font-size: 9px;
-      letter-spacing: 0.04em;
-    }
-  }
-
-  /* Full labels need about 110 px per button; below this width they ran
-     into each other ("DIAGNOSTICSFOCUS MODE" at 1440 px) [DON-300]. */
-  @media (max-width: 1640px) {
-    .sar-mast-label-full {
-      display: none;
-    }
-
-    .sar-mast-label-short {
-      display: inline;
-    }
-  }
-
   .sar-panel {
     border: 1px solid var(--sar-line);
     background:
@@ -309,8 +259,7 @@ body {
   .sar-button:focus-visible,
   .sar-button-focus:focus-visible,
   .sar-action-primary:focus-visible,
-  .sar-action-danger:focus-visible,
-  .sar-mast-button:focus-visible {
+  .sar-action-danger:focus-visible {
     outline: 2px solid rgba(244, 183, 74, 0.85);
     outline-offset: 2px;
   }
@@ -776,8 +725,6 @@ body {
     background: var(--sar-panel-sunken);
     box-shadow: none;
   }
-  :where([data-theme='light']) .sar-mast-button { background: var(--sar-panel); }
-  :where([data-theme='light']) .sar-mast-button:hover { background: rgba(245, 158, 11, 0.18); color: var(--sar-text); }
   :where([data-theme='light']) .sar-button {
     border-color: #68707a;
     background: #f8f9fa;
