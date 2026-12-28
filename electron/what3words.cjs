@@ -23,7 +23,7 @@ async function convert(fetchFn, words, key, signal) {
     )
     if (response.status !== 200) {
       void response.body?.cancel().catch(() => {})
-      const code = { 400: 'address', 401: 'rejected', 402: 'limit', 403: 'denied', 429: 'limit' }
+      const code = { 400: 'address', 401: 'rejected', 402: 'limit', 403: 'denied', 429: 'rateLimited' }
       return { code: code[response.status] ?? 'service' }
     }
     const body = await response.json()

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { requestWords, wordMessages, type WordAction } from '../../features/coordinates/what3words'
+import { requestWords, saveKeyFailure, wordMessages, type WordAction } from '../../features/coordinates/what3words'
 import { SettingsGroup } from './settings-fields'
 
 /** Secret entry stays outside the general settings draft, persistence and diagnostics. */
@@ -44,7 +44,8 @@ export function What3wordsSettings() {
     if (pending.current !== operation) return
     pending.current = null
     setTemporary(status.code === 'session')
-    setMessage(result.code === 'found' ? wordMessages.invalid : wordMessages[result.code])
+    const feedback = result.code === 'found' ? wordMessages.invalid : wordMessages[result.code]
+    setMessage(action === 'save' && result.code === 'storage' ? saveKeyFailure : feedback)
     setBusy(false)
   }
 

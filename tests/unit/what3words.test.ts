@@ -53,11 +53,13 @@ describe('what3words desktop boundary', () => {
     expect(fetchFn).not.toHaveBeenCalled()
   })
 
-  it.each([[400, 'address'], [401, 'rejected'], [402, 'limit'], [403, 'denied'], [429, 'limit'], [503, 'service']])(
+  it.each([[400, 'address'], [401, 'rejected'], [402, 'limit'], [403, 'denied'], [429, 'rateLimited'], [503, 'service']])(
     'reports %s without provider content', async (status, code) => {
       const { request, fetchFn } = fixture()
       fetchFn.mockResolvedValueOnce(new Response(key, { status: Number(status) }))
       expect(await request(lookup)).toEqual({ code })
+      fetchFn.mockResolvedValueOnce(new Response(key, { status: Number(status) }))
+      expect(await request({ action: 'test', id: 'example' })).toEqual({ code })
     },
   )
 
@@ -73,6 +75,8 @@ describe('what3words desktop boundary', () => {
     }
     fetchFn.mockRejectedValueOnce(Error(key))
     expect(await request(lookup)).toEqual({ code: 'network' })
+    fetchFn.mockRejectedValueOnce(Error(key))
+    expect(await request({ action: 'test', id: 'example' })).toEqual({ code: 'network' })
   })
 
   it('uses an explicit session key without persistence, then replaces and removes it', async () => {
@@ -142,8 +146,8 @@ describe('what3words desktop boundary', () => {
   })
 
   it('tells an absent Linux key from a failed helper, and aborts a blocked unlock', async () => {
-    const execute = vi.fn((_path, _args, _options, callback) => {
-      queueMicrotask(() => callback({ code: 1 }, '', ''))
+    const execute = vi.fn((_path, [command], _options, callback) => {
+      queueMicrotask(() => callback(command === 'lookup' ? { code: 1 } : null, '', ''))
       return { stdin: { on: vi.fn(), end: vi.fn() } }
     })
     const store = createWordKeyStore({ userDataPath: '/private/fake-profile', platform: 'linux', execute })
@@ -151,7 +155,10 @@ describe('what3words desktop boundary', () => {
     const request = createWhat3words({ store, fetchFn })
     expect(await request(lookup)).toEqual({ code: 'missing' })
     expect(await request({ action: 'remove' })).toEqual({ code: 'removed' })
-    expect(execute.mock.calls.map(call => call[1][0])).toEqual(['lookup', 'lookup'])
+    expect(execute.mock.calls.map(call => call[1][0])).toEqual(['lookup', 'search', 'lookup', 'search'])
+    const [read, search] = execute.mock.calls
+    expect(search![1]).toEqual(['search', '--all', ...read![1].slice(1)])
+    expect(search![2].signal).toBe(read![2].signal)
     execute.mockImplementationOnce((_path, _args, _options, callback) => {
       queueMicrotask(() => callback({ code: 1 }, '', key))
       return { stdin: { on: vi.fn(), end: vi.fn() } }
@@ -168,6 +175,93 @@ describe('what3words desktop boundary', () => {
     expect(fetchFn).not.toHaveBeenCalled()
   })
 
+  it.each([
+    { reason: 'locked match', stdout: 'locked', stderr: '', error: null },
+    { reason: 'diagnostic', stdout: '', stderr: key, error: null },
+    { reason: 'failed search', stdout: '', stderr: '', error: { code: 1 } },
+  ])('does not confirm absence after a dismissed unlock and $reason', async ({ stdout, stderr, error }) => {
+    const execute = vi.fn((_path, [command], _options, callback) => {
+      if (command === 'lookup') callback({ code: 1 }, '', '')
+      else callback(error, stdout, stderr)
+      return { stdin: { on: vi.fn(), end: vi.fn() } }
+    })
+    const store = createWordKeyStore({ userDataPath: '/private/fake-profile', platform: 'linux', execute })
+    const fetchFn = vi.fn()
+    const request = createWhat3words({ store, fetchFn })
+    expect(await request(lookup)).toEqual({ code: 'storage' })
+    expect(await request({ action: 'test', id: 'example' })).toEqual({ code: 'storage' })
+    await request({ action: 'session', key: 'temporary' })
+    expect(await request({ action: 'remove' })).toEqual({ code: 'removeFailed' })
+    expect(await request({ action: 'status' })).toEqual({ code: 'session' })
+    expect(execute.mock.calls.map(call => call[1][0])).not.toContain('clear')
+    expect(fetchFn).not.toHaveBeenCalled()
+  })
+
+  it('does not start a search after the operator cancels a Linux lookup', async () => {
+    const execute = vi.fn((_path, _args, _options, callback) => {
+      callback({ code: 1 }, '', '')
+      return { stdin: { on: vi.fn(), end: vi.fn() } }
+    })
+    const store = createWordKeyStore({ userDataPath: '/private/fake-profile', platform: 'linux', execute })
+    const request = createWhat3words({ store, fetchFn: vi.fn() })
+    const pending = request(lookup)
+    await request({ action: 'cancel', id: lookup.id })
+    expect(await pending).toEqual({ code: 'cancelled' })
+    expect(execute).toHaveBeenCalledTimes(1)
+  })
+
+  it('withholds confirmation if a Linux entry remains after clear', async () => {
+    const execute = vi.fn((_path, [command], _options, callback) => {
+      callback(null, command === 'clear' ? '' : key, '')
+      return { stdin: { on: vi.fn(), end: vi.fn() } }
+    })
+    const store = createWordKeyStore({ userDataPath: '/private/fake-profile', platform: 'linux', execute })
+    await expect(store.remove()).rejects.toThrow('Secret Service unavailable')
+    expect(execute.mock.calls.map(call => call[1][0])).toEqual(['lookup', 'clear', 'search'])
+  })
+
+  it('keeps Linux temporary use explicit when secret-tool is absent and reloads only saved keys', async () => {
+    let installed = false
+    let saved: string | undefined
+    const execute = vi.fn((_path, [command], _options, callback) => ({
+      stdin: {
+        on: vi.fn(),
+        end(value?: string) {
+          if (!installed) return callback({ code: 'ENOENT' }, '', '')
+          if (command === 'store') saved = value
+          if (command === 'clear') saved = undefined
+          if (command === 'lookup' && !saved) return callback({ code: 1 }, '', '')
+          callback(null, command === 'lookup' ? saved : '', '')
+        },
+      },
+    }))
+    const fetchFn = vi.fn<(url: string, options: RequestInit) => Promise<Response>>(async () =>
+      Response.json({ words: 'filled.count.soap', coordinates }))
+    const open = () => createWhat3words({
+      store: createWordKeyStore({ userDataPath: '/private/fake-profile', platform: 'linux', execute }),
+      fetchFn,
+    })
+    const request = open()
+    const test = { action: 'test', id: 'example' }
+    expect(await request({ action: 'save', key })).toEqual({ code: 'storage' })
+    expect(await request(test)).toEqual({ code: 'storage' })
+    expect(fetchFn).not.toHaveBeenCalled()
+    await request({ action: 'session', key: 'temporary' })
+    expect(await request({ action: 'remove' })).toEqual({ code: 'removeFailed' })
+    expect(await request(test)).toEqual({ code: 'tested' })
+    expect(fetchFn.mock.calls[0]?.[1].headers).toEqual({ 'X-Api-Key': 'temporary' })
+    installed = true
+    expect(await request({ action: 'save', key })).toEqual({ code: 'saved' })
+    expect(await request({ action: 'status' })).toEqual({ code: 'idle' })
+    await request({ action: 'session', key: 'another-temporary' })
+    const restarted = open()
+    expect(await restarted(test)).toEqual({ code: 'tested' })
+    expect(fetchFn.mock.calls[1]?.[1].headers).toEqual({ 'X-Api-Key': key })
+    expect(await restarted({ action: 'remove' })).toEqual({ code: 'removed' })
+    expect(await open()(test)).toEqual({ code: 'missing' })
+    expect(fetchFn).toHaveBeenCalledTimes(2)
+  })
+
   it('cancels while unlocking the keyring without sending a stale request', async () => {
     const { request, fetchFn } = fixture()
     const pending = request(lookup)
@@ -178,8 +272,8 @@ describe('what3words desktop boundary', () => {
 
   it('uses a bounded Linux helper with the key only on stdin and no plaintext fallback', async () => {
     const end = vi.fn()
-    const execute = vi.fn((_path, _args, _options, callback) => {
-      queueMicrotask(() => callback(null, key, ''))
+    const execute = vi.fn((_path, [command], _options, callback) => {
+      queueMicrotask(() => callback(null, command === 'lookup' ? key : '', ''))
       return { stdin: { on: vi.fn(), end } }
     })
     const store = createWordKeyStore({ userDataPath: '/private/fake-profile', platform: 'linux', execute })
