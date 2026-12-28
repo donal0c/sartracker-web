@@ -132,17 +132,22 @@ test('public tiles can be read offline and a resized or replaced map needs a new
   expect(responses.length).toBeGreaterThan(0)
   expect(responses.every(Boolean)).toBe(true)
   expect(requests.size).toBe(0)
+  failures.clear()
   await page.context().setOffline(false)
   await page.setViewportSize({width: 1152, height: 680})
   await expect(coverage).toContainText('Current view not checked')
   await check(page)
   await expect(coverage).toContainText('Current view cached')
-  await page.evaluate(() => {
+  // An unknown source must fail the check even when it serves valid images.
+  // Wait for its tiles to settle so a late load cannot clear the new check.
+  await page.evaluate(async () => {
     const map = window.__SARTRACKER_MAP__!
+    const idle = map.once('idle')
     map.getSource<RasterTileSource>('opentopomap')!.setTiles(['https://tiles.invalid/{z}/{x}/{y}.png'])
+    await idle
   })
   await expect(coverage).toContainText('Current view not checked')
-  await check(page)
+  expect(await check(page)).toEqual([])
   await expect(coverage).toContainText('Coverage check unavailable')
 })
 
