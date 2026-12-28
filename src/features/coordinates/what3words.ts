@@ -1,16 +1,20 @@
+const storageHelp = 'Unlock the keyring and try again. On Ubuntu or Debian, check that libsecret-tools is installed.'
+export const saveKeyFailure = `Could not confirm saving the key. ${storageHelp} For temporary use, enter the key again and choose Use until quit.`
+
 export const wordMessages = {
   idle: '',
   saved: 'Key saved on this computer. Test it online before use.',
   session: 'Temporary key active until the app quits. Any saved key will be used again afterwards.',
   removed: 'Key removed from this computer.',
-  removeFailed: 'Could not confirm removal. A saved key may remain. Any temporary key is still active. Check secure storage and retry.',
+  removeFailed: `Could not confirm removal. A saved key may remain. Any temporary key is still active. ${storageHelp}`,
   cleared: 'Temporary key cleared. Any saved key is active again.',
   tested: 'The active key worked for a sample address. Confirm team permissions and limits separately.',
   missing: 'No key found. Add your team key in Settings → Mapping.',
-  storage: 'Could not access secure storage. Check the keyring and try again. On Linux check secret-tool is installed. You can also use a temporary key.',
+  storage: `Could not access secure storage. ${storageHelp} You can also enter the key in Settings → Mapping and choose Use until quit.`,
   rejected: 'Invalid key. Check your team key in Settings → Mapping and replace it.',
   denied: 'Access denied. Check key restrictions and conversion access with your team.',
-  limit: 'Usage limit reached or conversion unavailable on this plan. Check with your team.',
+  limit: 'Conversion may be disabled or the plan limit reached. Ask your team to check conversion access and remaining quota. For a location now, ask for a grid reference.',
+  rateLimited: 'Too many requests. Wait before trying again or ask for a grid reference.',
   address: 'Check the three words and their order. Use dots between words, like filled.count.soap.',
   network: 'Could not reach what3words. Check the connection and try again, or ask for a grid reference.',
   service: 'what3words is unavailable. Try later or ask for a grid reference.',

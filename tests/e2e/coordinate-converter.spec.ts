@@ -172,8 +172,13 @@ test.describe('M18 coordinate converter', () => {
     await page.getByTestId('open-settings-workspace').click()
     await page.evaluate(() => {
       let temporary = false
+      let saved = false
+      const failures = ['limit', 'rateLimited', 'rejected', 'network']
       Object.defineProperty(window, 'sartrackerElectron', { value: {
         async what3words({ action }: { action: string }) {
+          if (action === 'test') return { code: failures.shift() }
+          if (action === 'save' && saved) return { code: 'storage' }
+          if (action === 'save') saved = true
           if (action === 'session') temporary = true
           if (action === 'remove') return { code: 'removeFailed' }
           if (temporary) return { code: 'session' }
@@ -197,6 +202,16 @@ test.describe('M18 coordinate converter', () => {
     await expect(testKey).toBeEnabled()
     await expect(page.getByText('Key saved on this computer.', { exact: false })).toBeVisible()
     await key.locator('xpath=ancestor::section[1]').screenshot({ path: info.outputPath('settings.png') })
+    for (const message of ['conversion access and remaining quota', 'Too many requests', 'Invalid key', 'Could not reach what3words']) {
+      await testKey.click()
+      await expect(page.getByText(message, { exact: false })).toBeVisible()
+    }
+    await key.fill('synthetic-replacement')
+    await save.click()
+    await expect(key).toHaveValue('')
+    await expect(page.getByText(/Could not confirm saving/)).toContainText('libsecret-tools')
+    await expect(page.getByText(/Could not confirm saving/)).toContainText('Use until quit')
+    await key.locator('xpath=ancestor::section[1]').screenshot({ path: info.outputPath('save-failed.png') })
     await key.fill('synthetic-temporary')
     await page.getByRole('button', { name: 'Use until quit' }).click()
     await page.getByRole('button', { name: 'Remove key' }).click()

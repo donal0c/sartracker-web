@@ -10,6 +10,7 @@ type PackageManifest = {
 }
 
 type ElectronBuilderConfig = {
+  readonly deb?: { readonly fpm?: readonly string[], readonly depends?: readonly string[] }
   readonly buildDependenciesFromSource?: boolean
   readonly extraResources?: readonly {
     readonly from?: string
@@ -41,6 +42,12 @@ describe('project verification scripts', () => {
     expect(manifest.scripts?.['electron:smoke:bad-secret']).toBe(
       'node scripts/electron-bad-secret-smoke.mjs',
     )
+  })
+
+  it('adds secret-tool to the Debian dependencies without replacing Electron defaults [DON-403]', () => {
+    const { deb } = readJsonFile<ElectronBuilderConfig>('electron-builder.json')
+    expect(deb?.depends).toBeUndefined()
+    expect(deb?.fpm).toEqual(['-d', 'libsecret-tools'])
   })
 
   it('forces Electron packaged native dependencies to rebuild from source', () => {

@@ -53,11 +53,13 @@ describe('what3words desktop boundary', () => {
     expect(fetchFn).not.toHaveBeenCalled()
   })
 
-  it.each([[400, 'address'], [401, 'rejected'], [402, 'limit'], [403, 'denied'], [429, 'limit'], [503, 'service']])(
+  it.each([[400, 'address'], [401, 'rejected'], [402, 'limit'], [403, 'denied'], [429, 'rateLimited'], [503, 'service']])(
     'reports %s without provider content', async (status, code) => {
       const { request, fetchFn } = fixture()
       fetchFn.mockResolvedValueOnce(new Response(key, { status: Number(status) }))
       expect(await request(lookup)).toEqual({ code })
+      fetchFn.mockResolvedValueOnce(new Response(key, { status: Number(status) }))
+      expect(await request({ action: 'test', id: 'example' })).toEqual({ code })
     },
   )
 
@@ -73,6 +75,8 @@ describe('what3words desktop boundary', () => {
     }
     fetchFn.mockRejectedValueOnce(Error(key))
     expect(await request(lookup)).toEqual({ code: 'network' })
+    fetchFn.mockRejectedValueOnce(Error(key))
+    expect(await request({ action: 'test', id: 'example' })).toEqual({ code: 'network' })
   })
 
   it('uses an explicit session key without persistence, then replaces and removes it', async () => {
@@ -166,6 +170,48 @@ describe('what3words desktop boundary', () => {
     expect(await pending).toEqual({ code: 'cancelled' })
     expect(await request(lookup)).toEqual({ code: 'missing' })
     expect(fetchFn).not.toHaveBeenCalled()
+  })
+
+  it('keeps Linux temporary use explicit when secret-tool is absent and reloads only saved keys', async () => {
+    let installed = false
+    let saved: string | undefined
+    const execute = vi.fn((_path, [command], _options, callback) => ({
+      stdin: {
+        on: vi.fn(),
+        end(value?: string) {
+          if (!installed) return callback({ code: 'ENOENT' }, '', '')
+          if (command === 'store') saved = value
+          if (command === 'clear') saved = undefined
+          if (command === 'lookup' && !saved) return callback({ code: 1 }, '', '')
+          callback(null, command === 'lookup' ? saved : '', '')
+        },
+      },
+    }))
+    const fetchFn = vi.fn<(url: string, options: RequestInit) => Promise<Response>>(async () =>
+      Response.json({ words: 'filled.count.soap', coordinates }))
+    const open = () => createWhat3words({
+      store: createWordKeyStore({ userDataPath: '/private/fake-profile', platform: 'linux', execute }),
+      fetchFn,
+    })
+    const request = open()
+    const test = { action: 'test', id: 'example' }
+    expect(await request({ action: 'save', key })).toEqual({ code: 'storage' })
+    expect(await request(test)).toEqual({ code: 'storage' })
+    expect(fetchFn).not.toHaveBeenCalled()
+    await request({ action: 'session', key: 'temporary' })
+    expect(await request({ action: 'remove' })).toEqual({ code: 'removeFailed' })
+    expect(await request(test)).toEqual({ code: 'tested' })
+    expect(fetchFn.mock.calls[0]?.[1].headers).toEqual({ 'X-Api-Key': 'temporary' })
+    installed = true
+    expect(await request({ action: 'save', key })).toEqual({ code: 'saved' })
+    expect(await request({ action: 'status' })).toEqual({ code: 'idle' })
+    await request({ action: 'session', key: 'another-temporary' })
+    const restarted = open()
+    expect(await restarted(test)).toEqual({ code: 'tested' })
+    expect(fetchFn.mock.calls[1]?.[1].headers).toEqual({ 'X-Api-Key': key })
+    expect(await restarted({ action: 'remove' })).toEqual({ code: 'removed' })
+    expect(await open()(test)).toEqual({ code: 'missing' })
+    expect(fetchFn).toHaveBeenCalledTimes(2)
   })
 
   it('cancels while unlocking the keyring without sending a stale request', async () => {

@@ -33,6 +33,9 @@
     "maintainer": "SAR Tracker",
     "synopsis": "SAR Tracker Electron validation build"
   },
+  "deb": {
+    "fpm": ["-d", "libsecret-tools"]
+  },
   "win": {
     "target": [
       "nsis"
