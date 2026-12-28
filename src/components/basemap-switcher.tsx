@@ -1,6 +1,7 @@
 import {
   MAP_CATALOGUE_GROUPS,
   getRenderableMapLabel,
+  isOfficialMapId,
   type MapCatalogueGroup,
   type RenderableMapId,
 } from '../lib/map-config'
@@ -122,7 +123,7 @@ export function BasemapSwitcher({
                 <span
                   className={`h-1.5 w-1.5 shrink-0 rounded-full ${
                     mapHealth.status === 'ready'
-                      ? 'bg-emerald-400'
+                      ? (isOfficialMapId(activeBasemapId) ? 'bg-stone-400' : 'bg-emerald-400')
                       : mapHealth.status === 'loading'
                         ? 'bg-amber-400 animate-pulse'
                         : 'bg-rose-400'

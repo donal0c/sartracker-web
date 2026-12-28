@@ -103,7 +103,8 @@ test('a never-loaded target expires and cannot reappear when the map recovers [A
 })
 
 test('basemap application failure stays visible until the operator chooses another map', async ({ page }, testInfo) => {
-  await page.route('https://**/*', (route) => route.abort())
+  // Intercept the cache worker's requests as well as the page's.
+  await page.context().route('https://**/*', (route) => route.fulfill({ status: 503 }))
   await page.goto('/?missionHarness=1')
   await expect(page.getByTestId('app-title')).toBeVisible()
   await page.waitForFunction(() => window.__SARTRACKER_MAP__ !== undefined)
@@ -135,11 +136,7 @@ test('basemap application failure stays visible until the operator chooses anoth
     Object.keys(window.__SARTRACKER_MAP__!.getStyle().sources).some((id) => id.includes('esri_topo')),
   )).toBe(true)
   await expect(page.getByTestId('map-health-degraded').filter({ hasText: 'Choose another basemap' })).toBeHidden()
-  await page.evaluate(() => {
-    for (let index = 0; index < 5; index += 1) {
-      window.__SARTRACKER_MAP__!.fire('error', { tile: {}, error: new Error('New style tile request failed') })
-    }
-  })
+  // Only actual failed detail in the replacement style should now be reported.
   await expect(page.getByTestId('map-health-degraded')).toContainText('Some tiles failed to load')
 })
 
