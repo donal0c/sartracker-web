@@ -492,10 +492,13 @@ function createStorageDiagnostics(options) {
     return state.activeOperation
   }
 
+  /** Queue immutable snapshots in order, returning any failure only to that write's caller. */
   function persistState() {
     const snapshot = JSON.stringify(state)
-    writeChain = writeChain.then(() => writeStateAtomically(statePath, snapshot))
-    return writeChain
+    const write = writeChain.then(() => writeStateAtomically(statePath, snapshot))
+    // Mission storage continues after diagnostic errors. Keep its observations for the next snapshot.
+    writeChain = write.catch(() => {})
+    return write
   }
 
   function appendDurable(entry) {
