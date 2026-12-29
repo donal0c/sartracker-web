@@ -7,6 +7,7 @@ const { canTrustGpxStatFingerprint } = require('./gpx-watched-fingerprint.cjs')
 const { normalizeMarkerGridReference, retainMarkerGridReference } = require('../shared/marker-grid-reference.mjs')
 
 const Database = require('better-sqlite3')
+const { DATABASE_FILE_NAME, liveStorageFailure } = require('./live-mission-storage.cjs')
 const { createBulkDeviceObservationWriter } = require('./bulk-device-observations.cjs')
 
 // Associates each open SQLite handle with its in-process archive-correction
@@ -196,7 +197,6 @@ const MAX_GPX_RECEIPT_RECOVERY_ROWS_PER_TURN = 100
 const MAX_GPX_RECEIPT_RECOVERY_BYTES_PER_TURN = 1024 * 1024
 const MAX_INLINE_GPX_SOURCE_BASE64_LENGTH = 256 * 1024
 const MAX_ADMITTED_GPX_IMPORT_BATCHES = 4
-const DATABASE_FILE_NAME = 'mission-store.sqlite'
 const BACKUP_FILE_NAME = 'mission-store.backup.sqlite'
 const ARCHIVE_DIRECTORY_NAME = 'archives'
 const ARCHIVE_CORRECTION_RECOVERY_METADATA_KEY =
@@ -626,6 +626,9 @@ function createElectronMissionStore(options) {
   // Set when a renderer pending marker could not be written this session.
   let rendererEvidenceMarkerWriteFailed = false
   let gpxImportWorkerActive = false
+  // The target may have changed since the pre-lock check at launch.
+  const storageFailure = liveStorageFailure(options.userDataPath)
+  if (storageFailure) throw storageFailure
   const db = new Database(databasePath)
   db.pragma('journal_mode = WAL')
   db.pragma('synchronous = FULL')

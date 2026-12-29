@@ -24,6 +24,7 @@ const { registerGpxWatchedFolderHandlers } = require('./gpx-watched-folder-ipc.c
 const { resolveAllowedWeatherUrl } = require('./external-url-policy.cjs')
 const { createElectronRuntimeFiles } = require('./runtime-files.cjs')
 const { createElectronMissionStore } = require('./mission-store.cjs')
+const { liveStorageFailure } = require('./live-mission-storage.cjs')
 const { projectCoverageRendererFailure } = require('./coverage-renderer-failure.cjs')
 const { applyGpuRenderingPreference, relaunchWithSoftwareRendering } = require('./gpu-rendering-preference.cjs')
 const { requestRelaunch } = require('./app-relaunch.cjs')
@@ -281,26 +282,25 @@ if (validationUserDataPath !== undefined && validationUserDataPath.trim() !== ''
 const launchUserDataPath = app.getPath('userData')
 const gpuRenderingPreference = applyGpuRenderingPreference(app, launchUserDataPath)
 
-// An unwritable profile makes Chromium's single-instance lock fail, which used
-// to look like a duplicate launch and exit silently [DON-285]. Check first; if
-// it is unwritable, run the failure window from a temporary profile so the
-// team's profile is never touched, and explain what to do.
-const unwritableProfile = (() => {
+// Reject an unwritable or unsafe recording location before taking the lock
+// or starting a session. Only the failure window may use a temporary profile.
+const profileFailure = (() => {
   const result = checkProfileWritable(launchUserDataPath)
-  if (result.writable) return null
-  const profile = { userDataPath: launchUserDataPath, code: result.code, blocked: false }
+  const error = result.writable
+    ? liveStorageFailure(launchUserDataPath)
+    : createUnwritableProfileError({ userDataPath: launchUserDataPath, code: result.code })
+  if (!error) return null
   removeStaleTemporaryProfiles(os.tmpdir(), Date.now())
   try {
     app.setPath('userData', fs.mkdtempSync(path.join(os.tmpdir(), TEMPORARY_PROFILE_PREFIX)))
   } catch {
     // No temporary profile either (for example the disk is full): Chromium
     // cannot show a window, so use the native error box and stop here.
-    const description = describeUnwritableProfile(launchUserDataPath, result.code)
-    try { dialog.showErrorBox(description.title, description.message) } catch { /* exit code still reports it */ }
-    profile.blocked = true
+    try { dialog.showErrorBox('SAR Tracker cannot start', error.operatorMessage) } catch { /* exit code still reports it */ }
     app.exit(1)
+    return { error, blocked: true }
   }
-  return profile
+  return { error, blocked: false }
 })()
 
 const electronRuntimeContext = {
@@ -347,9 +347,9 @@ const SHUTDOWN_WORK_IN_PROGRESS_NOTICE = Object.freeze({
 
 configureLinuxSecretStorage()
 
-const ownsSingleInstanceLock = unwritableProfile?.blocked !== true && app.requestSingleInstanceLock()
+const ownsSingleInstanceLock = profileFailure?.blocked !== true && app.requestSingleInstanceLock()
 if (!ownsSingleInstanceLock) {
-  if (unwritableProfile?.blocked !== true) app.quit()
+  if (profileFailure?.blocked !== true) app.quit()
 } else {
   app.on('second-instance', () => {
     // A held process has no usable window to focus; repeat why it is open.
@@ -1680,9 +1680,9 @@ if (ownsSingleInstanceLock) {
       const startupWatchdog = createStartupWatchdog({
         timeoutMs: C01_STARTUP_RESPONSE_TIMEOUT_MS,
       })
-      if (unwritableProfile !== null) {
+      if (profileFailure !== null) {
         startupWatchdog.dispose()
-        throw createUnwritableProfileError(unwritableProfile)
+        throw profileFailure.error
       }
       return startElectronApp(startupWatchdog)
         .finally(() => startupWatchdog.dispose())
@@ -1846,7 +1846,8 @@ function startupFailureLogFields(error) {
   if (error instanceof Error && error.code === 'ERR_SARTRACKER_NON_REGULAR_FILE') {
     fields.code = error.code
   }
-  if (error instanceof Error && error.code === 'ERR_SARTRACKER_PROFILE_UNWRITABLE') {
+  if (error instanceof Error && (error.code === 'ERR_SARTRACKER_PROFILE_UNWRITABLE' ||
+      error.code === 'ERR_SARTRACKER_LIVE_STORAGE')) {
     fields.code = error.code
   }
   return fields
@@ -1866,7 +1867,8 @@ function createUnwritableProfileError({ userDataPath, code }) {
  * assuming that startup diagnostics or crash records were writable.
  */
 function startupFailureOperatorMessage(error) {
-  if (error instanceof Error && error.code === 'ERR_SARTRACKER_PROFILE_UNWRITABLE') {
+  if (error instanceof Error && (error.code === 'ERR_SARTRACKER_PROFILE_UNWRITABLE' ||
+      error.code === 'ERR_SARTRACKER_LIVE_STORAGE')) {
     return error.operatorMessage
   }
   if (error instanceof StartupTimeoutError && error.stage === RENDERER_MOUNT_STAGE) {

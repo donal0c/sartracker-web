@@ -2085,6 +2085,37 @@ describe('Electron main startup', () => {
     ])
   })
 
+  it('stops a writable shared profile before session startup, with local recovery guidance [DON-437]', async () => {
+    Object.defineProperty(process, 'platform', { value: 'linux' })
+    const electronMock = createElectronMock(vi.fn(), undefined, true)
+    const createStartupEvidenceService = vi.fn()
+    const createElectronMissionStore = vi.fn()
+    const temporaryProfile = path.join(testUserDataPath, 'temporary-profile')
+    vi.spyOn(require('node:fs'), 'mkdtempSync').mockImplementation(() => {
+      mkdirSync(temporaryProfile, { recursive: true })
+      return temporaryProfile
+    })
+    vi.spyOn(require('node:fs'), 'statfsSync').mockReturnValue({ type: 0x6a656a63 })
+    Module._load = ((request: string, parent: NodeJS.Module | null, isMain: boolean) => {
+      if (request === 'electron') return electronMock
+      if (request === './profile-writability.cjs') {
+        return { ...originalLoad(request, parent, isMain), removeStaleTemporaryProfiles: vi.fn() }
+      }
+      if (request === './startup-evidence-service.cjs') return { createStartupEvidenceService }
+      if (request === './mission-store.cjs') return { createElectronMissionStore }
+      return originalLoad(request, parent, isMain)
+    }) as typeof Module._load
+    require('../../electron/main.cjs')
+    await vi.waitFor(() => expect(startupProcessExit).toHaveBeenCalledWith(1))
+    expect(createStartupEvidenceService).not.toHaveBeenCalled()
+    expect(createElectronMissionStore).not.toHaveBeenCalled()
+    expectStartupFailureWindow(electronMock, expect.stringContaining('shared folder'))
+    expectStartupFailureWindow(electronMock, expect.stringContaining('local disk'))
+    expectStartupFailureWindow(electronMock, expect.stringContaining('Preserve'))
+    expect(electronMock.app.setPath).toHaveBeenCalledWith('userData', temporaryProfile)
+    expect(electronMock.app.relaunch).not.toHaveBeenCalled()
+  })
+
   it('explains an unwritable profile instead of exiting silently as a duplicate launch [DON-285]', async () => {
     const electronMock = createElectronMock(vi.fn(), undefined, true)
     const setPath = vi.fn()
