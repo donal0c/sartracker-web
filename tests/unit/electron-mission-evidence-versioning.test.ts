@@ -2297,7 +2297,7 @@ describe('mission evidence versioning [DON-277]', () => {
         db.exec("UPDATE gpx_import_source_receipts SET source_bytes_base64 = 'YWJj' WHERE batch_id = 'original'")
       }
       if (scenario === 'already failed') {
-        recordGpxImportFailure(db, {
+        recordFailureBeforeLiveCleanup(db, {
           ...receipt, reason: 'Write failed', contentSha256: input.content_sha256,
           sourceBytesBase64: input.source_bytes_base64,
         })
@@ -2331,7 +2331,7 @@ describe('mission evidence versioning [DON-277]', () => {
       await expect(upsertGpxEvidenceChunked(db, input, 1, receipt, async () => {
         if (++writes === 2) throw new Error('Stopped before first chunk')
       })).rejects.toThrow('Stopped before first chunk')
-      recordGpxImportFailure(db, {
+      recordFailureBeforeLiveCleanup(db, {
         ...receipt, reason: 'Write failed',
         contentSha256: evidence === 'wrong digest' ? digestBase64('YWJj') : input.content_sha256,
         sourceBytesBase64: evidence === 'empty' ? null : evidence === 'different' ? 'YWJj' : input.source_bytes_base64,
@@ -4128,6 +4128,115 @@ describe('mission evidence versioning [DON-277]', () => {
     expect(fixed.imports.length).toBeGreaterThanOrEqual(1)
   })
 
+  it.each(['fresh', 'replacement', 'watched', 'finish immediately'])(
+    'settles a caught GPX write without restarting for %s [DON-440]', async (scenario) => {
+      store = await createStore()
+      const { id: missionId } = await store.createMission({ name: 'GPX retry without restart' })
+      const file = path.join(userDataPath!, 'exercise.gpx')
+      const run = () => store!.importGpxEvidencePaths({
+        missionId, paths: [file], skipRetiredSources: scenario === 'watched',
+      })
+      const points = Array.from({ length: 26 }, (_, i) => `<trkpt lat="${52 + i / 1000}" lon="-9"/>`).join('')
+      const source = `<gpx version="1.1"><trk><trkseg>${points}</trkseg></trk></gpx>`
+      const db = openDatabase(await databasePath())
+      try {
+        if (scenario === 'replacement') {
+          await writeFile(file, source.replaceAll('lon="-9"', 'lon="-8"'))
+          expect((await run()).imports).toHaveLength(1)
+        }
+        const prior = db.prepare('SELECT * FROM gpx_import_revisions').all()
+        await writeFile(file, source)
+        db.exec(`CREATE TRIGGER fail_second_chunk BEFORE INSERT ON gpx_evidence_points
+          WHEN NEW.point_index = 25 BEGIN SELECT RAISE(ABORT, 'Exercise write failure at point 26'); END`)
+        const failure = { sourcePath: file, reason: 'Exercise write failure at point 26' }
+        expect((await run()).failures).toEqual([failure])
+        if (scenario === 'watched') expect((await run()).failures).toEqual([failure])
+        db.exec('DROP TRIGGER fail_second_chunk')
+        expect(db.prepare('SELECT reason, source_bytes_base64 FROM gpx_import_failures').all())
+          .toEqual([{ reason: failure.reason, source_bytes_base64: Buffer.from(source).toString('base64') }])
+        if (scenario !== 'finish immediately') {
+          expect(db.prepare("SELECT * FROM gpx_import_revisions WHERE import_state = 'complete'").all()).toEqual(prior)
+          const retried = await run()
+          expect(retried.failures).toEqual([])
+          expect(retried.imports).toHaveLength(1)
+          if (scenario === 'watched') expect((await run()).imports).toEqual([])
+        }
+        await expect(store.finishMission(missionId)).resolves.toMatchObject({ status: 'finished' })
+        const published = scenario === 'finish immediately' ? 0 : prior.length + 1
+        expect(db.prepare('SELECT COUNT(*) AS n FROM gpx_evidence_points').get()).toEqual({ n: 26 * published })
+        expect(db.prepare('SELECT COUNT(*) AS n FROM gpx_import_revisions').get()).toEqual({ n: published })
+        expect(db.prepare('SELECT COUNT(*) AS n FROM gpx_track_imports').get()).toEqual({ n: Math.min(1, published) })
+        await store.prepareClose()
+        store.close()
+        store = createElectronMissionStore({ userDataPath: userDataPath! })
+        expect((await store.listGpxImportIssues({ missionId })).entries)
+          .toMatchObject([{ reason: failure.reason, source_retained: true }])
+        expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
+      } finally {
+        db.close()
+      }
+    },
+  )
+
+  it.each([
+    'missing copy', 'different bytes', 'wrong batch', 'missing marker', 'empty receipt', 'changed reason',
+    'write refused', 'cleanup refused', 'settlement refused',
+  ])(
+    'keeps incomplete GPX work and blocks Finish when custody fails with %s [DON-440]', async (scenario) => {
+      store = await createStore()
+      const { id: missionId } = await store.createMission({ name: 'GPX incomplete evidence' })
+      const db = openDatabase(await databasePath())
+      try {
+        const input = gpxInput(missionId, {})
+        const receipt = retainRoute(db, missionId, 'actual')
+        let writes = 0
+        await expect(upsertGpxEvidenceChunked(db, input, 1, receipt, async () => {
+          if (++writes === 3) throw new Error('Failure after one point')
+        })).rejects.toThrow('Failure after one point')
+        if (scenario === 'wrong batch') {
+          db.exec("UPDATE gpx_import_revisions SET metadata_json = json_set(metadata_json, '$.stagingBatchId', 'other')")
+        }
+        if (scenario === 'missing marker') db.exec('UPDATE gpx_import_revisions SET metadata_json = NULL')
+        if (scenario === 'empty receipt') db.exec('UPDATE gpx_import_source_receipts SET source_bytes_base64 = NULL')
+        if (scenario === 'changed reason') {
+          db.exec(`CREATE TRIGGER alter_failure AFTER INSERT ON gpx_import_failures
+            BEGIN UPDATE gpx_import_failures SET reason = 'Other report'; END`)
+        }
+        if (scenario === 'write refused') {
+          db.exec(`CREATE TRIGGER refuse_failure BEFORE INSERT ON gpx_import_failures
+            BEGIN SELECT RAISE(ABORT, 'Exercise refusal'); END`)
+        }
+        if (scenario === 'cleanup refused') {
+          db.exec(`CREATE TRIGGER refuse_delete BEFORE DELETE ON gpx_import_revisions
+            BEGIN SELECT RAISE(ABORT, 'Exercise refusal'); END`)
+        }
+        if (scenario === 'settlement refused') {
+          db.exec(`CREATE TRIGGER refuse_update BEFORE UPDATE ON gpx_import_source_receipts
+            BEGIN SELECT RAISE(ABORT, 'Exercise refusal'); END`)
+        }
+        const record = () => recordGpxImportFailure(db, {
+          ...receipt, reason: 'Failure after one point', contentSha256: input.content_sha256,
+          sourceBytesBase64: scenario === 'missing copy' ? null : scenario === 'different bytes' ? 'YWJj' : input.source_bytes_base64,
+        })
+        if (scenario.endsWith('refused')) {
+          expect(record).toThrow('Exercise refusal')
+          expect(db.prepare('SELECT * FROM gpx_import_failures').all()).toEqual([])
+          expect(db.prepare('SELECT status FROM gpx_import_source_receipts').get()).toEqual({ status: 'retained' })
+          expect(db.prepare('SELECT failed_files FROM gpx_import_batches').get()).toEqual({ failed_files: 0 })
+        } else {
+          record()
+          finishGpxImportBatch(db, receipt.batchId, missionId)
+        }
+        expect(db.prepare('SELECT import_state, source_bytes_base64 FROM gpx_import_revisions').all())
+          .toEqual([{ import_state: 'staging', source_bytes_base64: input.source_bytes_base64 }])
+        expect(db.prepare('SELECT COUNT(*) AS n FROM gpx_evidence_points').get()).toEqual({ n: 1 })
+        await expect(store.finishMission(missionId)).rejects.toThrow(/GPX.*unsettled/iu)
+      } finally {
+        db.close()
+      }
+    },
+  )
+
   it.each(['same failure', 'different reason', 'missing prior bytes', 'different prior bytes'])(
     'recovers repeated watched GPX chunk failures with %s [DON-438]', async (scenario) => {
       store = await createStore()
@@ -5155,6 +5264,14 @@ describe('mission evidence versioning [DON-277]', () => {
       await new Promise((resolve) => setTimeout(resolve, 5))
     }
     throw new Error(`Timed out waiting for GPX receipt recovery for ${batchId}.`)
+  }
+
+  /** Recreate the old on-disk combination of a reported failure and an unfinished stage. */
+  function recordFailureBeforeLiveCleanup(db: InstanceType<typeof Database>, failure: Readonly<Record<string, unknown>>) {
+    const stage = db.prepare('SELECT metadata_json FROM gpx_import_revisions').get()
+    db.exec('UPDATE gpx_import_revisions SET metadata_json = NULL')
+    recordGpxImportFailure(db, failure)
+    db.prepare('UPDATE gpx_import_revisions SET metadata_json = ?').run(stage?.metadata_json)
   }
 
   /** Starts a real single-file batch and durably retains the route before staging. */
