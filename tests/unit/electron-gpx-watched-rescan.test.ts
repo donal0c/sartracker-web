@@ -233,6 +233,41 @@ describe('watched GPX rescans and interrupted batches [DON-350]', () => {
     }
   }, 60_000)
 
+  it('reports a stopped staged replacement once, then publishes on the next rescan [DON-438]', async () => {
+    let stop = false
+    const active = await createStore({
+      runGpxEvidenceImportInWorker: (input) => runGpxEvidenceImportInWorker(stop
+        ? { ...input, workerPath: path.resolve('tests/fixtures/gpx-exit-after-chunk-worker.cjs') }
+        : input),
+      gpxStoppedBatchSettlementFault: { onceBeforeStagingCleanup: new Error('database is locked') },
+    })
+    const { id: missionId } = await active.createMission({ name: 'Interrupted replacement' })
+    const file = path.join(userDataPath!, 'route.gpx')
+    const scan = () => active.importGpxEvidencePaths({ missionId, paths: [file], skipRetiredSources: true })
+    await writeFile(file, gpxTrack('First', 26))
+    const first = await scan()
+    const replacement = gpxTrack('Replacement', 52)
+    await writeFile(file, replacement)
+    stop = true
+    await expect(scan()).rejects.toThrow(/exited with code 17/u)
+    expect(await countRows(missionId)).toMatchObject({ batches: 2, receipts: 2, revisions: 1 })
+    expect((await active.listGpxImportIssues({ missionId })).entries).toHaveLength(1)
+    stop = false
+    expect((await scan()).imports).toMatchObject([{ id: first.imports[0]!.id, revision_sequence: 2 }])
+    expect((await scan()).unchanged).toEqual([file])
+    const db = new Database((await active.info()).database_path, { readonly: true })
+    try {
+      expect(db.prepare('SELECT source_bytes_base64 FROM gpx_import_failures').all())
+        .toEqual([{ source_bytes_base64: Buffer.from(replacement).toString('base64') }])
+      const metadata = db.prepare('SELECT metadata_json FROM gpx_import_revisions ORDER BY revision_sequence').all()
+      expect(metadata.map((row) => JSON.parse(String(row.metadata_json))))
+        .toMatchObject([{ pointCount: 26 }, { pointCount: 52 }])
+      expect(JSON.stringify(metadata)).not.toContain('stagingBatchId')
+    } finally {
+      db.close()
+    }
+  })
+
   it('a deliberate import of the same files still reaches the worker and its audit trail', async () => {
     await createStore()
     const mission = await store!.createMission({ name: 'Deliberate re-import' })

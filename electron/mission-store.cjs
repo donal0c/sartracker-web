@@ -40,6 +40,7 @@ const {
   compactGpxDisplayGeometry,
   listGpxImportProjectionPage,
   listGpxImportRevisionProjectionPage,
+  projectGpxRevisionMetadata,
   listGpxMapProjectionPage,
   packGpxRendererPage,
 } = require('./gpx-renderer-boundary.cjs')
@@ -2979,7 +2980,7 @@ function createElectronMissionStore(options) {
       `SELECT * FROM gpx_import_revisions
         WHERE import_id = ? ORDER BY revision_sequence ASC`,
       importId,
-    ),
+    ).map(projectGpxRevisionMetadata),
     listGpxImportPage: async (input) => readLiveMissionReviewFacet(
       input?.missionId,
       () => listGpxImportProjectionPage(db, input),
@@ -5137,55 +5138,107 @@ function columnExists(db, tableName, columnName) {
     .some((column) => column.name === columnName)
 }
 
-/** Retains interrupted staged GPX bytes as explicit failures before removing partial rows. */
+/**
+ * The worker retains a receipt before staging. Only its exact copy can take
+ * custody of the staged bytes. Older workers recorded no batch ID, but only
+ * one worker ran at a time and queued receipts were still pending. Require
+ * one exact running match there. Never infer ownership from past failures.
+ */
+function findMatchingGpxStageReceipt(db, revision) {
+  const legacy = revision.batch_type === null
+  if (!legacy && revision.batch_type !== 'text') return null
+  const matches = db.prepare(`SELECT receipt.batch_id, receipt.source_path, receipt.status
+    FROM gpx_import_revisions AS stage
+    JOIN gpx_import_source_receipts AS receipt
+      ON receipt.mission_id = stage.mission_id AND receipt.source_path = stage.source_path
+      AND receipt.content_sha256 = stage.content_sha256
+      AND receipt.source_bytes_base64 = stage.source_bytes_base64
+    JOIN gpx_import_batches AS batch
+      ON batch.id = receipt.batch_id AND batch.mission_id = stage.mission_id
+    WHERE stage.rowid = ?
+      ${legacy
+        ? "AND receipt.status = 'retained' AND batch.status = 'running'"
+        : `AND receipt.batch_id = json_extract(stage.metadata_json, '$.stagingBatchId')
+          AND receipt.status IN ('retained', 'failed')`}
+    LIMIT 2`).all(revision.stage_rowid)
+  return matches.length === 1 ? matches[0] : null
+}
+
+/**
+ * Receipts are private. Before discarding a stage or closing a receipt, ensure
+ * the operator's failure record holds the same evidence. Keep conflicting
+ * records intact and count this path only once in the original batch.
+ */
+function retainRecoveredGpxFailure(db, receipt, reason, timestamp) {
+  db.prepare(`INSERT INTO gpx_import_failures (
+      id, batch_id, mission_id, source_path, file_name, content_sha256,
+      source_bytes_base64, reason, recorded_at
+    ) SELECT ?, source.batch_id, source.mission_id, source.source_path, source.file_name,
+        source.content_sha256, source.source_bytes_base64, ?, ?
+      FROM gpx_import_source_receipts AS source
+      WHERE source.batch_id = ? AND source.source_path = ?
+        AND NOT EXISTS (
+          SELECT 1 FROM gpx_import_failures AS failure
+          WHERE failure.mission_id = source.mission_id AND failure.batch_id = source.batch_id
+            AND failure.source_path = source.source_path
+            AND (source.status = 'pending' OR (
+              failure.content_sha256 IS source.content_sha256
+              AND failure.source_bytes_base64 IS source.source_bytes_base64
+            ))
+        )`).run(randomUUID(), reason, timestamp, receipt.batch_id, receipt.source_path)
+}
+
+const GPX_STAGING_ROWS = `SELECT rowid AS stage_rowid, mission_id, import_id,
+      CASE WHEN metadata_json IS NULL THEN NULL
+        WHEN NOT json_valid(metadata_json) THEN 'invalid'
+        WHEN json_type(metadata_json, '$.stagingRevisionId') IS NULL THEN NULL
+        WHEN json_extract(metadata_json, '$.stagingRevisionId') = id
+          THEN COALESCE(json_type(metadata_json, '$.stagingBatchId'), 'invalid')
+        ELSE 'invalid' END AS batch_type
+    FROM gpx_import_revisions WHERE import_state = 'staging'`
+
+/** Remove only the accounted-for partial revision, keeping any published predecessor. */
+function removeGpxStage(db, revision) {
+  db.prepare(`DELETE FROM gpx_import_revisions
+    WHERE rowid = ? AND import_state = 'staging'`).run(revision.stage_rowid)
+  db.prepare(`DELETE FROM gpx_track_imports WHERE id = ? AND import_state = 'staging'
+    AND NOT EXISTS (SELECT 1 FROM gpx_import_revisions WHERE import_id = ?)`)
+    .run(revision.import_id, revision.import_id)
+}
+
+/** Preserve unmatched stages inside SQLite without loading whole GPX files into memory. */
 function recoverStagingGpxImports(db, migrationTime, missionId = null) {
-  const staged = db.prepare(`SELECT revisions.*, imports.import_state AS projection_state
-    FROM gpx_import_revisions AS revisions
-    JOIN gpx_track_imports AS imports ON imports.id = revisions.import_id
-    WHERE revisions.import_state = 'staging'
-      ${missionId === null ? '' : 'AND revisions.mission_id = ?'}
-    ORDER BY revisions.mission_id, revisions.import_id, revisions.revision_sequence`)
-    .all(...(missionId === null ? [] : [missionId]))
-  const byMission = new Map()
-  for (const revision of staged) {
-    const values = byMission.get(revision.mission_id) ?? []
-    values.push(revision)
-    byMission.set(revision.mission_id, values)
-  }
-  for (const [missionId, revisions] of byMission) {
-    const missingFailures = revisions.filter((revision) => db.prepare(`SELECT 1
-      FROM gpx_import_failures WHERE mission_id = ? AND source_path = ? LIMIT 1`)
-      .get(missionId, revision.source_path) === undefined)
-    const batchId = missingFailures.length === 0 ? null : randomUUID()
-    if (batchId !== null) {
-      db.prepare(`INSERT INTO gpx_import_batches (
-        id, mission_id, status, total_files, completed_files, failed_files,
-        started_at, updated_at, finished_at
-      ) VALUES (?, ?, 'interrupted', ?, 0, ?, ?, ?, ?)`).run(
-        batchId, missionId, missingFailures.length, missingFailures.length,
-        migrationTime, migrationTime, migrationTime,
-      )
-    }
-    for (const revision of revisions) {
-      if (batchId !== null && missingFailures.includes(revision)) {
+  const readStages = db.prepare(`${GPX_STAGING_ROWS}
+      ${missionId === null ? '' : 'AND mission_id = ?'}
+    ORDER BY rowid LIMIT ?`).safeIntegers(true)
+  for (;;) {
+    const staged = readStages.all(...(missionId === null ? [] : [missionId]), MAX_GPX_RECEIPT_RECOVERY_ROWS_PER_TURN)
+    for (const revision of staged) {
+      const receipt = findMatchingGpxStageReceipt(db, revision)
+      // Retained receipts still have their bounded recovery turn ahead. A
+      // failed receipt will never get another turn, so check its copy now.
+      if (receipt?.status === 'failed') {
+        retainRecoveredGpxFailure(db, receipt,
+          'GPX import was interrupted before its staged evidence could be published.', migrationTime)
+      } else if (receipt === null) {
+        const batchId = randomUUID()
+        db.prepare(`INSERT INTO gpx_import_batches (
+          id, mission_id, status, total_files, completed_files, failed_files,
+          started_at, updated_at, finished_at
+        ) VALUES (?, ?, 'interrupted', 1, 0, 1, ?, ?, ?)`)
+          .run(batchId, revision.mission_id, migrationTime, migrationTime, migrationTime)
         db.prepare(`INSERT INTO gpx_import_failures (
           id, batch_id, mission_id, source_path, file_name, content_sha256,
           source_bytes_base64, reason, recorded_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
-          randomUUID(), batchId, missionId, revision.source_path, revision.file_name,
-          revision.content_sha256, revision.source_bytes_base64,
-          'GPX import was interrupted before its staged evidence could be published.',
-          migrationTime,
-        )
+        ) SELECT ?, ?, mission_id, source_path, file_name, content_sha256,
+          source_bytes_base64, ?, ? FROM gpx_import_revisions WHERE rowid = ?`)
+          .run(randomUUID(), batchId,
+            'GPX import was interrupted before its staged evidence could be published.',
+            migrationTime, revision.stage_rowid)
       }
-      db.prepare(`DELETE FROM gpx_import_revisions
-        WHERE import_id = ? AND revision_sequence = ?`)
-        .run(revision.import_id, revision.revision_sequence)
-      if (revision.projection_state === 'staging') {
-        db.prepare(`DELETE FROM gpx_track_imports WHERE id = ? AND import_state = 'staging'`)
-          .run(revision.import_id)
-      }
+      removeGpxStage(db, revision)
     }
+    if (staged.length < MAX_GPX_RECEIPT_RECOVERY_ROWS_PER_TURN) return
   }
 }
 
@@ -5212,8 +5265,7 @@ function recoverUnsettledGpxImportReceipts(
     for (const candidate of candidates) {
       const candidateBytes = Number(candidate.retained_base64_bytes)
       if (receipts.length > 0 && candidateBytes > remainingBytes) break
-      receipts.push(db.prepare(`SELECT * FROM gpx_import_source_receipts
-        WHERE batch_id = ? AND source_path = ?`).get(candidate.batch_id, candidate.source_path))
+      receipts.push(candidate)
       remainingBytes = Math.max(0, remainingBytes - Math.min(candidateBytes, remainingBytes))
       if (remainingBytes === 0) break
     }
@@ -5257,21 +5309,10 @@ function recoverUnsettledGpxImportReceipts(
         continue
       }
       interruptedBatchIds.add(receipt.batch_id)
-      const existing = db.prepare(`SELECT 1 FROM gpx_import_failures
-        WHERE batch_id = ? AND source_path = ? LIMIT 1`).get(receipt.batch_id, receipt.source_path)
-      if (existing === undefined) {
-        const reason = receipt.status === 'retained'
-          ? 'GPX import was interrupted after source bytes were retained but before evidence was published.'
-          : 'GPX import was interrupted before source bytes were retained.'
-        db.prepare(`INSERT INTO gpx_import_failures (
-          id, batch_id, mission_id, source_path, file_name, content_sha256,
-          source_bytes_base64, reason, recorded_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
-          randomUUID(), receipt.batch_id, receipt.mission_id, receipt.source_path,
-          receipt.file_name, receipt.content_sha256, receipt.source_bytes_base64,
-          reason, migrationTime,
-        )
-      }
+      const reason = receipt.status === 'retained'
+        ? 'GPX import was interrupted after source bytes were retained but before evidence was published.'
+        : 'GPX import was interrupted before source bytes were retained.'
+      retainRecoveredGpxFailure(db, receipt, reason, migrationTime)
       db.prepare(`UPDATE gpx_import_source_receipts
         SET status = 'failed', updated_at = ? WHERE batch_id = ? AND source_path = ?`)
         .run(migrationTime, receipt.batch_id, receipt.source_path)
@@ -11399,10 +11440,32 @@ function recordGpxImportFailureWithinTransaction(db, input, timestamp) {
   // is already on record: settle this batch's receipt without a duplicate
   // row. Changed bytes, a different reason or a later success all differ, so
   // nothing new is hidden and a fixed parser simply imports the file [DON-322].
-  if (input.dedupeRepeatedFailure === true && db.prepare(`SELECT 1 FROM gpx_import_failures
-    WHERE mission_id = ? AND source_path = ? AND content_sha256 IS ? AND reason = ? LIMIT 1`)
-    .get(input.missionId, input.sourcePath, input.contentSha256 ?? null,
-      safeEvidenceFailureReason(input.reason)) !== undefined) {
+  const repeated = input.dedupeRepeatedFailure === true && db.prepare(`SELECT receipt.status
+    FROM gpx_import_source_receipts AS receipt
+    JOIN gpx_import_failures AS prior
+      ON prior.mission_id = receipt.mission_id AND prior.source_path = receipt.source_path
+    WHERE receipt.batch_id = ? AND receipt.mission_id = ? AND receipt.source_path = ?
+      AND prior.content_sha256 IS ? AND prior.reason = ? AND prior.source_bytes_base64 IS ?
+      AND (receipt.status = 'pending' OR (receipt.status = 'retained'
+        AND receipt.content_sha256 = prior.content_sha256
+        AND receipt.source_bytes_base64 = prior.source_bytes_base64))
+    LIMIT 1`).get(input.batchId, input.missionId, input.sourcePath, input.contentSha256 ?? null,
+    safeEvidenceFailureReason(input.reason), input.sourceBytesBase64 ?? null)
+  if (repeated) {
+    // This transaction still knows the reason and holds both copies. Once
+    // the receipt is cleared, startup cannot safely infer a repeated failure.
+    if (repeated.status === 'retained') {
+      const stages = db.prepare(`${GPX_STAGING_ROWS}
+        AND mission_id = @missionId AND source_path = @sourcePath AND import_id IN (
+          SELECT id FROM gpx_track_imports WHERE mission_id = @missionId AND source_path = @sourcePath
+          UNION ALL
+          SELECT import_id FROM gpx_import_aliases WHERE mission_id = @missionId AND source_path = @sourcePath
+        ) LIMIT 2`).safeIntegers(true).all({ missionId: input.missionId, sourcePath: input.sourcePath })
+      if (stages.length === 1 && stages[0].batch_type === 'text'
+        && findMatchingGpxStageReceipt(db, stages[0])?.batch_id === input.batchId) {
+        removeGpxStage(db, stages[0])
+      }
+    }
     db.prepare(`UPDATE gpx_import_batches
       SET failed_files = failed_files + 1, updated_at = ? WHERE id = ?`)
       .run(timestamp, input.batchId)
@@ -12106,6 +12169,14 @@ async function upsertGpxEvidenceChunked(db, input, chunkSize = 25, publicationRe
     updated_at: timestamp,
   }
 
+  // Bind the temporary wrapper to this revision so legacy metadata cannot
+  // supply a batch identity. Preserve the caller's opaque text verbatim.
+  const stagingRevisionId = randomUUID()
+  const stageMetadata = JSON.stringify({
+    stagingRevisionId,
+    originalMetadataJson: row.metadata_json,
+    stagingBatchId: publicationReceipt?.batchId ?? null,
+  })
   const stage = db.transaction(() => {
     ensureWritableMission(db, missionId)
     if (existing === undefined) {
@@ -12122,9 +12193,9 @@ async function upsertGpxEvidenceChunked(db, input, chunkSize = 25, publicationRe
       recorded_at, audit_event_id
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'staging', ?, ?, NULL)`)
       .run(
-        randomUUID(), missionId, id, revisionSequence, revisionSequence, row.content_sha256,
+        stagingRevisionId, missionId, id, revisionSequence, revisionSequence, row.content_sha256,
         input.source_bytes_base64 ?? null, input.source_path, row.file_name, row.display_name,
-        row.geometry_json, row.metadata_json, row.timing_class, row.outing_id,
+        row.geometry_json, stageMetadata, row.timing_class, row.outing_id,
         completeness, timestamp,
       )
   })
@@ -12251,9 +12322,9 @@ async function upsertGpxEvidenceChunked(db, input, chunkSize = 25, publicationRe
       },
     )
     db.prepare(`UPDATE gpx_import_revisions
-      SET import_state = 'complete', recorded_at = ?, audit_event_id = ?
+      SET import_state = 'complete', metadata_json = ?, recorded_at = ?, audit_event_id = ?
       WHERE import_id = ? AND revision_sequence = ?`)
-      .run(publicationTimestamp, auditEventId, id, revisionSequence)
+      .run(row.metadata_json, publicationTimestamp, auditEventId, id, revisionSequence)
     if (publicationReceipt !== null) {
       settleGpxImportSourceReceiptWithinTransaction(
         db,
