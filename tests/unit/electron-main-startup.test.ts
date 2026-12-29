@@ -342,6 +342,31 @@ describe('Electron main startup', () => {
     expect(reader.webContents.insertCSS).toHaveBeenCalledWith(expect.stringContaining('online only'))
   })
 
+  it('restores inert web links on Help reload and ignores superseded style failures [DON-442]', async () => {
+    const { electron, open } = await startWithHelp()
+    open({ url: manualUrl })
+    const reader = electron.BrowserWindow.mock.results[1]?.value
+    await vi.waitFor(() => expect(reader.show).toHaveBeenCalledOnce())
+    const contents = reader.webContents
+    const reload = contents.on.mock.calls.find(([key]) => key === 'dom-ready')?.[1]
+    expect(reload).toBeTypeOf('function')
+    const original = contents.insertCSS.mock.calls[0][0]
+    let reject!: (error: Error) => void
+    contents.insertCSS.mockReturnValueOnce(new Promise((_, fail) => { reject = fail }))
+    const previous = reload()
+    await reload()
+    reject(new Error('previous document gone'))
+    await previous
+    expect(contents.insertCSS.mock.calls).toEqual([[original], [original], [original]])
+    expect(reader.destroy).not.toHaveBeenCalled()
+    expect(electron.dialog.showMessageBox).not.toHaveBeenCalled()
+    contents.insertCSS.mockRejectedValueOnce(new Error('style unavailable'))
+    await reload()
+    await vi.waitFor(() => expect(electron.dialog.showMessageBox).toHaveBeenCalledOnce())
+    expect(reader.destroy).toHaveBeenCalledOnce()
+    expect(electron.app.exit).not.toHaveBeenCalled()
+  })
+
   it('leaves Help out of focus, file pickers, map broadcasts and activation [DON-442]', async () => {
     const { electron, open, map, callbacks } = await startWithHelp()
     open({ url: manualUrl })

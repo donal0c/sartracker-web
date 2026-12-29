@@ -96,6 +96,18 @@ function installOperatorManual({ owner, BrowserWindow, rendererUrl, development,
         clearTimeout(deadline)
       }
       if (window !== reader) return
+      // Reload replaces the document and its injected CSS. A stale insertion
+      // must not close a newer document if the operator reloads twice.
+      let revision = 0
+      contents.on('dom-ready', async () => {
+        if (window !== reader) return
+        const current = ++revision
+        try {
+          await contents.insertCSS(OFFLINE_STYLE)
+        } catch {
+          if (current === revision) fail(window)
+        }
+      })
       loading = false
       window.show()
     } catch {
