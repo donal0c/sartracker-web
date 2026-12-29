@@ -29,6 +29,7 @@ function createEmptyState() {
     previousInterruptedOperation: null,
     lastCompletedOperation: null,
     lastFailedOperation: null,
+    counterCheck: null,
     mission: createEmptyMissionState(),
     eventLoop: {
       latest: null,
@@ -41,6 +42,7 @@ function createEmptyState() {
 function createEmptyMissionState() {
   return {
     startedAt: null,
+    counterScope: 'unknown',
     configuredPollIntervalMs: null,
     firstPollAt: null,
     lastPollAt: null,
@@ -134,6 +136,8 @@ function normalizeState(input) {
     previousInterruptedOperation: normalizeInterruptedOperation(input.previousInterruptedOperation),
     lastCompletedOperation: normalizeCompletedOperation(input.lastCompletedOperation),
     lastFailedOperation: normalizeFailedOperation(input.lastFailedOperation),
+    counterCheck: typeof input.counterCheck === 'string' && /^[a-f0-9]{32}\.[a-f0-9]{64}$/u.test(input.counterCheck)
+      ? input.counterCheck : null,
     mission: normalizeMissionState(input.mission),
     eventLoop: normalizeEventLoopState(input.eventLoop),
   }
@@ -189,6 +193,7 @@ function normalizeMissionState(input) {
   if (input === null || typeof input !== 'object') return empty
   return {
     startedAt: nullableIsoTimestamp(input.startedAt),
+    counterScope: ['since-start', 'since-recovery'].includes(input.counterScope) ? input.counterScope : 'unknown',
     configuredPollIntervalMs: positiveNumberOrNull(input.configuredPollIntervalMs),
     firstPollAt: nullableIsoTimestamp(input.firstPollAt),
     lastPollAt: nullableIsoTimestamp(input.lastPollAt),
@@ -298,6 +303,7 @@ module.exports = {
   duration,
   elapsedSince,
   knownStage,
+  normalizeMissionState,
   nonNegativeInteger,
   nullableIsoTimestamp,
   number,

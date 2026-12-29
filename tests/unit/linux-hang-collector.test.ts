@@ -92,7 +92,7 @@ describe('Linux external hang collector [DON-247]', () => {
     )
     writeFileSync(
       join(userData, 'storage-diagnostics.json'),
-      '{"activeOperation":null,"databaseBytes":4096}\n',
+      '{"activeOperation":null,"databaseBytes":4096,"counterCheck":"local-only"}\n',
       'utf8',
     )
 
@@ -143,6 +143,9 @@ describe('Linux external hang collector [DON-247]', () => {
       ]) }],
     })
     const copiedLog = readFileSync(join(output, 'app-data', 'runtime.log'), 'utf8')
+    const copiedCheckpoint = readFileSync(join(output, 'app-data', 'storage-diagnostics.json'), 'utf8')
+    expect(copiedCheckpoint).not.toContain('local-only')
+    expect(JSON.parse(copiedCheckpoint)).toEqual({ activeOperation: null, databaseBytes: 4096 })
     expect(copiedLog).not.toContain('private-token')
     expect(copiedLog).not.toContain('/home/eamonn')
     expect(copiedLog).toContain('[redacted]')

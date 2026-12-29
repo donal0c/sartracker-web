@@ -247,11 +247,22 @@ async function collectAppData(userDataPath, outputDirectory, warnings) {
   const files = []
   for (const relativePath of APP_DATA_FILES) {
     const sourcePath = path.join(userDataPath, relativePath)
-    const contents = await readBoundedFile(sourcePath)
+    let contents = await readBoundedFile(sourcePath)
     if (contents === null) {
       continue
     }
     const targetName = path.basename(relativePath)
+    if (targetName === 'storage-diagnostics.json') {
+      // The randomized comparison belongs only to the local checkpoint.
+      try {
+        const checkpoint = JSON.parse(contents)
+        delete checkpoint.counterCheck
+        contents = JSON.stringify(checkpoint)
+      } catch {
+        warnings.push('storage-diagnostics-unreadable')
+        continue
+      }
+    }
     await fsp.writeFile(
       path.join(targetDirectory, targetName),
       sanitizeCollectorText(contents),
