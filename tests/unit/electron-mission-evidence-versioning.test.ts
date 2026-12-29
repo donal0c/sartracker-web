@@ -4128,6 +4128,78 @@ describe('mission evidence versioning [DON-277]', () => {
     expect(fixed.imports.length).toBeGreaterThanOrEqual(1)
   })
 
+  it.each(['same failure', 'different reason', 'missing prior bytes', 'different prior bytes'])(
+    'recovers repeated watched GPX chunk failures with %s [DON-438]', async (scenario) => {
+      store = await createStore()
+      const { id: missionId } = await store.createMission({ name: 'Interrupted watched file' })
+      const file = path.join(userDataPath!, 'watched.gpx')
+      const points = Array.from({ length: 26 }, (_, i) => `<trkpt lat="${52 + i / 1000}" lon="-9"/>`).join('')
+      const source = `<gpx version="1.1"><trk><trkseg>${points}</trkseg></trk></gpx>`
+      await writeFile(file, source)
+      const db = openDatabase(await databasePath())
+      try {
+        for (let scan = 1; scan <= 2; scan++) {
+          const reason = scan === 2 && scenario === 'different reason' ? 'Other write failure' : 'Chunk write failure'
+          db.exec(`CREATE TRIGGER fail_second_chunk BEFORE INSERT ON gpx_evidence_points
+            WHEN NEW.point_index = 25 BEGIN SELECT RAISE(ABORT, '${reason}'); END`)
+          const result = await store.importGpxEvidencePaths({ missionId, paths: [file], skipRetiredSources: true })
+          db.exec('DROP TRIGGER fail_second_chunk')
+          expect(result.failures).toEqual([{ sourcePath: file, reason }])
+          await store.prepareClose()
+          store.close()
+          store = createElectronMissionStore({ userDataPath: userDataPath! })
+          const expected = scenario === 'same failure' ? 1 : scan
+          expect((await store.listGpxImportIssues({ missionId })).entries).toHaveLength(expected)
+          expect(db.prepare('SELECT status, failed_files FROM gpx_import_batches').all())
+            .toEqual(Array.from({ length: scan }, () => ({ status: 'completed_with_failures', failed_files: 1 })))
+          expect(db.prepare('SELECT COUNT(*) AS n FROM gpx_evidence_points').get()).toEqual({ n: 0 })
+          const failures = db.prepare('SELECT reason, source_bytes_base64 FROM gpx_import_failures ORDER BY rowid').all()
+          expect(failures).toHaveLength(expected)
+          expect(failures.at(-1)).toEqual({ reason, source_bytes_base64: Buffer.from(source).toString('base64') })
+          if (scan === 1 && scenario.endsWith('prior bytes')) {
+            db.prepare('UPDATE gpx_import_failures SET source_bytes_base64 = ?')
+              .run(scenario === 'missing prior bytes' ? null : 'YWJj')
+          }
+        }
+      } finally {
+        db.close()
+      }
+    },
+  )
+
+  it('keeps a separate interruption when another watched GPX batch repeats a failure [DON-438]', async () => {
+    store = await createStore()
+    const { id: missionId } = await store.createMission({ name: 'Separate watched interruption' })
+    const db = openDatabase(await databasePath())
+    store.close()
+    store = null
+    try {
+      const input = gpxInput(missionId, {})
+      const failScan = (batchId: string) => {
+        const receipt = retainRoute(db, missionId, batchId)
+        recordGpxImportFailure(db, {
+          ...receipt, reason: 'Write failed', dedupeRepeatedFailure: true,
+          contentSha256: input.content_sha256, sourceBytesBase64: input.source_bytes_base64,
+        })
+        finishGpxImportBatch(db, batchId, missionId)
+      }
+      failScan('first')
+      const interrupted = retainRoute(db, missionId, 'interrupted')
+      let writes = 0
+      await expect(upsertGpxEvidenceChunked(db, input, 1, interrupted, async () => {
+        if (++writes === 3) throw new Error('Partial write')
+      })).rejects.toThrow('Partial write')
+      failScan('repeat')
+      expect(db.prepare('SELECT import_state FROM gpx_import_revisions').all()).toEqual([{ import_state: 'staging' }])
+      store = createElectronMissionStore({ userDataPath: userDataPath! })
+      await waitForGpxReceiptRecovery(db, interrupted.batchId)
+      expect(db.prepare('SELECT batch_id FROM gpx_import_failures ORDER BY batch_id').all())
+        .toEqual([{ batch_id: 'first' }, { batch_id: 'interrupted' }])
+    } finally {
+      db.close()
+    }
+  })
+
   it('keeps a deduplicated failure in its batch count when startup recovers an interrupted rescan [DON-322]', async () => {
     store = await createStore()
     const mission = await store.createMission({ name: 'Interrupted rescan with a repeated bad file' })
