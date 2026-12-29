@@ -354,9 +354,11 @@ describe('Electron main startup', () => {
     let reject!: (error: Error) => void
     contents.insertCSS.mockReturnValueOnce(new Promise((_, fail) => { reject = fail }))
     const previous = reload()
-    await reload()
+    const navigate = contents.on.mock.calls.find(([key]) => key === 'did-start-navigation')?.[1]
+    navigate({ isMainFrame: true, isSameDocument: false })
     reject(new Error('previous document gone'))
     await previous
+    await reload()
     expect(contents.insertCSS.mock.calls).toEqual([[original], [original], [original]])
     expect(reader.destroy).not.toHaveBeenCalled()
     expect(electron.dialog.showMessageBox).not.toHaveBeenCalled()
@@ -365,6 +367,38 @@ describe('Electron main startup', () => {
     await vi.waitFor(() => expect(electron.dialog.showMessageBox).toHaveBeenCalledOnce())
     expect(reader.destroy).toHaveBeenCalledOnce()
     expect(electron.app.exit).not.toHaveBeenCalled()
+  })
+
+  it('keeps Help through aborted reloads but reports a missing document and permits retry [DON-442]', async () => {
+    const { electron, open } = await startWithHelp()
+    open({ url: manualUrl })
+    const reader = electron.BrowserWindow.mock.results[1]?.value
+    await vi.waitFor(() => expect(reader.show).toHaveBeenCalledOnce())
+    const handler = (name: string) => reader.webContents.on.mock.calls.find(([key]) => key === name)[1]
+    const start = handler('did-start-navigation')
+    const fail = handler('did-fail-load')
+    start({ isMainFrame: true, isSameDocument: false })
+    start({ isMainFrame: true, isSameDocument: false })
+    fail({}, -3, '', manualUrl, true)
+    await handler('dom-ready')()
+    expect(reader.destroy).not.toHaveBeenCalled()
+    expect(electron.dialog.showMessageBox).not.toHaveBeenCalled()
+    expect(reader.webContents.insertCSS).toHaveBeenCalledTimes(2)
+    fail({}, -6, 'missing document', manualUrl, true)
+    await vi.waitFor(() => expect(electron.dialog.showMessageBox).toHaveBeenCalledOnce())
+    expect(reader.destroy).toHaveBeenCalledOnce()
+    open({ url: manualUrl })
+    await vi.waitFor(() => expect(electron.BrowserWindow.mock.results[2]?.value.show).toHaveBeenCalledOnce())
+  })
+
+  it('still reports an aborted initial Help load [DON-442]', async () => {
+    const { electron, open } = await startWithHelp(vi.fn().mockRejectedValueOnce(new Error('ERR_ABORTED')))
+    open({ url: manualUrl })
+    const reader = electron.BrowserWindow.mock.results[1]?.value
+    reader.webContents.on.mock.calls.find(([key]) => key === 'did-fail-load')[1]({}, -3, '', manualUrl, true)
+    await vi.waitFor(() => expect(electron.dialog.showMessageBox).toHaveBeenCalledOnce())
+    expect(reader.destroy).toHaveBeenCalledOnce()
+    expect(reader.show).not.toHaveBeenCalled()
   })
 
   it('leaves Help out of focus, file pickers, map broadcasts and activation [DON-442]', async () => {

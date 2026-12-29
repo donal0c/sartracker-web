@@ -4,6 +4,7 @@ const { isRendererFaultReason } = require('./crash-log.cjs')
 
 const readers = new WeakSet()
 const LOAD_TIMEOUT_MS = 15_000
+const ERR_ABORTED = -3
 // Keep attribution readable and section links usable. The navigation guards
 // below enforce isolation independently of these desktop-only affordances.
 const OFFLINE_STYLE = `
@@ -84,8 +85,10 @@ function installOperatorManual({ owner, BrowserWindow, rendererUrl, development,
       contents.on('render-process-gone', (_event, details) => {
         if (isRendererFaultReason(details?.reason)) fail(window)
       })
-      contents.on('did-fail-load', (_event, _code, _description, _url, isMainFrame) => {
-        if (isMainFrame) fail(window)
+      contents.on('did-fail-load', (_event, code, _description, _url, isMainFrame) => {
+        // A second reload cancels the previous one. An aborted first open
+        // still needs a visible failure because there is no manual on screen.
+        if (isMainFrame && (loading || code !== ERR_ABORTED)) fail(window)
       })
       // A stalled local read must not leave every later Help click waiting forever.
       const deadline = setTimeout(() => fail(window), LOAD_TIMEOUT_MS)
@@ -99,9 +102,12 @@ function installOperatorManual({ owner, BrowserWindow, rendererUrl, development,
       // Reload replaces the document and its injected CSS. A stale insertion
       // must not close a newer document if the operator reloads twice.
       let revision = 0
+      contents.on('did-start-navigation', ({ isMainFrame, isSameDocument }) => {
+        if (isMainFrame && !isSameDocument) revision++
+      })
       contents.on('dom-ready', async () => {
         if (window !== reader) return
-        const current = ++revision
+        const current = revision
         try {
           await contents.insertCSS(OFFLINE_STYLE)
         } catch {
