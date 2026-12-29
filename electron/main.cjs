@@ -22,6 +22,7 @@ const { createElectronSettingsStore } = require('./settings-store.cjs')
 const { createGpxWatchedFolderStore } = require('./gpx-watched-folder-store.cjs')
 const { registerGpxWatchedFolderHandlers } = require('./gpx-watched-folder-ipc.cjs')
 const { resolveAllowedWeatherUrl } = require('./external-url-policy.cjs')
+const { installOperatorManual, isManualWindow } = require('./operator-manual.cjs')
 const { createElectronRuntimeFiles } = require('./runtime-files.cjs')
 const { createElectronMissionStore } = require('./mission-store.cjs')
 const { liveStorageFailure } = require('./live-mission-storage.cjs')
@@ -481,6 +482,26 @@ async function createWindow(
     addValidationQueryIfRequested(indexUrl)
     rendererUrl = indexUrl.toString()
   }
+  installOperatorManual({
+    owner: window,
+    BrowserWindow,
+    rendererUrl,
+    development: !app.isPackaged && Boolean(configuredRendererUrl?.trim()),
+    reportFailure() {
+      appendRuntimeEvent(runtimeLog, { level: 'error', event: 'operator_manual_failed', fields: {} })
+      const message = 'The operator manual could not be opened.'
+      const detail = 'Try More → Help again. If it still fails, ask support to check the installed manual.'
+      void Promise.resolve()
+        .then(() => dialog.showMessageBox(window, { type: 'error', message, detail }))
+        .catch(() => {
+          try {
+            dialog.showErrorBox(message, detail)
+          } catch {
+            // The runtime log remains. Never escalate a Help notice to a fatal map fault.
+          }
+        })
+    },
+  })
   const loadRenderer = () => window.loadURL(rendererUrl)
   if (startupWatchdog === undefined) {
     await loadRenderer()
@@ -638,8 +659,7 @@ function abandonMapImport(runtimeLog) {
 }
 
 /**
- * Prevents renderer content from navigating the operational window or opening
- * auxiliary windows outside the controlled SAR Tracker shell.
+ * Prevents renderer content from navigating the operational window.
  */
 function installWindowTeardownGuards(
   window,
@@ -732,8 +752,6 @@ function installWindowTeardownGuards(
       reportUnsafeRendererTeardown(error, runtimeLog)
     })
   })
-
-  window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
 }
 
 /** Keeps the current window alive and tells the operator when fail-closed teardown fails. */
@@ -860,7 +878,7 @@ function isAllowedRendererNavigation(targetUrl, currentUrl) {
  * Brings the existing operational window forward when the user launches the app again.
  */
 function focusExistingWindow() {
-  const [existingWindow] = BrowserWindow.getAllWindows()
+  const [existingWindow] = applicationWindows()
   if (existingWindow === undefined) {
     return
   }
@@ -869,6 +887,11 @@ function focusExistingWindow() {
     existingWindow.restore()
   }
   existingWindow.focus()
+}
+
+/** The offline reader is never a mission renderer or a recipient of map data. */
+function applicationWindows() {
+  return BrowserWindow.getAllWindows().filter((window) => !isManualWindow(window))
 }
 
 /**
@@ -2010,14 +2033,14 @@ async function startElectronApp(startupWatchdog) {
         if (typeof deliveryId === 'string' && /^rejection-[0-9a-f]{16}$/u.test(deliveryId)) {
           event.projectedRejectionId = deliveryId
         }
-        for (const window of BrowserWindow.getAllWindows()) {
+        for (const window of applicationWindows()) {
           if (!window.webContents.isDestroyed()) {
             window.webContents.send(COVERAGE_CHANGED_CHANNEL, event)
           }
         }
       },
       onCoverageRendererFailed: (failure) => {
-        for (const window of BrowserWindow.getAllWindows()) {
+        for (const window of applicationWindows()) {
           if (!window.webContents.isDestroyed()) {
             window.webContents.send(COVERAGE_RENDERER_FAILED_CHANNEL, projectCoverageRendererFailure(failure))
           }
@@ -2065,7 +2088,10 @@ async function startElectronApp(startupWatchdog) {
     userDataPath: app.getPath('userData'),
     dialog: withTestMapPackageDialog(dialog),
     shell,
-    getBrowserWindow: () => BrowserWindow.getFocusedWindow(),
+    getBrowserWindow: () => {
+      const focused = BrowserWindow.getFocusedWindow()
+      return isManualWindow(focused) ? applicationWindows()[0] : focused
+    },
   })
   const logMarkerAttachmentFailure = (event) => {
     void runtimeLog.append({
@@ -2135,7 +2161,7 @@ async function startElectronApp(startupWatchdog) {
     fetch,
     loadSettings: settingsStore.loadAppSettings,
     onPackagesChanged: () => {
-      for (const window of BrowserWindow.getAllWindows()) {
+      for (const window of applicationWindows()) {
         if (!window.isDestroyed()) window.webContents.send(OFFICIAL_MAP_PACKAGES_CHANGED_CHANNEL)
       }
     },
@@ -2270,7 +2296,7 @@ async function markCleanExitAndQuit(
   try {
     // Cancel viewing now. Disposable file cleanup can wait for the mission flush.
     markerAttachmentViewer.cancelOpens()
-    for (const window of BrowserWindow.getAllWindows()) {
+    for (const window of applicationWindows()) {
       await rendererTeardownCoordinator.prepare(window, 'app_quit')
     }
     await rendererTeardownCoordinator.ensureUnexpectedRendererLossFenced()
@@ -2346,7 +2372,7 @@ app.on('window-all-closed', () => {
 
 app.on('activate', async () => {
   if (!startupWindowReady) return
-  if (BrowserWindow.getAllWindows().length === 0 && windowRecoveryAllowed()) {
+  if (applicationWindows().length === 0 && windowRecoveryAllowed()) {
     try {
       await restoreOperationalWindow()
     } catch (error) {

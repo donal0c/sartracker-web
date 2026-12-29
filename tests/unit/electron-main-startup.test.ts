@@ -262,6 +262,293 @@ describe('Electron main startup', () => {
     expect(openHandler({ url: 'https://evil.example/' })).toEqual({ action: 'deny' })
   })
 
+  const manualUrl = pathToFileURL(path.resolve('dist/manual/index.html')).href
+
+  /** Exercise the map's real new-window guard with a controlled native window boundary. */
+  async function startWithHelp(loadManual = async () => {}) {
+    const load = vi.fn(() => loadManual()).mockResolvedValueOnce(undefined)
+    const electron = createElectronMock(vi.fn(), undefined, true, [], load)
+    const callbacks: Record<string, (...args: unknown[]) => unknown> = {}
+    const factories = new Map([
+      ['./mission-store.cjs', 'createElectronMissionStore'],
+      ['./official-map-proxy.cjs', 'createElectronOfficialMapProxy'],
+      ['./file-system.cjs', 'createElectronFileSystem'],
+    ])
+    Module._load = ((request: string, parent: NodeJS.Module | null, isMain: boolean) => {
+      if (request === 'electron') return electron
+      const original = originalLoad(request, parent, isMain)
+      const factory = factories.get(request)
+      if (!factory || parent?.filename !== require.resolve('../../electron/main.cjs')) return original
+      return {
+        ...original,
+        [factory](options: typeof callbacks) {
+          for (const key of ['getBrowserWindow', 'onCoverageChanged', 'onCoverageRendererFailed', 'onPackagesChanged']) {
+            if (options[key]) callbacks[key] = options[key]
+          }
+          return original[factory](options)
+        },
+      }
+    }) as typeof Module._load
+    require('../../electron/main.cjs')
+    await vi.waitFor(() => expect(electron.app.on).toHaveBeenCalledWith('before-quit', expect.any(Function)))
+    const map = electron.BrowserWindow.mock.results[0]?.value
+    const open = map.webContents.setWindowOpenHandler.mock.calls[0][0]
+    return { electron, map, open, callbacks }
+  }
+
+  it('opens only the bundled Help in a reusable isolated reader and closes it with the map [DON-442]', async () => {
+    const { electron, map, open } = await startWithHelp()
+    for (const url of [manualUrl + '?x', manualUrl + '#gpx', manualUrl + '.bak',
+      'https://example.org/manual/index.html', 'file:///manual/index.html']) {
+      expect(open({ url })).toEqual({ action: 'deny' })
+    }
+    expect(electron.BrowserWindow).toHaveBeenCalledOnce()
+    expect(open({ url: manualUrl, features: 'nodeIntegration=yes' })).toEqual({ action: 'deny' })
+    open({ url: manualUrl })
+    await vi.waitFor(() => expect(electron.BrowserWindow).toHaveBeenCalledTimes(2))
+    const reader = electron.BrowserWindow.mock.results[1]?.value
+    await vi.waitFor(() => expect(reader.show).toHaveBeenCalledOnce())
+    const options = electron.BrowserWindow.mock.calls[1]?.[0]
+    expect(options).toMatchObject({
+      show: false,
+      webPreferences: {
+        sandbox: true, contextIsolation: true, nodeIntegration: false, javascript: false, partition: 'operator-manual',
+      },
+    })
+    expect(options?.webPreferences).not.toHaveProperty('preload')
+    expect(reader.loadURL).toHaveBeenCalledWith(manualUrl)
+    expect(reader.webContents.setWindowOpenHandler.mock.calls[0][0]({ url: manualUrl })).toEqual({ action: 'deny' })
+    for (const name of ['will-navigate', 'will-redirect', 'will-frame-navigate']) {
+      const event = { preventDefault: vi.fn() }
+      reader.webContents.on.mock.calls.find(([key]) => key === name)[1](event, 'https://example.org/')
+      expect(event.preventDefault).toHaveBeenCalledOnce()
+    }
+    open({ url: manualUrl })
+    expect(reader.focus).toHaveBeenCalledOnce()
+    expect(map.loadURL).toHaveBeenCalledOnce()
+    expect(map.webContents.send).not.toHaveBeenCalled()
+    map.destroy()
+    expect(reader.destroy).toHaveBeenCalledOnce()
+  })
+
+  it('keeps escaped install paths exact and makes web links inert only in Help [DON-442]', async () => {
+    const base = pathToFileURL(path.resolve('SAR Team #1 50%/dist/index.html'))
+    process.env.ELECTRON_RENDERER_URL = base.href
+    const { electron, open } = await startWithHelp()
+    open({ url: new URL('./manual/index.html', base).href })
+    const reader = electron.BrowserWindow.mock.results[1]?.value
+    await vi.waitFor(() => expect(reader.show).toHaveBeenCalledOnce())
+    expect(reader.webContents.insertCSS).toHaveBeenCalledWith(expect.stringContaining('interactivity: inert'))
+    expect(reader.webContents.insertCSS).toHaveBeenCalledWith(expect.stringContaining('online only'))
+  })
+
+  it('restores inert web links on Help reload and ignores superseded style failures [DON-442]', async () => {
+    const { electron, open } = await startWithHelp()
+    open({ url: manualUrl })
+    const reader = electron.BrowserWindow.mock.results[1]?.value
+    await vi.waitFor(() => expect(reader.show).toHaveBeenCalledOnce())
+    const contents = reader.webContents
+    const reload = contents.on.mock.calls.find(([key]) => key === 'dom-ready')?.[1]
+    expect(reload).toBeTypeOf('function')
+    const original = contents.insertCSS.mock.calls[0][0]
+    let reject!: (error: Error) => void
+    contents.insertCSS.mockReturnValueOnce(new Promise((_, fail) => { reject = fail }))
+    const previous = reload()
+    const navigate = contents.on.mock.calls.find(([key]) => key === 'did-start-navigation')?.[1]
+    navigate({ isMainFrame: true, isSameDocument: false })
+    reject(new Error('previous document gone'))
+    await previous
+    await reload()
+    expect(contents.insertCSS.mock.calls).toEqual([[original], [original], [original]])
+    expect(reader.destroy).not.toHaveBeenCalled()
+    expect(electron.dialog.showMessageBox).not.toHaveBeenCalled()
+    contents.insertCSS.mockRejectedValueOnce(new Error('style unavailable'))
+    await reload()
+    await vi.waitFor(() => expect(electron.dialog.showMessageBox).toHaveBeenCalledOnce())
+    expect(reader.destroy).toHaveBeenCalledOnce()
+    expect(electron.app.exit).not.toHaveBeenCalled()
+  })
+
+  it('keeps Help through aborted reloads but reports a missing document and permits retry [DON-442]', async () => {
+    const { electron, open } = await startWithHelp()
+    open({ url: manualUrl })
+    const reader = electron.BrowserWindow.mock.results[1]?.value
+    await vi.waitFor(() => expect(reader.show).toHaveBeenCalledOnce())
+    const handler = (name: string) => reader.webContents.on.mock.calls.find(([key]) => key === name)[1]
+    const start = handler('did-start-navigation')
+    const fail = handler('did-fail-load')
+    start({ isMainFrame: true, isSameDocument: false })
+    start({ isMainFrame: true, isSameDocument: false })
+    fail({}, -3, '', manualUrl, true)
+    await handler('dom-ready')()
+    expect(reader.destroy).not.toHaveBeenCalled()
+    expect(electron.dialog.showMessageBox).not.toHaveBeenCalled()
+    expect(reader.webContents.insertCSS).toHaveBeenCalledTimes(2)
+    fail({}, -6, 'missing document', manualUrl, true)
+    await vi.waitFor(() => expect(electron.dialog.showMessageBox).toHaveBeenCalledOnce())
+    expect(reader.destroy).toHaveBeenCalledOnce()
+    open({ url: manualUrl })
+    await vi.waitFor(() => expect(electron.BrowserWindow.mock.results[2]?.value.show).toHaveBeenCalledOnce())
+  })
+
+  it('still reports an aborted initial Help load [DON-442]', async () => {
+    const { electron, open } = await startWithHelp(vi.fn().mockRejectedValueOnce(new Error('ERR_ABORTED')))
+    open({ url: manualUrl })
+    const reader = electron.BrowserWindow.mock.results[1]?.value
+    reader.webContents.on.mock.calls.find(([key]) => key === 'did-fail-load')[1]({}, -3, '', manualUrl, true)
+    await vi.waitFor(() => expect(electron.dialog.showMessageBox).toHaveBeenCalledOnce())
+    expect(reader.destroy).toHaveBeenCalledOnce()
+    expect(reader.show).not.toHaveBeenCalled()
+  })
+
+  it('leaves Help out of focus, file pickers, map broadcasts and activation [DON-442]', async () => {
+    const { electron, open, map, callbacks } = await startWithHelp()
+    open({ url: manualUrl })
+    const reader = electron.BrowserWindow.mock.results[1]?.value
+    await vi.waitFor(() => expect(reader.show).toHaveBeenCalledOnce())
+    electron.BrowserWindow.getAllWindows.mockReturnValue([reader, map])
+    electron.BrowserWindow.getFocusedWindow.mockReturnValue(reader)
+    electron.app.on.mock.calls.find(([key]) => key === 'second-instance')?.[1]()
+    expect(map.focus).toHaveBeenCalledOnce()
+    expect(reader.focus).not.toHaveBeenCalled()
+    expect(callbacks.getBrowserWindow()).toBe(map)
+    callbacks.onCoverageChanged('test', 1)
+    callbacks.onCoverageRendererFailed({})
+    callbacks.onPackagesChanged()
+    expect(map.webContents.send).toHaveBeenCalledTimes(3)
+    expect(reader.webContents.send).not.toHaveBeenCalled()
+    electron.BrowserWindow.getAllWindows.mockReturnValue([reader])
+    await electron.app.on.mock.calls.find(([key]) => key === 'activate')?.[1]()
+    expect(electron.BrowserWindow).toHaveBeenCalledTimes(3)
+  })
+
+  it('closes Help with the crashed map and allows Help on the replacement [DON-442]', async () => {
+    const { electron, open, map } = await startWithHelp()
+    open({ url: manualUrl })
+    const reader = electron.BrowserWindow.mock.results[1]?.value
+    await vi.waitFor(() => expect(reader.show).toHaveBeenCalledOnce())
+    map.webContents.on.mock.calls.find(([key]) => key === 'render-process-gone')[1]({}, { reason: 'crashed' })
+    expect(reader.destroy).toHaveBeenCalledOnce()
+    await vi.waitFor(() => expect(electron.BrowserWindow).toHaveBeenCalledTimes(3))
+    const replacement = electron.BrowserWindow.mock.results[2]?.value
+    replacement.webContents.setWindowOpenHandler.mock.calls[0][0]({ url: manualUrl })
+    await vi.waitFor(() => expect(electron.BrowserWindow.mock.results[3]?.value.show).toHaveBeenCalledOnce())
+  })
+
+  it('ignores a clean reader exit and reports a genuine crash once, allowing retry [DON-442]', async () => {
+    const { electron, open } = await startWithHelp()
+    open({ url: manualUrl })
+    const reader = electron.BrowserWindow.mock.results[1]?.value
+    await vi.waitFor(() => expect(reader.show).toHaveBeenCalledOnce())
+    reader.webContents.on.mock.calls.find(([key]) => key === 'render-process-gone')[1]({}, { reason: 'clean-exit' })
+    expect(reader.destroy).not.toHaveBeenCalled()
+    reader.close()
+    open({ url: manualUrl })
+    const next = electron.BrowserWindow.mock.results[2]?.value
+    await vi.waitFor(() => expect(next.show).toHaveBeenCalledOnce())
+    expect(electron.dialog.showMessageBox).not.toHaveBeenCalled()
+    next.webContents.on.mock.calls.find(([key]) => key === 'render-process-gone')[1]({}, { reason: 'crashed' })
+    await vi.waitFor(() => expect(electron.dialog.showMessageBox).toHaveBeenCalledOnce())
+    expect(next.destroy).toHaveBeenCalledOnce()
+    open({ url: manualUrl })
+    await vi.waitFor(() => expect(electron.BrowserWindow.mock.results[3]?.value.show).toHaveBeenCalledOnce())
+  })
+
+  it('ignores a late Help rejection and deadline when the owner closes during load [DON-442]', async () => {
+    let reject!: (error: Error) => void
+    const pending = new Promise<void>((_, fail) => { reject = fail })
+    const { electron, open, map } = await startWithHelp(() => pending)
+    vi.useFakeTimers()
+    open({ url: manualUrl })
+    const reader = electron.BrowserWindow.mock.results[1]?.value
+    map.destroy()
+    expect(reader.destroy).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(15_000)
+    reject(new Error('cancelled'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(reader.show).not.toHaveBeenCalled()
+    expect(electron.dialog.showMessageBox).not.toHaveBeenCalled()
+  })
+
+  it.each(['throws', 'rejects'])('keeps the map alive if the Help notice %s and fallback fails [DON-442]', async (mode) => {
+    let reject!: (error: Error) => void
+    const pending = new Promise<void>((_, fail) => { reject = fail })
+    const { electron, open, map } = await startWithHelp(() => pending)
+    const failDialog = () => { throw new Error('dialog unavailable') }
+    if (mode === 'throws') electron.dialog.showMessageBox.mockImplementationOnce(failDialog)
+    else electron.dialog.showMessageBox.mockRejectedValueOnce(new Error('dialog unavailable'))
+    electron.dialog.showErrorBox.mockImplementationOnce(failDialog)
+    open({ url: manualUrl })
+    const reader = electron.BrowserWindow.mock.results[1]?.value
+    const failLoad = reader.webContents.on.mock.calls.find(([key]) => key === 'did-fail-load')[1]
+    failLoad({}, -6, 'missing image', manualUrl, false)
+    expect(reader.destroy).not.toHaveBeenCalled()
+    failLoad({}, -6, 'missing document', manualUrl, true)
+    reject(new Error('missing document'))
+    await vi.waitFor(() => expect(electron.dialog.showErrorBox).toHaveBeenCalledOnce())
+    await vi.waitFor(() => expect(
+      readFileSync(path.join(testUserDataPath, 'logs', 'runtime.log'), 'utf8').match(/operator_manual_failed/g),
+    ).toHaveLength(1))
+    expect(electron.dialog.showMessageBox).toHaveBeenCalledOnce()
+    expect(reader.destroy).toHaveBeenCalledOnce()
+    expect(map.destroy).not.toHaveBeenCalled()
+    expect(electron.app.exit).not.toHaveBeenCalled()
+    expect(electron.app.relaunch).not.toHaveBeenCalled()
+  })
+
+  it('uses the local source manual for the development link and tolerates closing and reopening [DON-442]', async () => {
+    process.env.ELECTRON_RENDERER_URL = 'http://localhost:5173/'
+    const { electron, open } = await startWithHelp()
+    const url = 'http://localhost:5173/manual/index.html'
+    open({ url })
+    const reader = electron.BrowserWindow.mock.results[1]?.value
+    await vi.waitFor(() => expect(reader.show).toHaveBeenCalledOnce())
+    expect(reader.loadURL).toHaveBeenCalledWith(pathToFileURL(path.resolve('public/manual/index.html')).href)
+    reader.close()
+    open({ url })
+    expect(electron.BrowserWindow).toHaveBeenCalledTimes(3)
+    expect(electron.dialog.showMessageBox).not.toHaveBeenCalled()
+  })
+
+  it('discards a stalled Help load and ignores its late completion after retry [DON-442]', async () => {
+    let finish!: () => void
+    const stalled = new Promise<void>((resolve) => { finish = resolve })
+    const { electron, open } = await startWithHelp(vi.fn().mockReturnValueOnce(stalled))
+    vi.useFakeTimers()
+    open({ url: manualUrl })
+    const first = electron.BrowserWindow.mock.results[1]?.value
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(first.destroy).toHaveBeenCalledOnce()
+    expect(electron.dialog.showMessageBox).toHaveBeenCalledOnce()
+    open({ url: manualUrl })
+    finish()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(first.show).not.toHaveBeenCalled()
+    expect(electron.BrowserWindow.mock.results[2]?.value.show).toHaveBeenCalledOnce()
+  })
+
+  it('reports a failed Help load, allows retry and never asks Help to save a mission [DON-442]', async () => {
+    const { electron, map, open } = await startWithHelp(vi.fn().mockRejectedValueOnce(new Error('missing')))
+    open({ url: manualUrl })
+    await vi.waitFor(() => expect(electron.dialog.showMessageBox).toHaveBeenCalledWith(map,
+      expect.objectContaining({ message: expect.stringMatching(/manual/i) })))
+    const failed = electron.BrowserWindow.mock.results[1]?.value
+    expect(failed.destroy).toHaveBeenCalledOnce()
+    expect(failed.show).not.toHaveBeenCalled()
+    open({ url: manualUrl })
+    const reader = electron.BrowserWindow.mock.results[2]?.value
+    await vi.waitFor(() => expect(reader.show).toHaveBeenCalledOnce())
+    electron.BrowserWindow.getAllWindows.mockReturnValue([reader, map])
+    electron.app.on.mock.calls.find(([name]) => name === 'before-quit')?.[1]({ preventDefault: vi.fn() })
+    await vi.waitFor(() => expect(map.webContents.send).toHaveBeenCalledOnce())
+    const [, request] = map.webContents.send.mock.calls[0]
+    electron.ipcMain.on.mock.calls.find(([channel]) => channel === 'sartracker:app-runtime-teardown-ready')?.[1](
+      { sender: map.webContents }, { requestId: request.requestId, ok: true },
+    )
+    await vi.waitFor(() => expect(electron.app.exit).toHaveBeenCalledWith(0))
+    expect(reader.webContents.send).not.toHaveBeenCalled()
+  })
+
   it('blocks an allowed renderer reload until the runtime drain is acknowledged', async () => {
     const electronMock = createElectronMock(vi.fn(), undefined, true)
     Module._load = ((request: string, parent: NodeJS.Module | null, isMain: boolean) => {
@@ -3976,12 +4263,17 @@ function createElectronMock(
   startupFailureWindowClosesOnShow = true,
   rendererMounts = true,
 ) {
-  const BrowserWindow = vi.fn(function MockBrowserWindow(options: { title?: string } = {}) {
+  const BrowserWindow = vi.fn(function MockBrowserWindow(options: { title?: string, webPreferences?: object } = {}) {
     let closeHandler: (() => void) | undefined
     let destroyed = false
     return {
       close: vi.fn(() => closeHandler?.()),
-      destroy: vi.fn(() => { destroyed = true }),
+      destroy: vi.fn(() => {
+        destroyed = true
+        closeHandler?.()
+      }),
+      focus: vi.fn(),
+      isMinimized: vi.fn(() => false),
       isDestroyed: vi.fn(() => destroyed),
       loadURL: vi.fn(() => options.title === 'SAR Tracker could not start'
         ? Promise.resolve()
@@ -3998,6 +4290,7 @@ function createElectronMock(
       }),
       webContents: {
         getURL: vi.fn(() => ''),
+        insertCSS: vi.fn(async () => 'style'),
         id: 1,
         isDestroyed: vi.fn(() => false),
         on: vi.fn(),
