@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import fs, { mkdir, mkdtemp, readFile, rm, rmdir, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { createRequire } from 'node:module'
@@ -298,6 +298,84 @@ describe('Electron storage diagnostics [DON-244]', () => {
       totalDurationMs: 2_547,
     })
     expect((await stat(path.join(userDataPath!, 'storage-diagnostics.json'))).size).toBeLessThan(16_384)
+  })
+
+  it('reports a blocked checkpoint and preserves later interrupted backup evidence', async () => {
+    const { diagnostics } = await createHarness()
+    await diagnostics.initialize()
+    const checkpoint = path.join(userDataPath!, 'storage-diagnostics.json')
+    await diagnostics.configureStore({ schemaVersion: 1 })
+    await mkdir(`${checkpoint}.tmp`)
+    await expect(diagnostics.configureStore({ schemaVersion: 2 })).rejects.toMatchObject({ code: 'EISDIR' })
+    expect(await readState(checkpoint)).toMatchObject({ schemaVersion: 1, activeOperation: null })
+    await rmdir(`${checkpoint}.tmp`)
+
+    const operation = diagnostics.createOperation('backup')
+    await diagnostics.started(operation)
+    await diagnostics.phase(operation, 'copied')
+    expect(await readState(checkpoint)).toMatchObject({
+      schemaVersion: 2,
+      activeOperation: { type: 'backup', stage: 'copied' },
+    })
+    const reopened = createStorageDiagnostics({
+      userDataPath: userDataPath!,
+      runtimeLog: { appendDurable: async () => undefined },
+    })
+    await reopened.initialize()
+    expect(await readState(checkpoint)).toMatchObject({
+      activeOperation: null,
+      previousInterruptedOperation: { type: 'backup', stage: 'copied' },
+    })
+  })
+
+  it('attempts each already queued snapshot in order after a failed rename', async () => {
+    const { diagnostics } = await createHarness()
+    const checkpoint = path.join(userDataPath!, 'storage-diagnostics.json')
+    const rename = fs.rename
+    const intervals: unknown[] = []
+    const failure = new Error('one failed rename')
+    vi.spyOn(fs, 'rename').mockImplementation(async (source, target) => {
+      intervals.push(JSON.parse(await readFile(source, 'utf8')).mission.configuredPollIntervalMs)
+      if (intervals.length === 1) throw failure
+      await rename(source, target)
+    })
+    const results = await Promise.allSettled([1000, 2000, 3000].map((configuredPollIntervalMs) =>
+      diagnostics.configurePolling({ configuredPollIntervalMs }),
+    ))
+    expect(results).toEqual([
+      { status: 'rejected', reason: failure },
+      { status: 'fulfilled', value: undefined },
+      { status: 'fulfilled', value: undefined },
+    ])
+    expect(intervals).toEqual([1000, 2000, 3000])
+    expect(await readState(checkpoint)).toMatchObject({ mission: { configuredPollIntervalMs: 3000 } })
+  })
+
+  it.each(['completed', 'failed'])('does not revive a %s backup after a rejected checkpoint', async (outcome) => {
+    const { diagnostics } = await createHarness()
+    const checkpoint = path.join(userDataPath!, 'storage-diagnostics.json')
+    const operation = diagnostics.createOperation('backup')
+    await diagnostics.started(operation)
+    await diagnostics.phase(operation, 'copied')
+    await mkdir(`${checkpoint}.tmp`)
+    const finish = outcome === 'completed'
+      ? diagnostics.completed(operation)
+      : diagnostics.failed(operation, { stage: 'copied', errorName: 'Error' })
+    await expect(finish).rejects.toMatchObject({ code: 'EISDIR' })
+    await rmdir(`${checkpoint}.tmp`)
+
+    await Promise.all([
+      diagnostics.configurePolling({ configuredPollIntervalMs: 2000 }),
+      diagnostics.recordInsertedPositions({ durationMs: 1, insertedPositionCount: 3, positionTelemetryEventCount: 0 }),
+      diagnostics.configurePolling({ configuredPollIntervalMs: 3000 }),
+    ])
+    expect(await readState(checkpoint)).toMatchObject({
+      activeOperation: null,
+      previousInterruptedOperation: null,
+      lastCompletedOperation: outcome === 'completed' ? { finalStage: 'copied' } : null,
+      lastFailedOperation: outcome === 'failed' ? { stage: 'copied', errorName: 'Error' } : null,
+      mission: { configuredPollIntervalMs: 3000, insertedPositionCount: 3 },
+    })
   })
 
   it('survives forced termination and reports the previous incomplete phase after restart', async () => {
