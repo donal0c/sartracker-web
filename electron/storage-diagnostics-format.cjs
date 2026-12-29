@@ -30,6 +30,9 @@ function formatStorageDiagnostics(snapshot) {
     `temporary snapshot bytes: ${number(files.temporarySnapshotBytes)}`,
     `temporary snapshot count: ${number(files.temporarySnapshotCount)}`,
     `elapsed duration ms: ${number(mission.elapsedDurationMs)}`,
+    mission.counterScope === 'since-recovery'
+      ? 'mission counters: since recovery only (earlier counts unknown)'
+      : mission.counterScope === 'since-start' ? 'mission counters: since start' : 'mission counter coverage: unknown',
     `configured polling cadence ms: ${optionalNumber(mission.configuredPollIntervalMs, 'not configured')}`,
     `observed polling cadence ms: ${optionalNumber(mission.observedPollCadenceMs, 'not observed')}`,
     `observed poll count: ${number(mission.observedPollCount)}`,

@@ -1,4 +1,4 @@
-import { access, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import fs, { access, mkdir, mkdtemp, readFile, readdir, rm, rmdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { createRequire } from 'node:module'
@@ -11,6 +11,10 @@ import type { TrackingHistoryChunkPersistenceInput } from '../../src/features/tr
 
 const require = createRequire(import.meta.url)
 type StorageOperation = { readonly id: string; readonly type: 'backup'; readonly requestedAtMs: number }
+type CounterContext = {
+  readonly startedAt: string
+  readonly checkCounters?: (nonce: string, observations: string) => string
+}
 type StorageDiagnosticsPort = {
   readonly createOperation: (type: 'backup') => StorageOperation
   readonly requested: (
@@ -24,7 +28,7 @@ type StorageDiagnosticsPort = {
   ) => Promise<void>
   readonly completed: (operation: StorageOperation) => Promise<void>
   readonly failed: (operation: StorageOperation, input: { readonly stage: string; readonly errorName: string }) => Promise<void>
-  readonly startMission: (input: { readonly startedAt: string }) => Promise<void>
+  readonly startMission: (input: CounterContext) => Promise<void>
   readonly recordTrackingBatch: (input: {
     readonly durationMs: number
     readonly deviceCount: number
@@ -138,7 +142,7 @@ type ElectronMissionStore = {
     readonly pause_time: string | null
     readonly paused_seconds: number
   }>
-  readonly getActiveMission: () => Promise<{ readonly id: string; readonly status: string } | null>
+  readonly getActiveMission: () => Promise<{ readonly id: string; readonly status: string; readonly start_time: string } | null>
   readonly getRecoverableMission: () => Promise<unknown>
   readonly listMissions: () => Promise<readonly { readonly id: string; readonly status: string }[]>
   readonly listMissionIdsAwaitingEvidenceClosure: () => Promise<readonly string[]>
@@ -3983,6 +3987,120 @@ describe('electron mission store', () => {
     expect(trackerTwo).toMatchObject({ last_seen: '2026-07-10T12:05:00.000Z' })
   })
 
+  it.each(['same', 'different', 'equal time', 'legacy', 'missing', 'damaged', 'finished'])(
+    'checks diagnostic continuity across SQLite reopens (%s) [DON-443]', async (scenario) => {
+      userDataPath = await mkdtemp(path.join(tmpdir(), 'sartracker-counter-recovery-'))
+      const checkpoint = path.join(userDataPath, 'storage-diagnostics.json')
+      const entries: unknown[] = []
+      const { createStorageDiagnostics, formatStorageDiagnostics } = require('../../electron/storage-diagnostics.cjs') as {
+        createStorageDiagnostics: (options: {
+          userDataPath: string
+          runtimeLog: { appendDurable: (entry: unknown) => Promise<void> }
+        }) => StorageDiagnosticsPort & {
+          initialize: () => Promise<void>
+          configurePolling: (input: { configuredPollIntervalMs: number }) => Promise<void>
+          configureStore: (input: { schemaVersion: number }) => Promise<void>
+          recordRestart: (input: CounterContext) => Promise<void>
+          readSupportSnapshot: () => Promise<{ mission: Record<string, unknown> }>
+        }
+        formatStorageDiagnostics: (snapshot: { mission: Record<string, unknown> }) => string
+      }
+      const { missionCounterContext } = require('../../electron/mission-counter-context.cjs') as {
+        missionCounterContext: (mission: { id: string; start_time: string }) => CounterContext
+      }
+      const openDiagnostics = async () => {
+        const diagnostics = createStorageDiagnostics({
+          userDataPath: userDataPath!, runtimeLog: { appendDurable: async (entry) => { entries.push(entry) } },
+        })
+        await diagnostics.initialize()
+        await diagnostics.configurePolling({ configuredPollIntervalMs: 3000 })
+        await diagnostics.configureStore({ schemaVersion: CURRENT_SCHEMA_VERSION })
+        return diagnostics
+      }
+      const diagnostics = await openDiagnostics()
+      store = createElectronMissionStore({ userDataPath, storageDiagnostics: diagnostics })
+      const start = '2026-07-10T12:00:00.000Z'
+      const first = await store.createMission({ name: 'Private exercise', start_time: start })
+      await store.upsertDevicesBulk({
+        mission_id: first.id,
+        devices: [{ device_id: 'private-device', name: 'Private Device', color: '#00AAFF', status: 'online' }],
+      })
+      await store.addPositionsBulk({
+        mission_id: first.id, positions: [
+          { device_id: 'private-device', lat: 52, lon: -9.5, timestamp: '2026-07-10T12:00:30.000Z' },
+        ],
+      })
+      const different = scenario === 'different' || scenario === 'equal time'
+      let expectedId = first.id
+      if (different || scenario === 'finished') await store.finishMission(first.id)
+      else await store.pauseMission(first.id)
+      await store.syncBackup('manual')
+      await diagnostics.started(diagnostics.createOperation('backup'))
+      const saved = await readFile(checkpoint, 'utf8')
+      expect(JSON.parse(saved).mission).toMatchObject({ insertedPositionCount: 1, observedPollCount: 1 })
+      if (different) {
+        // Both the baseline read and fallback checkpoint replacement fail after the row commits.
+        await mkdir(`${checkpoint}.tmp`)
+        const failure = vi.spyOn(fs, 'readdir').mockRejectedValueOnce(new Error('size unavailable'))
+        try {
+          expectedId = (await store.createMission({
+            name: 'Second exercise', start_time: scenario === 'equal time' ? start : '2026-07-11T12:00:00.000Z',
+          })).id
+          expect(failure).toHaveBeenCalledWith(userDataPath, { withFileTypes: true })
+        } finally {
+          failure.mockRestore()
+          await rmdir(`${checkpoint}.tmp`)
+        }
+        expect(await readFile(checkpoint, 'utf8')).toBe(saved)
+      } else if (scenario === 'missing') {
+        await rm(checkpoint)
+      } else if (scenario === 'legacy' || scenario === 'damaged') {
+        const data = JSON.parse(saved)
+        if (scenario === 'legacy') {
+          delete data.counterCheck
+          delete data.mission.counterScope
+        } else data.mission.insertedPositionCount = 99
+        await writeFile(checkpoint, JSON.stringify(data))
+      }
+      for (const restartCount of [1, 2]) {
+        store.close()
+        const reopened = await openDiagnostics()
+        store = createElectronMissionStore({ userDataPath, storageDiagnostics: reopened })
+        const active = await store.getActiveMission()
+        if (scenario === 'finished') {
+          expect(active).toBeNull()
+          expect((await reopened.readSupportSnapshot()).mission).toMatchObject({
+            restartCount: 0, insertedPositionCount: 1,
+          })
+          continue
+        }
+        expect(active).toMatchObject({ id: expectedId, status: different ? 'active' : 'paused' })
+        await reopened.recordRestart(missionCounterContext(active!))
+        const snapshot = await reopened.readSupportSnapshot()
+        const count = scenario === 'same' ? 1 : 0
+        expect(snapshot.mission).toMatchObject({
+          startedAt: active!.start_time, insertedPositionCount: count, observedPollCount: count,
+          peakDeviceCount: count, currentDeviceCount: count, restartCount, configuredPollIntervalMs: 3000,
+          counterScope: count ? 'since-start' : 'since-recovery',
+        })
+        if (!count) expect(formatStorageDiagnostics(snapshot)).toContain('earlier counts unknown')
+        if (scenario !== 'missing') expect(snapshot).toMatchObject({
+          previousInterruptedOperation: { type: 'backup', stage: 'started' },
+          lastCompletedOperation: { type: 'backup' }, activeOperation: null,
+        })
+        expect(await store.listPositions(first.id)).toHaveLength(1)
+        if (different) expect(await store.listPositions(expectedId)).toHaveLength(0)
+        const raw = await readFile(checkpoint, 'utf8')
+        expect(JSON.parse(raw).counterCheck).toBeTruthy()
+        expect(JSON.parse(raw).counterCheck).not.toBe(JSON.parse(saved).counterCheck)
+        expect(JSON.stringify([snapshot, entries])).not.toContain('counterCheck')
+        for (const secret of [first.id, expectedId, 'Private exercise', 'private-device']) {
+          expect(JSON.stringify([raw, snapshot, entries])).not.toContain(secret)
+        }
+      }
+    },
+  )
+
   it('flushes backup diagnostic phases and aggregate tracking metrics without operational identity [DON-244]', async () => {
     const operation = { id: 'backup-operation', type: 'backup' as const, requestedAtMs: 10 }
     const storageDiagnostics: StorageDiagnosticsPort = {
@@ -4022,6 +4140,7 @@ describe('electron mission store', () => {
 
     expect(storageDiagnostics.startMission).toHaveBeenCalledWith({
       startedAt: '2026-07-10T12:00:00.000Z',
+      checkCounters: expect.any(Function),
     })
     expect(storageDiagnostics.recordTrackingBatch).toHaveBeenCalledWith(
       expect.objectContaining({

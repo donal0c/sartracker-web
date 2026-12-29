@@ -1,5 +1,5 @@
 const path = require('node:path')
-const { randomUUID } = require('node:crypto')
+const { randomBytes, randomUUID } = require('node:crypto')
 
 const { formatStorageDiagnostics } = require('./storage-diagnostics-format.cjs')
 const {
@@ -10,6 +10,7 @@ const {
   duration,
   elapsedSince,
   knownStage,
+  normalizeMissionState,
   nonNegativeInteger,
   nullableIsoTimestamp,
   observedCadence,
@@ -46,6 +47,7 @@ function createStorageDiagnostics(options) {
   const validationMode = options.validationMode === true
   let state = createEmptyState()
   let missionGeneration = 0
+  let checkCounters = null
   let writeChain = Promise.resolve()
   let trackingWindow = null
   let slowWriteCount = 0
@@ -258,13 +260,16 @@ function createStorageDiagnostics(options) {
   async function startMission(input) {
     // The mission row is already committed. Observations during the size read belong to it.
     const generation = ++missionGeneration
+    checkCounters = input.checkCounters ?? null
     const configuredPollIntervalMs =
       positiveNumberOrNull(input.configuredPollIntervalMs) ??
       state.mission.configuredPollIntervalMs
     state = {
       ...state,
+      counterCheck: null,
       mission: {
         ...createEmptyMissionState(),
+        counterScope: 'since-start',
         startedAt: safeIsoTimestamp(input.startedAt),
         configuredPollIntervalMs,
       },
@@ -284,21 +289,37 @@ function createStorageDiagnostics(options) {
     await persistState()
   }
 
-  /** Increments the identity-free mission recovery/restart counter. */
+  /** Reuse observations only when the recovered row matches the saved checkpoint. */
   async function recordRestart(input = {}) {
-    const generation = missionGeneration
+    const generation = ++missionGeneration
+    checkCounters = input.checkCounters ?? null
+    const startedAt = nullableIsoTimestamp(input.startedAt)
+    const continuous = checkCounters !== null && state.counterCheck !== null &&
+      startedAt !== null && startedAt === state.mission.startedAt &&
+      state.counterCheck === makeCounterCheck(state.counterCheck.slice(0, 32))
+    // Reset before awaiting sizes. A concurrent backup or settings write must
+    // never attach the recovered mission's check to a previous mission's counts.
+    const mission = continuous ? state.mission : {
+      ...createEmptyMissionState(),
+      startedAt,
+      counterScope: 'since-recovery',
+      configuredPollIntervalMs: state.mission.configuredPollIntervalMs,
+    }
+    state = {
+      ...state,
+      counterCheck: null,
+      mission: { ...mission, restartCount: mission.restartCount + 1 },
+    }
     const fileSizes = await readStorageFileSizes(userDataPath)
     if (generation !== missionGeneration) return
     state = {
       ...state,
       mission: {
         ...state.mission,
-        startedAt: state.mission.startedAt ?? nullableIsoTimestamp(input.startedAt),
         initialDatabaseBytes:
           state.mission.initialDatabaseBytes > 0
             ? state.mission.initialDatabaseBytes
             : fileSizes.databaseBytes,
-        restartCount: state.mission.restartCount + 1,
       },
     }
     await persistState()
@@ -511,8 +532,20 @@ function createStorageDiagnostics(options) {
     return state.activeOperation
   }
 
+  /** Normalize field order and exclude the global setting that can change before mission lookup. */
+  function makeCounterCheck(nonce) {
+    const observations = normalizeMissionState(state.mission)
+    observations.configuredPollIntervalMs = null
+    return `${nonce}.${checkCounters(nonce, JSON.stringify(observations))}`
+  }
+
   /** Queue immutable snapshots in order, returning any failure only to that write's caller. */
   function persistState() {
+    // Before mission lookup, preserve the original check through interruption
+    // detection, store setup and polling configuration without reattributing it.
+    if (checkCounters !== null) {
+      state = { ...state, counterCheck: makeCounterCheck(randomBytes(16).toString('hex')) }
+    }
     const snapshot = JSON.stringify(state)
     const write = writeChain.then(() => writeStateAtomically(statePath, snapshot))
     // Mission storage continues after diagnostic errors. Keep its observations for the next snapshot.

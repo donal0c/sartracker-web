@@ -9,6 +9,7 @@ const { normalizeMarkerGridReference, retainMarkerGridReference } = require('../
 const Database = require('better-sqlite3')
 const { DATABASE_FILE_NAME, liveStorageFailure } = require('./live-mission-storage.cjs')
 const { createBulkDeviceObservationWriter } = require('./bulk-device-observations.cjs')
+const { missionCounterContext } = require('./mission-counter-context.cjs')
 
 // Associates each open SQLite handle with its in-process archive-correction
 // writer fence. Mutation helpers below receive only the database handle, so a
@@ -2284,7 +2285,7 @@ function createElectronMissionStore(options) {
       await preemptArchiveCorrectionForOperationalStart()
       const mission = createMission(db, input)
       await safeStorageDiagnostic(() =>
-        storageDiagnostics?.startMission({ startedAt: mission.start_time }),
+        storageDiagnostics?.startMission(missionCounterContext(mission)),
       )
       return mission
     },

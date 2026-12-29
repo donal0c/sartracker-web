@@ -91,6 +91,7 @@ const {
 const C01_STARTUP_RESPONSE_TIMEOUT_MS = STARTUP_RESPONSE_TIMEOUT_MS
 const EVIDENCE_WRITE_TIMEOUT_MS = C01_STARTUP_RESPONSE_TIMEOUT_MS
 const { createStorageDiagnostics } = require('./storage-diagnostics.cjs')
+const { missionCounterContext } = require('./mission-counter-context.cjs')
 const { applyTrackingSoakRuntimeOverride } = require('./tracking-soak-validation.cjs')
 const {
   createRendererTeardownCoordinator,
@@ -2057,7 +2058,7 @@ async function startElectronApp(startupWatchdog) {
   if (activeMission !== null) {
     await startupWatchdog.run(
       'mission restart diagnostic persistence',
-      () => storageDiagnostics.recordRestart({ startedAt: activeMission.start_time }),
+      () => storageDiagnostics.recordRestart(missionCounterContext(activeMission)),
     )
   }
   const fileSystem = createElectronFileSystem({

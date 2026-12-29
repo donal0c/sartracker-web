@@ -2,6 +2,7 @@ import fs, { mkdir, mkdtemp, readFile, rm, rmdir, stat, writeFile } from 'node:f
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { createRequire } from 'node:module'
+import { randomUUID } from 'node:crypto'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -644,6 +645,53 @@ describe('Electron storage diagnostics [DON-244]', () => {
       expect((await restarted.readSupportSnapshot()).mission).toMatchObject({
         databaseGrowthBytes: 2, restartCount: 1, configuredPollIntervalMs: 3000,
       })
+    })
+  })
+
+  it('keeps new observations through a restart write while the first size read is still pending [DON-443]', async () => {
+    const { diagnostics } = await createHarness()
+    const { missionCounterContext } = require('../../electron/mission-counter-context.cjs') as {
+      missionCounterContext: (mission: { id: string; start_time: string }) => {
+        startedAt: string
+        checkCounters?: (nonce: string, observations: string) => string
+      }
+    }
+    const database = path.join(userDataPath!, 'mission-store.sqlite')
+    const start_time = '2026-07-10T12:00:00.000Z'
+    const context = missionCounterContext({ id: randomUUID(), start_time })
+    await writeFile(database, '12345')
+    await diagnostics.startMission(missionCounterContext({ id: randomUUID(), start_time }))
+    await diagnostics.recordInsertedPositions({ durationMs: 1, insertedPositionCount: 9, positionTelemetryEventCount: 9 })
+    const open = async () => {
+      const instance = createStorageDiagnostics({
+        userDataPath: userDataPath!, runtimeLog: { appendDurable: async () => undefined },
+      })
+      await instance.initialize()
+      return instance
+    }
+    // The next row has committed but its first checkpoint has not replaced the old one.
+    const recovery = await open()
+    await writeFile(database, '12345678')
+    const lookup = holdDatabaseSize()
+    const restarting = recovery.recordRestart(context)
+    await lookup.reached
+    try {
+      await recovery.configurePolling({ configuredPollIntervalMs: 5000 })
+      await recovery.recordInsertedPositions({ durationMs: 1, insertedPositionCount: 2, positionTelemetryEventCount: 1 })
+      const interim = await recovery.readSupportSnapshot()
+      expect(interim.mission).toMatchObject({
+        insertedPositionCount: 2, positionTelemetryEventCount: 1, databaseGrowthBytes: null,
+      })
+    } finally {
+      lookup.release()
+      await restarting
+    }
+    const next = await open()
+    await next.configurePolling({ configuredPollIntervalMs: 6000 })
+    await next.recordRestart(context)
+    expect((await next.readSupportSnapshot()).mission).toMatchObject({
+      insertedPositionCount: 2, restartCount: 2, configuredPollIntervalMs: 6000,
+      counterScope: 'since-recovery', initialDatabaseBytes: 8, databaseGrowthBytes: 0,
     })
   })
 
