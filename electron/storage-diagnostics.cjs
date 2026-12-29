@@ -45,6 +45,7 @@ function createStorageDiagnostics(options) {
   const createId = typeof options.createId === 'function' ? options.createId : randomUUID
   const validationMode = options.validationMode === true
   let state = createEmptyState()
+  let missionGeneration = 0
   let writeChain = Promise.resolve()
   let trackingWindow = null
   let slowWriteCount = 0
@@ -255,6 +256,8 @@ function createStorageDiagnostics(options) {
 
   /** Resets bounded multi-day counters for a newly started mission. */
   async function startMission(input) {
+    // The mission row is already committed. Observations during the size read belong to it.
+    const generation = ++missionGeneration
     const configuredPollIntervalMs =
       positiveNumberOrNull(input.configuredPollIntervalMs) ??
       state.mission.configuredPollIntervalMs
@@ -264,15 +267,28 @@ function createStorageDiagnostics(options) {
         ...createEmptyMissionState(),
         startedAt: safeIsoTimestamp(input.startedAt),
         configuredPollIntervalMs,
-        initialDatabaseBytes: (await readStorageFileSizes(userDataPath)).databaseBytes,
       },
     }
+    let fileSizes
+    try {
+      fileSizes = await readStorageFileSizes(userDataPath)
+    } catch (error) {
+      // Try to replace the previous mission's counters even without a baseline.
+      // A second failure must not mask the original measurement error.
+      if (generation === missionGeneration) await persistState().catch(() => {})
+      throw error
+    }
+    if (generation !== missionGeneration) return
+    // Only the baseline came from this lookup. Backup state and counters may have advanced.
+    state = { ...state, mission: { ...state.mission, initialDatabaseBytes: fileSizes.databaseBytes } }
     await persistState()
   }
 
   /** Increments the identity-free mission recovery/restart counter. */
   async function recordRestart(input = {}) {
+    const generation = missionGeneration
     const fileSizes = await readStorageFileSizes(userDataPath)
+    if (generation !== missionGeneration) return
     state = {
       ...state,
       mission: {
@@ -461,11 +477,15 @@ function createStorageDiagnostics(options) {
 
   /** Returns a fresh safe snapshot for support bundle export. */
   async function readSupportSnapshot() {
+    const generation = missionGeneration
     const fileSizes = await readStorageFileSizes(userDataPath)
+    const validation = validationMode ? await readValidationMetadata(userDataPath) : null
+    // A zero baseline is the existing missing-measurement marker used by recordRestart.
+    const baseline = state.mission.initialDatabaseBytes
     return {
       version: state.version,
       schemaVersion: state.schemaVersion,
-      validation: validationMode ? await readValidationMetadata(userDataPath) : null,
+      validation,
       activeOperation: publicOperation(state.activeOperation),
       previousInterruptedOperation: state.previousInterruptedOperation,
       lastCompletedOperation: state.lastCompletedOperation,
@@ -475,10 +495,9 @@ function createStorageDiagnostics(options) {
         ...state.mission,
         elapsedDurationMs: elapsedSince(state.mission.startedAt, now()),
         observedPollCadenceMs: observedCadence(state.mission),
-        databaseGrowthBytes: Math.max(
-          0,
-          fileSizes.databaseBytes - state.mission.initialDatabaseBytes,
-        ),
+        databaseGrowthBytes: generation === missionGeneration && baseline > 0
+          ? Math.max(0, fileSizes.databaseBytes - baseline)
+          : null,
       },
       eventLoop: state.eventLoop,
     }

@@ -39,7 +39,7 @@ function formatStorageDiagnostics(snapshot) {
     `changed device events: ${number(mission.changedDeviceEventCount)}`,
     `position telemetry events: ${number(mission.positionTelemetryEventCount)}`,
     `restart count: ${number(mission.restartCount)}`,
-    `database growth bytes: ${number(mission.databaseGrowthBytes)}`,
+    `database growth bytes: ${optionalNumber(mission.databaseGrowthBytes, 'not observed')}`,
     `event loop latest maximum delay ms: ${optionalNumber(eventLoop.latest?.maximumDelayMs, 'not observed')}`,
     `event loop peak delay ms: ${number(eventLoop.maximumObservedDelayMs)}`,
   ].join('\n')
