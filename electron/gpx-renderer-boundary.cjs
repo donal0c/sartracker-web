@@ -274,6 +274,20 @@ function fitGeometryToShare(geometryJson, byteLimit) {
   }
 }
 
+/** Keep the temporary receipt link private and return the original metadata verbatim. */
+function projectGpxRevisionMetadata(row) {
+  if (row.import_state !== 'staging' || typeof row.metadata_json !== 'string') return row
+  let metadata
+  try {
+    metadata = JSON.parse(row.metadata_json)
+  } catch {
+    // Older stages stored the caller's opaque metadata directly.
+    return row
+  }
+  if (metadata?.stagingRevisionId !== row.id || !Object.hasOwn(metadata, 'stagingBatchId')) return row
+  return { ...row, metadata_json: metadata.originalMetadataJson ?? null }
+}
+
 /** Reads one bounded revision-summary page without geometry or retained bytes. */
 function listGpxImportRevisionProjectionPage(db, input) {
   const importId = normalizePageText(input?.importId, 'GPX import')
@@ -293,7 +307,7 @@ function listGpxImportRevisionProjectionPage(db, input) {
     WHERE import_id = ? ${cursorClause}
     ORDER BY revision_sequence ASC, id ASC
     LIMIT ?`).all(...parameters)
-  const packed = packGpxRendererPage(rows, {
+  const packed = packGpxRendererPage(rows.map(projectGpxRevisionMetadata), {
     limit,
     byteLimit: DEFAULT_PAGE_BYTE_LIMIT - 1024,
   })
@@ -381,6 +395,7 @@ module.exports = {
   compactGpxDisplayGeometry,
   listGpxImportProjectionPage,
   listGpxImportRevisionProjectionPage,
+  projectGpxRevisionMetadata,
   listGpxMapProjectionPage,
   MAP_MAX_TRACKS,
   MAP_TOTAL_BYTE_BUDGET,

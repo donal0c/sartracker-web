@@ -2267,7 +2267,7 @@ describe('mission evidence versioning [DON-277]', () => {
   })
 
   it.each([
-    ['pre-upgrade', 1], ['ambiguous pre-upgrade', 3], ['two batches', 2],
+    ['pre-upgrade', 1], ['null pre-upgrade', 1], ['ambiguous pre-upgrade', 3], ['two batches', 2],
     ['pending only', 2], ['different bytes', 2], ['wrong batch', 3], ['already failed', 1],
   ] as const)('preserves interrupted GPX evidence with %s receipts [DON-438]', async (scenario, count) => {
     store = await createStore()
@@ -2284,7 +2284,8 @@ describe('mission evidence versioning [DON-277]', () => {
       })).rejects.toThrow('Stopped before first chunk')
       if (scenario.includes('pre-upgrade')) {
         // The shipping writer persisted the parser metadata without a batch reference.
-        db.prepare('UPDATE gpx_import_revisions SET metadata_json = ?').run(input.metadata_json)
+        db.prepare('UPDATE gpx_import_revisions SET metadata_json = ?')
+          .run(scenario === 'null pre-upgrade' ? null : input.metadata_json)
       }
       if (['ambiguous pre-upgrade', 'two batches', 'wrong batch'].includes(scenario)) {
         retainRoute(db, missionId, 'other')
@@ -2313,6 +2314,106 @@ describe('mission evidence versioning [DON-277]', () => {
       db.close()
     }
   })
+
+  it.each([
+    ['failed', 'missing'], ['failed', 'empty'], ['failed', 'different'], ['failed', 'wrong digest'],
+    ['retained', 'empty'], ['retained', 'different'], ['retained', 'exact'], ['legacy', 'empty'],
+  ] as const)('checks the visible failure for a %s GPX receipt with %s evidence [DON-438]', async (state, evidence) => {
+    store = await createStore()
+    const { id: missionId } = await store.createMission({ name: 'GPX visible custody' })
+    const db = openDatabase(await databasePath())
+    store.close()
+    store = null
+    try {
+      const input = gpxInput(missionId, {})
+      const receipt = retainRoute(db, missionId, 'original')
+      let writes = 0
+      await expect(upsertGpxEvidenceChunked(db, input, 1, receipt, async () => {
+        if (++writes === 2) throw new Error('Stopped before first chunk')
+      })).rejects.toThrow('Stopped before first chunk')
+      recordGpxImportFailure(db, {
+        ...receipt, reason: 'Write failed',
+        contentSha256: evidence === 'wrong digest' ? digestBase64('YWJj') : input.content_sha256,
+        sourceBytesBase64: evidence === 'empty' ? null : evidence === 'different' ? 'YWJj' : input.source_bytes_base64,
+      })
+      if (evidence === 'missing') db.exec('DELETE FROM gpx_import_failures')
+      if (state !== 'failed') {
+        db.exec("UPDATE gpx_import_source_receipts SET status = 'retained'")
+        db.exec('UPDATE gpx_import_batches SET failed_files = 0')
+      }
+      if (state === 'legacy') db.exec("UPDATE gpx_import_revisions SET metadata_json = '{}'")
+      const previous = db.prepare('SELECT * FROM gpx_import_failures').all()
+      const expected = evidence === 'missing' || evidence === 'exact' ? 1 : 2
+      for (let restart = 0; restart < 2; restart++) {
+        store?.close()
+        store = createElectronMissionStore({ userDataPath: userDataPath! })
+        await waitForGpxReceiptRecovery(db, receipt.batchId)
+        const failures = db.prepare('SELECT * FROM gpx_import_failures').all()
+        expect(failures).toEqual(expect.arrayContaining(previous))
+        expect(failures).toContainEqual(expect.objectContaining({
+          batch_id: receipt.batchId, mission_id: missionId, source_path: input.source_path,
+          content_sha256: input.content_sha256, source_bytes_base64: input.source_bytes_base64,
+        }))
+        expect(failures).toHaveLength(expected)
+        const { entries } = await store.listGpxImportIssues({ missionId })
+        expect(entries).toHaveLength(expected)
+        expect(entries).toContainEqual(expect.objectContaining({ source_retained: true, batch_id: receipt.batchId }))
+        expect(db.prepare('SELECT id, failed_files FROM gpx_import_batches').all())
+          .toEqual([{ id: receipt.batchId, failed_files: 1 }])
+      }
+    } finally {
+      db.close()
+    }
+  })
+
+  it('does not interpret legacy GPX metadata fields as internal staging identifiers [DON-438]', async () => {
+    store = await createStore()
+    const { id: missionId } = await store.createMission({ name: 'GPX legacy metadata' })
+    const db = openDatabase(await databasePath())
+    try {
+      const receipt = retainRoute(db, missionId, 'actual')
+      let writes = 0
+      await expect(upsertGpxEvidenceChunked(db, gpxInput(missionId, {}), 1, receipt, async () => {
+        if (++writes === 2) throw new Error('Stopped before first chunk')
+      })).rejects.toThrow('Stopped before first chunk')
+      const legacy = '{"stagingBatchId":"unrelated","originalMetadataJson":"example"}'
+      db.prepare('UPDATE gpx_import_revisions SET metadata_json = ?').run(legacy)
+      const importId = String(db.prepare('SELECT import_id FROM gpx_import_revisions').get()?.import_id)
+      expect((await store.listGpxImportRevisionPage({ importId })).entries).toMatchObject([{ metadata_json: legacy }])
+      expect(await store.listGpxImportRevisions(importId)).toMatchObject([{ metadata_json: legacy }])
+      store.close()
+      store = createElectronMissionStore({ userDataPath: userDataPath! })
+      await waitForGpxReceiptRecovery(db, receipt.batchId)
+      expect(db.prepare('SELECT batch_id FROM gpx_import_failures').all()).toEqual([{ batch_id: receipt.batchId }])
+    } finally {
+      db.close()
+    }
+  })
+
+  it.each(['', 'opaque', '"primitive"', '{ "workerParsed" : true }', null])(
+    'keeps GPX metadata %j unchanged during staging and publication [DON-438]', async (metadata) => {
+      store = await createStore()
+      const { id: missionId } = await store.createMission({ name: 'GPX temporary metadata' })
+      const db = openDatabase(await databasePath())
+      try {
+        const receipt = retainRoute(db, missionId, 'metadata')
+        const input = gpxInput(missionId, { metadata_json: metadata })
+        let writes = 0
+        const published = await upsertGpxEvidenceChunked(db, input, 1, receipt, async () => {
+          if (++writes !== 2) return
+          const importId = db.prepare('SELECT import_id FROM gpx_import_revisions').get()?.import_id
+          const page = await store!.listGpxImportRevisionPage({ importId })
+          expect(page.entries).toMatchObject([{ import_state: 'staging', metadata_json: metadata }])
+          expect(await store!.listGpxImportRevisions(String(importId))).toMatchObject([{ metadata_json: metadata }])
+        })
+        const page = await store.listGpxImportRevisionPage({ importId: published.id })
+        expect(page.entries).toMatchObject([{ import_state: 'complete', metadata_json: metadata }])
+        expect(db.prepare('SELECT metadata_json FROM gpx_import_revisions').get()).toEqual({ metadata_json: metadata })
+      } finally {
+        db.close()
+      }
+    },
+  )
 
   it('keeps new staged GPX bytes despite a previous failure at the same path [DON-438]', async () => {
     store = await createStore()
