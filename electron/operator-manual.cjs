@@ -1,8 +1,20 @@
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
+const { isRendererFaultReason } = require('./crash-log.cjs')
 
 const readers = new WeakSet()
 const LOAD_TIMEOUT_MS = 15_000
+// Keep attribution readable and section links usable. The navigation guards
+// below enforce isolation independently of these desktop-only affordances.
+const OFFLINE_STYLE = `
+  a[href]:not([href^="#"]) {
+    interactivity: inert;
+    pointer-events: none;
+    color: inherit;
+    text-decoration: none;
+  }
+  a[href]:not([href^="#"])::after { content: " (online only)"; }
+`
 
 /** Help has no application bridge and cannot answer mission teardown requests. */
 function isManualWindow(window) {
@@ -69,7 +81,9 @@ function installOperatorManual({ owner, BrowserWindow, rendererUrl, development,
       for (const name of ['will-navigate', 'will-frame-navigate', 'will-redirect']) {
         contents.on(name, (event) => event.preventDefault())
       }
-      contents.on('render-process-gone', () => fail(window))
+      contents.on('render-process-gone', (_event, details) => {
+        if (isRendererFaultReason(details?.reason)) fail(window)
+      })
       contents.on('did-fail-load', (_event, _code, _description, _url, isMainFrame) => {
         if (isMainFrame) fail(window)
       })
@@ -77,6 +91,7 @@ function installOperatorManual({ owner, BrowserWindow, rendererUrl, development,
       const deadline = setTimeout(() => fail(window), LOAD_TIMEOUT_MS)
       try {
         await window.loadURL(source)
+        if (window === reader) await contents.insertCSS(OFFLINE_STYLE)
       } finally {
         clearTimeout(deadline)
       }

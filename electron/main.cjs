@@ -491,8 +491,15 @@ async function createWindow(
       appendRuntimeEvent(runtimeLog, { level: 'error', event: 'operator_manual_failed', fields: {} })
       const message = 'The operator manual could not be opened.'
       const detail = 'Try More → Help again. If it still fails, ask support to check the installed manual.'
-      void dialog.showMessageBox(window, { type: 'error', message, detail })
-        .catch(() => dialog.showErrorBox(message, detail))
+      void Promise.resolve()
+        .then(() => dialog.showMessageBox(window, { type: 'error', message, detail }))
+        .catch(() => {
+          try {
+            dialog.showErrorBox(message, detail)
+          } catch {
+            // The runtime log remains. Never escalate a Help notice to a fatal map fault.
+          }
+        })
     },
   })
   const loadRenderer = () => window.loadURL(rendererUrl)
