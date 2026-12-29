@@ -56,6 +56,7 @@ type StorageDiagnosticsSnapshot = {
   }
   readonly fileSizes: Record<string, number>
   readonly mission: {
+    readonly databaseGrowthBytes: number | null
     readonly configuredPollIntervalMs: number | null
     readonly observedPollCount: number
     readonly currentDeviceCount: number
@@ -87,7 +88,7 @@ type StorageDiagnostics = {
   readonly started: (operation: StorageOperation) => Promise<void>
   readonly phase: (
     operation: StorageOperation,
-    stage: 'copied' | 'validation_started' | 'validated' | 'renamed',
+    stage: 'copied' | 'validation_started' | 'validated' | 'sanity_check_started' | 'sanity_checked' | 'renamed',
   ) => Promise<void>
   readonly completed: (operation: StorageOperation) => Promise<void>
   readonly failed: (
@@ -98,7 +99,7 @@ type StorageDiagnostics = {
     readonly startedAt: string
   }) => Promise<void>
   readonly configurePolling: (input: { readonly configuredPollIntervalMs: number }) => Promise<void>
-  readonly recordRestart: () => Promise<void>
+  readonly recordRestart: (input?: { readonly startedAt: string }) => Promise<void>
   readonly recordTrackingBatch: (input: {
     readonly durationMs: number
     readonly deviceCount: number
@@ -484,6 +485,168 @@ describe('Electron storage diagnostics [DON-244]', () => {
     })
   })
 
+  describe('mission start during independent storage observations [DON-441]', () => {
+    it.each([false, true])('retains the real store backup result across mission start (fault %s)', async (fault) => {
+      const { diagnostics } = await createHarness()
+      const { createElectronMissionStore } = require('../../electron/mission-store.cjs') as {
+        createElectronMissionStore: (options: {
+          userDataPath: string
+          storageDiagnostics: StorageDiagnostics
+          backupFaultInjection: { afterTemporaryBackup: boolean }
+        }) => {
+          createMission: (input: { name: string }) => Promise<{ id: string }>
+          getActiveMission: () => Promise<{ id: string } | null>
+          syncBackup: (trigger: string) => Promise<string>
+          prepareClose: () => Promise<void>
+          close: () => void
+        }
+      }
+      const store = createElectronMissionStore({
+        userDataPath: userDataPath!, storageDiagnostics: diagnostics,
+        backupFaultInjection: { afterTemporaryBackup: fault },
+      })
+      const lookup = holdDatabaseSize()
+      const creating = store.createMission({ name: 'Synthetic diagnostic overlap' })
+      try {
+        await lookup.reached
+        // Interval autosave can already see the committed row, before createMission resolves.
+        const active = await store.getActiveMission()
+        expect(active).not.toBeNull()
+        if (fault) {
+          await expect(store.syncBackup('interval')).rejects.toThrow('Injected backup interruption')
+        } else {
+          const backupPath = await store.syncBackup('interval')
+          expect((await stat(backupPath)).size).toBeGreaterThan(0)
+        }
+        lookup.release()
+        expect((await creating).id).toBe(active?.id)
+        expect(await readState(path.join(userDataPath!, 'storage-diagnostics.json'))).toMatchObject({
+          activeOperation: null,
+          lastCompletedOperation: fault ? null : { finalStage: 'renamed' },
+          lastFailedOperation: fault ? { stage: 'copied' } : null,
+        })
+      } finally {
+        lookup.release()
+        await creating
+        await store.prepareClose()
+        store.close()
+      }
+    })
+
+    it('never restores a completed marker and keeps only new mission observations', async () => {
+      const { diagnostics } = await createHarness()
+      await writeFile(path.join(userDataPath!, 'mission-store.sqlite'), '12345')
+      await diagnostics.recordInsertedPositions({ durationMs: 1, insertedPositionCount: 9, positionTelemetryEventCount: 0 })
+      const operation = diagnostics.createOperation('backup')
+      await diagnostics.started(operation)
+      const lookup = holdDatabaseSize()
+      const starting = diagnostics.startMission({ startedAt: '2026-07-10T12:00:00.000Z' })
+      await lookup.reached
+      await diagnostics.completed(operation)
+      await diagnostics.configureStore({ schemaVersion: 4 })
+      await diagnostics.configurePolling({ configuredPollIntervalMs: 3000 })
+      await diagnostics.recordInsertedPositions({ durationMs: 1, insertedPositionCount: 3, positionTelemetryEventCount: 0 })
+      await diagnostics.recordTrackingBatch({
+        durationMs: 2, deviceCount: 3, changedDeviceEventCount: 1, observedAt: '2026-07-10T12:00:05.000Z',
+      })
+      const pending = await diagnostics.readSupportSnapshot()
+      lookup.release()
+      await starting
+      const reopened = createStorageDiagnostics({
+        userDataPath: userDataPath!, runtimeLog: { appendDurable: async () => undefined },
+      })
+      await reopened.initialize()
+      expect(await reopened.readSupportSnapshot()).toMatchObject({
+        schemaVersion: 4, activeOperation: null, previousInterruptedOperation: null,
+        lastCompletedOperation: { type: 'backup' },
+        mission: {
+          configuredPollIntervalMs: 3000, insertedPositionCount: 3, observedPollCount: 1,
+          peakDeviceCount: 3, initialDatabaseBytes: 5, databaseGrowthBytes: 0,
+        },
+      })
+      expect(formatStorageDiagnostics(pending)).toContain('database growth bytes: not observed')
+    })
+
+    it.each(['startMission', 'recordRestart'] as const)('ignores a late %s lookup from a prior mission', async (method) => {
+      const { diagnostics } = await createHarness()
+      const database = path.join(userDataPath!, 'mission-store.sqlite')
+      await writeFile(database, '12345')
+      const lookup = holdDatabaseSize()
+      const older = diagnostics[method]({ startedAt: '2026-07-10T11:00:00.000Z' })
+      await lookup.reached
+      await writeFile(database, '12345678')
+      await diagnostics.startMission({ startedAt: '2026-07-10T12:00:00.000Z' })
+      lookup.release()
+      await older
+      expect(await readState(path.join(userDataPath!, 'storage-diagnostics.json'))).toMatchObject({
+        mission: { startedAt: '2026-07-10T12:00:00.000Z', initialDatabaseBytes: 8, restartCount: 0 },
+      })
+    })
+
+    it('does not measure growth across two missions when support export overlaps a start', async () => {
+      const { diagnostics } = await createHarness()
+      const database = path.join(userDataPath!, 'mission-store.sqlite')
+      await writeFile(database, '12345678')
+      const lookup = holdDatabaseSize()
+      const previous = diagnostics.readSupportSnapshot()
+      await lookup.reached
+      await writeFile(database, '12345')
+      await diagnostics.startMission({ startedAt: '2026-07-10T12:00:00.000Z' })
+      lookup.release()
+      expect((await previous).mission.databaseGrowthBytes).toBeNull()
+      expect((await diagnostics.readSupportSnapshot()).mission.databaseGrowthBytes).toBe(0)
+    })
+
+    it.each([false, true])('tries to replace an older mission after a size error (write blocked %s)', async (blocked) => {
+      const { diagnostics } = await createHarness()
+      await writeFile(path.join(userDataPath!, 'mission-store.sqlite'), '12345')
+      await diagnostics.startMission({ startedAt: '2026-07-10T11:00:00.000Z' })
+      const checkpoint = path.join(userDataPath!, 'storage-diagnostics.json')
+      if (blocked) await mkdir(`${checkpoint}.tmp`)
+      const failure = new Error('size unavailable')
+      vi.spyOn(fs, 'stat').mockRejectedValueOnce(failure)
+      const startedAt = '2026-07-10T12:00:00.000Z'
+      await expect(diagnostics.startMission({ startedAt })).rejects.toBe(failure)
+      if (blocked) {
+        expect(await readState(checkpoint)).toMatchObject({
+          mission: { startedAt: '2026-07-10T11:00:00.000Z', initialDatabaseBytes: 5 },
+        })
+        await rmdir(`${checkpoint}.tmp`)
+        await diagnostics.configureStore({ schemaVersion: 4 })
+      }
+      expect(await readState(checkpoint)).toMatchObject({ mission: { startedAt, initialDatabaseBytes: 0 } })
+    })
+
+    it('reports a size error while retaining independent facts and measuring from the next restart', async () => {
+      const { diagnostics } = await createHarness()
+      const database = path.join(userDataPath!, 'mission-store.sqlite')
+      await writeFile(database, '12345')
+      const operation = diagnostics.createOperation('backup')
+      await diagnostics.started(operation)
+      const failure = new Error('size unavailable')
+      const lookup = holdDatabaseSize(failure)
+      const starting = diagnostics.startMission({ startedAt: '2026-07-10T12:00:00.000Z' })
+      await lookup.reached
+      await diagnostics.completed(operation)
+      lookup.release()
+      await expect(starting).rejects.toBe(failure)
+      await diagnostics.configurePolling({ configuredPollIntervalMs: 3000 })
+      expect(await diagnostics.readSupportSnapshot()).toMatchObject({
+        activeOperation: null, lastCompletedOperation: { type: 'backup' },
+        mission: { startedAt: '2026-07-10T12:00:00.000Z', databaseGrowthBytes: null },
+      })
+      const restarted = createStorageDiagnostics({
+        userDataPath: userDataPath!, runtimeLog: { appendDurable: async () => undefined },
+      })
+      await restarted.initialize()
+      await restarted.recordRestart({ startedAt: '2026-07-10T12:00:00.000Z' })
+      await writeFile(database, '1234567')
+      expect((await restarted.readSupportSnapshot()).mission).toMatchObject({
+        databaseGrowthBytes: 2, restartCount: 1, configuredPollIntervalMs: 3000,
+      })
+    })
+  })
+
   it('uses the first restart of an existing mission as the earliest available growth checkpoint', async () => {
     const harness = await createHarness()
     const databasePath = path.join(userDataPath!, 'mission-store.sqlite')
@@ -535,6 +698,21 @@ describe('Electron storage diagnostics [DON-244]', () => {
     expect(output).toContain('observed polling cadence ms: not observed')
     expect(output).toContain('event loop latest maximum delay ms: not observed')
   })
+
+  /** Delay only the first real measurement so other observations can finish before it returns. */
+  function holdDatabaseSize(failure?: Error) {
+    const reached = Promise.withResolvers<void>()
+    const held = Promise.withResolvers<void>()
+    const original = fs.stat
+    vi.spyOn(fs, 'stat').mockImplementationOnce(async (file) => {
+      const measured = await original(file)
+      reached.resolve()
+      await held.promise
+      if (failure) throw failure
+      return measured
+    })
+    return { reached: reached.promise, release: held.resolve }
+  }
 
   async function createHarness() {
     userDataPath = await mkdtemp(path.join(tmpdir(), 'sartracker-storage-diagnostics-'))
