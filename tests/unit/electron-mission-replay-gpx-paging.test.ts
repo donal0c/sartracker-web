@@ -12,6 +12,8 @@ type ReplayQuery = {
   readonly missionId: string
   readonly selectedTime: string
   readonly trackLimit: number
+  readonly deviceIds?: readonly string[]
+  readonly outingIds?: readonly string[]
   readonly cursor?: string
 }
 type ReplayTrack = {
@@ -25,6 +27,11 @@ type ReplayChunk = {
   readonly totalTrackCount: number
   readonly previousCursor: string | null
   readonly nextCursor: string | null
+}
+type PageWalk = {
+  readonly pages: readonly ReplayChunk[]
+  readonly gpxReads: number
+  readonly deviceReads: number
 }
 type Store = {
   createMission(input: { readonly name: string }): Promise<{ readonly id: string }>
@@ -49,6 +56,8 @@ const START_MS = Date.parse('2026-06-29T09:00:00.000Z')
 const FILE_COUNT = 3
 const POINTS_PER_FILE = 70
 const FIX_COUNT = 50
+/** Rows the Replay query reads per device at a time. */
+const DEVICE_BATCH_SIZE = 20
 
 /** Returns the canonical instant a number of seconds after the fixture start. */
 function secondsAfterStart(seconds: number): string {
@@ -119,41 +128,40 @@ describe('dated GPX Replay paging [audit P2]', () => {
   it.each([
     { trackLimit: 7 }, { trackLimit: 20 }, { trackLimit: 60 }, { trackLimit: 1_000 },
   ])('reads dated GPX once per $trackLimit-row page in both directions', async ({ trackLimit }) => {
-    const gpxReads: string[] = []
-    const db = new Database((await store.info()).database_path, {
-      readonly: true,
-      verbose: (sql) => {
-        if (isGpxTrackPageRead(String(sql))) gpxReads.push(String(sql))
-      },
-    })
-    try {
-      const pages: ReplayChunk[] = []
-      let cursor: string | null | undefined
-      while (cursor !== null) {
-        const page = readMissionReplayTrackChunk(db, {
-          ...query, trackLimit, ...(cursor === undefined ? {} : { cursor }),
-        })
-        pages.push(page)
-        cursor = page.nextCursor
-      }
-      expect(expectedIds).toHaveLength(FILE_COUNT * POINTS_PER_FILE + FIX_COUNT)
-      expect(pages.flatMap(trackIds)).toEqual(expectedIds)
-      expect(pages).toHaveLength(Math.ceil(expectedIds.length / trackLimit))
-      expect(gpxReads).toHaveLength(pages.length)
+    const { forward, backward } = await walkPages({ ...query, trackLimit })
+    expect(expectedIds).toHaveLength(FILE_COUNT * POINTS_PER_FILE + FIX_COUNT)
+    expectExactPages(forward, backward, expectedIds, trackLimit)
+    expect(forward.gpxReads).toBe(forward.pages.length)
+    expect(backward.gpxReads).toBe(backward.pages.length)
+  })
 
-      gpxReads.length = 0
-      const backwards: ReplayChunk[] = []
-      cursor = pages.at(-1)?.previousCursor ?? null
-      while (cursor !== null) {
-        const page = readMissionReplayTrackChunk(db, { ...query, trackLimit, cursor })
-        backwards.unshift(page)
-        cursor = page.previousCursor
-      }
-      expect(backwards.map(trackIds)).toEqual(pages.slice(0, -1).map(trackIds))
-      expect(gpxReads).toHaveLength(backwards.length)
-    } finally {
-      db.close()
-    }
+  it('does not read GPX again when GPX alone fills the page', async () => {
+    const trackLimit = 60
+    const { forward, backward } = await walkPages({ ...query, trackLimit, deviceIds: ['no-such-device'] })
+    expectExactPages(forward, backward, expectedIds.filter(isGpxId), trackLimit)
+    expect(forward.pages.map((page) => page.tracks.length)).toEqual([60, 60, 60, 30])
+    expect(forward.gpxReads).toBe(4)
+    expect(backward.gpxReads).toBe(3)
+  })
+
+  it('does not read GPX again when a short GPX batch happens to match the device batch size', async () => {
+    const trackLimit = FILE_COUNT * POINTS_PER_FILE - DEVICE_BATCH_SIZE
+    const { forward, backward } = await walkPages({ ...query, trackLimit, deviceIds: ['no-such-device'] })
+    expectExactPages(forward, backward, expectedIds.filter(isGpxId), trackLimit)
+    expect(forward.pages.map((page) => page.tracks.length)).toEqual([trackLimit, DEVICE_BATCH_SIZE])
+    expect(forward.gpxReads).toBe(2)
+    expect(backward.gpxReads).toBe(1)
+  })
+
+  it('does not read a device again when its batch fills the page', async () => {
+    const trackLimit = DEVICE_BATCH_SIZE
+    const { forward, backward } = await walkPages({
+      ...query, trackLimit, outingIds: ['no-such-outing'],
+    })
+    expectExactPages(forward, backward, expectedIds.filter((id) => !isGpxId(id)), trackLimit)
+    expect(forward.pages.map((page) => page.tracks.length)).toEqual([20, 20, 10])
+    expect(forward.deviceReads).toBe(3)
+    expect(backward.deviceReads).toBe(2)
   })
 
   it('returns every mixed fix and GPX point in order through the real Replay worker', async () => {
@@ -169,7 +177,65 @@ describe('dated GPX Replay paging [audit P2]', () => {
     }
     expect(ids).toEqual(expectedIds)
   })
+
+  /** Pages forwards to the end, then backwards to the start, counting row reads per source. */
+  async function walkPages(input: ReplayQuery): Promise<{
+    readonly forward: PageWalk
+    readonly backward: PageWalk
+  }> {
+    let gpxReads = 0
+    let deviceReads = 0
+    const db = new Database((await store.info()).database_path, {
+      readonly: true,
+      verbose: (sql) => {
+        if (isGpxTrackPageRead(String(sql))) gpxReads += 1
+        if (isDeviceTrackPageRead(String(sql))) deviceReads += 1
+      },
+    })
+    try {
+      const pages: ReplayChunk[] = []
+      let cursor: string | null | undefined
+      while (cursor !== null) {
+        const page = readMissionReplayTrackChunk(db, {
+          ...input, ...(cursor === undefined ? {} : { cursor }),
+        })
+        pages.push(page)
+        cursor = page.nextCursor
+      }
+      const forward = { pages, gpxReads, deviceReads }
+
+      gpxReads = 0
+      deviceReads = 0
+      const backwards: ReplayChunk[] = []
+      cursor = pages.at(-1)?.previousCursor ?? null
+      while (cursor !== null) {
+        const page = readMissionReplayTrackChunk(db, { ...input, cursor })
+        backwards.unshift(page)
+        cursor = page.previousCursor
+      }
+      return { forward, backward: { pages: backwards, gpxReads, deviceReads } }
+    } finally {
+      db.close()
+    }
+  }
 })
+
+/** Asserts exact evidence and order in both directions, without gaps, repeats or extra pages. */
+function expectExactPages(
+  forward: PageWalk,
+  backward: PageWalk,
+  ids: readonly string[],
+  trackLimit: number,
+): void {
+  expect(forward.pages.flatMap(trackIds)).toEqual(ids)
+  expect(forward.pages).toHaveLength(Math.ceil(ids.length / trackLimit))
+  expect(backward.pages.map(trackIds)).toEqual(forward.pages.slice(0, -1).map(trackIds))
+}
+
+/** Distinguishes GPX point identities from the fixture's device fix identities. */
+function isGpxId(id: string): boolean {
+  return !id.startsWith('fix-')
+}
 
 /** Projects one page to its exact evidence identities in returned order. */
 function trackIds(page: ReplayChunk): readonly string[] {
@@ -179,6 +245,11 @@ function trackIds(page: ReplayChunk): readonly string[] {
 /** Recognises the row-returning dated GPX query, excluding the count query. */
 function isGpxTrackPageRead(sql: string): boolean {
   return sql.includes('gpx_evidence_points') && sql.includes("'gpx_source_time'")
+}
+
+/** Recognises the row-returning per-device fix query. */
+function isDeviceTrackPageRead(sql: string): boolean {
+  return sql.includes('FROM positions INDEXED BY') && sql.includes("'traccar_fix'")
 }
 
 /** Orders all stored dated evidence in plain JavaScript, independently of the Replay SQL. */
