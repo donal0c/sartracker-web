@@ -13,6 +13,7 @@ import { ParticipantRuntimeBridge } from './features/participants/participant-ru
 import { MeasurementRuntimeBridge } from './features/measurements/measurement-runtime-bridge'
 import { MissionReviewRuntimeBridge } from './features/mission-review/mission-review-runtime-bridge'
 import { exportSupportBundle } from './infrastructure/support-report/tauri-support-report-store'
+import { summarizeReviewFailures, useReviewFailureStore } from './features/mission-review/review-failure-store'
 import { useUnusedMissionRootsStore } from './features/settings/unused-mission-roots-store'
 import { useSettingsWorkspaceStore } from './features/settings/settings-workspace-store'
 import { GpxRuntimeBridge } from './features/gpx/gpx-runtime-bridge'
@@ -310,8 +311,8 @@ function safeRuntimeFaultTimestamp(input: string): string {
 
 /**
  * The amber strip under the top bar: browser testing mode, the autosave
- * warning, a saved mission folder that never had any effect, and any lifecycle
- * backup failure. Renders nothing when all are clear.
+ * warning, a saved mission folder that never had any effect, any Review entry or
+ * file that failed, and any lifecycle backup failure. Renders nothing when all are clear.
  */
 export function RuntimeSafetyBanner(props: {
   readonly browserTestingMode: boolean
@@ -319,6 +320,7 @@ export function RuntimeSafetyBanner(props: {
   const currentMission = useMissionStore((state) => state.currentMission)
   const autosaveStatus = useAutosaveStatusStore()
   const unusedMissionRootsNotice = useUnusedMissionRootsStore((state) => state.notice)
+  const reviewFailureSummary = summarizeReviewFailures(useReviewFailureStore((state) => state.failures))
   const lifecycleBackupFailure = selectLifecycleBackupFailureAlert(autosaveStatus)
   const autosaveWarning = scopeAutosaveWarningToMission(
     selectAutosaveWarning(autosaveStatus),
@@ -329,6 +331,7 @@ export function RuntimeSafetyBanner(props: {
     !props.browserTestingMode &&
     autosaveWarning === null &&
     unusedMissionRootsNotice === null &&
+    reviewFailureSummary === null &&
     lifecycleBackupFailure === null
   ) {
     return null
@@ -352,6 +355,12 @@ export function RuntimeSafetyBanner(props: {
       {unusedMissionRootsNotice === null ? null : (
         <p className="mt-1 break-words" data-testid="unused-mission-roots-banner" role="alert">
           {unusedMissionRootsNotice}
+        </p>
+      )}
+      {reviewFailureSummary === null ? null : (
+        // Nothing to press here: Dismiss is inside Review, beside the details.
+        <p className="sar-inline-critical mt-1 break-words px-3 py-1.5" data-testid="review-failure-banner" role="alert">
+          {reviewFailureSummary}
         </p>
       )}
       {lifecycleBackupFailure === null ? null : (
