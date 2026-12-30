@@ -192,6 +192,7 @@ describe('SettingsWorkspace', () => {
     it('offers no storage folder to choose and says where mission data and its backup really are [audit B10]', async () => {
       const { SettingsWorkspace } = await import('../../src/components/settings-workspace')
       arrangeDefaults()
+      mocks.isElectronRuntimeAvailable.mockReturnValue(true)
       render(React.createElement(SettingsWorkspace, { open: true, onClose: vi.fn() }))
       await openSection('advanced')
 
@@ -204,6 +205,19 @@ describe('SettingsWorkspace', () => {
       expect(location).toContain('With Auto-save off, that copy is not kept up to date')
       expect(location).toContain('does not protect against losing this computer or its disk')
       expect(location).toContain('More → Diagnostics')
+    })
+
+    it('promises no backup in browser testing mode, where there is none [audit B10]', async () => {
+      const { SettingsWorkspace } = await import('../../src/components/settings-workspace')
+      arrangeDefaults()
+      mocks.isElectronRuntimeAvailable.mockReturnValue(false)
+      render(React.createElement(SettingsWorkspace, { open: true, onClose: vi.fn() }))
+      await openSection('advanced')
+
+      const location = document.querySelector('[data-testid="settings-storage-location"]')?.textContent ?? ''
+      expect(location).toContain('mission data is kept only in this browser session')
+      expect(location).toContain('There is no backup copy')
+      expect(location).not.toContain('data folder')
     })
 
     it('keeps edits when moving between sections and still warns before discarding them', async () => {

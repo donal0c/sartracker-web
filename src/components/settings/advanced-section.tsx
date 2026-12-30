@@ -1,4 +1,6 @@
 import { ErrorReporting } from './error-reporting'
+import { isElectronRuntimeAvailable } from '../../lib/desktop-runtime'
+import { isTauriRuntimeAvailable } from '../../lib/tauri-runtime'
 import type { AppSettingsDraft } from '../../features/settings/settings-types'
 import {
   NumberField,
@@ -67,9 +69,9 @@ export function AdvancedSection({ draft, setDraft, validationErrors }: AdvancedS
           />
         </div>
         <p className="sar-helper-text" data-testid="settings-storage-location">
-          Mission data is kept in the SAR Tracker data folder on this computer. The automatic backup copy is kept
-          in the same folder, so it does not protect against losing this computer or its disk. With Auto-save
-          off, that copy is not kept up to date. Neither location can be changed here. To see the exact paths, open More → Diagnostics.
+          {isElectronRuntimeAvailable() || isTauriRuntimeAvailable()
+            ? 'Mission data is kept in the SAR Tracker data folder on this computer. The automatic backup copy is kept in the same folder, so it does not protect against losing this computer or its disk. With Auto-save off, that copy is not kept up to date. Neither location can be changed here. To see the exact paths, open More → Diagnostics.'
+            : 'Browser testing mode: mission data is kept only in this browser session. There is no backup copy. Do not use it for live incidents.'}
         </p>
       </SettingsGroup>
 

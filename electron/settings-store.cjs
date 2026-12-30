@@ -340,7 +340,7 @@ function createElectronSettingsStore(options) {
 
   async function loadRuntimeBootstrapSettings(forceConnect = false) {
     const persisted = await readPersisted()
-    const unusedMissionRootsNotice = describeUnusedMissionRoots(persisted.unusedMissionRoots)
+    const hasUnusedRoots = describeUnusedMissionRoots(persisted.unusedMissionRoots) !== null
     const secretResult = await readSecret(
       persisted.dataSource.authMode,
       persisted.credentialGeneration,
@@ -385,7 +385,7 @@ function createElectronSettingsStore(options) {
       ...(persisted.settingsRecovery !== null
         ? { trackingDisabledCode: 'tracking_settings_unreadable' }
         : credentialsUnreadable ? { trackingDisabledCode: 'tracking_credentials_unreadable' } : {}),
-      ...(unusedMissionRootsNotice === null ? {} : { unusedMissionRootsNotice }),
+      ...(hasUnusedRoots ? { unusedMissionRootsNotice: UNUSED_MISSION_ROOTS_STARTUP_NOTICE } : {}),
     }
   }
 
@@ -690,7 +690,14 @@ function readUnusedMissionRootRemovals(value) {
   return Array.isArray(value) ? value : [value]
 }
 
-/** Says which saved folders never had any effect, or null when none were saved [audit B10]. */
+/**
+ * The main-screen warning. It has a fixed length and names no folder, because a
+ * saved value can be any length and must not push live alarms off the screen [audit B10].
+ */
+const UNUSED_MISSION_ROOTS_STARTUP_NOTICE =
+  'A mission folder saved in Settings never controlled where mission data or its backup was kept. Do not rely on a separate backup there. Open Settings to see the folder; saving Settings removes this message.'
+
+/** Says, for Settings, which saved folders never had any effect, or null when none were saved [audit B10]. */
 function describeUnusedMissionRoots(roots) {
   const folders = [
     ...(roots?.primary ? [`Primary mission root: ${roots.primary}`] : []),

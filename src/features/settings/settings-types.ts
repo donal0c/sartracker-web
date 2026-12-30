@@ -159,7 +159,7 @@ export type RuntimeBootstrapSettings = {
    * the Traccar settings must be entered again (M-47).
    */
   readonly trackingDisabledCode?: 'tracking_credentials_unreadable' | 'tracking_settings_unreadable'
-  /** The same warning as `AppSettings.unusedMissionRootsNotice`, for the main screen [audit B10]. */
+  /** Short main-screen form of `AppSettings.unusedMissionRootsNotice`; names no folder [audit B10]. */
   readonly unusedMissionRootsNotice?: string
   readonly stationaryAttentionConfig?: {
     readonly heartbeatWindowMs: number

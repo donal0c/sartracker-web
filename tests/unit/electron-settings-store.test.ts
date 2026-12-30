@@ -164,9 +164,12 @@ describe('electron settings store', () => {
     // True even when the saved folder was the real SAR Tracker data folder.
     expect(loaded.unusedMissionRootsNotice).toContain('never controlled where SAR Tracker kept mission data or its backup')
     expect(loaded.unusedMissionRootsNotice).not.toContain('never wrote')
-    // The startup read carries the same warning, so nobody has to open Settings to see it.
-    expect((await store.loadRuntimeBootstrapSettings()).unusedMissionRootsNotice)
-      .toBe(loaded.unusedMissionRootsNotice)
+    // The startup read warns too, so nobody has to open Settings to see it. It
+    // names no folder: that text shares the main screen with live alarms.
+    const startupNotice = (await store.loadRuntimeBootstrapSettings()).unusedMissionRootsNotice
+    expect(startupNotice).toContain('never controlled where mission data or its backup was kept')
+    expect(startupNotice).toContain('Open Settings to see the folder')
+    expect(startupNotice).not.toContain('/synthetic/')
     expect(runtimeLog.append).not.toHaveBeenCalled()
 
     const saved = await store.saveAppSettings(createSettingsDraft(loaded))
@@ -179,6 +182,21 @@ describe('electron settings store', () => {
       event: 'unused_mission_roots_removed',
       fields: { primary: primary !== '', backup: true },
     })
+  })
+
+  it('keeps the startup warning short however long the saved mission roots are [audit B10]', async () => {
+    const store = await createStore({ backend: 'gnome_libsecret' })
+    const primary = 'p'.repeat(8_000)
+    const backup = 'b'.repeat(8_000)
+    await writeFile(path.join(userDataPath as string, 'settings.json'), JSON.stringify({
+      missionDefaults: { primaryMissionRoot: primary, backupMissionRoot: backup },
+    }))
+
+    expect((await store.loadRuntimeBootstrapSettings()).unusedMissionRootsNotice?.length).toBeLessThan(250)
+    // Settings scrolls, so it still gives the full saved values.
+    const full = (await store.loadAppSettings()).unusedMissionRootsNotice
+    expect(full).toContain(primary)
+    expect(full).toContain(backup)
   })
 
   it('keeps a record of the removed mission roots when the runtime log cannot be written [audit B10]', async () => {

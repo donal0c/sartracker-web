@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 
 type UnusedMissionRootsStoreState = {
-  /** The warning naming the saved folders, or null when there is nothing to warn about. */
+  /** The short warning, or null when there is nothing to warn about. */
   readonly notice: string | null
   readonly setNotice: (notice: string | null) => void
 }
