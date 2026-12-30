@@ -81,6 +81,7 @@ export default [
       await second.page.getByTestId('open-settings-workspace').click()
       await openSettingsSection(second.page, 'mapping')
       const notice = second.page.locator('#map-setup-notice')
+      expectProduct(await notice.isVisible(), 'Missing explanation for unavailable Discovery setup (DON-448).')
       await notice.scrollIntoViewIfNeeded({ timeout: 5000 })
       expectProduct(await second.page.getByTestId('choose-official-map-package').isDisabled()
         && await notice.isVisible() && (await notice.innerText()).includes('mission is running'),

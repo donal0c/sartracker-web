@@ -46,6 +46,9 @@ export function MappingSection(props: MappingSectionProps) {
   const pending = draft.officialMaps.packages.find((entry) => entry.status === 'pending')
   const phase = useMissionStore(state => state.phase)
   const blocked = phase !== 'idle'
+  useEffect(() => {
+    if (blocked) setReview(null)
+  }, [blocked])
   const [mapError, setMapError] = useState<string | null>(null)
   const notice = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -168,7 +171,8 @@ export function MappingSection(props: MappingSectionProps) {
             <strong className="block">{!blocked ? 'Map installation stopped' :
               phase === 'active' ? 'A mission is running' :
               phase === 'paused' ? 'A mission is paused' : 'Mission recovery is pending'}</strong>
-            {blocked ? 'Install Discovery maps between missions. Wait until the mission is finished. Pausing it won’t enable installation.' : mapError}
+            {phase === 'recovery' ? 'Resolve mission recovery first. Install Discovery maps between missions.' :
+              blocked ? 'Install Discovery maps between missions. Wait until the mission is finished. Pausing it won’t enable installation.' : mapError}
           </div>
         )}
         {review && !blocked && !props.busy && (
@@ -270,7 +274,7 @@ export function MappingSection(props: MappingSectionProps) {
           props.onProgress({ phase: 'preview', completed: 0, total: null })
           const preview = await window.sartrackerElectron?.previewDiscoveryGeoTiff?.(packagePath)
           if (!preview) throw new Error('Discovery GeoTIFF setup is unavailable. Use a prepared map package.')
-          if (!signal.aborted) setReview({ file: packagePath, preview })
+          if (!signal.aborted && useMissionStore.getState().phase === 'idle') setReview({ file: packagePath, preview })
           return
         }
         props.onProgress({ phase: confirmed ? 'source' : 'copy', completed: 0, total: null })
