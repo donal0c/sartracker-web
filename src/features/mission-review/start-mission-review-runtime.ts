@@ -780,6 +780,7 @@ export async function startMissionReviewRuntime(
     resetReplayObjectPagination()
     const requestId = `mission-replay-${requestNamespace}-${++requestSequence}`
     activeReplayRequestId = requestId
+    const mapSession = includeMap && supportsReplayMapSession(dependencies.missionStore) ? requestId : undefined
     state = {
       ...state,
       replay: {
@@ -796,7 +797,7 @@ export async function startMissionReviewRuntime(
         timezone: 'Europe/Dublin',
         trackLimit: 500,
         objectLimit: 100,
-        ...(includeMap && supportsReplayMapSession(dependencies.missionStore) ? { mapSession: true as const } : {}),
+        ...(mapSession === undefined ? {} : { mapSession }),
         ...(filters?.deviceIds === undefined ? {} : { deviceIds: filters.deviceIds }),
         ...(filters?.outingIds === undefined ? {} : { outingIds: filters.outingIds }),
       }, requestId)
@@ -817,6 +818,7 @@ export async function startMissionReviewRuntime(
         signal: activeReplayMapProjection.signal,
         first: result,
         store: dependencies.missionStore,
+        ...(mapSession === undefined ? {} : { mapSession }),
         requestId: () => {
           const id = `mission-replay-${requestNamespace}-${++requestSequence}`
           activeReplayMapRequestId = id
@@ -846,6 +848,11 @@ export async function startMissionReviewRuntime(
         },
       }
       publishRuntime()
+    } finally {
+      // Release the pinned evidence however this load ended, including when it was superseded.
+      if (mapSession !== undefined) {
+        void dependencies.missionStore.cancelMissionReplay?.(mapSession).catch(() => undefined)
+      }
     }
   }
 

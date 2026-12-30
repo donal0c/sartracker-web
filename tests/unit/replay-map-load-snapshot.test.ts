@@ -108,16 +108,19 @@ async function loadMap(options: {
   readonly separateSeek?: boolean
   readonly beforeObjectPage?: () => void
   readonly onTrackResult?: (page: object) => void
+  /** Names this load, so several can run at once. */
+  readonly name?: string
 } = {}) {
+  const name = options.name ?? 'map'
   const first = await store.readMissionReplay!({ missionId, selectedTime: new Date().toISOString(),
-    ...SEEK_REQUEST, ...(options.separateSeek ? {} : { mapSession: true as const }) }, 'seek') as MissionReplayReadResult
+    ...SEEK_REQUEST, ...(options.separateSeek ? {} : { mapSession: `${name}-seek` }) }, `${name}-seek`) as MissionReplayReadResult
   const tracks: string[] = []
   const objects: string[] = []
   const states: ReplayMapState[] = []
   let sequence = 0
   let pages = 0
   await loadReplayMap({
-    first, isCurrent: () => true, requestId: () => `map-${++sequence}`,
+    first, mapSession: `${name}-seek`, isCurrent: () => true, requestId: () => `${name}-${++sequence}`,
     store: {
       readMissionReplayTrackChunk: async (query, id) => {
         const page = await store.readMissionReplayTrackChunk!(query, id)
@@ -264,9 +267,9 @@ describe('Replay map loading through the real mission store [audit P3]', () => {
 
   it('serves overlapping reads of the same map without refusing or cancelling either', async () => {
     const first = await store.readMissionReplay!({ missionId, selectedTime: new Date().toISOString(),
-      ...SEEK_REQUEST, mapSession: true }, 'seek')
+      ...SEEK_REQUEST, mapSession: 'seek' }, 'seek')
     const query = { missionId, selectedTime: first.selectedTime, trackLimit: 1_000, objectLimit: 100,
-      cursor: first.nextCursor, replayGeneration: first.replayGeneration!, mapSession: true as const }
+      cursor: first.nextCursor, replayGeneration: first.replayGeneration!, mapSession: 'seek' }
     const pages = await Promise.all(['one', 'two', 'three'].map((id) => store.readMissionReplayTrackChunk!(query, id)))
     for (const page of pages) expect(page.tracks.map((track) => track.evidence_id)).toEqual(everyFix.slice(500, 1_500))
     const cancelled = store.readMissionReplayTrackChunk!(query, 'cancelled')
@@ -275,6 +278,71 @@ describe('Replay map loading through the real mission store [audit P3]', () => {
     await vi.waitFor(async () => expect(await store.cancelMissionReplay!('cancelled')).toBe(true))
     await rejected
     await expect(kept).resolves.toMatchObject({ totalTrackCount: FIX_COUNT })
+  }, 30_000)
+
+  it('keeps the evidence a load has pinned when two of its pages overlap', async () => {
+    const first = await store.readMissionReplay!({ missionId, selectedTime: new Date().toISOString(),
+      ...SEEK_REQUEST, mapSession: 'seek' }, 'seek')
+    const query = { missionId, selectedTime: first.selectedTime, trackLimit: 1_000, objectLimit: 100,
+      cursor: first.nextCursor, replayGeneration: first.replayGeneration!, mapSession: 'seek' }
+    await Promise.all(['one', 'two'].map((id) => store.readMissionReplayTrackChunk!(query, id)))
+    await setDeviceStatus('offline')
+    await expect(store.readMissionReplayTrackChunk!(query, 'three')).resolves.toMatchObject({ totalTrackCount: FIX_COUNT })
+  }, 30_000)
+
+  it('finishes two overlapping map loads from their own evidence after a status change', async () => {
+    let arrived = 0
+    let change: () => void
+    const changed = new Promise<void>((resolve) => { change = resolve })
+    /** Holds both loads part way, changes the record once, then lets both continue. */
+    const afterTrackPage = async (page: number) => {
+      if (page !== 1) return
+      if (++arrived === 2) {
+        await setDeviceStatus('offline')
+        change()
+      }
+      await changed
+    }
+    const loads = await Promise.all(['one', 'two'].map((name) => loadMap({ name, afterTrackPage })))
+    for (const { tracks, last } of loads) {
+      expect(last).toMatchObject({ status: 'partial', data: expect.anything() })
+      expect(last.message).toMatch(/changed while this map was loading/u)
+      expect(tracks).toEqual(everyFix)
+    }
+    expect(startedWorkers).toHaveLength(2)
+  }, 30_000)
+
+  it('queues a third overlapping map load without taking evidence from the first two', async () => {
+    const seek = (name: string) => store.readMissionReplay!({ missionId, selectedTime: new Date().toISOString(),
+      ...SEEK_REQUEST, mapSession: name }, name)
+    const first = await seek('one')
+    await seek('two')
+    const third = loadMap({ name: 'three' })
+    await setDeviceStatus('offline')
+    const page = () => store.readMissionReplayTrackChunk!({ missionId, selectedTime: first.selectedTime, trackLimit: 1_000,
+      objectLimit: 100, cursor: first.nextCursor, replayGeneration: first.replayGeneration!, mapSession: 'one' }, 'page')
+    await expect(page()).resolves.toMatchObject({ totalTrackCount: FIX_COUNT })
+    expect(startedWorkers).toHaveLength(2)
+    // Ending one load admits the third and leaves the other's evidence pinned.
+    expect(await store.cancelMissionReplay!('two')).toBe(true)
+    expect(await third).toMatchObject({ tracks: everyFix, last: { status: 'ready' } })
+    await expect(page()).resolves.toMatchObject({ totalTrackCount: FIX_COUNT })
+    expect(startedWorkers).toHaveLength(3)
+    expect(await store.cancelMissionReplay!('two')).toBe(false)
+  }, 30_000)
+
+  it('releases the snapshot of a load that is cancelled between pages', async () => {
+    await store.readMissionReplay!({ missionId, selectedTime: new Date().toISOString(),
+      ...SEEK_REQUEST, mapSession: 'seek' }, 'seek')
+    await setDeviceStatus('offline')
+    const db = new Database(databasePath)
+    try {
+      db.pragma('busy_timeout = 0')
+      const checkpoint = () => db.pragma('wal_checkpoint(TRUNCATE)')[0]
+      expect(checkpoint()).toMatchObject({ busy: 1 })
+      expect(await store.cancelMissionReplay!('seek')).toBe(true)
+      await vi.waitFor(() => expect(checkpoint()).toMatchObject({ busy: 0 }), 5_000)
+    } finally { db.close() }
   }, 30_000)
 
   it('releases the database snapshot before drawing so the write-ahead log can be cleared', async () => {
@@ -308,7 +376,9 @@ describe('Replay map loading through the real mission store [audit P3]', () => {
     expect(startedWorkers).toHaveLength(2)
   }, 30_000)
 
-  it('closes promptly when the app quits between map pages', async () => {
+  it('closes promptly when the app quits between the pages of two map loads', async () => {
+    await store.readMissionReplay!({ missionId, selectedTime: new Date().toISOString(),
+      ...SEEK_REQUEST, mapSession: 'other' }, 'other')
     await loadMap({
       afterTrackPage: async (page) => {
         if (page !== 2) return
@@ -322,10 +392,10 @@ describe('Replay map loading through the real mission store [audit P3]', () => {
   it('cancels a map page that is waiting behind other work', async () => {
     const first = await store.readMissionReplay!({ missionId, selectedTime: new Date().toISOString(),
       ...SEEK_REQUEST }, 'seek')
-    const blocker = store.readMissionReplay!({ missionId, selectedTime: first.selectedTime, ...SEEK_REQUEST, mapSession: true }, 'blocker')
+    const blocker = store.readMissionReplay!({ missionId, selectedTime: first.selectedTime, ...SEEK_REQUEST, mapSession: 'blocker' }, 'blocker')
     const page = store.readMissionReplayTrackChunk!({ missionId, selectedTime: first.selectedTime,
       trackLimit: 1_000, objectLimit: 100, cursor: first.nextCursor, replayGeneration: first.replayGeneration!,
-      mapSession: true }, 'waiting')
+      mapSession: 'seek' }, 'waiting')
     const rejected = expect(page).rejects.toMatchObject({ name: 'AbortError' })
     await vi.waitFor(async () => expect(await store.cancelMissionReplay!('waiting')).toBe(true))
     await rejected

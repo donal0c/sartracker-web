@@ -27,6 +27,8 @@ export function supportsReplayMapSession(store: object): boolean {
 export async function loadReplayMap(input: {
   readonly first: MissionReplayReadResult
   readonly store: ReplayMapStore
+  /** The seek's request ID when that seek pinned the evidence this load continues. */
+  readonly mapSession?: string
   readonly requestId: () => string
   readonly isCurrent: () => boolean
   readonly signal?: AbortSignal
@@ -39,12 +41,12 @@ export async function loadReplayMap(input: {
   let projector: ReturnType<typeof createReplayMapProjector> | undefined
   const objects = [...first.objects]
   const total = first.totalTrackCount + first.totalObjectCount
-  const usesMapSession = first.replayGeneration !== undefined && supportsReplayMapSession(input.store)
+  const mapSession = first.replayGeneration === undefined ? undefined : input.mapSession
   const query: MissionReplayReadInput = {
     missionId: first.missionId, selectedTime: first.selectedTime,
     trackLimit: 1_000, objectLimit: 100,
     ...(first.replayGeneration === undefined ? {} : { replayGeneration: first.replayGeneration }),
-    ...(usesMapSession ? { mapSession: true as const } : {}),
+    ...(mapSession === undefined ? {} : { mapSession }),
     ...(first.deviceFilterIds.length ? { deviceIds: first.deviceFilterIds } : {}),
     ...(first.outingFilterIds.length ? { outingIds: first.outingFilterIds } : {}),
   }
@@ -53,9 +55,9 @@ export async function loadReplayMap(input: {
    * This releases that snapshot and reports whether the stored evidence has moved.
    */
   const hasEvidenceChanged = async (): Promise<boolean> => {
-    if (!usesMapSession) return false
+    if (mapSession === undefined) return false
     const finished = await input.store.finishMissionReplayMapLoad!(
-      { ...query, totalTrackCount: first.totalTrackCount }, input.requestId())
+      { ...query, mapSession, totalTrackCount: first.totalTrackCount }, input.requestId())
     if (finished.missionId !== first.missionId || finished.selectedTime !== first.selectedTime
       || typeof finished.evidenceChanged !== 'boolean') throw new Error('Replay map could not confirm its evidence is current. Re-seek the selected time.')
     return finished.evidenceChanged

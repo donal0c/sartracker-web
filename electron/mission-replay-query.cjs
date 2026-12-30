@@ -1024,7 +1024,7 @@ function normalizeReplayWorkerQuery(input, kind) {
   const normalized = normalizeReplayInput(input)
   if (kind === 'state') {
     // The seek opens the session, so it has no generation to continue yet.
-    return { ...normalized, ...(isReplayMapSession(input) ? { mapSession: true } : {}) }
+    return { ...normalized, ...(hasReplayMapSession(input) ? { mapSession: input.mapSession } : {}) }
   }
   if (kind === 'finish') {
     if (!Number.isSafeInteger(input.totalTrackCount) || input.totalTrackCount < 0) {
@@ -1032,6 +1032,7 @@ function normalizeReplayWorkerQuery(input, kind) {
     }
     return {
       ...normalized,
+      mapSession: requireReplayMapSession(input.mapSession),
       replayGeneration: normalizeReplaySnapshotGeneration(input.replayGeneration),
       totalTrackCount: input.totalTrackCount,
     }
@@ -1083,18 +1084,26 @@ function normalizeReplayWorkerQuery(input, kind) {
   throw new Error('Mission replay worker query kind is invalid.')
 }
 
-/** Validates the opt-in flag for reading through the shared map reader. */
-function isReplayMapSession(input) {
-  if (input.mapSession === undefined || input.mapSession === false) return false
-  if (input.mapSession !== true) throw new Error('Mission replay map session is invalid.')
+/** Reports whether a read opts in to its map load's own reader. */
+function hasReplayMapSession(input) {
+  if (input.mapSession === undefined) return false
+  requireReplayMapSession(input.mapSession)
   return true
 }
 
-/** Keeps the opt-in shared map reader together with the generation it must match. */
+/** Validates the identity of one map load, which is the request ID of its seek. */
+function requireReplayMapSession(value) {
+  if (typeof value !== 'string' || !/^[A-Za-z0-9._:-]{1,140}$/u.test(value)) {
+    throw new Error('Mission replay map session is invalid.')
+  }
+  return value
+}
+
+/** Keeps a map load's identity together with the generation its pages must match. */
 function normalizeReplayMapSession(input) {
-  if (!isReplayMapSession(input)) return {}
+  if (!hasReplayMapSession(input)) return {}
   return {
-    mapSession: true,
+    mapSession: input.mapSession,
     replayGeneration: normalizeReplaySnapshotGeneration(input.replayGeneration),
   }
 }

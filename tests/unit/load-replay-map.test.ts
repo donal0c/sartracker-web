@@ -208,7 +208,7 @@ describe('replay map loading [DON-215]', () => {
     await loadReplayMap({ first, store: {
       readMissionReplayTrackChunk: async () => ({ ...first, tracks: [track('only')], nextCursor: null }),
       finishMissionReplayMapLoad,
-    }, requestId: () => 'r', isCurrent: () => true, publish, createProjector: project.createProjector })
+    }, mapSession: 'seek', requestId: () => 'r', isCurrent: () => true, publish, createProjector: project.createProjector })
     expect(finishMissionReplayMapLoad).toHaveBeenCalledWith(expect.objectContaining({ totalTrackCount: 1, replayGeneration: 0 }), 'r')
     expect(project.finish).not.toHaveBeenCalled()
     expect(publish).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'error', data: null, message: 'Mission replay worker timed out.' }))
@@ -220,7 +220,7 @@ describe('replay map loading [DON-215]', () => {
     const finishMissionReplayMapLoad = vi.fn()
       .mockResolvedValueOnce({ missionId: 'm', selectedTime: first.selectedTime, evidenceChanged })
       .mockRejectedValueOnce(new Error('Mission live-store cleanup is starting; ordinary Review is unavailable.'))
-    await loadReplayMap({ first, store: { finishMissionReplayMapLoad }, requestId: () => 'r', isCurrent: () => true,
+    await loadReplayMap({ first, store: { finishMissionReplayMapLoad }, mapSession: 'seek', requestId: () => 'r', isCurrent: () => true,
       publish, createProjector: project.createProjector })
     expect(project.finish).toHaveBeenCalledOnce()
     expect(finishMissionReplayMapLoad).toHaveBeenCalledTimes(2)

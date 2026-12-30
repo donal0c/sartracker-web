@@ -158,16 +158,16 @@ describe('Mission Replay query IPC ownership [DON-278]', () => {
     )
     const mapQuery = { missionId: 'mission-1', selectedTime: '2026-08-28T12:00:00Z', trackLimit: 100,
       cursor: 'bounded-cursor', replayGeneration: 1 }
-    await missionStore.readMissionReplayTrackChunk({ ...mapQuery, mapSession: true, extra: 'x' }, 'map-page')
+    await missionStore.readMissionReplayTrackChunk({ ...mapQuery, mapSession: 'map-seek', extra: 'x' }, 'map-page')
     expect(invoke).toHaveBeenLastCalledWith(
-      'sartracker:mission-store:read-mission-replay-track-chunk', { ...mapQuery, mapSession: true }, 'map-page',
+      'sartracker:mission-store:read-mission-replay-track-chunk', { ...mapQuery, mapSession: 'map-seek' }, 'map-page',
     )
     const seekQuery = { missionId: 'mission-1', selectedTime: '2026-08-28T12:00:00Z', trackLimit: 100 }
-    await missionStore.readMissionReplay({ ...seekQuery, mapSession: true, extra: 'x' }, 'map-seek')
+    await missionStore.readMissionReplay({ ...seekQuery, mapSession: 'map-seek', extra: 'x' }, 'map-seek')
     expect(invoke).toHaveBeenLastCalledWith(
-      'sartracker:mission-store:read-mission-replay', { ...seekQuery, mapSession: true }, 'map-seek',
+      'sartracker:mission-store:read-mission-replay', { ...seekQuery, mapSession: 'map-seek' }, 'map-seek',
     )
-    const finishQuery = { ...seekQuery, replayGeneration: 1, totalTrackCount: 7 }
+    const finishQuery = { ...seekQuery, mapSession: 'map-seek', replayGeneration: 1, totalTrackCount: 7 }
     await missionStore.finishMissionReplayMapLoad({ ...finishQuery, cursor: 'unused', extra: 'x' }, 'map-finish')
     expect(invoke).toHaveBeenLastCalledWith(
       'sartracker:mission-store:finish-mission-replay-map-load', finishQuery, 'map-finish',
@@ -427,11 +427,11 @@ describe('Mission Replay query IPC ownership [DON-278]', () => {
     })
     const sender = Object.assign(new EventEmitter(), { id: 12 })
     const query = { missionId: 'mission-1', selectedTime: '2026-08-28T12:00:00.000Z', trackLimit: 100,
-      replayGeneration: 3, totalTrackCount: 7 }
+      mapSession: 'seek', replayGeneration: 3, totalTrackCount: 7 }
 
     await expect(handlers.get('mapFinish')?.({ sender }, { ...query, extra: 'x' }, 'finish'))
       .resolves.toEqual({ evidenceChanged: true })
-    expect(finishMissionReplayMapLoad).toHaveBeenCalledWith({ ...query, objectLimit: 100,
+    expect(finishMissionReplayMapLoad).toHaveBeenCalledWith({ ...query, mapSession: '12:mission-replay:seek', objectLimit: 100,
       deviceIds: null, outingIds: null, timezone: 'Europe/Dublin' }, '12:mission-replay:finish')
   })
 

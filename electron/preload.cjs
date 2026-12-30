@@ -251,6 +251,7 @@ const ARCHIVE_PROGRESS_PHASES = new Set([
 const ARCHIVE_PROGRESS_UNITS = new Set(['bytes', 'files', 'phases', 'rows', 'tables'])
 
 const REPLAY_IPC_STRING_LIMITS = Object.freeze({
+  mapSession: 100,
   missionId: 200,
   selectedTime: 64,
   timezone: 64,
@@ -354,19 +355,14 @@ function projectReplayQueryForIpc(input, kind) {
   copyReplayFilter(input, projected, 'deviceIds')
   copyReplayFilter(input, projected, 'outingIds')
 
-  if (kind === 'state') {
-    if (input.mapSession === true) projected.mapSession = true
-  } else if (kind === 'chunk') {
+  if (kind !== 'filters') copyReplayString(input, projected, 'mapSession')
+  if (kind === 'chunk') {
     copyReplayString(input, projected, 'cursor')
-    if (input.mapSession === true) {
-      projected.mapSession = true
-      copyReplayInteger(input, projected, 'replayGeneration')
-    }
+    if (input.mapSession !== undefined) copyReplayInteger(input, projected, 'replayGeneration')
   } else if (kind === 'finish') {
     copyReplayInteger(input, projected, 'replayGeneration')
     copyReplayInteger(input, projected, 'totalTrackCount')
   } else if (kind === 'objects') {
-    if (input.mapSession === true) projected.mapSession = true
     copyReplayString(input, projected, 'objectCursor')
     copyReplayInteger(input, projected, 'replayGeneration')
     if (input.objectDetails !== undefined) projected.objectDetails = projectReplayObjectDetails(input.objectDetails)

@@ -31,6 +31,10 @@ function registerMissionReplayQueryIpcHandlers(input) {
             ? 'filters'
             : kind === 'mapFinish' ? 'finish' : 'state'
       const normalizedQuery = normalizeReplayWorkerQuery(query, workerKind)
+      if (normalizedQuery.mapSession !== undefined) {
+        // Scoped like its seek's request ID, so cancelling that ID also releases the map load.
+        normalizedQuery.mapSession = scopeMissionReplayRequestId(event, normalizedQuery.mapSession)
+      }
       let cleanupRequested = false
       const cancelDestroyedSenderQuery = () => {
         if (cleanupRequested) return

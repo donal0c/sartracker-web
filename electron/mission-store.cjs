@@ -203,6 +203,8 @@ const MAX_GPX_RECEIPT_RECOVERY_ROWS_PER_TURN = 100
 const MAX_GPX_RECEIPT_RECOVERY_BYTES_PER_TURN = 1024 * 1024
 const MAX_INLINE_GPX_SOURCE_BASE64_LENGTH = 256 * 1024
 const MAX_ADMITTED_GPX_IMPORT_BATCHES = 4
+// Two map loads can overlap; each holds one worker, connection and read snapshot.
+const MAX_MISSION_REPLAY_MAP_WORKERS = 2
 const BACKUP_FILE_NAME = 'mission-store.backup.sqlite'
 const ARCHIVE_DIRECTORY_NAME = 'archives'
 const ARCHIVE_CORRECTION_RECOVERY_METADATA_KEY =
@@ -620,7 +622,9 @@ function createElectronMissionStore(options) {
   let missionReviewWorkerTail = Promise.resolve()
   let missionReplayWorkerTail = Promise.resolve()
   let missionReplayMapWorkerTail = Promise.resolve()
-  let missionReplayMapSession = null
+  // Readers admitted to a map worker slot, and each map load's reader by session ID.
+  const activeMissionReplayMapReaders = new Set()
+  const missionReplayMapReadersBySession = new Map()
   let outingFixSummaryWorkerTail = Promise.resolve()
   let coverageChunkWorkerTail = Promise.resolve()
   const queuedGpxEvidenceImports = []
@@ -809,7 +813,7 @@ function createElectronMissionStore(options) {
       throw error
     }
     cleanupReviewBarrierByMission.set(missionId, operationId)
-    retireMissionReplayMapSession()
+    retireMissionReplayMapSessions()
     const activeReads = activeLiveReviewReadsByMission.get(missionId)
     if (activeReads !== undefined) await Promise.allSettled([...activeReads])
   }
@@ -2067,7 +2071,7 @@ function createElectronMissionStore(options) {
       for (const activeQuery of missionReplayQueryControllersByRequestId.values()) {
         activeQuery.controller.abort()
       }
-      retireMissionReplayMapSession()
+      retireMissionReplayMapSessions()
       const shutdownTasks = active.map((entry) => entry.quiesced)
       shutdownTasks.push(backupsSettled)
       // Queued watched-folder scans refuse once shutdown is requested; join the
@@ -2894,7 +2898,9 @@ function createElectronMissionStore(options) {
     cancelMissionReplay: async (requestId) => {
       const normalizedRequestId = normalizeMissionReviewRequestId(requestId, true)
       const activeQuery = missionReplayQueryControllersByRequestId.get(normalizedRequestId)
-      if (activeQuery === undefined) return false
+      // A map session is named after its seek, so cancelling the seek also ends its map load.
+      const released = retireMissionReplayMapSession(normalizedRequestId)
+      if (activeQuery === undefined) return released
       activeQuery.controller.abort()
       await activeQuery.completion.catch(() => undefined)
       return true
@@ -3441,7 +3447,7 @@ function createElectronMissionStore(options) {
     }
     const controller = new AbortController()
     const usesMapSession = kind === 'finish'
-      || (input.mapSession === true && (kind === 'state' || kind === 'chunk' || kind === 'objects'))
+      || (input.mapSession !== undefined && (kind === 'state' || kind === 'chunk' || kind === 'objects'))
     const query = usesMapSession
       ? readMissionReplayMapPage({ query: input, signal: controller.signal, kind })
       : enqueueMissionReplayRead({ query: input, signal: controller.signal, kind })
@@ -3460,45 +3466,64 @@ function createElectronMissionStore(options) {
     return result
   }
 
-  /** Lets any current map page finish, then releases its worker and snapshot. */
-  function retireMissionReplayMapSession() {
-    missionReplayMapSession?.reader.retire()
-    missionReplayMapSession = null
+  /** Lets current map pages finish, then releases every map worker and snapshot. */
+  function retireMissionReplayMapSessions() {
+    for (const reader of missionReplayMapReadersBySession.values()) reader.retire()
+    missionReplayMapReadersBySession.clear()
   }
 
-  /** Identifies the one map load whose pages may share a pinned snapshot. */
-  function missionReplayMapSessionKey(query, replayGeneration) {
-    // The renderer omits empty filters, so they must match an absent filter.
-    const filter = (ids) => ids === null || ids.length === 0 ? null : ids
-    return JSON.stringify([query.missionId, query.selectedTime, replayGeneration,
-      filter(query.deviceIds), filter(query.outingIds)])
+  /** Releases one map load without disturbing another. */
+  function retireMissionReplayMapSession(session) {
+    const reader = missionReplayMapReadersBySession.get(session)
+    missionReplayMapReadersBySession.delete(session)
+    reader?.retire()
+    return reader !== undefined
   }
 
   /**
-   * Reads a map seek or page through the worker already serving the same load.
-   * Map workers run one at a time in their own slot, beside the one-shot Replay
-   * slot, so paging the Replay panels cannot drop the evidence a map has pinned.
-   * An overlapping map read waits for its own reader instead of being refused,
-   * and cancelling one of them cannot stop the other.
+   * Creates a map reader that starts once a map worker slot is free. A load beyond
+   * the limit waits; it never takes the pinned evidence of a load in progress.
+   */
+  function createQueuedMissionReplayMapReader() {
+    const ready = missionReplayMapWorkerTail.then(async () => {
+      while (activeMissionReplayMapReaders.size >= MAX_MISSION_REPLAY_MAP_WORKERS) {
+        await Promise.race([...activeMissionReplayMapReaders].map((active) => active.workerExited))
+      }
+      activeMissionReplayMapReaders.add(reader)
+      void reader.workerExited.then(() => activeMissionReplayMapReaders.delete(reader))
+    })
+    const reader = createMissionReplayMapReader({ databasePath, ready })
+    missionReplayMapWorkerTail = ready
+    return reader
+  }
+
+  /**
+   * Reads a map seek or page through the worker that belongs to its map load, in
+   * slots beside the one-shot Replay slot, so neither another map load nor paging
+   * the Replay panels can drop the evidence a load has pinned. A second read made
+   * while its own load is busy gets a reader for that page only, so cancelling one
+   * cannot stop the other.
    */
   function readMissionReplayMapPage(input) {
     const query = normalizeReplayWorkerQuery(input.query, input.kind)
-    const key = input.kind === 'state' ? null : missionReplayMapSessionKey(query, query.replayGeneration)
-    if (key === null || missionReplayMapSession?.key !== key
-      || missionReplayMapSession.reader.retired || missionReplayMapSession.reader.busy) {
-      retireMissionReplayMapSession()
-      const previousWorker = missionReplayMapWorkerTail
-      const reader = createMissionReplayMapReader({ databasePath, ready: previousWorker })
-      missionReplayMapWorkerTail = previousWorker.then(() => reader.workerExited)
-      missionReplayMapSession = { key, reader }
+    const session = query.mapSession
+    // A seek must pin current evidence, never continue an older snapshot.
+    if (input.kind === 'state') retireMissionReplayMapSession(session)
+    const current = missionReplayMapReadersBySession.get(session)
+    const overlapping = current !== undefined && !current.retired && current.busy
+    let reader = current
+    if (current === undefined || current.retired || overlapping) {
+      reader = createQueuedMissionReplayMapReader()
+      if (!overlapping) {
+        missionReplayMapReadersBySession.set(session, reader)
+        void reader.workerExited.then(() => {
+          if (missionReplayMapReadersBySession.get(session) === reader) missionReplayMapReadersBySession.delete(session)
+        })
+      }
     }
-    const session = missionReplayMapSession
-    const result = session.reader.read({ query, kind: input.kind, signal: input.signal }).then((page) => {
-      // A seek learns the generation its pages will continue from its own snapshot.
-      if (key === null) session.key = missionReplayMapSessionKey(query, page.replayGeneration)
-      return page
-    })
-    Object.defineProperty(result, 'workerExited', { value: session.reader.workerExited })
+    const result = reader.read({ query, kind: input.kind, signal: input.signal })
+    if (overlapping) reader.retire()
+    Object.defineProperty(result, 'workerExited', { value: reader.workerExited })
     return result
   }
 

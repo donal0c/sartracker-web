@@ -134,18 +134,20 @@ describe('mission replay map reader lifetime [audit P3]', () => {
   })
 
   it('admits a shared map page only with the generation it continues', () => {
-    expect(normalizeReplayWorkerQuery({ ...query, mapSession: true, extra: 'x' }, 'chunk'))
-      .toMatchObject({ mapSession: true, replayGeneration: 3 })
+    expect(normalizeReplayWorkerQuery({ ...query, mapSession: 'seek-1', extra: 'x' }, 'chunk'))
+      .toMatchObject({ mapSession: 'seek-1', replayGeneration: 3 })
     expect(normalizeReplayWorkerQuery(query, 'chunk')).not.toHaveProperty('mapSession')
-    expect(normalizeReplayWorkerQuery({ ...query, replayGeneration: undefined, mapSession: true }, 'state'))
-      .toMatchObject({ mapSession: true })
+    expect(normalizeReplayWorkerQuery({ ...query, replayGeneration: undefined, mapSession: 'seek-1' }, 'state'))
+      .toMatchObject({ mapSession: 'seek-1' })
     for (const [input, kind] of [
-      [{ ...query, mapSession: 'yes' }, 'chunk'],
-      [{ ...query, mapSession: true, replayGeneration: undefined }, 'chunk'],
-      [{ ...query, replayGeneration: -1 }, 'finish'],
-      [{ ...query, totalTrackCount: -1 }, 'finish'],
-      [{ ...query, totalTrackCount: undefined }, 'finish'],
-      [{ ...query, mapSession: 'yes' }, 'state'],
+      [{ ...query, mapSession: true }, 'chunk'],
+      [{ ...query, mapSession: 'seek-1', replayGeneration: undefined }, 'chunk'],
+      [{ ...query, mapSession: 'not allowed' }, 'chunk'],
+      [{ ...query, totalTrackCount: 1 }, 'finish'],
+      [{ ...query, mapSession: 'seek-1', totalTrackCount: 1, replayGeneration: -1 }, 'finish'],
+      [{ ...query, mapSession: 'seek-1', totalTrackCount: -1 }, 'finish'],
+      [{ ...query, mapSession: 'seek-1', totalTrackCount: undefined }, 'finish'],
+      [{ ...query, mapSession: true }, 'state'],
     ] as const) expect(() => normalizeReplayWorkerQuery(input, kind)).toThrow(/Mission replay map/u)
   })
 })

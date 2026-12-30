@@ -35,15 +35,44 @@ describe('startMissionReviewRuntime', () => {
     const selectedTime = '2026-04-10T08:20:00.000Z'
     const readMissionReplay = vi.fn().mockResolvedValue({ ...replayResult(selectedTime, 'live'), replayGeneration: 0 })
     const finishMissionReplayMapLoad = vi.fn().mockResolvedValue({ missionId: FIRST_MISSION.id, selectedTime, evidenceChanged: false })
+    const cancelMissionReplay = vi.fn().mockResolvedValue(true)
     const runtime = await startMissionReviewRuntime({
-      missionStore: createMissionReviewStoreStub({ readMissionReplay, finishMissionReplayMapLoad }),
+      missionStore: createMissionReviewStoreStub({ readMissionReplay, finishMissionReplayMapLoad, cancelMissionReplay }),
       layerCatalogStore: { listMetadata: vi.fn().mockResolvedValue([]) }, applyRuntime: vi.fn(),
     })
     await runtime.load(FIRST_MISSION.id)
     await runtime.seekReplay(selectedTime)
     expect(readMissionReplay.mock.lastCall![0]).not.toHaveProperty('mapSession')
+    expect(cancelMissionReplay).not.toHaveBeenCalled()
     await runtime.seekReplay(selectedTime, undefined, true)
-    expect(readMissionReplay.mock.lastCall![0]).toHaveProperty('mapSession', true)
+    const [seek, seekRequestId] = readMissionReplay.mock.lastCall!
+    expect(seek).toHaveProperty('mapSession', seekRequestId)
+    expect(finishMissionReplayMapLoad).toHaveBeenCalledWith(expect.objectContaining({ mapSession: seekRequestId }), expect.any(String))
+    expect(cancelMissionReplay.mock.calls).toEqual([[seekRequestId]])
+  })
+
+  it('releases the pinned evidence of a map load that a newer seek replaced [audit P3]', async () => {
+    stubReplayMapWorker()
+    const selectedTime = '2026-04-10T08:20:00.000Z'
+    const readMissionReplay = vi.fn().mockResolvedValue({ ...replayResult(selectedTime, 'live'), replayGeneration: 0 })
+    const result = { missionId: FIRST_MISSION.id, selectedTime, evidenceChanged: false }
+    let releaseFirst: (value: typeof result) => void = () => undefined
+    const finishMissionReplayMapLoad = vi.fn().mockResolvedValue(result)
+      .mockReturnValueOnce(new Promise((resolve) => { releaseFirst = resolve }))
+    const cancelMissionReplay = vi.fn().mockResolvedValue(true)
+    const runtime = await startMissionReviewRuntime({
+      missionStore: createMissionReviewStoreStub({ readMissionReplay, finishMissionReplayMapLoad, cancelMissionReplay }),
+      layerCatalogStore: { listMetadata: vi.fn().mockResolvedValue([]) }, applyRuntime: vi.fn(),
+    })
+    await runtime.load(FIRST_MISSION.id)
+    const first = runtime.seekReplay(selectedTime, undefined, true)
+    await vi.waitFor(() => expect(finishMissionReplayMapLoad).toHaveBeenCalledOnce())
+    await runtime.seekReplay(selectedTime, undefined, true)
+    releaseFirst(result)
+    await first
+    const seeks = readMissionReplay.mock.calls.map(([, requestId]) => requestId)
+    expect(seeks).toHaveLength(2)
+    for (const seek of seeks) expect(cancelMissionReplay).toHaveBeenCalledWith(seek)
   })
 
   it('recovers a failed first-page continuation without resetting Review [DON-279]', async () => {

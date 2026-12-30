@@ -25,7 +25,7 @@ const FINISHED_IDLE_LIMIT_MS = 2_000
  *
  * @param {object} input
  * @param {string} input.databasePath
- * @param {Promise<unknown>} [input.ready] Settles when an earlier worker has exited.
+ * @param {Promise<unknown>} [input.ready] Settles when a map worker slot is free.
  * @param {number} [input.snapshotLimitMs]
  * @param {number} [input.idleLimitMs]
  * @param {(options: object) => object} [input.createWorker]
@@ -108,7 +108,7 @@ function createMissionReplayMapReader(input) {
     })
   }
 
-  /** Sends the outstanding page once no other Replay worker is running. */
+  /** Sends the outstanding page once this reader has a worker slot. */
   const sendPending = () => {
     const page = pending
     if (page === null) return
