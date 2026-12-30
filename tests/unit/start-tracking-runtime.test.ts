@@ -4571,7 +4571,7 @@ describe('startTrackingRuntime', () => {
     })
   })
 
-  it('reuses persisted legacy coordinate keys while revalidating sourced fixes for corrections', async () => {
+  it('revalidates sourced fixes for corrections without reading stored history [audit P7]', async () => {
     const listPositions = vi.fn().mockResolvedValue([
       {
         source_position_id: SNAPSHOT.positions[0].id,
@@ -4611,7 +4611,7 @@ describe('startTrackingRuntime', () => {
     await pollerHooks?.onSnapshot(SNAPSHOT, { historyResetKey: 'mission-1' })
     await pollerHooks?.onSnapshot(SNAPSHOT, { historyResetKey: 'mission-1' })
 
-    expect(listPositions).toHaveBeenCalledTimes(1)
+    expect(listPositions).not.toHaveBeenCalled()
     expect(addPosition).toHaveBeenCalledTimes(8)
   })
 

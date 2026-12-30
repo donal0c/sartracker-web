@@ -3315,6 +3315,28 @@ function limitSnapshotForMissionPersistence(
   }
 }
 
+/**
+ * Reads the duplicate-suppression keys of a mission's stored fixes. This is up
+ * to 5,000 full rows per device read on the desktop main process, so call it
+ * only when a fix without a source id needs the check [audit P7].
+ */
+async function loadPersistedPositionKeys(
+  missionStore: TrackingRuntimeMissionStore,
+  missionId: string,
+): Promise<PersistedPositionKeyCache> {
+  const positions = missionStore.listRecentPositions === undefined
+    ? await missionStore.listPositions(missionId)
+    : await missionStore.listRecentPositions(missionId, MAX_RESTART_BREADCRUMBS_PER_DEVICE)
+  return {
+    missionId,
+    keys: new Set(positions.flatMap((position) => createPersistedPositionKeys(position))),
+  }
+}
+
+/**
+ * Saves a snapshot's devices and accepted fixes to the active mission. Returns
+ * the duplicate keys to reuse, or null while they have not been read.
+ */
 async function persistTrackingSnapshot(
   snapshot: TrackingSnapshot,
   missionStore: TrackingRuntimeMissionStore,
@@ -3337,22 +3359,21 @@ async function persistTrackingSnapshot(
     return null
   }
 
-  const nextPositionKeyCache =
-    persistedPositionKeyCache?.missionId === activeMission.id
-      ? persistedPositionKeyCache
-      : {
-          missionId: activeMission.id,
-          keys: new Set(
-            (
-              missionStore.listRecentPositions === undefined
-                ? await missionStore.listPositions(activeMission.id)
-                : await missionStore.listRecentPositions(
-                    activeMission.id,
-                    MAX_RESTART_BREADCRUMBS_PER_DEVICE,
-                  )
-            ).flatMap((position) => createPersistedPositionKeys(position)),
-          ),
-        }
+  const acceptedPositions = [
+    ...getBreadcrumbsForMissionPersistence(snapshot),
+    ...snapshot.positions,
+  ].filter((position) =>
+    position.timestamp_source === 'fix' && position.fix_time_unverified !== true)
+  // Null means the stored keys were never read, not that none are stored, so a
+  // later fix without an id still gets its duplicate check [audit P7].
+  let nextPositionKeyCache =
+    persistedPositionKeyCache?.missionId === activeMission.id ? persistedPositionKeyCache : null
+  if (
+    nextPositionKeyCache === null &&
+    acceptedPositions.some((position) => createIncomingPositionCacheKeys(position).length > 0)
+  ) {
+    nextPositionKeyCache = await loadPersistedPositionKeys(missionStore, activeMission.id)
+  }
 
   // Persist all devices in ONE batched write when the store supports it. A per-device loop is
   // one commit — and at synchronous=FULL one fsync — per device, so a 32-device mission blocked
@@ -3408,15 +3429,12 @@ async function persistTrackingSnapshot(
   const newPositionKeys: string[] = []
   const stagedPositionKeys = new Set<string>()
 
-  for (const position of [...getBreadcrumbsForMissionPersistence(snapshot), ...snapshot.positions]) {
-    if (position.timestamp_source !== 'fix' || position.fix_time_unverified === true) {
-      continue
-    }
+  for (const position of acceptedPositions) {
     const positionKeys = createIncomingPositionCacheKeys(position)
     const cacheLookupKeys = positionKeys
     if (
       cacheLookupKeys.some((positionKey) =>
-        nextPositionKeyCache.keys.has(positionKey) || stagedPositionKeys.has(positionKey)
+        nextPositionKeyCache?.keys.has(positionKey) || stagedPositionKeys.has(positionKey)
       )
     ) {
       continue
@@ -3447,7 +3465,7 @@ async function persistTrackingSnapshot(
   }
 
   // Each Electron store call is one synchronous SQLite transaction on the main
-  // thread. After a restart the key cache is empty, so one snapshot can carry
+  // thread. After a restart no keys are loaded, so one snapshot can carry
   // thousands of unseen fixes; write them in bounded pieces so no single
   // transaction holds the main loop. Pieces carry no checkpoint, inserts are
   // idempotent, and keys are cached only after every piece succeeds, so a
@@ -3483,7 +3501,7 @@ async function persistTrackingSnapshot(
   }
 
   for (const positionKey of newPositionKeys) {
-    nextPositionKeyCache.keys.add(positionKey)
+    nextPositionKeyCache?.keys.add(positionKey)
   }
 
   return nextPositionKeyCache
