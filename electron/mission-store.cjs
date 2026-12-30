@@ -4984,7 +4984,6 @@ function migrate(db, archiveDirectory) {
   })
   applyMigrations()
   const legacyGpxBackfill = backfillLegacyGpxRevisions(db, migrationTime, 3, false)
-  clearOutingsFromReplacedGpxBytes(db, migrationTime)
   return {
     legacyGpxBackfillRemaining: legacyGpxBackfill.remaining,
     legacyMissionObjectBackfillRemaining: readLegacyMissionObjectBackfillPending(db),
@@ -8604,7 +8603,6 @@ async function unlockFinalizedMission(
       reason,
       ...(signal === undefined ? {} : { signal }),
     })
-    clearOutingsFromReplacedGpxBytes(db, now(), missionId)
     return getMission(db, missionId)
   }
   assertMissionFinalizationNotInProgress(db, missionId)
@@ -8642,7 +8640,6 @@ async function unlockFinalizedMission(
         resulting_status: 'finished',
       },
     )
-    clearOutingsFromReplacedGpxBytes(db, timestamp, missionId)
   })
   transaction()
   return getMission(db, missionId)
@@ -12018,37 +12015,6 @@ function clearGpxOutingFromReplacedBytes(db, track, timestamp) {
   const revisionSequence = Number(track.revision_sequence) + 1
   const auditEventId = insertGpxOutingClearedEvent(db, track, revisionSequence, timestamp)
   insertGpxOutingRevision(db, track, null, revisionSequence, timestamp, auditEventId)
-}
-
-/**
- * Repairs tracks that an older version overwrote while files shared them, even
- * when the files never separate now: the other file may be gone, unreadable or
- * identical. Runs when the store opens and when a finalized mission is unlocked.
- * A mission that is still read-only keeps its history unchanged [audit B5].
- */
-function clearOutingsFromReplacedGpxBytes(db, timestamp, missionId = null) {
-  // Only a track with a second file and a second content can be affected, so
-  // ordinary tracks never cost a read of the mission's audit events.
-  const candidates = db.prepare(`SELECT id, mission_id FROM gpx_track_imports AS imports
-    WHERE (@missionId IS NULL OR mission_id = @missionId)
-      AND outing_id IS NOT NULL AND import_state = 'complete'
-      AND EXISTS (SELECT 1 FROM gpx_import_aliases AS aliases
-        WHERE aliases.mission_id = imports.mission_id AND aliases.import_id = imports.id
-          AND aliases.source_path <> imports.source_path)
-      AND EXISTS (SELECT 1 FROM gpx_import_revisions AS revisions
-        WHERE revisions.import_id = imports.id AND revisions.content_sha256 <> imports.content_sha256)
-    ORDER BY mission_id, id`).all({ missionId })
-  for (const candidate of candidates) {
-    db.transaction(() => {
-      try {
-        ensureWritableMission(db, candidate.mission_id)
-      } catch {
-        return // Read-only for now; its unlock or a later start repairs it.
-      }
-      const track = db.prepare('SELECT * FROM gpx_track_imports WHERE id = ?').get(candidate.id)
-      if (track !== undefined) clearGpxOutingFromReplacedBytes(db, track, timestamp)
-    }).immediate()
-  }
 }
 
 /**
