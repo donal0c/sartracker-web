@@ -113,10 +113,7 @@ export function MissionReviewWorkspace() {
   const [markerQuery, setMarkerQuery] = useState('')
   const [markerType, setMarkerType] = useState<'all' | 'ipp_lkp' | 'clue' | 'hazard' | 'casualty'>('all')
   const [selectedMarkerId, setSelectedMarkerId] = useState<string | null>(null)
-  const [pathStatuses, setPathStatuses] = useState<Readonly<Record<string, {
-    readonly feedback: string | null
-    readonly error: string | null
-  }>>>({})
+  const [pathStatuses, setPathStatuses] = useState<Readonly<Record<string, PathOpenResult>>>({})
   const [archiveAttachments, setArchiveAttachments] = useState<
     readonly ArchiveReviewAttachmentReference[]
   >([])
@@ -520,7 +517,8 @@ export function MissionReviewWorkspace() {
                         hasMore={archiveAttachmentCursor !== null}
                         loading={archiveAttachmentLoading}
                         onLoadMore={() => void loadNextArchiveAttachments()}
-                        onOpen={(entry) => void handleOpenPath(entry.attachmentPath, entry)}
+                        onOpen={(entry) => void handleOpenPath(entry.attachmentPath, entry, archivedAttachmentView(entry))}
+                        resultFor={(entry) => pathStatuses[archivedAttachmentView(entry)]}
                         totalCount={archiveAttachmentTotal}
                       />
                     ) : null}
@@ -626,13 +624,21 @@ export function MissionReviewWorkspace() {
     </>
   )
 
+  /** Ties an archived opening to its own evidence reference, whichever marker is selected. */
+  function archivedAttachmentView(entry: ArchiveReviewAttachmentReference): string {
+    return JSON.stringify([
+      'archived-attachment', archiveSession?.sessionId,
+      entry.attachmentPath, entry.referenceKind, entry.referenceId,
+    ])
+  }
+
   async function handleOpenPath(path: string | null, reference: {
     readonly referenceKind: string
     readonly referenceId: string
-  } | null = null): Promise<void> {
+  } | null = null, view = pathView): Promise<void> {
     /** Records this attempt's result against the view that requested it. */
-    const showResult = (result: { readonly feedback: string | null; readonly error: string | null }): void => {
-      setPathStatuses((statuses) => ({ ...statuses, [pathView]: result }))
+    const showResult = (result: PathOpenResult): void => {
+      setPathStatuses((statuses) => ({ ...statuses, [view]: result }))
     }
     if (path === null) {
       showResult({ feedback: null, error: 'No path is available for this item yet.' })
@@ -1009,6 +1015,7 @@ function ArchivedAttachmentLedger(props: {
   readonly loading: boolean
   readonly onLoadMore: () => void
   readonly onOpen: (entry: ArchiveReviewAttachmentReference) => void
+  readonly resultFor: (entry: ArchiveReviewAttachmentReference) => PathOpenResult | undefined
   readonly totalCount: number
 }) {
   return (
@@ -1035,19 +1042,24 @@ function ArchivedAttachmentLedger(props: {
       ) : (
         <div className="mt-3 space-y-2">
           {props.entries.map((entry) => (
-            <button
-              className="flex w-full items-center justify-between gap-3 rounded-xl border border-stone-700 bg-stone-900/60 px-3 py-3 text-left text-sm text-stone-100 disabled:opacity-50"
-              data-testid={`mission-review-archived-attachment-${entry.referenceId.replace(/[^A-Za-z0-9_-]/gu, '-')}`}
-              disabled={props.loading}
-              key={`${entry.attachmentPath}\u0000${entry.referenceKind}\u0000${entry.referenceId}`}
-              onClick={() => props.onOpen(entry)}
-              type="button"
-            >
-              <span className="break-all font-medium">{entry.attachmentPath}</span>
-              <span className="shrink-0 font-mono text-[11px] text-stone-400">
-                {entry.referenceKind.replaceAll('_', ' ')}
-              </span>
-            </button>
+            <div key={`${entry.attachmentPath}\u0000${entry.referenceKind}\u0000${entry.referenceId}`}>
+              <button
+                className="flex w-full items-center justify-between gap-3 rounded-xl border border-stone-700 bg-stone-900/60 px-3 py-3 text-left text-sm text-stone-100 disabled:opacity-50"
+                data-testid={`mission-review-archived-attachment-${entry.referenceId.replace(/[^A-Za-z0-9_-]/gu, '-')}`}
+                disabled={props.loading}
+                onClick={() => props.onOpen(entry)}
+                type="button"
+              >
+                <span className="break-all font-medium">{entry.attachmentPath}</span>
+                <span className="shrink-0 font-mono text-[11px] text-stone-400">
+                  {entry.referenceKind.replaceAll('_', ' ')}
+                </span>
+              </button>
+              <PathStatus
+                error={props.resultFor(entry)?.error ?? null}
+                feedback={props.resultFor(entry)?.feedback ?? null}
+              />
+            </div>
           ))}
         </div>
       )}
@@ -1158,8 +1170,11 @@ function EmptyState(props: { readonly message: string; readonly testId?: string 
   )
 }
 
+/** The outcome of one attempt to hand a file or attachment to another app. */
+type PathOpenResult = { readonly feedback: string | null; readonly error: string | null }
+
 /** Shows whether the last file or attachment was handed to another app. */
-function PathStatus(props: { readonly error: string | null; readonly feedback: string | null }) {
+function PathStatus(props: PathOpenResult) {
   return (
     <>
       {props.feedback !== null ? (

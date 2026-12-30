@@ -409,6 +409,33 @@ describe('archive-backed Mission Review workspace safety [DON-253 / BCP-16]', ()
     })
   })
 
+  it.each(['no marker', 'an unrelated marker'])('shows a failed archived opening beside its own entry with %s selected [audit B3]', async (selection) => {
+    const openAttachment = vi.fn().mockRejectedValue(new Error('Archived attachment could not be opened.'))
+    installArchiveReviewState({ openAttachment })
+    if (selection === 'an unrelated marker') {
+      const { snapshot } = useMissionReviewStore.getState()
+      useMissionReviewStore.setState({
+        snapshot: { ...snapshot, markerRows: [{
+          id: 'marker-unrelated', type: 'clue', name: 'Unrelated clue', description: '',
+          attachmentPath: 'unrelated.jpg', detailRows: [], historyRows: [],
+        }] },
+      } as never)
+    }
+    await act(async () => { root.render(createElement(MissionReviewWorkspace)) })
+    clickTab('Marker Log')
+    await act(async () => { await Promise.resolve() })
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>(
+        '[data-testid="mission-review-archived-attachment-marker-version-retired"]',
+      )?.click()
+    })
+
+    const errors = host.querySelectorAll('[data-testid="mission-review-path-error"]')
+    expect(errors).toHaveLength(1)
+    expect(errors[0]?.textContent).toBe('Archived attachment could not be opened.')
+    expect(errors[0]?.closest('[data-testid="mission-review-archived-attachment-ledger"]')).not.toBeNull()
+  })
+
   it('shows retained search evidence but no mutation controls for an archive read source', () => {
     act(() => root.render(createElement(SearchOperationsTab, {
       controller: { load: vi.fn() } as unknown as MissionReviewController,
