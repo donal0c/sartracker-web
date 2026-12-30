@@ -3,7 +3,8 @@ import { create } from 'zustand'
 
 import type { Mission } from '../../infrastructure/mission-store/tauri-mission-store'
 import { useMissionStore } from './mission-store'
-import { CLOCK_TOLERANCE_MS } from '../../../shared/mission-start-correction.mjs'
+import { useParticipantStore, type ParticipantRuntimeState } from '../participants/participant-store'
+import { CLOCK_TOLERANCE_MS, findTimesAheadOfClock } from '../../../shared/mission-start-correction.mjs'
 
 const CLOCK_CHECK_INTERVAL_MS = 1_000
 const RECORD_RETRY_MS = 30_000
@@ -21,33 +22,67 @@ export type MissionClockProblem = {
   readonly startTime: string
   /** Set when the start is right but people were added on the fast clock; names the first of them. */
   readonly people?: { readonly label: string | null }
+  /** Set in `restart` once people were reloaded, so a request sent from now on uses the corrected times. */
+  readonly peopleReloaded?: true
 }
 
 type ClockMission = Pick<Mission, 'id' | 'start_time' | 'clock_moved_back'>
 
+/** Who is taking part, as already loaded, so a problem shows even when it cannot be saved. */
+type ClockRoster = Pick<ParticipantRuntimeState, 'activeMissionId' | 'participants' | 'membershipEvents'>
+
 /**
  * Judges the laptop clock against the running mission. The saved problem wins:
- * it survives restarts and lasts until corrected. Before it is saved, a start
- * later than now already proves the clock moved, as Start never accepts one.
+ * it survives restarts and lasts until corrected. Before it is saved, or when
+ * saving fails, any start or addition later than now already proves the clock
+ * moved, as nothing is ever saved with a future time.
  */
 export function assessMissionClock(
   previous: MissionClockProblem | null,
   mission: ClockMission | null,
   nowMs: number,
+  roster: ClockRoster | null = null,
 ): MissionClockProblem | null {
   if (mission === null) return null
   const saved = mission.clock_moved_back
-  const startTime = saved?.first_time ?? mission.start_time
-  const known = previous?.missionId === mission.id && previous.startTime === startTime ? previous : null
+  // An unsaved problem about people is replaced by the restart mark once corrected; one about the start goes with that start.
+  const known = previous?.missionId === mission.id &&
+    (previous.startTime === mission.start_time || previous.people !== undefined) ? previous : null
   if (known?.state === 'restart' && saved === undefined) return known
-  const aheadMs = Date.parse(startTime) - nowMs
-  // Once behind, it stays behind until the clock really reaches the start.
-  const behind = aheadMs > (saved !== undefined || known?.state === 'behind' ? 0 : CLOCK_TOLERANCE_MS)
-  const state = behind ? 'behind' : known === null && saved === undefined ? null : 'passed'
-  if (state === null) return null
-  const people = saved?.affected === 'people' ? { label: saved.label } : undefined
-  if (known?.state === state && known.people?.label === people?.label) return known
-  return { state, missionId: mission.id, startTime, ...(people === undefined ? {} : { people }) }
+  const problem = saved !== undefined ? describeProblem(saved.affected, saved.first_time, saved.label)
+    : findUnsavedProblem(known, mission, nowMs, roster)
+  if (problem === null) return null
+  // Once behind, it stays behind until the clock really reaches that time.
+  const state = Date.parse(problem.startTime) > nowMs ? 'behind' : 'passed'
+  if (known?.state === state && known.startTime === problem.startTime && known.people?.label === problem.people?.label) return known
+  return { state, missionId: mission.id, ...problem }
+}
+
+type ProblemSubject = Pick<MissionClockProblem, 'startTime' | 'people'>
+
+function describeProblem(affected: 'start' | 'people', startTime: string, label: string | null): ProblemSubject {
+  return { startTime, ...(affected === 'people' ? { people: { label } } : {}) }
+}
+
+/** Finds a problem the mission store has not saved, keeping one already shown until it is corrected. */
+function findUnsavedProblem(
+  known: MissionClockProblem | null,
+  mission: ClockMission,
+  nowMs: number,
+  roster: ClockRoster | null,
+): ProblemSubject | null {
+  const loaded = roster?.activeMissionId === mission.id ? roster : null
+  const found = findTimesAheadOfClock({
+    now: new Date(nowMs).toISOString(), missionStart: mission.start_time,
+    participants: loaded?.participants ?? [], membershipEvents: loaded?.membershipEvents ?? [],
+  })
+  if (known !== null && found?.affected !== 'start') {
+    return { startTime: known.startTime, ...(known.people === undefined ? {} : { people: known.people }) }
+  }
+  if (found === null) return null
+  const label = found.traccar_device_id !== null ? `device ${found.traccar_device_id}`
+    : loaded?.participants.find((row) => row.id === found.participant_id)?.team_name ?? null
+  return describeProblem(found.affected, found.first_time, label)
 }
 
 type MissionClockState = {
@@ -55,7 +90,9 @@ type MissionClockState = {
   readonly check: (mission: ClockMission | null, nowMs: number) => void
   /** Marks a saved correction whose missing positions are not being fetched yet. */
   readonly requireRestart: (mission: ClockMission) => void
-  /** Clears that mark once people were reloaded and tracking restarted. */
+  /** Lets the next history request settle that mark: the corrected people are loaded. */
+  readonly allowRestart: (missionId: string) => void
+  /** Clears that mark when a history request is sent with the corrected people. */
   readonly confirmRestart: (missionId: string) => void
 }
 
@@ -63,36 +100,52 @@ type MissionClockState = {
 export const useMissionClockStore = create<MissionClockState>((set, get) => ({
   problem: null,
   check: (mission, nowMs) => {
-    const problem = assessMissionClock(get().problem, mission, nowMs)
+    const problem = assessMissionClock(get().problem, mission, nowMs, useParticipantStore.getState())
     if (problem !== get().problem) set({ problem })
   },
   requireRestart: (mission) => set({ problem: { state: 'restart', missionId: mission.id, startTime: mission.start_time } }),
+  allowRestart: (missionId) => {
+    const { problem } = get()
+    if (problem?.missionId === missionId && problem.state === 'restart') set({ problem: { ...problem, peopleReloaded: true } })
+  },
   confirmRestart: (missionId) => {
     const { problem } = get()
-    if (problem?.missionId === missionId && problem.state === 'restart') set({ problem: null })
+    if (problem?.missionId === missionId && problem.peopleReloaded === true) set({ problem: null })
   },
 }))
 
 let checkedMission: ClockMission | null = null
-let lastCheckMs = Number.NEGATIVE_INFINITY
-let retryAtMs: number | null = null
+/** The latest clock reading seen, so a clock turned back in small steps still counts as moved. */
+let latestSeenMs = Number.NEGATIVE_INFINITY
+let saveFailed = false
+let nextAttemptMs = Number.NEGATIVE_INFINITY
 
 /**
  * Asks the mission store to save a clock problem whenever one could be new: a
- * mission was opened or changed, the clock jumped back, or the start is ahead.
- * The store decides, because it alone knows every saved time.
+ * mission was opened or changed, the clock went back, or a saved time is ahead
+ * of it and still not on record. The store decides, because it alone knows every
+ * saved time.
  */
 export function recordMissionClock(mission: ClockMission | null, nowMs: number): void {
-  const jumpedBack = nowMs < lastCheckMs - CLOCK_TOLERANCE_MS
-  const due = mission !== checkedMission || jumpedBack || (retryAtMs !== null && (nowMs >= retryAtMs || jumpedBack))
-  lastCheckMs = nowMs
-  checkedMission = mission
-  if (!due) return
-  retryAtMs = null
+  if (mission === null) {
+    checkedMission = null
+    latestSeenMs = Number.NEGATIVE_INFINITY
+    saveFailed = false
+    return
+  }
   const controller = useMissionStore.getState().controller
-  if (mission === null || mission.clock_moved_back !== undefined || controller === null) return
-  controller.recordClockMovedBack().catch((error: unknown) => {
-    retryAtMs = Date.now() + RECORD_RETRY_MS
+  // Nothing is marked as checked until it can be, so the next second tries again.
+  if (controller === null) return
+  const movedBack = nowMs < latestSeenMs - CLOCK_TOLERANCE_MS
+  const { problem } = useMissionClockStore.getState()
+  const unsaved = saveFailed || (problem?.missionId === mission.id && problem.state === 'behind')
+  const due = mission !== checkedMission || movedBack || (unsaved && nowMs >= nextAttemptMs)
+  checkedMission = mission
+  latestSeenMs = movedBack ? nowMs : Math.max(latestSeenMs, nowMs)
+  if (!due || mission.clock_moved_back !== undefined) return
+  nextAttemptMs = nowMs + RECORD_RETRY_MS
+  controller.recordClockMovedBack().then(() => { saveFailed = false }, (error: unknown) => {
+    saveFailed = true
     console.error('The laptop clock problem could not be saved to the mission. It will be tried again.', error)
   })
 }

@@ -1,6 +1,7 @@
 const { randomUUID } = require('node:crypto')
 const {
   CLOCK_ALIGNED_EVENT_TYPES,
+  CLOCK_UNSETTLED_FINISH_REFUSAL,
   MISSION_CLOCK_MOVED_BACK_EVENT,
   MISSION_START_CORRECTED_EVENT,
   alignAuditsToCorrectedStart,
@@ -240,6 +241,7 @@ function createParticipantStore(options) {
         const previous = readClockRows(db, mission.id)
         const plan = planMissionStartCorrection({
           ...previous,
+          missionId: mission.id,
           now,
           clock: openClockMovedBack(db, mission, now),
           missionStatus: mission.status,
@@ -485,7 +487,8 @@ function readClockRows(db, missionId) {
       FROM mission_group_membership_events WHERE mission_id = ? ORDER BY COALESCE(sequence, rowid)`).all(missionId),
     checkpoints: rows('participant_backfill_checkpoints'),
     teams: rows('mission_teams'),
-    events: readClockAudits(db, missionId),
+    // An earlier correction already explains the times it moved.
+    events: alignAuditsToCorrectedStart(readClockAudits(db, missionId)),
   }
 }
 
@@ -506,6 +509,18 @@ function openClockMovedBack(db, mission, now) {
   const details = { ...found, label: describeAffectedPerson(db, mission.id, found) }
   insertAudit(db, mission.id, MISSION_CLOCK_MOVED_BACK_EVENT, now, details)
   return details
+}
+
+/**
+ * Refuses to finish while times saved by a wrong laptop clock are uncorrected.
+ * A finished mission can no longer be corrected, so the positions missed
+ * meanwhile would be lost for good.
+ */
+function assertMissionClockSettled(db, mission, now) {
+  const rows = readClockRows(db, mission.id)
+  if (readOpenClockMovedBack(rows.events) === null &&
+    describeClockMovedBack({ ...rows, now, missionStart: mission.start_time }) === null) return
+  throw new Error(CLOCK_UNSETTLED_FINISH_REFUSAL)
 }
 
 /** Names who was added at the first affected time, so the coordinator knows which moment is meant. */
@@ -1065,6 +1080,7 @@ function insertAudit(db, missionId, eventType, timestamp, details, eventId = ran
 }
 
 module.exports = {
+  assertMissionClockSettled,
   assertMissionParticipantBackfillComplete,
   createParticipantStore,
   insertBackfillCheckpoint,

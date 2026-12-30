@@ -156,6 +156,35 @@ describe('participation scope [DON-271]', () => {
     )).toBeNull()
   })
 
+  it('keeps someone who left out after the clock passes the fast time they joined at [audit B4]', () => {
+    const fast = '2026-08-20T11:00:00.000Z'
+    const left = '2026-08-20T10:20:00.000Z'
+    const group = (effectiveFrom: string) => participant({
+      id: 'group', kind: 'group', traccar_device_id: null, mission_team_id: 'team-101', effective_from: effectiveFrom, added_at: fast,
+    })
+    const events = [
+      membership({ sequence: 1, observed_at: fast }),
+      membership({ id: 'left', sequence: 2, change: 'left', observed_at: left }),
+    ]
+    const started = createParticipationScope({ participants: [group(fast)], membershipEvents: events })
+    // Selected "from the start", so a history window also runs up to the fast time.
+    const backdated = createParticipationScope({
+      participants: [group('2026-08-20T09:30:00.000Z')], membershipEvents: events,
+      backfillCheckpoints: [checkpoint({ window_from: '2026-08-20T09:30:00.000Z', window_to: fast })],
+    })
+    for (const scope of [started, backdated]) {
+      for (const time of ['2026-08-20T10:30:00.000Z', '2026-08-20T11:05:00.000Z']) {
+        expect(scope.includesAt('12', time)).toBe(false)
+        expect(scope.operationalDeviceIdsAt(time)).toEqual([])
+      }
+    }
+    expect(backdated.includesAt('12', '2026-08-20T10:19:59.000Z')).toBe(true)
+    const rejoined = createParticipationScope({ participants: [group('2026-08-20T09:30:00.000Z')],
+      membershipEvents: [...events, membership({ id: 'back', sequence: 3, observed_at: '2026-08-20T10:40:00.000Z' })] })
+    expect(rejoined.includesAt('12', '2026-08-20T10:30:00.000Z')).toBe(false)
+    expect(rejoined.includesAt('12', '2026-08-20T11:05:00.000Z')).toBe(true)
+  })
+
   it('auto-follows selected group membership only from observation time', () => {
     const scope = createParticipationScope({
       participants: [participant({

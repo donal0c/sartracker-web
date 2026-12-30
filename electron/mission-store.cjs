@@ -143,6 +143,7 @@ const {
   readLegacyEventProvenanceBackfillPending,
 } = require('./mission-event-provenance-backfill.cjs')
 const {
+  assertMissionClockSettled,
   assertMissionParticipantBackfillComplete,
   createParticipantStore,
   insertBackfillCheckpoint,
@@ -6473,6 +6474,7 @@ function finishMission(db, missionId) {
   const additionalPausedSeconds =
     mission.status === 'paused' ? calculatePausedSeconds(mission.pause_time, timestamp) : 0
   const transaction = db.transaction(() => {
+    assertMissionClockSettled(db, mission, timestamp)
     const incompleteBackfillCount = db.prepare(`SELECT COUNT(*) AS count
       FROM participant_backfill_checkpoints
       WHERE mission_id = ? AND completed = 0`)

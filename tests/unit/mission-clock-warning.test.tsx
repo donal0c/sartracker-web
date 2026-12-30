@@ -124,6 +124,36 @@ describe('laptop clock behind the mission start [audit B4]', () => {
     }
   })
 
+  it('saves the problem when the clock slides back slowly, or the mission controller was not ready yet', async () => {
+    const recordClockMovedBack = vi.fn().mockResolvedValue(undefined)
+    const controller = { recordClockMovedBack } as unknown as MissionRuntimeController
+    const step = (nowMs: number) => {
+      useMissionClockStore.getState().check(MISSION, nowMs)
+      recordMissionClock(MISSION, nowMs)
+    }
+    try {
+      recordMissionClock(null, 0)
+      step(at('11:00:10'))
+      useMissionStore.setState({ controller })
+      step(at('11:00:11'))
+      expect(recordClockMovedBack).toHaveBeenCalledTimes(1)
+      for (let second = 1; second <= 10; second += 1) step(at('11:00:11') - second * 3_000)
+      expect(useMissionClockStore.getState().problem).toMatchObject({ state: 'behind' })
+      expect(recordClockMovedBack.mock.calls.length).toBeGreaterThan(1)
+    } finally {
+      recordMissionClock(null, 0)
+      useMissionStore.setState({ controller: null })
+      useMissionClockStore.setState({ problem: null })
+    }
+  })
+
+  it('offers to confirm the recorded time only once the clock has passed it', () => {
+    const shown = (state: 'behind' | 'passed') => renderToStaticMarkup(
+      <TrackingDetails headline={headline({ ...BEHIND, state })} onClose={() => undefined} />)
+    expect(shown('behind')).not.toContain('The recorded time was right')
+    expect(shown('passed')).toContain('The recorded time was right')
+  })
+
   it('offers the correction in Tracking without inventing a time', () => {
     const shown = renderToStaticMarkup(<TrackingDetails headline={headline(BEHIND)} onClose={() => undefined} />)
     expect(shown).toContain('Correct the mission start time')
@@ -160,7 +190,7 @@ describe('saving the corrected start [audit B4]', () => {
     } as unknown as NonNullable<ReturnType<typeof useParticipantStore.getState>['controller']> })
     await applyAppRuntimeController({
       reloadSettings, isTrackingConnected: () => true, dispose: async () => undefined,
-      retryParticipantHistory: async () => ({ kind: 'unavailable', reason: 'test' }),
+      retryParticipantHistory: async () => ({ kind: 'started', unfetchableDeviceCount: 0 }),
     })
   })
 

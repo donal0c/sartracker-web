@@ -371,6 +371,9 @@ function describeMissionEvent(
       const correctedBy = readString(details, 'corrected_by')
       const previousTime = readString(details, 'previous_first_time')
       const time = readString(details, 'first_time')
+      if (time !== null && time === previousTime) {
+        return `Recorded time ${time} confirmed as right${correctedBy === null ? '' : ` by ${correctedBy}`}; the laptop clock had been wrong for a while afterwards.`
+      }
       if (readString(details, 'affected') === 'people' && previousTime !== null && time !== null) {
         return `Times people were added corrected from ${previousTime} to ${time}${correctedBy === null ? '' : ` by ${correctedBy}`}; the laptop clock had been ahead.`
       }

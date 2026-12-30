@@ -13,6 +13,9 @@ export const CLOCK_ALIGNED_EVENT_TYPES = Object.freeze([
 const MAX_START_AGE_MS = 48 * 60 * 60 * 1000
 /** Routine automatic clock adjustments of a second or two are not a fault. */
 export const CLOCK_TOLERANCE_MS = 5_000
+/** Why a mission cannot finish while its times are uncorrected; a finished mission can no longer be repaired. */
+export const CLOCK_UNSETTLED_FINISH_REFUSAL =
+  "Can't finish yet. This laptop's clock moved back after times were saved in this mission, so positions may be missing. Keep the mission running, or resume it, then open Tracking and correct the time."
 
 /**
  * Describes saved times that are later than the laptop clock and so keep
@@ -24,9 +27,8 @@ export const CLOCK_TOLERANCE_MS = 5_000
  * All inputs are in the order they were written.
  */
 export function describeClockMovedBack(input) {
-  const nowMs = parse(input.now, 'Current time')
-  const ahead = (value) => typeof value === 'string' && Date.parse(value) > nowMs + CLOCK_TOLERANCE_MS
-  const affected = findAffected(input, ahead)
+  const ahead = isAheadOf(input.now)
+  const affected = findTimesAheadOfClock(input)
   if (affected === null) return null
   const throughLast = (rows, isAhead) => rows.slice(0, rows.findLastIndex(isAhead) + 1)
   const members = throughLast(input.membershipEvents.toSorted((a, b) => a.sequence - b.sequence),
@@ -43,10 +45,21 @@ export function describeClockMovedBack(input) {
   }
 }
 
-/** Finds the earliest saved time that currently keeps someone's positions out of the record. */
-function findAffected(input, ahead) {
+/** Tells whether a saved time is later than the laptop clock by more than a routine adjustment. */
+function isAheadOf(now) {
+  const nowMs = parse(now, 'Current time')
+  return (value) => typeof value === 'string' && Date.parse(value) > nowMs + CLOCK_TOLERANCE_MS
+}
+
+/**
+ * Finds the earliest start or addition saved later than the laptop clock. People
+ * added "from the start" count too: their first positions are kept, but later
+ * changes to who is taking part would be read in the wrong order.
+ */
+export function findTimesAheadOfClock(input) {
+  const ahead = isAheadOf(input.now)
   if (ahead(input.missionStart)) return { affected: 'start', first_time: input.missionStart, participant_id: null, traccar_device_id: null }
-  const people = input.participants.filter((row) => ahead(row.effective_from)).map((row) => ({
+  const people = input.participants.filter((row) => ahead(row.added_at)).map((row) => ({
     affected: 'people', first_time: row.added_at, participant_id: row.id, traccar_device_id: row.traccar_device_id ?? null,
   }))
   // Members present at selection are covered by their history window; only a later join is lost.
@@ -72,9 +85,14 @@ export function readOpenClockMovedBack(audits) {
  * back, and at or after the earliest one proven fast, moves by the same amount.
  * A time is proven fast when it was later than the clock at detection, or when
  * leaving it alone would put it after something that was written later.
+ *
+ * Giving the recorded time itself, once the clock has passed it, confirms that it
+ * was right and that the clock was only wrong for a while afterwards. Either way
+ * the history of everyone recorded before the clock moved is fetched again up to
+ * now, and Finish waits for it.
  */
 export function planMissionStartCorrection(input) {
-  parse(input.now, 'Current time')
+  const nowMs = parse(input.now, 'Current time')
   const startMs = parse(input.missionStart, 'Recorded mission start')
   const correctedMs = parse(input.correctedStart, 'Corrected time')
   if (input.missionStatus === 'paused') {
@@ -90,7 +108,8 @@ export function planMissionStartCorrection(input) {
   const people = clock.affected === 'people'
   const anchorMs = parse(clock.first_time, 'Recorded time')
   const detectedMs = parse(clock.detected_at, 'Clock check time')
-  if (correctedMs >= anchorMs) {
+  const confirmed = correctedMs === anchorMs && nowMs >= anchorMs
+  if (correctedMs >= anchorMs && !confirmed) {
     throw new Error(`The corrected ${people ? 'time' : 'start'} must be earlier than the recorded ${people ? 'time' : 'start'}.`)
   }
   if (detectedMs - correctedMs > MAX_START_AGE_MS) {
@@ -117,7 +136,7 @@ export function planMissionStartCorrection(input) {
     .map(({ value, early }) => ({ ms: Date.parse(value), early }))]
     .filter(({ ms, early }) => early && ms > detectedMs).map(({ ms }) => ms)
   let fromMs = Math.min(anchorMs, ...certain)
-  if (people) {
+  if (people && !confirmed) {
     for (const { ms } of readings.filter((reading) => reading.early && reading.ms < fromMs).toSorted((a, b) => b.ms - a.ms)) {
       if (ms <= fromMs - offsetMs) break
       fromMs = ms
@@ -128,10 +147,9 @@ export function planMissionStartCorrection(input) {
   }
   const lastFastMs = readings.filter(({ ms, early }) => early && ms >= fromMs).reduce((last, { ms }) => Math.max(last, ms), anchorMs)
   // The clock went back after the last fast time and before the first later write.
-  const firstLaterMs = people ? detectedMs
-    : readings.filter(({ ms, early }) => !early || ms < fromMs).reduce((first, { ms }) => Math.min(first, ms), detectedMs)
+  const firstLaterMs = readings.filter(({ ms, early }) => !early || (!people && ms < fromMs)).reduce((first, { ms }) => Math.min(first, ms), detectedMs)
   const latestAllowedMs = firstLaterMs - (lastFastMs - anchorMs)
-  if (correctedMs > latestAllowedMs) {
+  if (!confirmed && correctedMs > latestAllowedMs) {
     const limit = new Date(latestAllowedMs).toISOString()
     throw new Error(people ? `This had already happened by then. The real time must be ${limit} or earlier.`
       : `The mission had already started by then. The corrected start must be ${limit} or earlier.`)
@@ -153,6 +171,19 @@ export function planMissionStartCorrection(input) {
     return ['effective_from', 'added_at', 'removed_at'].some((field) => next[field] !== row[field]) ? [next] : []
   })
   const move = (value) => moved.get(value) ?? value
+  const moveEnd = (value) => moved.get(value) ?? (Date.parse(value) > detectedMs ? shift(value) : value)
+  const membershipEvents = confirmed ? [] : input.membershipEvents
+    .filter((row) => row.sequence <= clock.last_membership_sequence && Date.parse(row.observed_at) >= fromMs)
+    .map((row) => ({ ...row, observed_at: shift(row.observed_at),
+      ...(typeof row.recorded_at === 'string' ? { recorded_at: shift(row.recorded_at) } : {}) }))
+  const checkpoints = input.checkpoints.map((row) => {
+    const windowFrom = move(row.window_from)
+    const windowTo = moveEnd(row.window_to)
+    // A window that ended after the clock had asked the server for times that had not happened, so it proves nothing.
+    return windowFrom === row.window_from && windowTo === row.window_to && Date.parse(windowTo) <= detectedMs ? row
+      : { ...row, window_from: windowFrom, window_to: windowTo, reconciled_until: windowFrom,
+        completed: windowFrom === windowTo ? 1 : 0, updated_at: input.now }
+  })
   return {
     previousStart: input.missionStart,
     correctedStart,
@@ -160,19 +191,11 @@ export function planMissionStartCorrection(input) {
     movedFrom: new Date(fromMs).toISOString(),
     affectedFrom: new Date(fromMs - offsetMs).toISOString(),
     participants,
-    membershipEvents: input.membershipEvents
-      .filter((row) => row.sequence <= clock.last_membership_sequence && Date.parse(row.observed_at) >= fromMs)
-      .map((row) => ({ ...row, observed_at: shift(row.observed_at),
-        ...(typeof row.recorded_at === 'string' ? { recorded_at: shift(row.recorded_at) } : {}) })),
+    membershipEvents,
     teams: input.teams.filter((row) => move(row.frozen_at) !== row.frozen_at).map((row) => ({ ...row, frozen_at: move(row.frozen_at) })),
-    // A window that moved had asked the server for times that had not happened, so it proves nothing.
-    checkpoints: input.checkpoints.map((row) => {
-      const windowFrom = move(row.window_from)
-      const windowTo = move(row.window_to)
-      return windowFrom === row.window_from && windowTo === row.window_to ? row
-        : { ...row, window_from: windowFrom, window_to: windowTo, reconciled_until: windowFrom,
-          completed: windowFrom === windowTo ? 1 : 0, updated_at: input.now }
-    }),
+    checkpoints: addRecoveryWindows(checkpoints, input,
+      input.participants.filter((row) => snapshots.has(row.id)).map((row) => participants.find((next) => next.id === row.id) ?? row),
+      input.membershipEvents.map((row) => membershipEvents.find((next) => next.sequence === row.sequence) ?? row)),
     /** What the correction audit must hold for `alignAuditsToCorrectedStart`. */
     audit: {
       previous_start_time: input.missionStart,
@@ -183,8 +206,48 @@ export function planMissionStartCorrection(input) {
       offset_ms: offsetMs,
       moved_from: new Date(fromMs).toISOString(),
       event_ids: clock.event_ids,
+      ...(confirmed ? { recorded_time_confirmed: true } : {}),
     },
   }
+}
+
+/**
+ * Adds a history window for each time someone recorded before the clock moved was
+ * taking part, up to now. Finish waits for every window, so a mission cannot close
+ * before the positions missed while the times were wrong have been fetched.
+ */
+function addRecoveryWindows(checkpoints, input, participants, membershipEvents) {
+  const key = (deviceId, from) => JSON.stringify([deviceId, from])
+  const windows = new Map()
+  for (const row of checkpoints) {
+    const same = windows.get(key(row.traccar_device_id, row.window_from))
+    // Two windows moved to one start become one, fetched again unless both were complete.
+    const merged = same === undefined ? row : { ...(same.window_to > row.window_to ? same : row),
+      ...(same.completed === 1 && row.completed === 1 ? {} : { reconciled_until: row.window_from, completed: 0 }) }
+    windows.set(key(row.traccar_device_id, row.window_from), merged)
+  }
+  const add = (deviceId, from, to) => {
+    const existing = windows.get(key(deviceId, from))
+    if (from >= to || (existing !== undefined && existing.window_to >= to)) return
+    windows.set(key(deviceId, from), { mission_id: input.missionId, traccar_device_id: deviceId,
+      window_from: from, window_to: to, reconciled_until: from, completed: 0, updated_at: input.now })
+  }
+  const earliest = (...times) => times.filter((time) => typeof time === 'string').sort()[0]
+  for (const participant of participants) {
+    const end = earliest(participant.removed_at, input.now)
+    if (participant.mission_team_id === null) {
+      add(participant.traccar_device_id, participant.added_at, end)
+      continue
+    }
+    const events = membershipEvents.filter((row) => row.mission_team_id === participant.mission_team_id)
+      .toSorted((a, b) => a.sequence - b.sequence)
+    for (const [index, event] of events.entries()) {
+      if (event.change !== 'member') continue
+      const next = events.slice(index + 1).find((row) => row.traccar_device_id === event.traccar_device_id)
+      add(event.traccar_device_id, [participant.added_at, event.observed_at].sort()[1], earliest(next?.observed_at, end))
+    }
+  }
+  return [...windows.values()]
 }
 
 /** Whether Start was given an earlier time by hand. Unknown counts as typed, so it is never moved on a guess. */
@@ -225,9 +288,15 @@ export function alignAuditsToCorrectedStart(audits) {
   }, audit))
 }
 
-/** Seconds to add to the saved paused total, for pauses that began before and ended after the clock moved back. */
+/**
+ * Seconds the latest correction adds to the saved paused total, for pauses that
+ * began before and ended after the clock moved back. Audits are never rewritten,
+ * so earlier corrections, already in the saved total, must be left out.
+ */
 export function pausedSecondsCorrection(audits) {
-  return pausedSeconds(alignAuditsToCorrectedStart(audits)) - pausedSeconds(audits)
+  const latest = audits.findLastIndex((audit) => audit.event_type === MISSION_START_CORRECTED_EVENT)
+  return pausedSeconds(alignAuditsToCorrectedStart(audits)) -
+    pausedSeconds(alignAuditsToCorrectedStart(audits.filter((_audit, order) => order !== latest)))
 }
 
 /** Adds up finished pauses the way Resume does, in append order. */

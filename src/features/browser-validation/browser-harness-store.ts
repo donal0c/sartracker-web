@@ -85,6 +85,7 @@ import {
 } from '../mission-review/audit-events'
 import { normalizeTrackingIsoTimestamp } from '../tracking/tracking-timestamp'
 import {
+  CLOCK_UNSETTLED_FINISH_REFUSAL,
   MISSION_CLOCK_MOVED_BACK_EVENT,
   MISSION_START_CORRECTED_EVENT,
   alignAuditsToCorrectedStart,
@@ -940,6 +941,7 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
       const participants = own(state.missionParticipants)
       const plan = planMissionStartCorrection({
         now,
+        missionId: mission.id,
         clock: opened.clock,
         missionStatus: mission.status,
         missionStart: mission.start_time,
@@ -948,7 +950,7 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
         membershipEvents: own(state.groupMembershipEvents),
         checkpoints: own(state.participantBackfillCheckpoints),
         teams: own(state.missionTeams),
-        events: own(state.missionEvents),
+        events: alignAuditsToCorrectedStart(own(state.missionEvents)),
       })
       const missionEvents = appendEvent(opened.state.missionEvents, mission.id, MISSION_START_CORRECTED_EVENT, now, {
         ...plan.audit,
@@ -1376,6 +1378,9 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
     },
     finishMission: async (missionId) => {
       const mission = requireMission(missionId, state.missions)
+      if (openHarnessClockMovedBack(state, mission, new Date().toISOString()).clock !== null) {
+        throw new Error(CLOCK_UNSETTLED_FINISH_REFUSAL)
+      }
       const incompleteBackfillCount = state.participantBackfillCheckpoints.filter(
         (checkpoint) => checkpoint.mission_id === missionId && checkpoint.completed === 0,
       ).length
@@ -3718,7 +3723,7 @@ function openHarnessClockMovedBack(state: BrowserHarnessState, mission: Mission,
   if (open !== null) return { state, clock: open }
   const clock = describeClockMovedBack({
     now, missionStart: mission.start_time, participants: own(state.missionParticipants),
-    membershipEvents: own(state.groupMembershipEvents), events: own(state.missionEvents),
+    membershipEvents: own(state.groupMembershipEvents), events: alignAuditsToCorrectedStart(own(state.missionEvents)),
   })
   if (clock === null) return { state, clock }
   const label = clock.traccar_device_id === null

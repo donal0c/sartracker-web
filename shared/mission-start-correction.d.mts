@@ -2,6 +2,7 @@ export const MISSION_START_CORRECTED_EVENT: 'mission_start_corrected'
 export const MISSION_CLOCK_MOVED_BACK_EVENT: 'mission_clock_moved_back'
 export const CLOCK_ALIGNED_EVENT_TYPES: readonly string[]
 export const CLOCK_TOLERANCE_MS: number
+export const CLOCK_UNSETTLED_FINISH_REFUSAL: string
 
 export type CorrectMissionStartInput = {
   readonly mission_id: string
@@ -35,6 +36,8 @@ type MembershipTimes = {
   readonly recorded_at?: string | null
 }
 type CheckpointTimes = {
+  readonly mission_id: string
+  readonly traccar_device_id: string
   readonly window_from: string
   readonly window_to: string
   readonly reconciled_until: string
@@ -66,6 +69,14 @@ export type ClockMovedBackDetails = {
   readonly event_ids: readonly string[]
 }
 
+/** The first start or addition saved later than `now`, or null when there is none. */
+export function findTimesAheadOfClock(input: {
+  readonly now: string
+  readonly missionStart: string
+  readonly participants: readonly ParticipantTimes[]
+  readonly membershipEvents: readonly MembershipTimes[]
+}): Pick<ClockMovedBackDetails, 'affected' | 'first_time' | 'participant_id' | 'traccar_device_id'> | null
+
 export function describeClockMovedBack(input: {
   readonly now: string
   readonly missionStart: string
@@ -85,6 +96,7 @@ export function planMissionStartCorrection<
   Team extends { readonly frozen_at: string },
 >(input: {
   readonly now: string
+  readonly missionId: string
   readonly missionStatus: string
   readonly missionStart: string
   readonly correctedStart: string

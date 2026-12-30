@@ -190,8 +190,8 @@ function decideTrackingHeadline(input: {
       ? 'The corrected time is saved, but the missing positions are not being fetched yet'
       : missionClock.people !== undefined
         ? missionClock.state === 'behind'
-          ? `Laptop clock is earlier than when people were added (${start}), so positions for ${missionClock.people.label ?? 'some people'}, and anyone added after, are not being recorded`
-          : `Some positions before ${start} were not recorded for people added while the laptop clock was ahead`
+          ? `Laptop clock is earlier than when people were added (${start}), so positions for ${missionClock.people.label ?? 'some people'}, and anyone added after, may not be recorded correctly`
+          : `Some positions before ${start} may be missing for people added while the laptop clock was ahead`
         : missionClock.state === 'behind'
           ? `Laptop clock is earlier than the recorded mission start (${start}), so positions are not being recorded`
           : `Positions before the recorded mission start (${start}) were not recorded, because the laptop clock changed after Start`)
@@ -333,7 +333,7 @@ function decideTrackingHeadline(input: {
       condition: missionClock.state === 'restart' ? 'refetch' : 'clock', tone: 'alert', text: summary, problems, detail: summary,
       alarm: missionClock.state === 'restart' ? 'MISSING POSITIONS NOT FETCHED: the corrected time is saved, but tracking did not restart'
         : missionClock.people === undefined ? 'LAPTOP CLOCK IS BEHIND THE MISSION START: positions are not being recorded'
-          : 'LAPTOP CLOCK MOVED BACK: positions for some people are not being recorded',
+          : 'LAPTOP CLOCK MOVED BACK: positions for some people may not be recorded',
       issues,
       ...(status.mode === 'online' ? {} : { lastReceivedShown }),
     }

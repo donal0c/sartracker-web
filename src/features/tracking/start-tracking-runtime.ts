@@ -54,6 +54,7 @@ import type {
   GroupListNormalizationResult,
 } from './traccar-client'
 import type { CurrentPositionRejection } from './ingest-health'
+import { useMissionClockStore } from '../mission/mission-clock-store'
 import { useMissionStore } from '../mission/mission-store'
 import type {
   ParticipantBackfillCheckpoint,
@@ -2194,6 +2195,8 @@ export async function startTrackingRuntime(
     }
     // The history request is sent next: Try again really started a fetch.
     answerRetry({ kind: 'started', unfetchableDeviceCount: work.missingDeviceIds.length })
+    // Settles the alarm after a clock correction even when nobody is waiting on this pass [audit B4].
+    useMissionClockStore.getState().confirmRestart(checkpoint.mission_id)
     try {
       try {
         await runParticipantBackfillPass({

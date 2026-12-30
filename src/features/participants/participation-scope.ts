@@ -100,9 +100,12 @@ export function createParticipationScope(input: ScopeInput): ParticipationScope 
     appendIndexed(backfillCheckpointsByDevice, checkpoint.traccar_device_id, checkpoint)
     candidateDeviceIds.add(checkpoint.traccar_device_id)
   }
-  for (const events of membershipEventsByDevice.values()) {
-    events.sort((left, right) =>
-      right.observed_at.localeCompare(left.observed_at) || right.sequence - left.sequence)
+  // What was written later wins when the laptop clock moved back in between.
+  const fastDepartures = new Map<string, readonly FastDeparture[]>()
+  for (const [deviceId, events] of membershipEventsByDevice) {
+    const { kept, departures } = dropOverriddenEvents(events)
+    membershipEventsByDevice.set(deviceId, kept)
+    if (departures.length > 0) fastDepartures.set(deviceId, departures)
   }
 
   function includesAt(deviceId: string, timestamp: string): boolean {
@@ -110,7 +113,10 @@ export function createParticipationScope(input: ScopeInput): ParticipationScope 
       (participant) => windowContains(participant, timestamp),
     ) === true) return true
     if (backfillCheckpointsByDevice.get(deviceId)?.some(
-      (checkpoint) => checkpoint.window_from <= timestamp && timestamp < checkpoint.window_to,
+      (checkpoint) => checkpoint.window_from <= timestamp && timestamp < checkpoint.window_to &&
+        // A window ending at the fast time would keep someone in who has since left.
+        fastDepartures.get(deviceId)?.some(({ leftAt, joinedAt }) =>
+          leftAt <= timestamp && joinedAt <= checkpoint.window_to) !== true,
     ) === true) return true
 
     const resolvedTeams = new Set<string>()
@@ -288,6 +294,35 @@ function windowContains(participant: MissionParticipant, timestamp: string): boo
     participant.effective_from <= timestamp &&
     (participant.removed_at === null || timestamp < participant.removed_at)
   )
+}
+
+/** Someone who left at `leftAt` after joining at `joinedAt`, a later time from a clock that was ahead. */
+type FastDeparture = { readonly leftAt: string; readonly joinedAt: string }
+
+/**
+ * Leaves out membership rows dated later than a row written after them. Only a
+ * laptop clock that moved back does that, and reading them by date would let an
+ * old joining undo a real departure. Returns the rest, newest first.
+ */
+function dropOverriddenEvents(events: readonly GroupMembershipEvent[]): {
+  readonly kept: GroupMembershipEvent[]
+  readonly departures: readonly FastDeparture[]
+} {
+  const kept: GroupMembershipEvent[] = []
+  const departures: FastDeparture[] = []
+  const earliestLater = new Map<string, GroupMembershipEvent>()
+  for (const event of events.toSorted((left, right) =>
+    right.sequence - left.sequence || right.observed_at.localeCompare(left.observed_at))) {
+    const later = earliestLater.get(event.mission_team_id)
+    if (later === undefined || event.observed_at <= later.observed_at) {
+      earliestLater.set(event.mission_team_id, event)
+      kept.push(event)
+    } else if (event.change === 'member' && later.change === 'left') {
+      departures.push({ leftAt: later.observed_at, joinedAt: event.observed_at })
+    }
+  }
+  kept.sort((left, right) => right.observed_at.localeCompare(left.observed_at) || right.sequence - left.sequence)
+  return { kept, departures }
 }
 
 /** A start and a save time both later than now prove that the clock moved back. */

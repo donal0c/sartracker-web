@@ -12,6 +12,7 @@ import { useMissionStore } from '../../src/features/mission/mission-store'
 import { useParticipantStore } from '../../src/features/participants/participant-store'
 import { applyAppRuntimeController, clearAppRuntimeControllerForTest } from '../../src/features/runtime/app-runtime-controller'
 import { startAppRuntime } from '../../src/features/runtime/start-app-runtime'
+import { useTrackingStore } from '../../src/features/tracking/tracking-store'
 import type { TrackingPollerClient } from '../../src/features/tracking/polling-manager'
 import { normalizeTraccarPosition } from '../../src/features/tracking/traccar-normalization'
 import type { MissionStore } from '../../src/infrastructure/mission-store/tauri-mission-store'
@@ -44,8 +45,10 @@ const FIXES = Array.from({ length: 9 }, (_, index) => ({
   timestamp_source: 'fix' as const,
 }))
 
-const readFixes = (from: Date, to: Date) => FIXES.filter((fix) =>
-  fix.timestamp >= from.toISOString() && fix.timestamp <= to.toISOString())
+const readFixes = (deviceId: string, from: Date, to: Date) => !reporting.includes(deviceId) ? [] : FIXES.filter((fix) =>
+  fix.timestamp >= from.toISOString() && fix.timestamp <= to.toISOString()).map((fix) => forDevice(fix, deviceId))
+const forDevice = (fix: (typeof FIXES)[number], deviceId: string) => deviceId === '20' ? fix
+  : { ...fix, id: `${fix.id}-${deviceId}`, device_id: deviceId }
 
 let directory: string
 let store: RealStore
@@ -59,6 +62,10 @@ let members = ['20']
 let afterCorrection: (() => Promise<void>) | null = null
 const savedWindows: string[] = []
 let failMembershipReads = false
+let failClockSave = false
+let trackingConfigured = true
+/** Devices whose radio is reporting; each has its own copy of the same track. */
+let reporting = ['20']
 
 beforeEach(async () => {
   vi.useFakeTimers({ toFake: ['Date'] })
@@ -68,6 +75,9 @@ beforeEach(async () => {
   historyRequests.length = 0
   savedWindows.length = 0
   failMembershipReads = false
+  failClockSave = false
+  trackingConfigured = true
+  reporting = ['20']
   afterCorrection = null
   directory = await mkdtemp(path.join(tmpdir(), 'sartracker-clock-app-'))
   store = createElectronMissionStore({ userDataPath: directory })
@@ -78,16 +88,17 @@ beforeEach(async () => {
       device_id: id, name: `Tracker ${id}`, status: 'online' as const, last_seen: new Date().toISOString(),
       unique_id: null, category: null, group_id: '101',
     })),
-    getCurrentPositions: async () => FIXES.filter((fix) => fix.timestamp <= new Date().toISOString()).slice(-1),
-    getBreadcrumbs: async (_deviceId: string, from: Date, to: Date) => {
+    getCurrentPositions: async () => reporting.flatMap((id) =>
+      FIXES.filter((fix) => fix.timestamp <= new Date().toISOString()).slice(-1).map((fix) => forDevice(fix, id))),
+    getBreadcrumbs: async (deviceId: string, from: Date, to: Date) => {
       historyRequests.push(from.toISOString())
-      const answer = readFixes(from, to)
+      const answer = readFixes(deviceId, from, to)
       await hold
       return answer
     },
-    getBreadcrumbsWithReport: async (_deviceId: string, from: Date, to: Date) => {
+    getBreadcrumbsWithReport: async (deviceId: string, from: Date, to: Date) => {
       historyRequests.push(from.toISOString())
-      const accepted = readFixes(from, to)
+      const accepted = readFixes(deviceId, from, to)
       await hold
       return { accepted, rejected: [] }
     },
@@ -117,6 +128,10 @@ async function startApp(): Promise<void> {
         if (failMembershipReads) throw new Error('synthetic read failure')
         return await store.listGroupMembershipEvents(missionId)
       },
+      recordMissionClockMovedBack: async (missionId) => {
+        if (failClockSave) throw new Error('synthetic disk failure')
+        return await store.recordMissionClockMovedBack(missionId)
+      },
       correctMissionStartTime: async (input) => {
         const mission = await store.correctMissionStartTime(input)
         await afterCorrection?.()
@@ -129,7 +144,7 @@ async function startApp(): Promise<void> {
     } as RealStore),
     readRuntimeBootstrapSettings: async () => ({
       autosaveEnabled: false, autosaveIntervalMs: 60_000, trackingPollIntervalMs: 50, trackingMinimumPollIntervalMs: 50,
-      trackingCacheEnabled: false, trackingConfig: { baseUrl: 'http://synthetic.invalid', token: 'synthetic' },
+      trackingCacheEnabled: false, trackingConfig: trackingConfigured ? { baseUrl: 'http://synthetic.invalid', token: 'synthetic' } : null,
     }),
   })
   await applyAppRuntimeController(controller!)
@@ -280,6 +295,102 @@ describe('correcting a fast clock through the running app [audit B4]', () => {
     check()
     expect(useMissionClockStore.getState().problem).toBeNull()
     await vi.waitFor(async () => expect(await savedFixes(missionId)).toEqual(expectedFixes(day('10:45:00'))), { timeout: 8_000 })
+    logged.mockRestore()
+  }, 25_000)
+
+  it('refuses to finish until the time is corrected and the missed positions have arrived', async () => {
+    await startApp()
+    const missionId = await startMissionOnFastClock()
+    const finish = () => useMissionStore.getState().controller!.finishMission()
+    vi.setSystemTime(day('10:45:00'))
+    await expect(finish()).rejects.toThrow(/clock moved back/u)
+    await checkClock()
+    await expect(finish()).rejects.toThrow(/clock moved back/u)
+
+    let release = () => undefined as void
+    hold = new Promise((resolve) => { release = resolve })
+    await expect(correctMissionStart(correction)).resolves.toBeNull()
+    // Asked of the store: the app's own Finish first waits for the request this test is holding.
+    await expect(store.finishMission(missionId)).rejects.toThrow(/history backfill checkpoint\(s\) are incomplete/u)
+    await expect(store.getActiveMission()).resolves.toMatchObject({ id: missionId, status: 'active' })
+
+    release()
+    hold = null
+    await vi.waitFor(async () => { await finish() }, { timeout: 8_000, interval: 200 })
+    expect(await savedFixes(missionId)).toEqual(expectedFixes(day('10:45:00')))
+  }, 25_000)
+
+  it('keeps a member who left out of People, the map and the record after the clock catches up', async () => {
+    members = ['12', '20']
+    reporting = ['12', '20']
+    await startApp()
+    const missionId = await startMissionOnFastClock(['12', '20'])
+    vi.setSystemTime(day('10:05:00'))
+    await checkClock()
+    members = ['20']
+    vi.setSystemTime(day('10:06:00'))
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    vi.setSystemTime(day('10:07:00'))
+    await vi.waitFor(async () => expect((await store.listGroupMembershipEvents(missionId)).map((event) => event.change)).toContain('left'), { timeout: 8_000 })
+
+    // Nobody corrects the start before the clock passes 11:00. The radio keeps reporting.
+    vi.setSystemTime(day('11:21:00'))
+    await vi.waitFor(async () => expect((await store.listPositions(missionId)).filter((fix) => fix.device_id === '20')
+      .some((fix) => fix.timestamp === day('11:10:01'))).toBe(true), { timeout: 8_000 })
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    const savedFor12 = async () => (await store.listPositions(missionId)).filter((fix) => fix.device_id === '12').map((fix) => fix.timestamp)
+    expect(await savedFor12()).toEqual([])
+    const shown = useTrackingStore.getState().snapshot
+    expect(shown.positions.map((position) => position.device_id)).toEqual(['20'])
+    expect(shown.devices.map((device) => device.device_id)).toEqual(['20'])
+    expect(useParticipantStore.getState().scope.operationalDeviceIdsAt(day('11:21:00'))).toEqual(['20'])
+
+    // Corrected at last: only the minutes before they left are recovered.
+    await expect(correctMissionStart(correction)).resolves.toBeNull()
+    await vi.waitFor(async () => expect(await savedFor12()).toEqual([day('10:00:01')]), { timeout: 8_000 })
+  }, 25_000)
+
+  it('keeps the recovery alarm when there is no tracking connection to fetch over', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    await startApp()
+    const missionId = await startMissionOnFastClock()
+    vi.setSystemTime(day('10:45:00'))
+    await checkClock()
+    afterCorrection = async () => { trackingConfigured = false }
+    await expect(correctMissionStart(correction)).resolves.toBe(TRACKING_RESTART_FAILED)
+    expect(useMissionClockStore.getState().problem).toMatchObject({ state: 'restart', missionId })
+    await expect(useMissionStore.getState().controller!.finishMission()).rejects.toThrow(/are incomplete/u)
+
+    trackingConfigured = true
+    historyRequests.length = 0
+    await expect(fetchPositionsAfterCorrection(missionId)).resolves.toBe(true)
+    expect(historyRequests.length).toBeGreaterThan(0)
+    expect(useMissionClockStore.getState().problem).toBeNull()
+    logged.mockRestore()
+  }, 25_000)
+
+  it('warns at once about people added on the fast clock when the problem cannot be saved', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    failClockSave = true
+    await startApp()
+    const mission = await useMissionStore.getState().controller!.startMission({ name: 'Typed start', startTime: day('09:30:00') })
+    await store.addMissionParticipant({ mission_id: mission.id, kind: 'device', ref: '20', confirmed_by: 'Coordinator' })
+    await useParticipantStore.getState().controller!.refreshMission(mission.id)
+    vi.setSystemTime(day('10:10:00'))
+    const check = () => {
+      const current = useMissionStore.getState().currentMission
+      useMissionClockStore.getState().check(current, Date.now())
+      recordMissionClock(current, Date.now())
+    }
+    check()
+    expect(useMissionClockStore.getState().problem).toEqual({
+      state: 'behind', missionId: mission.id, startTime: day('11:00:00'), people: { label: 'device 20' } })
+    await vi.waitFor(() => expect(logged).toHaveBeenCalledWith(expect.stringContaining('could not be saved'), expect.anything()))
+    expect(useMissionStore.getState().currentMission).not.toHaveProperty('clock_moved_back')
+    // Still unsaved when the clock catches up: the gap is not forgotten.
+    vi.setSystemTime(day('11:20:00'))
+    check()
+    expect(useMissionClockStore.getState().problem).toMatchObject({ state: 'passed', people: { label: 'device 20' } })
     logged.mockRestore()
   }, 25_000)
 })

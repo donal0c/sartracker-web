@@ -80,6 +80,15 @@ async function readScope(missionId: string) {
   })
 }
 
+/** Records every outstanding history window as fetched, as the running app does. */
+async function completeHistory(missionId: string): Promise<void> {
+  for (const row of await store.listParticipantBackfillCheckpoints(missionId)) {
+    if (row.completed === 1) continue
+    await store.upsertParticipantBackfillCheckpoint({ mission_id: missionId, traccar_device_id: row.traccar_device_id,
+      window_from: row.window_from, window_to: row.window_to, reconciled_until: row.window_to, completed: true })
+  }
+}
+
 const correct = (missionId: string, startTime = TRUE_START) => store.correctMissionStartTime({
   mission_id: missionId, start_time: startTime, corrected_by: 'Coordinator',
 })
@@ -132,7 +141,94 @@ describe('correcting a mission start recorded by a fast clock [audit B4]', () =>
     } finally {
       db.close()
     }
+    // Fetching starts over from the true times, so Finish waits for everyone's missed positions.
+    const windows = (await store.listParticipantBackfillCheckpoints(missionId)).filter((row) => row.completed === 0)
+    expect(windows.map((row) => [row.traccar_device_id, row.window_from, row.window_to])).toEqual([
+      ['11', TRUE_START, NOW], ['12', TRUE_START, NOW], ['20', TRUE_START, NOW], ['30', LOST_FIX, NOW],
+    ])
+    await expect(store.finishMission(missionId)).rejects.toThrow(/history backfill checkpoint\(s\) are incomplete/u)
+    await completeHistory(missionId)
     await expect(store.finishMission(missionId)).resolves.toMatchObject({ status: 'finished' })
+  })
+
+  it.each([
+    ['before the problem was saved', NOW, false],
+    ['while it is saved', NOW, true],
+    ['after the clock passed the start', '2026-08-20T11:30:00.000Z', true],
+  ])('refuses to finish uncorrected, %s', async (_name, time, saved) => {
+    const missionId = await startOnFastClock()
+    if (saved) await store.recordMissionClockMovedBack(missionId)
+    vi.setSystemTime(time)
+    await completeHistory(missionId)
+    await expect(store.finishMission(missionId)).rejects.toThrow(/clock moved back .* correct the time/u)
+    await store.pauseMission(missionId)
+    await expect(store.finishMission(missionId)).rejects.toThrow(/clock moved back/u)
+    await store.resumeMission(missionId)
+    await correct(missionId)
+    await completeHistory(missionId)
+    await expect(store.finishMission(missionId)).resolves.toMatchObject({ status: 'finished' })
+  })
+
+  it('lets a right start be confirmed when the clock was only wrong for a while afterwards', async () => {
+    const missionId = await startOnFastClock()
+    await store.recordMissionClockMovedBack(missionId)
+    // Until the clock is put right, the recorded start cannot be confirmed.
+    await expect(correct(missionId, FAST_START)).rejects.toThrow(/must be earlier/u)
+    vi.setSystemTime('2026-08-20T11:30:00.000Z')
+    const people = (await store.listMissionParticipants(missionId)).map((row) => [row.effective_from, row.added_at])
+    const confirmed = await correct(missionId, FAST_START)
+    expect(confirmed.start_time).toBe(FAST_START)
+    expect(confirmed).not.toHaveProperty('clock_moved_back')
+    expect((await store.listMissionParticipants(missionId)).map((row) => [row.effective_from, row.added_at])).toEqual(people)
+    const audit = (await store.listMissionEvents(missionId)).find((event) => event.event_type === 'mission_start_corrected')!
+    expect(JSON.parse(audit.details_json!)).toMatchObject({ recorded_time_confirmed: true, offset_ms: 0, corrected_by: 'Coordinator' })
+    await completeHistory(missionId)
+    await expect(store.finishMission(missionId)).resolves.toMatchObject({ status: 'finished' })
+  })
+
+  it('finds a group selected on the fast clock with a start typed by hand', async () => {
+    const start = '2026-08-20T09:30:00.000Z'
+    const mission = await store.createMission({ name: 'Backdated', start_time: start })
+    await store.selectMissionParticipants({ mission_id: mission.id, devices: [], selected_by: 'Coordinator',
+      groups: [{ traccar_group_id: '101', name: 'Team A', member_device_ids: ['11', '12'] }] })
+    vi.setSystemTime(NOW)
+    // The old window asked for times that had not happened, so its answer proves nothing.
+    await completeHistory(mission.id)
+    const marked = await store.recordMissionClockMovedBack(mission.id)
+    expect(marked.clock_moved_back).toEqual({ affected: 'people', first_time: FAST_START, label: 'Team A' })
+    const [event] = await store.listGroupMembershipEvents(mission.id)
+    vi.setSystemTime('2026-08-20T10:20:00.000Z')
+    await store.recordGroupMembershipEvents({ mission_id: mission.id, events: [{
+      mission_team_id: event!.mission_team_id, traccar_device_id: '12', change: 'left', observed_at: '2026-08-20T10:20:00.000Z',
+    }] })
+    vi.setSystemTime('2026-08-20T10:30:00.000Z')
+    await correct(mission.id)
+
+    const scope = await readScope(mission.id)
+    expect(scope.includesAt('12', '2026-08-20T10:19:00.000Z')).toBe(true)
+    expect(scope.includesAt('12', '2026-08-20T10:25:00.000Z')).toBe(false)
+    expect(scope.includesAt('12', '2026-08-20T11:05:00.000Z')).toBe(false)
+    expect((await store.listParticipantBackfillCheckpoints(mission.id)).map((row) =>
+      [row.traccar_device_id, row.window_from, row.window_to, row.completed]).sort()).toEqual([
+      ['11', start, TRUE_START, 0], ['11', TRUE_START, '2026-08-20T10:30:00.000Z', 0],
+      ['12', start, TRUE_START, 0], ['12', TRUE_START, '2026-08-20T10:20:00.000Z', 0],
+    ])
+  })
+
+  it('counts a pause correction once when the clock has to be corrected a second time', async () => {
+    const { id } = await store.createMission({ name: 'Two corrections' })
+    vi.setSystemTime('2026-08-20T11:04:00.000Z')
+    await store.pauseMission(id)
+    vi.setSystemTime(NOW)
+    await store.resumeMission(id)
+    await expect(correct(id)).resolves.toMatchObject({ paused_seconds: 360 })
+
+    // The clock jumps ahead again and is put right again.
+    vi.setSystemTime('2026-08-20T11:40:00.000Z')
+    await store.addMissionParticipant({ mission_id: id, kind: 'device', ref: '40', confirmed_by: 'Coordinator' })
+    vi.setSystemTime('2026-08-20T10:50:00.000Z')
+    await expect(correct(id, '2026-08-20T10:40:00.000Z')).resolves.toMatchObject({ start_time: TRUE_START, paused_seconds: 360 })
+    expect(await store.listMissionParticipants(id)).toEqual([expect.objectContaining({ added_at: '2026-08-20T10:40:00.000Z' })])
   })
 
   it('reads the running state in replay after the clock passes the old start again', async () => {
