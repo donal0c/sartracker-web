@@ -2433,7 +2433,12 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
         speed: input.speed ?? null,
         heading: input.heading ?? null,
       }
-      const lastUpdate = typeof input.last_update === 'string'
+      for (const field of ['altitude', 'speed', 'heading'] as const) {
+        if (observation[field] !== null && !Number.isFinite(observation[field])) {
+          throw new Error(`Helicopter ${field} must be a finite number, or blank if it is not known.`)
+        }
+      }
+      const lastUpdate = input.last_update !== undefined && input.last_update !== null
         ? parseHelicopterLastUpdate(input.last_update)
         : input.last_update === undefined && existingHelicopter !== null
           && !isNewHelicopterObservation(existingHelicopter, observation)

@@ -211,3 +211,36 @@ it('does not resend an entered time with edits typed while it was saving [audit 
   await act(async () => control('save').click())
   expect(save.mock.calls[1]![0]).not.toHaveProperty('last_update')
 })
+
+it('keeps a Last Update the operator re-entered while the same time was saving [audit B6]', async () => {
+  let finish!: () => void
+  save.mockReturnValueOnce(new Promise((resolve) => {
+    finish = () => resolve({ ...assigned, last_update: TEN })
+  }))
+  edit(TEN, 1, 'last-update')
+  act(() => control('save').click())
+  edit('52.3', 1, 'lat')
+  edit('', 1, 'last-update')
+  edit(TEN, 1, 'last-update')
+  await act(async () => finish())
+  save.mockResolvedValueOnce({ ...assigned, lat: 52.3, last_update: TEN })
+  await act(async () => control('save').click())
+  expect(save.mock.calls[1]![0]).toMatchObject({ lat: 52.3, last_update: TEN })
+})
+
+it('says when a moved position will be saved with the Last Update shown in the field [audit B6]', () => {
+  reopenSavedAt(TEN)
+  edit(`${TEN}x`, 1, 'last-update')
+  edit(TEN, 1, 'last-update')
+  edit('52.2', 1, 'lat')
+  expect(host.textContent).toContain('will be saved with the Last Update you entered')
+  edit('', 1, 'last-update')
+  expect(host.textContent).toContain('Last Update will be set to the time you save')
+})
+
+it('does not promise a new Last Update while the coordinates cannot be saved [audit B6]', () => {
+  reopenSavedAt(TEN)
+  edit('', 1, 'lat')
+  expect(host.textContent).toContain('Enter a valid latitude/longitude')
+  expect(host.textContent).not.toContain('Last Update will be set to the time you save')
+})

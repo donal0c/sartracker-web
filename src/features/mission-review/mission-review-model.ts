@@ -396,6 +396,13 @@ function describeMissionEvent(
         : `${drawingType ?? 'drawing'} saved as ${name}.`
     case 'drawing_deleted':
       return name === null ? 'Drawing retired; history retained.' : `${drawingType ?? 'drawing'} ${name} retired; history retained.`
+    case 'helicopter_created':
+    case 'helicopter_updated': {
+      const callSign = readString(details, 'call_sign')
+      const lastUpdate = readString(details, 'last_update')
+      return `${callSign === null ? 'Helicopter saved.' : `Helicopter saved as ${callSign}.`}`
+        + `${lastUpdate === null ? '' : ` Last Update: ${formatTimestamp(lastUpdate)}.`}`
+    }
     case 'gpx_import_created':
     case 'gpx_import_updated':
       return [

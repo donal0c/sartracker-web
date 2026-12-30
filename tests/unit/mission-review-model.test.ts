@@ -87,6 +87,25 @@ describe('mission review model', () => {
     expect(snapshot.markerRows[0]?.lon).toBe(-9.5045)
   })
 
+  it('shows a helicopter Last Update separately from the time its change was saved [audit B6]', () => {
+    const rows = buildMissionReviewSnapshot({
+      mission: createMission(), info: createStoreInfo(), markers: [], devices: [],
+      breadcrumbCount: 0, drawings: [], gpxImports: [], layerMetadata: [],
+      events: [
+        createEvent('helicopter_updated', { call_sign: 'Rescue 118', last_update: '2026-01-06T10:00:00.000Z' }),
+        createEvent('helicopter_created', { call_sign: 'Rescue 115' }),
+      ],
+    }).eventRows
+    const shown = new Date('2026-01-06T10:00:00.000Z').toLocaleString('en-IE', {
+      year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
+    })
+    expect(rows.map((row) => row.description)).toEqual([
+      `Helicopter saved as Rescue 118. Last Update: ${shown}.`,
+      'Helicopter saved as Rescue 115.',
+    ])
+  })
+
   it('builds a valid snapshot with zero data', () => {
     const snapshot = buildMissionReviewSnapshot({
       mission: createMission(),

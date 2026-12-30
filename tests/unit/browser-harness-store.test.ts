@@ -1945,7 +1945,13 @@ describe('browser harness store', () => {
       vi.setSystemTime(new Date('2026-07-06T14:00:00.000Z'))
       expect((await store.upsertHelicopter({ ...input, call_sign: 'Rescue 116' })).last_update).toBe(saved.last_update)
       expect((await store.upsertHelicopter({ ...input, lat: 52.1 })).last_update).toBe('2026-07-06T14:00:00.000Z')
-      await expect(store.upsertHelicopter({ ...input, last_update: '14:30' })).rejects.toThrow(/Last Update must be/)
+      const before = await store.listHelicopters(mission.id)
+      for (const last_update of ['14:30', 5 as unknown as string]) {
+        await expect(store.upsertHelicopter({ ...input, last_update })).rejects.toThrow(/Last Update must be/)
+      }
+      await expect(store.upsertHelicopter({ ...input, altitude: Number.NaN }))
+        .rejects.toThrow(/Helicopter altitude must be a finite number/)
+      await expect(store.listHelicopters(mission.id)).resolves.toEqual(before)
     } finally {
       vi.useRealTimers()
     }

@@ -9727,6 +9727,11 @@ function clampAuditLimit(requestedLimit) {
 function upsertHelicopter(db, input) {
   ensureWritableMission(db, input.mission_id)
   validateLatLon(input.lat, input.lon, 'Helicopter')
+  for (const field of ['altitude', 'speed', 'heading']) {
+    if (input[field] != null && !Number.isFinite(input[field])) {
+      throw new Error(`Helicopter ${field} must be a finite number, or blank if it is not known.`)
+    }
+  }
   const existing = db.prepare('SELECT id, lat, lon, altitude, speed, heading, last_update FROM helicopters WHERE mission_id = ? AND slot_key = ?').get(input.mission_id, input.slot_key)
   const id = input.id ?? existing?.id ?? randomUUID()
   const savedAt = now()

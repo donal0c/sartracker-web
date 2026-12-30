@@ -4342,6 +4342,17 @@ describe('electron mission store', () => {
       },
     )
 
+    it.each([
+      ['altitude', Number.NaN], ['speed', Number.POSITIVE_INFINITY], ['heading', 'NE'],
+    ] as const)('refuses an unreadable %s and writes nothing', async (field, value) => {
+      const { store, mission, input, saved } = await savedAtTen()
+      const events = await store.listMissionEvents(mission.id)
+      await expect(store.upsertHelicopter({ ...input, [field]: value as number }))
+        .rejects.toThrow(new RegExp(`Helicopter ${field} must be a finite number`))
+      await expect(store.listHelicopters(mission.id)).resolves.toEqual([saved])
+      await expect(store.listMissionEvents(mission.id)).resolves.toEqual(events)
+    })
+
     it('lets an older row with an unreadable observation time be edited and moved', async () => {
       const { store, mission, input } = await savedAtTen()
       const database = new Database(path.join(userDataPath!, 'mission-store.sqlite'))
