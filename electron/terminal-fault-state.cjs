@@ -20,6 +20,8 @@
  * - `shutdown-refused`: a quit could not finish in time; shutdown services are
  *   already closed, so the session is never resumed. The process waits for the
  *   remaining work and then completes the normal exit [DON-331].
+ * - `shutdown-failed`: a quit failed after shutdown services closed. The session
+ *   is never resumed, but the operator may ask to quit again [audit B1].
  */
 function createTerminalFaultState() {
   let phase = 'none'
@@ -45,7 +47,7 @@ function createTerminalFaultState() {
     /** Withholds automatic relaunch without weakening an existing lock hold. */
     withholdRelaunch(nextNotice) {
       const frozenNotice = freezeNotice(nextNotice)
-      if (phase === 'writer-unreaped' || phase === 'shutdown-refused') return
+      if (phase === 'writer-unreaped' || phase === 'shutdown-refused' || phase === 'shutdown-failed') return
       phase = 'relaunch-withheld'
       notice = frozenNotice
     },
@@ -57,12 +59,23 @@ function createTerminalFaultState() {
     },
     /**
      * Holds a session whose quit was refused after its services closed. Only an
-     * ordinary session can enter it; a fault response or lock hold keeps its own.
+     * ordinary session, or a retried quit, can enter it; a fault response or
+     * lock hold keeps its own.
      */
     holdForRefusedShutdown(nextNotice) {
       const frozenNotice = freezeNotice(nextNotice)
-      if (phase !== 'none') return
+      if (phase !== 'none' && phase !== 'shutdown-failed') return
       phase = 'shutdown-refused'
+      notice = frozenNotice
+    },
+    /**
+     * Holds a session whose quit failed after its services closed, leaving quit
+     * available for a retry. A fault response or lock hold keeps its own.
+     */
+    holdForFailedShutdown(nextNotice) {
+      const frozenNotice = freezeNotice(nextNotice)
+      if (phase !== 'none' && phase !== 'shutdown-refused' && phase !== 'shutdown-failed') return
+      phase = 'shutdown-failed'
       notice = frozenNotice
     },
     /** Returns the current phase for diagnostics and tests. */
@@ -75,10 +88,11 @@ function createTerminalFaultState() {
     },
     /**
      * True while no terminal fault has been handled in this session. A refused
-     * shutdown qualifies because its deferred exit completes the normal close.
+     * or failed shutdown qualifies because the marker is only written once a
+     * deferred or retried exit has completed the normal close.
      */
     allowsCleanExitMarker() {
-      return phase === 'none' || phase === 'shutdown-refused'
+      return phase === 'none' || phase === 'shutdown-refused' || phase === 'shutdown-failed'
     },
     /** True when an ordinary quit request must not start teardown at all. */
     blocksQuit() {

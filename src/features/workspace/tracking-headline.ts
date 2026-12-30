@@ -72,7 +72,7 @@ export function useLastConfirmedAt(): string | null {
   return rememberLastConfirmedAt(missionId, reported)
 }
 
-export type TrackingCondition = 'ok' | 'waiting' | 'lost' | 'map' | 'paused' | 'record' | 'recovery' | 'credentials' | 'settings' | 'notConnected' | 'reconnecting' | 'disconnected' | 'attention'
+export type TrackingCondition = 'ok' | 'waiting' | 'stopped' | 'lost' | 'map' | 'paused' | 'record' | 'recovery' | 'credentials' | 'settings' | 'notConnected' | 'reconnecting' | 'disconnected' | 'attention'
 
 /** Where a mission whose tracking is not connected is connected [DON-375]. */
 const CONNECT_ADVICE = 'connect in Settings → Tracking sources'
@@ -256,6 +256,14 @@ function decideTrackingHeadline(input: {
         ? { condition: 'credentials' as const, remedy: CREDENTIAL_REENTRY_WORD, advice: 're-enter the tracking password or token in Settings', cause: 'the saved tracking password or token cannot be used' }
         : null
   const lastReceivedShown = positions.length > 0
+  // Nothing in this window can restart tracking, so it leads even a pause:
+  // Resume and Reconnect would both do nothing [audit B1].
+  if (status.warningCodes?.includes('tracking_stopped') === true) {
+    return {
+      condition: 'stopped', tone: 'alert', text: prefixed('TRACKING STOPPED'), problems: ['TRACKING STOPPED', ...problems], detail: conditions,
+      alarm: 'TRACKING STOPPED: new positions are not being received or recorded; close SAR Tracker and start it again', issues,
+    }
+  }
   if (reentry !== null && (phase === 'active' || paused)) {
     const lead = paused ? 'MISSION PAUSED' : 'TRACKING LOST'
     const advice = `${lead}: ${reentry.advice}`

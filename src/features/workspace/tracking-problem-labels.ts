@@ -65,6 +65,8 @@ const WARNING_LABELS: Readonly<Record<TrackingWarningCode, RankedProblem | null>
   tracking_not_configured: { word: 'Not configured', rank: PROBLEM_RANK.connection + 3 },
   tracking_credentials_unreadable: { word: CREDENTIAL_REENTRY_WORD, rank: PROBLEM_RANK.connection },
   tracking_settings_unreadable: { word: SETTINGS_REENTRY_WORD, rank: PROBLEM_RANK.connection },
+  // The TRACKING STOPPED lead already says it.
+  tracking_stopped: null,
   tracking_reconnecting: { word: 'Reconnecting', rank: PROBLEM_RANK.connection + 2 },
   tracking_reconnect_failed: { word: 'Reconnect failed', rank: PROBLEM_RANK.connection + 1 },
   evidence_custody_unsettled: { word: 'Record unsettled', rank: PROBLEM_RANK.record + 2 },

@@ -353,6 +353,10 @@ const SHUTDOWN_WORK_IN_PROGRESS_NOTICE = Object.freeze({
   message: 'A background task did not stop in time while SAR Tracker was closing. Mission data already recorded is safe. SAR Tracker will close by itself as soon as the task finishes. Do not start SAR Tracker again until it has closed. If it is still running after 10 minutes, restart the computer; the mission will reopen normally.',
 })
 
+// A failed close must never leave the operator trusting a map that has stopped [audit B1].
+const TRACKING_STOPPED_MESSAGE = 'TRACKING HAS STOPPED. New team positions are not being received or recorded, and changes may not be saved. Do not rely on the map. Close SAR Tracker again to finish closing, then start it again to resume tracking.'
+const TRACKING_UNAFFECTED_MESSAGE = 'This did not stop tracking.'
+
 configureLinuxSecretStorage()
 
 const ownsSingleInstanceLock = profileFailure?.blocked !== true && app.requestSingleInstanceLock()
@@ -362,6 +366,7 @@ if (!ownsSingleInstanceLock) {
   app.on('second-instance', () => {
     // A held process has no usable window to focus; repeat why it is open.
     if (terminalFaultState.notice !== null) {
+      if (retryFailedShutdownWithoutWindow()) return
       showTerminalFaultNotice()
       return
     }
@@ -666,6 +671,24 @@ function abandonMapImport(runtimeLog) {
 }
 
 /**
+ * Drains one window before it closes or reloads. The renderer drain ends
+ * tracking for good, so Archive Review cleanup, which can fail, runs first
+ * while tracking is still live. It runs again after the drain to cover a review
+ * opened in between [audit B1].
+ */
+async function drainWindowForTeardown(
+  window,
+  reason,
+  rendererTeardownCoordinator,
+  archiveReviewSessionManager,
+) {
+  await archiveReviewSessionManager.closeForSender(window.webContents.id)
+  trackingStoppedRenderers.add(window.webContents)
+  await rendererTeardownCoordinator.prepare(window, reason)
+  await archiveReviewSessionManager.closeForSender(window.webContents.id)
+}
+
+/**
  * Prevents renderer content from navigating the operational window.
  */
 function installWindowTeardownGuards(
@@ -687,18 +710,24 @@ function installWindowTeardownGuards(
   window.on('close', (event) => {
     if (closeAllowed) return
     event.preventDefault()
+    if (missionServicesClosed) {
+      // The mission store can no longer record a drain, and this session is
+      // never resumed: closing the window means finishing the quit [audit B1].
+      app.quit()
+      return
+    }
     if (closeInProgress) return
     closeInProgress = true
-    void rendererTeardownCoordinator.prepare(window, 'window_close').then(() => {
-      return archiveReviewSessionManager.closeForSender(window.webContents.id)
-    }).then(() => {
+    void drainWindowForTeardown(
+      window, 'window_close', rendererTeardownCoordinator, archiveReviewSessionManager,
+    ).then(() => {
       allowNextUnload = true
       closeAllowed = true
       abandonMapImport(runtimeLog)
       window.close()
     }).catch((error) => {
       closeInProgress = false
-      reportUnsafeRendererTeardown(error, runtimeLog)
+      reportUnsafeRendererTeardown(error, runtimeLog, trackingStoppedRenderers.has(window.webContents))
     })
   })
 
@@ -710,19 +739,24 @@ function installWindowTeardownGuards(
       return
     }
     event.preventDefault()
-    void rendererTeardownCoordinator.prepare(window, 'renderer_reload').then(() => {
-      return archiveReviewSessionManager.closeForSender(window.webContents.id)
-    }).then(() => {
+    if (missionServicesClosed) {
+      showTerminalFaultNotice()
+      return
+    }
+    void drainWindowForTeardown(
+      window, 'renderer_reload', rendererTeardownCoordinator, archiveReviewSessionManager,
+    ).then(() => {
       return rendererTeardownCoordinator.ensureUnexpectedRendererLossFenced()
     }).then(() => {
       allowNextUnload = true
       abandonMapImport(runtimeLog)
       return window.loadURL(targetUrl)
     }).then(() => {
+      trackingStoppedRenderers.delete(window.webContents)
       return rendererTeardownCoordinator.markRendererAvailable()
     }).catch((error) => {
       allowNextUnload = false
-      reportUnsafeRendererTeardown(error, runtimeLog)
+      reportUnsafeRendererTeardown(error, runtimeLog, trackingStoppedRenderers.has(window.webContents))
     })
   })
 
@@ -737,15 +771,21 @@ function installWindowTeardownGuards(
     // already owns that drain; starting the reload path here races the
     // acknowledged close and can leave Electron alive without its window.
     if (closeInProgress) return
+    if (missionServicesClosed) {
+      // A fresh page would look live while the closed store refused its writes.
+      showTerminalFaultNotice()
+      return
+    }
     if (reloadInProgress) return
     reloadInProgress = true
-    void rendererTeardownCoordinator.prepare(window, 'renderer_reload').then(() => {
-      return archiveReviewSessionManager.closeForSender(window.webContents.id)
-    }).then(() => {
+    void drainWindowForTeardown(
+      window, 'renderer_reload', rendererTeardownCoordinator, archiveReviewSessionManager,
+    ).then(() => {
       return rendererTeardownCoordinator.ensureUnexpectedRendererLossFenced()
     }).then(() => {
       allowNextUnload = true
       window.webContents.once('did-finish-load', () => {
+        trackingStoppedRenderers.delete(window.webContents)
         void rendererTeardownCoordinator.markRendererAvailable().catch((error) => {
           reportUnsafeRendererRestore(error, runtimeLog)
         })
@@ -756,13 +796,16 @@ function installWindowTeardownGuards(
     }).catch((error) => {
       allowNextUnload = false
       reloadInProgress = false
-      reportUnsafeRendererTeardown(error, runtimeLog)
+      reportUnsafeRendererTeardown(error, runtimeLog, trackingStoppedRenderers.has(window.webContents))
     })
   })
 }
 
-/** Keeps the current window alive and tells the operator when fail-closed teardown fails. */
-function reportUnsafeRendererTeardown(error, runtimeLog) {
+/**
+ * Keeps the current window alive and tells the operator when fail-closed
+ * teardown fails, always saying whether tracking has stopped [audit B1].
+ */
+function reportUnsafeRendererTeardown(error, runtimeLog, trackingStopped) {
   const archiveReviewPlaintextMayRemain = !(error instanceof AggregateError)
     && typeof error?.code === 'string'
     && error.code.startsWith('ARCHIVE_REVIEW_')
@@ -775,15 +818,22 @@ function reportUnsafeRendererTeardown(error, runtimeLog) {
         : error instanceof Error
           ? 'evidence_loss_marker_unavailable'
           : 'unknown_teardown_failure',
+      trackingStopped,
     },
   })
-  try {
-    dialog.showErrorBox(
-      'SAR Tracker could not close safely',
+  const notice = {
+    title: 'SAR Tracker could not close safely',
+    message: `${trackingStopped ? TRACKING_STOPPED_MESSAGE : TRACKING_UNAFFECTED_MESSAGE} ${
       archiveReviewPlaintextMayRemain
         ? 'Archive Review plaintext cleanup did not complete. A permission-restricted decrypted archive-review working copy may remain app-addressable. SAR Tracker has kept the current process open. Preserve the profile and contact support before forcing it closed.'
-        : 'Pending tracking evidence could not be drained or marked safely. SAR Tracker has kept the current process open. Preserve the profile and contact support before forcing it closed.',
-    )
+        : 'Pending tracking evidence could not be drained or marked safely. SAR Tracker has kept the current process open. Preserve the profile and contact support before forcing it closed.'
+    }`,
+  }
+  // Closed services cannot be reopened, so hold the session but let the
+  // operator retry the quit; no window, reload or restart may reuse it.
+  if (missionServicesClosed) terminalFaultState.holdForFailedShutdown(notice)
+  try {
+    dialog.showErrorBox(notice.title, notice.message)
   } catch {
     // The runtime log above retains the blocking failure in headless contexts.
   }
@@ -2378,6 +2428,11 @@ async function markCleanExitFailSafe(crashLog, runtimeLog) {
 }
 
 let cleanExitInProgress = false
+// Pages whose tracking runtime was told to stop. Only a fresh page restarts it.
+const trackingStoppedRenderers = new WeakSet()
+// Set once a quit starts closing the mission store, which cannot be reopened.
+let missionServicesClosed = false
+let missionStoreClosed = false
 // Renderer crash recovery state [M-45].
 let rendererFaultThisSession = false
 // Crashes whose recovery has not settled; window-all-closed must not quit
@@ -2408,11 +2463,21 @@ async function markCleanExitAndQuit(
   try {
     // Cancel viewing now. Disposable file cleanup can wait for the mission flush.
     markerAttachmentViewer.cancelOpens()
-    for (const window of applicationWindows()) {
-      await rendererTeardownCoordinator.prepare(window, 'app_quit')
+    // A retried quit skips the drain: it already succeeded, and the closed store
+    // could not record a second one.
+    if (!missionServicesClosed) {
+      // Archive Review cleanup can fail, so try it while tracking is still live.
+      for (const window of applicationWindows()) {
+        await archiveReviewSessionManager.closeForSender(window.webContents.id, 'app_shutdown')
+      }
+      for (const window of applicationWindows()) {
+        trackingStoppedRenderers.add(window.webContents)
+        await rendererTeardownCoordinator.prepare(window, 'app_quit')
+      }
+      await rendererTeardownCoordinator.ensureUnexpectedRendererLossFenced()
+      missionServicesClosed = true
     }
-    await rendererTeardownCoordinator.ensureUnexpectedRendererLossFenced()
-    await prepareMissionStoreForExit(missionStore, runtimeLog)
+    if (!missionStoreClosed) await prepareMissionStoreForExit(missionStore, runtimeLog)
     // Join correction/restore workers before the review manager sweeps their
     // session and staging inputs; otherwise shutdown can delete a live worker's
     // source bytes mid-read.
@@ -2425,7 +2490,10 @@ async function markCleanExitAndQuit(
       await markCleanExitFailSafe(crashLog, runtimeLog)
     }
     officialMapProxy.close?.()
-    missionStore.close()
+    if (!missionStoreClosed) {
+      missionStore.close()
+      missionStoreClosed = true
+    }
     try {
       await startupEvidenceService?.close()
     } catch {
@@ -2436,12 +2504,18 @@ async function markCleanExitAndQuit(
     await electronRuntimeContext.reporting?.beforeExit()
     app.exit(0)
   } catch (error) {
-    // A refused shutdown has closed services; never reopen the session for use.
-    if (terminalFaultState.phase !== 'shutdown-refused') cleanExitInProgress = false
-    reportUnsafeRendererTeardown(error, runtimeLog)
+    // Once services have closed, the report below holds the session: it is
+    // never reopened for use, but the operator can retry the quit.
+    cleanExitInProgress = false
+    reportUnsafeRendererTeardown(
+      error,
+      runtimeLog,
+      missionServicesClosed
+        || applicationWindows().some((window) => trackingStoppedRenderers.has(window.webContents)),
+    )
     // A failed quit can return control to the operator. Restore the latest
     // cancelled or suppressed notice, including a writer lost during teardown.
-    if (!cleanExitInProgress && deferredDiagnosticStatus !== null) {
+    if (deferredDiagnosticStatus !== null) {
       const status = deferredDiagnosticStatus
       deferredDiagnosticStatus = null
       void showDiagnosticInterruption(status)
@@ -2492,6 +2566,7 @@ app.on('window-all-closed', () => {
 
 app.on('activate', async () => {
   if (!startupWindowReady) return
+  if (retryFailedShutdownWithoutWindow()) return
   if (applicationWindows().length === 0 && windowRecoveryAllowed()) {
     try {
       await restoreOperationalWindow()
@@ -2500,6 +2575,18 @@ app.on('activate', async () => {
     }
   }
 })
+
+/**
+ * Retries a failed quit when its window has since gone (for example after a
+ * renderer crash), so the held process can always be closed.
+ *
+ * @returns true when a retry was requested
+ */
+function retryFailedShutdownWithoutWindow() {
+  if (terminalFaultState.phase !== 'shutdown-failed' || applicationWindows().length > 0) return false
+  app.quit()
+  return true
+}
 
 /**
  * True while this process may still open an operational window: startup

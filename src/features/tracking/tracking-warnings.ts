@@ -27,6 +27,8 @@ export type TrackingWarningCode =
   | 'tracking_credentials_unreadable'
   /** settings.json was damaged and set aside; the Traccar settings must be entered again (M-47). */
   | 'tracking_settings_unreadable'
+  /** This window's tracking runtime has shut down for a close, reload or quit; only a restart resumes it. */
+  | 'tracking_stopped'
   | 'tracking_reconnecting'
   | 'tracking_reconnect_failed'
   | 'evidence_custody_unsettled'

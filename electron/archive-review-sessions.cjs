@@ -1497,14 +1497,14 @@ function createArchiveReviewSessionManager(options) {
       return Promise.resolve(false)
     },
 
-    /** Closes or cancels every session owned by one destroyed renderer. */
-    async closeForSender(senderIdInput) {
+    /** Closes or cancels every session owned by one renderer, recording why it closed. */
+    async closeForSender(senderIdInput, reason = 'renderer_destroyed') {
       const senderId = normalizeSenderId(senderIdInput)
       if (activeOpening?.senderId === senderId) {
         await cancelOpening(activeOpening)
       }
       if (activeSession?.senderId === senderId) {
-        await closeActiveSession(activeSession, 'renderer_destroyed')
+        await closeActiveSession(activeSession, reason)
       }
     },
 

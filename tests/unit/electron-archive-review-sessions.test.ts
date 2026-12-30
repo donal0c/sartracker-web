@@ -61,7 +61,7 @@ interface ArchiveReviewSessionManager {
     readonly senderId: number
     readonly operationId: string
   }) => Promise<boolean>
-  readonly closeForSender: (senderId: number) => Promise<void>
+  readonly closeForSender: (senderId: number, reason?: string) => Promise<void>
   readonly beginCorrectionSnapshotUse: (input: {
     readonly senderId: number
     readonly sessionId: string
@@ -748,6 +748,18 @@ describe('archive review session manager', () => {
     })).resolves.toMatchObject({ sessionId: SESSION_ID })
     await harness.manager.close({ senderId: OTHER_SENDER_ID, sessionId: SESSION_ID })
     expect(await readdir(harness.reviewRoot)).toEqual([])
+  })
+
+  it('records a review closed ahead of a quit as an app shutdown, not a destroyed window [audit B1]', async () => {
+    const harness = await createHarness()
+    await openSession(harness)
+
+    await harness.manager.closeForSender(SENDER_ID, 'app_shutdown')
+
+    expect(await readdir(harness.reviewRoot)).toEqual([])
+    expect(harness.registry.recordReviewClosed).toHaveBeenCalledWith(
+      expect.objectContaining({ reason: 'app_shutdown', plaintextSweepConfirmed: true }),
+    )
   })
 
   it('serializes concurrent close requests to one source close, plaintext sweep, and close audit', async () => {

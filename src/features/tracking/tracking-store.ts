@@ -50,5 +50,25 @@ export function applyTrackingSnapshot(
  * Applies tracking connection state outside React render code.
  */
 export function applyTrackingStatus(status: TrackingConnectionStatus): void {
+  // A poll that settles during shutdown must not bring "Tracking OK" back.
+  if (useTrackingStore.getState().status.warningCodes?.includes('tracking_stopped') === true) return
   useTrackingStore.setState({ status })
+}
+
+/**
+ * Publishes that this window has stopped tracking for good. The runtime is
+ * never restarted in the same page, so if the close, reload or quit then fails
+ * the last status must not stay on screen as if positions were live [audit B1].
+ */
+export function markTrackingStopped(): void {
+  useTrackingStore.setState(({ status }) => ({
+    status: {
+      mode: 'offline',
+      consecutiveFailures: 0,
+      recovered: false,
+      lastSuccessAt: status.lastSuccessAt,
+      warning: 'Tracking has stopped because SAR Tracker was asked to close or reload.',
+      warningCodes: ['tracking_stopped'],
+    },
+  }))
 }
