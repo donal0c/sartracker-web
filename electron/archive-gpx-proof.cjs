@@ -251,13 +251,17 @@ function projectImportFailure(db, row, input) {
   })
 }
 
-/** Validates every derived revision, active projection and parsed-evidence lineage edge. */
+/**
+ * Validates every derived revision, active projection and parsed-evidence lineage edge.
+ * Returned roots carry identities only: retained source text would exceed the worker heap.
+ */
 function validateGpxLineage(db, missionId, input) {
   const sourceLookup = db.prepare(`SELECT id, mission_id, import_id, revision_sequence,
-      source_revision_sequence, content_sha256, source_bytes_base64, completeness
+      source_revision_sequence, content_sha256, completeness
     FROM gpx_import_revisions WHERE import_id = ? AND revision_sequence = ?`)
   const revisions = db.prepare(`SELECT id, mission_id, import_id, revision_sequence,
-      source_revision_sequence, content_sha256, source_bytes_base64, completeness
+      source_revision_sequence, content_sha256, completeness,
+      source_bytes_base64 IS NOT NULL AS has_source_bytes
     FROM gpx_import_revisions WHERE mission_id = ?
     ORDER BY import_id, revision_sequence, id`).iterate(missionId)
   const roots = new Map()
@@ -287,7 +291,7 @@ function validateGpxLineage(db, missionId, input) {
       )
     }
     if (Number(revision.revision_sequence) !== Number(revision.source_revision_sequence)
-      && revision.source_bytes_base64 !== null) {
+      && Number(revision.has_source_bytes) !== 0) {
       throw new ArchiveGpxProofError(
         'ARCHIVE_GPX_LINEAGE_INVALID',
         'Mission archive derived GPX revision unexpectedly duplicates source bytes.',
