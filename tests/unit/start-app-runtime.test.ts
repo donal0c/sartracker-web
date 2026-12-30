@@ -7,6 +7,7 @@ import { startMissionRuntime } from '../../src/features/mission/start-mission-ru
 import { useSettingsApplyStore } from '../../src/features/settings/settings-apply-store'
 import { createSettingsDraft, DEFAULT_APP_SETTINGS } from '../../src/features/settings/settings-types'
 import { saveAppSettings } from '../../src/infrastructure/settings-store/tauri-settings-store'
+import { useUnusedMissionRootsStore } from '../../src/features/settings/unused-mission-roots-store'
 import type { CoreFeatureRuntimeHandles } from '../../src/features/runtime/start-core-feature-runtimes'
 import { useMissionStore } from '../../src/features/mission/mission-store'
 import { useIngestHealthStore } from '../../src/features/tracking/ingest-health-store'
@@ -39,6 +40,7 @@ describe('app runtime startup', () => {
     vi.unstubAllGlobals()
     useMissionStore.setState(useMissionStore.getInitialState())
     useSettingsApplyStore.setState(useSettingsApplyStore.getInitialState())
+    useUnusedMissionRootsStore.setState(useUnusedMissionRootsStore.getInitialState())
     window.localStorage.clear()
     useIngestHealthStore.setState(useIngestHealthStore.getInitialState())
     useParticipantStore.setState(useParticipantStore.getInitialState())
@@ -1104,6 +1106,38 @@ describe('app runtime startup', () => {
       'initial-stop-completed',
       'replacement-start',
     ])
+  })
+
+  it('publishes the unused mission folder warning at startup and clears it once settings are saved [audit B10]', async () => {
+    const store: MissionStore & AutosaveStore = createMissionStoreStub()
+    const notice = 'Backup mission root: /synthetic/usb.'
+    const readRuntimeBootstrapSettings = vi.fn()
+      .mockResolvedValueOnce({ ...createBootstrapSettings(), unusedMissionRootsNotice: notice })
+      .mockRejectedValueOnce(new Error('settings unavailable'))
+      .mockResolvedValue(createBootstrapSettings())
+
+    const runtime = await startAppRuntime({
+      registerServiceWorker: vi.fn().mockResolvedValue(undefined),
+      isTauriRuntimeAvailable: vi.fn().mockReturnValue(false),
+      isElectronRuntimeAvailable: vi.fn().mockReturnValue(true),
+      createMissionStore: vi.fn().mockReturnValue(store),
+      readRuntimeBootstrapSettings,
+      startMissionAutosave: vi.fn().mockReturnValue(createAutosaveController()),
+      startMissionRuntime: vi.fn().mockResolvedValue({}),
+      startMissionGovernanceRuntime: vi.fn().mockResolvedValue({}),
+      startMarkerRuntime: vi.fn().mockResolvedValue({}),
+      startDrawingRuntime: vi.fn().mockResolvedValue({}),
+      startGpxRuntime: vi.fn().mockResolvedValue({}),
+      startTrackingRuntime: vi.fn().mockResolvedValue(vi.fn()),
+    })
+    expect(useUnusedMissionRootsStore.getState().notice).toBe(notice)
+
+    // A failed read proves nothing about the saved folder, so the warning stays.
+    await expect(runtime!.reloadSettings()).rejects.toThrow('settings unavailable')
+    expect(useUnusedMissionRootsStore.getState().notice).toBe(notice)
+
+    await runtime!.reloadSettings()
+    expect(useUnusedMissionRootsStore.getState().notice).toBeNull()
   })
 
   it('keeps a live tracking connection when settings are saved with auto-connect off [DON-352, audit M-67]', async () => {

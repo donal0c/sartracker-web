@@ -57,6 +57,7 @@ import {
   resolveCoverageRuntimeEnabled,
 } from './coverage-flag'
 import { useStationaryAttentionStore } from '../tracking/stationary-attention-store'
+import { useUnusedMissionRootsStore } from '../settings/unused-mission-roots-store'
 import { useExactBreadcrumbDotStore } from '../tracking/exact-breadcrumb-dot-store'
 import type { AppRuntimeController } from './app-runtime-controller'
 import {
@@ -98,6 +99,7 @@ type StartAppRuntimeDependencies = {
       readonly password?: string
       readonly token?: string
     } | null
+    readonly unusedMissionRootsNotice?: string
   }>
   readonly startMissionAutosave: (
     store: AutosaveStore,
@@ -338,6 +340,7 @@ export async function startAppRuntime(
     if (generation !== reloadGeneration) {
       return
     }
+    useUnusedMissionRootsStore.getState().setNotice(runtimeSettings.unusedMissionRootsNotice ?? null)
 
     const replacement = reloadTail.catch(() => undefined).then(async () => {
       if (generation !== reloadGeneration || disposed) return

@@ -15,6 +15,7 @@ export default defineConfig({
       'tests/unit/electron-archive-plaintext-sweep-integration.test.ts',
       'tests/unit/electron-archive-registry.test.ts',
       'tests/unit/electron-cleanup-live-write-contention.test.ts',
+      'tests/unit/electron-cleanup-retained-gpx.test.ts',
       'tests/unit/electron-coverage-ledger.test.ts',
       'tests/unit/electron-history-piece-responsiveness.test.ts',
       'tests/unit/electron-mission-evidence-versioning.test.ts',

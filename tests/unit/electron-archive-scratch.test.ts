@@ -233,7 +233,7 @@ describe('mission-scoped archive scratch extraction', () => {
       // The archive keeps format 13 and carries the current store schema.
       expect(scratch.prepare('SELECT key, value FROM metadata ORDER BY key').all()).toEqual([{
         key: 'schema_version',
-        value: '15',
+        value: '16',
       }])
       expect(scratch.prepare('PRAGMA foreign_key_check').all()).toEqual([])
       expect(scratch.prepare('PRAGMA integrity_check').get()).toEqual({ integrity_check: 'ok' })
@@ -495,6 +495,28 @@ describe('mission-scoped archive scratch extraction', () => {
       scratch.close()
     }
   })
+
+  it.each([
+    ['idx_gpx_revisions_audit_event', 'gpx_import_revisions'],
+    ['idx_mission_object_versions_audit_event', 'mission_object_versions'],
+  ])('keeps %s out of the archive and rejects an altered definition [audit P5]', (name, tableName) => {
+    const fixture = createTwoMissionSource()
+    const input = extractionInput(fixture.sourceDatabasePath)
+    createMissionArchiveScratch(input)
+    const scratch = new Database(input.scratchDatabasePath, { readonly: true })
+    try {
+      expect(scratch.prepare('SELECT name FROM sqlite_master WHERE name = ?').get(name)).toBeUndefined()
+    } finally {
+      scratch.close()
+    }
+    rmSync(input.scratchDatabasePath)
+
+    const source = new Database(fixture.sourceDatabasePath)
+    source.exec(`DROP INDEX ${name}; CREATE INDEX ${name} ON ${tableName}(mission_id);`)
+    source.close()
+
+    expect(() => createMissionArchiveScratch(input)).toThrow(/indexes or triggers do not match/iu)
+  }, 30_000)
 
   it('rejects tampered Search Operations trigger SQL on a new-generation source', () => {
     const fixture = createTwoMissionSource()

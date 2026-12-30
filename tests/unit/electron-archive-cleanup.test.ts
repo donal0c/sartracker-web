@@ -402,6 +402,43 @@ async function createFixture(input: {
   }
 }
 
+/** Adds one retained object version that points at its own audit event. */
+function insertAuditedObjectVersion(db: BetterSqliteDatabase, missionId: string): string {
+  const versionId = randomUUID()
+  const recordedAt = '2026-08-30T11:05:00.000Z'
+  const auditEventId = appendCleanupEvent(db, missionId, 'marker_created', recordedAt, {})
+  db.prepare(`INSERT INTO mission_object_versions (
+    id, mission_id, object_type, object_id, version_sequence, operation,
+    effective_at, recorded_at, completeness, state_json, audit_event_id
+  ) VALUES (?, ?, 'marker', 'retained-marker', 1, 'created', ?, ?, 'complete', '{}', ?)`)
+    .run(versionId, missionId, recordedAt, recordedAt, auditEventId)
+  return versionId
+}
+
+/**
+ * Reads the compiled statement to see how it reaches one table. EXPLAIN QUERY
+ * PLAN omits foreign-key checks, so only the bytecode shows this work.
+ */
+function readTableAccess(db: BetterSqliteDatabase, sql: string, tableName: string) {
+  const rootPage = db.prepare("SELECT rootpage FROM sqlite_master WHERE type = 'table' AND name = ?")
+    .get(tableName)?.rootpage
+  const auditIndexPages = new Set(db.prepare(`SELECT rootpage FROM sqlite_master AS object
+    WHERE type = 'index' AND tbl_name = ? AND (
+      SELECT name FROM pragma_index_info(object.name) WHERE seqno = 0) = 'audit_event_id'`)
+    .all(tableName).map((row) => row.rootpage))
+  const parameters = Array.from({ length: sql.split('?').length - 1 }, () => null)
+  const program = db.prepare(`EXPLAIN ${sql}`).all(...parameters)
+  const cursors = (matches: (page: unknown) => boolean) => new Set(program
+    .filter((step) => step.opcode === 'OpenRead' && matches(step.p2)).map((step) => step.p1))
+  const tableCursors = cursors((page) => page === rootPage)
+  const indexCursors = cursors((page) => auditIndexPages.has(page))
+  return {
+    tableName,
+    scansTable: program.some((step) => step.opcode === 'Rewind' && tableCursors.has(step.p1)),
+    searchesAuditIndex: program.some((step) => step.opcode === 'SeekGE' && indexCursors.has(step.p1)),
+  }
+}
+
 describe('kill-safe archive-backed live-store cleanup [DON-253]', () => {
   it('offers foreground admission before initialization and every deletion boundary outside a transaction', async () => {
     let admissionCount = 0
@@ -967,6 +1004,37 @@ describe('kill-safe archive-backed live-store cleanup [DON-253]', () => {
         tableCursor: null,
         missionEventsTargetRowid: expect.any(Number),
       })
+    } finally {
+      fixture.db.close()
+    }
+  })
+
+  it.each(['new', 'upgraded'])('checks deleted audit events against retained evidence by index in %s stores, never by scanning it [audit P5]', async (origin) => {
+    const preparedSql: string[] = []
+    const fixture = await createFixture({ preparedSql })
+    try {
+      if (origin === 'upgraded') {
+        // Startup leaves these to cleanup on a store from an earlier release.
+        fixture.db.prepare('DROP INDEX idx_gpx_revisions_audit_event').run()
+        fixture.db.prepare('DROP INDEX idx_mission_object_versions_audit_event').run()
+      }
+      const retainedVersionId = insertAuditedObjectVersion(fixture.db, fixture.otherMissionId)
+
+      await fixture.coordinator.start(fixture.evidence)
+
+      const deleteSql = [...new Set(preparedSql.filter((sql) => /^DELETE FROM mission_events\b/u.test(sql)))]
+      expect(deleteSql).toHaveLength(1)
+      for (const tableName of ['gpx_import_revisions', 'mission_object_versions']) {
+        expect(readTableAccess(fixture.db, deleteSql[0], tableName))
+          .toEqual({ tableName, scansTable: false, searchesAuditIndex: true })
+      }
+      expect(fixture.db.prepare('SELECT id FROM mission_object_versions WHERE id = ?')
+        .get(retainedVersionId)).toEqual({ id: retainedVersionId })
+      // The index speeds up the reference check; it must not weaken it.
+      expect(() => fixture.db.prepare(`DELETE FROM mission_events WHERE id = (
+        SELECT audit_event_id FROM mission_object_versions WHERE id = ?)`).run(retainedVersionId))
+        .toThrow(/FOREIGN KEY constraint failed/u)
+      expect(fixture.db.pragma('foreign_key_check')).toEqual([])
     } finally {
       fixture.db.close()
     }
