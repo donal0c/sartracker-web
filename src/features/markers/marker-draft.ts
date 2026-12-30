@@ -46,6 +46,8 @@ export type MarkerDraft = {
   readonly treatment: string
   readonly evacuationPriority: string
   readonly labelSize: string
+  /** Label sizes last shown for each type visited in this dialog. Never persisted. */
+  readonly labelSizeByType?: Readonly<Partial<Record<MarkerType, string>>>
   readonly updatedBy: string
   readonly coordinatorIds: string
   readonly attachmentPath: string | null
@@ -144,29 +146,22 @@ export function createMarkerDraftFromMarker(marker: Marker): MarkerDraft {
 }
 
 /**
- * Changes the marker type while clearing fields that no longer apply.
+ * Changes the marker type without discarding anything the operator entered.
+ *
+ * Fields of the other types stay in the draft, hidden by the form, so a mistaken type
+ * change can be undone by choosing the original type again. buildMarkerSaveInput stores
+ * only the fields that belong to the type chosen when the marker is saved.
  */
 export function changeMarkerDraftType(
   draft: MarkerDraft,
   type: MarkerType,
 ): MarkerDraft {
+  const labelSizeByType = { ...draft.labelSizeByType, [draft.type]: draft.labelSize }
   return {
     ...draft,
     type,
-    subjectCategory: type === 'ipp_lkp' ? draft.subjectCategory : '',
-    clueType: type === 'clue' ? draft.clueType : '',
-    confidence: type === 'clue' ? draft.confidence : '',
-    foundBy: type === 'clue' || type === 'casualty' ? draft.foundBy : '',
-    hazardType: type === 'hazard' ? draft.hazardType : '',
-    severity: type === 'hazard' ? draft.severity || 'Medium' : '',
-    condition: type === 'casualty' ? draft.condition : '',
-    treatment: type === 'casualty' ? draft.treatment : '',
-    evacuationPriority: type === 'casualty' ? draft.evacuationPriority : '',
-    labelSize: defaultMarkerLabelSize(type).toString(),
-    updatedBy: draft.updatedBy,
-    coordinatorIds: draft.coordinatorIds,
-    attachmentPath: draft.attachmentPath,
-    attachmentName: draft.attachmentName,
+    labelSize: labelSizeByType[type] ?? defaultMarkerLabelSize(type).toString(),
+    labelSizeByType,
   }
 }
 

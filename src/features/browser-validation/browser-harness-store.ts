@@ -96,6 +96,11 @@ import {
   type ClockMovedBackDetails,
   type CorrectMissionStartInput,
 } from '../../../shared/mission-start-correction.mjs'
+import {
+  HELICOPTER_LAST_UPDATE_ERROR,
+  isNewHelicopterObservation,
+  parseHelicopterLastUpdate,
+} from '../helicopters/helicopter-observation-time'
 import { evaluateParticipantBackfill, indexSelectionMembership } from '../../../shared/participant-backfill-completeness.mjs'
 import { recordBrowserHistoryReceipts, type BrowserHistoryReceipt } from './browser-history-receipts'
 
@@ -2498,18 +2503,33 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
             entry.mission_id === input.mission_id && entry.slot_key === input.slot_key,
         ) ?? null
       const now = new Date().toISOString()
+      const observation = {
+        lat: input.lat,
+        lon: input.lon,
+        altitude: input.altitude ?? null,
+        speed: input.speed ?? null,
+        heading: input.heading ?? null,
+      }
+      for (const field of ['altitude', 'speed', 'heading'] as const) {
+        if (observation[field] !== null && !Number.isFinite(observation[field])) {
+          throw new Error(`Helicopter ${field} must be a finite number, or blank if it is not known.`)
+        }
+      }
+      const lastUpdate = input.last_update !== undefined && input.last_update !== null
+        ? parseHelicopterLastUpdate(input.last_update)
+        : input.last_update === undefined && existingHelicopter !== null
+          && !isNewHelicopterObservation(existingHelicopter, observation)
+          ? existingHelicopter.last_update
+          : now
+      if (lastUpdate === null) throw new Error(HELICOPTER_LAST_UPDATE_ERROR)
       const helicopter = {
         id: existingHelicopter?.id ?? input.id ?? createId('helicopter'),
         mission_id: input.mission_id,
         slot_key: input.slot_key,
         call_sign: input.call_sign,
         hex_id: input.hex_id ?? null,
-        lat: input.lat,
-        lon: input.lon,
-        altitude: input.altitude ?? null,
-        speed: input.speed ?? null,
-        heading: input.heading ?? null,
-        last_update: input.last_update ?? now,
+        ...observation,
+        last_update: lastUpdate,
         created_at: existingHelicopter?.created_at ?? now,
         updated_at: now,
       } satisfies Helicopter
@@ -2527,6 +2547,7 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
             slot_key: helicopter.slot_key,
             call_sign: helicopter.call_sign,
             hex_id: helicopter.hex_id,
+            last_update: helicopter.last_update,
           },
         ),
       }

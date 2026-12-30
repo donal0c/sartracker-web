@@ -13,6 +13,7 @@ import { ParticipantRuntimeBridge } from './features/participants/participant-ru
 import { MeasurementRuntimeBridge } from './features/measurements/measurement-runtime-bridge'
 import { MissionReviewRuntimeBridge } from './features/mission-review/mission-review-runtime-bridge'
 import { exportSupportBundle } from './infrastructure/support-report/tauri-support-report-store'
+import { useUnusedMissionRootsStore } from './features/settings/unused-mission-roots-store'
 import { useSettingsWorkspaceStore } from './features/settings/settings-workspace-store'
 import { GpxRuntimeBridge } from './features/gpx/gpx-runtime-bridge'
 import { HelicopterRuntimeBridge } from './features/helicopters/helicopter-runtime-bridge'
@@ -309,13 +310,15 @@ function safeRuntimeFaultTimestamp(input: string): string {
 
 /**
  * The amber strip under the top bar: browser testing mode, the autosave
- * warning and any lifecycle backup failure. Renders nothing when all are clear.
+ * warning, a saved mission folder that never had any effect, and any lifecycle
+ * backup failure. Renders nothing when all are clear.
  */
 export function RuntimeSafetyBanner(props: {
   readonly browserTestingMode: boolean
 }) {
   const currentMission = useMissionStore((state) => state.currentMission)
   const autosaveStatus = useAutosaveStatusStore()
+  const unusedMissionRootsNotice = useUnusedMissionRootsStore((state) => state.notice)
   const lifecycleBackupFailure = selectLifecycleBackupFailureAlert(autosaveStatus)
   const autosaveWarning = scopeAutosaveWarningToMission(
     selectAutosaveWarning(autosaveStatus),
@@ -325,6 +328,7 @@ export function RuntimeSafetyBanner(props: {
   if (
     !props.browserTestingMode &&
     autosaveWarning === null &&
+    unusedMissionRootsNotice === null &&
     lifecycleBackupFailure === null
   ) {
     return null
@@ -343,6 +347,11 @@ export function RuntimeSafetyBanner(props: {
       {autosaveWarning === null ? null : (
         <p className="mt-1" data-testid="focus-autosave-warning" role="status">
           {autosaveWarning}
+        </p>
+      )}
+      {unusedMissionRootsNotice === null ? null : (
+        <p className="mt-1 break-words" data-testid="unused-mission-roots-banner" role="alert">
+          {unusedMissionRootsNotice}
         </p>
       )}
       {lifecycleBackupFailure === null ? null : (

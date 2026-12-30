@@ -391,11 +391,14 @@ function decodeEntryName(nameBytes) {
   }
 }
 
-/** Restricts output paths to the three fixed files and one-level attachments. */
+/**
+ * Restricts output paths to the three fixed files and one-level attachments. Decomposed
+ * accents are allowed because earlier versions archived names as attached; names that
+ * differ only by accent form are still rejected as colliding entries [audit B2].
+ */
 function validateEntryName(name, nameBytes) {
   if (nameBytes.length < 1 || nameBytes.length > MAX_ENTRY_NAME_BYTES
     || Buffer.byteLength(name, 'utf8') !== nameBytes.length
-    || name !== name.normalize('NFC')
     || name.includes('\\')
     || name.includes('\0')
     || /[\u0000-\u001f\u007f]/u.test(name)
