@@ -8,7 +8,7 @@ import { useMapTargetStore } from '../../src/features/map/map-target-store'
 import { useMissionStore } from '../../src/features/mission/mission-store'
 import { useDeviceWorkspaceStore } from '../../src/features/tracking/device-workspace-store'
 import { useTrackingStyleStore } from '../../src/features/tracking/tracking-style-store'
-import { useTrackingStore } from '../../src/features/tracking/tracking-store'
+import { markTrackingStopped, useTrackingStore } from '../../src/features/tracking/tracking-store'
 import type {
   TrackingConnectionStatus,
   TrackingSnapshot,
@@ -101,6 +101,19 @@ describe('DevicesWorkspace', () => {
     useLayerVisibilityStore.setState(useLayerVisibilityStore.getInitialState())
     useMapTargetStore.setState(useMapTargetStore.getInitialState())
     useStationaryAttentionStore.setState(useStationaryAttentionStore.getInitialState())
+  })
+
+  it('explains why Reconnect cannot work once this window has stopped tracking [audit B1]', async () => {
+    const { DevicesWorkspace } = await import('../../src/components/devices-workspace')
+    useDeviceWorkspaceStore.setState({ open: true })
+    useTrackingStore.setState({ snapshot: SNAPSHOT, status: STATUS })
+    markTrackingStopped()
+    render(React.createElement(DevicesWorkspace))
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>('[data-testid="devices-refresh-btn"]')?.click()
+    })
+    expect(document.querySelector('[data-testid="devices-refresh-error"]')?.textContent)
+      .toMatch(/cannot reconnect in this window\. Close SAR Tracker, then start it again/u)
   })
 
   it('does not derive device rows from tracking updates while the workspace is closed [DON-213]', async () => {

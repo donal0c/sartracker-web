@@ -1074,6 +1074,53 @@ describe('archive review session manager', () => {
     },
   )
 
+  it('leaves a running correction to prepareClose when a quit defers it [audit B1]', async () => {
+    const harness = await createHarness({
+      startRestoreFactory: (reviewRoot) => async (restoreInput) => {
+        const request = restoreInput.request as Readonly<Record<string, unknown>>
+        const sessionDirectory = path.join(reviewRoot, request.sessionId as string)
+        const databasePath = path.join(sessionDirectory, 'mission-store.sqlite')
+        await mkdir(sessionDirectory, { recursive: false, mode: 0o700 })
+        await writeFile(databasePath, 'RESTORED-PLAINTEXT', { mode: 0o600 })
+        const identity = await stat(databasePath)
+        return internalRestoreResult(reviewRoot, {
+          sessionDirectory,
+          databasePath,
+          databaseIdentity: { dev: identity.dev, ino: identity.ino, sizeBytes: identity.size },
+        })
+      },
+    })
+    const cancel = vi.fn()
+    await openSession(harness)
+    const correctionUse = harness.manager.beginCorrectionSnapshotUse({
+      senderId: SENDER_ID,
+      sessionId: SESSION_ID,
+      operationId: OPERATION_ID,
+      archiveId: ARCHIVE_ID,
+      cancel,
+    })
+    await correctionUse.snapshotPromise
+    const defer = { deferActiveCorrection: true }
+
+    // The correction worker has not finished, so this must neither cancel it
+    // nor wait for it without a deadline.
+    await harness.manager.closeForSender(SENDER_ID, 'app_shutdown', defer)
+    expect(cancel).not.toHaveBeenCalled()
+    expect(harness.registry.recordReviewClosed).not.toHaveBeenCalled()
+
+    // The mission store has now joined the worker, which released its lease.
+    correctionUse.lease.release()
+    await harness.manager.prepareClose()
+    expect(harness.registry.recordReviewClosed).toHaveBeenCalledOnce()
+  })
+
+  it('still closes an ordinary review when a quit defers corrections [audit B1]', async () => {
+    const harness = await createHarness()
+    await openSession(harness)
+    await harness.manager.closeForSender(SENDER_ID, 'app_shutdown', { deferActiveCorrection: true })
+    expect(harness.registry.recordReviewClosed).toHaveBeenCalledOnce()
+  })
+
   it('retains retryable manager ownership when the close audit fails after a confirmed sweep', async () => {
     const sourceClose = vi.fn(async () => undefined)
     const removeSessionDirectory = vi.fn(async (sessionDirectory: string) => {

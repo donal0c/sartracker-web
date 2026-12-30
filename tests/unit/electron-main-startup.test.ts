@@ -1253,7 +1253,7 @@ describe('Electron main startup', () => {
     releaseStartupSweep?.()
     await vi.waitFor(() => expect(electronMock.BrowserWindow).toHaveBeenCalledOnce())
     expect(registerArchiveReviewIpcHandlers).toHaveBeenCalledWith({
-      ipcMain: electronMock.ipcMain,
+      ipcMain: { handle: expect.any(Function), on: expect.any(Function) },
       channels: {
         open: 'sartracker:archive-review:open',
         close: 'sartracker:archive-review:close',
@@ -1382,6 +1382,8 @@ describe('Electron main startup', () => {
     async function startMain(options: {
       readonly sessionManager: ReturnType<typeof archiveReviewSessionManagerStub>
       readonly coordinator?: ReturnType<typeof rendererTeardownCoordinatorStub>
+      /** Changes the real mission store, to make one of its shutdown steps fail. */
+      readonly adjustStore?: (store: Record<string, (...args: unknown[]) => unknown>) => void
     }) {
       const electronMock = createElectronMock(vi.fn(), undefined, true)
       Module._load = ((request: string, parent: NodeJS.Module | null, isMain: boolean) => {
@@ -1390,6 +1392,17 @@ describe('Electron main startup', () => {
           return { createArchiveReviewSessionManager: vi.fn(() => options.sessionManager) }
         }
         if (request === './archive-review-ipc.cjs') return { registerArchiveReviewIpcHandlers: vi.fn() }
+        if (request === './mission-store.cjs' && options.adjustStore !== undefined) {
+          const original = originalLoad(request, parent, isMain)
+          return {
+            ...original,
+            createElectronMissionStore: (input: unknown) => {
+              const store = original.createElectronMissionStore(input)
+              options.adjustStore?.(store)
+              return store
+            },
+          }
+        }
         if (request === './renderer-teardown-coordinator.cjs' && options.coordinator !== undefined) {
           return { createRendererTeardownCoordinator: vi.fn(() => options.coordinator) }
         }
@@ -1409,6 +1422,16 @@ describe('Electron main startup', () => {
         teardownRequests,
         errorMessages: () => electronMock.dialog.showErrorBox.mock.calls.map(([, message]: unknown[]) => String(message)),
         quit: () => appHandler('before-quit')({ preventDefault: vi.fn() }),
+        /** Calls one registered handler the way the renderer does. */
+        invoke: async (channel: string, ...args: unknown[]) => electronMock.ipcMain.handle.mock.calls
+          .find(([name]: unknown[]) => name === channel)?.[1](
+            { sender: window.webContents, senderFrame: { url: pathToFileURL(path.resolve('dist/index.html')).href } }, ...args,
+          ),
+        crash: () => window.webContents.on.mock.calls
+          .find(([name]: unknown[]) => name === 'render-process-gone')?.[1]({}, { reason: 'crashed', exitCode: 1 }),
+        finishLoad: () => window.webContents.once.mock.calls
+          .filter(([name]: unknown[]) => name === 'did-finish-load')
+          .forEach(([, listener]: [string, () => void]) => listener()),
         secondInstance: () => appHandler('second-instance')(),
         close: () => {
           const event = { preventDefault: vi.fn() }
@@ -1509,7 +1532,7 @@ describe('Electron main startup', () => {
       await app.acknowledge(1)
       await eventually(() => expect(app.errorMessages()).toHaveLength(1))
       expect(app.errorMessages()[0]).toMatch(/^TRACKING HAS STOPPED/u)
-      expect(sessionManager.closeForSender).toHaveBeenCalledWith(1, 'app_shutdown')
+      expect(sessionManager.closeForSender).toHaveBeenCalledWith(1, 'app_shutdown', { deferActiveCorrection: true })
       expect(app.electronMock.app.exit).not.toHaveBeenCalled()
 
       // A reload would show a live-looking page over a store that refuses writes.
@@ -1540,6 +1563,135 @@ describe('Electron main startup', () => {
       app.electronMock.BrowserWindow.getAllWindows.mockReturnValue([])
       app.secondInstance()
       expect(app.electronMock.app.quit).toHaveBeenCalledOnce()
+    })
+
+    it.each(['reload', 'navigate', 'close'] as const)(
+      'does not let a %s that was still draining finish once a quit has taken over and failed',
+      async (trigger) => {
+        const sessionManager = archiveReviewSessionManagerStub()
+        let releaseAfterDrain: (() => void) | undefined
+        sessionManager.closeForSender
+          .mockResolvedValueOnce(undefined)
+          .mockResolvedValueOnce(undefined)
+          .mockImplementationOnce(() => new Promise<undefined>((resolve) => { releaseAfterDrain = () => resolve(undefined) }))
+        sessionManager.prepareClose.mockRejectedValueOnce(cleanupFailure())
+        const app = await startMain({ sessionManager })
+
+        app[trigger]()
+        await eventually(() => expect(app.teardownRequests()).toHaveLength(1))
+        app.quit()
+        await eventually(() => expect(sessionManager.closeForSender).toHaveBeenCalledTimes(2))
+        // The real coordinator shares this one drain between both.
+        await app.acknowledge(1)
+        await eventually(() => expect(app.errorMessages()).toHaveLength(1))
+        expect(app.errorMessages()[0]).toMatch(/^TRACKING HAS STOPPED/u)
+
+        await eventually(() => expect(releaseAfterDrain).toBeDefined())
+        releaseAfterDrain?.()
+        await new Promise((resolve) => setTimeout(resolve, 20))
+        expect(app.window.webContents.reload).not.toHaveBeenCalled()
+        expect(app.window.loadURL).toHaveBeenCalledOnce()
+        expect(app.window.close).not.toHaveBeenCalled()
+
+        app.quit()
+        await eventually(() => expect(app.electronMock.app.exit).toHaveBeenCalledWith(0))
+      },
+    )
+
+    it('starts no reload, navigation or close of its own while a quit is under way', async () => {
+      const sessionManager = archiveReviewSessionManagerStub()
+      const app = await startMain({ sessionManager })
+      app.quit()
+      app.reload()
+      app.navigate()
+      expect(app.close().preventDefault).toHaveBeenCalledOnce()
+      await app.acknowledge(1)
+      await eventually(() => expect(app.electronMock.app.exit).toHaveBeenCalledWith(0))
+      expect(sessionManager.closeForSender).toHaveBeenCalledOnce()
+      expect(app.window.webContents.reload).not.toHaveBeenCalled()
+      expect(app.window.loadURL).toHaveBeenCalledOnce()
+    })
+
+    it('drains the fresh page, not the old one, when a quit follows a reload that has not loaded yet', async () => {
+      const app = await startMain({ sessionManager: archiveReviewSessionManagerStub() })
+      app.reload()
+      await app.acknowledge(1)
+      await eventually(() => expect(app.window.webContents.reload).toHaveBeenCalledOnce())
+
+      app.quit()
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(app.teardownRequests()).toHaveLength(1)
+      app.finishLoad()
+      await app.acknowledge(2)
+      await eventually(() => expect(app.electronMock.app.exit).toHaveBeenCalledWith(0))
+    })
+
+    it('says tracking has stopped when a crashed window cannot be cleaned up or replaced', async () => {
+      const sessionManager = archiveReviewSessionManagerStub()
+      sessionManager.closeForSender.mockRejectedValue(cleanupFailure())
+      const app = await startMain({ sessionManager })
+      app.crash()
+
+      await eventually(() => expect(app.errorMessages().some((message) => /plaintext cleanup/u.test(message))).toBe(true))
+      const message = app.errorMessages().find((text) => /plaintext cleanup/u.test(text))
+      expect(message).toMatch(/^TRACKING HAS STOPPED/u)
+      expect(message).not.toMatch(/did not stop tracking/u)
+      // The window is already gone, so it cannot be "closed again".
+      expect(message).not.toMatch(/Close SAR Tracker again/u)
+      await eventually(() => expect(readFileSync(path.join(testUserDataPath, 'logs', 'runtime.log'), 'utf8')).toContain('"trackingStopped":true'))
+    })
+
+    it('holds a quit whose mission store task fails, refuses changes, and completes on retry', async () => {
+      const sessionManager = archiveReviewSessionManagerStub()
+      let refused = false
+      const app = await startMain({
+        sessionManager,
+        adjustStore: (store) => {
+          const prepareClose = store.prepareClose!
+          store.prepareClose = async () => {
+            // The real shutdown runs and closes the writer; then a task fails.
+            await prepareClose()
+            if (!refused) {
+              refused = true
+              throw new Error('active store task failed')
+            }
+          }
+        },
+      })
+      const store = (name: string) => `sartracker:mission-store:${name}`
+      const mission = await app.invoke(store('create-mission'), { name: 'Held quit' }) as { id: string }
+
+      app.quit()
+      await app.acknowledge(1)
+      await eventually(() => expect(app.errorMessages()).toHaveLength(1))
+      expect(app.errorMessages()[0]).toMatch(/^TRACKING HAS STOPPED/u)
+      expect(sessionManager.prepareClose).not.toHaveBeenCalled()
+
+      // Direct writes would still reach SQLite here, without their backup.
+      for (const change of [
+        'pause-mission', 'finish-mission', 'create-outing', 'upsert-marker', 'upsert-drawing',
+        'create-drawing-shown', 'import-gpx-evidence-paths', 'finalize-mission', 'create-mission',
+      ]) {
+        await expect(app.invoke(store(change), mission.id), change).rejects.toThrow(/Not saved: SAR Tracker is closing/u)
+      }
+      await expect(app.invoke('sartracker:layer-catalog-store:upsert-metadata', {})).rejects.toThrow(/Not saved/u)
+      // The mission can still be read, and shows that nothing changed.
+      await expect(app.invoke(store('get-mission'), mission.id)).resolves.toMatchObject({ status: 'active' })
+
+      app.quit()
+      await eventually(() => expect(app.electronMock.app.exit).toHaveBeenCalledWith(0))
+      expect(app.teardownRequests()).toHaveLength(1)
+    })
+
+    it('keeps saved photos openable after a quit that failed before tracking stopped', async () => {
+      const sessionManager = archiveReviewSessionManagerStub()
+      sessionManager.closeForSender.mockRejectedValueOnce(cleanupFailure())
+      const app = await startMain({ sessionManager })
+      app.quit()
+      await eventually(() => expect(app.errorMessages()).toHaveLength(1))
+      // No such marker exists, but the viewer still looks for it instead of saying it is closing.
+      await expect(app.invoke('sartracker:open-saved-marker-attachment', { missionId: 'none', markerId: 'none' }))
+        .rejects.not.toThrow(/clos/iu)
     })
   })
 

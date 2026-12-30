@@ -1497,9 +1497,16 @@ function createArchiveReviewSessionManager(options) {
       return Promise.resolve(false)
     },
 
-    /** Closes or cancels every session owned by one renderer, recording why it closed. */
-    async closeForSender(senderIdInput, reason = 'renderer_destroyed') {
+    /**
+     * Closes or cancels every session owned by one renderer, recording why it
+     * closed. A quit passes `deferActiveCorrection` to leave a running archive
+     * correction to `prepareClose`, after the mission store has joined its worker.
+     */
+    async closeForSender(senderIdInput, reason = 'renderer_destroyed', options = {}) {
       const senderId = normalizeSenderId(senderIdInput)
+      if (options.deferActiveCorrection === true
+        && pendingCorrectionSnapshot !== null
+        && pendingCorrectionSnapshot.consumerLease?.released !== true) return
       if (activeOpening?.senderId === senderId) {
         await cancelOpening(activeOpening)
       }

@@ -354,7 +354,8 @@ const SHUTDOWN_WORK_IN_PROGRESS_NOTICE = Object.freeze({
 })
 
 // A failed close must never leave the operator trusting a map that has stopped [audit B1].
-const TRACKING_STOPPED_MESSAGE = 'TRACKING HAS STOPPED. New team positions are not being received or recorded, and changes may not be saved. Do not rely on the map. Close SAR Tracker again to finish closing, then start it again to resume tracking.'
+const TRACKING_STOPPED_MESSAGE = 'TRACKING HAS STOPPED. New team positions are not being received or recorded, and changes may not be saved. Do not rely on the map.'
+const CLOSE_AGAIN_ADVICE = 'Close SAR Tracker again to finish closing, then start it again to resume tracking.'
 const TRACKING_UNAFFECTED_MESSAGE = 'This did not stop tracking.'
 
 configureLinuxSecretStorage()
@@ -479,7 +480,8 @@ async function createWindow(
       // a fresh renderer before sender-owned archive plaintext is swept.
       window.destroy()
       void Promise.all([archiveCleanupPromise, evidenceFence]).catch((error) => {
-        reportUnsafeRendererTeardown(error, runtimeLog)
+        // The crash itself ended tracking, whatever the cleanup managed [audit B1].
+        reportUnsafeRendererTeardown(error, runtimeLog, { trackingStopped: true, windowLost: true })
       })
       void recoverOperationalWindowAfterCrash(details?.reason, runtimeLog)
     })
@@ -716,18 +718,26 @@ function installWindowTeardownGuards(
       app.quit()
       return
     }
-    if (closeInProgress) return
+    // A quit already under way drains and closes this window itself.
+    if (closeInProgress || cleanExitInProgress) return
     closeInProgress = true
     void drainWindowForTeardown(
       window, 'window_close', rendererTeardownCoordinator, archiveReviewSessionManager,
     ).then(() => {
+      if (quitOwnsTeardown()) {
+        // Keep the window: if that quit fails it shows the operator why.
+        closeInProgress = false
+        return
+      }
       allowNextUnload = true
       closeAllowed = true
       abandonMapImport(runtimeLog)
       window.close()
     }).catch((error) => {
       closeInProgress = false
-      reportUnsafeRendererTeardown(error, runtimeLog, trackingStoppedRenderers.has(window.webContents))
+      reportUnsafeRendererTeardown(error, runtimeLog, {
+        trackingStopped: trackingStoppedRenderers.has(window.webContents),
+      })
     })
   })
 
@@ -743,20 +753,31 @@ function installWindowTeardownGuards(
       showTerminalFaultNotice()
       return
     }
+    if (cleanExitInProgress || closeInProgress || reloadInProgress) return
+    reloadInProgress = true
     void drainWindowForTeardown(
       window, 'renderer_reload', rendererTeardownCoordinator, archiveReviewSessionManager,
     ).then(() => {
       return rendererTeardownCoordinator.ensureUnexpectedRendererLossFenced()
-    }).then(() => {
+    }).then(async () => {
+      if (closeInProgress || quitOwnsTeardown()) {
+        reloadInProgress = false
+        return
+      }
       allowNextUnload = true
       abandonMapImport(runtimeLog)
-      return window.loadURL(targetUrl)
-    }).then(() => {
+      const load = window.loadURL(targetUrl)
+      trackPageReplacement(window.webContents, load)
+      reloadInProgress = false
+      await load
       trackingStoppedRenderers.delete(window.webContents)
-      return rendererTeardownCoordinator.markRendererAvailable()
+      await rendererTeardownCoordinator.markRendererAvailable()
     }).catch((error) => {
       allowNextUnload = false
-      reportUnsafeRendererTeardown(error, runtimeLog, trackingStoppedRenderers.has(window.webContents))
+      reloadInProgress = false
+      reportUnsafeRendererTeardown(error, runtimeLog, {
+        trackingStopped: trackingStoppedRenderers.has(window.webContents),
+      })
     })
   })
 
@@ -776,14 +797,25 @@ function installWindowTeardownGuards(
       showTerminalFaultNotice()
       return
     }
-    if (reloadInProgress) return
+    if (cleanExitInProgress || reloadInProgress) return
     reloadInProgress = true
     void drainWindowForTeardown(
       window, 'renderer_reload', rendererTeardownCoordinator, archiveReviewSessionManager,
     ).then(() => {
       return rendererTeardownCoordinator.ensureUnexpectedRendererLossFenced()
     }).then(() => {
+      // A close or quit that began during the drain owns the outcome. A fresh
+      // page here would look live over a mission store that is shutting down.
+      if (closeInProgress || quitOwnsTeardown()) {
+        reloadInProgress = false
+        return
+      }
       allowNextUnload = true
+      trackPageReplacement(window.webContents, new Promise((resolve) => {
+        for (const event of ['did-finish-load', 'did-fail-load', 'render-process-gone', 'destroyed']) {
+          window.webContents.once(event, resolve)
+        }
+      }))
       window.webContents.once('did-finish-load', () => {
         trackingStoppedRenderers.delete(window.webContents)
         void rendererTeardownCoordinator.markRendererAvailable().catch((error) => {
@@ -796,16 +828,49 @@ function installWindowTeardownGuards(
     }).catch((error) => {
       allowNextUnload = false
       reloadInProgress = false
-      reportUnsafeRendererTeardown(error, runtimeLog, trackingStoppedRenderers.has(window.webContents))
+      reportUnsafeRendererTeardown(error, runtimeLog, {
+        trackingStopped: trackingStoppedRenderers.has(window.webContents),
+      })
     })
   })
+}
+
+/** True once a quit owns teardown, so a close or reload still draining must stand down. */
+function quitOwnsTeardown() {
+  return cleanExitInProgress || missionServicesClosed
+}
+
+/** Remembers a page load that has been issued but has not finished. */
+function trackPageReplacement(webContents, load) {
+  const settled = Promise.resolve(load).then(() => undefined, () => undefined)
+  pageReplacements.set(webContents, settled)
+  void settled.then(() => {
+    if (pageReplacements.get(webContents) === settled) pageReplacements.delete(webContents)
+  })
+}
+
+/**
+ * Lets an issued page load finish before a quit drains the window, so the drain
+ * reaches the new page and not the old one it is about to replace [audit B1].
+ */
+async function awaitPageReplacement(webContents) {
+  const load = pageReplacements.get(webContents)
+  if (load === undefined) return
+  let timer
+  await Promise.race([
+    load,
+    new Promise((resolve) => { timer = setTimeout(resolve, PAGE_REPLACEMENT_WAIT_MS) }),
+  ])
+  clearTimeout(timer)
 }
 
 /**
  * Keeps the current window alive and tells the operator when fail-closed
  * teardown fails, always saying whether tracking has stopped [audit B1].
+ *
+ * @param state whether tracking stopped, and whether its window has gone
  */
-function reportUnsafeRendererTeardown(error, runtimeLog, trackingStopped) {
+function reportUnsafeRendererTeardown(error, runtimeLog, { trackingStopped, windowLost = false }) {
   const archiveReviewPlaintextMayRemain = !(error instanceof AggregateError)
     && typeof error?.code === 'string'
     && error.code.startsWith('ARCHIVE_REVIEW_')
@@ -821,13 +886,19 @@ function reportUnsafeRendererTeardown(error, runtimeLog, trackingStopped) {
       trackingStopped,
     },
   })
+  // A crashed window cannot be closed again; its recovery says what comes next.
+  const lead = !trackingStopped
+    ? TRACKING_UNAFFECTED_MESSAGE
+    : windowLost ? TRACKING_STOPPED_MESSAGE : `${TRACKING_STOPPED_MESSAGE} ${CLOSE_AGAIN_ADVICE}`
+  const cause = archiveReviewPlaintextMayRemain
+    ? 'Archive Review plaintext cleanup did not complete. A permission-restricted decrypted archive-review working copy may remain app-addressable.'
+    : 'Pending tracking evidence could not be drained or marked safely.'
+  const held = trackingStopped && !windowLost
+    ? 'SAR Tracker has kept the current process open. If it still will not close, preserve the profile and contact support before forcing it closed.'
+    : 'SAR Tracker has kept the current process open. Preserve the profile and contact support before forcing it closed.'
   const notice = {
     title: 'SAR Tracker could not close safely',
-    message: `${trackingStopped ? TRACKING_STOPPED_MESSAGE : TRACKING_UNAFFECTED_MESSAGE} ${
-      archiveReviewPlaintextMayRemain
-        ? 'Archive Review plaintext cleanup did not complete. A permission-restricted decrypted archive-review working copy may remain app-addressable. SAR Tracker has kept the current process open. Preserve the profile and contact support before forcing it closed.'
-        : 'Pending tracking evidence could not be drained or marked safely. SAR Tracker has kept the current process open. Preserve the profile and contact support before forcing it closed.'
-    }`,
+    message: `${lead} ${cause} ${held}`,
   }
   // Closed services cannot be reopened, so hold the session but let the
   // operator retry the quit; no window, reload or restart may reuse it.
@@ -1413,7 +1484,7 @@ function registerIpcHandlers(
     validateIpcSender(event)
     return fileSystem.listWatchedGpxDirectoryPaths(directoryPath)
   })
-  ipcMain.handle(INGEST_MARKER_ATTACHMENT_CHANNEL, (event, input) => {
+  missionIpcMain.handle(INGEST_MARKER_ATTACHMENT_CHANNEL, (event, input) => {
     validateIpcSender(event)
     if (typeof input !== 'object' || input === null) {
       throw new Error('Attachment ingest payload is invalid.')
@@ -1465,7 +1536,7 @@ function registerIpcHandlers(
   })
   registerMissionStoreHandlers(missionStore, fileSystem, archiveReviewSessionManager)
   registerArchiveReviewIpcHandlers({
-    ipcMain,
+    ipcMain: missionIpcMain,
     channels: ARCHIVE_REVIEW_CHANNELS,
     sessionManager: archiveReviewSessionManager,
     validateIpcSender,
@@ -1473,19 +1544,41 @@ function registerIpcHandlers(
   registerLayerCatalogStoreHandlers(missionStore)
 }
 
+// Requests that change nothing, or only stop work already started. Everything
+// else is refused once shutdown starts, so a new channel is refused by default.
+const READ_ONLY_CHANNEL = /:(?:info|(?:get|list|read|count|latest|cancel|start-breadcrumb-query|finish-breadcrumb-query)(?:-[a-z-]+)?|close)$/u
+
+/**
+ * Registers handlers that refuse changes once a quit has closed the mission
+ * store's writer. Direct writes would otherwise still commit, without their
+ * backup, while queued ones failed [audit B1].
+ */
+const missionIpcMain = {
+  handle(channel, handler) {
+    ipcMain.handle(channel, READ_ONLY_CHANNEL.test(channel) ? handler : (event, ...args) => {
+      if (missionServicesClosed) {
+        validateIpcSender(event)
+        throw new Error('Not saved: SAR Tracker is closing and cannot record changes. Close SAR Tracker, then start it again.')
+      }
+      return handler(event, ...args)
+    })
+  },
+  on: (channel, listener) => ipcMain.on(channel, listener),
+}
+
 /**
  * Registers named mission-store methods without exposing raw IPC to the renderer.
  */
 function registerMissionStoreHandlers(missionStore, fileSystem, archiveReviewSessionManager) {
   registerMissionArchiveIpcHandlers({
-    ipcMain,
+    ipcMain: missionIpcMain,
     channels: MISSION_STORE_CHANNELS,
     missionStore,
     archiveReviewSessionManager,
     validateIpcSender,
   })
   registerBreadcrumbQueryIpcHandlers({
-    ipcMain,
+    ipcMain: missionIpcMain,
     startChannel: MISSION_STORE_CHANNELS.startBreadcrumbQuery,
     readChannel: MISSION_STORE_CHANNELS.readBreadcrumbQueryFrame,
     finishChannel: MISSION_STORE_CHANNELS.finishBreadcrumbQuery,
@@ -1494,21 +1587,21 @@ function registerMissionStoreHandlers(missionStore, fileSystem, archiveReviewSes
     validateIpcSender,
   })
   registerExactBreadcrumbDotQueryIpcHandlers({
-    ipcMain,
+    ipcMain: missionIpcMain,
     listChannel: MISSION_STORE_CHANNELS.listExactBreadcrumbDotPage,
     cancelChannel: MISSION_STORE_CHANNELS.cancelExactBreadcrumbDotQuery,
     missionStore,
     validateIpcSender,
   })
   registerMissionReviewReadQueryIpcHandlers({
-    ipcMain,
+    ipcMain: missionIpcMain,
     readChannel: MISSION_STORE_CHANNELS.readMissionReview,
     cancelChannel: MISSION_STORE_CHANNELS.cancelMissionReviewRead,
     missionStore,
     validateIpcSender,
   })
   registerMissionReplayQueryIpcHandlers({
-    ipcMain,
+    ipcMain: missionIpcMain,
     readChannels: {
       state: MISSION_STORE_CHANNELS.readMissionReplay,
       trackChunk: MISSION_STORE_CHANNELS.readMissionReplayTrackChunk,
@@ -1520,14 +1613,14 @@ function registerMissionStoreHandlers(missionStore, fileSystem, archiveReviewSes
     validateIpcSender,
   })
   registerOutingFixSummaryIpcHandlers({
-    ipcMain,
+    ipcMain: missionIpcMain,
     readChannel: MISSION_STORE_CHANNELS.readOutingFixSummary,
     cancelChannel: MISSION_STORE_CHANNELS.cancelOutingFixSummary,
     missionStore,
     validateIpcSender,
   })
   registerCoverageIpcHandlers({
-    ipcMain,
+    ipcMain: missionIpcMain,
     readChannels: {
       manifest: MISSION_STORE_CHANNELS.readCoverageManifest,
       chunk: MISSION_STORE_CHANNELS.readCoverageChunk,
@@ -1547,7 +1640,7 @@ function registerMissionStoreHandlers(missionStore, fileSystem, archiveReviewSes
     missionStore,
     validateIpcSender,
   })
-  ipcMain.handle(MISSION_STORE_CHANNELS.importGpxEvidencePaths, async (event, input) => {
+  missionIpcMain.handle(MISSION_STORE_CHANNELS.importGpxEvidencePaths, async (event, input) => {
     validateIpcSender(event)
     const envelope = validateGpxImportEnvelope(input)
     const paths = await fileSystem.validateGpxEvidencePaths(envelope.paths)
@@ -1558,12 +1651,12 @@ function registerMissionStoreHandlers(missionStore, fileSystem, archiveReviewSes
     })
   })
   registerNewDrawingSaveIpcHandler({
-    ipcMain,
+    ipcMain: missionIpcMain,
     channel: MISSION_STORE_CHANNELS.createDrawingShown,
     missionStore,
     validateIpcSender,
   })
-  ipcMain.handle(MISSION_STORE_CHANNELS.createMission, (event, input) => {
+  missionIpcMain.handle(MISSION_STORE_CHANNELS.createMission, (event, input) => {
     validateIpcSender(event)
     const mission = normalizeMissionCreateForIpc(input)
     electronRuntimeContext.mapInstaller?.interruptGeoTiff()
@@ -1613,7 +1706,7 @@ function registerMissionStoreHandlers(missionStore, fileSystem, archiveReviewSes
     if (ownedQueryMethods.has(methodName)) {
       continue
     }
-    ipcMain.handle(channel, (event, ...args) => {
+    missionIpcMain.handle(channel, (event, ...args) => {
       validateIpcSender(event)
       if (methodName === 'resumeMission') electronRuntimeContext.mapInstaller?.interruptGeoTiff()
       return missionStore[methodName](...args)
@@ -1670,7 +1763,7 @@ function registerLayerCatalogStoreHandlers(missionStore) {
   }
 
   for (const [methodName, channel] of Object.entries(LAYER_CATALOG_STORE_CHANNELS)) {
-    ipcMain.handle(channel, (event, ...args) => {
+    missionIpcMain.handle(channel, (event, ...args) => {
       validateIpcSender(event)
       return methodMap[methodName](...args)
     })
@@ -2430,6 +2523,9 @@ async function markCleanExitFailSafe(crashLog, runtimeLog) {
 let cleanExitInProgress = false
 // Pages whose tracking runtime was told to stop. Only a fresh page restarts it.
 const trackingStoppedRenderers = new WeakSet()
+// Reloads and navigations that have been issued but have not finished loading.
+const pageReplacements = new WeakMap()
+const PAGE_REPLACEMENT_WAIT_MS = 10_000
 // Set once a quit starts closing the mission store, which cannot be reopened.
 let missionServicesClosed = false
 let missionStoreClosed = false
@@ -2461,15 +2557,21 @@ async function markCleanExitAndQuit(
   deferredDiagnosticStatus = diagnosticNotice?.status ?? null
   diagnosticNotice?.abort()
   try {
-    // Cancel viewing now. Disposable file cleanup can wait for the mission flush.
-    markerAttachmentViewer.cancelOpens()
     // A retried quit skips the drain: it already succeeded, and the closed store
     // could not record a second one.
     if (!missionServicesClosed) {
+      for (const window of applicationWindows()) await awaitPageReplacement(window.webContents)
       // Archive Review cleanup can fail, so try it while tracking is still live.
+      // An archive correction keeps the order below: the mission store stops and
+      // joins its worker, within the shutdown deadline, before the review closes.
       for (const window of applicationWindows()) {
-        await archiveReviewSessionManager.closeForSender(window.webContents.id, 'app_shutdown')
+        await archiveReviewSessionManager.closeForSender(
+          window.webContents.id, 'app_shutdown', { deferActiveCorrection: true },
+        )
       }
+      // Viewing cannot be re-enabled, so cancel it only once the quit is past the
+      // step that can leave the session running. Its files wait for the flush.
+      markerAttachmentViewer.cancelOpens()
       for (const window of applicationWindows()) {
         trackingStoppedRenderers.add(window.webContents)
         await rendererTeardownCoordinator.prepare(window, 'app_quit')
@@ -2510,8 +2612,10 @@ async function markCleanExitAndQuit(
     reportUnsafeRendererTeardown(
       error,
       runtimeLog,
-      missionServicesClosed
-        || applicationWindows().some((window) => trackingStoppedRenderers.has(window.webContents)),
+      {
+        trackingStopped: missionServicesClosed
+          || applicationWindows().some((window) => trackingStoppedRenderers.has(window.webContents)),
+      },
     )
     // A failed quit can return control to the operator. Restore the latest
     // cancelled or suppressed notice, including a writer lost during teardown.
