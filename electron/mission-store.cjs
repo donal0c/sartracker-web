@@ -3511,6 +3511,11 @@ function createElectronMissionStore(options) {
   function readMissionReplayMapPage(input) {
     const query = normalizeReplayWorkerQuery(input.query, input.kind)
     const session = query.mapSession
+    const owner = missionReplayMapReadersBySession.get(session)
+    if (owner !== undefined && owner.missionId !== query.missionId) {
+      // Its snapshot could pass off another mission's old evidence as current.
+      return Promise.reject(new Error('This Replay map load belongs to another mission. Re-seek the selected time.'))
+    }
     // A seek must pin current evidence, never continue an older snapshot.
     if (input.kind === 'state') retireMissionReplayMapSession(session)
     const current = missionReplayMapReadersBySession.get(session)

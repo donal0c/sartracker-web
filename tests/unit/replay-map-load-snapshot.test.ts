@@ -451,6 +451,36 @@ describe('Replay map loading through the real mission store [audit P3]', () => {
     expect(tracks).toEqual(everyFix.map((id) => id.replace('fix-', 'live-')))
   }, 60_000)
 
+  it('refuses another mission\'s reads in a map session and leaves its pinned evidence usable', async () => {
+    const seek = (id: string, session: string) => store.readMissionReplay!({ missionId: id,
+      selectedTime: new Date().toISOString(), ...SEEK_REQUEST, mapSession: session }, session) as Promise<MissionReplayReadResult>
+    const ownId = missionId
+    await store.finishMission(ownId)
+    missionId = (await store.createMission({ name: 'Other mission' })).id
+    const otherId = missionId
+    await setDeviceStatus('online')
+    insertFixes(0, FIX_COUNT, 'other')
+    const other = await seek(otherId, 'other-seek')
+    const own = await seek(ownId, 'own-seek')
+    // The other mission moves on, so only this session's older snapshot could still serve its cursor.
+    await setDeviceStatus('offline')
+    const continuation = (first: MissionReplayReadResult) => ({ missionId: first.missionId,
+      selectedTime: first.selectedTime, ...SEEK_REQUEST, mapSession: 'own-seek', replayGeneration: first.replayGeneration })
+    const mismatch = /belongs to another mission/u
+
+    await expect(store.readMissionReplayTrackChunk!(
+      { ...continuation(other), cursor: other.nextCursor! } as never, 'wrong-track')).rejects.toThrow(mismatch)
+    await expect(store.readMissionReplayObjectChunk!(continuation(other) as never, 'wrong-object')).rejects.toThrow(mismatch)
+    await expect(store.finishMissionReplayMapLoad!(
+      { ...continuation(other), totalTrackCount: FIX_COUNT } as never, 'wrong-finish')).rejects.toThrow(mismatch)
+    await expect(seek(otherId, 'own-seek')).rejects.toThrow(mismatch)
+
+    const page = await store.readMissionReplayTrackChunk!(
+      { ...continuation(own), cursor: own.nextCursor! } as never, 'own-track')
+    expect(page.tracks[0]!.evidence_id).toBe(everyFix[FIRST_PAGE])
+    expect(startedWorkers).toHaveLength(2)
+  }, 30_000)
+
   it('stops the load visibly when its worker dies between two pages', async () => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => undefined)
     try {
