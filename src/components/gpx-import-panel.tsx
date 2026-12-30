@@ -2,7 +2,7 @@ import { useMemo, useRef, useState } from 'react'
 
 import { createDesktopGpxImportSource } from '../infrastructure/gpx-import-source/desktop-gpx-import-source'
 import { getGpxImportColor } from '../features/gpx/gpx-style'
-import { useGpxStore } from '../features/gpx/gpx-store'
+import { clearRefusedGpxChange, dismissRefusedGpxChanges, recordRefusedGpxChange, useGpxStore } from '../features/gpx/gpx-store'
 import type { GpxImportOperationResult } from '../features/gpx/start-gpx-runtime'
 import { isTauriRuntimeAvailable } from '../lib/tauri-runtime'
 import { isElectronRuntimeAvailable } from '../lib/desktop-runtime'
@@ -39,6 +39,7 @@ export function GpxImportPanel() {
   const loading = useGpxStore((state) => state.loading)
   const importing = useGpxStore((state) => state.importing)
   const error = useGpxStore((state) => state.error)
+  const refusedChanges = useGpxStore((state) => state.refusedChanges)
   const openMissionId = useMissionStore((state) => state.currentMission?.id ?? null)
   const catalogAvailable = useLayerCatalogStore((state) =>
     state.controller !== null && state.missionId === openMissionId && state.root.children.length > 0,
@@ -177,6 +178,21 @@ export function GpxImportPanel() {
             </p>
           ) : null}
         </section>
+      ) : null}
+      {refusedChanges.length > 0 ? (
+        <div className="mt-3 text-sm font-semibold text-rose-300" data-testid="gpx-refused-changes" role="alert">
+          {refusedChanges.map((refused) => (
+            <p data-testid="gpx-refused-change" key={refused.key}>{refused.message}</p>
+          ))}
+          <button
+            className="mt-2 rounded-lg border border-stone-500 bg-stone-800 px-2 py-1 text-[11px] font-semibold text-stone-100"
+            data-testid="gpx-refused-changes-dismiss"
+            onClick={dismissRefusedGpxChanges}
+            type="button"
+          >
+            Dismiss
+          </button>
+        </div>
       ) : null}
       {statusMessage !== null ? (
         <p className="mt-3 text-sm text-emerald-300" data-testid="gpx-import-status">
@@ -389,23 +405,24 @@ export function GpxImportPanel() {
     const request = ++statusRequest.current
     try {
       const didDelete = await controller.deleteImport(importId)
+      clearRefusedGpxChange(`retire:${importId}`)
       setStatusForRequest(request,
         didDelete
           ? `Retired GPX import ${displayName}. Its evidence remains in mission history.`
           : `GPX import ${displayName} was already retired.`,
       )
     } catch (error) {
-      setStatusForRequest(request, `GPX import ${displayName} was not retired. ${toErrorMessage(error)}`)
+      recordRefusedGpxChange(`retire:${importId}`, `GPX import ${displayName} was not retired. ${toErrorMessage(error)}`)
     }
   }
 
   async function handleColorChange(importId: string, displayName: string, color: string): Promise<void> {
     if (controller === null) return
-    const request = ++statusRequest.current
     try {
       await controller.updateImportColor(importId, color)
+      clearRefusedGpxChange(`colour:${importId}`)
     } catch (error) {
-      setStatusForRequest(request, `The colour of ${displayName} was not changed. ${toErrorMessage(error)}`)
+      recordRefusedGpxChange(`colour:${importId}`, `The colour of ${displayName} was not changed. ${toErrorMessage(error)}`)
     }
   }
 
@@ -414,11 +431,12 @@ export function GpxImportPanel() {
     const request = ++statusRequest.current
     try {
       const updated = await controller.assignImportToOuting(importId, outingId, assignmentActor)
+      if (updated !== null) clearRefusedGpxChange(`outing:${importId}`)
       setStatusForRequest(request, updated === null
         ? 'GPX outing assignment was unavailable.'
         : `Assigned ${updated.display_name} to the selected outing as a new evidence revision.`)
     } catch (error) {
-      setStatusForRequest(request, `${displayName} was not assigned to the outing. ${toErrorMessage(error)}`)
+      recordRefusedGpxChange(`outing:${importId}`, `${displayName} was not assigned to the outing. ${toErrorMessage(error)}`)
     }
   }
 

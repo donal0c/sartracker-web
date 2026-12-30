@@ -22,7 +22,7 @@ describe('GPX operator action results [DON-274]', () => {
     root = createRoot(host)
     useGpxStore.setState({ activeMissionId: 'mission-a', imports: [], outings: [], watchedDirectories: ['/tracks'],
       importIssues: [], importPageNumber: 1, hasMoreImports: false, loadingMoreImports: false,
-      hasMoreImportIssues: false, importing: false, loading: false, error: null, controller: null })
+      hasMoreImportIssues: false, importing: false, loading: false, error: null, controller: null, refusedChanges: [] })
   })
   afterEach(() => { act(() => root.unmount()); host.remove() })
 
@@ -88,7 +88,7 @@ describe('GPX operator action results [DON-274]', () => {
         assignImportToOuting: vi.fn().mockRejectedValue(new Error(refusal)) } as unknown as GpxRuntimeController })
     act(() => root.render(createElement(GpxImportPanel)))
     await click('gpx-import-list-track-1')
-    expect(status()).toBe(`GPX import Current was not retired. ${refusal}`)
+    expect(refusals()).toEqual([`GPX import Current was not retired. ${refusal}`])
 
     const actor = host.querySelector('[data-testid="gpx-outing-assigned-by"]') as HTMLInputElement
     await act(async () => {
@@ -97,12 +97,60 @@ describe('GPX operator action results [DON-274]', () => {
     })
     const outing = host.querySelector('[data-testid="gpx-import-outing-track-1"]') as HTMLSelectElement
     await act(async () => { outing.value = 'outing-1'; outing.dispatchEvent(new Event('change', { bubbles: true })) })
-    expect(status()).toBe(`Current was not assigned to the outing. ${refusal}`)
+    expect(refusals()).toEqual([`GPX import Current was not retired. ${refusal}`,
+      `Current was not assigned to the outing. ${refusal}`])
+  })
+
+  it('keeps every refusal when another change succeeds or the panel closes while it is pending [audit B5]', async () => {
+    const track = (id: string, name: string) => ({ id, mission_id: 'mission-a', source_path: `/tracks/${name}.gpx`,
+      file_name: `${name}.gpx`, display_name: name, geometry_json: '{"type":"MultiLineString","coordinates":[]}',
+      metadata_json: null, imported_at: '2026-11-21T10:00:00.000Z', updated_at: '2026-11-21T10:00:00.000Z' })
+    const refuse = new Map<string, (error: Error) => void>()
+    const deleteImport = vi.fn((id: string) => id === 'track-3' ? Promise.resolve(true)
+      : new Promise<boolean>((_resolve, reject) => { refuse.set(id, reject) }))
+    const updateImportColor = vi.fn().mockResolvedValue(undefined)
+    useGpxStore.setState({ imports: [track('track-1', 'Current'), track('track-2', 'Team1'), track('track-3', 'Team2')],
+      controller: { deleteImport, updateImportColor } as unknown as GpxRuntimeController })
+    act(() => root.render(createElement(GpxImportPanel)))
+    await click('gpx-import-list-track-1')
+    await click('gpx-import-list-track-2')
+    await click('gpx-import-list-track-3')
+    await click('gpx-import-color-track-3-swatch-FF0000')
+    expect(updateImportColor).toHaveBeenCalledOnce()
+    await act(async () => { refuse.get('track-1')!(new Error('Moved.')) })
+    expect(refusals()).toEqual(['GPX import Current was not retired. Moved.'])
+    expect(status()).toContain('Retired GPX import Team2')
+
+    act(() => root.render(null))
+    await act(async () => { refuse.get('track-2')!(new Error('Moved.')) })
+    act(() => root.render(createElement(GpxImportPanel)))
+    expect(refusals()).toEqual(['GPX import Current was not retired. Moved.', 'GPX import Team1 was not retired. Moved.'])
+
+    await click('gpx-refused-changes-dismiss')
+    expect(refusals()).toEqual([])
+  })
+
+  it('clears a colour refusal once that colour change succeeds [audit B5]', async () => {
+    const track = { id: 'track-1', mission_id: 'mission-a', source_path: '/tracks/Current.gpx', file_name: 'Current.gpx',
+      display_name: 'Current', geometry_json: '{"type":"MultiLineString","coordinates":[]}', metadata_json: null,
+      imported_at: '2026-11-21T10:00:00.000Z', updated_at: '2026-11-21T10:00:00.000Z' }
+    useGpxStore.setState({ imports: [track], controller: { deleteImport: vi.fn().mockRejectedValue(new Error('Moved.')),
+      updateImportColor: vi.fn().mockRejectedValueOnce(new Error('Moved.')).mockResolvedValue(undefined) } as unknown as GpxRuntimeController })
+    act(() => root.render(createElement(GpxImportPanel)))
+    await click('gpx-import-list-track-1')
+    await click('gpx-import-color-track-1-swatch-FF0000')
+    expect(refusals()).toEqual(['GPX import Current was not retired. Moved.', 'The colour of Current was not changed. Moved.'])
+    await click('gpx-import-color-track-1-swatch-FF0000')
+    expect(refusals()).toEqual(['GPX import Current was not retired. Moved.'])
   })
 
   /** Performs a real DOM click and drains the handler's settled microtasks. */
   async function click(testId: string): Promise<void> {
     await act(async () => { (host.querySelector(`[data-testid="${testId}"]`) as HTMLButtonElement).click() })
+  }
+  /** Reads each refused change the operator can see. */
+  function refusals(): (string | null)[] {
+    return [...host.querySelectorAll('[data-testid="gpx-refused-change"]')].map((entry) => entry.textContent)
   }
   /** Reads the rendered operator status rather than internal component state. */
   function status(): string { return host.querySelector('[data-testid="gpx-import-status"]')?.textContent ?? '' }
