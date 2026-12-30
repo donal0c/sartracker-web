@@ -16,7 +16,7 @@ type RealStore = Required<Pick<MissionStore,
   | 'selectMissionParticipants' | 'addMissionParticipant' | 'listMissionParticipants'
   | 'recordGroupMembershipEvents' | 'listGroupMembershipEvents'
   | 'upsertParticipantBackfillCheckpoint' | 'listParticipantBackfillCheckpoints'
-  | 'listTrackingHistoryCheckpoints' | 'correctMissionStartTime' | 'recordMissionClockMovedBack' | 'getActiveMission' | 'getRecoverableMission'>> & {
+  | 'listTrackingHistoryCheckpoints' | 'correctMissionStartTime' | 'recordMissionClockMovedBack' | 'getActiveMission' | 'getRecoverableMission' | 'removeMissionParticipant'>> & {
     readonly close: () => void
     readonly prepareClose: () => Promise<void>
     readonly info: () => Promise<{ readonly database_path: string }>
@@ -25,6 +25,8 @@ type RealStore = Required<Pick<MissionStore,
 const require = createRequire(import.meta.url)
 const Database = require('better-sqlite3')
 const { readMissionReplayState } = require('../../electron/mission-replay-query.cjs')
+const { readCoverageDeviceUniverse } = require('../../electron/coverage-query.cjs')
+const { createTrailBoundaries } = require('../../shared/trail-path.mjs')
 const { createElectronMissionStore } = require('../../electron/mission-store.cjs') as {
   readonly createElectronMissionStore: (options: {
     readonly userDataPath: string
@@ -416,6 +418,153 @@ describe('correcting a mission start recorded by a fast clock [audit B4]', () =>
     } finally {
       db.close()
     }
+  })
+
+  it('still blocks Finish after a restart when the problem could not be saved until the clock had caught up', async () => {
+    const missionId = await startOnFastClock()
+    const { database_path } = await store.info()
+    const sql = (statement: string) => {
+      const db = new Database(database_path)
+      try { db.exec(statement) } finally { db.close() }
+    }
+    const reopen = async () => {
+      await store.prepareClose()
+      store.close()
+      store = createElectronMissionStore({ userDataPath: directory })
+    }
+    sql(`CREATE TRIGGER synthetic_failure BEFORE INSERT ON mission_events
+      WHEN NEW.event_type = 'mission_clock_moved_back' BEGIN SELECT RAISE(ABORT, 'synthetic disk failure'); END`)
+    await expect(store.recordMissionClockMovedBack(missionId)).rejects.toThrow(/synthetic disk failure/u)
+    vi.setSystemTime('2026-08-20T11:30:00.000Z')
+    await expect(store.recordMissionClockMovedBack(missionId)).rejects.toThrow(/synthetic disk failure/u)
+    await store.addMissionParticipant({ mission_id: missionId, kind: 'device', ref: '40', confirmed_by: 'Coordinator' })
+    sql('DROP TRIGGER synthetic_failure')
+    await reopen()
+    await completeHistory(missionId)
+    await expect(store.finishMission(missionId)).rejects.toThrow(/clock moved back/u)
+
+    // What the app does when it opens the mission again.
+    expect((await store.recordMissionClockMovedBack(missionId)).clock_moved_back).toMatchObject({ affected: 'start', first_time: FAST_START })
+    await reopen()
+    await expect(store.getRecoverableMission()).resolves.toMatchObject({ clock_moved_back: { first_time: FAST_START } })
+    await expect(correct(missionId)).resolves.toMatchObject({ start_time: TRUE_START })
+    // Added after the clock caught up, so that time was right.
+    expect((await store.listMissionParticipants(missionId)).find((row) => row.traccar_device_id === '40'))
+      .toMatchObject({ added_at: '2026-08-20T11:30:00.000Z' })
+    await expect(store.finishMission(missionId)).rejects.toThrow(/are incomplete/u)
+    await completeHistory(missionId)
+    await expect(store.finishMission(missionId)).resolves.toMatchObject({ status: 'finished' })
+  })
+
+  it('gives someone added after the clock caught up a history window that can complete', async () => {
+    const missionId = await startOnFastClock()
+    await store.recordMissionClockMovedBack(missionId)
+    const added = '2026-08-20T11:30:00.000Z'
+    vi.setSystemTime(added)
+    await store.addMissionParticipant({ mission_id: missionId, kind: 'device', ref: '40', confirmed_by: 'Coordinator' })
+    await store.addMissionParticipant({ mission_id: missionId, kind: 'device', ref: '41', effective_from: FAST_START, confirmed_by: 'Coordinator' })
+    vi.setSystemTime('2026-08-20T11:40:00.000Z')
+    await correct(missionId)
+    const windows = await store.listParticipantBackfillCheckpoints(missionId)
+    expect(windows.filter((row) => row.window_to < row.window_from)).toEqual([])
+    expect(windows.filter((row) => row.traccar_device_id === '40').map((row) => [row.window_from, row.window_to, row.completed])).toEqual([[added, added, 1]])
+    expect(windows.find((row) => row.traccar_device_id === '41' && row.window_from === TRUE_START)).toMatchObject({ window_to: added, completed: 0 })
+    await completeHistory(missionId)
+    await expect(store.finishMission(missionId)).resolves.toMatchObject({ status: 'finished' })
+  })
+
+  it('corrects someone who joined an earlier group on the fast clock, and waits only for their history', async () => {
+    const started = '2026-08-20T09:00:00.000Z'
+    vi.setSystemTime(started)
+    const { id } = await store.createMission({ name: 'Late member' })
+    await store.selectMissionParticipants({ mission_id: id, devices: [], selected_by: 'Coordinator',
+      groups: [{ traccar_group_id: '101', name: 'Team A', member_device_ids: ['20'] }] })
+    const teamId = (await store.listGroupMembershipEvents(id))[0]!.mission_team_id
+    vi.setSystemTime(FAST_START)
+    await store.recordGroupMembershipEvents({ mission_id: id, events: [{
+      mission_team_id: teamId, traccar_device_id: '12', change: 'member', observed_at: FAST_START }] })
+    vi.setSystemTime('2026-08-20T10:15:00.000Z')
+    expect((await store.recordMissionClockMovedBack(id)).clock_moved_back).toMatchObject({ affected: 'people', first_time: FAST_START })
+
+    await expect(correct(id, TRUE_START)).resolves.toMatchObject({ start_time: started })
+    expect((await store.listMissionParticipants(id))[0]).toMatchObject({ effective_from: started, added_at: started })
+    const scope = await readScope(id)
+    expect([scope.includesAt('12', '2026-08-20T09:59:59.000Z'), scope.includesAt('12', LOST_FIX)]).toEqual([false, true])
+    expect((await store.listParticipantBackfillCheckpoints(id)).filter((row) => row.completed === 0)
+      .map((row) => [row.traccar_device_id, row.window_from, row.window_to])).toEqual([['12', TRUE_START, '2026-08-20T10:15:00.000Z']])
+    await expect(store.finishMission(id)).rejects.toThrow(/are incomplete/u)
+    await completeHistory(id)
+    await expect(store.finishMission(id)).resolves.toMatchObject({ status: 'finished' })
+  })
+
+  it('asks before moving times saved earlier that nothing proves were wrong', async () => {
+    vi.setSystemTime(TRUE_START)
+    const { id } = await store.createMission({ name: 'Right start' })
+    vi.setSystemTime(LOST_FIX)
+    await store.addMissionParticipant({ mission_id: id, kind: 'device', ref: '20', confirmed_by: 'Coordinator' })
+    vi.setSystemTime('2026-08-20T11:06:00.000Z')
+    await store.addMissionParticipant({ mission_id: id, kind: 'device', ref: '30', confirmed_by: 'Coordinator' })
+    vi.setSystemTime(NOW)
+    const guess = '2026-08-20T10:04:00.000Z'
+    const times = async () => [(await store.getMission(id)).start_time,
+      ...(await store.listMissionParticipants(id)).map((row) => row.added_at)]
+    const before = await times()
+    await expect(correct(id, guess)).rejects.toThrow(
+      /^Earlier times in this mission would have to move too, back to one saved at 2026-08-20T10:00:00\.000Z\..* enter a time after 2026-08-20T10:05:00\.000Z\.$/u)
+    expect(await times()).toEqual(before)
+
+    await correct(id, '2026-08-20T10:06:00.000Z')
+    expect(await times()).toEqual([TRUE_START, LOST_FIX, '2026-08-20T10:06:00.000Z'])
+    // Someone added on the right clock was recorded all along, so only device 30 is fetched again.
+    expect((await store.listParticipantBackfillCheckpoints(id)).filter((row) => row.completed === 0).map((row) => row.traccar_device_id)).toEqual(['30'])
+  })
+
+  it('moves earlier times too once the coordinator says they were wrong', async () => {
+    vi.setSystemTime(TRUE_START)
+    const { id } = await store.createMission({ name: 'Fast from the start' })
+    vi.setSystemTime('2026-08-20T10:45:00.000Z')
+    await store.addMissionParticipant({ mission_id: id, kind: 'device', ref: '30', confirmed_by: 'Coordinator' })
+    vi.setSystemTime('2026-08-20T10:20:00.000Z')
+    const moved = await store.correctMissionStartTime({ mission_id: id, start_time: '2026-08-20T09:45:00.000Z',
+      corrected_by: 'Coordinator', earlier_times_wrong: true })
+    expect(moved.start_time).toBe('2026-08-20T09:00:00.000Z')
+    const audit = (await store.listMissionEvents(id)).find((event) => event.event_type === 'mission_start_corrected')!
+    expect(JSON.parse(audit.details_json!)).toMatchObject({ earlier_times_confirmed_wrong: true })
+  })
+
+  it('keeps someone who left out of replay and trail windows after the clock passes the time they joined at', async () => {
+    const missionId = await startOnFastClock()
+    await store.recordMissionClockMovedBack(missionId)
+    const teamId = (await store.listGroupMembershipEvents(missionId))[0]!.mission_team_id
+    const left = '2026-08-20T10:20:00.000Z'
+    vi.setSystemTime(left)
+    await store.recordGroupMembershipEvents({ mission_id: missionId, events: [{
+      mission_team_id: teamId, traccar_device_id: '12', change: 'left', observed_at: left }] })
+    vi.setSystemTime('2026-08-20T11:30:00.000Z')
+    await correct(missionId, FAST_START)
+    const db = new Database((await store.info()).database_path, { readonly: true })
+    try {
+      expect(readMissionReplayState(db, { missionId, selectedTime: '2026-08-20T11:30:00.000Z', timezone: 'Europe/Dublin',
+        trackOffset: 0, trackLimit: 10 }).groupMembership.map((row: { traccar_device_id: string }) => row.traccar_device_id)).toEqual(['11'])
+      expect(readCoverageDeviceUniverse(db, missionId)).toEqual(['11', '20', '30'])
+    } finally {
+      db.close()
+    }
+    const events = await store.listGroupMembershipEvents(missionId)
+    const group = (await store.listMissionParticipants(missionId)).filter((row) => row.kind === 'group')
+    const { key } = createTrailBoundaries([], [], [{ ...group[0]!, effective_from: TRUE_START }], events, [
+      { traccar_device_id: '12', window_from: TRUE_START, window_to: left }])
+    // One closed window. A second one, open from 11:00, would leave two cuts.
+    expect(JSON.parse(key)).toEqual([[], [['12', [Date.parse(left)]]]])
+  })
+
+  it('explains why someone cannot be removed while the clock is behind the time they were added', async () => {
+    const missionId = await startOnFastClock()
+    const device = (await store.listMissionParticipants(missionId)).find((row) => row.traccar_device_id === '20')!
+    const remove = () => store.removeMissionParticipant({ mission_id: missionId, participant_id: device.id, removed_by: 'Coordinator' })
+    await expect(remove()).rejects.toThrow(/clock is earlier .* correct the time first/u)
+    await correct(missionId)
+    await expect(remove()).resolves.toMatchObject({ removed_at: NOW })
   })
 
   it('rolls everything back when the write fails part way', async () => {

@@ -7,6 +7,7 @@ import {
   TRACKING_RESTART_FAILED,
 } from '../../features/mission/correct-mission-start'
 import type { MissionClockProblem } from '../../features/mission/mission-clock-store'
+import { EARLIER_TIMES_QUESTION } from '../../../shared/mission-start-correction.mjs'
 import { formatOperatorLocalTimestamp } from '../../features/tracking/operator-time'
 
 /**
@@ -51,7 +52,7 @@ export function MissionStartCorrection(props: { readonly problem: MissionClockPr
             ? 'Then enter when the mission really started.'
             : `Then enter when ${who} was really added; the clock then said ${recorded}. Everyone else added on the wrong clock moves with it.`} If you are not sure, choose the earlier time.</p>
           <label className="block text-sm">{who === null ? 'Real start time' : `Real time ${who} was added`}
-            <input className="sar-input block w-full" data-testid="mission-start-correction-time" onChange={(event) => setStartTime(event.target.value)} step={1} type="datetime-local" value={startTime} />
+            <input className="sar-input block w-full" data-testid="mission-start-correction-time" onChange={(event) => { setStartTime(event.target.value); setError(null) }} step={1} type="datetime-local" value={startTime} />
           </label>
           <label className="block text-sm">Your name
             <input className="sar-input block w-full" data-testid="mission-start-correction-name" onChange={(event) => setName(event.target.value)} value={name} />
@@ -65,6 +66,18 @@ export function MissionStartCorrection(props: { readonly problem: MissionClockPr
           >
             {saving ? 'Correcting…' : who === null ? 'Correct start time' : 'Correct time'}
           </button>
+          {error?.startsWith(EARLIER_TIMES_QUESTION) === true ? (
+            <button
+              className="sar-button w-full px-3 py-2 text-sm font-bold"
+              data-testid="mission-start-correction-earlier"
+              disabled={!canSave}
+              onClick={() => run(() => correctMissionStart({
+                startTime: new Date(startMs).toISOString(), correctedBy: name.trim(), earlierTimesWrong: true }))}
+              type="button"
+            >
+              Move earlier times too
+            </button>
+          ) : null}
           {problem.state === 'passed' ? <>
             <p className="text-sm">If the recorded time, {recorded}, was right and the clock was only wrong for a while afterwards, enter your name and confirm it instead.</p>
             <button

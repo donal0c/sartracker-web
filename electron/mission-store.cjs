@@ -143,12 +143,12 @@ const {
   readLegacyEventProvenanceBackfillPending,
 } = require('./mission-event-provenance-backfill.cjs')
 const {
-  assertMissionClockSettled,
   assertMissionParticipantBackfillComplete,
   createParticipantStore,
   insertBackfillCheckpoint,
   readMissionClockMovedBack,
 } = require('./participant-store.cjs')
+const { createUnsavedClockProblems } = require('./unsaved-clock-problems.cjs')
 const { createResponsiveMissionWriter } = require('./responsive-mission-writer.cjs')
 const { readCustodyV2 } = require('./archive-attachments.cjs')
 const { runOutingFixSummaryInWorker } = require('./outing-fix-summary-runner.cjs')
@@ -1254,6 +1254,7 @@ function createElectronMissionStore(options) {
   const participantStore = createParticipantStore({
     db,
     faultInjection: options.participantFaultInjection ?? {},
+    unsavedClocks: createUnsavedClockProblems(path.join(options.userDataPath, 'unsaved-clock-problems.json')),
     recordCoverageChange: (missionId, updatedAt, boundaryFrom, devices) => {
       if (boundaryFrom !== undefined) invalidateTrailGeometry(db, missionId, updatedAt, boundaryFrom, devices)
       const changeSeq = bumpCoverageChangeSequence(db, missionId, updatedAt)
@@ -2324,10 +2325,13 @@ function createElectronMissionStore(options) {
       input.mission_id,
       () => participantStore.selectMissionParticipants(input),
     ),
-    recordMissionClockMovedBack: async (missionId) => runCoverageMutation(
-      missionId,
-      () => withTrailPauses(db, getMission(db, participantStore.recordMissionClockMovedBack(missionId))),
-    ),
+    recordMissionClockMovedBack: async (missionId) => {
+      participantStore.noteMissionClockMovedBack(missionId)
+      return runCoverageMutation(
+        missionId,
+        () => withTrailPauses(db, getMission(db, participantStore.recordMissionClockMovedBack(missionId))),
+      )
+    },
     correctMissionStartTime: async (input) => runCoverageMutation(
       input?.mission_id,
       () => withTrailPauses(db, getMission(db, participantStore.correctMissionStartTime(input))),
@@ -3214,7 +3218,7 @@ function createElectronMissionStore(options) {
       transitionMission(db, missionId, 'active', 'paused', RECOVERY_HOLD_REASON),
     resumeRecoveredMission: async (missionId) => resumeRecoveredMission(db, missionId),
     finishMission: async (missionId) =>
-      enqueueAttachmentLifecycleOperation(missionId, () => finishMission(db, missionId)),
+      enqueueAttachmentLifecycleOperation(missionId, () => finishMission(db, missionId, participantStore.assertMissionClockSettled)),
     finalizeMission: async (missionId, custody, operationContext) =>
       enqueueFinalize(missionId, custody, operationContext),
     unlockFinalizedMission: (input) => unlockFinalizedMission(
@@ -6464,7 +6468,7 @@ function transitionMission(db, missionId, requiredStatus, nextStatus, reason, on
   return updated
 }
 
-function finishMission(db, missionId) {
+function finishMission(db, missionId, assertMissionClockSettled) {
   assertArchiveCorrectionWriterIdleForDatabase(db, missionId)
   const mission = getMission(db, missionId)
   if (mission.status === 'finished' || mission.status === 'finalized') {
@@ -6474,7 +6478,7 @@ function finishMission(db, missionId) {
   const additionalPausedSeconds =
     mission.status === 'paused' ? calculatePausedSeconds(mission.pause_time, timestamp) : 0
   const transaction = db.transaction(() => {
-    assertMissionClockSettled(db, mission, timestamp)
+    assertMissionClockSettled(mission, timestamp)
     const incompleteBackfillCount = db.prepare(`SELECT COUNT(*) AS count
       FROM participant_backfill_checkpoints
       WHERE mission_id = ? AND completed = 0`)

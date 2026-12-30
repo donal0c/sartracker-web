@@ -50,7 +50,9 @@ describe('participation scope [DON-271]', () => {
     const scope = createParticipationScope({
       participants: [
         participant({ removed_at: change }),
-        participant({ id: 'participant-12', traccar_device_id: '12', effective_from: change }),
+        participant({ id: 'participant-12', traccar_device_id: '12', effective_from: change,
+          // Someone still selected from a later time than now would count as chosen on a fast clock.
+          removed_at: '2026-08-20T12:00:00.000Z' }),
       ],
       membershipEvents: [],
     })
@@ -86,6 +88,20 @@ describe('participation scope [DON-271]', () => {
     expect(live.devices.map((item) => item.device_id)).toEqual(['11', '12'])
     // The recorded start is not silently rewritten: evidence waits for the audited correction.
     expect(scope.filterEvidenceSnapshot(snapshot, corrected).positions).toEqual([])
+  })
+
+  it('keeps a device record for anyone chosen on a fast clock or still waiting for history [audit B4]', () => {
+    const now = '2026-08-20T10:10:00.000Z'
+    const scope = createParticipationScope({
+      participants: [participant({ effective_from: '2026-08-20T11:00:00.000Z', added_at: '2026-08-20T11:00:00.000Z' })],
+      membershipEvents: [],
+      backfillCheckpoints: [
+        checkpoint({ traccar_device_id: '12', window_from: '2026-08-20T10:00:00.000Z', window_to: '2026-08-20T10:07:00.000Z', completed: 0 }),
+        checkpoint({ traccar_device_id: '13', window_from: '2026-08-20T10:00:00.000Z', window_to: '2026-08-20T10:07:00.000Z', completed: 1 }),
+      ],
+    })
+    const snapshot = { devices: ['11', '12', '13', '14'].map(device), positions: [], breadcrumbs: [] }
+    expect(scope.filterEvidenceSnapshot(snapshot, now).devices.map((item) => item.device_id)).toEqual(['11', '12'])
   })
 
   it('does not bring back someone removed before the clock moved back [audit B4]', () => {

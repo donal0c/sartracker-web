@@ -89,7 +89,8 @@ describe('PR27 participant review regressions [DON-271]', () => {
       expect(db.prepare("SELECT COUNT(*) AS count FROM mission_events WHERE event_type = 'participant_roster_attested'").get())
         .toEqual({ count: 0 })
       db.close()
-      await expect(store.finishMission(mission.id)).rejects.toThrow(/unknown/i)
+      // A saved time still in the future also means the laptop clock moved back, which Finish reports first.
+      await expect(store.finishMission(mission.id)).rejects.toThrow(start === 'future-end' ? /clock moved back/i : /unknown/i)
     },
   )
 

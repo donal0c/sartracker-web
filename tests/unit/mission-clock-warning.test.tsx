@@ -1,7 +1,10 @@
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { TrackingDetails } from '../../src/components/workspace/workspace-chrome'
+import { MissionStartCorrection } from '../../src/components/workspace/mission-start-correction'
 import { getBrowserHarnessStore, resetBrowserHarnessStore } from '../../src/features/browser-validation/browser-harness-store'
 import {
   correctMissionStart,
@@ -13,6 +16,7 @@ import { useMissionStore } from '../../src/features/mission/mission-store'
 import type { MissionRuntimeController } from '../../src/features/mission/start-mission-runtime'
 import { useParticipantStore } from '../../src/features/participants/participant-store'
 import { applyAppRuntimeController, clearAppRuntimeControllerForTest } from '../../src/features/runtime/app-runtime-controller'
+import { EARLIER_TIMES_QUESTION } from '../../shared/mission-start-correction.mjs'
 import type { TrackingConnectionStatus } from '../../src/features/tracking/tracking-types'
 import { describeTrackingHeadline } from '../../src/features/workspace/tracking-headline'
 
@@ -160,6 +164,37 @@ describe('laptop clock behind the mission start [audit B4]', () => {
     expect(shown).toMatch(/type="datetime-local"[^>]*value=""/u)
     expect(renderToStaticMarkup(<TrackingDetails headline={headline(null)} onClose={() => undefined} />))
       .not.toContain('Correct the mission start time')
+  })
+
+  it('offers to move earlier times only after saying which, and only for the time that was refused', async () => {
+    const save = vi.fn().mockRejectedValue(new Error(
+      `Error invoking remote method 'x': Error: ${EARLIER_TIMES_QUESTION}, back to one saved at 2026-08-20T10:00:00.000Z.`))
+    useMissionStore.setState({ controller: { correctMissionStart: save } as unknown as MissionRuntimeController })
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    const find = <Element extends HTMLElement>(id: string) => host.querySelector<Element>(`[data-testid="mission-start-correction-${id}"]`)
+    const type = (id: string, value: string) => act(() => {
+      const input = find<HTMLInputElement>(id)!
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value)
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    try {
+      act(() => root.render(<MissionStartCorrection problem={{ ...BEHIND, people: { label: 'device 30' } }} />))
+      type('time', '2026-08-20T11:04:00')
+      type('name', 'Coordinator')
+      expect(find('earlier')).toBeNull()
+      await act(async () => find('save')!.click())
+      expect(host.querySelector('[role="alert"]')!.textContent).toContain(EARLIER_TIMES_QUESTION)
+      await act(async () => find('earlier')!.click())
+      expect(save.mock.calls.map(([input]) => (input as { earlierTimesWrong?: boolean }).earlierTimesWrong)).toEqual([undefined, true])
+      type('time', '2026-08-20T11:06:00')
+      expect(find('earlier')).toBeNull()
+    } finally {
+      act(() => root.unmount())
+      host.remove()
+      useMissionStore.setState({ controller: null })
+    }
   })
 
   it('explains a refusal in plain words and local time', () => {

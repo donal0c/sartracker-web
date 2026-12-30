@@ -196,13 +196,13 @@ export function createParticipationScope(input: ScopeInput): ParticipationScope 
   }
 
   /**
-   * Whether someone still selected was saved at a time later than now. That
-   * only happens when the laptop clock moved back after they were selected. They are still in the mission and must stay
+   * Whether someone still selected takes part from a time later than now. That
+   * only happens when the laptop clock moved back. They are still in the mission and must stay
    * on the live map; what is recorded still waits for the audited correction.
    */
   function isSelectedOnAFasterClock(deviceId: string, timestamp: string): boolean {
     if (directParticipantsByDevice.get(deviceId)?.some((participant) =>
-      participant.removed_at === null && startsAheadOfClock(participant, timestamp)) === true) return true
+      participant.removed_at === null && participant.effective_from > timestamp) === true) return true
     // The write order is the only trustworthy order once the clock has moved.
     const latestByTeam = new Map<string, GroupMembershipEvent>()
     for (const event of membershipEventsByDevice.get(deviceId) ?? []) {
@@ -211,7 +211,7 @@ export function createParticipationScope(input: ScopeInput): ParticipationScope 
     }
     return [...latestByTeam].some(([teamId, event]) => event.change === 'member' &&
       groupParticipantsByTeam.get(teamId)?.some((participant) => participant.removed_at === null &&
-        (startsAheadOfClock(participant, timestamp) || event.observed_at > timestamp)) === true)
+        (participant.effective_from > timestamp || event.observed_at > timestamp)) === true)
   }
 
   function operationalDeviceIdsAt(timestamp: string): readonly string[] {
@@ -264,9 +264,13 @@ export function createParticipationScope(input: ScopeInput): ParticipationScope 
         ? undefined : evidenceTrail(snapshot.rawBreadcrumbsForPersistence)
       // A device whose window closed before any saved poll still has in-window
       // fixes to store; its device record must be written first, or the store
-      // has no device to file them under [M-34].
+      // has no device to file them under [M-34]. The same goes for anyone whose
+      // history is still to be fetched, or who was selected on a clock that has
+      // since moved back: they may have left before their record is needed.
       const evidenceDeviceIds = new Set([
         ...activeDeviceIdsAt(observedAt),
+        ...[...candidateDeviceIds].filter((deviceId) => isSelectedOnAFasterClock(deviceId, observedAt)),
+        ...(input.backfillCheckpoints ?? []).filter((row) => row.completed !== 1).map((row) => row.traccar_device_id),
         ...positions.map((position) => position.device_id),
         ...breadcrumbs.map((position) => position.device_id),
         ...(rawBreadcrumbsForPersistence ?? []).map((position) => position.device_id),
@@ -323,11 +327,6 @@ function dropOverriddenEvents(events: readonly GroupMembershipEvent[]): {
   }
   kept.sort((left, right) => right.observed_at.localeCompare(left.observed_at) || right.sequence - left.sequence)
   return { kept, departures }
-}
-
-/** A start and a save time both later than now prove that the clock moved back. */
-function startsAheadOfClock(participant: MissionParticipant, timestamp: string): boolean {
-  return participant.effective_from > timestamp && participant.added_at > timestamp
 }
 
 /** Appends one value to a construction-time immutable-scope index. */

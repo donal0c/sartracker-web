@@ -3,12 +3,15 @@ export const MISSION_CLOCK_MOVED_BACK_EVENT: 'mission_clock_moved_back'
 export const CLOCK_ALIGNED_EVENT_TYPES: readonly string[]
 export const CLOCK_TOLERANCE_MS: number
 export const CLOCK_UNSETTLED_FINISH_REFUSAL: string
+export const EARLIER_TIMES_QUESTION: string
 
 export type CorrectMissionStartInput = {
   readonly mission_id: string
   /** The real time of the first affected moment: the start, or when the first affected person was added. */
   readonly start_time: string
   readonly corrected_by: string
+  /** The coordinator says times saved before the affected one were wrong as well. */
+  readonly earlier_times_wrong?: boolean
 }
 
 /** A saved clock problem that still needs a correction. */
@@ -101,6 +104,7 @@ export function planMissionStartCorrection<
   readonly missionStatus: string
   readonly missionStart: string
   readonly correctedStart: string
+  readonly earlierTimesWrong?: boolean | undefined
   readonly clock: ClockMovedBackDetails | null
   readonly participants: readonly Participant[]
   readonly membershipEvents: readonly Membership[]

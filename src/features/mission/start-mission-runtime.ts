@@ -43,7 +43,7 @@ export type MissionRuntimeController = {
   readonly startMission: (input: StartMissionInput) => Promise<Mission>
   readonly hasMissionNameConflict: (name: string) => Promise<boolean>
   /** Audited repair of a start recorded while the laptop clock was ahead (audit B4). */
-  readonly correctMissionStart: (input: { readonly startTime: string; readonly correctedBy: string }) => Promise<Mission>
+  readonly correctMissionStart: (input: { readonly startTime: string; readonly correctedBy: string; readonly earlierTimesWrong?: boolean }) => Promise<Mission>
   /** Saves that the laptop clock is behind saved times, so the warning survives a restart (audit B4). */
   readonly recordClockMovedBack: () => Promise<void>
   readonly pauseMission: () => Promise<Mission | null>
@@ -97,13 +97,14 @@ export async function startMissionRuntime(
       const missions = await dependencies.missionStore.listMissions()
       return missions.some((mission) => mission.name.trim().toLowerCase() === normalizedName)
     },
-    correctMissionStart: async ({ startTime, correctedBy }) => {
+    correctMissionStart: async ({ startTime, correctedBy, earlierTimesWrong }) => {
       if (currentMission === null) throw new Error('Start or resume a mission before correcting its start time.')
       if (dependencies.missionStore.correctMissionStartTime === undefined) {
         throw new Error('Correcting the start time is not available in this version of SAR Tracker.')
       }
       const mission = await dependencies.missionStore.correctMissionStartTime({
         mission_id: currentMission.id, start_time: startTime, corrected_by: correctedBy,
+        ...(earlierTimesWrong === true ? { earlier_times_wrong: true } : {}),
       })
       clockCorrections += 1
       currentMission = mission

@@ -412,11 +412,7 @@ function readCoverageDeviceUniverse(database, missionId) {
         WHERE newer.mission_id = membership.mission_id
           AND newer.mission_team_id = membership.mission_team_id
           AND newer.traccar_device_id = membership.traccar_device_id
-          AND (
-            newer.observed_at > membership.observed_at OR
-            (newer.observed_at = membership.observed_at
-              AND newer.sequence > membership.sequence)
-          )
+          AND COALESCE(newer.sequence, newer.rowid) > COALESCE(membership.sequence, membership.rowid)
       )`).all(missionId)) {
     deviceIds.add(row.device_id)
   }

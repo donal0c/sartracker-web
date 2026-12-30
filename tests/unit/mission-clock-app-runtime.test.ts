@@ -393,4 +393,72 @@ describe('correcting a fast clock through the running app [audit B4]', () => {
     expect(useMissionClockStore.getState().problem).toMatchObject({ state: 'passed', people: { label: 'device 20' } })
     logged.mockRestore()
   }, 25_000)
+
+  it('recovers someone who left before any poll had saved a record of their device', async () => {
+    const quiet = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    members = ['12', '20']
+    reporting = ['12', '20']
+    trackingConfigured = false
+    await startApp()
+    const missionId = await startMissionOnFastClock(['12', '20'])
+    vi.setSystemTime(day('10:05:00'))
+    await checkClock()
+    vi.setSystemTime(day('10:07:00'))
+    const [event] = await store.listGroupMembershipEvents(missionId)
+    await store.recordGroupMembershipEvents({ mission_id: missionId, events: [{
+      mission_team_id: event!.mission_team_id, traccar_device_id: '12', change: 'left', observed_at: day('10:07:00') }] })
+    members = ['20']
+    expect(await store.listDevices(missionId)).toEqual([])
+
+    vi.setSystemTime(day('10:45:00'))
+    // The server still lists the device, outside the group.
+    const client = traccar.client as { getDevices: () => Promise<readonly { readonly group_id: string | null }[]> }
+    const listed = client.getDevices
+    client.getDevices = async () => {
+      const devices = await listed()
+      return [...devices, { ...devices[0]!, device_id: '12', name: 'Tracker 12', group_id: null }]
+    }
+    trackingConfigured = true
+    await expect(correctMissionStart(correction)).resolves.toBeNull()
+    await vi.waitFor(async () => expect((await store.listPositions(missionId)).filter((fix) => fix.device_id === '12')
+      .map((fix) => fix.timestamp)).toEqual([day('10:00:01')]), { timeout: 8_000 })
+    await vi.waitFor(async () => { await useMissionStore.getState().controller!.finishMission() }, { timeout: 8_000, interval: 200 })
+    quiet.mockRestore()
+  }, 25_000)
+
+  it('shows someone chosen just after the clock moved back, before any correction', async () => {
+    await startApp()
+    const mission = await useMissionStore.getState().controller!.startMission({ name: 'Start race' })
+    vi.setSystemTime('2026-08-20T10:00:00.500Z')
+    await store.selectMissionParticipants({ mission_id: mission.id, groups: [], devices: [{ traccar_device_id: '20' }], selected_by: 'Coordinator' })
+    await useParticipantStore.getState().controller!.refreshMission(mission.id)
+    vi.setSystemTime(day('10:05:00'))
+    await vi.waitFor(() => {
+      const shown = useTrackingStore.getState().snapshot
+      expect(shown.devices.map((device) => device.device_id)).toEqual(['20'])
+      expect(shown.positions.map((position) => position.device_id)).toEqual(['20'])
+    }, { timeout: 8_000 })
+  }, 25_000)
+
+  it('recovers exactly the missed positions of someone who joined an earlier group on the fast clock', async () => {
+    reporting = ['12', '20']
+    vi.setSystemTime(day('09:00:00'))
+    await startApp()
+    const mission = await useMissionStore.getState().controller!.startMission({ name: 'Late member' })
+    await store.selectMissionParticipants({ mission_id: mission.id, devices: [], selected_by: 'Coordinator',
+      groups: [{ traccar_group_id: '101', name: 'Team A', member_device_ids: ['20'] }] })
+    await useParticipantStore.getState().controller!.refreshMission(mission.id)
+    vi.setSystemTime(day('11:00:00'))
+    members = ['12', '20']
+    await vi.waitFor(async () => expect((await store.listGroupMembershipEvents(mission.id)).map((event) => event.traccar_device_id)).toContain('12'), { timeout: 8_000 })
+    vi.setSystemTime(day('10:15:00'))
+    await checkClock()
+    expect(useMissionClockStore.getState().problem).toMatchObject({ state: 'behind', people: {} })
+
+    await expect(correctMissionStart(correction)).resolves.toBeNull()
+    await vi.waitFor(async () => { await useMissionStore.getState().controller!.finishMission() }, { timeout: 8_000, interval: 200 })
+    expect((await store.listPositions(mission.id)).filter((fix) => fix.device_id === '12').map((fix) => fix.timestamp).sort())
+      .toEqual([day('10:00:01'), day('10:10:01')])
+    expect(await store.getMission(mission.id)).toMatchObject({ start_time: day('09:00:00') })
+  }, 25_000)
 })

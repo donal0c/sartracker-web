@@ -254,11 +254,12 @@ function readMissionParticipants(database, input) {
     .all(input.missionId, input.selectedTime, input.selectedTime, input.selectedTime)
 }
 
+/** The last row written wins, not the latest time: a laptop clock that was ahead makes an old joining look newer. */
 function readMissionGroupMembership(database, input) {
   const rows = database.prepare(`SELECT * FROM mission_group_membership_events
     WHERE mission_id = ? AND observed_at <= ?
       AND recorded_at IS NOT NULL AND recorded_at <= ?
-    ORDER BY mission_team_id ASC, traccar_device_id ASC, observed_at ASC, sequence ASC, id ASC`)
+    ORDER BY mission_team_id ASC, traccar_device_id ASC, COALESCE(sequence, rowid) ASC, id ASC`)
     .all(input.missionId, input.selectedTime, input.selectedTime)
   const latest = new Map()
   for (const row of rows) latest.set(`${row.mission_team_id}:${row.traccar_device_id}`, row)

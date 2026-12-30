@@ -17,6 +17,9 @@ export const CLOCK_TOLERANCE_MS = 5_000
 export const CLOCK_UNSETTLED_FINISH_REFUSAL =
   "Can't finish yet. This laptop's clock moved back after times were saved in this mission, so positions may be missing. Keep the mission running, or resume it, then open Tracking and correct the time."
 
+/** Opens the refusal that asks whether times saved before the affected one were wrong as well. */
+export const EARLIER_TIMES_QUESTION = 'Earlier times in this mission would have to move too'
+
 /**
  * Describes saved times that are later than the laptop clock and so keep
  * positions out of the record, or null when there are none.
@@ -33,14 +36,19 @@ export function describeClockMovedBack(input) {
   const throughLast = (rows, isAhead) => rows.slice(0, rows.findLastIndex(isAhead) + 1)
   const members = throughLast(input.membershipEvents.toSorted((a, b) => a.sequence - b.sequence),
     (row) => ahead(row.observed_at) || ahead(row.recorded_at))
+  const eventIsAhead = (row) => ahead(row.recorded_at ?? row.timestamp)
+  // Only the audits show whether someone whose own time is not ahead was added before or after the clock moved.
+  const addedLater = new Set(input.events.slice(input.events.findLastIndex(eventIsAhead) + 1)
+    .filter((row) => row.event_type === 'participants_selected' || row.event_type === 'participant_added').map((row) => row.timestamp))
+  const lastAhead = input.participants.findLastIndex(
+    (row) => ahead(row.effective_from) || ahead(row.added_at) || ahead(row.removed_at))
   return {
     detected_at: input.now,
     ...affected,
-    participants: throughLast(input.participants,
-      (row) => ahead(row.effective_from) || ahead(row.added_at) || ahead(row.removed_at))
+    participants: input.participants.filter((row, index) => index <= lastAhead || !addedLater.has(row.added_at))
       .map((row) => ({ participant_id: row.id, effective_from: row.effective_from, added_at: row.added_at, removed_at: row.removed_at })),
     last_membership_sequence: members.at(-1)?.sequence ?? 0,
-    event_ids: throughLast(input.events, (row) => ahead(row.recorded_at ?? row.timestamp))
+    event_ids: throughLast(input.events, eventIsAhead)
       .filter((row) => CLOCK_ALIGNED_EVENT_TYPES.includes(row.event_type)).map((row) => row.id),
   }
 }
@@ -84,12 +92,14 @@ export function readOpenClockMovedBack(audits) {
  * the first affected person was added. Every time written before the clock moved
  * back, and at or after the earliest one proven fast, moves by the same amount.
  * A time is proven fast when it was later than the clock at detection, or when
- * leaving it alone would put it after something that was written later.
+ * leaving it alone would put it after something that was written later. The
+ * second proof holds only if the coordinator's time is right, so those times move
+ * only once the coordinator has said that they were wrong too.
  *
  * Giving the recorded time itself, once the clock has passed it, confirms that it
  * was right and that the clock was only wrong for a while afterwards. Either way
- * the history of everyone recorded before the clock moved is fetched again up to
- * now, and Finish waits for it.
+ * the history of everyone whose time was affected is fetched again up to now, and
+ * Finish waits for it.
  */
 export function planMissionStartCorrection(input) {
   const nowMs = parse(input.now, 'Current time')
@@ -140,14 +150,20 @@ export function planMissionStartCorrection(input) {
   const certain = [...readings, ...input.participants.flatMap((row) => participantTimes(row, ['effective_from']))
     .map(({ value, early }) => ({ ms: Date.parse(value), early }))]
     .filter(({ ms, early }) => early && ms > detectedMs).map(({ ms }) => ms)
-  let fromMs = Math.min(anchorMs, ...certain)
+  const provenMs = Math.min(anchorMs, ...certain)
+  let fromMs = provenMs
   if (people && !confirmed) {
     for (const { ms } of readings.filter((reading) => reading.early && reading.ms < fromMs).toSorted((a, b) => b.ms - a.ms)) {
       if (ms <= fromMs - offsetMs) break
       fromMs = ms
     }
+    const latestEarlierMs = readings.filter((reading) => reading.early && reading.ms < provenMs)
+      .reduce((latest, { ms }) => Math.max(latest, ms), Number.NEGATIVE_INFINITY)
     if (!startIsReading && fromMs - offsetMs < startMs) {
       throw new Error(`That is before the mission start, ${new Date(startMs).toISOString()}. Enter a later time.`)
+    }
+    if (fromMs < provenMs && input.earlierTimesWrong !== true) {
+      throw new Error(`${EARLIER_TIMES_QUESTION}, back to one saved at ${new Date(fromMs).toISOString()}. If the clock was wrong then as well, press Move earlier times too. If not, enter a time after ${new Date(latestEarlierMs + anchorMs - provenMs).toISOString()}.`)
     }
   }
   const lastFastMs = readings.filter(({ ms, early }) => early && ms >= fromMs).reduce((last, { ms }) => Math.max(last, ms), anchorMs)
@@ -175,20 +191,31 @@ export function planMissionStartCorrection(input) {
     }
     return ['effective_from', 'added_at', 'removed_at'].some((field) => next[field] !== row[field]) ? [next] : []
   })
-  const move = (value) => moved.get(value) ?? value
-  const moveEnd = (value) => moved.get(value) ?? (Date.parse(value) > detectedMs ? shift(value) : value)
   const membershipEvents = confirmed ? [] : input.membershipEvents
     .filter((row) => row.sequence <= clock.last_membership_sequence && Date.parse(row.observed_at) >= fromMs)
     .map((row) => ({ ...row, observed_at: shift(row.observed_at),
       ...(typeof row.recorded_at === 'string' ? { recorded_at: shift(row.recorded_at) } : {}) }))
+  for (const row of membershipEvents) {
+    moved.set(input.membershipEvents.find((event) => event.sequence === row.sequence).observed_at, row.observed_at)
+  }
+  const move = (value) => moved.get(value) ?? value
+  // A window for someone added after the clock moved ends at a right time, even if the fast clock had shown it too.
+  const rightEnds = new Set(input.participants.filter((row) => !written(row, 'added_at')).map((row) => row.added_at))
+  const endedAhead = (value) => Date.parse(value) > detectedMs && !rightEnds.has(value)
   const checkpoints = input.checkpoints.map((row) => {
     const windowFrom = move(row.window_from)
-    const windowTo = moveEnd(row.window_to)
+    const movedTo = moved.get(row.window_to) ?? (endedAhead(row.window_to) ? shift(row.window_to) : row.window_to)
+    const windowTo = movedTo < windowFrom ? windowFrom : movedTo
     // A window that ended after the clock had asked the server for times that had not happened, so it proves nothing.
-    return windowFrom === row.window_from && windowTo === row.window_to && Date.parse(windowTo) <= detectedMs ? row
+    return windowFrom === row.window_from && windowTo === row.window_to && !endedAhead(row.window_to) ? row
       : { ...row, window_from: windowFrom, window_to: windowTo, reconciled_until: windowFrom,
         completed: windowFrom === windowTo ? 1 : 0, updated_at: input.now }
   })
+  const affectedParticipants = new Set(input.participants.filter((row) =>
+    (written(row, 'added_at') && Date.parse(row.added_at) >= fromMs) ||
+    participants.some((next) => next.id === row.id && next.effective_from !== row.effective_from)).map((row) => row.id))
+  const affectedJoins = new Set(input.membershipEvents.filter((row) =>
+    row.sequence <= clock.last_membership_sequence && Date.parse(row.observed_at) >= fromMs).map((row) => row.sequence))
   return {
     previousStart: input.missionStart,
     correctedStart,
@@ -198,7 +225,7 @@ export function planMissionStartCorrection(input) {
     participants,
     membershipEvents,
     teams: input.teams.filter((row) => move(row.frozen_at) !== row.frozen_at).map((row) => ({ ...row, frozen_at: move(row.frozen_at) })),
-    checkpoints: addRecoveryWindows(checkpoints, input, snapshots,
+    checkpoints: addRecoveryWindows(checkpoints, input, { participants: affectedParticipants, joins: affectedJoins },
       input.participants.map((row) => participants.find((next) => next.id === row.id) ?? row),
       input.membershipEvents.map((row) => membershipEvents.find((next) => next.sequence === row.sequence) ?? row)),
     /** What the correction audit must hold for `alignAuditsToCorrectedStart`. */
@@ -212,18 +239,20 @@ export function planMissionStartCorrection(input) {
       moved_from: new Date(fromMs).toISOString(),
       event_ids: clock.event_ids,
       ...(confirmed ? { recorded_time_confirmed: true } : {}),
+      ...(fromMs < provenMs ? { earlier_times_confirmed_wrong: true } : {}),
     },
   }
 }
 
 /**
- * Adds a history window for each time someone recorded before the clock moved was
- * taking part, up to now. Finish waits for every window, so a mission cannot close
- * before the positions missed while the times were wrong have been fetched.
+ * Adds a history window for each time someone whose saved time was wrong was
+ * taking part, up to now. People added on the right clock were recorded all along.
+ * Finish waits for every window, so a mission cannot close before the positions
+ * missed while the times were wrong have been fetched.
  * Someone chosen just after the clock moved got no window back to the start, as
  * that start was still in the future; without one Finish would refuse for good.
  */
-function addRecoveryWindows(checkpoints, input, snapshots, participants, membershipEvents) {
+function addRecoveryWindows(checkpoints, input, affected, participants, membershipEvents) {
   const key = (deviceId, from) => JSON.stringify([deviceId, from])
   const windows = new Map()
   for (const row of checkpoints) {
@@ -246,16 +275,16 @@ function addRecoveryWindows(checkpoints, input, snapshots, participants, members
     for (const deviceId of starting) {
       if (!windows.has(key(deviceId, participant.effective_from))) add(deviceId, participant.effective_from, participant.added_at)
     }
-    if (!snapshots.has(participant.id)) continue
+    const participantAffected = affected.participants.has(participant.id)
     const end = earliest(participant.removed_at, input.now)
     if (participant.mission_team_id === null) {
-      add(participant.traccar_device_id, participant.added_at, end)
+      if (participantAffected) add(participant.traccar_device_id, participant.added_at, end)
       continue
     }
     const events = membershipEvents.filter((row) => row.mission_team_id === participant.mission_team_id)
       .toSorted((a, b) => a.sequence - b.sequence)
     for (const [index, event] of events.entries()) {
-      if (event.change !== 'member') continue
+      if (event.change !== 'member' || !(participantAffected || affected.joins.has(event.sequence))) continue
       const next = events.slice(index + 1).find((row) => row.traccar_device_id === event.traccar_device_id)
       add(event.traccar_device_id, [participant.added_at, event.observed_at].sort()[1], earliest(next?.observed_at, end))
     }

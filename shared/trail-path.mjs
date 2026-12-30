@@ -8,6 +8,8 @@ export const MAX_THINNED_SPACING_MS = CHECK_IN_MS - 1
  * One boundary list per device, shared by live and stored lines. Intersect
  * group observations with selection windows, then union with direct and
  * backfilled windows. A switch of team without loss of scope is continuous.
+ * What was written later wins: a group row dated after one written later came
+ * from a laptop clock that was ahead, and must not reopen a window.
  */
 export function createTrailBoundaries(pauses, outings, participants, events, checkpoints, suspectFixes = []) {
   const common = pauses.map(Date.parse)
@@ -33,12 +35,13 @@ export function createTrailBoundaries(pauses, outings, participants, events, che
   }
   const next = new Map()
   for (const row of [...events].sort((a, b) =>
-    b.observed_at.localeCompare(a.observed_at) || b.sequence - a.sequence)) {
+    (b.sequence - a.sequence) || b.observed_at.localeCompare(a.observed_at))) {
     const team = row.mission_team_id
     const device = row.traccar_device_id
     const start = Date.parse(row.observed_at)
     if (!next.has(team)) next.set(team, new Map())
     const until = next.get(team).get(device) ?? Infinity
+    if (start > until) continue
     next.get(team).set(device, start)
     if (row.change !== 'member') continue
     for (const [from, to] of groups.get(team) ?? []) {

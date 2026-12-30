@@ -20,6 +20,8 @@ const FETCH_START_WAIT_MS = 500
 export async function correctMissionStart(input: {
   readonly startTime: string
   readonly correctedBy: string
+  /** Set only after the coordinator was told that earlier times would move too. */
+  readonly earlierTimesWrong?: boolean
 }): Promise<string | null> {
   const controller = useMissionStore.getState().controller
   if (controller === null) throw new Error('The mission is not ready yet. Try again in a moment.')

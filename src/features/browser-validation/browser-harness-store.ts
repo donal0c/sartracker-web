@@ -946,6 +946,7 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
         missionStatus: mission.status,
         missionStart: mission.start_time,
         correctedStart: input.start_time,
+        earlierTimesWrong: input.earlier_times_wrong,
         participants,
         membershipEvents: own(state.groupMembershipEvents),
         checkpoints: own(state.participantBackfillCheckpoints),

@@ -10,6 +10,7 @@ const {
   planMissionStartCorrection,
   readOpenClockMovedBack,
 } = require('../shared/mission-start-correction.mjs')
+const { createUnsavedClockProblems } = require('./unsaved-clock-problems.cjs')
 const { normalizeLegacyRosterAttestation, readLegacyRosterAttestation } = require('../shared/legacy-roster-attestation.mjs')
 const {
   evaluateParticipantBackfill,
@@ -24,6 +25,7 @@ function createParticipantStore(options) {
   const readNow = options.now ?? (() => new Date().toISOString())
   const faultInjection = options.faultInjection ?? {}
   const recordCoverageChange = options.recordCoverageChange ?? (() => undefined)
+  const unsavedClocks = options.unsavedClocks ?? createUnsavedClockProblems()
 
   return {
     selectMissionParticipants(input) {
@@ -222,10 +224,31 @@ function createParticipantStore(options) {
     recordMissionClockMovedBack(missionId) {
       const transaction = db.transaction(() => {
         const mission = requireMutableMission(db, missionId)
-        openClockMovedBack(db, mission, readNow())
+        openClockMovedBack(db, mission, readNow(), unsavedClocks.get(missionId))
         return mission.id
       })
-      return transaction()
+      const id = transaction()
+      unsavedClocks.forget(missionId)
+      return id
+    },
+
+    /**
+     * Keeps what is known about a clock problem before trying to save it. Once
+     * the clock has caught up, a problem that could not be saved can no longer
+     * be found from the saved times.
+     */
+    noteMissionClockMovedBack(missionId) {
+      if (unsavedClocks.get(missionId) !== null) return
+      const mission = requireMutableMission(db, missionId)
+      const rows = readClockRows(db, mission.id)
+      if (readOpenClockMovedBack(rows.events) !== null) return
+      const found = describeClockMovedBack({ ...rows, now: readNow(), missionStart: mission.start_time })
+      if (found !== null) unsavedClocks.remember(mission.id, found)
+    },
+
+    /** Refuses to finish while a clock problem is open, found now, or known but not yet saved. */
+    assertMissionClockSettled(mission, now) {
+      assertMissionClockSettled(db, mission, now, unsavedClocks.get(mission.id))
     },
 
     /**
@@ -243,10 +266,11 @@ function createParticipantStore(options) {
           ...previous,
           missionId: mission.id,
           now,
-          clock: openClockMovedBack(db, mission, now),
+          clock: openClockMovedBack(db, mission, now, unsavedClocks.get(mission.id)),
           missionStatus: mission.status,
           missionStart: mission.start_time,
           correctedStart: input?.start_time,
+          earlierTimesWrong: input?.earlier_times_wrong,
         })
         const participant = db.prepare(`UPDATE mission_participants
           SET effective_from = ?, added_at = ?, removed_at = ? WHERE id = ?`)
@@ -288,7 +312,9 @@ function createParticipantStore(options) {
         recordCoverageChange(mission.id, now, plan.affectedFrom)
         return mission.id
       })
-      return transaction()
+      const id = transaction()
+      unsavedClocks.forget(id)
+      return id
     },
 
     /** Appends an explicit coordinator attestation and schedules the original history interval atomically. */
@@ -331,6 +357,9 @@ function createParticipantStore(options) {
       }
       const removedBy = normalizeActor(input?.removed_by, 'Participant remover')
       const removedAt = readNow()
+      if (removedAt < participant.added_at) {
+        throw new Error("This laptop's clock is earlier than when this person or team was added, so they cannot be removed yet. Open Tracking and correct the time first.")
+      }
       const transaction = db.transaction(() => {
         db.prepare(`UPDATE mission_participants
           SET removed_at = ?, removed_by = ? WHERE id = ?`)
@@ -500,11 +529,11 @@ function readClockAudits(db, missionId) {
 }
 
 /** Returns the clock problem still to be corrected, saving it first when it is new. */
-function openClockMovedBack(db, mission, now) {
+function openClockMovedBack(db, mission, now, unsaved) {
   const rows = readClockRows(db, mission.id)
   const open = readOpenClockMovedBack(rows.events)
   if (open !== null) return open
-  const found = describeClockMovedBack({ ...rows, now, missionStart: mission.start_time })
+  const found = stillUnsaved(rows.events, unsaved) ?? describeClockMovedBack({ ...rows, now, missionStart: mission.start_time })
   if (found === null) return null
   const details = { ...found, label: describeAffectedPerson(db, mission.id, found) }
   insertAudit(db, mission.id, MISSION_CLOCK_MOVED_BACK_EVENT, now, details)
@@ -516,11 +545,18 @@ function openClockMovedBack(db, mission, now) {
  * A finished mission can no longer be corrected, so the positions missed
  * meanwhile would be lost for good.
  */
-function assertMissionClockSettled(db, mission, now) {
+function assertMissionClockSettled(db, mission, now, unsaved) {
   const rows = readClockRows(db, mission.id)
-  if (readOpenClockMovedBack(rows.events) === null &&
+  if (readOpenClockMovedBack(rows.events) === null && stillUnsaved(rows.events, unsaved) === null &&
     describeClockMovedBack({ ...rows, now, missionStart: mission.start_time }) === null) return
   throw new Error(CLOCK_UNSETTLED_FINISH_REFUSAL)
+}
+
+/** Ignores a kept problem that did reach the mission record: the app can stop before the copy is removed. */
+function stillUnsaved(events, unsaved) {
+  const saved = unsaved !== null && events.some((event) => event.event_type === MISSION_CLOCK_MOVED_BACK_EVENT &&
+    JSON.parse(event.details_json).detected_at === unsaved.detected_at)
+  return saved ? null : unsaved
 }
 
 /** Names who was added at the first affected time, so the coordinator knows which moment is meant. */
@@ -1080,7 +1116,6 @@ function insertAudit(db, missionId, eventType, timestamp, details, eventId = ran
 }
 
 module.exports = {
-  assertMissionClockSettled,
   assertMissionParticipantBackfillComplete,
   createParticipantStore,
   insertBackfillCheckpoint,
