@@ -216,6 +216,37 @@ describe('Electron filesystem service', () => {
     await expect(readFile(storedPath, 'utf8')).resolves.toBe('image bytes')
   })
 
+  it.each([
+    ['a decomposed-accent name in composed form', 'S\u0065\u0301an.jpg', 'S\u00e9an.jpg'],
+    // This letter grows from 3 to 6 bytes when composed.
+    ['the given name when composing would lengthen it', `${'\u0958'.repeat(36)}.jpg`, `${'\u0958'.repeat(36)}.jpg`],
+  ])('stores %s [audit B2]', async (_label, fileName, expectedName) => {
+    const service = await createService()
+    let custody: unknown
+    const storedPath = await service.ingestMarkerAttachment({
+      missionId: 'mission-1',
+      fileName,
+      bytesBase64: Buffer.from('image bytes').toString('base64'),
+    }, {
+      runMarkerAttachmentIngest: async (_missionId, writeAttachment) => {
+        const written = await writeAttachment() as {
+          readonly attachmentPath: string
+          readonly custody: unknown
+        }
+        custody = written.custody
+        return written.attachmentPath
+      },
+    })
+
+    expect(path.basename(storedPath).slice(0, 37)).toMatch(/^[0-9a-f-]{36}-$/u)
+    expect(path.basename(storedPath).slice(37)).toBe(expectedName)
+    expect(custody).toMatchObject({
+      display_name: expectedName,
+      relative_path: `missions/mission-1/attachments/${path.basename(storedPath)}`,
+    })
+    await expect(readFile(storedPath, 'utf8')).resolves.toBe('image bytes')
+  })
+
   it('never overwrites retained attachment bytes when sanitized names collide [DON-277]', async () => {
     const service = await createService()
     const missionStore = {

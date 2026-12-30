@@ -382,7 +382,7 @@ describe('archived mission correction rehydration', () => {
     }
   }, 60_000)
 
-  it.each([14, 15])('restores the emptied mission namespace from schema %s without replacing retained history', async (archiveStoreSchema) => {
+  it.each([14, 15, 16])('restores the emptied mission namespace from schema %s without replacing retained history', async (archiveStoreSchema) => {
     const userDataPath = mkdtempSync(path.join(tmpdir(), 'sartracker-rehydrate-'))
     temporaryDirectories.add(userDataPath)
     const archiveCorrectionFaultInjection = { afterRehydrateBeforeUnlock: true }
@@ -400,7 +400,7 @@ describe('archived mission correction rehydration', () => {
       const marker = await store.upsertMarker({
         mission_id: mission.id, type: 'ipp_lkp', name: 'Typed correction IPP', display_order: 0,
         lat: 51.96999169701042, lon: -9.700003219059507, irish_grid_e: 483194, irish_grid_n: 581135,
-        entered_irish_grid_ref: archiveStoreSchema === 15 ? 'V 83219 81074' : null,
+        entered_irish_grid_ref: archiveStoreSchema >= 15 ? 'V 83219 81074' : null,
       })
       await store.upsertDevice({
         mission_id: mission.id,
@@ -423,11 +423,16 @@ describe('archived mission correction rehydration', () => {
       const snapshotPath = path.join(userDataPath, 'correction-snapshot.sqlite')
       await store.syncBackup('correction-fixture')
       copyFileSync(path.join(userDataPath, 'mission-store.backup.sqlite'), snapshotPath)
-      if (archiveStoreSchema === 14) {
+      if (archiveStoreSchema < 16) {
         const oldSnapshot = new Database(snapshotPath)
         try {
-          oldSnapshot.prepare('ALTER TABLE markers DROP COLUMN entered_irish_grid_ref').run()
-          oldSnapshot.prepare("UPDATE metadata SET value = '14' WHERE key = 'schema_version'").run()
+          oldSnapshot.exec(`DROP INDEX idx_gpx_revisions_audit_event;
+            DROP INDEX idx_mission_object_versions_audit_event;`)
+          if (archiveStoreSchema === 14) {
+            oldSnapshot.prepare('ALTER TABLE markers DROP COLUMN entered_irish_grid_ref').run()
+          }
+          oldSnapshot.prepare("UPDATE metadata SET value = ? WHERE key = 'schema_version'")
+            .run(String(archiveStoreSchema))
         } finally {
           oldSnapshot.close()
         }
@@ -487,7 +492,7 @@ describe('archived mission correction rehydration', () => {
       const liveDb = new Database(path.join(userDataPath, 'mission-store.sqlite'))
       try {
         expect(liveDb.prepare('SELECT entered_irish_grid_ref FROM markers WHERE id = ?').get(marker.id))
-          .toEqual({ entered_irish_grid_ref: archiveStoreSchema === 15 ? 'V 83219 81074' : null })
+          .toEqual({ entered_irish_grid_ref: archiveStoreSchema >= 15 ? 'V 83219 81074' : null })
         expect(liveDb.prepare('SELECT COUNT(*) AS count FROM devices WHERE mission_id = ?').get(mission.id))
           .toEqual({ count: 1 })
         expect(liveDb.prepare('SELECT COUNT(*) AS count FROM positions WHERE mission_id = ?').get(mission.id))
