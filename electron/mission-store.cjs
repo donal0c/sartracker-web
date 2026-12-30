@@ -186,10 +186,13 @@ const {
   normalizeCoverageInvalidationDrain,
   recordAcceptedCoveragePositions,
 } = require('./coverage-ledger.cjs')
+const { installLiveOnlyIndexes } = require('./live-only-indexes.cjs')
 
 // 14 added GPX restoration and its replay visibility history [DON-309].
 // 15 records the optional typed Irish Grid reference on the marker [DON-393].
-const CURRENT_SCHEMA_VERSION = 15
+// 16 allows indexes on the audit event behind each GPX revision and object
+// version. New stores have them; cleanup adds them to older stores [audit P5].
+const CURRENT_SCHEMA_VERSION = 16
 // The archive table inventory stays on format 13. The copied schema_version
 // row identifies the database schema inside the archive.
 const ARCHIVE_FORMAT_SCHEMA_VERSION = 13
@@ -4967,9 +4970,7 @@ function migrate(db, archiveDirectory) {
           9007199254740991)
       )`).run(migrationTime)
 
-    // A partial index keeps recovery and tile rebuilds proportional to suspect rows.
-    db.exec(`CREATE INDEX IF NOT EXISTS idx_positions_zero_pair
-      ON positions(mission_id, device_id, timestamp) WHERE lat = 0 AND lon = 0`)
+    installLiveOnlyIndexes(db, existingSchemaVersion === 0)
     repairZeroPairCoverage(db, migrationTime)
     repairCoverageAfterUnfencedReplayGenerations(db, migrationTime)
 
@@ -6251,7 +6252,9 @@ async function corruptSqliteMiddlePage(databasePath) {
     const pageSize = encodedPageSize === 1 ? 65_536 : encodedPageSize
     const pageCount = header.readUInt32BE(28)
     const middlePage = Math.max(2, Math.floor(pageCount / 2))
-    await fileHandle.write(Buffer.alloc(64, 0xff), 0, 64, (middlePage - 1) * pageSize + 8)
+    // Include the page header: an empty page has only unused space after it,
+    // and damage there is not corruption that integrity_check can report.
+    await fileHandle.write(Buffer.alloc(72, 0xff), 0, 72, (middlePage - 1) * pageSize)
   } finally {
     await fileHandle.close()
   }

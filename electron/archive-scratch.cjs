@@ -34,6 +34,7 @@ const {
   SEARCH_OPERATIONS_TRIGGER_NAMES,
   SEARCH_OPERATIONS_TRIGGER_SQL,
 } = require('./search-operations-generation.cjs')
+const { LIVE_ONLY_INDEX_SQL } = require('./live-only-indexes.cjs')
 
 const CURRENT_SCHEMA_VERSION = 13
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u
@@ -454,10 +455,10 @@ function installPostLoadObjects(source, scratch) {
   const objects = source.prepare(`SELECT type, name, sql FROM sqlite_master
     WHERE type IN ('index', 'trigger') AND name NOT LIKE 'sqlite_%' AND sql IS NOT NULL
     ORDER BY type, name`).all()
-  // The live-only zero-pair lookup is derived and is not part of the v13
-  // archive contract. Omit only the exact known index, never arbitrary SQL.
-  const indexes = objects.filter(row => row.type === 'index' && !(row.name === 'idx_positions_zero_pair'
-    && normalizeSchemaSql(row.sql) === 'CREATE INDEX idx_positions_zero_pair ON positions(mission_id, device_id, timestamp) WHERE lat = 0 AND lon = 0'))
+  // Live-only lookups are derived and are not part of the v13 archive
+  // contract. Omit only the exact known indexes, never arbitrary SQL.
+  const indexes = objects.filter((row) => row.type === 'index'
+    && normalizeSchemaSql(row.sql) !== LIVE_ONLY_INDEX_SQL[row.name])
   const triggers = objects.filter((row) => row.type === 'trigger')
   if (indexes.some((row) => !EXPECTED_INDEX_NAMES.includes(row.name))
     || triggers.some((row) => !expectedTriggerNames.includes(row.name))) {
