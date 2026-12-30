@@ -340,12 +340,24 @@ describe('watched GPX files that once held the same bytes [audit B5]', () => {
     missionId, selectedTime: new Date().toISOString(), timezone: 'Europe/Dublin', trackLimit: 100, outingIds: [outingId],
   })).totalTrackCount
 
-  /** Saves the copy over the shared track, as versions before this fix did. */
-  const overwriteSharedTrack = (id: string, sourcePath: string, contents: string) => store.upsertGpxImport({
-    id, mission_id: missionId, source_path: sourcePath, file_name: path.basename(sourcePath),
-    display_name: path.basename(sourcePath, '.gpx'), geometry_json: '{"type":"MultiLineString","coordinates":[]}',
-    timing_class: 'undated', content_sha256: sha256(contents), source_bytes_base64: Buffer.from(contents).toString('base64'),
-  })
+  /** Saves one file over the shared track, as versions before this fix did, through either writer. */
+  async function overwriteSharedTrack(id: string, sourcePath: string, contents: string): Promise<void> {
+    const points = [...contents.matchAll(/lat="([^"]+)" lon="([^"]+)"><time>([^<]+)/gu)].map((match, index) => ({
+      segment_index: 0, point_index: index, lat: Number(match[1]), lon: Number(match[2]), timestamp: match[3],
+    }))
+    const db = new Database((await store.info()).database_path)
+    try {
+      await upsertGpxEvidenceChunked(db, {
+        id, mission_id: missionId, source_path: sourcePath, file_name: path.basename(sourcePath),
+        display_name: path.basename(sourcePath, '.gpx'),
+        geometry_json: JSON.stringify({ type: 'MultiLineString', coordinates: [points.map((point) => [point.lon, point.lat])] }),
+        timing_class: 'fully_dated', content_sha256: sha256(contents),
+        source_bytes_base64: Buffer.from(contents).toString('base64'), points,
+      }, 25, null, async () => undefined)
+    } finally {
+      db.close()
+    }
+  }
 
   it.each([
     { order: 'original first', points: INLINE_POINTS },
@@ -382,21 +394,64 @@ describe('watched GPX files that once held the same bytes [audit B5]', () => {
   }, 60_000)
 
   it.each([
-    { shown: 'the other file', restored: false },
-    { shown: 'the file the outing was given to', restored: true },
-  ])('repairs an affected mission without a wrong outing when it shows $shown', async ({ restored }) => {
-    const original = gpxTrack('Team 1', INLINE_POINTS)
-    const other = gpxTrack('Team 2', INLINE_POINTS, 500)
+    { writer: 'the original', restored: false, points: INLINE_POINTS },
+    { writer: 'the original', restored: true, points: INLINE_POINTS },
+    { writer: 'the copy', restored: false, points: INLINE_POINTS },
+    { writer: 'the copy', restored: true, points: INLINE_POINTS },
+    { writer: 'the original', restored: false, points: CHUNKED_POINTS },
+    { writer: 'the original', restored: true, points: CHUNKED_POINTS },
+    { writer: 'the copy', restored: false, points: CHUNKED_POINTS },
+    { writer: 'the copy', restored: true, points: CHUNKED_POINTS },
+  ])('repairs an affected mission without a wrong outing after $writer overwrote it (flipped back: $restored, $points points)', async ({ writer, restored, points }) => {
+    const original = gpxTrack('Team 1', points)
+    const other = gpxTrack('Team 2', points + 1, 500)
     const sharedId = await shareOneTrack(original)
     const outingId = await assignOuting(sharedId, 'Team 1 outing')
-    await writeFile(team1, other)
-    await overwriteSharedTrack(sharedId, team1, other)
-    if (restored) await overwriteSharedTrack(sharedId, current, original)
+    const [changedPath, keptPath] = writer === 'the copy' ? [team1, current] : [current, team1]
+    await writeFile(changedPath!, other)
+    await overwriteSharedTrack(sharedId, changedPath!, other)
+    if (restored) await overwriteSharedTrack(sharedId, keptPath!, original)
+    expect(await replayPoints(outingId)).toBe(restored ? points : points + 1)
+
     expect((await scan()).failures).toEqual([])
     const outings = new Map((await tracks()).map((row) => [row.content_sha256, row.outing_id]))
     expect(outings).toEqual(new Map([[sha256(original), restored ? outingId : null], [sha256(other), null]]))
-    expect(await events('gpx_import_outing_cleared')).toHaveLength(restored ? 0 : 1)
+    expect(await replayPoints(outingId)).toBe(restored ? points : 0)
+    expect(await events('gpx_import_outing_cleared')).toEqual(restored
+      ? []
+      : [expect.objectContaining({ gpx_import_id: sharedId, previous_outing_id: outingId })])
     await expectSettled()
+  }, 60_000)
+
+  it('clears an outing chosen while the copy was shown once the copy overwrote the track again', async () => {
+    const sharedId = await shareOneTrack(gpxTrack('Team 1', INLINE_POINTS))
+    const other = gpxTrack('Team 2', INLINE_POINTS, 500)
+    await overwriteSharedTrack(sharedId, team1, other)
+    const outingId = await assignOuting(sharedId, 'Chosen while the copy was shown')
+    const later = gpxTrack('Team 3', INLINE_POINTS, 900)
+    await writeFile(team1, later)
+    await overwriteSharedTrack(sharedId, team1, later)
+    await scan()
+    expect((await tracks()).map((row) => row.outing_id)).toEqual([null, null])
+    expect(await replayPoints(outingId)).toBe(0)
+    expect(await events('gpx_import_outing_cleared')).toHaveLength(1)
+  }, 60_000)
+
+  it('keeps an outing chosen after a split when that file grows alone and is then copied again', async () => {
+    const sharedId = await shareOneTrack(gpxTrack('Team 1', INLINE_POINTS))
+    await writeFile(current, gpxTrack('Team 2', INLINE_POINTS, 500))
+    await scan()
+    const outingId = await assignOuting(sharedId, 'Chosen after the split')
+    const grown = gpxTrack('Team 1', INLINE_POINTS + 1)
+    await writeFile(team1, grown)
+    await scan()
+    const copy = path.join(path.dirname(current), 'Team1 copy.gpx')
+    await writeFile(copy, grown)
+    await scan(copy)
+    await writeFile(copy, gpxTrack('Team 3', INLINE_POINTS, 900))
+    await scan(copy)
+    expect((await tracks()).find((row) => row.id === sharedId)).toMatchObject({ source_path: team1, outing_id: outingId })
+    expect(await events('gpx_import_outing_cleared')).toEqual([])
   }, 60_000)
 
   it('keeps the outing of a file that grew by itself before it was copied', async () => {

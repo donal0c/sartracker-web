@@ -11916,8 +11916,8 @@ function readSeparableGpxTrack(db, separation, changedPath) {
  * Leaves the shared track with another file that shares it, in the transaction
  * that publishes the changed file's own track. The track keeps its evidence,
  * history and any name or colour the operator chose; only a name taken from the
- * changed file follows the remaining file. Its outing stays unless another
- * file's bytes replaced the ones the outing was given to.
+ * changed file follows the remaining file. Its outing stays unless the bytes it
+ * was given to were replaced while files shared the track.
  */
 function releaseSharedGpxPath(db, separation, changedPath, changedHash, timestamp) {
   const separable = readSeparableGpxTrack(db, separation, changedPath)
@@ -11961,20 +11961,44 @@ function readLastGpxOutingAssignment(db, track) {
 }
 
 /**
- * True when older versions let another file replace the bytes this track's outing
- * was given to, so the outing may belong to a different team than the bytes shown.
+ * True when older versions let a file replace the bytes this track's outing was
+ * given to while another file still shared the track. Either file may have done
+ * it, so the outing may belong to a different team than the bytes shown. A file
+ * that changed while the track was its own keeps its outing.
  */
 function hasGpxOutingFromReplacedBytes(db, track) {
   const assignment = readLastGpxOutingAssignment(db, track)
-  const assigned = db.prepare(`SELECT content_sha256, source_path FROM gpx_import_revisions
+  const assigned = db.prepare(`SELECT content_sha256 FROM gpx_import_revisions
     WHERE import_id = ? AND revision_sequence = ?`).get(track.id, assignment.revisionSequence)
   if (assigned === undefined) return true
   if (assigned.content_sha256 === track.content_sha256) return false
-  return db.prepare(`SELECT 1 FROM mission_events
-    WHERE mission_id = ? AND event_type = 'gpx_import_updated' AND rowid > ?
-      AND json_extract(details_json, '$.gpx_import_id') = ?
-      AND json_extract(details_json, '$.source_path') <> ? LIMIT 1`)
-    .get(track.mission_id, assignment.eventRowid, track.id, assigned.source_path) !== undefined
+  return wasGpxTrackReplacedWhileShared(db, track, assignment.eventRowid)
+}
+
+/** Replays which files shared this track, to find a replacement made while more than one did. */
+function wasGpxTrackReplacedWhileShared(db, track, afterEventRowid) {
+  const first = db.prepare(`SELECT source_path FROM gpx_import_revisions
+    WHERE import_id = ? ORDER BY revision_sequence LIMIT 1`).get(track.id)
+  const sharingPaths = new Set(first === undefined ? [] : [first.source_path])
+  const history = db.prepare(`SELECT rowid AS event_rowid, event_type,
+      json_extract(details_json, '$.source_path') AS source_path
+    FROM mission_events
+    WHERE mission_id = @missionId AND (
+      (event_type IN ('gpx_import_created', 'gpx_import_alias_added', 'gpx_import_updated')
+        AND json_extract(details_json, '$.gpx_import_id') = @importId)
+      OR (event_type = 'gpx_import_file_separated'
+        AND json_extract(details_json, '$.previous_gpx_import_id') = @importId))
+    ORDER BY rowid`).all({ missionId: track.mission_id, importId: track.id })
+  for (const event of history) {
+    if (event.event_type === 'gpx_import_file_separated') {
+      sharingPaths.delete(event.source_path)
+      continue
+    }
+    sharingPaths.add(event.source_path)
+    if (event.event_type === 'gpx_import_updated' && sharingPaths.size > 1
+      && Number(event.event_rowid) > afterEventRowid) return true
+  }
+  return false
 }
 
 /**
