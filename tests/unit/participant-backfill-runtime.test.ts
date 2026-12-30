@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import { runParticipantBackfillPass } from '../../src/features/participants/participant-backfill-runtime'
+import { createRejectionEvidenceDelivery } from '../../src/features/tracking/rejection-evidence-delivery'
 import type { ParticipantBackfillCheckpoint } from '../../src/infrastructure/mission-store/tauri-mission-store'
 
 const CHECKPOINT: ParticipantBackfillCheckpoint = {
@@ -49,6 +50,67 @@ describe('participant backfill runtime [DON-271]', () => {
       'position-durable',
       'checkpoint-complete',
     ])
+  })
+
+  it('records a window of more rejected rows than renderer memory holds without losing evidence [audit B13]', async () => {
+    const rejected = Array.from({ length: 5_000 }, (_, rowIndex) => ({
+      deviceId: 'device-1', reason: 'invalid_validity' as const, rowIndex,
+      anomalyKey: `source:${rowIndex}`, sourcePositionId: String(rowIndex),
+      canonicalEvidence: { source_position_id: String(rowIndex) },
+    }))
+    const health = {
+      state: 'healthy' as const, reason: null, pendingCount: 0, corruptCount: 0,
+      conflictCount: 0, rejectedCount: 0, affectedDeviceCount: 0, conflictDeviceIds: [],
+    }
+    const recorded = new Set<string>()
+    const recordIngestEvidenceLoss = vi.fn().mockResolvedValue(health)
+    const delivery = createRejectionEvidenceDelivery({
+      missionStore: {
+        recordIngestRejections: async ({ rejections }) => {
+          for (const entry of rejections) recorded.add(entry.anomalyKey)
+          return { acknowledgedDeliveryIds: rejections.map((entry) => entry.deliveryId), health }
+        },
+        recordIngestEvidenceLoss,
+      },
+      applyRejections: vi.fn(),
+      applyEvidenceHealth: vi.fn(),
+    })
+    const updateCheckpoint = vi.fn(async () => {
+      expect(recorded.size).toBe(rejected.length)
+    })
+
+    await runParticipantBackfillPass({
+      checkpoint: CHECKPOINT,
+      getBreadcrumbsWithReport: vi.fn().mockResolvedValue({ accepted: [], rejected }),
+      recordRejections: delivery.recordEvidenceAndFlush,
+      persistChunk: vi.fn().mockResolvedValue(undefined),
+      updateCheckpoint,
+    })
+
+    expect(updateCheckpoint).toHaveBeenCalledOnce()
+    expect(recordIngestEvidenceLoss).not.toHaveBeenCalled()
+    await delivery.dispose()
+  })
+
+  it('saves nothing and keeps the checkpoint when a later piece of rejected rows cannot be recorded [audit B13]', async () => {
+    const rejected = Array.from({ length: 300 }, (_, rowIndex) => ({
+      deviceId: 'device-1', reason: 'invalid_validity' as const, rowIndex,
+    }))
+    const recordRejections = vi.fn()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('evidence storage unavailable'))
+    const persistChunk = vi.fn()
+    const updateCheckpoint = vi.fn()
+
+    await expect(runParticipantBackfillPass({
+      checkpoint: CHECKPOINT,
+      getBreadcrumbsWithReport: vi.fn().mockResolvedValue({ accepted: [], rejected }),
+      recordRejections, persistChunk, updateCheckpoint,
+    })).rejects.toThrow('evidence storage unavailable')
+
+    expect(recordRejections.mock.calls.map(([rows]) => rows.length)).toEqual([256, 44])
+    expect(persistChunk).not.toHaveBeenCalled()
+    expect(updateCheckpoint).not.toHaveBeenCalled()
   })
 
   it('advances only one bounded two-hour chunk and preserves the fixed window edges', async () => {

@@ -72,11 +72,16 @@ export async function runParticipantBackfillPass(
         'Participant history rejected source rows without a durable evidence recorder.',
       )
     }
-    await dependencies.recordRejections(report.rejected, {
-      missionId: checkpoint.mission_id,
-      observedAt: new Date().toISOString(),
-    })
-    throwIfAborted(dependencies.signal)
+    // A window can hold more rejected rows than the recorder may keep in memory,
+    // which it reports as lost evidence. Settle bounded pieces instead.
+    const observedAt = new Date().toISOString()
+    for (let start = 0; start < report.rejected.length; start += HISTORY_PIECE_ROW_BUDGET) {
+      await dependencies.recordRejections(
+        report.rejected.slice(start, start + HISTORY_PIECE_ROW_BUDGET),
+        { missionId: checkpoint.mission_id, observedAt },
+      )
+      throwIfAborted(dependencies.signal)
+    }
   }
   if (report.accepted.some((position) => position.timestamp_source !== 'fix')) {
     throw new Error(

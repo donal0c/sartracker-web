@@ -718,6 +718,9 @@
             <strong>Try again</strong> on the refused Finish message (see <a href="#mission-finish">Finish</a>). If it
             fails, the Mission panel says so in words, for example <em>Earlier positions for Hill Team
             could not be loaded</em>.
+            Unusable rows in the server's history (marked invalid, at 0,0, or with no time) do not hold this up.
+            The app leaves them out of the trail, keeps them as evidence and saves the good fixes. If it cannot
+            save that evidence, <strong>EVIDENCE HEALTH</strong> turns red and Finish stays refused until it can.
           </p>
           <p>
             <strong>Unknown roster from an older version.</strong> If a group was selected in an older
