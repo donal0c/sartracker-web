@@ -120,6 +120,15 @@ const { createElectronMissionStore, CURRENT_SCHEMA_VERSION } = require('../../el
 }
 const Database = require('better-sqlite3')
 
+type HelicopterRow = {
+  readonly id: string
+  readonly call_sign: string
+  readonly lat: number
+  readonly last_update: string
+  readonly created_at: string
+  readonly updated_at: string
+}
+
 type ElectronMissionStore = {
   readonly prepareClose: () => Promise<void>
   readonly close: () => void
@@ -180,7 +189,11 @@ type ElectronMissionStore = {
   readonly listAuditEvents: (
     missionId: string,
     options?: { readonly includeTelemetry?: boolean; readonly limit?: number },
-  ) => Promise<readonly { readonly event_type: string; readonly timestamp: string }[]>
+  ) => Promise<readonly {
+    readonly event_type: string
+    readonly timestamp: string
+    readonly details_json: string | null
+  }[]>
   readonly upsertDevice: (input: {
     readonly mission_id: string
     readonly device_id: string
@@ -438,7 +451,7 @@ type ElectronMissionStore = {
     readonly updated_at: string
   }>
   readonly listDrawings: (missionId: string) => Promise<readonly { readonly id: string }[]>
-  readonly listHelicopters: (missionId: string) => Promise<readonly { readonly id: string }[]>
+  readonly listHelicopters: (missionId: string) => Promise<readonly HelicopterRow[]>
   readonly listGpxImports: (missionId: string) => Promise<readonly {
     readonly id: string
     readonly mission_id: string
@@ -461,7 +474,11 @@ type ElectronMissionStore = {
     readonly call_sign: string
     readonly lat: number
     readonly lon: number
-  }) => Promise<{ readonly id: string }>
+    readonly altitude?: number | null
+    readonly speed?: number | null
+    readonly heading?: number | null
+    readonly last_update?: unknown
+  }) => Promise<HelicopterRow>
   readonly deleteHelicopter: (helicopterId: string) => Promise<boolean>
   readonly upsertGpxImport: (input: {
     readonly id?: string
@@ -4247,6 +4264,95 @@ describe('electron mission store', () => {
     expect(auditTypes).toContain('drawing_created')
     expect(auditTypes).toContain('helicopter_updated')
     expect(auditTypes).toContain('gpx_import_deleted')
+  })
+
+  describe('helicopter save and observation times [audit B6]', () => {
+    const TEN = '2026-07-06T10:00:00.000Z'
+    const NOON = '2026-07-06T12:00:00.000Z'
+    const TWO = '2026-07-06T14:00:00.000Z'
+
+    /** Save one helicopter at 10:00, with another audited change at noon and the clock left at 14:00. */
+    async function savedAtTen(lastUpdate?: string) {
+      vi.useFakeTimers()
+      vi.setSystemTime(new Date(TEN))
+      store = await createStore()
+      const mission = await store.createMission({ name: 'Helicopter Times' })
+      const input = { mission_id: mission.id, ...SAMPLE_HELICOPTER, altitude: 900, speed: 80, heading: 45 }
+      const saved = await store.upsertHelicopter({ ...input, last_update: lastUpdate })
+      vi.setSystemTime(new Date(NOON))
+      await store.upsertMarker({ mission_id: mission.id, ...SAMPLE_MARKER })
+      vi.setSystemTime(new Date(TWO))
+      return { store, mission, input, saved }
+    }
+
+    it('stamps a moved position with the save time and lists it last in the audit history', async () => {
+      const { store, mission, input } = await savedAtTen()
+      const moved = await store.upsertHelicopter({ ...input, lat: 52.2 })
+
+      expect(moved).toMatchObject({ lat: 52.2, last_update: TWO, updated_at: TWO, created_at: TEN })
+      const [latest] = await store.listAuditEvents(mission.id, { limit: 10 })
+      expect(latest).toMatchObject({ event_type: 'helicopter_updated', timestamp: TWO })
+      expect(JSON.parse(latest!.details_json!)).toMatchObject({ last_update: TWO })
+    })
+
+    it.each([['lon', -9.4], ['altitude', 1000], ['speed', null], ['heading', 90]] as const)(
+      'treats a changed %s as a new observation',
+      async (field, value) => {
+        const { store, input } = await savedAtTen()
+        await expect(store.upsertHelicopter({ ...input, [field]: value }))
+          .resolves.toMatchObject({ last_update: TWO })
+      },
+    )
+
+    it('keeps the observation time when only the call sign changes, but audits it at the save time', async () => {
+      const { store, mission, input } = await savedAtTen()
+      await expect(store.upsertHelicopter({ ...input, call_sign: 'Rescue 116' }))
+        .resolves.toMatchObject({ last_update: TEN, updated_at: TWO })
+      const [latest] = await store.listAuditEvents(mission.id, { limit: 10 })
+      expect(latest).toMatchObject({ event_type: 'helicopter_updated', timestamp: TWO })
+    })
+
+    it('stores an entered observation time in UTC without moving the save or audit time', async () => {
+      const { store, mission, input, saved } = await savedAtTen('2026-07-06T09:30:00+01:00')
+      expect(saved).toMatchObject({
+        last_update: '2026-07-06T08:30:00.000Z', created_at: TEN, updated_at: TEN,
+      })
+      await expect(store.upsertHelicopter({ ...input, lat: 52.2, last_update: '2026-07-06T14:45:00+01:00' }))
+        .resolves.toMatchObject({ last_update: '2026-07-06T13:45:00.000Z', updated_at: TWO })
+      const [latest] = await store.listAuditEvents(mission.id, { limit: 10 })
+      expect(latest).toMatchObject({ event_type: 'helicopter_updated', timestamp: TWO })
+      expect(JSON.parse(latest!.details_json!)).toMatchObject({ last_update: '2026-07-06T13:45:00.000Z' })
+    })
+
+    it('stamps the save time when the observation time is cleared', async () => {
+      const { store, input } = await savedAtTen()
+      await expect(store.upsertHelicopter({ ...input, last_update: null }))
+        .resolves.toMatchObject({ last_update: TWO })
+    })
+
+    it.each(['14:30', '', '2026-07-06', '2026-07-06T14:30:00', '2026-02-30T14:30:00Z', 5])(
+      'refuses %j as an observation time and writes nothing',
+      async (value) => {
+        const { store, mission, input, saved } = await savedAtTen()
+        const events = await store.listMissionEvents(mission.id)
+        await expect(store.upsertHelicopter({ ...input, lat: 52.2, last_update: value }))
+          .rejects.toThrow(/Last Update must be a full date and time with a time zone/)
+        await expect(store.listHelicopters(mission.id)).resolves.toEqual([saved])
+        await expect(store.listMissionEvents(mission.id)).resolves.toEqual(events)
+      },
+    )
+
+    it('lets an older row with an unreadable observation time be edited and moved', async () => {
+      const { store, mission, input } = await savedAtTen()
+      const database = new Database(path.join(userDataPath!, 'mission-store.sqlite'))
+      database.prepare("UPDATE helicopters SET last_update = '14:30' WHERE mission_id = ?").run(mission.id)
+      database.close()
+
+      await expect(store.upsertHelicopter({ ...input, call_sign: 'Rescue 116' }))
+        .resolves.toMatchObject({ call_sign: 'Rescue 116', last_update: '14:30', updated_at: TWO })
+      await expect(store.upsertHelicopter({ ...input, lat: 52.2 }))
+        .resolves.toMatchObject({ lat: 52.2, last_update: TWO })
+    })
   })
 
   it('keeps marker, drawing, and GPX creation timestamps immutable across edits [DON-231]', async () => {

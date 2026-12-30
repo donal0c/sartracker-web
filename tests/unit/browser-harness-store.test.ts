@@ -1934,6 +1934,23 @@ describe('browser harness store', () => {
     await expect(store.listDrawings(mission.id)).resolves.toEqual([])
   })
 
+  it('applies the desktop Last Update rules to helicopter saves [audit B6]', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(new Date('2026-07-06T10:00:00.000Z'))
+      const store = getBrowserHarnessStore()
+      const mission = await store.createMission({ name: 'Helicopter Times' })
+      const input = { mission_id: mission.id, slot_key: 'slot_1', call_sign: 'Rescue 118', lat: 52, lon: -9 } as const
+      const saved = await store.upsertHelicopter(input)
+      vi.setSystemTime(new Date('2026-07-06T14:00:00.000Z'))
+      expect((await store.upsertHelicopter({ ...input, call_sign: 'Rescue 116' })).last_update).toBe(saved.last_update)
+      expect((await store.upsertHelicopter({ ...input, lat: 52.1 })).last_update).toBe('2026-07-06T14:00:00.000Z')
+      await expect(store.upsertHelicopter({ ...input, last_update: '14:30' })).rejects.toThrow(/Last Update must be/)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('persists helicopters per slot and records audit events', async () => {
     const store = getBrowserHarnessStore()
     const mission = await store.createMission({ name: 'Helicopter Mission' })

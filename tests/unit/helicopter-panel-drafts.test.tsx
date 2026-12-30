@@ -23,9 +23,9 @@ function control(name: string, slot = 1) {
 }
 
 /** Dispatch an input change through React's actual controlled field. */
-function edit(value: string, slot = 1) {
+function edit(value: string, slot = 1, name = 'call-sign') {
   act(() => {
-    const field = control('call-sign', slot)
+    const field = control(name, slot)
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, value)
     field.dispatchEvent(new Event('input', { bubbles: true }))
   })
@@ -142,4 +142,72 @@ it.each(['save', 'clear'])('shows a failed %s and keeps the edit for retry', asy
   expect(host.textContent).not.toContain('Write failed')
   if (action === 'save') expect(control('call-sign').value).toBe('Saved')
   else expect(control('call-sign')).toBeNull()
+})
+
+const TEN = '2026-07-06T10:00:00.000Z'
+const TWO = '2026-07-06T14:00:00.000Z'
+
+/** Reopen the panel without a draft, on a slot with this saved observation time. */
+function reopenSavedAt(lastUpdate: string) {
+  act(() => root.render(null))
+  act(() => useHelicopterStore.setState({ helicopters: [{ ...assigned, last_update: lastUpdate }] }))
+  act(() => root.render(createElement(HelicopterPanel)))
+  act(() => control('toggle').click())
+}
+
+it('does not resend an untouched Last Update, and says a moved position will be restamped [audit B6]', async () => {
+  reopenSavedAt(TEN)
+  expect(control('last-update').value).toBe(TEN)
+  expect(host.textContent).not.toContain('Last Update will be set to the time you save')
+  edit('52.2', 1, 'lat')
+  expect(host.textContent).toContain('Last Update will be set to the time you save')
+  save.mockResolvedValueOnce({ ...assigned, lat: 52.2, last_update: TWO })
+  await act(async () => control('save').click())
+  expect(save.mock.calls[0]![0]).toMatchObject({ lat: 52.2 })
+  expect(save.mock.calls[0]![0]).not.toHaveProperty('last_update')
+  expect(control('last-update').value).toBe(TWO)
+})
+
+it('sends a Last Update the operator entered, and null when they clear it [audit B6]', async () => {
+  reopenSavedAt(TEN)
+  edit('52.2', 1, 'lat')
+  edit(TWO, 1, 'last-update')
+  expect(host.textContent).not.toContain('Last Update will be set to the time you save')
+  save.mockResolvedValue({ ...assigned, last_update: TWO })
+  await act(async () => control('save').click())
+  expect(save.mock.calls[0]![0]).toMatchObject({ last_update: TWO })
+  edit('', 1, 'last-update')
+  await act(async () => control('save').click())
+  expect(save.mock.calls[1]![0]).toMatchObject({ last_update: null })
+})
+
+it('blocks an unreadable Last Update with an explanation until it is fixed [audit B6]', () => {
+  edit('14:30', 1, 'last-update')
+  expect(control('save').matches(':disabled')).toBe(true)
+  expect(host.textContent).toContain('Last Update must be a full date and time with a time zone')
+  edit('2026-07-06T14:30:00+01:00', 1, 'last-update')
+  expect(control('save').matches(':disabled')).toBe(false)
+})
+
+it('can still save an older row whose stored Last Update is unreadable [audit B6]', () => {
+  reopenSavedAt('14:30')
+  edit('Rescue 116')
+  expect(control('last-update').value).toBe('14:30')
+  expect(control('save').matches(':disabled')).toBe(false)
+})
+
+it('does not resend an entered time with edits typed while it was saving [audit B6]', async () => {
+  let finish!: () => void
+  save.mockReturnValueOnce(new Promise((resolve) => {
+    finish = () => resolve({ ...assigned, last_update: TEN })
+  }))
+  edit('2026-07-06T11:00:00+01:00', 1, 'last-update')
+  act(() => control('save').click())
+  edit('52.3', 1, 'lat')
+  await act(async () => finish())
+  expect(control('lat').value).toBe('52.3')
+  expect(control('last-update').value).toBe(TEN)
+  save.mockResolvedValueOnce({ ...assigned, lat: 52.3, last_update: TWO })
+  await act(async () => control('save').click())
+  expect(save.mock.calls[1]![0]).not.toHaveProperty('last_update')
 })

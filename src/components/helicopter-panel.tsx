@@ -6,6 +6,12 @@ import type {
 } from '../infrastructure/mission-store/tauri-mission-store'
 import { useHelicopterStore } from '../features/helicopters/helicopter-store'
 import { selectHelicopterPanelSlots } from '../features/helicopters/helicopter-panel-slots'
+import {
+  HELICOPTER_LAST_UPDATE_ERROR,
+  isNewHelicopterObservation,
+  parseHelicopterLastUpdate,
+  type HelicopterObservation,
+} from '../features/helicopters/helicopter-observation-time'
 
 const SLOT_CONFIG: readonly {
   readonly slotKey: HelicopterSlotKey
@@ -29,7 +35,10 @@ const FIELDS = [
   ['last_update', 'Last Update'],
 ] as const satisfies readonly (readonly [keyof Helicopter, string])[]
 
-type HelicopterDraftState = Readonly<Record<typeof FIELDS[number][0], string>>
+/** Last Update follows the saved row until the operator edits that field. */
+type HelicopterDraftState = Readonly<Record<typeof FIELDS[number][0], string>> & {
+  readonly lastUpdateEdited: boolean
+}
 
 /** Keep drafts local to this mission, including when a previous write finishes late. */
 export function HelicopterPanel() {
@@ -94,7 +103,10 @@ function MissionHelicopterPanel({ activeMissionId }: { activeMissionId: string |
       <div className="mt-4 grid gap-3">
         {SLOT_CONFIG.filter((slot) => slotVisibility.visibleSlots.includes(slot.slotKey)).map((slot) => {
           const helicopter = helicoptersBySlot.get(slot.slotKey) ?? null
-          const values = edits[slot.slotKey] ?? slotDraft(helicopter)
+          const values = currentDraft(edits[slot.slotKey], helicopter)
+          const lastUpdateInvalid = !isLastUpdateValue(values)
+          const willRestampLastUpdate = helicopter !== null && !values.lastUpdateEdited &&
+            isNewHelicopterObservation(helicopter, draftObservation(values))
           const saveDisabled =
             controller === null ||
             activeMissionId === null ||
@@ -102,7 +114,8 @@ function MissionHelicopterPanel({ activeMissionId }: { activeMissionId: string |
             saving ||
             !isRequiredText(values.call_sign) ||
             !isCoordinateValue(values.lat, -90, 90) ||
-            !isCoordinateValue(values.lon, -180, 180)
+            !isCoordinateValue(values.lon, -180, 180) ||
+            lastUpdateInvalid
 
           const isExpanded = expandedSlots.has(slot.slotKey)
           const summaryText = helicopter === null
@@ -195,6 +208,13 @@ function MissionHelicopterPanel({ activeMissionId }: { activeMissionId: string |
                   Enter a valid latitude/longitude before saving this slot.
                 </p>
               ) : null}
+              {lastUpdateInvalid ? (
+                <p className="mt-2 text-xs text-amber-300">{HELICOPTER_LAST_UPDATE_ERROR}</p>
+              ) : willRestampLastUpdate ? (
+                <p className="mt-2 text-xs text-stone-300">
+                  Position details changed. Last Update will be set to the time you save, unless you enter a time.
+                </p>
+              ) : null}
               </>
               ) : null}
             </div>
@@ -235,7 +255,7 @@ function MissionHelicopterPanel({ activeMissionId }: { activeMissionId: string |
   function updateDraft(
     slotKey: HelicopterSlotKey,
     values: HelicopterDraftState,
-    field: keyof HelicopterDraftState,
+    field: typeof FIELDS[number][0],
     value: string,
   ): void {
     setEdits((current) => ({
@@ -243,15 +263,24 @@ function MissionHelicopterPanel({ activeMissionId }: { activeMissionId: string |
       [slotKey]: {
         ...(current[slotKey] ?? values),
         [field]: value,
+        ...(field === 'last_update' ? { lastUpdateEdited: true } : {}),
       },
     }))
   }
 
-  /** Clear retires the whole draft. Save keeps edits typed since submission. */
+  /**
+   * Clear retires the whole draft. Save keeps edits typed since submission, but a
+   * Last Update that was just saved belongs to that save, not to the next one.
+   */
   function finishEdit(slotKey: HelicopterSlotKey, action: 'save' | 'clear'): void {
     setEdits((current) => {
-      if (!current[slotKey]) return current
-      if (action === 'save' && current[slotKey] !== edits[slotKey]) return current
+      const draft = current[slotKey]
+      if (!draft) return current
+      if (action === 'save' && draft !== edits[slotKey]) {
+        return draft.lastUpdateEdited && draft.last_update === edits[slotKey]?.last_update
+          ? { ...current, [slotKey]: { ...draft, lastUpdateEdited: false } }
+          : current
+      }
       const next = { ...current }
       delete next[slotKey]
       return next
@@ -270,12 +299,8 @@ function MissionHelicopterPanel({ activeMissionId }: { activeMissionId: string |
       slot_key: slotKey,
       call_sign: draft.call_sign.trim(),
       hex_id: normalizeString(draft.hex_id),
-      lat: parseNumber(draft.lat),
-      lon: parseNumber(draft.lon),
-      altitude: parseOptionalNumber(draft.altitude),
-      speed: parseOptionalNumber(draft.speed),
-      heading: parseOptionalNumber(draft.heading),
-      last_update: normalizeString(draft.last_update),
+      ...draftObservation(draft),
+      ...(draft.lastUpdateEdited ? { last_update: normalizeString(draft.last_update) } : {}),
     })
     if (result !== null) finishEdit(slotKey, 'save')
   }
@@ -291,9 +316,36 @@ function MissionHelicopterPanel({ activeMissionId }: { activeMissionId: string |
 
 /** Use the same keys to build and render the complete set of text inputs. */
 function slotDraft(helicopter: Helicopter | null): HelicopterDraftState {
-  return Object.fromEntries(
-    FIELDS.map(([field]) => [field, String(helicopter?.[field] ?? '')]),
-  ) as HelicopterDraftState
+  return {
+    ...Object.fromEntries(FIELDS.map(([field]) => [field, String(helicopter?.[field] ?? '')])),
+    lastUpdateEdited: false,
+  } as HelicopterDraftState
+}
+
+/** Show the operator's draft, with the latest saved Last Update until they edit it. */
+function currentDraft(
+  draft: HelicopterDraftState | undefined,
+  helicopter: Helicopter | null,
+): HelicopterDraftState {
+  if (draft === undefined) return slotDraft(helicopter)
+  return draft.lastUpdateEdited ? draft : { ...draft, last_update: helicopter?.last_update ?? '' }
+}
+
+/** Read the observed position details exactly as Save slot submits them. */
+function draftObservation(draft: HelicopterDraftState): HelicopterObservation {
+  return {
+    lat: parseNumber(draft.lat),
+    lon: parseNumber(draft.lon),
+    altitude: parseOptionalNumber(draft.altitude),
+    speed: parseOptionalNumber(draft.speed),
+    heading: parseOptionalNumber(draft.heading),
+  }
+}
+
+/** Only an edited, non-blank Last Update is submitted, so only that needs to be readable. */
+function isLastUpdateValue(draft: HelicopterDraftState): boolean {
+  return !draft.lastUpdateEdited || draft.last_update.trim() === '' ||
+    parseHelicopterLastUpdate(draft.last_update) !== null
 }
 
 function parseNumber(value: string): number {
