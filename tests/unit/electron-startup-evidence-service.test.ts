@@ -209,10 +209,11 @@ describe('Electron startup evidence service', () => {
 
   it('keeps best-effort crash records non-throwing after the helper exits unexpectedly', async () => {
     const utility = createUtilityProcess()
+    const fork = vi.fn().mockReturnValueOnce(utility.child).mockReturnValue(null)
     const service = createStartupEvidenceService({
       enabled: true,
       userDataPath: '/profile',
-      utilityProcess: { fork: vi.fn(() => utility.child) },
+      utilityProcess: { fork },
       workerPath: '/app/electron/startup-evidence-worker.cjs',
     }) as StartupEvidenceService
 
@@ -225,6 +226,146 @@ describe('Electron startup evidence service', () => {
       .resolves.toBeUndefined()
     await expect(service.crashLog.recordDurably({ kind: 'uncaughtException', summary: 'fault' }))
       .rejects.toMatchObject({ code: 'ERR_SARTRACKER_EVIDENCE_WORKER' })
+  })
+
+  it('restarts once after confirmed exit, marks the gap and never replays uncertain writes', async () => {
+    const original = createUtilityProcess({ holdType: 'crash.recordDurable' })
+    const replacement = createUtilityProcess()
+    const fork = vi.fn().mockReturnValueOnce(original.child).mockReturnValueOnce(replacement.child)
+    const onInterruption = vi.fn()
+    const service = createStartupEvidenceService({
+      enabled: true, userDataPath: '/profile', utilityProcess: { fork }, onInterruption,
+    })
+    await service.ready
+    const ambiguous = service.crashLog.recordDurably({ kind: 'uncertain' })
+    await Promise.resolve()
+    expect(original.messages.at(-1)?.type).toBe('crash.recordDurable')
+    original.child.emit('error', new Error('private data'))
+    expect(fork).toHaveBeenCalledOnce()
+    await expect(ambiguous).rejects.toMatchObject({ code: 'ERR_SARTRACKER_EVIDENCE_WORKER' })
+    await expect(service.crashLog.markCleanExit()).rejects.toThrow()
+    await vi.waitFor(() => expect(onInterruption.mock.calls).toEqual([['recovered']]))
+    expect(original.exited).toBe(true)
+    original.child.emit('exit', 1)
+    original.child.emit('error', new Error('late error'))
+    const writes = [
+      service.runtimeLog.append({ event: 'after' }),
+      service.crashLog.record({ kind: 'after' }),
+      service.crashLog.recordDurably({ kind: 'mandatory' }),
+    ]
+    await Promise.resolve()
+    original.child.emit('message', { id: 4, ok: false })
+    await Promise.all(writes)
+    expect(replacement.messages).toEqual([
+      { id: 0, type: 'initialize', userDataPath: '/profile' },
+      { id: 1, type: 'runtime.appendDurable', input: { level: 'warn', event: 'diagnostic_logging_interrupted' } },
+      { id: 2, type: 'runtime.append', input: { event: 'after' } },
+      { id: 3, type: 'crash.record', input: { kind: 'after' } },
+      { id: 4, type: 'crash.recordDurable', input: { kind: 'mandatory' } },
+    ])
+    replacement.child.emit('exit', 0)
+    replacement.child.emit('exit', 0)
+    await expect(service.runtimeLog.appendDurable({ event: 'lost' })).rejects.toThrow()
+    await service.close()
+    expect(fork).toHaveBeenCalledTimes(2)
+    expect(onInterruption.mock.calls).toEqual([['recovered'], ['unavailable']])
+  })
+
+  it('does not announce recovery if the replacement exits as it acknowledges the gap', async () => {
+    const original = createUtilityProcess()
+    const replacement = createUtilityProcess()
+    replacement.child.on('message', ({ id }) => {
+      if (id === 1) queueMicrotask(() => replacement.child.emit('exit', 1))
+    })
+    const fork = vi.fn().mockReturnValueOnce(original.child).mockReturnValueOnce(replacement.child)
+    const onInterruption = vi.fn()
+    const service = createStartupEvidenceService({
+      enabled: true, userDataPath: '/profile', utilityProcess: { fork }, onInterruption,
+    })
+    await service.ready
+    original.child.emit('exit', 1)
+    await vi.waitFor(() => expect(onInterruption).toHaveBeenCalledOnce())
+    expect(onInterruption.mock.calls).toEqual([['unavailable']])
+    await service.close()
+  })
+
+  it('bounds recovery when the new writer cannot confirm its first write', async () => {
+    vi.useFakeTimers()
+    try {
+      const original = createUtilityProcess()
+      const replacement = createUtilityProcess({ holdType: 'runtime.appendDurable' })
+      const fork = vi.fn().mockReturnValueOnce(original.child).mockReturnValueOnce(replacement.child)
+      const onInterruption = vi.fn()
+      const service = createStartupEvidenceService({
+        enabled: true, userDataPath: '/profile', utilityProcess: { fork }, onInterruption,
+      })
+      await vi.advanceTimersByTimeAsync(0)
+      await service.ready
+      original.child.emit('exit', 1)
+      await vi.advanceTimersByTimeAsync(10)
+      await expect(service.crashLog.record({ kind: 'gap' })).resolves.toBeUndefined()
+      await expect(service.runtimeLog.appendDurable({ event: 'gap' })).rejects.toThrow()
+      await vi.advanceTimersByTimeAsync(11_000)
+      expect(onInterruption.mock.calls).toEqual([['unavailable']])
+      expect(replacement.exited).toBe(true)
+      await service.close()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('refuses to replace an unreaped writer and keeps shutdown blocked', async () => {
+    vi.useFakeTimers()
+    try {
+      const original = createUtilityProcess({ ignoresKill: true })
+      const fork = vi.fn().mockReturnValueOnce(original.child)
+      const killProcess = vi.fn()
+      const onInterruption = vi.fn()
+      const service = createStartupEvidenceService({
+        enabled: true, userDataPath: '/profile', utilityProcess: { fork }, killProcess, onInterruption,
+      })
+      await vi.advanceTimersByTimeAsync(0)
+      await service.ready
+      original.child.emit('error', new Error('transport failed'))
+      await vi.advanceTimersByTimeAsync(1_500)
+      expect(killProcess).toHaveBeenCalledWith(original.child.pid, 'SIGKILL')
+      expect(original.exited).toBe(false)
+      expect(onInterruption.mock.calls).toEqual([['unavailable']])
+      await expect(service.close()).rejects.toThrow('could not be reaped')
+      expect(fork).toHaveBeenCalledOnce()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not launch a new writer when shutdown begins before the old writer exits', async () => {
+    const original = createUtilityProcess()
+    const fork = vi.fn().mockReturnValueOnce(original.child)
+    const service = createStartupEvidenceService({
+      enabled: true, userDataPath: '/profile', utilityProcess: { fork }, canRestart: () => false,
+    })
+    await service.ready
+    original.child.emit('error', new Error('transport failed during shutdown'))
+    await vi.waitFor(() => expect(original.exited).toBe(true))
+    await service.terminate()
+    expect(fork).toHaveBeenCalledOnce()
+  })
+
+  it('cancels replacement startup on close without another restart', async () => {
+    const original = createUtilityProcess()
+    const replacement = createUtilityProcess({ holdReady: true })
+    const fork = vi.fn().mockReturnValueOnce(original.child).mockReturnValueOnce(replacement.child)
+    const onInterruption = vi.fn()
+    const service = createStartupEvidenceService({
+      enabled: true, userDataPath: '/profile', utilityProcess: { fork }, onInterruption,
+    })
+    await service.ready
+    original.child.emit('exit', 1)
+    await vi.waitFor(() => expect(fork).toHaveBeenCalledTimes(2))
+    await service.close()
+    expect(replacement.exited).toBe(true)
+    expect(onInterruption).not.toHaveBeenCalled()
+    expect(fork).toHaveBeenCalledTimes(2)
   })
 
   it('escalates to SIGKILL and settles pending writes when the helper cannot be reaped', async () => {
