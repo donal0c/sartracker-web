@@ -12,7 +12,7 @@ import {
 } from '../map/map-overlay-primitives'
 import {
   DEFAULT_BREADCRUMB_LINE_GAP_THRESHOLD_MS,
-  createBreadcrumbFeatureCollection,
+  createMapTrailFeatures,
   createDeviceFeatureCollection,
   createExactBreadcrumbDotFeatureCollection,
   createTrackingFeatureCollection,
@@ -42,6 +42,7 @@ export const TRACKING_DEVICE_ATTENTION_LAYER_ID = 'tracking-devices-attention'
 export const TRACKING_DEVICE_LAYER_ID = 'tracking-devices-circle'
 export const TRACKING_DEVICE_LABEL_LAYER_ID = 'tracking-devices-label'
 export const TRACKING_BREADCRUMB_LAYER_ID = 'tracking-breadcrumbs-line'
+export const TRAIL_CAP_LAYER_ID = 'tracking-breadcrumbs-cap'
 export const TRACKING_GAP_LAYER_ID = 'tracking-breadcrumbs-gap'
 /** Lone fixes on the live trail that a line cannot draw [DON-338] [LIV-5]. */
 export const TRACKING_BREADCRUMB_LONE_FIX_LAYER_ID = 'tracking-breadcrumbs-lone-fix'
@@ -73,6 +74,9 @@ const IS_BREADCRUMB_LONE_FIX_FEATURE: MapOverlayFilter = [
   IS_POINT_GEOMETRY,
   ['==', ['get', 'featureKind'], 'breadcrumbLoneFix'],
 ]
+const IS_TRAIL_CAP: MapOverlayFilter = [
+  'all', IS_POINT_GEOMETRY, ['==', ['get', 'featureKind'], 'breadcrumbCap'],
+]
 const IS_GAP: MapOverlayFilter = [
   'all', IS_LINE_GEOMETRY, ['==', ['get', 'featureKind'], 'breadcrumbGap'],
 ]
@@ -83,7 +87,7 @@ type IncrementalTrackingSourceState = {
   readonly styleKey: string
   readonly attentionKey: string
   readonly deviceFeatureIds: readonly string[]
-  /** Trail feature IDs (lines and lone fixes) per device, replaced together on change. */
+  /** Trail features, including round caps, replaced together on change. */
   readonly lineFeatureIdsByDevice: ReadonlyMap<string, readonly string[]>
 }
 const incrementalTrackingSourceStateByMap = new WeakMap<object, IncrementalTrackingSourceState>()
@@ -218,6 +222,21 @@ export function syncTrackingOverlay(
     },
   })
   setMapPaintPropertyIfChanged(map, TRACKING_BREADCRUMB_CASING_LAYER_ID, 'line-width', breadcrumbSize + 1)
+
+  // Match the footprint of the round line end. Draw beneath the solid line
+  // so a resolved trail never acquires a larger dot or a marker outline.
+  ensureLayer(map, {
+    id: TRAIL_CAP_LAYER_ID,
+    type: 'circle',
+    source: TRACKING_SOURCE_ID,
+    filter: IS_TRAIL_CAP,
+    paint: {
+      'circle-color': ['get', 'color'],
+      'circle-radius': breadcrumbSize / 2,
+      'circle-opacity': 0.92,
+    },
+  })
+  setMapPaintPropertyIfChanged(map, TRAIL_CAP_LAYER_ID, 'circle-radius', breadcrumbSize / 2)
 
   ensureLayer(map, {
     id: TRACKING_BREADCRUMB_LAYER_ID,
@@ -389,6 +408,12 @@ export function syncTrackingOverlay(
   const lineTrailsVisible = breadcrumbsVisible && style.breadcrumbTrailMode === 'line'
   const dotTrailsVisible = breadcrumbsVisible && style.breadcrumbTrailMode === 'dots'
   setMapFilterIfChanged(map,
+    TRAIL_CAP_LAYER_ID,
+    lineTrailsVisible
+      ? combineMapFilters(IS_TRAIL_CAP, breadcrumbVisibilityFilter)
+      : HIDDEN_TRACKING_FEATURE_FILTER,
+  )
+  setMapFilterIfChanged(map,
     TRACKING_BREADCRUMB_CASING_LAYER_ID,
     lineTrailsVisible
       ? combineMapFilters(IS_BREADCRUMB_LINE_FEATURE, breadcrumbVisibilityFilter)
@@ -521,11 +546,11 @@ function syncIncrementalTrackingSource(
     const deviceBreadcrumbs = snapshot.breadcrumbs.filter(
       (breadcrumb) => breadcrumb.device_id === deviceId,
     )
-    const lineFeatures = createBreadcrumbFeatureCollection(
+    const lineFeatures = createMapTrailFeatures(
       { ...snapshot, breadcrumbs: deviceBreadcrumbs },
       DEFAULT_BREADCRUMB_LINE_GAP_THRESHOLD_MS,
       style,
-    ).features
+    )
     add.push(...lineFeatures)
     const ids = readFeatureIds(lineFeatures)
     if (ids.length === 0) lineFeatureIdsByDevice.delete(deviceId)
@@ -564,7 +589,8 @@ function createIncrementalSourceState(
       continue
     }
     const featureKind = feature.properties?.featureKind
-    if (featureKind !== 'breadcrumbLine' && featureKind !== 'breadcrumbLoneFix' && featureKind !== 'breadcrumbGap') continue
+    if (featureKind !== 'breadcrumbLine' && featureKind !== 'breadcrumbLoneFix' &&
+      featureKind !== 'breadcrumbGap' && featureKind !== 'breadcrumbCap') continue
     const deviceId = feature.properties?.deviceId
     if (typeof deviceId !== 'string') continue
     const ids = lineFeatureIdsByDevice.get(deviceId) ?? []

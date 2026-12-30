@@ -10,6 +10,7 @@ import {
   TRACKING_BREADCRUMB_DOTS_LAYER_ID,
   TRACKING_BREADCRUMB_LAYER_ID,
   TRACKING_BREADCRUMB_LONE_FIX_LAYER_ID,
+  TRAIL_CAP_LAYER_ID,
 } from '../../src/features/tracking/sync-tracking-overlay'
 
 import { createFakeSourceEvents } from './fake-source-events'
@@ -58,11 +59,12 @@ type SourceDiff = {
 
 /**
  * The layers that draw an operator's trail in the device colour: the line,
- * lone fixes and exact dots. The dark casing is left out on purpose, so hiding
+ * round ends, lone fixes and exact dots. The dark casing is left out on purpose, so hiding
  * the coloured line is caught even though the casing would still draw.
  */
 export const TRAIL_DRAWING_LAYER_IDS: readonly string[] = [
   TRACKING_BREADCRUMB_LAYER_ID,
+  TRAIL_CAP_LAYER_ID,
   TRACKING_BREADCRUMB_LONE_FIX_LAYER_ID,
   TRACKING_BREADCRUMB_DOTS_LAYER_ID,
 ]
