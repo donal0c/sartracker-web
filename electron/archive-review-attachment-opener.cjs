@@ -7,6 +7,7 @@ const { createHash, randomUUID } = require('node:crypto')
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u
 const SHA256 = /^[0-9a-f]{64}$/u
 const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024 * 1024
+const MAX_FILE_NAME_BYTES = 255
 const COPY_CHUNK_BYTES = 64 * 1024
 const LIVE_STORE_RESERVE_BYTES = 1024 * 1024 * 1024
 
@@ -60,6 +61,15 @@ function createRetryCleanupLease(resources) {
       return attempt
     },
   })
+}
+
+/**
+ * Returns the filename for the disposable viewing copy. Accents are composed for the
+ * viewer unless that would exceed the filename limit; the archived name is never changed.
+ */
+function stagedFileName(displayName) {
+  const composed = displayName.normalize('NFC')
+  return Buffer.byteLength(composed, 'utf8') > MAX_FILE_NAME_BYTES ? displayName : composed
 }
 
 /** Rejects while giving the owning review source a non-public cleanup capability. */
@@ -250,9 +260,8 @@ async function openVerifiedRestoredAttachment(input) {
     : rejectAttachment()
   if (path.dirname(restoredPath) !== path.join(sessionDirectory, 'attachments')
     || path.basename(displayName) !== displayName
-    || displayName !== displayName.normalize('NFC')
     || Buffer.byteLength(displayName, 'utf8') < 1
-    || Buffer.byteLength(displayName, 'utf8') > 255
+    || Buffer.byteLength(displayName, 'utf8') > MAX_FILE_NAME_BYTES
     || /[\u0000-\u001f\u007f]/u.test(displayName)
     || !Number.isSafeInteger(input?.expectedSizeBytes)
     || input.expectedSizeBytes < 1
@@ -322,7 +331,7 @@ async function openVerifiedRestoredAttachment(input) {
     pinDirectory(sessionDirectory, sessionIdentity)
     pinDirectory(launchRoot, launchIdentity)
     operationIdentity = pinDirectory(operationDirectory)
-    stagePath = path.join(operationDirectory, displayName)
+    stagePath = path.join(operationDirectory, stagedFileName(displayName))
     stageHandle = await openFile(
       stagePath,
       fs.constants.O_RDWR

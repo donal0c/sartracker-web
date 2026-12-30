@@ -11,6 +11,7 @@ vi.mock('../../src/infrastructure/support-report/tauri-support-report-store', ()
 
 import { RuntimeBootGate, RuntimeSafetyBanner } from '../../src/App'
 import { useAutosaveStatusStore } from '../../src/features/persistence/autosave-status-store'
+import { useUnusedMissionRootsStore } from '../../src/features/settings/unused-mission-roots-store'
 import { runtimeFaultReloadTarget } from '../../src/features/runtime/runtime-fault-reload'
 
 describe('RuntimeBootGate', () => {
@@ -26,6 +27,7 @@ describe('RuntimeBootGate', () => {
     host = null
     exportSupportBundleMock.mockReset()
     useAutosaveStatusStore.getState().reset()
+    useUnusedMissionRootsStore.getState().setNotice(null)
   })
 
   it('surfaces an autosave warning in the safety banner when backup sync is failing [DON-353]', () => {
@@ -72,6 +74,19 @@ describe('RuntimeBootGate', () => {
     expect(alert?.textContent).toContain('mission finish')
     expect(alert?.textContent).toContain('backup volume unavailable')
     expect(alert?.querySelector('button')).toBeNull()
+  })
+
+  it('warns on the main screen about a saved mission folder that never had any effect [audit B10]', () => {
+    render(React.createElement(RuntimeSafetyBanner, { browserTestingMode: false }))
+    const alert = () => document.querySelector('[data-testid="unused-mission-roots-banner"]')
+    expect(alert()).toBeNull()
+
+    act(() => useUnusedMissionRootsStore.getState().setNotice('Backup mission root: /synthetic/usb.'))
+    expect(alert()?.textContent).toBe('Backup mission root: /synthetic/usb.')
+    expect(alert()?.getAttribute('role')).toBe('alert')
+
+    act(() => useUnusedMissionRootsStore.getState().setNotice(null))
+    expect(alert()).toBeNull()
   })
 
   it('shows a calm preparing state during runtime startup', () => {

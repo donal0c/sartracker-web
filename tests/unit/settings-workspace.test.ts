@@ -94,6 +94,28 @@ describe('SettingsWorkspace', () => {
     expect(document.querySelector('[data-testid="settings-recovery-notice"]')).toBeNull()
   })
 
+  it('warns on the first Settings screen about a saved folder that was never written to, and keeps the warning when Save fails [audit B10]', async () => {
+    const notice = 'SAR Tracker never wrote mission data or a backup to the folder saved in Settings. Backup mission root: /synthetic/usb.'
+    const { SettingsWorkspace } = await import('../../src/components/settings-workspace')
+    arrangeDefaults({ ...DEFAULT_APP_SETTINGS, unusedMissionRootsNotice: notice })
+    mocks.saveAppSettings.mockRejectedValueOnce(new Error('Settings store unavailable.'))
+    mocks.saveAppSettings.mockResolvedValueOnce(DEFAULT_APP_SETTINGS)
+    render(React.createElement(SettingsWorkspace, { open: true, onClose: vi.fn() }))
+    await waitForEnabledButton('[data-testid="settings-save"]')
+
+    const banner = () => document.querySelector('[data-testid="settings-unused-mission-roots-notice"]')
+    expect(getButton('[data-testid="settings-section-tracking-sources"]').getAttribute('aria-current')).toBe('page')
+    expect(banner()?.textContent).toBe(notice)
+    expect(banner()?.getAttribute('role')).toBe('alert')
+    expect(document.querySelector('[data-testid="settings-recovery-notice"]')).toBeNull()
+
+    await act(async () => getButton('[data-testid="settings-save"]').click())
+    expect(banner()?.textContent).toBe(notice)
+
+    await act(async () => getButton('[data-testid="settings-save"]').click())
+    expect(banner()).toBeNull()
+  })
+
   it('refreshes groups and devices through the Start step path when it opens with no mission running [DON-402]', async () => {
     const { SettingsWorkspace } = await import('../../src/components/settings-workspace')
     const { useParticipantStore } = await import('../../src/features/participants/participant-store')
@@ -157,7 +179,7 @@ describe('SettingsWorkspace', () => {
         'tracking-sources': ['settings-default-participant-group', 'settings-provider-url', 'settings-provider-email', 'settings-provider-secret', 'settings-auto-connect', 'settings-auto-refresh-enabled', 'settings-auto-refresh-interval'],
         mapping: ['official-map-source-status', 'official-map-source-path', 'official-map-package-status', 'settings-coordinate-display-mode'],
         'weather-links': ['weather-link-add'],
-        advanced: ['settings-auto-save-enabled', 'settings-auto-save-interval', 'settings-primary-root', 'settings-backup-root', 'settings-tracking-cache-enabled', 'settings-replay-enabled', 'settings-repair-layer-structure'],
+        advanced: ['settings-auto-save-enabled', 'settings-auto-save-interval', 'settings-storage-location', 'settings-tracking-cache-enabled', 'settings-replay-enabled', 'settings-repair-layer-structure'],
       }
       for (const [section, testIds] of Object.entries(expected)) {
         await openSection(section)
@@ -167,17 +189,48 @@ describe('SettingsWorkspace', () => {
       }
     })
 
+    it('offers no storage folder to choose and says where mission data and its backup really are [audit B10]', async () => {
+      const { SettingsWorkspace } = await import('../../src/components/settings-workspace')
+      arrangeDefaults()
+      mocks.isElectronRuntimeAvailable.mockReturnValue(true)
+      render(React.createElement(SettingsWorkspace, { open: true, onClose: vi.fn() }))
+      await openSection('advanced')
+
+      expect(document.querySelector('[data-testid="settings-primary-root"]')).toBeNull()
+      expect(document.querySelector('[data-testid="settings-backup-root"]')).toBeNull()
+      expect(document.querySelector('[data-testid="settings-section-advanced"]')).not.toBeNull()
+      const location = document.querySelector('[data-testid="settings-storage-location"]')?.textContent ?? ''
+      expect(location).toContain('SAR Tracker data folder on this computer')
+      expect(location).toContain('in the same folder')
+      expect(location).toContain('With Auto-save off, that copy is not kept up to date')
+      expect(location).toContain('does not protect against losing this computer or its disk')
+      expect(location).toContain('More → Diagnostics')
+    })
+
+    it('promises no backup in browser testing mode, where there is none [audit B10]', async () => {
+      const { SettingsWorkspace } = await import('../../src/components/settings-workspace')
+      arrangeDefaults()
+      mocks.isElectronRuntimeAvailable.mockReturnValue(false)
+      render(React.createElement(SettingsWorkspace, { open: true, onClose: vi.fn() }))
+      await openSection('advanced')
+
+      const location = document.querySelector('[data-testid="settings-storage-location"]')?.textContent ?? ''
+      expect(location).toContain('mission data is kept only in this browser session')
+      expect(location).toContain('There is no backup copy')
+      expect(location).not.toContain('data folder')
+    })
+
     it('keeps edits when moving between sections and still warns before discarding them', async () => {
       const onClose = vi.fn()
       const { SettingsWorkspace } = await import('../../src/components/settings-workspace')
       arrangeDefaults()
       render(React.createElement(SettingsWorkspace, { open: true, onClose }))
       await openSection('advanced')
-      setInputValue(await waitForInput('[data-testid="settings-primary-root"]'), '/Volumes/MissionData')
+      setInputValue(await waitForInput('[data-testid="settings-auto-save-interval"]'), '77')
 
       await openSection('weather-links')
       await openSection('advanced')
-      expect((await waitForInput('[data-testid="settings-primary-root"]')).value).toBe('/Volumes/MissionData')
+      expect((await waitForInput('[data-testid="settings-auto-save-interval"]')).value).toBe('77')
 
       await act(async () => {
         getButton('[data-testid="workspace-close-btn"]').click()
