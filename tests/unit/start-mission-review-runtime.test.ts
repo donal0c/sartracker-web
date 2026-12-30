@@ -15,6 +15,9 @@ import {
   type MissionReviewController,
 } from '../../src/features/mission-review/start-mission-review-runtime'
 
+const diagnostics = vi.hoisted(() => ({ recordDiagnosticEvent: vi.fn().mockResolvedValue(undefined) }))
+vi.mock('../../src/features/diagnostics/diagnostic-event-log', () => diagnostics)
+
 describe('startMissionReviewRuntime', () => {
   it('recovers a failed first-page continuation without resetting Review [DON-279]', async () => {
     let fail = false
@@ -826,7 +829,10 @@ describe('startMissionReviewRuntime', () => {
     ] as const
 
     /** Opens mission A, then holds mission B's detailed read open so A stays interactive. */
-    async function startHeldSwitch(testCase: typeof cases[number]) {
+    async function startHeldSwitch(
+      testCase: typeof cases[number],
+      cancelMissionReplay = vi.fn().mockResolvedValue(true),
+    ) {
       vi.stubGlobal('Worker', class {
         onmessage?: (event: MessageEvent) => void
         terminate() {}
@@ -839,7 +845,6 @@ describe('startMissionReviewRuntime', () => {
         input.missionId === SECOND_MISSION.id
           ? await detailRead.promise
           : { auditEvents: [], breadcrumbCount: 1 })
-      const cancelMissionReplay = vi.fn().mockResolvedValue(true)
       const applyRuntime = vi.fn()
       const runtime = await startMissionReviewRuntime({
         missionStore: createMissionReviewStoreStub({
@@ -892,6 +897,74 @@ describe('startMissionReviewRuntime', () => {
         })
       }
     }
+
+    for (const testCase of cases) {
+      it(`warns under mission B while a ${testCase.name} that could not be cancelled is still running`, async () => {
+        diagnostics.recordDiagnosticEvent.mockClear()
+        const cancelMissionReplay = vi.fn().mockRejectedValue(new Error('cancel channel failed'))
+        const held = await startHeldSwitch(testCase, cancelMissionReplay)
+        held.detailRead.resolve({ auditEvents: [], breadcrumbCount: 1 })
+        await held.switching
+
+        await vi.waitFor(() => expect(held.applyRuntime).toHaveBeenLastCalledWith(expect.objectContaining({
+          selectedMissionId: SECOND_MISSION.id,
+          error: null,
+          replayCancellationFailed: true,
+          replay: expect.objectContaining({ mode: 'live', result: null, error: null }),
+        })))
+        expect(diagnostics.recordDiagnosticEvent).toHaveBeenCalledExactlyOnceWith({
+          level: 'error', category: 'runtime', event: 'replay_cancellation_failed',
+          fields: { error: 'cancel channel failed', stillRunning: true },
+        })
+
+        held.replayRead.resolve(firstReplay)
+        await held.replaying
+        const settled = held.applyRuntime.mock.lastCall![0]
+        expect(settled).toMatchObject({
+          selectedMissionId: SECOND_MISSION.id,
+          replayCancellationFailed: false,
+          replay: { mode: 'live', result: null, loading: false, error: null },
+        })
+        expect(settled.replay.mapEvidence).toBeUndefined()
+      })
+    }
+
+    it('opens mission B and warns when the cancellation service throws immediately', async () => {
+      const held = await startHeldSwitch(cases[0], vi.fn().mockImplementation(() => {
+        throw new Error('cancel channel failed')
+      }))
+      held.detailRead.resolve({ auditEvents: [], breadcrumbCount: 1 })
+      await held.switching
+      await vi.waitFor(() => expect(held.applyRuntime).toHaveBeenLastCalledWith(expect.objectContaining({
+        selectedMissionId: SECOND_MISSION.id, error: null, replayCancellationFailed: true,
+      })))
+    })
+
+    it('does not warn when the replay had already finished before cancellation answered', async () => {
+      diagnostics.recordDiagnosticEvent.mockClear()
+      const held = await startHeldSwitch(cases[0], vi.fn().mockResolvedValue(false))
+      held.detailRead.resolve({ auditEvents: [], breadcrumbCount: 1 })
+      await held.switching
+      held.replayRead.resolve(firstReplay)
+      await held.replaying
+      expect(held.applyRuntime.mock.calls.every(([runtime]) => !runtime.replayCancellationFailed)).toBe(true)
+      expect(diagnostics.recordDiagnosticEvent).not.toHaveBeenCalled()
+    })
+
+    it('records, without an on-screen warning, a cancellation error for a replay that has finished', async () => {
+      diagnostics.recordDiagnosticEvent.mockClear()
+      const cancellation = Promise.withResolvers<boolean>()
+      const held = await startHeldSwitch(cases[0], vi.fn().mockReturnValue(cancellation.promise))
+      held.detailRead.resolve({ auditEvents: [], breadcrumbCount: 1 })
+      await held.switching
+      held.replayRead.resolve(firstReplay)
+      await held.replaying
+      cancellation.reject(new Error('cancel channel failed'))
+      await vi.waitFor(() => expect(diagnostics.recordDiagnosticEvent).toHaveBeenCalledWith(
+        expect.objectContaining({ fields: { error: 'cancel channel failed', stillRunning: false } }),
+      ))
+      expect(held.applyRuntime.mock.calls.every(([runtime]) => !runtime.replayCancellationFailed)).toBe(true)
+    })
 
     it('keeps the replay under mission A when mission B fails to load', async () => {
       const held = await startHeldSwitch(cases[0])

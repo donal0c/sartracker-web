@@ -106,6 +106,7 @@ export function MissionReviewWorkspace() {
   const auditLogTruncated = useMissionReviewStore((state) => state.auditLogTruncated)
   const gpxImports = useMissionReviewStore((state) => state.gpxImports)
   const replay = useMissionReviewStore((state) => state.replay)
+  const replayCancellationFailed = useMissionReviewStore((state) => state.replayCancellationFailed)
   const searchOperations = useMissionReviewStore((state) => state.searchOperations)
   const queueTarget = useMapTargetStore((state) => state.queueTarget)
   const [activeTab, setActiveTab] = useState<ReviewTab>('mission-details')
@@ -392,6 +393,11 @@ export function MissionReviewWorkspace() {
             </div>
 
             <div className="min-h-0 flex-1 overflow-y-auto pt-5" data-testid="mission-review-workspace">
+              {replayCancellationFailed ? (
+                <p className="mb-4 rounded-xl border border-amber-400/40 bg-amber-400/10 p-4 text-sm text-amber-100" data-testid="mission-review-replay-cancel-warning" role="alert">
+                  An earlier Replay request could not be stopped and is still running in the background. Its results will not be shown. The app may be slower until it ends, when this message will clear.
+                </p>
+              ) : null}
               {loading && snapshot === null ? <EmptyState message="Loading mission review…" /> : null}
               {error !== null && snapshot === null ? <EmptyState message={error} testId="mission-review-error" /> : null}
               {!loading && error === null && snapshot === null ? (

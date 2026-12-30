@@ -20,6 +20,7 @@ import type { ArchiveReviewAttachmentPage } from '../../infrastructure/archive-r
 import { buildMissionReviewSnapshot, type MissionReviewSnapshot } from './mission-review-model'
 import { DEFAULT_AUDIT_EVENT_LIMIT } from './audit-events'
 import { loadReplayMap, type ReplayMapState } from './load-replay-map'
+import { recordDiagnosticEvent } from '../diagnostics/diagnostic-event-log'
 
 type MissionReviewStoreBoundary = Pick<
   MissionStore,
@@ -77,6 +78,8 @@ export type MissionReviewRuntimeState = {
     readonly nextCursor: string | null
   }
   readonly replay: MissionReplayRuntimeState
+  /** True while an obsolete Replay read that could not be cancelled is still running. */
+  readonly replayCancellationFailed: boolean
   readonly searchOperations: {
     readonly areas: readonly SearchAreaProjection[]
     readonly assignments: readonly SearchAssignmentProjection[]
@@ -287,6 +290,7 @@ const EMPTY_RUNTIME: MissionReviewRuntimeState = {
     error: null,
     outingFilters: emptyPageState(),
   },
+  replayCancellationFailed: false,
   searchOperations: {
     areas: [], assignments: [], passes: [], outings: [],
     pages: {
@@ -314,6 +318,8 @@ export async function startMissionReviewRuntime(
   let activeReplayRequestId: string | null = null
   let activeReplayMapRequestId: string | null = null
   let activeReplayMapProjection: AbortController | null = null
+  const runningReplayReads = new Set<string>()
+  const uncancelledReplayReads = new Set<string>()
   let replayObjectPageCursors: readonly (string | null)[] = [null]
   let replayObjectPageIndex = 0
   const searchOperationTokens: Record<SearchOperationPageKind, number> = {
@@ -787,7 +793,7 @@ export async function startMissionReviewRuntime(
     }
     publishRuntime()
     try {
-      const result = await dependencies.missionStore.readMissionReplay({
+      const result = await trackReplayRead(requestId, dependencies.missionStore.readMissionReplay({
         missionId,
         selectedTime: normalizedTime,
         timezone: 'Europe/Dublin',
@@ -795,7 +801,7 @@ export async function startMissionReviewRuntime(
         objectLimit: 100,
         ...(filters?.deviceIds === undefined ? {} : { deviceIds: filters.deviceIds }),
         ...(filters?.outingIds === undefined ? {} : { outingIds: filters.outingIds }),
-      }, requestId)
+      }, requestId))
       if (!isCurrentReplay(currentToken, missionId) || activeReplayRequestId !== requestId) return
       activeReplayRequestId = null
       state = {
@@ -812,7 +818,7 @@ export async function startMissionReviewRuntime(
       await loadReplayMap({
         signal: activeReplayMapProjection.signal,
         first: result,
-        store: dependencies.missionStore,
+        store: trackedReplayMapStore(),
         requestId: () => {
           const id = `mission-replay-${requestNamespace}-${++requestSequence}`
           activeReplayMapRequestId = id
@@ -874,7 +880,7 @@ export async function startMissionReviewRuntime(
     }
     publishRuntime()
     try {
-      const page = await readPage({
+      const page = await trackReplayRead(requestId, readPage({
         missionId,
         selectedTime: replay.result.selectedTime,
         timezone: replay.result.timezone,
@@ -884,7 +890,7 @@ export async function startMissionReviewRuntime(
         filterSearch: search,
         filterLimit: 100,
         ...(cursor === undefined ? {} : { filterCursor: cursor }),
-      }, requestId)
+      }, requestId))
       if (!isCurrentReplay(currentToken, missionId) || activeReplayRequestId !== requestId) return
       activeReplayRequestId = null
       state = {
@@ -928,7 +934,7 @@ export async function startMissionReviewRuntime(
     state = { ...state, replay: { ...replay, loadingMore: true, error: null } }
     publishRuntime()
     try {
-      const chunk = await dependencies.missionStore.readMissionReplayTrackChunk({
+      const chunk = await trackReplayRead(requestId, dependencies.missionStore.readMissionReplayTrackChunk({
         missionId,
         selectedTime: replay.result.selectedTime,
         timezone: replay.result.timezone,
@@ -941,7 +947,7 @@ export async function startMissionReviewRuntime(
         ...(replay.result.outingFilterIds.length === 0
           ? {}
           : { outingIds: replay.result.outingFilterIds }),
-      }, requestId)
+      }, requestId))
       if (!isCurrentReplay(currentToken, missionId) || activeReplayRequestId !== requestId) return
       activeReplayRequestId = null
       state = {
@@ -984,7 +990,7 @@ export async function startMissionReviewRuntime(
     state = { ...state, replay: { ...replay, loadingMore: true, error: null } }
     publishRuntime()
     try {
-      const chunk = await dependencies.missionStore.readMissionReplayObjectChunk({
+      const chunk = await trackReplayRead(requestId, dependencies.missionStore.readMissionReplayObjectChunk({
         missionId,
         selectedTime: replay.result.selectedTime,
         timezone: replay.result.timezone,
@@ -998,7 +1004,7 @@ export async function startMissionReviewRuntime(
           ? {}
           : { outingIds: replay.result.outingFilterIds }),
         ...(objectCursor === null ? {} : { objectCursor }),
-      }, requestId)
+      }, requestId))
       if (!isCurrentReplay(currentToken, missionId) || activeReplayRequestId !== requestId) return
       activeReplayRequestId = null
       replayObjectPageCursors = [
@@ -1058,12 +1064,70 @@ export async function startMissionReviewRuntime(
     if (includeMap && activeReplayMapRequestId !== null) {
       const mapRequestId = activeReplayMapRequestId
       activeReplayMapRequestId = null
-      void dependencies.missionStore.cancelMissionReplay?.(mapRequestId).catch(() => undefined)
+      void cancelReplayRead(mapRequestId)
     }
     const requestId = activeReplayRequestId
     if (requestId === null) return
     activeReplayRequestId = null
-    void dependencies.missionStore.cancelMissionReplay?.(requestId).catch(() => undefined)
+    void cancelReplayRead(requestId)
+  }
+
+  /**
+   * Requests cancellation without delaying the caller. A store that answers `false`
+   * had already finished the read; only a thrown error is a failed cancellation.
+   */
+  async function cancelReplayRead(requestId: string): Promise<void> {
+    try {
+      await dependencies.missionStore.cancelMissionReplay?.(requestId)
+    } catch (error) {
+      const stillRunning = runningReplayReads.has(requestId)
+      void recordDiagnosticEvent({
+        level: 'error', category: 'runtime', event: 'replay_cancellation_failed',
+        fields: { error: toErrorMessage(error), stillRunning },
+      })
+      if (!stillRunning) return
+      uncancelledReplayReads.add(requestId)
+      publishReplayCancellationState()
+    }
+  }
+
+  /** Records when a Replay read really ends, including after it became obsolete. */
+  async function trackReplayRead<Result>(
+    requestId: string | undefined,
+    read: Promise<Result>,
+  ): Promise<Result> {
+    if (requestId === undefined) return await read
+    runningReplayReads.add(requestId)
+    try {
+      return await read
+    } finally {
+      runningReplayReads.delete(requestId)
+      if (uncancelledReplayReads.delete(requestId)) publishReplayCancellationState()
+    }
+  }
+
+  /** Tracks the map loader's own reads so a failed cancellation of them is also reported. */
+  function trackedReplayMapStore(): Parameters<typeof loadReplayMap>[0]['store'] {
+    const { missionStore } = dependencies
+    return {
+      ...(missionStore.readMissionReplayTrackChunk === undefined ? {} : {
+        readMissionReplayTrackChunk: (query, requestId) => trackReplayRead(
+          requestId, missionStore.readMissionReplayTrackChunk!(query, requestId),
+        ),
+      }),
+      ...(missionStore.readMissionReplayObjectChunk === undefined ? {} : {
+        readMissionReplayObjectChunk: (query, requestId) => trackReplayRead(
+          requestId, missionStore.readMissionReplayObjectChunk!(query, requestId),
+        ),
+      }),
+    }
+  }
+
+  function publishReplayCancellationState(): void {
+    const replayCancellationFailed = uncancelledReplayReads.size > 0
+    if (state.replayCancellationFailed === replayCancellationFailed) return
+    state = { ...state, replayCancellationFailed }
+    publishRuntime()
   }
 
   function cancelReviewReadIfActive(requestId: string | null): void {
