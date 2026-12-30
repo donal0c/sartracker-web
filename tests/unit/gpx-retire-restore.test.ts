@@ -12,7 +12,12 @@ type ImportResult = {
   readonly imports: readonly { readonly id: string }[]
   readonly failures?: readonly { readonly sourcePath: string; readonly reason: string }[]
 }
+type Retired = { id: string; mission_id: string; revision_sequence: number; retired_at: string }
 type Store = {
+  readonly listRetiredGpxPage: (input: { missionId: string; cursor?: string; limit?: number }) =>
+    Promise<{ entries: Retired[]; nextCursor: string | null }>
+  readonly restoreGpxImport: (input: Retired) => Promise<void>
+  readonly unlockFinalizedMission: (input: { mission_id: string; admin_name: string; reason: string }) => Promise<unknown>
   readonly createMission: (input: { readonly name: string }) => Promise<{ readonly id: string }>
   readonly finishMission: (missionId: string) => Promise<unknown>
   readonly finalizeMission: (missionId: string) => Promise<unknown>
@@ -29,7 +34,7 @@ type Store = {
   readonly close: () => void
 }
 const { createElectronMissionStore, CURRENT_SCHEMA_VERSION } = require('../../electron/mission-store.cjs') as {
-  readonly createElectronMissionStore: (options: { readonly userDataPath: string }) => Store
+  readonly createElectronMissionStore: (options: { readonly userDataPath: string; readAdminRoster?: () => Promise<string[]> }) => Store
   readonly CURRENT_SCHEMA_VERSION: number
 }
 
@@ -64,7 +69,7 @@ describe('restore a retired GPX track with truthful replay [DON-309]', () => {
 
   async function openStore(): Promise<Store> {
     userDataPath ??= await mkdtemp(path.join(tmpdir(), 'sartracker-gpx-restore-'))
-    store = createElectronMissionStore({ userDataPath })
+    store = createElectronMissionStore({ userDataPath, readAdminRoster: async () => ['Duty Admin'] })
     return store
   }
 
@@ -91,6 +96,79 @@ describe('restore a retired GPX track with truthful replay [DON-309]', () => {
   const replayShows = async (missionId: string, importId: string, selectedTime: string) =>
     JSON.stringify(await store!.readMissionReplay({ missionId, selectedTime, trackLimit: 1000 }))
       .includes(importId)
+
+  it('restores once without the file and keeps the Replay gap and revision [DON-323]', async () => {
+    const { missionStore, mission, sourcePath, importId } = await retiredTrack()
+    await rm(sourcePath)
+    const query = { missionId: mission.id }
+    const row = (await missionStore.listRetiredGpxPage(query)).entries[0]!
+    expect(row).toMatchObject({ id: importId, mission_id: mission.id, file_name: 'Tomies Wood.gpx', revision_sequence: 1 })
+    expect(Object.keys(row).sort()).toEqual(['display_name', 'file_name', 'id', 'mission_id', 'retired_at', 'revision_sequence', 'source_path'])
+    await expect(missionStore.restoreGpxImport({ ...row, mission_id: 'wrong' })).rejects.toThrow()
+    await expect(missionStore.restoreGpxImport({ ...row, revision_sequence: 2 })).rejects.toThrow(/changed/i)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    await missionStore.restoreGpxImport(row)
+    await expect(missionStore.restoreGpxImport(row)).rejects.toThrow(/changed/i)
+    expect((await missionStore.listRetiredGpxPage(query)).entries).toEqual([])
+    const events = await withDb((db) => {
+      expect(db.prepare('SELECT id, revision_sequence, retired_at FROM gpx_track_imports').all())
+        .toEqual([{ id: importId, revision_sequence: 1, retired_at: null }])
+      return db.prepare("SELECT timestamp, details_json FROM mission_events WHERE event_type = 'gpx_import_restored'")
+        .all() as { timestamp: string; details_json: string }[]
+    })
+    expect(events).toHaveLength(1)
+    expect(JSON.parse(events[0]!.details_json)).toMatchObject({
+      previous_retired_at: row.retired_at, source_path: sourcePath, gpx_import_id: importId,
+    })
+    expect(await replayShows(mission.id, importId, row.retired_at)).toBe(false)
+    expect(await replayShows(mission.id, importId, events[0]!.timestamp)).toBe(true)
+    await missionStore.deleteGpxImport(importId)
+    await expect(missionStore.restoreGpxImport(row)).rejects.toThrow(/changed/i)
+  })
+
+  it('rolls back on audit failure and never restores an unpublished revision [DON-323]', async () => {
+    const { missionStore, mission } = await retiredTrack()
+    const query = { missionId: mission.id }
+    const row = (await missionStore.listRetiredGpxPage(query)).entries[0]!
+    const writer = new Database((await missionStore.info()).database_path)
+    try {
+      writer.exec(`CREATE TRIGGER reject_restore BEFORE INSERT ON mission_events
+        WHEN NEW.event_type = 'gpx_import_restored' BEGIN SELECT RAISE(ABORT, 'audit unavailable'); END`)
+      await expect(missionStore.restoreGpxImport(row)).rejects.toThrow(/audit unavailable/)
+      expect((await missionStore.listRetiredGpxPage(query)).entries).toEqual([row])
+      writer.exec("DROP TRIGGER reject_restore; UPDATE gpx_import_revisions SET import_state = 'staging'")
+      await expect(missionStore.restoreGpxImport(row)).rejects.toThrow(/changed/i)
+      expect((await missionStore.listRetiredGpxPage(query)).entries).toEqual([])
+    } finally {
+      writer.close()
+    }
+  })
+
+  it('pages only retired tracks and rejects another mission’s cursor [DON-323]', async () => {
+    const { missionStore, mission, importId } = await retiredTrack()
+    const second = path.join(userDataPath!, 'second.gpx')
+    await writeFile(second, TRACK_CHANGED)
+    const secondId = (await missionStore.importGpxEvidencePaths({ missionId: mission.id, paths: [second] })).imports[0]!.id
+    await missionStore.deleteGpxImport(secondId)
+    const first = await missionStore.listRetiredGpxPage({ missionId: mission.id, limit: 1 })
+    const cursor = first.nextCursor!
+    await expect(missionStore.listRetiredGpxPage({ missionId: 'other', cursor })).rejects.toThrow()
+    const last = await missionStore.listRetiredGpxPage({ missionId: mission.id, cursor })
+    expect(last.nextCursor).toBeNull()
+    expect([...first.entries, ...last.entries].map((row) => row.id).sort()).toEqual([importId, secondId].sort())
+  })
+
+  it('refuses finished and locked missions until an authorised correction [DON-323]', async () => {
+    const { missionStore, mission } = await retiredTrack()
+    const row = (await missionStore.listRetiredGpxPage({ missionId: mission.id })).entries[0]!
+    await missionStore.finishMission(mission.id)
+    await expect(missionStore.restoreGpxImport(row)).rejects.toThrow(/finished/)
+    await missionStore.finalizeMission(mission.id)
+    await expect(missionStore.restoreGpxImport(row)).rejects.toThrow(/finished/)
+    await missionStore.unlockFinalizedMission({ mission_id: mission.id, admin_name: 'Duty Admin', reason: 'Correct accidental retirement' })
+    await missionStore.restoreGpxImport(row)
+    expect((await missionStore.listRetiredGpxPage({ missionId: mission.id })).entries).toEqual([])
+  })
 
   it('restores the same track when its file is imported again deliberately', async () => {
     const { missionStore, mission, sourcePath, importId } = await retiredTrack()

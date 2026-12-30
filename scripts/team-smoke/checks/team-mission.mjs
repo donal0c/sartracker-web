@@ -17,7 +17,7 @@
  */
 
 import { realpathSync } from 'node:fs'
-import { copyFile, mkdir, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, rename, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 
 import { delay, launchApp } from '../lib/app.mjs'
@@ -524,13 +524,38 @@ export default [
       // Persisted state, not only the returned ids: the track stays retired
       // and nothing active stands in for its file.
       const afterRescans = withStore(profile, (db) => ({
-        target: db.prepare('SELECT retired_at FROM gpx_track_imports WHERE id = ?').get(retireTarget),
+        target: db.prepare('SELECT retired_at, revision_sequence FROM gpx_track_imports WHERE id = ?').get(retireTarget),
         activeForFile: db.prepare(`SELECT COUNT(*) AS count FROM gpx_track_imports
           WHERE retired_at IS NULL AND id != ? AND source_path IN (?, ?)`).get(retireTarget, timedGpx, realpathSync(timedGpx)).count,
       }))
       if (rescans.results.some((result) => (result?.imports ?? []).some((entry) => entry?.id === retireTarget))
         || afterRescans.target?.retired_at == null || afterRescans.activeForFile !== 0) {
-        findings.push(`a watched-folder rescan restored or replaced a retired GPX track; only a deliberate import may (DON-309): ${JSON.stringify(afterRescans)}`)
+        findings.push(`a watched-folder rescan restored or replaced a retired GPX track (DON-309): ${JSON.stringify(afterRescans)}`)
+      } else {
+        // DON-323: the saved track must return via Tools even without its original file.
+        const moved = `${timedGpx}.unavailable`
+        await rename(timedGpx, moved)
+        try {
+          await openWorkspacePanel(app.page, 'tools')
+          await t('gpx-retired-toggle').click()
+          const restore = t(`gpx-restore-${retireTarget}`)
+          await restore.scrollIntoViewIfNeeded()
+          await app.shot('retired-gpx')
+          await restore.click()
+          await t(`gpx-import-list-${retireTarget}`).waitFor({ state: 'visible', timeout: 10_000 })
+          await restore.waitFor({ state: 'detached' })
+          const restored = withStore(profile, (db) => db.prepare(`SELECT revision_sequence, retired_at,
+            (SELECT COUNT(*) FROM mission_events WHERE event_type = 'gpx_import_restored'
+              AND json_extract(details_json, '$.gpx_import_id') = ?
+              AND json_extract(details_json, '$.previous_retired_at') = ?) AS events
+            FROM gpx_track_imports WHERE id = ?`).get(retireTarget, afterRescans.target.retired_at, retireTarget))
+          expectProduct(restored?.retired_at === null && restored.revision_sequence === afterRescans.target.revision_sequence
+            && restored.events === 1, 'Restore failed to bring back the same saved GPX revision with one audit event [DON-323]')
+          notes.push('Tools restored the retired GPX track without its file, with one audit event and no new revision [DON-323]')
+          await closeWorkspace(app.page)
+        } finally {
+          await rename(moved, timedGpx)
+        }
       }
       // DON-322: a malformed (non-retired) GPX in the watched folder reports
       // once, not on every rescan.

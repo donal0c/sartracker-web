@@ -40,6 +40,8 @@ const {
   DEFAULT_PAGE_BYTE_LIMIT,
   compactGpxDisplayGeometry,
   listGpxImportProjectionPage,
+  listRetiredGpxPage,
+  RETIRED_GPX_IMPORT_PREDICATE,
   listGpxImportRevisionProjectionPage,
   projectGpxRevisionMetadata,
   listGpxMapProjectionPage,
@@ -2971,6 +2973,16 @@ function createElectronMissionStore(options) {
           )
         ORDER BY display_name ASC, imported_at ASC`, missionId),
     ),
+    listRetiredGpxPage: async (input) => readLiveMissionReviewFacet(
+      normalizeGpxRendererId(input?.missionId, 'GPX mission'),
+      () => listRetiredGpxPage(db, input),
+    ),
+    restoreGpxImport: async (input) => restoreRetainedGpx(db, {
+      id: normalizeGpxRendererId(input?.id, 'GPX import'),
+      mission_id: normalizeGpxRendererId(input?.mission_id, 'GPX mission'),
+      retired_at: normalizeGpxRendererId(input?.retired_at, 'GPX retirement', 64),
+      revision_sequence: input?.revision_sequence,
+    }),
     deleteGpxImport: async (importId) => retireGpxEvidence(
       db,
       normalizeGpxRendererId(importId, 'GPX import'),
@@ -11896,24 +11908,9 @@ function upsertGpxEvidence(db, input, publicationReceipt = null) {
     && (normalizedHash === null || normalizedHash !== existing.content_sha256)
   if (restoring && !changedSource) {
     assertSameHashGpxEvidenceMatches(db, existing, input, displayGeometryJson)
-    const restore = db.transaction(() => {
-      ensureWritableMission(db, missionId)
-      const current = db.prepare('SELECT * FROM gpx_track_imports WHERE id = ?').get(existing.id)
-      if (current === undefined || current.mission_id !== missionId
-        || current.retired_at === null || current.import_state !== 'complete'
-        || current.content_sha256 !== normalizedHash
-        || Number(current.revision_sequence) !== Number(existing.revision_sequence)) {
-        throw new Error('GPX evidence changed while it was being restored; retry the import.')
-      }
-      db.prepare(`UPDATE gpx_track_imports SET retired_at = NULL, retired_by = NULL, updated_at = ?
-        WHERE id = ?`).run(timestamp, current.id)
-      upsertGpxAlias(db, missionId, current.id, input.source_path, input.file_name, timestamp)
-      insertGpxRestoredEvent(db, missionId, current, current, input.source_path, timestamp)
-      if (publicationReceipt !== null) {
-        settleGpxImportSourceReceiptWithinTransaction(db, publicationReceipt, timestamp)
-      }
+    restoreRetainedGpx(db, existing, {
+      sourcePath: input.source_path, fileName: input.file_name, hash: normalizedHash, publicationReceipt,
     })
-    restore.immediate()
     return getById(db, 'gpx_track_imports', existing.id, 'GPX import')
   }
   const revisionSequence = existing === undefined
@@ -12646,6 +12643,35 @@ function retireGpxEvidence(db, importId, faultInjection = {}) {
   faultInjection.beforeTransaction?.()
   transaction.immediate()
   return retired
+}
+
+/** Restores one observed retirement. Only verified file imports can add aliases and settle receipts. */
+function restoreRetainedGpx(db, target, file = null) {
+  const missionId = target.mission_id
+  const restore = db.transaction(() => {
+    ensureWritableMission(db, missionId)
+    assertNoUnsettledLegacyGpxTarget(db, target.id, null, null)
+    const current = db.prepare(`SELECT id, source_path, retired_at, revision_sequence, content_sha256
+      FROM gpx_track_imports
+      WHERE id = ? AND mission_id = ? AND ${RETIRED_GPX_IMPORT_PREDICATE}`).get(target.id, missionId)
+    if (current === undefined || current.retired_at !== target.retired_at
+      || current.revision_sequence !== target.revision_sequence
+      || (file !== null && current.content_sha256 !== file.hash)) {
+      throw new Error('GPX evidence changed. Check the track in GPX Tracks before trying again.')
+    }
+    const timestamp = now()
+    if (timestamp < current.retired_at) {
+      throw new Error('The computer clock is earlier than the GPX retirement. Check the time before restoring.')
+    }
+    db.prepare(`UPDATE gpx_track_imports SET retired_at = NULL, retired_by = NULL, updated_at = ?
+      WHERE id = ?`).run(timestamp, current.id)
+    if (file !== null) upsertGpxAlias(db, missionId, current.id, file.sourcePath, file.fileName, timestamp)
+    insertGpxRestoredEvent(db, missionId, current, current, file?.sourcePath ?? current.source_path, timestamp)
+    if (file !== null && file.publicationReceipt !== null) {
+      settleGpxImportSourceReceiptWithinTransaction(db, file.publicationReceipt, timestamp)
+    }
+  })
+  restore.immediate()
 }
 
 /**

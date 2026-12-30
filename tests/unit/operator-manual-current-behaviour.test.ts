@@ -27,6 +27,7 @@ describe('operator manual describes current behaviour [DON-301]', () => {
     ['DON-288 no WebGL', 'Restart with software rendering'],
     ['DON-285 unwritable profile', 'cannot write to its data folder'],
     ['DON-309 restore a retired track', 'Bring a retired track back'],
+    ['DON-323 restore without the file', 'Retired tracks'],
     ['DON-320 retired file in watched folder', 'A watched folder never brings a retired track back'],
     ['DON-308 version in reports', 'Every report and bundle starts with the SAR Tracker version'],
     ['DON-318 evidence wording', 'may have been lost when the app closed unexpectedly'],

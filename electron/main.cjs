@@ -240,6 +240,8 @@ const MISSION_STORE_CHANNELS = {
   listGpxImportPage: 'sartracker:mission-store:list-gpx-import-page',
   listGpxImportIssues: 'sartracker:mission-store:list-gpx-import-issues',
   deleteGpxImport: 'sartracker:mission-store:delete-gpx-import',
+  listRetiredGpxPage: 'sartracker:mission-store:list-retired-gpx-page',
+  restoreGpxImport: 'sartracker:mission-store:restore-gpx-import',
   listGpxImportRevisions: 'sartracker:mission-store:list-gpx-import-revisions',
   listGpxImportRevisionPage: 'sartracker:mission-store:list-gpx-import-revision-page',
   listGpxMapProjectionPage: 'sartracker:mission-store:list-gpx-map-projection-page',
