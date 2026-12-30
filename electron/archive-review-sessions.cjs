@@ -750,6 +750,8 @@ function createArchiveReviewSessionManager(options) {
   }
 
   let activeSession = null
+  // The last session fully closed and recorded, so its owner can confirm that.
+  let lastClosed = null
   let activeOpening = null
   let activeClose = null
   let activeCleanupLease = null
@@ -1010,14 +1012,25 @@ function createArchiveReviewSessionManager(options) {
         pendingCorrectionSnapshot.swept = true
       }
       flushPendingMutationDenials(session)
-      registry.recordReviewClosed({
-        archiveId: session.ticket.archiveId,
-        missionId: session.ticket.missionId,
-        sessionId: session.internal.sessionId,
-        closedAt: closeState.closedAt,
-        reason: closeState.reason,
-        plaintextSweepConfirmed: true,
-      })
+      try {
+        registry.recordReviewClosed({
+          archiveId: session.ticket.archiveId,
+          missionId: session.ticket.missionId,
+          sessionId: session.internal.sessionId,
+          closedAt: closeState.closedAt,
+          reason: closeState.reason,
+          plaintextSweepConfirmed: true,
+        })
+      } catch (error) {
+        // The decrypted copy is already gone, so this must not read as a failed cleanup.
+        const failure = new ArchiveReviewSessionError(
+          'ARCHIVE_REVIEW_CLOSE_AUDIT_FAILED',
+          'Archive review closing audit could not be recorded durably.',
+        )
+        failure.cause = error
+        throw failure
+      }
+      lastClosed = { senderId: session.senderId, sessionId: session.internal.sessionId }
       activeSession = null
       pendingCorrectionSnapshot = null
       cleanupFailure = null
@@ -1272,9 +1285,15 @@ function createArchiveReviewSessionManager(options) {
       }
     },
 
-    /** Closes one exact owner session and confirms plaintext cleanup. */
+    /**
+     * Closes one exact owner session and confirms plaintext cleanup. A close,
+     * reload or quit may already have closed it and then failed, leaving the page
+     * open on it; its owner is told it is closed, with no second audit [audit B1].
+     */
     async close(input) {
       const senderId = normalizeSenderId(input?.senderId)
+      if (activeSession === null && lastClosed !== null
+        && lastClosed.senderId === senderId && lastClosed.sessionId === input?.sessionId) return
       if (!UUID_V4.test(input?.sessionId ?? '')
         || activeSession === null
         || activeSession.internal.sessionId !== input.sessionId

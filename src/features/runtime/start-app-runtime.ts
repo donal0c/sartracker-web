@@ -51,7 +51,7 @@ import { createRejectionEvidenceDelivery } from '../tracking/rejection-evidence-
 import { createIngestEvidenceFinalizationBoundary } from '../tracking/ingest-evidence-finalization-boundary'
 import { startExactBreadcrumbDotRuntime } from '../tracking/start-exact-breadcrumb-dot-runtime'
 import { startCoverageRuntime } from '../tracking/start-coverage-runtime'
-import { RECOVERY_TRACKING_WARNING } from '../tracking/mission-tracking-status-bridge'
+import { MISSION_RECOVERY_WARNING } from '../tracking/tracking-warnings'
 import {
   isCoverageEnabled,
   resolveCoverageRuntimeEnabled,
@@ -409,7 +409,7 @@ export async function startAppRuntime(
           },
           getInactiveWarning: () =>
             useMissionStore.getState().phase === 'recovery'
-              ? { code: 'mission_recovery', text: RECOVERY_TRACKING_WARNING }
+              ? MISSION_RECOVERY_WARNING
               : null,
           getHistoryResetKey: () => useMissionStore.getState().currentMission?.id ?? null,
           ...(rejectionEvidenceDelivery === null

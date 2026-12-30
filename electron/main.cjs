@@ -344,21 +344,21 @@ const QUIT_WRITER_UNREAPED_NOTICE = Object.freeze({
   message: 'The diagnostic writer could not be confirmed stopped while SAR Tracker was closing. SAR Tracker has kept this process open to protect the profile. Do not launch another copy. Preserve the profile and contact support before forcing this process closed.',
 })
 
-// A refused quit has already closed the writer and other services, so the
-// session is never resumed; it finishes closing when the work ends [DON-331].
-const SHUTDOWN_BACKUP_IN_PROGRESS_NOTICE = Object.freeze({
-  title: 'SAR Tracker is finishing a backup',
-  message: 'A backup copy of the mission was still being written when SAR Tracker was asked to close. Mission data already recorded is safe. SAR Tracker will close by itself as soon as the copy finishes. Do not start SAR Tracker again until it has closed. If it is still running after 10 minutes, restart the computer; the mission will reopen normally.',
-})
-const SHUTDOWN_WORK_IN_PROGRESS_NOTICE = Object.freeze({
-  title: 'SAR Tracker is still closing',
-  message: 'A background task did not stop in time while SAR Tracker was closing. Mission data already recorded is safe. SAR Tracker will close by itself as soon as the task finishes. Do not start SAR Tracker again until it has closed. If it is still running after 10 minutes, restart the computer; the mission will reopen normally.',
-})
-
 // A failed close must never leave the operator trusting a map that has stopped [audit B1].
 const TRACKING_STOPPED_MESSAGE = 'TRACKING HAS STOPPED. New team positions are not being received or recorded, and changes may not be saved. Do not rely on the map.'
 const CLOSE_AGAIN_ADVICE = 'Close SAR Tracker again to finish closing, then start it again to resume tracking.'
 const TRACKING_UNAFFECTED_MESSAGE = 'This did not stop tracking.'
+
+// A refused quit has already closed the writer and other services, so the
+// session is never resumed; it finishes closing when the work ends [DON-331].
+const SHUTDOWN_BACKUP_IN_PROGRESS_NOTICE = Object.freeze({
+  title: 'SAR Tracker is finishing a backup',
+  message: `${TRACKING_STOPPED_MESSAGE} A backup copy of the mission was still being written when SAR Tracker was asked to close. Mission data already recorded is safe. SAR Tracker will close by itself as soon as the copy finishes. Do not start SAR Tracker again until it has closed. If it is still running after 10 minutes, restart the computer; the mission will reopen normally.`,
+})
+const SHUTDOWN_WORK_IN_PROGRESS_NOTICE = Object.freeze({
+  title: 'SAR Tracker is still closing',
+  message: `${TRACKING_STOPPED_MESSAGE} A background task did not stop in time while SAR Tracker was closing. Mission data already recorded is safe. SAR Tracker will close by itself as soon as the task finishes. Do not start SAR Tracker again until it has closed. If it is still running after 10 minutes, restart the computer; the mission will reopen normally.`,
+})
 
 configureLinuxSecretStorage()
 
@@ -481,7 +481,8 @@ async function createWindow(
       // BrowserWindow synchronously so Cmd-R or a default reload cannot publish
       // a fresh renderer before sender-owned archive plaintext is swept.
       window.destroy()
-      void Promise.all([archiveCleanupPromise, evidenceFence]).catch((error) => {
+      const archiveCleanup = archiveCleanupPromise.catch((error) => { throw asArchiveReviewCloseFailure(error) })
+      void Promise.all([archiveCleanup, evidenceFence]).catch((error) => {
         // The crash itself ended tracking, whatever the cleanup managed [audit B1].
         reportUnsafeRendererTeardown(error, runtimeLog, { trackingStopped: true, windowLost: true })
       })
@@ -678,7 +679,8 @@ function abandonMapImport(runtimeLog) {
  * Drains one window before it closes or reloads. The renderer drain ends
  * tracking for good, so Archive Review cleanup, which can fail, runs first
  * while tracking is still live. It runs again after the drain to cover a review
- * opened in between [audit B1].
+ * opened in between. A page load already issued finishes first, so the drain
+ * reaches the page that stays and the load cannot undo it [audit B1].
  */
 async function drainWindowForTeardown(
   window,
@@ -686,9 +688,31 @@ async function drainWindowForTeardown(
   rendererTeardownCoordinator,
   archiveReviewSessionManager,
 ) {
-  await archiveReviewSessionManager.closeForSender(window.webContents.id)
+  await awaitPageReplacement(window.webContents)
+  await closeArchiveReviewFor(archiveReviewSessionManager, window)
   await stopRendererTracking(window, reason, rendererTeardownCoordinator)
-  await archiveReviewSessionManager.closeForSender(window.webContents.id)
+  await closeArchiveReviewFor(archiveReviewSessionManager, window)
+}
+
+/**
+ * Closes one window's Archive Review. An error without an archive code comes
+ * from closing or sweeping its files, so it is named as that rather than being
+ * mistaken for a failed evidence drain.
+ */
+async function closeArchiveReviewFor(archiveReviewSessionManager, window, ...options) {
+  try {
+    await archiveReviewSessionManager.closeForSender(window.webContents.id, ...options)
+  } catch (error) {
+    throw asArchiveReviewCloseFailure(error)
+  }
+}
+
+/** Gives an uncoded Archive Review close failure the plaintext-cleanup code. */
+function asArchiveReviewCloseFailure(error) {
+  if (typeof error?.code === 'string' && /^ARCHIVE_(?:REVIEW|REGISTRY)_/u.test(error.code)) return error
+  return Object.assign(new Error('Archive Review could not be closed.', { cause: error }), {
+    code: 'ARCHIVE_REVIEW_PLAINTEXT_CLEANUP_FAILED',
+  })
 }
 
 /**
@@ -724,7 +748,7 @@ function announceTrackingStopped(webContents) {
   }
 }
 
-/** True for a page that arrived after a quit stopped waiting for it, or after services closed. */
+/** True for a page that arrived after its load was given up on, or after services closed. */
 function arrivedTooLate(webContents) {
   return missionServicesClosed || abandonedPageLoads.has(webContents)
 }
@@ -818,19 +842,11 @@ function installWindowTeardownGuards(
       }
       allowNextUnload = true
       abandonMapImport(runtimeLog)
-      const load = window.loadURL(targetUrl)
-      trackPageReplacement(window.webContents, load)
+      const replaced = trackPageReplacement(
+        window, window.loadURL(targetUrl), runtimeLog, () => { allowNextUnload = false },
+      )
       reloadInProgress = false
-      try {
-        await load
-      } catch (error) {
-        // The quit that stopped this load reports its own outcome.
-        if (arrivedTooLate(window.webContents)) return
-        throw error
-      }
-      if (arrivedTooLate(window.webContents)) return
-      trackingStoppedRenderers.delete(window.webContents)
-      await rendererTeardownCoordinator.markRendererAvailable()
+      if (await replaced) await rendererTeardownCoordinator.markRendererAvailable()
     }).catch((error) => {
       allowNextUnload = false
       reloadInProgress = false
@@ -874,18 +890,12 @@ function installWindowTeardownGuards(
       window.webContents.reload()
       reloadInProgress = false
       // The load reports later, so a reload that throws leaves nothing behind.
-      trackPageReplacement(window.webContents, new Promise((resolve) => {
-        for (const event of ['did-finish-load', 'did-fail-load', 'render-process-gone', 'destroyed']) {
-          window.webContents.once(event, resolve)
-        }
-      }))
-      window.webContents.once('did-finish-load', () => {
-        if (arrivedTooLate(window.webContents)) return
-        trackingStoppedRenderers.delete(window.webContents)
-        void rendererTeardownCoordinator.markRendererAvailable().catch((error) => {
+      void trackPageReplacement(
+        window, waitForPageLoad(window.webContents), runtimeLog, () => { allowNextUnload = false },
+      ).then((replaced) => (replaced ? rendererTeardownCoordinator.markRendererAvailable() : undefined))
+        .catch((error) => {
           reportUnsafeRendererRestore(error, runtimeLog)
         })
-      })
     }).catch((error) => {
       allowNextUnload = false
       reloadInProgress = false
@@ -901,37 +911,113 @@ function quitOwnsTeardown() {
   return cleanExitInProgress || missionServicesClosed
 }
 
-/** Remembers a page load that has been issued but has not finished. */
-function trackPageReplacement(webContents, load) {
+/**
+ * Owns one issued page load until it settles or is given up on. A page that
+ * arrives tracks again. A load that fails leaves the old page, or none, so
+ * tracking stays refused and the operator is told. Whoever waits for the load
+ * sees that outcome already applied, so a finished load can never undo a newer
+ * close [audit B1].
+ *
+ * @param load resolves false when the page's process has gone, which crash recovery reports
+ * @param revokeUnload withdraws permission to unload the page without a drain
+ * @returns whether a page that may track has arrived
+ */
+function trackPageReplacement(window, load, runtimeLog, revokeUnload) {
+  const { webContents } = window
   // The fresh page may ask for positions before its load is reported finished.
   abandonedPageLoads.delete(webContents)
   trackingRefusedRenderers.delete(webContents)
-  const settled = Promise.resolve(load).then(() => undefined, () => undefined)
-  pageReplacements.set(webContents, settled)
-  void settled.then(() => {
-    if (pageReplacements.get(webContents) === settled) pageReplacements.delete(webContents)
+  const replacement = { settled: null, revokeUnload }
+  const isCurrent = () => pageReplacements.get(webContents) === replacement
+  const finish = () => {
+    pageReplacements.delete(webContents)
+    revokeUnload()
+  }
+  replacement.settled = Promise.resolve(load).then((arrived) => {
+    // Given up on: whoever stopped waiting owns the outcome.
+    if (!isCurrent()) return false
+    finish()
+    if (arrived === false) {
+      refuseReplacedPage(webContents)
+      return false
+    }
+    if (arrivedTooLate(webContents)) return false
+    trackingStoppedRenderers.delete(webContents)
+    return true
+  }, (error) => {
+    if (!isCurrent()) return false
+    finish()
+    refuseReplacedPage(webContents)
+    reportUnsafeRendererTeardown(
+      Object.assign(new Error('The map window could not be reloaded.', { cause: error }), { code: PAGE_LOAD_FAILED_CODE }),
+      runtimeLog,
+      { trackingStopped: true },
+    )
+    return false
+  })
+  pageReplacements.set(webContents, replacement)
+  return replacement.settled
+}
+
+/** Refuses tracking to whatever page is left, or still arrives, after a load failed or was given up on. */
+function refuseReplacedPage(webContents) {
+  abandonedPageLoads.add(webContents)
+  trackingStoppedRenderers.add(webContents)
+  trackingRefusedRenderers.add(webContents)
+}
+
+/**
+ * Waits for a reload already issued, which reports only through events.
+ * Resolves true once the page has loaded and false when its process has gone.
+ */
+function waitForPageLoad(webContents) {
+  return new Promise((resolve, reject) => {
+    const listeners = {
+      'did-finish-load': () => settle(() => resolve(true)),
+      'did-fail-load': (_event, code, description, _url, isMainFrame) => {
+        if (isMainFrame === false) return
+        const fail = () => settle(() => reject(new Error(`Page load failed: ${description} (${code})`)))
+        if (code !== LOAD_ABORTED) {
+          fail()
+          return
+        }
+        // Reloading again replaces the load under way: wait for the newer one.
+        setImmediate(() => {
+          if (webContents.isDestroyed() || webContents.isLoadingMainFrame?.() !== true) fail()
+        })
+      },
+      'render-process-gone': (_event, details) => {
+        if (isRendererFaultReason(details?.reason)) settle(() => resolve(false))
+      },
+      destroyed: () => settle(() => resolve(false)),
+    }
+    /** Ends the wait once, leaving no listener behind. */
+    const settle = (finish) => {
+      for (const [event, listener] of Object.entries(listeners)) webContents.removeListener(event, listener)
+      finish()
+    }
+    for (const [event, listener] of Object.entries(listeners)) webContents.on(event, listener)
   })
 }
 
 /**
- * Lets an issued page load finish before a quit drains the window, so the drain
+ * Lets an issued page load finish before a window is drained, so the drain
  * reaches the new page and not the old one it is about to replace. A load that
  * takes too long is stopped and, if it still arrives, never tracks [audit B1].
  */
 async function awaitPageReplacement(webContents) {
-  const load = pageReplacements.get(webContents)
-  if (load === undefined) return
+  const replacement = pageReplacements.get(webContents)
+  if (replacement === undefined) return
   let timer
   const settled = await Promise.race([
-    load.then(() => true),
+    replacement.settled.then(() => true),
     new Promise((resolve) => { timer = setTimeout(() => resolve(false), PAGE_REPLACEMENT_WAIT_MS) }),
   ])
   clearTimeout(timer)
-  if (settled) return
-  abandonedPageLoads.add(webContents)
+  if (settled || pageReplacements.get(webContents) !== replacement) return
   pageReplacements.delete(webContents)
-  trackingStoppedRenderers.add(webContents)
-  trackingRefusedRenderers.add(webContents)
+  replacement.revokeUnload()
+  refuseReplacedPage(webContents)
   try {
     webContents.stop()
   } catch {
@@ -946,11 +1032,15 @@ async function awaitPageReplacement(webContents) {
  * @param state whether tracking stopped, and whether its window has gone
  */
 function reportUnsafeRendererTeardown(error, runtimeLog, { trackingStopped, windowLost = false }) {
-  const archiveReviewPlaintextMayRemain = !(error instanceof AggregateError)
-    && typeof error?.code === 'string'
-    && error.code.startsWith('ARCHIVE_REVIEW_')
-  const archiveRecordFailed = typeof error?.code === 'string'
-    && error.code.startsWith('ARCHIVE_REGISTRY_')
+  const code = typeof error?.code === 'string' ? error.code : ''
+  // These come after the decrypted copy was swept: only the record is missing.
+  const archiveRecordFailed = code.startsWith('ARCHIVE_REGISTRY_')
+    || code === 'ARCHIVE_REVIEW_CLOSE_AUDIT_FAILED'
+    || code === 'ARCHIVE_REVIEW_MUTATION_AUDIT_FAILED'
+  const archiveReviewPlaintextMayRemain = !archiveRecordFailed
+    && !(error instanceof AggregateError)
+    && code.startsWith('ARCHIVE_REVIEW_')
+  const pageLoadFailed = code === PAGE_LOAD_FAILED_CODE
   void runtimeLog?.append({
     level: 'error',
     event: 'renderer_teardown_blocked',
@@ -959,6 +1049,8 @@ function reportUnsafeRendererTeardown(error, runtimeLog, { trackingStopped, wind
         ? 'archive_review_plaintext_cleanup_blocked'
         : archiveRecordFailed
           ? 'archive_record_failed'
+        : pageLoadFailed
+          ? 'map_window_load_failed'
         : missionServicesClosed
           ? 'mission_store_shutdown_failed'
         : error instanceof Error
@@ -975,6 +1067,8 @@ function reportUnsafeRendererTeardown(error, runtimeLog, { trackingStopped, wind
     ? 'Archive Review plaintext cleanup did not complete. A permission-restricted decrypted archive-review working copy may remain app-addressable.'
     : archiveRecordFailed
       ? 'An archive record could not be checked or saved.'
+      : pageLoadFailed
+      ? 'The map window could not be reloaded.'
       : missionServicesClosed
         ? 'Mission storage did not shut down cleanly.'
         : 'Pending tracking evidence could not be drained or marked safely.'
@@ -1451,7 +1545,7 @@ function registerIpcHandlers(
     validateIpcSender(event)
     return settingsStore.loadAppSettings()
   })
-  ipcMain.handle(SAVE_SETTINGS_CHANNEL, async (event, input) => {
+  missionIpcMain.handle(SAVE_SETTINGS_CHANNEL, async (event, input) => {
     validateIpcSender(event)
     const saved = await settingsStore.saveAppSettings(input, {
       getActiveMission: () => missionStore.getActiveMission(),
@@ -1539,7 +1633,7 @@ function registerIpcHandlers(
     validateIpcSender(event)
     return fileSystem.chooseOfficialMapPackagePath()
   })
-  ipcMain.handle(IMPORT_OFFICIAL_MAP_PACKAGE_CHANNEL, (event, input) => {
+  missionIpcMain.handle(IMPORT_OFFICIAL_MAP_PACKAGE_CHANNEL, (event, input) => {
     validateIpcSender(event)
     if (typeof input !== 'object' || input === null) {
       throw new Error('Official map package import payload is invalid.')
@@ -1629,7 +1723,7 @@ function registerIpcHandlers(
   })
   registerMissionStoreHandlers(missionStore, fileSystem, archiveReviewSessionManager)
   registerArchiveReviewIpcHandlers({
-    ipcMain: missionIpcMain,
+    ipcMain: archiveReviewIpcMain(archiveReviewSessionManager),
     channels: ARCHIVE_REVIEW_CHANNELS,
     sessionManager: archiveReviewSessionManager,
     validateIpcSender,
@@ -1639,7 +1733,7 @@ function registerIpcHandlers(
 
 // Requests that change nothing, or only stop work already started. Everything
 // else is refused once shutdown starts, so a new channel is refused by default.
-const READ_ONLY_CHANNEL = /:(?:info|(?:get|list|read|count|latest|cancel|start-breadcrumb-query|finish-breadcrumb-query)(?:-[a-z-]+)?|close)$/u
+const READ_ONLY_CHANNEL = /:(?:info|(?:get|list|load|read|count|latest|cancel|start-breadcrumb-query|finish-breadcrumb-query)(?:-[a-z-]+)?|close)$/u
 
 // Starting or resuming a mission records that its search is being tracked.
 const NEEDS_TRACKING_CHANNELS = new Set([
@@ -1647,6 +1741,8 @@ const NEEDS_TRACKING_CHANNELS = new Set([
   MISSION_STORE_CHANNELS.resumeMission,
   MISSION_STORE_CHANNELS.resumeRecoveredMission,
 ])
+
+const CLOSING_REFUSAL = 'Not saved: SAR Tracker is closing and cannot record changes. Close SAR Tracker, then start it again.'
 
 /**
  * Registers handlers that refuse changes once a quit has closed the mission
@@ -1658,7 +1754,7 @@ const missionIpcMain = {
     ipcMain.handle(channel, READ_ONLY_CHANNEL.test(channel) ? handler : (event, ...args) => {
       if (missionServicesClosed) {
         validateIpcSender(event)
-        throw new Error('Not saved: SAR Tracker is closing and cannot record changes. Close SAR Tracker, then start it again.')
+        throw new Error(CLOSING_REFUSAL)
       }
       if (NEEDS_TRACKING_CHANNELS.has(channel)) {
         validateIpcSender(event)
@@ -1668,6 +1764,35 @@ const missionIpcMain = {
     })
   },
   on: (channel, listener) => ipcMain.on(channel, listener),
+}
+
+/**
+ * Registers Archive Review handlers. Even closing or reading a review can write
+ * an audit event, so while one is still open after a quit closed the store, all
+ * of them are refused; retrying the quit closes it. With none open they write
+ * nothing, and a page can still confirm that its review has closed [audit B1].
+ */
+function archiveReviewIpcMain(archiveReviewSessionManager) {
+  const refused = () => missionServicesClosed && archiveReviewSessionManager.hasReviewActivity()
+  return {
+    handle(channel, handler) {
+      missionIpcMain.handle(channel, (event, ...args) => {
+        if (refused()) {
+          validateIpcSender(event)
+          throw new Error(CLOSING_REFUSAL)
+        }
+        return handler(event, ...args)
+      })
+    },
+    on: (channel, listener) => ipcMain.on(channel, (event, ...args) => {
+      if (!refused()) {
+        listener(event, ...args)
+        return
+      }
+      // The page waits for this answer, and must not take the denial as recorded.
+      event.returnValue = Object.freeze({ ok: false, code: 'ARCHIVE_REVIEW_MUTATION_AUDIT_FAILED' })
+    }),
+  }
 }
 
 /**
@@ -2538,7 +2663,7 @@ async function startElectronApp(startupWatchdog) {
   )
   // Watched GPX folders survive a restart per mission [DON-337].
   registerGpxWatchedFolderHandlers({
-    ipcMain,
+    ipcMain: missionIpcMain,
     validateIpcSender,
     watchedFolderStore: createGpxWatchedFolderStore({ userDataPath }),
     fileSystem,
@@ -2630,7 +2755,10 @@ const trackingStoppedRenderers = new WeakSet()
 // Reloads and navigations that have been issued but have not finished loading.
 const pageReplacements = new WeakMap()
 const PAGE_REPLACEMENT_WAIT_MS = 10_000
-// Pages whose load a quit stopped waiting for. If one still arrives it must not track.
+const PAGE_LOAD_FAILED_CODE = 'MAP_WINDOW_LOAD_FAILED'
+// Chromium's ERR_ABORTED: a load that was stopped, or replaced by a newer one.
+const LOAD_ABORTED = -3
+// Pages whose load failed or was given up on. If one still arrives it must not track.
 const abandonedPageLoads = new WeakSet()
 // Pages refused new positions and a running mission: their drain has ended, however it ended.
 const trackingRefusedRenderers = new WeakSet()
@@ -2676,8 +2804,8 @@ async function markCleanExitAndQuit(
       // An archive correction keeps the order below: the mission store stops and
       // joins its worker, within the shutdown deadline, before the review closes.
       for (const window of applicationWindows()) {
-        await archiveReviewSessionManager.closeForSender(
-          window.webContents.id, 'app_shutdown', { deferActiveCorrection: true },
+        await closeArchiveReviewFor(
+          archiveReviewSessionManager, window, 'app_shutdown', { deferActiveCorrection: true },
         )
       }
       for (const window of applicationWindows()) {
@@ -2697,7 +2825,11 @@ async function markCleanExitAndQuit(
     // Join correction/restore workers before the review manager sweeps their
     // session and staging inputs; otherwise shutdown can delete a live worker's
     // source bytes mid-read.
-    await archiveReviewSessionManager.prepareClose()
+    try {
+      await archiveReviewSessionManager.prepareClose()
+    } catch (error) {
+      throw asArchiveReviewCloseFailure(error)
+    }
     // A fatal response that withheld relaunch left this session unclean; the
     // next launch must still run its unclean-shutdown mission checks.
     // A renderer crash this session also keeps it unclean, so the next launch

@@ -53,6 +53,17 @@ export type TrackingWarning = {
   readonly text: string
 }
 
+/** What tracking says while the mission is not running, in the words every reader of it matches. */
+export const MISSION_PAUSED_WARNING: TrackingWarning = {
+  code: 'mission_paused', text: 'Live refresh suspended while mission is paused.',
+}
+export const MISSION_RECOVERY_WARNING: TrackingWarning = {
+  code: 'mission_recovery', text: 'Resume mission to reconnect.',
+}
+export const MISSION_WAITING_WARNING: TrackingWarning = {
+  code: 'mission_waiting', text: 'Waiting for an active mission.',
+}
+
 /** The status fields a set of warnings produces. */
 export type TrackingWarningFields = {
   readonly warning: string | null

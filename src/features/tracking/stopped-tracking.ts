@@ -1,6 +1,11 @@
 import { DEFAULT_DEVICE_STALE_THRESHOLD_MS, annotatePositionHealth } from './tracking-snapshot-health'
 import type { TrackingConnectionStatus, TrackingSnapshot } from './tracking-types'
-import type { TrackingWarningCode } from './tracking-warnings'
+import {
+  MISSION_PAUSED_WARNING,
+  MISSION_RECOVERY_WARNING,
+  MISSION_WAITING_WARNING,
+  type TrackingWarningCode,
+} from './tracking-warnings'
 
 // Rules for a window whose tracking runtime has shut down but which is still
 // open because the close, reload or quit failed or has not finished [audit B1].
@@ -36,6 +41,14 @@ const CONNECTION_STATE_CODES: ReadonlySet<TrackingWarningCode> = new Set([
   'tracking_stopped',
 ])
 
+/** Sentences that say what the mission is doing. Joined to a real problem, they would contradict the stop. */
+const MISSION_NOTICES = [MISSION_PAUSED_WARNING.text, MISSION_RECOVERY_WARNING.text, MISSION_WAITING_WARNING.text]
+
+/** Takes the mission notices out of a warning, leaving every problem joined to them. */
+function withoutMissionNotices(warning: string): string {
+  return MISSION_NOTICES.reduce((text, notice) => text.replace(notice, ''), warning).replace(/\s+/gu, ' ').trim()
+}
+
 /** Problems reported before tracking stopped, and the last one reported while it was stopping. */
 export type StoppedReport = {
   readonly before: string | null
@@ -59,8 +72,9 @@ export function mergeStoppedReport(
     ? status.warningCodes
     : ['unclassified']
   const problems = codes.filter((code) => !CONNECTION_STATE_CODES.has(code))
-  if (problems.length === 0) return report
-  return { ...report, [slot]: status.warning, codes: [...new Set([...report.codes, ...problems])] }
+  const text = withoutMissionNotices(status.warning)
+  if (problems.length === 0 || text === '') return report
+  return { ...report, [slot]: text, codes: [...new Set([...report.codes, ...problems])] }
 }
 
 /** The status a stopped window shows: always offline, with the kept problems after the notice. */

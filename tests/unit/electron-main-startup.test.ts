@@ -1382,6 +1382,8 @@ describe('Electron main startup', () => {
     async function startMain(options: {
       readonly sessionManager: ReturnType<typeof archiveReviewSessionManagerStub>
       readonly coordinator?: ReturnType<typeof rendererTeardownCoordinatorStub>
+      /** Registers the real Archive Review handlers over the given review manager. */
+      readonly realArchiveReviewIpc?: boolean
       /** Changes the real mission store, to make one of its shutdown steps fail. */
       readonly adjustStore?: (store: Record<string, (...args: unknown[]) => unknown>) => void
     }) {
@@ -1391,7 +1393,9 @@ describe('Electron main startup', () => {
         if (request === './archive-review-sessions.cjs') {
           return { createArchiveReviewSessionManager: vi.fn(() => options.sessionManager) }
         }
-        if (request === './archive-review-ipc.cjs') return { registerArchiveReviewIpcHandlers: vi.fn() }
+        if (request === './archive-review-ipc.cjs' && options.realArchiveReviewIpc !== true) {
+          return { registerArchiveReviewIpcHandlers: vi.fn() }
+        }
         if (request === './mission-store.cjs' && options.adjustStore !== undefined) {
           const original = originalLoad(request, parent, isMain)
           return {
@@ -1416,6 +1420,13 @@ describe('Electron main startup', () => {
         electronMock.app.on.mock.calls.find(([event]: unknown[]) => event === name)?.[1]
       const sentToTeardown = () => window.webContents.send.mock.calls
         .filter(([channel]: unknown[]) => channel === 'sartracker:app-runtime-teardown-requested') as [string, { reason: string }][]
+      /** Sends one page event to the listeners that are still registered. */
+      const emit = (event: string, ...args: unknown[]) => {
+        const removed = window.webContents.removeListener.mock.calls.map(([, listener]: unknown[]) => listener)
+        const listeners = [...window.webContents.on.mock.calls, ...window.webContents.once.mock.calls]
+          .filter(([name, listener]: unknown[]) => name === event && !removed.includes(listener))
+        for (const [, listener] of listeners) listener(...args)
+      }
       /** Drains main waits for, without the notices that only say tracking has stopped. */
       const teardownRequests = () => sentToTeardown().filter(([, { reason }]) => reason !== 'tracking_stopped')
       return {
@@ -1432,9 +1443,11 @@ describe('Electron main startup', () => {
           ),
         crash: () => window.webContents.on.mock.calls
           .find(([name]: unknown[]) => name === 'render-process-gone')?.[1]({}, { reason: 'crashed', exitCode: 1 }),
-        finishLoad: () => [...window.webContents.on.mock.calls, ...window.webContents.once.mock.calls]
-          .filter(([name]: unknown[]) => name === 'did-finish-load')
-          .forEach(([, listener]: [string, () => void]) => listener()),
+        finishLoad: () => emit('did-finish-load'),
+        /** Fails the page load the way Electron reports one: -6 is a missing file, -3 an aborted load. */
+        failLoad: (code = -6) => emit('did-fail-load', {}, code, 'ERR', 'file:///index.html', true),
+        /** Page-load listeners still waiting for an event. */
+        waitingForLoad: () => window.webContents.on.mock.calls.length - window.webContents.removeListener.mock.calls.length,
         secondInstance: () => appHandler('second-instance')(),
         close: () => {
           const event = { preventDefault: vi.fn() }
@@ -1514,9 +1527,7 @@ describe('Electron main startup', () => {
       const app = await startMain({ sessionManager, coordinator: rendererTeardownCoordinatorStub() })
       app.reload()
       await eventually(() => expect(app.window.webContents.reload).toHaveBeenCalledOnce())
-      app.window.webContents.once.mock.calls
-        .filter(([name]: unknown[]) => name === 'did-finish-load')
-        .forEach(([, listener]: [string, () => void]) => listener())
+      app.finishLoad()
 
       sessionManager.closeForSender.mockRejectedValueOnce(cleanupFailure())
       app.close()
@@ -1664,9 +1675,8 @@ describe('Electron main startup', () => {
       expect(app.errorMessages()[1]).toMatch(/^TRACKING HAS STOPPED/u)
 
       // A reload the operator asks for now does start a page that tracks. The
-      // first call is the unload the earlier reload had already been allowed.
-      app.reload()
-      app.reload()
+      // abandoned one left no permission behind to unload without a drain.
+      expect(app.reload().preventDefault).not.toHaveBeenCalled()
       await app.acknowledge(2)
       await eventually(() => expect(app.window.webContents.reload).toHaveBeenCalledTimes(2))
       const notices = app.stopNotices().length
@@ -1694,7 +1704,8 @@ describe('Electron main startup', () => {
       await app.acknowledge(1)
       await eventually(() => expect(app.errorMessages()).toHaveLength(1))
       expect(app.errorMessages()[0]).toMatch(/^TRACKING HAS STOPPED/u)
-      expect(app.window.webContents.once.mock.calls.map(([name]: unknown[]) => name)).not.toContain('did-fail-load')
+      expect([...app.window.webContents.on.mock.calls, ...app.window.webContents.once.mock.calls]
+        .map(([name]: unknown[]) => name)).not.toContain('did-fail-load')
 
       // The quit has no load to wait for, so it drains at once.
       app.quit()
@@ -1759,14 +1770,130 @@ describe('Electron main startup', () => {
       await expect(app.invoke(store('finish-mission'), mission.id)).resolves.toMatchObject({ status: 'finished' })
     })
 
-    it('says an archive record failed, not the evidence drain, when Archive Review cannot record its closing', async () => {
+    it.each([
+      ['ARCHIVE_REVIEW_CLOSE_AUDIT_FAILED', /An archive record could not be checked or saved/u, 'archive_record_failed'],
+      ['ARCHIVE_REVIEW_MUTATION_AUDIT_FAILED', /An archive record could not be checked or saved/u, 'archive_record_failed'],
+      // Closing the review source failed, so its decrypted copy was never swept.
+      ['EIO', /decrypted archive-review working copy may remain/u, 'archive_review_plaintext_cleanup_blocked'],
+    ])('says what Archive Review failed at, not the evidence drain, for %s', async (code, cause, failureClass) => {
       const sessionManager = archiveReviewSessionManagerStub()
-      sessionManager.closeForSender.mockRejectedValue(Object.assign(new Error('busy'), { code: 'ARCHIVE_REGISTRY_WRITE_FAILED' }))
+      sessionManager.closeForSender.mockRejectedValue(Object.assign(new Error('failed'), { code }))
       const app = await startMain({ sessionManager })
       app.close()
       await eventually(() => expect(app.errorMessages()).toHaveLength(1))
-      expect(app.errorMessages()[0]).toMatch(/An archive record could not be checked or saved/u)
+      expect(app.errorMessages()[0]).toMatch(cause)
+      expect(app.errorMessages()[0]).not.toMatch(/evidence could not be drained/u)
       expect(app.errorMessages()[0]).toMatch(/did not stop tracking/u)
+      await eventually(() => expect(readFileSync(path.join(testUserDataPath, 'logs', 'runtime.log'), 'utf8')).toContain(failureClass))
+    })
+
+    it('does not let a reload that finishes loading hide that a newer close stopped tracking', async () => {
+      const sessionManager = archiveReviewSessionManagerStub()
+      const app = await startMain({ sessionManager })
+      app.reload()
+      await app.acknowledge(1)
+      await eventually(() => expect(app.window.webContents.reload).toHaveBeenCalledOnce())
+
+      // The close waits for the page being loaded, then drains that page.
+      app.close()
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(app.teardownRequests()).toHaveLength(1)
+      app.finishLoad()
+      sessionManager.closeForSender.mockResolvedValueOnce(undefined).mockRejectedValueOnce(cleanupFailure())
+      await app.acknowledge(2)
+      await eventually(() => expect(app.errorMessages()).toHaveLength(1))
+      expect(app.errorMessages()[0]).toMatch(/^TRACKING HAS STOPPED/u)
+      expect(app.stopNotices().length).toBeGreaterThan(0)
+      await expect(requestPositions(app)).rejects.toThrow(TRACKING_REFUSED)
+    })
+
+    it('says so and keeps refusing positions when a reload fails to load after a lost stop request', async () => {
+      const app = await startMain({ sessionManager: archiveReviewSessionManagerStub() })
+      const listening = app.waitingForLoad()
+      app.window.webContents.send.mockImplementationOnce(() => { throw new Error('frame was disposed') })
+      app.reload()
+      await eventually(() => expect(app.window.webContents.reload).toHaveBeenCalledOnce())
+      app.failLoad()
+
+      await eventually(() => expect(app.errorMessages()).toHaveLength(1))
+      expect(app.errorMessages()[0]).toMatch(/^TRACKING HAS STOPPED/u)
+      expect(app.errorMessages()[0]).toMatch(/map window could not be reloaded/u)
+      expect(app.stopNotices().length).toBeGreaterThan(0)
+      await expect(requestPositions(app)).rejects.toThrow(TRACKING_REFUSED)
+      expect(app.waitingForLoad()).toBe(listening)
+      // The failed reload left no permission to unload without a drain.
+      expect(app.reload().preventDefault).not.toHaveBeenCalled()
+    })
+
+    it('ignores a failed sub-frame, and a reload aborted only because a newer one replaced it', async () => {
+      const app = await startMain({ sessionManager: archiveReviewSessionManagerStub() })
+      app.window.webContents.isLoadingMainFrame = vi.fn(() => true)
+      app.reload()
+      await app.acknowledge(1)
+      await eventually(() => expect(app.window.webContents.reload).toHaveBeenCalledOnce())
+      app.failLoad(-3)
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      app.finishLoad()
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(app.errorMessages()).toHaveLength(0)
+      expect(app.stopNotices()).toHaveLength(0)
+      await expect(requestPositions(app)).rejects.not.toThrow(TRACKING_REFUSED)
+    })
+
+    it('refuses settings, map and Archive Review changes while a failed quit is held', async () => {
+      const sessionManager = archiveReviewSessionManagerStub()
+      sessionManager.prepareClose.mockRejectedValueOnce(cleanupFailure())
+      // An archive correction keeps its review open through the early cleanup.
+      sessionManager.hasReviewActivity.mockReturnValue(true)
+      const app = await startMain({ sessionManager, realArchiveReviewIpc: true })
+      const saved = () => readFileSync(path.join(testUserDataPath, 'settings.json'), 'utf8')
+      app.quit()
+      await app.acknowledge(1)
+      await eventually(() => expect(app.errorMessages()).toHaveLength(1))
+
+      for (const channel of [
+        'sartracker:save-app-settings', 'sartracker:import-official-map-package', 'sartracker:save-watched-gpx-folders',
+        'sartracker:archive-review:open', 'sartracker:archive-review:close', 'sartracker:archive-review:cancel', 'sartracker:archive-review:read',
+      ]) {
+        await expect(app.invoke(channel, {}), channel).rejects.toThrow(/Not saved: SAR Tracker is closing/u)
+      }
+      expect(saved).toThrow()
+      const denied = { sender: app.window.webContents, returnValue: undefined }
+      app.electronMock.ipcMain.on.mock.calls
+        .find(([name]: unknown[]) => name === 'sartracker:archive-review:mutation-denied')?.[1](denied, {})
+      expect(denied.returnValue).toEqual({ ok: false, code: 'ARCHIVE_REVIEW_MUTATION_AUDIT_FAILED' })
+      expect(sessionManager.recordMutationDenied).not.toHaveBeenCalled()
+      // Reading them still works.
+      await expect(app.invoke('sartracker:load-app-settings')).resolves.toBeDefined()
+      await expect(app.invoke('sartracker:load-watched-gpx-folders', 'mission-1')).resolves.toMatchObject({ paths: [] })
+
+      // A review that is already closed has nothing left to write, so leaving it is confirmed.
+      sessionManager.hasReviewActivity.mockReturnValue(false)
+      const sessionId = '987c24da-d3cf-4cac-84d2-b1df45a0e94c'
+      await expect(app.invoke('sartracker:archive-review:close', { sessionId })).resolves.toBe(true)
+    })
+
+    it.each([true, false])('says tracking has stopped while a shutdown past its deadline finishes (backup: %s)', async (backupInProgress) => {
+      let settle: (() => void) | undefined
+      const app = await startMain({
+        sessionManager: archiveReviewSessionManagerStub(),
+        adjustStore: (store) => {
+          store.prepareClose = vi.fn()
+            .mockRejectedValueOnce(Object.assign(new Error('deadline'), { code: 'SHUTDOWN_DEADLINE_EXCEEDED', backupInProgress }))
+            .mockResolvedValue(undefined)
+          store.whenShutdownSettled = () => new Promise<void>((resolve) => { settle = resolve })
+        },
+      })
+      app.quit()
+      await app.acknowledge(1)
+      await eventually(() => expect(app.electronMock.dialog.showMessageBox).toHaveBeenCalledOnce())
+      const { message } = app.electronMock.dialog.showMessageBox.mock.calls[0]![0] as { message: string }
+      expect(message).toMatch(/^TRACKING HAS STOPPED/u)
+      expect(message).toMatch(/will close by itself/u)
+      // It finishes on its own, so closing it again is not the next step.
+      expect(message).not.toMatch(/Close SAR Tracker again/u)
+      settle?.()
+      await eventually(() => expect(app.electronMock.app.exit).toHaveBeenCalledWith(0))
     })
 
     it('says mission storage failed, not the evidence drain, when a store task fails', async () => {
@@ -5006,6 +5133,7 @@ function archiveReviewSessionManagerStub() {
     hasReviewActivity: vi.fn(() => false),
     prepareClose: vi.fn(async () => undefined),
     read: vi.fn(),
+    recordMutationDenied: vi.fn(() => true),
     sweepStartup: vi.fn(async () => undefined),
   }
 }
@@ -5104,6 +5232,7 @@ function createElectronMock(
         isDestroyed: vi.fn(() => false),
         on: vi.fn(),
         once: vi.fn(),
+        removeListener: vi.fn(),
         reload: vi.fn(),
         stop: vi.fn(),
         send: vi.fn(),

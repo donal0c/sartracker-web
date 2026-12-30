@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { useLayerVisibilityStore } from '../layers/layer-visibility-store'
 import { useMissionStore, type MissionRuntimePhase } from '../mission/mission-store'
 import type { NormalizedTrackingPosition, TrackingConnectionStatus } from '../tracking/tracking-types'
-import type { TrackingWarningCode } from '../tracking/tracking-warnings'
+import { MISSION_PAUSED_WARNING, type TrackingWarningCode } from '../tracking/tracking-warnings'
 import { useCoverageStore } from '../tracking/coverage-store'
 import type { CoverageState } from '../tracking/coverage-controller'
 import { summarizeCoverageStatus } from '../tracking/coverage-progress'
@@ -28,7 +28,7 @@ const MAP_NOT_UPDATING_ISSUE = 'Map is not showing the latest positions'
 const MAP_NOT_UPDATING_WORD = 'Map not updating'
 
 /** The routine notice the poller and mission bridge publish while a mission is paused. */
-const PAUSE_NOTICE = 'Live refresh suspended while mission is paused.'
+const PAUSE_NOTICE = MISSION_PAUSED_WARNING.text
 
 /**
  * Takes the routine pause notice out of a paused status, keeping every other

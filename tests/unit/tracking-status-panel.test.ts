@@ -5,7 +5,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { TrackingStatusPanel } from '../../src/components/tracking-status-panel'
 import { useDeviceWorkspaceStore } from '../../src/features/tracking/device-workspace-store'
-import { useTrackingStore } from '../../src/features/tracking/tracking-store'
+import { startMissionTrackingStatusBridge } from '../../src/features/tracking/mission-tracking-status-bridge'
+import {
+  applyTrackingSnapshot,
+  applyTrackingStatus,
+  markTrackingStopped,
+  useTrackingStore,
+} from '../../src/features/tracking/tracking-store'
+import { appendTrackingWarnings } from '../../src/features/tracking/tracking-warnings'
 import { useTrackingStyleStore } from '../../src/features/tracking/tracking-style-store'
 import { useIngestHealthStore } from '../../src/features/tracking/ingest-health-store'
 import { useStationaryAttentionStore } from '../../src/features/tracking/stationary-attention-store'
@@ -47,6 +54,41 @@ describe('TrackingStatusPanel', () => {
     useCoverageStore.setState(useCoverageStore.getInitialState())
     useMissionStore.setState(useMissionStore.getInitialState())
     useLayerVisibilityStore.setState(useLayerVisibilityStore.getInitialState())
+  })
+
+  it.each([
+    ['paused', false], ['paused', true], ['recovery', false], ['recovery', true],
+  ] as const)('shows a window that stopped while %s as offline, with no pause or resume advice (other problem: %s) [audit B1]', (phase, otherProblem) => {
+    useMissionStore.setState({ phase })
+    const stopBridge = startMissionTrackingStatusBridge({ applySnapshot: applyTrackingSnapshot, applyStatus: applyTrackingStatus })
+    const history = 'Some history rows were rejected for Alpha.'
+    if (otherProblem) {
+      // The poller joins the pause notice and any open problem into one text.
+      const { status } = useTrackingStore.getState()
+      applyTrackingStatus({ ...status, ...appendTrackingWarnings(status, { code: 'history_rows_rejected', text: history }) })
+    }
+    markTrackingStopped()
+    stopBridge()
+
+    const { status } = useTrackingStore.getState()
+    expect(status.mode).toBe('offline')
+    expect(status.warningCodes).toEqual(otherProblem ? ['tracking_stopped', 'history_rows_rejected'] : ['tracking_stopped'])
+    expect(status.warning).toBe('Tracking has stopped because SAR Tracker was asked to close or reload.'
+      + (otherProblem ? ` Also reported: ${history}` : ''))
+    render(React.createElement(TrackingStatusPanel))
+    expect(host!.querySelector('[data-testid="tracking-mode-chip"]')?.textContent).toMatch(/offline/iu)
+    expect(host!.textContent).not.toMatch(/live refresh suspended|resume mission/iu)
+  })
+
+  it('labels a stopped window offline even when its kept problem also says refresh is suspended [audit B1]', () => {
+    applyTrackingStatus({
+      mode: 'online', consecutiveFailures: 0, recovered: false, lastSuccessAt: null,
+      warning: 'LIVE REFRESH SUSPENDED — new positions are not being saved to the mission record.', warningCodes: ['evidence_backpressure'],
+    })
+    markTrackingStopped()
+    render(React.createElement(TrackingStatusPanel))
+    expect(host!.querySelector('[data-testid="tracking-mode-chip"]')?.textContent).toMatch(/offline/iu)
+    expect(host!.textContent).toContain('new positions are not being saved')
   })
 
   it('does not call the stream healthy in green while every position is stale [M-20]', () => {

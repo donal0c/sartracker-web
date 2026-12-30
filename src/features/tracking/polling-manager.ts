@@ -8,6 +8,8 @@ import {
   combineTrackingWarnings,
   type TrackingWarning,
   type TrackingWarningFields,
+  MISSION_PAUSED_WARNING,
+  MISSION_WAITING_WARNING,
 } from './tracking-warnings'
 import {
   createBreadcrumbAccumulator,
@@ -1323,13 +1325,8 @@ export function createPollingManager(
    * warnings follow the pause notice; a mission-less idle state shows none.
    */
   function getInactiveMissionWarning(pollingMode: 'paused' | 'idle'): TrackingWarningFields {
-    const code = pollingMode === 'paused' ? 'mission_paused' : 'mission_waiting'
-    const notice = options.getInactiveWarning?.(pollingMode) ?? {
-      code,
-      text: pollingMode === 'paused'
-        ? 'Live refresh suspended while mission is paused.'
-        : 'Waiting for an active mission.',
-    }
+    const notice = options.getInactiveWarning?.(pollingMode)
+      ?? (pollingMode === 'paused' ? MISSION_PAUSED_WARNING : MISSION_WAITING_WARNING)
     return pollingMode === 'paused'
       ? combineTrackingWarnings(notice, ...getDisplayedTrailWarnings('suspended'))
       : combineTrackingWarnings(notice)
