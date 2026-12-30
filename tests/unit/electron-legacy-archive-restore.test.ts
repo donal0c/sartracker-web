@@ -993,6 +993,37 @@ describe('legacy plaintext archive streaming restore', () => {
     expect(JSON.stringify(result.attachmentMappings)).not.toContain('/second-host')
   })
 
+  it('restores a legacy attachment whose archived name has decomposed accents [audit B2]', async () => {
+    const missionId = 'mission-legacy-accent'
+    const name = 'S\u0065\u0301an.jpg'
+    const data = Buffer.from('LEGACY-ACCENT-BYTES')
+    const fixture = await createFixture({
+      missionId,
+      databaseAttachmentReferences: [{
+        kind: 'marker',
+        id: 'marker-accent',
+        attachmentPath: `/legacy/missions/${missionId}/attachments/${name}`,
+      }],
+      extraEntries: [{ name: `attachments/${name}`, data }],
+    })
+    const sessionDirectory = path.join(rootDirectory, 'accent-session')
+
+    const result = await restoreTrackedLegacyMissionArchive({
+      archivePath: fixture.archivePath,
+      sessionDirectory,
+      expectedMissionId: missionId,
+    })
+
+    expect(result.attachmentMappings).toEqual([{
+      entryName: `attachments/${name}`,
+      sourceRelativePath: name,
+      sha256: sha256(data),
+      sizeBytes: data.byteLength,
+      references: [{ referenceKind: 'marker', referenceId: 'marker-accent' }],
+    }])
+    expect(await readFile(path.join(sessionDirectory, 'attachments', name))).toEqual(data)
+  })
+
   it('rejects an unprefixed ambiguous basename instead of guessing between DB paths', async () => {
     const missionId = 'mission-legacy-ambiguous-attachment'
     const basename = 'same-name.jpg'
@@ -1248,6 +1279,12 @@ describe('legacy plaintext archive streaming restore', () => {
       { name: 'attachments/evidence.bin', data: Buffer.from('two') },
     ] })
     await expectFailedWithMainOwnedResidue(caseCollision.bytes, caseCollision.missionId, /duplicate|collid/iu)
+
+    const accentCollision = await createFixture({ extraEntries: [
+      { name: 'attachments/S\u00e9an.bin', data: Buffer.from('one') },
+      { name: 'attachments/S\u0065\u0301an.bin', data: Buffer.from('two') },
+    ] })
+    await expectFailedWithMainOwnedResidue(accentCollision.bytes, accentCollision.missionId, /duplicate|collid/iu)
   })
 
   it.each([

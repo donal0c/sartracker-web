@@ -361,8 +361,10 @@ function normalizeMissionId(missionId) {
   return missionId
 }
 
+/** Returns one stored attachment name with composed accents and no path characters [audit B2]. */
 function normalizeAttachmentFileName(fileName) {
   const normalized = readString({ fileName }, 'fileName')
+    .normalize('NFC')
     .trim()
     .replace(/[\\/:*?"<>|]+/g, '-')
   if (normalized === '') {
