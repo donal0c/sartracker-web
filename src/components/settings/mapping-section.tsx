@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { useMissionStore } from '../../features/mission/mission-store'
 import type { DiscoveryPreview, OfficialMapImportProgress } from '../../types/electron-bridge'
 import { DiscoveryReview } from './discovery-preview'
 
@@ -43,6 +44,13 @@ export function MappingSection(props: MappingSectionProps) {
   const [choosingSource, setChoosingSource] = useState(false)
   const [review, setReview] = useState<{ file: string; preview: DiscoveryPreview } | null>(null)
   const pending = draft.officialMaps.packages.find((entry) => entry.status === 'pending')
+  const phase = useMissionStore(state => state.phase)
+  const blocked = phase !== 'idle'
+  const [mapError, setMapError] = useState<string | null>(null)
+  const notice = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (mapError) notice.current?.scrollIntoView?.({ block: 'nearest' })
+  }, [mapError])
 
   return (
     <>
@@ -142,7 +150,8 @@ export function MappingSection(props: MappingSectionProps) {
             <button
               className="sar-button px-4 py-3 text-[11px] font-bold uppercase tracking-wider disabled:opacity-40"
               data-testid="choose-official-map-package"
-              disabled={props.busy || pending !== undefined}
+              aria-describedby={blocked || mapError ? 'map-setup-notice' : undefined}
+              disabled={blocked || props.busy || pending !== undefined}
               onClick={() => {
                 void handleChoosePackage()
               }}
@@ -153,7 +162,16 @@ export function MappingSection(props: MappingSectionProps) {
           </div>
         ) : null}
 
-        {review && !props.busy && (
+        {isElectronRuntimeAvailable() && (blocked || mapError) && (
+          <div id="map-setup-notice" ref={notice} role={blocked ? 'status' : 'alert'}
+            className="border-l-4 border-amber-600 bg-amber-50 px-4 py-3 text-sm text-amber-950">
+            <strong className="block">{!blocked ? 'Map installation stopped' :
+              phase === 'active' ? 'A mission is running' :
+              phase === 'paused' ? 'A mission is paused' : 'Mission recovery is pending'}</strong>
+            {blocked ? 'Install Discovery maps between missions. Wait until the mission is finished. Pausing it won’t enable installation.' : mapError}
+          </div>
+        )}
+        {review && !blocked && !props.busy && (
           <DiscoveryReview preview={review.preview}
             dismiss={() => setReview(null)} prepare={() => void handleChoosePackage(review)} />
         )}
@@ -233,6 +251,7 @@ export function MappingSection(props: MappingSectionProps) {
     let unsubscribe: (() => void) | undefined
     const signal = props.beginImport()
     if (!signal) return
+    setMapError(null)
     onError(null)
     try {
       const chooser = window.sartrackerElectron?.chooseOfficialMapPackagePath
@@ -245,6 +264,7 @@ export function MappingSection(props: MappingSectionProps) {
       }
       setReview(null)
       const packagePath = confirmed?.file ?? await chooser()
+      if (useMissionStore.getState().phase !== 'idle') return
       if (packagePath !== null && !signal.aborted) {
         if (/\.tiff?$/iu.test(packagePath) && !confirmed) {
           props.onProgress({ phase: 'preview', completed: 0, total: null })
@@ -253,6 +273,7 @@ export function MappingSection(props: MappingSectionProps) {
           if (!signal.aborted) setReview({ file: packagePath, preview })
           return
         }
+        props.onProgress({ phase: confirmed ? 'source' : 'copy', completed: 0, total: null })
         unsubscribe = window.sartrackerElectron?.onOfficialMapPackageProgress?.((progress) => {
           if (!signal.aborted) props.onProgress(progress)
         })
@@ -281,7 +302,9 @@ export function MappingSection(props: MappingSectionProps) {
     } catch (chooseError) {
       if (signal.aborted) return
       const message = toErrorMessage(chooseError).replace(/^Error invoking remote method '[^']+': Error: /u, '')
-      onError(message)
+      setMapError(message.includes('outside an active mission')
+        ? 'Install maps between missions. Check for a running or paused mission and any pending recovery.'
+        : message)
     } finally {
       if (!signal.aborted) {
         unsubscribe?.()

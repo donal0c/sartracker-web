@@ -119,6 +119,8 @@ the browser.
 
 ### Discovery GeoTIFF setup
 
+On the installed desktop build, check that Add Discovery map is disabled with the reason visible beside it during a training mission and while paused. After finishing, check that a rejected file gives a visible reason and allows another choice.
+
 Run `electron:smoke:official-map-qualification` on the packaged desktop with
 network access blocked. It prepares a synthetic region, removes the source,
 saves the local copy and checks the pixel at the ITM origin. Keep this evidence
@@ -180,6 +182,7 @@ Before its Linear issue closes:
 | Casualty star stayed one size after editing (13.8 team report) | DON-404 | The size control changed only the label on the main map. Both maps used a fixed star and the backup map also ignored the label size. Tests checked the saved number and that a star was visible, never its size before and after an edit. | `marker-geojson` covers default, minimum, maximum and other markers. `electron-marker-grid-readback` reopens SQLite. Chromium `marker.spec.ts` measures the red star, clicks its enlarged edge and reloads the backup map. Packaged `team-workflow` edits the saved casualty from 16 to 28, compares red pixels at the same map point and checks the stored size. Inspect both captures for clear labels. |
 | TB13-01 map orientation | — | Not a defect: the map had been rotated; the compass resets it (confirmed by the reporter). | None needed. |
 | Saved marker photo could not be opened (13.8 Ubuntu hand check) | DON-394 | The smoke checked the stored photo hash and never exercised the marker editor's Open action. | Unit `marker-dialog-attachment` and `electron-marker-attachment-open-ipc`; `markers-gpx` photo viewer hand check after relaunch, including missing-file feedback. |
+| Map chooser appeared to start during a mission (Kerry, 13.9) | DON-448 | Idle-only setup tests missed the misleading 0% and small refusal after file selection. | **Offline map package** checks the disabled chooser and explanation during a training mission. Browser checks cover small and normal windows and retry. |
 | TB13-02 Discovery package rejected | DON-144 | The 13.4 smoke did not test offline maps; the supplied package declares zoom 8 but starts at 9. | **Offline map package** row must use the package the team actually holds: team-smoke `offline-map`; unit `official-map-package` "declares more zoom levels" [DON-144]. |
 | TB13-03 no history before mission start | DON-291 | The smoke never used a Start Offset, and added participants after Start. | **Tracking** row, start-with-lookback phase (above). |
 | TB13-03 cause, found by team-mission | DON-292 | Every earlier flow started the first mission of a fresh profile; after any finished mission the pre-start selection was dropped. | **Team mission scenario** (lived-in profile); E2E `participants.spec.ts` [DON-292]. |

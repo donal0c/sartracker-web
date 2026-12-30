@@ -1,6 +1,57 @@
 import { expect, test } from '@playwright/test'
 import { DEFAULT_APP_SETTINGS } from '../../src/features/settings/settings-types'
 import type { OfficialMapImportProgress } from '../../src/types/electron-bridge'
+import { openMissionPanel } from './helpers/workspace-panels'
+
+for (const width of [1024, 1440]) {
+  test(`explains blocked map installation beside Add at ${width}px [DON-448]`, async ({ page }, info) => {
+    await page.setViewportSize({ width, height: width === 1024 ? 600 : 900 })
+    await page.goto('/?missionHarness=1')
+    await expect(page.getByTestId('app-title')).toContainText('SAR Tracker')
+    await openMissionPanel(page)
+    await page.getByTestId('mission-name-input').fill('Training')
+    await page.getByTestId('mission-start-btn').click()
+    await expect(page.getByTestId('current-mission-name')).toContainText('Training')
+    await page.evaluate(settings => {
+      Object.defineProperty(window, 'sartrackerElectron', { value: {
+        archiveReview: { supported: false }, loadAppSettings: async () => settings,
+      } })
+    }, DEFAULT_APP_SETTINGS)
+    await page.getByTestId('open-settings-workspace').click()
+    await page.getByTestId('settings-section-mapping').click()
+    const add = page.getByTestId('choose-official-map-package')
+    await expect(add).toBeDisabled()
+    const notice = page.locator('#map-setup-notice')
+    await expect(notice).toContainText('A mission is running')
+    await notice.scrollIntoViewIfNeeded()
+    await expect(notice).toBeInViewport({ ratio: 1 })
+    await expect(add).toBeInViewport({ ratio: 1 })
+    await page.screenshot({ path: info.outputPath('blocked.png') })
+  })
+}
+
+test('shows the specific map failure next to Add and allows retry [DON-448]', async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 600 })
+  await page.goto('/?missionHarness=1')
+  await expect(page.getByTestId('app-title')).toContainText('SAR Tracker')
+  await page.evaluate(settings => {
+    Object.defineProperty(window, 'sartrackerElectron', { value: {
+      archiveReview: { supported: false }, loadAppSettings: async () => settings,
+      chooseOfficialMapPackagePath: async () => '/synthetic/bad.tif',
+      importOfficialMapPackage: async () => undefined,
+      previewDiscoveryGeoTiff: async () => { throw new Error("Error invoking remote method 'preview': Error: Choose a colour map.") },
+    } })
+  }, DEFAULT_APP_SETTINGS)
+  await page.getByTestId('open-settings-workspace').click()
+  await page.getByTestId('settings-section-mapping').click()
+  const add = page.getByTestId('choose-official-map-package')
+  await add.click()
+  const notice = page.locator('#map-setup-notice')
+  await expect(notice).toContainText('Choose a colour map.')
+  await expect(notice).not.toContainText('remote method')
+  await expect(notice).toBeInViewport({ ratio: 1 })
+  await expect(add).toBeEnabled()
+})
 
 test('GeoTIFF setup shows both areas, waits for confirmation and warns about lost detail [DON-144]', async ({ page }, info) => {
   await page.setViewportSize({ width: 1024, height: 600 })

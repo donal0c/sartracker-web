@@ -15,7 +15,7 @@ import path from 'node:path'
 import { pipeline } from 'node:stream/promises'
 
 import { delay, launchApp } from '../lib/app.mjs'
-import { bodyText, closeWorkspace, openSettingsSection, waitForBasemapLabel } from '../lib/operator.mjs'
+import { bodyText, closeWorkspace, openSettingsSection, startMission, waitForBasemapLabel } from '../lib/operator.mjs'
 import { NotTested, expectProduct } from '../lib/results.mjs'
 
 const VERIFY_TIMEOUT_MS = 15 * 60_000
@@ -77,6 +77,16 @@ export default [
       expectProduct(afterRestart.includes('Discovery Topo'),
         `After restart the map is "${afterRestart}", not Discovery Topo.`)
       await verifyIrishGrid(second, false)
+      await startMission(second.page, 'Map Setup Training', [])
+      await second.page.getByTestId('open-settings-workspace').click()
+      await openSettingsSection(second.page, 'mapping')
+      const notice = second.page.locator('#map-setup-notice')
+      await notice.scrollIntoViewIfNeeded({ timeout: 5000 })
+      expectProduct(await second.page.getByTestId('choose-official-map-package').isDisabled()
+        && await notice.isVisible() && (await notice.innerText()).includes('mission is running'),
+      'A running mission must prevent choosing a map and explain why (DON-448).')
+      await second.shot('map-setup-during-mission')
+      await closeWorkspace(second.page)
       await second.stop()
       const restarted = await readStoredPackage(profile)
       expectProduct(restarted?.status === 'ready', `After restart the stored package is ${restarted?.status}.`)
