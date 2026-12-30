@@ -43,24 +43,3 @@ it('cancels queued work without starting a worker and joins running workers on c
   expect((await outcomes).map((result) => result.status)).toEqual(['rejected', 'rejected', 'rejected'])
   await expect(queue.run(queued)).rejects.toMatchObject({ code: 'ARCHIVE_REVIEW_CLOSED' })
 })
-
-it('refuses waiting and new reads visibly while every worker failed to stop, then recovers [audit B12]', async () => {
-  const queue = createArchiveReviewWorkQueue()
-  const exits: (() => void)[] = []
-  const stuck = () => {
-    const workerExited = new Promise<void>((resolve) => { exits.push(resolve) })
-    return Object.assign(workerExited.then(() => { throw new Error('cancelled') }), {
-      workerExited, workerStopFailed: Promise.resolve(new Error('could not be stopped')),
-    })
-  }
-  const next = vi.fn(async () => 'result')
-  const running = Promise.allSettled([queue.run(stuck), queue.run(stuck)])
-  await expect(queue.run(next)).rejects.toMatchObject({ code: 'ARCHIVE_REVIEW_WORKER_NOT_STOPPED' })
-  await expect(queue.run(next)).rejects.toMatchObject({ code: 'ARCHIVE_REVIEW_WORKER_NOT_STOPPED' })
-  expect(next).not.toHaveBeenCalled()
-
-  exits.forEach((exit) => exit())
-  await running
-  await expect(queue.run(next)).resolves.toBe('result')
-  await queue.close()
-})

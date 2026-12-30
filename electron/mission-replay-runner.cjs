@@ -6,23 +6,13 @@ const { assertReplayResultBounded } = require('./mission-replay-message-policy.c
 const { emitReplayPagingDiagnostic, REPLAY_PAGING_CHANGED_MESSAGE } = require('./mission-replay-paging-diagnostic.cjs')
 
 const DEFAULT_WORKER_PATH = path.join(__dirname, 'mission-replay-worker.cjs')
-/** How long a worker may take to exit after it was told to stop. */
-const DEFAULT_STOP_GRACE_MS = 10_000
 
-/**
- * Runs one cancellable replay read and terminates obsolete work promptly.
- *
- * A cancelled read settles only when its worker has exited, so a caller can tell
- * stopped work from work still running. `workerStopFailed` resolves with an error if
- * termination fails or the worker outlives the stop grace; it never settles otherwise.
- */
+/** Runs one cancellable replay read and terminates obsolete work promptly. */
 function runMissionReplayInWorker(input) {
   const normalizedQuery = normalizeReplayWorkerQuery(input.query, input.kind)
   if (input.signal?.aborted === true) return Promise.reject(createAbortError())
   let resolveWorkerExit
   const workerExited = new Promise((resolve) => { resolveWorkerExit = resolve })
-  let resolveStopFailed
-  const workerStopFailed = new Promise((resolve) => { resolveStopFailed = resolve })
   const result = new Promise((resolve, reject) => {
     let worker
     try {
@@ -46,35 +36,19 @@ function runMissionReplayInWorker(input) {
     }
     let settled = false
     let completed = null
-    let cancellation = null
-    let stopTimer = null
     const timeout = setTimeout(() => rejectAndTerminate(new Error('Mission replay worker timed out.')), 30_000)
     const cleanup = () => {
       clearTimeout(timeout)
       input.signal?.removeEventListener('abort', handleAbort)
-    }
-    const stopWorker = () => {
-      stopTimer = setTimeout(() => resolveStopFailed(createStopError('it is still running')),
-        input.stopGraceMs ?? DEFAULT_STOP_GRACE_MS)
-      stopTimer.unref()
-      void worker.terminate().catch((error) => resolveStopFailed(
-        createStopError(safeMessage(error instanceof Error ? error.message : error)),
-      ))
     }
     const rejectAndTerminate = (error) => {
       if (settled) return
       settled = true
       cleanup()
       reject(error)
-      stopWorker()
+      void worker.terminate().catch(() => undefined)
     }
-    const handleAbort = () => {
-      if (settled) return
-      settled = true
-      cleanup()
-      cancellation = createAbortError()
-      stopWorker()
-    }
+    const handleAbort = () => rejectAndTerminate(createAbortError())
     input.signal?.addEventListener('abort', handleAbort, { once: true })
     worker.once('message', (message) => {
       if (settled) return
@@ -96,9 +70,7 @@ function runMissionReplayInWorker(input) {
       new Error(`Mission replay worker failed: ${safeMessage(error.message)}`),
     ))
     worker.once('exit', (code) => {
-      clearTimeout(stopTimer)
       resolveWorkerExit()
-      if (cancellation !== null) reject(cancellation)
       if (settled) return
       settled = true
       cleanup()
@@ -107,7 +79,6 @@ function runMissionReplayInWorker(input) {
     })
   })
   Object.defineProperty(result, 'workerExited', { value: workerExited })
-  Object.defineProperty(result, 'workerStopFailed', { value: workerStopFailed })
   return result
 }
 
@@ -129,23 +100,8 @@ function createAbortError() {
   return error
 }
 
-/** Describes a worker that was told to stop but is not known to have exited. */
-function createStopError(reason) {
-  return new Error(`Mission replay worker could not be stopped: ${reason}.`)
-}
-
-/**
- * Resolves once a cancelled read has ended, or rejects when its worker could not be
- * stopped, so cancellation is never reported as successful while the work goes on.
- */
-async function waitForReplayCancellation(completion, workerStopFailed) {
-  const ended = completion.then(() => null, () => null)
-  const stopError = await Promise.race(workerStopFailed === undefined ? [ended] : [ended, workerStopFailed])
-  if (stopError !== null) throw stopError
-}
-
 function safeMessage(value) {
   return String(value ?? 'unknown error').replace(/[\r\n]+/gu, ' ').trim().slice(0, 500)
 }
 
-module.exports = { runMissionReplayInWorker, waitForReplayCancellation }
+module.exports = { runMissionReplayInWorker }

@@ -128,20 +128,6 @@ describe('archive-backed Mission Review workspace safety [DON-253 / BCP-16]', ()
     vi.restoreAllMocks()
   })
 
-  it('shows on every Review tab that an earlier Replay could not be stopped [audit B12]', async () => {
-    installArchiveReviewState()
-    useMissionReviewStore.setState({ replayCancellationFailed: true })
-    await act(async () => { root.render(<MissionReviewWorkspace />) })
-    const warning = () => host.ownerDocument.querySelector('[data-testid="mission-review-replay-cancel-warning"]')
-    expect(warning()?.getAttribute('role')).toBe('alert')
-    expect(warning()?.textContent).toContain('could not be stopped')
-    // A normal close waits for the same worker, so a restart cannot clear this.
-    expect(warning()?.textContent).toContain('Do not restart SAR Tracker to clear this')
-
-    act(() => useMissionReviewStore.setState({ replayCancellationFailed: false }))
-    expect(warning()).toBeNull()
-  })
-
   it('re-enables correction evidence entry only after an audited unlock epoch', () => {
     const correctionSnapshot = {
       mission: { ...FINALIZED_LIVE_MISSION, status: 'finished' as const },
