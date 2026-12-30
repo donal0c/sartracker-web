@@ -314,6 +314,30 @@ describe('Electron startup evidence service', () => {
     }
   })
 
+  it('refuses to replace an unreaped writer and keeps shutdown blocked', async () => {
+    vi.useFakeTimers()
+    try {
+      const original = createUtilityProcess({ ignoresKill: true })
+      const fork = vi.fn().mockReturnValueOnce(original.child)
+      const killProcess = vi.fn()
+      const onInterruption = vi.fn()
+      const service = createStartupEvidenceService({
+        enabled: true, userDataPath: '/profile', utilityProcess: { fork }, killProcess, onInterruption,
+      })
+      await vi.advanceTimersByTimeAsync(0)
+      await service.ready
+      original.child.emit('error', new Error('transport failed'))
+      await vi.advanceTimersByTimeAsync(1_500)
+      expect(killProcess).toHaveBeenCalledWith(original.child.pid, 'SIGKILL')
+      expect(original.exited).toBe(false)
+      expect(onInterruption.mock.calls).toEqual([['unavailable']])
+      await expect(service.close()).rejects.toThrow('could not be reaped')
+      expect(fork).toHaveBeenCalledOnce()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('does not launch a new writer when shutdown begins before the old writer exits', async () => {
     const original = createUtilityProcess()
     const fork = vi.fn().mockReturnValueOnce(original.child)

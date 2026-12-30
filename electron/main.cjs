@@ -1724,6 +1724,7 @@ if (ownsSingleInstanceLock) {
  */
 async function handleStartupFailure(error) {
   terminalFaultState.beginStartupFailure()
+  diagnosticNotice?.abort()
   const summary =
     error instanceof Error ? `${error.name}: ${error.message}` : 'Unknown startup failure'
   let crashEvidenceWrite = Promise.resolve()

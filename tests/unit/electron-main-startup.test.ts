@@ -193,6 +193,55 @@ describe('Electron main startup', () => {
     expect(electron.app.exit).not.toHaveBeenCalled()
   })
 
+  it.each(['quit', 'fatal fault', 'startup failure'])(
+    'cancels the diagnostic notice and suppresses further notices and restarts on %s',
+    async (trigger) => {
+      process.env.ELECTRON_RENDERER_URL = 'http://localhost:5173'
+      const processOn = vi.spyOn(process, 'on').mockImplementation(() => process)
+      let rejectLoad!: (error: Error) => void
+      const load = vi.fn(() => trigger === 'startup failure'
+        ? new Promise<never>((_, reject) => { rejectLoad = reject })
+        : Promise.resolve())
+      const electron = createElectronMock(vi.fn(), undefined, true, [], load)
+      let hooks!: { canRestart: () => boolean; onInterruption: (status: string) => Promise<void> }
+      Module._load = ((request: string, parent: NodeJS.Module | null, isMain: boolean) => {
+        if (request === 'electron') return electron
+        if (request === './startup-evidence-service.cjs') {
+          return { createStartupEvidenceService: (options: typeof hooks) => {
+            hooks = options
+            return { ...createInMemoryStartupLogs(), ready: Promise.resolve(), close: vi.fn(), terminate: vi.fn() }
+          } }
+        }
+        if (request === './renderer-teardown-coordinator.cjs') {
+          return { createRendererTeardownCoordinator: rendererTeardownCoordinatorStub }
+        }
+        return originalLoad(request, parent, isMain)
+      }) as typeof Module._load
+      require('../../electron/main.cjs')
+      await vi.waitFor(() => expect(load).toHaveBeenCalledOnce())
+      expect(hooks.canRestart()).toBe(true)
+      electron.dialog.showMessageBox.mockImplementationOnce(() => new Promise<never>(() => {}))
+      void hooks.onInterruption('recovered')
+      const notice = electron.dialog.showMessageBox.mock.calls.at(-1)?.at(-1) as { signal: AbortSignal }
+      expect(notice.signal.aborted).toBe(false)
+      if (trigger === 'startup failure') {
+        rejectLoad(new Error('renderer unavailable'))
+        await vi.waitFor(() => expect(startupProcessExit).toHaveBeenCalledWith(1))
+      } else if (trigger === 'fatal fault') {
+        const handleFatal = await findFatalHandler(processOn, 'uncaughtException')
+        handleFatal(new Error('synthetic fault'))
+      } else {
+        const quit = electron.app.on.mock.calls.find(([event]) => event === 'before-quit')?.[1]
+        quit({ preventDefault: vi.fn() })
+      }
+      expect(hooks.canRestart()).toBe(false)
+      expect(notice.signal.aborted).toBe(true)
+      await hooks.onInterruption('unavailable')
+      expect(electron.dialog.showMessageBox).toHaveBeenCalledOnce()
+      if (trigger !== 'startup failure') await vi.waitFor(() => expect(electron.app.exit).toHaveBeenCalledOnce())
+    },
+  )
+
   it('keeps operational window timers active when minimized', async () => {
     process.env.ELECTRON_RENDERER_URL = 'http://localhost:5173'
     const electronMock = createElectronMock(vi.fn(), undefined, true)
