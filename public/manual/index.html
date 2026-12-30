@@ -719,7 +719,8 @@
             fails, the Mission panel says so in words, for example <em>Earlier positions for Hill Team
             could not be loaded</em>.
             Unusable rows in the server's history (marked invalid, at 0,0, or with no time) do not hold this up.
-            The app leaves them out of the trail, keeps them as evidence and saves the good fixes. If it cannot
+            The app leaves them out of the trail, keeps them as evidence and saves the good fixes. The Tracking
+            panel then shows <strong>EARLIER POSITIONS LEFT OUT</strong> with the device's name and times. If it cannot
             save that evidence, <strong>EVIDENCE HEALTH</strong> turns red and Finish stays refused until it can.
           </p>
           <p>
@@ -916,6 +917,7 @@
               <tr><td><strong>MISSION BREADCRUMB STORAGE FAILED</strong></td><td>Positions may still be live, but saved history might not survive a restart. Export a support bundle before restarting if it is safe to.</td></tr>
               <tr><td><strong>TRACKING FALLBACK CACHE UPDATE FAILED</strong></td><td>The saved mission is still correct, but the last-known view after a restart may be out of date.</td></tr>
               <tr><td><strong>BREADCRUMB EVIDENCE WARNING</strong></td><td>Some rows in a history reply were rejected. Valid fixes carry on; the rejected rows are kept out of the trail.</td></tr>
+              <tr><td><strong>EARLIER POSITIONS LEFT OUT</strong></td><td>The server's earlier history for the named device had rows the app could not use, so they are missing from the trail for the times shown. <strong>No usable position</strong> means that for some or all of that time the server sent nothing the app could use. Do not read that stretch as "nobody was there"; check with the team. The rows are kept as evidence. The warning stays until the mission changes or the app restarts.</td></tr>
               <tr><td><strong>POSITION SOURCE CONFLICT</strong></td><td>The server sent different fixes with the same position ID. The saved trail keeps the first accepted fix. SAR Tracker records the conflicting fix separately in the mission record. The device marker may still show the conflicting fix. Check positions with the team. This warning can appear after a restart, before the next update.</td></tr>
               <tr><td><strong>EVIDENCE HEALTH</strong> (amber or red)</td><td>Rejected-position or other evidence is waiting to be saved, or could not be saved. Positions keep updating while tracking is live; if tracking is not live, the warning says current positions are not live. The warning stays until the evidence is saved or the storage problem is fixed; read its words and export a support bundle if it does not clear.</td></tr>
               <tr><td><strong>TRACKING REPLACEMENT EVIDENCE UNSETTLED</strong></td><td>An earlier connection has not finished saving its evidence. Keep the app open, check Diagnostics, and try <strong>Reconnect</strong>. It is not confirmed data loss, but do not ignore it because new positions are arriving.</td></tr>

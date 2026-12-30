@@ -251,15 +251,38 @@ export function createRejectionEvidenceDelivery(
     scheduleFlush()
   }
 
-  /** Stages one response and waits until its mission evidence is durable. */
+  /**
+   * Stages one response and waits until every row is durable. The memory buffer
+   * is shared with polling, so this first delivers held rows to make room. It
+   * rejects when it cannot, leaving the caller to retry, and never drops a row
+   * the caller would then believe was saved.
+   */
   async function recordEvidenceAndFlush(
     rejections: readonly CurrentPositionRejection[],
     context: RejectionEvidenceObservationContext,
   ): Promise<void> {
-    recordEvidence(rejections, context)
-    if (context.missionId !== null) {
-      await flushMission(context.missionId)
+    const { missionId } = context
+    if (missionId === null) {
+      recordEvidence(rejections, context)
+      return
     }
+    for (let start = 0; start < rejections.length; start += REJECTION_EVIDENCE_DELIVERY_BATCH_HYPOTHESIS) {
+      const batch = rejections.slice(start, start + REJECTION_EVIDENCE_DELIVERY_BATCH_HYPOTHESIS)
+      // No await may separate this check from staging: a poll could take the room.
+      while (pendingByMissionAndAnomaly.size + batch.length > REJECTION_EVIDENCE_PENDING_MEMORY_CAP_HYPOTHESIS) {
+        if (flushInFlight !== null) {
+          await flushInFlight
+          if (pendingByMissionAndAnomaly.size + batch.length <= REJECTION_EVIDENCE_PENDING_MEMORY_CAP_HYPOTHESIS) break
+        }
+        if (!(await runTrackedFlush(missionId)) && !(await runTrackedFlush())) {
+          throw new Error('Rejected-position evidence is waiting for storage; no room to hold more.')
+        }
+      }
+      if (!accepting) throw new Error('Rejected-position evidence is no longer accepted.')
+      recordEvidence(batch, context)
+      await flushMission(missionId)
+    }
+    await flushMission(missionId)
   }
 
   /** Prevents a superseded runtime from publishing later health. */

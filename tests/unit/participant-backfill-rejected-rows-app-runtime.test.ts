@@ -10,7 +10,10 @@ import { useMissionStore } from '../../src/features/mission/mission-store'
 import { useParticipantStore } from '../../src/features/participants/participant-store'
 import { startAppRuntime } from '../../src/features/runtime/start-app-runtime'
 import type { CoreFeatureRuntimeHandles } from '../../src/features/runtime/start-core-feature-runtimes'
+import type { CurrentPositionRejection } from '../../src/features/tracking/ingest-health'
 import { useIngestHealthStore } from '../../src/features/tracking/ingest-health-store'
+import * as suspectFixes from '../../src/features/tracking/suspect-fixes'
+import { useTrackingStore } from '../../src/features/tracking/tracking-store'
 import type { TrackingConnectionStatus } from '../../src/features/tracking/tracking-types'
 import type { MissionStore } from '../../src/infrastructure/mission-store/tauri-mission-store'
 
@@ -20,7 +23,11 @@ import type { MissionStore } from '../../src/infrastructure/mission-store/tauri-
 
 const require = createRequire(import.meta.url)
 const { createElectronMissionStore } = require('../../electron/mission-store.cjs') as {
-  readonly createElectronMissionStore: (options: { readonly userDataPath: string }) =>
+  readonly createElectronMissionStore: (options: {
+    readonly userDataPath: string
+    readonly onCoverageChanged?: (missionId: string, changeSeq: number, projectedRejectionId?: string) => void
+    readonly ingestEvidenceFaultInjection?: { failStage?: boolean; failProjection?: boolean }
+  }) =>
     MissionStore & AutosaveStore & { readonly close: () => void }
 }
 
@@ -36,6 +43,7 @@ afterEach(async () => {
   useMissionStore.setState(useMissionStore.getInitialState())
   useParticipantStore.setState(useParticipantStore.getInitialState())
   useIngestHealthStore.setState(useIngestHealthStore.getInitialState())
+  useTrackingStore.setState(useTrackingStore.getInitialState())
 })
 
 /** One synthetic Traccar history row; overrides make it unusable. */
@@ -57,24 +65,43 @@ function mixedHistory(windowFromMs: number): readonly unknown[] {
     sourceRow(2, windowFromMs + 120_000, { valid: false }),
     sourceRow(3, windowFromMs + 180_000, { latitude: 0, longitude: 0 }),
     sourceRow(4, windowFromMs + 240_000, { fixTime: null }),
-    sourceRow(5, windowFromMs + 300_000),
+    sourceRow(5, windowFromMs + 300_000, { latitude: 52.0412345, longitude: -9.6587654 }),
   ]
 }
 
 /** Starts the application runtime over a real store holding one unfinished history window. */
-async function startAppWithUnfinishedHistory(
-  overrideStore: (store: MissionStore & AutosaveStore) => Partial<MissionStore> = () => ({}),
-) {
+async function startAppWithUnfinishedHistory(setup: {
+  readonly overrideStore?: (store: MissionStore & AutosaveStore) => Partial<MissionStore>
+  readonly history?: (windowFromMs: number) => readonly unknown[]
+  readonly faults?: { failStage?: boolean; failProjection?: boolean }
+  /** Runs once the poller exists and before the participant scope lets backfill start. */
+  readonly beforeBackfill?: (app: {
+    readonly reportPollRejections: (rows: readonly CurrentPositionRejection[]) => void
+  }) => void
+} = {}) {
+  const readHistory = setup.history ?? mixedHistory
+  type CoverageListener = (event: {
+    readonly missionId: string; readonly changeSeq: number; readonly projectedRejectionId?: string
+  }) => void
+  const coverageListeners = new Set<CoverageListener>()
   const userDataPath = await mkdtemp(path.join(tmpdir(), 'sartracker-backfill-rejected-'))
   cleanups.push(() => rm(userDataPath, { recursive: true, force: true }))
-  const realStore = createElectronMissionStore({ userDataPath })
+  const realStore = createElectronMissionStore({
+    userDataPath,
+    ingestEvidenceFaultInjection: setup.faults ?? {},
+    onCoverageChanged: (missionId, changeSeq, projectedRejectionId) => {
+      for (const listener of coverageListeners) {
+        listener({ missionId, changeSeq, ...(projectedRejectionId === undefined ? {} : { projectedRejectionId }) })
+      }
+    },
+  })
   cleanups.push(() => realStore.close())
   const windowFromMs = Date.now() - 3 * HOUR_MS
   const mission = await realStore.createMission({
     name: 'Rejected history rows', start_time: new Date(windowFromMs).toISOString(),
   })
   await realStore.upsertDevice({
-    mission_id: mission.id, device_id: DEVICE_ID, name: 'Tracker 1', color: '#ff0000', status: 'online',
+    mission_id: mission.id, device_id: DEVICE_ID, name: 'Hill Team', color: '#ff0000', status: 'online',
   })
   await realStore.upsertParticipantBackfillCheckpoint!({
     mission_id: mission.id, traccar_device_id: DEVICE_ID,
@@ -87,21 +114,26 @@ async function startAppWithUnfinishedHistory(
     traccarHttpRequest: vi.fn(async (request: { readonly url: string }) => ({
       status: 200, statusText: 'OK', headers: { 'content-type': 'application/json' },
       body: JSON.stringify(
-        new URL(request.url).pathname.endsWith('/positions') ? mixedHistory(windowFromMs) : [],
+        new URL(request.url).pathname.endsWith('/positions') ? readHistory(windowFromMs) : [],
       ),
     })),
     traccarHttpCancel: vi.fn().mockResolvedValue(undefined),
+    onCoverageChanged: (listener: CoverageListener) => {
+      coverageListeners.add(listener)
+      return () => coverageListeners.delete(listener)
+    },
   })
   vi.spyOn(console, 'warn').mockImplementation(() => undefined)
   useMissionStore.setState({ phase: 'active', currentMission: mission })
 
   let publishStatus: ((status: TrackingConnectionStatus) => void) | undefined
   let operatorStore: MissionStore | undefined
+  let reportPollRejections: ((rows: readonly CurrentPositionRejection[]) => void) | undefined
   const runtime = await startAppRuntime({
     registerServiceWorker: vi.fn().mockResolvedValue(undefined),
     isTauriRuntimeAvailable: () => false,
     isElectronRuntimeAvailable: () => true,
-    createMissionStore: () => ({ ...realStore, ...overrideStore(realStore) }),
+    createMissionStore: () => ({ ...realStore, ...setup.overrideStore?.(realStore) }),
     readRuntimeBootstrapSettings: vi.fn().mockResolvedValue({
       autosaveEnabled: false, autosaveIntervalMs: 45_000, trackingPollIntervalMs: 60_000,
       trackingCacheEnabled: false,
@@ -115,18 +147,31 @@ async function startAppWithUnfinishedHistory(
     startCoverageRuntime: () => () => undefined,
     createPollingManager: vi.fn().mockImplementation((_client, options) => {
       publishStatus = options.onStatusChange
+      reportPollRejections = (rows) => options.onBreadcrumbRejections(rows, {
+        missionId: mission.id, observedAt: new Date().toISOString(),
+      })
       return { start: vi.fn(), stop: vi.fn().mockResolvedValue(undefined), requestPollNow: vi.fn() }
     }),
   })
   cleanups.push(() => runtime?.dispose())
+  setup.beforeBackfill?.({ reportPollRejections: reportPollRejections! })
   publishStatus!({ mode: 'online', consecutiveFailures: 0, recovered: false, lastSuccessAt: null, warning: null })
   useParticipantStore.setState({ activeMissionId: mission.id, loading: false, error: null })
 
   return {
     missionId: mission.id,
     realStore,
+    userDataPath,
+    windowFromMs,
+    /** The refused-Finish "Try again" button. */
+    tryAgain: () => runtime!.retryParticipantHistory(),
     /** The same store boundary the operator's Finish button uses. */
     finishMission: () => operatorStore!.finishMission(mission.id),
+    /** What an ordinary successful poll reports. */
+    publishCleanStatus: () => publishStatus!({
+      mode: 'online', consecutiveFailures: 0, recovered: false,
+      lastSuccessAt: new Date().toISOString(), warning: null,
+    }),
     readCheckpoint: async () =>
       (await realStore.listParticipantBackfillCheckpoints!(mission.id))[0]!,
   }
@@ -134,27 +179,150 @@ async function startAppWithUnfinishedHistory(
 
 describe('participant history containing unusable Traccar rows, through the app runtime [audit B13]', () => {
   it('keeps the good fixes, records the bad rows as evidence, and lets the mission finish', async () => {
+    const confirmCut = vi.spyOn(suspectFixes, 'confirmSuspectCoverage')
     const app = await startAppWithUnfinishedHistory()
 
     await vi.waitFor(async () => {
       expect((await app.readCheckpoint()).completed).toBe(1)
     }, { timeout: 3_000 })
     const saved = await app.realStore.listPositions(app.missionId)
-    expect(saved.map((position) => position.source_position_id).sort()).toEqual(['1', '5'])
+    const exactFixes = [
+      { source_position_id: '1', device_id: DEVICE_ID, lat: 52, lon: -9.7,
+        timestamp: new Date(app.windowFromMs + 60_000).toISOString() },
+      { source_position_id: '5', device_id: DEVICE_ID, lat: 52.0412345, lon: -9.6587654,
+        timestamp: new Date(app.windowFromMs + 300_000).toISOString() },
+    ]
+    const byTime = (left: { readonly timestamp: string }, right: { readonly timestamp: string }) =>
+      left.timestamp.localeCompare(right.timestamp)
+    expect(saved).toHaveLength(2)
+    expect([...saved].sort(byTime)).toMatchObject(exactFixes)
+    const anomalies = await app.realStore.listIngestAnomalies!(app.missionId)
+    expect(anomalies.map((row) => row.reason_class).sort())
+      .toEqual(['invalid_timestamp', 'invalid_validity', 'suspect_zero_pair'])
+    // The 0,0 row cuts the trail; its cut is confirmed once the store has it.
+    expect(confirmCut).toHaveBeenCalledWith(app.missionId, expect.any(Number),
+      [{ deviceId: DEVICE_ID, time: app.windowFromMs + 180_000 }])
     await expect(app.realStore.getIngestEvidenceHealth!(app.missionId))
       .resolves.toMatchObject({ rejectedCount: 3, pendingCount: 0 })
 
     await expect(app.finishMission()).resolves.toMatchObject({ status: 'finished' })
+
+    const reopened = createElectronMissionStore({ userDataPath: app.userDataPath })
+    try {
+      expect([...await reopened.listPositions(app.missionId)].sort(byTime)).toMatchObject(exactFixes)
+    } finally {
+      reopened.close()
+    }
   })
+
+  it('names the participant in a lasting warning when a whole window was unusable', async () => {
+    const app = await startAppWithUnfinishedHistory({
+      history: (fromMs) => [1, 2, 3].map((id) => sourceRow(id, fromMs + id * 60_000, { valid: false })),
+    })
+
+    await vi.waitFor(async () => {
+      expect((await app.readCheckpoint()).completed).toBe(1)
+    }, { timeout: 3_000 })
+    await vi.waitFor(() => expect(useTrackingStore.getState().status.warningCodes)
+      .toContain('history_rows_rejected'))
+    // A clean poll afterwards does not remove it, and nor does healthy evidence.
+    app.publishCleanStatus()
+    expect(useIngestHealthStore.getState().evidenceHealth.state).toBe('healthy')
+    expect(useTrackingStore.getState().status.warning).toMatch(
+      /EARLIER POSITIONS LEFT OUT.*Hill Team: 3 rows between .*no usable position/u)
+  })
+
+  it('refuses Finish when evidence cannot be written to disk, and Try again completes it', async () => {
+    const faults = { failStage: true }
+    const app = await startAppWithUnfinishedHistory({ faults })
+
+    await vi.waitFor(() => expect(useIngestHealthStore.getState().evidenceHealth)
+      .toMatchObject({ state: 'critical', reason: 'outbox_storage_unavailable' }), { timeout: 3_000 })
+    expect((await app.readCheckpoint()).completed).toBe(0)
+    await expect(app.realStore.listPositions(app.missionId)).resolves.toHaveLength(0)
+    await expect(app.finishMission()).rejects.toThrow(/could not be persisted/iu)
+
+    faults.failStage = false
+    await expect(app.tryAgain()).resolves.toMatchObject({ kind: 'started' })
+    await vi.waitFor(async () => {
+      expect((await app.readCheckpoint()).completed).toBe(1)
+    }, { timeout: 8_000 })
+    await expect(app.realStore.getIngestEvidenceHealth!(app.missionId))
+      .resolves.toMatchObject({ rejectedCount: 3, pendingCount: 0 })
+    await expect(app.finishMission()).resolves.toMatchObject({ status: 'finished' })
+  }, 15_000)
+
+  it('keeps evidence on disk, visibly pending, while the ledger cannot take it', async () => {
+    const faults = { failProjection: true }
+    const app = await startAppWithUnfinishedHistory({ faults })
+
+    await vi.waitFor(async () => {
+      expect((await app.readCheckpoint()).completed).toBe(1)
+    }, { timeout: 3_000 })
+    expect(useIngestHealthStore.getState().evidenceHealth)
+      .toMatchObject({ state: 'degraded', reason: 'ledger_projection_failed', pendingCount: 3 })
+    await expect(app.finishMission()).resolves.toMatchObject({ status: 'finished' })
+
+    faults.failProjection = false
+    await vi.waitFor(async () => expect(await app.realStore.getIngestEvidenceHealth!(app.missionId))
+      .toMatchObject({ rejectedCount: 3, pendingCount: 0 }))
+  }, 15_000)
+
+  it('loses no history row when polling has nearly filled the shared evidence buffer', async () => {
+    let storageWorks = false
+    const lossMarker = vi.fn()
+    const app = await startAppWithUnfinishedHistory({
+      history: (fromMs) => Array.from({ length: 300 }, (_unused, index) =>
+        sourceRow(index + 1, fromMs + (index + 1) * 1_000, { valid: false })),
+      // Polling rows are acknowledged in memory to keep the test quick;
+      // participant-history rows go through the real durable store.
+      overrideStore: (store) => ({
+        recordIngestEvidenceLoss: async (input) => {
+          lossMarker(input.reason)
+          return store.recordIngestEvidenceLoss!(input)
+        },
+        recordIngestRejections: async (input) => {
+          if (!storageWorks) throw new Error('evidence storage unavailable')
+          const isPollRow = (row: { readonly anomalyKey: string }) => row.anomalyKey.startsWith('poll:')
+          const result = await store.recordIngestRejections!({
+            ...input, rejections: input.rejections.filter((row) => !isPollRow(row)),
+          })
+          return {
+            ...result,
+            acknowledgedDeliveryIds: [
+              ...result.acknowledgedDeliveryIds,
+              ...input.rejections.filter(isPollRow).map((row) => row.deliveryId),
+            ],
+          }
+        },
+      }),
+      beforeBackfill: ({ reportPollRejections }) => reportPollRejections(
+        Array.from({ length: 4_000 }, (_unused, rowIndex) => ({
+          deviceId: DEVICE_ID, reason: 'invalid_validity' as const, rowIndex,
+          anomalyKey: `poll:${rowIndex}`, sourcePositionId: null, canonicalEvidence: {},
+        }))),
+    })
+    await vi.waitFor(() => expect(console.warn).toHaveBeenCalledWith(
+      expect.stringContaining('Participant history backfill failed'), expect.anything()), { timeout: 3_000 })
+    expect((await app.readCheckpoint()).completed).toBe(0)
+
+    storageWorks = true
+    await vi.waitFor(async () => {
+      expect((await app.readCheckpoint()).completed).toBe(1)
+    }, { timeout: 40_000, interval: 200 })
+    await expect(app.realStore.getIngestEvidenceHealth!(app.missionId))
+      .resolves.toMatchObject({ rejectedCount: 300, pendingCount: 0 })
+    expect(lossMarker).not.toHaveBeenCalled()
+  }, 60_000)
 
   it('still refuses Finish, visibly, while the rejected rows cannot be recorded, then recovers', async () => {
     let evidenceStorageWorks = false
-    const app = await startAppWithUnfinishedHistory((store) => ({
+    const app = await startAppWithUnfinishedHistory({ overrideStore: (store) => ({
       recordIngestRejections: async (input) => {
         if (!evidenceStorageWorks) throw new Error('evidence storage unavailable')
         return store.recordIngestRejections!(input)
       },
-    }))
+    }) })
 
     await vi.waitFor(() => expect(useIngestHealthStore.getState().evidenceHealth)
       .toMatchObject({ state: 'critical', reason: 'evidence_delivery_unavailable' }), { timeout: 3_000 })

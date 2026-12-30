@@ -7,6 +7,7 @@ import type {
 } from '../tracking/traccar-client'
 import type { CurrentPositionRejection } from '../tracking/ingest-health'
 import { HISTORY_PIECE_ROW_BUDGET } from '../tracking/split-history-chunk'
+import type { ParticipantHistoryWindowOutcome } from './participant-history-exclusions'
 
 /** The widest participant-history window one pass reads. */
 export const BACKFILL_CHUNK_MILLISECONDS = 2 * 60 * 60 * 1_000
@@ -37,12 +38,16 @@ type ParticipantBackfillPassDependencies = {
   readonly windowMs?: number
 }
 
-/** Runs at most one resumable participant-history chunk, two hours unless narrowed. */
+/**
+ * Runs at most one resumable participant-history chunk, two hours unless narrowed.
+ *
+ * @returns what the settled window held, or null when no window was read
+ */
 export async function runParticipantBackfillPass(
   dependencies: ParticipantBackfillPassDependencies,
-): Promise<void> {
+): Promise<ParticipantHistoryWindowOutcome | null> {
   const { checkpoint } = dependencies
-  if (checkpoint.completed === 1) return
+  if (checkpoint.completed === 1) return null
   throwIfAborted(dependencies.signal)
 
   const from = new Date(checkpoint.reconciled_until)
@@ -56,7 +61,7 @@ export async function runParticipantBackfillPass(
   ))
   if (to.getTime() <= from.getTime()) {
     await dependencies.updateCheckpoint(checkpointUpdate(checkpoint, windowTo, true))
-    return
+    return null
   }
 
   const report = await dependencies.getBreadcrumbsWithReport(
@@ -123,6 +128,12 @@ export async function runParticipantBackfillPass(
   await dependencies.updateCheckpoint(
     checkpointUpdate(checkpoint, to, to.getTime() === windowTo.getTime()),
   )
+  return {
+    rejected: report.rejected,
+    usableCount: positions.length,
+    from: from.toISOString(),
+    to: to.toISOString(),
+  }
 }
 
 function checkpointUpdate(

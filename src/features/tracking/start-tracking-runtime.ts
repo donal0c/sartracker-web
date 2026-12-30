@@ -64,6 +64,12 @@ import {
   runParticipantBackfillPass,
 } from '../participants/participant-backfill-runtime'
 import {
+  addParticipantHistoryExclusions,
+  buildParticipantHistoryExclusionWarning,
+  type ParticipantHistoryExclusions,
+  type ParticipantHistoryWindowOutcome,
+} from '../participants/participant-history-exclusions'
+import {
   PARTICIPANT_HISTORY_RETRY_NOT_CONNECTED,
   type ParticipantHistoryRetryOutcome,
 } from './participant-history-retry'
@@ -104,6 +110,7 @@ type ParticipantBackfillWork = {
   readonly missionId: string
   readonly fetchable: readonly ParticipantBackfillCheckpoint[]
   readonly missingDeviceIds: readonly string[]
+  readonly deviceNames: ReadonlyMap<string, string>
 }
 
 /** What one participant backfill pass leaves for the scheduler. */
@@ -225,6 +232,7 @@ export type TrackingRuntimeMissionStore = {
   readonly getActiveMission: () => Promise<{ readonly id: string } | null>
   readonly listDevices?: (missionId: string) => Promise<readonly {
     readonly device_id: string
+    readonly name?: string
   }[]>
   readonly listPositions: (missionId: string) => Promise<readonly {
     readonly id?: string
@@ -536,6 +544,7 @@ export async function startTrackingRuntime(
     readonly missionId: string
     readonly deviceIds: readonly string[]
   } | null = null
+  let participantHistoryExclusions: ParticipantHistoryExclusions | null = null
   let participantBackfillRetryTimer: ReturnType<typeof setTimeout> | null = null
   // Try again pressed while a pass was running: run another as soon as it ends.
   let participantBackfillRetryRequested = false
@@ -2068,6 +2077,29 @@ export async function startTrackingRuntime(
     refreshTrackingStatus()
   }
 
+  /**
+   * Keeps participant-history rows that could not be used in a lasting operator
+   * warning naming whose trail lacks them, until the mission changes. Called
+   * once a window has settled, so a retried window is not announced early.
+   */
+  function noteParticipantHistoryExclusions(
+    missionId: string,
+    device: { readonly id: string; readonly name: string },
+    window: ParticipantHistoryWindowOutcome,
+  ): void {
+    if (runtimeGeneration !== activeTrackingRuntimeGeneration) return
+    participantHistoryExclusions = addParticipantHistoryExclusions(
+      participantHistoryExclusions, missionId, device, window,
+    )
+    void dependencies.recordDiagnosticEvent?.({
+      level: 'warn',
+      category: 'tracking',
+      event: 'participant_history_rows_rejected',
+      fields: { rejectedRows: window.rejected.length, usableRows: window.usableCount },
+    })
+    refreshTrackingStatus()
+  }
+
   /** The lasting warning for participant history that cannot be downloaded [M-34]. */
   function participantHistoryUnavailableWarning(currentMissionId: string | null): TrackingWarning | null {
     const missing = participantBackfillMissingDevices
@@ -2094,7 +2126,7 @@ export async function startTrackingRuntime(
     ) ?? []
     const incomplete = checkpoints.filter((candidate) => candidate.completed !== 1)
     if (incomplete.length === 0 || dependencies.missionStore.listDevices === undefined) {
-      return { missionId: activeMission.id, fetchable: incomplete, missingDeviceIds: [] }
+      return { missionId: activeMission.id, fetchable: incomplete, missingDeviceIds: [], deviceNames: new Map() }
     }
     const devices = await dependencies.missionStore.listDevices(activeMission.id)
     const durableDeviceIds = new Set(devices.map((device) => device.device_id))
@@ -2108,6 +2140,8 @@ export async function startTrackingRuntime(
       missionId: activeMission.id,
       fetchable: incomplete.filter((candidate) => durableDeviceIds.has(candidate.traccar_device_id)),
       missingDeviceIds,
+      deviceNames: new Map(devices.flatMap((device) =>
+        device.name === undefined ? [] : [[device.device_id, device.name] as const])),
     }
   }
 
@@ -2195,8 +2229,9 @@ export async function startTrackingRuntime(
     // The history request is sent next: Try again really started a fetch.
     answerRetry({ kind: 'started', unfetchableDeviceCount: work.missingDeviceIds.length })
     try {
+      let window: ParticipantHistoryWindowOutcome | null
       try {
-        await runParticipantBackfillPass({
+        window = await runParticipantBackfillPass({
           checkpoint,
           getBreadcrumbsWithReport: requestClient.getBreadcrumbsWithReport,
           ...(dependencies.recordBreadcrumbRejections === undefined
@@ -2218,6 +2253,16 @@ export async function startTrackingRuntime(
         if (participantBackfillAbortController.signal.aborted) throw error
         noteParticipantBackfillFailure(checkpoint, state, error)
         return { kind: 'continue' }
+      }
+      if (window !== null && window.rejected.length > 0) {
+        noteParticipantHistoryExclusions(
+          checkpoint.mission_id,
+          {
+            id: checkpoint.traccar_device_id,
+            name: work.deviceNames.get(checkpoint.traccar_device_id) ?? `Device ${checkpoint.traccar_device_id}`,
+          },
+          window,
+        )
       }
       state.failureCount = 0
       state.retryAtMs = 0
@@ -2489,6 +2534,11 @@ export async function startTrackingRuntime(
       scopeWarning === null ? null : { code: 'participant_scope', text: scopeWarning },
       participantHistoryUnavailableWarning(
         useMissionStore.getState().currentMission?.id ?? participantBackfillMissingDevices?.missionId ?? null,
+      ),
+      buildParticipantHistoryExclusionWarning(
+        participantHistoryExclusions,
+        useMissionStore.getState().currentMission?.id ?? participantHistoryExclusions?.missionId ?? null,
+        now().getTime(),
       ),
     )
     return {
