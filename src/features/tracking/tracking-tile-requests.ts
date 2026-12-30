@@ -38,11 +38,13 @@ export const UNCOUNTABLE_TILE_SOURCE_MESSAGE = 'the map tracking source cannot r
  *
  * @param source the map's tracking GeoJSON source
  * @param onSettled called after each counted request answers or fails
+ * @param recovering whether to rebuild from the worker index during recovery
  * @returns the count, or null when the source has no `loadTile` to wrap
  */
 export function countTileRequests(
   source: TileRequestSource,
   onSettled: () => void,
+  recovering: () => boolean = () => false,
 ): TileRequestCount | null {
   const load = source.loadTile
   if (typeof load !== 'function') return null
@@ -76,6 +78,14 @@ export function countTileRequests(
     outstanding.set(tile, requests)
     let answer: Promise<unknown>
     try {
+      // MapLibre 5.22 GeoJSONSource.loadTile chooses load vs reload from
+      // tile.actor, then immediately assigns the source actor to the tile.
+      // Reload reuses a WorkerTile and cancels its pending glyph/icon reads,
+      // stranding the earlier parse forever [DON-391]. A fresh load parses
+      // independently. Still count BOTH replies, in either order. During
+      // recovery also rebuild raw feature data: a reload can retain query
+      // data from an older answer even after the drawn buckets are current.
+      if ((requests.size > 1 || recovering()) && 'actor' in tile) tile.actor = undefined
       answer = Promise.resolve((load as TileLoader).call(source, tile))
     } catch (error) {
       settle(tile, request)
