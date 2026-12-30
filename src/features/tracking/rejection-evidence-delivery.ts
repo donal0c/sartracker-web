@@ -106,6 +106,9 @@ export function createRejectionEvidenceDelivery(
 ): RejectionEvidenceDelivery {
   const pendingByMissionAndAnomaly = new Map<string, PendingRejectionEnvelope>()
   const acknowledgedMissionAnomalies = new Set<string>()
+  // Pending rows a caller is waiting on, by pending key. They have their own
+  // allowance per mission, so they never use the room polling relies on.
+  const awaitedMissionByPendingKey = new Map<string, string>()
   // Keep only the cut identity after durable custody. The outbox owns retries.
   const awaitingProjection = new Map<string, { missionId: string; deviceId: string; time: number | null }>()
   const unsubscribeProjection = dependencies.subscribeProjection?.(({ missionId, changeSeq, projectedRejectionId }) => {
@@ -192,6 +195,15 @@ export function createRejectionEvidenceDelivery(
     rejections: readonly CurrentPositionRejection[],
     context: RejectionEvidenceObservationContext,
   ): void {
+    stageEvidence(rejections, context, false)
+  }
+
+  /** Holds new rows in memory and schedules delivery; `awaited` rows use their own allowance. */
+  function stageEvidence(
+    rejections: readonly CurrentPositionRejection[],
+    context: RejectionEvidenceObservationContext,
+    awaited: boolean,
+  ): void {
     if (!accepting) return
     interruptRejectedTrails(context.missionId, rejections)
     const finalizationPhase = context.missionId === null
@@ -221,8 +233,9 @@ export function createRejectionEvidenceDelivery(
         continue
       }
       if (
-        pendingByMissionAndAnomaly.size >=
-        REJECTION_EVIDENCE_PENDING_MEMORY_CAP_HYPOTHESIS
+        !awaited &&
+        pendingByMissionAndAnomaly.size - awaitedMissionByPendingKey.size >=
+          REJECTION_EVIDENCE_PENDING_MEMORY_CAP_HYPOTHESIS
       ) {
         markEvidenceLoss(context.missionId, 'renderer_pending_capacity_exhausted')
         continue
@@ -233,6 +246,7 @@ export function createRejectionEvidenceDelivery(
         awaitingProjection.set(deliveryId, { missionId: context.missionId,
           deviceId: rejection.deviceId, time: suspectTime(rejection.canonicalEvidence) })
       }
+      if (awaited) awaitedMissionByPendingKey.set(pendingKey, context.missionId)
       pendingByMissionAndAnomaly.set(pendingKey, {
         missionId: context.missionId,
         deliveryId,
@@ -251,15 +265,44 @@ export function createRejectionEvidenceDelivery(
     scheduleFlush()
   }
 
-  /** Stages one response and waits until its mission evidence is durable. */
+  /**
+   * Stages one response and waits until every row is durable. At most one
+   * delivery batch per mission is held at a time, outside the room polling
+   * uses, so neither can push out the other's rows. It rejects when storage
+   * does not take the rows, leaving the caller to retry, and never drops a row
+   * the caller would then believe was saved.
+   */
   async function recordEvidenceAndFlush(
     rejections: readonly CurrentPositionRejection[],
     context: RejectionEvidenceObservationContext,
   ): Promise<void> {
-    recordEvidence(rejections, context)
-    if (context.missionId !== null) {
-      await flushMission(context.missionId)
+    const { missionId } = context
+    if (missionId === null) {
+      recordEvidence(rejections, context)
+      return
     }
+    for (let start = 0; start < rejections.length; start += REJECTION_EVIDENCE_DELIVERY_BATCH_HYPOTHESIS) {
+      const batch = rejections.slice(start, start + REJECTION_EVIDENCE_DELIVERY_BATCH_HYPOTHESIS)
+      // Rows left by a failed attempt hold the allowance until they are saved.
+      // No await may separate this check from staging: another caller could take it.
+      while (!hasAwaitedRoom(missionId, batch)) await flushMission(missionId)
+      if (!accepting) throw new Error('Rejected-position evidence is no longer accepted.')
+      stageEvidence(batch, context, true)
+      await flushMission(missionId)
+    }
+    await flushMission(missionId)
+  }
+
+  /** Whether the mission's awaited allowance fits the rows of a batch not already held or saved. */
+  function hasAwaitedRoom(missionId: string, batch: readonly CurrentPositionRejection[]): boolean {
+    const held = [...awaitedMissionByPendingKey.values()].filter((owner) => owner === missionId).length
+    if (held === 0) return true
+    const added = batch.filter(({ anomalyKey }) => {
+      if (anomalyKey === undefined) return false
+      const pendingKey = createPendingKey(missionId, anomalyKey)
+      return !pendingByMissionAndAnomaly.has(pendingKey) && !acknowledgedMissionAnomalies.has(pendingKey)
+    }).length
+    return held + added <= REJECTION_EVIDENCE_DELIVERY_BATCH_HYPOTHESIS
   }
 
   /** Prevents a superseded runtime from publishing later health. */
@@ -287,6 +330,7 @@ export function createRejectionEvidenceDelivery(
       if (!madeProgress) {
         await persistPendingEvidenceLoss()
         pendingByMissionAndAnomaly.clear()
+        awaitedMissionByPendingKey.clear()
         publishAggregateHealth()
       }
     }
@@ -518,6 +562,7 @@ export function createRejectionEvidenceDelivery(
       for (const [pendingKey, envelope] of pendingByMissionAndAnomaly) {
         if (acknowledged.has(envelope.deliveryId)) {
           pendingByMissionAndAnomaly.delete(pendingKey)
+          awaitedMissionByPendingKey.delete(pendingKey)
           acknowledgedMissionAnomalies.add(pendingKey)
           removedCount += 1
         }

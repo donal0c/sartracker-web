@@ -84,6 +84,7 @@ const MISSION_STORE_CHANNELS = {
   listGroupMembershipEvents: 'sartracker:mission-store:list-group-membership-events',
   upsertParticipantBackfillCheckpoint: 'sartracker:mission-store:upsert-participant-backfill-checkpoint',
   listParticipantBackfillCheckpoints: 'sartracker:mission-store:list-participant-backfill-checkpoints',
+  listParticipantHistoryExclusions: 'sartracker:mission-store:list-participant-history-exclusions',
   upsertDevice: 'sartracker:mission-store:upsert-device',
   upsertDevicesBulk: 'sartracker:mission-store:upsert-devices-bulk',
   getDevice: 'sartracker:mission-store:get-device',

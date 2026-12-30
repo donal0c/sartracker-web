@@ -718,6 +718,11 @@
             <strong>Try again</strong> on the refused Finish message (see <a href="#mission-finish">Finish</a>). If it
             fails, the Mission panel says so in words, for example <em>Earlier positions for Hill Team
             could not be loaded</em>.
+            Unusable rows in the server's history (marked invalid, at 0,0, or with no time) do not hold this up.
+            The app leaves them out of the trail, keeps them as evidence and saves the good fixes. The Tracking
+            panel then shows <strong>EARLIER POSITIONS LEFT OUT</strong> with the device's name and times, and
+            shows it again when you resume the mission after a restart. If it cannot
+            save that evidence, <strong>EVIDENCE HEALTH</strong> turns red and Finish stays refused until it can.
           </p>
           <p>
             <strong>Unknown roster from an older version.</strong> If a group was selected in an older
@@ -913,6 +918,9 @@
               <tr><td><strong>MISSION BREADCRUMB STORAGE FAILED</strong></td><td>Positions may still be live, but saved history might not survive a restart. Export a support bundle before restarting if it is safe to.</td></tr>
               <tr><td><strong>TRACKING FALLBACK CACHE UPDATE FAILED</strong></td><td>The saved mission is still correct, but the last-known view after a restart may be out of date.</td></tr>
               <tr><td><strong>BREADCRUMB EVIDENCE WARNING</strong></td><td>Some rows in a history reply were rejected. Valid fixes carry on; the rejected rows are kept out of the trail.</td></tr>
+              <tr><td><strong>EARLIER POSITIONS LEFT OUT</strong></td><td>The server's earlier history for the named device had rows the app could not use, so they are missing from the trail for the times shown. <strong>No usable position</strong> means that for some or all of that time the server sent nothing the app could use. Do not read that stretch as "nobody was there"; check with the team. The rows are kept as evidence. The warning stays until the mission is finished, and comes back when you resume the mission after a restart, even if tracking is not connected.</td></tr>
+              <tr><td><strong>PARTICIPANT HISTORY REFUSED</strong></td><td>The app asked for the earlier history of the device shown (by its Traccar number) and the server sent positions for a different device. They are kept off the trail, the history is still missing and Finish stays blocked. The app keeps trying. If it does not clear, tell your technical lead.</td></tr>
+              <tr><td><strong>EARLIER POSITIONS CHECK FAILED</strong></td><td>The app could not read whether earlier positions were left out of this mission. Do not assume the trails are complete. It keeps trying; restart the app if this does not clear.</td></tr>
               <tr><td><strong>POSITION SOURCE CONFLICT</strong></td><td>The server sent different fixes with the same position ID. The saved trail keeps the first accepted fix. SAR Tracker records the conflicting fix separately in the mission record. The device marker may still show the conflicting fix. Check positions with the team. This warning can appear after a restart, before the next update.</td></tr>
               <tr><td><strong>EVIDENCE HEALTH</strong> (amber or red)</td><td>Rejected-position or other evidence is waiting to be saved, or could not be saved. Positions keep updating while tracking is live; if tracking is not live, the warning says current positions are not live. The warning stays until the evidence is saved or the storage problem is fixed; read its words and export a support bundle if it does not clear.</td></tr>
               <tr><td><strong>TRACKING REPLACEMENT EVIDENCE UNSETTLED</strong></td><td>An earlier connection has not finished saving its evidence. Keep the app open, check Diagnostics, and try <strong>Reconnect</strong>. It is not confirmed data loss, but do not ignore it because new positions are arriving.</td></tr>
@@ -1451,6 +1459,7 @@
           </figure>
           <ul>
             <li>Close it with <strong>Close</strong> or <strong>Esc</strong> to get the map back. If a marker form is open on top, the first Esc closes the form.</li>
+            <li>During a running or paused mission, Review shows that mission, even if you looked at another one earlier. If it cannot load, Review says so and does not show another mission in its place. Press <strong>Refresh</strong> to try again. To look at another mission, finish the running one first. A saved archive that is already open stays open, with its banner, until you close it.</li>
             <li>With no active mission, Review opens full screen with a <strong>mission selector</strong>.</li>
             <li>Tabs: <strong>Mission Details</strong> (counts, dates, the audit log), <strong>Replay</strong>, <strong>Search Passes</strong>, <strong>Marker Log</strong>, <strong>Layer Console</strong>.</li>
             <li>In <strong>Marker Log</strong>, use <strong>Irish Grid</strong> for the TM65 letter reference. It keeps the entered precision when the reference matches the saved position. Otherwise it uses the saved latitude and longitude. <strong>Outside Ireland</strong> means the position is beyond the supported grid area. <strong>ITM</strong> is the separate pair of recorded metre coordinates.</li>
@@ -1469,6 +1478,7 @@
             <li>Where dots overlap, zoom in or hide a category to inspect another point. If you move the map before the details appear, click the dot again.</li>
             <li>If Replay says the map is still updating, click again once the points settle. If details are unavailable, press <strong>Replay data known at this time</strong> again.</li>
             <li>Tick or untick the categories to focus. This only changes the Replay map.</li>
+            <li>If another mission opens while Replay is still loading, that Replay is cancelled. Press <strong>Replay data known at this time</strong> again for the mission now shown.</li>
             <li>Press <strong>Return to Live / now</strong> to leave.</li>
           </ol>
           <p>
@@ -1511,6 +1521,19 @@
             be in the future. Finished missions show these records but do not accept new ones. The one
             exception is a correction: after an audited unlock of a locked mission, or an archive restore for
             correction, new records may be entered until the corrected archive is finalized.
+          </p>
+          <p>
+            If an assignment or pass cannot be recorded, a red <strong>not recorded</strong> line under the top
+            bar names the mission. Open <strong>Review and replay</strong> to see what you entered and why it
+            failed. Both stay, even after you close Review, change tab or start another mission, until you
+            record exactly the same entry or press <strong>Dismiss</strong> in Review. If you
+            correct the entry and record that instead, dismiss the notice for the first one. Otherwise note the
+            details, then check Search Passes for that mission before entering them again. If there is more than
+            one, the line gives the number and Review lists the newest first. Scroll the list to see the rest.
+          </p>
+          <p>
+            If an attachment or other file will not open from Review, a <strong>File not opened</strong> line
+            and notice appear in the same two places. They stay until the file opens or you press <strong>Dismiss</strong>.
           </p>
         </section>
 

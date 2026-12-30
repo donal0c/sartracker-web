@@ -2363,6 +2363,8 @@ function createElectronMissionStore(options) {
     ),
     listParticipantBackfillCheckpoints: async (missionId) =>
       participantStore.listParticipantBackfillCheckpoints(missionId),
+    listParticipantHistoryExclusions: async (missionId) =>
+      participantStore.listParticipantHistoryExclusions(missionId),
     readOutingFixSummary: async (input, requestId) => {
       const normalizedRequestId = normalizeOutingFixSummaryRequestId(requestId, false)
       if (

@@ -50,6 +50,7 @@ type ElectronParticipantStore = {
     readonly reconciled_until: string
     readonly completed: number
   }[]>
+  readonly listParticipantHistoryExclusions: (missionId: string) => Promise<readonly unknown[]>
   readonly readCoverageClaim: (input: {
     readonly missionId: string
     readonly selectedKeys: readonly unknown[]
@@ -758,6 +759,100 @@ describe('Electron participant store [DON-271]', () => {
     expect((await store.listMissionEvents(mission.id)).map((event) => event.event_type))
       .not.toContain('participant_backfill_completed')
     database.close()
+  })
+
+  it('saves left-out history with the cursor, sums it per device and keeps it after reopening [audit B13]', async () => {
+    const store = await createStore()
+    const mission = await store.createMission({
+      name: 'Left-out history mission', start_time: '2026-08-20T08:00:00.000Z',
+    })
+    const checkpoint = {
+      mission_id: mission.id,
+      traccar_device_id: '20',
+      window_from: '2026-08-20T09:00:00.000Z',
+      window_to: '2026-08-20T13:00:00.000Z',
+      reconciled_until: '2026-08-20T09:00:00.000Z',
+      completed: false,
+    }
+    await store.upsertParticipantBackfillCheckpoint(checkpoint)
+    await expect(store.listParticipantHistoryExclusions(mission.id)).resolves.toEqual([])
+    const database = new Database(path.join(directories.at(-1)!, 'mission-store.sqlite'))
+    const first = { ...checkpoint, reconciled_until: '2026-08-20T11:00:00.000Z',
+      left_out: { rejected_count: 2, usable_count: 0 } }
+
+    // The gap and the cursor that skips it commit together or not at all.
+    database.exec(`CREATE TRIGGER reject_left_out BEFORE INSERT ON mission_events
+      WHEN NEW.event_type = 'participant_history_rows_left_out'
+      BEGIN SELECT RAISE(FAIL, 'injected left-out failure'); END;`)
+    await expect(store.upsertParticipantBackfillCheckpoint(first)).rejects.toThrow(/injected left-out failure/u)
+    await expect(store.listParticipantBackfillCheckpoints(mission.id)).resolves.toEqual([
+      expect.objectContaining({ reconciled_until: checkpoint.window_from }),
+    ])
+    database.exec('DROP TRIGGER reject_left_out')
+    database.close()
+
+    await store.upsertParticipantBackfillCheckpoint(first)
+    await expect(store.upsertParticipantBackfillCheckpoint(first)).rejects.toThrow(/newly settled/u)
+    await store.upsertParticipantBackfillCheckpoint({
+      ...checkpoint, reconciled_until: checkpoint.window_to, completed: true,
+      left_out: { rejected_count: 1, usable_count: 5 },
+    })
+    await expect(store.upsertParticipantBackfillCheckpoint({
+      ...checkpoint, traccar_device_id: '21', left_out: { rejected_count: 0, usable_count: 0 },
+    })).rejects.toThrow(/whole-number/u)
+
+    const expected = [{
+      traccar_device_id: '20', device_name: null, rejected_count: 3, has_period_without_usable_fix: 1,
+      window_from: '2026-08-20T09:00:00.000Z', window_to: '2026-08-20T13:00:00.000Z',
+    }]
+    await expect(store.listParticipantHistoryExclusions(mission.id)).resolves.toEqual(expected)
+    const reopened = createElectronMissionStore({ userDataPath: directories.at(-1)! })
+    try {
+      await expect(reopened.listParticipantHistoryExclusions(mission.id)).resolves.toEqual(expected)
+    } finally {
+      reopened.close()
+    }
+  })
+
+  it('counts a left-out row on a shared edge once, and only if the earlier period counted it [audit B13]', async () => {
+    const store = await createStore()
+    const settle = async (firstPeriod: object | undefined, secondPeriod: object) => {
+      const mission = await store.createMission({
+        name: 'Shared edge mission', start_time: '2026-08-20T08:00:00.000Z',
+      })
+      const window = {
+        mission_id: mission.id, traccar_device_id: '20',
+        window_from: '2026-08-20T09:00:00.000Z', window_to: '2026-08-20T13:00:00.000Z',
+      }
+      await store.upsertParticipantBackfillCheckpoint({
+        ...window, reconciled_until: window.window_from, completed: false,
+      })
+      await store.upsertParticipantBackfillCheckpoint({
+        ...window, reconciled_until: '2026-08-20T11:00:00.000Z', completed: false, left_out: firstPeriod,
+      })
+      await store.upsertParticipantBackfillCheckpoint({
+        ...window, reconciled_until: window.window_to, completed: true, left_out: secondPeriod,
+      })
+      const exclusions = await store.listParticipantHistoryExclusions(mission.id)
+      await store.finishMission(mission.id)
+      return exclusions
+    }
+    const counted = { rejected_count: 1, usable_count: 4, closing_edge_keys: ['edge'] }
+    const edgeOnly = { rejected_count: 1, usable_count: 0, opening_edge_keys: ['edge'] }
+
+    // Never seen before: reported, for the period it arrived with.
+    await expect(settle(undefined, edgeOnly)).resolves.toEqual([expect.objectContaining({
+      rejected_count: 1, window_from: '2026-08-20T11:00:00.000Z', has_period_without_usable_fix: 1,
+    })])
+    // Already counted: adds neither a row nor an empty period.
+    await expect(settle(counted, edgeOnly)).resolves.toEqual([expect.objectContaining({
+      rejected_count: 1, window_to: '2026-08-20T11:00:00.000Z', has_period_without_usable_fix: 0,
+    })])
+    await expect(settle(counted, { ...edgeOnly, rejected_count: 2 })).resolves
+      .toEqual([expect.objectContaining({ rejected_count: 2 })])
+    // A different row at the same instant is not the one counted before.
+    await expect(settle(counted, { ...edgeOnly, opening_edge_keys: ['other'] })).resolves
+      .toEqual([expect.objectContaining({ rejected_count: 2 })])
   })
 
   it('rolls back selection and its audit event on an injected failure', async () => {

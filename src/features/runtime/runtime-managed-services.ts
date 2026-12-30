@@ -5,7 +5,10 @@ import type {
 } from '../persistence/mission-autosave'
 import type { AutosaveSyncReason } from '../persistence/autosave-status-store'
 import { useAutosaveStatusStore } from '../persistence/autosave-status-store'
-import type { TrackingRuntimeMissionStore } from '../tracking/start-tracking-runtime'
+import type {
+  StartTrackingRuntimeDependencies,
+  TrackingRuntimeMissionStore,
+} from '../tracking/start-tracking-runtime'
 import { startMissionTrackingStatusBridge } from '../tracking/mission-tracking-status-bridge'
 import { recordDiagnosticEvent } from '../diagnostics/diagnostic-event-log'
 import {
@@ -117,6 +120,10 @@ type CreateManagedRuntimeServicesDependencies = {
           reason: import('../../domain/tracking-ingest-evidence').IngestEvidenceLossReason,
         ) => Promise<void>)
       | undefined
+    /** Makes rejected participant-history rows durable before backfill moves past them. */
+    readonly recordBreadcrumbRejections?: NonNullable<
+      StartTrackingRuntimeDependencies['recordBreadcrumbRejections']
+    >
     readonly beginMissionEvidenceObservation?: (missionId: string) => {
       readonly missionId: string | null
       readonly complete: () => void
@@ -209,6 +216,10 @@ type CreateManagedRuntimeServicesDependencies = {
         reason: import('../../domain/tracking-ingest-evidence').IngestEvidenceLossReason,
       ) => Promise<void>)
     | undefined
+  /** Makes rejected participant-history rows durable before backfill moves past them. */
+  readonly recordBreadcrumbRejections?: NonNullable<
+    StartTrackingRuntimeDependencies['recordBreadcrumbRejections']
+  >
   readonly beginMissionEvidenceObservation?: (missionId: string) => {
     readonly missionId: string | null
     readonly complete: () => void
@@ -302,6 +313,9 @@ export async function createManagedRuntimeServices(
       recordDiagnosticEvent,
       recordTrackingPollDiagnostic: recordTrackingPollLedgerEntry,
       recordMissionEvidenceLoss: dependencies.recordMissionEvidenceLoss,
+      ...(dependencies.recordBreadcrumbRejections === undefined
+        ? {}
+        : { recordBreadcrumbRejections: dependencies.recordBreadcrumbRejections }),
       ...(dependencies.beginMissionEvidenceObservation === undefined
         ? {}
         : {
