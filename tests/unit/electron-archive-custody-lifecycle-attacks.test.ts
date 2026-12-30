@@ -559,13 +559,18 @@ describe('archive custody lifecycle attacks', () => {
     ['the quarantine destination is replaced after the link', 'replace-target-after-link', 'not_regular'],
     ['a kept staging file is replaced', 'refuse-links-and-replace-staging-during-directory-sync', 'changed'],
     ['the staging file was renamed', null, 'changed'],
+    ['the final file of an interrupted publish is moved away',
+      'move-linked-file-away-during-directory-sync', 'changed'],
   ] as const)('records a conflict and keeps every file when %s [audit B7]', async (_scenario, fault, outcome) => {
     const userDataPath = mkdtempSync(path.join(tmpdir(), 'sartracker-quarantine-replaced-'))
     temporaryDirectories.add(userDataPath)
     const store = createElectronMissionStore({
       userDataPath,
       startArchiveCustodyOperation: (input) => {
-        if (input.ticket.action === 'publish') return startCustodyWithFault(input, 'refuse-links')
+        if (input.ticket.action === 'publish') {
+          return startCustodyWithFault(input, fault === 'move-linked-file-away-during-directory-sync'
+            ? 'die-after-link' : 'refuse-links')
+        }
         if (fault !== null) return startCustodyWithFault(input, fault)
         const { archiveDirectory, stagingRelativePath } = input.ticket as unknown as {
           readonly archiveDirectory: string
@@ -597,7 +602,7 @@ describe('archive custody lifecycle attacks', () => {
         if (fault === 'replace-target-after-link') {
           expect(readFileSync(path.join(archives, settled.quarantine.relativePath), 'utf8')).toBe('unrelated file')
         }
-        if (fault !== null && fault !== 'replace-target-after-link') {
+        if (fault === 'refuse-links-and-replace-staging-during-directory-sync') {
           expect(readFileSync(staging, 'utf8')).toBe('unrelated file')
         } else {
           expect(createHash('sha256').update(readFileSync(archivePath)).digest('hex'))

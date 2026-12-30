@@ -518,6 +518,39 @@ describe('archive custody operation worker', () => {
     expect(existsSync(path.join(fixture.root, quarantineTicket.targetRelativePath))).toBe(false)
   })
 
+  it.each(['hash', 'directory-sync'])(
+    'does not certify a kept staging file rewritten at the same size and time during the %s [audit B7]',
+    async (moment) => {
+      const fixture = await createFixture()
+      // A whole-second time can be restored exactly, so only the change time shows the rewrite.
+      utimesSync(fixture.sourcePath, 1_700_000_000, 1_700_000_000)
+      const quarantineTicket = {
+        ...unpublishedQuarantineTicket(fixture),
+        expectedFileIdentity: projectIdentity(fixture.sourcePath),
+      }
+      await expect(startWithFault(quarantineTicket, `refuse-links-and-rewrite-same-size-during-${moment}`))
+        .resolves.toMatchObject({ outcome: 'changed', sourceIdentity: null, targetIdentity: null })
+      expect(projectIdentity(fixture.sourcePath)).toMatchObject({
+        modifiedTimeNanoseconds: quarantineTicket.expectedFileIdentity.modifiedTimeNanoseconds,
+        sizeBytes: fixture.content.length,
+      })
+      expect(readFileSync(fixture.sourcePath)).not.toEqual(fixture.content)
+    },
+  )
+
+  it.each(['a publish', 'a quarantine', 'an interrupted publish'])(
+    'keeps the staging name when the linked file is moved away during %s [audit B7]',
+    async (scenario) => {
+      const fixture = await createFixture()
+      if (scenario === 'an interrupted publish') linkSync(fixture.sourcePath, fixture.targetPath)
+      const ticket = scenario === 'a publish' ? fixture.ticket : unpublishedQuarantineTicket(fixture)
+      await expect(startWithFault(ticket, 'move-linked-file-away-during-directory-sync'))
+        .resolves.toMatchObject({ outcome: 'changed', sourceIdentity: null, targetIdentity: null })
+      expect(readFileSync(fixture.sourcePath)).toEqual(fixture.content)
+      expect(readFileSync(path.join(fixture.root, 'moved-away'))).toEqual(fixture.content)
+    },
+  )
+
   it.each(['publish', 'quarantine'])(
     'never removes a file that replaces the %s destination straight after the link [audit B7]',
     async (action) => {

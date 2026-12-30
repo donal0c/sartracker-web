@@ -50,6 +50,38 @@ function damageStagingDuringDirectorySync(damage) {
   })
 }
 
+/** Overwrites the staging file in place, keeping its size and whole-second modified time. */
+function rewriteStagingSameSize() {
+  const stagingPath = path.join(workerData.ticket.archiveDirectory, workerData.ticket.stagingRelativePath)
+  const { atime, mtime, size } = fs.statSync(stagingPath)
+  fs.writeFileSync(stagingPath, Buffer.alloc(size, 1))
+  fs.utimesSync(stagingPath, atime, mtime)
+}
+
+/** Runs one action just after the first call of a filesystem function that matches. */
+function onceAfter(name, matches, action) {
+  let armed = true
+  wrap(name, (real, ...args) => {
+    const result = real(...args)
+    if (armed && matches(...args)) {
+      armed = false
+      action()
+    }
+    return result
+  })
+}
+
+/** Renames the freshly linked file out of custody, leaving its other hard link in staging. */
+function moveLinkedFileAway() {
+  const { archiveDirectory, finalRelativePath, targetRelativePath } = workerData.ticket
+  const linked = [targetRelativePath, finalRelativePath]
+    .map((relativePath) => path.join(archiveDirectory, relativePath))
+    .find((candidate) => fs.existsSync(candidate))
+  fs.renameSync(linked, path.join(archiveDirectory, 'moved-away'))
+}
+
+const isDirectoryDescriptor = (descriptor) => fs.fstatSync(descriptor).isDirectory()
+
 if (fault === 'hold-mid-hash') {
   // Real hashing runs past the first progress report, then waits for the real cancellation flag.
   fs.readSync = (descriptor, buffer, offset, length, position) => {
@@ -74,6 +106,14 @@ if (fault === 'hold-mid-hash') {
 } else if (damageDuringSync !== null) {
   if (damageDuringSync[1] !== undefined) refuseLinks(false)
   damageStagingDuringDirectorySync(damageDuringSync[2])
+} else if (fault === 'refuse-links-and-rewrite-same-size-during-hash') {
+  refuseLinks(false)
+  onceAfter('readSync', () => true, rewriteStagingSameSize)
+} else if (fault === 'refuse-links-and-rewrite-same-size-during-directory-sync') {
+  refuseLinks(false)
+  onceAfter('fsyncSync', isDirectoryDescriptor, rewriteStagingSameSize)
+} else if (fault === 'move-linked-file-away-during-directory-sync') {
+  onceAfter('fsyncSync', isDirectoryDescriptor, moveLinkedFileAway)
 } else if (fault === 'replace-target-after-link') {
   wrap('linkSync', (real, source, target) => {
     real(source, target)

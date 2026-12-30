@@ -322,6 +322,7 @@ function verifyCandidate({
     if (digest !== ticket.expectedCiphertextSha256) {
       throw new CustodyOutcomeError('changed')
     }
+    pinned.hashedIdentity = pinned.identity
     pinned.identity = currentIdentity
     return pinned
   } catch (error) {
@@ -435,6 +436,12 @@ function finishLinkedTransfer(ticket, pinned, emit) {
     fs.closeSync(pinned.descriptor)
     throw new CustodyOutcomeError('both_present')
   }
+  // The sync can take long enough for the target to be moved, leaving this as the last known name.
+  const currentTarget = inspectNode(ticket.archiveDirectory, ticket.targetRelativePath)
+  if (currentTarget.state !== 'present'
+    || !sameInode(requireRegularIdentity(currentTarget, [2]), pinned.identity)) {
+    throw new CustodyOutcomeError('changed')
+  }
   fs.unlinkSync(currentSource.path)
   try {
     removeEmptyPublishOperationDirectory(ticket)
@@ -521,8 +528,8 @@ function transferArchive(ticket, cancellationFlag, emit) {
  * Keeps a proven unpublished file at its staging path when the drive will not link it.
  *
  * No other move is guaranteed not to overwrite, so nothing is moved. After the final sync the file
- * must still be the hashed inode with its recorded size, times and permissions, alone in its
- * operation directory, with nothing at the quarantine path.
+ * must be untouched since before it was hashed, including its change time because no link succeeded,
+ * and alone in its operation directory, with nothing at the quarantine path.
  */
 function retainStagingFile(ticket, pinned, emit) {
   syncFileAndDirectories(pinned.descriptor, transferDirectories(ticket))
@@ -534,7 +541,7 @@ function retainStagingFile(ticket, pinned, emit) {
     inspectNode(ticket.archiveDirectory, ticket.stagingRelativePath),
     [1],
   )
-  if (!sameTransferIdentity(ticket.expectedFileIdentity, identity)) {
+  if (!sameExactIdentity(pinned.hashedIdentity, identity)) {
     throw new CustodyOutcomeError('changed')
   }
   fs.closeSync(pinned.descriptor)
