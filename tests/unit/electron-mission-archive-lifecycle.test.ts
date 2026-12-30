@@ -318,7 +318,13 @@ afterEach(() => {
 })
 
 describe('encrypted mission archive lifecycle integration', () => {
-  it('identifies unsettled GPX imports before admitting archive creation [DON-446]', async () => {
+  it.each([
+    ['pending', 'ARCHIVE_GPX_CUSTODY_UNSETTLED'],
+    ['quarantined', 'ARCHIVE_GPX_PROOF_FAILED'],
+  ])('identifies %s GPX evidence at both archive gates [DON-446]', async (state, code) => {
+    const { assertArchiveGpxCustodyReady } = require('../../electron/archive-gpx-proof.cjs') as {
+      assertArchiveGpxCustodyReady: (db: unknown, input: { missionId: string }) => void
+    }
     const userDataPath = mkdtempSync(path.join(tmpdir(), 'sartracker-gpx-gate-'))
     temporaryDirectories.add(userDataPath)
     const store = createElectronMissionStore({ userDataPath })
@@ -327,12 +333,21 @@ describe('encrypted mission archive lifecycle integration', () => {
       const mission = await store.createMission({ name: 'Pending GPX evidence' })
       await store.finishMission(mission.id)
       const now = new Date().toISOString()
-      db.prepare(`INSERT INTO gpx_import_batches (
-        id, mission_id, status, total_files, completed_files, failed_files, started_at, updated_at
-      ) VALUES ('pending', ?, 'running', 1, 0, 0, ?, ?)`).run(mission.id, now, now)
-      await expect(store.finalizeMission(mission.id, custody)).rejects.toMatchObject({
-        code: 'ARCHIVE_GPX_CUSTODY_UNSETTLED',
-      })
+      if (state === 'pending') {
+        db.prepare(`INSERT INTO gpx_import_batches (
+          id, mission_id, status, total_files, completed_files, failed_files, started_at, updated_at
+        ) VALUES ('pending', ?, 'running', 1, 0, 0, ?, ?)`).run(mission.id, now, now)
+      } else {
+        const row = db.prepare(`INSERT INTO gpx_track_imports (
+          id, mission_id, source_path, file_name, display_name, geometry_json, imported_at, updated_at
+        ) VALUES ('legacy', ?, 'legacy.gpx', 'legacy.gpx', 'Legacy', '{}', ?, ?)`).run(mission.id, now, now)
+        db.prepare(`INSERT INTO legacy_gpx_backfill_quarantine (
+          source_rowid, import_id_preview, reason, geometry_bytes, source_bytes_base64_bytes, metadata_bytes, detected_at
+        ) VALUES (?, 'legacy', 'invalid', 2, 0, 0, ?)`).run(row.lastInsertRowid, now)
+      }
+      expect(() => assertArchiveGpxCustodyReady(db, { missionId: mission.id }))
+        .toThrow(expect.objectContaining({ code }))
+      await expect(store.finalizeMission(mission.id, custody)).rejects.toMatchObject({ code })
       expect(db.prepare('SELECT 1 FROM mission_finalization_fences').get()).toBeUndefined()
       expect(await store.listMissionArchives(mission.id)).toEqual([])
     } finally {

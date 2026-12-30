@@ -695,7 +695,10 @@ describe('browser harness store', () => {
       operationId: rejectedIssuance.operationId,
       passphrase: 'Harness archive passphrase 2026',
       recoveryCode: rejectedIssuance.recoveryCode,
-    })).rejects.toThrow(/recovery-code confirmation is no longer valid/iu)
+    })).rejects.toMatchObject({
+      code: 'ARCHIVE_RECOVERY_ISSUANCE_INVALID',
+      message: expect.stringMatching(/recovery-code confirmation is no longer valid/iu),
+    })
 
     const acceptedIssuance = await store.issueMissionArchiveRecoveryCode(mission.id)
     await expect(store.finalizeMission(mission.id, {

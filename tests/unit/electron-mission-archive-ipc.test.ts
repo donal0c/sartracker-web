@@ -1866,6 +1866,7 @@ describe('mission archive IPC containment [DON-248]', () => {
     nowMs += 10 * 60_000
     await expect(finalize?.(owner, input)).rejects.toMatchObject({
       code: 'ARCHIVE_RECOVERY_ISSUANCE_INVALID',
+      message: 'Mission archive operation failed safely (ARCHIVE_RECOVERY_ISSUANCE_INVALID).',
     })
     expect(missionStore.finalizeMission).not.toHaveBeenCalled()
   })

@@ -104,6 +104,19 @@ function createFixture() {
 }
 
 describe('archive replay semantic proof', () => {
+  it('rejects a canonical request time later than now even when it follows Finish [DON-446]', () => {
+    const { db, requestEventId } = createFixture()
+    try {
+      db.prepare('UPDATE mission_events SET timestamp = ? WHERE id = ?')
+        .run('9999-12-31T12:00:00.000Z', requestEventId)
+      expect(() => computeMissionReplaySemanticProof(db, {
+        missionId: 'mission-a', requestEventId, archiveKind: 'finalized',
+      })).toThrow(expect.objectContaining({ code: 'ARCHIVE_REPLAY_CLOCK_CONFLICT' }))
+    } finally {
+      db.close()
+    }
+  })
+
   it.each([
     ['invalid', 'ARCHIVE_REPLAY_SAMPLE_INVALID'],
     ['2026-08-29T08:00:00.000Z', 'ARCHIVE_REPLAY_SAMPLE_INVALID'],

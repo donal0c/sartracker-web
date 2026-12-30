@@ -197,6 +197,31 @@ describe('MissionArchiveCustodyDialog [DON-248]', () => {
     expect(readDialogText()).not.toContain(RECOVERY_CODE)
   })
 
+  it('blocks starting again when archive recovery needs review [DON-446]', async () => {
+    render(createProps({
+      finalize: vi.fn().mockRejectedValue(new Error('untrusted detail (ARCHIVE_CUSTODY_RECOVERY_REQUIRED).')),
+    }))
+    enterValidPassphrase()
+    await issueAndConfirmRecoveryCode()
+    await clickAndFlush('archive-finalize')
+    expect(readDialogText()).toMatch(/leave all files in place and contact support/iu)
+    expect(readDialogText()).not.toMatch(/untrusted detail|start again/iu)
+    expect(document.querySelector('[data-testid="archive-restart-custody"]')).toBeNull()
+  })
+
+  it('requires a new code when desktop confirmation is no longer valid [DON-446]', async () => {
+    render(createProps({
+      finalize: vi.fn().mockRejectedValue(new Error('untrusted detail (ARCHIVE_RECOVERY_ISSUANCE_INVALID).')),
+    }))
+    enterValidPassphrase()
+    await issueAndConfirmRecoveryCode()
+    await clickAndFlush('archive-finalize')
+    expect(readDialogText()).toMatch(/no longer valid.*start again.*fresh recovery code/iu)
+    expect(readDialogText()).not.toContain(RECOVERY_CODE)
+    await clickAndFlush('archive-restart-custody')
+    expect(state()).toBe('preparing')
+  })
+
   it('requires a refresh for a rejected IPC result instead of offering a second seal [DON-446]', async () => {
     render(createProps({
       finalize: vi.fn().mockRejectedValue(new Error('untrusted detail (ARCHIVE_IPC_INVALID_RESULT).')),

@@ -83,6 +83,8 @@ export function finalizationStage(code: string | null): 'unknown' | 'sealed' | '
 /** A failed creation needs a fresh issuance only after the underlying problem is resolved. */
 export function creationGuidance(code: string | null): string {
   switch (code) {
+    case 'ARCHIVE_CUSTODY_RECOVERY_REQUIRED': return `Archive recovery needs review. ${PRESERVE}`
+    case 'ARCHIVE_RECOVERY_ISSUANCE_INVALID': return 'This confirmation is no longer valid. Start again to issue a fresh recovery code.'
     case 'ARCHIVE_REPLAY_CLOCK_CONFLICT': return CLOCK
     case 'ARCHIVE_GPX_CUSTODY_UNSETTLED':
       return 'Wait for GPX imports or recovery to finish before retrying. If this persists, contact support.'

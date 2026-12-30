@@ -180,6 +180,18 @@ function verificationProof(overrides: Readonly<Record<string, unknown>> = {}) {
 }
 
 describe('archive verify worker runner', () => {
+  it('preserves the clock conflict through verification worker mapping and transport [DON-446]', async () => {
+    const { mapFailureCode } = require('../../electron/archive-verify-worker.cjs') as {
+      mapFailureCode: (error: unknown) => string
+    }
+    const worker = new FakeWorker()
+    const operation = startArchiveVerifyWorker({ request: verifyRequest(), createWorker: () => worker })
+    const code = mapFailureCode({ code: 'ARCHIVE_REPLAY_CLOCK_CONFLICT' })
+    worker.emit('message', { type: 'error', operationId, code })
+    worker.emit('exit', 1)
+    await expect(operation).rejects.toMatchObject({ code: 'ARCHIVE_VERIFY_CLOCK_CONFLICT' })
+  })
+
   it('validates the terminal proof after the normalized credentials have been released', () => {
     const { normalizeArchiveVerifyResult } = require('../../electron/archive-envelope.cjs') as {
       normalizeArchiveVerifyResult: (message: unknown, expected: unknown) => unknown
