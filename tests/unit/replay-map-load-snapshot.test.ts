@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -24,15 +25,23 @@ const workerModule = require('../../electron/mission-worker.cjs') as {
   Worker: new (filename: string, options?: unknown) => import('node:worker_threads').Worker
 }
 const startedWorkers: string[] = []
+const runningWorkers = new Set<InstanceType<typeof workerModule.Worker>>()
 const RealWorker = workerModule.Worker
 workerModule.Worker = class extends RealWorker {
   constructor(filename: string, options?: unknown) {
     super(filename, options)
     startedWorkers.push(path.basename(filename))
+    runningWorkers.add(this)
+    this.once('exit', () => runningWorkers.delete(this))
   }
 }
 const { createElectronMissionStore } = require('../../electron/mission-store.cjs') as {
-  createElectronMissionStore(input: { readonly userDataPath: string }): MissionStore & {
+  createElectronMissionStore(input: {
+    readonly userDataPath: string
+    readonly startArchiveCleanupWorker?: (input: unknown) => Promise<unknown>
+  }): Omit<MissionStore, 'finalizeMission' | 'startMissionCleanup'> & {
+    finalizeMission(missionId: string, custody: unknown, context: unknown): Promise<{ readonly archive: { readonly id: string } }>
+    startMissionCleanup(input: unknown, context: unknown): Promise<unknown>
     info(): Promise<{ readonly database_path: string }>
     prepareClose(): Promise<void>
     close(): void
@@ -44,6 +53,9 @@ const { createMissionReplayMapReader } = require('../../electron/mission-replay-
     retire(): void
     read(input: { readonly query: unknown; readonly kind: string }): Promise<{ readonly nextCursor: string }>
   }
+}
+const { startArchiveCleanupWorker } = require('../../electron/archive-cleanup-runner.cjs') as {
+  startArchiveCleanupWorker(input: unknown): Promise<unknown>
 }
 type Store = ReturnType<typeof createElectronMissionStore>
 
@@ -86,7 +98,7 @@ async function setDeviceStatus(status: 'online' | 'offline'): Promise<void> {
 }
 
 /** Adds exact fixes through a second connection, one second apart in the past. */
-function insertFixes(from: number, to: number): void {
+function insertFixes(from: number, to: number, prefix = 'fix'): void {
   const db = new Database(databasePath)
   try {
     const insert = db.prepare(`INSERT INTO positions (id, mission_id, device_id, lat, lon, timestamp,
@@ -94,7 +106,7 @@ function insertFixes(from: number, to: number): void {
     db.transaction(() => {
       for (let index = from; index < to; index += 1) {
         const at = new Date(Date.UTC(2026, 7, 27, 8) + index * 1_000).toISOString()
-        insert.run(`fix-${String(index).padStart(6, '0')}`, missionId, at, at)
+        insert.run(`${prefix}-${String(index).padStart(6, '0')}`, missionId, at, at)
       }
     })()
   } finally { db.close() }
@@ -402,6 +414,58 @@ describe('Replay map loading through the real mission store [audit P3]', () => {
     await expect(blocker).resolves.toMatchObject({ totalTrackCount: FIX_COUNT })
     await expect(store.readMissionReplay!({ missionId, selectedTime: first.selectedTime, ...SEEK_REQUEST }, 'after'))
       .resolves.toMatchObject({ totalTrackCount: FIX_COUNT })
+  }, 30_000)
+
+  it('keeps a live map load when another mission is cleaned up, and closes that mission\'s readers first', async () => {
+    const running = () => [...runningWorkers].filter((worker) => mapWorkers.has(worker)).length
+    const mapWorkers = new Set<object>()
+    let runningAtCleanup: number | undefined
+    await store.prepareClose()
+    store.close()
+    store = createElectronMissionStore({ userDataPath, startArchiveCleanupWorker: (input) => {
+      runningAtCleanup = running()
+      return startArchiveCleanupWorker(input)
+    } })
+    const archivedId = missionId
+    await store.finishMission(archivedId)
+    const custody = { passphrase: 'Four calm words 2026!', recoveryCode: '01234-56789-ABCDE-FGHJK-MNPQR-STVWX-YZ012-34567' }
+    const { archive } = await store.finalizeMission(archivedId, custody, { operationId: randomUUID(), onProgress: () => undefined })
+    missionId = (await store.createMission({ name: 'Live mission' })).id
+    await setDeviceStatus('online')
+    insertFixes(0, FIX_COUNT, 'live')
+
+    const { tracks, last } = await loadMap({ afterTrackPage: async (page) => {
+      if (page !== 1) return
+      await store.readMissionReplay!({ missionId: archivedId, selectedTime: new Date().toISOString(),
+        ...SEEK_REQUEST, mapSession: 'archived' }, 'archived')
+      for (const worker of runningWorkers) mapWorkers.add(worker)
+      expect(running()).toBe(2)
+      await setDeviceStatus('offline')
+      await store.startMissionCleanup({ missionId: archivedId, archiveId: archive.id, slotType: 'passphrase',
+        secret: custody.passphrase }, { operationId: randomUUID(), reviewActivity: false, onProgress: () => undefined })
+    } })
+    // Only the live mission's reader outlived the start of cleanup.
+    expect(runningAtCleanup).toBe(1)
+    expect(last).toMatchObject({ status: 'partial', data: expect.anything() })
+    expect(last.message).toMatch(/changed while this map was loading/u)
+    expect(tracks).toEqual(everyFix.map((id) => id.replace('fix-', 'live-')))
+  }, 60_000)
+
+  it('stops the load visibly when its worker dies between two pages', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    try {
+      const { last } = await loadMap({ afterTrackPage: async (page) => {
+        if (page !== 2) return
+        expect(runningWorkers.size).toBe(1)
+        for (const worker of runningWorkers) await worker.terminate()
+      } })
+      expect(last).toMatchObject({ status: 'error', data: null })
+      expect(last.message).toMatch(/Mission replay worker failed: exited with code 1/u)
+      expect(log).toHaveBeenCalledWith(expect.stringMatching(/Replay map worker stopped between pages/u))
+      expect(startedWorkers).toHaveLength(1)
+      // Seeking again starts cleanly.
+      expect(await loadMap({ name: 'again' })).toMatchObject({ tracks: everyFix, last: { status: 'ready' } })
+    } finally { log.mockRestore() }
   }, 30_000)
 
   it.each([

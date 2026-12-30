@@ -25,6 +25,7 @@ const FINISHED_IDLE_LIMIT_MS = 2_000
  *
  * @param {object} input
  * @param {string} input.databasePath
+ * @param {string} [input.missionId] The only mission this reader serves.
  * @param {Promise<unknown>} [input.ready] Settles when a map worker slot is free.
  * @param {number} [input.snapshotLimitMs]
  * @param {number} [input.idleLimitMs]
@@ -36,6 +37,7 @@ function createMissionReplayMapReader(input) {
   let worker = null
   let pending = null
   let retired = false
+  let failure = null
   let timer = null
 
   /** Replaces the only lifetime timer, which always leads to the worker exiting. */
@@ -50,6 +52,13 @@ function createMissionReplayMapReader(input) {
     pending = null
     page?.signal?.removeEventListener('abort', page.abort)
     return page
+  }
+
+  /** Keeps and logs a worker failure that no outstanding page can report. */
+  const recordIdleFailure = (error) => {
+    if (pending !== null) return
+    failure = error
+    console.error(`Replay map worker stopped between pages: ${error.message}`)
   }
 
   /** Stops the worker immediately and rejects the outstanding page. */
@@ -97,13 +106,17 @@ function createMissionReplayMapReader(input) {
     } }
     worker = input.createWorker?.(options) ?? new Worker(DEFAULT_WORKER_PATH, options)
     worker.on('message', handleMessage)
-    worker.once('error', (error) => terminate(
-      new Error(`Mission replay worker failed: ${safeMessage(error.message)}`),
-    ))
+    worker.once('error', (error) => {
+      const workerError = new Error(`Mission replay worker failed: ${safeMessage(error.message)}`)
+      recordIdleFailure(workerError)
+      terminate(workerError)
+    })
     worker.once('exit', (code) => {
+      const exitError = new Error(`Mission replay worker failed: exited with code ${code}.`)
+      if (!retired) recordIdleFailure(exitError)
       retired = true
       clearTimeout(timer)
-      takePending()?.reject(new Error(`Mission replay worker failed: exited with code ${code}.`))
+      takePending()?.reject(exitError)
       resolveWorkerExit()
     })
   }
@@ -125,6 +138,10 @@ function createMissionReplayMapReader(input) {
   return Object.freeze({
     /** Settles after the worker has physically exited and released its connection. */
     workerExited,
+    /** Names the mission whose cleanup must wait for this reader. */
+    missionId: input.missionId,
+    /** The failure of a worker that died between pages, which the next page must report. */
+    get failure() { return failure },
     /** Reports that a later page must use a new reader. */
     get retired() { return retired },
     /** Reports that a page is outstanding, so an overlapping read needs its own reader. */

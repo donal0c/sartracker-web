@@ -816,7 +816,7 @@ function createElectronMissionStore(options) {
       throw error
     }
     cleanupReviewBarrierByMission.set(missionId, operationId)
-    retireMissionReplayMapSessions()
+    retireMissionReplayMapSessions(missionId)
     const activeReads = activeLiveReviewReadsByMission.get(missionId)
     if (activeReads !== undefined) await Promise.allSettled([...activeReads])
   }
@@ -3469,10 +3469,11 @@ function createElectronMissionStore(options) {
     return result
   }
 
-  /** Lets current map pages finish, then releases every map worker and snapshot. */
-  function retireMissionReplayMapSessions() {
-    for (const reader of missionReplayMapReadersBySession.values()) reader.retire()
-    missionReplayMapReadersBySession.clear()
+  /** Lets current map pages finish, then releases the map workers of one mission, or of all. */
+  function retireMissionReplayMapSessions(missionId = null) {
+    for (const [session, reader] of missionReplayMapReadersBySession) {
+      if (missionId === null || reader.missionId === missionId) retireMissionReplayMapSession(session)
+    }
   }
 
   /** Releases one map load without disturbing another. */
@@ -3487,7 +3488,7 @@ function createElectronMissionStore(options) {
    * Creates a map reader that starts once a map worker slot is free. A load beyond
    * the limit waits; it never takes the pinned evidence of a load in progress.
    */
-  function createQueuedMissionReplayMapReader() {
+  function createQueuedMissionReplayMapReader(missionId) {
     const ready = missionReplayMapWorkerTail.then(async () => {
       while (activeMissionReplayMapReaders.size >= MAX_MISSION_REPLAY_MAP_WORKERS) {
         await Promise.race([...activeMissionReplayMapReaders].map((active) => active.workerExited))
@@ -3495,7 +3496,7 @@ function createElectronMissionStore(options) {
       activeMissionReplayMapReaders.add(reader)
       void reader.workerExited.then(() => activeMissionReplayMapReaders.delete(reader))
     })
-    const reader = createMissionReplayMapReader({ databasePath, ready })
+    const reader = createMissionReplayMapReader({ databasePath, missionId, ready })
     missionReplayMapWorkerTail = ready
     return reader
   }
@@ -3513,14 +3514,22 @@ function createElectronMissionStore(options) {
     // A seek must pin current evidence, never continue an older snapshot.
     if (input.kind === 'state') retireMissionReplayMapSession(session)
     const current = missionReplayMapReadersBySession.get(session)
+    if (current !== undefined && current.failure !== null) {
+      // Never hide a crash by quietly starting another worker for the same load.
+      missionReplayMapReadersBySession.delete(session)
+      return Promise.reject(current.failure)
+    }
     const overlapping = current !== undefined && !current.retired && current.busy
     let reader = current
     if (current === undefined || current.retired || overlapping) {
-      reader = createQueuedMissionReplayMapReader()
+      reader = createQueuedMissionReplayMapReader(query.missionId)
       if (!overlapping) {
         missionReplayMapReadersBySession.set(session, reader)
         void reader.workerExited.then(() => {
-          if (missionReplayMapReadersBySession.get(session) === reader) missionReplayMapReadersBySession.delete(session)
+          // A failed reader stays until its load's next page reports the failure or the load is released.
+          if (reader.failure === null && missionReplayMapReadersBySession.get(session) === reader) {
+            missionReplayMapReadersBySession.delete(session)
+          }
         })
       }
     }

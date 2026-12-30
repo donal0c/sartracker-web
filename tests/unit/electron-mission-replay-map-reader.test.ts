@@ -10,6 +10,7 @@ const { createMissionReplayMapReader } = require('../../electron/mission-replay-
     readonly workerExited: Promise<void>
     readonly retired: boolean
     readonly busy: boolean
+    readonly failure: Error | null
     retire(): void
     read(input: { readonly query: unknown; readonly kind: string; readonly signal?: AbortSignal }): Promise<unknown>
   }
@@ -123,6 +124,27 @@ describe('mission replay map reader lifetime [audit P3]', () => {
     crashed.worker.emit('exit', 9)
     await expect(crashed.page).rejects.toThrow('exited with code 9')
     expect(crashed.reader.retired).toBe(true)
+  })
+
+  it('keeps and logs a crash between pages, but not an ordinary release', async () => {
+    vi.useFakeTimers()
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    try {
+      const released = await startReading()
+      released.worker.reply({ tracks: [] })
+      await released.page
+      released.reader.retire()
+      await released.reader.workerExited
+      expect(released.reader.failure).toBeNull()
+      expect(log).not.toHaveBeenCalled()
+      const crashed = await startReading()
+      crashed.worker.reply({ tracks: [] })
+      await crashed.page
+      crashed.worker.emit('error', new Error('out of memory'))
+      await crashed.reader.workerExited
+      expect(crashed.reader.failure?.message).toBe('Mission replay worker failed: out of memory')
+      expect(log).toHaveBeenCalledOnce()
+    } finally { log.mockRestore() }
   })
 
   it('settles when the worker cannot start', async () => {
