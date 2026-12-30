@@ -141,11 +141,11 @@ async function startAppWithUnfinishedHistory(setup: {
     isTauriRuntimeAvailable: () => false,
     isElectronRuntimeAvailable: () => true,
     createMissionStore: () => ({ ...realStore, ...setup.overrideStore?.(realStore) }),
-    readRuntimeBootstrapSettings: vi.fn().mockResolvedValue({
+    readRuntimeBootstrapSettings: vi.fn().mockImplementation(async () => ({
       autosaveEnabled: false, autosaveIntervalMs: 45_000, trackingPollIntervalMs: 60_000,
       trackingCacheEnabled: false,
       ...trackingSettings,
-    }),
+    })),
     startCoreFeatureRuntimes: vi.fn().mockImplementation(async (input: { readonly missionStore: MissionStore }) => {
       operatorStore = input.missionStore
       return { dispose: vi.fn() } as unknown as CoreFeatureRuntimeHandles
@@ -188,6 +188,11 @@ async function startAppWithUnfinishedHistory(setup: {
         trackingDisabledCode: 'tracking_credentials_unreadable',
       }
       runtime = await launch()
+    },
+    /** Saves new tracking settings while the application stays open; null disconnects. */
+    applyTrackingConfig: async (trackingConfig: Readonly<Record<string, unknown>> | null) => {
+      trackingSettings = { trackingConfig }
+      await runtime!.reloadSettings()
     },
     /** Closes the application without opening it again. */
     quit: async () => runtime?.dispose(),
@@ -302,9 +307,13 @@ describe('participant history containing unusable Traccar rows, through the app 
 
   it('refuses Finish, visibly, while the server answers with another device\'s history', async () => {
     let answersForAnotherDevice = true
+    const cutTrails = vi.spyOn(suspectFixes, 'interruptRejectedTrails')
     const app = await startAppWithUnfinishedHistory({
       history: (fromMs) => answersForAnotherDevice
-        ? [1, 2].map((id) => sourceRow(id, fromMs + id * 60_000, { deviceId: 2 }))
+        ? [
+            sourceRow(1, fromMs + 60_000, { deviceId: 2 }),
+            sourceRow(2, fromMs + 120_000, { deviceId: 2, latitude: 0, longitude: 0 }),
+          ]
         : [sourceRow(3, fromMs + 180_000)],
     })
 
@@ -313,9 +322,17 @@ describe('participant history containing unusable Traccar rows, through the app 
     expect(useTrackingStore.getState().status.warning).not.toContain('LEFT OUT')
     expect((await app.readCheckpoint()).completed).toBe(0)
     await expect(app.realStore.listPositions(app.missionId)).resolves.toHaveLength(0)
-    await expect(app.realStore.getIngestEvidenceHealth!(app.missionId))
-      .resolves.toMatchObject({ rejectedCount: 2 })
+    // The refused reply says nothing about the other device: no evidence, no cut in its trail.
+    await expect(app.realStore.listIngestAnomalies!(app.missionId)).resolves.toEqual([])
+    expect(cutTrails).toHaveBeenCalledTimes(0)
     await expect(app.finishMission()).rejects.toThrow(/history backfill checkpoint\(s\) are incomplete/u)
+
+    // Disconnected, nothing is being asked, so the app must not say it keeps trying.
+    await app.applyTrackingConfig(null)
+    expect(useTrackingStore.getState().status.mode).toBe('idle')
+    expect(useTrackingStore.getState().status.warning).not.toContain('REFUSED')
+    await app.applyTrackingConfig({ baseUrl: 'https://traccar.invalid', token: 'synthetic' })
+    expect(useTrackingStore.getState().status.warning).toContain('PARTICIPANT HISTORY REFUSED')
 
     answersForAnotherDevice = false
     await app.tryAgain()
@@ -352,18 +369,21 @@ describe('participant history containing unusable Traccar rows, through the app 
     await expect(leftOutAfterBothWindows(true)).resolves.toMatchObject([{ rejected_count: 1 }])
   }, 20_000)
 
-  it('stops between pieces when the app closes, and fetches the window again next time', async () => {
+  it('keeps every row it already received when the app closes during a long run of bad rows', async () => {
     let releaseFirstWrite = (): void => undefined
     const firstWrite = new Promise<void>((resolve) => { releaseFirstWrite = resolve })
-    const writes = vi.fn()
+    const written = new Set<string>()
     const app = await startAppWithUnfinishedHistory({
-      history: (fromMs) => Array.from({ length: 1_000 }, (_unused, index) =>
-        sourceRow(index + 1, fromMs + (index + 1) * 1_000, { valid: false })),
-      // Acknowledged in memory: only how many pieces are written matters here.
+      history: (fromMs) => [
+        ...Array.from({ length: 1_000 }, (_unused, index) =>
+          sourceRow(index + 1, fromMs + (index + 1) * 1_000, { valid: false })),
+        sourceRow(1_001, fromMs + 1_001_000),
+      ],
+      // Acknowledged in memory: 1,000 durable writes would take too long here.
       overrideStore: () => ({
         recordIngestRejections: async (input) => {
-          writes()
           await firstWrite
+          for (const row of input.rejections) written.add(row.anomalyKey)
           return {
             acknowledgedDeliveryIds: input.rejections.map((row) => row.deliveryId),
             health: { state: 'healthy', reason: null, pendingCount: 0, corruptCount: 0, conflictCount: 0,
@@ -372,15 +392,18 @@ describe('participant history containing unusable Traccar rows, through the app 
         },
       }),
     })
-    await vi.waitFor(() => expect(writes).toHaveBeenCalledOnce(), { timeout: 3_000 })
+    await vi.waitFor(() => expect(app.historyRequestCount()).toBe(1), { timeout: 3_000 })
 
     const closed = app.quit()
     releaseFirstWrite()
     await closed
 
-    expect(writes).toHaveBeenCalledOnce()
-    const checkpoint = await app.readCheckpoint()
-    expect(checkpoint).toMatchObject({ completed: 0, reconciled_until: checkpoint.window_from })
+    // The server may answer differently next time, so nothing is left to it.
+    expect(written.size).toBe(1_000)
+    await expect(app.realStore.listPositions(app.missionId)).resolves.toHaveLength(1)
+    expect((await app.readCheckpoint()).completed).toBe(1)
+    await expect(app.realStore.listParticipantHistoryExclusions!(app.missionId))
+      .resolves.toMatchObject([{ rejected_count: 1_000 }])
   })
 
   it('says so when it cannot read what was left out, and shows it once it can', async () => {

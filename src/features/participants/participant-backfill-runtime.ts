@@ -23,11 +23,6 @@ export class ParticipantHistoryWrongDeviceError extends Error {
   override readonly name = 'ParticipantHistoryWrongDeviceError'
 }
 
-/** Tracking is closing, so the rest of a long rejected window is left for the next start. */
-export class ParticipantBackfillClosedError extends Error {
-  override readonly name = 'ParticipantBackfillClosedError'
-}
-
 type ParticipantBackfillPassDependencies = {
   readonly checkpoint: ParticipantBackfillCheckpoint
   readonly getBreadcrumbsWithReport: (
@@ -51,11 +46,6 @@ type ParticipantBackfillPassDependencies = {
     readonly left_out?: ParticipantHistoryLeftOutRows
   }) => Promise<unknown>
   readonly signal?: AbortSignal
-  /**
-   * True once tracking is closing. Closing waits for this pass, and each piece
-   * of rejected rows can take seconds to write, so a long window stops there.
-   */
-  readonly isClosing?: () => boolean
   /** A narrower window after an oversized or slow reply; defaults to two hours. */
   readonly windowMs?: number
 }
@@ -94,6 +84,10 @@ export async function runParticipantBackfillPass(
     dependencies.signal,
   )
   throwIfAborted(dependencies.signal)
+  // Another device's rows are not evidence about this one, and recording a 0,0
+  // among them would cut that device's trail. The refusal below reports them.
+  const rejected = report.rejected.filter((row) =>
+    row.deviceId === null || row.deviceId === checkpoint.traccar_device_id)
   if (report.rejected.length > 0) {
     if (dependencies.recordRejections === undefined) {
       throw new Error(
@@ -103,16 +97,12 @@ export async function runParticipantBackfillPass(
     // A window can hold more rejected rows than the recorder may keep in memory,
     // which it reports as lost evidence. Settle bounded pieces instead.
     const observedAt = new Date().toISOString()
-    for (let start = 0; start < report.rejected.length; start += HISTORY_PIECE_ROW_BUDGET) {
+    for (let start = 0; start < rejected.length; start += HISTORY_PIECE_ROW_BUDGET) {
       await dependencies.recordRejections(
-        report.rejected.slice(start, start + HISTORY_PIECE_ROW_BUDGET),
+        rejected.slice(start, start + HISTORY_PIECE_ROW_BUDGET),
         { missionId: checkpoint.mission_id, observedAt },
       )
       throwIfAborted(dependencies.signal)
-      if (start + HISTORY_PIECE_ROW_BUDGET < report.rejected.length && dependencies.isClosing?.() === true) {
-        // The cursor has not moved: the whole window is fetched again.
-        throw new ParticipantBackfillClosedError('Tracking closed before the window was settled.')
-      }
     }
   }
   if (report.accepted.some((position) => position.timestamp_source !== 'fix')) {
@@ -155,14 +145,14 @@ export async function runParticipantBackfillPass(
   // An unusable row for this device can be left out and reported. A row for a
   // different device means the server did not answer the question asked, so
   // nothing may be claimed about this window. Good fixes above are still kept.
-  if (report.rejected.some((row) => row.deviceId !== null && row.deviceId !== checkpoint.traccar_device_id)) {
+  if (rejected.length < report.rejected.length) {
     throw new ParticipantHistoryWrongDeviceError(
       `Traccar answered the history request for device ${checkpoint.traccar_device_id} with another device's rows.`,
     )
   }
   // The cursor never comes back to this window, so what it left out is saved
   // with it. Otherwise a restart would forget why the trail has a gap.
-  const leftOut = describeLeftOutRows(report.rejected, positions.length, from, to)
+  const leftOut = describeLeftOutRows(rejected, positions.length, from, to)
   await dependencies.updateCheckpoint({
     ...checkpointUpdate(checkpoint, to, to.getTime() === windowTo.getTime()),
     ...(leftOut === null ? {} : { left_out: leftOut }),

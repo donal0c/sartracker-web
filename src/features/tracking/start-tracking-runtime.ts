@@ -63,7 +63,6 @@ import type {
 } from '../../infrastructure/mission-store/tauri-mission-store'
 import {
   BACKFILL_CHUNK_MILLISECONDS,
-  ParticipantBackfillClosedError,
   ParticipantHistoryWrongDeviceError,
   runParticipantBackfillPass,
 } from '../participants/participant-backfill-runtime'
@@ -2113,6 +2112,8 @@ export async function startTrackingRuntime(
 
   /** The lasting warning for participants whose history request was answered with another device's rows. */
   function participantHistoryWrongDeviceWarning(currentMissionId: string | null): TrackingWarning | null {
+    // Nothing is being asked while disconnected, so "keeps trying" would be false.
+    if (dependencies.config === null) return null
     const deviceIds = [...new Set([...participantBackfillWrongDevice.values()]
       .filter((checkpoint) => checkpoint.mission_id === currentMissionId)
       .map((checkpoint) => checkpoint.traccar_device_id))].sort()
@@ -2269,13 +2270,10 @@ export async function startTrackingRuntime(
           },
           updateCheckpoint: dependencies.missionStore.upsertParticipantBackfillCheckpoint!,
           signal: participantBackfillAbortController.signal,
-          isClosing: () => !acceptingRuntimeUpdates,
           windowMs: state.windowMs,
         })
       } catch (error) {
         if (participantBackfillAbortController.signal.aborted) throw error
-        // Left for the next start on purpose, not a failure to report.
-        if (error instanceof ParticipantBackfillClosedError) return { kind: 'idle' }
         noteParticipantBackfillFailure(checkpoint, state, error)
         return { kind: 'continue' }
       }

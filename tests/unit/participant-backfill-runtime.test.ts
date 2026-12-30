@@ -129,17 +129,19 @@ describe('participant backfill runtime [DON-271]', () => {
     const run = (deviceId: string | null) => runParticipantBackfillPass({
       checkpoint: CHECKPOINT,
       getBreadcrumbsWithReport: vi.fn().mockResolvedValue({
-        accepted: [position('2026-08-23T01:00:00.000Z')], rejected: [{ ...row, deviceId }],
+        accepted: [position('2026-08-23T01:00:00.000Z')],
+        rejected: [{ ...row, deviceId }, { ...row, deviceId: 'device-1', anomalyKey: 'own' }],
       }),
       recordRejections, persistChunk, updateCheckpoint,
     })
 
     await expect(run('device-2')).rejects.toThrow(ParticipantHistoryWrongDeviceError)
-    expect(recordRejections).toHaveBeenCalledOnce()
+    // The requested device's own bad row is evidence; the other device's is not.
+    expect(recordRejections.mock.calls.flatMap(([rows]) => rows)).toMatchObject([{ anomalyKey: 'own' }])
     expect(persistChunk.mock.calls[0]![0].positions).toHaveLength(1)
     expect(updateCheckpoint).not.toHaveBeenCalled()
     // A row that names no device at all is only an unusable row.
-    await expect(run(null)).resolves.toMatchObject({ rejected_count: 1 })
+    await expect(run(null)).resolves.toMatchObject({ rejected_count: 2 })
     expect(updateCheckpoint).toHaveBeenCalledOnce()
   })
 
