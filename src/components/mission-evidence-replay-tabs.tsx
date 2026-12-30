@@ -1,10 +1,7 @@
-import { memo, useEffect, useRef, useState } from 'react'
+import { memo, useState } from 'react'
 import { ReplayMapView } from '../features/mission-review/replay-map-view'
 
-import {
-  useEvidenceSaveFailureStore,
-  type EvidenceSaveFailure,
-} from '../features/mission-review/evidence-save-failure-store'
+import { useReviewFailureStore } from '../features/mission-review/review-failure-store'
 import type {
   MissionReplayRuntimeState,
   MissionReviewController,
@@ -243,28 +240,30 @@ export function SearchOperationsTab(props: {
     entry.search_area_id === area?.id && entry.outing_id === outing?.id)
   const assignment = eligibleAssignments.find((entry) => entry.id === selectedAssignmentId) ?? null
 
-  const reportSaveFailure = useSaveFailuresThatOutliveForm()
+  const { reportFailure, clearFailure } = useReviewFailureStore.getState()
 
   const recordAssignment = async () => {
     if (props.readOnly || area === null || outing === null || props.controller === null) return
     setError(null)
-    reportSaveFailure.retrying('assignment')
+    const input = {
+      searchAreaId: area.id,
+      outingId: outing.id,
+      teamId,
+      participantIds: parseIdList(assignmentParticipantIds),
+      notes: emptyToNull(assignmentNotes),
+      coordinatorName,
+    }
+    const failureKey = JSON.stringify(['assignment', props.mission.id, input])
     try {
-      await props.controller.recordSearchAssignment({
-        searchAreaId: area.id,
-        outingId: outing.id,
-        teamId,
-        participantIds: parseIdList(assignmentParticipantIds),
-        notes: emptyToNull(assignmentNotes),
-        coordinatorName,
-      })
+      await props.controller.recordSearchAssignment(input)
+      clearFailure(failureKey)
       setMessage('Assignment recorded as a revision-safe operational record.')
     } catch (nextError) {
       const reason = nextError instanceof Error ? nextError.message : 'Assignment could not be recorded.'
       setError(reason)
-      reportSaveFailure.failed({
+      reportFailure({
+        key: failureKey,
         kind: 'assignment',
-        missionId: props.mission.id,
         missionName: props.mission.name,
         reason,
         details: [
@@ -290,32 +289,36 @@ export function SearchOperationsTab(props: {
       setError(invalidTime instanceof Error ? invalidTime.message : 'Enter valid Europe/Dublin pass times.')
       return
     }
-    reportSaveFailure.retrying('pass')
+    const input = {
+      searchAreaId: area.id,
+      assignmentId: assignment.id,
+      startedAt,
+      endedAt,
+      outcome,
+      notes: emptyToNull(passNotes),
+      coordinatorName,
+      participantIds: parseIdList(passParticipantIds),
+      clueIds: parseIdList(clueIds),
+      trackEvidenceIds: parseIdList(trackEvidenceIds),
+    }
+    const failureKey = JSON.stringify(['pass', props.mission.id, input])
     try {
-      await props.controller.recordSearchPass({
-        searchAreaId: area.id,
-        assignmentId: assignment.id,
-        startedAt,
-        endedAt,
-        outcome,
-        notes: emptyToNull(passNotes),
-        coordinatorName,
-        participantIds: parseIdList(passParticipantIds),
-        clueIds: parseIdList(clueIds),
-        trackEvidenceIds: parseIdList(trackEvidenceIds),
-      })
+      await props.controller.recordSearchPass(input)
+      clearFailure(failureKey)
       setMessage(`Coordinator-declared ${outcome} pass recorded. Geometry did not set the outcome.`)
     } catch (nextError) {
       const reason = nextError instanceof Error ? nextError.message : 'Search pass could not be recorded.'
       setError(reason)
-      reportSaveFailure.failed({
+      reportFailure({
+        key: failureKey,
         kind: 'pass',
-        missionId: props.mission.id,
         missionName: props.mission.name,
         reason,
         details: [
           `Search area: ${area.name}`,
+          ...detailLine('Outing', outing?.label ?? ''),
           `Team: ${assignment.team_id}`,
+          `Assignment: ${assignment.id}`,
           `Outcome: ${outcome}`,
           `Time: ${formatReplayTime(startedAt, 'Europe/Dublin')} to ${endedAt === null ? 'not entered' : formatReplayTime(endedAt, 'Europe/Dublin')}`,
           `Coordinator: ${coordinatorName}`,
@@ -382,35 +385,6 @@ export function SearchOperationsTab(props: {
 /** One "Label: value" line, or nothing when the coordinator left the field empty. */
 function detailLine(label: string, value: string): readonly string[] {
   return value.trim() === '' ? [] : [`${label}: ${value.trim()}`]
-}
-
-/**
- * Keeps a failed save visible after its form leaves the screen. While the form
- * is shown it displays its own error; once it closes, changes tab or gives way
- * to another mission, any save that failed or later fails becomes a notice.
- */
-function useSaveFailuresThatOutliveForm() {
-  const mounted = useRef(false)
-  const unresolved = useRef<readonly EvidenceSaveFailure[]>([])
-  useEffect(() => {
-    mounted.current = true
-    return () => {
-      mounted.current = false
-      unresolved.current.forEach(useEvidenceSaveFailureStore.getState().reportFailure)
-      unresolved.current = []
-    }
-  }, [])
-  return {
-    /** The coordinator is entering this kind again, so its shown error is dealt with. */
-    retrying: (kind: EvidenceSaveFailure['kind']): void => {
-      unresolved.current = unresolved.current.filter((failure) => failure.kind !== kind)
-    },
-    failed: (input: Omit<EvidenceSaveFailure, 'id'>): void => {
-      const failure = { ...input, id: globalThis.crypto.randomUUID() }
-      if (mounted.current) unresolved.current = [...unresolved.current, failure]
-      else useEvidenceSaveFailureStore.getState().reportFailure(failure)
-    },
-  }
 }
 
 /** Bounded searchable page controls for one Search Operations evidence class. */

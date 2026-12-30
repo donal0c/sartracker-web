@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import { openExternalPath } from '../infrastructure/file-launcher/tauri-file-launcher'
-import { EvidenceSaveFailureNotice } from './evidence-save-failure-notice'
+import { ReviewFailureNotice } from './review-failure-notice'
 import { WorkspaceOverlay, WorkspaceHeader } from './workspace-overlay'
 import { useWorkspaceBlockerCount } from '../lib/modal-workspace-registry'
 import { useMapTargetStore } from '../features/map/map-target-store'
@@ -13,6 +13,7 @@ import {
   type MissionReviewSnapshot,
 } from '../features/mission-review/mission-review-model'
 import { getMissionReviewSelectionClassName } from '../features/mission-review/mission-review-selection-style'
+import { useReviewFailureStore } from '../features/mission-review/review-failure-store'
 import { useMissionReviewStore } from '../features/mission-review/mission-review-store'
 import type { MissionReviewController } from '../features/mission-review/start-mission-review-runtime'
 import { useMissionReviewWorkspaceStore } from '../features/mission-review/mission-review-workspace-store'
@@ -558,7 +559,7 @@ export function MissionReviewWorkspace() {
           </section>
         </div>
     </WorkspaceOverlay>
-    <EvidenceSaveFailureNotice />
+    <ReviewFailureNotice />
     {cleanupMission !== null ? (
       <Suspense fallback={<p role="status">Loading live-store archival controls…</p>}>
         <MissionArchiveCleanupDialog
@@ -661,6 +662,8 @@ export function MissionReviewWorkspace() {
       setPathFeedback(null)
       return
     }
+    const openedFromMissionName = snapshot?.mission.name ?? 'an unnamed mission'
+    const failureKey = JSON.stringify(['file', openedFromMissionId, path])
 
     try {
       if (retainedArchiveSession !== null && reviewSource !== 'archive') {
@@ -678,15 +681,25 @@ export function MissionReviewWorkspace() {
       } else {
         await openExternalPath(path)
       }
+      useReviewFailureStore.getState().clearFailure(failureKey)
       if (shownMissionIdRef.current !== openedFromMissionId) return
       setPathError(null)
       setPathFeedback(reviewSource === 'archive'
         ? 'Archived attachment sent.'
         : `Opened ${path}`)
     } catch (error) {
+      const reason = toErrorMessage(error)
+      // The line below shows only on Mission Details of this mission; the notice always shows.
+      useReviewFailureStore.getState().reportFailure({
+        key: failureKey,
+        kind: 'file',
+        missionName: openedFromMissionName,
+        reason,
+        details: [`File: ${path}`],
+      })
       if (shownMissionIdRef.current !== openedFromMissionId) return
       setPathFeedback(null)
-      setPathError(toErrorMessage(error))
+      setPathError(reason)
     }
   }
 

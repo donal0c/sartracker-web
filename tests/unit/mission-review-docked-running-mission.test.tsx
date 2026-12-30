@@ -10,7 +10,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { MissionReviewWorkspace } from '../../src/components/mission-review-workspace'
-import { useEvidenceSaveFailureStore } from '../../src/features/mission-review/evidence-save-failure-store'
+import { useReviewFailureStore } from '../../src/features/mission-review/review-failure-store'
 import { formatDublinDateTimeLocal } from '../../src/features/mission-review/dublin-local-time'
 import { useMapTargetStore } from '../../src/features/map/map-target-store'
 import {
@@ -85,7 +85,7 @@ describe('docked Review follows the running mission [audit B9]', { timeout: 30_0
     useMissionReviewStore.setState(useMissionReviewStore.getInitialState())
     useMissionStore.setState(useMissionStore.getInitialState())
     useMapTargetStore.setState({ activeTarget: null })
-    useEvidenceSaveFailureStore.setState({ failures: [] })
+    useReviewFailureStore.setState({ failures: [] })
     vi.restoreAllMocks()
     store.close()
     await rm(userDataPath, { recursive: true, force: true })
@@ -300,7 +300,7 @@ describe('docked Review follows the running mission [audit B9]', { timeout: 30_0
     await waitUntil(() => expect(useMissionReviewStore.getState().searchOperations.passes).toHaveLength(1))
     expect(await store.listSearchPasses!(second.id)).toMatchObject([{ mission_id: second.id }])
     expect(await store.listSearchPasses!(first.id)).toMatchObject([{ mission_id: first.id }])
-    expect(useEvidenceSaveFailureStore.getState().failures).toEqual([])
+    expect(useReviewFailureStore.getState().failures).toEqual([])
   })
 
   it.each(['pass', 'assignment'] as const)(
@@ -333,7 +333,7 @@ describe('docked Review follows the running mission [audit B9]', { timeout: 30_0
 
       // The real store refuses a record for the mission that has now finished.
       await act(async () => saveGate.resolve())
-      const notice = () => host.querySelector('[data-testid="evidence-save-failure"]')
+      const notice = () => host.querySelector('[data-testid="review-failure"]')
       await waitUntil(() => expect(notice()?.textContent).toContain(`not recorded for ${FIRST_NAME}`))
       expect(notice()?.getAttribute('role')).toBe('alert')
       expect(notice()?.textContent).toContain(FIRST_AREA)
@@ -347,7 +347,7 @@ describe('docked Review follows the running mission [audit B9]', { timeout: 30_0
     },
   )
 
-  it('turns a failure shown in the form into a notice when the form goes, unless it was retried', async () => {
+  it('shows a failed save outside the form at once and clears it only when the same entry is recorded', async () => {
     const first = await startMission(FIRST_NAME, FIRST_MARKER, 52.01)
     await addSearchArea(first, FIRST_AREA)
     await openReview()
@@ -355,26 +355,77 @@ describe('docked Review follows the running mission [audit B9]', { timeout: 30_0
     await openSearchPasses()
     upsertSearchAssignment = async () => { throw new Error('Disk is full.') }
     await recordAssignment()
-    await waitUntil(() => expect(
-      host.querySelector('[data-testid="search-operation-error"]')?.textContent,
-    ).toBe('Disk is full.'))
-    expect(host.querySelector('[data-testid="evidence-save-failure"]')).toBeNull()
-    clickButton('Marker Log')
-    expect(host.querySelector('[data-testid="evidence-save-failure"]')?.textContent).toContain('Disk is full.')
-    clickButton('Dismiss')
+    await waitUntil(() => expect(field('search-operation-error')?.textContent).toBe('Disk is full.'))
+    expect(notices()).toHaveLength(1)
 
-    await openSearchPasses()
-    await recordAssignment()
-    await waitUntil(() => expect(host.querySelector('[data-testid="search-operation-error"]')).not.toBeNull())
-    upsertSearchAssignment = store.upsertSearchAssignment
+    // The same entry failing again updates its notice rather than adding another.
+    upsertSearchAssignment = async () => { throw new Error('Disk is still full.') }
     await press('search-assignment-record')
-    await waitUntil(() => expect(useMissionReviewStore.getState().searchOperations.assignments).toHaveLength(1))
+    await waitUntil(() => expect(notices()).toEqual([expect.stringContaining('Disk is still full.')]))
     clickButton('Marker Log')
-    expect(host.querySelector('[data-testid="evidence-save-failure"]')).toBeNull()
+    expect(notices()).toHaveLength(1)
+
+    // A retry that finishes after its form has gone still clears the notice.
+    await openSearchPasses()
+    const saveGate = deferred<void>()
+    upsertSearchAssignment = async (input) => {
+      await saveGate.promise
+      return await store.upsertSearchAssignment!(input)
+    }
+    await recordAssignment()
+    clickButton('Marker Log')
+    expect(notices()).toHaveLength(1)
+    await act(async () => saveGate.resolve())
+    await waitUntil(() => expect(useMissionReviewStore.getState().searchOperations.assignments).toHaveLength(1))
+    expect(notices()).toEqual([])
   })
 
+  it.each(['pass', 'assignment'] as const)(
+    'keeps a failed %s when a different one is recorded next',
+    async (kind) => {
+      const first = await startMission(FIRST_NAME, FIRST_MARKER, 52.01)
+      await addSearchArea(first, FIRST_AREA)
+      await openReview()
+      await waitForSnapshot(first.id)
+      await openSearchPasses()
+      let failedEntry = 'Team: Team One'
+      if (kind === 'pass') {
+        // The same team is assigned the same area twice, so only the assignment id tells them apart.
+        await recordAssignment()
+        await waitUntil(() => expect(useMissionReviewStore.getState().searchOperations.assignments).toHaveLength(1))
+        await waitUntil(() => expect(field('search-operation-area')?.closest('fieldset')?.disabled).toBe(false))
+        await press('search-assignment-record')
+        await waitUntil(() => expect(useMissionReviewStore.getState().searchOperations.assignments).toHaveLength(2))
+        const [failed, recorded] = useMissionReviewStore.getState().searchOperations.assignments
+        failedEntry = `Assignment: ${failed!.id}`
+        upsertSearchPass = async () => { throw new Error('Disk is full.') }
+        await submitPass(failed!.id)
+        await waitUntil(() => expect(field('search-operation-error')).not.toBeNull())
+        upsertSearchPass = store.upsertSearchPass
+        await submitPass(recorded!.id)
+        await waitUntil(() => expect(useMissionReviewStore.getState().searchOperations.passes).toHaveLength(1))
+        expect(await store.listSearchPasses!(first.id)).toMatchObject([{ assignment_id: recorded!.id }])
+      } else {
+        upsertSearchAssignment = async () => { throw new Error('Disk is full.') }
+        await recordAssignment()
+        await waitUntil(() => expect(field('search-operation-error')).not.toBeNull())
+        upsertSearchAssignment = store.upsertSearchAssignment
+        await recordAssignment('Team Two')
+        await waitUntil(() => expect(useMissionReviewStore.getState().searchOperations.assignments).toHaveLength(1))
+        expect(useMissionReviewStore.getState().searchOperations.assignments[0]!.team_id).toBe('Team Two')
+      }
+
+      await setOpen(false)
+      expect(notices()).toEqual([expect.stringContaining(failedEntry)])
+      expect(notices()[0]).toContain(`not recorded for ${FIRST_NAME}`)
+      expect(notices()[0]).toContain(`Outing: ${FIRST_AREA} outing`)
+      clickButton('Dismiss')
+      expect(notices()).toEqual([])
+    },
+  )
+
   it.each(['opened', 'refused'] as const)(
-    'does not show a late %s attachment result from the earlier mission',
+    'keeps a late %s attachment result out of the running mission, and reports a refusal by mission',
     async (outcome) => {
       const first = await startMission(FIRST_NAME, FIRST_MARKER, 52.01)
       await openReview()
@@ -393,10 +444,39 @@ describe('docked Review follows the running mission [audit B9]', { timeout: 30_0
         ? opening.resolve()
         : opening.reject(new Error('Attachment missing.')))
       clickButton('Mission Details')
-      expect(host.querySelector('[data-testid="mission-review-path-feedback"]')).toBeNull()
-      expect(host.querySelector('[data-testid="mission-review-path-error"]')).toBeNull()
+      expect(field('mission-review-path-feedback')).toBeNull()
+      expect(field('mission-review-path-error')).toBeNull()
+      expect(field('mission-review-workspace')?.textContent).not.toContain('Attachment missing.')
+      if (outcome === 'opened') {
+        expect(notices()).toEqual([])
+        return
+      }
+      expect(notices()).toEqual([expect.stringContaining(`File not opened for ${FIRST_NAME}`)])
+      expect(notices()[0]).toContain('Attachment missing.')
+      expect(notices()[0]).toContain('/field/52.01.jpg')
+      clickButton('Dismiss')
+      expect(notices()).toEqual([])
     },
   )
+
+  it('reports a refused attachment on the Marker Log tab, which has no error line, until it opens', async () => {
+    const first = await startMission(FIRST_NAME, FIRST_MARKER, 52.01)
+    await openReview()
+    await waitForSnapshot(first.id)
+    clickButton('Marker Log')
+    const openAttachment = async (openExternalPath: () => Promise<void>) => {
+      vi.stubGlobal('sartrackerElectron', { openExternalPath })
+      const click = act(async () => findButton('Open Attachment')!.click())
+      vi.unstubAllGlobals()
+      await click
+    }
+    const refuse = async () => { throw new Error('Attachment missing.') }
+    await openAttachment(refuse)
+    await openAttachment(refuse)
+    expect(notices()).toEqual([expect.stringContaining('Attachment missing.')])
+    await openAttachment(async () => undefined)
+    expect(notices()).toEqual([])
+  })
 
   it('moves an open full-width Review from a finished mission to the one that starts', async () => {
     const first = await startMission(FIRST_NAME, FIRST_MARKER, 52.01)
@@ -484,20 +564,20 @@ describe('docked Review follows the running mission [audit B9]', { timeout: 30_0
   }
 
   /** Fills the visible form and records an assignment for its only area and outing. */
-  async function recordAssignment(): Promise<void> {
+  async function recordAssignment(team = 'Team One'): Promise<void> {
     const { areas, outings } = useMissionReviewStore.getState().searchOperations
     fill('search-operation-area', areas[0]!.id)
     fill('search-operation-outing', outings[0]!.id)
     fill('search-operation-coordinator', 'Coordinator One')
-    fill('search-assignment-team', 'Team One')
+    fill('search-assignment-team', team)
     await press('search-assignment-record')
   }
 
   /** Declares a completed pass inside the outing. */
-  async function submitPass(): Promise<void> {
+  async function submitPass(assignmentId?: string): Promise<void> {
     const { assignments } = useMissionReviewStore.getState().searchOperations
     await waitUntil(() => expect(field('search-pass-assignment')?.closest('fieldset')?.disabled).toBe(false))
-    fill('search-pass-assignment', assignments[0]!.id)
+    fill('search-pass-assignment', assignmentId ?? assignments[0]!.id)
     fill('search-pass-start', localMinute(-6))
     fill('search-pass-end', localMinute(-3))
     await press('search-pass-record')
@@ -528,6 +608,11 @@ describe('docked Review follows the running mission [audit B9]', { timeout: 30_0
   async function auditTypes(missionId: string): Promise<readonly string[]> {
     const review = await store.readMissionReview({ missionId, includeTelemetry: false, auditLimit: 100 })
     return review.auditEvents.map((event) => event.event_type)
+  }
+
+  /** The text of each failure notice shown outside Review. */
+  function notices(): readonly string[] {
+    return [...host.querySelectorAll('[data-testid="review-failure"]')].map((notice) => notice.textContent ?? '')
   }
 
   function field(testId: string): HTMLInputElement | HTMLSelectElement | null {
