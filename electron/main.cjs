@@ -311,6 +311,7 @@ const profileFailure = (() => {
 })()
 
 const electronRuntimeContext = {
+  reporting: null,
   crashLog: null,
   runtimeLog: null,
   startupEvidenceService: null,
@@ -956,6 +957,8 @@ function installCrashCapture(crashLog, runtimeLog) {
   })
 }
 
+const followOnCrashWrites = new Set()
+
 async function handleFatalMainProcessError(input) {
   const summary =
     input.error instanceof Error
@@ -993,7 +996,12 @@ async function handleFatalMainProcessError(input) {
       event: input.kind === 'uncaughtException' ? 'uncaught_exception' : 'unhandled_rejection',
       fields: { name: input.error instanceof Error ? input.error.name : 'Error' },
     })),
-  ])
+  ]).then(async results => {
+    // Include overlapping crash records in the same bounded wait. A second
+    // fault never starts a new exit decision or extends the first deadline.
+    while (followOnCrashWrites.size) await Promise.allSettled([...followOnCrashWrites])
+    return results
+  })
   const rendererTeardownCoordinator =
     electronRuntimeContext.rendererTeardownCoordinator
   const rendererFenceWait = rendererTeardownCoordinator === null
@@ -1065,6 +1073,7 @@ async function handleFatalMainProcessError(input) {
     }
   }
   if (typeof app.exit === 'function') {
+    await electronRuntimeContext.reporting?.beforeExit()
     app.exit(1)
     return
   }
@@ -1073,9 +1082,11 @@ async function handleFatalMainProcessError(input) {
 
 /** Records a fault raised while another terminal fault response owns the process. */
 function recordFollowOnFatal(input, summary, detail) {
-  void Promise.resolve()
+  const write = Promise.resolve()
     .then(() => input.crashLog.record({ kind: input.kind, summary, detail }))
     .catch(() => undefined)
+  followOnCrashWrites.add(write)
+  void write.then(() => followOnCrashWrites.delete(write))
   void Promise.resolve()
     .then(() => input.runtimeLog.append({
       level: 'error',
@@ -1330,6 +1341,10 @@ function registerIpcHandlers(
         // The requesting renderer disappeared between the check and send.
       }
       void settingsStore.mapInstaller.cancel()
+    }).catch(error => {
+      const { mapFailure } = require('./desktop-reporting.cjs')
+      appendRuntimeEvent(runtimeLog, mapFailure(error, input.preview === true))
+      throw error
     })
   })
   ipcMain.handle(CANCEL_MAP_IMPORT, (event) => {
@@ -1752,7 +1767,7 @@ async function handleStartupFailure(error) {
           ? undefined
           : createCrashLog({ userDataPath })
       )
-    failureRuntimeLog = startupEvidenceService?.runtimeLog ?? electronRuntimeContext.runtimeLog
+    failureRuntimeLog = electronRuntimeContext.runtimeLog ?? startupEvidenceService?.runtimeLog
     if (crashLog !== undefined) {
       crashEvidenceWrite = startBestEffortStartupWrite(() => crashLog.record({
         kind: 'startupFailure',
@@ -1841,6 +1856,7 @@ async function handleStartupFailure(error) {
   // Give both crash evidence and best-effort runtime logging time to settle.
   // If a write remains stuck, stop its isolated worker before the supported
   // Electron exit path so the abandoned filesystem request cannot keep the app alive.
+  await electronRuntimeContext.reporting?.beforeExit()
   exitAfterStartupFailure(1)
 }
 
@@ -2013,7 +2029,12 @@ async function startElectronApp(startupWatchdog) {
     canRestart: () => !cleanExitInProgress && terminalFaultState.phase === 'none',
     enabled: typeof process.versions.electron === 'string',
   })
-  const runtimeLog = startupEvidenceService.runtimeLog
+  const reporting = require('./desktop-reporting.cjs').createReporting({
+    dir: userDataPath, local: startupEvidenceService.runtimeLog,
+    packaged: app.isPackaged, version: require('../package.json').version,
+  })
+  const runtimeLog = reporting.log
+  electronRuntimeContext.reporting = reporting
   const crashLog = startupEvidenceService.crashLog
   electronRuntimeContext.startupEvidenceService = startupEvidenceService
   electronRuntimeContext.runtimeLog = runtimeLog
@@ -2252,6 +2273,10 @@ async function startElectronApp(startupWatchdog) {
     },
   })
   electronRuntimeContext.officialMapProxy = officialMapProxy
+  ipcMain.handle('sartracker:error-reporting', require('./desktop-reporting.cjs').reportingHandler({
+    reporting, validateIpcSender, BrowserWindow, dialog,
+  }))
+  app.on('will-quit', reporting.stop)
   registerIpcHandlers(
     settingsStore,
     loadRuntimeBootstrapSettings,
@@ -2408,6 +2433,7 @@ async function markCleanExitAndQuit(
       return
     }
     await markerAttachmentViewer.close()
+    await electronRuntimeContext.reporting?.beforeExit()
     app.exit(0)
   } catch (error) {
     // A refused shutdown has closed services; never reopen the session for use.

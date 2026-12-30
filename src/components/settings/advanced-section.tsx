@@ -1,3 +1,4 @@
+import { ErrorReporting } from './error-reporting'
 import type { AppSettingsDraft } from '../../features/settings/settings-types'
 import {
   NumberField,
@@ -154,6 +155,7 @@ export function AdvancedSection({ draft, setDraft, validationErrors }: AdvancedS
         ) : null}
       </SettingsGroup>
 
+      <ErrorReporting />
       <SettingsGroup title="Repair" description="Reserved repair and support actions.">
         <button
           className="sar-button px-4 py-3 text-[11px] font-bold uppercase tracking-wider text-stone-500 disabled:opacity-45"
