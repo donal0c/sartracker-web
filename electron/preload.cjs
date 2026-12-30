@@ -354,15 +354,17 @@ function projectReplayQueryForIpc(input, kind) {
   copyReplayFilter(input, projected, 'deviceIds')
   copyReplayFilter(input, projected, 'outingIds')
 
-  if (kind === 'chunk') {
+  if (kind === 'state') {
+    if (input.mapSession === true) projected.mapSession = true
+  } else if (kind === 'chunk') {
     copyReplayString(input, projected, 'cursor')
     if (input.mapSession === true) {
       projected.mapSession = true
       copyReplayInteger(input, projected, 'replayGeneration')
     }
   } else if (kind === 'finish') {
-    copyReplayString(input, projected, 'cursor')
     copyReplayInteger(input, projected, 'replayGeneration')
+    copyReplayInteger(input, projected, 'totalTrackCount')
   } else if (kind === 'objects') {
     if (input.mapSession === true) projected.mapSession = true
     copyReplayString(input, projected, 'objectCursor')

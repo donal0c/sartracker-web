@@ -160,9 +160,15 @@ describe('Mission Replay query IPC ownership [DON-278]', () => {
     expect(invoke).toHaveBeenLastCalledWith(
       'sartracker:mission-store:read-mission-replay-track-chunk', { ...mapQuery, mapSession: true }, 'map-page',
     )
-    await missionStore.finishMissionReplayMapLoad({ ...mapQuery, extra: 'x' }, 'map-finish')
+    const seekQuery = { missionId: 'mission-1', selectedTime: '2026-08-28T12:00:00Z', trackLimit: 100 }
+    await missionStore.readMissionReplay({ ...seekQuery, mapSession: true, extra: 'x' }, 'map-seek')
     expect(invoke).toHaveBeenLastCalledWith(
-      'sartracker:mission-store:finish-mission-replay-map-load', mapQuery, 'map-finish',
+      'sartracker:mission-store:read-mission-replay', { ...seekQuery, mapSession: true }, 'map-seek',
+    )
+    const finishQuery = { ...seekQuery, replayGeneration: 1, totalTrackCount: 7 }
+    await missionStore.finishMissionReplayMapLoad({ ...finishQuery, cursor: 'unused', extra: 'x' }, 'map-finish')
+    expect(invoke).toHaveBeenLastCalledWith(
+      'sartracker:mission-store:finish-mission-replay-map-load', finishQuery, 'map-finish',
     )
     await missionStore.cancelMissionReplay('bounded-cancel-query')
     expect(invoke).toHaveBeenLastCalledWith(

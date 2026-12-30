@@ -6,6 +6,7 @@ const { readReplayPagingDiagnostic } = require('./mission-replay-paging-diagnost
 const {
   hasMissionReplayEvidenceChanged,
   readMissionReplayObjectChunk,
+  readMissionReplayState,
   readMissionReplayTrackChunk,
 } = require('./mission-replay-query.cjs')
 
@@ -13,16 +14,19 @@ if (parentPort === null) throw new Error('Mission replay map worker requires a p
 
 let database = null
 let snapshotStartedAt = 0
+let snapshotTimer = null
 
 /** Ends the pinned read snapshot so SQLite can checkpoint past it. */
 function releaseSnapshot() {
+  clearTimeout(snapshotTimer)
   if (database?.inTransaction === true) database.exec('COMMIT')
 }
 
 /**
- * Pins one read snapshot across pages, replacing it once it reaches its age
- * limit. A replacement is safe because every page rechecks the generation and
- * eligible counts it continues from, and refuses if either moved.
+ * Pins one read snapshot across pages. It is dropped at its age limit even if no
+ * page is asked for, and the next page then pins a new one. A replacement is safe
+ * because every page rechecks the generation and eligible counts it continues
+ * from, and refuses if either moved.
  */
 function pinSnapshot() {
   if (database.inTransaction && performance.now() - snapshotStartedAt >= workerData.snapshotLimitMs) {
@@ -31,10 +35,11 @@ function pinSnapshot() {
   if (!database.inTransaction) {
     database.exec('BEGIN')
     snapshotStartedAt = performance.now()
+    snapshotTimer = setTimeout(releaseSnapshot, workerData.snapshotLimitMs)
   }
 }
 
-/** Reads one bounded map page, or compares the finished load with current evidence. */
+/** Reads the seek or one bounded map page, or compares the load with current evidence. */
 function readMapRequest(kind, query) {
   database ??= openMissionReplayDatabase(workerData.databasePath)
   if (kind === 'finish') {
@@ -46,6 +51,7 @@ function readMapRequest(kind, query) {
     }
   }
   pinSnapshot()
+  if (kind === 'state') return readMissionReplayState(database, query)
   return kind === 'chunk'
     ? readMissionReplayTrackChunk(database, query)
     : readMissionReplayObjectChunk(database, query)
@@ -53,6 +59,7 @@ function readMapRequest(kind, query) {
 
 parentPort.on('message', (message) => {
   if (message.type === 'close') {
+    releaseSnapshot()
     database?.close()
     parentPort.close()
     return

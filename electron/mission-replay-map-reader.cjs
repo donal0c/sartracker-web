@@ -9,16 +9,19 @@ const {
 
 const DEFAULT_WORKER_PATH = path.join(__dirname, 'mission-replay-map-worker.cjs')
 const PAGE_TIMEOUT_MS = 30_000
-// Bounds how long live writes can wait to checkpoint past one map load.
+// The worker releases its snapshot at this age, so live writes can checkpoint past it.
 const SNAPSHOT_LIMIT_MS = 15_000
-// Releases the snapshot and worker when the renderer stops asking for pages.
-const IDLE_LIMIT_MS = 2_000
+// Closes the worker when the renderer stops asking for pages. Shorter limits would
+// drop the pinned evidence whenever drawing one page is slow.
+const IDLE_LIMIT_MS = SNAPSHOT_LIMIT_MS
+// After a comparison no snapshot is held; only a repeat comparison may follow.
+const FINISHED_IDLE_LIMIT_MS = 2_000
 
 /**
  * Serves the pages of one Replay map load from one worker, one read-only
- * connection and one pinned snapshot. The reader closes itself after its final
- * comparison, a failure, a cancellation or a short idle period, so a snapshot
- * never outlives the load that needed it.
+ * connection and one snapshot pinned from the seek onwards. The reader closes
+ * itself after a failure, a cancellation or an idle period, and the worker drops
+ * the snapshot at the first comparison or its age limit, whichever comes first.
  *
  * @param {object} input
  * @param {string} input.databasePath
@@ -76,8 +79,8 @@ function createMissionReplayMapReader(input) {
     if (page === null) return
     const failure = validateBoundedReplayMessage(message, page.query.trackLimit)
     if (retired) setTimer(() => terminate(createAbortError()), PAGE_TIMEOUT_MS)
-    else if (failure !== null || page.kind === 'finish') retire()
-    else setTimer(retire, input.idleLimitMs ?? IDLE_LIMIT_MS)
+    else if (failure !== null) retire()
+    else setTimer(retire, page.kind === 'finish' ? FINISHED_IDLE_LIMIT_MS : input.idleLimitMs ?? IDLE_LIMIT_MS)
     if (failure === null) {
       page.resolve(message.result)
       return
@@ -124,6 +127,8 @@ function createMissionReplayMapReader(input) {
     workerExited,
     /** Reports that a later page must use a new reader. */
     get retired() { return retired },
+    /** Reports that a page is outstanding, so an overlapping read needs its own reader. */
+    get busy() { return pending !== null },
     retire,
     /** Reads one validated page; the caller must wait for it before asking for another. */
     read({ query, kind, signal }) {

@@ -3,7 +3,7 @@ const {
   isArchiveBearingDrawing, omitUnreadableBearingMetadata, scrubSessionPaths,
 } = require('./archive-review-result-projection.cjs')
 const { isStrictTrackingTimestamp } = require('./tracking-timestamp.cjs')
-const { createReplayPagingChangedError, readReplayPagingDiagnostic } = require('./mission-replay-paging-diagnostic.cjs')
+const { createReplayPagingChangedError } = require('./mission-replay-paging-diagnostic.cjs')
 const {
   assertLegacyEventProvenanceReady,
 } = require('./mission-event-provenance-backfill.cjs')
@@ -344,17 +344,17 @@ function readMissionReplayTrackChunkWithinSnapshot(database, input) {
   }
 }
 
-/** Reports whether evidence moved after a pinned map load, using the same guards as paging. */
+/**
+ * Reports whether evidence moved after a pinned map load. Ordinary position
+ * inserts do not advance the generation, so the eligible total is always compared.
+ */
 function hasMissionReplayEvidenceChanged(database, input) {
-  if (readMissionReplayGeneration(database, input.missionId) !== input.replayGeneration) return true
-  if (input.cursor === undefined) return false
-  try {
-    readMissionReplayTrackChunk(database, { ...input, trackLimit: 1 })
-    return false
-  } catch (error) {
-    if (readReplayPagingDiagnostic(error) !== null) return true
-    throw error
-  }
+  return database.transaction(() => {
+    if (readMissionReplayGeneration(database, input.missionId) !== input.replayGeneration) return true
+    const normalized = normalizeReplayInput(input)
+    const { eligibleCount } = readPositionReplayStats(database, normalized)
+    return countReplayTrackRows(database, normalized, eligibleCount) !== input.totalTrackCount
+  })()
 }
 
 function readObjectRows(database, input, offset, archiveSessionDirectory) {
@@ -1022,14 +1022,25 @@ function normalizeReplayInput(input) {
 /** Projects a renderer-originated request into the only fields a Replay worker accepts. */
 function normalizeReplayWorkerQuery(input, kind) {
   const normalized = normalizeReplayInput(input)
-  if (kind === 'state') return normalized
-  if (kind === 'chunk' || kind === 'finish') {
+  if (kind === 'state') {
+    // The seek opens the session, so it has no generation to continue yet.
+    return { ...normalized, ...(isReplayMapSession(input) ? { mapSession: true } : {}) }
+  }
+  if (kind === 'finish') {
+    if (!Number.isSafeInteger(input.totalTrackCount) || input.totalTrackCount < 0) {
+      throw new Error('Mission replay map track total is invalid.')
+    }
+    return {
+      ...normalized,
+      replayGeneration: normalizeReplaySnapshotGeneration(input.replayGeneration),
+      totalTrackCount: input.totalTrackCount,
+    }
+  }
+  if (kind === 'chunk') {
     normalizeReplayTrackCursor(input.cursor)
     return {
       ...normalized,
-      ...(kind === 'finish'
-        ? { replayGeneration: normalizeReplaySnapshotGeneration(input.replayGeneration) }
-        : normalizeReplayMapSession(input)),
+      ...normalizeReplayMapSession(input),
       ...(input.cursor === undefined || input.cursor === null || input.cursor === ''
         ? {}
         : { cursor: input.cursor }),
@@ -1072,10 +1083,16 @@ function normalizeReplayWorkerQuery(input, kind) {
   throw new Error('Mission replay worker query kind is invalid.')
 }
 
+/** Validates the opt-in flag for reading through the shared map reader. */
+function isReplayMapSession(input) {
+  if (input.mapSession === undefined || input.mapSession === false) return false
+  if (input.mapSession !== true) throw new Error('Mission replay map session is invalid.')
+  return true
+}
+
 /** Keeps the opt-in shared map reader together with the generation it must match. */
 function normalizeReplayMapSession(input) {
-  if (input.mapSession === undefined || input.mapSession === false) return {}
-  if (input.mapSession !== true) throw new Error('Mission replay map session is invalid.')
+  if (!isReplayMapSession(input)) return {}
   return {
     mapSession: true,
     replayGeneration: normalizeReplaySnapshotGeneration(input.replayGeneration),

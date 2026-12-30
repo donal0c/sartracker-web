@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type {
   Device,
@@ -15,7 +15,37 @@ import {
   type MissionReviewController,
 } from '../../src/features/mission-review/start-mission-review-runtime'
 
+/** Acknowledges every projection message so runtime tests can finish a Replay map. */
+function stubReplayMapWorker(): void {
+  vi.stubGlobal('Worker', class {
+    onmessage?: (event: MessageEvent) => void
+    postMessage(message: { readonly finish?: boolean }): void {
+      this.onmessage?.(new MessageEvent('message', { data: message.finish
+        ? { blob: new Blob(), bounds: null, limitations: [] } : { ready: true } }))
+    }
+    terminate(): void { /* Nothing outlives the synchronous acknowledgement. */ }
+  })
+}
+
 describe('startMissionReviewRuntime', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('pins the evidence of a live seek only when its map will be loaded [audit P3]', async () => {
+    stubReplayMapWorker()
+    const selectedTime = '2026-04-10T08:20:00.000Z'
+    const readMissionReplay = vi.fn().mockResolvedValue({ ...replayResult(selectedTime, 'live'), replayGeneration: 0 })
+    const finishMissionReplayMapLoad = vi.fn().mockResolvedValue({ missionId: FIRST_MISSION.id, selectedTime, evidenceChanged: false })
+    const runtime = await startMissionReviewRuntime({
+      missionStore: createMissionReviewStoreStub({ readMissionReplay, finishMissionReplayMapLoad }),
+      layerCatalogStore: { listMetadata: vi.fn().mockResolvedValue([]) }, applyRuntime: vi.fn(),
+    })
+    await runtime.load(FIRST_MISSION.id)
+    await runtime.seekReplay(selectedTime)
+    expect(readMissionReplay.mock.lastCall![0]).not.toHaveProperty('mapSession')
+    await runtime.seekReplay(selectedTime, undefined, true)
+    expect(readMissionReplay.mock.lastCall![0]).toHaveProperty('mapSession', true)
+  })
+
   it('recovers a failed first-page continuation without resetting Review [DON-279]', async () => {
     let fail = false
     const listSearchOperationPage = vi.fn().mockImplementation(async (input: {

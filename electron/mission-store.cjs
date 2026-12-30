@@ -619,6 +619,7 @@ function createElectronMissionStore(options) {
   let breadcrumbQueryTail = Promise.resolve()
   let missionReviewWorkerTail = Promise.resolve()
   let missionReplayWorkerTail = Promise.resolve()
+  let missionReplayMapWorkerTail = Promise.resolve()
   let missionReplayMapSession = null
   let outingFixSummaryWorkerTail = Promise.resolve()
   let coverageChunkWorkerTail = Promise.resolve()
@@ -3438,7 +3439,7 @@ function createElectronMissionStore(options) {
     }
     const controller = new AbortController()
     const usesMapSession = kind === 'finish'
-      || (input.mapSession === true && (kind === 'chunk' || kind === 'objects'))
+      || (input.mapSession === true && (kind === 'state' || kind === 'chunk' || kind === 'objects'))
     const query = usesMapSession
       ? readMissionReplayMapPage({ query: input, signal: controller.signal, kind })
       : enqueueMissionReplayRead({ query: input, signal: controller.signal, kind })
@@ -3463,31 +3464,43 @@ function createElectronMissionStore(options) {
     missionReplayMapSession = null
   }
 
+  /** Identifies the one map load whose pages may share a pinned snapshot. */
+  function missionReplayMapSessionKey(query, replayGeneration) {
+    // The renderer omits empty filters, so they must match an absent filter.
+    const filter = (ids) => ids === null || ids.length === 0 ? null : ids
+    return JSON.stringify([query.missionId, query.selectedTime, replayGeneration,
+      filter(query.deviceIds), filter(query.outingIds)])
+  }
+
   /**
-   * Reads one map page through the worker already serving the same load. The
-   * session occupies the single Replay worker slot until its worker exits, so
-   * another Replay read retires it and a later map page reopens after that read.
+   * Reads a map seek or page through the worker already serving the same load.
+   * Map workers run one at a time in their own slot, beside the one-shot Replay
+   * slot, so paging the Replay panels cannot drop the evidence a map has pinned.
+   * An overlapping map read waits for its own reader instead of being refused,
+   * and cancelling one of them cannot stop the other.
    */
   function readMissionReplayMapPage(input) {
     const query = normalizeReplayWorkerQuery(input.query, input.kind)
-    const key = JSON.stringify([
-      query.missionId, query.selectedTime, query.replayGeneration, query.deviceIds, query.outingIds,
-    ])
-    if (missionReplayMapSession?.key !== key || missionReplayMapSession.reader.retired) {
+    const key = input.kind === 'state' ? null : missionReplayMapSessionKey(query, query.replayGeneration)
+    if (key === null || missionReplayMapSession?.key !== key
+      || missionReplayMapSession.reader.retired || missionReplayMapSession.reader.busy) {
       retireMissionReplayMapSession()
-      const previousWorker = missionReplayWorkerTail
+      const previousWorker = missionReplayMapWorkerTail
       const reader = createMissionReplayMapReader({ databasePath, ready: previousWorker })
-      missionReplayWorkerTail = previousWorker.then(() => reader.workerExited)
+      missionReplayMapWorkerTail = previousWorker.then(() => reader.workerExited)
       missionReplayMapSession = { key, reader }
     }
-    const { reader } = missionReplayMapSession
-    const result = reader.read({ query, kind: input.kind, signal: input.signal })
-    Object.defineProperty(result, 'workerExited', { value: reader.workerExited })
+    const session = missionReplayMapSession
+    const result = session.reader.read({ query, kind: input.kind, signal: input.signal }).then((page) => {
+      // A seek learns the generation its pages will continue from its own snapshot.
+      if (key === null) session.key = missionReplayMapSessionKey(query, page.replayGeneration)
+      return page
+    })
+    Object.defineProperty(result, 'workerExited', { value: session.reader.workerExited })
     return result
   }
 
   function enqueueMissionReplayRead(input) {
-    retireMissionReplayMapSession()
     const previousWorker = missionReplayWorkerTail
     let releaseWorkerSlot = () => undefined
     let resolveWorkerExit = () => undefined

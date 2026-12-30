@@ -19,7 +19,7 @@ import type { ArchiveReviewPublicSession } from '../../infrastructure/archive-re
 import type { ArchiveReviewAttachmentPage } from '../../infrastructure/archive-review/electron-archive-review-source'
 import { buildMissionReviewSnapshot, type MissionReviewSnapshot } from './mission-review-model'
 import { DEFAULT_AUDIT_EVENT_LIMIT } from './audit-events'
-import { loadReplayMap, type ReplayMapState } from './load-replay-map'
+import { loadReplayMap, supportsReplayMapSession, type ReplayMapState } from './load-replay-map'
 
 type MissionReviewStoreBoundary = Pick<
   MissionStore,
@@ -796,6 +796,7 @@ export async function startMissionReviewRuntime(
         timezone: 'Europe/Dublin',
         trackLimit: 500,
         objectLimit: 100,
+        ...(includeMap && supportsReplayMapSession(dependencies.missionStore) ? { mapSession: true as const } : {}),
         ...(filters?.deviceIds === undefined ? {} : { deviceIds: filters.deviceIds }),
         ...(filters?.outingIds === undefined ? {} : { outingIds: filters.outingIds }),
       }, requestId)

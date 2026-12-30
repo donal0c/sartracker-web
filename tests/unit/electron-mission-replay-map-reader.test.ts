@@ -9,6 +9,7 @@ const { createMissionReplayMapReader } = require('../../electron/mission-replay-
   createMissionReplayMapReader(input: Readonly<Record<string, unknown>>): {
     readonly workerExited: Promise<void>
     readonly retired: boolean
+    readonly busy: boolean
     retire(): void
     read(input: { readonly query: unknown; readonly kind: string; readonly signal?: AbortSignal }): Promise<unknown>
   }
@@ -60,6 +61,24 @@ describe('mission replay map reader lifetime [audit P3]', () => {
     expect(worker.sent()).toEqual(['read', 'read', 'close'])
     expect(createWorker).toHaveBeenCalledOnce()
     await expect(reader.read({ query, kind: 'chunk' })).rejects.toThrow('not available')
+  })
+
+  it('outlasts slow drawing between pages but leaves soon after its evidence check', async () => {
+    vi.useFakeTimers()
+    const { worker, reader, page } = await startReading()
+    expect(reader.busy).toBe(true)
+    worker.reply({ tracks: [] })
+    await page
+    expect(reader.busy).toBe(false)
+    await vi.advanceTimersByTimeAsync(14_000)
+    expect(reader.retired).toBe(false)
+    const check = reader.read({ query, kind: 'finish' })
+    worker.reply({ evidenceChanged: false })
+    await check
+    await vi.advanceTimersByTimeAsync(1_900)
+    expect(reader.retired).toBe(false)
+    await vi.advanceTimersByTimeAsync(100)
+    await reader.workerExited
   })
 
   it('stops the worker at once when a page is cancelled', async () => {
@@ -118,10 +137,15 @@ describe('mission replay map reader lifetime [audit P3]', () => {
     expect(normalizeReplayWorkerQuery({ ...query, mapSession: true, extra: 'x' }, 'chunk'))
       .toMatchObject({ mapSession: true, replayGeneration: 3 })
     expect(normalizeReplayWorkerQuery(query, 'chunk')).not.toHaveProperty('mapSession')
+    expect(normalizeReplayWorkerQuery({ ...query, replayGeneration: undefined, mapSession: true }, 'state'))
+      .toMatchObject({ mapSession: true })
     for (const [input, kind] of [
       [{ ...query, mapSession: 'yes' }, 'chunk'],
       [{ ...query, mapSession: true, replayGeneration: undefined }, 'chunk'],
       [{ ...query, replayGeneration: -1 }, 'finish'],
+      [{ ...query, totalTrackCount: -1 }, 'finish'],
+      [{ ...query, totalTrackCount: undefined }, 'finish'],
+      [{ ...query, mapSession: 'yes' }, 'state'],
     ] as const) expect(() => normalizeReplayWorkerQuery(input, kind)).toThrow(/Mission replay map/u)
   })
 })
