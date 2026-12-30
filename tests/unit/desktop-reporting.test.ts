@@ -4,12 +4,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
-const { createReporting } = createRequire(import.meta.url)('../../electron/desktop-reporting.cjs')
+const { createReporting, reportingHandler, mapFailure } = createRequire(import.meta.url)('../../electron/desktop-reporting.cjs')
+const { version } = createRequire(import.meta.url)('../../package.json')
 let dir: string
 const local = { append: vi.fn(() => 'local'), appendDurable: vi.fn(() => 'saved') }
 const input = { level: 'error', event: 'renderer_tracking_cache_write_failed', fields: { name: 'secret' } }
 const send = vi.fn<(body: string, signal: AbortSignal) => Promise<number>>()
-function open() { return createReporting({ dir, local, send, version: '0.1.0-beta.13.9', packaged: true }) }
+function open() { return createReporting({ dir, local, send, version, packaged: true }) }
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'reporting-'))
   send.mockReset().mockResolvedValue(200)
@@ -52,9 +53,38 @@ it('requires consent, preserves local results and strips sensitive fields', asyn
   expect(send).toHaveBeenCalledOnce()
   const body = send.mock.calls[0][0]
   expect(body).toContain(input.event)
-  expect(body).toContain('0.1.0-beta.13.9')
+  expect(body).toContain(version)
+  expect(body).not.toContain('"user"')
+  expect(body).not.toContain('{{auto}}')
   expect(body).not.toContain('secret')
   await app.set(false)
+})
+
+it.each([
+  ['Official map package import cancelled. Saved maps unchanged.', 'info'],
+  ['Discovery: Cancelled. Saved maps unchanged.', 'info'],
+  ['Discovery: Choose a standard TIFF, not BigTIFF.', 'warn'],
+  ['Discovery: Prepare and save maps outside an active mission.', 'warn'],
+  ['Discovery: Could not preview the map. Check the drive and file.', 'error'],
+])('classifies map outcomes without uploading explanations (%s)', (message, level) => {
+  const entry = mapFailure(new Error(message), true)
+  expect(entry.level).toBe(level)
+  expect(JSON.stringify(entry)).not.toContain(message)
+})
+
+it('requires confirmation in the requesting window and refuses consent after it closes', async () => {
+  const reporting = open()
+  const owner = { isDestroyed: vi.fn().mockReturnValue(false) }
+  const dialog = { showMessageBox: vi.fn().mockResolvedValueOnce({ response: 0 }).mockResolvedValue({ response: 1 }) }
+  const handle = reportingHandler({ reporting, validateIpcSender: vi.fn(), dialog, BrowserWindow: { fromWebContents: () => owner } })
+  expect(await handle({ sender: owner }, true)).toBe(false)
+  expect(dialog.showMessageBox).toHaveBeenCalledWith(owner, expect.objectContaining({ defaultId: 0 }))
+  const answer = handle({ sender: owner }, true)
+  owner.isDestroyed.mockReturnValue(true)
+  expect(await answer).toBe(false)
+  owner.isDestroyed.mockReturnValue(false)
+  expect(await handle({ sender: owner }, true)).toBe(true)
+  expect(await handle({ sender: owner }, false)).toBe(false)
 })
 
 it('recovers offline reports on restart and clears the queue on withdrawal', async () => {

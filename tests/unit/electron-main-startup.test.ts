@@ -4142,6 +4142,8 @@ describe('Electron main startup', () => {
 
     it('records when the map window stops and starts responding', async () => {
       const { electronMock, logs } = await loadWithCapturedEscalation(0)
+      // Teardown coordination is registered before async desktop setup creates the window.
+      await vi.waitFor(() => expect(electronMock.BrowserWindow).toHaveBeenCalled())
       const window = electronMock.BrowserWindow.mock.results[0]?.value
       const handlerFor = (eventName: string) => window.on.mock.calls.find(
         ([name]: [string]) => name === eventName,

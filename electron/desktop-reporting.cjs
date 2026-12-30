@@ -51,7 +51,7 @@ function clean(row, now) {
 function envelope(row, packaged) {
   const event = {
     event_id: row.id, message: row.code, timestamp: row.time / 1000,
-    level: row.warning ? 'warning' : 'error', platform: 'javascript',
+    level: row.warning ? 'warning' : 'error', platform: 'node',
     environment: packaged ? 'production' : 'development',
     release: 'sar-tracker-desktop@' + row.version,
     tags: { component: 'desktop', os: process.platform },
@@ -88,7 +88,14 @@ function createReporting({ dir, local, version, packaged, send = deliver }) {
   function save() {
     const snapshot = enabled ? JSON.stringify({ enabled, queue }) : null
     const write = writes.then(async () => {
-      if (!snapshot) return fs.rm(file, { force: true })
+      if (!snapshot) {
+        await fs.rm(file, { force: true })
+        if (process.platform !== 'win32') {
+          const handle = await fs.open(dir, 'r')
+          try { await handle.sync() } finally { await handle.close() }
+        }
+        return
+      }
       const temp = file + '.' + randomUUID()
       try {
         await fs.writeFile(temp, snapshot, { mode: 0o600, flag: 'wx' })
@@ -121,6 +128,11 @@ function createReporting({ dir, local, version, packaged, send = deliver }) {
         return
       }
       delay = 60000
+      if (status >= 400) {
+        void Promise.resolve().then(() => local.append({
+          level: 'warn', event: 'error_report_rejected', fields: { status },
+        })).catch(() => {})
+      }
       queue.shift()
       await save().catch(() => {})
     }
@@ -186,4 +198,43 @@ function createReporting({ dir, local, version, packaged, send = deliver }) {
   }
 }
 
-module.exports = { createReporting }
+/** Cancellation is normal. Distinguish invalid inputs from a failed read or write. */
+function mapFailure(error, preview) {
+  const reason = typeof error?.message === 'string' ? error.message : ''
+  if (/^(Official map package import cancelled|Discovery: Cancelled)\./u.test(reason)) {
+    return { level: 'info', event: 'map_import_cancelled', fields: {} }
+  }
+  const active = reason === 'Discovery: Prepare and save maps outside an active mission.'
+  const validation = /Ask for |Choose |must be a regular file|journal sidecar|Preview this Discovery|Finish the current map/u.test(reason)
+  return {
+    level: active || validation ? 'warn' : 'error',
+    event: active ? 'map_import_blocked_active_mission' : preview ? 'map_preview_failed' : 'map_preparation_failed',
+    fields: {},
+  }
+}
+
+/** Grant only after explicit confirmation in the requesting desktop window. */
+function reportingHandler({ reporting, validateIpcSender, BrowserWindow, dialog }) {
+  let confirming = false
+  return async (event, choice) => {
+    validateIpcSender(event)
+    if (choice === undefined) return reporting.status()
+    if (typeof choice !== 'boolean' || confirming) throw Error('Invalid reporting request')
+    if (!choice) return reporting.set(false)
+    const owner = BrowserWindow.fromWebContents(event.sender)
+    if (!owner || owner.isDestroyed()) return reporting.status()
+    confirming = true
+    try {
+      const { response } = await dialog.showMessageBox(owner, {
+        type: 'question', title: 'Error reporting', message: 'Share error reports from this computer?',
+        detail: 'Everyone using this SAR Tracker profile will share selected error codes, times, app version and operating system with SAR Tracker support through Sentry in the EU. Sentry receives the network address and is configured to remove it. No mission details or log files are included. Turn off in Settings → Advanced to clear unsent reports.',
+        buttons: ['Cancel', 'Turn on reporting'], defaultId: 0, cancelId: 0,
+      })
+      if (response !== 1 || event.sender.isDestroyed() || owner.isDestroyed()) return reporting.status()
+      validateIpcSender(event)
+      return reporting.set(true)
+    } finally { confirming = false }
+  }
+}
+
+module.exports = { createReporting, reportingHandler, mapFailure }

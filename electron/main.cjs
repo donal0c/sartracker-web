@@ -1315,13 +1315,8 @@ function registerIpcHandlers(
       }
       void settingsStore.mapInstaller.cancel()
     }).catch(error => {
-      const blocked = error?.message === 'Discovery: Prepare and save maps outside an active mission.'
-      appendRuntimeEvent(runtimeLog, {
-        level: blocked ? 'warn' : 'error',
-        event: blocked ? 'map_import_blocked_active_mission' :
-          input.preview === true ? 'map_preview_failed' : 'map_preparation_failed',
-        fields: {},
-      })
+      const { mapFailure } = require('./desktop-reporting.cjs')
+      appendRuntimeEvent(runtimeLog, mapFailure(error, input.preview === true))
       throw error
     })
   })
@@ -2181,24 +2176,10 @@ async function startElectronApp(startupWatchdog) {
     },
   })
   electronRuntimeContext.officialMapProxy = officialMapProxy
-  let confirmingReports = false
-  ipcMain.handle('sartracker:error-reporting', async (event, choice) => {
-    validateIpcSender(event)
-    if (choice === undefined) return reporting.status()
-    if (typeof choice !== 'boolean' || confirmingReports) throw Error('Invalid reporting request')
-    if (!choice) return reporting.set(false)
-    confirmingReports = true
-    try {
-      const { response } = await dialog.showMessageBox({
-        type: 'question', title: 'Error reporting', message: 'Share error reports from this computer?',
-        detail: 'Everyone using this SAR Tracker profile will share selected error codes, times, app version and operating system with SAR Tracker support through Sentry in the EU. No mission details or log files are included. Turn off in Settings → Advanced to clear unsent reports.',
-        buttons: ['Cancel', 'Turn on reporting'], defaultId: 0, cancelId: 0,
-      })
-      if (response !== 1 || event.sender.isDestroyed()) return reporting.status()
-      validateIpcSender(event)
-      return reporting.set(true)
-    } finally { confirmingReports = false }
-  })
+  ipcMain.handle('sartracker:error-reporting', require('./desktop-reporting.cjs').reportingHandler({
+    reporting, validateIpcSender, BrowserWindow, dialog,
+  }))
+  app.on('will-quit', reporting.stop)
   registerIpcHandlers(
     settingsStore,
     loadRuntimeBootstrapSettings,
