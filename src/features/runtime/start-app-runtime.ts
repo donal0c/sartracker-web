@@ -452,12 +452,16 @@ export async function startAppRuntime(
             hooks.getInitialBreadcrumbSelectionMetadata,
           getInitialHistoryCheckpoints: hooks.getInitialHistoryCheckpoints,
           ...(hooks.persistHistoryRequest === undefined ? {} : { persistHistoryRequest: hooks.persistHistoryRequest }),
+          ...(hooks.persistHistoryRequests === undefined ? {} : { persistHistoryRequests: hooks.persistHistoryRequests }),
           ...(hooks.getCanonicalBreadcrumbs === undefined
             ? {}
             : { getCanonicalBreadcrumbs: hooks.getCanonicalBreadcrumbs }),
           ...(hooks.persistHistoryChunk === undefined
             ? {}
             : { persistHistoryChunk: hooks.persistHistoryChunk }),
+          ...(hooks.persistJoinableHistoryChunks === undefined
+            ? {}
+            : { persistJoinableHistoryChunks: hooks.persistJoinableHistoryChunks }),
           ...(hooks.persistHistoryChunks === undefined
             ? {}
             : { persistHistoryChunks: hooks.persistHistoryChunks }),

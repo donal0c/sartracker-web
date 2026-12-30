@@ -20,6 +20,7 @@ import {
   isTrackingCacheUsable,
   restoreSuspectContacts,
 } from './tracking-snapshot-health'
+import type { PersistJoinableHistoryChunks } from './live-chunk-writer'
 import type {
   NormalizedTrackingDevice,
   NormalizedTrackingPosition,
@@ -191,6 +192,10 @@ type TrackingRuntimePollerFactory = (
       input: TrackingHistoryChunkPersistenceInput,
     ) => Promise<TrackingHistoryChunkPersistenceResult>
     readonly persistHistoryRequest?: (input: TrackingHistoryRequestInput) => Promise<void>
+    readonly persistHistoryRequests?: (
+      inputs: readonly TrackingHistoryRequestInput[],
+    ) => Promise<readonly PromiseSettledResult<void>[]>
+    readonly persistJoinableHistoryChunks?: PersistJoinableHistoryChunks
     readonly persistHistoryChunks?: (
       inputs: readonly TrackingHistoryChunkPersistenceInput[],
     ) => Promise<TrackingHistoryStoreAnswer>
@@ -843,6 +848,256 @@ export async function startTrackingRuntime(
       catalogueReadGuard(readSequence),
     )
   }
+  /** Makes one device's history target durable before its request may go to Traccar. */
+  const recordHistoryRequest = async (input: TrackingHistoryRequestInput): Promise<void> => {
+    if (!acceptingRuntimeUpdates) throw new Error('Tracking generation stopped before history request recording.')
+    let requestedFrom = input.historyFrom
+    let recorded = false
+    try {
+      await enqueueTrackingPersistence(runtimeGeneration, async () => {
+        if (!acceptingRuntimeUpdates) throw new Error('Tracking generation stopped before history request recording.')
+        const mission = await dependencies.missionStore.getActiveMission()
+        if (mission?.id !== input.expectedMissionId) throw new Error('Mission changed before history request was recorded.')
+        await waitForParticipantScopeReady(input.expectedMissionId)
+        const scoped = scopeHistoryPersistenceInput({ ...input, phase: 'initial', reconciledUntil: input.requestedUntil, positions: [] })
+        if (scoped.historyFrom === null) throw new Error('No authorized mission history exists in this request window.')
+        requestedFrom = scoped.historyFrom
+        const persist = dependencies.missionStore.persistTrackingPositionsBulk ?? dependencies.missionStore.persistTrackingHistoryBatch
+        if (persist === undefined) throw new Error('Durable history request recording is unavailable.')
+        await persist({ mission_id: mission.id, positions: [], checkpoints: [], requests: [{
+          device_id: input.deviceId, history_from: scoped.historyFrom, requested_until: input.requestedUntil,
+        }] })
+        recorded = true
+      })
+      if (!recorded) throw new Error('Tracking generation stopped before history request recording.')
+      await recoverHistoryAdmission(input.expectedMissionId, input.deviceId, requestedFrom, input.requestedUntil)
+    } catch (error) {
+      recordHistoryAdmissionFailure(input.expectedMissionId, input.deviceId, requestedFrom, input.requestedUntil)
+      logger.warn('History request target could not be saved; retrieval will retry without a completeness claim.', error)
+      throw error
+    }
+  }
+
+  /**
+   * Makes several devices' history targets durable in one transaction. A device
+   * with no authorized window never enters it, and if the shared write fails
+   * each device is recorded on its own, so one bad device blocks only itself
+   * and every failure stays visible per device [audit P1].
+   */
+  const recordHistoryRequests = async (
+    inputs: readonly TrackingHistoryRequestInput[],
+  ): Promise<readonly PromiseSettledResult<void>[]> => {
+    let recordedFrom: readonly (string | null)[] = []
+    try {
+      await enqueueTrackingPersistence(runtimeGeneration, async () => {
+        if (!acceptingRuntimeUpdates) throw new Error('Tracking generation stopped before history request recording.')
+        const missionId = inputs[0]?.expectedMissionId
+        if (missionId === undefined || inputs.some((input) => input.expectedMissionId !== missionId)) {
+          throw new Error('Grouped history requests must belong to one mission.')
+        }
+        const mission = await dependencies.missionStore.getActiveMission()
+        if (mission?.id !== missionId) throw new Error('Mission changed before history requests were recorded.')
+        await waitForParticipantScopeReady(missionId)
+        const scopedFrom = inputs.map((input) => scopeHistoryPersistenceInput({
+          ...input, phase: 'initial', reconciledUntil: input.requestedUntil, positions: [],
+        }).historyFrom)
+        const requests = inputs.flatMap((input, index) => {
+          const historyFrom = scopedFrom[index]
+          return historyFrom === null || historyFrom === undefined
+            ? []
+            : [{ device_id: input.deviceId, history_from: historyFrom, requested_until: input.requestedUntil }]
+        })
+        const persist = dependencies.missionStore.persistTrackingPositionsBulk ?? dependencies.missionStore.persistTrackingHistoryBatch
+        if (persist === undefined) throw new Error('Durable history request recording is unavailable.')
+        if (requests.length > 0) await persist({ mission_id: missionId, positions: [], checkpoints: [], requests })
+        recordedFrom = scopedFrom
+      })
+    } catch (error) {
+      logger.warn('History request targets could not be saved together; saving each tracker separately.', error)
+    }
+    return Promise.allSettled(inputs.map(async (input, index) => {
+      const from = recordedFrom[index]
+      // Not recorded by the shared write: record it alone, with its own failure handling.
+      if (from === null || from === undefined) return recordHistoryRequest(input)
+      try {
+        await recoverHistoryAdmission(input.expectedMissionId, input.deviceId, from, input.requestedUntil)
+      } catch (error) {
+        recordHistoryAdmissionFailure(input.expectedMissionId, input.deviceId, from, input.requestedUntil)
+        logger.warn('History request target could not be saved; retrieval will retry without a completeness claim.', error)
+        throw error
+      }
+    }))
+  }
+  /** Waits for its own turn in the save queue, then runs one save. */
+  const inOwnTurn: RunTrackingSave = (save) => enqueueTrackingPersistence(runtimeGeneration, save)
+  /** Saves several devices' chunks of one phase in one transaction. */
+  const persistChunksTogether = async (
+    phase: 'initial' | 'incremental',
+    inputs: readonly TrackingHistoryChunkPersistenceInput[],
+    runSave: RunTrackingSave,
+  ): Promise<TrackingHistoryStoreAnswer> => {
+    let changedPositionCount = 0
+    let keptPositions: readonly NormalizedTrackingPosition[] = []
+    // Fixes handed to the store whose saving has not been confirmed.
+    let unconfirmedPositionCount = 0
+    try {
+      await runSave(async () => {
+        const firstInput = inputs[0]
+        if (firstInput === undefined) {
+          return
+        }
+        if (
+          firstInput.phase !== phase ||
+          firstInput.expectedMissionId === null ||
+          inputs.some(
+            (input) =>
+              input.phase !== phase ||
+              input.expectedMissionId !== firstInput.expectedMissionId,
+          )
+        ) {
+          throw new Error(
+            `Tracking history wave must contain ${phase} chunks for one mission.`,
+          )
+        }
+        const activeMission = await dependencies.missionStore.getActiveMission()
+        if (activeMission?.id !== firstInput.expectedMissionId) {
+          throw new Error(
+            'Tracking history mission changed before the wave could be persisted.',
+          )
+        }
+        await waitForParticipantScopeReady(firstInput.expectedMissionId)
+        const scopedInputs = inputs.map(scopeHistoryPersistenceInput)
+        const sentPositions = scopedInputs.flatMap(({ positions: scopedPositions }) => scopedPositions)
+        const positions = scopedInputs.flatMap(({ positions: scopedPositions }) =>
+          scopedPositions.map((position) => ({
+            source_position_id: position.id,
+            device_id: position.device_id,
+            lat: position.lat,
+            lon: position.lon,
+            altitude: position.altitude,
+            speed: position.speed,
+            battery: position.battery,
+            accuracy: position.accuracy,
+            source: position.source,
+            timestamp: position.timestamp,
+            timestamp_source: 'fix' as const,
+            data_origin: position.data_origin,
+          })),
+        )
+        const checkpoints = scopedInputs.flatMap(({ input, historyFrom }) =>
+          historyFrom === null
+            ? []
+            : [{
+                device_id: input.deviceId,
+                history_from: historyFrom,
+                ...(input.reconciledFrom === undefined ? {} : { reconciled_from: input.reconciledFrom }),
+                reconciled_until: input.reconciledUntil,
+              }])
+        unconfirmedPositionCount = positions.length
+        if (
+          dependencies.missionStore.persistTrackingPositionsBulk !== undefined
+        ) {
+          const persisted = await dependencies.missionStore.persistTrackingPositionsBulk({
+            mission_id: activeMission.id,
+            positions,
+            checkpoints,
+          })
+          applyStoreWriteOutcome(activeMission.id, persisted)
+          changedPositionCount = persisted.changedPositionCount
+          // Only what was sent and kept may be drawn; a missing or
+          // malformed answer fails this write, so nothing from it is
+          // drawn [DON-338].
+          keptPositions = withoutRefusedPositions(
+            sentPositions,
+            readRefusedSourcePositions(persisted, sentPositions),
+          )
+          return
+        }
+        const persisted = await dependencies.missionStore.persistTrackingHistoryBatch?.({
+          mission_id: activeMission.id,
+          positions,
+          checkpoints,
+        })
+        changedPositionCount = Array.isArray(persisted)
+          ? persisted.length
+          : positions.length
+        // A legacy writer names no refused rows; never reached in the
+        // Electron app, whose bridge always offers the bulk writer.
+        keptPositions = sentPositions
+      })
+      dependencies.notifyDurablePositionChange?.(changedPositionCount)
+      if (
+        runtimeGeneration === activeTrackingRuntimeGeneration &&
+        missionPersistenceWarningActive
+      ) {
+        missionPersistenceWarningActive = false
+        refreshTrackingStatus()
+      }
+      return { keptPositions }
+    } catch (error) {
+      // The store may have committed before its answer was lost or
+      // unreadable. The retry then finds those fixes already stored and
+      // reports no change, so ask for the recorded dots to be read
+      // again now [audit P1].
+      if (unconfirmedPositionCount > 0) {
+        dependencies.notifyDurablePositionChange?.(unconfirmedPositionCount)
+      }
+      if (phase === 'incremental') {
+        // Each live chunk of a failed group is saved on its own next, and
+        // that write records any fix truly not saved. A loss recorded here
+        // would claim fixes that are about to be stored [audit P1].
+        logger.warn('Live tracking fixes could not be saved together; saving each tracker separately.', error)
+        throw error
+      }
+      await retainMissionPersistenceFailure(
+        error,
+        inputs[0]?.expectedMissionId ?? null,
+        'Tracking history wave persistence failed.',
+      )
+      throw error
+    }
+  }
+  /**
+   * Saves the live chunks that joined one turn of the save queue. If the shared
+   * transaction fails, each chunk is saved on its own within the same turn, so
+   * no save queued later can reach the store before them [audit P1].
+   */
+  const persistJoinableHistoryChunks: PersistJoinableHistoryChunks = (takeInputs) => {
+    const answers: Promise<TrackingHistoryStoreAnswer>[] = []
+    /** Adds one chunk's own save, which also records its loss if it fails. */
+    const saveAlone = (input: TrackingHistoryChunkPersistenceInput, runSave: RunTrackingSave): void => {
+      const answer = hooks.persistHistoryChunk(input, runSave)
+      // The poller receives this failure once the whole turn has ended.
+      answer.catch(() => undefined)
+      answers.push(answer)
+    }
+    const turn = inOwnTurn(async () => {
+      const inputs = takeInputs()
+      if (inputs.length > 1) {
+        try {
+          const answer = await persistChunksTogether('incremental', inputs, (save) => save())
+          answers.push(...inputs.map(() => Promise.resolve(answer)))
+          return
+        } catch {
+          // Already logged; each chunk below settles for itself.
+        }
+      }
+      for (const input of inputs) {
+        let written: Promise<void> = Promise.resolve()
+        saveAlone(input, (save) => (written = runInTrackingGeneration(runtimeGeneration, save)))
+        // Only the write itself holds the turn, not the recording of its loss.
+        await written.catch(() => undefined)
+      }
+    })
+    const queuedAs = trackingPersistenceTail
+    return {
+      isLastQueued: () => trackingPersistenceTail === queuedAs,
+      answers: turn.catch((reason: unknown) => {
+        // The turn never started, so nothing was saved: every chunk is a loss.
+        for (const input of takeInputs()) saveAlone(input, () => Promise.reject(reason))
+      }).then(() => answers),
+    }
+  }
   const hooks = {
     onTrailStoreAgreementChange: (awaitingAgreement) => {
       if (
@@ -852,34 +1107,8 @@ export async function startTrackingRuntime(
       trailAwaitingStoreAgreement = awaitingAgreement
       refreshTrackingStatus()
     },
-    persistHistoryRequest: async (input) => {
-      if (!acceptingRuntimeUpdates) throw new Error('Tracking generation stopped before history request recording.')
-      let requestedFrom = input.historyFrom
-      let recorded = false
-      try {
-        await enqueueTrackingPersistence(runtimeGeneration, async () => {
-          if (!acceptingRuntimeUpdates) throw new Error('Tracking generation stopped before history request recording.')
-          const mission = await dependencies.missionStore.getActiveMission()
-          if (mission?.id !== input.expectedMissionId) throw new Error('Mission changed before history request was recorded.')
-          await waitForParticipantScopeReady(input.expectedMissionId)
-          const scoped = scopeHistoryPersistenceInput({ ...input, phase: 'initial', reconciledUntil: input.requestedUntil, positions: [] })
-          if (scoped.historyFrom === null) throw new Error('No authorized mission history exists in this request window.')
-          requestedFrom = scoped.historyFrom
-          const persist = dependencies.missionStore.persistTrackingPositionsBulk ?? dependencies.missionStore.persistTrackingHistoryBatch
-          if (persist === undefined) throw new Error('Durable history request recording is unavailable.')
-          await persist({ mission_id: mission.id, positions: [], checkpoints: [], requests: [{
-            device_id: input.deviceId, history_from: scoped.historyFrom, requested_until: input.requestedUntil,
-          }] })
-          recorded = true
-        })
-        if (!recorded) throw new Error('Tracking generation stopped before history request recording.')
-        await recoverHistoryAdmission(input.expectedMissionId, input.deviceId, requestedFrom, input.requestedUntil)
-      } catch (error) {
-        recordHistoryAdmissionFailure(input.expectedMissionId, input.deviceId, requestedFrom, input.requestedUntil)
-        logger.warn('History request target could not be saved; retrieval will retry without a completeness claim.', error)
-        throw error
-      }
-    },
+    persistHistoryRequest: recordHistoryRequest,
+    persistHistoryRequests: recordHistoryRequests,
     ...(dependencies.missionStore.listBreadcrumbPositions === undefined
       ? {}
       : {
@@ -892,121 +1121,18 @@ export async function startTrackingRuntime(
       dependencies.missionStore.persistTrackingHistoryBatch === undefined
       ? {}
       : {
-          persistHistoryChunks: async (
-            inputs: readonly TrackingHistoryChunkPersistenceInput[],
-          ): Promise<TrackingHistoryStoreAnswer> => {
-            let changedPositionCount = 0
-            let keptPositions: readonly NormalizedTrackingPosition[] = []
-            try {
-              await enqueueTrackingPersistence(runtimeGeneration, async () => {
-                const firstInput = inputs[0]
-                if (firstInput === undefined) {
-                  return
-                }
-                if (
-                  firstInput.phase !== 'initial' ||
-                  firstInput.expectedMissionId === null ||
-                  inputs.some(
-                    (input) =>
-                      input.phase !== 'initial' ||
-                      input.expectedMissionId !== firstInput.expectedMissionId,
-                  )
-                ) {
-                  throw new Error(
-                    'Tracking history wave must contain initial chunks for one mission.',
-                  )
-                }
-                const activeMission = await dependencies.missionStore.getActiveMission()
-                if (activeMission?.id !== firstInput.expectedMissionId) {
-                  throw new Error(
-                    'Tracking history mission changed before the wave could be persisted.',
-                  )
-                }
-                await waitForParticipantScopeReady(firstInput.expectedMissionId)
-                const scopedInputs = inputs.map(scopeHistoryPersistenceInput)
-                const sentPositions = scopedInputs.flatMap(({ positions: scopedPositions }) => scopedPositions)
-                const positions = scopedInputs.flatMap(({ positions: scopedPositions }) =>
-                  scopedPositions.map((position) => ({
-                    source_position_id: position.id,
-                    device_id: position.device_id,
-                    lat: position.lat,
-                    lon: position.lon,
-                    altitude: position.altitude,
-                    speed: position.speed,
-                    battery: position.battery,
-                    accuracy: position.accuracy,
-                    source: position.source,
-                    timestamp: position.timestamp,
-                    timestamp_source: 'fix' as const,
-                    data_origin: position.data_origin,
-                  })),
-                )
-                const checkpoints = scopedInputs.flatMap(({ input, historyFrom }) =>
-                  historyFrom === null
-                    ? []
-                    : [{
-                        device_id: input.deviceId,
-                        history_from: historyFrom,
-                        ...(input.reconciledFrom === undefined ? {} : { reconciled_from: input.reconciledFrom }),
-                        reconciled_until: input.reconciledUntil,
-                      }])
-                if (
-                  dependencies.missionStore.persistTrackingPositionsBulk !== undefined
-                ) {
-                  const persisted = await dependencies.missionStore.persistTrackingPositionsBulk({
-                    mission_id: activeMission.id,
-                    positions,
-                    checkpoints,
-                  })
-                  applyStoreWriteOutcome(activeMission.id, persisted)
-                  changedPositionCount = persisted.changedPositionCount
-                  // Only what was sent and kept may be drawn; a missing or
-                  // malformed answer fails this write, so nothing from it is
-                  // drawn [DON-338].
-                  keptPositions = withoutRefusedPositions(
-                    sentPositions,
-                    readRefusedSourcePositions(persisted, sentPositions),
-                  )
-                  return
-                }
-                const persisted = await dependencies.missionStore.persistTrackingHistoryBatch?.({
-                  mission_id: activeMission.id,
-                  positions,
-                  checkpoints,
-                })
-                changedPositionCount = Array.isArray(persisted)
-                  ? persisted.length
-                  : positions.length
-                // A legacy writer names no refused rows; never reached in the
-                // Electron app, whose bridge always offers the bulk writer.
-                keptPositions = sentPositions
-              })
-              dependencies.notifyDurablePositionChange?.(changedPositionCount)
-              if (
-                runtimeGeneration === activeTrackingRuntimeGeneration &&
-                missionPersistenceWarningActive
-              ) {
-                missionPersistenceWarningActive = false
-                refreshTrackingStatus()
-              }
-              return { keptPositions }
-            } catch (error) {
-              await retainMissionPersistenceFailure(
-                error,
-                inputs[0]?.expectedMissionId ?? null,
-                'Tracking history wave persistence failed.',
-              )
-              throw error
-            }
-          },
+          persistHistoryChunks: (inputs: readonly TrackingHistoryChunkPersistenceInput[]) =>
+            persistChunksTogether('initial', inputs, inOwnTurn),
+          persistJoinableHistoryChunks,
         }),
     persistHistoryChunk: async (
       input: TrackingHistoryChunkPersistenceInput,
+      runSave: RunTrackingSave = inOwnTurn,
     ): Promise<TrackingHistoryChunkPersistenceResult> => {
       let changedPositionCount = 0
       let keptPositions: readonly NormalizedTrackingPosition[] = []
       try {
-        await enqueueTrackingPersistence(runtimeGeneration, async () => {
+        await runSave(async () => {
           const activeMission = await dependencies.missionStore.getActiveMission()
           if (
             input.expectedMissionId === null ||
@@ -3141,16 +3267,25 @@ function invalidateTrackingRuntimeGeneration(runtimeGeneration: number): void {
   }
 }
 
+/** Runs one mission save, either in its own turn of the save queue or inside a turn already held. */
+type RunTrackingSave = (save: () => Promise<void>) => Promise<void>
+
+/** Runs one mission save unless the tracking runtime that accepted it has been replaced. */
+async function runInTrackingGeneration(
+  runtimeGeneration: number,
+  operation: () => Promise<void>,
+): Promise<void> {
+  if (runtimeGeneration !== activeTrackingRuntimeGeneration) {
+    throw new Error('Tracking runtime changed before accepted mission evidence could be persisted.')
+  }
+  await operation()
+}
+
 function enqueueTrackingPersistence(
   runtimeGeneration: number,
   operation: () => Promise<void>,
 ): Promise<void> {
-  const run = trackingPersistenceTail.then(async () => {
-    if (runtimeGeneration !== activeTrackingRuntimeGeneration) {
-      throw new Error('Tracking runtime changed before accepted mission evidence could be persisted.')
-    }
-    await operation()
-  })
+  const run = trackingPersistenceTail.then(() => runInTrackingGeneration(runtimeGeneration, operation))
   trackingPersistenceTail = run.catch(() => undefined)
   return run
 }

@@ -15,6 +15,9 @@ const DEVICE = {
   category: null,
 } satisfies NormalizedTrackingDevice
 
+/** The custody passed when no mission observation is wired. */
+const UNHELD = expect.objectContaining({ missionId: null }) as unknown
+
 function createDeferred<T>(): {
   readonly promise: Promise<T>
   readonly resolve: (value: T) => void
@@ -50,7 +53,7 @@ describe('breadcrumb history reconciler', () => {
     expect(fetchBreadcrumbs).toHaveBeenCalledTimes(2)
     expect(reconciler.getProgress().completedDeviceCount).toBe(1)
     await vi.advanceTimersByTimeAsync(1)
-    expect(fetchBreadcrumbs).toHaveBeenNthCalledWith(3, '1', from, until)
+    expect(fetchBreadcrumbs).toHaveBeenNthCalledWith(3, '1', from, until, UNHELD)
     expect(reconciler.getProgress()).toMatchObject({ completedDeviceCount: 2, elapsedMs: 1_000 })
     reconciler.reset()
   })
@@ -235,7 +238,7 @@ describe('breadcrumb history reconciler', () => {
     })
     reconciler.reconcile({ devices: [DEVICE], from: new Date(0), until: new Date(2 * hour) })
     await vi.advanceTimersByTimeAsync(310_000)
-    expect(fetchBreadcrumbs).toHaveBeenNthCalledWith(4, '1', new Date(0), new Date(hour))
+    expect(fetchBreadcrumbs).toHaveBeenNthCalledWith(4, '1', new Date(0), new Date(hour), UNHELD)
     // The failed repair ended the gap lane. The next sweep tries the tail.
     expect(fetchBreadcrumbs).toHaveBeenCalledTimes(4)
     await vi.advanceTimersByTimeAsync(300_000)
@@ -388,6 +391,7 @@ describe('breadcrumb history reconciler', () => {
           expect.objectContaining({ deviceId: device.device_id }),
         ),
       ),
+      UNHELD,
     )
     expect(onChunks.mock.calls[0]?.[0]).toHaveLength(7)
     await vi.advanceTimersByTimeAsync(1_000)
@@ -658,6 +662,7 @@ describe('breadcrumb history reconciler', () => {
       '1',
       new Date('2026-04-06T00:00:00.000Z'),
       new Date('2026-04-06T02:00:00.000Z'),
+      UNHELD,
     )
     expect(onChunk).toHaveBeenCalledTimes(1)
   })
@@ -697,6 +702,7 @@ describe('breadcrumb history reconciler', () => {
       DEVICE.device_id,
       requestWindow.from,
       requestWindow.until,
+      UNHELD,
     )
 
     reconciler.reset()
@@ -707,6 +713,7 @@ describe('breadcrumb history reconciler', () => {
       newMissionDevice.device_id,
       requestWindow.from,
       requestWindow.until,
+      UNHELD,
     )
     expect(reconciler.getProgress()).toEqual(expect.objectContaining({
       pendingDeviceNames: [newMissionDevice.name],
@@ -718,6 +725,7 @@ describe('breadcrumb history reconciler', () => {
     expect(onChunk).toHaveBeenCalledTimes(1)
     expect(onChunk).toHaveBeenCalledWith(
       expect.objectContaining({ deviceId: newMissionDevice.device_id }),
+      UNHELD,
     )
     expect(onProgress).toHaveBeenCalledWith(expect.objectContaining({
       phase: 'initial',
@@ -759,15 +767,18 @@ describe('breadcrumb history reconciler', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(onChunk).toHaveBeenCalledWith(
       expect.objectContaining({ deviceId: '2' }),
+      UNHELD,
     )
     expect(onChunk).not.toHaveBeenCalledWith(
       expect.objectContaining({ deviceId: '1' }),
+      UNHELD,
     )
 
     await vi.advanceTimersByTimeAsync(1_000)
     expect(attemptsByDevice.get('1')).toBe(2)
     expect(onChunk).toHaveBeenCalledWith(
       expect.objectContaining({ deviceId: '1' }),
+      UNHELD,
     )
   })
 
@@ -849,12 +860,14 @@ describe('breadcrumb history reconciler', () => {
 
     expect(onChunk).not.toHaveBeenCalledWith(
       expect.objectContaining({ deviceId: '1' }),
+      UNHELD,
     )
     expect(fetchBreadcrumbs).toHaveBeenNthCalledWith(
       2,
       '2',
       request.from,
       request.until,
+      UNHELD,
     )
   })
 
@@ -886,6 +899,7 @@ describe('breadcrumb history reconciler', () => {
       '1',
       new Date('2026-04-06T04:00:00.000Z'),
       new Date('2026-04-06T06:00:00.000Z'),
+      UNHELD,
     )
     expect(fetchBreadcrumbs).toHaveBeenCalledTimes(2)
   })
@@ -918,6 +932,7 @@ describe('breadcrumb history reconciler', () => {
       '1',
       new Date('2026-04-06T12:00:00.000Z'),
       new Date('2026-04-06T14:00:00.000Z'),
+      UNHELD,
     )
   })
 
@@ -966,7 +981,7 @@ describe('breadcrumb history reconciler', () => {
     expect(onChunk).toHaveBeenLastCalledWith(expect.objectContaining({
       phase: 'anti_entropy',
       historyFrom: new Date('2026-04-06T10:00:00.000Z'),
-    }))
+    }), UNHELD)
   })
 
   it('fills only the newly authorized gap when a same-process scope origin expands', async () => {
@@ -1013,13 +1028,14 @@ describe('breadcrumb history reconciler', () => {
       '1',
       new Date('2026-04-06T10:00:00.000Z'),
       new Date('2026-04-06T12:00:00.000Z'),
+      UNHELD,
     )
     expect(onChunk).toHaveBeenCalledWith(expect.objectContaining({
       phase: 'initial',
       historyFrom: new Date('2026-04-06T10:00:00.000Z'),
       from: new Date('2026-04-06T10:00:00.000Z'),
       to: new Date('2026-04-06T12:00:00.000Z'),
-    }))
+    }), UNHELD)
   })
 
   it('refetches an unacknowledged suffix when scope expands during its request', async () => {
@@ -1121,6 +1137,7 @@ describe('breadcrumb history reconciler', () => {
       '1',
       new Date('2026-04-06T00:00:00.000Z'),
       new Date('2026-04-06T02:00:00.000Z'),
+      UNHELD,
     )
   })
 })
