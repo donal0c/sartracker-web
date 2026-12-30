@@ -1,73 +1,25 @@
-// Which participant-history rows the tracking server sent that could not be
-// used, and the lasting operator warning naming whose trail they are missing
-// from. The rows themselves are kept in the mission's evidence ledger.
+// The lasting operator warning naming whose earlier history had rows the app
+// could not use. The mission store records each such period as it settles; the
+// rows themselves are kept in the mission's evidence ledger.
 
-import type { CurrentPositionRejection } from '../tracking/ingest-health'
+import type { ParticipantHistoryExclusion } from '../../infrastructure/mission-store/tauri-mission-store'
 import { formatOperatorClockRange } from '../tracking/history-gap-warning'
 import type { TrackingWarning } from '../tracking/tracking-warnings'
 
 const MAX_NAMED_DEVICES = 5
 
-/** One settled backfill window that contained unusable rows. */
-export type ParticipantHistoryWindowOutcome = {
-  readonly rejected: readonly CurrentPositionRejection[]
-  /** Usable fixes from the same window. */
-  readonly usableCount: number
-  readonly from: string
-  readonly to: string
-}
-
-type DeviceExclusions = {
-  readonly deviceName: string
-  /** Row identities, so a fix on a window edge or a repeated window counts once. */
-  readonly rowKeys: ReadonlySet<string>
-  readonly from: string
-  readonly to: string
-  readonly hasWindowWithoutUsableFix: boolean
-}
-
-/** Rows left out of participant history so far, for one mission. */
+/** What the mission store says was left out of one mission's participant history. */
 export type ParticipantHistoryExclusions = {
   readonly missionId: string
-  readonly byDevice: ReadonlyMap<string, DeviceExclusions>
-}
-
-/**
- * Folds one settled window into the mission's exclusions. A different mission
- * starts again; a window without unusable rows changes nothing.
- *
- * @param previous exclusions already known, or null
- * @param missionId mission the window belongs to
- * @param device the participant device the window was read for
- * @param window the settled window
- * @returns the updated exclusions, or `previous` when nothing was left out
- */
-export function addParticipantHistoryExclusions(
-  previous: ParticipantHistoryExclusions | null,
-  missionId: string,
-  device: { readonly id: string; readonly name: string },
-  window: ParticipantHistoryWindowOutcome,
-): ParticipantHistoryExclusions | null {
-  if (window.rejected.length === 0) return previous
-  const byDevice = new Map(previous?.missionId === missionId ? previous.byDevice : [])
-  const known = byDevice.get(device.id)
-  const rowKeys = new Set(known?.rowKeys)
-  for (const row of window.rejected) rowKeys.add(row.anomalyKey ?? `${window.from}#${row.rowIndex}`)
-  byDevice.set(device.id, {
-    deviceName: device.name,
-    rowKeys,
-    from: known !== undefined && Date.parse(known.from) < Date.parse(window.from) ? known.from : window.from,
-    to: known !== undefined && Date.parse(known.to) > Date.parse(window.to) ? known.to : window.to,
-    hasWindowWithoutUsableFix: known?.hasWindowWithoutUsableFix === true || window.usableCount === 0,
-  })
-  return { missionId, byDevice }
+  /** Null when the store could not be read: whether anything is missing is unknown. */
+  readonly devices: readonly ParticipantHistoryExclusion[] | null
 }
 
 /**
  * The lasting warning naming each participant whose earlier history had
  * unusable rows, how many, and when.
  *
- * @param exclusions the known exclusions, or null
+ * @param exclusions what the store reported, or null before it has answered
  * @param missionId the mission the status is for, or null
  * @param nowMs the current time, which decides whether a date is shown
  * @param timeZone IANA zone; defaults to the operator's
@@ -80,13 +32,22 @@ export function buildParticipantHistoryExclusionWarning(
   timeZone?: string,
 ): TrackingWarning | null {
   if (exclusions === null || exclusions.missionId !== missionId) return null
-  const devices = [...exclusions.byDevice.values()]
-    .sort((left, right) => left.deviceName.localeCompare(right.deviceName))
+  if (exclusions.devices === null) {
+    return {
+      code: 'history_rows_rejected',
+      text: 'EARLIER POSITIONS CHECK FAILED — SAR Tracker could not read whether earlier positions were left out of this mission. '
+        + 'Do not assume the trails are complete. It keeps trying; restart the app if this does not clear.',
+    }
+  }
+  if (exclusions.devices.length === 0) return null
+  const devices = exclusions.devices
+    .map((device) => ({ ...device, name: device.device_name ?? `Device ${device.traccar_device_id}` }))
+    .sort((left, right) => left.name.localeCompare(right.name))
   const named = devices.slice(0, MAX_NAMED_DEVICES).map((device) => {
-    const count = device.rowKeys.size
-    const range = formatOperatorClockRange(device.from, device.to, nowMs, timeZone)
-    return `${device.deviceName}: ${count} ${count === 1 ? 'row' : 'rows'} between ${range}`
-      + (device.hasWindowWithoutUsableFix ? ', with no usable position for some or all of that time' : '')
+    const count = device.rejected_count
+    const range = formatOperatorClockRange(device.window_from, device.window_to, nowMs, timeZone)
+    return `${device.name}: ${count} ${count === 1 ? 'row' : 'rows'} between ${range}`
+      + (device.has_period_without_usable_fix === 1 ? ', with no usable position for some or all of that time' : '')
   })
   if (devices.length > MAX_NAMED_DEVICES) named.push(`and ${devices.length - MAX_NAMED_DEVICES} more`)
   return {

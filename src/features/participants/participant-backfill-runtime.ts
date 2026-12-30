@@ -1,5 +1,6 @@
 import type {
   ParticipantBackfillCheckpoint,
+  ParticipantHistoryLeftOutRows,
   PersistTrackingHistoryBatchInput,
 } from '../../infrastructure/mission-store/tauri-mission-store'
 import type {
@@ -7,7 +8,6 @@ import type {
 } from '../tracking/traccar-client'
 import type { CurrentPositionRejection } from '../tracking/ingest-health'
 import { HISTORY_PIECE_ROW_BUDGET } from '../tracking/split-history-chunk'
-import type { ParticipantHistoryWindowOutcome } from './participant-history-exclusions'
 
 /** The widest participant-history window one pass reads. */
 export const BACKFILL_CHUNK_MILLISECONDS = 2 * 60 * 60 * 1_000
@@ -41,11 +41,11 @@ type ParticipantBackfillPassDependencies = {
 /**
  * Runs at most one resumable participant-history chunk, two hours unless narrowed.
  *
- * @returns what the settled window held, or null when no window was read
+ * @returns the unusable rows the settled window left out, or null when none were
  */
 export async function runParticipantBackfillPass(
   dependencies: ParticipantBackfillPassDependencies,
-): Promise<ParticipantHistoryWindowOutcome | null> {
+): Promise<ParticipantHistoryLeftOutRows | null> {
   const { checkpoint } = dependencies
   if (checkpoint.completed === 1) return null
   throwIfAborted(dependencies.signal)
@@ -125,15 +125,35 @@ export async function runParticipantBackfillPass(
     throwIfAborted(dependencies.signal)
     start += HISTORY_PIECE_ROW_BUDGET
   } while (start < positions.length)
-  await dependencies.updateCheckpoint(
-    checkpointUpdate(checkpoint, to, to.getTime() === windowTo.getTime()),
-  )
-  return {
-    rejected: report.rejected,
-    usableCount: positions.length,
-    from: from.toISOString(),
-    to: to.toISOString(),
-  }
+  // The cursor never comes back to this window, so what it left out is saved
+  // with it. Otherwise a restart would forget why the trail has a gap.
+  const rejectedCount = countNewlyRejected(report.rejected, checkpoint, from)
+  const leftOut = rejectedCount === 0
+    ? null
+    : { rejected_count: rejectedCount, usable_count: positions.length }
+  await dependencies.updateCheckpoint({
+    ...checkpointUpdate(checkpoint, to, to.getTime() === windowTo.getTime()),
+    ...(leftOut === null ? {} : { left_out: leftOut }),
+  })
+  return leftOut
+}
+
+/**
+ * Counts distinct unusable rows. Reads include both edges, so a row exactly on
+ * the edge shared with the window before was already counted there.
+ */
+function countNewlyRejected(
+  rejected: readonly CurrentPositionRejection[],
+  checkpoint: ParticipantBackfillCheckpoint,
+  from: Date,
+): number {
+  const continuesEarlierWindow = from.getTime() > Date.parse(checkpoint.window_from)
+  return new Set(rejected
+    .filter((row) => {
+      const fixTime = row.canonicalEvidence?.fix_time
+      return !(continuesEarlierWindow && typeof fixTime === 'string' && Date.parse(fixTime) === from.getTime())
+    })
+    .map((row) => row.anomalyKey ?? row.rowIndex)).size
 }
 
 function checkpointUpdate(

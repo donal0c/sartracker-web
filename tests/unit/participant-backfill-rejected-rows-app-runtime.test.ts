@@ -110,13 +110,14 @@ async function startAppWithUnfinishedHistory(setup: {
     reconciled_until: new Date(windowFromMs).toISOString(),
     completed: false,
   })
+  const traccarHttpRequest = vi.fn(async (request: { readonly url: string }) => ({
+    status: 200, statusText: 'OK', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(
+      new URL(request.url).pathname.endsWith('/positions') ? readHistory(windowFromMs) : [],
+    ),
+  }))
   vi.stubGlobal('sartrackerElectron', {
-    traccarHttpRequest: vi.fn(async (request: { readonly url: string }) => ({
-      status: 200, statusText: 'OK', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(
-        new URL(request.url).pathname.endsWith('/positions') ? readHistory(windowFromMs) : [],
-      ),
-    })),
+    traccarHttpRequest,
     traccarHttpCancel: vi.fn().mockResolvedValue(undefined),
     onCoverageChanged: (listener: CoverageListener) => {
       coverageListeners.add(listener)
@@ -129,7 +130,8 @@ async function startAppWithUnfinishedHistory(setup: {
   let publishStatus: ((status: TrackingConnectionStatus) => void) | undefined
   let operatorStore: MissionStore | undefined
   let reportPollRejections: ((rows: readonly CurrentPositionRejection[]) => void) | undefined
-  const runtime = await startAppRuntime({
+  /** Starts the application over the same store, as a first launch or a restart. */
+  const launch = () => startAppRuntime({
     registerServiceWorker: vi.fn().mockResolvedValue(undefined),
     isTauriRuntimeAvailable: () => false,
     isElectronRuntimeAvailable: () => true,
@@ -153,6 +155,7 @@ async function startAppWithUnfinishedHistory(setup: {
       return { start: vi.fn(), stop: vi.fn().mockResolvedValue(undefined), requestPollNow: vi.fn() }
     }),
   })
+  let runtime = await launch()
   cleanups.push(() => runtime?.dispose())
   setup.beforeBackfill?.({ reportPollRejections: reportPollRejections! })
   publishStatus!({ mode: 'online', consecutiveFailures: 0, recovered: false, lastSuccessAt: null, warning: null })
@@ -163,6 +166,16 @@ async function startAppWithUnfinishedHistory(setup: {
     realStore,
     userDataPath,
     windowFromMs,
+    /** Rows an ordinary poll refuses. */
+    reportPollRejections: (rows: readonly CurrentPositionRejection[]) => reportPollRejections!(rows),
+    /** Closes the application and opens it again on the same active mission. */
+    restart: async () => {
+      await runtime?.dispose()
+      useTrackingStore.setState(useTrackingStore.getInitialState())
+      runtime = await launch()
+    },
+    historyRequestCount: () => vi.mocked(traccarHttpRequest).mock.calls
+      .filter(([request]) => new URL(request.url).searchParams.has('from')).length,
     /** The refused-Finish "Try again" button. */
     tryAgain: () => runtime!.retryParticipantHistory(),
     /** The same store boundary the operator's Finish button uses. */
@@ -230,6 +243,69 @@ describe('participant history containing unusable Traccar rows, through the app 
     expect(useIngestHealthStore.getState().evidenceHealth.state).toBe('healthy')
     expect(useTrackingStore.getState().status.warning).toMatch(
       /EARLIER POSITIONS LEFT OUT.*Hill Team: 3 rows between .*no usable position/u)
+  })
+
+  it('still names the participant and period after a restart, without asking the server again', async () => {
+    const app = await startAppWithUnfinishedHistory({
+      history: (fromMs) => [1, 2, 3].map((id) => sourceRow(id, fromMs + id * 60_000, { valid: false })),
+    })
+    await vi.waitFor(() => expect(useTrackingStore.getState().status.warning)
+      .toContain('EARLIER POSITIONS LEFT OUT'), { timeout: 3_000 })
+    const before = useTrackingStore.getState().status.warning
+    const requests = app.historyRequestCount()
+
+    await app.restart()
+    app.publishCleanStatus()
+
+    await vi.waitFor(() => expect(useTrackingStore.getState().status.warning).toBe(before))
+    expect(before).toMatch(/Hill Team: 3 rows between .*no usable position/u)
+    expect(app.historyRequestCount()).toBe(requests)
+    expect(useIngestHealthStore.getState().evidenceHealth.state).toBe('healthy')
+  })
+
+  it('says so when it cannot read what was left out, and shows it once it can', async () => {
+    let readable = true
+    const app = await startAppWithUnfinishedHistory({
+      overrideStore: (store) => ({
+        listParticipantHistoryExclusions: async (missionId) => {
+          if (!readable) throw new Error('store unavailable')
+          return store.listParticipantHistoryExclusions!(missionId)
+        },
+      }),
+    })
+    await vi.waitFor(() => expect(useTrackingStore.getState().status.warning)
+      .toContain('EARLIER POSITIONS LEFT OUT'), { timeout: 3_000 })
+
+    readable = false
+    await app.restart()
+    app.publishCleanStatus()
+    await vi.waitFor(() => expect(useTrackingStore.getState().status.warning)
+      .toContain('EARLIER POSITIONS CHECK FAILED'))
+
+    readable = true
+    await vi.waitFor(() => expect(useTrackingStore.getState().status.warning)
+      .toMatch(/EARLIER POSITIONS LEFT OUT.*Hill Team: 3 rows/u), { timeout: 8_000 })
+    expect(useTrackingStore.getState().status.warning).not.toContain('CHECK FAILED')
+  }, 15_000)
+
+  it('drops the warning when the mission finishes, and does not bring it back after a clean mission', async () => {
+    const app = await startAppWithUnfinishedHistory()
+    const leftOut = () => useTrackingStore.getState().status.warning ?? ''
+    await vi.waitFor(() => expect(leftOut()).toContain('EARLIER POSITIONS LEFT OUT'), { timeout: 3_000 })
+
+    await app.finishMission()
+    // What the mission runtime does with a finished mission.
+    useMissionStore.setState({ phase: 'idle', currentMission: null })
+    expect(leftOut()).not.toContain('EARLIER POSITIONS')
+
+    const clean = await app.realStore.createMission({ name: 'Clean mission' })
+    useMissionStore.setState({ phase: 'active', currentMission: clean })
+    app.publishCleanStatus()
+    expect(leftOut()).not.toContain('EARLIER POSITIONS')
+    await app.realStore.finishMission(clean.id)
+    useMissionStore.setState({ phase: 'idle', currentMission: null })
+    app.publishCleanStatus()
+    expect(leftOut()).not.toContain('EARLIER POSITIONS')
   })
 
   it('refuses Finish when evidence cannot be written to disk, and Try again completes it', async () => {
@@ -312,6 +388,54 @@ describe('participant history containing unusable Traccar rows, through the app 
     }, { timeout: 40_000, interval: 200 })
     await expect(app.realStore.getIngestEvidenceHealth!(app.missionId))
       .resolves.toMatchObject({ rejectedCount: 300, pendingCount: 0 })
+    expect(lossMarker).not.toHaveBeenCalled()
+  }, 60_000)
+
+  it('loses no polling row that arrives while history evidence is being written', async () => {
+    let releaseFirstWrite = (): void => undefined
+    const firstWrite = new Promise<void>((resolve) => { releaseFirstWrite = resolve })
+    const firstWriteStarted = vi.fn()
+    const lossMarker = vi.fn()
+    const pollRowsWritten = new Set<string>()
+    const app = await startAppWithUnfinishedHistory({
+      history: (fromMs) => Array.from({ length: 256 }, (_unused, index) =>
+        sourceRow(index + 1, fromMs + (index + 1) * 1_000, { valid: false })),
+      // As above: only the participant-history rows use the real durable store.
+      overrideStore: (store) => ({
+        recordIngestEvidenceLoss: async (input) => {
+          lossMarker(input.reason)
+          return store.recordIngestEvidenceLoss!(input)
+        },
+        recordIngestRejections: async (input) => {
+          firstWriteStarted()
+          await firstWrite
+          const pollRows = input.rejections.filter((row) => row.anomalyKey.startsWith('poll:'))
+          for (const row of pollRows) pollRowsWritten.add(row.anomalyKey)
+          const result = await store.recordIngestRejections!({
+            ...input, rejections: input.rejections.filter((row) => !row.anomalyKey.startsWith('poll:')),
+          })
+          return {
+            ...result,
+            acknowledgedDeliveryIds: [
+              ...result.acknowledgedDeliveryIds, ...pollRows.map((row) => row.deliveryId),
+            ],
+          }
+        },
+      }),
+    })
+    await vi.waitFor(() => expect(firstWriteStarted).toHaveBeenCalled(), { timeout: 3_000 })
+    app.reportPollRejections(Array.from({ length: 4_000 }, (_unused, rowIndex) => ({
+      deviceId: DEVICE_ID, reason: 'invalid_validity' as const, rowIndex,
+      anomalyKey: `poll:${rowIndex}`, sourcePositionId: null, canonicalEvidence: {},
+    })))
+    releaseFirstWrite()
+
+    await vi.waitFor(async () => {
+      expect((await app.readCheckpoint()).completed).toBe(1)
+    }, { timeout: 40_000, interval: 200 })
+    expect(pollRowsWritten.size).toBe(4_000)
+    await expect(app.realStore.getIngestEvidenceHealth!(app.missionId))
+      .resolves.toMatchObject({ rejectedCount: 256, pendingCount: 0 })
     expect(lossMarker).not.toHaveBeenCalled()
   }, 60_000)
 

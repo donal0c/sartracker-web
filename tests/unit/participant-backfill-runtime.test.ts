@@ -92,6 +92,32 @@ describe('participant backfill runtime [DON-271]', () => {
     await delivery.dispose()
   })
 
+  it('saves what a window left out with its cursor, counting a row on the shared edge once [audit B13]', async () => {
+    const reject = (anomalyKey: string, fixTime: string, rowIndex: number) => ({
+      deviceId: 'device-1', reason: 'invalid_validity' as const, rowIndex, anomalyKey,
+      canonicalEvidence: { fix_time: fixTime },
+    })
+    const cursor = '2026-08-23T02:00:00.000Z'
+    const rejected = [reject('edge', '2026-08-23T03:00:00.000+01:00', 0), reject('later', '2026-08-23T02:30:00.000Z', 1)]
+    const settle = async (reconciledUntil: string, rows: typeof rejected) => {
+      const updateCheckpoint = vi.fn().mockResolvedValue(undefined)
+      await runParticipantBackfillPass({
+        checkpoint: { ...CHECKPOINT, window_from: '2026-08-23T00:00:00.000Z',
+          window_to: '2026-08-23T04:00:00.000Z', reconciled_until: reconciledUntil },
+        getBreadcrumbsWithReport: vi.fn().mockResolvedValue({ accepted: [], rejected: rows }),
+        recordRejections: vi.fn().mockResolvedValue(undefined),
+        persistChunk: vi.fn().mockResolvedValue(undefined),
+        updateCheckpoint,
+      })
+      return updateCheckpoint.mock.calls[0]![0].left_out
+    }
+
+    await expect(settle('2026-08-23T00:00:00.000Z', rejected.slice(0, 1)))
+      .resolves.toEqual({ rejected_count: 1, usable_count: 0 })
+    await expect(settle(cursor, rejected)).resolves.toEqual({ rejected_count: 1, usable_count: 0 })
+    await expect(settle(cursor, rejected.slice(0, 1))).resolves.toBeUndefined()
+  })
+
   it('saves nothing and keeps the checkpoint when a later piece of rejected rows cannot be recorded [audit B13]', async () => {
     const rejected = Array.from({ length: 300 }, (_, rowIndex) => ({
       deviceId: 'device-1', reason: 'invalid_validity' as const, rowIndex,

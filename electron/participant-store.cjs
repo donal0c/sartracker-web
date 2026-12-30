@@ -7,6 +7,8 @@ const {
   resolveParticipantBackfillScope,
 } = require('../shared/participant-backfill-completeness.mjs')
 
+const HISTORY_ROWS_LEFT_OUT_EVENT = 'participant_history_rows_left_out'
+
 /** Creates the transactional mission participant subsystem. */
 function createParticipantStore(options) {
   const { db } = options
@@ -330,6 +332,7 @@ function createParticipantStore(options) {
       )
       validateBackfillWindow(mission, windowFrom, windowTo, reconciledUntil)
       const completed = input?.completed === true ? 1 : 0
+      const leftOut = normalizeLeftOutRows(input?.left_out)
       if ((reconciledUntil === windowTo) !== (completed === 1)) {
         throw new Error(
           'Completed participant backfill must have its cursor at the fixed window end.',
@@ -365,6 +368,21 @@ function createParticipantStore(options) {
             reconciledUntil, completed, updatedAt,
           )
         recordCoverageChange(mission.id, updatedAt, existing === undefined ? windowFrom : undefined, [deviceId])
+        if (leftOut !== null) {
+          const leftOutFrom = existing?.reconciled_until ?? windowFrom
+          if (reconciledUntil <= leftOutFrom) {
+            throw new Error('Rows left out of participant history must belong to a newly settled period.')
+          }
+          // Commits with the cursor: this period is never fetched again, so
+          // this is what later tells the operator it is incomplete.
+          insertAudit(db, mission.id, HISTORY_ROWS_LEFT_OUT_EVENT, updatedAt, {
+            traccar_device_id: deviceId,
+            window_from: leftOutFrom,
+            window_to: reconciledUntil,
+            rejected_count: leftOut.rejectedCount,
+            usable_count: leftOut.usableCount,
+          })
+        }
         if (completed === 1 && existing?.completed !== 1) {
           insertAudit(db, mission.id, 'participant_backfill_completed', updatedAt, {
             traccar_device_id: deviceId,
@@ -382,7 +400,38 @@ function createParticipantStore(options) {
       return db.prepare(`SELECT * FROM participant_backfill_checkpoints
         WHERE mission_id = ? ORDER BY traccar_device_id ASC, window_from ASC`).all(missionId)
     },
+
+    /** Sums, per device, the history rows that settled backfill had to leave out. */
+    listParticipantHistoryExclusions(missionId) {
+      requireMission(db, missionId)
+      return db.prepare(`SELECT left_out.device_id AS traccar_device_id, device.name AS device_name,
+          left_out.window_from, left_out.window_to, left_out.rejected_count,
+          left_out.has_period_without_usable_fix
+        FROM (
+          SELECT json_extract(details_json, '$.traccar_device_id') AS device_id,
+            MIN(json_extract(details_json, '$.window_from')) AS window_from,
+            MAX(json_extract(details_json, '$.window_to')) AS window_to,
+            SUM(json_extract(details_json, '$.rejected_count')) AS rejected_count,
+            MAX(json_extract(details_json, '$.usable_count') = 0) AS has_period_without_usable_fix
+          FROM mission_events WHERE mission_id = ? AND event_type = ?
+          GROUP BY device_id
+        ) AS left_out
+        LEFT JOIN devices AS device ON device.mission_id = ? AND device.device_id = left_out.device_id
+        ORDER BY left_out.device_id ASC`).all(missionId, HISTORY_ROWS_LEFT_OUT_EVENT, missionId)
+    },
   }
+}
+
+/** Reads the optional count of unusable rows in a settled history period. */
+function normalizeLeftOutRows(value) {
+  if (value === undefined || value === null) return null
+  const rejectedCount = value.rejected_count
+  const usableCount = value.usable_count
+  if (!Number.isSafeInteger(rejectedCount) || rejectedCount < 1
+    || !Number.isSafeInteger(usableCount) || usableCount < 0) {
+    throw new Error('Rows left out of participant history need whole-number counts.')
+  }
+  return { rejectedCount, usableCount }
 }
 
 function insertParticipant(db, input) {
