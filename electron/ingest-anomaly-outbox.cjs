@@ -12,6 +12,12 @@ const INGEST_ANOMALY_OUTBOX_MAX_ENVELOPE_BYTES_HYPOTHESIS = 16 * 1024
 const INGEST_ANOMALY_OUTBOX_MAX_PENDING_FILES_HYPOTHESIS = 4_096
 const INGEST_ANOMALY_OUTBOX_MAX_PENDING_BYTES_HYPOTHESIS = 64 * 1024 * 1024
 const INGEST_ANOMALY_OUTBOX_REPLAY_BATCH_HYPOTHESIS = 8
+// How long a delivery or health read waits for the database before it answers
+// with the evidence still pending. The files are already durable by then.
+const INGEST_ANOMALY_OUTBOX_PROJECTION_WAIT_MS_HYPOTHESIS = 500
+// How long a failed removal stays reported after a health read first carried it,
+// even if the disk recovered. The window re-reads health at least every 30 s.
+const INGEST_ANOMALY_OUTBOX_REMOVAL_FAILURE_HOLD_MS_HYPOTHESIS = 60_000
 const DEGRADED_HEALTH_MARKER_NAME = 'degraded-health.json.marker'
 const RENDERER_EVIDENCE_INCIDENT_PREFIX = 'renderer-evidence-incident-'
 const RENDERER_EVIDENCE_INCIDENT_SUFFIX = '.json.marker'
@@ -27,6 +33,9 @@ const ACKNOWLEDGEABLE_EVIDENCE_LOSS_REASONS = new Set([
   'renderer_pending_capacity_exhausted',
 ])
 const RENDERER_EVIDENCE_PENDING_REASON = 'renderer_evidence_pending'
+// Lane for establishing the profile-wide protocol file. It belongs to no
+// mission, so a mission fence alone does not delay it. Withdrawal uses no lane.
+const RENDERER_EVIDENCE_PROTOCOL_LANE = 'renderer-evidence-protocol'
 const RENDERER_EVIDENCE_SCOPE_REASONS = new Set([
   'active_mission',
   'paused_recoverable_mission',
@@ -58,7 +67,28 @@ function createIngestAnomalyOutbox(options) {
   const rendererEvidenceIncidentsByKey = new Map()
   const lossGenerationByScope = new Map()
   let failureStateInitialized = false
+  let failureStateInitialization = null
+  // Evidence files and their health state only. No database write may run here:
+  // a rejected fix waiting behind one would exist only in renderer memory.
   let operationTail = Promise.resolve()
+  // Replay passes and fence checks. A projection can wait seconds here for the
+  // database writer. Work here may use the file queue, never the reverse.
+  let projectionTail = Promise.resolve()
+  let queuedReplay = null
+  // Calls still waiting for a projection after leaving their lane.
+  const activeCalls = new Set()
+  // Pending markers and the protocol file only. No database work may run here:
+  // a crash while a marker waited would leave a restart trusting its absence.
+  let markerFileTail = Promise.resolve()
+  // Admission order per mission scope. A mission's fence holds only its lane.
+  const laneTails = new Map()
+  let globalBarrier = Promise.resolve()
+  // Counts withdrawals, so an older queued establishment cannot restore trust.
+  let rendererEvidenceProtocolWithdrawals = 0
+  // Missions whose finalization, archive or cleanup is running right now.
+  const fencedScopes = new Set()
+  // When health first reported each scope's current removal failure.
+  const removalFailureReportedAt = new Map()
   let replayRetryTimer = null
   let replayCursorName = null
   let disposed = false
@@ -70,32 +100,132 @@ function createIngestAnomalyOutbox(options) {
   const replayBatchSize = options.replayBatchSize ??
     INGEST_ANOMALY_OUTBOX_REPLAY_BATCH_HYPOTHESIS
   const retryDelayMs = options.retryDelayMs ?? 1_000
+  const projectionWaitMs = options.projectionWaitMs ??
+    INGEST_ANOMALY_OUTBOX_PROJECTION_WAIT_MS_HYPOTHESIS
+  const removalFailureHoldMs = options.removalFailureHoldMs ??
+    INGEST_ANOMALY_OUTBOX_REMOVAL_FAILURE_HOLD_MS_HYPOTHESIS
   const assertMissionMutationAllowed = options.assertMissionMutationAllowed
     ?? (() => undefined)
   const addFailure = (scope, reason) =>
     addFailureToMap(failuresByScope, scope, reason)
 
-  /** Serializes filesystem mutation and replay so concurrent deliveries cannot race. */
-  function enqueue(operation) {
+  /** Serializes evidence-file and health-state mutation so concurrent work cannot race. */
+  function runSerialized(operation) {
     const result = operationTail.then(operation)
     operationTail = result.catch(() => undefined)
     return result
   }
 
-  /** Initializes and replays durable records; later calls retry in the same process. */
-  function initialize() {
-    if (disposed) return Promise.resolve()
-    return enqueue(initializeAndReplay)
+  /** Serializes projection into the database apart from the staging of new evidence. */
+  function runProjection(operation) {
+    const result = projectionTail.then(operation)
+    projectionTail = result.catch(() => undefined)
+    return result
   }
 
-  /** Stops background replay before the owning mission store closes. */
-  function dispose() {
+  /** Joins the replay pass that has not started yet, or queues one; it sees all files staged so far. */
+  function requestReplay() {
+    queuedReplay ??= runProjection(() => {
+      queuedReplay = null
+      return replayPending()
+    })
+    return queuedReplay
+  }
+
+  /**
+   * Waits until one mission's staged evidence is projected or projection stops
+   * progressing, but only briefly: a longer replay continues in the background.
+   */
+  async function waitForProjection(missionId) {
+    let timer
+    const expired = new Promise((resolve) => {
+      timer = setTimeout(() => resolve(null), projectionWaitMs)
+    })
+    try {
+      let pass
+      do {
+        pass = await Promise.race([requestReplay(), expired])
+      } while (pass !== null && canProjectMore(pass, missionId))
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  /** Lets disposal wait for a call that no longer holds any queue or lane. */
+  function trackCall(call) {
+    activeCalls.add(call)
+    const forget = () => { activeCalls.delete(call) }
+    call.then(forget, forget)
+    return call
+  }
+
+  /** Serializes pending-marker and protocol files apart from slower evidence work. */
+  function runMarkerFile(operation) {
+    const result = markerFileTail.then(operation)
+    markerFileTail = result.catch(() => undefined)
+    return result
+  }
+
+  /**
+   * Admits work in request order within each named lane. Work without lanes is
+   * profile-wide: it waits for every lane, including a held mission fence, and
+   * later work in any lane waits for it.
+   */
+  function admit(lanes, run) {
+    const predecessors = lanes === null
+      ? [globalBarrier, ...laneTails.values()]
+      : [globalBarrier, ...lanes.map((lane) => laneTails.get(lane))]
+    const result = Promise.all(predecessors).then(run)
+    const settled = result.then(() => undefined, () => undefined)
+    if (lanes === null) {
+      globalBarrier = settled
+      laneTails.clear()
+      return result
+    }
+    for (const lane of lanes) {
+      laneTails.set(lane, settled)
+      void settled.then(() => {
+        if (laneTails.get(lane) === settled) laneTails.delete(lane)
+      })
+    }
+    return result
+  }
+
+  /** Queues one profile-wide operation behind every mission's earlier work. */
+  function enqueueGlobal(operation) {
+    return admit(null, () => runSerialized(operation))
+  }
+
+  /** Queues one operation behind earlier work, and any fence, of its own missions only. */
+  function enqueueForMissions(missionIds, operation) {
+    return admit(missionLanes(missionIds), () => runSerialized(operation))
+  }
+
+  /**
+   * Initializes and replays durable records; later calls retry in the same
+   * process. Replay skips fenced missions, so this never waits for a fence.
+   */
+  function initialize() {
+    if (disposed) return Promise.resolve()
+    return runProjection(initializeAndReplay)
+  }
+
+  /** Stops background replay and settles once all admitted work and fences end. */
+  async function dispose() {
     disposed = true
     if (replayRetryTimer !== null) {
       clearTimeout(replayRetryTimer)
       replayRetryTimer = null
     }
-    return operationTail
+    // A call that was still staging may request one more replay, so look again.
+    let settledProjection
+    do {
+      settledProjection = projectionTail
+      await Promise.allSettled([
+        operationTail, markerFileTail, projectionTail, globalBarrier,
+        ...laneTails.values(), ...activeCalls,
+      ])
+    } while (settledProjection !== projectionTail)
   }
 
   /**
@@ -103,10 +233,15 @@ function createIngestAnomalyOutbox(options) {
    * one mission that is not yet in this outbox. Main-side loss after a renderer
    * or process failure applies only where this marker says something was held.
    * Each marker carries a key, so sealing the same marker twice never makes a
-   * second loss generation.
+   * second loss generation. Setting a marker waits for no evidence work, only
+   * for a fence or seal of its own mission; removing one also waits until that
+   * mission's earlier evidence is staged here.
    */
   function setRendererEvidencePending(missionId, pending) {
-    return enqueue(async () => {
+    const lanes = pending === true
+      ? pendingMarkerLanes(missionId)
+      : evidenceAndMarkerLanes(missionId)
+    return admit(lanes, () => runMarkerFile(async () => {
       validateMissionScope(missionId)
       if (typeof pending !== 'boolean') {
         throw new Error('Renderer evidence pending state must be true or false.')
@@ -137,7 +272,7 @@ function createIngestAnomalyOutbox(options) {
         }),
         { platform },
       )
-    })
+    }))
   }
 
   /**
@@ -146,7 +281,7 @@ function createIngestAnomalyOutbox(options) {
    * protocol, makes the answer uncertain, never "nothing pending".
    */
   function readRendererEvidencePending() {
-    return enqueue(async () => {
+    return admit(null, () => runMarkerFile(async () => {
       let names
       try {
         names = await fs.readdir(options.directoryPath)
@@ -168,7 +303,7 @@ function createIngestAnomalyOutbox(options) {
       }
       markers.sort((left, right) => left.missionId.localeCompare(right.missionId))
       return { markers, missionIds: markers.map((marker) => marker.missionId), uncertain }
-    })
+    }))
   }
 
   /**
@@ -177,7 +312,7 @@ function createIngestAnomalyOutbox(options) {
    * caller has just sealed). With no list, removes every marker.
    */
   function clearRendererEvidencePending(missionIds) {
-    return enqueue(async () => {
+    return admit(null, () => runMarkerFile(async () => {
       let names
       try {
         names = await fs.readdir(options.directoryPath)
@@ -200,24 +335,37 @@ function createIngestAnomalyOutbox(options) {
           await removeFileIfPresent(markerPath)
         }
       }
-    })
+    }))
   }
 
-  /** Records that this profile's renderer now keeps pending markers. */
+  /**
+   * Records that this profile's renderer now keeps pending markers. It waits
+   * for earlier profile-wide reads, which must still see the old state, and
+   * does nothing if trust was withdrawn after it was requested.
+   */
   function establishRendererEvidenceProtocol() {
-    return enqueue(async () => {
+    const withdrawalsAtRequest = rendererEvidenceProtocolWithdrawals
+    return admit([RENDERER_EVIDENCE_PROTOCOL_LANE], () => runMarkerFile(async () => {
+      if (rendererEvidenceProtocolWithdrawals !== withdrawalsAtRequest) return
       await fs.mkdir(options.directoryPath, { recursive: true })
       await writeFileDurably(
         path.join(options.directoryPath, RENDERER_EVIDENCE_PROTOCOL_MARKER_NAME),
         JSON.stringify({ version: 1 }),
         { platform },
       )
-    })
+    }))
   }
 
-  /** Withdraws the protocol after a failed marker write, so absence proves nothing. */
+  /**
+   * Withdraws the protocol after a failed marker write, so absence proves
+   * nothing. It never waits for a fence, for profile-wide work behind one, or
+   * for a projection waiting on the database: a crash in that wait would leave
+   * a restart trusting the missing marker.
+   * Overtaking a waiting read is safe, as it can only make that read uncertain.
+   */
   function invalidateRendererEvidenceProtocol() {
-    return enqueue(() => removeFileIfPresent(
+    rendererEvidenceProtocolWithdrawals += 1
+    return runMarkerFile(() => removeFileIfPresent(
       path.join(options.directoryPath, RENDERER_EVIDENCE_PROTOCOL_MARKER_NAME),
     ))
   }
@@ -251,9 +399,21 @@ function createIngestAnomalyOutbox(options) {
     return { missionId: marker.missionId, markerKey: marker.markerKey }
   }
 
-  /** Writes, projects, and only then removes one canonical envelope. */
+  /**
+   * Stages one canonical envelope durably, then waits briefly for projection.
+   * The lane is free once the file is durable, so later evidence of the same
+   * mission never waits in memory for the database.
+   */
   function deliver(envelope) {
-    return enqueue(async () => {
+    return trackCall(stage(envelope).then(async () => {
+      await waitForProjection(envelope.missionId)
+      return { persisted: true }
+    }))
+  }
+
+  /** Writes one envelope to durable storage behind its mission's earlier work. */
+  function stage(envelope) {
+    return enqueueForMissions([envelope?.missionId], async () => {
       await assertMissionMutationAllowed(envelope?.missionId)
       await fs.mkdir(options.directoryPath, { recursive: true })
       await initializeDirectoryAndFailureState()
@@ -300,17 +460,22 @@ function createIngestAnomalyOutbox(options) {
         }
       }
       await clearMatchedStorageFailure(envelope.missionId, envelope.deliveryId)
-      await replayPending()
-      await clearRecoveredFailures(envelope.missionId)
-      return { persisted: true }
     })
   }
 
-  /** Reports only bounded state and failure class, never anomaly content. */
+  /**
+   * Reports only bounded state and failure class, never anomaly content.
+   * Evidence still waiting for the database is reported as pending.
+   */
   function health(missionId) {
-    return enqueue(async () => {
-      await initializeDirectoryAndFailureState()
-      await replayPending()
+    return trackCall(enqueueForMissions([missionId], initializeDirectoryAndFailureState)
+      .then(() => waitForProjection(missionId))
+      .then(() => readHealth(missionId)))
+  }
+
+  /** Reads one mission's current evidence state between file mutations. */
+  function readHealth(missionId) {
+    return runSerialized(async () => {
       const names = await fs.readdir(options.directoryPath)
       const pendingCount = names.filter((name) =>
         name.endsWith('.json') && fileBelongsToMission(name, missionId),
@@ -318,6 +483,13 @@ function createIngestAnomalyOutbox(options) {
       const corruptCount = names.filter((name) =>
         name.endsWith('.corrupt') && fileBelongsToMission(name, missionId),
       ).length
+      const reportedScopes = missionId === undefined ? failuresByScope.keys() : [failureScope(missionId)]
+      for (const scope of reportedScopes) {
+        if (
+          failuresByScope.get(scope)?.has('outbox_removal_failed') === true &&
+          !removalFailureReportedAt.has(scope)
+        ) removalFailureReportedAt.set(scope, performance.now())
+      }
       return {
         pendingCount,
         corruptCount,
@@ -328,7 +500,11 @@ function createIngestAnomalyOutbox(options) {
 
   /** Persists the honest completeness block when volatile evidence cannot be retained. */
   function markEvidenceLoss(missionId, reason, sealKey) {
-    return enqueue(async () => {
+    // Only a sealed marker key affects which marker a later holding may reuse.
+    const lanes = sealKey === undefined
+      ? missionLanes([missionId])
+      : evidenceAndMarkerLanes(missionId)
+    return admit(lanes, () => runSerialized(async () => {
       await assertMissionMutationAllowed(missionId)
       await initializeDirectoryAndFailureState()
       if (![
@@ -352,12 +528,13 @@ function createIngestAnomalyOutbox(options) {
         recoveryKeysByScope.get(scope)?.get(reason) === sealKey
       ) return
       await sealEvidenceLoss(scope, missionId, reason, sealKey)
-    })
+    }))
   }
 
   /** Stages one durable incident before projecting any per-mission health markers. */
   function stageRendererEvidenceIncident(scopes, incidentId, validateScopes) {
-    return enqueue(async () => {
+    const missionIds = Array.isArray(scopes) ? scopes.map((entry) => entry?.missionId) : []
+    return enqueueForMissions(missionIds, async () => {
       validateRendererEvidenceIncidentId(incidentId)
       const normalizedScopes = normalizeRendererEvidenceIncidentScopes(scopes)
       await initializeDirectoryAndFailureState()
@@ -426,7 +603,7 @@ function createIngestAnomalyOutbox(options) {
 
   /** Retracts a clean late drain or seals an actual renderer-loss occurrence exactly once. */
   function resolveRendererEvidenceUncertainty(missionId, incidentId, outcome) {
-    return enqueue(async () => {
+    return enqueueForMissions([missionId], async () => {
       validateMissionScope(missionId)
       validateRendererEvidenceIncidentId(incidentId)
       if (!['drained', 'lost'].includes(outcome)) {
@@ -447,7 +624,7 @@ function createIngestAnomalyOutbox(options) {
 
   /** Resolves one exact incident or sweeps every earlier incident after a clean drain. */
   function resolveRendererEvidenceIncidents(incidentId, outcome) {
-    return enqueue(async () => {
+    return enqueueGlobal(async () => {
       if (incidentId !== null) validateRendererEvidenceIncidentId(incidentId)
       if (!['drained', 'lost'].includes(outcome)) {
         throw new Error('Renderer evidence-drain outcome is invalid.')
@@ -476,7 +653,7 @@ function createIngestAnomalyOutbox(options) {
 
   /** Returns the exact durable loss occurrence an admin may acknowledge. */
   function readEvidenceLossAcknowledgementCandidate(missionId) {
-    return enqueue(async () => {
+    return enqueueForMissions([missionId], async () => {
       validateMissionScope(missionId)
       await initializeDirectoryAndFailureState()
       const names = await fs.readdir(options.directoryPath)
@@ -491,50 +668,71 @@ function createIngestAnomalyOutbox(options) {
   }
 
   /**
-   * Holds the durable-delivery queue while one completeness operation runs.
-   * Earlier deliveries drain first; later deliveries observe finalized state.
+   * Holds one mission's evidence and marker lanes while its completeness operation runs.
+   * That mission's earlier deliveries drain first and its later ones observe
+   * finalized state. Other missions keep delivering throughout.
    */
   function runWithHealthyEvidenceFence(missionId, operationName, operation, fenceOptions = {}) {
-    return enqueue(async () => {
-      validateMissionScope(missionId)
-      await initializeDirectoryAndFailureState()
-      await replayPending()
-      const names = await fs.readdir(options.directoryPath)
-      const pendingCount = names.filter((name) =>
-        name.endsWith('.json') && fileBelongsToMission(name, missionId),
-      ).length
-      const corruptCount = names.filter((name) =>
-        name.endsWith('.corrupt') && fileBelongsToMission(name, missionId),
-      ).length
-      const failure = selectFailure(missionId, corruptCount)
-      let acknowledgedLossMatches = false
-      if (failure !== null) {
-        let candidate = null
-        try {
-          candidate = createEvidenceLossAcknowledgementCandidate(missionId)
-        } catch {}
-        if (candidate !== null) {
-          const acknowledgedLossToken = typeof fenceOptions.acknowledgedLossToken === 'string'
-            ? fenceOptions.acknowledgedLossToken
-            : typeof fenceOptions.readAcknowledgedLossToken === 'function'
-              ? await fenceOptions.readAcknowledgedLossToken()
-              : null
-          acknowledgedLossMatches = acknowledgedLossToken === candidate.token
-        }
-      }
-      if (
-        pendingCount > 0 ||
-        corruptCount > 0 ||
-        (failure !== null && !acknowledgedLossMatches)
-      ) {
-        const error = new Error(
-          `Degraded evidence health blocks ${operationName}; resolve durable ingest evidence before continuing.`,
-        )
-        error.code = 'EVIDENCE_HEALTH_BLOCKED'
-        throw error
-      }
-      return operation()
+    return admit(evidenceAndMarkerLanes(missionId), async () => {
+      const { completion } = await runProjection(async () => {
+        validateMissionScope(missionId)
+        await runSerialized(initializeDirectoryAndFailureState)
+        let pass
+        do {
+          pass = await replayPending()
+        } while (canProjectMore(pass, missionId))
+        return runSerialized(async () => {
+          await assertHealthyEvidence(missionId, operationName, fenceOptions)
+          // Start inside the checked turn of both queues: no file change or
+          // projection may run between the health proof and the fence. Return a
+          // wrapper so the shared queues move on.
+          const scope = failureScope(missionId)
+          fencedScopes.add(scope)
+          const running = (async () => operation())()
+            .finally(() => { fencedScopes.delete(scope) })
+          return { completion: running }
+        })
+      })
+      return completion
     })
+  }
+
+  /** Refuses a completeness operation unless its mission's evidence is durably settled. */
+  async function assertHealthyEvidence(missionId, operationName, fenceOptions) {
+    const names = await fs.readdir(options.directoryPath)
+    const pendingCount = names.filter((name) =>
+      name.endsWith('.json') && fileBelongsToMission(name, missionId),
+    ).length
+    const corruptCount = names.filter((name) =>
+      name.endsWith('.corrupt') && fileBelongsToMission(name, missionId),
+    ).length
+    const failure = selectFailure(missionId, corruptCount)
+    let acknowledgedLossMatches = false
+    if (failure !== null) {
+      let candidate = null
+      try {
+        candidate = createEvidenceLossAcknowledgementCandidate(missionId)
+      } catch {}
+      if (candidate !== null) {
+        const acknowledgedLossToken = typeof fenceOptions.acknowledgedLossToken === 'string'
+          ? fenceOptions.acknowledgedLossToken
+          : typeof fenceOptions.readAcknowledgedLossToken === 'function'
+            ? await fenceOptions.readAcknowledgedLossToken()
+            : null
+        acknowledgedLossMatches = acknowledgedLossToken === candidate.token
+      }
+    }
+    if (
+      pendingCount > 0 ||
+      corruptCount > 0 ||
+      (failure !== null && !acknowledgedLossMatches)
+    ) {
+      const error = new Error(
+        `Degraded evidence health blocks ${operationName}; resolve durable ingest evidence before continuing.`,
+      )
+      error.code = 'EVIDENCE_HEALTH_BLOCKED'
+      throw error
+    }
   }
 
   /** Replays committed files in deterministic order and quarantines corruption. */
@@ -543,60 +741,119 @@ function createIngestAnomalyOutbox(options) {
     // Once disposal wins that race, startup must not recreate app-addressable
     // outbox state after the store has released its filesystem ownership.
     if (disposed) return
-    await initializeDirectoryAndFailureState()
+    await runSerialized(initializeDirectoryAndFailureState)
     if (disposed) return
     await replayPending()
   }
 
-  /** Replays every currently staged envelope until projection becomes unavailable. */
+  /**
+   * Replays a bounded batch of staged envelopes, stopping when the database
+   * stays locked. A mission whose fence is held is skipped, so no other
+   * mission's work can change it. Runs only on the projection queue and takes
+   * the file queue just for each file change, so staging never waits for it.
+   */
   async function replayPending() {
+    await runSerialized(recoverFailedRemovals)
     const pendingNames = (await fs.readdir(options.directoryPath))
-      .filter((name) => name.endsWith('.json'))
+      .filter((name) => name.endsWith('.json') && !fencedScopes.has(name.slice(0, 16)))
       .sort()
     const names = selectReplayBatch(pendingNames, replayCursorName, replayBatchSize)
-    if (names.length > 0) replayCursorName = names.at(-1)
     let projectedCount = 0
     let recoveryPaused = false
+    const refusedScopes = new Set()
     for (const name of names) {
+      replayCursorName = name
       const filePath = path.join(options.directoryPath, name)
       let envelope
       try {
         envelope = parseEnvelope(await fs.readFile(filePath, 'utf8'))
       } catch {
-        await fs.rename(filePath, `${filePath}.corrupt`)
-        await syncDirectoryDurably(options.directoryPath, { platform })
-        await persistFailureForFile(name, 'outbox_corrupt_record')
+        await runSerialized(async () => {
+          await fs.rename(filePath, `${filePath}.corrupt`)
+          await syncDirectoryDurably(options.directoryPath, { platform })
+          await persistFailureForFile(name, 'outbox_corrupt_record')
+        })
         continue
       }
+      // The filename normally names the mission; trust the content as well.
+      if (fencedScopes.has(failureScope(envelope.missionId))) continue
       try {
         await assertMissionMutationAllowed(envelope.missionId)
         await options.projectEnvelope(envelope)
       } catch (error) {
-        if (error?.code === 'ARCHIVE_CORRECTION_ATTACHMENT_RECOVERY_REQUIRED') {
+        // A closing store cancels the write before it commits. The staged file
+        // stays pending for the next start; that is not a projection failure.
+        if (
+          error?.code === 'ARCHIVE_CORRECTION_ATTACHMENT_RECOVERY_REQUIRED' ||
+          error?.name === 'AbortError'
+        ) {
           recoveryPaused = true
           break
         }
-        await persistFailure(
+        refusedScopes.add(failureScope(envelope.missionId))
+        await runSerialized(() => persistFailure(
           envelope.missionId,
           error?.code === 'LATE_EVIDENCE_AFTER_FINALIZATION'
             ? 'late_evidence_after_finalization'
             : 'ledger_projection_failed',
-        )
+        ))
+        // The writer already used its whole retry allowance. Every other file
+        // would wait as long for the same lock, so leave them for the retry.
+        if (typeof error?.code === 'string' && error.code.startsWith('SQLITE_BUSY')) break
         continue
       }
-      if (options.faultInjection?.failRemovalAfterProjection === true) {
-        await persistFailure(envelope.missionId, 'outbox_removal_failed')
-        throw new Error('Injected outbox removal after projection failure.')
-      }
-      await fs.unlink(filePath)
-      await syncDirectoryDurably(options.directoryPath, { platform })
+      await runSerialized(async () => {
+        try {
+          if (options.faultInjection?.failRemovalAfterProjection === true) {
+            throw new Error('Injected outbox removal after projection failure.')
+          }
+          await fs.unlink(filePath)
+          await syncDirectoryDurably(options.directoryPath, { platform })
+        } catch (error) {
+          // The delivery may already have been answered, so health must carry this.
+          removalFailureReportedAt.delete(failureScope(envelope.missionId))
+          await persistFailure(envelope.missionId, 'outbox_removal_failed')
+          throw error
+        }
+        await clearRecoveredFailures(envelope.missionId)
+      })
       projectedCount += 1
-      await clearRecoveredFailures(envelope.missionId)
       await yieldToMainEventLoop()
     }
-    const remainingPendingCount = (await fs.readdir(options.directoryPath))
-      .filter((name) => name.endsWith('.json')).length
-    scheduleReplayRetry(remainingPendingCount, recoveryPaused ? 0 : projectedCount)
+    const remainingNames = (await fs.readdir(options.directoryPath))
+      .filter((name) => name.endsWith('.json'))
+    const progress = recoveryPaused ? 0 : projectedCount
+    scheduleReplayRetry(remainingNames.length, progress)
+    return { projectedCount: progress, remainingNames, refusedScopes }
+  }
+
+  /**
+   * Clears a reported removal failure whose file is already gone once the
+   * directory can be flushed. A file still present is recovered by its own replay.
+   */
+  async function recoverFailedRemovals() {
+    const scopes = [...failuresByScope]
+      .filter(([scope, reasons]) =>
+        reasons.has('outbox_removal_failed') && removalFailureWasReported(scope))
+      .map(([scope]) => scope)
+    if (scopes.length === 0) return
+    try {
+      await syncDirectoryDurably(options.directoryPath, { platform })
+      const names = await fs.readdir(options.directoryPath)
+      for (const scope of scopes) {
+        if (names.some((name) => name.endsWith('.json') && fileBelongsToScope(name, scope))) continue
+        await removeFailures(scope, ['outbox_removal_failed'])
+      }
+    } catch {
+      // The disk still refuses. The failure stays recorded (see removeFailures),
+      // so it keeps blocking completeness and the next health read tries again.
+    }
+  }
+
+  /** Returns whether health has carried a removal failure long enough for the window to show it. */
+  function removalFailureWasReported(scope) {
+    const reportedAt = removalFailureReportedAt.get(scope)
+    return reportedAt !== undefined && performance.now() - reportedAt >= removalFailureHoldMs
   }
 
   /** Retries bounded replay in background, draining quickly only after progress. */
@@ -610,10 +867,21 @@ function createIngestAnomalyOutbox(options) {
     replayRetryTimer.unref?.()
   }
 
-  /** Creates the directory and reloads a durable degraded marker after restart. */
+  /**
+   * Creates the directory and reloads durable degraded state once after restart.
+   * Both queues may ask at the same time, so they share one reload; a failed
+   * reload is retried by the next caller.
+   */
   async function initializeDirectoryAndFailureState() {
     await fs.mkdir(options.directoryPath, { recursive: true })
     if (failureStateInitialized) return
+    failureStateInitialization ??= loadFailureState()
+      .finally(() => { failureStateInitialization = null })
+    await failureStateInitialization
+  }
+
+  /** Reloads durable degraded markers and seals incidents left by an earlier run. */
+  async function loadFailureState() {
     const names = await fs.readdir(options.directoryPath)
     const incidentNames = names.filter(isRendererEvidenceIncidentFileName)
     let corruptIncidentDetected = false
@@ -815,7 +1083,8 @@ function createIngestAnomalyOutbox(options) {
     const capacity = await readPendingCapacity()
     const recoverable = [
       'ledger_projection_failed',
-      'outbox_removal_failed',
+      // A later clean save must not hide a removal failure nobody has seen yet.
+      ...(removalFailureWasReported(failureScope(missionId)) ? ['outbox_removal_failed'] : []),
       ...(capacity.fileCount < maxPendingFiles && capacity.totalBytes < maxPendingBytes
         ? ['outbox_capacity_exhausted']
         : []),
@@ -864,10 +1133,15 @@ function createIngestAnomalyOutbox(options) {
     )
   }
 
-  /** Removes selected recoverable reasons without erasing sticky evidence loss. */
+  /**
+   * Removes selected recoverable reasons without erasing sticky evidence loss.
+   * A removal failure is over only once its durable marker is updated too.
+   */
   async function removeFailures(scope, reasons) {
     const current = failuresByScope.get(scope)
     if (current === undefined) return
+    const clearsRemovalFailure = reasons.includes('outbox_removal_failed') &&
+      current.has('outbox_removal_failed')
     for (const reason of reasons) {
       current.delete(reason)
       recoveryKeysByScope.get(scope)?.delete(reason)
@@ -880,7 +1154,16 @@ function createIngestAnomalyOutbox(options) {
       recoveryKeysByScope.delete(scope)
       rendererEvidenceContextsByScope.delete(scope)
     }
-    await persistFailureScope(scope)
+    try {
+      await persistFailureScope(scope)
+    } catch (error) {
+      if (clearsRemovalFailure) {
+        addFailure(scope, 'outbox_removal_failed')
+        // The marker may already be gone, so try to put it back for a restart.
+        await persistFailureScope(scope).catch(() => undefined)
+      }
+      throw error
+    }
   }
 
   /** Records corruption against the filename's durable mission hash. */
@@ -1059,9 +1342,23 @@ function createMissionFilePrefix(missionId) {
 
 /** Scopes new outbox files while treating legacy opaque names conservatively. */
 function fileBelongsToMission(fileName, missionId) {
-  if (missionId === undefined) return true
+  return missionId === undefined || fileBelongsToScope(fileName, createMissionFilePrefix(missionId))
+}
+
+/** Matches a file to one opaque mission scope; a legacy unscoped name matches every scope. */
+function fileBelongsToScope(fileName, scope) {
   const scopedPattern = /^[a-f0-9]{16}-[a-f0-9]{64}\.json(?:\.corrupt)?$/u
-  return !scopedPattern.test(fileName) || fileName.startsWith(`${createMissionFilePrefix(missionId)}-`)
+  return !scopedPattern.test(fileName) || fileName.startsWith(`${scope}-`)
+}
+
+/**
+ * Returns whether another replay pass could still settle this mission. Once its
+ * own evidence was refused, draining other missions first only delays the refusal.
+ */
+function canProjectMore(pass, missionId) {
+  return pass.projectedCount > 0 &&
+    !pass.refusedScopes.has(failureScope(missionId)) &&
+    pass.remainingNames.some((name) => fileBelongsToMission(name, missionId))
 }
 
 /** Returns the opaque marker scope for a mission, or the conservative global scope. */
@@ -1069,6 +1366,23 @@ function failureScope(missionId) {
   return typeof missionId === 'string' && missionId.trim() !== ''
     ? createMissionFilePrefix(missionId)
     : 'global'
+}
+
+/** Names the lanes of the given missions; an unattributable one makes the work profile-wide. */
+function missionLanes(missionIds) {
+  const lanes = new Set(missionIds.map(failureScope))
+  return lanes.size === 0 || lanes.has('global') ? null : [...lanes]
+}
+
+/** Names the lane that orders one mission's pending marker, apart from its evidence. */
+function pendingMarkerLanes(missionId) {
+  return missionLanes([missionId])?.map((lane) => `pending-marker:${lane}`) ?? null
+}
+
+/** Names both lanes, for work that must order one mission's evidence and its marker. */
+function evidenceAndMarkerLanes(missionId) {
+  const evidence = missionLanes([missionId])
+  return evidence === null ? null : [...evidence, ...pendingMarkerLanes(missionId)]
 }
 
 /** Rejects evidence-loss requests that cannot be attributed to a mission. */

@@ -249,6 +249,27 @@ export type ParticipantBackfillCheckpoint = {
   readonly updated_at: string
 }
 
+/** Unusable rows in one newly settled period of participant history. */
+export type ParticipantHistoryLeftOutRows = {
+  readonly rejected_count: number
+  /** Usable fixes in the same period; zero means the trail has nothing for it. */
+  readonly usable_count: number
+  /** Counted rows exactly on the period's start; the store drops those the period before already counted. */
+  readonly opening_edge_keys?: readonly string[]
+  /** Counted rows exactly on the period's end, kept so the next period can recognise them. */
+  readonly closing_edge_keys?: readonly string[]
+}
+
+/** What settled participant history had to leave out for one device. */
+export type ParticipantHistoryExclusion = {
+  readonly traccar_device_id: string
+  readonly device_name: string | null
+  readonly window_from: string
+  readonly window_to: string
+  readonly rejected_count: number
+  readonly has_period_without_usable_fix: number
+}
+
 export type DeviceStatus = 'online' | 'offline' | 'unknown'
 
 export type Device = {
@@ -1165,11 +1186,16 @@ export type MissionStore = Partial<RetiredGpxStore> & {
   readonly upsertParticipantBackfillCheckpoint?: (
     input: Omit<ParticipantBackfillCheckpoint, 'completed' | 'updated_at'> & {
       readonly completed: boolean
+      /** Saved with the cursor, so a settled gap stays known after a restart. */
+      readonly left_out?: ParticipantHistoryLeftOutRows
     },
   ) => Promise<ParticipantBackfillCheckpoint>
   readonly listParticipantBackfillCheckpoints?: (
     missionId: string,
   ) => Promise<readonly ParticipantBackfillCheckpoint[]>
+  readonly listParticipantHistoryExclusions?: (
+    missionId: string,
+  ) => Promise<readonly ParticipantHistoryExclusion[]>
   readonly upsertDevice: (input: UpsertDeviceInput) => Promise<Device>
   readonly upsertDevicesBulk?: (input: {
     readonly mission_id: string
@@ -1377,8 +1403,11 @@ export type MissionStore = Partial<RetiredGpxStore> & {
     readonly mission_id: string
     readonly display_name?: string
     readonly metadata_json?: string | null
+    /** The file the operator's row named; a track that moved to another file is refused. */
+    readonly expected_source_path?: string
   }) => Promise<GpxTrackImport>
-  readonly deleteGpxImport: (importId: string) => Promise<boolean>
+  /** `expectedSourcePath` is the file the operator's row named; a track that moved to another file is refused. */
+  readonly deleteGpxImport: (importId: string, expectedSourcePath?: string) => Promise<boolean>
   readonly listGpxImportRevisions?: (importId: string) => Promise<readonly Readonly<Record<string, unknown>>[]>
   readonly listGpxImportRevisionPage?: (input: {
     readonly importId: string
@@ -1392,13 +1421,19 @@ export type MissionStore = Partial<RetiredGpxStore> & {
     readonly import_id: string
     readonly outing_id: string
     readonly assigned_by?: string | null
+    /** The file the operator's row named; a track that moved to another file is refused. */
+    readonly expected_source_path?: string
   }) => Promise<GpxTrackImport>
   readonly importGpxEvidencePaths?: (input: {
     readonly missionId: string
     readonly paths: readonly string[]
     readonly skipRetiredSources?: boolean
   }) => Promise<{
-    readonly imports: readonly { readonly id: string }[]
+    readonly imports: readonly {
+      readonly id: string
+      /** The shared track this file left; its name, path or outing may have changed too. */
+      readonly separated_from_import_id?: string
+    }[]
     readonly failures: readonly { readonly sourcePath: string; readonly reason: string }[]
     /** Watched paths whose bytes already back a live import; nothing was written for them. */
     readonly unchanged?: readonly string[]

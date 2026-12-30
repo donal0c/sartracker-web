@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { MissionReviewWorkspace } from '../../src/components/mission-review-workspace'
 import { buildMissionReviewSnapshot } from '../../src/features/mission-review/mission-review-model'
+import { useReviewFailureStore } from '../../src/features/mission-review/review-failure-store'
 import { useMissionReviewStore } from '../../src/features/mission-review/mission-review-store'
 import { useMissionReviewWorkspaceStore } from '../../src/features/mission-review/mission-review-workspace-store'
 import {
@@ -66,6 +67,7 @@ describe('live Mission Review attachment [audit B3]', () => {
     Reflect.deleteProperty(window, 'sartrackerElectron')
     useMissionReviewWorkspaceStore.setState({ open: false })
     useMissionReviewStore.setState(useMissionReviewStore.getInitialState())
+    useReviewFailureStore.setState({ failures: [] })
   })
 
   it('asks for a viewing copy by identity and says edits are not saved', async () => {
@@ -125,6 +127,18 @@ describe('live Mission Review attachment [audit B3]', () => {
 
     expect(host.querySelector('[data-testid="mission-review-path-error"]')?.textContent).toMatch(/another attachment is opening/i)
     expect(host.querySelector('[data-testid="mission-review-path-feedback"]')).toBeNull()
+  })
+
+  it('keeps one marker\'s failure notice when another marker with the same file opens', async () => {
+    openReviewedMarkerAttachment.mockRejectedValueOnce(new Error('The saved attachment was altered.'))
+    await click(host.querySelector('[data-testid="mission-review-marker-open-attachment"]'))
+    await click(Array.from(host.querySelectorAll('button')).find((button) => button.textContent?.includes('Other clue')))
+    await click(host.querySelector('[data-testid="mission-review-marker-open-attachment"]'))
+
+    expect(host.querySelector('[data-testid="mission-review-path-feedback"]')).not.toBeNull()
+    const notices = host.querySelectorAll('[data-testid="review-failure"]')
+    expect(notices).toHaveLength(1)
+    expect(notices[0]?.textContent).toMatch(/altered.*marker marker-1/u)
   })
 
   /** Clicks one rendered control and settles its asynchronous handler. */

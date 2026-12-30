@@ -1,6 +1,7 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import { openExternalPath, openReviewedMarkerAttachment } from '../infrastructure/file-launcher/tauri-file-launcher'
+import { ReviewFailureNotice } from './review-failure-notice'
 import { WorkspaceOverlay, WorkspaceHeader } from './workspace-overlay'
 import { useWorkspaceBlockerCount } from '../lib/modal-workspace-registry'
 import { useMapTargetStore } from '../features/map/map-target-store'
@@ -12,6 +13,7 @@ import {
   type MissionReviewSnapshot,
 } from '../features/mission-review/mission-review-model'
 import { getMissionReviewSelectionClassName } from '../features/mission-review/mission-review-selection-style'
+import { useReviewFailureStore } from '../features/mission-review/review-failure-store'
 import { useMissionReviewStore } from '../features/mission-review/mission-review-store'
 import type { MissionReviewController } from '../features/mission-review/start-mission-review-runtime'
 import { useMissionReviewWorkspaceStore } from '../features/mission-review/mission-review-workspace-store'
@@ -62,6 +64,7 @@ export function MissionReviewWorkspace() {
   const open = useMissionReviewWorkspaceStore((state) => state.open)
   const closeWorkspace = useMissionReviewWorkspaceStore((state) => state.closeWorkspace)
   const missionPhase = useMissionStore((state) => state.phase)
+  const currentMission = useMissionStore((state) => state.currentMission)
   const governanceController = useMissionStore((state) => state.governanceController)
   // While a mission is live, Review must not block the mission-control rail or
   // map (DON-176): render it as a non-blocking docked, read-only panel. When
@@ -96,7 +99,17 @@ export function MissionReviewWorkspace() {
     || archiveReviewRecoveryRequired !== 'none'
   const missions = useMissionReviewStore((state) => state.missions)
   const selectedMissionId = useMissionReviewStore((state) => state.selectedMissionId)
-  const snapshot = useMissionReviewStore((state) => state.snapshot)
+  const loadedSnapshot = useMissionReviewStore((state) => state.snapshot)
+  // Docked Review has no mission selector, so ordinary live Review belongs to
+  // the running mission. Evidence retained from an earlier mission is never
+  // shown beside the live map, even while the running mission loads or fails to.
+  // An open archive session keeps its own mission, named by its banner.
+  const runningMission = liveDocked ? currentMission : null
+  const runningMissionId = runningMission?.id ?? null
+  const boundMission = reviewSource === 'live' ? runningMission : null
+  const snapshot = boundMission !== null && loadedSnapshot?.mission.id !== boundMission.id
+    ? null
+    : loadedSnapshot
   const correctionAuthorizationActive = snapshot !== null
     && hasActiveMissionCorrectionAuthorization(snapshot)
   const loading = useMissionReviewStore((state) => state.loading)
@@ -127,6 +140,7 @@ export function MissionReviewWorkspace() {
   const lastAutomaticLoadRef = useRef<{
     readonly controller: MissionReviewController
     readonly missionPhase: typeof missionPhase
+    readonly runningMissionId: string | null
   } | null>(null)
 
   if (selectedMissionId !== null) {
@@ -155,15 +169,16 @@ export function MissionReviewWorkspace() {
   const selectedMarker =
     filteredMarkers.find((marker) => marker.id === selectedMarkerId) ?? filteredMarkers[0] ?? null
   // An open result belongs to what was on screen when it was requested, so a
-  // late reply never appears beside, or clears, that of another marker, tab or mission.
+  // late reply never appears beside, or clears, that of another marker or tab.
   const pathView = JSON.stringify([
-    reviewSource, selectedMissionId, activeTab,
+    reviewSource, activeTab,
     activeTab === 'marker-log' ? [selectedMarker?.id, selectedMarker?.attachmentPath] : null,
   ])
   const pathFeedback = pathStatuses[pathView]?.feedback ?? null
   const pathError = pathStatuses[pathView]?.error ?? null
 
-  useEffect(() => {
+  // Before paint, so an earlier mission's error or a "not loaded" line never flashes.
+  useLayoutEffect(() => {
     if (!open || controller === null) {
       lastAutomaticLoadRef.current = null
       return
@@ -171,12 +186,25 @@ export function MissionReviewWorkspace() {
 
     const lastAutomaticLoad = lastAutomaticLoadRef.current
     if (lastAutomaticLoad?.controller === controller
-      && lastAutomaticLoad.missionPhase === missionPhase) {
+      && lastAutomaticLoad.missionPhase === missionPhase
+      && lastAutomaticLoad.runningMissionId === runningMissionId) {
       return
     }
-    lastAutomaticLoadRef.current = { controller, missionPhase }
-    void controller.load(preferredMissionIdRef.current)
-  }, [controller, missionPhase, open])
+    lastAutomaticLoadRef.current = { controller, missionPhase, runningMissionId }
+    if (reviewSource === 'live' && runningMissionId !== null) {
+      void controller.load(runningMissionId, { only: true })
+    } else {
+      void controller.load(preferredMissionIdRef.current)
+    }
+  }, [controller, missionPhase, open, reviewSource, runningMissionId])
+
+  // Open results belong to the mission they were pressed on.
+  const shownMissionId = snapshot?.mission.id ?? null
+  const shownMissionIdRef = useRef(shownMissionId)
+  useLayoutEffect(() => {
+    shownMissionIdRef.current = shownMissionId
+    setPathStatuses({})
+  }, [shownMissionId])
 
   useEffect(() => {
     if (!open || archiveReviewController === null || docked) {
@@ -277,6 +305,8 @@ export function MissionReviewWorkspace() {
         </p>
       ) : null}
 
+      <ReviewFailureNotice />
+
       <div
         className={`grid flex-1 overflow-hidden ${
           docked ? '' : 'lg:grid-cols-[minmax(18rem,0.8fr)_minmax(0,2fr)]'
@@ -284,8 +314,8 @@ export function MissionReviewWorkspace() {
       >
           {/*
             Docked Review is scoped to the live mission, so the mission selector
-            is hidden to keep the narrow panel usable (DON-176). The runtime
-            auto-selects the active/paused mission. Full-screen modal Review
+            is hidden to keep the narrow panel usable (DON-176). Loading and
+            Refresh are bound to the running mission above. Full-screen modal Review
             (no live mission) keeps the selector for cross-mission audit.
           */}
           <aside className={`border-r border-stone-800 px-5 py-5 ${docked ? 'hidden' : ''}`}>
@@ -399,10 +429,17 @@ export function MissionReviewWorkspace() {
             </div>
 
             <div className="min-h-0 flex-1 overflow-y-auto pt-5" data-testid="mission-review-workspace">
-              {loading && snapshot === null ? <EmptyState message="Loading mission review…" /> : null}
+              {(loading || refreshing) && snapshot === null ? <EmptyState message="Loading mission review…" /> : null}
               {error !== null && snapshot === null ? <EmptyState message={error} testId="mission-review-error" /> : null}
-              {!loading && error === null && snapshot === null ? (
-                <EmptyState message="No missions are available for review." />
+              {!loading && !refreshing && error === null && snapshot === null ? (
+                boundMission === null
+                  ? <EmptyState message="No missions are available for review." />
+                  : (
+                    <EmptyState
+                      message={`Review has not loaded the running mission, ${boundMission.name}. No other mission is shown here. Press Refresh to try again.`}
+                      testId="mission-review-running-mission-missing"
+                    />
+                  )
               ) : null}
 
               {snapshot !== null ? (
@@ -475,6 +512,7 @@ export function MissionReviewWorkspace() {
                       controller={controller}
                       hideMutationControls={archiveReadOnlyBoundaryActive}
                       key={snapshot.mission.id}
+                      mission={snapshot.mission}
                       operations={searchOperations}
                       readOnly={archiveReadOnlyBoundaryActive
                         || (snapshot.mission.status === 'finished' && !correctionAuthorizationActive)
@@ -636,14 +674,20 @@ export function MissionReviewWorkspace() {
     readonly referenceKind: string
     readonly referenceId: string
   } | null = null, view = pathView): Promise<void> {
-    /** Records this attempt's result against the view that requested it. */
+    const openedFromMissionId = shownMissionId
+    /** Records this attempt's result against the view that requested it, while its mission is still shown. */
     const showResult = (result: PathOpenResult): void => {
+      if (shownMissionIdRef.current !== openedFromMissionId) return
       setPathStatuses((statuses) => ({ ...statuses, [view]: result }))
     }
     if (path === null) {
       showResult({ feedback: null, error: 'No path is available for this item yet.' })
       return
     }
+    const openedFromMissionName = snapshot?.mission.name ?? 'an unnamed mission'
+    // Different attachments can share a file name, so the evidence reference tells them apart.
+    const evidenceReference = reference === null ? null : `${reference.referenceKind} ${reference.referenceId}`
+    const failureKey = JSON.stringify(['file', reviewSource, openedFromMissionId, path, evidenceReference])
 
     let feedback: string
     try {
@@ -662,22 +706,34 @@ export function MissionReviewWorkspace() {
         feedback = 'Archived attachment sent.'
       } else if (reference !== null) {
         if (snapshot === null) throw new Error('Refresh Review and try again.')
-        const { retainedFolder } = await openReviewedMarkerAttachment({
+        const viewingCopy = await openReviewedMarkerAttachment({
           missionId: snapshot.mission.id,
           markerId: reference.referenceId,
           attachmentPath: path,
         })
-        feedback = 'Viewing copy sent to your default app. Changes made there are not saved to the mission.'
-        if (retainedFolder !== null) {
-          feedback += ` Files left from earlier viewing are still on this laptop in ${retainedFolder}. Close the other app, move anything you need out of that folder, then delete the rest.`
+        feedback = viewingCopy === null
+          ? `Opened ${path}`
+          : 'Viewing copy sent to your default app. Changes made there are not saved to the mission.'
+        if (viewingCopy !== null && viewingCopy.retainedFolder !== null) {
+          feedback += ` Files left from earlier viewing are still on this laptop in ${viewingCopy.retainedFolder}. Close the other app, move anything you need out of that folder, then delete the rest.`
         }
       } else {
         await openExternalPath(path)
         feedback = `Opened ${path}`
       }
+      useReviewFailureStore.getState().clearFailure(failureKey)
       showResult({ feedback, error: null })
     } catch (error) {
-      showResult({ feedback: null, error: toErrorMessage(error) })
+      const reason = toErrorMessage(error)
+      // The line beside the button shows only while this view does; the notice always shows.
+      useReviewFailureStore.getState().reportFailure({
+        key: failureKey,
+        kind: 'file',
+        missionName: openedFromMissionName,
+        reason,
+        details: [`File: ${path}`, ...(evidenceReference === null ? [] : [`Attached to: ${evidenceReference}`])],
+      })
+      showResult({ feedback: null, error: reason })
     }
   }
 

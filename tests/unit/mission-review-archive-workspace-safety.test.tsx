@@ -9,6 +9,7 @@ import { MissionReviewWorkspace } from '../../src/components/mission-review-work
 import { hasActiveMissionCorrectionAuthorization } from '../../src/features/mission-review/mission-correction-authorization'
 import { useMissionArchiveReviewStore } from '../../src/features/mission-review/mission-archive-review-store'
 import { buildMissionReviewSnapshot } from '../../src/features/mission-review/mission-review-model'
+import { useReviewFailureStore } from '../../src/features/mission-review/review-failure-store'
 import { useMissionReviewStore } from '../../src/features/mission-review/mission-review-store'
 import { useMissionReviewWorkspaceStore } from '../../src/features/mission-review/mission-review-workspace-store'
 import {
@@ -125,6 +126,7 @@ describe('archive-backed Mission Review workspace safety [DON-253 / BCP-16]', ()
     useMissionReviewWorkspaceStore.setState({ open: false })
     useMissionReviewStore.setState(useMissionReviewStore.getInitialState())
     useMissionArchiveReviewStore.setState(useMissionArchiveReviewStore.getInitialState())
+    useReviewFailureStore.setState({ failures: [] })
     vi.restoreAllMocks()
   })
 
@@ -439,6 +441,7 @@ describe('archive-backed Mission Review workspace safety [DON-253 / BCP-16]', ()
   it('shows retained search evidence but no mutation controls for an archive read source', () => {
     act(() => root.render(createElement(SearchOperationsTab, {
       controller: { load: vi.fn() } as unknown as MissionReviewController,
+      mission: ACTIVE_LOOKING_ARCHIVED_MISSION,
       hideMutationControls: true,
       operations: archiveSearchOperations(),
       readOnly: true,

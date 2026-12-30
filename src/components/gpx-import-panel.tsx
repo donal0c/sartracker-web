@@ -2,8 +2,9 @@ import { useMemo, useRef, useState } from 'react'
 
 import { createDesktopGpxImportSource } from '../infrastructure/gpx-import-source/desktop-gpx-import-source'
 import { getGpxImportColor } from '../features/gpx/gpx-style'
-import { useGpxStore } from '../features/gpx/gpx-store'
+import { clearRefusedGpxChange, dismissRefusedGpxChanges, recordRefusedGpxChange, useGpxStore } from '../features/gpx/gpx-store'
 import type { GpxImportOperationResult } from '../features/gpx/start-gpx-runtime'
+import type { GpxTrackImport } from '../infrastructure/mission-store/tauri-mission-store'
 import { isTauriRuntimeAvailable } from '../lib/tauri-runtime'
 import { isElectronRuntimeAvailable } from '../lib/desktop-runtime'
 import { ColorPaletteInput } from './color-palette-input'
@@ -39,6 +40,9 @@ export function GpxImportPanel() {
   const loading = useGpxStore((state) => state.loading)
   const importing = useGpxStore((state) => state.importing)
   const error = useGpxStore((state) => state.error)
+  const allRefusedChanges = useGpxStore((state) => state.refusedChanges)
+  // Another mission's refusal must not look like a failure in this one.
+  const refusedChanges = allRefusedChanges.filter((refused) => refused.missionId === activeMissionId)
   const openMissionId = useMissionStore((state) => state.currentMission?.id ?? null)
   const catalogAvailable = useLayerCatalogStore((state) =>
     state.controller !== null && state.missionId === openMissionId && state.root.children.length > 0,
@@ -178,6 +182,21 @@ export function GpxImportPanel() {
           ) : null}
         </section>
       ) : null}
+      {refusedChanges.length > 0 ? (
+        <div className="mt-3 text-sm font-semibold text-rose-300" data-testid="gpx-refused-changes" role="alert">
+          {refusedChanges.map((refused) => (
+            <p data-testid="gpx-refused-change" key={refused.key}>{refused.message}</p>
+          ))}
+          <button
+            className="mt-2 rounded-lg border border-stone-500 bg-stone-800 px-2 py-1 text-[11px] font-semibold text-stone-100"
+            data-testid="gpx-refused-changes-dismiss"
+            onClick={dismissRefusedGpxChanges}
+            type="button"
+          >
+            Dismiss
+          </button>
+        </div>
+      ) : null}
       {statusMessage !== null ? (
         <p className="mt-3 text-sm text-emerald-300" data-testid="gpx-import-status">
           {statusMessage}
@@ -224,13 +243,13 @@ export function GpxImportPanel() {
             primary: entry.display_name,
             secondary: entry.source_path,
             color: getGpxImportColor(entry.metadata_json),
-            onColorChange: (color) => void controller?.updateImportColor(entry.id, color),
+            onColorChange: (color) => void handleColorChange(entry, color),
             outingId: entry.outing_id ?? '',
             outings,
             outingAssignmentDisabled: assignmentActor.trim() === '',
-            onOutingChange: (outingId: string) => void handleAssignOuting(entry.id, outingId),
+            onOutingChange: (outingId: string) => void handleAssignOuting(entry, outingId),
             actionLabel: 'Retire',
-            onAction: () => void handleDeleteImport(entry.id, entry.display_name),
+            onAction: () => void handleDeleteImport(entry),
             mapVisibility: describeGpxMapVisibility(entry.id, gpxGroupVisibility, hiddenGpxImportIds),
             notDrawn: notDrawnIds.has(entry.id),
             onShowOnMap: () => revealGpxImportOnMap(entry.id, entry.mission_id),
@@ -381,27 +400,47 @@ export function GpxImportPanel() {
     }
   }
 
-  async function handleDeleteImport(importId: string, displayName: string): Promise<void> {
+  async function handleDeleteImport({ id: importId, mission_id: missionId, display_name: displayName }: GpxTrackImport): Promise<void> {
     if (controller === null) {
       return
     }
 
     const request = ++statusRequest.current
-    const didDelete = await controller.deleteImport(importId)
-    setStatusForRequest(request,
-      didDelete
-        ? `Retired GPX import ${displayName}. Its evidence remains in mission history.`
-        : `GPX import ${displayName} was already retired.`,
-    )
+    try {
+      const didDelete = await controller.deleteImport(importId)
+      clearRefusedGpxChange(`retire:${importId}`)
+      setStatusForRequest(request,
+        didDelete
+          ? `Retired GPX import ${displayName}. Its evidence remains in mission history.`
+          : `GPX import ${displayName} was already retired.`,
+      )
+    } catch (error) {
+      recordRefusedGpxChange({ key: `retire:${importId}`, missionId, message: `GPX import ${displayName} was not retired. ${toErrorMessage(error)}` })
+    }
   }
 
-  async function handleAssignOuting(importId: string, outingId: string): Promise<void> {
+  async function handleColorChange({ id: importId, mission_id: missionId, display_name: displayName }: GpxTrackImport, color: string): Promise<void> {
+    if (controller === null) return
+    try {
+      const updated = await controller.updateImportColor(importId, color)
+      if (updated !== null) clearRefusedGpxChange(`colour:${importId}`)
+    } catch (error) {
+      recordRefusedGpxChange({ key: `colour:${importId}`, missionId, message: `The colour of ${displayName} was not changed. ${toErrorMessage(error)}` })
+    }
+  }
+
+  async function handleAssignOuting({ id: importId, mission_id: missionId, display_name: displayName }: GpxTrackImport, outingId: string): Promise<void> {
     if (controller === null || outingId === '' || assignmentActor.trim() === '') return
     const request = ++statusRequest.current
-    const updated = await controller.assignImportToOuting(importId, outingId, assignmentActor)
-    setStatusForRequest(request, updated === null
-      ? 'GPX outing assignment was unavailable.'
-      : `Assigned ${updated.display_name} to the selected outing as a new evidence revision.`)
+    try {
+      const updated = await controller.assignImportToOuting(importId, outingId, assignmentActor)
+      if (updated !== null) clearRefusedGpxChange(`outing:${importId}`)
+      setStatusForRequest(request, updated === null
+        ? 'GPX outing assignment was unavailable.'
+        : `Assigned ${updated.display_name} to the selected outing as a new evidence revision.`)
+    } catch (error) {
+      recordRefusedGpxChange({ key: `outing:${importId}`, missionId, message: `${displayName} was not assigned to the outing. ${toErrorMessage(error)}` })
+    }
   }
 
   function setStatusForRequest(request: number, message: string): void {
@@ -521,7 +560,8 @@ function PanelList(props: {
           props.items.map((item) => (
             <div
               className="flex flex-col gap-3 rounded-lg border border-stone-700 bg-stone-950/40 px-3 py-2"
-              key={item.id}
+              // A track that passes to another file is a new row, so an open outing list closes with the old one.
+              key={`${item.id}\n${item.secondary}`}
             >
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
