@@ -601,6 +601,31 @@ function enumerateArchiveAttachments(input) {
   })))
 }
 
+/** Projects internal attachment descriptors into encrypted manifest metadata. */
+function projectAttachmentManifest(descriptors) {
+  return descriptors.map((descriptor) => ({
+    attachment_id: descriptor.attachmentId,
+    custody_class: descriptor.custodyClass,
+    entry_name: descriptor.entryName,
+    references: descriptor.references.map((reference) => ({
+      reference_id: reference.referenceId,
+      reference_kind: reference.referenceKind,
+    })),
+    sha256: descriptor.sha256,
+    size_bytes: descriptor.sizeBytes,
+    source_relative_path: descriptor.sourceRelativePath,
+  }))
+}
+
+/** Projects the encrypted-entry proof recorded for each attachment. */
+function projectAttachmentEntryProofs(descriptors) {
+  return descriptors.map((descriptor) => ({
+    name: descriptor.entryName,
+    size_bytes: descriptor.sizeBytes,
+    sha256: descriptor.sha256,
+  }))
+}
+
 /** Streams one prehashed attachment and rejects any byte/path mutation before completion. */
 async function* streamArchiveAttachment(descriptor) {
   const attachmentRoot = path.dirname(descriptor.sourcePath)
@@ -643,6 +668,8 @@ module.exports = {
   ArchiveAttachmentError,
   MAX_ATTACHMENT_BYTES,
   enumerateArchiveAttachments,
+  projectAttachmentEntryProofs,
+  projectAttachmentManifest,
   readCustodyV2,
   readArchiveAttachmentReferenceLedger,
   streamArchiveAttachment,

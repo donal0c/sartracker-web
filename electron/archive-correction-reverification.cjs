@@ -65,7 +65,8 @@ function readNewestOversizedUnlock(db) {
 
 /**
  * Requires the unlock's relocation list to name exactly the photo references now in
- * the restored mission, each with the path it now holds.
+ * the restored mission, each with the path it now holds. Relative paths must be present
+ * exactly where the restore records them: on photo events with version 2 custody.
  */
 function matchesRestoredAttachments(db, { id, missionId, details }) {
   if (id !== deriveArchiveLifecycleEventId(details.restored_from_archive_id, 'mission-unlocked')) return false
@@ -75,12 +76,21 @@ function matchesRestoredAttachments(db, { id, missionId, details }) {
       restoredPaths.set(`${referenceKind}\0${referenceId}`, record.sourcePath)
     }
   }
+  const readEvent = db.prepare('SELECT details_json FROM mission_events WHERE id = ? AND mission_id = ?')
   const relocations = details.attachment_reference_relocations
   return relocations.length === restoredPaths.size
-    && relocations.every(({ referenceKind, referenceId, replacement }) =>
-      restoredPaths.get(`${referenceKind}\0${referenceId}`) === replacement.attachment_path
-      && (replacement.relative_path === undefined || replacement.relative_path
-        === `missions/${missionId}/attachments/${replacement.attachment_path.split(/[\\/]/u).at(-1)}`))
+    && relocations.every(({ referenceKind, referenceId, previous, replacement }) => {
+      if (restoredPaths.get(`${referenceKind}\0${referenceId}`) !== replacement.attachment_path) return false
+      const recordsRelativePath = referenceKind.startsWith('marker_') && referenceKind !== 'marker_version'
+        && JSON.parse(readEvent.get(referenceId, missionId).details_json).custody_version === 2
+      return [previous, replacement].every((side) => side.relative_path
+        === (recordsRelativePath ? relativeAttachmentPath(missionId, side.attachment_path) : undefined))
+    })
+}
+
+/** Derives the mission-relative path that version 2 custody records for one full path. */
+function relativeAttachmentPath(missionId, attachmentPath) {
+  return `missions/${missionId}/attachments/${attachmentPath.split(/[\\/]/u).at(-1)}`
 }
 
 /** Persists a commit-unverified block together with the correction it refers to. */

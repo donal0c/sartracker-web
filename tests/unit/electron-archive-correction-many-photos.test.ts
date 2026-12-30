@@ -12,6 +12,9 @@ const Database = require('better-sqlite3')
 const { createElectronMissionStore } = require('../../electron/mission-store.cjs') as {
   readonly createElectronMissionStore: (input: Readonly<Record<string, unknown>>) => MissionStore
 }
+const { readArchiveAttachmentReferenceLedger } = require('../../electron/archive-attachments.cjs') as {
+  readonly readArchiveAttachmentReferenceLedger: (input: Row) => readonly unknown[]
+}
 const { assertMissionLiveReviewAvailable } = require('../../electron/mission-live-review-access.cjs') as {
   readonly assertMissionLiveReviewAvailable: (database: unknown, missionId: string) => void
 }
@@ -20,7 +23,7 @@ type Row = Readonly<Record<string, unknown>>
 interface MissionStore {
   readonly createMission: (input: Row) => Promise<{ readonly id: string }>
   readonly upsertMarker: (input: Row) => Promise<Row>
-  readonly runMarkerAttachmentIngest: (missionId: string, write: () => Promise<string>) => Promise<string>
+  readonly runMarkerAttachmentIngest: (missionId: string, write: () => Promise<unknown>) => Promise<string>
   readonly finishMission: (missionId: string) => Promise<Row>
   readonly finalizeMission: (missionId: string, custody: Row) => Promise<Row>
   readonly syncBackup: (trigger?: string) => Promise<unknown>
@@ -33,6 +36,10 @@ interface MissionStore {
   readonly close: () => void
 }
 
+interface AttachmentMapping {
+  readonly references: { readonly referenceId: string; readonly referenceKind: string }[]
+}
+
 interface Relocation {
   readonly referenceKind: string
   readonly referenceId: string
@@ -41,6 +48,7 @@ interface Relocation {
 }
 
 const PHOTO_COUNT = 60
+const REFERENCE_LEDGER_LIMIT_BYTES = 4 * 1024 * 1024
 const OLD_READER_LIMIT_BYTES = 64 * 1024
 const RECOVERY_KEY = 'archive_correction_attachment_recovery_failure'
 const SUBJECT_KEY = 'archive_correction_commit_unverified_subject'
@@ -104,7 +112,7 @@ function referencesFor(userDataPath: string, missionId: string, attachmentPath: 
 async function archiveMissionWithManyPhotos(
   userDataPath: string,
   store: MissionStore,
-  editSnapshot: (database: InstanceType<typeof Database>) => void = () => undefined,
+  editSnapshot: (database: InstanceType<typeof Database>, mappings: readonly AttachmentMapping[]) => void = () => undefined,
 ) {
   const mission = await store.createMission({ name: 'Many photos correction' })
   const markerPrefix = randomUUID().slice(0, 8)
@@ -112,15 +120,24 @@ async function archiveMissionWithManyPhotos(
   const staged = path.join(userDataPath, 'stage', mission.id, 'attachments')
   mkdirSync(attachments, { recursive: true })
   mkdirSync(staged, { recursive: true })
-  const photos = Array.from({ length: PHOTO_COUNT }, (_, index) => ({
-    name: `photo-${index}.jpg`,
-    livePath: path.join(attachments, `photo-${index}.jpg`),
-    bytes: Buffer.from(`photo bytes ${index}`),
-  }))
+  // Even photos carry the version 2 custody the app records now; odd ones predate it.
+  const photos = Array.from({ length: PHOTO_COUNT }, (_, index) => {
+    const attachmentId = index % 2 === 0 ? randomUUID() : null
+    const name = `${attachmentId === null ? '' : `${attachmentId}-`}photo-${index}.jpg`
+    const bytes = Buffer.from(`photo bytes ${index}`)
+    return {
+      name, bytes, livePath: path.join(attachments, name),
+      custody: attachmentId === null ? null : {
+        custody_version: 2, attachment_id: attachmentId, size_bytes: bytes.length,
+        sha256: createHash('sha256').update(bytes).digest('hex'),
+        relative_path: `missions/${mission.id}/attachments/${name}`, display_name: `photo-${index}.jpg`,
+      },
+    }
+  })
   for (const [index, photo] of photos.entries()) {
     await store.runMarkerAttachmentIngest(mission.id, async () => {
       writeFileSync(photo.livePath, photo.bytes, { mode: 0o600 })
-      return photo.livePath
+      return photo.custody === null ? photo.livePath : { attachmentPath: photo.livePath, custody: photo.custody }
     })
     await store.upsertMarker({
       mission_id: mission.id,
@@ -158,7 +175,7 @@ async function archiveMissionWithManyPhotos(
     writeFileSync(path.join(staged, photo.name), photo.bytes, { mode: 0o600 })
   }
   const snapshot = new Database(snapshotPath)
-  try { editSnapshot(snapshot) } finally { snapshot.close() }
+  try { editSnapshot(snapshot, mappings) } finally { snapshot.close() }
   const identity = statSync(snapshotPath)
   const request = {
     mission_id: mission.id,
@@ -175,6 +192,41 @@ async function archiveMissionWithManyPhotos(
     missionId: mission.id, archiveId, attachments, request,
     referenceCount: mappings.flatMap((entry) => entry.references).length,
   }
+}
+
+/**
+ * Adds marker versions until the archived reference ledger is just within its limit less
+ * the given room, and proves that the archive reader still accepts it.
+ */
+function fillReferenceLedger(database: InstanceType<typeof Database>, mappings: readonly AttachmentMapping[], room: number) {
+  const template = database.prepare(`SELECT * FROM mission_object_versions
+    WHERE object_type = 'marker' AND json_extract(state_json, '$.attachment_path') IS NOT NULL LIMIT 1`).get()
+  const mapping = mappings.find(({ references }) => references.some(({ referenceId }) => referenceId === template.id))
+  const paths = database.prepare('SELECT attachment_path AS value FROM markers WHERE mission_id = ?').all(template.mission_id)
+  const used = mappings.flatMap(({ references }) => references)
+    .reduce((total, { referenceId }) => total + Buffer.byteLength(referenceId, 'utf8') + 128, 0)
+    + paths.reduce((total: number, { value }: { value: string }) => total + Buffer.byteLength(value, 'utf8'), 0)
+    + (PHOTO_COUNT / 2) * 512
+  const count = Math.floor((REFERENCE_LEDGER_LIMIT_BYTES - room - used) / 328)
+  const columns = Object.keys(template)
+  const insert = database.prepare(`INSERT INTO mission_object_versions (${columns.join(', ')})
+    VALUES (${columns.map((column) => `@${column}`).join(', ')})`)
+  // References are spread over mappings of at most 10,000 each by moving the photo they name.
+  database.transaction(() => {
+    for (let index = 0; index < count; index += 1) {
+      const id = `filler-${index}-`.padEnd(200, 'x')
+      const target = index < 9_000 ? mapping : mappings.find((candidate) => candidate !== mapping)
+      const targetPath = database.prepare('SELECT attachment_path FROM markers WHERE id = ?')
+        .get(target?.references.find(({ referenceKind }) => referenceKind === 'marker')?.referenceId).attachment_path
+      insert.run({
+        ...template, id, version_sequence: 1_000 + index,
+        state_json: JSON.stringify({ ...JSON.parse(template.state_json), attachment_path: targetPath }),
+      })
+      target?.references.push({ referenceId: id, referenceKind: 'marker_version' })
+    }
+  })()
+  expect(readArchiveAttachmentReferenceLedger({ db: database, missionId: template.mission_id, restored: true }))
+    .toHaveLength(PHOTO_COUNT)
 }
 
 /** Archives, cleans up and restores one mission holding many photo markers. */
@@ -200,6 +252,15 @@ function editRelocations(userDataPath: string, edit: (relocations: Relocation[])
     expect(Buffer.byteLength(edited, 'utf8')).toBeGreaterThan(OLD_READER_LIMIT_BYTES)
     database.prepare('UPDATE mission_events SET details_json = ? WHERE id = ?').run(edited, id)
   })
+}
+
+/** Replaces the first relocation of one kind, which must exist. */
+function editFirst(
+  relocations: Relocation[], matches: (entry: Relocation) => boolean, edit: (entry: Relocation) => unknown,
+): unknown[] {
+  const index = relocations.findIndex(matches)
+  expect(index).toBeGreaterThanOrEqual(0)
+  return relocations.map((entry, position) => (position === index ? edit(entry) : entry))
 }
 
 /** Restarts the store and requires the block to remain with no confirmation event. */
@@ -335,6 +396,13 @@ describe('archive correction for a mission with many photos [audit B8]', () => {
     const { missionId } = await restoreMissionWithManyPhotos(userDataPath, store).finally(() => closeStore(store))
     storeEarlierVersionBlock(userDataPath)
     let original: Relocation[] = []
+    const relativePath = (value: unknown) => `missions/${missionId}/attachments/${path.basename(String(value))}`
+    const hasRelativePaths = (entry: Relocation) => entry.replacement.relative_path !== undefined
+    const withRelativePaths = ({ previous, replacement, ...entry }: Relocation) => ({
+      ...entry,
+      previous: { ...previous, relative_path: relativePath(previous.attachment_path) },
+      replacement: { ...replacement, relative_path: relativePath(replacement.attachment_path) },
+    })
     const damage: readonly ((relocations: Relocation[]) => unknown[])[] = [
       // Several entries replaced by copies of another legitimate entry.
       (relocations) => relocations.map((entry, index) => (index < 5 ? relocations[10] : entry)),
@@ -345,11 +413,34 @@ describe('archive correction for a mission with many photos [audit B8]', () => {
         const last = rest.at(-1) as Relocation
         return [{ ...first, replacement: { ...first?.replacement, attachment_path: last.replacement.attachment_path } }, ...rest]
       },
+      // Both relative paths removed from one photo whose record holds version 2 custody.
+      (relocations) => editFirst(relocations, hasRelativePaths, ({ previous, replacement, ...entry }) => ({
+        ...entry,
+        previous: { attachment_path: previous.attachment_path },
+        replacement: { attachment_path: replacement.attachment_path },
+      })),
+      // An earlier relative path naming another file than the earlier full path.
+      (relocations) => editFirst(relocations, hasRelativePaths, (entry) => ({
+        ...entry, previous: { ...entry.previous, relative_path: `missions/${missionId}/attachments/other.jpg` },
+      })),
+      // Relative paths invented for a marker, which never records one.
+      (relocations) => editFirst(relocations, ({ referenceKind }) => referenceKind === 'marker', withRelativePaths),
+      // Relative paths invented for a photo saved before version 2 custody.
+      (relocations) => editFirst(relocations, (entry) => entry.referenceKind === 'marker_attachment_ingested'
+        && !hasRelativePaths(entry), withRelativePaths),
     ]
     editRelocations(userDataPath, (relocations) => { original = relocations; return relocations })
     for (const apply of damage) {
       editRelocations(userDataPath, () => apply(original))
       await expectBlockKept(userDataPath, missionId)
+    }
+    // The undamaged list, with its relative paths, releases the same block.
+    editRelocations(userDataPath, () => original)
+    const reopened = openStore(userDataPath)
+    try {
+      await expect(reopened.getMission(missionId)).resolves.toMatchObject({ status: 'finished', storage_state: 'live' })
+    } finally {
+      await closeStore(reopened)
     }
   }, 120_000)
 
@@ -392,6 +483,39 @@ describe('archive correction for a mission with many photos [audit B8]', () => {
       withDatabase(userDataPath, (database) => {
         expect(database.prepare("SELECT key FROM metadata WHERE key LIKE 'archive_correction%'").all()).toEqual([])
       })
+    } finally {
+      await closeStore(store)
+    }
+  }, 120_000)
+
+  it('refuses a restore whose longer photo names could not be archived again', async () => {
+    const userDataPath = createUserDataPath()
+    const store = openStore(userDataPath)
+    try {
+      const { missionId, attachments, request } = await archiveMissionWithManyPhotos(
+        userDataPath, store, (snapshot, mappings) => fillReferenceLedger(snapshot, mappings, 0))
+      await expect(store.unlockFinalizedMission(request)).rejects.toMatchObject({
+        code: 'ARCHIVE_REHYDRATE_ATTACHMENT_INVALID',
+      })
+      expect(readdirSync(attachments).filter((name) => name.includes('correction-'))).toEqual([])
+      await expect(store.getMission(missionId)).resolves.toMatchObject({ status: 'finalized', storage_state: 'archived' })
+      withDatabase(userDataPath, (database) => {
+        expect(database.prepare("SELECT key FROM metadata WHERE key LIKE 'archive_correction%'").all()).toEqual([])
+      })
+    } finally {
+      await closeStore(store)
+    }
+  }, 120_000)
+
+  it('archives again a restored mission whose photo references stay just within the limit', async () => {
+    const userDataPath = createUserDataPath()
+    const store = openStore(userDataPath)
+    try {
+      const { missionId, request } = await archiveMissionWithManyPhotos(
+        userDataPath, store, (snapshot, mappings) => fillReferenceLedger(snapshot, mappings, PHOTO_COUNT * 100))
+      await expect(store.unlockFinalizedMission(request)).resolves.toMatchObject({ status: 'finished', storage_state: 'live' })
+      await store.finalizeMission(missionId, CUSTODY)
+      await expect(store.getMission(missionId)).resolves.toMatchObject({ status: 'finalized', storage_state: 'live' })
     } finally {
       await closeStore(store)
     }

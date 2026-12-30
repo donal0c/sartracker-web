@@ -5,6 +5,7 @@ const path = require('node:path')
 const Database = require('better-sqlite3')
 const { rehydrateMissionFromSnapshot } = require('./archive-rehydrate.cjs')
 const { rewriteAttachmentReferences } = require('./archive-correction-attachment-references.cjs')
+const { assertCorrectionCanBeArchivedAgain } = require('./archive-correction-rearchive-limit.cjs')
 const { serializeCorrectionUnlockDetails } = require('./archive-correction-unlock-event.cjs')
 const {
   deriveArchiveLifecycleEventId,
@@ -124,6 +125,7 @@ async function runCorrection(request) {
           request.missionId,
           attachmentCustody.references,
         )
+        if (custodyState.plan !== null) assertCorrectionCanBeArchivedAgain(database, custodyState.plan)
         const operational = database.prepare(
           "SELECT 1 FROM missions WHERE status IN ('active', 'paused') LIMIT 1",
         ).get()
