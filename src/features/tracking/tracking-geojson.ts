@@ -102,7 +102,7 @@ export function createTrackingFeatureCollection(
   const breadcrumbFeatures =
     style.breadcrumbTrailMode === 'dots'
       ? createBreadcrumbPointFeatureCollection(snapshot, style).features
-      : createBreadcrumbFeatureCollection(snapshot, gapThresholdMs, style).features
+      : createMapTrailFeatures(snapshot, gapThresholdMs, style)
 
   return {
     type: 'FeatureCollection',
@@ -179,6 +179,34 @@ export function createDeviceFeatureCollection(
     type: 'FeatureCollection',
     features,
   }
+}
+
+/**
+ * MapLibre may simplify an entire short line away or round its vertices
+ * onto one tile coordinate. Keep its actual first fix as a round end at all
+ * scales. Only the map payload gets caps, never the cached trail or exact
+ * fixes. Dashed connectors and isolated fixes have no solid line end.
+ */
+export function createMapTrailFeatures(
+  snapshot: TrackingSnapshot,
+  gapThresholdMs: number,
+  style: Pick<TrackingStylePreferences, 'deviceColors'>,
+): Feature<LineString | Point>[] {
+  const { features } = createBreadcrumbFeatureCollection(snapshot, gapThresholdMs, style)
+  const result: Feature<LineString | Point>[] = []
+  for (const feature of features) {
+    result.push(feature)
+    if (feature.properties.featureKind !== 'breadcrumbLine' || feature.geometry.type !== 'LineString') continue
+    const first = feature.geometry.coordinates[0]
+    if (!first) continue
+    result.push({
+      type: 'Feature',
+      id: `cap:${feature.id}`,
+      geometry: { type: 'Point', coordinates: first },
+      properties: { ...feature.properties, featureKind: 'breadcrumbCap' },
+    })
+  }
+  return result
 }
 
 /**

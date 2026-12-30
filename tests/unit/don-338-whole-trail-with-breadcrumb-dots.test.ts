@@ -209,9 +209,12 @@ describe('[DON-338] whole trail stays on the map with Breadcrumb dots selected',
         })
         expect(countFixesNotDrawn(fixes, readTrailFeatures(lineMap))).toBe(0)
         hideLayerForControl(lineMap, 'tracking-breadcrumbs-line', how)
+        // The independent round end still covers exactly the first fix.
+        expect(countFixesNotDrawn(fixes, readTrailFeatures(lineMap))).toBe(FIX_COUNT - 1)
+        hideLayerForControl(lineMap, 'tracking-breadcrumbs-cap', how)
         expect(
           countFixesNotDrawn(fixes, readTrailFeatures(lineMap)),
-          `negative control (${how}): the line layer is hidden, so the trail must not count as drawn`,
+          `negative control (${how}): the line and cap are hidden, so the trail must not count as drawn`,
         ).toBe(FIX_COUNT)
       }
 

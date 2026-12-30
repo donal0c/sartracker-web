@@ -15,6 +15,7 @@ import type {
 } from '../../src/features/tracking/tracking-types'
 import {
   createDrawingRecorderMap,
+  readDrawnFeatures,
   readDrawnFeaturesAtEveryOperatorZoom,
   TRAIL_DRAWING_LAYER_IDS,
   type DrawingRecorderMap,
@@ -143,6 +144,67 @@ function describeSource(features: readonly RecordedFeature[]): readonly string[]
     .map((feature) => JSON.stringify([feature.id, feature.properties.featureKind, feature.geometry]))
     .sort()
 }
+
+describe('[DON-444] live trail round caps survive map simplification', () => {
+  it('respects outing breaks and matches the width of normal trails without adding markers', () => {
+    const map = createRecordingMap()
+    const snapshot = {
+      ...createSnapshot([
+        fix('a', '1', START_MS, 52),
+        fix('a', '2', START_MS + 10_000, 52.0000001),
+        fix('a', '3', START_MS + 30_000, 52.01),
+        fix('a', '4', START_MS + 40_000, 52.02),
+      ]),
+      positions: [fix('a', '5', START_MS + 50_000, 52.03)],
+      trailBoundaries: Object.assign(() => [START_MS + 20_000], { key: 'outings' }),
+    }
+    const layer = 'tracking-breadcrumbs-cap'
+    const style = { breadcrumbSize: 2, breadcrumbTrailMode: 'line', deviceColors: { a: '#00AA00' } } as const
+    syncTrackingOverlay(map as never, snapshot, [], [], true, style)
+    expect(map.layers.get(layer)?.paint?.['circle-radius']).toBe(1)
+    const features = map.sourceData.get('tracking')!
+    expect(features.filter(f => f.geometry.type === 'LineString').map(f => f.geometry.coordinates))
+      .toEqual([[[-6.3, 52], [-6.3, 52.0000001]], [[-6.3, 52.01], [-6.3, 52.02]]])
+    expect(readDrawnFeatures(map, { layerIds: [layer], zoom: 8 }).map(({ feature }) => feature.properties))
+      .toEqual(Array(2).fill({ deviceId: 'a', color: '#00AA00', featureKind: 'breadcrumbCap' }))
+    expect(features.filter(f => f.properties.featureKind === 'device').map(f => f.geometry.coordinates))
+      .toEqual([[-6.3, 52.03]])
+    syncTrackingOverlay(map as never, { ...snapshot, trailBoundariesPending: true }, [], [], true)
+    expect(readDrawnFeatures(map, { layerIds: TRAIL_DRAWING_LAYER_IDS, zoom: 8 })).toEqual([])
+  })
+
+  it('keeps only real line starts, replaces them on updates and obeys trail visibility', () => {
+    const map = createRecordingMap()
+    const layer = 'tracking-breadcrumbs-cap'
+    const caps = () => readDrawnFeatures(map, { layerIds: [layer], zoom: 12 })
+      .map(({ feature }) => feature.geometry.coordinates)
+    const tiny = [
+      fix('a', '1', START_MS, 52),
+      fix('a', '2', START_MS + 10_000, 52.000009),
+      fix('a', '3', START_MS + SILENCE_MS, 52.01),
+      fix('a', '4', START_MS + SILENCE_MS + 10_000, 52.010009),
+    ]
+    const snapshot = createSnapshot(tiny)
+    syncTrackingOverlay(map as never, snapshot, ['a'], [], true)
+    // Neither the dashed gap nor the latest marker should get another cap.
+    expect(caps()).toEqual([[-6.3, 52], [-6.3, 52.01]])
+    expect(map.layerOrder.indexOf(layer)).toBeLessThan(map.layerOrder.indexOf('tracking-breadcrumbs-line'))
+    syncTrackingOverlay(map as never, snapshot, [], ['a'], true)
+    expect(caps()).toEqual([])
+    syncTrackingOverlay(map as never, snapshot, [], [], false)
+    expect(caps()).toEqual([])
+    syncTrackingOverlay(map as never, snapshot, [], [], true, {
+      breadcrumbSize: 4, breadcrumbTrailMode: 'dots', deviceColors: {},
+    }, recordedDots(tiny))
+    expect(caps()).toEqual([])
+    syncTrackingOverlay(map as never, snapshot, [], [], true)
+    expect(caps()).toHaveLength(2)
+    syncTrackingOverlay(map as never, createSnapshot(tiny.slice(1)), [], [], true)
+    expect(caps()).toEqual([[-6.3, 52.01]])
+    syncTrackingOverlay(map as never, createSnapshot([]), [], [], true)
+    expect(caps()).toEqual([])
+  })
+})
 
 describe('[DON-338] LIV-5 lone fixes stay on the live trail', () => {
   it('emits every lone fix and zero-length segment from the GeoJSON builder as a lone-fix point', () => {

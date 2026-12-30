@@ -482,6 +482,53 @@ test.describe('Batch 1: Critical visibility parity (LPV-240 to LPV-247)', () => 
     await expandAllLayers(page)
   })
 
+  test('DON-444: a one-metre historical trail stays visible across zooms and follows Trail controls', async ({ page }, testInfo) => {
+    await openWorkspacePanel(page, 'people')
+    await page.evaluate(async () => {
+      const { applyTrackingSnapshot, useTrackingStore } = await import('/src/features/tracking/tracking-store.ts')
+      const snapshot = useTrackingStore.getState().snapshot
+      const latest = snapshot.positions.find(p => p.device_id === 'alpha')!
+      const first = { ...latest, id: 'short-1', lat: 52, lon: -9.721, timestamp: '2026-04-09T15:00:00Z' }
+      applyTrackingSnapshot({
+        ...snapshot,
+        positions: [{ ...latest, lat: 51.998, lon: first.lon }],
+        breadcrumbs: [first, { ...first, id: 'short-2', lat: 52.000009, timestamp: '2026-04-09T15:00:10Z' }],
+      })
+    })
+
+    const rendered = () => page.evaluate(() => {
+      const map = (window as Window & { __SARTRACKER_MAP__: import('maplibre-gl').Map }).__SARTRACKER_MAP__
+      if (!map.isSourceLoaded('tracking') || map.isMoving()) return null
+      const at = (lat: number) => map.queryRenderedFeatures(map.project([-9.721, lat]))
+        .filter(f => f.properties.deviceId === 'alpha').map(f => f.layer.id)
+      const history = at(52)
+      return {
+        trail: history.some(id => id.startsWith('tracking-breadcrumbs-')),
+        line: history.includes('tracking-breadcrumbs-line'),
+        falseMarker: history.includes('tracking-devices-circle'),
+        latest: at(51.998).includes('tracking-devices-circle'),
+      }
+    })
+    for (const zoom of [14, 15, 12]) {
+      await page.evaluate(zoom => {
+        const map = (window as Window & { __SARTRACKER_MAP__: import('maplibre-gl').Map }).__SARTRACKER_MAP__
+        map.jumpTo({ center: [-9.721, 52], zoom })
+      }, zoom)
+      await expect.poll(rendered).toEqual({ trail: true, line: zoom === 15, falseMarker: false, latest: true })
+      await page.screenshot({ path: testInfo.outputPath(`short-trail-${zoom}.png`) })
+    }
+    await page.getByTestId('ws-position-alpha').uncheck()
+    await expect.poll(rendered).toMatchObject({ trail: true, latest: false })
+    await page.getByTestId('ws-position-alpha').check()
+    for (const control of ['ws-trail-alpha', 'ws-all-trails']) {
+      await page.getByTestId(control).uncheck()
+      await expect.poll(rendered).toMatchObject({ trail: false, latest: true })
+      await page.getByTestId(control).check()
+      await expect.poll(rendered).toMatchObject({ trail: true, latest: true })
+    }
+    await expect(page.getByTestId('ws-alarm')).not.toContainText('MAP NOT UPDATING')
+  })
+
   test('LPV-240: per-device tracking visibility toggle propagates to visibility store', async ({
     page,
   }) => {
