@@ -7,14 +7,21 @@ const path = require('node:path')
 const { MAX_ATTACHMENT_BYTES } = require('./archive-attachments.cjs')
 
 const DEFAULT_LIMITS = { maxEntries: 8, maxBytes: 64 * 1024 * 1024 }
-const STAGE_DIRECTORY_NAME = /^photo-[a-zA-Z0-9]{6}$/u
-const STAGE_FILE_NAME = /^attachment(?:\.[A-Za-z0-9_+-]{1,16})?$/u
+// The directory name records its copy's file type, so a file another app saved
+// beside the copy is never mistaken for it, even after a restart.
+const STAGE_DIRECTORY_NAME = /^photo(\.[A-Za-z0-9_+-]{0,16})-[a-zA-Z0-9]{6}$/u
+const LEGACY_DIRECTORY_NAME = /^photo-[a-zA-Z0-9]{6}$/u
+const LEGACY_FILE_NAME = /^attachment\.(?:jpg|png|gif|tiff|bmp|webp|avif|heic|heif)$/u
+const UNSAFE_DIRECTORY = 'VIEW_DIRECTORY_UNSAFE'
 
 /** Keeps a bounded, least-recently-used cache of private disposable attachments. */
 function createMarkerAttachmentViewCache({ profile, platform, stageLimits = DEFAULT_LIMITS, unlinkStageFile = fs.unlink }) {
   const root = path.join(profile, '.marker-attachment-views')
   const { maxEntries, maxBytes } = stageLimits
   const entries = new Map()
+  // Directories that could not be cleared: files left by another app, or a copy
+  // still held open by one.
+  const retained = new Set()
   let storedBytes = 0
   let preparing = null
 
@@ -23,29 +30,53 @@ function createMarkerAttachmentViewCache({ profile, platform, stageLimits = DEFA
     const stat = await fs.lstat(directory)
     if (!stat.isDirectory() || await fs.realpath(directory) !== directory
       || (platform !== 'win32' && (stat.mode & 0o077) !== 0)) {
-      throw new Error('Viewing directory is not private.')
+      throw Object.assign(new Error('Viewing directory is not private.'), { code: UNSAFE_DIRECTORY })
     }
   }
 
-  /** Unlinks only a recognized disposable file, without altering its permissions or following links. */
+  /**
+   * Unlinks only the app's own copy, without altering its permissions or
+   * following links. Returns false when files from another app remain beside it.
+   */
   async function removeStage(directory) {
     try {
       await checkDirectory(root)
       await checkDirectory(directory)
       const files = await fs.readdir(directory)
-      if (files.length > 1 || files.some((file) => !STAGE_FILE_NAME.test(file))) {
-        throw new Error('Unexpected contents in the viewing directory.')
-      }
-      if (files.length === 1) {
-        await unlinkStageFile(path.join(directory, files[0])).catch(ignoreMissing)
-      }
+      const copy = findStagedCopy(directory, files)
+      if (copy !== undefined) await unlinkStageFile(path.join(directory, copy)).catch(ignoreMissing)
+      if (files.some((file) => file !== copy)) return false
       await fs.rmdir(directory)
     } catch (error) {
+      if (error?.code === 'ENOTEMPTY' || error?.code === 'EEXIST') return false
       ignoreMissing(error)
     }
+    return true
   }
 
-  /** Clears only recognized copies, including those left by a previous interrupted run. */
+  /** Stops charging one copy to the cache. */
+  function release(key) {
+    const entry = entries.get(key)
+    if (entry === undefined) return
+    entries.delete(key)
+    storedBytes -= entry.size
+  }
+
+  /** Charges a copy that cannot be removed yet, so repeated opens cannot exceed the limits. */
+  async function chargeRetained(directory) {
+    let size = 0
+    try {
+      const copy = findStagedCopy(directory, await fs.readdir(directory))
+      if (copy !== undefined) size = (await fs.lstat(path.join(directory, copy))).size
+    } catch {
+      // An unreadable copy still uses one place in the cache.
+    }
+    release(directory)
+    entries.set(directory, { key: directory, directory, size })
+    storedBytes += size
+  }
+
+  /** Clears copies left by a previous run, keeping files that another app saved beside them. */
   async function sweep() {
     let directories
     try {
@@ -57,12 +88,16 @@ function createMarkerAttachmentViewCache({ profile, platform, stageLimits = DEFA
     }
     let failure
     for (const name of directories) {
-      if (!STAGE_DIRECTORY_NAME.test(name)) continue
+      if (!STAGE_DIRECTORY_NAME.test(name) && !LEGACY_DIRECTORY_NAME.test(name)) continue
+      const directory = path.join(root, name)
       try {
-        await removeStage(path.join(root, name))
+        if (await removeStage(directory)) continue
+        failure ??= new Error('Files left by another app remain in the viewing directory.')
       } catch (error) {
         failure ??= error
+        if (error?.code !== UNSAFE_DIRECTORY) await chargeRetained(directory)
       }
+      retained.add(directory)
     }
     if (failure !== undefined) throw failure
     await fs.rmdir(root).catch(ignoreMissing)
@@ -79,9 +114,29 @@ function createMarkerAttachmentViewCache({ profile, platform, stageLimits = DEFA
 
   /** Keeps failed or locked removals charged to the cache until actually removed. */
   async function discard(entry) {
-    await removeStage(entry.directory)
-    entries.delete(entry.key)
-    storedBytes -= entry.size
+    const cleared = await removeStage(entry.directory)
+    release(entry.key)
+    if (cleared) retained.delete(entry.directory)
+    else retained.add(entry.directory)
+  }
+
+  /** Retries leftovers in case the other app or the operator has since released them. */
+  async function retryRetained() {
+    for (const directory of [...retained]) {
+      await discard({ key: directory, directory }).catch(() => undefined)
+    }
+  }
+
+  /** Clears a changed or unreadable copy, or sets it aside while another app holds it open. */
+  async function supersede(entry) {
+    try {
+      await discard(entry)
+    } catch (error) {
+      if (error?.code === UNSAFE_DIRECTORY) throw error
+      release(entry.key)
+      retained.add(entry.directory)
+      await chargeRetained(entry.directory)
+    }
   }
 
   /** Makes room before writing, skipping locked copies while another can be evicted. */
@@ -106,6 +161,7 @@ function createMarkerAttachmentViewCache({ profile, platform, stageLimits = DEFA
       // An editor can leave its own files beside an old copy. Those are kept and
       // reported at startup, but must not stop evidence being viewed.
       if (entries.size === 0) await prepare().catch(() => undefined)
+      await retryRetained()
       signal.throwIfAborted()
       await fs.mkdir(root, { mode: 0o700 }).catch((error) => {
         if (error?.code !== 'EEXIST') throw error
@@ -128,11 +184,11 @@ function createMarkerAttachmentViewCache({ profile, platform, stageLimits = DEFA
           entries.set(key, existing)
           return { entry: existing, created: false }
         }
-        await discard(existing)
+        await supersede(existing)
       }
       await reserve(bytes.length)
       signal.throwIfAborted()
-      const directory = await fs.mkdtemp(path.join(root, 'photo-'))
+      const directory = await fs.mkdtemp(path.join(root, `photo${extension === '' ? '.' : extension}-`))
       const file = path.join(directory, `attachment${extension}`)
       const entry = { key, directory, file, size: bytes.length }
       entries.set(key, entry)
@@ -149,12 +205,25 @@ function createMarkerAttachmentViewCache({ profile, platform, stageLimits = DEFA
       return { entry, created: true }
     },
     discard,
+    /** Names the viewing folder while it holds leftovers that could not be cleared. */
+    retainedFolder: () => (retained.size === 0 ? null : root),
     /** Sweeps after the caller has stopped accepting new opens. */
     async close() {
       await preparing?.catch(() => undefined)
       await sweep()
     },
   }
+}
+
+/** Finds the app's own copy by its directory name; the previous release did not record its type. */
+function findStagedCopy(directory, files) {
+  const extension = STAGE_DIRECTORY_NAME.exec(path.basename(directory))?.[1]
+  if (extension !== undefined) {
+    const name = extension === '.' ? 'attachment' : `attachment${extension}`
+    return files.find((file) => file === name)
+  }
+  const candidates = files.filter((file) => LEGACY_FILE_NAME.test(file))
+  return candidates.length === 1 ? candidates[0] : undefined
 }
 
 /** Reads a pinned regular file without following its leaf or exceeding the evidence size limit. */

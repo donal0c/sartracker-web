@@ -113,8 +113,11 @@ export function MissionReviewWorkspace() {
   const [markerQuery, setMarkerQuery] = useState('')
   const [markerType, setMarkerType] = useState<'all' | 'ipp_lkp' | 'clue' | 'hazard' | 'casualty'>('all')
   const [selectedMarkerId, setSelectedMarkerId] = useState<string | null>(null)
-  const [pathFeedback, setPathFeedback] = useState<string | null>(null)
-  const [pathError, setPathError] = useState<string | null>(null)
+  const [pathStatus, setPathStatus] = useState<{
+    readonly view: string
+    readonly feedback: string | null
+    readonly error: string | null
+  } | null>(null)
   const [archiveAttachments, setArchiveAttachments] = useState<
     readonly ArchiveReviewAttachmentReference[]
   >([])
@@ -155,6 +158,14 @@ export function MissionReviewWorkspace() {
 
   const selectedMarker =
     filteredMarkers.find((marker) => marker.id === selectedMarkerId) ?? filteredMarkers[0] ?? null
+  // An open result belongs to what was on screen when it was requested, so a
+  // late reply never appears beside another marker, tab or mission.
+  const pathView = JSON.stringify([
+    reviewSource, selectedMissionId, activeTab,
+    activeTab === 'marker-log' ? [selectedMarker?.id, selectedMarker?.attachmentPath] : null,
+  ])
+  const pathFeedback = pathStatus?.view === pathView ? pathStatus.feedback : null
+  const pathError = pathStatus?.view === pathView ? pathStatus.error : null
 
   useEffect(() => {
     if (!open || controller === null) {
@@ -489,11 +500,7 @@ export function MissionReviewWorkspace() {
                         referenceKind: 'marker',
                         referenceId: selectedMarker.id,
                       })}
-                      onSelectMarker={(markerId) => {
-                        setSelectedMarkerId(markerId)
-                        setPathFeedback(null)
-                        setPathError(null)
-                      }}
+                      onSelectMarker={setSelectedMarkerId}
                       pathError={pathError}
                       pathFeedback={pathFeedback}
                       onZoomMarker={() => {
@@ -625,11 +632,11 @@ export function MissionReviewWorkspace() {
     readonly referenceId: string
   } | null = null): Promise<void> {
     if (path === null) {
-      setPathError('No path is available for this item yet.')
-      setPathFeedback(null)
+      setPathStatus({ view: pathView, feedback: null, error: 'No path is available for this item yet.' })
       return
     }
 
+    let feedback: string
     try {
       if (retainedArchiveSession !== null && reviewSource !== 'archive') {
         throw new Error('Archive Review cleanup must complete before opening evidence paths.')
@@ -643,23 +650,25 @@ export function MissionReviewWorkspace() {
           referenceKind: reference.referenceKind,
           referenceId: reference.referenceId,
         })
-        setPathFeedback('Archived attachment sent.')
+        feedback = 'Archived attachment sent.'
       } else if (reference !== null) {
         if (snapshot === null) throw new Error('Refresh Review and try again.')
-        await openReviewedMarkerAttachment({
+        const { retainedFolder } = await openReviewedMarkerAttachment({
           missionId: snapshot.mission.id,
           markerId: reference.referenceId,
           attachmentPath: path,
         })
-        setPathFeedback('Viewing copy sent to your default app. Changes made there are not saved to the mission.')
+        feedback = 'Viewing copy sent to your default app. Changes made there are not saved to the mission.'
+        if (retainedFolder !== null) {
+          feedback += ` Files left from earlier viewing are still on this laptop in ${retainedFolder}. Close the other app, move anything you need out of that folder, then delete the rest.`
+        }
       } else {
         await openExternalPath(path)
-        setPathFeedback(`Opened ${path}`)
+        feedback = `Opened ${path}`
       }
-      setPathError(null)
+      setPathStatus({ view: pathView, feedback, error: null })
     } catch (error) {
-      setPathFeedback(null)
-      setPathError(toErrorMessage(error))
+      setPathStatus({ view: pathView, feedback: null, error: toErrorMessage(error) })
     }
   }
 

@@ -37,16 +37,17 @@ export async function openExternalPath(path: string): Promise<void> {
 /**
  * Opens a marker attachment from live Mission Review. The desktop app resolves
  * the saved evidence itself and hands out a disposable copy, so an external
- * editor can never overwrite the original.
+ * editor can never overwrite the original. Returns the viewing folder when it
+ * holds leftovers that could not be cleared.
  */
 export async function openReviewedMarkerAttachment(input: {
   readonly missionId: string
   readonly markerId: string
   readonly attachmentPath: string
-}): Promise<void> {
+}): Promise<{ readonly retainedFolder: string | null }> {
   if (!isTauriRuntimeAvailable() && isElectronRuntimeAvailable()) {
-    await openReviewedElectronMarkerAttachment(input.missionId, input.markerId)
-    return
+    return openReviewedElectronMarkerAttachment(input)
   }
   await openExternalPath(input.attachmentPath)
+  return { retainedFolder: null }
 }

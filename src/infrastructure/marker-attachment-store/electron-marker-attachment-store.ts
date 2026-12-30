@@ -25,14 +25,15 @@ async function openSavedElectronMarkerAttachment(missionId: string, markerId: st
 }
 
 /** Asks the main process to open a disposable copy of an attachment shown in live Mission Review. */
-export async function openReviewedElectronMarkerAttachment(
-  missionId: string,
-  markerId: string,
-): Promise<void> {
+export async function openReviewedElectronMarkerAttachment(input: {
+  readonly missionId: string
+  readonly markerId: string
+  readonly attachmentPath: string
+}): Promise<{ readonly retainedFolder: string | null }> {
   const open = window.sartrackerElectron?.openReviewedMarkerAttachment
   if (open === undefined) throw new Error('Opening saved marker attachments is unavailable in this app.')
   try {
-    await open({ missionId, markerId })
+    return await open(input)
   } catch (error) {
     throw unwrapIpcError(error)
   }

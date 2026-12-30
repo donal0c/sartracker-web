@@ -29,10 +29,16 @@ const REVIEW_WORDS = {
   viewerTimeout: 'The app for this attachment did not respond. Check whether it opened, then try again.',
   stagingFailure: 'SAR Tracker could not prepare a viewing copy. Close any attachments you have open, check available disk space and try again.',
   stagingFull: 'SAR Tracker could not free a viewing copy. Close any attachments you have open and try again.',
-  changedReference: 'The saved marker changed while opening its attachment. Refresh Review and try again.',
+  changedReference: 'This marker’s saved attachment has changed since Review loaded. Refresh Review and try again.',
   markerReadFailure: 'SAR Tracker could not read the saved marker. Refresh Review and try again.',
   markerGone: 'This marker is no longer saved in this mission. Refresh Review and try again.',
 }
+// Live Review's own refusals already tell the operator what to do next.
+const REVIEW_BLOCKED_CODES = new Set([
+  'MISSION_REVIEW_ARCHIVE_REQUIRED',
+  'MISSION_REVIEW_CLEANUP_IN_PROGRESS',
+  'MISSION_REVIEW_CORRECTION_RECOVERY_REQUIRED',
+])
 const SAVED_EXTENSION = /^\.[A-Za-z0-9_+-]{1,16}$/u
 const PHOTO_SIGNATURES = [
   ['.jpg', Buffer.from([0xff, 0xd8, 0xff])],
@@ -50,7 +56,7 @@ function registerMarkerAttachmentOpenHandler({ ipcMain, validateIpcSender, viewe
   const handle = (channel, open) => ipcMain.handle(channel, async (event, input) => {
     validateIpcSender(event)
     try {
-      await open(input)
+      return await open(input)
     } catch (error) {
       if (error?.name !== 'AbortError') onOpenFailure?.()
       throw error
@@ -106,9 +112,27 @@ function createMarkerAttachmentViewer({
     }
   }
 
-  /** Resolves the latest saved reference; Review may read a mission in any state. */
-  async function readAttachmentReference({ missionId, markerId, review, words }) {
-    if (!review) await requireCurrentMission(missionId)
+  /** Reads the marker under the same storage gate and deleted-marker rule as the rest of live Review. */
+  async function readReviewedReference({ missionId, markerId, displayedPath, words }) {
+    signal.throwIfAborted()
+    let marker
+    try {
+      marker = await missionStore.getLiveReviewMarker({ missionId, markerId })
+    } catch (error) {
+      signal.throwIfAborted()
+      if (REVIEW_BLOCKED_CODES.has(error?.code)) throw new Error(error.message)
+      throw new Error(error?.code === 'MISSION_REVIEW_MISSION_NOT_FOUND' ? words.markerGone : words.markerReadFailure)
+    }
+    signal.throwIfAborted()
+    if (marker === null) throw new Error(words.markerGone)
+    // Never show evidence other than the attachment the operator is looking at.
+    if (marker.attachment_path !== displayedPath) throw new Error(words.changedReference)
+    return marker.attachment_path
+  }
+
+  /** Resolves the latest saved reference for a marker in the current mission. */
+  async function readSavedReference({ missionId, markerId, words }) {
+    await requireCurrentMission(missionId)
     signal.throwIfAborted()
     let marker
     try {
@@ -132,7 +156,8 @@ function createMarkerAttachmentViewer({
   /** Stages one bounded disposable copy and hands it to the platform viewer. */
   async function openSavedAttachment(request) {
     const { missionId, review, words } = request
-    const source = await readAttachmentReference(request)
+    const readReference = review ? readReviewedReference : readSavedReference
+    const source = await readReference(request)
     const directory = path.join(profile, 'missions', missionId, 'attachments')
     const storedDirectory = path.dirname(source)
     if (!path.isAbsolute(source) || path.normalize(source) !== source
@@ -162,7 +187,7 @@ function createMarkerAttachmentViewer({
     try {
       // The database and selected mission can change while disk IO is pending.
       // Recheck the saved reference immediately before handing off any bytes.
-      const currentSource = await readAttachmentReference(request)
+      const currentSource = await readReference(request)
       if (currentSource !== source) {
         throw new Error(words.changedReference)
       }
@@ -175,12 +200,16 @@ function createMarkerAttachmentViewer({
     }
   }
 
-  /** Accepts only mission and marker identifiers, never a renderer-supplied path. */
+  /**
+   * Accepts mission and marker identifiers. Review also states the attachment it
+   * is showing, which is only compared with the saved one and never opened.
+   */
   async function openOne(input, review) {
     if (input === null || typeof input !== 'object'
-      || Object.keys(input).sort().join(',') !== 'markerId,missionId'
-      || !validId(input.missionId) || !validId(input.markerId)) {
-      throw new Error('The attachment open request is invalid. Reopen the marker and try again.')
+      || Object.keys(input).sort().join(',') !== (review ? 'attachmentPath,markerId,missionId' : 'markerId,missionId')
+      || !validId(input.missionId) || !validId(input.markerId)
+      || (review && (typeof input.attachmentPath !== 'string' || input.attachmentPath === ''))) {
+      throw new Error(`The attachment open request is invalid. ${review ? 'Refresh Review' : 'Reopen the marker'} and try again.`)
     }
     signal.throwIfAborted()
     if (pending !== null) throw new Error('Another attachment is opening. Wait a moment and try again.')
@@ -188,6 +217,7 @@ function createMarkerAttachmentViewer({
     pending = openSavedAttachment({
       missionId: input.missionId,
       markerId: input.markerId,
+      displayedPath: input.attachmentPath,
       review,
       words: review ? REVIEW_WORDS : MARKER_WORDS,
     })
@@ -203,8 +233,14 @@ function createMarkerAttachmentViewer({
     cancelOpens,
     /** Opens a saved photo from the current mission's marker. */
     open: (input) => openOne(input, false),
-    /** Opens a saved attachment of any type from live Mission Review, finished missions included. */
-    openReviewed: (input) => openOne(input, true),
+    /**
+     * Opens a saved attachment of any type from live Mission Review, finished
+     * missions included, and names the folder holding any uncleared leftovers.
+     */
+    async openReviewed(input) {
+      await openOne(input, true)
+      return { retainedFolder: stages.retainedFolder() }
+    },
     /** Stops new reads and gives disposable cleanup a bounded shutdown window. */
     close() {
       cancelOpens()

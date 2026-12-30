@@ -2933,6 +2933,12 @@ function createElectronMissionStore(options) {
       markerDefaults,
     ),
     getMarker: async (markerId) => getById(db, 'markers', markerId, 'Marker'),
+    /** Reads one marker that live Review can still show, or null once it is deleted. */
+    getLiveReviewMarker: async ({ missionId, markerId }) => readLiveMissionReviewFacet(
+      missionId,
+      () => db.prepare('SELECT * FROM markers WHERE id = ? AND mission_id = ? AND retired_at IS NULL')
+        .get(markerId, missionId) ?? null,
+    ),
     listMarkers: async (missionId) => readLiveMissionReviewFacet(
       missionId,
       () => all(db, 'SELECT * FROM markers WHERE mission_id = ? AND retired_at IS NULL ORDER BY display_order ASC, name ASC', missionId),

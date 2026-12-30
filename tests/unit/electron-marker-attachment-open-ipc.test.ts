@@ -1,5 +1,5 @@
-import { readFileSync } from 'node:fs'
-import { chmod, mkdtemp, readFile, readdir, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises'
+import { readFileSync, realpathSync } from 'node:fs'
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -20,15 +20,20 @@ const { createElectronFileSystem } = require('../../electron/file-system.cjs') a
   }
 }
 type OpenInput = { missionId: string; markerId: string }
+type ReviewOpenInput = OpenInput & { attachmentPath: string }
 type Bridge = {
   openSavedMarkerAttachment: (input: OpenInput) => Promise<void>
-  openReviewedMarkerAttachment: (input: OpenInput) => Promise<void>
+  openReviewedMarkerAttachment: (input: ReviewOpenInput) => Promise<{ retainedFolder: string | null }>
 }
 const { enumerateArchiveAttachments } = require('../../electron/archive-attachments.cjs') as {
   enumerateArchiveAttachments: (input: unknown) => readonly { sha256: string; custodyClass: string }[]
 }
-const Database = require('better-sqlite3') as new (file: string, options: unknown) => { close: () => void }
-type Handler = (event: unknown, input: unknown) => Promise<void>
+const Database = require('better-sqlite3') as new (file: string, options: unknown) => {
+  close: () => void
+  pragma: (statement: string) => unknown
+  prepare: (statement: string) => { run: (...values: unknown[]) => unknown }
+}
+type Handler = (event: unknown, input: unknown) => Promise<unknown>
 type Viewer = { prepare: () => Promise<void>; close: () => Promise<void> }
 
 const photo = Buffer.from(
@@ -99,7 +104,7 @@ async function reopen(userDataPath: string, options: Record<string, unknown> = {
         invoke: async (name: string, input: unknown) => {
           const handler = handlers.get(name)
           if (handler === undefined) throw new Error(`No handler for ${name}`)
-          await handler({}, structuredClone(input))
+          return handler({}, structuredClone(input))
         },
         on: () => undefined,
         removeListener: () => undefined,
@@ -424,7 +429,7 @@ describe('Mission Review attachment through Electron IPC [audit B3]', () => {
     if (state === 'finished') await run.missionStore.finishMission(missionId)
     const events = await run.missionStore.listMissionEvents(missionId)
 
-    await run.bridge.openReviewedMarkerAttachment({ missionId, markerId })
+    await run.bridge.openReviewedMarkerAttachment({ missionId, markerId, attachmentPath: source })
     expect(run.validateIpcSender).toHaveBeenCalledOnce()
     const opened = fileURLToPath(run.openExternal.mock.calls[0]![0])
     await chmod(opened, 0o600)
@@ -434,7 +439,7 @@ describe('Mission Review attachment through Electron IPC [audit B3]', () => {
     expect(proveSealable(userDataPath, missionId)).toMatchObject([{ custodyClass: 'v2_digest' }])
     expect(await run.missionStore.listMissionEvents(missionId)).toEqual(events)
 
-    await run.bridge.openReviewedMarkerAttachment({ missionId, markerId })
+    await run.bridge.openReviewedMarkerAttachment({ missionId, markerId, attachmentPath: source })
     expect(await readFile(fileURLToPath(run.openExternal.mock.calls[1]![0]))).toEqual(photo)
     await run.viewer.close()
   })
@@ -449,7 +454,7 @@ describe('Mission Review attachment through Electron IPC [audit B3]', () => {
     const { userDataPath, missionId, markerId, source } = await saveMarkerPhoto(fileName, Buffer.from(text))
     const run = await reopen(userDataPath)
 
-    await run.bridge.openReviewedMarkerAttachment({ missionId, markerId })
+    await run.bridge.openReviewedMarkerAttachment({ missionId, markerId, attachmentPath: source })
 
     const copy = fileURLToPath(run.openExternal.mock.calls[0]![0])
     expect(copy).not.toBe(source)
@@ -461,42 +466,183 @@ describe('Mission Review attachment through Electron IPC [audit B3]', () => {
   })
 
   it('keeps the file type when identical bytes were first opened as a photo', async () => {
-    const { userDataPath, missionId, markerId } = await saveMarkerPhoto('evidence.dat')
+    const { userDataPath, missionId, markerId, source } = await saveMarkerPhoto('evidence.dat')
     const run = await reopen(userDataPath)
     await run.bridge.openSavedMarkerAttachment({ missionId, markerId })
-    await run.bridge.openReviewedMarkerAttachment({ missionId, markerId })
+    await run.bridge.openReviewedMarkerAttachment({ missionId, markerId, attachmentPath: source })
     const names = run.openExternal.mock.calls.map(([uri]) => path.basename(fileURLToPath(uri)))
     expect(names).toEqual(['attachment.png', 'attachment.dat'])
     await run.viewer.close()
   })
 
-  it('still opens evidence when an editor left its own file beside an earlier copy', async () => {
-    const { userDataPath, missionId, markerId } = await saveMarkerPhoto()
-    const interrupted = await reopen(userDataPath)
-    await interrupted.bridge.openReviewedMarkerAttachment({ missionId, markerId })
-    const editorFile = path.join(
-      path.dirname(fileURLToPath(interrupted.openExternal.mock.calls[0]![0])), 'attachment-rotated.png',
-    )
-    await writeFile(editorFile, 'saved by the operator')
+  it('deletes every abandoned copy across restarts, keeps operator files and says where they are', async () => {
+    const { userDataPath, missionId, markerId, source } = await saveMarkerPhoto()
+    const viewRoot = path.join(realpathSync(userDataPath), '.marker-attachment-views')
+    const kept: string[] = []
+    const copies: string[] = []
+    for (let launch = 0; launch < 3; launch += 1) {
+      const cleanupFailure = vi.fn()
+      const run = await reopen(userDataPath, { onCleanupFailure: cleanupFailure }, false)
+      const opened = await run.bridge.openReviewedMarkerAttachment({ missionId, markerId, attachmentPath: source })
+      expect(opened.retainedFolder).toBe(launch === 0 ? null : viewRoot)
+      const copy = fileURLToPath(run.openExternal.mock.calls[0]![0])
+      expect(await readFile(copy)).toEqual(photo)
+      copies.push(copy)
+      // A converted export can take the same base name as the viewing copy.
+      kept.push(path.join(path.dirname(copy), 'attachment.jpg'))
+      await writeFile(kept[launch]!, 'saved by the operator')
+      if (launch === 1) {
+        await run.viewer.close()
+        expect(cleanupFailure).toHaveBeenCalledOnce()
+      }
+    }
+    const last = await reopen(userDataPath, {}, false)
+    await expect(last.viewer.prepare()).rejects.toThrow(/left/i)
+    for (const copy of copies) await expect(stat(copy)).rejects.toMatchObject({ code: 'ENOENT' })
+    for (const file of kept) expect(await readFile(file, 'utf8')).toBe('saved by the operator')
 
-    const cleanupFailure = vi.fn()
-    const run = await reopen(userDataPath, { onCleanupFailure: cleanupFailure }, false)
-    await run.bridge.openReviewedMarkerAttachment({ missionId, markerId })
-    expect(await readFile(fileURLToPath(run.openExternal.mock.calls[0]![0]))).toEqual(photo)
-    expect(await readFile(editorFile, 'utf8')).toBe('saved by the operator')
+    await Promise.all(kept.map((file) => rm(file)))
+    expect((await last.bridge.openReviewedMarkerAttachment({ missionId, markerId, attachmentPath: source })).retainedFolder)
+      .toBeNull()
+    await last.viewer.close()
+    await expect(stat(viewRoot)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('clears a copy left by the previous release but keeps files it cannot tell apart', async () => {
+    const { userDataPath } = await saveMarkerPhoto()
+    const viewRoot = path.join(realpathSync(userDataPath), '.marker-attachment-views')
+    const names = { 'photo-aaaaaa': ['attachment.png', 'notes.txt'], 'photo-bbbbbb': ['attachment.png', 'attachment.jpg'] }
+    for (const [directory, files] of Object.entries(names)) {
+      await mkdir(path.join(viewRoot, directory), { recursive: true, mode: 0o700 })
+      for (const file of files) await writeFile(path.join(viewRoot, directory, file), photo)
+    }
+    await chmod(viewRoot, 0o700)
+    const run = await reopen(userDataPath, {}, false)
+    await expect(run.viewer.prepare()).rejects.toThrow()
+    expect(await readdir(path.join(viewRoot, 'photo-aaaaaa'))).toEqual(['notes.txt'])
+    expect((await readdir(path.join(viewRoot, 'photo-bbbbbb'))).sort()).toEqual(['attachment.jpg', 'attachment.png'])
     await run.viewer.close()
-    expect(cleanupFailure).toHaveBeenCalledOnce()
+  })
+
+  it('reopens a changed copy in the same session when an editor left its own file beside it', async () => {
+    const { userDataPath, missionId, markerId, source } = await saveMarkerPhoto()
+    const run = await reopen(userDataPath)
+    const input = { missionId, markerId, attachmentPath: source }
+    await run.bridge.openReviewedMarkerAttachment(input)
+    const first = fileURLToPath(run.openExternal.mock.calls[0]![0])
+    await chmod(first, 0o600)
+    await writeFile(first, 'edited')
+    const sidecar = path.join(path.dirname(first), '.~lock.attachment.png#')
+    await writeFile(sidecar, 'editor lock')
+
+    const { retainedFolder } = await run.bridge.openReviewedMarkerAttachment(input)
+
+    expect(await readFile(fileURLToPath(run.openExternal.mock.calls[1]![0]))).toEqual(photo)
+    expect(retainedFolder).toBe(path.dirname(path.dirname(first)))
+    await expect(stat(first)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await readFile(sidecar, 'utf8')).toBe('editor lock')
+    await run.viewer.close()
+  })
+
+  it.each(['same session', 'after restart'])('keeps locked changed copies charged to the storage limit, %s', async (when) => {
+    const { userDataPath, missionId, markerId, source } = await saveMarkerPhoto()
+    const locked = new Set<string>()
+    const options = {
+      platform: 'win32',
+      stageLimits: { maxEntries: 2, maxBytes: 1000 },
+      unlinkStageFile: async (file: string) => {
+        if (locked.has(file)) throw Object.assign(new Error('in use'), { code: 'EBUSY' })
+        await unlink(file)
+      },
+    }
+    const input = { missionId, markerId, attachmentPath: source }
+    let run = await reopen(userDataPath, options)
+    /** Opens the evidence, then has an editor change and hold that copy. */
+    const openAndLock = async () => {
+      await run.bridge.openReviewedMarkerAttachment(input)
+      const copy = run.openPath.mock.calls.at(-1)![0]
+      expect(await readFile(copy)).toEqual(photo)
+      await writeFile(copy, 'edited')
+      locked.add(copy)
+    }
+    for (let copy = 0; copy < 2; copy += 1) {
+      await openAndLock()
+      if (when === 'after restart') run = await reopen(userDataPath, options, false)
+    }
+    await expect(run.bridge.openReviewedMarkerAttachment(input)).rejects.toThrow(/close any attachments/i)
+
+    const [released] = locked
+    locked.delete(released!)
+    expect((await run.bridge.openReviewedMarkerAttachment(input)).retainedFolder).not.toBeNull()
+    await expect(stat(released!)).rejects.toMatchObject({ code: 'ENOENT' })
+    locked.clear()
+    await run.viewer.close()
+  })
+
+  it('refuses an attachment replaced after Review loaded', async () => {
+    const { userDataPath, missionId, markerId, source } = await saveMarkerPhoto()
+    const run = await reopen(userDataPath)
+    const replacement = await createElectronFileSystem({ userDataPath }).ingestMarkerAttachment({
+      missionId, fileName: 'replacement.png', bytesBase64: photo.toString('base64'),
+    }, run.missionStore)
+    const marker = await run.missionStore.getMarker(markerId)
+    await run.missionStore.upsertMarker({ ...marker, attachment_path: replacement })
+
+    await expect(run.bridge.openReviewedMarkerAttachment({ missionId, markerId, attachmentPath: source }))
+      .rejects.toThrow(/changed since Review loaded.*Refresh Review/i)
+    expect(run.openExternal).not.toHaveBeenCalled()
+    await run.bridge.openReviewedMarkerAttachment({ missionId, markerId, attachmentPath: replacement })
+    expect(run.openExternal).toHaveBeenCalledOnce()
+    await run.viewer.close()
+  })
+
+  it('refuses a marker deleted after Review loaded', async () => {
+    const { userDataPath, missionId, markerId, source } = await saveMarkerPhoto()
+    const run = await reopen(userDataPath)
+    await run.missionStore.deleteMarker(markerId)
+    await expect(run.bridge.openReviewedMarkerAttachment({ missionId, markerId, attachmentPath: source }))
+      .rejects.toThrow(/no longer saved in this mission/i)
+    expect(run.openExternal).not.toHaveBeenCalled()
+    await run.viewer.close()
+  })
+
+  it.each([
+    ['correction recovery', `INSERT INTO metadata (key, value)
+      VALUES ('archive_correction_attachment_recovery_failure', 'ARCHIVE_REHYDRATE_COMMIT_UNVERIFIED')`,
+    /Leave the mission files untouched/],
+    ['a cleanup journal', `INSERT INTO mission_cleanup_journal
+      (mission_id, archive_id, state, started_at, updated_at, progress_json)
+      VALUES (@missionId, 'archive', 'in_progress', '2026-08-29T10:00:00.000Z', '2026-08-29T10:00:00.000Z', '{}')`,
+    /Archive Cleanup/],
+  ])('fails closed for a finished mission blocked by %s', async (_name, statement, message) => {
+    const { userDataPath, missionId, markerId, source } = await saveMarkerPhoto()
+    const run = await reopen(userDataPath)
+    await run.missionStore.finishMission(missionId)
+    const db = new Database(path.join(userDataPath, 'mission-store.sqlite'), {})
+    try {
+      db.pragma('foreign_keys = OFF')
+      const insert = db.prepare(statement)
+      if (statement.includes('@missionId')) insert.run({ missionId })
+      else insert.run()
+    } finally {
+      db.close()
+    }
+    await expect(run.missionStore.listMarkers(missionId)).rejects.toThrow(message)
+    await expect(run.bridge.openReviewedMarkerAttachment({ missionId, markerId, attachmentPath: source }))
+      .rejects.toThrow(message)
+    expect(run.openExternal).not.toHaveBeenCalled()
+    await run.viewer.close()
   })
 
   it('refuses a marker from another mission, a renderer path and a missing file', async () => {
     const { userDataPath, missionId, markerId, source } = await saveMarkerPhoto()
     const run = await reopen(userDataPath)
-    await expect(run.bridge.openReviewedMarkerAttachment({ missionId: 'other', markerId }))
+    await expect(run.bridge.openReviewedMarkerAttachment({ missionId: 'other', markerId, attachmentPath: source }))
       .rejects.toThrow(/no longer saved in this mission/i)
-    await expect(run.bridge.openReviewedMarkerAttachment({ missionId, markerId, path: source } as OpenInput))
+    await expect(run.bridge.openReviewedMarkerAttachment({ missionId, markerId, path: source } as unknown as ReviewOpenInput))
       .rejects.toThrow(/request is invalid/i)
     await rm(source)
-    await expect(run.bridge.openReviewedMarkerAttachment({ missionId, markerId }))
+    await expect(run.bridge.openReviewedMarkerAttachment({ missionId, markerId, attachmentPath: source }))
       .rejects.toThrow(/saved attachment file is missing/i)
     expect(run.openExternal).not.toHaveBeenCalled()
     await run.viewer.close()

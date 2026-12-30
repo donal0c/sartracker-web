@@ -25,6 +25,7 @@ const MARKER = {
   created_at: '2026-08-29T08:10:00.000Z', updated_at: '2026-08-29T08:10:00.000Z',
   attachment_path: '/profile/missions/mission-finished/attachments/id-photo.jpg',
 } as unknown as Marker
+const OTHER_MARKER = { ...MARKER, id: 'marker-2', name: 'Other clue' } as Marker
 
 describe('live Mission Review attachment [audit B3]', () => {
   let host: HTMLDivElement
@@ -35,7 +36,7 @@ describe('live Mission Review attachment [audit B3]', () => {
   beforeEach(async () => {
     globalThis.IS_REACT_ACT_ENVIRONMENT = true
     openExternalPath.mockReset().mockResolvedValue(undefined)
-    openReviewedMarkerAttachment.mockReset().mockResolvedValue(undefined)
+    openReviewedMarkerAttachment.mockReset().mockResolvedValue({ retainedFolder: null })
     Object.assign(window, { sartrackerElectron: { archiveReview: { supported: false }, openExternalPath, openReviewedMarkerAttachment } })
     host = document.createElement('div')
     document.body.append(host)
@@ -48,7 +49,7 @@ describe('live Mission Review attachment [audit B3]', () => {
         snapshot: buildMissionReviewSnapshot({
           mission: MISSION,
           info: { schema_version: 13, database_path: '/profile/db', backup_path: '/profile/backup' },
-          events: [], markers: [MARKER], devices: [], breadcrumbCount: 0,
+          events: [], markers: [MARKER, OTHER_MARKER], devices: [], breadcrumbCount: 0,
           drawings: [], helicopters: [], gpxImports: [], layerMetadata: [],
         }),
       }),
@@ -71,7 +72,9 @@ describe('live Mission Review attachment [audit B3]', () => {
     await click(host.querySelector('[data-testid="mission-review-marker-open-attachment"]'))
 
     expect(openExternalPath).not.toHaveBeenCalled()
-    expect(openReviewedMarkerAttachment).toHaveBeenCalledWith({ missionId: MISSION.id, markerId: MARKER.id })
+    expect(openReviewedMarkerAttachment).toHaveBeenCalledWith({
+      missionId: MISSION.id, markerId: MARKER.id, attachmentPath: MARKER.attachment_path,
+    })
     expect(host.querySelector('[data-testid="mission-review-path-feedback"]')?.textContent)
       .toMatch(/viewing copy.*not saved to the mission/i)
   })
@@ -85,6 +88,29 @@ describe('live Mission Review attachment [audit B3]', () => {
     expect(host.querySelector('[data-testid="mission-review-path-error"]')?.textContent)
       .toBe('The saved attachment file is missing from this laptop.')
     expect(host.querySelector('[data-testid="mission-review-path-feedback"]')).toBeNull()
+  })
+
+  it('tells the operator where files left by another app are', async () => {
+    openReviewedMarkerAttachment.mockResolvedValue({ retainedFolder: '/profile/.marker-attachment-views' })
+    await click(host.querySelector('[data-testid="mission-review-marker-open-attachment"]'))
+    expect(host.querySelector('[data-testid="mission-review-path-feedback"]')?.textContent)
+      .toMatch(/still on this laptop in \/profile\/\.marker-attachment-views/i)
+  })
+
+  it.each(['success', 'failure'])('never shows a late %s beside another marker', async (outcome) => {
+    let settle: () => void = () => undefined
+    openReviewedMarkerAttachment.mockImplementation(() => new Promise((resolve, reject) => {
+      settle = () => outcome === 'success' ? resolve({ retainedFolder: null }) : reject(new Error('Late failure'))
+    }))
+    await click(host.querySelector('[data-testid="mission-review-marker-open-attachment"]'))
+    await click(Array.from(host.querySelectorAll('button')).find((button) => button.textContent?.includes('Other clue')))
+    await act(async () => { settle() })
+
+    expect(host.querySelector('[data-testid="mission-review-path-feedback"]')).toBeNull()
+    expect(host.querySelector('[data-testid="mission-review-path-error"]')).toBeNull()
+
+    await click(Array.from(host.querySelectorAll('button')).find((button) => button.textContent?.includes('Synthetic clue')))
+    expect(host.querySelector(`[data-testid="mission-review-path-${outcome === 'success' ? 'feedback' : 'error'}"]`)).not.toBeNull()
   })
 
   /** Clicks one rendered control and settles its asynchronous handler. */
