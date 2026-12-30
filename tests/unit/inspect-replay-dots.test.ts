@@ -62,7 +62,7 @@ it.each(['timeout', 'tile error', 'no hit', 'query error'])('warns without misid
   pending.error!({ sourceId: 'basemap' })
   expect(reply).not.toHaveBeenCalled()
   if (failure === 'timeout') vi.advanceTimersByTime(11_000)
-  else if (failure === 'tile error') pending.error!({ sourceId: id })
+  else if (failure === 'tile error') pending.error!({ sourceId: id, error: new Error('Bad tile') })
   else {
     pending.sourcedata!({ sourceId: id, sourceDataType: 'content' })
     if (failure === 'query error') map.queryRenderedFeatures.mockImplementationOnce(() => { throw new Error('Bad index') })
@@ -73,5 +73,9 @@ it.each(['timeout', 'tile error', 'no hit', 'query error'])('warns without misid
   pending.render!()
   expect(reply).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('Could not identify'))
   if (failure === 'query error') expect(logFailure).toHaveBeenCalledExactlyOnceWith(new Error('Bad index'))
+  if (failure === 'tile error') expect(logFailure).toHaveBeenCalledExactlyOnceWith(new Error('Bad tile'))
+  if (failure === 'timeout') expect(logFailure).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    message: expect.stringContaining('timed out'),
+  }))
   expect(map.removeSource).toHaveBeenCalledOnce()
 })
