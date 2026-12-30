@@ -23,7 +23,7 @@ function startArchiveCorrectionRecheck({ databasePath }) {
       else resolve(result)
     })
   })
-  return Object.assign(completion, { workerExited, cancel: () => { void worker.terminate() } })
+  return Object.assign(completion, { workerExited, cancel: () => { void worker.terminate().catch(() => undefined) } })
 }
 
 module.exports = { startArchiveCorrectionRecheck }

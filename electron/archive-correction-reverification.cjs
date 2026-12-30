@@ -12,6 +12,7 @@ const {
   isCorrectionAttachmentNameFrom,
   readCorrectionAttachmentNameDigest,
 } = require('./archive-correction-custody.cjs')
+const { assertCorrectionCanBeArchivedAgain } = require('./archive-correction-rearchive-limit.cjs')
 const {
   MAX_CORRECTION_UNLOCK_EVENT_BYTES,
   MAX_MISSION_EVENT_BYTES,
@@ -40,9 +41,11 @@ function isEarlierVersionBlock(db) {
 }
 
 /**
- * Proves the saved correction against both its records and the restored photo files.
+ * Proves the saved correction against both its records and the restored photo files, and
+ * that the mission can be archived again, which a restore now proves before it commits.
  * Every file is read in full, so this runs in a worker. Returns the proven unlock
- * event ID, or null when the records do not agree. Missing or changed files throw.
+ * event ID, or null when the records do not agree. Missing or changed files and a
+ * mission too large to archive again throw.
  */
 function proveCorrectionRestore(db, databasePath) {
   const event = readNewestOversizedUnlock(db)
@@ -52,8 +55,15 @@ function proveCorrectionRestore(db, databasePath) {
   const photos = enumerateArchiveAttachments({ db, databasePath: resolvedPath, missionId: event.missionId })
   // Photos saved before version 2 custody have no stored digest, but every restored
   // name holds the start of the digest that the archive recorded.
-  return photos.every(({ sourceRelativePath, sha256 }) =>
-    readCorrectionAttachmentNameDigest(sourceRelativePath) === sha256.slice(0, 16)) ? event.id : null
+  if (!photos.every(({ sourceRelativePath, sha256 }) =>
+    readCorrectionAttachmentNameDigest(sourceRelativePath) === sha256.slice(0, 16))) return null
+  assertCorrectionCanBeArchivedAgain(db, {
+    missionId: event.missionId,
+    entries: photos.map(({ sourceRelativePath, sha256, sizeBytes }) => ({
+      targetName: sourceRelativePath, sha256, sizeBytes,
+    })),
+  })
+  return event.id
 }
 
 /**
