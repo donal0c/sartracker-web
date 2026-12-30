@@ -28,6 +28,7 @@ const LOAD_WATCHED_GPX_FOLDERS_CHANNEL = 'sartracker:load-watched-gpx-folders'
 const SAVE_WATCHED_GPX_FOLDERS_CHANNEL = 'sartracker:save-watched-gpx-folders'
 const INGEST_MARKER_ATTACHMENT_CHANNEL = 'sartracker:ingest-marker-attachment'
 const OPEN_SAVED_MARKER_ATTACHMENT_CHANNEL = 'sartracker:open-saved-marker-attachment'
+const OPEN_REVIEWED_MARKER_ATTACHMENT_CHANNEL = 'sartracker:open-reviewed-marker-attachment'
 const OPEN_EXTERNAL_PATH_CHANNEL = 'sartracker:open-external-path'
 const OPEN_EXTERNAL_URL_CHANNEL = 'sartracker:open-external-url'
 const READ_GPU_RENDERING_STATE_CHANNEL = 'sartracker:gpu:read-rendering-state'
@@ -1388,6 +1389,9 @@ contextBridge.exposeInMainWorld('sartrackerElectron', {
   },
   openSavedMarkerAttachment(input) {
     return ipcRenderer.invoke(OPEN_SAVED_MARKER_ATTACHMENT_CHANNEL, input)
+  },
+  openReviewedMarkerAttachment(input) {
+    return ipcRenderer.invoke(OPEN_REVIEWED_MARKER_ATTACHMENT_CHANNEL, input)
   },
   openExternalPath(path) {
     return ipcRenderer.invoke(OPEN_EXTERNAL_PATH_CHANNEL, path)

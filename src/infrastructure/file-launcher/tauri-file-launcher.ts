@@ -4,6 +4,7 @@ import { getBrowserHarnessStore } from '../../features/browser-validation/browse
 import { shouldEnableMissionBrowserHarness } from '../../features/mission/mission-browser-harness'
 import { isElectronRuntimeAvailable } from '../../lib/desktop-runtime'
 import { isTauriRuntimeAvailable } from '../../lib/tauri-runtime'
+import { openReviewedElectronMarkerAttachment } from '../marker-attachment-store/electron-marker-attachment-store'
 
 export async function openExternalPath(path: string): Promise<void> {
   const normalizedPath = path.trim()
@@ -31,4 +32,21 @@ export async function openExternalPath(path: string): Promise<void> {
   }
 
   window.open(normalizedPath, '_blank', 'noopener,noreferrer')
+}
+
+/**
+ * Opens a marker attachment from live Mission Review. The desktop app resolves
+ * the saved evidence itself and hands out a disposable copy, so an external
+ * editor can never overwrite the original.
+ */
+export async function openReviewedMarkerAttachment(input: {
+  readonly missionId: string
+  readonly markerId: string
+  readonly attachmentPath: string
+}): Promise<void> {
+  if (!isTauriRuntimeAvailable() && isElectronRuntimeAvailable()) {
+    await openReviewedElectronMarkerAttachment(input.missionId, input.markerId)
+    return
+  }
+  await openExternalPath(input.attachmentPath)
 }

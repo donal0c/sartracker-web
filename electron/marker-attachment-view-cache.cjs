@@ -8,9 +8,9 @@ const { MAX_ATTACHMENT_BYTES } = require('./archive-attachments.cjs')
 
 const DEFAULT_LIMITS = { maxEntries: 8, maxBytes: 64 * 1024 * 1024 }
 const STAGE_DIRECTORY_NAME = /^photo-[a-zA-Z0-9]{6}$/u
-const STAGE_FILE_NAME = /^attachment\.(?:jpg|png|gif|tiff|bmp|webp|avif|heic|heif)$/u
+const STAGE_FILE_NAME = /^attachment(?:\.[A-Za-z0-9_+-]{1,16})?$/u
 
-/** Keeps a bounded, least-recently-used cache of private disposable photos. */
+/** Keeps a bounded, least-recently-used cache of private disposable attachments. */
 function createMarkerAttachmentViewCache({ profile, platform, stageLimits = DEFAULT_LIMITS, unlinkStageFile = fs.unlink }) {
   const root = path.join(profile, '.marker-attachment-views')
   const { maxEntries, maxBytes } = stageLimits
@@ -103,13 +103,17 @@ function createMarkerAttachmentViewCache({ profile, platform, stageLimits = DEFA
     prepare,
     /** Reuses a copy only after verifying its bytes and identity. */
     async acquire(bytes, extension, signal) {
-      await prepare()
+      // An editor can leave its own files beside an old copy. Those are kept and
+      // reported at startup, but must not stop evidence being viewed.
+      if (entries.size === 0) await prepare().catch(() => undefined)
       signal.throwIfAborted()
       await fs.mkdir(root, { mode: 0o700 }).catch((error) => {
         if (error?.code !== 'EEXIST') throw error
       })
       await checkDirectory(root)
-      const key = createHash('sha256').update(bytes).digest('hex')
+      // Identical bytes saved under another file type need their own copy to open
+      // in the right app.
+      const key = `${createHash('sha256').update(bytes).digest('hex')}${extension}`
       const existing = entries.get(key)
       if (existing !== undefined) {
         let verified = false

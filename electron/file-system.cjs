@@ -229,13 +229,13 @@ function createElectronFileSystem(options) {
       if (stat.isSymbolicLink()) throw new Error('Symbolic links are not allowed for external opening.')
       const resolved = await fs.realpath(normalizedPath)
       if (isPathInsideDirectory(resolved, privateRoot)) {
-        const parts = path.relative(privateRoot, resolved).split(path.sep)
-        if (!stat.isFile() || parts.length !== 4 || parts[0] !== 'missions' || parts[2] !== 'attachments') {
-          throw new Error('Protected application files cannot be opened through the external file launcher.')
-        }
-      } else if (!externalFiles.has(resolved)
+        // Includes original evidence: another app could overwrite it and block
+        // sealing. The attachment viewer hands out disposable copies instead.
+        throw new Error('Protected application files cannot be opened through the external file launcher.')
+      }
+      if (!externalFiles.has(resolved)
         && ![...externalDirectories].some((directory) => isPathInsideDirectory(resolved, directory))) {
-        throw new Error('Path is not an allowed live attachment or operator-selected file.')
+        throw new Error('Path is not an operator-selected file.')
       }
       const errorMessage = await options.shell.openPath(resolved)
       if (errorMessage !== '') {

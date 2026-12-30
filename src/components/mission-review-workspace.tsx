@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 
-import { openExternalPath } from '../infrastructure/file-launcher/tauri-file-launcher'
+import { openExternalPath, openReviewedMarkerAttachment } from '../infrastructure/file-launcher/tauri-file-launcher'
 import { WorkspaceOverlay, WorkspaceHeader } from './workspace-overlay'
 import { useWorkspaceBlockerCount } from '../lib/modal-workspace-registry'
 import { useMapTargetStore } from '../features/map/map-target-store'
@@ -489,7 +489,13 @@ export function MissionReviewWorkspace() {
                         referenceKind: 'marker',
                         referenceId: selectedMarker.id,
                       })}
-                      onSelectMarker={setSelectedMarkerId}
+                      onSelectMarker={(markerId) => {
+                        setSelectedMarkerId(markerId)
+                        setPathFeedback(null)
+                        setPathError(null)
+                      }}
+                      pathError={pathError}
+                      pathFeedback={pathFeedback}
                       onZoomMarker={() => {
                         if (
                           selectedMarker === null ||
@@ -637,13 +643,20 @@ export function MissionReviewWorkspace() {
           referenceKind: reference.referenceKind,
           referenceId: reference.referenceId,
         })
+        setPathFeedback('Archived attachment sent.')
+      } else if (reference !== null) {
+        if (snapshot === null) throw new Error('Refresh Review and try again.')
+        await openReviewedMarkerAttachment({
+          missionId: snapshot.mission.id,
+          markerId: reference.referenceId,
+          attachmentPath: path,
+        })
+        setPathFeedback('Viewing copy sent to your default app. Changes made there are not saved to the mission.')
       } else {
         await openExternalPath(path)
+        setPathFeedback(`Opened ${path}`)
       }
       setPathError(null)
-      setPathFeedback(reviewSource === 'archive'
-        ? 'Archived attachment sent.'
-        : `Opened ${path}`)
     } catch (error) {
       setPathFeedback(null)
       setPathError(toErrorMessage(error))
@@ -809,16 +822,7 @@ function MissionDetailsTab(props: {
             ))}
           </div>
 
-          {props.pathFeedback !== null ? (
-            <p className="mt-3 text-sm text-emerald-300" data-testid="mission-review-path-feedback">
-              {props.pathFeedback}
-            </p>
-          ) : null}
-          {props.pathError !== null ? (
-            <p className="mt-3 text-sm text-rose-300" data-testid="mission-review-path-error">
-              {props.pathError}
-            </p>
-          ) : null}
+          <PathStatus error={props.pathError} feedback={props.pathFeedback} />
         </section>
       </div>
     </div>
@@ -836,6 +840,8 @@ function MarkerLogTab(props: {
   readonly onSelectMarker: (markerId: string) => void
   readonly onZoomMarker: () => void
   readonly onOpenPath: (path: string | null) => void
+  readonly pathFeedback: string | null
+  readonly pathError: string | null
 }) {
   const selectedMarker = props.selectedMarker
 
@@ -950,6 +956,7 @@ function MarkerLogTab(props: {
                 Open Attachment
               </button>
             </div>
+            <PathStatus error={props.pathError} feedback={props.pathFeedback} />
 
             <div className="mt-5 rounded-2xl border border-stone-800 bg-stone-950/30 p-4">
               <p className="text-[10px] font-bold uppercase tracking-wider text-stone-400">
@@ -1136,6 +1143,24 @@ function EmptyState(props: { readonly message: string; readonly testId?: string 
     >
       {props.message}
     </div>
+  )
+}
+
+/** Shows whether the last file or attachment was handed to another app. */
+function PathStatus(props: { readonly error: string | null; readonly feedback: string | null }) {
+  return (
+    <>
+      {props.feedback !== null ? (
+        <p className="mt-3 text-sm text-emerald-300" data-testid="mission-review-path-feedback" role="status">
+          {props.feedback}
+        </p>
+      ) : null}
+      {props.error !== null ? (
+        <p className="mt-3 text-sm text-rose-300" data-testid="mission-review-path-error" role="alert">
+          {props.error}
+        </p>
+      ) : null}
+    </>
   )
 }
 

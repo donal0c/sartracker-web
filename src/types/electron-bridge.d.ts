@@ -141,6 +141,11 @@ export type SarTrackerElectronBridge = {
     readonly missionId: string
     readonly markerId: string
   }) => Promise<void>
+  /** Opens a disposable copy of a marker attachment from Mission Review, in any mission state. */
+  readonly openReviewedMarkerAttachment: (input: {
+    readonly missionId: string
+    readonly markerId: string
+  }) => Promise<void>
   readonly openExternalPath: (path: string) => Promise<void>
   readonly openExternalUrl?: (url: string) => Promise<void>
   readonly fetchOfficialMapTile?: (url: string) => Promise<ElectronOfficialMapTileResponse>

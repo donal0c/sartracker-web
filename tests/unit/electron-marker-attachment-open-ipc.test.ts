@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { mkdtemp, readFile, readdir, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdtemp, readFile, readdir, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -20,7 +20,14 @@ const { createElectronFileSystem } = require('../../electron/file-system.cjs') a
   }
 }
 type OpenInput = { missionId: string; markerId: string }
-type Bridge = { openSavedMarkerAttachment: (input: OpenInput) => Promise<void> }
+type Bridge = {
+  openSavedMarkerAttachment: (input: OpenInput) => Promise<void>
+  openReviewedMarkerAttachment: (input: OpenInput) => Promise<void>
+}
+const { enumerateArchiveAttachments } = require('../../electron/archive-attachments.cjs') as {
+  enumerateArchiveAttachments: (input: unknown) => readonly { sha256: string; custodyClass: string }[]
+}
+const Database = require('better-sqlite3') as new (file: string, options: unknown) => { close: () => void }
 type Handler = (event: unknown, input: unknown) => Promise<void>
 type Viewer = { prepare: () => Promise<void>; close: () => Promise<void> }
 
@@ -37,7 +44,7 @@ afterEach(async () => {
 })
 
 /** Saves synthetic attachment bytes and the marker in the real SQLite profile. */
-async function saveMarkerPhoto() {
+async function saveMarkerPhoto(fileName = 'evidence.png', bytes = photo) {
   const userDataPath = await mkdtemp(path.join(tmpdir(), 'sar-marker-view-'))
   profiles.push(userDataPath)
   const store = createElectronMissionStore({ userDataPath })
@@ -45,8 +52,8 @@ async function saveMarkerPhoto() {
   const fileSystem = createElectronFileSystem({ userDataPath })
   const source = await fileSystem.ingestMarkerAttachment({
     missionId: mission.id,
-    fileName: 'evidence.png',
-    bytesBase64: photo.toString('base64'),
+    fileName,
+    bytesBase64: bytes.toString('base64'),
   }, store)
   const draft = createMarkerDraftAtCoordinate(52.179337, -9.464944, 'clue')
   const marker = await store.upsertMarker(buildMarkerSaveInput({
@@ -60,7 +67,7 @@ async function saveMarkerPhoto() {
 }
 
 /** Exercises the main-process handler and real preload against a restarted store. */
-async function reopen(userDataPath: string, options: Record<string, unknown> = {}) {
+async function reopen(userDataPath: string, options: Record<string, unknown> = {}, prepare = true) {
   const { createMarkerAttachmentViewer, registerMarkerAttachmentOpenHandler } =
     require('../../electron/marker-attachment-viewer.cjs') as {
       createMarkerAttachmentViewer: (options: unknown) => Viewer
@@ -76,7 +83,7 @@ async function reopen(userDataPath: string, options: Record<string, unknown> = {
     userDataPath, missionStore, platform: 'linux', shell: { openExternal, openPath },
     ...options,
   })
-  await viewer.prepare()
+  if (prepare) await viewer.prepare()
   registerMarkerAttachmentOpenHandler({
     ipcMain: { handle: (name: string, handler: Handler) => handlers.set(name, handler) },
     validateIpcSender, viewer,
@@ -396,5 +403,102 @@ describe('saved marker photo through Electron IPC [DON-394]', () => {
     await run.viewer.close()
     expect(cleanupFailure).toHaveBeenCalledOnce()
     expect(await readFile(source)).toEqual(photo)
+  })
+})
+
+/** Runs the same custody proof that sealing runs over the real mission database. */
+function proveSealable(userDataPath: string, missionId: string) {
+  const databasePath = path.join(userDataPath, 'mission-store.sqlite')
+  const db = new Database(databasePath, { readonly: true })
+  try {
+    return enumerateArchiveAttachments({ db, databasePath, missionId })
+  } finally {
+    db.close()
+  }
+}
+
+describe('Mission Review attachment through Electron IPC [audit B3]', () => {
+  it.each(['active', 'finished'])('keeps the original sealable after an editor saves over the copy of one %s mission', async (state) => {
+    const { userDataPath, missionId, markerId, source } = await saveMarkerPhoto()
+    const run = await reopen(userDataPath)
+    if (state === 'finished') await run.missionStore.finishMission(missionId)
+    const events = await run.missionStore.listMissionEvents(missionId)
+
+    await run.bridge.openReviewedMarkerAttachment({ missionId, markerId })
+    expect(run.validateIpcSender).toHaveBeenCalledOnce()
+    const opened = fileURLToPath(run.openExternal.mock.calls[0]![0])
+    await chmod(opened, 0o600)
+    await writeFile(opened, 'rotated by an external editor')
+
+    expect(await readFile(source)).toEqual(photo)
+    expect(proveSealable(userDataPath, missionId)).toMatchObject([{ custodyClass: 'v2_digest' }])
+    expect(await run.missionStore.listMissionEvents(missionId)).toEqual(events)
+
+    await run.bridge.openReviewedMarkerAttachment({ missionId, markerId })
+    expect(await readFile(fileURLToPath(run.openExternal.mock.calls[1]![0]))).toEqual(photo)
+    await run.viewer.close()
+  })
+
+  it.each([
+    ['search-plan.pdf', '%PDF-1.7 synthetic', '.pdf'],
+    // Starts with the BMP signature but must still open as text.
+    ['BM-notes.txt', 'BM radio notes', '.txt'],
+    ['notes', 'no file type', ''],
+    ['odd. final version', 'unusable file type', ''],
+  ])('opens and later clears a copy of the non-photo attachment %s', async (fileName, text, extension) => {
+    const { userDataPath, missionId, markerId, source } = await saveMarkerPhoto(fileName, Buffer.from(text))
+    const run = await reopen(userDataPath)
+
+    await run.bridge.openReviewedMarkerAttachment({ missionId, markerId })
+
+    const copy = fileURLToPath(run.openExternal.mock.calls[0]![0])
+    expect(copy).not.toBe(source)
+    expect(path.basename(copy)).toBe(`attachment${extension}`)
+    expect(await readFile(copy, 'utf8')).toBe(text)
+    await run.viewer.close()
+    await expect(stat(copy)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await readFile(source, 'utf8')).toBe(text)
+  })
+
+  it('keeps the file type when identical bytes were first opened as a photo', async () => {
+    const { userDataPath, missionId, markerId } = await saveMarkerPhoto('evidence.dat')
+    const run = await reopen(userDataPath)
+    await run.bridge.openSavedMarkerAttachment({ missionId, markerId })
+    await run.bridge.openReviewedMarkerAttachment({ missionId, markerId })
+    const names = run.openExternal.mock.calls.map(([uri]) => path.basename(fileURLToPath(uri)))
+    expect(names).toEqual(['attachment.png', 'attachment.dat'])
+    await run.viewer.close()
+  })
+
+  it('still opens evidence when an editor left its own file beside an earlier copy', async () => {
+    const { userDataPath, missionId, markerId } = await saveMarkerPhoto()
+    const interrupted = await reopen(userDataPath)
+    await interrupted.bridge.openReviewedMarkerAttachment({ missionId, markerId })
+    const editorFile = path.join(
+      path.dirname(fileURLToPath(interrupted.openExternal.mock.calls[0]![0])), 'attachment-rotated.png',
+    )
+    await writeFile(editorFile, 'saved by the operator')
+
+    const cleanupFailure = vi.fn()
+    const run = await reopen(userDataPath, { onCleanupFailure: cleanupFailure }, false)
+    await run.bridge.openReviewedMarkerAttachment({ missionId, markerId })
+    expect(await readFile(fileURLToPath(run.openExternal.mock.calls[0]![0]))).toEqual(photo)
+    expect(await readFile(editorFile, 'utf8')).toBe('saved by the operator')
+    await run.viewer.close()
+    expect(cleanupFailure).toHaveBeenCalledOnce()
+  })
+
+  it('refuses a marker from another mission, a renderer path and a missing file', async () => {
+    const { userDataPath, missionId, markerId, source } = await saveMarkerPhoto()
+    const run = await reopen(userDataPath)
+    await expect(run.bridge.openReviewedMarkerAttachment({ missionId: 'other', markerId }))
+      .rejects.toThrow(/no longer saved in this mission/i)
+    await expect(run.bridge.openReviewedMarkerAttachment({ missionId, markerId, path: source } as OpenInput))
+      .rejects.toThrow(/request is invalid/i)
+    await rm(source)
+    await expect(run.bridge.openReviewedMarkerAttachment({ missionId, markerId }))
+      .rejects.toThrow(/saved attachment file is missing/i)
+    expect(run.openExternal).not.toHaveBeenCalled()
+    await run.viewer.close()
   })
 })
