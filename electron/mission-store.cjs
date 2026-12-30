@@ -186,10 +186,13 @@ const {
   normalizeCoverageInvalidationDrain,
   recordAcceptedCoveragePositions,
 } = require('./coverage-ledger.cjs')
+const { installLiveOnlyIndexes } = require('./live-only-indexes.cjs')
 
 // 14 added GPX restoration and its replay visibility history [DON-309].
 // 15 records the optional typed Irish Grid reference on the marker [DON-393].
-const CURRENT_SCHEMA_VERSION = 15
+// 16 allows indexes on the audit event behind each GPX revision and object
+// version. New stores have them; cleanup adds them to older stores [audit P5].
+const CURRENT_SCHEMA_VERSION = 16
 // The archive table inventory stays on format 13. The copied schema_version
 // row identifies the database schema inside the archive.
 const ARCHIVE_FORMAT_SCHEMA_VERSION = 13
@@ -4967,9 +4970,7 @@ function migrate(db, archiveDirectory) {
           9007199254740991)
       )`).run(migrationTime)
 
-    // A partial index keeps recovery and tile rebuilds proportional to suspect rows.
-    db.exec(`CREATE INDEX IF NOT EXISTS idx_positions_zero_pair
-      ON positions(mission_id, device_id, timestamp) WHERE lat = 0 AND lon = 0`)
+    installLiveOnlyIndexes(db, existingSchemaVersion === 0)
     repairZeroPairCoverage(db, migrationTime)
     repairCoverageAfterUnfencedReplayGenerations(db, migrationTime)
 
@@ -6251,7 +6252,9 @@ async function corruptSqliteMiddlePage(databasePath) {
     const pageSize = encodedPageSize === 1 ? 65_536 : encodedPageSize
     const pageCount = header.readUInt32BE(28)
     const middlePage = Math.max(2, Math.floor(pageCount / 2))
-    await fileHandle.write(Buffer.alloc(64, 0xff), 0, 64, (middlePage - 1) * pageSize + 8)
+    // Include the page header: an empty page has only unused space after it,
+    // and damage there is not corruption that integrity_check can report.
+    await fileHandle.write(Buffer.alloc(72, 0xff), 0, 72, (middlePage - 1) * pageSize)
   } finally {
     await fileHandle.close()
   }
@@ -9720,12 +9723,22 @@ function clampAuditLimit(requestedLimit) {
   return Math.min(rounded, MAX_AUDIT_EVENT_LIMIT)
 }
 
+/**
+ * Saves one aviation slot. `last_update` is when the aircraft was observed, so it
+ * is kept apart from the save time used for the row and its audit event.
+ */
 function upsertHelicopter(db, input) {
   ensureWritableMission(db, input.mission_id)
   validateLatLon(input.lat, input.lon, 'Helicopter')
-  const existing = db.prepare('SELECT id FROM helicopters WHERE mission_id = ? AND slot_key = ?').get(input.mission_id, input.slot_key)
+  for (const field of ['altitude', 'speed', 'heading']) {
+    if (input[field] != null && !Number.isFinite(input[field])) {
+      throw new Error(`Helicopter ${field} must be a finite number, or blank if it is not known.`)
+    }
+  }
+  const existing = db.prepare('SELECT id, lat, lon, altitude, speed, heading, last_update FROM helicopters WHERE mission_id = ? AND slot_key = ?').get(input.mission_id, input.slot_key)
   const id = input.id ?? existing?.id ?? randomUUID()
-  const timestamp = input.last_update ?? now()
+  const savedAt = now()
+  const lastUpdate = resolveHelicopterLastUpdate(input, existing, savedAt)
   const audit = AUDIT_EVENT_TABLES.helicopters
   const transaction = db.transaction(() => {
     db.prepare(`INSERT INTO helicopters (id, mission_id, slot_key, call_sign, hex_id, lat, lon, altitude, speed, heading, last_update, created_at, updated_at)
@@ -9734,17 +9747,38 @@ function upsertHelicopter(db, input) {
         call_sign = excluded.call_sign, hex_id = excluded.hex_id, lat = excluded.lat, lon = excluded.lon,
         altitude = excluded.altitude, speed = excluded.speed, heading = excluded.heading,
         last_update = excluded.last_update, updated_at = excluded.updated_at`)
-      .run(id, input.mission_id, input.slot_key, input.call_sign, input.hex_id ?? null, input.lat, input.lon, input.altitude ?? null, input.speed ?? null, input.heading ?? null, timestamp, timestamp, timestamp)
+      .run(id, input.mission_id, input.slot_key, input.call_sign, input.hex_id ?? null, input.lat, input.lon, input.altitude ?? null, input.speed ?? null, input.heading ?? null, lastUpdate, savedAt, savedAt)
     insertEvent(
       db,
       input.mission_id,
       existing === undefined ? audit.created : audit.updated,
-      timestamp,
-      audit.upsertDetails({ id, slot_key: input.slot_key, call_sign: input.call_sign, hex_id: input.hex_id ?? null }),
+      savedAt,
+      audit.upsertDetails({ id, slot_key: input.slot_key, call_sign: input.call_sign, hex_id: input.hex_id ?? null, last_update: lastUpdate }),
     )
   })
   transaction()
   return getById(db, 'helicopters', id, 'Helicopter')
+}
+
+/**
+ * Chooses the observation time for a helicopter save. An entered time must be an
+ * exact instant. Null (cleared) means now. When it was not supplied, a changed
+ * observation is stamped now; otherwise the stored value stays exactly as it was,
+ * even if an older version stored unreadable text.
+ */
+function resolveHelicopterLastUpdate(input, existing, savedAt) {
+  const entered = input.last_update
+  if (entered === null) return savedAt
+  if (entered !== undefined) {
+    if (!isStrictTrackingTimestamp(entered)) {
+      throw new Error('Last Update must be a full date and time with a time zone, for example 2026-04-11T14:30:00Z. Clear it to use the time you save.')
+    }
+    return new Date(Date.parse(entered.trim())).toISOString()
+  }
+  if (existing === undefined) return savedAt
+  const observationChanged = ['lat', 'lon', 'altitude', 'speed', 'heading']
+    .some((field) => (input[field] ?? null) !== existing[field])
+  return observationChanged ? savedAt : existing.last_update
 }
 
 /**
@@ -9799,6 +9833,7 @@ const AUDIT_EVENT_TABLES = {
       slot_key: row.slot_key,
       call_sign: row.call_sign,
       hex_id: row.hex_id ?? null,
+      last_update: row.last_update,
     }),
     deleteDetails: (row) => ({
       helicopter_id: row.id,

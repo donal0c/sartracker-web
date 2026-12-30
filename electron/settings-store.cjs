@@ -50,8 +50,6 @@ const DEFAULT_APP_SETTINGS = Object.freeze({
     autoRefreshIntervalSeconds: 30,
     autoSaveEnabled: true,
     autoSaveIntervalSeconds: 30,
-    primaryMissionRoot: '',
-    backupMissionRoot: '',
     coordinatorRoster: Object.freeze([]),
     adminRoster: Object.freeze([]),
     stationaryAttentionHeartbeatMinutes: 20,
@@ -253,6 +251,15 @@ function createElectronSettingsStore(options) {
         })
       }
       if (settingsRecoveries.length > 0) next.settingsRecoveries = settingsRecoveries
+      // Record the removed folders in the same atomic write that removes them,
+      // so the evidence survives even if the runtime log cannot be written.
+      const unusedRoots = previous.unusedMissionRoots
+      const removesUnusedRoots = describeUnusedMissionRoots(unusedRoots) !== null
+      const rootRemovals = [
+        ...previous.unusedMissionRootRemovals,
+        ...(removesUnusedRoots ? [{ recordedAt: now().toISOString(), ...unusedRoots }] : []),
+      ]
+      if (rootRemovals.length > 0) next.unusedMissionRootRemovals = rootRemovals
       const history = [...previous.adminRosterHistory]
       if (JSON.stringify(previous.missionDefaults.adminRoster) !== JSON.stringify(next.missionDefaults.adminRoster)) {
         if (history.length >= 10_000) throw new Error('Administrator roster history is full. Contact support before changing it.')
@@ -293,6 +300,13 @@ function createElectronSettingsStore(options) {
           fields: { setAsideFileName: gap.setAsideFileName },
         })
       }
+      if (removesUnusedRoots) {
+        logSettingsEvent({
+          level: 'warn',
+          event: 'unused_mission_roots_removed',
+          fields: { primary: unusedRoots.primary !== '', backup: unusedRoots.backup !== '' },
+        })
+      }
       // Publication is already durable. A cleanup warning must not prevent
       // the renderer from applying the committed revision.
       let mapNotice
@@ -326,6 +340,7 @@ function createElectronSettingsStore(options) {
 
   async function loadRuntimeBootstrapSettings(forceConnect = false) {
     const persisted = await readPersisted()
+    const hasUnusedRoots = describeUnusedMissionRoots(persisted.unusedMissionRoots) !== null
     const secretResult = await readSecret(
       persisted.dataSource.authMode,
       persisted.credentialGeneration,
@@ -370,6 +385,7 @@ function createElectronSettingsStore(options) {
       ...(persisted.settingsRecovery !== null
         ? { trackingDisabledCode: 'tracking_settings_unreadable' }
         : credentialsUnreadable ? { trackingDisabledCode: 'tracking_credentials_unreadable' } : {}),
+      ...(hasUnusedRoots ? { unusedMissionRootsNotice: UNUSED_MISSION_ROOTS_STARTUP_NOTICE } : {}),
     }
   }
 
@@ -631,6 +647,8 @@ function normalizePersistedSettings(parsed, settingsRecovery) {
   return {
     settingsRecovery,
     settingsRecoveries: readSettingsRecoveries(parsed.settingsRecoveries),
+    unusedMissionRoots: readUnusedMissionRoots(parsed.missionDefaults),
+    unusedMissionRootRemovals: readUnusedMissionRootRemovals(parsed.unusedMissionRootRemovals),
     credentialGeneration: readCredentialGeneration(parsed.credentialGeneration),
     adminRosterHistory: readAdminRosterHistory(parsed.adminRosterHistory),
     missionDefaults: normalizeMissionDefaults({
@@ -649,6 +667,44 @@ function normalizePersistedSettings(parsed, settingsRecovery) {
       links: normalizeWeatherLinks(parsed.weather?.links),
     },
   }
+}
+
+/**
+ * Reads the folders an earlier version let the team save as mission roots.
+ * They never had any effect, so the team must be told [audit B10].
+ */
+function readUnusedMissionRoots(missionDefaults) {
+  const saved = readObject(missionDefaults)
+  return {
+    primary: readOptionalString(saved.primaryMissionRoot).trim(),
+    backup: readOptionalString(saved.backupMissionRoot).trim(),
+  }
+}
+
+/**
+ * Reads the record of removed mission roots so later saves keep it. No decision
+ * depends on it, so an unexpected value is carried over rather than refused or dropped.
+ */
+function readUnusedMissionRootRemovals(value) {
+  if (value === undefined) return []
+  return Array.isArray(value) ? value : [value]
+}
+
+/**
+ * The main-screen warning. It has a fixed length and names no folder, because a
+ * saved value can be any length and must not push live alarms off the screen [audit B10].
+ */
+const UNUSED_MISSION_ROOTS_STARTUP_NOTICE =
+  'A mission folder saved in Settings never controlled where mission data or its backup was kept. Do not rely on a separate backup there. Open Settings to see the folder; saving Settings removes this message.'
+
+/** Says, for Settings, which saved folders never had any effect, or null when none were saved [audit B10]. */
+function describeUnusedMissionRoots(roots) {
+  const folders = [
+    ...(roots?.primary ? [`Primary mission root: ${roots.primary}`] : []),
+    ...(roots?.backup ? [`Backup mission root: ${roots.backup}`] : []),
+  ]
+  if (folders.length === 0) return null
+  return `An earlier version let you save a mission folder in Settings, but that setting never controlled where SAR Tracker kept mission data or its backup. Do not rely on a separate backup there. ${folders.join('. ')}. Mission data and its backup copy are in the SAR Tracker data folder on this computer. This message is removed when you save Settings.`
 }
 
 /**
@@ -828,6 +884,7 @@ async function writeJsonAtomically(filePath, payload, options = {}) {
 }
 
 function toView(persisted, secretPresent) {
+  const unusedMissionRootsNotice = describeUnusedMissionRoots(persisted.unusedMissionRoots)
   return {
     missionDefaults: persisted.missionDefaults,
     dataSource: {
@@ -842,6 +899,7 @@ function toView(persisted, secretPresent) {
       : {
         settingsRecoveryNotice: `${SETTINGS_UNREADABLE_MESSAGE} The damaged file was kept as ${persisted.settingsRecovery.setAsideFileName} in the SAR Tracker data folder.`,
       }),
+    ...(unusedMissionRootsNotice === null ? {} : { unusedMissionRootsNotice }),
   }
 }
 
@@ -875,14 +933,18 @@ function validateSettingsDraft(input, existingSecretPresent) {
   }
 }
 
+/**
+ * Keeps only the mission defaults the app uses. Older settings files may also
+ * hold `primaryMissionRoot` and `backupMissionRoot`: nothing ever read them, so
+ * they are left out here and leave the file at the next save. Until then
+ * `readUnusedMissionRoots` tells a team that saved one [audit B10].
+ */
 function normalizeMissionDefaults(input) {
   return {
     autoRefreshEnabled: Boolean(input.autoRefreshEnabled),
     autoRefreshIntervalSeconds: normalizeIntervalSeconds(input.autoRefreshIntervalSeconds),
     autoSaveEnabled: Boolean(input.autoSaveEnabled),
     autoSaveIntervalSeconds: normalizeIntervalSeconds(input.autoSaveIntervalSeconds),
-    primaryMissionRoot: readOptionalString(input.primaryMissionRoot).trim(),
-    backupMissionRoot: readOptionalString(input.backupMissionRoot).trim(),
     coordinatorRoster: normalizeRoster(input.coordinatorRoster),
     adminRoster: normalizeRoster(input.adminRoster),
     stationaryAttentionHeartbeatMinutes: normalizeBoundedNumber(input.stationaryAttentionHeartbeatMinutes, 5, 60, 20),

@@ -444,6 +444,22 @@ describe('legacy archive restore runner and worker', () => {
       .every((reference) => Object.isFrozen(reference))).toBe(true)
   })
 
+  it('accepts exact decomposed-accent attachment names without rewriting them [audit B2]', async () => {
+    const request = await createRequest()
+    const name = 'S\u0065\u0301an.jpg'
+    const attachmentMappings = [
+      { ...validAttachmentMappings()[0]!, entryName: `attachments/${name}`, sourceRelativePath: name },
+    ]
+    const operation = startLegacyArchiveRestore({ request, WorkerClass: FakeWorker })
+    const activeWorker = worker()
+    activeWorker.emit('message', completeMessage({
+      entryCount: 4, attachmentCount: 1, attachmentMappings,
+    }))
+    activeWorker.emit('exit', 0)
+
+    expect((await operation).attachmentMappings).toEqual(attachmentMappings)
+  })
+
   it('rejects missing, malformed, host-path, or substituted attachment mappings', async () => {
     const request = await createRequest()
     const validMapping = validAttachmentMappings()[0]!
