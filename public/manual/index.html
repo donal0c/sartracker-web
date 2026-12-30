@@ -1451,6 +1451,7 @@
           </figure>
           <ul>
             <li>Close it with <strong>Close</strong> or <strong>Esc</strong> to get the map back. If a marker form is open on top, the first Esc closes the form.</li>
+            <li>During a running or paused mission, Review shows that mission, even if you looked at another one earlier. If it cannot load, Review says so and does not show another mission in its place. Press <strong>Refresh</strong> to try again. To look at another mission, finish the running one first. A saved archive that is already open stays open, with its banner, until you close it.</li>
             <li>With no active mission, Review opens full screen with a <strong>mission selector</strong>.</li>
             <li>Tabs: <strong>Mission Details</strong> (counts, dates, the audit log), <strong>Replay</strong>, <strong>Search Passes</strong>, <strong>Marker Log</strong>, <strong>Layer Console</strong>.</li>
             <li>In <strong>Marker Log</strong>, use <strong>Irish Grid</strong> for the TM65 letter reference. It keeps the entered precision when the reference matches the saved position. Otherwise it uses the saved latitude and longitude. <strong>Outside Ireland</strong> means the position is beyond the supported grid area. <strong>ITM</strong> is the separate pair of recorded metre coordinates.</li>
@@ -1506,6 +1507,19 @@
             be in the future. Finished missions show these records but do not accept new ones. The one
             exception is a correction: after an audited unlock of a locked mission, or an archive restore for
             correction, new records may be entered until the corrected archive is finalized.
+          </p>
+          <p>
+            If an assignment or pass cannot be recorded, a red <strong>not recorded</strong> line under the top
+            bar names the mission. Open <strong>Review and replay</strong> to see what you entered and why it
+            failed. Both stay, even after you close Review, change tab or start another mission, until you
+            record exactly the same entry or press <strong>Dismiss</strong> in Review. If you
+            correct the entry and record that instead, dismiss the notice for the first one. Otherwise note the
+            details, then check Search Passes for that mission before entering them again. If there is more than
+            one, the line gives the number and Review lists the newest first. Scroll the list to see the rest.
+          </p>
+          <p>
+            If an attachment or other file will not open from Review, a <strong>File not opened</strong> line
+            and notice appear in the same two places. They stay until the file opens or you press <strong>Dismiss</strong>.
           </p>
         </section>
 
