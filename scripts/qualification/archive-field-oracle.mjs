@@ -37,11 +37,14 @@ export async function compareArchiveDatabaseSnapshots({ beforePath, afterPath, m
     const schemaVersions = [before, after].map((db) => db.prepare(
       "SELECT value FROM metadata WHERE key='schema_version'",
     ).get()?.value)
-    if (schemaVersions.some((version) => !['13', '14', '15'].includes(version))) {
+    if (schemaVersions.some((version) => !['13', '14', '15', '16'].includes(version))) {
       throw new Error('Archive field oracle requires supported store schemas.')
     }
     const markerReferenceAdded = phase === 'source-to-finished'
-      && schemaVersions[0] !== '15' && schemaVersions[1] === '15'
+      && Number(schemaVersions[0]) < 15 && Number(schemaVersions[1]) >= 15
+    // Schema 16 adds only live lookup indexes, so no evidence column changes.
+    const liveIndexesAdded = phase === 'source-to-finished'
+      && schemaVersions[0] === '15' && schemaVersions[1] === '16'
     for (const db of [before, after]) {
       const missions = db.prepare('SELECT id,status FROM missions').all()
       const status = phase === 'source-to-finished' && db === before ? 'active' : 'finished'
@@ -105,7 +108,7 @@ export async function compareArchiveDatabaseSnapshots({ beforePath, afterPath, m
           }
           // Known store upgrades may change the version row without changing evidence.
           if (name === 'metadata' && !a.done && !b.done && a.value.key === 'schema_version'
-              && (a.value.value === '13' && b.value.value === '14' || markerReferenceAdded)) {
+              && (a.value.value === '13' && b.value.value === '14' || markerReferenceAdded || liveIndexesAdded)) {
             b.value = { ...b.value, value: a.value.value }
           }
           if (a.done || b.done || rowBytes(a.value) !== rowBytes(b.value)) throw new Error(`Archive ${name} lost or changed a source row.`)

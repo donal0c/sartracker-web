@@ -896,12 +896,12 @@ function computeArchivedTableContentDigest(db, input) {
 
 /**
  * True when a database stamped with this store schema may sit inside an
- * archive of this format. Store schemas 14 and 15 retain format 13's table
- * inventory; the stored schema may include additional columns.
+ * archive of this format. Store schemas 14 to 16 retain format 13's table
+ * inventory; the stored schema may include additional columns or indexes.
  */
 function storeSchemaMatchesArchiveFormat(storeSchemaVersion, archiveFormatVersion) {
   return storeSchemaVersion === archiveFormatVersion
-    || (archiveFormatVersion === 13 && [14, 15].includes(storeSchemaVersion))
+    || (archiveFormatVersion === 13 && [14, 15, 16].includes(storeSchemaVersion))
 }
 
 module.exports = {
