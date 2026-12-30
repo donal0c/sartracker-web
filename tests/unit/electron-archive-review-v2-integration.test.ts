@@ -1,6 +1,6 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { fork } from 'node:child_process'
-import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -1236,7 +1236,8 @@ describe('verified SARARCH2 archive-backed review integration [DON-252 / BCP-15]
   }, 120_000)
 
   it('reviews, opens and restores a sealed mission whose attachment name has decomposed accents [audit B2]', async () => {
-    const userDataPath = await mkdtemp(path.join(tmpdir(), 'sartracker-archive-review-accent-'))
+    // Restored attachment paths are resolved, and macOS reaches its temporary folder through a link.
+    const userDataPath = await realpath(await mkdtemp(path.join(tmpdir(), 'sartracker-archive-review-accent-')))
     temporaryDirectories.add(userDataPath)
     const store = createElectronMissionStoreWithCorrectionUtility({
       userDataPath,
@@ -1248,17 +1249,36 @@ describe('verified SARARCH2 archive-backed review integration [DON-252 / BCP-15]
       // A file already stored by an earlier version keeps its decomposed name on disk and in SQLite.
       const storedName = 'S\u0065\u0301an.txt'
       const mission = await seedReviewMission(store, storedName)
-      const ingestedBytes = Buffer.from('NEWLY ATTACHED PHOTO', 'utf8')
-      const ingestedPath = await createElectronFileSystem({ userDataPath }).ingestMarkerAttachment({
-        missionId: mission.id,
-        fileName: storedName,
-        bytesBase64: ingestedBytes.toString('base64'),
-      }, store)
-      const ingestedMarker = await store.upsertMarker({
-        mission_id: mission.id, type: 'clue', name: 'Newly attached', display_order: 1,
-        lat: 52.0599, lon: -9.5045, irish_grid_e: 480000, irish_grid_n: 580000,
-        attachment_path: ingestedPath,
-      })
+      const fileSystem = createElectronFileSystem({ userDataPath })
+      const ingested: {
+        readonly markerId: string
+        readonly path: string
+        readonly stagedName: string
+        readonly bytes: Buffer
+      }[] = []
+      // This letter doubles in size when composed. At 36 letters the stored name would pass
+      // 255 bytes; at 35 it would pass once the archive adds its own prefix.
+      for (const [index, fileName] of [
+        storedName, `${'\u0958'.repeat(36)}.jpg`, `${'\u0958'.repeat(35)}.jpg`,
+      ].entries()) {
+        const bytes = Buffer.from(`NEWLY ATTACHED PHOTO ${index}`, 'utf8')
+        const ingestedPath = await fileSystem.ingestMarkerAttachment({
+          missionId: mission.id, fileName, bytesBase64: bytes.toString('base64'),
+        }, store)
+        const marker = await store.upsertMarker({
+          mission_id: mission.id, type: 'clue', name: `Newly attached ${index}`, display_order: index + 1,
+          lat: 52.0599, lon: -9.5045, irish_grid_e: 480000, irish_grid_n: 580000,
+          attachment_path: ingestedPath,
+        })
+        const name = path.basename(ingestedPath)
+        const composed = name.normalize('NFC')
+        ingested.push({
+          markerId: marker.id,
+          path: ingestedPath,
+          stagedName: Buffer.byteLength(composed, 'utf8') > 255 ? name : composed,
+          bytes,
+        })
+      }
       await store.finishMission(mission.id)
       const finalized = await store.finalizeMission(
         mission.id,
@@ -1295,17 +1315,18 @@ describe('verified SARARCH2 archive-backed review integration [DON-252 / BCP-15]
         secret: PASSPHRASE,
       })
       const facade = createManagerFacade(manager, session.sessionId)
-      for (const [attachmentPath, referenceId] of [
-        [storedName, mission.attachment.markerId],
-        [path.basename(ingestedPath), ingestedMarker.id],
-      ]) {
+      const listedMarkers = requireRecordArray(
+        await facade.call('listMarkers', [mission.id]), 'Archived markers',
+      )
+      for (const referenceId of [mission.attachment.markerId, ...ingested.map((item) => item.markerId)]) {
+        const attachmentPath = listedMarkers.find((marker) => marker.id === referenceId)?.attachment_path
         await expect(facade.call('openAttachment', [{
           missionId: mission.id, attachmentPath, referenceKind: 'marker', referenceId,
         }])).resolves.toBe(true)
       }
       expect(openedStages).toEqual([
         { name: storedName.normalize('NFC'), bytes: mission.attachment.bytes },
-        { name: path.basename(ingestedPath), bytes: ingestedBytes },
+        ...ingested.map((item) => ({ name: item.stagedName, bytes: item.bytes })),
       ])
 
       await manager.close({ senderId: SENDER_ID, sessionId: session.sessionId })
@@ -1360,7 +1381,7 @@ describe('verified SARARCH2 archive-backed review integration [DON-252 / BCP-15]
       try {
         for (const [markerId, bytes] of [
           [mission.attachment.markerId, mission.attachment.bytes],
-          [ingestedMarker.id, ingestedBytes],
+          ...ingested.map((item) => [item.markerId, item.bytes] as const),
         ] as const) {
           const row = database.prepare('SELECT attachment_path FROM markers WHERE id = ?').get(markerId)
           expect(await readFile(String(row?.attachment_path))).toEqual(bytes)
@@ -1368,6 +1389,12 @@ describe('verified SARARCH2 archive-backed review integration [DON-252 / BCP-15]
       } finally {
         database.close()
       }
+      // The corrected mission keeps the original display names in custody and must seal again.
+      await expect(store.finalizeMission(
+        mission.id,
+        { passphrase: PASSPHRASE, recoveryCode: RECOVERY_CODE },
+        { operationId: randomUUID(), onProgress: () => undefined },
+      )).resolves.toMatchObject({ archive: { status: 'verified' } })
     } finally {
       await manager?.prepareClose().catch(() => undefined)
       await store.prepareClose().catch(() => undefined)
