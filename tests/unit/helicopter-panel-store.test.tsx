@@ -3,6 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import Database from 'better-sqlite3'
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -10,6 +11,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { HelicopterPanel } from '../../src/components/helicopter-panel'
 import { applyHelicopterRuntime, useHelicopterStore } from '../../src/features/helicopters/helicopter-store'
 import { startHelicopterRuntime } from '../../src/features/helicopters/start-helicopter-runtime'
+import { buildMissionReviewSnapshot } from '../../src/features/mission-review/mission-review-model'
 import type { MissionStore } from '../../src/infrastructure/mission-store/tauri-mission-store'
 
 const { createElectronMissionStore } = createRequire(import.meta.url)('../../electron/mission-store.cjs') as {
@@ -44,6 +46,23 @@ async function pressSave() {
     control('save').click()
     // vi.waitFor would move the fixed clock, so let real I/O turns pass instead.
     while (useHelicopterStore.getState().saving) await new Promise((resolve) => setImmediate(resolve))
+  })
+}
+
+/** Build the Review event rows from the events actually persisted in SQLite, oldest first. */
+async function reviewRows() {
+  return buildMissionReviewSnapshot({
+    mission: (await store.getMission(missionId))!, info: await store.info(),
+    events: await store.listMissionEvents(missionId), helicopters: await store.listHelicopters(missionId),
+    markers: [], devices: [], breadcrumbCount: 0, drawings: [], gpxImports: [], layerMetadata: [],
+  }).eventRows
+}
+
+/** Format a time as Review does. */
+function shown(value: string) {
+  return new Date(value).toLocaleString('en-IE', {
+    year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
   })
 }
 
@@ -101,4 +120,40 @@ it('still lets the operator deliberately clear an optional flight detail [audit 
   edit('altitude', ' ')
   await pressSave()
   await expect(store.listHelicopters(missionId)).resolves.toMatchObject([{ altitude: null, last_update: TWO }])
+})
+
+it('shows a moved helicopter in Review at its save time, after events recorded in between [audit B6]', async () => {
+  vi.setSystemTime(new Date('2026-07-06T12:00:00.000Z'))
+  await store.upsertHelicopter({
+    mission_id: missionId, slot_key: 'slot_2', call_sign: 'Rescue 115', lat: 52.3, lon: -9.4,
+  })
+  vi.setSystemTime(new Date(TWO))
+  edit('lat', '52.2')
+  edit('lon', '-9.3')
+  await pressSave()
+  expect(await store.listHelicopters(missionId)).toContainEqual(expect.objectContaining({
+    slot_key: 'slot_1', lat: 52.2, lon: -9.3, last_update: TWO, updated_at: TWO,
+  }))
+  const rows = (await reviewRows()).filter((row) => row.eventType.startsWith('helicopter_'))
+  expect(rows.map((row) => [row.timestampDisplay, row.description])).toEqual([
+    [shown(TEN), `Helicopter saved as Rescue 118. Last Update: ${shown(TEN)}.`],
+    [shown('2026-07-06T12:00:00.000Z'), `Helicopter saved as Rescue 115. Last Update: ${shown('2026-07-06T12:00:00.000Z')}.`],
+    [shown(TWO), `Helicopter saved as Rescue 118. Last Update: ${shown(TWO)}.`],
+  ])
+})
+
+it('keeps an impossible historical Last Update and marks it unverified in Review [audit B6]', async () => {
+  const recorded = '2026-02-30T14:30:00Z'
+  const database = new Database(path.join(directory, 'mission-store.sqlite'))
+  database.prepare('UPDATE helicopters SET last_update = ? WHERE mission_id = ?').run(recorded, missionId)
+  database.close()
+  edit('call-sign', 'Rescue 116')
+  await pressSave()
+  await expect(store.listHelicopters(missionId)).resolves.toMatchObject([
+    { call_sign: 'Rescue 116', last_update: recorded, updated_at: TWO },
+  ])
+  expect((await reviewRows()).find((row) => row.eventType === 'helicopter_updated')).toMatchObject({
+    timestampDisplay: shown(TWO),
+    description: `Helicopter saved as Rescue 116. Last Update recorded as "${recorded}" (unverified: not a full, valid date and time with a time zone).`,
+  })
 })

@@ -9,6 +9,7 @@ import type {
   MissionStoreInfo,
 } from '../../infrastructure/mission-store/tauri-mission-store'
 import { buildLayerCatalogTree } from '../layers/layer-catalog-builder'
+import { parseHelicopterLastUpdate } from '../helicopters/helicopter-observation-time'
 import { readMarkerGridReference } from '../markers/marker-draft'
 import type {
   LayerCatalogMetadataEntry,
@@ -190,12 +191,31 @@ function buildEventRow(event: MissionEvent): MissionReviewEventRow {
 
   return {
     id: event.id,
-    timestampDisplay: formatTimestamp(event.timestamp),
+    timestampDisplay: formatEventTimestamp(event),
     eventType: event.event_type,
     title: eventMeta.title,
     description: describeMissionEvent(event.event_type, details, eventMeta.description),
     rawDetails: details,
   }
+}
+
+/**
+ * Formats an event's own time. Earlier versions stored the typed helicopter Last
+ * Update here unchecked, so an unreadable one is shown as recorded, not guessed.
+ */
+function formatEventTimestamp(event: MissionEvent): string {
+  const isHelicopterSave = event.event_type === 'helicopter_created' || event.event_type === 'helicopter_updated'
+  return isHelicopterSave && parseHelicopterLastUpdate(event.timestamp) === null
+    ? `${event.timestamp} (unverified time)`
+    : formatTimestamp(event.timestamp)
+}
+
+/** Describes a recorded observation time without turning an unreadable one into a believable date. */
+function describeHelicopterLastUpdate(lastUpdate: string | null): string {
+  if (lastUpdate === null) return ''
+  return parseHelicopterLastUpdate(lastUpdate) === null
+    ? ` Last Update recorded as "${lastUpdate}" (unverified: not a full, valid date and time with a time zone).`
+    : ` Last Update: ${formatTimestamp(lastUpdate)}.`
 }
 
 function buildMarkerRow(
@@ -401,7 +421,7 @@ function describeMissionEvent(
       const callSign = readString(details, 'call_sign')
       const lastUpdate = readString(details, 'last_update')
       return `${callSign === null ? 'Helicopter saved.' : `Helicopter saved as ${callSign}.`}`
-        + `${lastUpdate === null ? '' : ` Last Update: ${formatTimestamp(lastUpdate)}.`}`
+        + describeHelicopterLastUpdate(lastUpdate)
     }
     case 'gpx_import_created':
     case 'gpx_import_updated':

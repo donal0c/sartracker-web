@@ -90,7 +90,7 @@ describe('mission review model', () => {
   it('shows a helicopter Last Update separately from the time its change was saved [audit B6]', () => {
     const rows = buildMissionReviewSnapshot({
       mission: createMission(), info: createStoreInfo(), markers: [], devices: [],
-      breadcrumbCount: 0, drawings: [], gpxImports: [], layerMetadata: [],
+      breadcrumbCount: 0, drawings: [], helicopters: [], gpxImports: [], layerMetadata: [],
       events: [
         createEvent('helicopter_updated', { call_sign: 'Rescue 118', last_update: '2026-01-06T10:00:00.000Z' }),
         createEvent('helicopter_created', { call_sign: 'Rescue 115' }),
@@ -105,6 +105,26 @@ describe('mission review model', () => {
       'Helicopter saved as Rescue 115.',
     ])
   })
+
+  it.each(['2026-02-30T14:30:00Z', '2026-07-06T14:30:00', '2026-07-06', '14:30'])(
+    'shows a historical helicopter time of %s as recorded and unverified, never as a guessed date [audit B6]',
+    (recorded) => {
+      const [row] = buildMissionReviewSnapshot({
+        mission: createMission(), info: createStoreInfo(), markers: [], devices: [],
+        breadcrumbCount: 0, drawings: [], helicopters: [], gpxImports: [], layerMetadata: [],
+        // Earlier versions also used the entered Last Update as the event's own time.
+        events: [{
+          ...createEvent('helicopter_updated', { call_sign: 'Rescue 118', last_update: recorded }),
+          timestamp: recorded,
+        }],
+      }).eventRows
+      expect(row).toMatchObject({
+        timestampDisplay: `${recorded} (unverified time)`,
+        description: `Helicopter saved as Rescue 118. Last Update recorded as "${recorded}" (unverified: not a full, valid date and time with a time zone).`,
+        rawDetails: { last_update: recorded },
+      })
+    },
+  )
 
   it('builds a valid snapshot with zero data', () => {
     const snapshot = buildMissionReviewSnapshot({
