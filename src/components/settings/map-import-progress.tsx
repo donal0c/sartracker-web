@@ -1,8 +1,10 @@
 import type { OfficialMapImportProgress } from '../../types/electron-bridge'
 
+export type MapSetupProgress = OfficialMapImportProgress | { phase: 'choose'; completed: 0; total: null }
+
 /** Report measured bytes or accepted tiles. The native integrity check has no percentage. */
 export function MapImportProgress({ progress, cancel }: {
-  readonly progress: OfficialMapImportProgress
+  readonly progress: MapSetupProgress
   readonly cancel: () => void
 }) {
   const { phase, completed, total } = progress
@@ -12,10 +14,11 @@ export function MapImportProgress({ progress, cancel }: {
   return (
     <div className="flex flex-wrap items-center gap-3 text-xs text-stone-100">
       <span data-testid="official-map-import-progress">
-        {phase === 'preview' ? 'Checking map position and colours…' :
+        {phase === 'choose' ? 'Choose a Discovery map file…' :
+          phase === 'preview' ? 'Checking map position and colours…' :
           phase === 'integrity' ? 'Checking map database…' :
           phase === 'tiles' ? `Checked ${completed.toLocaleString()} tiles` :
-          `${label} · ${total ? Math.floor(completed / total * 100) : 0}%`}
+          total ? `${label} · ${Math.floor(completed / total * 100)}%` : `${label}…`}
       </span>
       <button className="sar-button px-3 py-2" type="button" onClick={cancel}
         data-testid="cancel-official-map-package">Cancel import</button>

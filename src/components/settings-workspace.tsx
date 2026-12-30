@@ -40,8 +40,7 @@ import { useParticipantStore } from '../features/participants/participant-store'
 import { catalogueOptionsForMissionPhase } from '../features/participants/start-participant-runtime'
 import { AdvancedSection } from './settings/advanced-section'
 import { LazyScreenBoundary } from './lazy-screen-boundary'
-import { MapImportProgress } from './settings/map-import-progress'
-import type { OfficialMapImportProgress } from '../types/electron-bridge'
+import { MapImportProgress, type MapSetupProgress } from './settings/map-import-progress'
 import { MissionDefaultsSection } from './settings/mission-defaults-section'
 import { SettingsApplyFailureNotice } from './settings/settings-apply-failure-notice'
 import { SettingsSectionNav } from './settings/settings-section-nav'
@@ -77,7 +76,7 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
   const [draft, setDraft] = useState<AppSettingsDraft | null>(null)
   const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
-  const [mapProgress, setMapProgress] = useState<OfficialMapImportProgress | null>(null)
+  const [mapProgress, setMapProgress] = useState<MapSetupProgress | null>(null)
   const mapRequest = useRef<AbortController | null>(null)
   const importing = mapProgress !== null
   const [testing, setTesting] = useState(false)
@@ -188,6 +187,7 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
   const blockingSections = SETTINGS_SECTIONS.filter((section) => errorCounts[section.id] > 0)
   const hasValidationErrors = Object.keys(validationErrors).length > 0
   const pendingMap = draft?.officialMaps.packages.find((entry) => entry.status === 'pending')
+  const mapSaveBlocked = Boolean(pendingMap && unfinished)
   const separateLogin = Boolean(pendingMap && (draft?.dataSource.secretInput.trim() || draft?.dataSource.clearSecret))
 
   return (
@@ -256,6 +256,10 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
           <div className="space-y-3">
             {mapProgress ? (
               <MapImportProgress progress={mapProgress} cancel={() => void cancelImport()} />
+            ) : mapSaveBlocked ? (
+              <p role="alert" className="text-sm font-bold text-amber-300">
+                Maps can only be saved between missions. Remove the pending map in Mapping to save other changes.
+              </p>
             ) : separateLogin ? (
               <p className="text-xs font-semibold text-rose-300" role="alert">
                 Save tracking login changes separately. In Mapping, remove the pending map, save, then add it again.
@@ -332,7 +336,7 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
                   <button
                     className="border border-rose-400/60 bg-rose-900/80 px-3 py-1.5 text-[11px] font-bold uppercase tracking-wider text-rose-50 disabled:opacity-40"
                     data-testid="settings-stop-tracking-confirm"
-                    disabled={saving || importing || separateLogin || hasValidationErrors}
+                    disabled={saving || importing || mapSaveBlocked || separateLogin || hasValidationErrors}
                     onClick={() => {
                       const confirmed = pendingTrackingStop
                       setPendingTrackingStop(null)
@@ -363,7 +367,7 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
             <button
               className="sar-button px-4 py-2 text-[11px] font-bold uppercase tracking-wider disabled:opacity-40"
               data-testid="settings-save"
-              disabled={draft === null || saving || importing || separateLogin || hasValidationErrors}
+              disabled={draft === null || saving || importing || mapSaveBlocked || separateLogin || hasValidationErrors}
               onClick={() => handleSave(false)}
               type="button"
             >
@@ -376,6 +380,7 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
                 draft === null ||
                 saving ||
                 importing ||
+                mapSaveBlocked ||
                 separateLogin ||
                 hasValidationErrors ||
                 !draft.missionDefaults.autoRefreshEnabled
@@ -430,10 +435,10 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
               <MappingSection
                 busy={saving || importing}
                 beginImport={() => {
-                  if (mapRequest.current) return null
+                  if (mapRequest.current || useMissionStore.getState().phase !== 'idle') return null
                   const request = new AbortController()
                   mapRequest.current = request
-                  setMapProgress({ phase: 'copy', completed: 0, total: null })
+                  setMapProgress({ phase: 'choose', completed: 0, total: null })
                   return request.signal
                 }}
                 onProgress={(progress) => {
@@ -559,7 +564,7 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
    * has closed, never only logged.
    */
   async function saveAndApply(forceConnect: boolean): Promise<void> {
-    if (draft === null || saving || importing || separateLogin || hasValidationErrors) {
+    if (draft === null || saving || importing || mapSaveBlocked || separateLogin || hasValidationErrors) {
       return
     }
 

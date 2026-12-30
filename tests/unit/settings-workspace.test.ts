@@ -644,6 +644,29 @@ describe('SettingsWorkspace', () => {
     expect(packageStatus.textContent).not.toContain('reeks-standard-60km-z16.mbtiles')
   })
 
+  it.each(['active', 'paused', 'recovery'] as const)('explains why map setup is blocked during %s [DON-448]', async (phase) => {
+    const { SettingsWorkspace } = await import('../../src/components/settings-workspace')
+    const { useMissionStore } = await import('../../src/features/mission/mission-store')
+    arrangeDefaults()
+    mocks.isElectronRuntimeAvailable.mockReturnValue(true)
+    const choose = vi.fn()
+    Object.defineProperty(window, 'sartrackerElectron', { configurable: true, value: { chooseOfficialMapPackagePath: choose } })
+    useMissionStore.setState({ phase })
+    try {
+      render(React.createElement(SettingsWorkspace, { open: true, onClose: vi.fn() }))
+      await openSection('mapping')
+      const add = getButton('[data-testid="choose-official-map-package"]')
+      expect(add.disabled).toBe(true)
+      expect(document.getElementById('map-setup-notice')?.textContent).toContain(
+        phase === 'active' ? 'running' : phase === 'paused' ? 'paused' : 'recovery')
+      add.click()
+      expect(choose).not.toHaveBeenCalled()
+      act(() => useMissionStore.setState({ phase: 'idle' }))
+      expect(add.disabled).toBe(false)
+      expect(document.getElementById('map-setup-notice')).toBeNull()
+    } finally { act(() => useMissionStore.setState({ phase: 'idle' })) }
+  })
+
   it('lets the operator close Settings when the drive hangs and ignores late replies [DON-144]', async () => {
     const { SettingsWorkspace } = await import('../../src/components/settings-workspace')
     arrangeDefaults()
@@ -672,6 +695,8 @@ describe('SettingsWorkspace', () => {
     await openSection('mapping')
     await act(async () => getButton('[data-testid="choose-official-map-package"]').click())
     const add = getButton('[data-testid="choose-official-map-package"]')
+    expect(document.body.textContent).toContain('Choose a Discovery map file')
+    expect(document.body.textContent).not.toContain('Copying Discovery')
     expect(add.disabled).toBe(true)
     await act(async () => {
       add.click()
@@ -777,6 +802,12 @@ describe('SettingsWorkspace', () => {
     expect(document.body.textContent).toContain('5.00 GB')
     expect(document.body.textContent).not.toMatch(/National|Mission Area|Kerry\/West/u)
     expect(document.body.textContent).toContain('copied into SAR Tracker storage')
+    const { useMissionStore } = await import('../../src/features/mission/mission-store')
+    try {
+      act(() => useMissionStore.setState({ phase: 'active' }))
+      expect(getButton('[data-testid="settings-save"]').disabled).toBe(true)
+      expect(document.body.textContent).toContain('Maps can only be saved between missions')
+    } finally { act(() => useMissionStore.setState({ phase: 'idle' })) }
 
     await act(async () => {
       getButton('[data-testid="settings-save"]').click()
