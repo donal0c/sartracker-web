@@ -85,6 +85,11 @@ describe('correction unlock event bounds [audit B8]', () => {
     ['restored photos outside the mission folder', (ledger: unknown[]) => ledger.map((entry) => ({
       ...entry as object, replacement: { attachment_path: `/elsewhere/correction-${TOKEN}-0000-photo-${'a'.repeat(16)}.jpg` },
     }))],
+    ...['data', '/data/..', '/data/.', '/data/', '/da\nta'].map((folder): [string, (ledger: unknown[]) => unknown[]] => [
+      `every original in the impossible folder ${JSON.stringify(folder)}`,
+      // Padded so that the record stays above the size at which the list is checked.
+      (ledger) => ledger.map((entry) => ({ ...entry as object, previous: { attachment_path: `${folder}/${'p'.repeat(3_000)}${FOLDER}photo.jpg` } })),
+    ]),
     ['a relative path naming another photo', (ledger: unknown[]) => [...ledger, {
       ...relocation(9_999),
       previous: { ...relocation(0).previous, relative_path: 'missions/mission-1/attachments/other.jpg' },
@@ -104,6 +109,14 @@ describe('correction unlock event bounds [audit B8]', () => {
     expect(parseBoundedMissionEventDetails('mission_unlocked', JSON.stringify({
       ...unlockWithLedger(MAX_MISSION_EVENT_BYTES * 2), [field]: undefined,
     }))).toBeNull()
+  })
+
+  it.each(['archive_correction_operation_id', 'restored_from_archive_id'])('rejects an oversized unlock whose %s is not text', (field) => {
+    for (const value of [{ toString: null }, 7, ['a']]) {
+      expect(parseBoundedMissionEventDetails('mission_unlocked', JSON.stringify({
+        ...unlockWithLedger(MAX_MISSION_EVENT_BYTES * 2), [field]: value,
+      }))).toBeNull()
+    }
   })
 
   it('rejects an oversized unlock with fields nested too deeply to serialize', () => {

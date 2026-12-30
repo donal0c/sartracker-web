@@ -668,6 +668,7 @@ module.exports = {
   ArchiveAttachmentError,
   MAX_ATTACHMENT_BYTES,
   enumerateArchiveAttachments,
+  normalizeRestoredAttachmentPath,
   projectAttachmentEntryProofs,
   projectAttachmentManifest,
   readCustodyV2,

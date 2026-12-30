@@ -1,5 +1,6 @@
 'use strict'
 
+const { normalizeRestoredAttachmentPath } = require('./archive-attachments.cjs')
 const {
   createOperationAttachmentPathCheck,
   isCorrectionAttachmentNameFrom,
@@ -43,8 +44,8 @@ function isOversizedMissionEvent(detailsJson) {
 
 /** Requires a restore unlock whose ledger holds only distinct, consistent relocations it made. */
 function isCorrectionRelocationLedger(authority, relocations, missionId) {
-  if (!IDENTIFIER.test(authority.archive_correction_operation_id ?? '')
-    || !IDENTIFIER.test(authority.restored_from_archive_id ?? '')
+  if (![authority.archive_correction_operation_id, authority.restored_from_archive_id]
+    .every((value) => typeof value === 'string' && IDENTIFIER.test(value))
     || authority.resulting_status !== 'finished' || authority.storage_state !== 'live'
     || !Array.isArray(relocations) || relocations.length < 1) return false
   const isOperationPath = createOperationAttachmentPathCheck(authority.archive_correction_operation_id)
@@ -65,7 +66,8 @@ function isCorrectionRelocationLedger(authority, relocations, missionId) {
 
 /**
  * Requires each restored photo to have one original, each original to have one restored
- * photo carrying its name, and each side to use one attachment folder of this mission.
+ * photo carrying its name, and each side to use one attachment folder of this mission,
+ * written as the archive reader itself requires.
  */
 function hasConsistentPaths(missionId, relocations) {
   const sources = new Map()
@@ -76,14 +78,19 @@ function hasConsistentPaths(missionId, relocations) {
     const known = sources.get(replacement.attachment_path)
     if (known !== undefined && known !== source) return false
     if (known !== undefined) continue
+    if (![source, replacement.attachment_path].every((value) => isArchivedPath(value, missionId))) return false
     sources.set(replacement.attachment_path, source)
     previousFolders.add(folderOf(source))
     replacementFolders.add(folderOf(replacement.attachment_path))
     if (!isCorrectionAttachmentNameFrom(fileName(replacement.attachment_path), fileName(source))) return false
   }
   return new Set(sources.values()).size === sources.size
-    && [previousFolders, replacementFolders].every((folders) => folders.size === 1
-      && [...folders][0].replaceAll('\\', '/').endsWith(`/missions/${missionId}/attachments/`))
+    && previousFolders.size === 1 && replacementFolders.size === 1
+}
+
+/** Applies the archive reader's own rule for a photo path recorded on any platform. */
+function isArchivedPath(value, missionId) {
+  try { return normalizeRestoredAttachmentPath(value, missionId) === value } catch { return false }
 }
 
 /** Returns the last part of a path written with either separator. */
@@ -102,19 +109,29 @@ function relativeAttachmentPath(missionId, attachmentPath) {
 }
 
 /**
- * Requires every relocated reference to name a record this mission holds. Versions and
- * events are append-only and a deleted marker is only marked retired, so later photo
- * edits and deletions still pass.
+ * Requires every relocated reference to name a record of this mission that holds the
+ * listed restored photo. Versions and events are append-only, so theirs never changes.
+ * A marker's photo may be changed or cleared later, but every archived marker has a
+ * version from before the restore, which keeps it. Later photo edits and deletions
+ * therefore still pass.
  */
 function namesMissionEvidence(database, missionId, relocations) {
-  const marker = database.prepare('SELECT 1 FROM markers WHERE id = ? AND mission_id = ?')
+  // Damaged JSON is a mismatch, not a reader failure.
+  const versionPath = "CASE WHEN json_valid(state_json) THEN json_extract(state_json, '$.attachment_path') END"
+  const marker = database.prepare(`SELECT 1 FROM markers WHERE id = @referenceId AND mission_id = @missionId
+    AND (attachment_path = @photo OR EXISTS (SELECT 1 FROM mission_object_versions
+      WHERE mission_id = @missionId AND object_type = 'marker' AND object_id = @referenceId
+        AND ${versionPath} = @photo))`)
   const version = database.prepare(`SELECT 1 FROM mission_object_versions
-    WHERE id = ? AND mission_id = ? AND object_type = 'marker'`)
-  const event = database.prepare('SELECT 1 FROM mission_events WHERE id = ? AND mission_id = ? AND event_type = ?')
-  return relocations.every(({ referenceKind, referenceId }) => {
-    if (referenceKind === 'marker') return marker.get(referenceId, missionId) !== undefined
-    if (referenceKind === 'marker_version') return version.get(referenceId, missionId) !== undefined
-    return event.get(referenceId, missionId, referenceKind) !== undefined
+    WHERE id = @referenceId AND mission_id = @missionId AND object_type = 'marker' AND ${versionPath} = @photo`)
+  const event = database.prepare(`SELECT 1 FROM mission_events
+    WHERE id = @referenceId AND mission_id = @missionId AND event_type = @referenceKind
+      AND CASE WHEN json_valid(details_json) THEN json_extract(details_json, '$.attachment_path') END = @photo`)
+  return relocations.every(({ referenceKind, referenceId, replacement }) => {
+    const record = { referenceId, missionId, photo: replacement.attachment_path }
+    if (referenceKind === 'marker') return marker.get(record) !== undefined
+    if (referenceKind === 'marker_version') return version.get(record) !== undefined
+    return event.get({ ...record, referenceKind }) !== undefined
   })
 }
 

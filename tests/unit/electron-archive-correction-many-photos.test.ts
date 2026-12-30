@@ -54,6 +54,7 @@ interface MissionStore {
   readonly syncBackup: (trigger?: string) => Promise<unknown>
   readonly startMissionCleanup: (input: Row, context: Row) => Promise<Row>
   readonly getMission: (missionId: string) => Promise<Row>
+  readonly listMissions: () => Promise<readonly Row[]>
   readonly unlockFinalizedMission: (input: Row) => Promise<Row>
   readonly readMissionReview: (input: Row) => Promise<{ readonly auditEvents: readonly Row[] }>
   readonly readMissionReplay: (input: Row) => Promise<{ readonly missionLifecycle: Row }>
@@ -653,6 +654,10 @@ describe('archive correction for a mission with many photos [audit B8]', () => {
         .map((rename) => (relocations: Relocation[]) => relocations.map((entry) => (
           String(entry.previous.attachment_path).endsWith('/photo-1.jpg')
             ? { ...entry, previous: { attachment_path: rename(String(entry.previous.attachment_path)) } } : entry))),
+      // Every original moved to a folder that no archive accepts.
+      (relocations) => relocations.map((entry) => ({
+        ...entry, previous: { ...entry.previous, attachment_path: `../data${String(entry.previous.attachment_path)}` },
+      })),
     ]
     editRelocations(userDataPath, (relocations) => { original = relocations; return relocations })
     for (const apply of damage) {
@@ -800,6 +805,13 @@ describe('archive correction for a mission with many photos [audit B8]', () => {
           ...entry, previous: { attachment_path: `/elsewhere${String(entry.previous.attachment_path)}` },
         })),
         ...['marker', 'marker_version', 'marker_attachment_ingested'].map((kind) => editFirst(original, isKind(kind), invent)),
+        // Two real records of one kind listed against each other's photos.
+        ...['marker', 'marker_version', 'marker_created', 'marker_attachment_ingested'].map((kind) => {
+          const [first, second] = original.filter((entry) => isKind(kind)(entry)
+            && (kind !== 'marker_attachment_ingested' || entry.replacement.relative_path !== undefined))
+          return original.map((entry) => (entry === first ? { ...entry, referenceId: second?.referenceId }
+            : entry === second ? { ...entry, referenceId: first?.referenceId } : entry))
+        }),
       ]
       for (const damaged of damage) {
         editRelocations(userDataPath, () => damaged)
@@ -816,6 +828,22 @@ describe('archive correction for a mission with many photos [audit B8]', () => {
         .get(markers[1]?.id).retired_at).not.toBeNull())
       await expect(store.getMission(missionId)).resolves.toMatchObject({ status: 'finished', storage_state: 'live' })
       await expect(store.readMissionReview({ missionId, includeTelemetry: false, auditLimit: 500 })).resolves.toBeDefined()
+    } finally {
+      await closeStore(store)
+    }
+  }, 120_000)
+
+  it('keeps other missions listed when a large unlock holds a malformed operation identifier', async () => {
+    const userDataPath = createUserDataPath()
+    const store = openStore(userDataPath)
+    try {
+      const { missionId } = await restoreMissionWithManyPhotos(userDataPath, store)
+      const { id: otherId } = await store.createMission({ name: 'Other mission' })
+      withDatabase(userDataPath, (database) => database.prepare(`UPDATE mission_events SET details_json = json_set(
+        details_json, '$.archive_correction_operation_id', json('{"toString":null}')) WHERE event_type = 'mission_unlocked'`).run())
+      const missions = await store.listMissions()
+      expect(missions.find(({ id }) => id === missionId)).toMatchObject({ storage_state: 'cleanup_in_progress' })
+      expect(missions.find(({ id }) => id === otherId)).toMatchObject({ storage_state: 'live' })
     } finally {
       await closeStore(store)
     }
