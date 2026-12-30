@@ -11,6 +11,26 @@ export type ReviewFailure = {
   readonly reason: string
 }
 
+/** What did not happen, as the first words of every notice. */
+const TITLES: Readonly<Record<ReviewFailure['kind'], string>> = {
+  assignment: 'Search assignment not recorded',
+  pass: 'Search pass not recorded',
+  file: 'File not opened',
+}
+
+/** Names one failure and the mission it belongs to. */
+export function describeReviewFailure(failure: ReviewFailure): string {
+  return `${TITLES[failure.kind]} for ${failure.missionName}`
+}
+
+/** One line for the strip under the top bar, or null when nothing is outstanding. */
+export function summarizeReviewFailures(failures: readonly ReviewFailure[]): string | null {
+  const newest = failures[0]
+  if (newest === undefined) return null
+  const count = failures.length > 1 ? `${failures.length} Review failures need attention. Newest: ` : ''
+  return `${count}${describeReviewFailure(newest)}. Open Review and replay for the details.`
+}
+
 type ReviewFailureStoreState = {
   /** Newest first, so the latest failure is the one in view. */
   readonly failures: readonly ReviewFailure[]

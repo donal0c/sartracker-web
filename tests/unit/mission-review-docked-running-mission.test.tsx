@@ -5,14 +5,14 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
-import { act, createElement } from 'react'
+import { act, createElement, Fragment } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { RuntimeSafetyBanner } from '../../src/App'
 import { MissionReviewWorkspace } from '../../src/components/mission-review-workspace'
 import { useReviewFailureStore } from '../../src/features/mission-review/review-failure-store'
 import { formatDublinDateTimeLocal } from '../../src/features/mission-review/dublin-local-time'
-import { shouldIgnoreMapInteraction } from '../../src/features/map/map-interaction-guards'
 import { useMapTargetStore } from '../../src/features/map/map-target-store'
 import {
   applyMissionReviewController,
@@ -76,7 +76,9 @@ describe('docked Review follows the running mission [audit B9]', { timeout: 30_0
     host = document.createElement('div')
     document.body.append(host)
     root = createRoot(host)
-    await act(async () => root.render(createElement(MissionReviewWorkspace)))
+    await act(async () => root.render(createElement(Fragment, null,
+      createElement(RuntimeSafetyBanner, { browserTestingMode: false }),
+      createElement(MissionReviewWorkspace))))
   })
 
   afterEach(async () => {
@@ -334,17 +336,17 @@ describe('docked Review follows the running mission [audit B9]', { timeout: 30_0
 
       // The real store refuses a record for the mission that has now finished.
       await act(async () => saveGate.resolve())
-      const notice = () => host.querySelector('[data-testid="review-failure"]')
-      await waitUntil(() => expect(notice()?.textContent).toContain(`not recorded for ${FIRST_NAME}`))
-      expect(notice()?.getAttribute('role')).toBe('alert')
-      expect(notice()?.textContent).toContain(FIRST_AREA)
-      expect(notice()?.textContent).toContain('Coordinator One')
+      await waitUntil(() => expect(strip()?.textContent).toContain(`not recorded for ${FIRST_NAME}`))
+      expect(strip()?.getAttribute('role')).toBe('alert')
 
       await openReview()
       await waitForSnapshot(second.id)
-      expect(notice()).not.toBeNull()
+      expect(notices()).toEqual([expect.stringContaining(`not recorded for ${FIRST_NAME}`)])
+      expect(notices()[0]).toContain(FIRST_AREA)
+      expect(notices()[0]).toContain('Coordinator One')
       clickButton('Dismiss')
-      expect(notice()).toBeNull()
+      expect(notices()).toEqual([])
+      expect(strip()).toBeNull()
     },
   )
 
@@ -417,6 +419,9 @@ describe('docked Review follows the running mission [audit B9]', { timeout: 30_0
       }
 
       await setOpen(false)
+      expect(strip()?.textContent).toContain(`not recorded for ${FIRST_NAME}`)
+      await openReview()
+      await waitForSnapshot(first.id)
       expect(notices()).toEqual([expect.stringContaining(failedEntry)])
       expect(notices()[0]).toContain(`not recorded for ${FIRST_NAME}`)
       expect(notices()[0]).toContain(`Outing: ${FIRST_AREA} outing, started `)
@@ -482,6 +487,7 @@ describe('docked Review follows the running mission [audit B9]', { timeout: 30_0
   })
 
   it('puts the newest failure first with a pinned count, and scrolls back to it', async () => {
+    await openReview()
     const report = (key: string, reason: string) => act(async () => useReviewFailureStore.getState().reportFailure({
       key, kind: 'pass', missionName: FIRST_NAME, details: ['Notes: long entry'], reason,
     }))
@@ -514,16 +520,42 @@ describe('docked Review follows the running mission [audit B9]', { timeout: 30_0
     expect(notices()).toEqual([expect.stringContaining('Second refusal.')])
   })
 
-  it('keeps clicks on the notice text away from the live map', async () => {
-    await act(async () => useReviewFailureStore.getState().reportFailure({
-      key: 'one', kind: 'pass', missionName: FIRST_NAME, details: ['Team: Team One'], reason: 'Disk is full.',
+  it('keeps details and Dismiss inside Review, with only one line and nothing to press outside it', async () => {
+    const report = (key: string, missionName: string) => act(async () => useReviewFailureStore.getState().reportFailure({
+      key, kind: 'pass', missionName, details: ['Team: Team One'], reason: 'Disk is full.',
     }))
-    for (const target of host.querySelectorAll('[data-testid="review-failures"] *')) {
-      expect(shouldIgnoreMapInteraction({
-        currentMissionId: 'mission-1', missionPhase: 'active', target,
-        interactiveSelector: 'button, input, select, label, textarea, a',
-      })).toBe(true)
-    }
+    await report('one', FIRST_NAME)
+    // Nothing floats over the map: no text to click through, and no button to leave a second click behind.
+    expect(notices()).toEqual([])
+    expect(findButton('Dismiss')).toBeUndefined()
+    expect(strip()?.textContent).toBe(
+      `Search pass not recorded for ${FIRST_NAME}. Open Review and replay for the details.`,
+    )
+    expect(strip()?.querySelector('button')).toBeNull()
+
+    await report('two', SECOND_NAME)
+    expect(strip()?.textContent).toBe(
+      `2 Review failures need attention. Newest: Search pass not recorded for ${SECOND_NAME}. Open Review and replay for the details.`,
+    )
+    await openReview()
+    const panel = host.querySelector('[role="dialog"][data-map-interaction-boundary="true"]')
+    expect(panel?.querySelectorAll('[data-testid="review-failure"]')).toHaveLength(2)
+    expect(notices()).toHaveLength(2)
+  })
+
+  it('shows failed pass times exactly as entered, fractions of a second included', async () => {
+    const first = await startMission(FIRST_NAME, FIRST_MARKER, 52.01)
+    await addSearchArea(first, FIRST_AREA)
+    await openReview()
+    await waitForSnapshot(first.id)
+    await openSearchPasses()
+    await recordAssignment()
+    await waitUntil(() => expect(useMissionReviewStore.getState().searchOperations.assignments).toHaveLength(1))
+    upsertSearchPass = async () => { throw new Error('Disk is full.') }
+    const startedLocal = `${localMinute(-6)}:30.751`
+    await submitPass(undefined, startedLocal)
+    await waitUntil(() => expect(notices()).toHaveLength(1))
+    expect(notices()[0]).toContain(`Time: ${startedLocal.replace('T', ' ')} (Europe/Dublin) to `)
   })
 
   it('moves an open full-width Review from a finished mission to the one that starts', async () => {
@@ -639,11 +671,11 @@ describe('docked Review follows the running mission [audit B9]', { timeout: 30_0
   }
 
   /** Declares a completed pass inside the outing. */
-  async function submitPass(assignmentId?: string): Promise<void> {
+  async function submitPass(assignmentId?: string, startedLocal = localMinute(-6)): Promise<void> {
     const { assignments } = useMissionReviewStore.getState().searchOperations
     await waitUntil(() => expect(field('search-pass-assignment')?.closest('fieldset')?.disabled).toBe(false))
     fill('search-pass-assignment', assignmentId ?? assignments[0]!.id)
-    fill('search-pass-start', localMinute(-6))
+    fill('search-pass-start', startedLocal)
     fill('search-pass-end', localMinute(-3))
     await press('search-pass-record')
   }
@@ -675,7 +707,12 @@ describe('docked Review follows the running mission [audit B9]', { timeout: 30_0
     return review.auditEvents.map((event) => event.event_type)
   }
 
-  /** The text of each failure notice shown outside Review. */
+  /** The one-line alert under the top bar, which shows whether or not Review is open. */
+  function strip(): Element | null {
+    return host.querySelector('[data-testid="review-failure-banner"]')
+  }
+
+  /** The text of each failure notice shown inside Review. */
   function notices(): readonly string[] {
     return [...host.querySelectorAll('[data-testid="review-failure"]')].map((notice) => notice.textContent ?? '')
   }

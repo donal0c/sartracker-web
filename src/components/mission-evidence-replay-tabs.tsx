@@ -194,7 +194,7 @@ export function MissionReplayTab(props: {
 /** Coordinator entry and revision display for stable areas, assignments, and repeated passes. */
 export function SearchOperationsTab(props: {
   readonly controller: MissionReviewController | null
-  /** The mission these records belong to, named if a save fails after the form has gone. */
+  /** The mission these records belong to, named in the notice if a save fails. */
   readonly mission: { readonly id: string; readonly name: string }
   readonly operations: MissionReviewRuntimeState['searchOperations']
   readonly readOnly: boolean
@@ -320,7 +320,7 @@ export function SearchOperationsTab(props: {
           `Team: ${assignment.team_id}`,
           `Assignment: ${assignment.id}`,
           `Outcome: ${outcome}`,
-          `Time: ${formatReplayTime(startedAt, 'Europe/Dublin')} to ${endedAt === null ? 'not entered' : formatReplayTime(endedAt, 'Europe/Dublin')}`,
+          `Time: ${formatEnteredTime(startedAt)} to ${endedAt === null ? 'not entered' : formatEnteredTime(endedAt)}`,
           `Coordinator: ${coordinatorName}`,
           ...detailLine('Participants', passParticipantIds),
           ...detailLine('Clues', clueIds),
@@ -380,6 +380,11 @@ export function SearchOperationsTab(props: {
       {props.operations.passes.length === 0 ? <p className="mt-3 text-sm text-stone-400">No passes match this page.</p> : props.operations.passes.map((pass) => <div className="mt-3 rounded-xl border border-stone-800 p-3 text-sm" data-testid={`search-pass-${pass.id}`} key={pass.id}><p><strong>Coordinator-declared: {pass.outcome}</strong> · revision {pass.version_sequence}</p><p className="mt-1 text-xs text-stone-400">{formatReplayTime(pass.started_at, 'Europe/Dublin')} → {pass.ended_at === null ? 'active' : formatReplayTime(pass.ended_at, 'Europe/Dublin')}</p><p className="mt-1 font-mono text-[11px] text-stone-500">Area {pass.search_area_id} · assignment {pass.assignment_id}</p><p className="mt-1 text-xs text-stone-500">Links: {pass.participant_count} participants · {pass.clue_count} clues · {pass.track_evidence_count} tracks</p></div>)}
     </section>
   </div>
+}
+
+/** A pass time exactly as the form holds it, with any fraction of a second, so it can be entered again. */
+function formatEnteredTime(value: string): string {
+  return `${formatDublinDateTimeLocal(value).replace('T', ' ')} (Europe/Dublin)`
 }
 
 /** One "Label: value" line, or nothing when the coordinator left the field empty. */

@@ -299,6 +299,8 @@ export function MissionReviewWorkspace() {
         </p>
       ) : null}
 
+      <ReviewFailureNotice />
+
       <div
         className={`grid flex-1 overflow-hidden ${
           docked ? '' : 'lg:grid-cols-[minmax(18rem,0.8fr)_minmax(0,2fr)]'
@@ -559,7 +561,6 @@ export function MissionReviewWorkspace() {
           </section>
         </div>
     </WorkspaceOverlay>
-    <ReviewFailureNotice />
     {cleanupMission !== null ? (
       <Suspense fallback={<p role="status">Loading live-store archival controls…</p>}>
         <MissionArchiveCleanupDialog

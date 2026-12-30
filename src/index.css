@@ -847,10 +847,6 @@ body {
 /* Reserve space beside Review on the left or All devices on the right (DON-405). */
 :root[data-dock-side='left'] .ws-row { padding-left: var(--sar-docked-panel-width, 0px); }
 :root[data-dock-side='right'] .ws-row { padding-right: var(--sar-docked-panel-width, 0px); }
-/* Clear of the live coordinate readouts and the map scale. */
-.review-failure-notice { bottom: calc(var(--sar-coordinate-bar-height, 0px) + var(--sar-map-scale-gap) + var(--sar-map-scale-height) + 0.5rem); }
-:root[data-dock-side='left'] .review-failure-notice { left: var(--sar-docked-panel-width, 0px); }
-:root[data-dock-side='right'] .review-failure-notice { right: var(--sar-docked-panel-width, 0px); }
 /* How much of the row the side panel takes, so a docked panel can leave the map a usable width (DON-368). */
 :root { --sar-workspace-side-width: 0px; }
 :root:has(.ws-side:not([data-empty='true'])) { --sar-workspace-side-width: min(372px, 42vw); }
