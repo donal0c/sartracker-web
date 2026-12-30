@@ -15,7 +15,12 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'reporting-'))
   send.mockReset().mockResolvedValue(200)
 })
-afterEach(() => rmSync(dir, { recursive: true, force: true }))
+afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllEnvs()
+  vi.restoreAllMocks()
+  rmSync(dir, { recursive: true, force: true })
+})
 
 it('retries temporary failures, expires old reports and never forwards arbitrary fields', async () => {
   const file = join(dir, 'error-reporting.json')
@@ -38,6 +43,82 @@ it('fails closed on unreadable consent and can reset the choice', async () => {
   app.log.append(input)
   expect(send).not.toHaveBeenCalled()
   expect(await app.set(false)).toBe(false)
+})
+
+it('preserves startup errors before consent loads and stops without waiting for the network', async () => {
+  const file = join(dir, 'error-reporting.json')
+  writeFileSync(file, JSON.stringify({ enabled: true, queue: [] }))
+  const app = open()
+  app.log.append({ ...input, event: 'startup_failure' })
+  app.log.append({ ...input, event: 'uncaught_exception' })
+  await app.beforeExit()
+  expect(JSON.parse(readFileSync(file, 'utf8')).queue.map((row: { code: string }) => row.code))
+    .toEqual(['startup_failure', 'uncaught_exception'])
+  expect(send).not.toHaveBeenCalled()
+})
+
+it('caps an offline queue and recognises actual GPX failures', async () => {
+  const app = open()
+  await app.set(true)
+  send.mockResolvedValue(503)
+  const start = Date.now()
+  const clock = vi.spyOn(Date, 'now')
+  for (let i = 0; i < 32; i++) {
+    clock.mockReturnValue(start + i * 61000)
+    app.log.append({ ...input, event: 'gpx_watched_folders_save_failed' })
+  }
+  await app.flush()
+  const saved = JSON.parse(readFileSync(join(dir, 'error-reporting.json'), 'utf8'))
+  expect(saved.queue).toHaveLength(30)
+  expect(saved.queue[0].time).toBe(start + 122000)
+  await app.set(false)
+})
+
+it.each([429, 408, 503])('retries %i in session then records a permanent rejection locally', async status => {
+  const app = open()
+  await app.set(true)
+  vi.useFakeTimers()
+  send.mockResolvedValueOnce(status).mockResolvedValueOnce(403)
+  local.append.mockClear()
+  app.log.append(input)
+  await app.flush()
+  await vi.advanceTimersByTimeAsync(60000)
+  await app.flush()
+  expect(send).toHaveBeenCalledTimes(2)
+  expect(local.append).toHaveBeenCalledWith(expect.objectContaining({ event: 'error_report_rejected' }))
+  await app.set(false)
+})
+
+it('expires during retry without logging a false rejection', async () => {
+  const app = open()
+  await app.set(true)
+  vi.useFakeTimers()
+  send.mockResolvedValueOnce(503)
+  local.append.mockClear()
+  app.log.append(input)
+  await app.flush()
+  vi.setSystemTime(Date.now() + 49 * 3600000)
+  await vi.advanceTimersByTimeAsync(60000)
+  await app.flush()
+  expect(send).toHaveBeenCalledOnce()
+  expect(local.append).toHaveBeenCalledOnce()
+  await app.set(false)
+})
+
+it('rejects concurrent confirmation and invalid inputs', async () => {
+  const reporting = open()
+  const owner = { isDestroyed: () => false }
+  const handle = reportingHandler({ reporting, validateIpcSender: vi.fn(),
+    dialog: { showMessageBox: async () => ({ response: 0 }) }, BrowserWindow: { fromWebContents: () => owner } })
+  await expect(handle({ sender: owner }, 'true')).rejects.toThrow()
+  const first = handle({ sender: owner }, true)
+  await expect(handle({ sender: owner }, true)).rejects.toThrow()
+  expect(await first).toBe(false)
+})
+
+it('rejects oversized consent files', async () => {
+  writeFileSync(join(dir, 'error-reporting.json'), JSON.stringify({ enabled: true, queue: [], padding: 'x'.repeat(16384) }))
+  expect(await open().status()).toBeNull()
 })
 
 it('requires consent, preserves local results and strips sensitive fields', async () => {

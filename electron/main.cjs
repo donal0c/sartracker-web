@@ -306,6 +306,7 @@ const profileFailure = (() => {
 })()
 
 const electronRuntimeContext = {
+  reporting: null,
   crashLog: null,
   runtimeLog: null,
   startupEvidenceService: null,
@@ -1057,6 +1058,7 @@ async function handleFatalMainProcessError(input) {
     }
   }
   if (typeof app.exit === 'function') {
+    await electronRuntimeContext.reporting?.beforeExit()
     app.exit(1)
     return
   }
@@ -1739,7 +1741,7 @@ async function handleStartupFailure(error) {
           ? undefined
           : createCrashLog({ userDataPath })
       )
-    failureRuntimeLog = startupEvidenceService?.runtimeLog ?? electronRuntimeContext.runtimeLog
+    failureRuntimeLog = electronRuntimeContext.runtimeLog ?? startupEvidenceService?.runtimeLog
     if (crashLog !== undefined) {
       crashEvidenceWrite = startBestEffortStartupWrite(() => crashLog.record({
         kind: 'startupFailure',
@@ -1828,6 +1830,7 @@ async function handleStartupFailure(error) {
   // Give both crash evidence and best-effort runtime logging time to settle.
   // If a write remains stuck, stop its isolated worker before the supported
   // Electron exit path so the abandoned filesystem request cannot keep the app alive.
+  await electronRuntimeContext.reporting?.beforeExit()
   exitAfterStartupFailure(1)
 }
 
@@ -1938,6 +1941,7 @@ async function startElectronApp(startupWatchdog) {
     packaged: app.isPackaged, version: require('../package.json').version,
   })
   const runtimeLog = reporting.log
+  electronRuntimeContext.reporting = reporting
   const crashLog = startupEvidenceService.crashLog
   electronRuntimeContext.startupEvidenceService = startupEvidenceService
   electronRuntimeContext.runtimeLog = runtimeLog
@@ -2334,6 +2338,7 @@ async function markCleanExitAndQuit(
       return
     }
     await markerAttachmentViewer.close()
+    await electronRuntimeContext.reporting?.beforeExit()
     app.exit(0)
   } catch (error) {
     // A refused shutdown has closed services; never reopen the session for use.

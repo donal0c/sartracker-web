@@ -29,6 +29,7 @@ describe('Electron main startup', () => {
   })
 
   afterEach(() => {
+    vi.unstubAllEnvs()
     Module._load = originalLoad
     if (originalElectronVersion === undefined) {
       Reflect.deleteProperty(process.versions, 'electron')
@@ -1492,6 +1493,10 @@ describe('Electron main startup', () => {
   })
 
   it('keeps the active map readable while a separate candidate is checked [DON-144]', async () => {
+    vi.stubEnv('SARTRACKER_ELECTRON_BLOCK_NETWORK', '1')
+    mkdirSync(testUserDataPath, { recursive: true })
+    const reportFile = path.join(testUserDataPath, 'error-reporting.json')
+    writeFileSync(reportFile, JSON.stringify({ enabled: true, queue: [] }))
     const officialMapProxy = { close: vi.fn(), fetchOfficialMapTile: vi.fn(), invalidateSettings: vi.fn(),
       withPackageMutation: vi.fn((operation: () => Promise<unknown>) => operation()) }
     const importPackage = vi.fn(async () => {
@@ -1514,6 +1519,13 @@ describe('Electron main startup', () => {
     )?.[1]
     await expect(handler(createPackagedSenderEvent(), {sourcePath: 'synthetic'})).rejects.toThrow('Synthetic import failure')
     expect(officialMapProxy.withPackageMutation).not.toHaveBeenCalled()
+    const reporting = electronMock.ipcMain.handle.mock.calls.find(
+      ([channel]) => channel === 'sartracker:error-reporting',
+    )?.[1]
+    await expect(reporting({ senderFrame: { url: 'https://untrusted.invalid/' } })).rejects.toThrow()
+    expect(await reporting(createPackagedSenderEvent())).toBe(true)
+    await vi.waitFor(() => expect(readFileSync(reportFile, 'utf8')).toContain('map_preparation_failed'))
+    expect(await reporting(createPackagedSenderEvent(), false)).toBe(false)
   })
 
   it('guards map settings changes without interrupting unrelated saves [DON-7]', async () => {
@@ -2472,6 +2484,10 @@ describe('Electron main startup', () => {
   })
 
   it('refuses an incompatible mission-store schema without entering a relaunch loop [DON-260]', async () => {
+    vi.stubEnv('SARTRACKER_ELECTRON_BLOCK_NETWORK', '1')
+    mkdirSync(testUserDataPath, { recursive: true })
+    const reportFile = path.join(testUserDataPath, 'error-reporting.json')
+    writeFileSync(reportFile, JSON.stringify({ enabled: true, queue: [] }))
     const startupError = new Error(
       'Cannot open mission store created by newer mission store schema 6; this build supports schema 5.',
     )
@@ -2507,6 +2523,7 @@ describe('Electron main startup', () => {
     expect(crashLog).toContain(startupError.message)
     expect(runtimeLog).toContain('"event":"startup_failure"')
     expect(runtimeLog).not.toContain('unhandled_rejection')
+    expect(readFileSync(reportFile, 'utf8')).toContain('"code":"startup_failure"')
   })
 
   it('reports the timed-out startup step when startup diagnostics remain held', async () => {

@@ -1,6 +1,7 @@
 const fs = require('node:fs/promises')
 const path = require('node:path')
 const { randomUUID } = require('node:crypto')
+const { writeFileDurably, removeFileDurably } = require('./durable-file.cjs')
 
 const allowed = new Set([
   'render_process_gone', 'renderer_unresponsive', 'renderer_drain_overdue',
@@ -15,7 +16,7 @@ const allowed = new Set([
   'renderer_replay_map_render_failed', 'renderer_exact_dot_read_failed',
   'renderer_exact_dot_history_draw_failed', 'renderer_participant_history_unavailable',
   'renderer_operational_shell_render_failed', 'gpx_watched_folders_backup_failed',
-  'gpx_watched_folders_change_failed', 'renderer_drain_escalation_failed',
+  'gpx_watched_folders_load_failed', 'gpx_watched_folders_save_failed', 'renderer_drain_escalation_failed',
   'archive_cleanup_restart_lease_failed', 'startup_failure_window_failed',
 ])
 
@@ -33,17 +34,17 @@ async function deliver(body, signal) {
       'X-Sentry-Auth': 'Sentry sentry_version=7, sentry_key=bedbfefd38def065ffa22718b725071a',
     },
   })
-  await response.body?.cancel()
+  await response.body?.cancel().catch(() => {})
   return response.status
 }
 
 /** Rebuild persisted entries field by field. Never forward arbitrary file data. */
 function clean(row, now) {
   if (!allowed.has(row?.code) || !Number.isSafeInteger(row.time) ||
-      row.time > now || now - row.time >= lifetime ||
+      row.time > now + 300000 || now - row.time >= lifetime ||
       typeof row.id !== 'string' || !/^[a-f0-9]{32}$/u.test(row.id) ||
-      typeof row.version !== 'string' || !/^\d+\.\d+\.\d+(?:-beta(?:\.\d+)+)?$/u.test(row.version) ||
-      row.version.length > 50) return []
+      typeof row.version !== 'string' || row.version.length > 50 ||
+      !/^\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)(?:\.\d+)+)?$/u.test(row.version)) return []
   return [{ code: row.code, time: row.time, id: row.id, warning: row.warning === true, version: row.version }]
 }
 
@@ -71,47 +72,37 @@ function createReporting({ dir, local, version, packaged, send = deliver }) {
   let controller
   let delay = 60000
   let unreadable = false
+  let loaded = false
+  let closing = false
+  const early = new Map()
   const last = new Map()
   const ready = (async () => {
     try {
-      if ((await fs.stat(file)).size > 16384) throw Error()
+      const stat = await fs.lstat(file)
+      if (!stat.isFile() || stat.size > 16384) throw Error()
       const state = JSON.parse(await fs.readFile(file, 'utf8'))
       if (state.enabled !== true || !Array.isArray(state.queue)) throw Error()
       queue = state.queue.slice(-30).flatMap(row => clean(row, Date.now()))
       enabled = true
     } catch (error) {
       if (error.code !== 'ENOENT') unreadable = true
-    }
+    } finally { loaded = true }
   })()
   let writes = ready
   /** Serialize atomic snapshots so stale work cannot undo withdrawal. */
   function save() {
     const snapshot = enabled ? JSON.stringify({ enabled, queue }) : null
-    const write = writes.then(async () => {
-      if (!snapshot) {
-        await fs.rm(file, { force: true })
-        if (process.platform !== 'win32') {
-          const handle = await fs.open(dir, 'r')
-          try { await handle.sync() } finally { await handle.close() }
-        }
-        return
-      }
-      const temp = file + '.' + randomUUID()
-      try {
-        await fs.writeFile(temp, snapshot, { mode: 0o600, flag: 'wx' })
-        await fs.rename(temp, file)
-      } finally { await fs.rm(temp, { force: true }) }
-    })
+    const write = writes.then(() => snapshot ? writeFileDurably(file, snapshot) : removeFileDurably(file))
     writes = write.catch(() => console.warn('Could not save error reporting state.'))
     return write
   }
   /** One request at a time. Never hold a settings write open across the network. */
   async function drain() {
-    while (enabled && !stopped && queue.length) {
+    while (enabled && !stopped && !closing && queue.length) {
       await writes
-      if (!enabled || stopped || !queue.length) return
+      if (!enabled || stopped || closing || !queue.length) return
       const row = queue[0]
-      let status = 400
+      let status = null
       if (clean(row, Date.now()).length) {
         controller = new AbortController()
         const timeout = setTimeout(() => controller.abort(), 10000)
@@ -119,7 +110,7 @@ function createReporting({ dir, local, version, packaged, send = deliver }) {
         catch { status = 503 }
         finally { clearTimeout(timeout) }
       }
-      if (!enabled || stopped) return
+      if (!enabled || stopped || closing) return
       if (queue[0] !== row) continue
       if (status === 429 || status === 408 || status >= 500) {
         retry = setTimeout(() => { retry = undefined; pump() }, delay)
@@ -128,7 +119,7 @@ function createReporting({ dir, local, version, packaged, send = deliver }) {
         return
       }
       delay = 60000
-      if (status >= 400) {
+      if (status !== null && status >= 400) {
         void Promise.resolve().then(() => local.append({
           level: 'warn', event: 'error_report_rejected', fields: { status },
         })).catch(() => {})
@@ -138,12 +129,13 @@ function createReporting({ dir, local, version, packaged, send = deliver }) {
     }
   }
   function pump() {
-    if (!pending && !retry && !stopped && enabled && queue.length) {
+    if (!pending && !retry && !stopped && !closing && enabled && queue.length) {
       pending = drain().finally(() => { pending = undefined; pump() })
     }
   }
   void ready.then(() => {
-    if (enabled && !queue.length) void save().catch(() => {})
+    for (const [code, entry] of early) enqueue(code, entry.level, entry.time)
+    early.clear()
     pump()
   })
   function stop() {
@@ -174,25 +166,44 @@ function createReporting({ dir, local, version, packaged, send = deliver }) {
       throw Error('Could not save reporting choice')
     } finally { changing = false }
   }
-  function append(method, input) {
-    const result = local[method](input)
-    const code = input?.event
-    if (enabled && !stopped && allowed.has(code) && ['error', 'warn'].includes(input.level)) {
-      const time = Date.now()
+  /** Queue only if the saved choice was already on before the event. */
+  function enqueue(code, level, time) {
+    if (enabled && !stopped) {
       if (!last.has(code) || time - last.get(code) >= 60000) {
         last.set(code, time)
         queue = [...queue.slice(-29), { code, time, id: randomUUID().replaceAll('-', ''),
-          warning: input.level === 'warn', version }]
+          warning: level === 'warn', version }]
         void save().catch(() => {})
         pump()
       }
     }
+  }
+  function append(method, input) {
+    const result = local[method](input)
+    const code = input?.event
+    if (allowed.has(code) && ['error', 'warn'].includes(input.level)) {
+      if (!loaded) early.set(code, { level: input.level, time: Date.now() })
+      else enqueue(code, input.level, Date.now())
+    }
     return result
+  }
+  /** Give local queue writes a short deadline. Never wait for an upload on exit. */
+  async function beforeExit() {
+    closing = true
+    clearTimeout(retry)
+    controller?.abort()
+    let timer
+    try {
+      await Promise.race([
+        ready.then(() => writes),
+        new Promise(resolve => { timer = setTimeout(resolve, 300) }),
+      ])
+    } finally { clearTimeout(timer) }
   }
   return {
     log: Object.freeze({ ...local, append: input => append('append', input),
       appendDurable: input => append('appendDurable', input) }),
-    set, stop,
+    set, stop, beforeExit,
     status: async () => { await ready; return unreadable ? null : enabled },
     flush: async () => { await ready; pump(); await pending; await writes },
   }
