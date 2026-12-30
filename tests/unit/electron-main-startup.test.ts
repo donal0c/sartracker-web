@@ -1840,11 +1840,9 @@ describe('Electron main startup', () => {
       await expect(requestPositions(app)).rejects.not.toThrow(TRACKING_REFUSED)
     })
 
-    it('refuses settings, map and Archive Review changes while a failed quit is held', async () => {
+    it('refuses settings, map and new Archive Reviews while a failed quit is held', async () => {
       const sessionManager = archiveReviewSessionManagerStub()
       sessionManager.prepareClose.mockRejectedValueOnce(cleanupFailure())
-      // An archive correction keeps its review open through the early cleanup.
-      sessionManager.hasReviewActivity.mockReturnValue(true)
       const app = await startMain({ sessionManager, realArchiveReviewIpc: true })
       const saved = () => readFileSync(path.join(testUserDataPath, 'settings.json'), 'utf8')
       app.quit()
@@ -1853,24 +1851,59 @@ describe('Electron main startup', () => {
 
       for (const channel of [
         'sartracker:save-app-settings', 'sartracker:import-official-map-package', 'sartracker:save-watched-gpx-folders',
-        'sartracker:archive-review:open', 'sartracker:archive-review:close', 'sartracker:archive-review:cancel', 'sartracker:archive-review:read',
+        'sartracker:archive-review:open',
       ]) {
         await expect(app.invoke(channel, {}), channel).rejects.toThrow(/Not saved: SAR Tracker is closing/u)
       }
       expect(saved).toThrow()
-      const denied = { sender: app.window.webContents, returnValue: undefined }
-      app.electronMock.ipcMain.on.mock.calls
-        .find(([name]: unknown[]) => name === 'sartracker:archive-review:mutation-denied')?.[1](denied, {})
-      expect(denied.returnValue).toEqual({ ok: false, code: 'ARCHIVE_REVIEW_MUTATION_AUDIT_FAILED' })
-      expect(sessionManager.recordMutationDenied).not.toHaveBeenCalled()
       // Reading them still works.
       await expect(app.invoke('sartracker:load-app-settings')).resolves.toBeDefined()
       await expect(app.invoke('sartracker:load-watched-gpx-folders', 'mission-1')).resolves.toMatchObject({ paths: [] })
+    })
 
-      // A review that is already closed has nothing left to write, so leaving it is confirmed.
-      sessionManager.hasReviewActivity.mockReturnValue(false)
+    it('still records a refused Archive Review change, and lets the review close, while a failed quit is held', async () => {
+      const sessionManager = archiveReviewSessionManagerStub()
+      sessionManager.prepareClose.mockRejectedValueOnce(cleanupFailure())
+      sessionManager.hasReviewActivity.mockReturnValue(true)
+      const app = await startMain({ sessionManager, realArchiveReviewIpc: true })
+      app.quit()
+      await app.acknowledge(1)
+      await eventually(() => expect(app.errorMessages()).toHaveLength(1))
+
       const sessionId = '987c24da-d3cf-4cac-84d2-b1df45a0e94c'
+      const denied = {
+        sender: app.window.webContents,
+        senderFrame: { url: pathToFileURL(path.resolve('dist/index.html')).href },
+        returnValue: undefined,
+      }
+      app.electronMock.ipcMain.on.mock.calls
+        .find(([name]: unknown[]) => name === 'sartracker:archive-review:mutation-denied')?.[1](
+          denied, { sessionId, requestId: 'b7c1f3de-0b5e-4d0a-9c55-0f6f2f1f7a11', attemptedMethod: 'createMarker' },
+        )
+      // The review manager keeps the audit: it records the denial, or holds it until the review closes.
+      expect(sessionManager.recordMutationDenied).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ sessionId, attemptedMethod: 'createMarker' }),
+      )
+      expect(denied.returnValue).toEqual({ ok: true })
       await expect(app.invoke('sartracker:archive-review:close', { sessionId })).resolves.toBe(true)
+    })
+
+    it('never says tracking was unaffected when the window crashed during a quit that then fails', async () => {
+      const sessionManager = archiveReviewSessionManagerStub()
+      let failCleanup: ((error: Error) => void) | undefined
+      sessionManager.closeForSender.mockImplementationOnce(() => new Promise<undefined>((_, reject) => { failCleanup = reject }))
+      const app = await startMain({ sessionManager })
+      app.quit()
+      await eventually(() => expect(failCleanup).toBeDefined())
+      app.crash()
+      app.electronMock.BrowserWindow.getAllWindows.mockReturnValue([])
+      failCleanup?.(cleanupFailure())
+      await eventually(() => expect(app.errorMessages().length).toBeGreaterThan(0))
+      for (const message of app.errorMessages()) {
+        expect(message).toMatch(/^TRACKING HAS STOPPED/u)
+        // There is no window left to close again.
+        expect(message).not.toMatch(/Close SAR Tracker again/u)
+      }
     })
 
     it.each([true, false])('says tracking has stopped while a shutdown past its deadline finishes (backup: %s)', async (backupInProgress) => {
@@ -3111,6 +3144,11 @@ describe('Electron main startup', () => {
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(startupEvidenceService.close).toHaveBeenCalledOnce()
     expect(electronMock.app.exit).not.toHaveBeenCalled()
+    // The mission store has closed by now, so tracking ended too [audit B1].
+    expect(electronMock.dialog.showErrorBox).toHaveBeenLastCalledWith(
+      'SAR Tracker could not close safely',
+      expect.stringMatching(/^TRACKING HAS STOPPED/u),
+    )
   })
 
   it('reports saved crash evidence when only the runtime log write stays pending', async () => {

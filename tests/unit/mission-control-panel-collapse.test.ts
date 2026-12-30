@@ -71,6 +71,9 @@ describe('MissionControlPanel collapse behavior', () => {
     render(React.createElement(MissionControlPanel, { minimized: false, onMinimizedChange: vi.fn() }))
     expect(query('[data-testid="mission-tracking-stopped-note"]')?.textContent).toBe('Tracking has stopped here.')
     expect((query('[data-testid="mission-pause-resume-btn"]') as HTMLButtonElement).disabled).toBe(true)
+    // Its Resume button is off, so the pause banner must not tell the operator to resume.
+    expect(query('[data-testid="mission-paused-banner"]')?.textContent).toContain('Mission paused')
+    expect(query('[data-testid="mission-paused-banner"]')?.textContent).not.toMatch(/Resume the mission/u)
   })
 
   it('shows a Start enrolment failure even when already minimized [DON-412]', async () => {

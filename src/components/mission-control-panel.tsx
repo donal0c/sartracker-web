@@ -267,7 +267,7 @@ export function MissionControlPanel({
               {phasePresentation.banner.heading}
             </p>
             <p className="mt-1 text-[12px] font-semibold leading-snug text-white">
-              {phasePresentation.banner.detail}
+              {trackingStoppedNote ?? phasePresentation.banner.detail}
             </p>
           </div>
           <button

@@ -339,15 +339,15 @@ const STARTUP_WRITER_UNREAPED_NOTICE = Object.freeze({
   title: 'SAR Tracker could not close safely',
   message: 'The diagnostic writer could not be confirmed stopped after startup failed. SAR Tracker has kept this process open to protect the profile. Do not launch another copy. Preserve the profile and contact support before forcing this process closed.',
 })
-const QUIT_WRITER_UNREAPED_NOTICE = Object.freeze({
-  title: 'SAR Tracker could not close safely',
-  message: 'The diagnostic writer could not be confirmed stopped while SAR Tracker was closing. SAR Tracker has kept this process open to protect the profile. Do not launch another copy. Preserve the profile and contact support before forcing this process closed.',
-})
-
 // A failed close must never leave the operator trusting a map that has stopped [audit B1].
 const TRACKING_STOPPED_MESSAGE = 'TRACKING HAS STOPPED. New team positions are not being received or recorded, and changes may not be saved. Do not rely on the map.'
 const CLOSE_AGAIN_ADVICE = 'Close SAR Tracker again to finish closing, then start it again to resume tracking.'
 const TRACKING_UNAFFECTED_MESSAGE = 'This did not stop tracking.'
+
+const QUIT_WRITER_UNREAPED_NOTICE = Object.freeze({
+  title: 'SAR Tracker could not close safely',
+  message: `${TRACKING_STOPPED_MESSAGE} The diagnostic writer could not be confirmed stopped while SAR Tracker was closing. SAR Tracker has kept this process open to protect the profile. Do not launch another copy. Preserve the profile and contact support before forcing this process closed.`,
+})
 
 // A refused quit has already closed the writer and other services, so the
 // session is never resumed; it finishes closing when the work ends [DON-331].
@@ -1723,7 +1723,7 @@ function registerIpcHandlers(
   })
   registerMissionStoreHandlers(missionStore, fileSystem, archiveReviewSessionManager)
   registerArchiveReviewIpcHandlers({
-    ipcMain: archiveReviewIpcMain(archiveReviewSessionManager),
+    ipcMain: missionIpcMain,
     channels: ARCHIVE_REVIEW_CHANNELS,
     sessionManager: archiveReviewSessionManager,
     validateIpcSender,
@@ -1747,7 +1747,9 @@ const CLOSING_REFUSAL = 'Not saved: SAR Tracker is closing and cannot record cha
 /**
  * Registers handlers that refuse changes once a quit has closed the mission
  * store's writer. Direct writes would otherwise still commit, without their
- * backup, while queued ones failed [audit B1].
+ * backup, while queued ones failed [audit B1]. An open Archive Review can still
+ * be closed, and its refused changes still reach the review manager's audit:
+ * those are the records a retried quit has to write before it can finish.
  */
 const missionIpcMain = {
   handle(channel, handler) {
@@ -1764,35 +1766,6 @@ const missionIpcMain = {
     })
   },
   on: (channel, listener) => ipcMain.on(channel, listener),
-}
-
-/**
- * Registers Archive Review handlers. Even closing or reading a review can write
- * an audit event, so while one is still open after a quit closed the store, all
- * of them are refused; retrying the quit closes it. With none open they write
- * nothing, and a page can still confirm that its review has closed [audit B1].
- */
-function archiveReviewIpcMain(archiveReviewSessionManager) {
-  const refused = () => missionServicesClosed && archiveReviewSessionManager.hasReviewActivity()
-  return {
-    handle(channel, handler) {
-      missionIpcMain.handle(channel, (event, ...args) => {
-        if (refused()) {
-          validateIpcSender(event)
-          throw new Error(CLOSING_REFUSAL)
-        }
-        return handler(event, ...args)
-      })
-    },
-    on: (channel, listener) => ipcMain.on(channel, (event, ...args) => {
-      if (!refused()) {
-        listener(event, ...args)
-        return
-      }
-      // The page waits for this answer, and must not take the denial as recorded.
-      event.returnValue = Object.freeze({ ok: false, code: 'ARCHIVE_REVIEW_MUTATION_AUDIT_FAILED' })
-    }),
-  }
 }
 
 /**
@@ -2793,8 +2766,6 @@ async function markCleanExitAndQuit(
   cleanExitInProgress = true
   deferredDiagnosticStatus = diagnosticNotice?.status ?? null
   diagnosticNotice?.abort()
-  // Kept apart from the windows: one that crashed mid-drain is no longer listed.
-  let trackingStopRequested = false
   try {
     // A retried quit skips the drain: it already succeeded, and the closed store
     // could not record a second one.
@@ -2809,7 +2780,6 @@ async function markCleanExitAndQuit(
         )
       }
       for (const window of applicationWindows()) {
-        trackingStopRequested = true
         await stopRendererTracking(window, 'app_quit', rendererTeardownCoordinator)
       }
       await rendererTeardownCoordinator.ensureUnexpectedRendererLossFenced()
@@ -2855,11 +2825,14 @@ async function markCleanExitAndQuit(
     // Once services have closed, the report below holds the session: it is
     // never reopened for use, but the operator can retry the quit.
     cleanExitInProgress = false
+    // A window that crashed while this quit waited took its tracking with it.
+    const windowLost = applicationWindows().length === 0
     reportUnsafeRendererTeardown(
       error,
       runtimeLog,
       {
-        trackingStopped: missionServicesClosed || trackingStopRequested
+        windowLost,
+        trackingStopped: windowLost || missionServicesClosed
           || applicationWindows().some((window) => trackingStoppedRenderers.has(window.webContents)),
       },
     )
