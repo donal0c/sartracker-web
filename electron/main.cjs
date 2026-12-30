@@ -1314,6 +1314,15 @@ function registerIpcHandlers(
         // The requesting renderer disappeared between the check and send.
       }
       void settingsStore.mapInstaller.cancel()
+    }).catch(error => {
+      const blocked = error?.message === 'Discovery: Prepare and save maps outside an active mission.'
+      appendRuntimeEvent(runtimeLog, {
+        level: blocked ? 'warn' : 'error',
+        event: blocked ? 'map_import_blocked_active_mission' :
+          input.preview === true ? 'map_preview_failed' : 'map_preparation_failed',
+        fields: {},
+      })
+      throw error
     })
   })
   ipcMain.handle(CANCEL_MAP_IMPORT, (event) => {
@@ -1929,7 +1938,9 @@ async function startElectronApp(startupWatchdog) {
     utilityProcess,
     enabled: typeof process.versions.electron === 'string',
   })
-  const runtimeLog = startupEvidenceService.runtimeLog
+  const runtimeLog = process.env.SARTRACKER_ERROR_REPORTING === '1' && !app.isPackaged
+    ? require('./desktop-reporting.cjs').reportingLog(startupEvidenceService.runtimeLog, process.env, app.isPackaged, require('../package.json').version)
+    : startupEvidenceService.runtimeLog
   const crashLog = startupEvidenceService.crashLog
   electronRuntimeContext.startupEvidenceService = startupEvidenceService
   electronRuntimeContext.runtimeLog = runtimeLog
