@@ -122,6 +122,7 @@ const MISSION_STORE_CHANNELS = {
   readMissionReplayTrackChunk: 'sartracker:mission-store:read-mission-replay-track-chunk',
   readMissionReplayObjectChunk: 'sartracker:mission-store:read-mission-replay-object-chunk',
   readMissionReplayFilterPage: 'sartracker:mission-store:read-mission-replay-filter-page',
+  finishMissionReplayMapLoad: 'sartracker:mission-store:finish-mission-replay-map-load',
   assignGpxImportToOuting: 'sartracker:mission-store:assign-gpx-import-to-outing',
   cancelMissionReplay: 'sartracker:mission-store:cancel-mission-replay',
   listIngestAnomalies: 'sartracker:mission-store:list-ingest-anomalies',
@@ -185,6 +186,7 @@ const REPLAY_STORE_METHODS = new Set([
   'readMissionReplayTrackChunk',
   'readMissionReplayObjectChunk',
   'readMissionReplayFilterPage',
+  'finishMissionReplayMapLoad',
   'cancelMissionReplay',
 ])
 const BOUNDED_EVIDENCE_STORE_METHODS = new Set([
@@ -250,6 +252,7 @@ const ARCHIVE_PROGRESS_PHASES = new Set([
 const ARCHIVE_PROGRESS_UNITS = new Set(['bytes', 'files', 'phases', 'rows', 'tables'])
 
 const REPLAY_IPC_STRING_LIMITS = Object.freeze({
+  mapSession: 100,
   missionId: 200,
   selectedTime: 64,
   timezone: 64,
@@ -342,7 +345,7 @@ function projectReplayQueryForIpc(input, kind) {
   if (input === null || typeof input !== 'object' || Array.isArray(input)) {
     throw new Error('Mission replay request is invalid.')
   }
-  if (!['state', 'chunk', 'objects', 'filters'].includes(kind)) {
+  if (!['state', 'chunk', 'objects', 'filters', 'finish'].includes(kind)) {
     throw new Error('Mission replay request kind is invalid.')
   }
 
@@ -355,8 +358,13 @@ function projectReplayQueryForIpc(input, kind) {
   copyReplayFilter(input, projected, 'deviceIds')
   copyReplayFilter(input, projected, 'outingIds')
 
+  if (kind !== 'filters') copyReplayString(input, projected, 'mapSession')
   if (kind === 'chunk') {
     copyReplayString(input, projected, 'cursor')
+    if (input.mapSession !== undefined) copyReplayInteger(input, projected, 'replayGeneration')
+  } else if (kind === 'finish') {
+    copyReplayInteger(input, projected, 'replayGeneration')
+    copyReplayInteger(input, projected, 'totalTrackCount')
   } else if (kind === 'objects') {
     copyReplayString(input, projected, 'objectCursor')
     copyReplayInteger(input, projected, 'replayGeneration')
@@ -1540,6 +1548,12 @@ contextBridge.exposeInMainWorld('sartrackerElectron', {
         query,
         requestId,
         'filters',
+      )],
+      ['finishMissionReplayMapLoad', (query, requestId) => invokeReplayReadForIpc(
+        MISSION_STORE_CHANNELS.finishMissionReplayMapLoad,
+        query,
+        requestId,
+        'finish',
       )],
       ['cancelMissionReplay', (requestId) => ipcRenderer.invoke(
         MISSION_STORE_CHANNELS.cancelMissionReplay,

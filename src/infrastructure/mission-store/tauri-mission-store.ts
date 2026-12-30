@@ -676,6 +676,11 @@ export type MissionReplayReadInput = {
   readonly objectLimit?: number
   readonly objectCursor?: string | null
   readonly replayGeneration?: number
+  /**
+   * Reads this seek or page through the one worker and snapshot shared by a whole map
+   * load. It is the request ID of that load's seek; cancelling that ID releases both.
+   */
+  readonly mapSession?: string
   /** Display-only Traccar-device filter; never changes reconstructed mission state. */
   readonly deviceIds?: readonly string[]
   /** Display-only GPX-outing filter; never changes reconstructed mission state. */
@@ -766,6 +771,17 @@ export type MissionReplayTrackChunkResult = Pick<
   | 'nextCursor'
   | 'progress'
 >
+
+/** Identifies the evidence a map load was drawn from. */
+export type MissionReplayMapFinishInput = MissionReplayReadInput & {
+  readonly mapSession: string
+  readonly totalTrackCount: number
+}
+
+/** Compares a finished map load with the evidence stored now. */
+export type MissionReplayMapFinishResult = Pick<MissionReplayReadResult, 'missionId' | 'selectedTime'> & {
+  readonly evidenceChanged: boolean
+}
 
 export type MissionReplayObjectChunkResult = Pick<
   MissionReplayReadResult,
@@ -1341,6 +1357,11 @@ export type MissionStore = Partial<RetiredGpxStore> & {
     },
     requestId?: string,
   ) => Promise<MissionReplayFilterPage>
+  /** Releases a live map load's snapshot and reports evidence saved since it began. */
+  readonly finishMissionReplayMapLoad?: (
+    input: MissionReplayMapFinishInput,
+    requestId?: string,
+  ) => Promise<MissionReplayMapFinishResult>
   readonly cancelMissionReplay?: (requestId: string) => Promise<boolean>
   readonly listIngestAnomalies?: (
     missionId: string,

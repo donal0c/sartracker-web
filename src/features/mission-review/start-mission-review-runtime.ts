@@ -19,7 +19,7 @@ import type { ArchiveReviewPublicSession } from '../../infrastructure/archive-re
 import type { ArchiveReviewAttachmentPage } from '../../infrastructure/archive-review/electron-archive-review-source'
 import { buildMissionReviewSnapshot, type MissionReviewSnapshot } from './mission-review-model'
 import { DEFAULT_AUDIT_EVENT_LIMIT } from './audit-events'
-import { loadReplayMap, type ReplayMapState } from './load-replay-map'
+import { loadReplayMap, supportsReplayMapSession, type ReplayMapState } from './load-replay-map'
 import { recordDiagnosticEvent } from '../diagnostics/diagnostic-event-log'
 
 type MissionReviewStoreBoundary = Pick<
@@ -31,6 +31,7 @@ type MissionReviewStoreBoundary = Pick<
   | 'readMissionReplay'
   | 'readMissionReplayTrackChunk'
   | 'readMissionReplayObjectChunk'
+  | 'finishMissionReplayMapLoad'
   | 'cancelMissionReplay'
   | 'listMarkers'
   | 'listDevices'
@@ -804,6 +805,8 @@ export async function startMissionReviewRuntime(
     resetReplayObjectPagination()
     const requestId = `mission-replay-${requestNamespace}-${++requestSequence}`
     activeReplayRequestId = requestId
+    const mapSession = includeMap && supportsReplayMapSession(dependencies.missionStore) ? requestId : undefined
+    let seekWasCancelled = false
     state = {
       ...state,
       replay: {
@@ -820,9 +823,10 @@ export async function startMissionReviewRuntime(
         timezone: 'Europe/Dublin',
         trackLimit: 500,
         objectLimit: 100,
+        ...(mapSession === undefined ? {} : { mapSession }),
         ...(filters?.deviceIds === undefined ? {} : { deviceIds: filters.deviceIds }),
         ...(filters?.outingIds === undefined ? {} : { outingIds: filters.outingIds }),
-      }, requestId)
+      }, requestId).finally(() => { seekWasCancelled = activeReplayRequestId !== requestId })
       if (!isCurrentReplay(currentToken, missionId) || activeReplayRequestId !== requestId) return
       activeReplayRequestId = null
       state = {
@@ -840,6 +844,7 @@ export async function startMissionReviewRuntime(
         signal: activeReplayMapProjection.signal,
         first: result,
         store: dependencies.missionStore,
+        ...(mapSession === undefined ? {} : { mapSession }),
         requestId: () => {
           const id = `mission-replay-${requestNamespace}-${++requestSequence}`
           activeReplayMapRequestId = id
@@ -869,6 +874,10 @@ export async function startMissionReviewRuntime(
         },
       }
       publishRuntime()
+    } finally {
+      // Release the pinned evidence however this load ended, including when it was superseded.
+      // Cancelling the seek itself already released it, because both share one ID.
+      if (mapSession !== undefined && !seekWasCancelled) void cancelReplayRead(mapSession)
     }
   }
 

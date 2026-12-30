@@ -428,7 +428,7 @@ export function ReplayMapView({ evidence }: { readonly evidence: ReplayMapState 
     return () => { current.inspection?.abort(); current.popup?.remove() }
   }, [styleVersion, hidden])
   return <section className="space-y-3" data-testid="mission-replay-map">
-    <p role={evidence.status === 'error' ? 'alert' : 'status'}>{evidence.message}</p>
+    <p role={evidence.status === 'error' ? 'alert' : 'status'} className={evidence.status === 'partial' ? 'text-amber-200' : undefined}>{evidence.message}</p>
     {evidence.data && evidence.data.limitations.length > 0 && <ul aria-label="Replay map evidence limitations" className="list-disc pl-5 text-amber-200">
       {evidence.data.limitations.map((limitation, index) => <li key={`${limitation.code}:${limitation.evidenceId}:${index}`}>{limitation.message}</li>)}
     </ul>}

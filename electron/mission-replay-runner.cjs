@@ -57,9 +57,7 @@ function runMissionReplayInWorker(input) {
         completed = message.result
       } else {
         // Emit from the main process before termination can discard worker output.
-        if (message?.type === 'error' && message.message === REPLAY_PAGING_CHANGED_MESSAGE) {
-          emitReplayPagingDiagnostic(message.replayPagingDiagnostic)
-        }
+        reportPagingFailure(message)
         const archiveError = input.archiveReview === true && message?.type === 'error'
           ? archiveReviewProjectionError(message.archiveReviewResultCode)
           : null
@@ -82,6 +80,14 @@ function runMissionReplayInWorker(input) {
   return result
 }
 
+/** Emits the opt-in diagnostic for a page refused because evidence changed. */
+function reportPagingFailure(message) {
+  if (message?.type === 'error' && message.message === REPLAY_PAGING_CHANGED_MESSAGE) {
+    emitReplayPagingDiagnostic(message.replayPagingDiagnostic)
+  }
+}
+
+/** Returns why a worker message is unusable, or null when its result is within bounds. */
 function validateBoundedReplayMessage(message, trackLimit) {
   if (message?.type !== 'complete' || !Number.isInteger(message.workerThreadId)) {
     return message?.message ?? 'invalid worker response'
@@ -104,4 +110,10 @@ function safeMessage(value) {
   return String(value ?? 'unknown error').replace(/[\r\n]+/gu, ' ').trim().slice(0, 500)
 }
 
-module.exports = { runMissionReplayInWorker }
+module.exports = {
+  createAbortError,
+  reportPagingFailure,
+  runMissionReplayInWorker,
+  safeMessage,
+  validateBoundedReplayMessage,
+}

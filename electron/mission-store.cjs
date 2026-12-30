@@ -26,6 +26,8 @@ const {
   runMissionReviewReadQueryInWorker,
 } = require('./mission-review-read-query-runner.cjs')
 const { runMissionReplayInWorker } = require('./mission-replay-runner.cjs')
+const { createMissionReplayMapReader } = require('./mission-replay-map-reader.cjs')
+const { normalizeReplayWorkerQuery } = require('./mission-replay-query.cjs')
 const { runSearchOperationPageInWorker } = require('./search-operations-page-runner.cjs')
 const {
   runSqliteBackupInWorker,
@@ -204,6 +206,8 @@ const MAX_GPX_RECEIPT_RECOVERY_ROWS_PER_TURN = 100
 const MAX_GPX_RECEIPT_RECOVERY_BYTES_PER_TURN = 1024 * 1024
 const MAX_INLINE_GPX_SOURCE_BASE64_LENGTH = 256 * 1024
 const MAX_ADMITTED_GPX_IMPORT_BATCHES = 4
+// Two map loads can overlap; each holds one worker, connection and read snapshot.
+const MAX_MISSION_REPLAY_MAP_WORKERS = 2
 const BACKUP_FILE_NAME = 'mission-store.backup.sqlite'
 const ARCHIVE_DIRECTORY_NAME = 'archives'
 const ARCHIVE_CORRECTION_RECOVERY_METADATA_KEY =
@@ -620,6 +624,10 @@ function createElectronMissionStore(options) {
   let breadcrumbQueryTail = Promise.resolve()
   let missionReviewWorkerTail = Promise.resolve()
   let missionReplayWorkerTail = Promise.resolve()
+  let missionReplayMapWorkerTail = Promise.resolve()
+  // Readers admitted to a map worker slot, and each map load's reader by session ID.
+  const activeMissionReplayMapReaders = new Set()
+  const missionReplayMapReadersBySession = new Map()
   let outingFixSummaryWorkerTail = Promise.resolve()
   let coverageChunkWorkerTail = Promise.resolve()
   const queuedGpxEvidenceImports = []
@@ -786,8 +794,10 @@ function createElectronMissionStore(options) {
     })
     const reads = activeLiveReviewReadsByMission.get(missionId) ?? new Set()
     activeLiveReviewReadsByMission.set(missionId, reads)
+    // One worker can serve many pages, so waiting for its exit must not retain their results.
+    const settled = checked.then(() => undefined, () => undefined)
     let tracked
-    tracked = Promise.allSettled([checked, workerExited]).then(() => undefined).finally(() => {
+    tracked = Promise.allSettled([settled, workerExited]).then(() => undefined).finally(() => {
       reads.delete(tracked)
       if (reads.size === 0 && activeLiveReviewReadsByMission.get(missionId) === reads) {
         activeLiveReviewReadsByMission.delete(missionId)
@@ -806,6 +816,7 @@ function createElectronMissionStore(options) {
       throw error
     }
     cleanupReviewBarrierByMission.set(missionId, operationId)
+    retireMissionReplayMapSessions(missionId)
     const activeReads = activeLiveReviewReadsByMission.get(missionId)
     if (activeReads !== undefined) await Promise.allSettled([...activeReads])
   }
@@ -2067,6 +2078,7 @@ function createElectronMissionStore(options) {
       for (const activeQuery of missionReplayQueryControllersByRequestId.values()) {
         activeQuery.controller.abort()
       }
+      retireMissionReplayMapSessions()
       const shutdownTasks = active.map((entry) => entry.quiesced)
       shutdownTasks.push(backupsSettled)
       // Queued watched-folder scans refuse once shutdown is requested; join the
@@ -2884,10 +2896,20 @@ function createElectronMissionStore(options) {
         return executeMissionReplayRead(input, requestId, 'filters')
       })
     },
+    finishMissionReplayMapLoad: async (input, requestId) => {
+      return trackLiveMissionReviewRead(input?.missionId, () => {
+        assertLegacyMissionObjectBackfillSettled(db)
+        assertLegacyEventProvenanceReady(db, input?.missionId)
+        assertMissionReplayGpxStateSettled(db, input)
+        return executeMissionReplayRead(input, requestId, 'finish')
+      })
+    },
     cancelMissionReplay: async (requestId) => {
       const normalizedRequestId = normalizeMissionReviewRequestId(requestId, true)
       const activeQuery = missionReplayQueryControllersByRequestId.get(normalizedRequestId)
-      if (activeQuery === undefined) return false
+      // A map session is named after its seek, so cancelling the seek also ends its map load.
+      const released = retireMissionReplayMapSession(normalizedRequestId)
+      if (activeQuery === undefined) return released
       activeQuery.controller.abort()
       await activeQuery.completion.catch(() => undefined)
       return true
@@ -3435,7 +3457,11 @@ function createElectronMissionStore(options) {
       throw new Error('Mission replay request ID is already active.')
     }
     const controller = new AbortController()
-    const query = enqueueMissionReplayRead({ query: input, signal: controller.signal, kind })
+    const usesMapSession = kind === 'finish'
+      || (input.mapSession !== undefined && (kind === 'state' || kind === 'chunk' || kind === 'objects'))
+    const query = usesMapSession
+      ? readMissionReplayMapPage({ query: input, signal: controller.signal, kind })
+      : enqueueMissionReplayRead({ query: input, signal: controller.signal, kind })
     const activeQuery = { controller, completion: query }
     if (normalizedRequestId !== null) {
       missionReplayQueryControllersByRequestId.set(normalizedRequestId, activeQuery)
@@ -3448,6 +3474,81 @@ function createElectronMissionStore(options) {
     Object.defineProperty(result, 'workerExited', {
       value: query.workerExited ?? query,
     })
+    return result
+  }
+
+  /** Lets current map pages finish, then releases the map workers of one mission, or of all. */
+  function retireMissionReplayMapSessions(missionId = null) {
+    for (const [session, reader] of missionReplayMapReadersBySession) {
+      if (missionId === null || reader.missionId === missionId) retireMissionReplayMapSession(session)
+    }
+  }
+
+  /** Releases one map load without disturbing another. */
+  function retireMissionReplayMapSession(session) {
+    const reader = missionReplayMapReadersBySession.get(session)
+    missionReplayMapReadersBySession.delete(session)
+    reader?.retire()
+    return reader !== undefined
+  }
+
+  /**
+   * Creates a map reader that starts once a map worker slot is free. A load beyond
+   * the limit waits; it never takes the pinned evidence of a load in progress.
+   */
+  function createQueuedMissionReplayMapReader(missionId) {
+    const ready = missionReplayMapWorkerTail.then(async () => {
+      while (activeMissionReplayMapReaders.size >= MAX_MISSION_REPLAY_MAP_WORKERS) {
+        await Promise.race([...activeMissionReplayMapReaders].map((active) => active.workerExited))
+      }
+      activeMissionReplayMapReaders.add(reader)
+      void reader.workerExited.then(() => activeMissionReplayMapReaders.delete(reader))
+    })
+    const reader = createMissionReplayMapReader({ databasePath, missionId, ready })
+    missionReplayMapWorkerTail = ready
+    return reader
+  }
+
+  /**
+   * Reads a map seek or page through the worker that belongs to its map load, in
+   * slots beside the one-shot Replay slot, so neither another map load nor paging
+   * the Replay panels can drop the evidence a load has pinned. A second read made
+   * while its own load is busy gets a reader for that page only, so cancelling one
+   * cannot stop the other.
+   */
+  function readMissionReplayMapPage(input) {
+    const query = normalizeReplayWorkerQuery(input.query, input.kind)
+    const session = query.mapSession
+    const owner = missionReplayMapReadersBySession.get(session)
+    if (owner !== undefined && owner.missionId !== query.missionId) {
+      // Its snapshot could pass off another mission's old evidence as current.
+      return Promise.reject(new Error('This Replay map load belongs to another mission. Re-seek the selected time.'))
+    }
+    // A seek must pin current evidence, never continue an older snapshot.
+    if (input.kind === 'state') retireMissionReplayMapSession(session)
+    const current = missionReplayMapReadersBySession.get(session)
+    if (current !== undefined && current.failure !== null) {
+      // Never hide a crash by quietly starting another worker for the same load.
+      missionReplayMapReadersBySession.delete(session)
+      return Promise.reject(current.failure)
+    }
+    const overlapping = current !== undefined && !current.retired && current.busy
+    let reader = current
+    if (current === undefined || current.retired || overlapping) {
+      reader = createQueuedMissionReplayMapReader(query.missionId)
+      if (!overlapping) {
+        missionReplayMapReadersBySession.set(session, reader)
+        void reader.workerExited.then(() => {
+          // A failed reader stays until its load's next page reports the failure or the load is released.
+          if (reader.failure === null && missionReplayMapReadersBySession.get(session) === reader) {
+            missionReplayMapReadersBySession.delete(session)
+          }
+        })
+      }
+    }
+    const result = reader.read({ query, kind: input.kind, signal: input.signal })
+    if (overlapping) reader.retire()
+    Object.defineProperty(result, 'workerExited', { value: reader.workerExited })
     return result
   }
 
