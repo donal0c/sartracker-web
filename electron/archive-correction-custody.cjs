@@ -21,7 +21,7 @@ function createCorrectionAttachmentCustodyPlan(input) {
     || input.mappings.length < 1 || input.mappings.length > MAX_CUSTODY_ENTRIES) {
     throw new Error('Correction attachment custody mappings are invalid or unbounded.')
   }
-  const operationToken = createHash('sha256').update(String(input.operationId)).digest('hex').slice(0, 16)
+  const operationToken = correctionOperationToken(input.operationId)
   const entries = input.mappings.map((mapping, index) => {
     const extension = boundedPortableExtension(mapping?.sourceRelativePath)
     const displayStem = boundedPortableDisplayStem(mapping?.sourceRelativePath)
@@ -249,7 +249,7 @@ function validateCorrectionAttachmentCustodyPlan(value) {
     || value.entries.length < 1 || value.entries.length > MAX_CUSTODY_ENTRIES) {
     throw new Error('Correction attachment custody record is invalid.')
   }
-  const operationToken = createHash('sha256').update(value.operationId).digest('hex').slice(0, 16)
+  const operationToken = correctionOperationToken(value.operationId)
   const names = new Set()
   value.entries.forEach((entry, index) => {
     const extension = boundedPortableExtension(entry?.sourceRelativePath)
@@ -292,6 +292,19 @@ function validateCorrectionAttachmentCustodyPlan(value) {
 function isCorrectionAttachmentTargetName(value) {
   return typeof value === 'string'
     && /^correction-[0-9a-f]{16}-[0-9a-f]{4}-[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?-[0-9a-f]{16}(?:\.[a-z0-9]{1,10})?$/u.test(value)
+}
+
+/** Reports whether one restored path carries the name prefix derived from this operation. */
+function isOperationCorrectionAttachmentName(attachmentPath, operationId) {
+  if (typeof attachmentPath !== 'string') return false
+  const name = path.basename(attachmentPath)
+  return isCorrectionAttachmentTargetName(name)
+    && name.startsWith(`correction-${correctionOperationToken(operationId)}-`)
+}
+
+/** Derives the short operation token embedded in every restored attachment name. */
+function correctionOperationToken(operationId) {
+  return createHash('sha256').update(String(operationId)).digest('hex').slice(0, 16)
 }
 
 /** Returns the exact retained peer for an operation-owned target name. */
@@ -386,6 +399,7 @@ module.exports = {
   createCorrectionAttachmentCustodyPlan,
   hasCorrectionAttachmentCustody,
   isCorrectionAttachmentTargetName,
+  isOperationCorrectionAttachmentName,
   prepareCorrectionAttachmentCustodyReconciliation,
   readCorrectionAttachmentCustody,
   reconcileCorrectionAttachmentCustody,

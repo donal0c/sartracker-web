@@ -84,6 +84,7 @@ const {
 const {
   startArchiveCorrectionAttachmentRecovery,
 } = require('./archive-correction-custody-recovery-runner.cjs')
+const { releaseReverifiedCorrectionCommit } = require('./archive-correction-reverification.cjs')
 const {
   startArchiveCustodyOperation,
 } = require('./archive-custody-operation-runner.cjs')
@@ -693,7 +694,8 @@ function createElectronMissionStore(options) {
   const existingCorrectionRecoveryFailure = db.prepare(
     'SELECT value FROM metadata WHERE key = ?',
   ).get(ARCHIVE_CORRECTION_RECOVERY_METADATA_KEY)
-  if (existingCorrectionRecoveryFailure?.value === ARCHIVE_REHYDRATE_COMMIT_UNVERIFIED) {
+  if (existingCorrectionRecoveryFailure?.value === ARCHIVE_REHYDRATE_COMMIT_UNVERIFIED
+    && !tryReleaseReverifiedCorrectionCommit(db)) {
     archiveCorrectionAttachmentRecoveryFailure = ARCHIVE_REHYDRATE_COMMIT_UNVERIFIED
   } else if (hasCorrectionAttachmentCustody(db)) {
     startCorrectionRecovery()
@@ -13211,6 +13213,17 @@ function assertMissionArchiveCorrectionWritable(db, missionId) {
   assertArchiveCorrectionWriterIdleForDatabase(db, missionId)
   if (readMissionLiveReviewStorageState(db, missionId) !== 'recovery_required') return
   throw correctionRecoveryBlocker(db)
+}
+
+/** Rechecks a stored commit block at startup; any doubt or failure keeps it visible. */
+function tryReleaseReverifiedCorrectionCommit(db) {
+  try {
+    return releaseReverifiedCorrectionCommit(db, (missionId, eventType, details) =>
+      appendEvent(db, missionId, eventType, details))
+  } catch (error) {
+    console.error('Archive correction commit recheck failed; archive work stays blocked.', error)
+    return false
+  }
 }
 
 /** Explains why an archive correction still blocks editing or unlocking. */

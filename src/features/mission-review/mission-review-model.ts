@@ -523,6 +523,7 @@ const EVENT_TITLES: Record<
   mission_unlock_requested: { title: 'Unlock Requested', description: 'Unlock requested.' },
   mission_unlock_denied: { title: 'Unlock Denied', description: 'Unlock denied.' },
   mission_unlocked: { title: 'Mission Unlocked', description: 'Mission unlocked for correction.' },
+  mission_archive_correction_reverified: { title: 'Correction Confirmed', description: 'SAR Tracker rechecked an earlier archive correction, confirmed it was saved and unlocked archive work.' },
   gpx_import_created: { title: 'GPX Import Created', description: null },
   gpx_import_updated: { title: 'GPX Import Updated', description: null },
   gpx_import_restored: { title: 'GPX Import Restored', description: null },

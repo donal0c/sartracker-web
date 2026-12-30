@@ -5,6 +5,7 @@ const path = require('node:path')
 const Database = require('better-sqlite3')
 const { rehydrateMissionFromSnapshot } = require('./archive-rehydrate.cjs')
 const { rewriteAttachmentReferences } = require('./archive-correction-attachment-references.cjs')
+const { serializeCorrectionUnlockDetails } = require('./archive-correction-unlock-event.cjs')
 const {
   deriveArchiveLifecycleEventId,
   readCurrentMissionFinalizationBoundary,
@@ -162,7 +163,7 @@ async function runCorrection(request) {
           deriveArchiveLifecycleEventId(request.archiveId, 'mission-unlocked'),
           request.missionId,
           timestamp,
-          JSON.stringify({
+          serializeCorrectionUnlockDetails({
             admin_name: request.adminName,
             reason: request.reason,
             restored_from_archive_id: request.archiveId,

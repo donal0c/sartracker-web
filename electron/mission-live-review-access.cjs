@@ -6,6 +6,7 @@ const {
   readCompletedArchiveCleanupJournalProof,
   readCurrentCompletedArchiveCleanupProof,
 } = require('./archive-cleanup.cjs')
+const { parseBoundedMissionEventDetails } = require('./archive-correction-unlock-event.cjs')
 const {
   deriveArchiveLifecycleEventId,
   readCurrentMissionFinalizationBoundary,
@@ -26,15 +27,8 @@ function projectMissionEvent(row, missionId, expectedEventType) {
     || row.timestamp.length < 1 || row.timestamp.length > 100
     || Number.isNaN(Date.parse(row.timestamp))
     || new Date(row.timestamp).toISOString() !== row.timestamp) return null
-  let details
-  try {
-    if (typeof row.details_json !== 'string'
-      || Buffer.byteLength(row.details_json, 'utf8') > 64 * 1024) return null
-    details = JSON.parse(row.details_json)
-  } catch {
-    return null
-  }
-  if (details === null || typeof details !== 'object' || Array.isArray(details)) return null
+  const details = parseBoundedMissionEventDetails(expectedEventType, row.details_json)
+  if (details === null) return null
   return Object.freeze({
     eventRowid,
     id: row.id,
