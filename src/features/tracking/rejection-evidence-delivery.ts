@@ -283,6 +283,8 @@ export function createRejectionEvidenceDelivery(
       clearTimeoutFn(retryTimer)
       retryTimer = null
     }
+    for (const timer of healthRefreshByMission.values()) clearTimeoutFn(timer)
+    healthRefreshByMission.clear()
     if (flushInFlight !== null) {
       await flushInFlight
     }
@@ -301,8 +303,6 @@ export function createRejectionEvidenceDelivery(
       retryTimer = null
     }
     disposed = true
-    for (const timer of healthRefreshByMission.values()) clearTimeoutFn(timer)
-    healthRefreshByMission.clear()
     unsubscribeProjection?.()
     awaitingProjection.clear()
     disposing = false
@@ -531,7 +531,7 @@ export function createRejectionEvidenceDelivery(
       if (removedCount > 0) syncPendingMarker(first.missionId)
       if (!disposed) {
         publishEvidenceHealth(first.missionId, result.health)
-        if (result.health.pendingCount > 0) scheduleHealthRefresh(first.missionId, retryDelayMs)
+        if (needsHealthRefresh(result.health)) scheduleHealthRefresh(first.missionId, retryDelayMs)
         if (removedCount === 0 && pendingByMissionAndAnomaly.size > 0) {
           scheduleRetry()
         }
@@ -584,7 +584,8 @@ export function createRejectionEvidenceDelivery(
   /**
    * Main answers before saved evidence reaches the database when that is busy.
    * Re-reads until nothing is pending, so the warning does not outlive its
-   * cause, and backs off because some evidence can stay pending for good.
+   * cause, and backs off because some evidence can stay pending for good. A
+   * failed read is itself shown, on top of the last known evidence problems.
    */
   function scheduleHealthRefresh(missionId: string, delayMs: number): void {
     const readHealth = dependencies.missionStore.getIngestEvidenceHealth
@@ -592,14 +593,27 @@ export function createRejectionEvidenceDelivery(
     healthRefreshByMission.set(missionId, setTimeoutFn(() => {
       void readHealth(missionId).then((health) => {
         if (!disposed) applyMissionHealth(missionId, health)
-        return health.pendingCount > 0
-      }, () => true).then((stillPending) => {
+        return needsHealthRefresh(health)
+      }, () => {
+        if (!disposed) publishUnreadableHealth(missionId)
+        return true
+      }).then((stillPending) => {
         healthRefreshByMission.delete(missionId)
         if (stillPending) {
           scheduleHealthRefresh(missionId, Math.min(delayMs * 2, PENDING_HEALTH_REFRESH_MAX_DELAY_MS))
         }
       })
     }, delayMs))
+  }
+
+  /** Shows that health cannot be verified, keeping known counts and any critical reason. */
+  function publishUnreadableHealth(missionId: string): void {
+    const known = durableHealthByMission.get(missionId)
+    // A finalized mission is outside the live warning; its last health stands.
+    if (known === undefined || known.state === 'critical') return
+    publishEvidenceHealth(missionId, {
+      ...known, state: 'critical', reason: 'evidence_delivery_unavailable',
+    })
   }
 
   /** Persists one sticky completeness block without retaining further unique payloads. */
@@ -775,7 +789,7 @@ export function createRejectionEvidenceDelivery(
       return
     }
     publishEvidenceHealth(missionId, health)
-    if (health.pendingCount > 0) scheduleHealthRefresh(missionId, retryDelayMs)
+    if (needsHealthRefresh(health)) scheduleHealthRefresh(missionId, retryDelayMs)
   }
 
   /**
@@ -833,6 +847,11 @@ export function createRejectionEvidenceDelivery(
     runWithMissionFinishFence,
     runWithMissionFinalizationFence,
   }
+}
+
+/** Returns whether main is still settling evidence that this window no longer holds. */
+function needsHealthRefresh(health: IngestEvidenceHealth): boolean {
+  return health.pendingCount > 0 || health.reason === 'outbox_removal_failed'
 }
 
 /** Creates the renderer-side critical state for one unrepresented observation. */

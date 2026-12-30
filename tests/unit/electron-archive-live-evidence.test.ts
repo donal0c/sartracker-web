@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readdirSync, rmdirSync, rmSync, writeFileSync }
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { Worker } from 'node:worker_threads'
 
 import { expect, it, vi } from 'vitest'
 
@@ -45,6 +46,7 @@ const { createElectronMissionStore } = require('../../electron/mission-store.cjs
     startMissionArchiveCreateWorker: WorkerStart
     startArchiveCleanupWorker: WorkerStart
     readAdminRoster?: () => Promise<readonly string[]>
+    onCoverageChanged?: (missionId: string, changeSeq: number, deliveryId?: string) => void
   }) => Store
 }
 const Database = require('better-sqlite3') as new (file: string) => Database
@@ -156,6 +158,74 @@ it.each(['finalize', 'cleanup'] as const)(
     }
   }, 60_000,
 )
+
+it('saves a live 0,0 fix and its trail cut while the real archive worker holds its open snapshot [audit P4]', async () => {
+  const directory = mkdtempSync(path.join(tmpdir(), 'sartracker-archive-live-evidence-'))
+  const gate = new Int32Array(new SharedArrayBuffer(8))
+  const cuts: (string | undefined)[] = []
+  const store = createElectronMissionStore({
+    userDataPath: directory,
+    startArchiveCleanupWorker,
+    onCoverageChanged: (_missionId, _changeSeq, deliveryId) => { cuts.push(deliveryId) },
+    startMissionArchiveCreateWorker: (input) => startMissionArchiveCreateWorker({
+      ...input,
+      createWorker: ({ workerPath, workerData }: { workerPath: string; workerData: RecordValue }) => new Worker(`
+        const { workerData } = require('node:worker_threads')
+        const Database = require('better-sqlite3')
+        const gate = new Int32Array(workerData.testGate)
+        const exec = Database.prototype.exec
+        Database.prototype.exec = function (sql) {
+          const result = exec.call(this, sql)
+          if (sql === 'BEGIN' && this.readonly && Atomics.load(gate, 0) === 0) {
+            this.prepare('SELECT COUNT(*) FROM missions').get()
+            Atomics.store(gate, 0, 1)
+            Atomics.wait(gate, 1, 0, 20000)
+          }
+          return result
+        }
+        require(workerData.testWorkerPath)
+      `, { eval: true, workerData: { ...workerData, testGate: gate.buffer, testWorkerPath: workerPath } }),
+    }),
+  })
+  let running: Promise<unknown> | undefined
+  try {
+    const archived = await store.createMission({ name: 'Archived mission' })
+    await store.finishMission(archived.id)
+    const live = await store.createMission({ name: 'Live mission' })
+    let jobSettled = false
+    running = store.finalizeMission(archived.id, {
+      passphrase: 'Four calm words 2026!',
+      recoveryCode: '01234-56789-ABCDE-FGHJK-MNPQR-STVWX-YZ012-34567',
+    }, { operationId: randomUUID(), onProgress: () => undefined }).finally(() => { jobSettled = true })
+    void running.catch(() => undefined)
+    await vi.waitFor(() => expect(Atomics.load(gate, 0)).toBe(1), { timeout: 20_000 })
+
+    await expect(store.recordIngestRejections({ mission_id: live.id, rejections: [{
+      ...createRejection('zero'), reasonClass: 'suspect_zero_pair',
+      canonicalEvidence: { latitude: 0, longitude: 0, fix_time: '2026-12-30T12:00:00.000Z' },
+    }] })).resolves.toMatchObject({
+      acknowledgedDeliveryIds: ['zero'], health: { state: 'healthy', pendingCount: 0 },
+    })
+    expect(cuts).toContain('zero')
+    await expect(store.listIngestAnomalies(live.id)).resolves.toHaveLength(1)
+    const claim = await store.readCoverageClaim({ missionId: live.id, selectedKeys: [] }, 'during-snapshot')
+    expect(claim.blockers).not.toContain('ingest_outbox_pending')
+    expect(claim.blockers).not.toContain('ingest_health_degraded')
+    expect(jobSettled).toBe(false)
+
+    Atomics.store(gate, 1, 1)
+    Atomics.notify(gate, 1)
+    await running
+    await expect(store.listIngestAnomalies(live.id)).resolves.toHaveLength(1)
+  } finally {
+    Atomics.store(gate, 1, 1)
+    Atomics.notify(gate, 1)
+    await running?.catch(() => undefined)
+    await store.prepareClose()
+    store.close()
+    rmSync(directory, { recursive: true, force: true })
+  }
+}, 60_000)
 
 it('leaves a restart uncertain when a live crash marker fails during an archive with recovery waiting [audit P4]', async () => {
   const directory = mkdtempSync(path.join(tmpdir(), 'sartracker-archive-live-evidence-'))

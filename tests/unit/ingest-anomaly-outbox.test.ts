@@ -1293,6 +1293,43 @@ describe('durable ingest anomaly outbox [DON-268]', () => {
       expect(projected.at(-1)).toBe('late')
     })
 
+    it('reports and blocks on a failed removal after the delivery was answered, until the disk recovers', async () => {
+      directoryPath = await mkdtemp(path.join(tmpdir(), 'sartracker-ingest-outbox-'))
+      const directory = directoryPath
+      const gate: { release: () => void } = { release: () => undefined }
+      const held = new Promise<void>((resolve) => { gate.release = resolve })
+      const create = () => createIngestAnomalyOutbox({
+        directoryPath: directory, projectionWaitMs: 20, projectEnvelope: () => held,
+      })
+      const outbox = create()
+      await expect(outbox.deliver(rejectionFor('live', 'live-1'))).resolves.toEqual({ persisted: true })
+      const originalOpen = fsPromises.open
+      let failedSyncs = 0
+      const openSpy = vi.spyOn(fsPromises, 'open').mockImplementation((async (...args: Parameters<typeof originalOpen>) => {
+        if (args[0] !== directory) return originalOpen(...args)
+        failedSyncs += 1
+        throw Object.assign(new Error('directory sync failed'), { code: 'EIO' })
+      }) as typeof fsPromises.open)
+      try {
+        gate.release()
+        await vi.waitFor(() => expect(failedSyncs).toBeGreaterThan(0))
+        await expect(outbox.health('live')).resolves.toMatchObject({
+          pendingCount: 0, lastFailure: 'outbox_removal_failed',
+        })
+        await expect(outbox.runWithHealthyEvidenceFence('live', 'finalization', async () => 'ran'))
+          .rejects.toMatchObject({ code: 'EVIDENCE_HEALTH_BLOCKED' })
+        // Another mission's evidence is unaffected by this mission's failure.
+        await expect(outbox.health('other')).resolves.toMatchObject({ lastFailure: null })
+      } finally { openSpy.mockRestore() }
+      await expect(outbox.health('live')).resolves.toMatchObject({ pendingCount: 0, lastFailure: null })
+      await expect(outbox.runWithHealthyEvidenceFence('live', 'finalization', async () => 'ran'))
+        .resolves.toBe('ran')
+      await outbox.dispose()
+      const restarted = create()
+      await expect(restarted.health('live')).resolves.toMatchObject({ lastFailure: null })
+      await restarted.dispose()
+    })
+
     it('spends one retry allowance per replay pass when the database stays locked', async () => {
       directoryPath = await mkdtemp(path.join(tmpdir(), 'sartracker-ingest-outbox-'))
       let attempts = 0

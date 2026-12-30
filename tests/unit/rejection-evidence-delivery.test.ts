@@ -98,6 +98,60 @@ describe('rejection evidence delivery [DON-268]', () => {
     await delivery.dispose()
   })
 
+  it('warns that evidence health is unavailable when a pending re-read fails, until it recovers [audit P4]', async () => {
+    const applyEvidenceHealth = vi.fn()
+    let readable = false
+    const delivery = createRejectionEvidenceDelivery({
+      missionStore: {
+        recordIngestRejections: vi.fn(async (input) => ({
+          acknowledgedDeliveryIds: input.rejections.map((entry) => entry.deliveryId),
+          health: { ...degraded(), pendingCount: 2, corruptCount: 1 },
+        })),
+        getIngestEvidenceHealth: vi.fn(async () => {
+          if (!readable) throw new Error('store unavailable')
+          return healthy()
+        }),
+      },
+      applyRejections: vi.fn(),
+      applyEvidenceHealth,
+      retryDelayMs: 1,
+    })
+    delivery.record([createRejection('source:busy')], observation('mission-1'))
+    await vi.waitFor(() => expect(applyEvidenceHealth).toHaveBeenLastCalledWith(expect.objectContaining({
+      state: 'critical', reason: 'evidence_delivery_unavailable', pendingCount: 2, corruptCount: 1,
+    })))
+    readable = true
+    await vi.waitFor(() => expect(applyEvidenceHealth)
+      .toHaveBeenLastCalledWith(expect.objectContaining({ state: 'healthy', pendingCount: 0 })))
+    await delivery.dispose()
+  })
+
+  it('starts no health re-read once disposal has begun [audit P4]', async () => {
+    const getIngestEvidenceHealth = vi.fn(async () => healthy())
+    let releaseMarker: () => void = () => undefined
+    const markerHeld = new Promise<void>((resolve) => { releaseMarker = resolve })
+    const delivery = createRejectionEvidenceDelivery({
+      missionStore: {
+        recordIngestRejections: vi.fn(async (input) => ({
+          acknowledgedDeliveryIds: input.rejections.map((entry) => entry.deliveryId),
+          health: { ...degraded(), pendingCount: 1 },
+        })),
+        setRendererEvidencePending: vi.fn(() => markerHeld),
+        getIngestEvidenceHealth,
+      },
+      applyRejections: vi.fn(),
+      applyEvidenceHealth: vi.fn(),
+      retryDelayMs: 20,
+    })
+    delivery.record([createRejection('source:busy')], observation('mission-1'))
+    await delivery.flushMission('mission-1')
+    const disposed = delivery.dispose()
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    expect(getIngestEvidenceHealth).not.toHaveBeenCalled()
+    releaseMarker()
+    await disposed
+  })
+
   it('never writes a marker when nothing was held [DON-318]', async () => {
     const setRendererEvidencePending = vi.fn(async () => undefined)
     const delivery = createRejectionEvidenceDelivery({

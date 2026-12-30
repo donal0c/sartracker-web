@@ -739,6 +739,7 @@ function createIngestAnomalyOutbox(options) {
    * the file queue just for each file change, so staging never waits for it.
    */
   async function replayPending() {
+    await runSerialized(recoverFailedRemovals)
     const pendingNames = (await fs.readdir(options.directoryPath))
       .filter((name) => name.endsWith('.json') && !fencedScopes.has(name.slice(0, 16)))
       .sort()
@@ -786,12 +787,17 @@ function createIngestAnomalyOutbox(options) {
         continue
       }
       await runSerialized(async () => {
-        if (options.faultInjection?.failRemovalAfterProjection === true) {
+        try {
+          if (options.faultInjection?.failRemovalAfterProjection === true) {
+            throw new Error('Injected outbox removal after projection failure.')
+          }
+          await fs.unlink(filePath)
+          await syncDirectoryDurably(options.directoryPath, { platform })
+        } catch (error) {
+          // The delivery may already have been answered, so health must carry this.
           await persistFailure(envelope.missionId, 'outbox_removal_failed')
-          throw new Error('Injected outbox removal after projection failure.')
+          throw error
         }
-        await fs.unlink(filePath)
-        await syncDirectoryDurably(options.directoryPath, { platform })
         await clearRecoveredFailures(envelope.missionId)
       })
       projectedCount += 1
@@ -802,6 +808,26 @@ function createIngestAnomalyOutbox(options) {
     const progress = recoveryPaused ? 0 : projectedCount
     scheduleReplayRetry(remainingNames.length, progress)
     return { projectedCount: progress, remainingNames }
+  }
+
+  /**
+   * Clears a removal failure whose file is already gone once the directory can
+   * be flushed. A file still present is recovered by its own replay instead.
+   */
+  async function recoverFailedRemovals() {
+    const scopes = [...failuresByScope].filter(([, reasons]) => reasons.has('outbox_removal_failed'))
+      .map(([scope]) => scope)
+    if (scopes.length === 0) return
+    try {
+      await syncDirectoryDurably(options.directoryPath, { platform })
+      const names = await fs.readdir(options.directoryPath)
+      for (const scope of scopes) {
+        if (names.some((name) => name.startsWith(`${scope}-`) && name.endsWith('.json'))) continue
+        await removeFailures(scope, ['outbox_removal_failed'])
+      }
+    } catch {
+      // The disk still refuses, so the recorded failure keeps blocking completeness.
+    }
   }
 
   /** Retries bounded replay in background, draining quickly only after progress. */
