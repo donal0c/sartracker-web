@@ -423,8 +423,6 @@ function createSettings(): AppSettings {
       autoRefreshIntervalSeconds: 30,
       autoSaveEnabled: true,
       autoSaveIntervalSeconds: 45,
-      primaryMissionRoot: '/missions/primary',
-      backupMissionRoot: '/missions/backup',
       coordinatorRoster: ['C1'],
       adminRoster: ['Ops Lead'],
     },

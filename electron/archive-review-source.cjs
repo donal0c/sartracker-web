@@ -151,7 +151,6 @@ function normalizeAttachmentMappings(input, sessionDirectory) {
       || path.posix.normalize(entry.entryName) !== entry.entryName
       || typeof entry.sourceRelativePath !== 'string'
       || path.basename(entry.sourceRelativePath) !== entry.sourceRelativePath
-      || entry.sourceRelativePath !== entry.sourceRelativePath.normalize('NFC')
       || Buffer.byteLength(entry.sourceRelativePath, 'utf8') < 1
       || Buffer.byteLength(entry.sourceRelativePath, 'utf8') > 255
       || typeof entry.sha256 !== 'string'
@@ -192,6 +191,8 @@ function normalizeAttachmentMappings(input, sessionDirectory) {
         'Archive review attachment reference identity',
         MAX_ID_BYTES,
       )
+      // The archived name stays exact, even with decomposed accents: SQLite evidence
+      // refers to it byte for byte. Only the opener's staged copy is renamed [audit B2].
       const key = `${entry.sourceRelativePath}\0${referenceKind}\0${referenceId}`
       if (mappings.has(key)) {
         throw new ArchiveReviewSourceError(

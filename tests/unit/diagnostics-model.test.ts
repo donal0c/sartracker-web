@@ -218,6 +218,37 @@ describe('diagnostics model', () => {
     expect(snapshot.supportReport).toContain('repair target: unavailable')
   })
 
+  it('warns about a saved mission folder that never had any effect, without naming it [audit B10]', () => {
+    const input = {
+      generatedAt: '2026-04-11T00:30:00.000Z',
+      appVersion: '0.1.0',
+      runtimeKind: 'electron' as const,
+      userAgent: 'SARTrackerTest/1.0',
+      dependencySmoke: {
+        hasMapLibre: true, hasProj4: true, hasTurf: true, hasZustand: true, hasTerraDraw: true,
+      },
+      settings: createSettings(),
+      runtimeBootstrap: createRuntimeBootstrap(),
+      missionStoreInfo: createStoreInfo(),
+      missions: [createMission()],
+      missionRuntime: createMissionRuntime(),
+      governanceRuntime: createGovernanceRuntime(),
+      trackingStatus: createTrackingStatus(),
+      trackingSnapshot: createTrackingSnapshot(),
+      layerCatalogState: { missionId: 'mission-1', loading: false, error: null, metadataEntryCount: 0 },
+      selectedMissionId: 'mission-1',
+    }
+    const warned = buildDiagnosticsSnapshot({
+      ...input,
+      settings: { ...input.settings, unusedMissionRootsNotice: 'Backup mission root: /synthetic/usb.' },
+    })
+
+    expect(warned.warnings.join(' ')).toMatch(/never controlled where mission data or its backup is kept/)
+    expect(warned.supportReport).toContain('never controlled where mission data or its backup is kept')
+    expect(warned.supportReport).not.toContain('/synthetic/usb')
+    expect(buildDiagnosticsSnapshot(input).warnings.join(' ')).not.toContain('mission folder')
+  })
+
   it('labels Electron desktop diagnostics separately from browser validation', () => {
     const snapshot = buildDiagnosticsSnapshot({
       generatedAt: '2026-04-11T00:50:00.000Z',
@@ -376,8 +407,6 @@ function createSettings(): AppSettings {
       autoRefreshIntervalSeconds: 30,
       autoSaveEnabled: true,
       autoSaveIntervalSeconds: 45,
-      primaryMissionRoot: '/missions/primary',
-      backupMissionRoot: '/missions/backup',
       coordinatorRoster: ['C1', 'C2'],
       adminRoster: ['Ops Lead'],
     },

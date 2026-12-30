@@ -1071,6 +1071,39 @@ describe('archive-backed Mission Review source [DON-252 / BCP-15]', () => {
     }
   })
 
+  it('keeps composed and decomposed attachment names as separate exact evidence identities [audit B2]', async () => {
+    const fixture = await createV13Fixture()
+    const openRestoredAttachment = vi.fn(async () => true)
+    const names = ['S\u00e9an.jpg', 'S\u0065\u0301an.jpg']
+    const source = createSource(fixture, {
+      attachmentMappings: names.map((name, index) => ({
+        entryName: `attachments/0000000${index + 1}-${name}`,
+        sourceRelativePath: name,
+        sha256: String(index + 1).repeat(64),
+        sizeBytes: index + 1,
+        references: [{ referenceKind: 'marker', referenceId: fixture.markerId }],
+      })),
+      openRestoredAttachment,
+    })
+
+    try {
+      for (const [index, name] of names.entries()) {
+        await expect(source.openAttachment({
+          missionId: fixture.missionId,
+          attachmentPath: `/original/live/mission/attachments/${name}`,
+          referenceKind: 'marker',
+          referenceId: fixture.markerId,
+        })).resolves.toBe(true)
+        expect(openRestoredAttachment).toHaveBeenLastCalledWith(expect.objectContaining({
+          displayName: name,
+          expectedSha256: String(index + 1).repeat(64),
+        }))
+      }
+    } finally {
+      await source.close()
+    }
+  })
+
   it('bounds retained attachment viewer leases until Review closes', async () => {
     const fixture = await createV13Fixture()
     const leases: Array<{ opened: true; close: ReturnType<typeof vi.fn> }> = []
