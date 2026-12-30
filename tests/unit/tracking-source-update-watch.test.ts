@@ -242,6 +242,25 @@ describe('tracking source update watch [DON-357]', () => {
     expect(onRecovered).toHaveBeenCalledTimes(1)
   })
 
+  it('requires a redraw after panning back from a view with no tiles [DON-391]', async () => {
+    const { source, tiles, onRecovered, watch } = setup()
+    tiles.refresh.mockImplementationOnce(() => {}) // Empty view, no request sent.
+    source.reject()
+    watch.noteFullResync()
+    source.startDispatch()
+    source.succeed()
+    await flush()
+    expect(tiles.requestsSent()).toBe(0)
+    expect(onRecovered).not.toHaveBeenCalled()
+    tiles.request()
+    tiles.answer()
+    await flush()
+    expect(tiles.refresh).toHaveBeenCalledTimes(2)
+    expect(onRecovered).not.toHaveBeenCalled()
+    tiles.answer()
+    expect(onRecovered).toHaveBeenCalledTimes(1)
+  })
+
   it('reloads again when newer data arrives with no tile activity [DON-390]', async () => {
     const { source, tiles, onRecovered, watch } = setup()
     source.startDispatch()

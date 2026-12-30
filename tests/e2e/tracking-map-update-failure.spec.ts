@@ -32,9 +32,17 @@ type HarnessWindow = Window & {
     injectTrackingSnapshot: (snapshot: unknown) => Promise<void>
   }
   __SARTRACKER_MAP__?: {
-    style: { tileManagers: Record<string, { getIds: () => string[]; getTileByID: (id: string) => TileWithData }> }
-    getSource: (id: string) => ({ actor: { sendAsync: (message: WorkerMessage, ...rest: unknown[]) => Promise<unknown> } }) | undefined
+    style: {
+      tileManagers: Record<string, { getIds: () => string[]; getTileByID: (id: string) => TileWithData }>
+      getGlyphs: (mapId: string | number, params: { source: string; tileID: { key: string } }) => Promise<unknown>
+    }
+    refreshTiles: (id: string) => void
+    getSource: (id: string) => ({
+      actor: { sendAsync: (message: WorkerMessage, ...rest: unknown[]) => Promise<unknown> }
+      fire: (type: string, event: { error: Error }) => void
+    }) | undefined
     querySourceFeatures: (id: string) => Array<{ properties: Record<string, unknown> }>
+    queryRenderedFeatures: (options: { layers: string[] }) => Array<{ properties: Record<string, unknown> }>
     jumpTo: (options: { center: [number, number]; zoom: number }) => void
   }
   /** What the patched worker boundary rejects or holds back. */
@@ -74,6 +82,73 @@ async function drawnPositionIds(page: Page): Promise<string[]> {
   })
 }
 
+/** Check the visible marker and label after the map has rendered. */
+async function visiblePosition(page: Page, expected: string) {
+  await expect.poll(() => page.evaluate(() => {
+    const map = (window as HarnessWindow).__SARTRACKER_MAP__!
+    return ['tracking-devices-circle', 'tracking-devices-label'].map((layer) =>
+      [...new Set(map.queryRenderedFeatures({ layers: [layer] }).map((f) => f.properties.sourcePositionId))],
+    )
+  })).toEqual([[expected], [expected]])
+}
+
+/** Start a live mission with a single labelled position in view. */
+async function openTrackedMap(page: Page) {
+  await page.goto('/?missionHarness=1')
+  await page.getByTestId('app-title').waitFor({ state: 'visible', timeout: 15_000 })
+  await page.waitForSelector('canvas', { timeout: 15_000 })
+  await openMissionPanel(page)
+  await page.getByTestId('mission-name-input').fill('Map Update Mission')
+  await page.getByTestId('mission-start-btn').click()
+  await expect(page.getByTestId('mission-control')).toHaveAttribute('data-mission-phase', 'active')
+  await page.evaluate(() => (window as HarnessWindow).__SARTRACKER_MAP__?.jumpTo({ center: [-9.7, 52.1], zoom: 12 }))
+  await injectFix(page, 0)
+  await expect.poll(() => drawnPositionIds(page), { timeout: 15_000 }).toEqual(['alpha-0'])
+  await expect(page.getByTestId('ws-alarm')).toHaveCount(0)
+}
+
+test('a refresh during label layout cannot strand the map warning [DON-391]', async ({ page }) => {
+  await openTrackedMap(page)
+  // Hold a real worker parse at its font dependency. Let the same tile
+  // start parsing again before answering. Both glyph requests are served.
+  await page.evaluate(async () => {
+    const map = (window as HarnessWindow).__SARTRACKER_MAP__!
+    const style = map.style
+    const original = style.getGlyphs
+    let release!: () => void
+    const overlap = new Promise<void>((resolve) => { release = resolve })
+    let key: string | undefined
+    style.getGlyphs = async (id, params) => {
+      if (params.source === 'tracking') {
+        if (key === undefined) {
+          key = params.tileID.key
+          map.refreshTiles('tracking')
+          await overlap
+        } else if (params.tileID.key === key) {
+          release()
+        }
+      }
+      return original.call(style, id, params)
+    }
+    map.refreshTiles('tracking')
+    await overlap
+    style.getGlyphs = original
+    map.getSource('tracking')!.fire('error', { error: new Error('controlled tracking failure') })
+  })
+  const alarm = page.getByTestId('ws-alarm')
+  await expect(alarm).toContainText('MAP NOT UPDATING')
+  await injectFix(page, 1)
+  await expect.poll(() => drawnPositionIds(page)).toEqual(['alpha-1'])
+  await expect(alarm).toHaveCount(0)
+  await visiblePosition(page, 'alpha-1')
+  await page.evaluate(() => (window as HarnessWindow).__SARTRACKER_MAP__!.jumpTo({ center: [-9, 52], zoom: 12 }))
+  await expect.poll(() => drawnPositionIds(page)).toEqual([])
+  await page.evaluate(() => (window as HarnessWindow).__SARTRACKER_MAP__!.jumpTo({ center: [-9.7, 52.1], zoom: 12 }))
+  await expect.poll(() => drawnPositionIds(page)).toEqual(['alpha-1'])
+  await visiblePosition(page, 'alpha-1')
+  await expect(alarm).toHaveCount(0)
+})
+
 /**
  * DON-357: when MapLibre's worker rejects a tracking update, the map keeps the
  * old positions and only the source fires an error. The rejection is injected
@@ -85,16 +160,7 @@ async function drawnPositionIds(page: Page): Promise<string[]> {
  */
 for (const order of ['older answers first', 'newer answers first'] as const) {
 test(`a rejected tracking map update raises the alarm until the newest position is drawn, ${order} [DON-357, DON-390]`, async ({ page }) => {
-  await page.goto('/?missionHarness=1')
-  await page.getByTestId('app-title').waitFor({ state: 'visible', timeout: 15_000 })
-  await page.waitForSelector('canvas', { timeout: 15_000 })
-  await openMissionPanel(page)
-  await page.getByTestId('mission-name-input').fill('Map Update Mission')
-  await page.getByTestId('mission-start-btn').click()
-  await expect(page.getByTestId('mission-control')).toHaveAttribute('data-mission-phase', 'active')
-  await page.evaluate(() => (window as HarnessWindow).__SARTRACKER_MAP__?.jumpTo({ center: [-9.7, 52.1], zoom: 12 }))
-  await injectFix(page, 0)
-  await expect.poll(() => drawnPositionIds(page), { timeout: 15_000 }).toEqual(['alpha-0'])
+  await openTrackedMap(page)
   const alarm = page.getByTestId('ws-alarm')
   await expect(alarm).toHaveCount(0)
 
@@ -292,5 +358,7 @@ test(`a rejected tracking map update raises the alarm until the newest position 
   expect(cleared.released).toBe(true)
   expect(cleared.latest).toBe('alpha-3')
   expect(cleared.drawn).toEqual(['alpha-3'])
+  expect(await drawnPositionIds(page)).toEqual(['alpha-3'])
+  await visiblePosition(page, 'alpha-3')
 })
 }

@@ -100,7 +100,11 @@ function ensureTrackingSourceWatch(map: maplibregl.Map, source: GeoJSONSource): 
   current?.watch.stop()
   // Late tile answers can overwrite what is drawn; recovery waits them out.
   let noteSettled = () => {}
-  const requests = countTileRequests(source, () => noteSettled())
+  const requests = countTileRequests(
+    source,
+    () => noteSettled(),
+    () => useTrackingMapUpdateStore.getState().failure !== null,
+  )
   const watch = watchTrackingSourceUpdates(source, {
     startFailed: useTrackingMapUpdateStore.getState().failure !== null,
     tiles: {
