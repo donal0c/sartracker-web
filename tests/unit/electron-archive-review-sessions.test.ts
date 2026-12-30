@@ -1142,6 +1142,38 @@ describe('archive review session manager', () => {
       .rejects.toMatchObject({ code: 'ARCHIVE_REVIEW_SESSION_OWNER_MISMATCH' })
   })
 
+  it('still audits a refused change on a review main already closed, and keeps it when the record fails [audit B1]', async () => {
+    const harness = await createHarness()
+    await openSession(harness)
+    // A quit closed the review, then the mission store failed to stop.
+    await harness.manager.closeForSender(SENDER_ID, 'app_shutdown')
+
+    const denied = { senderId: SENDER_ID, sessionId: SESSION_ID, boundary: 'facade' }
+    expect(harness.manager.recordMutationDenied({ ...denied, attemptedMethod: 'createMarker' })).toBe(true)
+    expect(harness.registry.recordReviewMutationDenied).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ sessionId: SESSION_ID, attemptedMethod: 'createMarker' }),
+    )
+    expect(() => harness.manager.recordMutationDenied({ ...denied, senderId: OTHER_SENDER_ID, attemptedMethod: 'createMarker' }))
+      .toThrow(/does not belong/u)
+
+    const unavailable = () => { throw new Error('audit unavailable') }
+    harness.registry.recordReviewMutationDenied
+      .mockImplementationOnce(unavailable).mockImplementationOnce(unavailable)
+      .mockImplementationOnce(unavailable).mockImplementationOnce(unavailable)
+    const failed = { code: 'ARCHIVE_REVIEW_MUTATION_AUDIT_FAILED' }
+    expect(() => harness.manager.recordMutationDenied({ ...denied, attemptedMethod: 'deleteMarker' }))
+      .toThrow(expect.objectContaining(failed))
+    // Nothing may move on from this review while its record is still owed.
+    await expect(harness.manager.close({ senderId: SENDER_ID, sessionId: SESSION_ID })).rejects.toMatchObject(failed)
+    await expect(harness.manager.closeForSender(SENDER_ID)).rejects.toMatchObject(failed)
+    await expect(openSession(harness)).rejects.toMatchObject(failed)
+    await harness.manager.prepareClose()
+    expect(harness.registry.recordReviewMutationDenied).toHaveBeenLastCalledWith(
+      expect.objectContaining({ attemptedMethod: 'deleteMarker' }),
+    )
+    expect(harness.registry.recordReviewClosed).toHaveBeenCalledOnce()
+  })
+
   it('lets the review screen return to the live mission after main already closed its review [audit B1]', async () => {
     const harness = await createHarness()
     let latest: MissionArchiveReviewRuntimeState | undefined

@@ -750,7 +750,9 @@ function createArchiveReviewSessionManager(options) {
   }
 
   let activeSession = null
-  // The last session fully closed and recorded, so its owner can confirm that.
+  // The last session fully closed and recorded. If a failed close, reload or quit
+  // leaves its page open, that page can confirm the close and still has its
+  // refused changes audited.
   let lastClosed = null
   let activeOpening = null
   let activeClose = null
@@ -878,6 +880,17 @@ function createArchiveReviewSessionManager(options) {
         throw failure
       }
     }
+  }
+
+  /** Records any denial still owed by a session that has already closed; throws while it cannot. */
+  function flushClosedSessionDenials() {
+    if (lastClosed !== null) flushPendingMutationDenials(lastClosed)
+  }
+
+  /** Returns the closed session one page still shows, when no other has replaced it. */
+  function closedSessionOwnedBy(senderId, sessionId) {
+    return activeSession === null && lastClosed?.senderId === senderId
+      && lastClosed.internal.sessionId === sessionId ? lastClosed : null
   }
 
   /** Durably audits one denied mutation without losing any earlier unaudited denial. */
@@ -1030,7 +1043,7 @@ function createArchiveReviewSessionManager(options) {
         failure.cause = error
         throw failure
       }
-      lastClosed = { senderId: session.senderId, sessionId: session.internal.sessionId }
+      lastClosed = session
       activeSession = null
       pendingCorrectionSnapshot = null
       cleanupFailure = null
@@ -1106,6 +1119,7 @@ function createArchiveReviewSessionManager(options) {
           'Archive Review is not available on this platform.')
       }
       assertOpenAllowed()
+      flushClosedSessionDenials()
       assertArchiveReviewCustodySeparationSync(
         reviewRoot,
         archiveDirectory,
@@ -1292,8 +1306,10 @@ function createArchiveReviewSessionManager(options) {
      */
     async close(input) {
       const senderId = normalizeSenderId(input?.senderId)
-      if (activeSession === null && lastClosed !== null
-        && lastClosed.senderId === senderId && lastClosed.sessionId === input?.sessionId) return
+      if (closedSessionOwnedBy(senderId, input?.sessionId) !== null) {
+        flushClosedSessionDenials()
+        return
+      }
       if (!UUID_V4.test(input?.sessionId ?? '')
         || activeSession === null
         || activeSession.internal.sessionId !== input.sessionId
@@ -1532,6 +1548,7 @@ function createArchiveReviewSessionManager(options) {
       if (activeSession?.senderId === senderId) {
         await closeActiveSession(activeSession, reason)
       }
+      flushClosedSessionDenials()
     },
 
     /** Sweeps all stale app-owned review session entries before renderer startup. */
@@ -1668,6 +1685,7 @@ function createArchiveReviewSessionManager(options) {
       if (activeSession !== null) {
         await closeActiveSession(activeSession, 'app_shutdown')
       }
+      flushClosedSessionDenials()
     },
 
     /** Dispatches one source method only for its exact sender-owned session. */
@@ -1695,19 +1713,21 @@ function createArchiveReviewSessionManager(options) {
       return activeSession.source[input.method](...(input.args ?? []))
     },
 
-    /** Audits a bounded IPC denial against the active sender-owned session. */
+    /** Audits a bounded IPC denial against the sender's open session, or the one it still shows. */
     recordMutationDenied(input) {
       const senderId = normalizeSenderId(input?.senderId)
-      if (activeSession === null
-        || activeSession.senderId !== senderId
-        || activeSession.internal.sessionId !== input?.sessionId) {
+      const session = activeSession?.senderId === senderId
+        && activeSession.internal.sessionId === input?.sessionId
+        ? activeSession
+        : closedSessionOwnedBy(senderId, input?.sessionId)
+      if (session === null) {
         throw new ArchiveReviewSessionError(
           'ARCHIVE_REVIEW_SESSION_OWNER_MISMATCH',
           'Archive review mutation denial does not belong to this sender or session.',
         )
       }
       auditMutationDenied(
-        activeSession,
+        session,
         senderId,
         input?.attemptedMethod,
         input?.boundary === 'facade' ? 'facade' : 'ipc',

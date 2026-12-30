@@ -1888,6 +1888,55 @@ describe('Electron main startup', () => {
       await expect(app.invoke('sartracker:archive-review:close', { sessionId })).resolves.toBe(true)
     })
 
+    it.each([
+      ['when a mission store task fails', 'store'],
+      ['when Archive Review cannot be closed', 'review'],
+    ] as const)('keeps a held quit open until a later window crash is recorded (%s)', async (_label, failure) => {
+      const sessionManager = archiveReviewSessionManagerStub()
+      if (failure === 'review') sessionManager.prepareClose.mockRejectedValueOnce(cleanupFailure())
+      let failShutdown = failure === 'store'
+      let failRecord = false
+      const recorded = vi.fn()
+      const app = await startMain({
+        sessionManager,
+        adjustStore: (store) => {
+          const { prepareClose, resolveRendererEvidenceIncidents } = store as Record<string, (...args: unknown[]) => unknown>
+          store.prepareClose = async () => {
+            // The real shutdown runs first, so the crash meets a store that has really stopped.
+            await prepareClose!()
+            if (failShutdown) {
+              failShutdown = false
+              throw new Error('active store task failed')
+            }
+          }
+          store.resolveRendererEvidenceIncidents = async (input: unknown) => {
+            if (failRecord) throw new Error('evidence loss record unavailable')
+            const result = await resolveRendererEvidenceIncidents!(input)
+            if ((input as { outcome: string }).outcome === 'lost') recorded()
+            return result
+          }
+        },
+      })
+      app.quit()
+      await app.acknowledge(1)
+      await eventually(() => expect(app.errorMessages()).toHaveLength(1))
+
+      failRecord = true
+      app.crash()
+      app.electronMock.BrowserWindow.getAllWindows.mockReturnValue([])
+      const recordFailures = () => app.errorMessages().filter((message) => /evidence could not be drained or marked/u.test(message))
+      await eventually(() => expect(app.errorMessages().length).toBeGreaterThan(1))
+      const before = recordFailures().length
+      app.quit()
+      await eventually(() => expect(recordFailures().length).toBe(before + 1))
+      expect(app.electronMock.app.exit).not.toHaveBeenCalled()
+
+      failRecord = false
+      app.quit()
+      await eventually(() => expect(app.electronMock.app.exit).toHaveBeenCalledWith(0))
+      expect(recorded).toHaveBeenCalledOnce()
+    })
+
     it('never says tracking was unaffected when the window crashed during a quit that then fails', async () => {
       const sessionManager = archiveReviewSessionManagerStub()
       let failCleanup: ((error: Error) => void) | undefined

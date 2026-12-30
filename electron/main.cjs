@@ -1041,6 +1041,7 @@ function reportUnsafeRendererTeardown(error, runtimeLog, { trackingStopped, wind
     && !(error instanceof AggregateError)
     && code.startsWith('ARCHIVE_REVIEW_')
   const pageLoadFailed = code === PAGE_LOAD_FAILED_CODE
+  const storeShutdownFailed = missionServicesClosed && code !== EVIDENCE_LOSS_UNRECORDED_CODE
   void runtimeLog?.append({
     level: 'error',
     event: 'renderer_teardown_blocked',
@@ -1051,7 +1052,7 @@ function reportUnsafeRendererTeardown(error, runtimeLog, { trackingStopped, wind
           ? 'archive_record_failed'
         : pageLoadFailed
           ? 'map_window_load_failed'
-        : missionServicesClosed
+        : storeShutdownFailed
           ? 'mission_store_shutdown_failed'
         : error instanceof Error
           ? 'evidence_loss_marker_unavailable'
@@ -1069,7 +1070,7 @@ function reportUnsafeRendererTeardown(error, runtimeLog, { trackingStopped, wind
       ? 'An archive record could not be checked or saved.'
       : pageLoadFailed
       ? 'The map window could not be reloaded.'
-      : missionServicesClosed
+      : storeShutdownFailed
         ? 'Mission storage did not shut down cleanly.'
         : 'Pending tracking evidence could not be drained or marked safely.'
   const held = trackingStopped && !windowLost
@@ -2729,6 +2730,7 @@ const trackingStoppedRenderers = new WeakSet()
 const pageReplacements = new WeakMap()
 const PAGE_REPLACEMENT_WAIT_MS = 10_000
 const PAGE_LOAD_FAILED_CODE = 'MAP_WINDOW_LOAD_FAILED'
+const EVIDENCE_LOSS_UNRECORDED_CODE = 'EVIDENCE_LOSS_UNRECORDED'
 // Chromium's ERR_ABORTED: a load that was stopped, or replaced by a newer one.
 const LOAD_ABORTED = -3
 // Pages whose load failed or was given up on. If one still arrives it must not track.
@@ -2790,15 +2792,21 @@ async function markCleanExitAndQuit(
       missionServicesClosed = true
       // The store may now fail or take minutes to stop with the window open.
       for (const window of applicationWindows()) announceTrackingStopped(window.webContents)
+    } else if (!missionStoreClosed) {
+      // The window may have crashed since the failed quit. The stopped store can
+      // still record that loss, and must before the process exits.
+      await ensureHeldQuitLossFenced(rendererTeardownCoordinator)
     }
-    if (!missionStoreClosed) await prepareMissionStoreForExit(missionStore, runtimeLog)
-    // Join correction/restore workers before the review manager sweeps their
-    // session and staging inputs; otherwise shutdown can delete a live worker's
-    // source bytes mid-read.
-    try {
-      await archiveReviewSessionManager.prepareClose()
-    } catch (error) {
-      throw asArchiveReviewCloseFailure(error)
+    if (!missionStoreClosed) {
+      await prepareMissionStoreForExit(missionStore, runtimeLog)
+      // Join correction/restore workers before the review manager sweeps their
+      // session and staging inputs; otherwise shutdown can delete a live worker's
+      // source bytes mid-read. The review's last records need the open database.
+      try {
+        await archiveReviewSessionManager.prepareClose()
+      } catch (error) {
+        throw asArchiveReviewCloseFailure(error)
+      }
     }
     // A fatal response that withheld relaunch left this session unclean; the
     // next launch must still run its unclean-shutdown mission checks.
@@ -2843,6 +2851,17 @@ async function markCleanExitAndQuit(
       deferredDiagnosticStatus = null
       void showDiagnosticInterruption(status)
     }
+  }
+}
+
+/** Joins or retries the record of a window lost since a failed quit, naming a failure as that. */
+async function ensureHeldQuitLossFenced(rendererTeardownCoordinator) {
+  try {
+    await rendererTeardownCoordinator.ensureUnexpectedRendererLossFenced()
+  } catch (error) {
+    throw Object.assign(new Error('The lost map window could not be recorded.', { cause: error }), {
+      code: EVIDENCE_LOSS_UNRECORDED_CODE,
+    })
   }
 }
 

@@ -1,4 +1,5 @@
 import { EventEmitter, once } from 'node:events'
+import { randomUUID } from 'node:crypto'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import Module, { createRequire } from 'node:module'
@@ -15,8 +16,10 @@ import { bootstrapAppRuntime } from '../../src/features/runtime/bootstrap-app-ru
 import { installAppRuntimeTeardown } from '../../src/features/runtime/install-app-runtime-teardown'
 import { createSettingsDraft, DEFAULT_APP_SETTINGS } from '../../src/features/settings/settings-types'
 import { useTrackingStore } from '../../src/features/tracking/tracking-store'
+import { createElectronArchiveReviewSource } from '../../src/infrastructure/archive-review/electron-archive-review-source'
 
 const require = createRequire(import.meta.url)
+const Database = require('better-sqlite3') as typeof import('better-sqlite3')
 const originalLoad = Module._load
 const SLOW = { timeout: 15_000, interval: 25 }
 
@@ -25,6 +28,10 @@ type Bridge = {
   readonly saveAppSettings: (input: unknown) => Promise<unknown>
   readonly traccarHttpRequest: (input: unknown) => Promise<unknown>
   readonly missionStore: Readonly<Record<string, (...args: unknown[]) => Promise<unknown>>>
+  readonly archiveReview: {
+    readonly open: (input: unknown) => Promise<Parameters<typeof createElectronArchiveReviewSource>[0]>
+    readonly close: (input: unknown) => Promise<unknown>
+  }
 }
 
 /**
@@ -153,7 +160,11 @@ describe('a failed quit across the real main, store, preload and renderer runtim
             return structuredClone(await handler(sender, ...structuredClone(args)))
           },
           send: (channel: string, input: unknown) => { ipcMain.emit(channel, sender, structuredClone(input)) },
-          sendSync: () => ({ ok: true }),
+          sendSync: (channel: string, input: unknown) => {
+            const event = { ...sender, returnValue: undefined }
+            ipcMain.emit(channel, event, structuredClone(input))
+            return structuredClone(event.returnValue)
+          },
         }),
       }),
     })
@@ -231,6 +242,49 @@ describe('a failed quit across the real main, store, preload and renderer runtim
     expect(existsSync(path.join(userDataPath, 'logs', 'runtime.log'))).toBe(true)
     uninstall()
   }, 40_000)
+
+  it('keeps a real Archive Review audited after its quit failed, with one closing record', async () => {
+    const { app, bridge, claimStarted, showErrorBox } = await start()
+    const bootstrapPromise = bootstrapAppRuntime()
+    const uninstall = installAppRuntimeTeardown({ bootstrapPromise })
+    await bootstrapPromise
+    const mission = await bridge.missionStore.createMission({ name: 'Reviewed' }) as { id: string }
+    await bridge.missionStore.finishMission(mission.id)
+    const secret = 'Four calm words 2026!'
+    const issued = await bridge.missionStore.issueMissionArchiveRecoveryCode(mission.id) as { operationId: string; recoveryCode: string }
+    const { archive } = await bridge.missionStore.finalizeMission(mission.id, {
+      operationId: issued.operationId, passphrase: secret, recoveryCode: issued.recoveryCode,
+    }) as { archive: { id: string } }
+    const session = await bridge.archiveReview.open({
+      operationId: randomUUID(), archiveId: archive.id, containerVersion: 2, slotType: 'passphrase', secret,
+    })
+    const review = createElectronArchiveReviewSource(session) as unknown as Record<string, unknown>
+    const claim = bridge.missionStore.readCoverageClaim({ missionId: mission.id, selectedKeys: [] }, 'claim-1')
+      .catch((error: unknown) => error)
+    await vi.waitFor(() => expect(claimStarted).toHaveBeenCalledOnce(), SLOW)
+
+    app.emit('before-quit', { preventDefault: vi.fn() })
+    await vi.waitFor(() => expect(showErrorBox).toHaveBeenCalledOnce(), SLOW)
+    expect(String(await claim)).toMatch(/Coverage history worker failed/u)
+    expect(showErrorBox.mock.calls[0]![1]).toMatch(/Mission storage did not shut down cleanly/u)
+
+    // The review is still on screen, so a change tried there is refused and recorded.
+    expect(() => review.upsertMarker).toThrow(/Archive review is read-only/u)
+    await expect(bridge.archiveReview.close({ sessionId: session.sessionId })).resolves.toBe(true)
+    app.emit('before-quit', { preventDefault: vi.fn() })
+    await vi.waitFor(() => expect(app.exit).toHaveBeenCalledWith(0), SLOW)
+    uninstall()
+
+    const database = new Database(path.join(userDataPath, 'mission-store.sqlite'), { readonly: true })
+    const events = database.prepare(
+      "SELECT event_type, details_json FROM mission_events WHERE event_type LIKE 'mission_archive_review_%' ORDER BY rowid",
+    ).all() as { event_type: string; details_json: string }[]
+    database.close()
+    expect(events.map((event) => event.event_type).sort()).toEqual([
+      'mission_archive_review_closed', 'mission_archive_review_mutation_denied', 'mission_archive_review_opened',
+    ])
+    expect(events.find((event) => event.event_type.endsWith('denied'))?.details_json).toContain('upsertMarker')
+  }, 60_000)
 
   /** One application window whose page never really loads. */
   function createWindow() {
