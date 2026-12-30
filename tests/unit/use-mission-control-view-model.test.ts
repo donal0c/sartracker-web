@@ -598,6 +598,23 @@ describe('useMissionControlViewModel', () => {
     expect(getModel().governanceFeedback).toMatch(/complete remains unavailable/i)
   })
 
+  it('keeps archive guidance safe after closing the dialog [DON-446]', async () => {
+    const governanceController = createEvidenceLossGovernanceController()
+    governanceController.finalizeGovernanceMission.mockRejectedValue(
+      new Error('untrusted detail (ARCHIVE_REPLAY_CLOCK_CONFLICT).'),
+    )
+    useMissionStore.setState({
+      governanceController,
+      governanceMission: createMission({ id: 'mission-finished', status: 'finished' }),
+    })
+    const { getModel } = renderHook()
+    await act(async () => {
+      await expect(getModel().confirmFinalize(ARCHIVE_CUSTODY)).rejects.toThrow(/untrusted detail/)
+    })
+    expect(getModel().actionError).toMatch(/computer clock/iu)
+    expect(getModel().actionError).not.toContain('untrusted detail')
+  })
+
   it('does not offer evidence-loss acknowledgement for other degraded evidence', async () => {
     const governanceController = {
       refreshGovernanceMission: vi.fn().mockResolvedValue(undefined),

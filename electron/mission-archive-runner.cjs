@@ -1,5 +1,6 @@
 const path = require('node:path')
 const { Worker } = require('./mission-worker.cjs')
+const { closedCreateCode } = require('./archive-create-failure.cjs')
 
 const {
   normalizeArchiveCreateRequest,
@@ -23,17 +24,6 @@ const PROGRESS_PHASE_ORDER = Object.freeze([
   'sync',
   'plaintext_cleanup',
   'complete',
-])
-const WORKER_FAILURE_CODES = new Set([
-  'ARCHIVE_ATTACHMENT_CHANGED',
-  'ARCHIVE_ATTACHMENT_INVALID',
-  'ARCHIVE_ATTACHMENT_MISSING',
-  'ARCHIVE_CANCELLED',
-  'ARCHIVE_CREATE_FAILED',
-  'ARCHIVE_DISK_FULL',
-  'ARCHIVE_PLAINTEXT_CLEANUP_FAILED',
-  'ARCHIVE_SCOPE_INVALID',
-  'ARCHIVE_SOURCE_CHANGED',
 ])
 
 /** Creates an owned, unpooled UTF-8 buffer suitable for exact transfer and zeroing. */
@@ -277,8 +267,8 @@ function isMeaningfulProgress(progress, previous) {
 
 /** Creates a bounded typed failure without reflecting worker-controlled text or secrets. */
 function createClosedWorkerFailure(message, operationId) {
-  const code = message?.operationId === operationId && WORKER_FAILURE_CODES.has(message?.code)
-    ? message.code
+  const code = message?.operationId === operationId
+    ? closedCreateCode(message.code)
     : 'ARCHIVE_CREATE_FAILED'
   const error = new Error(`Mission archive worker failed safely (${code}).`)
   error.code = code

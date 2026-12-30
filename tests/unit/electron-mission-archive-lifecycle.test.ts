@@ -318,6 +318,74 @@ afterEach(() => {
 })
 
 describe('encrypted mission archive lifecycle integration', () => {
+  it('identifies unsettled GPX imports before admitting archive creation [DON-446]', async () => {
+    const userDataPath = mkdtempSync(path.join(tmpdir(), 'sartracker-gpx-gate-'))
+    temporaryDirectories.add(userDataPath)
+    const store = createElectronMissionStore({ userDataPath })
+    const db = new Database(path.join(userDataPath, 'mission-store.sqlite'))
+    try {
+      const mission = await store.createMission({ name: 'Pending GPX evidence' })
+      await store.finishMission(mission.id)
+      const now = new Date().toISOString()
+      db.prepare(`INSERT INTO gpx_import_batches (
+        id, mission_id, status, total_files, completed_files, failed_files, started_at, updated_at
+      ) VALUES ('pending', ?, 'running', 1, 0, 0, ?, ?)`).run(mission.id, now, now)
+      await expect(store.finalizeMission(mission.id, custody)).rejects.toMatchObject({
+        code: 'ARCHIVE_GPX_CUSTODY_UNSETTLED',
+      })
+      expect(db.prepare('SELECT 1 FROM mission_finalization_fences').get()).toBeUndefined()
+      expect(await store.listMissionArchives(mission.id)).toEqual([])
+    } finally {
+      db.close()
+      await store.prepareClose()
+      store.close()
+    }
+  })
+
+  it('audits a clock conflict after Finish, releases the fence and verifies on retry [DON-446]', async () => {
+    const userDataPath = mkdtempSync(path.join(tmpdir(), 'sartracker-clock-'))
+    temporaryDirectories.add(userDataPath)
+    const store = createElectronMissionStore({ userDataPath })
+    const db = new Database(path.join(userDataPath, 'mission-store.sqlite'), { readonly: true })
+    try {
+      const mission = await store.createMission({
+        name: 'Clock conflict',
+        start_time: new Date(Date.now() - 3_600_000).toISOString(),
+      })
+      await store.finishMission(mission.id)
+      const times = () => db.prepare('SELECT start_time, finish_time FROM missions WHERE id = ?').get(mission.id)
+      const recorded = times()
+      vi.useFakeTimers({ toFake: ['Date'], now: Date.now() - 600_000 })
+      try {
+        await expect(store.finalizeMission(mission.id, custody)).rejects.toMatchObject({
+          code: 'ARCHIVE_REPLAY_CLOCK_CONFLICT',
+        })
+      } finally {
+        vi.useRealTimers()
+      }
+      expect(times()).toEqual(recorded)
+      expect(await store.getMission(mission.id)).toMatchObject({ status: 'finished' })
+      expect(db.prepare('SELECT 1 FROM mission_finalization_fences').get()).toBeUndefined()
+      expect(await store.listMissionArchives(mission.id)).toEqual([])
+      const failures = (await store.listMissionEvents(mission.id)).filter(
+        (event) => event.event_type === 'mission_archive_failed',
+      )
+      expect(failures).toHaveLength(1)
+      expect(JSON.parse(String(failures[0]?.details_json))).toMatchObject({
+        error_code: 'ARCHIVE_REPLAY_CLOCK_CONFLICT',
+      })
+      await store.finalizeMission(mission.id, custody)
+      expect(times()).toEqual(recorded)
+      expect(await store.listMissionArchives(mission.id)).toEqual([
+        expect.objectContaining({ status: 'verified' }),
+      ])
+    } finally {
+      db.close()
+      await store.prepareClose()
+      store.close()
+    }
+  }, 30_000)
+
   it.each(['admission', 'complete', 'restart'])('keeps first finalization history reads bounded through %s [DON-252]', async (boundary) => {
     const userDataPath = mkdtempSync(path.join(tmpdir(), 'sartracker-prepared-finalization-'))
     temporaryDirectories.add(userDataPath)

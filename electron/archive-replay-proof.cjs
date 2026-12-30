@@ -31,13 +31,13 @@ function addSample(samples, value) {
     typeof value !== 'string'
     || Number.isNaN(Date.parse(value))
     || new Date(value).toISOString() !== value
-    || Date.parse(value) > Date.now()
   ) {
     throw new ArchiveReplayProofError(
       'ARCHIVE_REPLAY_SAMPLE_INVALID',
       'Mission archive replay evidence contains an invalid sample timestamp.',
     )
   }
+  if (Date.parse(value) > Date.now()) throw clockConflict()
   samples.add(value)
   if (samples.size > MAX_REPLAY_SAMPLES) {
     throw new ArchiveReplayProofError(
@@ -45,6 +45,14 @@ function addSample(samples, value) {
       'Mission archive replay proof exceeds the supported deterministic sample bound.',
     )
   }
+}
+
+/** Reject time conflicts without moving the clock or rewriting recorded events. */
+function clockConflict() {
+  return new ArchiveReplayProofError(
+    'ARCHIVE_REPLAY_CLOCK_CONFLICT',
+    'Recorded mission times conflict with the archive request or current time.',
+  )
 }
 
 /** Computes a canonical midpoint strictly inside one valid time range. */
@@ -83,13 +91,13 @@ function listReplaySampleTimes(db, missionId, requestEventId, archiveKind) {
   const finishMs = mission.finish_time === null ? null : Date.parse(mission.finish_time)
   const fenceMs = Date.parse(requestEvent.timestamp)
   if (!Number.isFinite(startMs) || !Number.isFinite(fenceMs)
-    || (finishMs !== null && (!Number.isFinite(finishMs) || finishMs < startMs))
-    || fenceMs < (finishMs ?? startMs)) {
+    || (finishMs !== null && (!Number.isFinite(finishMs) || finishMs < startMs))) {
     throw new ArchiveReplayProofError(
       'ARCHIVE_REPLAY_SAMPLE_INVALID',
       'Mission archive replay boundaries are not chronologically valid.',
     )
   }
+  if (fenceMs < (finishMs ?? startMs)) throw clockConflict()
   const samples = new Set()
   addSample(samples, mission.start_time)
   if (mission.finish_time !== null) {

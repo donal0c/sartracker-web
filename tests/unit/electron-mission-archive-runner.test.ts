@@ -110,6 +110,36 @@ function createResult(overrides: Readonly<Record<string, unknown>> = {}) {
 }
 
 describe('mission archive create worker runner', () => {
+  it.each([
+    ['ARCHIVE_GPX_CUSTODY_UNSETTLED', 'ARCHIVE_GPX_CUSTODY_UNSETTLED'],
+    ['ARCHIVE_GPX_LINEAGE_INVALID', 'ARCHIVE_GPX_PROOF_FAILED'],
+    ['ARCHIVE_INVENTORY_UNDECLARED_TABLE', 'ARCHIVE_INVENTORY_FAILED'],
+    ['ARCHIVE_REPLAY_TOTAL_MISMATCH', 'ARCHIVE_REPLAY_PROOF_FAILED'],
+    ['ARCHIVE_UNKNOWN_SECRET', 'ARCHIVE_CREATE_FAILED'],
+  ])('closes worker detail before transport for %s [DON-446]', (internal, expected) => {
+    const { createFailureCode, closedCreateCode } = require('../../electron/archive-create-failure.cjs') as {
+      createFailureCode: (code: unknown) => string
+      closedCreateCode: (code: unknown) => string
+    }
+    expect(createFailureCode(internal)).toBe(expected)
+    expect(closedCreateCode(expected)).toBe(expected)
+    expect(closedCreateCode(internal + '_SECRET')).toBe('ARCHIVE_CREATE_FAILED')
+  })
+
+  it.each([
+    'ARCHIVE_GPX_CUSTODY_UNSETTLED', 'ARCHIVE_GPX_PROOF_FAILED', 'ARCHIVE_REPLAY_CLOCK_CONFLICT',
+    'ARCHIVE_REPLAY_PROOF_FAILED', 'ARCHIVE_INVENTORY_FAILED', 'ARCHIVE_ATTACHMENT_MISSING',
+    'ARCHIVE_DISK_FULL', 'ARCHIVE_PLAINTEXT_CLEANUP_FAILED', 'ARCHIVE_SCOPE_INVALID',
+    'ARCHIVE_SOURCE_CHANGED', 'ARCHIVE_ATTACHMENT_CHANGED', 'ARCHIVE_ATTACHMENT_INVALID',
+    'ARCHIVE_CANCELLED', 'ARCHIVE_CREATE_FAILED',
+  ])('passes only the closed worker code %s [DON-446]', async (code) => {
+    const worker = new FakeWorker()
+    const operation = startMissionArchiveCreateWorker({ request: createRequest(), createWorker: () => worker })
+    worker.emit('message', { type: 'error', operationId, code, message: passphrase })
+    worker.emit('exit', 1)
+    await expect(operation).rejects.toMatchObject({ code, message: expect.not.stringContaining(passphrase) })
+  })
+
   it('rejects an invalid envelope before constructing a worker', () => {
     const createWorker = vi.fn()
 

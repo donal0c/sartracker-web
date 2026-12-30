@@ -258,6 +258,29 @@ describe('mission archive review runtime orchestration [DON-253 / BCP-16]', () =
     expect(JSON.stringify(harness.applyRuntime.mock.calls)).not.toContain(reflectedFailure.message)
   })
 
+  it.each([
+    ['ARCHIVE_VERIFY_DISK_FULL', 'storage'],
+    ['ARCHIVE_VERIFY_CLOCK_CONFLICT', 'clock'],
+    ['ARCHIVE_CANCELLED', 'cancelled'],
+    ['ARCHIVE_VERIFY_PLAINTEXT_CLEANUP_FAILED', 'cleanup'],
+    ['ARCHIVE_VERIFY_WRONG_KEY', 'credentials'],
+    ['ARCHIVE_VERIFY_AUTHENTICATION_FAILED', 'credentials'],
+    ['ARCHIVE_VERIFY_SLOT_MISMATCH', 'credentials'],
+    ['ARCHIVE_VERIFY_CIPHERTEXT_MISMATCH', 'archive-damaged'],
+    ['ARCHIVE_VERIFY_ARCHIVE_UNAVAILABLE', 'unavailable'],
+    ['ARCHIVE_VERIFY_OTHER_MISMATCH', 'other'],
+  ])('keeps only safe guidance for %s on confirmed sealed retry [DON-446]', async (code, reason) => {
+    const harness = createHarness({
+      verifyMissionArchive: vi.fn().mockRejectedValue(new Error(`${SECRET} (${code}).`)),
+    })
+    const controller = await startMissionArchiveReviewRuntime(harness.dependencies)
+    await expect(controller.verifyArchive({
+      archiveId: UNVERIFIED_V2_ID, operationId: OPERATION_ID, passphrase: PASSPHRASE, recoveryCode: SECRET,
+    })).rejects.toMatchObject({
+      code: 'ARCHIVE_VERIFICATION_RETRYABLE', reason, message: expect.not.stringContaining(SECRET),
+    })
+  })
+
   it('reconciles an untrusted verification response to authoritative sealed status', async () => {
     const harness = createHarness({
       verifyMissionArchive: vi.fn().mockResolvedValue({

@@ -7245,7 +7245,7 @@ async function finalizeMissionWithEncryptedArchive(input) {
       assertMissionFinalizationStorageLive(mission)
       assertLegacyMissionObjectBackfillSettled(db)
       assertLegacyEventProvenanceReady(db, missionId)
-      assertNoUnsettledGpxImportState(db, missionId)
+      assertNoUnsettledGpxImportState(db, missionId, true)
       assertMissionFinalizationNotInProgress(db, missionId)
       const supplement = assertArchiveSupplementCandidateCurrent(
         db,
@@ -7806,7 +7806,7 @@ function sealPublishedArchiveFromPreparedJournal(input) {
   }
   assertLegacyMissionObjectBackfillSettled(input.db)
   assertLegacyEventProvenanceReady(input.db, active.missionId)
-  assertNoUnsettledGpxImportState(input.db, active.missionId)
+  assertNoUnsettledGpxImportState(input.db, active.missionId, true)
   if (active.protectedFinalizationEpoch !== null) {
     if (mission.status !== 'finalized'
       || readLatestMissionFinalizedEpoch(input.db, active.missionId)
@@ -11589,7 +11589,7 @@ function safeEvidenceFailureReason(value) {
 }
 
 /** Fails mission lifecycle transitions closed while any durable GPX write state is unsettled. */
-function assertNoUnsettledGpxImportState(db, missionId) {
+function assertNoUnsettledGpxImportState(db, missionId, forArchive = false) {
   const state = db.prepare(`SELECT
     (SELECT COUNT(*) FROM gpx_import_batches
       WHERE mission_id = ? AND status = 'running') AS running_batches,
@@ -11619,9 +11619,15 @@ function assertNoUnsettledGpxImportState(db, missionId) {
     const quarantineNotice = Number(state.quarantined_legacy_backfills) === 0
       ? ''
       : ` ${state.quarantined_legacy_backfills} legacy GPX artifact(s) are quarantined outside the safe reconstruction envelope (size, identity, or storage key); the retained originals require a bounded repair path before custody can be declared complete.`
-    throw new Error(
+    const error = new Error(
       `Mission cannot change lifecycle state while GPX evidence import state is unsettled (${count} durable item(s), including any legacy GPX backfill still pending).${quarantineNotice} Wait for the import to settle or restart SAR Tracker to recover it explicitly.`,
     )
+    if (forArchive) {
+      error.code = Number(state.quarantined_legacy_backfills) > 0
+        ? 'ARCHIVE_GPX_PROOF_FAILED'
+        : 'ARCHIVE_GPX_CUSTODY_UNSETTLED'
+    }
+    throw error
   }
 }
 

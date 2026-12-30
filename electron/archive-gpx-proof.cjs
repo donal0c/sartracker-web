@@ -169,7 +169,9 @@ function assertArchiveGpxCustodyReady(db, input) {
   const unsettledCount = Object.values(state).reduce((total, value) => total + Number(value ?? 0), 0)
   if (unsettledCount > 0) {
     throw new ArchiveGpxProofError(
-      'ARCHIVE_GPX_CUSTODY_UNSETTLED',
+      Number(state.quarantined_legacy_backfills) > 0
+        ? 'ARCHIVE_GPX_PROOF_FAILED'
+        : 'ARCHIVE_GPX_CUSTODY_UNSETTLED',
       'Mission archive cannot seal while GPX source custody is unsettled.',
     )
   }

@@ -1673,7 +1673,9 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
       if (credentials === undefined
         || credentials.passphraseDigest !== createBrowserSyntheticSecretDigest(passphrase)
         || credentials.recoveryCodeDigest !== createBrowserSyntheticSecretDigest(recoveryCode)) {
-        throw new Error('Mission archive credentials are invalid.')
+        throw Object.assign(new Error('Mission archive credentials are invalid.'), {
+          code: 'ARCHIVE_VERIFY_WRONG_KEY',
+        })
       }
       const verifiedAt = new Date().toISOString()
       const verifiedArchive: MissionArchiveInfo = {

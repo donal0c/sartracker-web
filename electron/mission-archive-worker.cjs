@@ -26,18 +26,7 @@ const { createMissionArchiveScratch } = require('./archive-scratch.cjs')
 
 const { MAX_ARCHIVE_MANIFEST_BYTES, MAX_ARCHIVE_MANIFEST_ENTRIES } = require('./archive-manifest-limits.cjs')
 const FILE_DIGEST_PROGRESS_BYTES = 8 * 1024 * 1024
-const WORKER_FAILURE_CODES = new Set([
-  'ARCHIVE_ATTACHMENT_CHANGED',
-  'ARCHIVE_ATTACHMENT_INVALID',
-  'ARCHIVE_ATTACHMENT_MISSING',
-  'ARCHIVE_CANCELLED',
-  'ARCHIVE_CREATE_FAILED',
-  'ARCHIVE_DISK_FULL',
-  'ARCHIVE_GPX_CUSTODY_UNSETTLED',
-  'ARCHIVE_PLAINTEXT_CLEANUP_FAILED',
-  'ARCHIVE_SCOPE_INVALID',
-  'ARCHIVE_SOURCE_CHANGED',
-])
+const { createFailureCode } = require('./archive-create-failure.cjs')
 
 /** Throws cancellation at bounded worker checkpoints. */
 function assertNotCancelled(cancellationFlag) {
@@ -491,7 +480,7 @@ async function runWorker() {
     })
     parentPort.postMessage(result)
   } catch (error) {
-    const code = WORKER_FAILURE_CODES.has(error?.code) ? error.code : 'ARCHIVE_CREATE_FAILED'
+    const code = createFailureCode(error?.code)
     parentPort.postMessage({
       type: 'error',
       operationId: workerData.request?.operationId,

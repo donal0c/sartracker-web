@@ -104,6 +104,22 @@ function createFixture() {
 }
 
 describe('archive replay semantic proof', () => {
+  it.each([
+    ['invalid', 'ARCHIVE_REPLAY_SAMPLE_INVALID'],
+    ['2026-08-29T08:00:00.000Z', 'ARCHIVE_REPLAY_SAMPLE_INVALID'],
+    ['2026-08-29T15:00:00.000Z', 'ARCHIVE_REPLAY_CLOCK_CONFLICT'],
+  ])('distinguishes malformed timelines from clock conflicts at Finish %s [DON-446]', (finish, code) => {
+    const { db, requestEventId } = createFixture()
+    try {
+      db.prepare('UPDATE missions SET finish_time = ?').run(finish)
+      expect(() => computeMissionReplaySemanticProof(db, {
+        missionId: 'mission-a', requestEventId, archiveKind: 'finalized',
+      })).toThrow(expect.objectContaining({ code }))
+    } finally {
+      db.close()
+    }
+  })
+
   it('exhausts every track and object page for all five deterministic samples', () => {
     const fixture = createFixture()
     const input = {
