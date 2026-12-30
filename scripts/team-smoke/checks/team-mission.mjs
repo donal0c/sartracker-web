@@ -17,7 +17,7 @@
  */
 
 import { realpathSync } from 'node:fs'
-import { copyFile, mkdir, rename, writeFile } from 'node:fs/promises'
+import { copyFile, link, mkdir, mkdtemp, rename, rmdir, unlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 
 import { delay, launchApp } from '../lib/app.mjs'
@@ -261,6 +261,51 @@ function localInput(time) {
   return `${when.getFullYear()}-${pad(when.getMonth() + 1)}-${pad(when.getDate())}T${pad(when.getHours())}:${pad(when.getMinutes())}`
 }
 
+/** Record an unsuccessful restore without cutting short independent mission checks.
+ * Returns missing tool evidence separately so it can be reported after the scenario.
+ */
+export async function checkRetiredTrack({ source, revision, restore, close, findings, notes }) {
+  const missing = []
+  let directory
+  let moved
+  try {
+    directory = await mkdtemp(path.join(path.dirname(source), '.restore-'))
+    const backup = path.join(directory, 'original')
+    await rename(source, backup)
+    moved = backup
+    try {
+      const restored = await restore()
+      if (restored?.retired_at !== null || restored.revision_sequence !== revision || restored.events !== 1) {
+        findings.push('Restore failed to bring back the same saved GPX revision with one audit event [DON-323]')
+      } else {
+        notes.push('Tools restored the retired GPX track without its file, with one audit event and no new revision [DON-323]')
+      }
+    } catch (error) {
+      if (error?.name === 'TimeoutError' || error?.message?.includes('panel did not open from the top bar')) {
+        findings.push(`Retired track controls did not complete Restore [DON-323]: ${error.message.split('\n')[0]}`)
+      } else {
+        missing.push(error.message)
+      }
+    } finally {
+      try { await close() } catch (error) { missing.push(error.message) }
+    }
+  } catch (error) {
+    missing.push(error.message)
+  } finally {
+    try {
+      if (moved) {
+        // Unlike rename, link refuses to replace a file created while the panel was open.
+        await link(moved, source)
+        await unlink(moved)
+      }
+      if (directory) await rmdir(directory)
+    } catch (error) {
+      missing.push(`Check the GPX fixture in ${directory}: ${error.message}`)
+    }
+  }
+  return missing.length === 0 ? null : `Retired GPX check [DON-323]: ${missing.join('; ')}`
+}
+
 export default [
   {
     check: 'Team mission scenario',
@@ -290,6 +335,7 @@ export default [
      */
     async scenario(ctx, findings) {
       const notes = []
+      let missingRestoreEvidence = null
       const mock = await startTeamTraccar()
       ctx.cleanups.push(() => mock.close())
       // A walker's phone lost signal 5 h to 1 h ago and has not uploaded that
@@ -533,29 +579,27 @@ export default [
         findings.push(`a watched-folder rescan restored or replaced a retired GPX track (DON-309): ${JSON.stringify(afterRescans)}`)
       } else {
         // DON-323: the saved track must return via Tools even without its original file.
-        const moved = `${timedGpx}.unavailable`
-        await rename(timedGpx, moved)
-        try {
-          await openWorkspacePanel(app.page, 'tools')
-          await t('gpx-retired-toggle').click()
-          const restore = t(`gpx-restore-${retireTarget}`)
-          await restore.scrollIntoViewIfNeeded()
-          await app.shot('retired-gpx')
-          await restore.click()
-          await t(`gpx-import-list-${retireTarget}`).waitFor({ state: 'visible', timeout: 10_000 })
-          await restore.waitFor({ state: 'detached' })
-          const restored = withStore(profile, (db) => db.prepare(`SELECT revision_sequence, retired_at,
-            (SELECT COUNT(*) FROM mission_events WHERE event_type = 'gpx_import_restored'
-              AND json_extract(details_json, '$.gpx_import_id') = ?
-              AND json_extract(details_json, '$.previous_retired_at') = ?) AS events
-            FROM gpx_track_imports WHERE id = ?`).get(retireTarget, afterRescans.target.retired_at, retireTarget))
-          expectProduct(restored?.retired_at === null && restored.revision_sequence === afterRescans.target.revision_sequence
-            && restored.events === 1, 'Restore failed to bring back the same saved GPX revision with one audit event [DON-323]')
-          notes.push('Tools restored the retired GPX track without its file, with one audit event and no new revision [DON-323]')
-          await closeWorkspace(app.page)
-        } finally {
-          await rename(moved, timedGpx)
-        }
+        missingRestoreEvidence = await checkRetiredTrack({
+          source: timedGpx, revision: afterRescans.target.revision_sequence, findings, notes,
+          close: () => closeWorkspace(app.page),
+          restore: async () => {
+            const timeout = 10_000
+            await openWorkspacePanel(app.page, 'tools')
+            await t('gpx-retired-toggle').click({ timeout })
+            const restore = t(`gpx-restore-${retireTarget}`)
+            await restore.scrollIntoViewIfNeeded({ timeout })
+            await app.shot('retired-gpx').catch((error) => { throw new NotTested(error.message) })
+            await restore.click({ timeout })
+            await t(`gpx-import-list-${retireTarget}`).waitFor({ state: 'visible', timeout })
+            await restore.waitFor({ state: 'detached', timeout })
+            return withStore(profile, (db) => db.prepare(`SELECT revision_sequence, retired_at,
+              (SELECT COUNT(*) FROM mission_events WHERE event_type = 'gpx_import_restored'
+                AND json_extract(details_json, '$.gpx_import_id') = ?
+                AND json_extract(details_json, '$.previous_retired_at') = ?) AS events
+              FROM gpx_track_imports WHERE id = ?`).get(retireTarget, afterRescans.target.retired_at, retireTarget))
+          },
+        })
+        if (missingRestoreEvidence) notes.push(`NOT TESTED: ${missingRestoreEvidence}`)
       }
       // DON-322: a malformed (non-retired) GPX in the watched folder reports
       // once, not on every rescan.
@@ -793,6 +837,7 @@ export default [
         + `(48 h lookback; group + device before Start; group, history-only device and late "Now" device after Start); `
         + `unselected groups absent; ${notes.join('; ')}; overnight quit and next-day resume; outage shown "${outageShown.slice(0, 80)}"`
       expectProduct(findings.length === 0, `${findings.join('; ')}. Data: ${summary}.`)
+      if (missingRestoreEvidence) throw new NotTested(summary)
       return `${summary}; Measure works after relaunch; stationary and stale indicators shown; casualty required fields enforced; two-stage delete; `
         + 'search area, timed and untimed GPX stored; replay into the backfilled window; archive reopened with the recovery code.'
     },

@@ -126,6 +126,23 @@ describe('restore a retired GPX track with truthful replay [DON-309]', () => {
     await expect(missionStore.restoreGpxImport(row)).rejects.toThrow(/changed/i)
   })
 
+  it('rejects invalid revisions and a clock earlier than retirement [DON-323]', async () => {
+    const { missionStore, mission } = await retiredTrack()
+    const query = { missionId: mission.id }
+    const row = (await missionStore.listRetiredGpxPage(query)).entries[0]!
+    await expect(missionStore.restoreGpxImport({ ...row, revision_sequence: 0 })).rejects.toThrow(/revision/i)
+    const writer = new Database((await missionStore.info()).database_path)
+    try {
+      writer.prepare('UPDATE gpx_track_imports SET retired_at = ? WHERE id = ?')
+        .run(new Date(Date.now() + 60_000).toISOString(), row.id)
+    } finally {
+      writer.close()
+    }
+    const future = (await missionStore.listRetiredGpxPage(query)).entries[0]!
+    await expect(missionStore.restoreGpxImport(future)).rejects.toThrow(/clock/i)
+    expect((await missionStore.listRetiredGpxPage(query)).entries).toEqual([future])
+  })
+
   it('rolls back on audit failure and never restores an unpublished revision [DON-323]', async () => {
     const { missionStore, mission } = await retiredTrack()
     const query = { missionId: mission.id }

@@ -12647,6 +12647,9 @@ function retireGpxEvidence(db, importId, faultInjection = {}) {
 
 /** Restores one observed retirement. Only verified file imports can add aliases and settle receipts. */
 function restoreRetainedGpx(db, target, file = null) {
+  if (!Number.isSafeInteger(target.revision_sequence) || target.revision_sequence < 1) {
+    throw new Error('GPX revision is invalid. Reopen Retired tracks and try again.')
+  }
   const missionId = target.mission_id
   const restore = db.transaction(() => {
     ensureWritableMission(db, missionId)
