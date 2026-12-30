@@ -183,6 +183,65 @@ describe('marker dialog draft safety [DON-348 M-69]', () => {
     expect(query('marker-dialog')).toBeNull()
   })
 
+  it('keeps an unsaved treatment entry when the type is changed by mistake and back [audit B11]', async () => {
+    openCasualty()
+    typeUpdate(UPDATE)
+    click('marker-treatment-append-btn')
+
+    chooseType('clue')
+    chooseType('casualty')
+
+    expect(treatmentInput().value).toContain(UPDATE)
+    await act(async () => click('marker-save-btn'))
+    expect(runtime.upsertMarker.mock.calls[0]?.[0]).toMatchObject({
+      type: 'casualty', condition: 'Medical Emergency', evacuation_priority: 'Urgent',
+      treatment: expect.stringContaining(UPDATE) as string,
+    })
+  })
+
+  it('closes without a discard prompt when types were only looked at [audit B11]', () => {
+    act(() => runtime.controller.beginCreateAt(52.179337, -9.464944, 'clue'))
+    chooseType('hazard')
+    chooseType('casualty')
+    chooseType('clue')
+
+    requestClose('Close')
+
+    expect(query('marker-dialog')).toBeNull()
+  })
+
+  it('asks before discarding a treatment entry hidden by the current type [audit B11]', () => {
+    act(() => runtime.controller.beginCreateAt(52.179337, -9.464944, 'clue'))
+    chooseType('casualty')
+    typeUpdate(UPDATE)
+    click('marker-treatment-append-btn')
+    chooseType('clue')
+
+    requestClose('Close')
+
+    expect(query('marker-discard-confirmation')).not.toBeNull()
+  })
+
+  it('does not let a hidden oversized treatment log block saving another type [audit B11]', async () => {
+    act(() => runtime.controller.beginCreateFromDraft({
+      ...casualtyDraft(),
+      treatment: 'a'.repeat(MAX_CASUALTY_TREATMENT_LOG_BYTES + 1),
+    }))
+    expect((query('marker-save-btn') as HTMLButtonElement).disabled).toBe(true)
+
+    chooseType('clue')
+    await act(async () => click('marker-save-btn'))
+
+    expect(runtime.upsertMarker.mock.calls[0]?.[0]).toMatchObject({ type: 'clue', treatment: null })
+  })
+
+  /** Selects a marker type through its rendered radio button. */
+  function chooseType(type: string): void {
+    const radio = query(`marker-type-${type}`)
+    if (!(radio instanceof HTMLInputElement)) throw new Error(`Missing marker type: ${type}`)
+    act(() => radio.click())
+  }
+
   /** Opens a valid casualty through the real runtime. */
   function openCasualty(): void {
     act(() => runtime.controller.beginCreateFromDraft(casualtyDraft()))

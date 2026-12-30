@@ -48,6 +48,8 @@ const smallFixtureSha256BySchema = new Map([
   [14, '5049a3e1b5b672de08105bbd76ab536810ac44b3d7465c34477ff20cbd8ea773'],
   // DON-400 adds only idx_positions_zero_pair. Every fixture table has identical rows.
   [15, 'fdc57123b3b19a7e869630e701df4fc527f1d686b67f3ff8990a24b6ea47f1fd'],
+  // Schema 16 adds only the two audit-event lookup indexes. Rows are identical [audit P5].
+  [16, 'c5171c47e69613bd9f68b88f7d41d705dff403c75d2b22b12a63dbcf84466ddc'],
 ])
 
 afterEach(async () => {

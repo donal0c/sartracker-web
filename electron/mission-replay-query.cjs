@@ -478,17 +478,22 @@ function readTrackRowsBySourceIndex(database, input, cursor) {
     return rows.length === 0 ? [] : [{
       rows,
       index: 0,
+      batchSize,
       fetchNext: (last) => readDevicePage(deviceId, replayKeyFromRow(last)),
     }]
   })
+  // Every GPX read re-checks import visibility and re-sorts the remaining points, so it
+  // fetches a whole page at once. One read can always fill the page on its own.
+  const gpxBatchSize = input.trackLimit
   const readGpxPage = (boundary) => readInitialGpxTrackRows(
-    database, input, boundary, direction, batchSize,
+    database, input, boundary, direction, gpxBatchSize,
   )
   const firstGpxPage = readGpxPage(key)
   if (firstGpxPage.length > 0) {
     sources.push({
       rows: firstGpxPage,
       index: 0,
+      batchSize: gpxBatchSize,
       fetchNext: (last) => readGpxPage(replayKeyFromRow(last)),
     })
   }
@@ -508,8 +513,10 @@ function readTrackRowsBySourceIndex(database, input, cursor) {
     const selected = selectedSource.rows[selectedSource.index]
     rows.push(selected)
     selectedSource.index += 1
-    if (selectedSource.index === selectedSource.rows.length
-      && selectedSource.rows.length === batchSize) {
+    // A full page needs no more candidates, so an exhausted batch is only refilled mid-page.
+    if (rows.length < input.trackLimit
+      && selectedSource.index === selectedSource.rows.length
+      && selectedSource.rows.length === selectedSource.batchSize) {
       selectedSource.rows = selectedSource.fetchNext(selected)
       selectedSource.index = 0
     }

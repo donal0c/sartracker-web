@@ -382,6 +382,12 @@ function collectWarnings(input: BuildDiagnosticsSnapshotInput): readonly string[
   if (input.runtimeBootstrap.trackingConfig === null && input.settings.dataSource.providerType === 'traccar_http') {
     warnings.push('Tracking provider is configured but runtime tracking is not connected.')
   }
+  if (input.settings.unusedMissionRootsNotice !== undefined) {
+    // The support report carries warnings, so the folder is not named here [audit B10].
+    warnings.push(
+      'A mission folder saved in Settings by an earlier version never controlled where mission data or its backup is kept. Do not rely on a separate backup there. Open Settings to see which folder.',
+    )
+  }
   const truncatedBreadcrumbDeviceCount =
     input.trackingSnapshot.breadcrumbMetadata?.deviceBudgets.filter((budget) => budget.truncated)
       .length ?? 0

@@ -368,6 +368,33 @@ describe('archive review descriptor-bound attachment opening [DON-253]', () => {
       .resolves.toEqual(Buffer.alloc(0))
   })
 
+  it.each([
+    ['a decomposed name in composed form', 'S\u0065\u0301an.pdf', 'S\u00e9an.pdf'],
+    // This letter grows from 3 to 6 bytes when normalised, past the 255-byte filename limit.
+    ['the archived name when composing it would be too long', `${'\u0958'.repeat(80)}.pdf`, `${'\u0958'.repeat(80)}.pdf`],
+  ])('stages %s [audit B2]', async (_label, displayName, stagedName) => {
+    const fixture = await createFixture()
+    const openPath = vi.fn(async (stagePath: string) => {
+      expect(await readFile(stagePath)).toEqual(fixture.archivedBytes)
+      return ''
+    })
+
+    const lease = await openVerifiedRestoredAttachment({
+      restoredPath: fixture.restoredPath,
+      sessionDirectory: fixture.sessionDirectory,
+      displayName,
+      expectedSha256: fixture.sha256,
+      expectedSizeBytes: fixture.archivedBytes.length,
+      openPath,
+    })
+
+    const stagePath = openPath.mock.calls[0]![0]
+    expect(path.basename(stagePath)).toBe(stagedName)
+    if (typeof lease !== 'object') throw new Error('Expected attachment cleanup lease.')
+    await lease.close()
+    await expect(readFile(stagePath)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
   it('denies staging before copying when it would consume the live-store reserve', async () => {
     const fixture = await createFixture()
     const openPath = vi.fn(async () => '')
