@@ -1400,6 +1400,84 @@ describe('durable ingest anomaly outbox [DON-268]', () => {
       }
     })
 
+    it('keeps blocking finalization when the failure marker of a recovered removal cannot be deleted', async () => {
+      directoryPath = await mkdtemp(path.join(tmpdir(), 'sartracker-ingest-outbox-'))
+      const directory = directoryPath
+      const create = () => createIngestAnomalyOutbox({
+        directoryPath: directory, retryDelayMs: 60_000, removalFailureHoldMs: 0, projectEnvelope: () => undefined,
+      })
+      const outbox = create()
+      const originalOpen = fsPromises.open
+      const originalUnlink = fsPromises.unlink
+      const originalRm = fsPromises.rm
+      let removed = false
+      // One directory sync fails, straight after the staged file is removed.
+      const unlinkSpy = vi.spyOn(fsPromises, 'unlink').mockImplementation(async (target) => {
+        await originalUnlink(target)
+        removed = true
+      })
+      const openSpy = vi.spyOn(fsPromises, 'open').mockImplementation((async (...args: Parameters<typeof originalOpen>) => {
+        if (args[0] !== directory || !removed) return originalOpen(...args)
+        removed = false
+        throw Object.assign(new Error('directory sync failed'), { code: 'EIO' })
+      }) as typeof fsPromises.open)
+      const failed = { pendingCount: 0, lastFailure: 'outbox_removal_failed' }
+      let refusedDeletes = 0
+      const rmSpy = vi.spyOn(fsPromises, 'rm').mockImplementation(async (target, options) => {
+        if (!path.basename(String(target)).startsWith('degraded-health-')) return originalRm(target, options)
+        refusedDeletes += 1
+        throw Object.assign(new Error('marker delete failed'), { code: 'EIO' })
+      })
+      try {
+        await outbox.deliver(rejectionFor('live', 'live-1')).catch(() => undefined)
+        unlinkSpy.mockRestore()
+        openSpy.mockRestore()
+        await expect(outbox.health('live')).resolves.toMatchObject(failed)
+        // The directory is healthy again, but the durable marker cannot be deleted.
+        await expect(outbox.health('live')).resolves.toMatchObject(failed)
+        expect(refusedDeletes).toBeGreaterThan(0)
+        await expect(outbox.runWithHealthyEvidenceFence('live', 'finalization', async () => 'ran'))
+          .rejects.toMatchObject({ code: 'EVIDENCE_HEALTH_BLOCKED' })
+        // Later evidence that saves cleanly reaches the same refused delete.
+        await outbox.deliver(rejectionFor('live', 'live-2')).catch(() => undefined)
+        await expect(outbox.health('live')).resolves.toMatchObject(failed)
+      } finally {
+        unlinkSpy.mockRestore()
+        openSpy.mockRestore()
+        rmSpy.mockRestore()
+      }
+      await expect(outbox.health('live')).resolves.toMatchObject({ pendingCount: 0, lastFailure: null })
+      await expect(outbox.runWithHealthyEvidenceFence('live', 'finalization', async () => 'ran'))
+        .resolves.toBe('ran')
+      await outbox.dispose()
+      const restarted = create()
+      await expect(restarted.health('live')).resolves.toMatchObject({ lastFailure: null })
+      await restarted.dispose()
+    })
+
+    it('refuses a fence promptly when its own evidence is refused, without draining other missions first', async () => {
+      directoryPath = await mkdtemp(path.join(tmpdir(), 'sartracker-ingest-outbox-'))
+      // Legacy names sort in this order: the fenced mission's refused file is in the first pass.
+      const names = ['0', ...Array.from({ length: 9 }, (_, index) => String(index + 1))]
+      for (const name of names) {
+        await writeFile(path.join(directoryPath, `${name}.json`),
+          JSON.stringify(rejectionFor(name === '0' ? 'late' : 'live', name)), 'utf8')
+      }
+      let livePasses = 0
+      const outbox = createIngestAnomalyOutbox({
+        directoryPath, replayBatchSize: 2, retryDelayMs: 60_000,
+        projectEnvelope: (envelope) => {
+          if (envelope.missionId === 'live') { livePasses += 1; return }
+          throw Object.assign(new Error('mission is finalized'), { code: 'LATE_EVIDENCE_AFTER_FINALIZATION' })
+        },
+      })
+      try {
+        await expect(outbox.runWithHealthyEvidenceFence('late', 'cleanup', async () => 'ran'))
+          .rejects.toMatchObject({ code: 'EVIDENCE_HEALTH_BLOCKED' })
+        expect(livePasses).toBe(1)
+      } finally { await outbox.dispose() }
+    })
+
     it('spends one retry allowance per replay pass when the database stays locked', async () => {
       directoryPath = await mkdtemp(path.join(tmpdir(), 'sartracker-ingest-outbox-'))
       let attempts = 0

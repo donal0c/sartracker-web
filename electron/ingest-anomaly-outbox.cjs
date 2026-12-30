@@ -760,6 +760,7 @@ function createIngestAnomalyOutbox(options) {
     const names = selectReplayBatch(pendingNames, replayCursorName, replayBatchSize)
     let projectedCount = 0
     let recoveryPaused = false
+    const refusedScopes = new Set()
     for (const name of names) {
       replayCursorName = name
       const filePath = path.join(options.directoryPath, name)
@@ -789,6 +790,7 @@ function createIngestAnomalyOutbox(options) {
           recoveryPaused = true
           break
         }
+        refusedScopes.add(failureScope(envelope.missionId))
         await runSerialized(() => persistFailure(
           envelope.missionId,
           error?.code === 'LATE_EVIDENCE_AFTER_FINALIZATION'
@@ -822,7 +824,7 @@ function createIngestAnomalyOutbox(options) {
       .filter((name) => name.endsWith('.json'))
     const progress = recoveryPaused ? 0 : projectedCount
     scheduleReplayRetry(remainingNames.length, progress)
-    return { projectedCount: progress, remainingNames }
+    return { projectedCount: progress, remainingNames, refusedScopes }
   }
 
   /**
@@ -843,7 +845,8 @@ function createIngestAnomalyOutbox(options) {
         await removeFailures(scope, ['outbox_removal_failed'])
       }
     } catch {
-      // The disk still refuses, so the recorded failure keeps blocking completeness.
+      // The disk still refuses. The failure stays recorded (see removeFailures),
+      // so it keeps blocking completeness and the next health read tries again.
     }
   }
 
@@ -1130,10 +1133,15 @@ function createIngestAnomalyOutbox(options) {
     )
   }
 
-  /** Removes selected recoverable reasons without erasing sticky evidence loss. */
+  /**
+   * Removes selected recoverable reasons without erasing sticky evidence loss.
+   * A removal failure is over only once its durable marker is updated too.
+   */
   async function removeFailures(scope, reasons) {
     const current = failuresByScope.get(scope)
     if (current === undefined) return
+    const clearsRemovalFailure = reasons.includes('outbox_removal_failed') &&
+      current.has('outbox_removal_failed')
     for (const reason of reasons) {
       current.delete(reason)
       recoveryKeysByScope.get(scope)?.delete(reason)
@@ -1146,7 +1154,16 @@ function createIngestAnomalyOutbox(options) {
       recoveryKeysByScope.delete(scope)
       rendererEvidenceContextsByScope.delete(scope)
     }
-    await persistFailureScope(scope)
+    try {
+      await persistFailureScope(scope)
+    } catch (error) {
+      if (clearsRemovalFailure) {
+        addFailure(scope, 'outbox_removal_failed')
+        // The marker may already be gone, so try to put it back for a restart.
+        await persistFailureScope(scope).catch(() => undefined)
+      }
+      throw error
+    }
   }
 
   /** Records corruption against the filename's durable mission hash. */
@@ -1334,9 +1351,13 @@ function fileBelongsToScope(fileName, scope) {
   return !scopedPattern.test(fileName) || fileName.startsWith(`${scope}-`)
 }
 
-/** Returns whether another replay pass could still project evidence of this mission. */
+/**
+ * Returns whether another replay pass could still settle this mission. Once its
+ * own evidence was refused, draining other missions first only delays the refusal.
+ */
 function canProjectMore(pass, missionId) {
   return pass.projectedCount > 0 &&
+    !pass.refusedScopes.has(failureScope(missionId)) &&
     pass.remainingNames.some((name) => fileBelongsToMission(name, missionId))
 }
 
