@@ -52,6 +52,11 @@ afterEach(async () => {
 async function saveMarkerPhoto(fileName = 'evidence.png', bytes = photo) {
   const userDataPath = await mkdtemp(path.join(tmpdir(), 'sar-marker-view-'))
   profiles.push(userDataPath)
+  return saveMissionPhoto(userDataPath, fileName, bytes)
+}
+
+/** Adds a mission with its own saved attachment to an existing profile. */
+async function saveMissionPhoto(userDataPath: string, fileName = 'evidence.png', bytes = photo) {
   const store = createElectronMissionStore({ userDataPath })
   const mission = await store.createMission({ name: 'Synthetic photo mission' })
   const fileSystem = createElectronFileSystem({ userDataPath })
@@ -472,6 +477,35 @@ describe('Mission Review attachment through Electron IPC [audit B3]', () => {
     await run.bridge.openReviewedMarkerAttachment({ missionId, markerId, attachmentPath: source })
     const names = run.openExternal.mock.calls.map(([uri]) => path.basename(fileURLToPath(uri)))
     expect(names).toEqual(['attachment.png', 'attachment.dat'])
+    await run.viewer.close()
+  })
+
+  it.each(['Review of another mission', 'the marker dialog'])('never shares a copy, or an editor file beside it, with one opened from %s', async (origin) => {
+    const first = await saveMarkerPhoto()
+    const { userDataPath, missionId, markerId, source } = first
+    const run = await reopen(userDataPath)
+    let reviewed = first
+    if (origin === 'the marker dialog') {
+      await run.bridge.openSavedMarkerAttachment({ missionId, markerId })
+    } else {
+      await run.bridge.openReviewedMarkerAttachment({ missionId, markerId, attachmentPath: source })
+      await run.missionStore.finishMission(missionId)
+      reviewed = await saveMissionPhoto(userDataPath)
+    }
+    const earlier = fileURLToPath(run.openExternal.mock.calls[0]![0])
+    // Some editors keep crop and rotation here and leave the photo unchanged.
+    const companion = path.join(path.dirname(earlier), 'attachment.xmp')
+    await writeFile(companion, 'crop and rotation')
+
+    await run.bridge.openReviewedMarkerAttachment({
+      missionId: reviewed.missionId, markerId: reviewed.markerId, attachmentPath: reviewed.source,
+    })
+
+    const copy = fileURLToPath(run.openExternal.mock.calls[1]![0])
+    expect(await readdir(path.dirname(copy))).toEqual([path.basename(copy)])
+    expect(await readFile(copy)).toEqual(photo)
+    expect(await readFile(companion, 'utf8')).toBe('crop and rotation')
+    expect(await readFile(source)).toEqual(photo)
     await run.viewer.close()
   })
 

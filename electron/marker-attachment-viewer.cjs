@@ -188,7 +188,7 @@ function createMarkerAttachmentViewer({
 
     let copy
     try {
-      copy = await stages.acquire(bytes, extension, signal)
+      copy = await stages.acquire(bytes, extension, signal, review ? source : null)
     } catch (error) {
       signal.throwIfAborted()
       if (error?.code === 'VIEW_ROOT_UNCHECKED') {

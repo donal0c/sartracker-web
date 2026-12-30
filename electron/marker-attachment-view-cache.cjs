@@ -160,8 +160,12 @@ function createMarkerAttachmentViewCache({ profile, platform, stageLimits = DEFA
 
   return {
     prepare,
-    /** Reuses a copy only after verifying its bytes and identity. */
-    async acquire(bytes, extension, signal) {
+    /**
+     * Reuses a copy only after verifying its bytes and identity. With an evidence
+     * path, only that evidence can reuse it, because an editor may leave crop or
+     * rotation files beside a copy. Without one, identical bytes share a copy.
+     */
+    async acquire(bytes, extension, signal, evidencePath = null) {
       // An editor can leave its own files beside an old copy. Those are kept and
       // reported at startup, but must not stop evidence being viewed.
       // A sweep still running must finish first, so every locked copy is counted.
@@ -177,9 +181,7 @@ function createMarkerAttachmentViewCache({ profile, platform, stageLimits = DEFA
         if (error?.code !== 'EEXIST') throw error
       })
       await checkDirectory(root)
-      // Identical bytes saved under another file type need their own copy to open
-      // in the right app.
-      const key = `${createHash('sha256').update(bytes).digest('hex')}${extension}`
+      const key = evidencePath ?? createHash('sha256').update(bytes).digest('hex')
       const existing = entries.get(key)
       if (existing !== undefined) {
         let verified = false
