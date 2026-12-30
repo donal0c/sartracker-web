@@ -1372,8 +1372,11 @@ export type MissionStore = Partial<RetiredGpxStore> & {
     readonly mission_id: string
     readonly display_name?: string
     readonly metadata_json?: string | null
+    /** The file the operator's row named; a track that moved to another file is refused. */
+    readonly expected_source_path?: string
   }) => Promise<GpxTrackImport>
-  readonly deleteGpxImport: (importId: string) => Promise<boolean>
+  /** `expectedSourcePath` is the file the operator's row named; a track that moved to another file is refused. */
+  readonly deleteGpxImport: (importId: string, expectedSourcePath?: string) => Promise<boolean>
   readonly listGpxImportRevisions?: (importId: string) => Promise<readonly Readonly<Record<string, unknown>>[]>
   readonly listGpxImportRevisionPage?: (input: {
     readonly importId: string
@@ -1387,6 +1390,8 @@ export type MissionStore = Partial<RetiredGpxStore> & {
     readonly import_id: string
     readonly outing_id: string
     readonly assigned_by?: string | null
+    /** The file the operator's row named; a track that moved to another file is refused. */
+    readonly expected_source_path?: string
   }) => Promise<GpxTrackImport>
   readonly importGpxEvidencePaths?: (input: {
     readonly missionId: string

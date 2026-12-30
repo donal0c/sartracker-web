@@ -87,6 +87,7 @@ describe('Mission Replay query IPC ownership [DON-278]', () => {
       readonly listGpxImportPage: (input: unknown) => Promise<unknown>
       readonly listRetiredGpxPage: (input: unknown) => Promise<unknown>
       readonly restoreGpxImport: (input: unknown) => Promise<unknown>
+      readonly deleteGpxImport: (...input: readonly unknown[]) => Promise<unknown>
       readonly importGpxEvidencePaths: (input: unknown) => Promise<unknown>
       readonly assignGpxImportToOuting: (input: unknown) => Promise<unknown>
       readonly listGpxImportIssues: (input: unknown) => Promise<unknown>
@@ -334,12 +335,12 @@ describe('Mission Replay query IPC ownership [DON-278]', () => {
       Readonly<Record<string, unknown>>,
     ][] = [
       [missionStore.assignGpxImportToOuting, {
-        import_id: 'gpx-1', outing_id: 'outing-1', assigned_by: 'Coordinator',
+        import_id: 'gpx-1', outing_id: 'outing-1', assigned_by: 'Coordinator', expected_source_path: '/watch/a.gpx',
       }],
       [missionStore.listGpxImportIssues, { missionId: 'mission-1', limit: 25 }],
       [missionStore.listGpxImportRevisionPage, { importId: 'gpx-1', limit: 25 }],
       [missionStore.updateGpxImportPresentation, {
-        id: 'gpx-1', mission_id: 'mission-1', display_name: 'Team track',
+        id: 'gpx-1', mission_id: 'mission-1', display_name: 'Team track', expected_source_path: '/watch/a.gpx',
       }],
       [missionStore.upsertSearchArea, {
         mission_id: 'mission-1', name: 'Area Alpha', status: 'active',
@@ -353,7 +354,13 @@ describe('Mission Replay query IPC ownership [DON-278]', () => {
     for (const [call, input] of boundedCalls) {
       await call({ ...input, rendererControlledBlob: oversizedUnknown })
       expect(invoke.mock.calls.at(-1)?.[1]).not.toHaveProperty('rendererControlledBlob')
+      expect(invoke.mock.calls.at(-1)?.[1]).toEqual(input)
     }
+    await missionStore.deleteGpxImport('gpx-1', '/watch/a.gpx')
+    expect(invoke).toHaveBeenLastCalledWith('sartracker:mission-store:delete-gpx-import', 'gpx-1', '/watch/a.gpx')
+    await missionStore.deleteGpxImport('gpx-1')
+    expect(invoke).toHaveBeenLastCalledWith('sartracker:mission-store:delete-gpx-import', 'gpx-1')
+    await expect(missionStore.deleteGpxImport('gpx-1', oversizedUnknown)).rejects.toThrow(/invalid/i)
     const listGpxDirectoryPaths = exposedBridge?.listGpxDirectoryPaths as (path: string) => Promise<unknown>
     expect(() => listGpxDirectoryPaths('/field/' + 'x'.repeat(5_000)))
       .toThrow(/GPX directory path.*invalid/i)

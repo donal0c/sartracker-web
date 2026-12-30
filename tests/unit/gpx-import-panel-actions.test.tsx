@@ -78,6 +78,28 @@ describe('GPX operator action results [DON-274]', () => {
     expect(status()).toContain('Chooser unavailable')
   })
 
+  it('tells the operator when a retire or outing change was refused [audit B5]', async () => {
+    const refusal = 'Nothing was changed. This track now shows Team1.gpx.'
+    const track = { id: 'track-1', mission_id: 'mission-a', source_path: '/tracks/Current.gpx', file_name: 'Current.gpx',
+      display_name: 'Current', geometry_json: '{"type":"MultiLineString","coordinates":[]}', metadata_json: null,
+      imported_at: '2026-11-21T10:00:00.000Z', updated_at: '2026-11-21T10:00:00.000Z' }
+    useGpxStore.setState({ imports: [track], outings: [{ id: 'outing-1', label: 'Outing 1' }] as never,
+      controller: { deleteImport: vi.fn().mockRejectedValue(new Error(refusal)),
+        assignImportToOuting: vi.fn().mockRejectedValue(new Error(refusal)) } as unknown as GpxRuntimeController })
+    act(() => root.render(createElement(GpxImportPanel)))
+    await click('gpx-import-list-track-1')
+    expect(status()).toBe(`GPX import Current was not retired. ${refusal}`)
+
+    const actor = host.querySelector('[data-testid="gpx-outing-assigned-by"]') as HTMLInputElement
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(actor, 'Coordinator')
+      actor.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    const outing = host.querySelector('[data-testid="gpx-import-outing-track-1"]') as HTMLSelectElement
+    await act(async () => { outing.value = 'outing-1'; outing.dispatchEvent(new Event('change', { bubbles: true })) })
+    expect(status()).toBe(`Current was not assigned to the outing. ${refusal}`)
+  })
+
   /** Performs a real DOM click and drains the handler's settled microtasks. */
   async function click(testId: string): Promise<void> {
     await act(async () => { (host.querySelector(`[data-testid="${testId}"]`) as HTMLButtonElement).click() })

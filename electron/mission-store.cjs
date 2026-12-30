@@ -2983,10 +2983,11 @@ function createElectronMissionStore(options) {
       retired_at: normalizeGpxRendererId(input?.retired_at, 'GPX retirement', 64),
       revision_sequence: input?.revision_sequence,
     }),
-    deleteGpxImport: async (importId) => retireGpxEvidence(
+    deleteGpxImport: async (importId, expectedSourcePath) => retireGpxEvidence(
       db,
       normalizeGpxRendererId(importId, 'GPX import'),
       gpxRetirementFaultInjection,
+      expectedSourcePath,
     ),
     listGpxImportRevisions: async (importId) => all(
       db,
@@ -4982,6 +4983,7 @@ function migrate(db, archiveDirectory) {
   })
   applyMigrations()
   const legacyGpxBackfill = backfillLegacyGpxRevisions(db, migrationTime, 3, false)
+  clearOutingsFromReplacedGpxBytes(db, migrationTime)
   return {
     legacyGpxBackfillRemaining: legacyGpxBackfill.remaining,
     legacyMissionObjectBackfillRemaining: readLegacyMissionObjectBackfillPending(db),
@@ -8599,6 +8601,7 @@ async function unlockFinalizedMission(
       reason,
       ...(signal === undefined ? {} : { signal }),
     })
+    clearOutingsFromReplacedGpxBytes(db, now(), missionId)
     return getMission(db, missionId)
   }
   assertMissionFinalizationNotInProgress(db, missionId)
@@ -8636,6 +8639,7 @@ async function unlockFinalizedMission(
         resulting_status: 'finished',
       },
     )
+    clearOutingsFromReplacedGpxBytes(db, timestamp, missionId)
   })
   transaction()
   return getMission(db, missionId)
@@ -11925,15 +11929,13 @@ function releaseSharedGpxPath(db, separation, changedPath, changedHash, timestam
     throw new Error('GPX evidence changed while a changed copy was being separated from it; retry the import.')
   }
   const { current, sharedPath } = separable
-  if (current.outing_id !== null && hasGpxOutingFromReplacedBytes(db, current)) {
-    const revisionSequence = Number(current.revision_sequence) + 1
-    const auditEventId = insertGpxOutingClearedEvent(db, current, revisionSequence, timestamp)
-    insertGpxOutingRevision(db, current, null, revisionSequence, timestamp, auditEventId)
-  }
-  if (current.source_path !== changedPath) return
-  const displayName = current.display_name === defaultGpxDisplayName(current.file_name)
+  const reassigned = current.source_path === changedPath
+  const displayName = reassigned && current.display_name === defaultGpxDisplayName(current.file_name)
     ? defaultGpxDisplayName(sharedPath.file_name)
     : current.display_name
+  // The audit names the track as the operator will find it after the separation.
+  clearGpxOutingFromReplacedBytes(db, { ...current, display_name: displayName }, timestamp)
+  if (!reassigned) return
   db.prepare(`UPDATE gpx_track_imports
     SET source_path = ?, file_name = ?, display_name = ?, updated_at = ? WHERE id = ?`)
     .run(sharedPath.source_path, sharedPath.file_name, displayName, timestamp, current.id)
@@ -11973,6 +11975,57 @@ function hasGpxOutingFromReplacedBytes(db, track) {
   if (assigned === undefined) return true
   if (assigned.content_sha256 === track.content_sha256) return false
   return wasGpxTrackReplacedWhileShared(db, track, assignment.eventRowid)
+}
+
+/** Removes, with an audit event and a new revision, an outing given to bytes this track no longer shows. */
+function clearGpxOutingFromReplacedBytes(db, track, timestamp) {
+  if (track.outing_id === null || !hasGpxOutingFromReplacedBytes(db, track)) return
+  const revisionSequence = Number(track.revision_sequence) + 1
+  const auditEventId = insertGpxOutingClearedEvent(db, track, revisionSequence, timestamp)
+  insertGpxOutingRevision(db, track, null, revisionSequence, timestamp, auditEventId)
+}
+
+/**
+ * Repairs tracks that an older version overwrote while files shared them, even
+ * when the files never separate now: the other file may be gone, unreadable or
+ * identical. Runs when the store opens and when a finalized mission is unlocked.
+ * A mission that is still read-only keeps its history unchanged [audit B5].
+ */
+function clearOutingsFromReplacedGpxBytes(db, timestamp, missionId = null) {
+  // Only a track with a second file and a second content can be affected, so
+  // ordinary tracks never cost a read of the mission's audit events.
+  const candidates = db.prepare(`SELECT id, mission_id FROM gpx_track_imports AS imports
+    WHERE (@missionId IS NULL OR mission_id = @missionId)
+      AND outing_id IS NOT NULL AND import_state = 'complete'
+      AND EXISTS (SELECT 1 FROM gpx_import_aliases AS aliases
+        WHERE aliases.mission_id = imports.mission_id AND aliases.import_id = imports.id
+          AND aliases.source_path <> imports.source_path)
+      AND EXISTS (SELECT 1 FROM gpx_import_revisions AS revisions
+        WHERE revisions.import_id = imports.id AND revisions.content_sha256 <> imports.content_sha256)
+    ORDER BY mission_id, id`).all({ missionId })
+  for (const candidate of candidates) {
+    db.transaction(() => {
+      try {
+        ensureWritableMission(db, candidate.mission_id)
+      } catch {
+        return // Read-only for now; its unlock or a later start repairs it.
+      }
+      const track = db.prepare('SELECT * FROM gpx_track_imports WHERE id = ?').get(candidate.id)
+      if (track !== undefined) clearGpxOutingFromReplacedBytes(db, track, timestamp)
+    }).immediate()
+  }
+}
+
+/**
+ * Refuses an operator's change when the track no longer shows the file their
+ * screen named. A shared track keeps its ID but passes to the other file when the
+ * file it was listed under changes, and that can commit while a scan is still
+ * running, before the list is read again [audit B5].
+ */
+function assertGpxTrackShowsExpectedFile(track, expectedSourcePath) {
+  if (expectedSourcePath === undefined || expectedSourcePath === null
+    || track.source_path === expectedSourcePath) return
+  throw new Error(`Nothing was changed. The file listed on this row changed and now has its own track; this track now shows ${track.file_name}. Check the track list, then choose again.`)
 }
 
 /** Replays which files shared this track, to find a replacement made while more than one did. */
@@ -12610,7 +12663,7 @@ function updateGpxImportPresentation(db, input) {
     assertNoUnsettledLegacyGpxTarget(db, importId, missionId, null)
     ensureWritableMission(db, missionId)
     const existing = db.prepare(`SELECT id, mission_id, import_state, retired_at,
-      display_name, metadata_json
+      source_path, file_name, display_name, metadata_json
       FROM gpx_track_imports WHERE id = ?`).get(importId)
     if (existing === undefined || existing.mission_id !== missionId) {
       throw new Error('Active GPX evidence was not found in the requested mission.')
@@ -12618,6 +12671,7 @@ function updateGpxImportPresentation(db, input) {
     if (existing.import_state !== 'complete' || existing.retired_at !== null) {
       throw new Error('Only active, complete GPX evidence presentation can be updated.')
     }
+    assertGpxTrackShowsExpectedFile(existing, candidate.expected_source_path)
     db.prepare(`UPDATE gpx_track_imports
       SET display_name = ?, metadata_json = ?, updated_at = ? WHERE id = ?`)
       .run(
@@ -12686,21 +12740,23 @@ function assignGpxEvidenceToOuting(db, input) {
     'GPX outing assignment coordinator',
     MAX_GPX_RENDERER_ACTOR_LENGTH,
   )
-  assertNoUnsettledLegacyGpxTarget(db, importId, null, null)
-  const existing = db.prepare(`SELECT id, mission_id, outing_id, import_state,
-      retired_at, revision_sequence
-    FROM gpx_track_imports WHERE id = ?`).get(importId)
-  if (existing === undefined || existing.retired_at !== null) {
-    throw new Error(`Active GPX evidence ${importId} was not found.`)
-  }
-  const outing = db.prepare('SELECT * FROM outings WHERE id = ?').get(outingId)
-  if (outing?.mission_id !== existing.mission_id) {
-    throw new Error('GPX evidence outing is not in the same mission.')
-  }
-  if (existing.outing_id === outingId) return readGpxImportWithoutRetainedBytes(db, importId)
-  const timestamp = now()
-  const nextSequence = Number(existing.revision_sequence) + 1
+  // Read inside the write transaction: an import worker can publish at any moment.
   const transaction = db.transaction(() => {
+    assertNoUnsettledLegacyGpxTarget(db, importId, null, null)
+    const existing = db.prepare(`SELECT id, mission_id, source_path, file_name, outing_id, import_state,
+        retired_at, revision_sequence
+      FROM gpx_track_imports WHERE id = ?`).get(importId)
+    if (existing === undefined || existing.retired_at !== null) {
+      throw new Error(`Active GPX evidence ${importId} was not found.`)
+    }
+    const outing = db.prepare('SELECT * FROM outings WHERE id = ?').get(outingId)
+    if (outing?.mission_id !== existing.mission_id) {
+      throw new Error('GPX evidence outing is not in the same mission.')
+    }
+    assertGpxTrackShowsExpectedFile(existing, candidate.expected_source_path)
+    if (existing.outing_id === outingId) return
+    const timestamp = now()
+    const nextSequence = Number(existing.revision_sequence) + 1
     ensureWritableMission(db, existing.mission_id)
     const auditEventId = insertEvent(db, existing.mission_id, 'gpx_import_outing_assigned', timestamp, {
       gpx_import_id: importId,
@@ -12851,12 +12907,13 @@ const RETIRED_GPX_CHANGED_MESSAGE = 'This GPX file was retired and has since cha
 
 const RETIRED_GPX_REIMPORT_MESSAGE = 'This GPX track was retired from the mission, so the same file cannot be imported again. To bring it back, copy or rename the file and import the copy.'
 
-function retireGpxEvidence(db, importId, faultInjection = {}) {
+function retireGpxEvidence(db, importId, faultInjection = {}, expectedSourcePath = undefined) {
   let retired = false
   const transaction = db.transaction(() => {
     assertNoUnsettledLegacyGpxTarget(db, importId, null, null)
     const existing = db.prepare('SELECT * FROM gpx_track_imports WHERE id = ?').get(importId)
     if (existing === undefined || existing.retired_at !== null) return
+    assertGpxTrackShowsExpectedFile(existing, expectedSourcePath)
     ensureWritableMission(db, existing.mission_id)
     const timestamp = now()
     db.prepare('UPDATE gpx_track_imports SET retired_at = ?, updated_at = ? WHERE id = ?')

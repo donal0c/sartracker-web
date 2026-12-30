@@ -224,11 +224,11 @@ export function GpxImportPanel() {
             primary: entry.display_name,
             secondary: entry.source_path,
             color: getGpxImportColor(entry.metadata_json),
-            onColorChange: (color) => void controller?.updateImportColor(entry.id, color),
+            onColorChange: (color) => void handleColorChange(entry.id, entry.display_name, color),
             outingId: entry.outing_id ?? '',
             outings,
             outingAssignmentDisabled: assignmentActor.trim() === '',
-            onOutingChange: (outingId: string) => void handleAssignOuting(entry.id, outingId),
+            onOutingChange: (outingId: string) => void handleAssignOuting(entry.id, entry.display_name, outingId),
             actionLabel: 'Retire',
             onAction: () => void handleDeleteImport(entry.id, entry.display_name),
             mapVisibility: describeGpxMapVisibility(entry.id, gpxGroupVisibility, hiddenGpxImportIds),
@@ -387,21 +387,39 @@ export function GpxImportPanel() {
     }
 
     const request = ++statusRequest.current
-    const didDelete = await controller.deleteImport(importId)
-    setStatusForRequest(request,
-      didDelete
-        ? `Retired GPX import ${displayName}. Its evidence remains in mission history.`
-        : `GPX import ${displayName} was already retired.`,
-    )
+    try {
+      const didDelete = await controller.deleteImport(importId)
+      setStatusForRequest(request,
+        didDelete
+          ? `Retired GPX import ${displayName}. Its evidence remains in mission history.`
+          : `GPX import ${displayName} was already retired.`,
+      )
+    } catch (error) {
+      setStatusForRequest(request, `GPX import ${displayName} was not retired. ${toErrorMessage(error)}`)
+    }
   }
 
-  async function handleAssignOuting(importId: string, outingId: string): Promise<void> {
+  async function handleColorChange(importId: string, displayName: string, color: string): Promise<void> {
+    if (controller === null) return
+    const request = ++statusRequest.current
+    try {
+      await controller.updateImportColor(importId, color)
+    } catch (error) {
+      setStatusForRequest(request, `The colour of ${displayName} was not changed. ${toErrorMessage(error)}`)
+    }
+  }
+
+  async function handleAssignOuting(importId: string, displayName: string, outingId: string): Promise<void> {
     if (controller === null || outingId === '' || assignmentActor.trim() === '') return
     const request = ++statusRequest.current
-    const updated = await controller.assignImportToOuting(importId, outingId, assignmentActor)
-    setStatusForRequest(request, updated === null
-      ? 'GPX outing assignment was unavailable.'
-      : `Assigned ${updated.display_name} to the selected outing as a new evidence revision.`)
+    try {
+      const updated = await controller.assignImportToOuting(importId, outingId, assignmentActor)
+      setStatusForRequest(request, updated === null
+        ? 'GPX outing assignment was unavailable.'
+        : `Assigned ${updated.display_name} to the selected outing as a new evidence revision.`)
+    } catch (error) {
+      setStatusForRequest(request, `${displayName} was not assigned to the outing. ${toErrorMessage(error)}`)
+    }
   }
 
   function setStatusForRequest(request: number, message: string): void {
@@ -521,7 +539,8 @@ function PanelList(props: {
           props.items.map((item) => (
             <div
               className="flex flex-col gap-3 rounded-lg border border-stone-700 bg-stone-950/40 px-3 py-2"
-              key={item.id}
+              // A track that passes to another file is a new row, so an open outing list closes with the old one.
+              key={`${item.id}\n${item.secondary}`}
             >
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">

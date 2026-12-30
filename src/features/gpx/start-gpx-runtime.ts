@@ -36,6 +36,7 @@ type GpxStoreBoundary = Partial<RetiredGpxStore> & {
     readonly mission_id: string
     readonly display_name?: string
     readonly metadata_json?: string | null
+    readonly expected_source_path?: string
   }) => Promise<GpxTrackImport>
   readonly listGpxImportIssues?: (input: {
     readonly missionId: string
@@ -45,9 +46,10 @@ type GpxStoreBoundary = Partial<RetiredGpxStore> & {
     readonly entries: readonly GpxImportIssue[]
     readonly nextCursor: string | null
   }>
-  readonly deleteGpxImport: (importId: string) => Promise<boolean>
+  /** The store refuses a change to a track that no longer shows the expected file [audit B5]. */
+  readonly deleteGpxImport: (importId: string, expectedSourcePath?: string) => Promise<boolean>
   readonly listOutings?: (missionId: string) => Promise<readonly Outing[]>
-  readonly assignGpxImportToOuting?: (input: { readonly import_id: string; readonly outing_id: string; readonly assigned_by?: string | null }) => Promise<GpxTrackImport>
+  readonly assignGpxImportToOuting?: (input: { readonly import_id: string; readonly outing_id: string; readonly assigned_by?: string | null; readonly expected_source_path?: string }) => Promise<GpxTrackImport>
   readonly importGpxEvidencePaths?: (input: {
     readonly missionId: string
     readonly paths: readonly string[]
@@ -402,21 +404,23 @@ export async function startGpxRuntime(
       const missionId = existingImport.mission_id
       const missionToken = missionGeneration
       const metadataJson = writeGpxImportColorMetadata(existingImport.metadata_json, color)
-      const updatedImport = dependencies.gpxStore.updateGpxImportPresentation === undefined
-        ? await dependencies.gpxStore.upsertGpxImport({
-            id: existingImport.id,
-            mission_id: existingImport.mission_id,
-            source_path: existingImport.source_path,
-            file_name: existingImport.file_name,
-            display_name: existingImport.display_name,
-            geometry_json: existingImport.geometry_json,
-            metadata_json: metadataJson,
-          })
-        : await dependencies.gpxStore.updateGpxImportPresentation({
-            id: existingImport.id,
-            mission_id: existingImport.mission_id,
-            metadata_json: metadataJson,
-          })
+      const updatedImport = await changeListedTrack(missionId, missionToken, () =>
+        dependencies.gpxStore.updateGpxImportPresentation === undefined
+          ? dependencies.gpxStore.upsertGpxImport({
+              id: existingImport.id,
+              mission_id: existingImport.mission_id,
+              source_path: existingImport.source_path,
+              file_name: existingImport.file_name,
+              display_name: existingImport.display_name,
+              geometry_json: existingImport.geometry_json,
+              metadata_json: metadataJson,
+            })
+          : dependencies.gpxStore.updateGpxImportPresentation({
+              id: existingImport.id,
+              mission_id: existingImport.mission_id,
+              metadata_json: metadataJson,
+              expected_source_path: existingImport.source_path,
+            }))
 
       state = {
         ...state,
@@ -586,7 +590,8 @@ export async function startGpxRuntime(
       const missionToken = missionGeneration
       const ownedImport = state.imports.find((entry) => entry.id === importId)
       if (missionId === null || ownedImport?.mission_id !== missionId) return false
-      const didDelete = await dependencies.gpxStore.deleteGpxImport(importId)
+      const didDelete = await changeListedTrack(missionId, missionToken, () =>
+        dependencies.gpxStore.deleteGpxImport(importId, ownedImport.source_path))
       if (!didDelete) {
         return false
       }
@@ -611,11 +616,13 @@ export async function startGpxRuntime(
       const existing = state.imports.find((entry) => entry.id === importId)
       if (missionId === null || existing?.mission_id !== missionId
         || dependencies.gpxStore.assignGpxImportToOuting === undefined) return null
-      const updated = await dependencies.gpxStore.assignGpxImportToOuting({
+      const assignOuting = dependencies.gpxStore.assignGpxImportToOuting
+      const updated = await changeListedTrack(missionId, missionToken, () => assignOuting({
         import_id: importId,
         outing_id: outingId,
+        expected_source_path: existing.source_path,
         ...(assignedBy === undefined ? {} : { assigned_by: assignedBy }),
-      })
+      }))
       recordSavedPresentation(missionId, missionToken, updated.id, updated.outing_id === undefined ? {} : { outing_id: updated.outing_id })
       if (token !== refreshToken || state.activeMissionId !== missionId) return updated
       state = {
@@ -1047,7 +1054,11 @@ export async function startGpxRuntime(
   }
 
   /** Best-effort re-read of list, issues and map after a failed native import; its own failure stays visible. */
-  async function rereadAfterFailedImport(missionId: string, isCurrent: () => boolean): Promise<void> {
+  async function rereadAfterFailedImport(
+    missionId: string,
+    isCurrent: () => boolean,
+    cause = 'the import stopped',
+  ): Promise<void> {
     try {
       const [importPage, issuePage] = await Promise.all([
         readGpxImportProjectionPage(missionId, undefined, isCurrent),
@@ -1069,10 +1080,31 @@ export async function startGpxRuntime(
       if (!isCurrent()) return
       state = {
         ...state,
-        error: appendErrorMessage(state.error, `The GPX list could not be re-read after the import stopped: ${toErrorMessage(error)}`),
+        error: appendErrorMessage(state.error, `The GPX list could not be re-read after ${cause}: ${toErrorMessage(error)}`),
       }
     }
     await refreshMap(missionId, isCurrent)
+  }
+
+  /**
+   * Runs one operator change to a listed track. A refusal means the row may be out of date, for example
+   * because a running scan gave its file another track, so the list and map are read again before the
+   * reason is passed on for the operator to see [audit B5].
+   */
+  async function changeListedTrack<T>(missionId: string, missionToken: number, change: () => Promise<T>): Promise<T> {
+    try {
+      return await change()
+    } catch (error) {
+      const isCurrent = () => missionToken === missionGeneration && state.activeMissionId === missionId
+      if (isCurrent()) {
+        await rereadAfterFailedImport(missionId, isCurrent, 'the change was refused')
+        if (isCurrent()) {
+          state = { ...state, loadingMoreImports: false }
+          publishRuntime()
+        }
+      }
+      throw new Error(withoutIpcWrapper(toErrorMessage(error)), { cause: error })
+    }
   }
 
   /** Remembers a saved colour or outing until a map read that started after it has finished. */
@@ -1333,9 +1365,12 @@ function describeBackupWarning(warning: string): string {
 
 /** Operator words for a watch-store or folder error, without Electron's IPC wrapper text. */
 function describeWatchError(error: unknown): string {
-  return toErrorMessage(error)
-    .replace(/^Error invoking remote method '[^']+': (?:Error: )?/u, '')
-    .replace(/\.+$/u, '')
+  return withoutIpcWrapper(toErrorMessage(error)).replace(/\.+$/u, '')
+}
+
+/** Removes the text Electron puts in front of a store error. */
+function withoutIpcWrapper(message: string): string {
+  return message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/u, '')
 }
 
 /** The failures that belong to GPX files, leaving out folders that could not be opened. */

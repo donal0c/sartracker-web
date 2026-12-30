@@ -518,6 +518,7 @@ describe('startGpxRuntime', () => {
         id: 'gpx-1',
         mission_id: 'mission-1',
         metadata_json: JSON.stringify({ trackCount: 1, pointCount: 2, color: '#F032E6' }),
+        expected_source_path: imports[0]!.source_path,
       },
     )
     expect(JSON.stringify(updateGpxImportPresentation.mock.calls)).not.toContain('coordinates')
