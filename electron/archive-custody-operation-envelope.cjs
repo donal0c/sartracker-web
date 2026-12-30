@@ -62,7 +62,6 @@ const OUTCOMES = Object.freeze({
   ]),
   quarantine: new Set([
     'moved', 'target_only', 'both_present', 'neither_present', 'not_regular', 'changed',
-    'staging_only',
   ]),
   staging_cleanup: new Set([
     'removed', 'source_absent', 'unexpected_final', 'not_regular',

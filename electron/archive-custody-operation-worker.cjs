@@ -455,13 +455,80 @@ function finishLinkedTransfer(ticket, pinned, emit) {
   return createResult(ticket, 'moved', null, completedIdentity)
 }
 
-/** Inspects the journalled staging file when quarantine source and target are absent. */
-function inspectStagingOnly(ticket) {
+/** Requires that no final or quarantined file exists before an unpublished file may move. */
+function assertUnpublished(ticket) {
+  for (const relativePath of [ticket.finalRelativePath, ticket.targetRelativePath]) {
+    const state = inspectNode(ticket.archiveDirectory, relativePath).state
+    if (state !== 'absent') {
+      throw new CustodyOutcomeError(state === 'unsafe' ? 'not_regular' : 'changed')
+    }
+  }
+}
+
+/** Returns the directories whose entries change when an unpublished file is quarantined. */
+function unpublishedQuarantineDirectories(ticket) {
+  return [
+    ...custodyAncestorDirectories(ticket.archiveDirectory, ticket.stagingRelativePath),
+    ...custodyAncestorDirectories(ticket.archiveDirectory, ticket.targetRelativePath),
+  ]
+}
+
+/**
+ * Quarantines a staging file whose publish stopped before the final file existed.
+ *
+ * The file moves only after its operation directory, inode, size and full hash match the
+ * journalled receipt and the final path is still absent. Anything else is left in place and
+ * reported as a conflict. Returns null when there is no staging file either.
+ */
+function quarantineUnpublishedStaging(ticket, cancellationFlag, emit) {
   const staging = inspectNode(ticket.archiveDirectory, ticket.stagingRelativePath)
   if (staging.state === 'unsafe') throw new CustodyOutcomeError('not_regular')
-  if (staging.state === 'absent') return false
+  if (staging.state === 'absent') return null
   requireRegularIdentity(staging, [1])
-  return true
+  assertPublishOperationDirectory(ticket, true)
+  const pinned = verifyCandidate({
+    node: staging,
+    ticket,
+    cancellationFlag,
+    identityMode: 'transfer',
+    allowedLinkCounts: [1],
+    emitHashProgress: (completed, total) => emit('hash', 'bytes', completed, total),
+  })
+  try {
+    assertNotCancelled(cancellationFlag)
+    const target = ensureParent(ticket.archiveDirectory, ticket.targetRelativePath)
+    if (fs.readdirSync(target.parent).length !== 0) throw new CustodyOutcomeError('changed')
+    assertPinnedCurrent(pinned, [1])
+    assertUnpublished(ticket)
+    // One atomic rename leaves no half-moved state to recover, and still works on a drive
+    // whose refusal to create hard links was the reason that publishing failed.
+    fs.renameSync(staging.path, target.path)
+    emit('transfer', 'files', 1, 1)
+    // The move is durable before cleanup, which can still report a conflict.
+    syncFileAndDirectories(pinned.descriptor, unpublishedQuarantineDirectories(ticket))
+    removeEmptyPublishOperationDirectory(ticket)
+    emit('cleanup', 'files', 1, 1)
+    syncFileAndDirectories(pinned.descriptor, unpublishedQuarantineDirectories(ticket))
+    if (inspectNode(ticket.archiveDirectory, ticket.finalRelativePath).state !== 'absent') {
+      throw new CustodyOutcomeError('changed')
+    }
+    const completedIdentity = readCompletedTarget(ticket)
+    emit('sync', 'directories', 1, 1)
+    return createResult(ticket, 'moved', null, completedIdentity)
+  } finally {
+    fs.closeSync(pinned.descriptor)
+  }
+}
+
+/** Repeats the cleanup and sync that a crash can skip after an unpublished file has moved. */
+function finishInterruptedStagingQuarantine(ticket) {
+  try {
+    removeEmptyPublishOperationDirectory(ticket)
+  } catch (error) {
+    // The archive is already proven in quarantine. Unexpected neighbours stay untouched.
+    if (!(error instanceof CustodyOutcomeError)) throw error
+  }
+  syncFileAndDirectories(null, unpublishedQuarantineDirectories(ticket))
 }
 
 /** Executes publish or quarantine via crash-recoverable no-overwrite link then unlink. */
@@ -478,8 +545,9 @@ function transferArchive(ticket, cancellationFlag, emit) {
   if (source.state === 'absent' && target.state === 'absent') {
     let outcome = 'neither_present'
     try {
-      if (ticket.action === 'quarantine' && inspectStagingOnly(ticket)) {
-        outcome = 'staging_only'
+      if (ticket.action === 'quarantine') {
+        const quarantined = quarantineUnpublishedStaging(ticket, cancellationFlag, emit)
+        if (quarantined !== null) return quarantined
       }
     } catch (error) {
       if (!(error instanceof CustodyOutcomeError)) throw error
@@ -505,6 +573,8 @@ function transferArchive(ticket, cancellationFlag, emit) {
       if (ticket.action === 'publish') {
         removeEmptyPublishOperationDirectory(ticket)
         emit('cleanup', 'files', 1, 1)
+      } else {
+        finishInterruptedStagingQuarantine(ticket)
       }
       fs.closeSync(pinned.descriptor)
       syncFileAndDirectories(null, [

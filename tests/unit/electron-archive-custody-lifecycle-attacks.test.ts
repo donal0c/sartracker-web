@@ -1,12 +1,14 @@
 import { spawnSync } from 'node:child_process'
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -47,6 +49,7 @@ const { createElectronMissionStore } = require('../../electron/mission-store.cjs
       readonly afterRequestBeforeWorker?: boolean
       readonly afterPublishBeforeSeal?: boolean
     }
+    readonly startArchiveCustodyOperation?: (input: CustodyOperationInput) => ArchiveWorkerOperation
     readonly startArchiveVerifyWorker?: (
       input: Readonly<Record<string, unknown>>,
     ) => ArchiveWorkerOperation
@@ -58,6 +61,11 @@ type ArchiveWorkerOperation = Promise<Readonly<Record<string, unknown>>> & {
   readonly cancel: () => void
 }
 
+type CustodyOperationInput = {
+  readonly ticket: { readonly action: string }
+  readonly signal?: AbortSignal
+}
+
 type MissionStore = {
   readonly createMission: (input: Readonly<Record<string, unknown>>) => Promise<{
     readonly id: string
@@ -66,6 +74,7 @@ type MissionStore = {
   readonly finalizeMission: (
     missionId: string,
     credentials: typeof custody,
+    context?: { readonly operationId: string; readonly onProgress: () => void },
   ) => Promise<{
     readonly mission: Readonly<Record<string, unknown>>
     readonly archive: Readonly<Record<string, unknown>>
@@ -73,6 +82,7 @@ type MissionStore = {
   readonly unlockFinalizedMission: (
     input: Readonly<Record<string, unknown>>,
   ) => Promise<Readonly<Record<string, unknown>>>
+  readonly cancelMissionArchiveOperation: (operationId: string) => Promise<unknown>
   readonly prepareClose: () => Promise<void>
   readonly close: () => void
 }
@@ -247,6 +257,87 @@ describe('archive custody lifecycle attacks', () => {
         .toEqual([{ mission_id: affected.id, outcome: 'staging_removed' }])
     } finally {
       db.close()
+    }
+  }, 60_000)
+
+  it.each([
+    ['cancelled while publishing', 'ARCHIVE_CANCELLED'],
+    ['failed while publishing', 'ARCHIVE_CREATE_FAILED'],
+    ['interrupted during quarantine', 'ARCHIVE_CREATE_INTERRUPTED'],
+  ] as const)('releases the mission and archiving after a seal is %s [audit B7]', async (
+    scenario, auditedCode,
+  ) => {
+    const userDataPath = mkdtempSync(path.join(tmpdir(), 'sartracker-publish-cancel-'))
+    temporaryDirectories.add(userDataPath)
+    const operationId = randomUUID()
+    let armed = true
+    let store = createElectronMissionStore({
+      userDataPath,
+      startArchiveCustodyOperation: (input) => {
+        if (armed && input.ticket.action === 'publish') {
+          if (scenario === 'cancelled while publishing') {
+            // The real worker observes the operator's Cancel before it creates the final file.
+            const operation = startArchiveCustodyOperation(input)
+            void store.cancelMissionArchiveOperation(operationId)
+            return operation
+          }
+          return Object.assign(Promise.reject(new Error('simulated link failure')), {
+            workerExited: Promise.resolve(), cancel: () => undefined,
+          })
+        }
+        if (armed && scenario === 'interrupted during quarantine') {
+          return Object.assign(Promise.reject(new Error('simulated process death')), {
+            workerExited: Promise.resolve(), cancel: () => undefined,
+          })
+        }
+        return startArchiveCustodyOperation(input)
+      },
+    })
+    const db = openDatabase(userDataPath, { readonly: true })
+    try {
+      const affected = await store.createMission({ name: 'Cancelled seal' })
+      await store.finishMission(affected.id)
+      const other = await store.createMission({ name: 'Independent mission' })
+      await store.finishMission(other.id)
+
+      await expect(store.finalizeMission(affected.id, custody, {
+        operationId, onProgress: () => undefined,
+      })).rejects.toMatchObject(scenario === 'cancelled while publishing'
+        ? { code: 'ARCHIVE_CANCELLED' }
+        : scenario === 'interrupted during quarantine'
+          ? { code: 'ARCHIVE_CUSTODY_RECOVERY_REQUIRED' }
+          : { message: 'simulated link failure' })
+      armed = false
+      if (scenario === 'interrupted during quarantine') {
+        await closeStore(store)
+        store = createElectronMissionStore({ userDataPath })
+      }
+
+      // Both the affected mission and an unrelated one can be sealed straight away.
+      for (const id of [other.id, affected.id]) {
+        await expect(store.finalizeMission(id, custody)).resolves.toMatchObject({
+          mission: { id, status: 'finalized' }, archive: { status: 'verified' },
+        })
+      }
+      expect(db.prepare('SELECT * FROM mission_finalization_fences').all()).toEqual([])
+      expect(db.prepare("SELECT value FROM metadata WHERE key = 'archive_custody_blocking_conflict'")
+        .all()).toEqual([])
+      expect(db.prepare(`SELECT mission_id, json_extract(details_json, '$.custody_outcome') outcome,
+        json_extract(details_json, '$.error_code') code
+        FROM mission_events WHERE event_type = 'mission_archive_failed'`).all())
+        .toEqual([{ mission_id: affected.id, outcome: 'quarantined', code: auditedCode }])
+
+      // The unregistered encrypted copy is kept, at exactly the journalled path.
+      const settled = db.prepare(`SELECT value FROM metadata
+        WHERE key GLOB 'archive_custody_operation:*'`).all()
+        .map(({ value }: { value: string }) => JSON.parse(value))
+        .find(({ state }: { state: string }) => state === 'quarantined')
+      const kept = readFileSync(path.join(userDataPath, 'archives', settled.quarantine.relativePath))
+      expect(createHash('sha256').update(kept).digest('hex')).toBe(settled.receipt.ciphertextSha256)
+      expect(existsSync(path.join(userDataPath, 'archives', settled.finalRelativePath))).toBe(false)
+    } finally {
+      db.close()
+      await closeStore(store)
     }
   }, 60_000)
 

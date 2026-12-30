@@ -602,10 +602,7 @@ function normalizeMaintenanceResult(input, ticket) {
   const allowedOutcomes = ticket.action === 'publish'
     ? new Set(['moved', 'target_only', 'both_present', 'neither_present', 'not_regular', 'changed'])
     : ticket.action === 'quarantine'
-      ? new Set([
-        'moved', 'target_only', 'both_present', 'neither_present', 'not_regular',
-        'changed', 'staging_only',
-      ])
+      ? new Set(['moved', 'target_only', 'both_present', 'neither_present', 'not_regular', 'changed'])
       : new Set(['removed', 'source_absent', 'unexpected_final', 'not_regular'])
   if (!allowedOutcomes.has(input.outcome)) {
     throw new ArchiveCustodyJournalError(
