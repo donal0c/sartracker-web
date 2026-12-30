@@ -550,24 +550,30 @@ export function createPollingManager(
     positions: chunk.positions,
   })
 
-  /** Keeps accepted history writes inside one Finish fence and joins them on stop. */
+  /**
+   * Opens the one mission observation a history request holds until its fixes
+   * are saved or their loss is recorded. Finish admits no new observation, so
+   * a second one opened for the save would be refused and the fixes dropped
+   * without a trace [audit P1].
+   */
+  function beginHistoryObservation(missionId: string | null): TrackingMissionEvidenceObservation {
+    return options.beginMissionEvidenceObservation?.(missionId) ?? { missionId, complete: () => undefined }
+  }
+
+  /** Saves history under its request's own observation and joins the write on stop. */
   async function runMissionEvidencePersistence<Result>(
     missionId: string | null,
+    observation: TrackingMissionEvidenceObservation,
     operation: () => Promise<Result>,
   ): Promise<Result> {
     const trackedOperation = (async () => {
       if (options.beginMissionEvidenceObservation === undefined) {
         return operation()
       }
-      const observation = options.beginMissionEvidenceObservation(missionId)
-      if (observation.missionId === null) {
+      if (observation.missionId === null || observation.missionId !== missionId) {
         throw new Error('Mission evidence scope closed before tracking history persistence.')
       }
-      try {
-        return await operation()
-      } finally {
-        observation.complete()
-      }
+      return operation()
     })()
     historyPersistenceOperations.add(trackedOperation)
     try {
@@ -748,7 +754,8 @@ export function createPollingManager(
   }
 
   const historyReconciler = createBreadcrumbHistoryReconciler({
-    fetchBreadcrumbs: async (deviceId, from, to) => {
+    beginCustody: () => beginHistoryObservation(activeHistoryResetKey),
+    fetchBreadcrumbs: async (deviceId, from, to, custody) => {
       const expectedHistoryResetKey = activeHistoryResetKey
       return (await fetchBreadcrumbsWithEvidence(
         deviceId,
@@ -756,9 +763,10 @@ export function createPollingManager(
         to,
         expectedHistoryResetKey,
         'background',
+        custody,
       )).accepted
     },
-    onChunk: async (chunk) => {
+    onChunk: async (chunk, custody) => {
       if (!isHistoryReconciliationCurrent()) {
         return
       }
@@ -770,6 +778,7 @@ export function createPollingManager(
         if (options.persistHistoryChunk !== undefined) {
           persistenceResult = await runMissionEvidencePersistence(
             input.expectedMissionId,
+            custody,
             () => persistHistoryChunkInPieces(input, options.persistHistoryChunk!, continueWithNextPiece),
           )
           keptPositions = persistenceResult.keptPositions
@@ -780,6 +789,7 @@ export function createPollingManager(
         ) {
           const groupResult = await runMissionEvidencePersistence(
             input.expectedMissionId,
+            custody,
             () => persistHistoryChunkInPieces(input, (piece) => options.persistHistoryChunks!([piece]), continueWithNextPiece),
           )
           keptPositions = groupResult.keptPositions
@@ -796,7 +806,7 @@ export function createPollingManager(
         keptPositions,
       )
     },
-    onChunks: async (chunks) => {
+    onChunks: async (chunks, custody) => {
       if (!isHistoryReconciliationCurrent()) {
         return
       }
@@ -805,6 +815,7 @@ export function createPollingManager(
         try {
           const groupResults = await runMissionEvidencePersistence(
             inputs[0]?.expectedMissionId ?? null,
+            custody,
             () => persistHistoryChunkGroups({
               inputs,
               persistGroup: options.persistHistoryChunks!,
@@ -836,6 +847,7 @@ export function createPollingManager(
         const results = await Promise.all(inputs.map((input) =>
           runMissionEvidencePersistence(
             input.expectedMissionId,
+            custody,
             () => persistHistoryChunkInPieces(input, options.persistHistoryChunk!, continueWithNextPiece),
           ).catch((reason: unknown) => {
             recordUnconfirmedTrailWrite(input.expectedMissionId)
@@ -1546,26 +1558,24 @@ export function createPollingManager(
     })
   }
 
-  /** Fetches exact history plus structured rejection evidence for one source response. */
+  /**
+   * Fetches exact history plus structured rejection evidence for one source
+   * response. The caller completes the observation once the fixes are saved.
+   */
   function fetchBreadcrumbsWithEvidence(
     deviceId: string,
     from: Date,
     to: Date,
     expectedHistoryResetKey: string | null,
     priority: HistoryTransportPriority,
+    observation: TrackingMissionEvidenceObservation,
   ): Promise<BreadcrumbNormalizationResult> {
     const signal = historyTransportAbortController.signal
     const operation = (async (): Promise<BreadcrumbNormalizationResult> => {
-      const observation = options.beginMissionEvidenceObservation?.(
-        expectedHistoryResetKey,
-      ) ?? {
-        missionId: expectedHistoryResetKey,
-        complete: () => undefined,
-      }
       let releaseTransport: (() => void) | null = null
       let endDispatch = (): void => undefined
       try {
-        if (expectedHistoryResetKey !== null && observation.missionId === null) {
+        if (observation.missionId !== expectedHistoryResetKey) {
           throw new Error('Mission history evidence scope closed before transport admission.')
         }
         releaseTransport = await acquireHistoryTransport(signal, priority)
@@ -1597,7 +1607,6 @@ export function createPollingManager(
         endDispatch()
         releaseTransport?.()
         liveRequestGroup.writeIfReady()
-        observation.complete()
       }
     })()
     const trackedOperation = operation.finally(() => {
@@ -2688,77 +2697,90 @@ export function createPollingManager(
     const transportSignal = historyTransportAbortController.signal
     transportSignal.addEventListener('abort', chunkGroup.writeNow, { once: true })
 
-    const settled = await Promise.allSettled(
-      breadcrumbDevices.map(async (device) => {
-        const lastTimestamp = latestBreadcrumbTimestampByDevice.get(device.device_id)
-        const fetchFrom =
-          lastTimestamp === undefined
-            ? new Date(
-                Math.max(
-                  initialFrom?.getTime() ?? Number.NEGATIVE_INFINITY,
-                  fetchUntil.getTime() - BREADCRUMB_CURSOR_OVERLAP_MS,
-                ),
-              )
-            : createOverlappedFetchFrom(
-                lastTimestamp,
-                fetchUntil,
-                initialFrom,
-              )
+    /** Fetches and saves one device's new fixes under its one mission observation. */
+    const refreshDevice = async (
+      device: NormalizedTrackingDevice,
+      observation: TrackingMissionEvidenceObservation,
+    ) => {
+      const lastTimestamp = latestBreadcrumbTimestampByDevice.get(device.device_id)
+      const fetchFrom =
+        lastTimestamp === undefined
+          ? new Date(
+              Math.max(
+                initialFrom?.getTime() ?? Number.NEGATIVE_INFINITY,
+                fetchUntil.getTime() - BREADCRUMB_CURSOR_OVERLAP_MS,
+              ),
+            )
+          : createOverlappedFetchFrom(
+              lastTimestamp,
+              fetchUntil,
+              initialFrom,
+            )
 
-        let result: BreadcrumbNormalizationResult
-        try {
-          result = await fetchBreadcrumbsWithEvidence(
-            device.device_id,
-            fetchFrom,
-            fetchUntil,
-            request.historyResetKey,
-            'live',
-          )
-        } catch (reason) {
-          unsettledFetchCount -= 1
+      let result: BreadcrumbNormalizationResult
+      try {
+        result = await fetchBreadcrumbsWithEvidence(
+          device.device_id,
+          fetchFrom,
+          fetchUntil,
+          request.historyResetKey,
+          'live',
+          observation,
+        )
+      } catch (reason) {
+        unsettledFetchCount -= 1
+        chunkGroup.writeIfReady()
+        throw reason
+      }
+      // Counted in the same turn as joining below, so the last device to
+      // answer writes the whole group.
+      unsettledFetchCount -= 1
+      const breadcrumbs = result.accepted
+      let recentBreadcrumbs = breadcrumbs
+      if (options.persistHistoryChunk !== undefined && request.historyResetKey !== null && initialFrom !== null) {
+        // The live line waits for the store's answer and draws only what
+        // was sent and kept; a failed or unanswered write draws nothing and
+        // the line is reconciled with the store before the failure is
+        // treated as resolved [DON-338].
+        const persisted = await runMissionEvidencePersistence(request.historyResetKey, observation, () => chunkGroup.add({
+          phase: 'incremental', expectedMissionId: request.historyResetKey, deviceId: device.device_id,
+          historyFrom: initialFrom.toISOString(), reconciledFrom: fetchFrom.toISOString(),
+          reconciledUntil: fetchUntil.toISOString(), positions: breadcrumbs,
+        })).catch((reason: unknown) => {
+          // The write may have committed: fixes stored before the failure may
+          // fall out of the next live window, so read the store back.
+          recordUnconfirmedTrailWrite(request.historyResetKey)
           chunkGroup.writeIfReady()
           throw reason
-        }
-        // Counted in the same turn as joining below, so the last device to
-        // answer writes the whole group.
-        unsettledFetchCount -= 1
-        const breadcrumbs = result.accepted
-        let recentBreadcrumbs = breadcrumbs
-        if (options.persistHistoryChunk !== undefined && request.historyResetKey !== null && initialFrom !== null) {
-          // The live line waits for the store's answer and draws only what
-          // was sent and kept; a failed or unanswered write draws nothing and
-          // the line is reconciled with the store before the failure is
-          // treated as resolved [DON-338].
-          const persisted = await runMissionEvidencePersistence(request.historyResetKey, () => chunkGroup.add({
-            phase: 'incremental', expectedMissionId: request.historyResetKey, deviceId: device.device_id,
-            historyFrom: initialFrom.toISOString(), reconciledFrom: fetchFrom.toISOString(),
-            reconciledUntil: fetchUntil.toISOString(), positions: breadcrumbs,
-          })).catch((reason: unknown) => {
-            // The write may have committed: fixes stored before the failure may
-            // fall out of the next live window, so read the store back.
-            recordUnconfirmedTrailWrite(request.historyResetKey)
-            chunkGroup.writeIfReady()
-            throw reason
-          })
-          recentBreadcrumbs = onlyKeptPositions(breadcrumbs, persisted.keptPositions)
-          requestOwedTrailReload()
-        }
-        const newestTimestamp = getCursorTimestampFromBatch(
-          breadcrumbs,
-          fetchUntil,
-        )
-        if (newestTimestamp !== null && isHistoryRefreshCurrent(request)) {
-          latestBreadcrumbTimestampByDevice.set(device.device_id, newestTimestamp)
-        }
+        })
+        recentBreadcrumbs = onlyKeptPositions(breadcrumbs, persisted.keptPositions)
+        requestOwedTrailReload()
+      }
+      const newestTimestamp = getCursorTimestampFromBatch(
+        breadcrumbs,
+        fetchUntil,
+      )
+      if (newestTimestamp !== null && isHistoryRefreshCurrent(request)) {
+        latestBreadcrumbTimestampByDevice.set(device.device_id, newestTimestamp)
+      }
 
-        return {
-          breadcrumbs,
-          recentBreadcrumbs,
-          previousCursor: lastTimestamp ?? null,
-          requestedFrom: fetchFrom.toISOString(),
-          requestedTo: fetchUntil.toISOString(),
-          newestReturned: newestTimestamp,
-          rejectedCount: result.rejected.length,
+      return {
+        breadcrumbs,
+        recentBreadcrumbs,
+        previousCursor: lastTimestamp ?? null,
+        requestedFrom: fetchFrom.toISOString(),
+        requestedTo: fetchUntil.toISOString(),
+        newestReturned: newestTimestamp,
+        rejectedCount: result.rejected.length,
+      }
+    }
+    const settled = await Promise.allSettled(
+      breadcrumbDevices.map(async (device) => {
+        const observation = beginHistoryObservation(request.historyResetKey)
+        try {
+          return await refreshDevice(device, observation)
+        } finally {
+          observation.complete()
         }
       }),
     )

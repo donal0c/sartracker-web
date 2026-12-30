@@ -255,13 +255,15 @@ async function answerSome(
   tracking: Tracking,
   answered: readonly string[],
   others: (signal: AbortSignal | undefined, id: string) => Promise<void> = unanswered,
+  /** Devices that also return a fix, once `others` lets them answer. */
+  lateAnswered: readonly string[] = [],
 ): Promise<readonly string[]> {
   const requested: string[] = []
   tracking.pollWith(async (id, until, signal) => {
     requested.push(id)
     if (!answered.includes(id)) {
       await others(signal, id)
-      return []
+      if (!lateAnswered.includes(id)) return []
     }
     return [fix(`${id}-new`, id, new Date(until.getTime() - 1_000).toISOString())]
   })
@@ -519,6 +521,56 @@ describe('live poll writes against the real mission store [audit P1]', () => {
     expect(tracking.applyEvidenceHealth.mock.lastCall?.[0]).toMatchObject({
       state: 'critical', reason: 'mission_persistence_failed',
     })
+  }, 60_000)
+
+  /** Starts Finish while `late` waits at Traccar and every other request has ended. */
+  async function finishWithRequestUnderway(tracking: Tracking, late: string) {
+    let answerLate!: () => void
+    const lateAnswer = new Promise<void>((resolve) => { answerLate = resolve })
+    const requested = await answerSome(tracking, [], async (_signal, id) => {
+      if (id === late) await lateAnswer
+    }, [late])
+    await vi.waitFor(() => { expect(requested).toHaveLength(DEVICE_COUNT) }, { timeout: 10_000, interval: 5 })
+    const finish = vi.fn(() => tracking.store.finishMission(tracking.missionId))
+    const finishing = tracking.custody.runWithMissionFinishFence(tracking.missionId, finish)
+    await pause(50)
+    expect(finish).not.toHaveBeenCalled()
+    return { answerLate, finish, finishing }
+  }
+
+  it('saves the fixes a request already at Traccar returns after Finish has started', async () => {
+    const tracking = await startSettledTracking()
+    const late = ALL_DEVICE_IDS.at(-1)!
+    const { answerLate, finish, finishing } = await finishWithRequestUnderway(tracking, late)
+    const { release, writing } = holdFixes(tracking.answers)
+    answerLate()
+    await Promise.race([writing, finishing])
+    expect(finish).not.toHaveBeenCalled()
+    release()
+    await finishing
+
+    await expectOnlyFixes(tracking, tracking.missionId, [late])
+    const checkpoint = tracking.checkpoint(late)!
+    expect(checkpoint.reconciled_until).toBe(checkpoint.requested_until)
+    expect(tracking.recordMissionEvidenceLoss).not.toHaveBeenCalled()
+  }, 60_000)
+
+  it('records a loss before Finish when fixes that arrive during it cannot be saved', async () => {
+    const tracking = await startSettledTracking()
+    const { answerLate, finish, finishing } = await finishWithRequestUnderway(tracking, ALL_DEVICE_IDS.at(-1)!)
+    tracking.answers.beforeFixes = () => Promise.reject(new Error('disk full'))
+    let healthAtFinish: IngestEvidenceHealth | undefined
+    finish.mockImplementation(async () => {
+      healthAtFinish = await tracking.store.getIngestEvidenceHealth(tracking.missionId)
+      return tracking.store.finishMission(tracking.missionId)
+    })
+    answerLate()
+    await finishing
+
+    await expect(tracking.store.listPositions(tracking.missionId)).resolves.toHaveLength(0)
+    const loss = { state: 'critical', reason: 'mission_persistence_failed' }
+    expect(healthAtFinish).toMatchObject(loss)
+    expect(tracking.applyEvidenceHealth.mock.lastCall?.[0]).toMatchObject(loss)
   }, 60_000)
 
   it('finishes a mission only after its waiting fixes are saved, and keeps them out of the next mission', async () => {
