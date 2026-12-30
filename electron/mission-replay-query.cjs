@@ -219,7 +219,7 @@ function readMissionLifecycle(database, input) {
     .get(input.missionId, input.selectedTime, input.selectedTime) ?? null
   return event === null
     ? null
-    : { ...summarizeOversizedCorrectionUnlock(event), state: missionLifecycleStateFromEventType(event.event_type) }
+    : { ...summarizeOversizedCorrectionUnlock(event, input.missionId), state: missionLifecycleStateFromEventType(event.event_type) }
 }
 
 /** Converts lifecycle transition provenance into the mission state established by that event. */

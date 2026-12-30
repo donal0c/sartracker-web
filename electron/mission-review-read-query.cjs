@@ -23,7 +23,7 @@ function readMissionReviewSummary(database, input) {
     assertMissionLiveReviewAvailable(database, normalized.missionId)
     return {
       auditEvents: listMissionReviewAuditEvents(database, normalized)
-        .map(summarizeOversizedCorrectionUnlock),
+        .map((event) => summarizeOversizedCorrectionUnlock(event, normalized.missionId)),
       breadcrumbCount: countMissionPositions(database, normalized.missionId),
       correctionAuthorized: readMissionCorrectionAuthorization(
         database,

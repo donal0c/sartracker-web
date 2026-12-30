@@ -174,7 +174,7 @@ async function runCorrection(request) {
             attachment_reference_relocations: attachmentReferenceRelocations,
             resulting_status: 'finished',
             storage_state: 'live',
-          }),
+          }, request.missionId),
           timestamp,
         )
         database.prepare(`INSERT INTO mission_replay_generations (mission_id, generation)

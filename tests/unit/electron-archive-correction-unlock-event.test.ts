@@ -7,16 +7,20 @@ const require = createRequire(import.meta.url)
 const {
   MAX_CORRECTION_UNLOCK_EVENT_BYTES,
   MAX_MISSION_EVENT_BYTES,
-  parseBoundedMissionEventDetails,
-  serializeCorrectionUnlockDetails,
+  parseBoundedMissionEventDetails: parseForMission,
+  serializeCorrectionUnlockDetails: serializeForMission,
 } = require('../../electron/archive-correction-unlock-event.cjs') as {
   readonly MAX_CORRECTION_UNLOCK_EVENT_BYTES: number
   readonly MAX_MISSION_EVENT_BYTES: number
-  readonly parseBoundedMissionEventDetails: (eventType: string, detailsJson: unknown) => unknown
-  readonly serializeCorrectionUnlockDetails: (details: unknown) => string
+  readonly parseBoundedMissionEventDetails: (eventType: string, detailsJson: unknown, missionId: string) => unknown
+  readonly serializeCorrectionUnlockDetails: (details: unknown, missionId: string) => string
 }
 
 const OPERATION_ID = 'operation-1'
+const FOLDER = '/missions/mission-1/attachments/'
+const parseBoundedMissionEventDetails = (eventType: string, detailsJson: unknown) =>
+  parseForMission(eventType, detailsJson, 'mission-1')
+const serializeCorrectionUnlockDetails = (details: unknown) => serializeForMission(details, 'mission-1')
 const TOKEN = createHash('sha256').update(OPERATION_ID).digest('hex').slice(0, 16)
 
 /** Builds one relocation this operation could have made. */
@@ -24,8 +28,8 @@ function relocation(index: number) {
   return {
     referenceKind: 'marker',
     referenceId: `marker-${index}`,
-    previous: { attachment_path: `/data/${'p'.repeat(3_000)}.jpg` },
-    replacement: { attachment_path: `C:\\data\\correction-${TOKEN}-0000-photo-${'a'.repeat(16)}.jpg` },
+    previous: { attachment_path: `/${'p'.repeat(3_000)}${FOLDER}photo.jpg` },
+    replacement: { attachment_path: `C:${FOLDER.replaceAll('/', '\\')}correction-${TOKEN}-0000-photo-${'a'.repeat(16)}.jpg` },
   }
 }
 
@@ -70,7 +74,21 @@ describe('correction unlock event bounds [audit B8]', () => {
     ['an extra field', (ledger: unknown[]) => [...ledger, { ...relocation(9_999), note: 'x' }]],
     ['a missing previous path', (ledger: unknown[]) => [...ledger, { ...relocation(9_999), previous: {} }]],
     ['a path another operation made', (ledger: unknown[]) => [...ledger, {
-      ...relocation(9_999), replacement: { attachment_path: `/data/correction-${'0'.repeat(16)}-0000-photo-${'a'.repeat(16)}.jpg` },
+      ...relocation(9_999), replacement: { attachment_path: `${FOLDER}correction-${'0'.repeat(16)}-0000-photo-${'a'.repeat(16)}.jpg` },
+    }]],
+    ['an original path unlike the other references to the same photo', (ledger: unknown[]) => [...ledger, {
+      ...relocation(9_999), previous: { attachment_path: `/data${FOLDER}photo.jpg` },
+    }]],
+    ['one original for two restored photos', (ledger: unknown[]) => [...ledger, {
+      ...relocation(9_999), replacement: { attachment_path: relocation(0).replacement.attachment_path.replace('-0000-', '-0001-') },
+    }]],
+    ['restored photos outside the mission folder', (ledger: unknown[]) => ledger.map((entry) => ({
+      ...entry as object, replacement: { attachment_path: `/elsewhere/correction-${TOKEN}-0000-photo-${'a'.repeat(16)}.jpg` },
+    }))],
+    ['a relative path naming another photo', (ledger: unknown[]) => [...ledger, {
+      ...relocation(9_999),
+      previous: { ...relocation(0).previous, relative_path: 'missions/mission-1/attachments/other.jpg' },
+      replacement: { ...relocation(0).replacement, relative_path: 'missions/mission-1/attachments/other.jpg' },
     }]],
   ])('rejects an oversized ledger with %s', (_label, edit) => {
     const details = unlockWithLedger(MAX_MISSION_EVENT_BYTES * 2)
@@ -86,6 +104,12 @@ describe('correction unlock event bounds [audit B8]', () => {
     expect(parseBoundedMissionEventDetails('mission_unlocked', JSON.stringify({
       ...unlockWithLedger(MAX_MISSION_EVENT_BYTES * 2), [field]: undefined,
     }))).toBeNull()
+  })
+
+  it('rejects an oversized unlock with fields nested too deeply to serialize', () => {
+    const nested = `${'['.repeat(15_000)}${']'.repeat(15_000)}`
+    const document = JSON.stringify(unlockWithLedger(MAX_MISSION_EVENT_BYTES * 2)).replace(/\}$/u, `,"extra":${nested}}`)
+    expect(parseBoundedMissionEventDetails('mission_unlocked', document)).toBeNull()
   })
 
   it.each(['', '{', 'null', '[]', '1', undefined, null])('rejects malformed details %s', (value) => {

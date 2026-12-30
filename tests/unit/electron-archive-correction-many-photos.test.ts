@@ -47,6 +47,7 @@ interface ReviewManager {
 interface MissionStore {
   readonly createMission: (input: Row) => Promise<{ readonly id: string }>
   readonly upsertMarker: (input: Row) => Promise<Row>
+  readonly deleteMarker: (markerId: string) => Promise<unknown>
   readonly runMarkerAttachmentIngest: (missionId: string, write: () => Promise<unknown>) => Promise<string>
   readonly finishMission: (missionId: string) => Promise<Row>
   readonly finalizeMission: (missionId: string, custody: Row) => Promise<Row>
@@ -561,15 +562,32 @@ describe('archive correction for a mission with many photos [audit B8]', () => {
     const store = openStore(userDataPath)
     try {
       const { missionId } = await restoreMissionWithManyPhotos(userDataPath, store)
+      // Extra marker versions, really in the mission, and longer original paths enlarge the list.
       let count = 0
+      const added: { readonly source: string; readonly id: string }[] = []
       editRelocations(userDataPath, (relocations) => {
-        const copies = Math.ceil((9 * 1024 * 1024) / Buffer.byteLength(JSON.stringify(relocations), 'utf8'))
-        const enlarged = Array.from({ length: copies }, (_, copy) => relocations.map((relocation) => ({
-          ...relocation, referenceId: `${relocation.referenceId}-${copy}`,
-        }))).flat()
+        const versions = relocations.filter(({ referenceKind }) => referenceKind === 'marker_version')
+        const copies = Math.ceil((9 * 1024 * 1024) / (versions.length * 3_000))
+        const enlarged = [...relocations, ...Array.from({ length: copies }, (_, copy) => versions.map((relocation) => {
+          const id = `${relocation.referenceId}-${copy}`
+          added.push({ source: relocation.referenceId, id })
+          return { ...relocation, referenceId: id }
+        })).flat()].map((relocation) => ({
+          ...relocation, previous: {
+            ...relocation.previous, attachment_path: `/${'p'.repeat(3_000)}${String(relocation.previous.attachment_path)}`,
+          },
+        }))
         count = enlarged.length
         return enlarged
       })
+      withDatabase(userDataPath, (database) => database.transaction(() => {
+        const read = database.prepare('SELECT * FROM mission_object_versions WHERE id = ?')
+        for (const [index, { source, id }] of added.entries()) {
+          const row = { ...read.get(source), id, version_sequence: 1_000 + index }
+          database.prepare(`INSERT INTO mission_object_versions (${Object.keys(row).join(', ')})
+            VALUES (${Object.keys(row).map((column) => `@${column}`).join(', ')})`).run(row)
+        }
+      })())
       await expect(store.getMission(missionId)).resolves.toMatchObject({ storage_state: 'live' })
       const review = await store.readMissionReview({ missionId, includeTelemetry: false, auditLimit: 500 })
       const unlock = review.auditEvents.find((event) => event.event_type === 'mission_unlocked')
@@ -763,6 +781,41 @@ describe('archive correction for a mission with many photos [audit B8]', () => {
       await expect(store.unlockFinalizedMission(request)).resolves.toMatchObject({ status: 'finished', storage_state: 'live' })
       await store.finalizeMission(missionId, CUSTODY)
       await expect(store.getMission(missionId)).resolves.toMatchObject({ status: 'finalized', storage_state: 'live' })
+    } finally {
+      await closeStore(store)
+    }
+  }, 120_000)
+
+  it('refuses a restored mission whose large photo list contradicts itself, but accepts later photo edits', async () => {
+    const userDataPath = createUserDataPath()
+    const store = openStore(userDataPath)
+    try {
+      const { missionId } = await restoreMissionWithManyPhotos(userDataPath, store)
+      let original: Relocation[] = []
+      editRelocations(userDataPath, (relocations) => { original = relocations; return relocations })
+      const isKind = (kind: string) => ({ referenceKind }: Relocation) => referenceKind === kind
+      const invent = (entry: Relocation) => ({ ...entry, referenceId: 'invented' })
+      const damage: readonly unknown[][] = [
+        editFirst(original, isKind('marker'), (entry) => ({
+          ...entry, previous: { attachment_path: `/elsewhere${String(entry.previous.attachment_path)}` },
+        })),
+        ...['marker', 'marker_version', 'marker_attachment_ingested'].map((kind) => editFirst(original, isKind(kind), invent)),
+      ]
+      for (const damaged of damage) {
+        editRelocations(userDataPath, () => damaged)
+        await expect(store.getMission(missionId)).resolves.toMatchObject({ storage_state: 'cleanup_in_progress' })
+        await expect(store.readMissionReview({ missionId, includeTelemetry: false, auditLimit: 500 })).rejects.toThrow()
+      }
+      editRelocations(userDataPath, () => original)
+      const markers = withDatabase(userDataPath, (database) => database
+        .prepare('SELECT * FROM markers WHERE mission_id = ? ORDER BY display_order LIMIT 2').all(missionId)) as Row[]
+
+      await store.upsertMarker({ ...markers[0], attachment_path: null })
+      await store.deleteMarker(String(markers[1]?.id))
+      withDatabase(userDataPath, (database) => expect(database.prepare('SELECT retired_at FROM markers WHERE id = ?')
+        .get(markers[1]?.id).retired_at).not.toBeNull())
+      await expect(store.getMission(missionId)).resolves.toMatchObject({ status: 'finished', storage_state: 'live' })
+      await expect(store.readMissionReview({ missionId, includeTelemetry: false, auditLimit: 500 })).resolves.toBeDefined()
     } finally {
       await closeStore(store)
     }

@@ -9,7 +9,6 @@ const {
 } = require('./archive-attachments.cjs')
 const {
   hasCorrectionAttachmentCustody,
-  isCorrectionAttachmentNameFrom,
   readCorrectionAttachmentNameDigest,
 } = require('./archive-correction-custody.cjs')
 const { assertCorrectionCanBeArchivedAgain } = require('./archive-correction-rearchive-limit.cjs')
@@ -117,7 +116,7 @@ function readNewestOversizedUnlock(db) {
   const newest = findNewestOversizedUnlock(db)
   if (newest === null) return null
   const row = db.prepare('SELECT details_json FROM mission_events WHERE rowid = ?').get(newest.event_rowid)
-  const details = parseBoundedMissionEventDetails('mission_unlocked', row?.details_json)
+  const details = parseBoundedMissionEventDetails('mission_unlocked', row?.details_json, newest.mission_id)
   return details === null ? null : { id: newest.id, missionId: newest.mission_id, details }
 }
 
@@ -125,7 +124,7 @@ function readNewestOversizedUnlock(db) {
  * Requires the unlock's relocation list to name exactly the photo references now in
  * the restored mission, each with the path it now holds. Relative paths must be present
  * exactly where the restore records them: on photo events with version 2 custody.
- * All references to one restored photo must also agree on the photo it came from.
+ * The parser has already required the listed paths to agree with each other.
  */
 function matchesRestoredAttachments(db, { id, missionId, details }) {
   if (id !== deriveArchiveLifecycleEventId(details.restored_from_archive_id, 'mission-unlocked')) return false
@@ -138,45 +137,12 @@ function matchesRestoredAttachments(db, { id, missionId, details }) {
   const readEvent = db.prepare('SELECT details_json FROM mission_events WHERE id = ? AND mission_id = ?')
   const relocations = details.attachment_reference_relocations
   return relocations.length === restoredPaths.size
-    && hasConsistentSources(missionId, relocations)
     && relocations.every(({ referenceKind, referenceId, previous, replacement }) => {
       if (restoredPaths.get(`${referenceKind}\0${referenceId}`) !== replacement.attachment_path) return false
       const recordsRelativePath = referenceKind.startsWith('marker_') && referenceKind !== 'marker_version'
         && JSON.parse(readEvent.get(referenceId, missionId).details_json).custody_version === 2
-      return [previous, replacement].every((side) => side.relative_path
-        === (recordsRelativePath ? relativeAttachmentPath(missionId, side.attachment_path) : undefined))
+      return [previous, replacement].every((side) => (side.relative_path !== undefined) === recordsRelativePath)
     })
-}
-
-/**
- * Requires each restored photo to have one original, each original to have one restored
- * photo carrying its name, and all originals to share the mission's one photo folder.
- */
-function hasConsistentSources(missionId, relocations) {
-  const sources = new Map()
-  const folders = new Set()
-  for (const { previous, replacement } of relocations) {
-    const source = previous.attachment_path
-    const known = sources.get(replacement.attachment_path)
-    if (known !== undefined && known !== source) return false
-    if (known !== undefined) continue
-    sources.set(replacement.attachment_path, source)
-    const name = fileName(source)
-    folders.add(source.slice(0, source.length - name.length))
-    if (!isCorrectionAttachmentNameFrom(fileName(replacement.attachment_path), name)) return false
-  }
-  return new Set(sources.values()).size === sources.size && folders.size === 1
-    && [...folders][0].replaceAll('\\', '/').endsWith(`/missions/${missionId}/attachments/`)
-}
-
-/** Returns the last part of a path written with either separator. */
-function fileName(value) {
-  return value.split(/[\\/]/u).at(-1)
-}
-
-/** Derives the mission-relative path that version 2 custody records for one full path. */
-function relativeAttachmentPath(missionId, attachmentPath) {
-  return `missions/${missionId}/attachments/${fileName(attachmentPath)}`
 }
 
 /** Persists a commit-unverified block together with the correction it refers to. */
