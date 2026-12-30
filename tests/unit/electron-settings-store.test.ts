@@ -85,6 +85,51 @@ describe('electron settings store', () => {
     }
   })
 
+  it('drops the never-used mission root settings from an older file without losing anything else [audit B10]', async () => {
+    const store = await createStore({ backend: 'gnome_libsecret' })
+    const draft = createSettingsDraft(DEFAULT_APP_SETTINGS)
+    const kept = {
+      ...draft.missionDefaults,
+      autoRefreshIntervalSeconds: 45,
+      autoSaveIntervalSeconds: 77,
+      coordinatorRoster: ['Coordinator One'],
+      adminRoster: ['Admin One'],
+      stationaryAttentionHeartbeatMinutes: 25,
+    }
+    const weather = { links: [{ name: 'Forecast', url: 'https://weather.example.com' }] }
+    await store.saveAppSettings({ ...draft, missionDefaults: kept, weather })
+    const settingsPath = path.join(userDataPath as string, 'settings.json')
+    const current = JSON.parse(await readFile(settingsPath, 'utf8'))
+    const legacy = {
+      ...current,
+      missionDefaults: {
+        ...current.missionDefaults,
+        primaryMissionRoot: '/synthetic/primary',
+        backupMissionRoot: '/synthetic/backup',
+      },
+    }
+    await writeFile(settingsPath, JSON.stringify(legacy))
+
+    const loaded = await store.loadAppSettings()
+
+    expect(loaded).not.toHaveProperty('settingsRecoveryNotice')
+    expect(loaded.missionDefaults).toEqual({ ...kept, defaultParticipantGroup: null })
+    expect(loaded.weather).toEqual(weather)
+    // Reading alone never rewrites the operator's file.
+    expect(JSON.parse(await readFile(settingsPath, 'utf8'))).toEqual(legacy)
+
+    // A save drops the old keys even if a caller still sends them.
+    await store.saveAppSettings(createSettingsDraft({
+      ...loaded,
+      missionDefaults: { ...loaded.missionDefaults, ...{ backupMissionRoot: '/synthetic/backup' } },
+    }))
+
+    // Everything else, including the roster history, is exactly as it was.
+    expect(JSON.parse(await readFile(settingsPath, 'utf8'))).toEqual(current)
+    expect(current.missionDefaults).not.toHaveProperty('primaryMissionRoot')
+    expect(current.missionDefaults).not.toHaveProperty('backupMissionRoot')
+  })
+
   it('persists settings under userData and keeps the Traccar secret out of settings JSON', async () => {
     const store = await createStore({ backend: 'gnome_libsecret' })
     const draft = createSettingsDraft(DEFAULT_APP_SETTINGS)

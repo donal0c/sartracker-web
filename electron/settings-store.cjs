@@ -50,8 +50,6 @@ const DEFAULT_APP_SETTINGS = Object.freeze({
     autoRefreshIntervalSeconds: 30,
     autoSaveEnabled: true,
     autoSaveIntervalSeconds: 30,
-    primaryMissionRoot: '',
-    backupMissionRoot: '',
     coordinatorRoster: Object.freeze([]),
     adminRoster: Object.freeze([]),
     stationaryAttentionHeartbeatMinutes: 20,
@@ -875,14 +873,17 @@ function validateSettingsDraft(input, existingSecretPresent) {
   }
 }
 
+/**
+ * Keeps only the mission defaults the app uses. Older settings files may also
+ * hold `primaryMissionRoot` and `backupMissionRoot`: nothing ever read them, so
+ * they are ignored on load and leave the file at the next save [audit B10].
+ */
 function normalizeMissionDefaults(input) {
   return {
     autoRefreshEnabled: Boolean(input.autoRefreshEnabled),
     autoRefreshIntervalSeconds: normalizeIntervalSeconds(input.autoRefreshIntervalSeconds),
     autoSaveEnabled: Boolean(input.autoSaveEnabled),
     autoSaveIntervalSeconds: normalizeIntervalSeconds(input.autoSaveIntervalSeconds),
-    primaryMissionRoot: readOptionalString(input.primaryMissionRoot).trim(),
-    backupMissionRoot: readOptionalString(input.backupMissionRoot).trim(),
     coordinatorRoster: normalizeRoster(input.coordinatorRoster),
     adminRoster: normalizeRoster(input.adminRoster),
     stationaryAttentionHeartbeatMinutes: normalizeBoundedNumber(input.stationaryAttentionHeartbeatMinutes, 5, 60, 20),

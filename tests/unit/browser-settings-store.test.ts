@@ -175,6 +175,30 @@ describe('browser settings store', () => {
     }
   })
 
+  it('drops the never-used mission root settings from older browser settings [audit B10]', async () => {
+    window.localStorage.setItem('sartracker:browser-settings', JSON.stringify({
+      ...DEFAULT_APP_SETTINGS,
+      missionDefaults: {
+        ...DEFAULT_APP_SETTINGS.missionDefaults,
+        autoSaveIntervalSeconds: 77,
+        primaryMissionRoot: '/synthetic/primary',
+        backupMissionRoot: '/synthetic/backup',
+      },
+    }))
+
+    try {
+      const loaded = await loadAppSettings()
+      expect(loaded.missionDefaults).toEqual({
+        ...DEFAULT_APP_SETTINGS.missionDefaults,
+        autoSaveIntervalSeconds: 77,
+      })
+      await saveAppSettings(createSettingsDraft(loaded))
+      expect(window.localStorage.getItem('sartracker:browser-settings')).not.toContain('MissionRoot')
+    } finally {
+      window.localStorage.clear()
+    }
+  })
+
   it('persists configured weather links in browser validation settings', async () => {
     window.localStorage.clear()
     const draft = createSettingsDraft(DEFAULT_APP_SETTINGS)

@@ -14,8 +14,6 @@ export type MissionDefaultsSettings = {
   readonly autoRefreshIntervalSeconds: number
   readonly autoSaveEnabled: boolean
   readonly autoSaveIntervalSeconds: number
-  readonly primaryMissionRoot: string
-  readonly backupMissionRoot: string
   readonly coordinatorRoster: readonly string[]
   readonly adminRoster: readonly string[]
   readonly stationaryAttentionHeartbeatMinutes?: number
@@ -171,8 +169,6 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
     autoRefreshIntervalSeconds: 30,
     autoSaveEnabled: true,
     autoSaveIntervalSeconds: 30,
-    primaryMissionRoot: '',
-    backupMissionRoot: '',
     coordinatorRoster: [],
     adminRoster: [],
     stationaryAttentionHeartbeatMinutes: 20,

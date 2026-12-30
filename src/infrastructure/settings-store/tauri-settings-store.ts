@@ -241,7 +241,7 @@ function readBrowserSettings(): AppSettings {
     return {
       missionDefaults: {
         ...DEFAULT_APP_SETTINGS.missionDefaults,
-        ...parsed.missionDefaults,
+        ...withoutRetiredMissionRoots(parsed.missionDefaults),
       },
       dataSource: {
         ...DEFAULT_APP_SETTINGS.dataSource,
@@ -271,6 +271,14 @@ function readBrowserSettings(): AppSettings {
   } catch {
     return DEFAULT_APP_SETTINGS
   }
+}
+
+/** Drops the retired mission root settings, which older saved settings may still hold [audit B10]. */
+function withoutRetiredMissionRoots(saved: AppSettings['missionDefaults']): AppSettings['missionDefaults'] {
+  const retired = new Set(['primaryMissionRoot', 'backupMissionRoot'])
+  return Object.fromEntries(
+    Object.entries(saved ?? {}).filter(([key]) => !retired.has(key)),
+  ) as AppSettings['missionDefaults']
 }
 
 function getElectronSettingsBridge() {

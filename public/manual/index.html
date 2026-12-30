@@ -1701,13 +1701,11 @@
             opened, the Weather menu stays open and says why. SAR Tracker does not fetch or forecast weather itself.
           </p>
           <h3>Advanced</h3>
-          <figure class="screenshot narrow">
-            <img src="assets/settings-advanced.png" alt="Advanced: auto-save, mission roots, tracking cache, replay and repair" />
-            <figcaption>Advanced. Change only when asked by support or your team lead.</figcaption>
-          </figure>
+          <p>Change these only when asked by support or your team lead.</p>
           <ul>
             <li><strong>Auto-save</strong> and its <strong>interval</strong> (seconds, default 30).</li>
-            <li><strong>Primary</strong> and <strong>Backup mission root</strong>: where mission files are kept. Leave blank unless an admin tells you otherwise.</li>
+            <li><strong>Where mission data is kept</strong>: in the SAR Tracker data folder on this computer. The automatic backup copy is kept in the same folder, so it does not protect against losing this computer or its disk. Neither location can be changed in Settings. To see the exact <strong>Database path</strong> and <strong>Backup path</strong>, open <strong>More → Diagnostics</strong>.</li>
+            <li>Earlier desktop betas showed <strong>Primary</strong> and <strong>Backup mission root</strong> boxes here. They had no effect: <strong>those betas never wrote mission data or a backup to a folder entered there</strong>. If your team entered one, do not count on finding a backup in it.</li>
             <li><strong>Tracking cache</strong>: keeps the last good positions when Traccar cannot be reached.</li>
             <li><strong>Replay defaults</strong> and the reserved <strong>Repair Layer Structure</strong> action.</li>
           </ul>

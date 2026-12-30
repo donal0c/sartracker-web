@@ -157,7 +157,7 @@ describe('SettingsWorkspace', () => {
         'tracking-sources': ['settings-default-participant-group', 'settings-provider-url', 'settings-provider-email', 'settings-provider-secret', 'settings-auto-connect', 'settings-auto-refresh-enabled', 'settings-auto-refresh-interval'],
         mapping: ['official-map-source-status', 'official-map-source-path', 'official-map-package-status', 'settings-coordinate-display-mode'],
         'weather-links': ['weather-link-add'],
-        advanced: ['settings-auto-save-enabled', 'settings-auto-save-interval', 'settings-primary-root', 'settings-backup-root', 'settings-tracking-cache-enabled', 'settings-replay-enabled', 'settings-repair-layer-structure'],
+        advanced: ['settings-auto-save-enabled', 'settings-auto-save-interval', 'settings-storage-location', 'settings-tracking-cache-enabled', 'settings-replay-enabled', 'settings-repair-layer-structure'],
       }
       for (const [section, testIds] of Object.entries(expected)) {
         await openSection(section)
@@ -167,17 +167,33 @@ describe('SettingsWorkspace', () => {
       }
     })
 
+    it('offers no storage folder to choose and says where mission data and its backup really are [audit B10]', async () => {
+      const { SettingsWorkspace } = await import('../../src/components/settings-workspace')
+      arrangeDefaults()
+      render(React.createElement(SettingsWorkspace, { open: true, onClose: vi.fn() }))
+      await openSection('advanced')
+
+      expect(document.querySelector('[data-testid="settings-primary-root"]')).toBeNull()
+      expect(document.querySelector('[data-testid="settings-backup-root"]')).toBeNull()
+      expect(document.querySelector('[data-testid="settings-section-advanced"]')).not.toBeNull()
+      const location = document.querySelector('[data-testid="settings-storage-location"]')?.textContent ?? ''
+      expect(location).toContain('SAR Tracker data folder on this computer')
+      expect(location).toContain('in the same folder')
+      expect(location).toContain('does not protect against losing this computer or its disk')
+      expect(location).toContain('More → Diagnostics')
+    })
+
     it('keeps edits when moving between sections and still warns before discarding them', async () => {
       const onClose = vi.fn()
       const { SettingsWorkspace } = await import('../../src/components/settings-workspace')
       arrangeDefaults()
       render(React.createElement(SettingsWorkspace, { open: true, onClose }))
       await openSection('advanced')
-      setInputValue(await waitForInput('[data-testid="settings-primary-root"]'), '/Volumes/MissionData')
+      setInputValue(await waitForInput('[data-testid="settings-auto-save-interval"]'), '77')
 
       await openSection('weather-links')
       await openSection('advanced')
-      expect((await waitForInput('[data-testid="settings-primary-root"]')).value).toBe('/Volumes/MissionData')
+      expect((await waitForInput('[data-testid="settings-auto-save-interval"]')).value).toBe('77')
 
       await act(async () => {
         getButton('[data-testid="workspace-close-btn"]').click()
