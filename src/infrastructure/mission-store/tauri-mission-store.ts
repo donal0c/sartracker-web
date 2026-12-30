@@ -518,6 +518,11 @@ export type UpsertHelicopterInput = {
   readonly altitude?: number | null
   readonly speed?: number | null
   readonly heading?: number | null
+  /**
+   * When the aircraft was observed. Omit when the operator did not edit it: a
+   * changed observation is stamped with the save time, otherwise the saved time
+   * is kept. Null uses the save time.
+   */
   readonly last_update?: string | null
 }
 

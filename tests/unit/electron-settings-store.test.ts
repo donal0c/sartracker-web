@@ -30,6 +30,12 @@ const { decodeOfficialMapTile } = require('../../electron/official-map-tile-deco
 const { NO_COVERAGE_TILE_BYTES } = require('../../electron/official-map-no-coverage.cjs') as {
   readonly NO_COVERAGE_TILE_BYTES: Buffer
 }
+const { createRuntimeLog } = require('../../electron/runtime-log.cjs') as {
+  readonly createRuntimeLog: (options: { readonly userDataPath: string }) => {
+    readonly append: (entry: unknown) => Promise<void>
+    readonly appendDurable: (entry: unknown) => Promise<void>
+  }
+}
 const { createElectronSettingsStore } = require('../../electron/settings-store.cjs') as {
   readonly createElectronSettingsStore: (options: {
     readonly userDataPath: string
@@ -60,6 +66,7 @@ type ElectronSettingsStore = {
     } | null
     readonly trackingDisabledReason?: string
     readonly trackingDisabledCode?: string
+    readonly unusedMissionRootsNotice?: string
   }>
   readonly testTrackingConnection: (input: ReturnType<typeof createSettingsDraft>) => Promise<{
     readonly ok: boolean
@@ -83,6 +90,154 @@ describe('electron settings store', () => {
       await rm(userDataPath, { recursive: true, force: true })
       userDataPath = null
     }
+  })
+
+  it('drops the never-used mission root settings from an older file without losing anything else [audit B10]', async () => {
+    const store = await createStore({ backend: 'gnome_libsecret' })
+    const draft = createSettingsDraft(DEFAULT_APP_SETTINGS)
+    const kept = {
+      ...draft.missionDefaults,
+      autoRefreshIntervalSeconds: 45,
+      autoSaveIntervalSeconds: 77,
+      coordinatorRoster: ['Coordinator One'],
+      adminRoster: ['Admin One'],
+      stationaryAttentionHeartbeatMinutes: 25,
+    }
+    const weather = { links: [{ name: 'Forecast', url: 'https://weather.example.com' }] }
+    await store.saveAppSettings({ ...draft, missionDefaults: kept, weather })
+    const settingsPath = path.join(userDataPath as string, 'settings.json')
+    const current = JSON.parse(await readFile(settingsPath, 'utf8'))
+    const legacy = {
+      ...current,
+      missionDefaults: {
+        ...current.missionDefaults,
+        primaryMissionRoot: '/synthetic/primary',
+        backupMissionRoot: '/synthetic/backup',
+      },
+    }
+    await writeFile(settingsPath, JSON.stringify(legacy))
+
+    const loaded = await store.loadAppSettings()
+
+    expect(loaded).not.toHaveProperty('settingsRecoveryNotice')
+    expect(loaded.missionDefaults).toEqual({ ...kept, defaultParticipantGroup: null })
+    expect(loaded.weather).toEqual(weather)
+    // Reading alone never rewrites the operator's file.
+    expect(JSON.parse(await readFile(settingsPath, 'utf8'))).toEqual(legacy)
+
+    // A save drops the old keys even if a caller still sends them.
+    await store.saveAppSettings(createSettingsDraft({
+      ...loaded,
+      missionDefaults: { ...loaded.missionDefaults, ...{ backupMissionRoot: '/synthetic/backup' } },
+    }))
+
+    // Everything else, including the roster history, is exactly as it was. The
+    // removal itself is recorded in the same atomic write.
+    expect(JSON.parse(await readFile(settingsPath, 'utf8'))).toEqual({
+      ...current,
+      unusedMissionRootRemovals: [{
+        recordedAt: expect.any(String),
+        primary: '/synthetic/primary',
+        backup: '/synthetic/backup',
+      }],
+    })
+    expect(current.missionDefaults).not.toHaveProperty('primaryMissionRoot')
+    expect(current.missionDefaults).not.toHaveProperty('backupMissionRoot')
+  })
+
+  it.each([
+    ['both folders', '/synthetic/primary', ' /synthetic/usb ', ['Primary mission root: /synthetic/primary', 'Backup mission root: /synthetic/usb']],
+    ['only a backup folder', '', '/synthetic/usb', ['Backup mission root: /synthetic/usb']],
+  ])('warns that a saved mission root never had any effect until Settings are saved: %s [audit B10]', async (_label, primary, backup, named) => {
+    const runtimeLog = { append: vi.fn(async () => undefined) }
+    const store = await createStore({ backend: 'gnome_libsecret', runtimeLog })
+    await writeFile(path.join(userDataPath as string, 'settings.json'), JSON.stringify({
+      missionDefaults: { primaryMissionRoot: primary, backupMissionRoot: backup },
+    }))
+
+    // Reading does not use the warning up: it is there every time until a save.
+    await store.loadAppSettings()
+    const loaded = await store.loadAppSettings()
+
+    for (const text of named) expect(loaded.unusedMissionRootsNotice).toContain(text)
+    expect(loaded.unusedMissionRootsNotice?.includes('Primary mission root')).toBe(primary !== '')
+    // True even when the saved folder was the real SAR Tracker data folder.
+    expect(loaded.unusedMissionRootsNotice).toContain('never controlled where SAR Tracker kept mission data or its backup')
+    expect(loaded.unusedMissionRootsNotice).not.toContain('never wrote')
+    // The startup read warns too, so nobody has to open Settings to see it. It
+    // names no folder: that text shares the main screen with live alarms.
+    const startupNotice = (await store.loadRuntimeBootstrapSettings()).unusedMissionRootsNotice
+    expect(startupNotice).toContain('never controlled where mission data or its backup was kept')
+    expect(startupNotice).toContain('Open Settings to see the folder')
+    expect(startupNotice).not.toContain('/synthetic/')
+    expect(runtimeLog.append).not.toHaveBeenCalled()
+
+    const saved = await store.saveAppSettings(createSettingsDraft(loaded))
+
+    expect(saved).not.toHaveProperty('unusedMissionRootsNotice')
+    expect(await store.loadAppSettings()).not.toHaveProperty('unusedMissionRootsNotice')
+    expect(await store.loadRuntimeBootstrapSettings()).not.toHaveProperty('unusedMissionRootsNotice')
+    expect(runtimeLog.append).toHaveBeenCalledExactlyOnceWith({
+      level: 'warn',
+      event: 'unused_mission_roots_removed',
+      fields: { primary: primary !== '', backup: true },
+    })
+  })
+
+  it('keeps the startup warning short however long the saved mission roots are [audit B10]', async () => {
+    const store = await createStore({ backend: 'gnome_libsecret' })
+    const primary = 'p'.repeat(8_000)
+    const backup = 'b'.repeat(8_000)
+    await writeFile(path.join(userDataPath as string, 'settings.json'), JSON.stringify({
+      missionDefaults: { primaryMissionRoot: primary, backupMissionRoot: backup },
+    }))
+
+    expect((await store.loadRuntimeBootstrapSettings()).unusedMissionRootsNotice?.length).toBeLessThan(250)
+    // Settings scrolls, so it still gives the full saved values.
+    const full = (await store.loadAppSettings()).unusedMissionRootsNotice
+    expect(full).toContain(primary)
+    expect(full).toContain(backup)
+  })
+
+  it('keeps a record of the removed mission roots when the runtime log cannot be written [audit B10]', async () => {
+    const store = await createStore({
+      backend: 'gnome_libsecret',
+      now: () => new Date('2026-12-30T10:00:00.000Z'),
+      runtimeLog: { append: (entry) => realLog().append(entry) },
+    })
+    const realLog = () => createRuntimeLog({ userDataPath: userDataPath as string })
+    // A file where the logs folder should be makes every real log write fail.
+    await writeFile(path.join(userDataPath as string, 'logs'), 'not a folder')
+    await expect(realLog().appendDurable({ level: 'warn', event: 'probe' })).rejects.toThrow()
+    const settingsPath = path.join(userDataPath as string, 'settings.json')
+    await writeFile(settingsPath, JSON.stringify({
+      missionDefaults: { primaryMissionRoot: '', backupMissionRoot: '/synthetic/usb' },
+    }))
+
+    await store.saveAppSettings(createSettingsDraft(await store.loadAppSettings()))
+    const record = [{ recordedAt: '2026-12-30T10:00:00.000Z', primary: '', backup: '/synthetic/usb' }]
+    expect(JSON.parse(await readFile(settingsPath, 'utf8')).unusedMissionRootRemovals).toEqual(record)
+
+    // Later saves keep the record and add nothing to it.
+    await store.saveAppSettings(createSettingsDraft(await store.loadAppSettings()))
+    expect(JSON.parse(await readFile(settingsPath, 'utf8')).unusedMissionRootRemovals).toEqual(record)
+  })
+
+  it('gives no mission root warning when the old settings were left blank [audit B10]', async () => {
+    const runtimeLog = { append: vi.fn(async () => undefined) }
+    const store = await createStore({ backend: 'gnome_libsecret', runtimeLog })
+    await writeFile(path.join(userDataPath as string, 'settings.json'), JSON.stringify({
+      missionDefaults: { primaryMissionRoot: '', backupMissionRoot: '  ' },
+    }))
+
+    const loaded = await store.loadAppSettings()
+    await store.saveAppSettings(createSettingsDraft(loaded))
+
+    expect(loaded).not.toHaveProperty('unusedMissionRootsNotice')
+    expect(await store.loadRuntimeBootstrapSettings()).not.toHaveProperty('unusedMissionRootsNotice')
+    expect(JSON.parse(await readFile(path.join(userDataPath as string, 'settings.json'), 'utf8')))
+      .not.toHaveProperty('unusedMissionRootRemovals')
+    expect(runtimeLog.append).not.toHaveBeenCalled()
   })
 
   it('persists settings under userData and keeps the Traccar secret out of settings JSON', async () => {

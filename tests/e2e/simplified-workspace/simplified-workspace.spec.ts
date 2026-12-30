@@ -621,7 +621,7 @@ test.describe('Simplified workspace', () => {
       await page.getByTestId('open-settings-workspace').click()
       await expect(page.getByTestId('settings-workspace')).toBeVisible()
       await page.getByTestId('settings-section-advanced').click()
-      await page.getByTestId('settings-primary-root').fill('/missions/draft-root')
+      await page.getByTestId('settings-auto-save-interval').fill('77')
       await page.getByTestId('ws-alarm-details').click()
       await expect(page.getByTestId('settings-discard-confirmation')).toBeVisible()
     }
@@ -629,7 +629,7 @@ test.describe('Simplified workspace', () => {
     await page.getByTestId('settings-keep-editing').click()
     await expect(page.getByTestId('settings-discard-confirmation')).toBeHidden()
     await expect(page.getByTestId('settings-workspace')).toBeVisible()
-    await expect(page.getByTestId('settings-primary-root')).toHaveValue('/missions/draft-root')
+    await expect(page.getByTestId('settings-auto-save-interval')).toHaveValue('77')
     await expect(page.getByTestId('ws-tracking-panel')).toHaveCount(0)
 
     // Then What to do again and Discard: Settings closes and Tracking shows.
@@ -671,11 +671,11 @@ test.describe('Simplified workspace', () => {
     // Dirty Settings on top: Keep editing drops the request, so closing both by hand later does not jump to Tracking.
     await openSettingsOverDevices()
     await page.getByTestId('settings-section-advanced').click()
-    await page.getByTestId('settings-primary-root').fill('/missions/draft-root')
+    await page.getByTestId('settings-auto-save-interval').fill('77')
     await page.getByTestId('ws-alarm-details').click()
     await expect(page.getByTestId('settings-discard-confirmation')).toBeVisible()
     await page.getByTestId('settings-keep-editing').click()
-    await expect(page.getByTestId('settings-primary-root')).toHaveValue('/missions/draft-root')
+    await expect(page.getByTestId('settings-auto-save-interval')).toHaveValue('77')
     await expect(page.locator('[role="dialog"][aria-modal="true"]')).toHaveCount(2)
     // Each workspace's own Close (Escape defers while another modal is open).
     await page.getByRole('dialog', { name: 'Operational Settings' }).getByTestId('workspace-close-btn').click()
@@ -720,7 +720,7 @@ test.describe('Simplified workspace', () => {
     // Unsaved Settings on top: Escape asks first and leaves All devices open.
     await openSettingsOverDevices()
     await page.getByTestId('settings-section-advanced').click()
-    await page.getByTestId('settings-primary-root').fill('/missions/draft-root')
+    await page.getByTestId('settings-auto-save-interval').fill('77')
     await escapeFromOutside()
     await expect(page.getByTestId('settings-discard-confirmation')).toBeVisible()
     await expect(modals).toHaveCount(2)
@@ -791,7 +791,7 @@ test.describe('Simplified workspace', () => {
     // Settings asking whether to discard: Diagnostics does not open over the question.
     await page.getByTestId('open-settings-workspace').click()
     await page.getByTestId('settings-section-advanced').click()
-    await page.getByTestId('settings-primary-root').fill('/missions/draft-root')
+    await page.getByTestId('settings-auto-save-interval').fill('77')
     await escapeFromOutside()
     await expect(page.getByTestId('settings-discard-confirmation')).toBeVisible()
     await openFromCode('diagnostics')
@@ -799,7 +799,7 @@ test.describe('Simplified workspace', () => {
     await expect(page.getByTestId('diagnostics-workspace')).toHaveCount(0)
     await expect(modals).toHaveCount(1)
     await page.getByTestId('settings-keep-editing').click()
-    await expect(page.getByTestId('settings-primary-root')).toHaveValue('/missions/draft-root')
+    await expect(page.getByTestId('settings-auto-save-interval')).toHaveValue('77')
     await escapeFromOutside()
     await page.getByTestId('settings-discard-changes').click()
     await expect(modals).toHaveCount(0)
@@ -839,7 +839,7 @@ test.describe('Simplified workspace', () => {
     await startMission(page)
     await page.getByTestId('open-settings-workspace').click()
     await page.getByTestId('settings-section-advanced').click()
-    await page.getByTestId('settings-primary-root').fill('/missions/draft-root')
+    await page.getByTestId('settings-auto-save-interval').fill('77')
     await page.getByRole('dialog', { name: 'Operational Settings' }).getByTestId('workspace-close-btn').click()
     await page.getByTestId('settings-discard-changes').click()
     await expect(page.getByTestId('settings-workspace')).toHaveCount(0)
