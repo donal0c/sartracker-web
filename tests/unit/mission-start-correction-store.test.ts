@@ -622,6 +622,28 @@ describe('correcting a mission start recorded by a fast clock [audit B4]', () =>
     await expect(store.finishMission(missionId)).resolves.toMatchObject({ status: 'finished' })
   })
 
+  it.each(['device', 'group'] as const)('leaves no gap in the history of a %s added again after the clock moved back, and can still finish', async (kind) => {
+    const { id } = await store.createMission({ name: 'Added twice' })
+    const at = (time: string) => vi.setSystemTime(`2026-08-20T${time}:00.000Z`)
+    // Member 12 has left by the second time, but the earlier part of its history is still required.
+    const add = (members: readonly string[]) => store.addMissionParticipant({ mission_id: id, effective_from: FAST_START, confirmed_by: 'Coordinator',
+      ...(kind === 'device' ? { kind, ref: '20' } : { kind, ref: { traccar_group_id: '101', name: 'Team A', member_device_ids: members } }) })
+    at('11:01')
+    const first = await add(['20', '12'])
+    at('11:10')
+    await store.removeMissionParticipant({ mission_id: id, participant_id: first.id, removed_by: 'Coordinator' })
+    at('10:15')
+    await store.recordMissionClockMovedBack(id)
+    at('11:30')
+    await add(['20'])
+    at('11:40')
+    await correct(id)
+    const scope = await readScope(id)
+    for (const time of ['10:00', '10:29', '10:30', '11:00', '11:29', '11:39']) expect(scope.includesAt('20', `2026-08-20T${time}:00.000Z`)).toBe(true)
+    await completeHistory(id)
+    await expect(store.finishMission(id)).resolves.toMatchObject({ status: 'finished' })
+  })
+
   it('discards only history cursors that ran ahead of the clock', async () => {
     vi.setSystemTime('2026-08-20T09:00:00.000Z')
     const { id } = await store.createMission({ name: 'Radio gone from Traccar' })
@@ -673,8 +695,52 @@ describe('correcting a mission start recorded by a fast clock [audit B4]', () =>
     expect(new Set((await store.listParticipantBackfillCheckpoints(missionId)).filter((row) => row.completed === 0)
       .map((row) => row.traccar_device_id))).toEqual(new Set(['11', '12', '20', '30']))
     expect((await store.listMissionParticipants(missionId)).find((row) => row.traccar_device_id === '30')!.added_at).toBe('2026-08-20T11:05:00.000Z')
+    expect((await readScope(missionId)).includesAt('30', '2026-08-20T11:02:00.000Z')).toBe(true)
+    const replay = async (at: string) => {
+      const db = new Database((await store.info()).database_path)
+      try { return readMissionReplayState(db, { missionId, selectedTime: at, timezone: 'Europe/Dublin', trackOffset: 0, trackLimit: 10 }).missionLifecycle?.state ?? null } finally { db.close() }
+    }
+    // Replay runs from the start the coordinator gave.
+    expect(await replay('2026-08-20T10:30:00.000Z')).toBe(time === TRUE_START ? 'active' : null)
+    expect(await replay('2026-08-20T11:15:00.000Z')).toBe('active')
     await completeHistory(missionId)
     await expect(store.finishMission(missionId)).resolves.toMatchObject({ status: 'finished' })
+    logged.mockRestore()
+  })
+
+  it('fetches the whole mission again for everyone when the kept problem cannot be read', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const at = (time: string) => `2026-08-20T${time}:00.000Z`
+    const mission = await store.createMission({ name: 'Backdated', start_time: at('09:00') })
+    await store.selectMissionParticipants({ mission_id: mission.id, selected_by: 'Coordinator', devices: [{ traccar_device_id: '20' }],
+      groups: [{ traccar_group_id: '101', name: 'Team A', member_device_ids: ['11'] }] })
+    const teamId = (await store.listMissionParticipants(mission.id)).find((row) => row.kind === 'group')!.mission_team_id!
+    vi.setSystemTime(at('11:05'))
+    // Really 10:05: one person added, and one who joined the group.
+    const late = await store.addMissionParticipant({ mission_id: mission.id, kind: 'device', ref: '30', confirmed_by: 'Coordinator' })
+    await store.recordGroupMembershipEvents({ mission_id: mission.id, events: [
+      { mission_team_id: teamId, traccar_device_id: '12', change: 'member', observed_at: at('11:05') }] })
+    // Every window is "complete", but the clock was asking Traccar for times that had not happened.
+    await completeHistory(mission.id)
+    await store.prepareClose()
+    store.close()
+    await writeFile(path.join(directory, 'unsaved-clock-problems.json'), '{"broken')
+    vi.setSystemTime(at('11:30'))
+    store = createElectronMissionStore({ userDataPath: directory })
+    await store.removeMissionParticipant({ mission_id: mission.id, participant_id: late.id, removed_by: 'Coordinator' })
+    await store.recordMissionClockMovedBack(mission.id)
+    vi.setSystemTime(at('11:40'))
+    await correct(mission.id, at('09:00'))
+
+    const windows = await store.listParticipantBackfillCheckpoints(mission.id)
+    expect(windows.map((row) => [row.traccar_device_id, row.window_from, row.window_to, row.completed]).sort()).toEqual([
+      ['11', at('09:00'), at('11:40'), 0], ['12', at('09:00'), at('11:40'), 0],
+      ['20', at('09:00'), at('11:40'), 0], ['30', at('09:00'), at('11:30'), 0]])
+    const scope = await readScope(mission.id)
+    for (const device of ['11', '12', '20', '30']) expect(scope.includesAt(device, LOST_FIX)).toBe(true)
+    expect(scope.includesAt('30', at('11:35'))).toBe(false)
+    await completeHistory(mission.id)
+    await expect(store.finishMission(mission.id)).resolves.toMatchObject({ status: 'finished' })
     logged.mockRestore()
   })
 

@@ -34,6 +34,7 @@ type ParticipantTimes = {
   readonly starting_member_device_ids_json?: string | null
 }
 type MembershipTimes = {
+  readonly id: string
   readonly mission_team_id: string
   readonly traccar_device_id: string
   readonly change: string
@@ -95,6 +96,7 @@ export function describeClockMovedBack(input: {
 export function describeUnreadableClockProblem(input: {
   readonly now: string
   readonly missionStart: string
+  readonly events: readonly EventTimes[]
 }): ClockMovedBackDetails
 
 export function readOpenClockMovedBack(
@@ -118,7 +120,7 @@ export function planMissionStartCorrection<
   readonly membershipEvents: readonly Membership[]
   readonly checkpoints: readonly Checkpoint[]
   readonly teams: readonly Team[]
-  readonly events: readonly EventTimes[]
+  readonly events: readonly Audit[]
 }): {
   readonly previousStart: string
   readonly correctedStart: string

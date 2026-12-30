@@ -1,3 +1,6 @@
+import { indexSelectionMembership, resolveParticipantBackfillScope } from './participant-backfill-completeness.mjs'
+import { readLegacyRosterAttestation } from './legacy-roster-attestation.mjs'
+
 /** Audit event written when a coordinator corrects times recorded by a fast laptop clock. */
 export const MISSION_START_CORRECTED_EVENT = 'mission_start_corrected'
 /** Audit event written the first time the laptop clock is found behind times already saved. */
@@ -57,12 +60,14 @@ export function describeClockMovedBack(input) {
 
 /**
  * Stands in for a kept clock problem that can no longer be read. The clock did
- * move back, but nothing shows which times were wrong, so none is listed: only
- * the start the coordinator gives can move, and everyone's history is fetched again.
+ * move back, but nothing shows which times were wrong, so only the start the
+ * coordinator gives can move, with the event that Start itself saved. Everyone's
+ * history is then fetched for the whole mission.
  */
 export function describeUnreadableClockProblem(input) {
+  const created = startWasTyped(input) ? [] : input.events.filter((row) => row.event_type === 'mission_created').map((row) => row.id)
   return { detected_at: input.now, affected: 'start', first_time: input.missionStart, participant_id: null, traccar_device_id: null,
-    participants: [], last_membership_sequence: 0, event_ids: [], evidence_unreadable: true }
+    participants: [], last_membership_sequence: 0, event_ids: created, evidence_unreadable: true }
 }
 
 /** Tells whether a saved time is later than the laptop clock by more than a routine adjustment. */
@@ -226,11 +231,30 @@ export function planMissionStartCorrection(input) {
       : { ...row, window_from: windowFrom, window_to: windowTo, reconciled_until: windowFrom,
         completed: windowFrom === windowTo ? 1 : 0, updated_at: input.now }
   })
-  const affectedParticipants = new Set(input.participants.filter((row) => clock.evidence_unreadable === true ||
+  const affectedParticipants = new Set(input.participants.filter((row) =>
     (written(row, 'added_at') && Date.parse(row.added_at) >= fromMs) ||
     participants.some((next) => next.id === row.id && next.effective_from !== row.effective_from)).map((row) => row.id))
   const affectedJoins = new Set(input.membershipEvents.filter((row) =>
     row.sequence <= clock.last_membership_sequence && Date.parse(row.observed_at) >= fromMs).map((row) => row.sequence))
+  const nextParticipants = input.participants.map((row) => participants.find((next) => next.id === row.id) ?? row)
+  const nextMembership = input.membershipEvents.map((row) => membershipEvents.find((next) => next.sequence === row.sequence) ?? row)
+  /** What the correction audit must hold for `alignAuditsToCorrectedStart`. */
+  const audit = {
+    previous_start_time: input.missionStart,
+    start_time: correctedStart,
+    affected: clock.affected,
+    previous_first_time: clock.first_time,
+    first_time: new Date(correctedMs).toISOString(),
+    offset_ms: offsetMs,
+    moved_from: new Date(fromMs).toISOString(),
+    event_ids: clock.event_ids,
+    ...(confirmed ? { recorded_time_confirmed: true } : {}),
+    ...(fromMs < provenMs ? { earlier_times_confirmed_wrong: true } : {}),
+    ...(clock.evidence_unreadable === true ? { whole_mission_history_requested: true } : {}),
+  }
+  const recovery = clock.evidence_unreadable === true
+    ? wholeMissionWindows(input, correctedStart, nextParticipants, nextMembership)
+    : addRecoveryWindows(checkpoints, input, { participants: affectedParticipants, joins: affectedJoins }, nextParticipants, nextMembership)
   return {
     previousStart: input.missionStart,
     correctedStart,
@@ -240,22 +264,8 @@ export function planMissionStartCorrection(input) {
     participants,
     membershipEvents,
     teams: input.teams.filter((row) => move(row.frozen_at) !== row.frozen_at).map((row) => ({ ...row, frozen_at: move(row.frozen_at) })),
-    checkpoints: addRecoveryWindows(checkpoints, input, { participants: affectedParticipants, joins: affectedJoins },
-      input.participants.map((row) => participants.find((next) => next.id === row.id) ?? row),
-      input.membershipEvents.map((row) => membershipEvents.find((next) => next.sequence === row.sequence) ?? row)),
-    /** What the correction audit must hold for `alignAuditsToCorrectedStart`. */
-    audit: {
-      previous_start_time: input.missionStart,
-      start_time: correctedStart,
-      affected: clock.affected,
-      previous_first_time: clock.first_time,
-      first_time: new Date(correctedMs).toISOString(),
-      offset_ms: offsetMs,
-      moved_from: new Date(fromMs).toISOString(),
-      event_ids: clock.event_ids,
-      ...(confirmed ? { recorded_time_confirmed: true } : {}),
-      ...(fromMs < provenMs ? { earlier_times_confirmed_wrong: true } : {}),
-    },
+    checkpoints: closeRequiredGaps(recovery, input, audit, nextParticipants, nextMembership),
+    audit,
   }
 }
 
@@ -275,32 +285,22 @@ function notAfterAdded(original, corrected, missionStart, offsetMs) {
  * taking part, up to now. People added on the right clock were recorded all along.
  * Finish waits for every window, so a mission cannot close before the positions
  * missed while the times were wrong have been fetched.
- * Someone chosen just after the clock moved got no window back to the start, as
- * that start was still in the future; without one Finish would refuse for good.
  */
 function addRecoveryWindows(checkpoints, input, affected, participants, membershipEvents) {
-  const key = (deviceId, from) => JSON.stringify([deviceId, from])
   const windows = new Map()
   for (const row of checkpoints) {
-    const same = windows.get(key(row.traccar_device_id, row.window_from))
+    const same = windows.get(windowKey(row.traccar_device_id, row.window_from))
     // Two windows moved to one start become one, fetched again unless both were complete.
     const merged = same === undefined ? row : { ...(same.window_to > row.window_to ? same : row),
       ...(same.completed === 1 && row.completed === 1 ? {} : { reconciled_until: row.window_from, completed: 0 }) }
-    windows.set(key(row.traccar_device_id, row.window_from), merged)
+    windows.set(windowKey(row.traccar_device_id, row.window_from), merged)
   }
   const add = (deviceId, from, to) => {
-    const existing = windows.get(key(deviceId, from))
+    const existing = windows.get(windowKey(deviceId, from))
     if (from >= to || (existing !== undefined && existing.window_to >= to)) return
-    windows.set(key(deviceId, from), { mission_id: input.missionId, traccar_device_id: deviceId,
-      window_from: from, window_to: to, reconciled_until: from, completed: 0, updated_at: input.now })
+    windows.set(windowKey(deviceId, from), unfetchedWindow(input, deviceId, from, to))
   }
-  const earliest = (...times) => times.filter((time) => typeof time === 'string').sort()[0]
   for (const participant of participants) {
-    const starting = participant.mission_team_id === null ? [participant.traccar_device_id]
-      : JSON.parse(participant.starting_member_device_ids_json ?? '[]')
-    for (const deviceId of starting) {
-      if (!windows.has(key(deviceId, participant.effective_from))) add(deviceId, participant.effective_from, participant.added_at)
-    }
     const participantAffected = affected.participants.has(participant.id)
     const end = earliest(participant.removed_at, input.now)
     if (participant.mission_team_id === null) {
@@ -316,6 +316,86 @@ function addRecoveryWindows(checkpoints, input, affected, participants, membersh
     }
   }
   return [...windows.values()]
+}
+
+/**
+ * Replaces every history window when nothing shows which times were wrong. Any
+ * joining time may be later than the real one, and any finished window may have
+ * asked for times that had not happened, so each device is fetched from the
+ * mission start until it left. No recorded joining time is changed.
+ */
+function wholeMissionWindows(input, missionStart, participants, membershipEvents) {
+  const ends = new Map()
+  for (const participant of participants) {
+    const last = new Map(participant.mission_team_id === null ? [[participant.traccar_device_id, undefined]]
+      : JSON.parse(participant.starting_member_device_ids_json ?? '[]').map((deviceId) => [deviceId, undefined]))
+    for (const event of membershipEvents.toSorted((a, b) => a.sequence - b.sequence)) {
+      if (participant.mission_team_id !== null && event.mission_team_id === participant.mission_team_id) last.set(event.traccar_device_id, event)
+    }
+    for (const [deviceId, event] of last) {
+      const left = earliest(event?.change === 'left' ? event.observed_at : null, participant.removed_at, input.now)
+      ends.set(deviceId, [ends.get(deviceId) ?? missionStart, participant.added_at, left].sort().at(-1))
+    }
+  }
+  return [...ends].filter(([, end]) => end > missionStart)
+    .map(([deviceId, end]) => unfetchedWindow(input, deviceId, missionStart, end))
+}
+
+/**
+ * Schedules whatever Finish requires and no window covers. Finish needs unbroken
+ * history from each person's start until they were added, and refuses for good if
+ * part of it was never scheduled. That happens when someone was chosen just after
+ * the clock moved, and when a window split at someone's earlier time has moved.
+ * The devices come from the rule Finish itself uses.
+ */
+function closeRequiredGaps(checkpoints, input, audit, participants, membershipEvents) {
+  const windows = new Map(checkpoints.map((row) => [windowKey(row.traccar_device_id, row.window_from), row]))
+  // The events are already read as earlier corrections left them, so only this one still applies.
+  const audits = alignAuditsToCorrectedStart([...input.events.filter((row) => row.event_type !== MISSION_START_CORRECTED_EVENT),
+    { mission_id: input.missionId, event_type: MISSION_START_CORRECTED_EVENT, details_json: JSON.stringify(audit) }])
+  const events = membershipEvents.map((row) => ({ id: row.id, missionId: input.missionId, teamId: row.mission_team_id,
+    deviceId: row.traccar_device_id, change: row.change, observedAt: row.observed_at, sequence: row.sequence }))
+  const atSelection = indexSelectionMembership(input.missionId, audits, participants, events)
+  const requiredDevices = (row) => resolveParticipantBackfillScope({
+    participant: { missionId: input.missionId, kind: row.mission_team_id === null ? 'device' : 'group', deviceId: row.traccar_device_id,
+      teamId: row.mission_team_id, effectiveFrom: row.effective_from, addedAt: row.added_at,
+      startingMemberDeviceIdsJson: row.starting_member_device_ids_json, ...readLegacyRosterAttestation(audits, input.missionId, row.id) },
+    checkpoints: [...windows.values()].map((window) => ({ missionId: input.missionId, deviceId: window.traccar_device_id,
+      windowFrom: window.window_from, windowTo: window.window_to })),
+    membershipEvents: atSelection(row),
+  }).memberDeviceIds
+  // A window added for one person can show that a group added again later needs that device too.
+  for (let before = -1; before !== windows.size;) {
+    before = windows.size
+    for (const participant of participants) {
+      for (const deviceId of requiredDevices(participant)) {
+        let from = participant.effective_from
+        while (from < participant.added_at) {
+          const existing = windows.get(windowKey(deviceId, from))
+          const covered = existing !== undefined && existing.window_to > from
+          if (!covered) windows.set(windowKey(deviceId, from), unfetchedWindow(input, deviceId, from, participant.added_at))
+          from = covered ? existing.window_to : participant.added_at
+        }
+      }
+    }
+  }
+  return [...windows.values()]
+}
+
+/** Identifies a history window the way the store does, by device and start. */
+function windowKey(deviceId, from) {
+  return JSON.stringify([deviceId, from])
+}
+
+/** A history window still to be fetched. */
+function unfetchedWindow(input, deviceId, from, to) {
+  return { mission_id: input.missionId, traccar_device_id: deviceId,
+    window_from: from, window_to: to, reconciled_until: from, completed: 0, updated_at: input.now }
+}
+
+/** The earliest of the times that are known. */
+function earliest(...times) {
+  return times.filter((time) => typeof time === 'string').sort()[0]
 }
 
 /** Whether Start was given an earlier time by hand. Unknown counts as typed, so it is never moved on a guess. */

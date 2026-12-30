@@ -538,7 +538,7 @@ function openClockMovedBack(db, mission, now, unsavedClocks) {
   if (open !== null) return open
   const found = stillUnsaved(rows.events, unsavedClocks.get(mission.id)) ??
     describeClockMovedBack({ ...rows, now, missionStart: mission.start_time }) ??
-    (unsavedClocks.isUnreadable() ? describeUnreadableClockProblem({ now, missionStart: mission.start_time }) : null)
+    (unsavedClocks.isUnreadable() ? describeUnreadableClockProblem({ now, missionStart: mission.start_time, events: rows.events }) : null)
   if (found === null) return null
   const details = { ...found, label: describeAffectedPerson(db, mission.id, found) }
   insertAudit(db, mission.id, MISSION_CLOCK_MOVED_BACK_EVENT, now, details)

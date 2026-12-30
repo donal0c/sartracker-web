@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -295,6 +295,48 @@ describe('correcting a fast clock through the running app [audit B4]', () => {
     check()
     expect(useMissionClockStore.getState().problem).toBeNull()
     await vi.waitFor(async () => expect(await savedFixes(missionId)).toEqual(expectedFixes(day('10:45:00'))), { timeout: 8_000 })
+    logged.mockRestore()
+  }, 25_000)
+
+  it('recovers every position of a radio added again after the clock moved back, and lets the mission finish', async () => {
+    await startApp()
+    const { id } = await useMissionStore.getState().controller!.startMission({ name: 'Added twice' })
+    const add = () => store.addMissionParticipant({ mission_id: id, kind: 'device', ref: '20', effective_from: day('11:00:00'), confirmed_by: 'Coordinator' })
+    const reload = () => useParticipantStore.getState().controller!.refreshMission(id)
+    vi.setSystemTime(day('11:01:00'))
+    const first = await add()
+    vi.setSystemTime(day('11:10:00'))
+    await store.removeMissionParticipant({ mission_id: id, participant_id: first.id, removed_by: 'Coordinator' })
+    vi.setSystemTime(day('10:15:00'))
+    await reload()
+    await checkClock()
+    vi.setSystemTime(day('11:20:30'))
+    await add()
+    await reload()
+    vi.setSystemTime(day('11:30:00'))
+
+    await expect(correctMissionStart(correction)).resolves.toBeNull()
+    await vi.waitFor(async () => { await useMissionStore.getState().controller!.finishMission() }, { timeout: 8_000, interval: 200 })
+    expect(await savedFixes(id)).toEqual(expectedFixes(day('11:30:00')))
+  }, 25_000)
+
+  it('recovers the hour before a fast joining time when the kept problem was damaged', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const mission = await store.createMission({ name: 'Damaged note' })
+    vi.setSystemTime(day('11:05:00'))
+    // Really 10:05.
+    await store.addMissionParticipant({ mission_id: mission.id, kind: 'device', ref: '20', confirmed_by: 'Coordinator' })
+    await store.prepareClose()
+    store.close()
+    await writeFile(path.join(directory, 'unsaved-clock-problems.json'), '{"broken')
+    vi.setSystemTime(day('11:30:00'))
+    store = createElectronMissionStore({ userDataPath: directory })
+    await startApp()
+    await useMissionStore.getState().controller!.resumeRecoverableMission()
+    await checkClock()
+    await expect(correctMissionStart(correction)).resolves.toBeNull()
+    await vi.waitFor(async () => { await useMissionStore.getState().controller!.finishMission() }, { timeout: 8_000, interval: 200 })
+    expect(await savedFixes(mission.id)).toEqual(expectedFixes(day('11:30:00')))
     logged.mockRestore()
   }, 25_000)
 
