@@ -15,6 +15,7 @@ const {
   readonly createIngestAnomalyOutbox: (options: {
     readonly directoryPath: string
     readonly projectionWaitMs?: number
+    readonly removalFailureHoldMs?: number
     readonly projectEnvelope: (envelope: RejectionEnvelope) => void | Promise<void>
     readonly assertMissionMutationAllowed?: (missionId: string) => void | Promise<void>
     readonly platform?: NodeJS.Platform
@@ -1299,7 +1300,7 @@ describe('durable ingest anomaly outbox [DON-268]', () => {
       const gate: { release: () => void } = { release: () => undefined }
       const held = new Promise<void>((resolve) => { gate.release = resolve })
       const create = () => createIngestAnomalyOutbox({
-        directoryPath: directory, projectionWaitMs: 20, projectEnvelope: () => held,
+        directoryPath: directory, projectionWaitMs: 20, removalFailureHoldMs: 0, projectEnvelope: () => held,
       })
       const outbox = create()
       await expect(outbox.deliver(rejectionFor('live', 'live-1'))).resolves.toEqual({ persisted: true })
@@ -1328,6 +1329,75 @@ describe('durable ingest anomaly outbox [DON-268]', () => {
       const restarted = create()
       await expect(restarted.health('live')).resolves.toMatchObject({ lastFailure: null })
       await restarted.dispose()
+    })
+
+    it('still reports a single failed removal after the disk has recovered, then clears it', async () => {
+      directoryPath = await mkdtemp(path.join(tmpdir(), 'sartracker-ingest-outbox-'))
+      const directory = directoryPath
+      const gate: { release: () => void } = { release: () => undefined }
+      const held = new Promise<void>((resolve) => { gate.release = resolve })
+      let now = 0
+      const clock = vi.spyOn(performance, 'now').mockImplementation(() => now)
+      const originalOpen = fsPromises.open
+      const openSpy = vi.spyOn(fsPromises, 'open')
+      const outbox = createIngestAnomalyOutbox({
+        directoryPath: directory, projectionWaitMs: 20, projectEnvelope: () => held,
+      })
+      try {
+        await expect(outbox.deliver(rejectionFor('live', 'live-1'))).resolves.toEqual({ persisted: true })
+        await expect(outbox.health('live')).resolves.toMatchObject({ pendingCount: 1, lastFailure: null })
+        // Exactly one directory sync fails, after both answers; the disk is then healthy.
+        let failedSyncs = 0
+        openSpy.mockImplementation((async (...args: Parameters<typeof originalOpen>) => {
+          if (args[0] !== directory || failedSyncs > 0) return originalOpen(...args)
+          failedSyncs += 1
+          throw Object.assign(new Error('directory sync failed'), { code: 'EIO' })
+        }) as typeof fsPromises.open)
+        gate.release()
+        await vi.waitFor(async () => expect((await readdir(directory))
+          .filter((name) => name.startsWith('degraded-health-') && name.endsWith('.marker'))).toHaveLength(1))
+        expect(failedSyncs).toBe(1)
+        // Later evidence that saves cleanly must not hide it either.
+        await outbox.deliver(rejectionFor('live', 'live-2'))
+        const failed = { pendingCount: 0, lastFailure: 'outbox_removal_failed' }
+        await expect(outbox.health('live')).resolves.toMatchObject(failed)
+        // A coverage claim may read health first, so the window's next read still sees it.
+        now = 59_000
+        await expect(outbox.health('live')).resolves.toMatchObject(failed)
+        now = 60_000
+        await expect(outbox.health('live')).resolves.toMatchObject({ pendingCount: 0, lastFailure: null })
+        await expect(outbox.runWithHealthyEvidenceFence('live', 'finalization', async () => 'ran'))
+          .resolves.toBe('ran')
+      } finally {
+        openSpy.mockRestore()
+        clock.mockRestore()
+        await outbox.dispose()
+      }
+    })
+
+    it('keeps reporting a failed removal while a legacy-named file is still waiting', async () => {
+      directoryPath = await mkdtemp(path.join(tmpdir(), 'sartracker-ingest-outbox-'))
+      // Legacy names do not say which mission they belong to. One is replayed per pass.
+      for (const [name, missionId] of [['0', 'live'], ['1', 'other'], ['2', 'other']] as const) {
+        await writeFile(path.join(directoryPath, `${name}.json`), JSON.stringify(rejectionFor(missionId, name)), 'utf8')
+      }
+      const outbox = createIngestAnomalyOutbox({
+        directoryPath, replayBatchSize: 1, retryDelayMs: 60_000, removalFailureHoldMs: 0,
+        projectEnvelope: (envelope) => {
+          if (envelope.missionId === 'other') throw new Error('ledger refused')
+        },
+      })
+      const unlinkSpy = vi.spyOn(fsPromises, 'unlink')
+        .mockRejectedValue(Object.assign(new Error('unlink failed'), { code: 'EIO' }))
+      try {
+        await expect(outbox.health('live')).rejects.toThrow('unlink failed')
+        const failed = { pendingCount: 3, lastFailure: 'outbox_removal_failed' }
+        await expect(outbox.health('live')).resolves.toMatchObject(failed)
+        await expect(outbox.health('live')).resolves.toMatchObject(failed)
+      } finally {
+        unlinkSpy.mockRestore()
+        await outbox.dispose()
+      }
     })
 
     it('spends one retry allowance per replay pass when the database stays locked', async () => {

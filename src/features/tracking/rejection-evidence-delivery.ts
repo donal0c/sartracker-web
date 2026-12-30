@@ -596,7 +596,8 @@ export function createRejectionEvidenceDelivery(
         return needsHealthRefresh(health)
       }, () => {
         if (!disposed) publishUnreadableHealth(missionId)
-        return true
+        // A mission finalized meanwhile has no live warning left to settle.
+        return durableHealthByMission.has(missionId)
       }).then((stillPending) => {
         healthRefreshByMission.delete(missionId)
         if (stillPending) {

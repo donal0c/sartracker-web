@@ -126,6 +126,32 @@ describe('rejection evidence delivery [DON-268]', () => {
     await delivery.dispose()
   })
 
+  it('stops re-reading health for a finalized mission even when the reads fail [audit P4]', async () => {
+    let failRead: () => void = () => undefined
+    const getIngestEvidenceHealth = vi.fn(() => new Promise<never>((_resolve, reject) => {
+      failRead = () => { reject(new Error('store unavailable')) }
+    }))
+    const delivery = createRejectionEvidenceDelivery({
+      missionStore: {
+        recordIngestRejections: vi.fn(async (input) => ({
+          acknowledgedDeliveryIds: input.rejections.map((entry) => entry.deliveryId),
+          health: { ...degraded(), pendingCount: 1 },
+        })),
+        getIngestEvidenceHealth,
+      },
+      applyRejections: vi.fn(),
+      applyEvidenceHealth: vi.fn(),
+      retryDelayMs: 1,
+    })
+    delivery.record([createRejection('source:busy')], observation('mission-1'))
+    await vi.waitFor(() => expect(getIngestEvidenceHealth).toHaveBeenCalledOnce())
+    await delivery.runWithMissionFinalizationFence('mission-1', async () => undefined)
+    failRead()
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(getIngestEvidenceHealth).toHaveBeenCalledOnce()
+    await delivery.dispose()
+  })
+
   it('starts no health re-read once disposal has begun [audit P4]', async () => {
     const getIngestEvidenceHealth = vi.fn(async () => healthy())
     let releaseMarker: () => void = () => undefined

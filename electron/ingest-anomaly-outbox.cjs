@@ -15,6 +15,9 @@ const INGEST_ANOMALY_OUTBOX_REPLAY_BATCH_HYPOTHESIS = 8
 // How long a delivery or health read waits for the database before it answers
 // with the evidence still pending. The files are already durable by then.
 const INGEST_ANOMALY_OUTBOX_PROJECTION_WAIT_MS_HYPOTHESIS = 500
+// How long a failed removal stays reported after a health read first carried it,
+// even if the disk recovered. The window re-reads health at least every 30 s.
+const INGEST_ANOMALY_OUTBOX_REMOVAL_FAILURE_HOLD_MS_HYPOTHESIS = 60_000
 const DEGRADED_HEALTH_MARKER_NAME = 'degraded-health.json.marker'
 const RENDERER_EVIDENCE_INCIDENT_PREFIX = 'renderer-evidence-incident-'
 const RENDERER_EVIDENCE_INCIDENT_SUFFIX = '.json.marker'
@@ -84,6 +87,8 @@ function createIngestAnomalyOutbox(options) {
   let rendererEvidenceProtocolWithdrawals = 0
   // Missions whose finalization, archive or cleanup is running right now.
   const fencedScopes = new Set()
+  // When health first reported each scope's current removal failure.
+  const removalFailureReportedAt = new Map()
   let replayRetryTimer = null
   let replayCursorName = null
   let disposed = false
@@ -97,6 +102,8 @@ function createIngestAnomalyOutbox(options) {
   const retryDelayMs = options.retryDelayMs ?? 1_000
   const projectionWaitMs = options.projectionWaitMs ??
     INGEST_ANOMALY_OUTBOX_PROJECTION_WAIT_MS_HYPOTHESIS
+  const removalFailureHoldMs = options.removalFailureHoldMs ??
+    INGEST_ANOMALY_OUTBOX_REMOVAL_FAILURE_HOLD_MS_HYPOTHESIS
   const assertMissionMutationAllowed = options.assertMissionMutationAllowed
     ?? (() => undefined)
   const addFailure = (scope, reason) =>
@@ -476,6 +483,13 @@ function createIngestAnomalyOutbox(options) {
       const corruptCount = names.filter((name) =>
         name.endsWith('.corrupt') && fileBelongsToMission(name, missionId),
       ).length
+      const reportedScopes = missionId === undefined ? failuresByScope.keys() : [failureScope(missionId)]
+      for (const scope of reportedScopes) {
+        if (
+          failuresByScope.get(scope)?.has('outbox_removal_failed') === true &&
+          !removalFailureReportedAt.has(scope)
+        ) removalFailureReportedAt.set(scope, performance.now())
+      }
       return {
         pendingCount,
         corruptCount,
@@ -795,6 +809,7 @@ function createIngestAnomalyOutbox(options) {
           await syncDirectoryDurably(options.directoryPath, { platform })
         } catch (error) {
           // The delivery may already have been answered, so health must carry this.
+          removalFailureReportedAt.delete(failureScope(envelope.missionId))
           await persistFailure(envelope.missionId, 'outbox_removal_failed')
           throw error
         }
@@ -811,23 +826,31 @@ function createIngestAnomalyOutbox(options) {
   }
 
   /**
-   * Clears a removal failure whose file is already gone once the directory can
-   * be flushed. A file still present is recovered by its own replay instead.
+   * Clears a reported removal failure whose file is already gone once the
+   * directory can be flushed. A file still present is recovered by its own replay.
    */
   async function recoverFailedRemovals() {
-    const scopes = [...failuresByScope].filter(([, reasons]) => reasons.has('outbox_removal_failed'))
+    const scopes = [...failuresByScope]
+      .filter(([scope, reasons]) =>
+        reasons.has('outbox_removal_failed') && removalFailureWasReported(scope))
       .map(([scope]) => scope)
     if (scopes.length === 0) return
     try {
       await syncDirectoryDurably(options.directoryPath, { platform })
       const names = await fs.readdir(options.directoryPath)
       for (const scope of scopes) {
-        if (names.some((name) => name.startsWith(`${scope}-`) && name.endsWith('.json'))) continue
+        if (names.some((name) => name.endsWith('.json') && fileBelongsToScope(name, scope))) continue
         await removeFailures(scope, ['outbox_removal_failed'])
       }
     } catch {
       // The disk still refuses, so the recorded failure keeps blocking completeness.
     }
+  }
+
+  /** Returns whether health has carried a removal failure long enough for the window to show it. */
+  function removalFailureWasReported(scope) {
+    const reportedAt = removalFailureReportedAt.get(scope)
+    return reportedAt !== undefined && performance.now() - reportedAt >= removalFailureHoldMs
   }
 
   /** Retries bounded replay in background, draining quickly only after progress. */
@@ -1057,7 +1080,8 @@ function createIngestAnomalyOutbox(options) {
     const capacity = await readPendingCapacity()
     const recoverable = [
       'ledger_projection_failed',
-      'outbox_removal_failed',
+      // A later clean save must not hide a removal failure nobody has seen yet.
+      ...(removalFailureWasReported(failureScope(missionId)) ? ['outbox_removal_failed'] : []),
       ...(capacity.fileCount < maxPendingFiles && capacity.totalBytes < maxPendingBytes
         ? ['outbox_capacity_exhausted']
         : []),
@@ -1301,9 +1325,13 @@ function createMissionFilePrefix(missionId) {
 
 /** Scopes new outbox files while treating legacy opaque names conservatively. */
 function fileBelongsToMission(fileName, missionId) {
-  if (missionId === undefined) return true
+  return missionId === undefined || fileBelongsToScope(fileName, createMissionFilePrefix(missionId))
+}
+
+/** Matches a file to one opaque mission scope; a legacy unscoped name matches every scope. */
+function fileBelongsToScope(fileName, scope) {
   const scopedPattern = /^[a-f0-9]{16}-[a-f0-9]{64}\.json(?:\.corrupt)?$/u
-  return !scopedPattern.test(fileName) || fileName.startsWith(`${createMissionFilePrefix(missionId)}-`)
+  return !scopedPattern.test(fileName) || fileName.startsWith(`${scope}-`)
 }
 
 /** Returns whether another replay pass could still project evidence of this mission. */
