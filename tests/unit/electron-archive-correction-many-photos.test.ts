@@ -1,19 +1,26 @@
 import { fork } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 const require = createRequire(import.meta.url)
 const Database = require('better-sqlite3')
 const { createElectronMissionStore } = require('../../electron/mission-store.cjs') as {
   readonly createElectronMissionStore: (input: Readonly<Record<string, unknown>>) => MissionStore
 }
-const { readArchiveAttachmentReferenceLedger } = require('../../electron/archive-attachments.cjs') as {
-  readonly readArchiveAttachmentReferenceLedger: (input: Row) => readonly unknown[]
+const {
+  projectAttachmentEntryProofs, projectAttachmentManifest, readArchiveAttachmentReferenceLedger,
+} = require('../../electron/archive-attachments.cjs') as {
+  readonly projectAttachmentEntryProofs: (descriptors: readonly Row[]) => readonly Row[]
+  readonly projectAttachmentManifest: (descriptors: readonly Row[]) => readonly Row[]
+  readonly readArchiveAttachmentReferenceLedger: (input: Row) => readonly Row[]
+}
+const { computeArchiveGpxContentProof } = require('../../electron/archive-gpx-proof.cjs') as {
+  readonly computeArchiveGpxContentProof: (database: unknown, missionId: string) => Row
 }
 const { assertMissionLiveReviewAvailable } = require('../../electron/mission-live-review-access.cjs') as {
   readonly assertMissionLiveReviewAvailable: (database: unknown, missionId: string) => void
@@ -49,6 +56,7 @@ interface Relocation {
 
 const PHOTO_COUNT = 60
 const REFERENCE_LEDGER_LIMIT_BYTES = 4 * 1024 * 1024
+const MANIFEST_LIMIT_BYTES = 4 * 1024 * 1024
 const OLD_READER_LIMIT_BYTES = 64 * 1024
 const RECOVERY_KEY = 'archive_correction_attachment_recovery_failure'
 const SUBJECT_KEY = 'archive_correction_commit_unverified_subject'
@@ -229,6 +237,48 @@ function fillReferenceLedger(database: InstanceType<typeof Database>, mappings: 
     .toHaveLength(PHOTO_COUNT)
 }
 
+/** Measures the photo and GPX parts of the manifest for the mission in one snapshot. */
+function measureManifest(database: InstanceType<typeof Database>, missionId: string): number {
+  const descriptors = readArchiveAttachmentReferenceLedger({ db: database, missionId, restored: true })
+    .map((record, index) => ({
+      attachmentId: 'a'.repeat(39), custodyClass: 'legacy_path_only', sha256: 'b'.repeat(64), sizeBytes: 14,
+      references: record.references, sourceRelativePath: record.sourceRelativePath,
+      entryName: `attachments/${String(index + 1).padStart(8, '0')}-${String(record.sourceRelativePath)}`,
+    }))
+  return Buffer.byteLength(JSON.stringify([
+    projectAttachmentManifest(descriptors), projectAttachmentEntryProofs(descriptors),
+    computeArchiveGpxContentProof(database, missionId),
+  ]), 'utf8')
+}
+
+/** Adds recorded GPX import failures until the archived manifest parts reach the given size. */
+function fillGpxProof(database: InstanceType<typeof Database>, targetBytes: number): void {
+  const missionId = database.prepare('SELECT id FROM missions').get().id
+  const time = '2026-01-01T00:00:00.000Z'
+  database.prepare(`INSERT INTO gpx_import_batches (id, mission_id, status, total_files, started_at, updated_at, finished_at)
+    VALUES ('batch', ?, 'completed_with_failures', 1, ?, ?, ?)`).run(missionId, time, time, time)
+  const insert = database.prepare(`INSERT INTO gpx_import_failures (
+    id, batch_id, mission_id, source_path, file_name, reason, recorded_at) VALUES (?, 'batch', ?, 'x', 'x', 'x', ?)`)
+  const add = (index: number) => insert.run(`failure-${index}-`.padEnd(900, 'x'), missionId, time)
+  const empty = measureManifest(database, missionId)
+  add(0)
+  const count = Math.floor((targetBytes - empty) / (measureManifest(database, missionId) - empty + 1))
+  database.transaction(() => { for (let index = 1; index < count; index += 1) add(index) })()
+  const reached = measureManifest(database, missionId)
+  expect(reached).toBeLessThanOrEqual(targetBytes)
+  expect(reached).toBeGreaterThan(targetBytes - 8 * 1024)
+}
+
+/** Reads the mission once the startup recheck has finished, whatever its result. */
+async function getRecheckedMission(store: MissionStore, missionId: string): Promise<Row> {
+  let mission = await store.getMission(missionId)
+  await vi.waitFor(async () => {
+    mission = await store.getMission(missionId)
+    expect(mission.storage_state === 'recovery_required' && mission.archive_recovery_code === undefined).toBe(false)
+  }, { timeout: 30_000, interval: 20 })
+  return mission
+}
+
 /** Archives, cleans up and restores one mission holding many photo markers. */
 async function restoreMissionWithManyPhotos(userDataPath: string, store: MissionStore) {
   const archived = await archiveMissionWithManyPhotos(userDataPath, store)
@@ -267,7 +317,7 @@ function editFirst(
 async function expectBlockKept(userDataPath: string, missionId: string): Promise<void> {
   const store = openStore(userDataPath)
   try {
-    await expect(store.getMission(missionId)).resolves.toMatchObject({
+    await expect(getRecheckedMission(store, missionId)).resolves.toMatchObject({
       storage_state: 'recovery_required', archive_recovery_code: UNVERIFIED,
     })
   } finally {
@@ -330,7 +380,7 @@ describe('archive correction for a mission with many photos [audit B8]', () => {
         return original
       })
       store = openStore(userDataPath)
-      await expect(store.getMission(missionId)).resolves.toMatchObject({
+      await expect(getRecheckedMission(store, missionId)).resolves.toMatchObject({
         storage_state: 'recovery_required', archive_recovery_code: UNVERIFIED,
       })
       await closeStore(store)
@@ -341,8 +391,16 @@ describe('archive correction for a mission with many photos [audit B8]', () => {
           '$.archive_correction_operation_id', ?)
           WHERE mission_id = ? AND event_type = 'mission_unlocked'`).run(operationId, missionId)
       })
+      // Closing during the check keeps the block for the next start.
+      await closeStore(openStore(userDataPath))
+      withDatabase(userDataPath, (database) => expect(database.prepare('SELECT value FROM metadata WHERE key = ?')
+        .get(RECOVERY_KEY)).toEqual({ value: UNVERIFIED }))
       store = openStore(userDataPath)
-      await expect(store.getMission(missionId)).resolves.toMatchObject({ status: 'finished', storage_state: 'live' })
+      // The block still holds while the photos are read, shown as recovery in progress.
+      const checking = await store.getMission(missionId)
+      expect(checking).toMatchObject({ storage_state: 'recovery_required' })
+      expect(checking).not.toHaveProperty('archive_recovery_code')
+      await expect(getRecheckedMission(store, missionId)).resolves.toMatchObject({ status: 'finished', storage_state: 'live' })
       withDatabase(userDataPath, (database) => {
         expect(database.prepare('SELECT value FROM metadata WHERE key = ?').get(RECOVERY_KEY)).toBeUndefined()
         const events = database.prepare(`SELECT details_json FROM mission_events
@@ -428,6 +486,16 @@ describe('archive correction for a mission with many photos [audit B8]', () => {
       // Relative paths invented for a photo saved before version 2 custody.
       (relocations) => editFirst(relocations, (entry) => entry.referenceKind === 'marker_attachment_ingested'
         && !hasRelativePaths(entry), withRelativePaths),
+      // One marker said to come from another photo, unlike its version and ingestion event.
+      (relocations) => editFirst(relocations, ({ referenceKind }) => referenceKind === 'marker', (entry) => ({
+        ...entry, previous: relocations.find(({ referenceKind, previous }) => referenceKind === 'marker'
+          && previous.attachment_path !== entry.previous.attachment_path)?.previous,
+      })),
+      // Every reference to one photo said to come from a file with another name, then another folder.
+      ...[(value: string) => value.replace(/photo-1\.jpg$/u, 'other.jpg'), (value: string) => `/elsewhere${value}`]
+        .map((rename) => (relocations: Relocation[]) => relocations.map((entry) => (
+          String(entry.previous.attachment_path).endsWith('/photo-1.jpg')
+            ? { ...entry, previous: { attachment_path: rename(String(entry.previous.attachment_path)) } } : entry))),
     ]
     editRelocations(userDataPath, (relocations) => { original = relocations; return relocations })
     for (const apply of damage) {
@@ -438,7 +506,37 @@ describe('archive correction for a mission with many photos [audit B8]', () => {
     editRelocations(userDataPath, () => original)
     const reopened = openStore(userDataPath)
     try {
-      await expect(reopened.getMission(missionId)).resolves.toMatchObject({ status: 'finished', storage_state: 'live' })
+      await expect(getRecheckedMission(reopened, missionId)).resolves.toMatchObject({ status: 'finished', storage_state: 'live' })
+    } finally {
+      await closeStore(reopened)
+    }
+  }, 120_000)
+
+  it('keeps an earlier block while a restored photo is missing or changed', async () => {
+    const userDataPath = createUserDataPath()
+    const store = openStore(userDataPath)
+    const { missionId, attachments } = await restoreMissionWithManyPhotos(userDataPath, store)
+      .finally(() => closeStore(store))
+    storeEarlierVersionBlock(userDataPath)
+    const restored = readdirSync(attachments).filter((name) => name.startsWith('correction-'))
+    expect(restored).toHaveLength(PHOTO_COUNT)
+    const withCustody = path.join(attachments, String(restored.find((name) => !/^correction-[^-]+-[^-]+-photo-/u.test(name))))
+    const withoutCustody = path.join(attachments, String(restored.find((name) => /^correction-[^-]+-[^-]+-photo-/u.test(name))))
+
+    const aside = path.join(userDataPath, 'aside.jpg')
+    renameSync(withCustody, aside)
+    await expectBlockKept(userDataPath, missionId)
+    renameSync(aside, withCustody)
+    for (const photo of [withCustody, withoutCustody]) {
+      const original = readFileSync(photo)
+      writeFileSync(photo, Buffer.alloc(original.length, 'x'))
+      await expectBlockKept(userDataPath, missionId)
+      writeFileSync(photo, original)
+    }
+    // The same block is released once every photo is present and unchanged.
+    const reopened = openStore(userDataPath)
+    try {
+      await expect(getRecheckedMission(reopened, missionId)).resolves.toMatchObject({ status: 'finished', storage_state: 'live' })
     } finally {
       await closeStore(reopened)
     }
@@ -488,12 +586,19 @@ describe('archive correction for a mission with many photos [audit B8]', () => {
     }
   }, 120_000)
 
-  it('refuses a restore whose longer photo names could not be archived again', async () => {
+  it.each([
+    ['references', (snapshot: InstanceType<typeof Database>, mappings: readonly AttachmentMapping[]) =>
+      fillReferenceLedger(snapshot, mappings, 0)],
+    ['manifest, which also holds GPX evidence,', (snapshot: InstanceType<typeof Database>, mappings: readonly AttachmentMapping[]) => {
+      fillReferenceLedger(snapshot, mappings, PHOTO_COUNT * 100)
+      fillGpxProof(snapshot, MANIFEST_LIMIT_BYTES - 16 * 1024)
+    }],
+  ])('refuses a restore whose longer photo names would push its %s past the limit', async (_label, fill) => {
     const userDataPath = createUserDataPath()
     const store = openStore(userDataPath)
     try {
       const { missionId, attachments, request } = await archiveMissionWithManyPhotos(
-        userDataPath, store, (snapshot, mappings) => fillReferenceLedger(snapshot, mappings, 0))
+        userDataPath, store, fill)
       await expect(store.unlockFinalizedMission(request)).rejects.toMatchObject({
         code: 'ARCHIVE_REHYDRATE_ATTACHMENT_INVALID',
       })
@@ -507,12 +612,15 @@ describe('archive correction for a mission with many photos [audit B8]', () => {
     }
   }, 120_000)
 
-  it('archives again a restored mission whose photo references stay just within the limit', async () => {
+  it('archives again a restored mission whose photo references and GPX evidence stay just within the limit', async () => {
     const userDataPath = createUserDataPath()
     const store = openStore(userDataPath)
     try {
       const { missionId, request } = await archiveMissionWithManyPhotos(
-        userDataPath, store, (snapshot, mappings) => fillReferenceLedger(snapshot, mappings, PHOTO_COUNT * 100))
+        userDataPath, store, (snapshot, mappings) => {
+          fillReferenceLedger(snapshot, mappings, PHOTO_COUNT * 100)
+          fillGpxProof(snapshot, MANIFEST_LIMIT_BYTES - 200 * 1024)
+        })
       await expect(store.unlockFinalizedMission(request)).resolves.toMatchObject({ status: 'finished', storage_state: 'live' })
       await store.finalizeMission(missionId, CUSTODY)
       await expect(store.getMission(missionId)).resolves.toMatchObject({ status: 'finalized', storage_state: 'live' })

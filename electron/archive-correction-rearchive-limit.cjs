@@ -5,9 +5,12 @@ const {
   projectAttachmentManifest,
   readArchiveAttachmentReferenceLedger,
 } = require('./archive-attachments.cjs')
+const { canonicalJson } = require('./archive-container.cjs')
+const { MAX_GPX_PROOF_BYTES, computeArchiveGpxContentProof } = require('./archive-gpx-proof.cjs')
 const { MAX_ARCHIVE_MANIFEST_BYTES } = require('./archive-manifest-limits.cjs')
 
-// Room for the manifest fields that do not describe photos.
+// Room for the manifest fields which neither photos nor GPX evidence can enlarge:
+// identities, the fixed table and schema proofs, and at most five Replay samples.
 const MANIFEST_RESERVE_BYTES = 128 * 1024
 
 /**
@@ -32,11 +35,13 @@ function assertCorrectionCanBeArchivedAgain(db, plan) {
         sourceRelativePath: record.sourceRelativePath,
       }
     })
-    const manifestBytes = Buffer.byteLength(JSON.stringify([
+    const photoBytes = Buffer.byteLength(JSON.stringify([
       projectAttachmentManifest(descriptors), projectAttachmentEntryProofs(descriptors),
     ]), 'utf8')
-    if (manifestBytes + MANIFEST_RESERVE_BYTES > MAX_ARCHIVE_MANIFEST_BYTES) {
-      throw new Error('The restored photo list would exceed the archive manifest limit.')
+    const room = MAX_ARCHIVE_MANIFEST_BYTES - MANIFEST_RESERVE_BYTES - photoBytes
+    // The GPX proof has its own limit, so it is measured only when it might not fit.
+    if (room < 0 || (room < MAX_GPX_PROOF_BYTES && measureGpxProof(db, plan.missionId) > room)) {
+      throw new Error('The restored photo list and GPX proof would exceed the archive manifest limit.')
     }
   } catch (cause) {
     const error = new Error('Restored photo references could not be archived again.')
@@ -44,6 +49,11 @@ function assertCorrectionCanBeArchivedAgain(db, plan) {
     error.cause = cause
     throw error
   }
+}
+
+/** Measures the GPX proof exactly as Archive & Lock writes it into the manifest. */
+function measureGpxProof(db, missionId) {
+  return Buffer.byteLength(canonicalJson(computeArchiveGpxContentProof(db, { missionId })), 'utf8')
 }
 
 module.exports = { assertCorrectionCanBeArchivedAgain }

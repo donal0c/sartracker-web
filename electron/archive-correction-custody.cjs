@@ -23,9 +23,8 @@ function createCorrectionAttachmentCustodyPlan(input) {
   }
   const operationToken = correctionOperationToken(input.operationId)
   const entries = input.mappings.map((mapping, index) => {
-    const extension = boundedPortableExtension(mapping?.sourceRelativePath)
-    const displayStem = boundedPortableDisplayStem(mapping?.sourceRelativePath)
-    const targetName = `correction-${operationToken}-${index.toString(16).padStart(4, '0')}-${displayStem}-${String(mapping?.sha256).slice(0, 16)}${extension}`
+    const targetName = correctionAttachmentTargetName(
+      operationToken, index.toString(16).padStart(4, '0'), mapping?.sourceRelativePath, mapping?.sha256)
     return Object.freeze({
       entryName: mapping?.entryName,
       sourceRelativePath: mapping?.sourceRelativePath,
@@ -252,9 +251,8 @@ function validateCorrectionAttachmentCustodyPlan(value) {
   const operationToken = correctionOperationToken(value.operationId)
   const names = new Set()
   value.entries.forEach((entry, index) => {
-    const extension = boundedPortableExtension(entry?.sourceRelativePath)
-    const displayStem = boundedPortableDisplayStem(entry?.sourceRelativePath)
-    const targetName = `correction-${operationToken}-${index.toString(16).padStart(4, '0')}-${displayStem}-${String(entry?.sha256).slice(0, 16)}${extension}`
+    const targetName = correctionAttachmentTargetName(
+      operationToken, index.toString(16).padStart(4, '0'), entry?.sourceRelativePath, entry?.sha256)
     if (entry === null || typeof entry !== 'object' || Array.isArray(entry)
       || Object.keys(entry).sort().join(',')
         !== 'entryName,peerName,sha256,sizeBytes,sourceRelativePath,targetName'
@@ -286,6 +284,27 @@ function validateCorrectionAttachmentCustodyPlan(value) {
     throw new Error('Correction attachment custody record is invalid or unbounded.')
   }
   return true
+}
+
+/** Builds the public name of one restored photo from its operation, position, source name and digest. */
+function correctionAttachmentTargetName(operationToken, position, sourceRelativePath, sha256) {
+  return `correction-${operationToken}-${position}-${boundedPortableDisplayStem(sourceRelativePath)}`
+    + `-${String(sha256).slice(0, 16)}${boundedPortableExtension(sourceRelativePath)}`
+}
+
+/** Reads the start of the content digest that a restored photo name records, or null. */
+function readCorrectionAttachmentNameDigest(targetName) {
+  return isCorrectionAttachmentTargetName(targetName)
+    ? /-([0-9a-f]{16})(?:\.[a-z0-9]{1,10})?$/u.exec(targetName)[1]
+    : null
+}
+
+/** Reports whether a restored photo name is the one built from the given source name. */
+function isCorrectionAttachmentNameFrom(targetName, sourceRelativePath) {
+  const digest = readCorrectionAttachmentNameDigest(targetName)
+  if (digest === null) return false
+  const [, operationToken, position] = targetName.split('-')
+  return targetName === correctionAttachmentTargetName(operationToken, position, sourceRelativePath, digest)
 }
 
 /** Recognizes a bounded operation-owned public correction attachment name. */
@@ -404,9 +423,11 @@ module.exports = {
   createCorrectionAttachmentCustodyPlan,
   createOperationAttachmentPathCheck,
   hasCorrectionAttachmentCustody,
+  isCorrectionAttachmentNameFrom,
   isCorrectionAttachmentTargetName,
   prepareCorrectionAttachmentCustodyReconciliation,
   readCorrectionAttachmentCustody,
+  readCorrectionAttachmentNameDigest,
   reconcileCorrectionAttachmentCustody,
   validateCorrectionAttachmentCustodyPlan,
   writeCorrectionAttachmentCustody,
