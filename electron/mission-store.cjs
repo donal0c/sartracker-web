@@ -26,6 +26,8 @@ const {
   runMissionReviewReadQueryInWorker,
 } = require('./mission-review-read-query-runner.cjs')
 const { runMissionReplayInWorker } = require('./mission-replay-runner.cjs')
+const { createMissionReplayMapReader } = require('./mission-replay-map-reader.cjs')
+const { normalizeReplayWorkerQuery } = require('./mission-replay-query.cjs')
 const { runSearchOperationPageInWorker } = require('./search-operations-page-runner.cjs')
 const {
   runSqliteBackupInWorker,
@@ -617,6 +619,7 @@ function createElectronMissionStore(options) {
   let breadcrumbQueryTail = Promise.resolve()
   let missionReviewWorkerTail = Promise.resolve()
   let missionReplayWorkerTail = Promise.resolve()
+  let missionReplayMapSession = null
   let outingFixSummaryWorkerTail = Promise.resolve()
   let coverageChunkWorkerTail = Promise.resolve()
   const queuedGpxEvidenceImports = []
@@ -803,6 +806,7 @@ function createElectronMissionStore(options) {
       throw error
     }
     cleanupReviewBarrierByMission.set(missionId, operationId)
+    retireMissionReplayMapSession()
     const activeReads = activeLiveReviewReadsByMission.get(missionId)
     if (activeReads !== undefined) await Promise.allSettled([...activeReads])
   }
@@ -2060,6 +2064,7 @@ function createElectronMissionStore(options) {
       for (const activeQuery of missionReplayQueryControllersByRequestId.values()) {
         activeQuery.controller.abort()
       }
+      retireMissionReplayMapSession()
       const shutdownTasks = active.map((entry) => entry.quiesced)
       shutdownTasks.push(backupsSettled)
       // Queued watched-folder scans refuse once shutdown is requested; join the
@@ -2875,6 +2880,14 @@ function createElectronMissionStore(options) {
         return executeMissionReplayRead(input, requestId, 'filters')
       })
     },
+    finishMissionReplayMapLoad: async (input, requestId) => {
+      return trackLiveMissionReviewRead(input?.missionId, () => {
+        assertLegacyMissionObjectBackfillSettled(db)
+        assertLegacyEventProvenanceReady(db, input?.missionId)
+        assertMissionReplayGpxStateSettled(db, input)
+        return executeMissionReplayRead(input, requestId, 'finish')
+      })
+    },
     cancelMissionReplay: async (requestId) => {
       const normalizedRequestId = normalizeMissionReviewRequestId(requestId, true)
       const activeQuery = missionReplayQueryControllersByRequestId.get(normalizedRequestId)
@@ -3424,7 +3437,11 @@ function createElectronMissionStore(options) {
       throw new Error('Mission replay request ID is already active.')
     }
     const controller = new AbortController()
-    const query = enqueueMissionReplayRead({ query: input, signal: controller.signal, kind })
+    const usesMapSession = kind === 'finish'
+      || (input.mapSession === true && (kind === 'chunk' || kind === 'objects'))
+    const query = usesMapSession
+      ? readMissionReplayMapPage({ query: input, signal: controller.signal, kind })
+      : enqueueMissionReplayRead({ query: input, signal: controller.signal, kind })
     const activeQuery = { controller, completion: query }
     if (normalizedRequestId !== null) {
       missionReplayQueryControllersByRequestId.set(normalizedRequestId, activeQuery)
@@ -3440,7 +3457,37 @@ function createElectronMissionStore(options) {
     return result
   }
 
+  /** Lets any current map page finish, then releases its worker and snapshot. */
+  function retireMissionReplayMapSession() {
+    missionReplayMapSession?.reader.retire()
+    missionReplayMapSession = null
+  }
+
+  /**
+   * Reads one map page through the worker already serving the same load. The
+   * session occupies the single Replay worker slot until its worker exits, so
+   * another Replay read retires it and a later map page reopens after that read.
+   */
+  function readMissionReplayMapPage(input) {
+    const query = normalizeReplayWorkerQuery(input.query, input.kind)
+    const key = JSON.stringify([
+      query.missionId, query.selectedTime, query.replayGeneration, query.deviceIds, query.outingIds,
+    ])
+    if (missionReplayMapSession?.key !== key || missionReplayMapSession.reader.retired) {
+      retireMissionReplayMapSession()
+      const previousWorker = missionReplayWorkerTail
+      const reader = createMissionReplayMapReader({ databasePath, ready: previousWorker })
+      missionReplayWorkerTail = previousWorker.then(() => reader.workerExited)
+      missionReplayMapSession = { key, reader }
+    }
+    const { reader } = missionReplayMapSession
+    const result = reader.read({ query, kind: input.kind, signal: input.signal })
+    Object.defineProperty(result, 'workerExited', { value: reader.workerExited })
+    return result
+  }
+
   function enqueueMissionReplayRead(input) {
+    retireMissionReplayMapSession()
     const previousWorker = missionReplayWorkerTail
     let releaseWorkerSlot = () => undefined
     let resolveWorkerExit = () => undefined

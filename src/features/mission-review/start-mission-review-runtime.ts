@@ -30,6 +30,7 @@ type MissionReviewStoreBoundary = Pick<
   | 'readMissionReplay'
   | 'readMissionReplayTrackChunk'
   | 'readMissionReplayObjectChunk'
+  | 'finishMissionReplayMapLoad'
   | 'cancelMissionReplay'
   | 'listMarkers'
   | 'listDevices'

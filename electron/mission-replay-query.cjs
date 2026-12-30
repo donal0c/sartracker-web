@@ -3,7 +3,7 @@ const {
   isArchiveBearingDrawing, omitUnreadableBearingMetadata, scrubSessionPaths,
 } = require('./archive-review-result-projection.cjs')
 const { isStrictTrackingTimestamp } = require('./tracking-timestamp.cjs')
-const { createReplayPagingChangedError } = require('./mission-replay-paging-diagnostic.cjs')
+const { createReplayPagingChangedError, readReplayPagingDiagnostic } = require('./mission-replay-paging-diagnostic.cjs')
 const {
   assertLegacyEventProvenanceReady,
 } = require('./mission-event-provenance-backfill.cjs')
@@ -341,6 +341,19 @@ function readMissionReplayTrackChunkWithinSnapshot(database, input) {
     progress: result.totalTrackCount === 0
       ? 1
       : Math.min(1, (result.offset + result.tracks.length) / result.totalTrackCount),
+  }
+}
+
+/** Reports whether evidence moved after a pinned map load, using the same guards as paging. */
+function hasMissionReplayEvidenceChanged(database, input) {
+  if (readMissionReplayGeneration(database, input.missionId) !== input.replayGeneration) return true
+  if (input.cursor === undefined) return false
+  try {
+    readMissionReplayTrackChunk(database, { ...input, trackLimit: 1 })
+    return false
+  } catch (error) {
+    if (readReplayPagingDiagnostic(error) !== null) return true
+    throw error
   }
 }
 
@@ -1010,10 +1023,13 @@ function normalizeReplayInput(input) {
 function normalizeReplayWorkerQuery(input, kind) {
   const normalized = normalizeReplayInput(input)
   if (kind === 'state') return normalized
-  if (kind === 'chunk') {
+  if (kind === 'chunk' || kind === 'finish') {
     normalizeReplayTrackCursor(input.cursor)
     return {
       ...normalized,
+      ...(kind === 'finish'
+        ? { replayGeneration: normalizeReplaySnapshotGeneration(input.replayGeneration) }
+        : normalizeReplayMapSession(input)),
       ...(input.cursor === undefined || input.cursor === null || input.cursor === ''
         ? {}
         : { cursor: input.cursor }),
@@ -1026,6 +1042,7 @@ function normalizeReplayWorkerQuery(input, kind) {
     }
     return {
       ...normalized,
+      ...normalizeReplayMapSession(input),
       replayGeneration: input.replayGeneration,
       ...(input.objectDetails === undefined ? {} : { objectDetails: normalizeObjectDetails(input.objectDetails) }),
       ...(input.objectCursor === undefined || input.objectCursor === null || input.objectCursor === ''
@@ -1053,6 +1070,24 @@ function normalizeReplayWorkerQuery(input, kind) {
     }
   }
   throw new Error('Mission replay worker query kind is invalid.')
+}
+
+/** Keeps the opt-in shared map reader together with the generation it must match. */
+function normalizeReplayMapSession(input) {
+  if (input.mapSession === undefined || input.mapSession === false) return {}
+  if (input.mapSession !== true) throw new Error('Mission replay map session is invalid.')
+  return {
+    mapSession: true,
+    replayGeneration: normalizeReplaySnapshotGeneration(input.replayGeneration),
+  }
+}
+
+/** Validates the generation observed by the seek that a map load continues. */
+function normalizeReplaySnapshotGeneration(value) {
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new Error('Mission replay map snapshot generation is invalid.')
+  }
+  return value
 }
 
 /** Validates the bounded identity and character offset for a retained object read. */
@@ -1414,6 +1449,7 @@ module.exports = {
   normalizeReplayWorkerQuery,
   encodeReplayObjectCursor,
   encodeReplayTrackCursor,
+  hasMissionReplayEvidenceChanged,
   readMissionReplayObjectChunk,
   readMissionReplayFilterPage,
   readMissionReplayState,

@@ -12,6 +12,7 @@ function registerMissionReplayQueryIpcHandlers(input) {
     trackChunk: 'readMissionReplayTrackChunk',
     objectChunk: 'readMissionReplayObjectChunk',
     filterPage: 'readMissionReplayFilterPage',
+    mapFinish: 'finishMissionReplayMapLoad',
   }
 
   for (const [kind, channel] of Object.entries(input.readChannels)) {
@@ -26,7 +27,9 @@ function registerMissionReplayQueryIpcHandlers(input) {
         ? 'chunk'
         : kind === 'objectChunk'
           ? 'objects'
-          : kind === 'filterPage' ? 'filters' : 'state'
+          : kind === 'filterPage'
+            ? 'filters'
+            : kind === 'mapFinish' ? 'finish' : 'state'
       const normalizedQuery = normalizeReplayWorkerQuery(query, workerKind)
       let cleanupRequested = false
       const cancelDestroyedSenderQuery = () => {

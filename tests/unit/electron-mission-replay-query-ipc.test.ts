@@ -79,6 +79,7 @@ describe('Mission Replay query IPC ownership [DON-278]', () => {
       readonly readMissionReplayTrackChunk: (query: unknown, requestId: string) => Promise<unknown>
       readonly readMissionReplayObjectChunk: (query: unknown, requestId: string) => Promise<unknown>
       readonly readMissionReplayFilterPage: (query: unknown, requestId: string) => Promise<unknown>
+      readonly finishMissionReplayMapLoad: (query: unknown, requestId: string) => Promise<unknown>
       readonly cancelMissionReplay: (requestId: string) => Promise<unknown>
       readonly upsertMarker: (input: unknown) => Promise<unknown>
       readonly upsertDrawing: (input: unknown) => Promise<unknown>
@@ -152,6 +153,16 @@ describe('Mission Replay query IPC ownership [DON-278]', () => {
         objectLimit: 100, objectCursor: 'bounded-object-cursor', replayGeneration: 1,
       },
       'bounded-object-query',
+    )
+    const mapQuery = { missionId: 'mission-1', selectedTime: '2026-08-28T12:00:00Z', trackLimit: 100,
+      cursor: 'bounded-cursor', replayGeneration: 1 }
+    await missionStore.readMissionReplayTrackChunk({ ...mapQuery, mapSession: true, extra: 'x' }, 'map-page')
+    expect(invoke).toHaveBeenLastCalledWith(
+      'sartracker:mission-store:read-mission-replay-track-chunk', { ...mapQuery, mapSession: true }, 'map-page',
+    )
+    await missionStore.finishMissionReplayMapLoad({ ...mapQuery, extra: 'x' }, 'map-finish')
+    expect(invoke).toHaveBeenLastCalledWith(
+      'sartracker:mission-store:finish-mission-replay-map-load', mapQuery, 'map-finish',
     )
     await missionStore.cancelMissionReplay('bounded-cancel-query')
     expect(invoke).toHaveBeenLastCalledWith(

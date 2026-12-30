@@ -121,6 +121,7 @@ const MISSION_STORE_CHANNELS = {
   readMissionReplayTrackChunk: 'sartracker:mission-store:read-mission-replay-track-chunk',
   readMissionReplayObjectChunk: 'sartracker:mission-store:read-mission-replay-object-chunk',
   readMissionReplayFilterPage: 'sartracker:mission-store:read-mission-replay-filter-page',
+  finishMissionReplayMapLoad: 'sartracker:mission-store:finish-mission-replay-map-load',
   assignGpxImportToOuting: 'sartracker:mission-store:assign-gpx-import-to-outing',
   cancelMissionReplay: 'sartracker:mission-store:cancel-mission-replay',
   listIngestAnomalies: 'sartracker:mission-store:list-ingest-anomalies',
@@ -184,6 +185,7 @@ const REPLAY_STORE_METHODS = new Set([
   'readMissionReplayTrackChunk',
   'readMissionReplayObjectChunk',
   'readMissionReplayFilterPage',
+  'finishMissionReplayMapLoad',
   'cancelMissionReplay',
 ])
 const BOUNDED_EVIDENCE_STORE_METHODS = new Set([
@@ -339,7 +341,7 @@ function projectReplayQueryForIpc(input, kind) {
   if (input === null || typeof input !== 'object' || Array.isArray(input)) {
     throw new Error('Mission replay request is invalid.')
   }
-  if (!['state', 'chunk', 'objects', 'filters'].includes(kind)) {
+  if (!['state', 'chunk', 'objects', 'filters', 'finish'].includes(kind)) {
     throw new Error('Mission replay request kind is invalid.')
   }
 
@@ -354,7 +356,15 @@ function projectReplayQueryForIpc(input, kind) {
 
   if (kind === 'chunk') {
     copyReplayString(input, projected, 'cursor')
+    if (input.mapSession === true) {
+      projected.mapSession = true
+      copyReplayInteger(input, projected, 'replayGeneration')
+    }
+  } else if (kind === 'finish') {
+    copyReplayString(input, projected, 'cursor')
+    copyReplayInteger(input, projected, 'replayGeneration')
   } else if (kind === 'objects') {
+    if (input.mapSession === true) projected.mapSession = true
     copyReplayString(input, projected, 'objectCursor')
     copyReplayInteger(input, projected, 'replayGeneration')
     if (input.objectDetails !== undefined) projected.objectDetails = projectReplayObjectDetails(input.objectDetails)
@@ -1537,6 +1547,12 @@ contextBridge.exposeInMainWorld('sartrackerElectron', {
         query,
         requestId,
         'filters',
+      )],
+      ['finishMissionReplayMapLoad', (query, requestId) => invokeReplayReadForIpc(
+        MISSION_STORE_CHANNELS.finishMissionReplayMapLoad,
+        query,
+        requestId,
+        'finish',
       )],
       ['cancelMissionReplay', (requestId) => ipcRenderer.invoke(
         MISSION_STORE_CHANNELS.cancelMissionReplay,

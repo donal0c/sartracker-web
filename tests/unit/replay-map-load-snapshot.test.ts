@@ -1,0 +1,243 @@
+// @vitest-environment node
+import { mkdtemp, rm } from 'node:fs/promises'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { loadReplayMap, type ReplayMapState } from '../../src/features/mission-review/load-replay-map'
+import type { MissionReplayReadResult, MissionStore } from '../../src/infrastructure/mission-store/tauri-mission-store'
+
+const require = createRequire(import.meta.url)
+const Database = require('better-sqlite3') as new (path: string) => {
+  close(): void
+  pragma(sql: string): readonly Record<string, unknown>[]
+  prepare(sql: string): { run(...params: readonly unknown[]): unknown }
+  transaction(operation: () => void): () => void
+}
+
+// Count physical mission workers before the store module captures the class.
+const workerModule = require('../../electron/mission-worker.cjs') as {
+  Worker: new (filename: string, options?: unknown) => import('node:worker_threads').Worker
+}
+const startedWorkers: string[] = []
+const RealWorker = workerModule.Worker
+workerModule.Worker = class extends RealWorker {
+  constructor(filename: string, options?: unknown) {
+    super(filename, options)
+    startedWorkers.push(path.basename(filename))
+  }
+}
+const { createElectronMissionStore } = require('../../electron/mission-store.cjs') as {
+  createElectronMissionStore(input: { readonly userDataPath: string }): MissionStore & {
+    info(): Promise<{ readonly database_path: string }>
+    prepareClose(): Promise<void>
+    close(): void
+  }
+}
+const { createMissionReplayMapReader } = require('../../electron/mission-replay-map-reader.cjs') as {
+  createMissionReplayMapReader(input: { readonly databasePath: string; readonly snapshotLimitMs?: number }): {
+    readonly workerExited: Promise<void>
+    retire(): void
+    read(input: { readonly query: unknown; readonly kind: string }): Promise<{ readonly nextCursor: string }>
+  }
+}
+type Store = ReturnType<typeof createElectronMissionStore>
+
+const FIX_COUNT = 5_500
+const FIRST_PAGE = 500
+const SEEK_REQUEST = { trackLimit: FIRST_PAGE, objectLimit: 1 }
+let userDataPath: string
+let store: Store
+let missionId: string
+let databasePath: string
+let markerIds: string[]
+
+beforeEach(async () => {
+  userDataPath = await mkdtemp(path.join(tmpdir(), 'sartracker-replay-map-load-'))
+  store = createElectronMissionStore({ userDataPath })
+  const mission = await store.createMission({ name: 'Replay map load' })
+  missionId = mission.id
+  await setDeviceStatus('online')
+  markerIds = []
+  for (const name of ['Clue A', 'Clue B']) {
+    const marker = await store.upsertMarker({ mission_id: missionId, type: 'clue', name, description: '',
+      lat: 52, lon: -9.7, irish_grid_e: 80_000, irish_grid_n: 80_000, display_order: 0 } as never)
+    markerIds.push(marker.id)
+  }
+  databasePath = (await store.info()).database_path
+  insertFixes(0, FIX_COUNT)
+  startedWorkers.length = 0
+}, 30_000)
+
+afterEach(async () => {
+  await store.prepareClose()
+  store.close()
+  await rm(userDataPath, { recursive: true, force: true })
+})
+
+/** Saves an audited device status change, exactly as live tracking does. */
+async function setDeviceStatus(status: 'online' | 'offline'): Promise<void> {
+  await store.upsertDevice({ mission_id: missionId, device_id: 'device-1', name: 'Device 1',
+    color: '#38bdf8', status } as never)
+}
+
+/** Adds exact fixes through a second connection, one second apart in the past. */
+function insertFixes(from: number, to: number): void {
+  const db = new Database(databasePath)
+  try {
+    const insert = db.prepare(`INSERT INTO positions (id, mission_id, device_id, lat, lon, timestamp,
+      received_at, data_origin, timestamp_source) VALUES (?, ?, 'device-1', 52, -9.7, ?, ?, 'live', 'fix')`)
+    db.transaction(() => {
+      for (let index = from; index < to; index += 1) {
+        const at = new Date(Date.UTC(2026, 7, 27, 8) + index * 1_000).toISOString()
+        insert.run(`fix-${String(index).padStart(6, '0')}`, missionId, at, at)
+      }
+    })()
+  } finally { db.close() }
+}
+
+/** Loads the map through the real store while retaining every projected record. */
+async function loadMap(options: {
+  readonly afterTrackPage?: (page: number) => Promise<void>
+  readonly afterFinish?: () => void
+} = {}) {
+  const first = await store.readMissionReplay!({ missionId, selectedTime: new Date().toISOString(),
+    ...SEEK_REQUEST }, 'seek') as MissionReplayReadResult
+  startedWorkers.length = 0
+  const tracks: string[] = []
+  const objects: string[] = []
+  const states: ReplayMapState[] = []
+  let sequence = 0
+  let pages = 0
+  await loadReplayMap({
+    first, store, isCurrent: () => true, requestId: () => `map-${++sequence}`,
+    publish: (state) => { states.push(state) },
+    createProjector: () => ({
+      addTracks: async (batch) => {
+        tracks.push(...batch.map((track) => track.evidence_id))
+        await options.afterTrackPage?.(pages++)
+      },
+      finish: async (all) => {
+        objects.push(...all.map((object) => object.object_id))
+        options.afterFinish?.()
+        return { blob: new Blob(), bounds: null, limitations: [] }
+      },
+      checkActive: () => undefined, dispose: () => undefined,
+    }),
+  })
+  return { first, tracks, objects, last: states.at(-1)! }
+}
+
+const everyFix = Array.from({ length: FIX_COUNT }, (_, index) => `fix-${String(index).padStart(6, '0')}`)
+
+describe('Replay map loading through the real mission store [audit P3]', () => {
+  it('reads every page in order through one worker', async () => {
+    const { tracks, objects, last } = await loadMap()
+    expect(last).toMatchObject({ status: 'ready' })
+    expect(tracks).toEqual(everyFix)
+    expect(objects).toEqual(expect.arrayContaining(markerIds))
+    expect(startedWorkers).toHaveLength(1)
+  }, 30_000)
+
+  it('keeps the loaded evidence and says so when a device status changes mid-load', async () => {
+    const { tracks, last } = await loadMap({
+      afterTrackPage: async (page) => { if (page === 2) await setDeviceStatus('offline') },
+    })
+    expect(tracks).toEqual(everyFix)
+    expect(last).toMatchObject({ status: 'partial', data: expect.anything() })
+    expect(last.message).toMatch(/changed while this map was loading/u)
+    expect(last.message).toMatch(/Replay data known at this time/u)
+  }, 30_000)
+
+  it('discloses eligible fixes saved mid-load without mixing them into the map', async () => {
+    const { tracks, last } = await loadMap({
+      afterTrackPage: async (page) => { if (page === 2) insertFixes(FIX_COUNT, FIX_COUNT + 1) },
+    })
+    expect(tracks).toEqual(everyFix)
+    expect(last).toMatchObject({ status: 'partial' })
+    expect(last.message).toMatch(/changed while this map was loading/u)
+  }, 30_000)
+
+  it('still refuses to continue a seek that changed before the map load began', async () => {
+    const { last } = await loadMap({
+      afterTrackPage: async (page) => { if (page === 0) await setDeviceStatus('offline') },
+    })
+    expect(last).toMatchObject({ status: 'error', data: null })
+    expect(last.message).toMatch(/evidence changed while paging\. Re-seek/u)
+  }, 30_000)
+
+  it('releases the database snapshot before drawing so the write-ahead log can be cleared', async () => {
+    let checkpoint: Record<string, unknown> | undefined
+    await loadMap({
+      afterTrackPage: async (page) => { if (page === 2) await setDeviceStatus('offline') },
+      afterFinish: () => {
+        const db = new Database(databasePath)
+        try {
+          db.pragma('busy_timeout = 0')
+          checkpoint = db.pragma('wal_checkpoint(TRUNCATE)')[0]
+        } finally { db.close() }
+      },
+    })
+    expect(checkpoint).toMatchObject({ busy: 0 })
+  }, 30_000)
+
+  it('gives way to another Replay read and then finishes the map', async () => {
+    let interleaved: Promise<unknown> | undefined
+    const { tracks, last } = await loadMap({
+      afterTrackPage: async (page) => {
+        if (page !== 2) return
+        interleaved = store.readMissionReplay!({ missionId, selectedTime: new Date().toISOString(),
+          ...SEEK_REQUEST }, 'other')
+        await interleaved
+      },
+    })
+    expect(tracks).toEqual(everyFix)
+    expect(last).toMatchObject({ status: 'ready' })
+    expect(startedWorkers).toHaveLength(3)
+  }, 30_000)
+
+  it('closes promptly when the app quits between map pages', async () => {
+    await loadMap({
+      afterTrackPage: async (page) => {
+        if (page !== 2) return
+        await store.prepareClose()
+        expect(() => store.close()).not.toThrow()
+        store = createElectronMissionStore({ userDataPath })
+      },
+    })
+  }, 30_000)
+
+  it('cancels a map page that is waiting behind other work', async () => {
+    const first = await store.readMissionReplay!({ missionId, selectedTime: new Date().toISOString(),
+      ...SEEK_REQUEST }, 'seek')
+    const blocker = store.readMissionReplay!({ missionId, selectedTime: first.selectedTime, ...SEEK_REQUEST }, 'blocker')
+    const page = store.readMissionReplayTrackChunk!({ missionId, selectedTime: first.selectedTime,
+      trackLimit: 1_000, objectLimit: 100, cursor: first.nextCursor, replayGeneration: first.replayGeneration!,
+      mapSession: true }, 'waiting')
+    const rejected = expect(page).rejects.toMatchObject({ name: 'AbortError' })
+    await vi.waitFor(async () => expect(await store.cancelMissionReplay!('waiting')).toBe(true))
+    await rejected
+    await expect(blocker).resolves.toMatchObject({ totalTrackCount: FIX_COUNT })
+    await expect(store.readMissionReplay!({ missionId, selectedTime: first.selectedTime, ...SEEK_REQUEST }, 'after'))
+      .resolves.toMatchObject({ totalTrackCount: FIX_COUNT })
+  }, 30_000)
+
+  it.each([
+    { snapshotLimitMs: 60_000, outcome: 'keeps the pinned evidence' },
+    { snapshotLimitMs: 0, outcome: 'renews an expired snapshot and refuses changed evidence' },
+  ])('$outcome', async ({ snapshotLimitMs }) => {
+    const first = await store.readMissionReplay!({ missionId, selectedTime: new Date().toISOString(), ...SEEK_REQUEST }, 'seek')
+    const query = { missionId, selectedTime: first.selectedTime, trackLimit: 1_000, objectLimit: 100,
+      replayGeneration: first.replayGeneration }
+    const reader = createMissionReplayMapReader({ databasePath, snapshotLimitMs })
+    const page = await reader.read({ kind: 'chunk', query: { ...query, cursor: first.nextCursor } })
+    await setDeviceStatus('offline')
+    const next = reader.read({ kind: 'chunk', query: { ...query, cursor: page.nextCursor } })
+    if (snapshotLimitMs === 0) await expect(next).rejects.toThrow('evidence changed while paging. Re-seek')
+    else await expect(next).resolves.toMatchObject({ totalTrackCount: FIX_COUNT })
+    reader.retire()
+    await reader.workerExited
+  }, 30_000)
+})

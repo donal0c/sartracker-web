@@ -200,6 +200,19 @@ describe('replay map loading [DON-215]', () => {
     } }) }, requestId: () => 'r', isCurrent: () => true, publish, createProjector: recordingProjector().createProjector })
     expect(publish).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'error' }))
   })
+  it('does not show a map whose final evidence check failed [audit P3]', async () => {
+    const first = { ...emptyReplay(), totalTrackCount: 1, nextCursor: 'next' }
+    const publish = vi.fn()
+    const project = recordingProjector()
+    const finishMissionReplayMapLoad = vi.fn().mockRejectedValue(new Error('Mission replay worker timed out.'))
+    await loadReplayMap({ first, store: {
+      readMissionReplayTrackChunk: async () => ({ ...first, tracks: [track('only')], nextCursor: null }),
+      finishMissionReplayMapLoad,
+    }, requestId: () => 'r', isCurrent: () => true, publish, createProjector: project.createProjector })
+    expect(finishMissionReplayMapLoad).toHaveBeenCalledWith(expect.objectContaining({ cursor: 'next', replayGeneration: 0 }), 'r')
+    expect(project.finish).not.toHaveBeenCalled()
+    expect(publish).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'error', data: null, message: 'Mission replay worker timed out.' }))
+  })
   it('does not claim ready when a page chain omits required evidence', async () => {
     const publish = vi.fn()
     await loadReplayMap({ first: { ...emptyReplay(), totalObjectCount: 1 }, store: {}, requestId: () => 'request', isCurrent: () => true, publish, createProjector: recordingProjector().createProjector })

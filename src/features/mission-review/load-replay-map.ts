@@ -9,10 +9,13 @@ export type ReplayMapState = {
   readonly message: string
 }
 
+const EVIDENCE_CHANGED_MESSAGE = 'The mission record changed while this map was loading. The map shows the record as it was when loading started. Press Replay data known at this time again to include any changes.'
+
 /** Loads every selected-time page through existing read-only, generation-bound ports. */
 export async function loadReplayMap(input: {
   readonly first: MissionReplayReadResult
-  readonly store: Pick<MissionStore, 'readMissionReplayTrackChunk' | 'readMissionReplayObjectChunk'>
+  readonly store: Pick<MissionStore, 'readMissionReplayTrackChunk' | 'readMissionReplayObjectChunk'
+    | 'finishMissionReplayMapLoad'>
   readonly requestId: () => string
   readonly isCurrent: () => boolean
   readonly signal?: AbortSignal
@@ -25,10 +28,15 @@ export async function loadReplayMap(input: {
   let projector: ReturnType<typeof createReplayMapProjector> | undefined
   const objects = [...first.objects]
   const total = first.totalTrackCount + first.totalObjectCount
+  // Live stores serve every page from one snapshot. That hides later changes, so
+  // the load must end by asking whether the stored evidence moved in the meantime.
+  const finishMapLoad = first.replayGeneration === undefined ? undefined : input.store.finishMissionReplayMapLoad
+  let continued = false
   const query: MissionReplayReadInput = {
     missionId: first.missionId, selectedTime: first.selectedTime,
     trackLimit: 1_000, objectLimit: 100,
     ...(first.replayGeneration === undefined ? {} : { replayGeneration: first.replayGeneration }),
+    ...(finishMapLoad === undefined ? {} : { mapSession: true as const }),
     ...(first.deviceFilterIds.length ? { deviceIds: first.deviceFilterIds } : {}),
     ...(first.outingFilterIds.length ? { outingIds: first.outingFilterIds } : {}),
   }
@@ -48,6 +56,7 @@ export async function loadReplayMap(input: {
       if (seen.has(cursor)) throw new Error('Replay track continuation repeated. Re-seek the selected time.')
       seen.add(cursor)
       if (!input.store.readMissionReplayTrackChunk) throw new Error('Track continuation is unavailable.')
+      continued = true
       const page = await input.store.readMissionReplayTrackChunk({ ...query, cursor }, input.requestId())
       if (!isCurrent()) return
       if (page.missionId !== first.missionId || page.selectedTime !== first.selectedTime || page.totalTrackCount !== first.totalTrackCount) throw new Error('Replay map snapshot changed. Re-seek the selected time.')
@@ -64,6 +73,7 @@ export async function loadReplayMap(input: {
       if (seen.has(objectCursor)) throw new Error('Replay object continuation repeated. Re-seek the selected time.')
       seen.add(objectCursor)
       if (!input.store.readMissionReplayObjectChunk) throw new Error('Object continuation is unavailable.')
+      continued = true
       const page = await input.store.readMissionReplayObjectChunk({ ...query, objectCursor }, input.requestId())
       projector.checkActive()
       if (page.missionId !== first.missionId || page.selectedTime !== first.selectedTime || page.totalObjectCount !== first.totalObjectCount) throw new Error('Replay object snapshot changed. Re-seek the selected time.')
@@ -81,6 +91,7 @@ export async function loadReplayMap(input: {
       let totalCharacters: number | undefined
       const fragments: string[] = []
       while (offset !== null && isCurrent()) {
+        continued = true
         const page = await input.store.readMissionReplayObjectChunk({ ...query,
           objectDetails: { objectType: object.object_type, objectId: object.object_id, offset },
         }, input.requestId())
@@ -111,12 +122,22 @@ export async function loadReplayMap(input: {
     }
     if (!isCurrent()) return
     if (trackCount !== first.totalTrackCount || objects.length !== first.totalObjectCount) throw new Error('Required map evidence is missing from the page chain.')
+    let evidenceChanged = false
+    if (continued && finishMapLoad !== undefined) {
+      const finished = await finishMapLoad({ ...query,
+        ...(first.nextCursor === null ? {} : { cursor: first.nextCursor }) }, input.requestId())
+      if (!isCurrent()) return
+      if (finished.missionId !== first.missionId || finished.selectedTime !== first.selectedTime
+        || typeof finished.evidenceChanged !== 'boolean') throw new Error('Replay map could not confirm its evidence is current. Re-seek the selected time.')
+      evidenceChanged = finished.evidenceChanged
+    }
     const limitations = first.limitations.filter((entry) => !['large_object_details_summarized', 'undated_gpx_static', 'outing_filter_choices_paged', 'static_gpx_summary_truncated'].includes(entry.code))
     const data = await projector.finish(objects)
     if (!isCurrent()) return
     const hasLimitations = limitations.length > 0 || data.limitations.length > 0
-    input.publish({ status: hasLimitations ? 'partial' : 'ready', data, loaded: total, total,
-      message: hasLimitations ? 'Map loaded with evidence limitations; see the warnings below.' : 'Selected-time dated evidence loaded. Undated GPX is excluded from this timeline.' })
+    const message = hasLimitations ? 'Map loaded with evidence limitations; see the warnings below.' : 'Selected-time dated evidence loaded. Undated GPX is excluded from this timeline.'
+    input.publish({ status: hasLimitations || evidenceChanged ? 'partial' : 'ready', data, loaded: total, total,
+      message: evidenceChanged ? `${message} ${EVIDENCE_CHANGED_MESSAGE}` : message })
   } catch (error) {
     if (isCurrent()) input.publish({ status: 'error', data: null, loaded: trackCount + objects.length, total,
       message: error instanceof Error ? error.message : 'Replay map could not be loaded.' })
