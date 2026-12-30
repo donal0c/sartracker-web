@@ -161,6 +161,30 @@ describe('mission review model', () => {
     ])
   })
 
+  it('says in plain words when a changed GPX copy gets its own track [audit B5]', () => {
+    const snapshot = buildMissionReviewSnapshot({
+      mission: createMission(),
+      info: createStoreInfo(),
+      events: [
+        createEvent('gpx_import_file_separated', { file_name: 'Current.gpx', source_path: '/watch/Current.gpx' }),
+        createEvent('gpx_import_source_reassigned', {
+          display_name: 'Team1', source_path: '/watch/Team1.gpx', previous_source_path: '/watch/Current.gpx',
+        }),
+      ],
+      markers: [],
+      devices: [],
+      breadcrumbCount: 0,
+      drawings: [],
+      gpxImports: [],
+      layerMetadata: [],
+    })
+
+    expect(snapshot.eventRows.map((row) => `${row.title}: ${row.description}`)).toEqual([
+      'GPX File Given Its Own Track: Current.gpx changed and no longer matches the file it shared a track with, so it now has its own track. Source: /watch/Current.gpx.',
+      'GPX Track Kept With Other File: GPX track Team1 stays with the other file that shared it. Source: /watch/Team1.gpx. Changed file: /watch/Current.gpx.',
+    ])
+  })
+
   it('names a GPX import that was stopped part way and settled [DON-350]', () => {
     const snapshot = buildMissionReviewSnapshot({
       mission: createMission(),
