@@ -312,6 +312,7 @@ const HISTORY_TRANSPORT_BACKGROUND_MAX_CONCURRENCY = 6
 // a request may be at Traccar before others stop waiting for its slot, so each
 // slow device costs the rest at most one such wait [audit P1].
 const LIVE_REQUEST_GROUP_MAX_WAIT_MS = 1_000
+
 /** One admitted live request waiting for its target to be recorded. */
 type LiveHistoryRequest = {
   readonly input: TrackingHistoryRequestInput
