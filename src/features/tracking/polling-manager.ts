@@ -305,7 +305,9 @@ const HISTORY_TRANSPORT_BACKGROUND_MAX_CONCURRENCY = 6
 // Longest an admitted live request waits for other admitted devices before its
 // target is recorded and it goes to Traccar. Traccar's answers free the slots one
 // at a time, so a short wait would record each remaining device on its own; this
-// one keeps live target commits about a second apart at worst [audit P1].
+// one lets a wave of ordinary answers refill the slots first. It is also how long
+// a request may be at Traccar before others stop waiting for its slot, so each
+// slow device costs the rest at most one such wait [audit P1].
 const LIVE_REQUEST_GROUP_MAX_WAIT_MS = 1_000
 // Longest a fetched live chunk waits for other devices before it is saved. The
 // trail is drawn only once every device settles, so this delays no drawing; it
@@ -514,9 +516,12 @@ export function createPollingManager(
   const historyPersistenceOperations = new Set<Promise<unknown>>()
   // Live requests past target recording that still hold their transport slot.
   let dispatchedLiveHistoryTransportCount = 0
+  // Those of them at Traccar for so long that nobody waits for their slot.
+  let slowLiveHistoryTransportCount = 0
   // Only requests already holding a transport slot join, so a target is never
   // recorded for a device whose request was not admitted. The group is ready
-  // once every live slot holder is waiting here, or none is left to admit.
+  // once every live slot holder is waiting here or slow to answer, or none is
+  // left to admit.
   // Slots whose target is being written count as neither: a device admitted
   // meanwhile would only queue behind that write, so it gathers others until
   // the write settles, which checks readiness again.
@@ -525,7 +530,8 @@ export function createPollingManager(
     isReady: (waitingCount) => {
       const liveSlots = activeHistoryTransportCount - activeBackgroundHistoryTransportCount
       return waitingCount + dispatchedLiveHistoryTransportCount >= liveSlots &&
-        (dispatchedLiveHistoryTransportCount === 0 || historyTransportWaiters.live.length === 0)
+        (dispatchedLiveHistoryTransportCount === slowLiveHistoryTransportCount ||
+          historyTransportWaiters.live.length === 0)
     },
     maxWaitMs: LIVE_REQUEST_GROUP_MAX_WAIT_MS,
     setTimeout: scheduleTimeout,
@@ -1484,6 +1490,26 @@ export function createPollingManager(
     return release
   }
 
+  /**
+   * Counts one live request as holding its slot at Traccar until the returned
+   * function is called. Once it has been there for the whole group wait, other
+   * devices stop waiting for its slot [audit P1].
+   */
+  function trackDispatchedLiveRequest(): () => void {
+    let slow = false
+    dispatchedLiveHistoryTransportCount += 1
+    const slowTimer = scheduleTimeout(() => {
+      slow = true
+      slowLiveHistoryTransportCount += 1
+      liveRequestGroup.writeIfReady()
+    }, LIVE_REQUEST_GROUP_MAX_WAIT_MS)
+    return () => {
+      clearScheduledTimeout(slowTimer)
+      dispatchedLiveHistoryTransportCount -= 1
+      if (slow) slowLiveHistoryTransportCount -= 1
+    }
+  }
+
   /** Rejects a request that was stopped or overtaken before it reached Traccar. */
   function assertHistoryRequestCurrent(signal: AbortSignal, historyResetKey: string | null): void {
     if (signal.aborted || historyResetKey !== activeHistoryResetKey) {
@@ -1509,7 +1535,9 @@ export function createPollingManager(
         return { status: 'rejected', reason }
       }
     })
-    const recorded = current.length > 1 && options.persistHistoryRequests !== undefined
+    // A lone request uses the single-device write when there is one.
+    const recorded = options.persistHistoryRequests !== undefined &&
+      (current.length > 1 || (current.length === 1 && options.persistHistoryRequest === undefined))
       ? await options.persistHistoryRequests(current)
       : await Promise.allSettled(current.map(async (input) => options.persistHistoryRequest?.(input)))
     let next = 0
@@ -1535,7 +1563,7 @@ export function createPollingManager(
         complete: () => undefined,
       }
       let releaseTransport: (() => void) | null = null
-      let dispatchedLive = false
+      let endDispatch = (): void => undefined
       try {
         if (expectedHistoryResetKey !== null && observation.missionId === null) {
           throw new Error('Mission history evidence scope closed before transport admission.')
@@ -1552,9 +1580,8 @@ export function createPollingManager(
           }
         }
         assertHistoryRequestCurrent(signal, expectedHistoryResetKey)
-        if (priority === 'live') {
-          dispatchedLive = true
-          dispatchedLiveHistoryTransportCount += 1
+        if (priority === 'live' && options.persistHistoryRequests !== undefined) {
+          endDispatch = trackDispatchedLiveRequest()
           liveRequestGroup.writeIfReady()
         }
         const result = await (
@@ -1567,7 +1594,7 @@ export function createPollingManager(
         await publishBreadcrumbRejections(result.rejected, observation.missionId)
         return result
       } finally {
-        if (dispatchedLive) dispatchedLiveHistoryTransportCount -= 1
+        endDispatch()
         releaseTransport?.()
         liveRequestGroup.writeIfReady()
         observation.complete()

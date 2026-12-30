@@ -12,7 +12,9 @@ import {
   type PollingManager,
   type TrackingPollerClient,
 } from '../../src/features/tracking/polling-manager'
+import { createRejectionEvidenceDelivery } from '../../src/features/tracking/rejection-evidence-delivery'
 import { startTrackingRuntime } from '../../src/features/tracking/start-tracking-runtime'
+import type { IngestEvidenceHealth } from '../../src/infrastructure/mission-store/tauri-mission-store'
 import type {
   NormalizedTrackingDevice,
   NormalizedTrackingPosition,
@@ -34,8 +36,15 @@ type BulkInput = {
   readonly requests?: readonly { readonly device_id: string }[]
 }
 
+type DeliveryStore = Parameters<typeof createRejectionEvidenceDelivery>[0]['missionStore']
+
 type RealStore = {
   readonly close: () => void
+  readonly getActiveMission: () => Promise<{ readonly id: string } | null>
+  readonly finishMission: (missionId: string) => Promise<unknown>
+  readonly getIngestEvidenceHealth: (missionId: string) => Promise<IngestEvidenceHealth>
+  readonly recordIngestRejections: DeliveryStore['recordIngestRejections']
+  readonly recordIngestEvidenceLoss: NonNullable<DeliveryStore['recordIngestEvidenceLoss']>
   readonly createMission: (input: { readonly name: string; readonly start_time?: string }) => Promise<{ readonly id: string }>
   readonly upsertDevice: (input: Record<string, unknown>) => Promise<unknown>
   readonly persistTrackingPositionsBulk: (input: BulkInput) => Promise<Record<string, unknown>>
@@ -91,29 +100,45 @@ async function startSettledTracking(options: { readonly devicesWithoutRecord?: r
   const store = createElectronMissionStore({ userDataPath })
   cleanups.push(() => store.close())
   const historyFrom = new Date(Date.now() - 60_000)
-  const mission = await store.createMission({
-    name: 'Poll batching', start_time: historyFrom.toISOString(),
-  })
-  useMissionStore.setState({
+  /** Creates the store's active mission with its devices; the app does not follow it yet. */
+  const createMission = async () => {
+    const created = await store.createMission({ name: 'Poll batching', start_time: historyFrom.toISOString() })
+    for (const id of ALL_DEVICE_IDS) {
+      if (options.devicesWithoutRecord?.includes(id)) continue
+      await store.upsertDevice({ mission_id: created.id, device_id: id, name: `Unit ${id}`, color: '#336699', status: 'online' })
+    }
+    return created.id
+  }
+  /** Makes the app follow one mission, as the mission panel does. */
+  const followMission = (id: string) => useMissionStore.setState({
     phase: 'active',
     currentMission: {
-      id: mission.id, name: 'Poll batching', status: 'active', start_time: historyFrom.toISOString(),
+      id, name: 'Poll batching', status: 'active', start_time: historyFrom.toISOString(),
       pause_time: null, finish_time: null, paused_seconds: 0, notes: null, schema_version: 1,
     },
   })
-  for (const id of ALL_DEVICE_IDS) {
-    if (options.devicesWithoutRecord?.includes(id)) continue
-    await store.upsertDevice({ mission_id: mission.id, device_id: id, name: `Unit ${id}`, color: '#336699', status: 'online' })
-  }
+  const missionId = await createMission()
+  followMission(missionId)
   const reader = new Database(path.join(userDataPath, 'mission-store.sqlite'), { readonly: true })
   cleanups.push(() => reader.close())
 
   const writes: BulkInput[] = []
   /** When set, a grouped write commits but its answer never arrives. */
-  const answers = { loseGrouped: false, writeDelayMs: 0 }
+  const answers = {
+    loseGrouped: false,
+    writeDelayMs: 0,
+    /** When set, writes carrying fixes wait here before they reach the store. */
+    beforeFixes: null as (() => Promise<void>) | null,
+  }
   const notifyDurablePositionChange = vi.fn<(changedPositionCount: number) => void>()
   const snapshots: TrackingSnapshot[] = []
-  const recordMissionEvidenceLoss = vi.fn().mockResolvedValue(undefined)
+  // The app's own custody of mission evidence, over the same store.
+  const applyEvidenceHealth = vi.fn<(health: IngestEvidenceHealth) => void>()
+  const custody = createRejectionEvidenceDelivery({
+    missionStore: store, applyRejections: vi.fn(), applyEvidenceHealth,
+  })
+  cleanups.push(() => custody.dispose())
+  const recordMissionEvidenceLoss = vi.fn(custody.recordMissionEvidenceLoss)
   let respond: (id: string, until: Date, signal?: AbortSignal) => Promise<readonly NormalizedTrackingPosition[]> = async () => []
   const client: TrackingPollerClient = {
     authenticate: vi.fn().mockResolvedValue(undefined),
@@ -137,7 +162,8 @@ async function startSettledTracking(options: { readonly devicesWithoutRecord?: r
         historyAntiEntropyIntervalMs: 3_600_000,
         staleThresholdMs: 3_600_000,
         logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-        getHistoryResetKey: () => mission.id,
+        getHistoryResetKey: () => useMissionStore.getState().currentMission?.id ?? null,
+        beginMissionEvidenceObservation: custody.beginMissionObservation,
         getInitialBreadcrumbFrom: () => historyFrom,
         onPollDiagnostic: (entry) => { if (entry.phase === 'breadcrumbs') historyPolls += 1 },
       } as Parameters<typeof createPollingManager>[1])
@@ -145,14 +171,16 @@ async function startSettledTracking(options: { readonly devicesWithoutRecord?: r
     },
     cache: { read: vi.fn().mockResolvedValue(null), write: vi.fn() },
     missionStore: {
-      getActiveMission: vi.fn().mockResolvedValue({ id: mission.id }),
+      getActiveMission: store.getActiveMission as never,
       listPositions: vi.fn().mockResolvedValue([]),
       upsertDevice: vi.fn().mockResolvedValue(undefined),
       addPosition: vi.fn().mockRejectedValue(new Error('per-row writer must not be used')),
       persistTrackingPositionsBulk: (input) => {
         const bulk = input as BulkInput
         writes.push(bulk)
-        const write = answers.writeDelayMs === 0
+        const write = answers.beforeFixes !== null && bulk.positions.length > 0
+          ? answers.beforeFixes().then(() => store.persistTrackingPositionsBulk(bulk))
+          : answers.writeDelayMs === 0
           ? store.persistTrackingPositionsBulk(bulk)
           : pause(answers.writeDelayMs).then(() => store.persistTrackingPositionsBulk(bulk))
         const deviceCount = (bulk.requests?.length ?? 0) + (bulk.checkpoints?.length ?? 0)
@@ -163,6 +191,8 @@ async function startSettledTracking(options: { readonly devicesWithoutRecord?: r
     applySnapshot: vi.fn(),
     applyStatus: vi.fn(),
     recordMissionEvidenceLoss,
+    beginMissionEvidenceObservation: custody.beginMissionObservation,
+    registerMissionEvidenceSettler: custody.registerMissionObservationSettler,
     notifyDurablePositionChange,
     writeCache: false,
     logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -181,23 +211,69 @@ async function startSettledTracking(options: { readonly devicesWithoutRecord?: r
   notifyDurablePositionChange.mockClear()
 
   return {
-    missionId: mission.id, store, writes, answers, snapshots, recordMissionEvidenceLoss, notifyDurablePositionChange, stop,
+    missionId, createMission, followMission, custody, applyEvidenceHealth, store, writes, answers, snapshots, recordMissionEvidenceLoss, notifyDurablePositionChange, stop,
     /** Committed history transactions so far: the store bumps this once per changing transaction. */
     committedChanges: () => Number((reader.prepare('SELECT change_seq FROM coverage_missions WHERE mission_id = ?')
-      .get(mission.id) as { change_seq: number } | undefined)?.change_seq ?? 0),
-    checkpoint: (id: string) => reader.prepare(
+      .get(missionId) as { change_seq: number } | undefined)?.change_seq ?? 0),
+    checkpoint: (id: string, mission = missionId) => reader.prepare(
       'SELECT device_id, reconciled_until, requested_until FROM tracking_history_checkpoints WHERE mission_id = ? AND device_id = ?',
-    ).get(mission.id, id) as CheckpointRow | undefined,
+    ).get(mission, id) as CheckpointRow | undefined,
     /** Every recorded conflicting observation, with how often the store was given it. */
     conflicts: () => reader.prepare(
       "SELECT device_id, occurrence_count FROM ingest_anomalies WHERE mission_id = ? AND kind = 'conflict'",
-    ).all(mission.id) as { readonly device_id: string; readonly occurrence_count: number }[],
+    ).all(missionId) as { readonly device_id: string; readonly occurrence_count: number }[],
+    /** Changes the history answers without asking for a poll. */
+    answerWith: (next: typeof respond) => { respond = next },
     /** Requests one more poll whose history answers come from `next`. */
     pollWith: (next: typeof respond) => { respond = next; poller.requestPollNow() },
     waitForHistoryPoll: (count: number) => vi.waitFor(
       () => { expect(historyPolls).toBe(count) }, { timeout: 20_000 }),
     drawnIds: () => new Set((snapshots.at(-1)?.breadcrumbs ?? []).map(({ id }) => id)),
   }
+}
+
+type Tracking = Awaited<ReturnType<typeof startSettledTracking>>
+
+/** A Traccar request that ends only when the poller cancels it. */
+const unanswered = (signal?: AbortSignal): Promise<never> => new Promise((_resolve, reject) => {
+  if (signal?.aborted) reject(signal.reason as Error)
+  signal?.addEventListener('abort', () => reject(signal.reason as Error), { once: true })
+})
+
+/** Holds every write that carries fixes; `writing` settles when the first one arrives. */
+function holdFixes(answers: Tracking['answers']): { readonly release: () => void; readonly writing: Promise<void> } {
+  let release!: () => void
+  let started!: () => void
+  const released = new Promise<void>((resolve) => { release = resolve })
+  const writing = new Promise<void>((resolve) => { started = resolve })
+  answers.beforeFixes = () => { started(); return released }
+  return { release, writing }
+}
+
+/** Polls so that only `answered` devices return a fix, and waits until all of them have. */
+async function answerSome(
+  tracking: Tracking,
+  answered: readonly string[],
+  others: (signal: AbortSignal | undefined, id: string) => Promise<void> = unanswered,
+): Promise<readonly string[]> {
+  const requested: string[] = []
+  tracking.pollWith(async (id, until, signal) => {
+    requested.push(id)
+    if (!answered.includes(id)) {
+      await others(signal, id)
+      return []
+    }
+    return [fix(`${id}-new`, id, new Date(until.getTime() - 1_000).toISOString())]
+  })
+  await vi.waitFor(() => { expect(requested).toEqual(expect.arrayContaining([...answered])) }, { timeout: 10_000, interval: 5 })
+  await pause(20)
+  return requested
+}
+
+/** One mission holds exactly the fixes the answered devices returned. */
+async function expectOnlyFixes(tracking: Tracking, missionId: string, answered: readonly string[]): Promise<void> {
+  const stored = await tracking.store.listPositions(missionId)
+  expect(stored.map(({ source_position_id }) => source_position_id).sort()).toEqual(answered.map((id) => `${id}-new`))
 }
 
 describe('live poll writes against the real mission store [audit P1]', () => {
@@ -379,5 +455,133 @@ describe('live poll writes against the real mission store [audit P1]', () => {
 
     const moved = ALL_DEVICE_IDS.filter((id) => tracking.checkpoint(id)?.requested_until !== targetsBefore.get(id))
     expect(moved.sort()).toEqual([...dispatched].sort())
+  }, 60_000)
+
+  it('fetches and saves healthy devices promptly while seven requests stay unanswered', async () => {
+    const tracking = await startSettledTracking()
+    const slow = new Set(ALL_DEVICE_IDS.slice(0, HISTORY_SLOTS - 1))
+    const startedAt = performance.now()
+    tracking.pollWith(async (id, until, signal) => {
+      if (slow.has(id)) return unanswered(signal)
+      await pause(20)
+      return [fix(`${id}-new`, id, new Date(until.getTime() - 1_000).toISOString())]
+    })
+    const healthyCount = DEVICE_COUNT - slow.size
+    await vi.waitFor(async () => {
+      await expect(tracking.store.listPositions(tracking.missionId)).resolves.toHaveLength(healthyCount)
+    }, { timeout: 40_000, interval: 50 })
+    const savedAt = performance.now() - startedAt
+    // One bounded wait for the slow slots plus one for the grouped save. Waiting
+    // again for each healthy device took over twenty seconds;
+    // the generous limit only allows for a busy machine.
+    expect(savedAt).toBeLessThan(10_000)
+  }, 60_000)
+
+  it('stops only after fixes waiting for a grouped write are saved to their mission', async () => {
+    const tracking = await startSettledTracking()
+    const answered = ALL_DEVICE_IDS.slice(0, 5)
+    const { release, writing } = holdFixes(tracking.answers)
+    const requested = await answerSome(tracking, answered)
+    // The other requests are still open, so these fixes exist only in memory.
+    expect(tracking.writes.some(({ positions }) => positions.length > 0)).toBe(false)
+
+    let stopped = false
+    const stopping = tracking.stop().then(() => { stopped = true })
+    await writing
+    await pause(50)
+    expect(stopped).toBe(false)
+    await expect(tracking.store.listPositions(tracking.missionId)).resolves.toHaveLength(0)
+    release()
+    await stopping
+
+    await expectOnlyFixes(tracking, tracking.missionId, answered)
+    const reconciled = requested.filter((id) => {
+      const checkpoint = tracking.checkpoint(id)!
+      return checkpoint.reconciled_until === checkpoint.requested_until
+    })
+    expect(reconciled.sort()).toEqual(answered)
+    expect(tracking.recordMissionEvidenceLoss).not.toHaveBeenCalled()
+  }, 60_000)
+
+  it('records a durable, visible loss when fixes waiting at stop cannot be saved', async () => {
+    const tracking = await startSettledTracking()
+    const answered = ALL_DEVICE_IDS.slice(0, 5)
+    tracking.answers.beforeFixes = () => Promise.reject(new Error('disk full'))
+    await answerSome(tracking, answered)
+    const reconciledBefore = answered.map((id) => tracking.checkpoint(id)?.reconciled_until)
+    await tracking.stop()
+
+    await expect(tracking.store.listPositions(tracking.missionId)).resolves.toHaveLength(0)
+    expect(answered.map((id) => tracking.checkpoint(id)?.reconciled_until)).toEqual(reconciledBefore)
+    await expect(tracking.store.getIngestEvidenceHealth(tracking.missionId)).resolves.toMatchObject({
+      state: 'critical', reason: 'mission_persistence_failed',
+    })
+    expect(tracking.applyEvidenceHealth.mock.lastCall?.[0]).toMatchObject({
+      state: 'critical', reason: 'mission_persistence_failed',
+    })
+  }, 60_000)
+
+  it('finishes a mission only after its waiting fixes are saved, and keeps them out of the next mission', async () => {
+    const tracking = await startSettledTracking()
+    const first = tracking.missionId
+    const answered = ALL_DEVICE_IDS.slice(0, 5)
+    const { release, writing } = holdFixes(tracking.answers)
+    const late = ALL_DEVICE_IDS.at(-1)!
+    let answerLate!: () => void
+    const lateAnswer = new Promise<void>((resolve) => { answerLate = resolve })
+    const requested = await answerSome(tracking, answered, async (_signal, id) => {
+      if (id === late) await lateAnswer
+    })
+    await vi.waitFor(() => { expect(requested).toContain(late) }, { timeout: 10_000, interval: 5 })
+
+    const finish = vi.fn(() => tracking.store.finishMission(first))
+    const finishing = tracking.custody.runWithMissionFinishFence(first, finish)
+    await writing
+    // Every request has now ended, so only the waiting fixes hold Finish back.
+    answerLate()
+    await pause(100)
+    expect(finish).not.toHaveBeenCalled()
+    release()
+    await finishing
+    await expectOnlyFixes(tracking, first, answered)
+    const firstCheckpoints = answered.map((id) => tracking.checkpoint(id, first))
+
+    const second = await tracking.createMission()
+    tracking.followMission(second)
+    tracking.pollWith(async (id, until) => [fix(`${id}-second`, id, new Date(until.getTime() - 1_000).toISOString())])
+    await vi.waitFor(async () => {
+      await expect(tracking.store.listPositions(second)).resolves.toHaveLength(DEVICE_COUNT)
+    }, { timeout: 20_000 })
+    const stored = await tracking.store.listPositions(second)
+    expect(stored.every(({ source_position_id }) => source_position_id?.endsWith('-second'))).toBe(true)
+    await expectOnlyFixes(tracking, first, answered)
+    expect(answered.map((id) => tracking.checkpoint(id, first))).toEqual(firstCheckpoints)
+  }, 60_000)
+
+  it('marks a loss on the original mission when it is replaced before its waiting fixes are saved', async () => {
+    const tracking = await startSettledTracking()
+    const first = tracking.missionId
+    const answered = ALL_DEVICE_IDS.slice(0, 5)
+    await answerSome(tracking, answered)
+    // Not possible through the app, whose Finish waits for these fixes: the
+    // mission is replaced underneath them.
+    await tracking.store.finishMission(first)
+    const second = await tracking.createMission()
+    tracking.answerWith(async (id, until) => [fix(`${id}-second`, id, new Date(until.getTime() - 1_000).toISOString())])
+    tracking.followMission(second)
+
+    await vi.waitFor(async () => {
+      await expect(tracking.store.getIngestEvidenceHealth(first)).resolves.toMatchObject({
+        state: 'critical', reason: 'mission_persistence_failed',
+      })
+    }, { timeout: 20_000 })
+    expect(new Set(tracking.recordMissionEvidenceLoss.mock.calls.map(([id]) => id))).toEqual(new Set([first]))
+    await expect(tracking.store.listPositions(first)).resolves.toHaveLength(0)
+    await vi.waitFor(async () => {
+      await expect(tracking.store.listPositions(second)).resolves.toHaveLength(DEVICE_COUNT)
+    }, { timeout: 20_000 })
+    const stored = await tracking.store.listPositions(second)
+    expect(stored.every(({ source_position_id }) => source_position_id?.endsWith('-second'))).toBe(true)
+    await expect(tracking.store.getIngestEvidenceHealth(second)).resolves.toMatchObject({ state: 'healthy' })
   }, 60_000)
 })
