@@ -17,19 +17,40 @@ export function createElectronTraccarFetch(
       throw new Error('Electron Traccar bridge is not available.')
     }
 
-    const response = await bridge.traccarHttpRequest({
+    const signal = init.signal
+    signal?.throwIfAborted()
+    const requestId = signal ? crypto.randomUUID() : undefined
+    const request = {
+      ...(requestId === undefined ? {} : { requestId }),
       url,
       method: init.method ?? 'GET',
       headers: normalizeHeaders(init.headers),
       body: await normalizeBody(init.body),
       timeoutMs: options.timeoutMs ?? null,
-    })
-
-    return new Response(response.body, {
-      status: response.status,
-      statusText: response.statusText,
-      headers: response.headers,
-    })
+    }
+    signal?.throwIfAborted()
+    const cancel = () => {
+      if (requestId === undefined) return
+      void bridge.traccarHttpCancel(requestId).catch(() => {
+        console.warn('Tracking download cancellation failed. Waiting for the desktop request to settle.')
+      })
+    }
+    signal?.addEventListener('abort', cancel, { once: true })
+    try {
+      // Main owns the race. A complete reply may be crossing IPC when Stop is
+      // pressed. Deliver it to the existing mission evidence checks.
+      const response = await bridge.traccarHttpRequest(request)
+      return new Response(response.body, {
+        status: response.status,
+        statusText: response.statusText,
+        headers: response.headers,
+      })
+    } catch (error) {
+      signal?.throwIfAborted()
+      throw error
+    } finally {
+      signal?.removeEventListener('abort', cancel)
+    }
   }
 }
 

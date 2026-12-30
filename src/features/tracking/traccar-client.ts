@@ -177,12 +177,13 @@ export function createTraccarClient(
 
       const attemptStartedAt = Date.now()
       try {
+        const attemptedSession = sessionCookie
         const response = await fetchWithTimeout(url.toString(), {
           headers: buildHeaders(),
         }, signal)
 
         if (isAuthenticationResponse(response)) {
-          return await retryAfterAuthenticationFailure(url.toString(), signal)
+          return await retryAfterAuthenticationFailure(url.toString(), attemptedSession, signal)
         }
 
         if (!response.ok) {
@@ -233,7 +234,9 @@ export function createTraccarClient(
     const abortFromCaller = () => controller.abort(signal?.reason)
     signal?.addEventListener('abort', abortFromCaller, { once: true })
     if (signal?.aborted === true) abortFromCaller()
-    const timeout = window.setTimeout(() => controller.abort(), timeoutMs)
+    const timeout = window.setTimeout(() => controller.abort(
+      new Error(`Traccar request timed out after ${timeoutMs} ms.`),
+    ), timeoutMs)
     try {
       return await fetchFn(url, {
         ...init,
@@ -247,9 +250,10 @@ export function createTraccarClient(
 
   const retryAfterAuthenticationFailure = async (
     url: string,
+    attemptedSession: string | null,
     signal?: AbortSignal,
   ): Promise<unknown> => {
-    sessionCookie = null
+    signal?.throwIfAborted()
 
     if (config.token) {
       throw new TraccarAuthenticationError('Traccar bearer token was rejected by the server.')
@@ -259,13 +263,20 @@ export function createTraccarClient(
       throw new TraccarAuthenticationError('Traccar request was rejected and no credentials are configured.')
     }
 
-    await authenticateWithCredentials()
+    // History and current positions share this client. An old 401 cannot
+    // invalidate a newer session already established by another request.
+    if (sessionCookie === attemptedSession || sessionCookie === null) {
+      sessionCookie = null
+      await authenticateWithCredentials(signal)
+    }
+    const retrySession = sessionCookie
     const response = await fetchWithTimeout(url, {
       headers: buildHeaders(),
     }, signal)
 
     if (isAuthenticationResponse(response)) {
-      sessionCookie = null
+      signal?.throwIfAborted()
+      if (sessionCookie === retrySession) sessionCookie = null
       throw new TraccarAuthenticationError(
         `Traccar authentication failed after session refresh: ${response.status} ${response.statusText}`,
       )
@@ -278,7 +289,7 @@ export function createTraccarClient(
     return response.json()
   }
 
-  const authenticateWithCredentials = async (): Promise<void> => {
+  const authenticateWithCredentials = async (signal?: AbortSignal): Promise<void> => {
     if (!config.email || !config.password) {
       return
     }
@@ -289,6 +300,7 @@ export function createTraccarClient(
     })
 
     const response = await fetchFn(`${baseUrl}/api/session`, {
+      ...(signal === undefined ? {} : { signal }),
       method: 'POST',
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded',
@@ -296,8 +308,8 @@ export function createTraccarClient(
       body: body.toString(),
     })
 
+    signal?.throwIfAborted()
     if (!response.ok) {
-      sessionCookie = null
       throw new TraccarAuthenticationError(
         `Authentication failed: ${response.status} ${response.statusText}`,
       )
