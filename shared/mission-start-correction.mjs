@@ -116,6 +116,11 @@ export function planMissionStartCorrection(input) {
     throw new Error('The corrected start cannot be more than 48 hours in the past.')
   }
 
+  const addedBefore = input.participants.find((row) => Date.parse(row.added_at) < Date.parse(row.effective_from))
+  if (confirmed && addedBefore !== undefined) {
+    throw new Error(`Someone chosen after the start was added at ${addedBefore.added_at}, so the recorded time cannot be confirmed. Enter the real start instead.`)
+  }
+
   const offsetMs = anchorMs - correctedMs
   const snapshots = new Map(clock.participants.map((row) => [row.participant_id, row]))
   const eventIds = new Set(clock.event_ids)
@@ -193,8 +198,8 @@ export function planMissionStartCorrection(input) {
     participants,
     membershipEvents,
     teams: input.teams.filter((row) => move(row.frozen_at) !== row.frozen_at).map((row) => ({ ...row, frozen_at: move(row.frozen_at) })),
-    checkpoints: addRecoveryWindows(checkpoints, input,
-      input.participants.filter((row) => snapshots.has(row.id)).map((row) => participants.find((next) => next.id === row.id) ?? row),
+    checkpoints: addRecoveryWindows(checkpoints, input, snapshots,
+      input.participants.map((row) => participants.find((next) => next.id === row.id) ?? row),
       input.membershipEvents.map((row) => membershipEvents.find((next) => next.sequence === row.sequence) ?? row)),
     /** What the correction audit must hold for `alignAuditsToCorrectedStart`. */
     audit: {
@@ -215,8 +220,10 @@ export function planMissionStartCorrection(input) {
  * Adds a history window for each time someone recorded before the clock moved was
  * taking part, up to now. Finish waits for every window, so a mission cannot close
  * before the positions missed while the times were wrong have been fetched.
+ * Someone chosen just after the clock moved got no window back to the start, as
+ * that start was still in the future; without one Finish would refuse for good.
  */
-function addRecoveryWindows(checkpoints, input, participants, membershipEvents) {
+function addRecoveryWindows(checkpoints, input, snapshots, participants, membershipEvents) {
   const key = (deviceId, from) => JSON.stringify([deviceId, from])
   const windows = new Map()
   for (const row of checkpoints) {
@@ -234,6 +241,12 @@ function addRecoveryWindows(checkpoints, input, participants, membershipEvents) 
   }
   const earliest = (...times) => times.filter((time) => typeof time === 'string').sort()[0]
   for (const participant of participants) {
+    const starting = participant.mission_team_id === null ? [participant.traccar_device_id]
+      : JSON.parse(participant.starting_member_device_ids_json ?? '[]')
+    for (const deviceId of starting) {
+      if (!windows.has(key(deviceId, participant.effective_from))) add(deviceId, participant.effective_from, participant.added_at)
+    }
+    if (!snapshots.has(participant.id)) continue
     const end = earliest(participant.removed_at, input.now)
     if (participant.mission_team_id === null) {
       add(participant.traccar_device_id, participant.added_at, end)

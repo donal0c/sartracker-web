@@ -26,6 +26,7 @@ type ParticipantTimes = {
   readonly effective_from: string
   readonly added_at: string
   readonly removed_at: string | null
+  readonly starting_member_device_ids_json?: string | null
 }
 type MembershipTimes = {
   readonly mission_team_id: string

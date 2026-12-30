@@ -215,6 +215,39 @@ describe('correcting a mission start recorded by a fast clock [audit B4]', () =>
     ])
   })
 
+  it.each([false, true])('lets the mission finish when the clock moved back between Start and choosing people, saved first: %s', async (savedFirst) => {
+    const mission = await store.createMission({ name: 'Start race' })
+    vi.setSystemTime('2026-08-20T10:00:00.500Z')
+    if (savedFirst) await store.recordMissionClockMovedBack(mission.id)
+    await store.selectMissionParticipants({ mission_id: mission.id, selected_by: 'Coordinator',
+      devices: [{ traccar_device_id: '20' }],
+      groups: [{ traccar_group_id: '101', name: 'Team A', member_device_ids: ['11', '12'] }] })
+    vi.setSystemTime(NOW)
+    await expect(store.finishMission(mission.id)).rejects.toThrow(/clock moved back/u)
+    if (!savedFirst) await store.recordMissionClockMovedBack(mission.id)
+    // People were chosen before the recorded start, so it cannot be confirmed as right.
+    vi.setSystemTime('2026-08-20T11:30:00.000Z')
+    await expect(correct(mission.id, FAST_START)).rejects.toThrow(/cannot be confirmed/u)
+    await correct(mission.id)
+    expect((await store.listParticipantBackfillCheckpoints(mission.id)).filter((row) => row.window_from === TRUE_START)
+      .map((row) => [row.traccar_device_id, row.window_to]).sort()).toEqual(
+      ['11', '12', '20'].map((id) => [id, '2026-08-20T10:00:00.500Z']))
+    await completeHistory(mission.id)
+    await expect(store.finishMission(mission.id)).resolves.toMatchObject({ status: 'finished' })
+  })
+
+  it('will not move people past something saved after the clock moved back', async () => {
+    const mission = await store.createMission({ name: 'Later write', start_time: '2026-08-20T09:30:00.000Z' })
+    await store.addMissionParticipant({ mission_id: mission.id, kind: 'device', ref: '40', confirmed_by: 'Coordinator' })
+    await store.recordMissionClockMovedBack(mission.id)
+    vi.setSystemTime('2026-08-20T10:08:00.000Z')
+    await store.recordMissionClockMovedBack(mission.id)
+    vi.setSystemTime('2026-08-20T10:04:00.000Z')
+    await store.addMissionParticipant({ mission_id: mission.id, kind: 'device', ref: '41', confirmed_by: 'Coordinator' })
+    await expect(correct(mission.id, '2026-08-20T10:06:00.000Z')).rejects.toThrow(/must be 2026-08-20T10:04:00.000Z or earlier/u)
+    await expect(correct(mission.id, '2026-08-20T10:03:00.000Z')).resolves.not.toHaveProperty('clock_moved_back')
+  })
+
   it('counts a pause correction once when the clock has to be corrected a second time', async () => {
     const { id } = await store.createMission({ name: 'Two corrections' })
     vi.setSystemTime('2026-08-20T11:04:00.000Z')
