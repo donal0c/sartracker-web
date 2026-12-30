@@ -23,6 +23,7 @@ const {
   createCorrectionAttachmentPair,
   enterCorrectionAttachmentRoot,
   proveCorrectionAttachmentResidue,
+  removeUncommittedCorrectionAttachment,
   revalidateCorrectionAttachmentResidue,
 } = require('./archive-correction-directory-capability.cjs')
 
@@ -200,6 +201,9 @@ async function runCorrection(request) {
           )
         }
         assertBoundAttachmentRoot(custodyState)
+        // Refused photo references roll back completely here, so the caller sees the
+        // reason. Other failures keep their copies for the recovery process.
+        const removesCopies = error?.code === 'ARCHIVE_REHYDRATE_ATTACHMENT_INVALID'
         const inspection = prepareCorrectionAttachmentCustodyReconciliation({
           db: database,
           plan: custodyState.plan,
@@ -232,6 +236,21 @@ async function runCorrection(request) {
               expected: entry,
             }, observation)
           },
+          ...(removesCopies ? {
+            removeUncommittedEntry: (entry, observation) => {
+              throwIfCancelled()
+              assertBoundAttachmentRoot(custodyState)
+              return removeUncommittedCorrectionAttachment({
+                sourcePath: path.join(
+                  request.attachmentDirectory,
+                  entry.entryName.slice('attachments/'.length),
+                ),
+                targetName: entry.targetName,
+                peerName: entry.peerName,
+                expected: entry,
+              }, observation)
+            },
+          } : {}),
         })).immediate()
       } catch (recoveryError) {
         const failure = correctionError(

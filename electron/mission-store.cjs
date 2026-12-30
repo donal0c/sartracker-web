@@ -84,7 +84,10 @@ const {
 const {
   startArchiveCorrectionAttachmentRecovery,
 } = require('./archive-correction-custody-recovery-runner.cjs')
-const { releaseReverifiedCorrectionCommit } = require('./archive-correction-reverification.cjs')
+const {
+  recordCorrectionCommitUnverified,
+  releaseReverifiedCorrectionCommit,
+} = require('./archive-correction-reverification.cjs')
 const {
   startArchiveCustodyOperation,
 } = require('./archive-custody-operation-runner.cjs')
@@ -1389,23 +1392,20 @@ function createElectronMissionStore(options) {
 
   /** Retains an unresolved correction journal as a durable archive-lane blocker. */
   function markArchiveCorrectionAttachmentRecoveryRequired() {
-    markArchiveCorrectionRecoveryRequired(ARCHIVE_CORRECTION_ATTACHMENT_RECOVERY_REQUIRED)
-  }
-
-  /** Retains an exact-operation commit ambiguity across restart. */
-  function markArchiveCorrectionCommitUnverified() {
-    markArchiveCorrectionRecoveryRequired(ARCHIVE_REHYDRATE_COMMIT_UNVERIFIED)
-  }
-
-  /** Persists one closed correction recovery failure code. */
-  function markArchiveCorrectionRecoveryRequired(code) {
-    archiveCorrectionAttachmentRecoveryFailure = code
+    archiveCorrectionAttachmentRecoveryFailure = ARCHIVE_CORRECTION_ATTACHMENT_RECOVERY_REQUIRED
     if (storeClosed) return
     db.prepare(`INSERT INTO metadata (key, value) VALUES (?, ?)
       ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run(
       ARCHIVE_CORRECTION_RECOVERY_METADATA_KEY,
       archiveCorrectionAttachmentRecoveryFailure,
     )
+  }
+
+  /** Retains an exact-operation commit ambiguity and its subject across restart. */
+  function markArchiveCorrectionCommitUnverified(correction) {
+    archiveCorrectionAttachmentRecoveryFailure = ARCHIVE_REHYDRATE_COMMIT_UNVERIFIED
+    if (storeClosed) return
+    recordCorrectionCommitUnverified(db, correction)
   }
 
   /** Releases the exact correction admission after its worker has physically exited. */
@@ -3253,7 +3253,7 @@ function createElectronMissionStore(options) {
               const currentMission = getMission(db, rehydrationInput.missionId)
               if (currentMission.status === 'finished'
                 || hasCorrectionAttachmentRecoveryResidue()) {
-                markArchiveCorrectionCommitUnverified()
+                markArchiveCorrectionCommitUnverified(rehydrationInput)
               }
               const failure = new Error(
                 'Archive correction utility success did not match the exact durable commit.',
@@ -3275,7 +3275,7 @@ function createElectronMissionStore(options) {
             )
             const status = getMission(db, rehydrationInput.missionId).status
             if (!committedCorrection && status === 'finished') {
-              markArchiveCorrectionCommitUnverified()
+              markArchiveCorrectionCommitUnverified(rehydrationInput)
               if (error?.code === ARCHIVE_REHYDRATE_COMMIT_UNVERIFIED) throw error
               const failure = new Error(
                 'Archive correction durable state does not identify the exact operation.',

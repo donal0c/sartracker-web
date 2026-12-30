@@ -1,6 +1,6 @@
 import { fork } from 'node:child_process'
-import { createHash } from 'node:crypto'
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { createHash, randomUUID } from 'node:crypto'
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -27,13 +27,23 @@ interface MissionStore {
   readonly startMissionCleanup: (input: Row, context: Row) => Promise<Row>
   readonly getMission: (missionId: string) => Promise<Row>
   readonly unlockFinalizedMission: (input: Row) => Promise<Row>
+  readonly readMissionReview: (input: Row) => Promise<{ readonly auditEvents: readonly Row[] }>
+  readonly readMissionReplay: (input: Row) => Promise<{ readonly missionLifecycle: Row }>
   readonly prepareClose: () => Promise<void>
   readonly close: () => void
+}
+
+interface Relocation {
+  readonly referenceKind: string
+  readonly referenceId: string
+  readonly previous: Row
+  readonly replacement: Row
 }
 
 const PHOTO_COUNT = 60
 const OLD_READER_LIMIT_BYTES = 64 * 1024
 const RECOVERY_KEY = 'archive_correction_attachment_recovery_failure'
+const SUBJECT_KEY = 'archive_correction_commit_unverified_subject'
 const UNVERIFIED = 'ARCHIVE_REHYDRATE_COMMIT_UNVERIFIED'
 const CUSTODY = {
   passphrase: 'Many Photos Restore 2026!',
@@ -90,11 +100,16 @@ function referencesFor(userDataPath: string, missionId: string, attachmentPath: 
   ])
 }
 
-/** Archives, cleans up and restores one mission holding many photo markers. */
-async function restoreMissionWithManyPhotos(userDataPath: string, store: MissionStore) {
+/** Archives and cleans up one mission holding many photo markers, returning its restore request. */
+async function archiveMissionWithManyPhotos(
+  userDataPath: string,
+  store: MissionStore,
+  editSnapshot: (database: InstanceType<typeof Database>) => void = () => undefined,
+) {
   const mission = await store.createMission({ name: 'Many photos correction' })
+  const markerPrefix = randomUUID().slice(0, 8)
   const attachments = path.join(userDataPath, 'missions', mission.id, 'attachments')
-  const staged = path.join(userDataPath, 'stage', 'attachments')
+  const staged = path.join(userDataPath, 'stage', mission.id, 'attachments')
   mkdirSync(attachments, { recursive: true })
   mkdirSync(staged, { recursive: true })
   const photos = Array.from({ length: PHOTO_COUNT }, (_, index) => ({
@@ -109,7 +124,7 @@ async function restoreMissionWithManyPhotos(userDataPath: string, store: Mission
     })
     await store.upsertMarker({
       mission_id: mission.id,
-      id: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+      id: `${markerPrefix}-0000-4000-8000-${String(index).padStart(12, '0')}`,
       type: 'clue',
       name: `Photo ${index}`,
       lat: 52.1,
@@ -131,19 +146,21 @@ async function restoreMissionWithManyPhotos(userDataPath: string, store: Mission
   const finalized = await store.finalizeMission(mission.id, CUSTODY)
   const archiveId = (finalized.archive as { readonly id: string }).id
   await store.syncBackup('correction-fixture')
-  const snapshotPath = path.join(userDataPath, 'snapshot.sqlite')
+  const snapshotPath = path.join(userDataPath, `snapshot-${mission.id}.sqlite`)
   copyFileSync(path.join(userDataPath, 'mission-store.backup.sqlite'), snapshotPath)
   await store.startMissionCleanup({
     missionId: mission.id, archiveId, slotType: 'passphrase', secret: CUSTODY.passphrase,
   }, {
-    operationId: '41414141-4141-4141-8141-414141414141', reviewActivity: false, onProgress: () => undefined,
+    operationId: randomUUID(), reviewActivity: false, onProgress: () => undefined,
   })
   for (const photo of photos) {
     rmSync(photo.livePath, { force: true })
     writeFileSync(path.join(staged, photo.name), photo.bytes, { mode: 0o600 })
   }
+  const snapshot = new Database(snapshotPath)
+  try { editSnapshot(snapshot) } finally { snapshot.close() }
   const identity = statSync(snapshotPath)
-  const restored = await store.unlockFinalizedMission({
+  const request = {
     mission_id: mission.id,
     archive_id: archiveId,
     snapshot_path: snapshotPath,
@@ -153,8 +170,53 @@ async function restoreMissionWithManyPhotos(userDataPath: string, store: Mission
     attachment_mappings: mappings,
     admin_name: 'Duty Admin',
     reason: 'Correct a mission with many photos.',
+  }
+  return {
+    missionId: mission.id, archiveId, attachments, request,
+    referenceCount: mappings.flatMap((entry) => entry.references).length,
+  }
+}
+
+/** Archives, cleans up and restores one mission holding many photo markers. */
+async function restoreMissionWithManyPhotos(userDataPath: string, store: MissionStore) {
+  const archived = await archiveMissionWithManyPhotos(userDataPath, store)
+  return { ...archived, restored: await store.unlockFinalizedMission(archived.request) }
+}
+
+/** Stores the block that earlier versions left, which named no mission. */
+function storeEarlierVersionBlock(userDataPath: string): void {
+  withDatabase(userDataPath, (database) => database
+    .prepare('INSERT OR REPLACE INTO metadata (key, value) VALUES (?, ?)').run(RECOVERY_KEY, UNVERIFIED))
+}
+
+/** Rewrites the relocation list of the one stored unlock record. */
+function editRelocations(userDataPath: string, edit: (relocations: Relocation[]) => unknown[]): void {
+  withDatabase(userDataPath, (database) => {
+    const { id, details_json: json } = database.prepare(
+      "SELECT id, details_json FROM mission_events WHERE event_type = 'mission_unlocked'").get()
+    const details = JSON.parse(json)
+    details.attachment_reference_relocations = edit(details.attachment_reference_relocations)
+    const edited = JSON.stringify(details)
+    expect(Buffer.byteLength(edited, 'utf8')).toBeGreaterThan(OLD_READER_LIMIT_BYTES)
+    database.prepare('UPDATE mission_events SET details_json = ? WHERE id = ?').run(edited, id)
   })
-  return { missionId: mission.id, archiveId, restored, referenceCount: mappings.flatMap((entry) => entry.references).length }
+}
+
+/** Restarts the store and requires the block to remain with no confirmation event. */
+async function expectBlockKept(userDataPath: string, missionId: string): Promise<void> {
+  const store = openStore(userDataPath)
+  try {
+    await expect(store.getMission(missionId)).resolves.toMatchObject({
+      storage_state: 'recovery_required', archive_recovery_code: UNVERIFIED,
+    })
+  } finally {
+    await closeStore(store)
+  }
+  withDatabase(userDataPath, (database) => {
+    expect(database.prepare('SELECT value FROM metadata WHERE key = ?').get(RECOVERY_KEY)).toEqual({ value: UNVERIFIED })
+    expect(database.prepare(`SELECT 1 FROM mission_events
+      WHERE event_type = 'mission_archive_correction_reverified'`).get()).toBeUndefined()
+  })
 }
 
 /** Creates one owned application-data folder, resolved because macOS links its temporary folder. */
@@ -197,7 +259,7 @@ describe('archive correction for a mission with many photos [audit B8]', () => {
       await closeStore(store)
       const operationId = withDatabase(userDataPath, (database) => {
         // Earlier versions could not read this unlock record and stored this blocker.
-        database.prepare('INSERT OR REPLACE INTO metadata (key, value) VALUES (?, ?)').run(RECOVERY_KEY, UNVERIFIED)
+        database.prepare('INSERT INTO metadata (key, value) VALUES (?, ?)').run(RECOVERY_KEY, UNVERIFIED)
         const original = database.prepare(`SELECT json_extract(details_json, '$.archive_correction_operation_id') AS id
           FROM mission_events WHERE mission_id = ? AND event_type = 'mission_unlocked'`).get(missionId).id
         // A record naming another operation does not own the restored photo names.
@@ -231,6 +293,128 @@ describe('archive correction for a mission with many photos [audit B8]', () => {
       })
       await store.finalizeMission(missionId, CUSTODY)
       await expect(store.getMission(missionId)).resolves.toMatchObject({ status: 'finalized', storage_state: 'live' })
+    } finally {
+      await closeStore(store)
+    }
+  }, 120_000)
+
+  it('opens Review and Replay when the unlock record is larger than either result limit', async () => {
+    const userDataPath = createUserDataPath()
+    const store = openStore(userDataPath)
+    try {
+      const { missionId } = await restoreMissionWithManyPhotos(userDataPath, store)
+      let count = 0
+      editRelocations(userDataPath, (relocations) => {
+        const copies = Math.ceil((9 * 1024 * 1024) / Buffer.byteLength(JSON.stringify(relocations), 'utf8'))
+        const enlarged = Array.from({ length: copies }, (_, copy) => relocations.map((relocation) => ({
+          ...relocation, referenceId: `${relocation.referenceId}-${copy}`,
+        }))).flat()
+        count = enlarged.length
+        return enlarged
+      })
+      await expect(store.getMission(missionId)).resolves.toMatchObject({ storage_state: 'live' })
+      const review = await store.readMissionReview({ missionId, includeTelemetry: false, auditLimit: 500 })
+      const unlock = review.auditEvents.find((event) => event.event_type === 'mission_unlocked')
+      expect(JSON.parse(String(unlock?.details_json))).toMatchObject({
+        admin_name: 'Duty Admin', storage_state: 'live', attachment_reference_relocation_count: count,
+      })
+      const replay = await store.readMissionReplay({
+        missionId, selectedTime: new Date().toISOString(), trackLimit: 1_000,
+      })
+      expect(replay.missionLifecycle).toMatchObject({ event_type: 'mission_unlocked', state: 'finished' })
+      expect(JSON.parse(String(replay.missionLifecycle.details_json)))
+        .toMatchObject({ attachment_reference_relocation_count: count })
+    } finally {
+      await closeStore(store)
+    }
+  }, 120_000)
+
+  it('keeps an earlier block when the saved photo references are damaged or incomplete', async () => {
+    const userDataPath = createUserDataPath()
+    const store = openStore(userDataPath)
+    const { missionId } = await restoreMissionWithManyPhotos(userDataPath, store).finally(() => closeStore(store))
+    storeEarlierVersionBlock(userDataPath)
+    let original: Relocation[] = []
+    const damage: readonly ((relocations: Relocation[]) => unknown[])[] = [
+      // Several entries replaced by copies of another legitimate entry.
+      (relocations) => relocations.map((entry, index) => (index < 5 ? relocations[10] : entry)),
+      // One restored reference missing from the list.
+      (relocations) => relocations.slice(1),
+      // Two entries whose restored paths were exchanged.
+      ([first, ...rest]) => {
+        const last = rest.at(-1) as Relocation
+        return [{ ...first, replacement: { ...first?.replacement, attachment_path: last.replacement.attachment_path } }, ...rest]
+      },
+    ]
+    editRelocations(userDataPath, (relocations) => { original = relocations; return relocations })
+    for (const apply of damage) {
+      editRelocations(userDataPath, () => apply(original))
+      await expectBlockKept(userDataPath, missionId)
+    }
+  }, 120_000)
+
+  it('keeps a block that may belong to another mission', async () => {
+    const userDataPath = createUserDataPath()
+    const store = openStore(userDataPath)
+    const { missionId, otherId } = await (async () => {
+      const restored = await restoreMissionWithManyPhotos(userDataPath, store)
+      const other = await archiveMissionWithManyPhotos(userDataPath, store)
+      return { missionId: restored.missionId, otherId: other.missionId }
+    })().finally(() => closeStore(store))
+    // The other restore changed the mission state without a readable unlock record.
+    withDatabase(userDataPath, (database) => database
+      .prepare("UPDATE missions SET status = 'finished' WHERE id = ?").run(otherId))
+    storeEarlierVersionBlock(userDataPath)
+    await expectBlockKept(userDataPath, missionId)
+
+    // This version records the subject of a block, which startup never releases.
+    withDatabase(userDataPath, (database) => {
+      database.prepare("UPDATE missions SET status = 'finalized' WHERE id = ?").run(otherId)
+      database.prepare('INSERT INTO metadata (key, value) VALUES (?, ?)')
+        .run(SUBJECT_KEY, JSON.stringify({ missionId: otherId }))
+    })
+    await expectBlockKept(userDataPath, missionId)
+  }, 120_000)
+
+  it('reports a refused oversized restore, removes its photo copies and leaves archive work available', async () => {
+    const userDataPath = createUserDataPath()
+    const store = openStore(userDataPath)
+    try {
+      const { missionId, attachments, request } = await archiveMissionWithManyPhotos(userDataPath, store, (snapshot) => {
+        snapshot.prepare('UPDATE markers SET attachment_path = ? WHERE id = (SELECT MIN(id) FROM markers)')
+          .run(`/${'x'.repeat(17 * 1024 * 1024)}`)
+      })
+      await expect(store.unlockFinalizedMission(request)).rejects.toMatchObject({
+        code: 'ARCHIVE_REHYDRATE_ATTACHMENT_INVALID',
+      })
+      expect(readdirSync(attachments).filter((name) => name.includes('correction-'))).toEqual([])
+      await expect(store.getMission(missionId)).resolves.toMatchObject({ status: 'finalized', storage_state: 'archived' })
+      withDatabase(userDataPath, (database) => {
+        expect(database.prepare("SELECT key FROM metadata WHERE key LIKE 'archive_correction%'").all()).toEqual([])
+      })
+    } finally {
+      await closeStore(store)
+    }
+  }, 120_000)
+
+  it.each([
+    ['a correction whose list holds arbitrary text', { }],
+    ['an ordinary unlock', {
+      archive_correction_operation_id: undefined, restored_from_archive_id: undefined, storage_state: undefined,
+    }],
+  ])('does not treat a mission as live from %s above 64 KiB', async (_label, overrides) => {
+    const userDataPath = createUserDataPath()
+    const store = openStore(userDataPath)
+    try {
+      const { missionId } = await restoreMissionWithManyPhotos(userDataPath, store)
+      withDatabase(userDataPath, (database) => {
+        const { id, details_json: json } = database.prepare(
+          "SELECT id, details_json FROM mission_events WHERE event_type = 'mission_unlocked'").get()
+        database.prepare('UPDATE mission_events SET details_json = ? WHERE id = ?').run(JSON.stringify({
+          ...JSON.parse(json), ...overrides, attachment_reference_relocations: ['x'.repeat(OLD_READER_LIMIT_BYTES)],
+        }), id)
+      })
+      await expect(store.getMission(missionId)).resolves.toMatchObject({ storage_state: 'cleanup_in_progress' })
     } finally {
       await closeStore(store)
     }

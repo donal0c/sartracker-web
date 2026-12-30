@@ -294,12 +294,17 @@ function isCorrectionAttachmentTargetName(value) {
     && /^correction-[0-9a-f]{16}-[0-9a-f]{4}-[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?-[0-9a-f]{16}(?:\.[a-z0-9]{1,10})?$/u.test(value)
 }
 
-/** Reports whether one restored path carries the name prefix derived from this operation. */
-function isOperationCorrectionAttachmentName(attachmentPath, operationId) {
-  if (typeof attachmentPath !== 'string') return false
-  const name = path.basename(attachmentPath)
-  return isCorrectionAttachmentTargetName(name)
-    && name.startsWith(`correction-${correctionOperationToken(operationId)}-`)
+/**
+ * Builds a check that restored paths carry the name prefix derived from one operation.
+ * Either separator is accepted: an archive may be read on another platform.
+ */
+function createOperationAttachmentPathCheck(operationId) {
+  const prefix = `correction-${correctionOperationToken(operationId)}-`
+  return (attachmentPath) => {
+    if (typeof attachmentPath !== 'string') return false
+    const name = attachmentPath.split(/[\\/]/u).at(-1)
+    return name.startsWith(prefix) && isCorrectionAttachmentTargetName(name)
+  }
 }
 
 /** Derives the short operation token embedded in every restored attachment name. */
@@ -397,9 +402,9 @@ module.exports = {
   clearCorrectionAttachmentCustody,
   correctionAttachmentPeerName,
   createCorrectionAttachmentCustodyPlan,
+  createOperationAttachmentPathCheck,
   hasCorrectionAttachmentCustody,
   isCorrectionAttachmentTargetName,
-  isOperationCorrectionAttachmentName,
   prepareCorrectionAttachmentCustodyReconciliation,
   readCorrectionAttachmentCustody,
   reconcileCorrectionAttachmentCustody,

@@ -1,9 +1,7 @@
 'use strict'
 
-const {
-  hasCorrectionAttachmentCustody,
-  isOperationCorrectionAttachmentName,
-} = require('./archive-correction-custody.cjs')
+const { readArchiveAttachmentReferenceLedger } = require('./archive-attachments.cjs')
+const { hasCorrectionAttachmentCustody } = require('./archive-correction-custody.cjs')
 const {
   MAX_CORRECTION_UNLOCK_EVENT_BYTES,
   MAX_MISSION_EVENT_BYTES,
@@ -13,26 +11,31 @@ const { deriveArchiveLifecycleEventId } = require('./mission-finalization-bounda
 const { readMissionLiveReviewStorageState } = require('./mission-live-review-access.cjs')
 
 const RECOVERY_KEY = 'archive_correction_attachment_recovery_failure'
+const SUBJECT_KEY = 'archive_correction_commit_unverified_subject'
 const COMMIT_UNVERIFIED = 'ARCHIVE_REHYDRATE_COMMIT_UNVERIFIED'
 
 /**
  * Releases the commit-unverified block that earlier versions stored because they
  * could not read an unlock record above 64 KiB. Any other cause keeps the block.
- * The block stops every later correction and unlock, so the newest unlock is the
- * one it refers to. Returns whether the block was released.
+ * Earlier versions did not record which mission the block was for. It was always a
+ * finished mission, so every finished mission must prove live before release. This
+ * version records its subject, and such a block is never released here because its
+ * reader already accepts large unlock records. Returns whether the block was released.
  */
 function releaseReverifiedCorrectionCommit(db, appendAuditEvent) {
   return db.transaction(() => {
     if (db.prepare('SELECT value FROM metadata WHERE key = ?').get(RECOVERY_KEY)?.value !== COMMIT_UNVERIFIED
+      || db.prepare('SELECT 1 FROM metadata WHERE key = ?').get(SUBJECT_KEY) !== undefined
       || hasCorrectionAttachmentCustody(db)) return false
     const event = readNewestOversizedUnlock(db)
-    if (event === null || !ownsRestoredAttachments(event)) return false
+    if (event === null || !matchesRestoredAttachments(db, event)) return false
     const { details } = event
     // Proven against the ordinary live-storage check, with the block set aside
     // inside this transaction. A failed proof puts it back unchanged.
     db.prepare('DELETE FROM metadata WHERE key = ?').run(RECOVERY_KEY)
-    const status = db.prepare('SELECT status FROM missions WHERE id = ?').get(event.missionId)?.status
-    if (status !== 'finished' || readMissionLiveReviewStorageState(db, event.missionId) !== 'live') {
+    const finished = db.prepare("SELECT id FROM missions WHERE status = 'finished'").all()
+    if (!finished.some(({ id }) => id === event.missionId)
+      || !finished.every(({ id }) => readMissionLiveReviewStorageState(db, id) === 'live')) {
       db.prepare('INSERT INTO metadata (key, value) VALUES (?, ?)').run(RECOVERY_KEY, COMMIT_UNVERIFIED)
       return false
     }
@@ -60,17 +63,34 @@ function readNewestOversizedUnlock(db) {
   return details === null ? null : { id: newest.id, missionId: newest.mission_id, details }
 }
 
-/** Requires the unlock's operation to be the one that named every restored attachment. */
-function ownsRestoredAttachments({ id, details }) {
-  const {
-    archive_correction_operation_id: operationId,
-    attachment_reference_relocations: relocations,
-    restored_from_archive_id: archiveId,
-  } = details
-  if (typeof operationId !== 'string' || typeof archiveId !== 'string'
-    || id !== deriveArchiveLifecycleEventId(archiveId, 'mission-unlocked')) return false
-  return relocations.length > 0 && relocations.every((relocation) =>
-    isOperationCorrectionAttachmentName(relocation?.replacement?.attachment_path, operationId))
+/**
+ * Requires the unlock's relocation list to name exactly the photo references now in
+ * the restored mission, each with the path it now holds.
+ */
+function matchesRestoredAttachments(db, { id, missionId, details }) {
+  if (id !== deriveArchiveLifecycleEventId(details.restored_from_archive_id, 'mission-unlocked')) return false
+  const restoredPaths = new Map()
+  for (const record of readArchiveAttachmentReferenceLedger({ db, missionId, restored: true })) {
+    for (const { referenceKind, referenceId } of record.references) {
+      restoredPaths.set(`${referenceKind}\0${referenceId}`, record.sourcePath)
+    }
+  }
+  const relocations = details.attachment_reference_relocations
+  return relocations.length === restoredPaths.size
+    && relocations.every(({ referenceKind, referenceId, replacement }) =>
+      restoredPaths.get(`${referenceKind}\0${referenceId}`) === replacement.attachment_path
+      && (replacement.relative_path === undefined || replacement.relative_path
+        === `missions/${missionId}/attachments/${replacement.attachment_path.split(/[\\/]/u).at(-1)}`))
 }
 
-module.exports = { releaseReverifiedCorrectionCommit }
+/** Persists a commit-unverified block together with the correction it refers to. */
+function recordCorrectionCommitUnverified(db, { missionId, archiveId, operationId }) {
+  const write = db.prepare(`INSERT INTO metadata (key, value) VALUES (?, ?)
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value`)
+  db.transaction(() => {
+    write.run(RECOVERY_KEY, COMMIT_UNVERIFIED)
+    write.run(SUBJECT_KEY, JSON.stringify({ missionId, archiveId, operationId }))
+  }).immediate()
+}
+
+module.exports = { recordCorrectionCommitUnverified, releaseReverifiedCorrectionCommit }
