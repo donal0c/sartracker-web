@@ -285,6 +285,53 @@ test.describe('M15 mission review workspace', () => {
   })
 
   test('DON-431: overlapping batches remain inspectable at different zooms while basemap tiles stall', async ({ page }) => {
+    await inspectOverlappingReplay(page, false)
+  })
+
+  test('DON-450: marker, current and batched dots remain ordered during label reloads', async ({ page }) => {
+    await inspectOverlappingReplay(page, true)
+  })
+
+  /** Exercise the original stalled map and a forced overlap between filter and label work. */
+  async function inspectOverlappingReplay(page: Page, withMarker: boolean) {
+    const errors: Error[] = []
+    page.on('pageerror', error => errors.push(error))
+    // Hold the first tile's label work across two real filter changes. MapLibre
+    // 5.22 can lose the raw tile on the second reparse before the first completes.
+    if (withMarker) await page.evaluate(() => {
+      // The browser store omits object history. Feed a synthetic retained marker
+      // to the real projector alongside the harness's two batches of fixes.
+      window.Worker = class extends Worker {
+        constructor(url: string | URL, options?: WorkerOptions) {
+          super(url, options)
+          if (!String(url).includes('replay-map-worker')) return
+          const send = this.postMessage.bind(this)
+          this.postMessage = (data: { finish?: boolean }) => send(data.finish ? { ...data, objects: [{
+            object_type: 'marker', object_id: 'clue', operation: 'created',
+            state: { id: 'clue', name: 'Boot Print', type: 'clue', lon: -9, lat: 52 },
+          }] } : data)
+        }
+      }
+      const live = (window as Window & { __SARTRACKER_MAP__?: import('maplibre-gl').Map }).__SARTRACKER_MAP__!
+      const prototype = Object.getPrototypeOf(live.style) as typeof live.style
+      const getGlyphs = prototype.getGlyphs
+      let firstTile: string | undefined
+      let changes = 0
+      prototype.getGlyphs = async function (id, params) {
+        if (params.source === 'review-evidence') {
+          firstTile ??= params.tileID.key
+          if (params.tileID.key === firstTile && changes < 2) {
+            const panel = document.querySelector<HTMLElement>('[data-testid="mission-replay-map"]')!
+            if (!changes) this.map.on('zoomend', () => { panel.dataset.zoom = String(this.map.getZoom()) })
+            const gpx = [...panel.querySelectorAll('label')].find(label => label.textContent?.includes('Dated GPX'))!
+            gpx.querySelector('input')!.click()
+            panel.dataset.filterChanges = String(++changes)
+            await new Promise(resolve => setTimeout(resolve, 300))
+          }
+        }
+        return getGlyphs.call(this, id, params)
+      }
+    })
     // Keep raster requests pending until the test page closes. Replay
     // evidence and clicks must work even when the map cannot reach idle.
     let stalledTiles = 0
@@ -309,7 +356,8 @@ test.describe('M15 mission review workspace', () => {
     const map = page.getByTestId('mission-replay-map')
     await expect(map).toContainText('1,000 / 1,000 selected-time records read')
     const popup = map.locator('.sar-map-popup')
-    const inspect = async (label: string) => {
+    const current = /(?:alpha · last known at selected time 2026-04-10T16:16:38|bravo · last known at selected time 2026-04-10T16:16:39)\.000Z/
+    const inspect = async (label: string | RegExp) => {
       await expect(async () => {
         const canvas = map.locator('canvas')
         await canvas.scrollIntoViewIfNeeded()
@@ -318,19 +366,35 @@ test.describe('M15 mission review workspace', () => {
         await expect(popup).toContainText(label, { timeout: 1_000 })
       }).toPass({ timeout: 10_000 })
     }
-    await inspect('last known at selected time')
+    if (withMarker) {
+      await expect(map).toHaveAttribute('data-filter-changes', '2')
+      await inspect('Boot Print')
+      await map.getByLabel('Markers and drawings').uncheck()
+    }
+    await inspect(current)
     expect(stalledTiles).toBeGreaterThan(0)
     await map.getByLabel('Current at selected time').uncheck()
     await expect(popup).toHaveCount(0)
     await inspect('bravo 2026-04-10T16:16:39.000Z')
     await popup.locator('button').click()
     await map.getByRole('button', { name: 'Zoom out' }).click()
+    if (withMarker) await expect(map).toHaveAttribute('data-zoom', '14')
+    await inspect('bravo 2026-04-10T16:16:39.000Z')
+    await map.getByLabel('Current at selected time').check()
+    await inspect(current)
+    if (withMarker) {
+      await map.getByLabel('Markers and drawings').check()
+      await inspect('Boot Print')
+      await map.getByLabel('Markers and drawings').uncheck()
+    }
+    await map.getByLabel('Current at selected time').uncheck()
     await inspect('bravo 2026-04-10T16:16:39.000Z')
     await map.getByLabel('Breadcrumbs').uncheck()
     await expect(popup).toHaveCount(0)
     await page.getByTestId('mission-replay-return-live').click()
     await expect(map).toHaveCount(0)
-  })
+    expect(errors).toEqual([])
+  }
 
   test('DON-278: browser replay later then earlier restores the exact 500-point page', async ({ page }) => {
     await page.evaluate(async () => {

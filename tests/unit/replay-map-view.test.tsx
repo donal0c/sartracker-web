@@ -32,12 +32,15 @@ const fake = vi.hoisted(() => ({
   createObjectURL: vi.fn(),
   removeMap: vi.fn(),
   setData: vi.fn(),
+  fitBounds: vi.fn(),
+  repaint: vi.fn(),
   replaceStyleError: null as Error | null,
   rasterTilesLoaded: true,
   workerLoaded: true,
   evidenceTilesLoaded: true,
-  setFilter: vi.fn(), queryRenderedFeatures: vi.fn<() => { properties: { batch: string } }[]>(() => []),
+  setFilter: vi.fn(), queryRenderedFeatures: vi.fn<() => { properties: Record<string, string> }[]>(() => []),
   notice: vi.fn(() => ({ remove: vi.fn() })),
+  diagnostic: vi.fn(),
   decode: vi.fn(async () => ({})),
   createRasterStyle: vi.fn<(id: string) => ModelStyle>(() => ({
     sources: { basemap: {} }, layers: [{ id: 'basemap-layer', type: 'raster' }],
@@ -48,7 +51,7 @@ const fake = vi.hoisted(() => ({
 vi.mock('../../src/infrastructure/settings-store/tauri-settings-store', () => ({ loadAppSettings: fake.loadAppSettings }))
 vi.mock('../../src/features/map/official-map-protocol', () => ({ registerOfficialMapProtocol: fake.registerOfficialMapProtocol }))
 vi.mock('../../src/features/map/map-notice-popup', () => ({ openMapNotice: fake.notice }))
-vi.mock('../../src/features/diagnostics/diagnostic-event-log', () => ({ recordDiagnosticEvent: vi.fn() }))
+vi.mock('../../src/features/diagnostics/diagnostic-event-log', () => ({ recordDiagnosticEvent: fake.diagnostic }))
 vi.mock('../../src/features/runtime/runtime-fault-reload', () => ({ reloadRuntimeFaultShell: vi.fn() }))
 vi.mock('../../src/features/map/map-overlay-primitives', () => ({ loadSvgIcon: fake.decode }))
 vi.mock('../../src/features/map/map-style', () => ({ createRasterStyle: fake.createRasterStyle }))
@@ -91,7 +94,8 @@ vi.mock('maplibre-gl', () => ({ default: {
       this.emit('styledataloading')
     }
     getStyle() { return this.style }
-    addControl() {} fitBounds() {}
+    addControl() {}
+    fitBounds = fake.fitBounds
     remove() { fake.removeMap() }
     addSource(id: string) {
       if (id in this.style!.sources) throw new Error(`Source "${id}" already exists.`)
@@ -121,7 +125,7 @@ vi.mock('maplibre-gl', () => ({ default: {
       fake.addImage(id)
     }
     queryRenderedFeatures = fake.queryRenderedFeatures
-    triggerRepaint() {}
+    triggerRepaint = fake.repaint
   }, NavigationControl: class {},
 } }))
 let cleanup: (() => void) | undefined
@@ -188,18 +192,22 @@ async function mount(renderStyle = true) {
     ))
   }
   await render(loading)
-  if (renderStyle) await act(async () => emit('style.load'))
+  if (renderStyle) {
+    await act(async () => emit('style.load'))
+    act(() => emit('render'))
+    act(() => emit('sourcedata', { sourceId: 'review-evidence', isSourceLoaded: true, sourceDataType: 'content' }))
+  }
   return { host, render }
 }
 
 it('distinguishes a retired point during refresh from unavailable details after loading [DON-431]', async () => {
   const { render } = await mount()
   await render(loaded)
-  const click = () => {
-    fake.queryRenderedFeatures.mockReturnValueOnce([{ properties: { batch: 'retired' } }])
-    act(() => emit('click', { point: { x: 10, y: 10 }, lngLat: [-9, 52] }))
-  }
+  act(() => emit('render'))
+  const click = () => act(() => emit('click', { point: { x: 10, y: 10 }, lngLat: [-9, 52] }))
+  fake.queryRenderedFeatures.mockReturnValueOnce([{ properties: { batch: 'retired' } }])
   click()
+  expect(fake.queryRenderedFeatures).not.toHaveBeenCalled()
   expect(fake.notice).toHaveBeenLastCalledWith(fake.map, [-9, 52], expect.stringContaining('Click the point again'))
   act(() => emit('sourcedata', { sourceId: 'review-evidence', isSourceLoaded: true, sourceDataType: 'content' }))
   click()
@@ -216,6 +224,126 @@ it('clears a transient basemap failure when that source finishes loading', async
   expect(host.querySelector('[role="alert"]')).not.toBeNull()
   act(() => emit('sourcedata', { sourceId: 'basemap', isSourceLoaded: false, tile: { state: 'loaded', tileID: { key: 'failed-tile' } } }))
   expect(host.querySelector('[role="alert"]')).toBeNull()
+})
+
+const evidenceSource = { sourceId: 'review-evidence' }
+const content = { ...evidenceSource, sourceDataType: 'content', isSourceLoaded: false }
+/** Deliver a click between two independently controlled render frames. */
+function clickEvidence() {
+  act(() => emit('click', { point: { x: 10, y: 10 }, lngLat: [-9, 52] }))
+}
+
+it('blocks clicks before submission and after a replacement worker fails [DON-450]', async () => {
+  const { render } = await mount(false)
+  await act(async () => emit('style.load'))
+  clickEvidence()
+  expect(fake.queryRenderedFeatures).not.toHaveBeenCalled()
+  act(() => emit('render'))
+  act(() => emit('sourcedata', content))
+  await render(loaded)
+  act(() => emit('render'))
+  act(() => emit('error', evidenceSource))
+  act(() => emit('sourcedata', { ...evidenceSource, tile: { state: 'loaded', tileID: { key: 'old' } }, isSourceLoaded: true }))
+  act(() => emit('render'))
+  clickEvidence()
+  expect(fake.queryRenderedFeatures).not.toHaveBeenCalled()
+  expect(fake.notice).toHaveBeenLastCalledWith(fake.map, [-9, 52], expect.stringContaining('Re-seek'))
+})
+
+it('ignores a revoked worker before the next submission and clears a real warning only on settlement [DON-450]', async () => {
+  const { host, render } = await mount()
+  await render(loaded)
+  act(() => emit('error', evidenceSource))
+  expect(host.querySelector('[role="alert"]')).toBeNull()
+  act(() => emit('render'))
+  act(() => emit('error', evidenceSource))
+  await render(loading)
+  act(() => emit('render'))
+  fake.rasterTilesLoaded = false
+  fake.evidenceTilesLoaded = false
+  act(() => emit('sourcedata', content))
+  act(() => emit('render'))
+  expect(host.querySelector('[role="alert"]')).not.toBeNull()
+  fake.evidenceTilesLoaded = true
+  act(() => emit('render'))
+  expect(host.querySelector('[role="alert"]')).toBeNull()
+})
+
+it('keeps failed tiles distinct through sibling success and idle, then recovers each [DON-450]', async () => {
+  const { host } = await mount()
+  const tile = (key: string, state = 'loaded') => ({ ...evidenceSource, tile: { tileID: { key }, state }, isSourceLoaded: true })
+  for (const key of ['a', 'b']) act(() => emit('error', tile(key, 'errored')))
+  fake.evidenceTilesLoaded = false
+  clickEvidence()
+  expect(fake.notice).toHaveBeenLastCalledWith(fake.map, [-9, 52], expect.stringContaining('Re-seek'))
+  fake.evidenceTilesLoaded = true
+  act(() => emit('sourcedata', tile('a')))
+  act(() => emit('sourcedata', { ...content, isSourceLoaded: true }))
+  act(() => emit('sourcedata', { ...evidenceSource, sourceDataType: 'idle', isSourceLoaded: true }))
+  act(() => emit('render'))
+  clickEvidence()
+  expect(fake.queryRenderedFeatures).not.toHaveBeenCalled()
+  expect(host.querySelector('[role="alert"]')).not.toBeNull()
+  act(() => emit('sourcedata', tile('b')))
+  act(() => emit('render'))
+  clickEvidence()
+  expect(fake.queryRenderedFeatures).toHaveBeenCalledOnce()
+  expect(host.querySelector('[role="alert"]')).toBeNull()
+})
+
+it('blocks the pre-reload frame and the subsequent tile rebuild [DON-450]', async () => {
+  const { host } = await mount()
+  act(() => host.querySelector('input')!.click())
+  act(() => emit('render'))
+  clickEvidence()
+  fake.evidenceTilesLoaded = false
+  act(() => emit('render'))
+  clickEvidence()
+  expect(fake.queryRenderedFeatures).not.toHaveBeenCalled()
+  fake.evidenceTilesLoaded = true
+  act(() => emit('render'))
+  clickEvidence()
+  expect(fake.queryRenderedFeatures).toHaveBeenCalledOnce()
+})
+
+it('wakes queued filters on an evidence failure outside recovery [DON-450]', async () => {
+  const { host } = await mount()
+  fake.evidenceTilesLoaded = false
+  act(() => host.querySelector('input')!.click())
+  act(() => emit('render'))
+  fake.repaint.mockClear()
+  fake.setFilter.mockClear()
+  fake.evidenceTilesLoaded = true
+  act(() => emit('error', evidenceSource))
+  expect(fake.repaint).toHaveBeenCalledOnce()
+  act(() => emit('render'))
+  expect(fake.setFilter).toHaveBeenCalledTimes(5)
+  clickEvidence()
+  expect(fake.notice).toHaveBeenLastCalledWith(fake.map, [-9, 52], expect.stringContaining('Re-seek'))
+})
+
+it('does not submit data after the initial layer filters throw [DON-450]', async () => {
+  const { host } = await mount(false)
+  fake.setFilter.mockImplementationOnce(() => { throw new Error('Initial filters failed') })
+  await act(async () => emit('style.load'))
+  act(() => emit('render'))
+  expect(fake.setData).not.toHaveBeenCalled()
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain('Replay evidence')
+  expect(fake.diagnostic).toHaveBeenCalledOnce()
+})
+
+it.each(['setData', 'fitBounds', 'setFilter'] as const)('fails visibly on synchronous %s failure despite late content [DON-450]', async (method) => {
+  const { host, render } = await mount()
+  fake[method].mockImplementationOnce(() => { throw new Error(method) })
+  if (method === 'setFilter') act(() => host.querySelector('input')!.click())
+  else await render({ ...loaded, data: { ...loaded.data!, bounds: [-9, 52, -8, 53] } })
+  act(() => emit('render'))
+  act(() => emit('sourcedata', { ...content, isSourceLoaded: true }))
+  act(() => emit('render'))
+  clickEvidence()
+  expect(fake.queryRenderedFeatures).not.toHaveBeenCalled()
+  expect(fake.diagnostic).toHaveBeenCalledWith(expect.objectContaining({ fields: { reason: method } }))
+  expect(host.querySelector('[role="alert"]')).not.toBeNull()
 })
 
 it('does not clear an evidence error because an unrelated tile loaded', async () => {
@@ -237,6 +365,55 @@ it('shows one basemap warning while retaining each failed tile until its own rec
   expect(host.querySelectorAll('[role="alert"]')).toHaveLength(1)
   act(() => emit('sourcedata', { sourceId: 'basemap', isSourceLoaded: true, tile: { state: 'loaded', tileID: { key: 'b' } } }))
   expect(host.querySelectorAll('[role="alert"]')).toHaveLength(0)
+})
+
+it('waits for the style frame and coalesces changes while evidence tiles load [DON-450]', async () => {
+  const { host, render } = await mount(false)
+  await render(loaded)
+  await act(async () => emit('style.load'))
+  expect(fake.setData).not.toHaveBeenCalled()
+  act(() => emit('render'))
+  expect(fake.setData).toHaveBeenCalledExactlyOnceWith('blob:replay-1')
+  fake.setFilter.mockClear()
+  fake.evidenceTilesLoaded = false
+  fake.rasterTilesLoaded = false
+  const boxes = host.querySelectorAll('input')
+  act(() => boxes[0]!.click())
+  act(() => emit('render'))
+  act(() => boxes[1]!.click())
+  act(() => emit('render'))
+  expect(fake.setFilter).not.toHaveBeenCalled()
+  fake.evidenceTilesLoaded = true
+  act(() => emit('render'))
+  expect(fake.setFilter).toHaveBeenCalledTimes(5)
+  expect(fake.setFilter).toHaveBeenCalledWith('review-points',
+    expect.arrayContaining([['!', ['in', ['get', 'category'], ['literal', ['breadcrumbs', 'current']]]]]))
+})
+
+it('submits only the latest selection if two seeks arrive before the next frame [DON-450]', async () => {
+  const { render } = await mount()
+  fake.setData.mockClear()
+  await render({ ...loaded, data: { blob: new Blob(['old']), bounds: null, limitations: [] } })
+  await render(loaded)
+  act(() => emit('render'))
+  act(() => emit('render'))
+  expect(fake.setData).toHaveBeenCalledExactlyOnceWith('blob:replay-2')
+  expect(fake.createObjectURL).toHaveBeenLastCalledWith(loaded.data!.blob)
+})
+
+it('reports a failed symbol index without picking an underlying point, then accepts the next marker click [DON-450]', async () => {
+  await mount()
+  const click = () => act(() => emit('click', { point: { x: 10, y: 10 }, lngLat: [-9, 52] }))
+  fake.queryRenderedFeatures.mockImplementationOnce(() => { throw new Error("Out of bounds. Index requested n=0 can't be >= this._numberToString.length 0") })
+  click()
+  expect(fake.queryRenderedFeatures).toHaveBeenCalledOnce()
+  expect(fake.diagnostic).toHaveBeenCalledWith(expect.objectContaining({
+    event: 'replay_map_render_failed', fields: { reason: expect.stringContaining('Out of bounds') },
+  }))
+  expect(fake.notice).toHaveBeenCalledWith(fake.map, [-9, 52], expect.stringContaining('Re-seek'))
+  fake.queryRenderedFeatures.mockReturnValueOnce([{ properties: { label: 'Boot Print' } }, { properties: { label: 'Team A' } }])
+  click()
+  expect(fake.notice).toHaveBeenLastCalledWith(fake.map, [-9, 52], expect.stringContaining('Boot Print'))
 })
 
 it('uses one point filter and includes rendered symbols and labels in click inspection', async () => {
@@ -309,6 +486,7 @@ it('retains evidence that arrives while Replay has no style [DON-388]', async ()
   expect(fake.setData).not.toHaveBeenCalled()
   expect(fake.createObjectURL).not.toHaveBeenCalled()
   await act(async () => map.restore())
+  act(() => emit('render'))
   expect(fake.setData).toHaveBeenLastCalledWith('blob:replay-1')
   expect(fake.createObjectURL).toHaveBeenCalledWith(loaded.data!.blob)
 })
@@ -378,6 +556,7 @@ it('rebuilds a restored snapshot once and waits for both raster and current evid
   expect(map.style?.sources['review-evidence']).toBeDefined()
   expect(map.style?.layers.filter(({ id }) => id === 'review-points')).toHaveLength(1)
   expect(map.listenerCount('click')).toBe(1)
+  act(() => emit('render'))
   expect(fake.setData).toHaveBeenLastCalledWith('blob:replay-2')
   fake.workerLoaded = false
   act(() => emit('sourcedata', { sourceId: 'review-evidence', isSourceLoaded: false, sourceDataType: 'content' }))
@@ -431,6 +610,7 @@ async function recoverThrough(host: HTMLElement, entry: 'restore' | 'retry') {
     expect(fake.map).not.toBe(lostMap)
     await act(async () => emit('style.load'))
   }
+  act(() => emit('render'))
 }
 
 it('drops the previous grid notice while a new Replay renderer recovers [DON-346]', async () => {

@@ -16,13 +16,13 @@ export function unpackReplayDots(batch: Uint8Array, category: string): GeoJSON.F
  * nearest-coordinate guess could identify the wrong person on dense routes.
  */
 export function inspectReplayDots(map: maplibregl.Map, point: maplibregl.Point, batch: Uint8Array, category: string,
-  signal: AbortSignal, report: (text: string) => void): void {
+  signal: AbortSignal, report: (text: string) => void, logFailure: (error: unknown) => void): void {
   const id = REPLAY_INSPECTION_PREFIX + crypto.randomUUID()
   const style = map.style
   let closed = false
   let contentReady = false
   const failure = 'Could not identify the selected dot. Retry the point or re-seek the selected time.'
-  const timer = window.setTimeout(() => finish(failure), 10_000)
+  const timer = window.setTimeout(() => fail(new Error('Replay dot inspection timed out.')), 10_000)
 
   /** Ignore late responses and remove inspection work on map or selection changes. */
   function cancel(): void {
@@ -47,9 +47,16 @@ export function inspectReplayDots(map: maplibregl.Map, point: maplibregl.Point, 
     if (!signal.aborted && map.style === style) report(message)
   }
 
+  /** Log only the first failure of an active inspection. */
+  function fail(error: unknown): void {
+    if (closed) return
+    logFailure(error)
+    finish(failure)
+  }
+
   /** Never inspect partially loaded tiles. */
   function failed(event: maplibregl.ErrorEvent): void {
-    if ('sourceId' in event && event.sourceId === id) finish(failure)
+    if ('sourceId' in event && event.sourceId === id) fail(event.error ?? new Error('Replay dot tile failed.'))
   }
 
   /** Source metadata can precede indexing. Ignore other sources and unrelated tiles. */
@@ -60,7 +67,12 @@ export function inspectReplayDots(map: maplibregl.Map, point: maplibregl.Point, 
   /** Await only the inspection tiles. Offline raster requests can prevent global idle. */
   function inspect(): void {
     if (closed || !contentReady || map.style !== style || !map.getLayer(id) || !map.isSourceLoaded(id)) return
-    const [hit] = map.queryRenderedFeatures(point, { layers: [id] })
+    let hit: maplibregl.MapGeoJSONFeature | undefined
+    try {
+      hit = map.queryRenderedFeatures(point, { layers: [id] })[0]
+    } catch (error) {
+      return fail(error)
+    }
     finish(hit ? `${hit.properties.label} ${hit.properties.time}` : failure)
   }
 
@@ -76,7 +88,7 @@ export function inspectReplayDots(map: maplibregl.Map, point: maplibregl.Point, 
     map.addLayer({ id, source: id, type: 'circle', paint: {
       'circle-radius': 3, 'circle-stroke-width': 1, 'circle-opacity': 0, 'circle-stroke-opacity': 0,
     } })
-  } catch {
-    finish(failure)
+  } catch (error) {
+    fail(error)
   }
 }
