@@ -3,7 +3,7 @@
 /** Explains why a Replay read was refused while an earlier worker is still alive. */
 function createReplayBlockedError() {
   const error = new Error(
-    'An earlier Replay request has not stopped yet, so this one was not started. Wait a moment, then try again. If this keeps happening, restart SAR Tracker.',
+    'An earlier Replay request has not stopped yet, so this one was not started. Wait a moment, then try again. Do not restart SAR Tracker to clear this: it may not be able to finish closing until that request ends.',
   )
   error.code = 'MISSION_REPLAY_WORKER_NOT_STOPPED'
   return error

@@ -27,6 +27,7 @@ type RealStore = StartMissionReviewRuntimeDependencies['missionStore'] & {
   readonly readMissionReplay: (input: Readonly<Record<string, unknown>>, requestId: string) => Promise<unknown>
   readonly cancelMissionReplay: (requestId: string) => Promise<boolean>
   readonly prepareClose: () => Promise<void>
+  readonly whenShutdownSettled: () => Promise<void>
   readonly close: () => void
 }
 const { runMissionReplayInWorker } = require('../../electron/mission-replay-runner.cjs') as {
@@ -71,7 +72,9 @@ describe('a Replay worker that cannot be stopped [audit B12]', () => {
       stopGraceMs: 50,
       ...(runner.mock.calls.length === 1 ? { createWorker: () => stuckWorker } : {}),
     }))
-    store = createElectronMissionStore({ userDataPath, runMissionReplayInWorker: runner })
+    store = createElectronMissionStore({
+      userDataPath, runMissionReplayInWorker: runner, gpxShutdownJoinTimeoutMs: 100,
+    })
     const missionA = await store.createMission({ name: 'Mission A' })
     await store.finishMission(missionA.id)
     const missionB = await store.createMission({ name: 'Mission B' })
@@ -108,6 +111,7 @@ describe('a Replay worker that cannot be stopped [audit B12]', () => {
       // Another attempt while the worker is still alive fails at once and starts no second worker.
       await runtime.seekReplay(time)
       expect(latest().replay).toMatchObject({ loading: false, error: expect.stringContaining('earlier Replay') })
+      expect(latest().replay.error).toContain('Do not restart SAR Tracker to clear this')
       expect(runner).toHaveBeenCalledOnce()
 
       releaseWorker()
@@ -136,5 +140,25 @@ describe('a Replay worker that cannot be stopped [audit B12]', () => {
     await expect(cancellation).resolves.toBe(true)
     await read
     expect(outcome).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ name: 'AbortError' }))
+  })
+
+  it('refuses to close while the worker is alive, so the Replay error must not advise a restart', async () => {
+    const { store: realStore, runner, missionA } = await openStoreWithStuckWorker(
+      () => Promise.reject(new Error('terminate failed')),
+    )
+    const read = realStore.readMissionReplay({ missionId: missionA.id, selectedTime: time, trackLimit: 1 }, 'replay-a')
+      .catch(() => undefined)
+    await vi.waitFor(() => expect(runner).toHaveBeenCalledOnce())
+
+    await expect(realStore.prepareClose()).rejects.toMatchObject({ code: 'SHUTDOWN_DEADLINE_EXCEEDED' })
+    const settled = vi.fn()
+    const shutdown = realStore.whenShutdownSettled().then(settled)
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(settled).not.toHaveBeenCalled()
+
+    releaseWorker()
+    await shutdown
+    await read
+    await expect(realStore.prepareClose()).resolves.toBeUndefined()
   })
 })
