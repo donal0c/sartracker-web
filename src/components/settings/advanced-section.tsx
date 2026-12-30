@@ -1,4 +1,6 @@
 import { ErrorReporting } from './error-reporting'
+import { isElectronRuntimeAvailable } from '../../lib/desktop-runtime'
+import { isTauriRuntimeAvailable } from '../../lib/tauri-runtime'
 import type { AppSettingsDraft } from '../../features/settings/settings-types'
 import {
   NumberField,
@@ -20,7 +22,7 @@ type AdvancedSectionProps = {
 }
 
 /**
- * Advanced: where mission data is stored and backed up, the tracking cache,
+ * Advanced: auto-save, where mission data and its backup are kept, the tracking cache,
  * replay defaults, and repair actions. These protect mission data or are
  * rarely changed, so they sit away from everyday settings [DON-343].
  */
@@ -36,7 +38,7 @@ export function AdvancedSection({ draft, setDraft, validationErrors }: AdvancedS
 
       <SettingsGroup
         title="Auto-save and storage"
-        description="How often the open mission is saved, and where the mission file and its backup copy live."
+        description="How often the open mission is backed up, and where mission data and its backup copy are kept."
       >
         <div className="grid gap-4 md:grid-cols-2">
           <ToggleField
@@ -66,30 +68,11 @@ export function AdvancedSection({ draft, setDraft, validationErrors }: AdvancedS
             }
           />
         </div>
-        <TextField
-          label="Primary mission root"
-          testId="settings-primary-root"
-          value={draft.missionDefaults.primaryMissionRoot}
-          error={undefined}
-          onChange={(value) =>
-            updateDraft(setDraft, (current) => ({
-              ...current,
-              missionDefaults: { ...current.missionDefaults, primaryMissionRoot: value },
-            }))
-          }
-        />
-        <TextField
-          label="Backup mission root"
-          testId="settings-backup-root"
-          value={draft.missionDefaults.backupMissionRoot}
-          error={undefined}
-          onChange={(value) =>
-            updateDraft(setDraft, (current) => ({
-              ...current,
-              missionDefaults: { ...current.missionDefaults, backupMissionRoot: value },
-            }))
-          }
-        />
+        <p className="sar-helper-text" data-testid="settings-storage-location">
+          {isElectronRuntimeAvailable() || isTauriRuntimeAvailable()
+            ? 'Mission data is kept in the SAR Tracker data folder on this computer. The automatic backup copy is kept in the same folder, so it does not protect against losing this computer or its disk. With Auto-save off, that copy is not kept up to date. Neither location can be changed here. To see the exact paths, open More → Diagnostics.'
+            : 'Browser testing mode: mission data is kept only in this browser session. There is no backup copy. Do not use it for live incidents.'}
+        </p>
       </SettingsGroup>
 
       <SettingsGroup

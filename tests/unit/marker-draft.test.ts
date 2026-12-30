@@ -163,7 +163,7 @@ describe('marker draft helpers', () => {
     expect(draft.coordinates.tm65GridRef).toBe('Outside Ireland')
   })
 
-  it('keeps shared fields while resetting irrelevant marker-specific fields on type change', () => {
+  it('keeps every entered value across a type change but saves only the chosen type\'s fields [audit B11]', () => {
     const changed = changeMarkerDraftType(
       {
         ...createMarkerDraftFromMarker(EXISTING_MARKER),
@@ -172,13 +172,33 @@ describe('marker draft helpers', () => {
       'hazard',
     )
 
-    expect(changed.type).toBe('hazard')
-    expect(changed.name).toBe('Boot print')
-    expect(changed.description).toBe('Single print near stream')
-    expect(changed.clueType).toBe('')
-    expect(changed.confidence).toBe('')
-    expect(changed.foundBy).toBe('')
-    expect(changed.severity).toBe('Medium')
+    expect(changed).toMatchObject({
+      type: 'hazard',
+      name: 'Boot print',
+      description: 'Single print near stream',
+      clueType: 'Footprint',
+      foundBy: 'Team 2',
+      treatment: 'Blanket',
+      severity: 'Medium',
+    })
+    expect(buildMarkerSaveInput({ missionId: 'mission-1', displayOrder: 3, draft: changed })).toMatchObject({
+      type: 'hazard',
+      severity: 'Medium',
+      clue_type: null,
+      confidence: null,
+      found_by: null,
+      treatment: null,
+    })
+  })
+
+  it('remembers an unsaved label size for each type and starts an unvisited type at its default [audit B11]', () => {
+    const casualty = { ...createMarkerDraftAtCoordinate(52.0599, -9.5045, 'casualty'), labelSize: '24' }
+    const clue = changeMarkerDraftType(casualty, 'clue')
+    expect(clue.labelSize).toBe('12')
+
+    const back = changeMarkerDraftType({ ...clue, labelSize: '10' }, 'casualty')
+    expect(back.labelSize).toBe('24')
+    expect(changeMarkerDraftType(back, 'clue').labelSize).toBe('10')
   })
 
   it('builds a persistence payload with only relevant type-specific fields', () => {
