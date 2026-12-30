@@ -10,6 +10,7 @@ import type {
   MissionStore,
 } from '../../infrastructure/mission-store/tauri-mission-store'
 import { sameMissionArchiveImmutableIdentity } from '../mission/mission-archive-identity'
+import { verificationReason } from '../mission/archive-failure-guidance'
 import { ARCHIVE_RECOVERY_GUIDANCE, archiveRecoveryGuidance, isCorrectionRecoveryBlocked, readMissionArchiveErrorCode } from '../mission/mission-archive-error'
 import { readMissionCorrectionEvidenceRecoveryFailure } from '../tracking/ingest-evidence-finalization-boundary'
 
@@ -467,7 +468,7 @@ export async function startMissionArchiveReviewRuntime(
         }
         throw Object.assign(
           new Error('Archive verification failed safely. Authoritative status remains sealed.'),
-          { code: VERIFICATION_RETRYABLE },
+          { code: VERIFICATION_RETRYABLE, reason: verificationReason(code) },
         )
       }
       throw archiveVerificationStatusUnknown()

@@ -69,6 +69,7 @@ function projectNonSecretRequest(request) {
 
 /** Maps internal errors into a bounded stable worker failure vocabulary. */
 function mapFailureCode(error) {
+  if (error?.code === 'ARCHIVE_REPLAY_CLOCK_CONFLICT') return 'ARCHIVE_VERIFY_CLOCK_CONFLICT'
   if (DIRECT_FAILURE_CODES.has(error?.code)) return error.code
   if (error?.code === 'ARCHIVE_AUTHENTICATION_FAILED') {
     return 'ARCHIVE_VERIFY_AUTHENTICATION_FAILED'

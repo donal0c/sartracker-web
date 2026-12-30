@@ -686,10 +686,7 @@ function registerMissionArchiveIpcHandlers(input) {
     sweepExpiredIssuances()
     const issuance = issuances.get(operationId)
     if (issuance === undefined || issuance.senderId !== senderId) {
-      throw archiveIpcError(
-        'ARCHIVE_RECOVERY_ISSUANCE_INVALID',
-        'The per-archive recovery-code confirmation is no longer valid. Generate and confirm a new code.',
-      )
+      throw closeArchiveFailure(null, 'ARCHIVE_RECOVERY_ISSUANCE_INVALID')
     }
     // A renderer that owns an issuance gets one confirmation attempt. Cross-renderer
     // probes cannot consume it, but a wrong mission/code can never be retried as an oracle.
@@ -704,10 +701,7 @@ function registerMissionArchiveIpcHandlers(input) {
     if (issuance.missionId !== missionId
       || issuance.expiresAtMs <= nowMs()
       || !recoveryDigestMatches(issuance.recoveryCodeDigest, recoveryCode)) {
-      throw archiveIpcError(
-        'ARCHIVE_RECOVERY_ISSUANCE_INVALID',
-        'The per-archive recovery-code confirmation is no longer valid. Generate and confirm a new code.',
-      )
+      throw closeArchiveFailure(null, 'ARCHIVE_RECOVERY_ISSUANCE_INVALID')
     }
     if (activeOperations.has(operationId)) {
       throw archiveIpcError('ARCHIVE_OPERATION_ACTIVE', 'Mission archive operation is already active.')

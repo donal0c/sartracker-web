@@ -1526,9 +1526,15 @@
             The app creates the encrypted archive, seals it (this locks the mission read-only), then restores
             those saved bytes into a scratch area and checks them independently. If creating or checking
             fails, it says so and your live data is untouched. A <strong>sealed but unverified</strong> archive
-            stays locked and marked incomplete; retry it from Review with the original passphrase and recovery
-            code. Do not call it archived until Review shows <strong>Verified encrypted archive</strong>.
+            stays locked and marked incomplete. Keep both original credentials for verification in Review.
+            Do not call it archived until Review shows <strong>Verified encrypted archive</strong>.
           </p>
+          <ul>
+            <li>If mission times conflict, check the computer clock. If it is correct, wait until the
+              recorded times have passed. Never advance the clock to force a seal.</li>
+            <li>Let GPX imports finish. For low disk space, free space without deleting mission or archive files.</li>
+            <li>If the archive may be damaged or evidence checks keep failing, leave all files in place and contact support.</li>
+          </ul>
           <figure class="screenshot narrow">
             <img src="assets/archive-verify-retry.png" alt="Verification retry dialog asking for the original passphrase and recovery code" />
             <figcaption>Review → the archive's retry button. Verification needs both original credentials.</figcaption>

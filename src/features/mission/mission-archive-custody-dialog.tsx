@@ -13,6 +13,7 @@ import type {
   MissionArchiveProgress,
   MissionArchiveRecoveryIssuance,
 } from '../../infrastructure/mission-store/tauri-mission-store'
+import { creationGuidance, finalizationStage, verificationGuidance, verificationReason } from './archive-failure-guidance'
 import { type ArchiveRecoveryCode, archiveRecoveryGuidance, isCorrectionRecoveryBlocked, readMissionArchiveErrorCode } from './mission-archive-error'
 
 const ARCHIVE_CUSTODY_TITLE_ID = 'mission-archive-custody-title'
@@ -57,7 +58,7 @@ type OutstandingOperation = {
   readonly stage: 'issued' | 'active'
 }
 
-type FailureKind = 'cancelled' | 'expired' | 'operation' | 'issuance' | 'invalid-result' | ArchiveRecoveryCode
+type FailureKind = 'cancelled' | 'expired' | 'operation' | 'issuance' | 'invalid-result' | 'custody-recovery' | ArchiveRecoveryCode
 
 /**
  * Collects archive credentials, displays a per-archive recovery code once, and
@@ -78,6 +79,7 @@ export function MissionArchiveCustodyDialog({
   const [issuance, setIssuance] = useState<MissionArchiveRecoveryIssuance | null>(null)
   const [recoveryCodeConfirmation, setRecoveryCodeConfirmation] = useState('')
   const [failureKind, setFailureKind] = useState<FailureKind | null>(null)
+  const [guidance, setGuidance] = useState('')
   const mountedRef = useRef(false)
   const operationRef = useRef<OutstandingOperation | null>(null)
   const expiryTimerRef = useRef<number | null>(null)
@@ -241,6 +243,7 @@ export function MissionArchiveCustodyDialog({
     operationRef.current = { operationId: issuance.operationId, stage: 'active' }
     cancellationRequestedRef.current = false
     sealCompletedRef.current = false
+    setGuidance('')
     latestProgressSequenceRef.current = { create: 0, verify: 0 }
     setFailureKind(null)
     setDialogState('creating')
@@ -269,13 +272,22 @@ export function MissionArchiveCustodyDialog({
       if (!mountedRef.current) return
       operationRef.current = null
       const errorCode = readMissionArchiveErrorCode(error)
-      const cancelled = cancellationRequestedRef.current || errorCode === 'ARCHIVE_CANCELLED'
+      const cancelled = errorCode === 'ARCHIVE_CANCELLED'
       cancellationRequestedRef.current = false
-      if (sealCompletedRef.current || isArchiveVerificationFailureCode(errorCode)) {
+      const stage = finalizationStage(errorCode)
+      if (stage === 'unknown') {
+        setFailureKind('invalid-result')
+        setDialogState('failure')
+        return
+      }
+      if (sealCompletedRef.current || stage === 'sealed') {
+        setGuidance(verificationGuidance(verificationReason(errorCode)))
         setDialogState('sealed-but-unverified')
         return
       }
-      setFailureKind(isCorrectionRecoveryBlocked(errorCode) ? errorCode : cancelled ? 'cancelled' : 'operation')
+      setGuidance(creationGuidance(errorCode))
+      if (errorCode === 'ARCHIVE_CUSTODY_RECOVERY_REQUIRED') setFailureKind('custody-recovery')
+      else setFailureKind(isCorrectionRecoveryBlocked(errorCode) ? errorCode : cancelled ? 'cancelled' : 'operation')
       setDialogState('failure')
     }
   }
@@ -318,6 +330,7 @@ export function MissionArchiveCustodyDialog({
     operationRef.current = null
     cancellationRequestedRef.current = false
     sealCompletedRef.current = false
+    setGuidance('')
     latestProgressSequenceRef.current = { create: 0, verify: 0 }
     setFailureKind(null)
     setDialogState('preparing')
@@ -427,9 +440,9 @@ export function MissionArchiveCustodyDialog({
           <div className="mt-5 border border-rose-400/30 bg-rose-400/10 p-4" role="alert">
             <p className="font-semibold text-rose-200">{failureHeading(failureKind)}</p>
             <p className="mt-2 text-sm leading-relaxed text-stone-200">
-              {failureMessage(failureKind)}
+              {failureMessage(failureKind, guidance)}
             </p>
-            {failureKind !== 'invalid-result' && !isCorrectionRecoveryBlocked(failureKind) ? (
+            {failureKind !== 'invalid-result' && failureKind !== 'custody-recovery' && !isCorrectionRecoveryBlocked(failureKind) ? (
               <button
                 className="sar-button mt-4 w-full px-4 py-3 text-sm font-semibold"
                 data-testid="archive-restart-custody"
@@ -447,9 +460,8 @@ export function MissionArchiveCustodyDialog({
             <p className="font-semibold text-amber-100">Archive sealed but not yet verified</p>
             <p className="mt-2 text-sm leading-relaxed text-stone-200">
               The encrypted archive is sealed, the mission is now locked read-only, and its live
-              evidence remains intact. Close this dialog, open Saved Mission Archives, and retry
-              exhaustive verification using this archive&apos;s original passphrase and original
-              recovery code. Do not treat the archive as complete until verification succeeds.
+              evidence remains intact. {guidance} Open Saved Mission Archives to retry verification.
+              Do not treat the archive as complete until verification succeeds.
             </p>
           </div>
         ) : null}
@@ -593,7 +605,7 @@ function archiveWorkHeading(state: MissionArchiveCustodyDialogState): string {
 
 /** Returns a closed failure heading without reflecting backend text. */
 function failureHeading(kind: FailureKind | null): string {
-  if (isCorrectionRecoveryBlocked(kind)) return 'Archive work is blocked'
+  if (kind === 'custody-recovery' || isCorrectionRecoveryBlocked(kind)) return 'Archive work is blocked'
   if (kind === 'invalid-result') return 'Archive result could not be trusted'
   if (kind === 'expired') return 'Recovery-code issuance expired'
   if (kind === 'cancelled') return 'Archive operation cancelled safely'
@@ -602,9 +614,10 @@ function failureHeading(kind: FailureKind | null): string {
 }
 
 /** Returns one actionable closed failure message. */
-function failureMessage(kind: FailureKind | null): string {
+function failureMessage(kind: FailureKind | null, guidance: string): string {
+  if (kind === 'custody-recovery') return guidance
   if (isCorrectionRecoveryBlocked(kind)) return archiveRecoveryGuidance(kind)
-  if (kind === 'invalid-result') return 'The archive result did not match this mission. Close this dialog and refresh the mission timeline before relying on its status or retrying.'
+  if (kind === 'invalid-result') return 'The archive result could not be confirmed for this mission. Close this dialog and refresh the mission timeline before relying on its status or retrying.'
   if (kind === 'expired') {
     return 'The expired issuance was invalidated. Start again to generate a fresh recovery code.'
   }
@@ -614,12 +627,7 @@ function failureMessage(kind: FailureKind | null): string {
   if (kind === 'issuance') {
     return 'No archive work started. Try again to issue a fresh recovery code.'
   }
-  return 'The live mission remains intact. Start again to issue a fresh recovery code.'
-}
-
-/** Verification during finalization starts only after archive custody is sealed. */
-function isArchiveVerificationFailureCode(code: string | null): boolean {
-  return code !== null && code.startsWith('ARCHIVE_VERIFY_')
+  return `The live mission remains intact. ${guidance || 'Start again to issue a fresh recovery code.'}`
 }
 
 /** Formats a trusted issuance expiry for local operator display. */

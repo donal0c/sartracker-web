@@ -12,6 +12,7 @@ import type {
   ResumeMissionCleanupInput,
   StartMissionCleanupInput,
 } from '../../infrastructure/mission-store/tauri-mission-store'
+import { creationGuidance, finalizationStage, verificationGuidance, verificationReason } from './archive-failure-guidance'
 import { archiveRecoveryGuidance, isCorrectionRecoveryBlocked, readMissionArchiveErrorCode } from './mission-archive-error'
 import { useFocusModeStore } from '../focus-mode/focus-mode-store'
 import { useMissionReviewWorkspaceStore } from '../mission-review/mission-review-workspace-store'
@@ -532,7 +533,16 @@ export function useMissionControlViewModel(): MissionControlViewModel {
         setShowFinalizeDialog(false)
         setShowEvidenceLossDialog(true)
       } else {
-        setActionError(toErrorMessage(error))
+        const code = readMissionArchiveErrorCode(error)
+        const stage = finalizationStage(code)
+        if (isCorrectionRecoveryBlocked(code)) setActionError(archiveRecoveryGuidance(code))
+        else if (code === 'ARCHIVE_CANCELLED') setActionError('Archive operation cancelled.')
+        else if (stage === 'unknown') setActionError('Refresh the mission timeline to check the archive status before retrying.')
+        else if (stage === 'sealed') {
+          setActionError(`Archive sealed but not verified. ${verificationGuidance(verificationReason(code))}`)
+        } else if (code === null && currentGovernanceHealth?.state === 'critical') {
+          setActionError('Degraded evidence health blocks finalization. Review the mission evidence warning.')
+        } else setActionError(creationGuidance(code))
       }
       throw error
     } finally {

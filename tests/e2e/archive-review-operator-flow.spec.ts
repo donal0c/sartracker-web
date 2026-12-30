@@ -237,6 +237,7 @@ test.describe('C9 archive-backed Mission Review operator flow [DON-253 / BCP-16]
     await page.getByTestId('archive-verification-recovery-code').fill(archive.recoveryCode)
     await page.getByTestId('archive-verification-start').click()
     await expect(dialog).toContainText('Archive verification failed safely')
+    await expect(dialog).toContainText('Check both original credentials')
     await expect(dialog).toContainText('archive remains sealed')
     await expect(dialog).not.toContainText(wrongPassphrase)
     await expect(dialog).not.toContainText(archive.recoveryCode)

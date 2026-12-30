@@ -1673,7 +1673,9 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
       if (credentials === undefined
         || credentials.passphraseDigest !== createBrowserSyntheticSecretDigest(passphrase)
         || credentials.recoveryCodeDigest !== createBrowserSyntheticSecretDigest(recoveryCode)) {
-        throw new Error('Mission archive credentials are invalid.')
+        throw Object.assign(new Error('Mission archive credentials are invalid.'), {
+          code: 'ARCHIVE_VERIFY_WRONG_KEY',
+        })
       }
       const verifiedAt = new Date().toISOString()
       const verifiedArchive: MissionArchiveInfo = {
@@ -1721,9 +1723,9 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
         || issuance.missionId !== missionId
         || issuance.expiresAtMs <= Date.now()
         || issuance.recoveryCodeDigest !== createBrowserSyntheticSecretDigest(recoveryCode)) {
-        throw new Error(
+        throw Object.assign(new Error(
           'The per-archive recovery-code confirmation is no longer valid. Generate and confirm a new code.',
-        )
+        ), { code: 'ARCHIVE_RECOVERY_ISSUANCE_INVALID' })
       }
       const mission = requireMission(missionId, state.missions)
       if (mission.status !== 'finished') {

@@ -174,6 +174,65 @@ describe('MissionArchiveCustodyDialog [DON-248]', () => {
     expect(unsubscribe).toHaveBeenCalledOnce()
   })
 
+  it.each([
+    ['ARCHIVE_REPLAY_CLOCK_CONFLICT', /computer clock.*recorded.*wait/iu],
+    ['ARCHIVE_GPX_CUSTODY_UNSETTLED', /wait.*GPX/iu],
+    ['ARCHIVE_GPX_PROOF_FAILED', /GPX.*support/iu],
+    ['ARCHIVE_INVENTORY_FAILED', /mission records.*support/iu],
+    ['ARCHIVE_REPLAY_PROOF_FAILED', /replay.*support/iu],
+    ['ARCHIVE_DISK_FULL', /disk space/iu],
+    ['ARCHIVE_ATTACHMENT_MISSING', /attachment/iu],
+    ['ARCHIVE_VERIFY_DISK_FULL', /disk space/iu],
+    ['ARCHIVE_VERIFY_ARCHIVE_CHANGED', /damaged or changed/iu],
+  ] as const)('shows safe recovery for Electron failure %s [DON-446]', async (code, guidance) => {
+    render(createProps({
+      finalize: vi.fn().mockRejectedValue(new Error(`untrusted detail (${code}).`)),
+    }))
+    enterValidPassphrase()
+    await issueAndConfirmRecoveryCode()
+    await clickAndFlush('archive-finalize')
+    expect(state()).toBe(code.startsWith('ARCHIVE_VERIFY_') ? 'sealed-but-unverified' : 'failure')
+    expect(readDialogText()).toMatch(guidance)
+    expect(readDialogText()).not.toContain('untrusted detail')
+    expect(readDialogText()).not.toContain(RECOVERY_CODE)
+  })
+
+  it('blocks starting again when archive recovery needs review [DON-446]', async () => {
+    render(createProps({
+      finalize: vi.fn().mockRejectedValue(new Error('untrusted detail (ARCHIVE_CUSTODY_RECOVERY_REQUIRED).')),
+    }))
+    enterValidPassphrase()
+    await issueAndConfirmRecoveryCode()
+    await clickAndFlush('archive-finalize')
+    expect(readDialogText()).toMatch(/leave all files in place and contact support/iu)
+    expect(readDialogText()).not.toMatch(/untrusted detail|start again/iu)
+    expect(document.querySelector('[data-testid="archive-restart-custody"]')).toBeNull()
+  })
+
+  it('requires a new code when desktop confirmation is no longer valid [DON-446]', async () => {
+    render(createProps({
+      finalize: vi.fn().mockRejectedValue(new Error('untrusted detail (ARCHIVE_RECOVERY_ISSUANCE_INVALID).')),
+    }))
+    enterValidPassphrase()
+    await issueAndConfirmRecoveryCode()
+    await clickAndFlush('archive-finalize')
+    expect(readDialogText()).toMatch(/no longer valid.*start again.*fresh recovery code/iu)
+    expect(readDialogText()).not.toContain(RECOVERY_CODE)
+    await clickAndFlush('archive-restart-custody')
+    expect(state()).toBe('preparing')
+  })
+
+  it('requires a refresh for a rejected IPC result instead of offering a second seal [DON-446]', async () => {
+    render(createProps({
+      finalize: vi.fn().mockRejectedValue(new Error('untrusted detail (ARCHIVE_IPC_INVALID_RESULT).')),
+    }))
+    enterValidPassphrase()
+    await issueAndConfirmRecoveryCode()
+    await clickAndFlush('archive-finalize')
+    expect(readDialogText()).toMatch(/close.*refresh/iu)
+    expect(document.querySelector('[data-testid="archive-restart-custody"]')).toBeNull()
+  })
+
   it('turns a post-seal verification failure into a sealed-but-unverified result without offering another finalization', async () => {
     const props = createProps({
       issueRecoveryCode: vi.fn().mockResolvedValueOnce(issuance()),

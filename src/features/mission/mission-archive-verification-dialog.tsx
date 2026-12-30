@@ -7,6 +7,7 @@ import type {
   MissionArchiveProgress,
   MissionArchiveVerificationInput,
 } from '../../infrastructure/mission-store/tauri-mission-store'
+import { type VerificationReason, retryReason, verificationGuidance } from './archive-failure-guidance'
 import { type ArchiveRecoveryCode, archiveRecoveryGuidance, isCorrectionRecoveryBlocked, readMissionArchiveErrorCode } from './mission-archive-error'
 import { sameMissionArchiveImmutableIdentity } from './mission-archive-identity'
 
@@ -26,10 +27,9 @@ type VerificationDialogState =
 
 type VerificationFailure =
   | ArchiveRecoveryCode
-  | 'cancelled'
+  | VerificationReason
   | 'invalid-result'
   | 'status-unknown'
-  | 'operation'
   | 'operation-id'
 
 export type MissionArchiveVerificationDialogProps = {
@@ -188,15 +188,15 @@ export function MissionArchiveVerificationDialog({
       startInProgressRef.current = false
       if (!mountedRef.current) return
       const code = readMissionArchiveErrorCode(error)
-      const cancelled = cancellationRequestedRef.current
-        && code === 'ARCHIVE_VERIFICATION_RETRYABLE'
+      const reason = retryReason(error)
+      const cancelled = cancellationRequestedRef.current && reason === 'other'
       cancellationRequestedRef.current = false
       setFailure(isCorrectionRecoveryBlocked(code) ? code : code === 'ARCHIVE_VERIFICATION_RESULT_INVALID'
         ? 'invalid-result'
         : code === 'ARCHIVE_VERIFICATION_STATUS_UNKNOWN'
           ? 'status-unknown'
           : code === 'ARCHIVE_VERIFICATION_RETRYABLE'
-            ? cancelled ? 'cancelled' : 'operation'
+            ? cancelled ? 'cancelled' : reason
             : 'status-unknown')
       setDialogState('failure')
     }
@@ -272,9 +272,9 @@ export function MissionArchiveVerificationDialog({
             className="mt-2 text-sm leading-relaxed text-stone-200"
             id={VERIFICATION_DESCRIPTION_ID}
           >
-            This retry began from an archive listed as sealed but not verified. Enter its original
-            passphrase and original recovery code to restore and compare every required item.
-            Verification can update the saved status; existing archive bytes do not change.
+            This retry began from an archive listed as sealed but not verified.
+            {dialogState === 'ready' ? ' Enter its original passphrase and original recovery code to restore and compare every required item.' : null}
+            {' '}Verification can update the saved status. Existing archive bytes do not change.
           </p>
         </header>
 
@@ -360,7 +360,7 @@ export function MissionArchiveVerificationDialog({
                 onClick={handleRetry}
                 type="button"
               >
-                Re-enter both credentials and retry
+                Retry verification
               </button>
             )}
           </div>
@@ -485,9 +485,6 @@ function failureHeading(failure: VerificationFailure | null): string {
 /** Keeps sealed-vs-verified truth explicit after every failed retry. */
 function failureMessage(failure: VerificationFailure | null): string {
   if (isCorrectionRecoveryBlocked(failure)) return archiveRecoveryGuidance(failure)
-  if (failure === 'cancelled') {
-    return 'The archive remains sealed and the live mission remains intact. Re-enter both original credentials when ready.'
-  }
   if (failure === 'invalid-result') {
     return 'Verification status is not trusted in this view. Choose Refresh timeline and close before retrying.'
   }
@@ -497,5 +494,5 @@ function failureMessage(failure: VerificationFailure | null): string {
   if (failure === 'operation-id') {
     return 'No verification work started. The archive remains sealed and the live mission remains intact.'
   }
-  return 'The archive remains sealed and the live mission remains intact. Re-enter both original credentials and retry.'
+  return `The archive remains sealed and the live mission remains intact. ${verificationGuidance(failure ?? 'other')}`
 }

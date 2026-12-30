@@ -145,6 +145,25 @@ describe('sealed mission archive verification retry dialog [DON-252 / BCP-15]', 
     }))
   })
 
+  it.each([
+    ['storage', /disk space/iu],
+    ['archive-damaged', /damaged or changed/iu],
+    ['unavailable', /unavailable/iu],
+    ['credentials', /check both original credentials/iu],
+    ['untrusted detail', /support/iu],
+  ] as const)('gives closed guidance for sealed failure %s [DON-446]', async (reason, advice) => {
+    render({ verify: vi.fn().mockRejectedValue({
+      code: 'ARCHIVE_VERIFICATION_RETRYABLE', reason, message: PASSPHRASE,
+    }) })
+    setInput('archive-verification-passphrase', PASSPHRASE)
+    setInput('archive-verification-recovery-code', RECOVERY_CODE)
+    await clickAndFlush('archive-verification-start')
+    expect(text()).toMatch(advice)
+    expect(text()).toMatch(/archive remains sealed/iu)
+    expect(text()).not.toMatch(/untrusted detail|re-enter both original credentials|enter its original/iu)
+    expect(text()).not.toContain(PASSPHRASE)
+  })
+
   it('rejects oversized renderer input before verification and cancels the exact active operation on close', async () => {
     const terminal = deferred<MissionArchiveInfo>()
     const verify = vi.fn(() => terminal.promise)
