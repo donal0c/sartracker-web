@@ -7,6 +7,8 @@ import type { GpxRuntimeController, GpxRuntimeState } from './start-gpx-runtime'
 export type RefusedGpxChange = {
   /** The track and kind of change, so a later success clears only its own refusal. */
   readonly key: string
+  /** The mission the track belongs to; only that mission shows or dismisses it. */
+  readonly missionId: string
   readonly message: string
 }
 
@@ -54,10 +56,10 @@ export function applyGpxController(controller: GpxRuntimeController): void {
   useGpxStore.setState({ controller })
 }
 
-/** Shows a refused change until the same change succeeds or the operator dismisses it. */
-export function recordRefusedGpxChange(key: string, message: string): void {
-  clearRefusedGpxChange(key)
-  useGpxStore.setState((state) => ({ refusedChanges: [...state.refusedChanges, { key, message }] }))
+/** Shows a refused change in its own mission until the same change succeeds or the operator dismisses it. */
+export function recordRefusedGpxChange(refused: RefusedGpxChange): void {
+  clearRefusedGpxChange(refused.key)
+  useGpxStore.setState((state) => ({ refusedChanges: [...state.refusedChanges, refused] }))
 }
 
 /** Removes the refusal for one track and kind of change, leaving every other refusal in place. */
@@ -65,9 +67,11 @@ export function clearRefusedGpxChange(key: string): void {
   useGpxStore.setState((state) => ({ refusedChanges: state.refusedChanges.filter((entry) => entry.key !== key) }))
 }
 
-/** Removes every refusal the operator has read. */
+/** Removes the refusals shown for the open mission, leaving those of any other mission in place. */
 export function dismissRefusedGpxChanges(): void {
-  useGpxStore.setState({ refusedChanges: [] })
+  useGpxStore.setState((state) => ({
+    refusedChanges: state.refusedChanges.filter((entry) => entry.missionId !== state.activeMissionId),
+  }))
 }
 
 export function getVisibleGpxImports(

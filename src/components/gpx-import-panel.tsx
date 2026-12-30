@@ -4,6 +4,7 @@ import { createDesktopGpxImportSource } from '../infrastructure/gpx-import-sourc
 import { getGpxImportColor } from '../features/gpx/gpx-style'
 import { clearRefusedGpxChange, dismissRefusedGpxChanges, recordRefusedGpxChange, useGpxStore } from '../features/gpx/gpx-store'
 import type { GpxImportOperationResult } from '../features/gpx/start-gpx-runtime'
+import type { GpxTrackImport } from '../infrastructure/mission-store/tauri-mission-store'
 import { isTauriRuntimeAvailable } from '../lib/tauri-runtime'
 import { isElectronRuntimeAvailable } from '../lib/desktop-runtime'
 import { ColorPaletteInput } from './color-palette-input'
@@ -39,7 +40,9 @@ export function GpxImportPanel() {
   const loading = useGpxStore((state) => state.loading)
   const importing = useGpxStore((state) => state.importing)
   const error = useGpxStore((state) => state.error)
-  const refusedChanges = useGpxStore((state) => state.refusedChanges)
+  const allRefusedChanges = useGpxStore((state) => state.refusedChanges)
+  // Another mission's refusal must not look like a failure in this one.
+  const refusedChanges = allRefusedChanges.filter((refused) => refused.missionId === activeMissionId)
   const openMissionId = useMissionStore((state) => state.currentMission?.id ?? null)
   const catalogAvailable = useLayerCatalogStore((state) =>
     state.controller !== null && state.missionId === openMissionId && state.root.children.length > 0,
@@ -240,13 +243,13 @@ export function GpxImportPanel() {
             primary: entry.display_name,
             secondary: entry.source_path,
             color: getGpxImportColor(entry.metadata_json),
-            onColorChange: (color) => void handleColorChange(entry.id, entry.display_name, color),
+            onColorChange: (color) => void handleColorChange(entry, color),
             outingId: entry.outing_id ?? '',
             outings,
             outingAssignmentDisabled: assignmentActor.trim() === '',
-            onOutingChange: (outingId: string) => void handleAssignOuting(entry.id, entry.display_name, outingId),
+            onOutingChange: (outingId: string) => void handleAssignOuting(entry, outingId),
             actionLabel: 'Retire',
-            onAction: () => void handleDeleteImport(entry.id, entry.display_name),
+            onAction: () => void handleDeleteImport(entry),
             mapVisibility: describeGpxMapVisibility(entry.id, gpxGroupVisibility, hiddenGpxImportIds),
             notDrawn: notDrawnIds.has(entry.id),
             onShowOnMap: () => revealGpxImportOnMap(entry.id, entry.mission_id),
@@ -397,7 +400,7 @@ export function GpxImportPanel() {
     }
   }
 
-  async function handleDeleteImport(importId: string, displayName: string): Promise<void> {
+  async function handleDeleteImport({ id: importId, mission_id: missionId, display_name: displayName }: GpxTrackImport): Promise<void> {
     if (controller === null) {
       return
     }
@@ -412,21 +415,21 @@ export function GpxImportPanel() {
           : `GPX import ${displayName} was already retired.`,
       )
     } catch (error) {
-      recordRefusedGpxChange(`retire:${importId}`, `GPX import ${displayName} was not retired. ${toErrorMessage(error)}`)
+      recordRefusedGpxChange({ key: `retire:${importId}`, missionId, message: `GPX import ${displayName} was not retired. ${toErrorMessage(error)}` })
     }
   }
 
-  async function handleColorChange(importId: string, displayName: string, color: string): Promise<void> {
+  async function handleColorChange({ id: importId, mission_id: missionId, display_name: displayName }: GpxTrackImport, color: string): Promise<void> {
     if (controller === null) return
     try {
-      await controller.updateImportColor(importId, color)
-      clearRefusedGpxChange(`colour:${importId}`)
+      const updated = await controller.updateImportColor(importId, color)
+      if (updated !== null) clearRefusedGpxChange(`colour:${importId}`)
     } catch (error) {
-      recordRefusedGpxChange(`colour:${importId}`, `The colour of ${displayName} was not changed. ${toErrorMessage(error)}`)
+      recordRefusedGpxChange({ key: `colour:${importId}`, missionId, message: `The colour of ${displayName} was not changed. ${toErrorMessage(error)}` })
     }
   }
 
-  async function handleAssignOuting(importId: string, displayName: string, outingId: string): Promise<void> {
+  async function handleAssignOuting({ id: importId, mission_id: missionId, display_name: displayName }: GpxTrackImport, outingId: string): Promise<void> {
     if (controller === null || outingId === '' || assignmentActor.trim() === '') return
     const request = ++statusRequest.current
     try {
@@ -436,7 +439,7 @@ export function GpxImportPanel() {
         ? 'GPX outing assignment was unavailable.'
         : `Assigned ${updated.display_name} to the selected outing as a new evidence revision.`)
     } catch (error) {
-      recordRefusedGpxChange(`outing:${importId}`, `${displayName} was not assigned to the outing. ${toErrorMessage(error)}`)
+      recordRefusedGpxChange({ key: `outing:${importId}`, missionId, message: `${displayName} was not assigned to the outing. ${toErrorMessage(error)}` })
     }
   }
 
