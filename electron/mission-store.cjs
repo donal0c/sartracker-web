@@ -1271,12 +1271,16 @@ function createElectronMissionStore(options) {
     faultInjection: ingestEvidenceFaultInjection,
     assertMissionMutationAllowed: (missionId) =>
       assertMissionArchiveCorrectionWritable(db, missionId),
-    projectEnvelope: (envelope) => {
+    // Live evidence can project while another mission's cleanup worker owns the
+    // writer lock, so it must wait for that lock without blocking this thread.
+    projectEnvelope: async (envelope) => {
       if (ingestEvidenceFaultInjection.failProjection === true) {
         throw new Error('Injected ingest anomaly projection failure.')
       }
-      assertMissionArchiveCorrectionWritable(db, envelope.missionId)
-      recordRejectedAnomaly(db, envelope)
+      await responsiveWriter.run(() => {
+        assertMissionArchiveCorrectionWritable(db, envelope.missionId)
+        recordRejectedAnomaly(db, envelope)
+      })
       // Outbox custody can precede projection by many replay passes. Verify
       // this exact cut after commit, including idempotent redelivery.
       if (envelope.reasonClass === 'suspect_zero_pair' && db.prepare(`SELECT 1 FROM ingest_anomalies
@@ -2923,6 +2927,7 @@ function createElectronMissionStore(options) {
       ingestAnomalyOutbox,
       input,
       options.readAdminRoster,
+      responsiveWriter,
     ),
     getIngestEvidenceHealth: async (missionId) => getIngestEvidenceHealth(
       db,
@@ -5624,20 +5629,19 @@ async function recordIngestRejections(db, outbox, input) {
   if (rejections.length > 256) {
     throw new Error('Rejected-position evidence batch exceeds the bounded delivery hypothesis.')
   }
+  // Offer the whole batch at once: each fix is staged on disk in order, and none
+  // waits in memory while an earlier one waits for the database.
+  const deliveries = await Promise.allSettled(rejections.map((rejection) =>
+    outbox.deliver({ ...rejection, missionId: input.mission_id })))
   const acknowledgedDeliveryIds = []
-  for (const rejection of rejections) {
-    const envelope = {
-      ...rejection,
-      missionId: input.mission_id,
+  for (const [index, delivery] of deliveries.entries()) {
+    if (delivery.status === 'fulfilled') {
+      acknowledgedDeliveryIds.push(rejections[index].deliveryId)
+    } else if (delivery.reason?.code === 'ARCHIVE_CORRECTION_ATTACHMENT_RECOVERY_REQUIRED') {
+      throw delivery.reason
     }
-    try {
-      await outbox.deliver(envelope)
-      acknowledgedDeliveryIds.push(rejection.deliveryId)
-    } catch (error) {
-      if (error?.code === 'ARCHIVE_CORRECTION_ATTACHMENT_RECOVERY_REQUIRED') throw error
-      // The outbox retains a staged record when possible. Failure class is
-      // returned below; anomaly content is deliberately never logged here.
-    }
+    // The outbox retains a staged record when possible. Failure class is
+    // returned below; anomaly content is deliberately never logged here.
   }
   const health = await getIngestEvidenceHealth(db, outbox, input.mission_id)
   return { acknowledgedDeliveryIds, health }
@@ -5797,7 +5801,7 @@ function rendererEvidenceScopeReason(status) {
 }
 
 /** Records an authorized, permanent acceptance of one exact known evidence gap. */
-async function acknowledgeIngestEvidenceLoss(db, outbox, input, readAdminRoster) {
+async function acknowledgeIngestEvidenceLoss(db, outbox, input, readAdminRoster, writer) {
   const missionId = typeof input?.mission_id === 'string' ? input.mission_id.trim() : ''
   const adminName = typeof input?.admin_name === 'string' ? input.admin_name.trim() : ''
   const reason = typeof input?.reason === 'string' ? input.reason.trim() : ''
@@ -5815,19 +5819,21 @@ async function acknowledgeIngestEvidenceLoss(db, outbox, input, readAdminRoster)
   const adminRoster = typeof readAdminRoster === 'function' ? await readAdminRoster() : []
   assertFinishedMissionBookkeepingAllowed(db, missionId)
   if (!adminRoster.map((value) => value.trim()).includes(adminName)) {
-    db.transaction(() => {
+    await writer.run(() => {
       assertFinishedMissionBookkeepingAllowed(db, missionId)
       insertEvent(db, missionId, 'mission_evidence_loss_acknowledgement_denied', now(), {
         admin_name: adminName,
         reason,
         resulting_status: 'finished',
       })
-    })()
+    })
     throw new Error('Selected admin is not authorized to acknowledge mission evidence loss.')
   }
   const candidate = await outbox.readEvidenceLossAcknowledgementCandidate(missionId)
   const timestamp = now()
-  const transaction = db.transaction(() => {
+  // Another mission's cleanup can own the writer lock here, so wait for it
+  // without blocking this thread.
+  await writer.run(() => {
     assertFinishedMissionBookkeepingAllowed(db, missionId)
     const eventId = insertEvent(db, missionId, 'mission_evidence_loss_acknowledged', timestamp, {
       admin_name: adminName,
@@ -5845,7 +5851,6 @@ async function acknowledgeIngestEvidenceLoss(db, outbox, input, readAdminRoster)
       acknowledgedAt: timestamp,
     })
   })
-  transaction()
   return getIngestEvidenceHealth(db, outbox, missionId)
 }
 

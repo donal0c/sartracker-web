@@ -181,6 +181,9 @@ export async function startAppRuntime(
           ...(missionStore.setRendererEvidencePending === undefined
             ? {}
             : { setRendererEvidencePending: missionStore.setRendererEvidencePending }),
+          ...(missionStore.getIngestEvidenceHealth === undefined
+            ? {}
+            : { getIngestEvidenceHealth: missionStore.getIngestEvidenceHealth }),
         },
         applyRejections: applyCurrentPositionRejections,
         applyEvidenceHealth: applyIngestEvidenceHealth,
