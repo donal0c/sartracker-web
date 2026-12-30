@@ -16,7 +16,7 @@ export function unpackReplayDots(batch: Uint8Array, category: string): GeoJSON.F
  * nearest-coordinate guess could identify the wrong person on dense routes.
  */
 export function inspectReplayDots(map: maplibregl.Map, point: maplibregl.Point, batch: Uint8Array, category: string,
-  signal: AbortSignal, report: (text: string) => void): void {
+  signal: AbortSignal, report: (text: string) => void, logFailure: (error: unknown) => void): void {
   const id = REPLAY_INSPECTION_PREFIX + crypto.randomUUID()
   const style = map.style
   let closed = false
@@ -60,7 +60,13 @@ export function inspectReplayDots(map: maplibregl.Map, point: maplibregl.Point, 
   /** Await only the inspection tiles. Offline raster requests can prevent global idle. */
   function inspect(): void {
     if (closed || !contentReady || map.style !== style || !map.getLayer(id) || !map.isSourceLoaded(id)) return
-    const [hit] = map.queryRenderedFeatures(point, { layers: [id] })
+    let hit: maplibregl.MapGeoJSONFeature | undefined
+    try {
+      hit = map.queryRenderedFeatures(point, { layers: [id] })[0]
+    } catch (error) {
+      logFailure(error)
+      return finish(failure)
+    }
     finish(hit ? `${hit.properties.label} ${hit.properties.time}` : failure)
   }
 
@@ -76,7 +82,8 @@ export function inspectReplayDots(map: maplibregl.Map, point: maplibregl.Point, 
     map.addLayer({ id, source: id, type: 'circle', paint: {
       'circle-radius': 3, 'circle-stroke-width': 1, 'circle-opacity': 0, 'circle-stroke-opacity': 0,
     } })
-  } catch {
+  } catch (error) {
+    logFailure(error)
     finish(failure)
   }
 }
