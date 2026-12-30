@@ -113,7 +113,8 @@ function MarkerDialogBody({ dialog, controller }: {
   const hasCasualtyErrors = casualtyErrors.length > 0
   const isMissingField = (field: CasualtyRequiredField): boolean => casualtyErrors.includes(field)
   const treatmentLogBytes = getTreatmentLogByteLength(draft.treatment)
-  const treatmentLogSizeError = treatmentLogBytes > MAX_CASUALTY_TREATMENT_LOG_BYTES
+  // A log hidden by another marker type is not saved, so it must not block Save unseen.
+  const treatmentLogSizeError = draft.type === 'casualty' && treatmentLogBytes > MAX_CASUALTY_TREATMENT_LOG_BYTES
     ? `Treatment log must be ${MAX_CASUALTY_TREATMENT_LOG_BYTES.toLocaleString('en-IE')} UTF-8 bytes or fewer. Earlier saved entries remain preserved; shorten only the newest unsaved update.`
     : null
   const treatmentLogError = treatmentLogSizeError ?? treatmentAppendError
