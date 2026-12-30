@@ -82,6 +82,7 @@ export type SarTrackerElectronBridge = {
   readonly what3words?: import('../features/coordinates/what3words').WordRequest
   readonly checkOfficialMapView?: (request: OfficialMapViewRequest) => Promise<OfficialMapViewQualification>
   readonly onOfficialMapPackagesChanged?: (listener: () => void) => () => void
+  readonly errorReporting?: (choice?: boolean) => Promise<boolean | null>
   readonly loadAppSettings: () => Promise<AppSettings>
   readonly saveAppSettings: (input: AppSettingsDraft) => Promise<AppSettings>
   readonly testTrackingConnection?: (input: AppSettingsDraft) => Promise<{

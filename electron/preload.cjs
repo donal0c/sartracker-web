@@ -1288,6 +1288,9 @@ contextBridge.exposeInMainWorld('sartrackerElectron', {
   what3words(input) {
     return ipcRenderer.invoke('sartracker:what3words', input)
   },
+  errorReporting(choice) {
+    return ipcRenderer.invoke('sartracker:error-reporting', choice)
+  },
   loadAppSettings() {
     return ipcRenderer.invoke(LOAD_SETTINGS_CHANNEL)
   },

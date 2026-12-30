@@ -1938,9 +1938,11 @@ async function startElectronApp(startupWatchdog) {
     utilityProcess,
     enabled: typeof process.versions.electron === 'string',
   })
-  const runtimeLog = process.env.SARTRACKER_ERROR_REPORTING === '1' && !app.isPackaged
-    ? require('./desktop-reporting.cjs').reportingLog(startupEvidenceService.runtimeLog, process.env, app.isPackaged, require('../package.json').version)
-    : startupEvidenceService.runtimeLog
+  const reporting = require('./desktop-reporting.cjs').createReporting({
+    dir: userDataPath, local: startupEvidenceService.runtimeLog,
+    packaged: app.isPackaged, version: require('../package.json').version,
+  })
+  const runtimeLog = reporting.log
   const crashLog = startupEvidenceService.crashLog
   electronRuntimeContext.startupEvidenceService = startupEvidenceService
   electronRuntimeContext.runtimeLog = runtimeLog
@@ -2179,6 +2181,24 @@ async function startElectronApp(startupWatchdog) {
     },
   })
   electronRuntimeContext.officialMapProxy = officialMapProxy
+  let confirmingReports = false
+  ipcMain.handle('sartracker:error-reporting', async (event, choice) => {
+    validateIpcSender(event)
+    if (choice === undefined) return reporting.status()
+    if (typeof choice !== 'boolean' || confirmingReports) throw Error('Invalid reporting request')
+    if (!choice) return reporting.set(false)
+    confirmingReports = true
+    try {
+      const { response } = await dialog.showMessageBox({
+        type: 'question', title: 'Error reporting', message: 'Share error reports from this computer?',
+        detail: 'Everyone using this SAR Tracker profile will share selected error codes, times, app version and operating system with SAR Tracker support through Sentry in the EU. No mission details or log files are included. Turn off in Settings → Advanced to clear unsent reports.',
+        buttons: ['Cancel', 'Turn on reporting'], defaultId: 0, cancelId: 0,
+      })
+      if (response !== 1 || event.sender.isDestroyed()) return reporting.status()
+      validateIpcSender(event)
+      return reporting.set(true)
+    } finally { confirmingReports = false }
+  })
   registerIpcHandlers(
     settingsStore,
     loadRuntimeBootstrapSettings,

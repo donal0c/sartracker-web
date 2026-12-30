@@ -1,43 +1,90 @@
 import { createRequire } from 'node:module'
-import { expect, it, vi } from 'vitest'
+import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
-const { reportingLog } = createRequire(import.meta.url)('../../electron/desktop-reporting.cjs')
-const env = { SARTRACKER_ERROR_REPORTING: '1', SENTRY_DSN: 'https://0123456789abcdef0123456789abcdef@o4512690405703680.ingest.de.sentry.io/4512690428117072' }
-const local = { append: vi.fn(), appendDurable: vi.fn(), readRecent: vi.fn() }
+const { createReporting } = createRequire(import.meta.url)('../../electron/desktop-reporting.cjs')
+let dir: string
+const local = { append: vi.fn(() => 'local'), appendDurable: vi.fn(() => 'saved') }
+const input = { level: 'error', event: 'renderer_tracking_cache_write_failed', fields: { name: 'secret' } }
+const send = vi.fn<(body: string, signal: AbortSignal) => Promise<number>>()
+function open() { return createReporting({ dir, local, send, version: '0.1.0-beta.13.9', packaged: true }) }
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'reporting-'))
+  send.mockReset().mockResolvedValue(200)
+})
+afterEach(() => rmSync(dir, { recursive: true, force: true }))
 
-it('leaves local behaviour intact without explicit consent or in the released app', () => {
-  const load = vi.fn()
-  for (const settings of [{}, { ...env, SARTRACKER_ERROR_REPORTING: '' }, { ...env, SENTRY_DSN: 'https://unknown.example' }]) {
-    expect(reportingLog(local, settings, false, '1.0', load)).toBe(local)
-  }
-  expect(reportingLog(local, env, true, '1.0', load)).toBe(local)
-  expect(load).not.toHaveBeenCalled()
+it('retries temporary failures, expires old reports and never forwards arbitrary fields', async () => {
+  const file = join(dir, 'error-reporting.json')
+  const row = { time: Date.now(), code: input.event, version: '1.2.3', id: 'a'.repeat(32), secret: 'private' }
+  writeFileSync(file, JSON.stringify({ enabled: true, queue: [
+    { ...row, time: Date.now() - 49 * 3600000 }, { ...row, code: 'private' }, row,
+  ] }))
+  const app = open()
+  await app.flush()
+  expect(send).toHaveBeenCalledOnce()
+  expect(send.mock.calls[0][0]).not.toContain('private')
+  expect(JSON.parse(readFileSync(file, 'utf8')).queue).toEqual([])
+  await app.set(false)
 })
 
-it('only reports known codes and excludes arbitrary diagnostic content', () => {
-  const init = vi.fn()
-  const captureMessage = vi.fn()
-  const log = reportingLog(local, env, false, '1.0', () => ({ init, captureMessage }))
-  const options = init.mock.calls[0][0]
-  expect(options.defaultIntegrations).toBe(false)
-  const fields = { path: '/private/secret', password: 'secret', location: 'secret' }
-  const input = { level: 'error', event: 'renderer_tracking_cache_write_failed', fields }
-  log.append(input)
-  log.appendDurable(input)
-  log.append({ ...input, event: 'secret' })
-  expect(local.appendDurable).toHaveBeenCalledWith(input)
-  expect(captureMessage).toHaveBeenCalledTimes(1)
-  expect(JSON.stringify(captureMessage.mock.calls)).not.toContain('secret')
-  expect(options.beforeSend({message:'secret'})).toBeNull()
-  const event = options.beforeSend({ message: captureMessage.mock.calls[0][0], extra: fields, user: fields, breadcrumbs: [fields], contexts: fields })
-  expect(event.message).toContain('tracking_cache_write_failed')
-  expect(JSON.stringify(event)).not.toContain('secret')
+it('fails closed on unreadable consent and can reset the choice', async () => {
+  writeFileSync(join(dir, 'error-reporting.json'), 'invalid')
+  const app = open()
+  expect(await app.status()).toBeNull()
+  app.log.append(input)
+  expect(send).not.toHaveBeenCalled()
+  expect(await app.set(false)).toBe(false)
 })
 
-it('preserves local write results when the remote integration fails', () => {
-  const fail = () => { throw new Error('test failure') }
-  expect(reportingLog(local, env, false, '1.0', fail)).toBe(local)
-  const result = Promise.resolve()
-  const log = reportingLog({ ...local, append: () => result }, env, false, '1.0', () => ({init: vi.fn(), captureMessage: fail}))
-  expect(log.append({ level:'error', event:'render_process_gone' })).toBe(result)
+it('requires consent, preserves local results and strips sensitive fields', async () => {
+  const app = open()
+  expect(await app.status()).toBe(false)
+  expect(app.log.append(input)).toBe('local')
+  expect(send).not.toHaveBeenCalled()
+  await app.set(true)
+  app.log.append({ ...input, event: 'secret' })
+  expect(app.log.appendDurable(input)).toBe('saved')
+  app.log.append(input)
+  await app.flush()
+  expect(send).toHaveBeenCalledOnce()
+  const body = send.mock.calls[0][0]
+  expect(body).toContain(input.event)
+  expect(body).toContain('0.1.0-beta.13.9')
+  expect(body).not.toContain('secret')
+  await app.set(false)
+})
+
+it('recovers offline reports on restart and clears the queue on withdrawal', async () => {
+  send.mockRejectedValueOnce(new Error('offline'))
+  const app = open()
+  await app.set(true)
+  app.log.append(input)
+  await app.flush()
+  app.stop()
+  const saved = join(dir, 'error-reporting.json')
+  expect(readFileSync(saved, 'utf8')).not.toContain('secret')
+  const restarted = open()
+  await restarted.flush()
+  expect(send).toHaveBeenCalledTimes(2)
+  expect(send.mock.calls[0][0]).toBe(send.mock.calls[1][0])
+  await restarted.set(false)
+  expect(await open().status()).toBe(false)
+})
+
+it('drops tampered queue data and aborts in-flight delivery immediately on withdrawal', async () => {
+  writeFileSync(join(dir, 'error-reporting.json'), JSON.stringify({ enabled: true, queue: [{ code: 'secret' }] }))
+  const app = open()
+  await app.flush()
+  expect(send).not.toHaveBeenCalled()
+  await app.set(true)
+  send.mockImplementationOnce((_, signal) => new Promise(resolve => signal.addEventListener('abort', () => resolve(500))))
+  app.log.append(input)
+  await vi.waitFor(() => expect(send).toHaveBeenCalledOnce())
+  await app.set(false)
+  expect(send.mock.calls[0][1].aborted).toBe(true)
+  await app.flush()
+  expect(await open().status()).toBe(false)
 })

@@ -1,4 +1,7 @@
-// Development pilot. Do not forward the existing support files or renderer text.
+const fs = require('node:fs/promises')
+const path = require('node:path')
+const { randomUUID } = require('node:crypto')
+
 const allowed = new Set([
   'render_process_gone', 'renderer_unresponsive', 'renderer_drain_overdue',
   'renderer_teardown_blocked', 'renderer_restore_blocked', 'fatal_restart_blocked',
@@ -11,61 +14,176 @@ const allowed = new Set([
   'renderer_map_renderer_unavailable', 'renderer_map_overlay_sync_failed',
   'renderer_replay_map_render_failed', 'renderer_exact_dot_read_failed',
   'renderer_exact_dot_history_draw_failed', 'renderer_participant_history_unavailable',
+  'renderer_operational_shell_render_failed', 'gpx_watched_folders_backup_failed',
+  'gpx_watched_folders_change_failed', 'renderer_drain_escalation_failed',
+  'archive_cleanup_restart_lease_failed', 'startup_failure_window_failed',
 ])
 
-/** Construct new events from the approved vocabulary, never spread an SDK event. */
-function safeEvent(event, release) {
-  if (!allowed.has(event.message)) return null
-  return {
-    message: event.message, event_id: event.event_id, timestamp: event.timestamp,
-    level: event.level === 'error' ? 'error' : 'warning',
-    platform: 'javascript', release, environment: 'development',
-    tags: { component: 'desktop', os: process.platform },
-    fingerprint: ['desktop', event.message],
-  }
+const lifetime = 48 * 60 * 60 * 1000
+// Public, write-only Sentry client key. Never send local logs or SDK context.
+const endpoint = 'https://o4512690405703680.ingest.de.sentry.io/api/4512690428117072/envelope/'
+
+/** One destination, no cookies, credentials, redirects or automatic context. */
+async function deliver(body, signal) {
+  if (process.env.SARTRACKER_ELECTRON_BLOCK_NETWORK === '1') return 503
+  const response = await fetch(endpoint, {
+    method: 'POST', redirect: 'error', credentials: 'omit', body, signal,
+    headers: {
+      'Content-Type': 'application/x-sentry-envelope',
+      'X-Sentry-Auth': 'Sentry sentry_version=7, sentry_key=bedbfefd38def065ffa22718b725071a',
+    },
+  })
+  await response.body?.cancel()
+  return response.status
 }
 
-/** A local developer must supply both switches. No SDK load in distributed builds. */
-function reportingLog(local, env, packaged, version, load = () => require('@sentry/electron/main')) {
-  if (packaged || env.SARTRACKER_ERROR_REPORTING !== '1' ||
-      !/^https:\/\/[a-f0-9]{32}@o4512690405703680\.ingest\.de\.sentry\.io\/4512690428117072$/u.test(env.SENTRY_DSN)) return local
-  const release = 'sar-tracker-desktop@' + version
-  let sdk
-  try {
-    sdk = load()
-    sdk.init({
-      dsn: env.SENTRY_DSN, release, environment: 'development',
-      defaultIntegrations: false, ipcMode: 0, sendDefaultPii: false,
-      enableOpenTelemetrySetup: false, sendClientReports: false,
-      enableLogs: false, tracesSampleRate: 0, maxBreadcrumbs: 0,
-      beforeSend: event => safeEvent(event, release),
-      beforeSendTransaction: () => null,
-      transportOptions: { maxAgeDays: 2, maxQueueSize: 30 },
-    })
-  } catch {
-    console.warn('Desktop test reporting unavailable.')
-    return local
+/** Rebuild persisted entries field by field. Never forward arbitrary file data. */
+function clean(row, now) {
+  if (!allowed.has(row?.code) || !Number.isSafeInteger(row.time) ||
+      row.time > now || now - row.time >= lifetime ||
+      typeof row.id !== 'string' || !/^[a-f0-9]{32}$/u.test(row.id) ||
+      typeof row.version !== 'string' || !/^\d+\.\d+\.\d+(?:-beta(?:\.\d+)+)?$/u.test(row.version) ||
+      row.version.length > 50) return []
+  return [{ code: row.code, time: row.time, id: row.id, warning: row.warning === true, version: row.version }]
+}
+
+/** Only an approved code, time and build metadata can leave this process. */
+function envelope(row, packaged) {
+  const event = {
+    event_id: row.id, message: row.code, timestamp: row.time / 1000,
+    level: row.warning ? 'warning' : 'error', platform: 'javascript',
+    environment: packaged ? 'production' : 'development',
+    release: 'sar-tracker-desktop@' + row.version,
+    tags: { component: 'desktop', os: process.platform },
+    fingerprint: ['desktop', row.code],
   }
+  return [{ event_id: row.id }, { type: 'event' }, event].map(item => JSON.stringify(item)).join('\n') + '\n'
+}
+
+/** Local logging never waits for the optional, bounded delivery queue. */
+function createReporting({ dir, local, version, packaged, send = deliver }) {
+  const file = path.join(dir, 'error-reporting.json')
+  let enabled = false
+  let stopped = false
+  let queue = []
+  let retry
+  let pending
+  let controller
+  let delay = 60000
+  let unreadable = false
   const last = new Map()
-  /** Never await remote delivery or replace a local failure. */
+  const ready = (async () => {
+    try {
+      if ((await fs.stat(file)).size > 16384) throw Error()
+      const state = JSON.parse(await fs.readFile(file, 'utf8'))
+      if (state.enabled !== true || !Array.isArray(state.queue)) throw Error()
+      queue = state.queue.slice(-30).flatMap(row => clean(row, Date.now()))
+      enabled = true
+    } catch (error) {
+      if (error.code !== 'ENOENT') unreadable = true
+    }
+  })()
+  let writes = ready
+  /** Serialize atomic snapshots so stale work cannot undo withdrawal. */
+  function save() {
+    const snapshot = enabled ? JSON.stringify({ enabled, queue }) : null
+    const write = writes.then(async () => {
+      if (!snapshot) return fs.rm(file, { force: true })
+      const temp = file + '.' + randomUUID()
+      try {
+        await fs.writeFile(temp, snapshot, { mode: 0o600, flag: 'wx' })
+        await fs.rename(temp, file)
+      } finally { await fs.rm(temp, { force: true }) }
+    })
+    writes = write.catch(() => console.warn('Could not save error reporting state.'))
+    return write
+  }
+  /** One request at a time. Never hold a settings write open across the network. */
+  async function drain() {
+    while (enabled && !stopped && queue.length) {
+      await writes
+      if (!enabled || stopped || !queue.length) return
+      const row = queue[0]
+      let status = 400
+      if (clean(row, Date.now()).length) {
+        controller = new AbortController()
+        const timeout = setTimeout(() => controller.abort(), 10000)
+        try { status = await send(envelope(row, packaged), controller.signal) }
+        catch { status = 503 }
+        finally { clearTimeout(timeout) }
+      }
+      if (!enabled || stopped) return
+      if (queue[0] !== row) continue
+      if (status === 429 || status === 408 || status >= 500) {
+        retry = setTimeout(() => { retry = undefined; pump() }, delay)
+        retry.unref()
+        delay = Math.min(delay * 2, 3600000)
+        return
+      }
+      delay = 60000
+      queue.shift()
+      await save().catch(() => {})
+    }
+  }
+  function pump() {
+    if (!pending && !retry && !stopped && enabled && queue.length) {
+      pending = drain().finally(() => { pending = undefined; pump() })
+    }
+  }
+  void ready.then(() => {
+    if (enabled && !queue.length) void save().catch(() => {})
+    pump()
+  })
+  function stop() {
+    stopped = true
+    clearTimeout(retry)
+    retry = undefined
+    controller?.abort()
+  }
+  let changing = false
+  async function set(value) {
+    await ready
+    if (changing || typeof value !== 'boolean') throw Error('Invalid reporting change')
+    changing = true
+    try {
+      if (value && enabled) return true
+      stop()
+      enabled = value
+      queue = []
+      last.clear()
+      delay = 60000
+      await save()
+      unreadable = false
+      stopped = false
+      return enabled
+    } catch {
+      enabled = false
+      unreadable = true
+      throw Error('Could not save reporting choice')
+    } finally { changing = false }
+  }
   function append(method, input) {
     const result = local[method](input)
-    try {
-      const code = input.event
-      if (allowed.has(code) && (input.level === 'warn' || input.level === 'error')) {
-        const now = performance.now()
-        if (!last.has(code) || now - last.get(code) >= 60000) {
-          last.set(code, now)
-          sdk.captureMessage(code, input.level === 'warn' ? 'warning' : 'error')
-        }
+    const code = input?.event
+    if (enabled && !stopped && allowed.has(code) && ['error', 'warn'].includes(input.level)) {
+      const time = Date.now()
+      if (!last.has(code) || time - last.get(code) >= 60000) {
+        last.set(code, time)
+        queue = [...queue.slice(-29), { code, time, id: randomUUID().replaceAll('-', ''),
+          warning: input.level === 'warn', version }]
+        void save().catch(() => {})
+        pump()
       }
-    } catch {
-      console.warn('Could not send desktop test report.')
     }
     return result
   }
-  return Object.freeze({ ...local, append: input => append('append', input),
-    appendDurable: input => append('appendDurable', input) })
+  return {
+    log: Object.freeze({ ...local, append: input => append('append', input),
+      appendDurable: input => append('appendDurable', input) }),
+    set, stop,
+    status: async () => { await ready; return unreadable ? null : enabled },
+    flush: async () => { await ready; pump(); await pending; await writes },
+  }
 }
 
-module.exports = { reportingLog }
+module.exports = { createReporting }
