@@ -259,7 +259,10 @@ async function answerSome(
   lateAnswered: readonly string[] = [],
 ): Promise<readonly string[]> {
   const requested: string[] = []
+  // The first targets save slowly, so the fixes that follow wait for a group.
+  tracking.answers.writeDelayMs = 300
   tracking.pollWith(async (id, until, signal) => {
+    tracking.answers.writeDelayMs = 0
     requested.push(id)
     if (!answered.includes(id)) {
       await others(signal, id)
@@ -407,7 +410,7 @@ describe('live poll writes against the real mission store [audit P1]', () => {
       .map(({ lat }) => lat)).toEqual([52.1])
   }, 60_000)
 
-  it('keeps request-target commits few when answers and the disk are slow and staggered', async () => {
+  it('keeps commits few when answers and the disk are slow and staggered', async () => {
     const tracking = await startSettledTracking()
     tracking.answers.writeDelayMs = 150
     tracking.pollWith(async (id, until) => {
@@ -420,6 +423,8 @@ describe('live poll writes against the real mission store [audit P1]', () => {
     expect(targetWrites.flatMap(({ requests }) => requests!.map(({ device_id }) => device_id)).sort()).toEqual(ALL_DEVICE_IDS)
     // One group per filled set of slots, plus one for a slot that misses the bounded wait.
     expect(targetWrites.length).toBeLessThanOrEqual(Math.ceil(DEVICE_COUNT / HISTORY_SLOTS) + 1)
+    // Unbatched this was one write per device; the wait scales with the 150 ms saves.
+    expect(tracking.writes.filter(({ positions }) => positions.length > 0).length).toBeLessThanOrEqual(DEVICE_COUNT / 2)
   }, 60_000)
 
   it('saves answered devices while one device is still waiting on Traccar', async () => {
