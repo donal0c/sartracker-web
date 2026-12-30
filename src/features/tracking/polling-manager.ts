@@ -21,6 +21,7 @@ import {
 import { annotateTrackingSnapshotHealth } from './tracking-snapshot-health'
 import { persistHistoryChunkGroups } from './persist-history-chunk-groups'
 import { persistHistoryChunkInPieces } from './split-history-chunk'
+import { createPollWriteGroup } from './poll-write-group'
 import type {
   TrackingBreadcrumbWindowSummary,
   TrackingPollLedgerEntry,
@@ -133,6 +134,13 @@ type PollingManagerOptions = {
     input: TrackingHistoryChunkPersistenceInput,
   ) => Promise<TrackingHistoryChunkPersistenceResult>
   readonly persistHistoryRequest?: (input: TrackingHistoryRequestInput) => Promise<void>
+  /**
+   * Records several devices' request targets in one store transaction and
+   * settles each device separately, in input order [audit P1].
+   */
+  readonly persistHistoryRequests?: (
+    inputs: readonly TrackingHistoryRequestInput[],
+  ) => Promise<readonly PromiseSettledResult<void>[]>
   /**
    * Told `true` when a trail write's outcome was not confirmed (it threw, or
    * its answer was lost or malformed, possibly after it committed), and
@@ -293,6 +301,21 @@ const HISTORY_TRANSPORT_MAX_CONCURRENCY = 8
 // Reconciler history (initial catch-up and sweep together) may hold at most
 // this many slots, so live trails always have the rest [DON-311].
 const HISTORY_TRANSPORT_BACKGROUND_MAX_CONCURRENCY = 6
+
+// Longest an admitted live request waits for other admitted devices before its
+// target is recorded and it goes to Traccar [audit P1].
+const LIVE_REQUEST_GROUP_MAX_WAIT_MS = 100
+// Longest a fetched live chunk waits for other devices before it is saved. The
+// trail is drawn only once every device settles, so this delays no drawing; it
+// only bounds how long one slow device can hold back saving the rest [audit P1].
+const LIVE_CHUNK_GROUP_MAX_WAIT_MS = 1_000
+
+/** One admitted live request waiting for its target to be recorded. */
+type LiveHistoryRequest = {
+  readonly input: TrackingHistoryRequestInput
+  readonly signal: AbortSignal
+  readonly historyResetKey: string | null
+}
 
 /** Live trail polling is admitted ahead of reconciler backfill. */
 type HistoryTransportPriority = 'live' | 'background'
@@ -487,6 +510,22 @@ export function createPollingManager(
   }
   const historyEvidenceOperations = new Set<Promise<BreadcrumbNormalizationResult>>()
   const historyPersistenceOperations = new Set<Promise<unknown>>()
+  // Live requests past target recording that still hold their transport slot.
+  let dispatchedLiveHistoryTransportCount = 0
+  // Only requests already holding a transport slot join, so a target is never
+  // recorded for a device whose request was not admitted. The group is ready
+  // once every live slot holder is waiting here, or none is left to admit.
+  const liveRequestGroup = createPollWriteGroup<LiveHistoryRequest, void>({
+    write: persistLiveHistoryRequests,
+    isReady: (waitingCount) => {
+      const liveSlots = activeHistoryTransportCount - activeBackgroundHistoryTransportCount
+      return waitingCount + dispatchedLiveHistoryTransportCount >= liveSlots &&
+        (dispatchedLiveHistoryTransportCount === 0 || historyTransportWaiters.live.length === 0)
+    },
+    maxWaitMs: LIVE_REQUEST_GROUP_MAX_WAIT_MS,
+    setTimeout: scheduleTimeout,
+    clearTimeout: clearScheduledTimeout,
+  })
 
   const createHistoryPersistenceInput = (
     chunk: BreadcrumbHistoryChunk,
@@ -1440,6 +1479,40 @@ export function createPollingManager(
     return release
   }
 
+  /** Rejects a request that was stopped or overtaken before it reached Traccar. */
+  function assertHistoryRequestCurrent(signal: AbortSignal, historyResetKey: string | null): void {
+    if (signal.aborted || historyResetKey !== activeHistoryResetKey) {
+      throw new Error('Mission history request was superseded before transport.')
+    }
+  }
+
+  /**
+   * Records the targets of one group of admitted live requests together. A
+   * request cancelled while it waited is rejected without recording a target,
+   * and each device keeps its own outcome [audit P1].
+   */
+  async function persistLiveHistoryRequests(
+    requests: readonly LiveHistoryRequest[],
+  ): Promise<readonly PromiseSettledResult<void>[]> {
+    const current: TrackingHistoryRequestInput[] = []
+    const superseded = requests.map(({ input, signal, historyResetKey }): PromiseRejectedResult | null => {
+      try {
+        assertHistoryRequestCurrent(signal, historyResetKey)
+        current.push(input)
+        return null
+      } catch (reason) {
+        return { status: 'rejected', reason }
+      }
+    })
+    const recorded = current.length > 1 && options.persistHistoryRequests !== undefined
+      ? await options.persistHistoryRequests(current)
+      : await Promise.allSettled(current.map(async (input) => options.persistHistoryRequest?.(input)))
+    let next = 0
+    return superseded.map((rejection) => rejection ?? recorded[next++] ?? {
+      status: 'rejected', reason: new Error('Mission storage did not confirm this history request target.'),
+    })
+  }
+
   /** Fetches exact history plus structured rejection evidence for one source response. */
   function fetchBreadcrumbsWithEvidence(
     deviceId: string,
@@ -1457,6 +1530,7 @@ export function createPollingManager(
         complete: () => undefined,
       }
       let releaseTransport: (() => void) | null = null
+      let dispatchedLive = false
       try {
         if (expectedHistoryResetKey !== null && observation.missionId === null) {
           throw new Error('Mission history evidence scope closed before transport admission.')
@@ -1464,11 +1538,19 @@ export function createPollingManager(
         releaseTransport = await acquireHistoryTransport(signal, priority)
         const historyFrom = options.getInitialBreadcrumbFrom?.()
         if (observation.missionId !== null && historyFrom !== null && historyFrom !== undefined) {
-          await options.persistHistoryRequest?.({ expectedMissionId: observation.missionId, deviceId,
-            historyFrom: historyFrom.toISOString(), requestedUntil: to.toISOString() })
+          const input = { expectedMissionId: observation.missionId, deviceId,
+            historyFrom: historyFrom.toISOString(), requestedUntil: to.toISOString() }
+          if (priority === 'live' && options.persistHistoryRequests !== undefined) {
+            await liveRequestGroup.add({ input, signal, historyResetKey: expectedHistoryResetKey })
+          } else {
+            await options.persistHistoryRequest?.(input)
+          }
         }
-        if (signal.aborted || expectedHistoryResetKey !== activeHistoryResetKey) {
-          throw new Error('Mission history request was superseded before transport.')
+        assertHistoryRequestCurrent(signal, expectedHistoryResetKey)
+        if (priority === 'live') {
+          dispatchedLive = true
+          dispatchedLiveHistoryTransportCount += 1
+          liveRequestGroup.writeIfReady()
         }
         const result = await (
           client.getBreadcrumbsWithReport?.(deviceId, from, to, signal) ??
@@ -1480,7 +1562,9 @@ export function createPollingManager(
         await publishBreadcrumbRejections(result.rejected, observation.missionId)
         return result
       } finally {
+        if (dispatchedLive) dispatchedLiveHistoryTransportCount -= 1
         releaseTransport?.()
+        liveRequestGroup.writeIfReady()
         observation.complete()
       }
     })()
@@ -1662,6 +1746,7 @@ export function createPollingManager(
         historyTransportAbortController.abort(
           new DOMException('Mission history request superseded.', 'AbortError'),
         )
+        liveRequestGroup.writeNow()
         historyTransportAbortController = new AbortController()
         discardPendingHistorySnapshot()
         activeHistoryResetKey = pollHistoryResetKey
@@ -2442,6 +2527,7 @@ export function createPollingManager(
     historyTransportAbortController.abort(
       new DOMException('Tracking history stopped before transport completed.', 'AbortError'),
     )
+    liveRequestGroup.writeNow()
     settleCurrentPositionForStop?.()
     if (currentPositionObservationInFlight !== null) {
       await currentPositionObservationInFlight
@@ -2506,6 +2592,32 @@ export function createPollingManager(
       (options.getPollingMode?.() ?? 'active') === 'active'
   }
 
+  /**
+   * Saves one group of fetched live chunks in row-bounded transactions. If a
+   * shared transaction fails, each of its devices is saved on its own, so only
+   * the device at fault fails [audit P1].
+   */
+  async function persistLiveHistoryChunks(
+    inputs: readonly TrackingHistoryChunkPersistenceInput[],
+  ): Promise<readonly PromiseSettledResult<TrackingHistoryStoreAnswer>[]> {
+    const persistChunk = options.persistHistoryChunk!
+    if (inputs.length === 1 || options.persistHistoryChunks === undefined) {
+      return Promise.allSettled(inputs.map((input) =>
+        persistHistoryChunkInPieces(input, persistChunk, continueWithNextPiece)))
+    }
+    const answers: TrackingHistoryStoreAnswer[] = []
+    const outcomes = await persistHistoryChunkGroups({
+      inputs,
+      persistGroup: options.persistHistoryChunks,
+      persistChunk,
+      onAcknowledged: (_input, index, _result, keptPositions) => { answers[index] = { keptPositions } },
+      yieldBetweenGroups: continueWithNextPiece,
+    })
+    return outcomes.map((outcome, index) => outcome.status === 'fulfilled'
+      ? { status: 'fulfilled', value: answers[index]! }
+      : outcome)
+  }
+
   async function fetchIncrementalBreadcrumbs(
     devices: readonly NormalizedTrackingDevice[],
     seedState: InitialBreadcrumbSeedState,
@@ -2527,6 +2639,23 @@ export function createPollingManager(
     const breadcrumbDevices = selectBreadcrumbDevices(devices)
     const initialFrom = options.getInitialBreadcrumbFrom?.() ?? null
 
+    // Fetched chunks are saved together once every device has answered or
+    // failed, or after a bounded wait. Each device still awaits its own durable
+    // answer, inside its own mission observation, before it is drawn [audit P1].
+    let unsettledFetchCount = breadcrumbDevices.length
+    const chunkGroup = createPollWriteGroup<
+      TrackingHistoryChunkPersistenceInput,
+      TrackingHistoryStoreAnswer
+    >({
+      write: persistLiveHistoryChunks,
+      isReady: () => unsettledFetchCount === 0,
+      maxWaitMs: LIVE_CHUNK_GROUP_MAX_WAIT_MS,
+      setTimeout: scheduleTimeout,
+      clearTimeout: clearScheduledTimeout,
+    })
+    const transportSignal = historyTransportAbortController.signal
+    transportSignal.addEventListener('abort', chunkGroup.writeNow, { once: true })
+
     const settled = await Promise.allSettled(
       breadcrumbDevices.map(async (device) => {
         const lastTimestamp = latestBreadcrumbTimestampByDevice.get(device.device_id)
@@ -2544,13 +2673,23 @@ export function createPollingManager(
                 initialFrom,
               )
 
-        const result = await fetchBreadcrumbsWithEvidence(
-          device.device_id,
-          fetchFrom,
-          fetchUntil,
-          request.historyResetKey,
-          'live',
-        )
+        let result: BreadcrumbNormalizationResult
+        try {
+          result = await fetchBreadcrumbsWithEvidence(
+            device.device_id,
+            fetchFrom,
+            fetchUntil,
+            request.historyResetKey,
+            'live',
+          )
+        } catch (reason) {
+          unsettledFetchCount -= 1
+          chunkGroup.writeIfReady()
+          throw reason
+        }
+        // Counted in the same turn as joining below, so the last device to
+        // answer writes the whole group.
+        unsettledFetchCount -= 1
         const breadcrumbs = result.accepted
         let recentBreadcrumbs = breadcrumbs
         if (options.persistHistoryChunk !== undefined && request.historyResetKey !== null && initialFrom !== null) {
@@ -2558,14 +2697,15 @@ export function createPollingManager(
           // was sent and kept; a failed or unanswered write draws nothing and
           // the line is reconciled with the store before the failure is
           // treated as resolved [DON-338].
-          const persisted = await runMissionEvidencePersistence(request.historyResetKey, () => persistHistoryChunkInPieces({
+          const persisted = await runMissionEvidencePersistence(request.historyResetKey, () => chunkGroup.add({
             phase: 'incremental', expectedMissionId: request.historyResetKey, deviceId: device.device_id,
             historyFrom: initialFrom.toISOString(), reconciledFrom: fetchFrom.toISOString(),
             reconciledUntil: fetchUntil.toISOString(), positions: breadcrumbs,
-          }, options.persistHistoryChunk!, continueWithNextPiece)).catch((reason: unknown) => {
+          })).catch((reason: unknown) => {
             // The write may have committed: fixes stored before the failure may
             // fall out of the next live window, so read the store back.
             recordUnconfirmedTrailWrite(request.historyResetKey)
+            chunkGroup.writeIfReady()
             throw reason
           })
           recentBreadcrumbs = onlyKeptPositions(breadcrumbs, persisted.keptPositions)
@@ -2590,6 +2730,7 @@ export function createPollingManager(
         }
       }),
     )
+    transportSignal.removeEventListener('abort', chunkGroup.writeNow)
 
     const aggregated: NormalizedTrackingPosition[] = []
     const recentPositions: NormalizedTrackingPosition[] = []

@@ -86,6 +86,7 @@ type CreateManagedRuntimeServicesDependencies = {
           expectedMissionId: string,
         ) => Promise<import('../tracking/polling-manager').CanonicalBreadcrumbSeed>
         readonly persistHistoryRequest?: (input: import('../tracking/polling-manager').TrackingHistoryRequestInput) => Promise<void>
+        readonly persistHistoryRequests?: (inputs: readonly import('../tracking/polling-manager').TrackingHistoryRequestInput[]) => Promise<readonly PromiseSettledResult<void>[]>
       readonly persistHistoryChunk?: (
           input: import('../tracking/polling-manager').TrackingHistoryChunkPersistenceInput,
         ) => Promise<import('../tracking/polling-manager').TrackingHistoryChunkPersistenceResult>
@@ -183,6 +184,7 @@ type CreateManagedRuntimeServicesDependencies = {
         expectedMissionId: string,
       ) => Promise<import('../tracking/polling-manager').CanonicalBreadcrumbSeed>
       readonly persistHistoryRequest?: (input: import('../tracking/polling-manager').TrackingHistoryRequestInput) => Promise<void>
+      readonly persistHistoryRequests?: (inputs: readonly import('../tracking/polling-manager').TrackingHistoryRequestInput[]) => Promise<readonly PromiseSettledResult<void>[]>
       readonly persistHistoryChunk?: (
         input: import('../tracking/polling-manager').TrackingHistoryChunkPersistenceInput,
       ) => Promise<import('../tracking/polling-manager').TrackingHistoryChunkPersistenceResult>

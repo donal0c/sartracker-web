@@ -123,6 +123,7 @@ function scopeForMission(missionId: string, deviceIds: readonly string[] = ['dev
 function withoutHistoryPersistenceHooks(hooks: CapturedPollerHooks): CapturedPollerHooks {
   const filtered = { ...hooks } as Record<string, unknown>
   delete filtered.persistHistoryRequest
+  delete filtered.persistHistoryRequests
   delete filtered.persistHistoryChunk
   delete filtered.persistHistoryChunks
   return filtered as CapturedPollerHooks
