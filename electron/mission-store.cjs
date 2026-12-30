@@ -2322,6 +2322,10 @@ function createElectronMissionStore(options) {
       input.mission_id,
       () => participantStore.selectMissionParticipants(input),
     ),
+    correctMissionStartTime: async (input) => runCoverageMutation(
+      input?.mission_id,
+      () => withTrailPauses(db, getMission(db, participantStore.correctMissionStartTime(input))),
+    ),
     resolveLegacyParticipantRoster: async (input) => runCoverageMutation(
       input.mission_id,
       () => participantStore.resolveLegacyParticipantRoster(input),

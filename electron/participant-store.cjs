@@ -1,4 +1,9 @@
 const { randomUUID } = require('node:crypto')
+const {
+  MISSION_START_CORRECTED_EVENT,
+  alignAuditsToCorrectedStart,
+  planMissionStartCorrection,
+} = require('../shared/mission-start-correction.mjs')
 const { normalizeLegacyRosterAttestation, readLegacyRosterAttestation } = require('../shared/legacy-roster-attestation.mjs')
 const {
   evaluateParticipantBackfill,
@@ -199,6 +204,75 @@ function createParticipantStore(options) {
           confirmed_by: actor,
         })
         return participant
+      })
+      return transaction()
+    },
+
+    /**
+     * Moves the mission start, and every participation time taken from the same
+     * fast clock, back together. Earlier audit events are never rewritten: the
+     * correction event keeps the original values.
+     */
+    correctMissionStartTime(input) {
+      const transaction = db.transaction(() => {
+        const mission = requireMutableMission(db, input?.mission_id)
+        const correctedBy = normalizeActor(input?.corrected_by, 'Mission start corrector')
+        const now = readNow()
+        const rows = (table) => db.prepare(`SELECT * FROM ${table} WHERE mission_id = ? ORDER BY rowid`).all(mission.id)
+        const previous = {
+          participants: rows('mission_participants'),
+          membershipEvents: rows('mission_group_membership_events'),
+          checkpoints: rows('participant_backfill_checkpoints'),
+          teams: rows('mission_teams'),
+        }
+        const plan = planMissionStartCorrection({
+          ...previous,
+          now,
+          missionStatus: mission.status,
+          missionStart: mission.start_time,
+          correctedStart: input?.start_time,
+          // Only these are always stamped with the laptop clock as it was then.
+          eventTimestamps: db.prepare(`SELECT timestamp FROM mission_events WHERE mission_id = ?
+            AND event_type IN ('mission_created', 'mission_paused', 'mission_resumed')`).pluck().all(mission.id),
+        })
+        db.prepare('UPDATE missions SET start_time = ? WHERE id = ?').run(plan.correctedStart, mission.id)
+        const participant = db.prepare(`UPDATE mission_participants
+          SET effective_from = ?, added_at = ?, removed_at = ? WHERE id = ?`)
+        for (const row of plan.participants) participant.run(row.effective_from, row.added_at, row.removed_at, row.id)
+        const membership = db.prepare(`UPDATE mission_group_membership_events
+          SET observed_at = ?, recorded_at = ? WHERE id = ?`)
+        for (const row of plan.membershipEvents) membership.run(row.observed_at, row.recorded_at, row.id)
+        const team = db.prepare('UPDATE mission_teams SET frozen_at = ? WHERE id = ?')
+        for (const row of plan.teams) team.run(row.frozen_at, row.id)
+        db.prepare('DELETE FROM participant_backfill_checkpoints WHERE mission_id = ?').run(mission.id)
+        const checkpoint = db.prepare(`INSERT INTO participant_backfill_checkpoints (
+            mission_id, traccar_device_id, window_from, window_to, reconciled_until, completed, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+        for (const row of plan.checkpoints) {
+          checkpoint.run(mission.id, row.traccar_device_id, row.window_from, row.window_to,
+            row.reconciled_until, row.completed, row.updated_at)
+        }
+        // These cursors belong to the old start. Without them all history is fetched again from the new one.
+        const historyCheckpoints = db.prepare('DELETE FROM tracking_history_checkpoints WHERE mission_id = ?')
+          .run(mission.id).changes
+        recordCoverageChange(mission.id, now, plan.correctedStart)
+        failAfterMutation(faultInjection)
+        insertAudit(db, mission.id, MISSION_START_CORRECTED_EVENT, now, {
+          previous_start_time: plan.previousStart,
+          start_time: plan.correctedStart,
+          offset_ms: plan.offsetMs,
+          corrected_by: correctedBy,
+          previous_participants: previous.participants.map((row) => ({
+            participant_id: row.id, effective_from: row.effective_from, added_at: row.added_at, removed_at: row.removed_at,
+          })),
+          moved_membership_event_ids: plan.membershipEvents.map((row) => row.id),
+          previous_history_windows: previous.checkpoints.map((row) => ({
+            traccar_device_id: row.traccar_device_id, window_from: row.window_from, window_to: row.window_to,
+            reconciled_until: row.reconciled_until, completed: row.completed,
+          })),
+          restarted_history_checkpoints: historyCheckpoints,
+        })
+        return mission.id
       })
       return transaction()
     },
@@ -640,10 +714,13 @@ function readParticipantBackfillEvaluations(db, missionId, participants) {
   const evidence = readParticipantBackfillEvidence(db, missionId)
   const audits = db.prepare(`SELECT id, mission_id, event_type, timestamp, details_json
     FROM mission_events WHERE mission_id = ? AND event_type IN (
-      'participant_roster_attested', 'participants_selected', 'participant_added', 'group_membership_changed'
+      'participant_roster_attested', 'participants_selected', 'participant_added', 'group_membership_changed',
+      '${MISSION_START_CORRECTED_EVENT}'
     ) ORDER BY rowid`).all(missionId)
   const attestations = audits.filter((event) => event.event_type === 'participant_roster_attested')
-  const membershipAtSelection = indexSelectionMembership(missionId, audits, participants, evidence.membershipEvents)
+  const membershipAtSelection = indexSelectionMembership(
+    missionId, alignAuditsToCorrectedStart(audits), participants, evidence.membershipEvents,
+  )
   return new Map(participants.map((participant) => [
     participant.id,
     evaluateParticipantBackfill({

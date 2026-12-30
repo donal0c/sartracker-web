@@ -84,6 +84,12 @@ import {
   isTelemetryEventType,
 } from '../mission-review/audit-events'
 import { normalizeTrackingIsoTimestamp } from '../tracking/tracking-timestamp'
+import {
+  MISSION_START_CORRECTED_EVENT,
+  alignAuditsToCorrectedStart,
+  planMissionStartCorrection,
+  type CorrectMissionStartInput,
+} from '../../../shared/mission-start-correction.mjs'
 import { evaluateParticipantBackfill, indexSelectionMembership } from '../../../shared/participant-backfill-completeness.mjs'
 import { recordBrowserHistoryReceipts, type BrowserHistoryReceipt } from './browser-history-receipts'
 
@@ -232,6 +238,7 @@ const MAX_PERSISTED_TRACKING_POSITIONS = 2_000
 const EMERGENCY_PERSISTED_TRACKING_POSITIONS = 500
 
 export type BrowserHarnessStore = {
+  readonly correctMissionStartTime: (input: CorrectMissionStartInput) => Promise<Mission>
   readonly resolveLegacyParticipantRoster: (input: LegacyRosterAttestationInput) => Promise<MissionParticipant>
   readonly createMission: (input: CreateMissionInput) => Promise<Mission>
   readonly createOuting: (input: CreateOutingInput) => Promise<Outing>
@@ -907,6 +914,53 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
       }
       save()
       return participant
+    },
+    correctMissionStartTime: async (input) => {
+      const mission = requireMission(input.mission_id, state.missions)
+      requireMutableParticipantMission(mission.id, state.missions)
+      if (input.corrected_by.trim() === '') throw new Error('Mission start corrector is required.')
+      const now = new Date().toISOString()
+      const own = <Row extends { readonly mission_id: string }>(rows: readonly Row[]) =>
+        rows.filter((row) => row.mission_id === mission.id)
+      const participants = own(state.missionParticipants)
+      const plan = planMissionStartCorrection({
+        now,
+        missionStatus: mission.status,
+        missionStart: mission.start_time,
+        correctedStart: input.start_time,
+        participants,
+        membershipEvents: own(state.groupMembershipEvents),
+        checkpoints: own(state.participantBackfillCheckpoints),
+        teams: own(state.missionTeams),
+        eventTimestamps: own(state.missionEvents)
+          .filter((event) => ['mission_created', 'mission_paused', 'mission_resumed'].includes(event.event_type))
+          .map((event) => event.timestamp),
+      })
+      const replaceById = <Row extends { readonly id: string }>(rows: readonly Row[], changed: readonly Row[]) =>
+        rows.map((row) => changed.find((candidate) => candidate.id === row.id) ?? row)
+      const corrected = { ...mission, start_time: plan.correctedStart }
+      state = {
+        ...state,
+        missions: replaceById(state.missions, [corrected]),
+        missionParticipants: replaceById(state.missionParticipants, plan.participants),
+        groupMembershipEvents: replaceById(state.groupMembershipEvents, plan.membershipEvents),
+        missionTeams: replaceById(state.missionTeams, plan.teams),
+        participantBackfillCheckpoints: [
+          ...state.participantBackfillCheckpoints.filter((row) => row.mission_id !== mission.id),
+          ...plan.checkpoints,
+        ],
+        missionEvents: appendEvent(state.missionEvents, mission.id, MISSION_START_CORRECTED_EVENT, now, {
+          previous_start_time: plan.previousStart,
+          start_time: plan.correctedStart,
+          offset_ms: plan.offsetMs,
+          corrected_by: input.corrected_by.trim(),
+          previous_participants: participants.map((row) => ({
+            participant_id: row.id, effective_from: row.effective_from, added_at: row.added_at, removed_at: row.removed_at,
+          })),
+        }),
+      }
+      save()
+      return corrected
     },
     resolveLegacyParticipantRoster: async (input) => {
       const details = normalizeLegacyRosterAttestation(input)
@@ -3649,12 +3703,17 @@ function readBrowserReplayLifecycle(
     'mission_finished',
     'mission_finalized',
     'mission_unlocked',
+    MISSION_START_CORRECTED_EVENT,
   ])
   const latest = events
     .map((event, index) => ({ event, index }))
-    .filter(({ event }) => event.mission_id === missionId
+    .filter(({ event, index }) => event.mission_id === missionId
       && lifecycleEvents.has(event.event_type)
-      && event.timestamp <= selectedTime)
+      && event.timestamp <= selectedTime
+      // A correction proves earlier events with a later time came from a fast clock.
+      && !events.some((correction, correctionIndex) => correction.mission_id === missionId
+        && correction.event_type === MISSION_START_CORRECTED_EVENT
+        && correctionIndex > index && correction.timestamp < event.timestamp))
     .sort((left, right) => right.event.timestamp.localeCompare(left.event.timestamp)
       || right.index - left.index)[0]?.event
 
@@ -3670,6 +3729,7 @@ function browserReplayLifecycleStateFromEventType(
   switch (eventType) {
     case 'mission_created':
     case 'mission_resumed':
+    case MISSION_START_CORRECTED_EVENT:
       return 'active'
     case 'mission_paused':
       return 'paused'
@@ -4754,7 +4814,9 @@ function readHarnessParticipantBackfillEvaluations(
     sequence: event.sequence,
   }))
   const participants = state.missionParticipants.filter((participant) => participant.mission_id === missionId)
-  const membershipAtSelection = indexSelectionMembership(missionId, state.missionEvents, participants, membershipEvents)
+  const membershipAtSelection = indexSelectionMembership(
+    missionId, alignAuditsToCorrectedStart(state.missionEvents), participants, membershipEvents,
+  )
   return new Map(participants
     .map((participant) => [
       participant.id,
@@ -5227,7 +5289,8 @@ function createBrowserCoverageManifest(
   // These changes can split a line without changing the saved fix count.
   const boundaryRevision = state.missionEvents.filter(event => event.mission_id === missionId &&
     ['mission_paused', 'mission_resumed', 'outing_started', 'outing_ended', 'outing_boundaries_edited',
-      'participant_added', 'participant_removed', 'participant_roster_attested', 'group_membership_changed']
+      'participant_added', 'participant_removed', 'participant_roster_attested', 'group_membership_changed',
+      MISSION_START_CORRECTED_EVENT]
       .includes(event.event_type)).length +
     state.participantBackfillCheckpoints.filter(row => row.mission_id === missionId).length
   const outings = state.outings

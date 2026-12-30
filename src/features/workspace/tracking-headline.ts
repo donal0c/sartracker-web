@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState } from 'react'
 
 import { useLayerVisibilityStore } from '../layers/layer-visibility-store'
+import { useMissionClockProblem, type MissionClockProblem } from '../mission/mission-clock-store'
 import { useMissionStore, type MissionRuntimePhase } from '../mission/mission-store'
+import { formatOperatorLocalTimestamp } from '../tracking/operator-time'
 import type { NormalizedTrackingPosition, TrackingConnectionStatus } from '../tracking/tracking-types'
 import type { TrackingWarningCode } from '../tracking/tracking-warnings'
 import { useCoverageStore } from '../tracking/coverage-store'
@@ -72,7 +74,7 @@ export function useLastConfirmedAt(): string | null {
   return rememberLastConfirmedAt(missionId, reported)
 }
 
-export type TrackingCondition = 'ok' | 'waiting' | 'lost' | 'map' | 'paused' | 'record' | 'recovery' | 'credentials' | 'settings' | 'notConnected' | 'reconnecting' | 'disconnected' | 'attention'
+export type TrackingCondition = 'ok' | 'waiting' | 'lost' | 'map' | 'paused' | 'clock' | 'record' | 'recovery' | 'credentials' | 'settings' | 'notConnected' | 'reconnecting' | 'disconnected' | 'attention'
 
 /** Where a mission whose tracking is not connected is connected [DON-375]. */
 const CONNECT_ADVICE = 'connect in Settings → Tracking sources'
@@ -118,6 +120,8 @@ export type TrackingHeadline = {
    * so the panel uses the map-failure wording for what the map shows [DON-375].
    */
   readonly mapUpdateFailed?: true
+  /** The mission start is later than now and can be corrected, whichever condition leads [audit B4]. */
+  readonly startCorrectable?: true
 }
 
 /** What the headline is decided from. */
@@ -136,7 +140,11 @@ type TrackingHeadlineInput = Parameters<typeof decideTrackingHeadline>[0]
  */
 export function describeTrackingHeadline(input: TrackingHeadlineInput): TrackingHeadline {
   const primary = decideTrackingHeadline(input)
-  const headline = input.trailProblem ? { ...primary, trailAdvice: input.trailProblem.advice } : primary
+  const headline = {
+    ...primary,
+    ...(input.trailProblem ? { trailAdvice: input.trailProblem.advice } : {}),
+    ...(input.missionClock?.state === 'behind' && input.phase === 'active' ? { startCorrectable: true as const } : {}),
+  }
   if (!input.mapUpdateFailed || headline.condition === 'map') return headline
   // Which fixes the map still draws is unknown, so "last received" is not claimed.
   return { ...headline, ...(headline.lastReceivedShown === undefined ? {} : { lastReceivedShown: false }), mapUpdateFailed: true }
@@ -162,6 +170,8 @@ function decideTrackingHeadline(input: {
   readonly allLocationsHidden: boolean
   /** The map rejected a tracking update and still draws older positions [DON-357]. */
   readonly mapUpdateFailed: boolean
+  /** The laptop clock against the recorded mission start [audit B4]. */
+  readonly missionClock?: MissionClockProblem | null
 }): TrackingHeadline {
   const { status, phase, positions, stationaryCount, notedCount, hiddenLocationCount, allLocationsHidden } = input
   const staleCount = positions.filter((position) => position.device_cache_stale).length
@@ -173,6 +183,13 @@ function decideTrackingHeadline(input: {
   const shown = withoutPauseNotice(status, paused)
   const issues: string[] = []
   if (input.mapUpdateFailed) issues.push(MAP_NOT_UPDATING_ISSUE)
+  const missionClock = input.missionClock ?? null
+  if (missionClock !== null) {
+    const start = formatOperatorLocalTimestamp(missionClock.startTime).replace(/ GMT.*$/u, '')
+    issues.push(missionClock.state === 'behind'
+      ? `Laptop clock is earlier than the recorded mission start (${start}), so positions are not being recorded`
+      : `Positions before the recorded mission start (${start}) were not recorded, because the laptop clock changed after Start`)
+  }
   const evidenceFailed = input.evidenceState !== 'healthy' && !input.evidenceLossAcknowledged
   if (evidenceFailed) issues.push('Mission record not fully saved')
   if (input.evidenceState !== 'healthy' && input.evidenceLossAcknowledged) issues.push('Some mission record was lost (acknowledged)')
@@ -208,6 +225,8 @@ function decideTrackingHeadline(input: {
   const ranked: RankedProblem[] = []
   const name = (word: string, rank: number) => { if (!ranked.some((entry) => entry.word === word)) ranked.push({ word, rank }) }
   if (input.mapUpdateFailed) name(MAP_NOT_UPDATING_WORD, PROBLEM_RANK.mapNotUpdating)
+  if (missionClock?.state === 'behind') name('Clock behind start', PROBLEM_RANK.clock)
+  if (missionClock?.state === 'passed') name('Early positions missing', PROBLEM_RANK.clockGap)
   if (evidenceFailed) name('Record not saved', PROBLEM_RANK.record)
   for (const entry of rankTrackingWarning(shown.warning, shown.warningCodes)) {
     // The TRACKING LOST lead already says it is offline.
@@ -300,6 +319,14 @@ function decideTrackingHeadline(input: {
       alarm: 'MAP NOT UPDATING: positions drawn on the map may be out of date', issues, ...feedNotLive,
     }
   }
+  // People stay on the map, but nothing they do is being saved until the start is corrected [audit B4].
+  if (missionClock?.state === 'behind') {
+    return {
+      condition: 'clock', tone: 'alert', text: summary, problems, detail: summary,
+      alarm: 'LAPTOP CLOCK IS BEHIND THE MISSION START: positions are not being recorded', issues,
+      ...(status.mode === 'online' ? {} : { lastReceivedShown }),
+    }
+  }
   if (evidenceFailed) {
     const alarm = status.mode === 'online'
       ? 'MISSION RECORD NOT FULLY SAVED: positions are live, but open this before finishing'
@@ -353,6 +380,7 @@ export function useTrackingHeadline(awaitingPositions = false): TrackingHeadline
   const trailProblem = useTrailDisplayProblem(missionId)
   const coverage = selectCoverageStateForMission(useCoverageStore((state) => state.state), missionId)
   const mapUpdateFailed = useTrackingMapUpdateStore((state) => state.failure !== null)
+  const missionClock = useMissionClockProblem()
   const checkOffSinceByDevice = useStationaryAttentionStore((state) => state.checkOffSinceByDevice)
   const checkOffGraceMs = useStationaryAttentionStore((state) => state.checkOffGraceMs)
   const stationaryByDevice = useStationaryAttentionStore((state) => state.byDevice)
@@ -377,9 +405,9 @@ export function useTrackingHeadline(awaitingPositions = false): TrackingHeadline
     awaitingPositions,
     status, phase, positions, ingestRejected: ingest.totalRejected, evidenceState: evidence.state,
     evidenceLossAcknowledged: evidence.acknowledgedLoss !== undefined, conflictCount: evidence.conflictCount,
-    stationaryCount, notedCount, stationaryCheckOff, coverage, trailProblem, hiddenLocationCount, allLocationsHidden, mapUpdateFailed,
+    stationaryCount, notedCount, stationaryCheckOff, coverage, trailProblem, hiddenLocationCount, allLocationsHidden, mapUpdateFailed, missionClock,
   }),
-  [allLocationsHidden, awaitingPositions, mapUpdateFailed, coverage, trailProblem, evidence.acknowledgedLoss, evidence.conflictCount, evidence.state, hiddenLocationCount, ingest.totalRejected, notedCount, phase, positions, stationaryCheckOff, stationaryCount, status])
+  [allLocationsHidden, awaitingPositions, mapUpdateFailed, missionClock, coverage, trailProblem, evidence.acknowledgedLoss, evidence.conflictCount, evidence.state, hiddenLocationCount, ingest.totalRejected, notedCount, phase, positions, stationaryCheckOff, stationaryCount, status])
 }
 
 /**

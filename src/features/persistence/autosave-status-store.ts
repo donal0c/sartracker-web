@@ -7,6 +7,7 @@ export type AutosaveSyncReason =
   | 'visibilitychange'
   | 'pagehide'
   | 'mission-start'
+  | 'mission-start-correction'
   | 'mission-pause'
   | 'mission-resume'
   | 'mission-finish'
@@ -60,6 +61,7 @@ type AutosaveObservedElapsedInput = {
 
 const LIFECYCLE_SYNC_REASONS = new Set<AutosaveSyncReason>([
   'mission-start',
+  'mission-start-correction',
   'mission-pause',
   'mission-resume',
   'mission-finish',

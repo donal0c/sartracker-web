@@ -15,7 +15,10 @@ export type ParticipationScope = {
   readonly activeDeviceIdsAt: (timestamp: string) => readonly string[]
   /** Devices with any authorized evidence window at or before the timestamp. */
   readonly historicalDeviceIdsThrough: (timestamp: string) => readonly string[]
-  /** Current-map scope, including newly observed selected-group members awaiting durable audit. */
+  /**
+   * Current-map scope, including newly observed selected-group members awaiting
+   * durable audit, and people selected on a laptop clock that has since moved back.
+   */
   readonly operationalDeviceIdsAt: (timestamp: string) => readonly string[]
   readonly filterSnapshot: (
     snapshot: TrackingSnapshot,
@@ -186,9 +189,29 @@ export function createParticipationScope(input: ScopeInput): ParticipationScope 
     return null
   }
 
+  /**
+   * Whether someone still selected was saved at a time later than now. That
+   * only happens when the laptop clock moved back after they were selected. They are still in the mission and must stay
+   * on the live map; what is recorded still waits for the audited correction.
+   */
+  function isSelectedOnAFasterClock(deviceId: string, timestamp: string): boolean {
+    if (directParticipantsByDevice.get(deviceId)?.some((participant) =>
+      participant.removed_at === null && startsAheadOfClock(participant, timestamp)) === true) return true
+    // The write order is the only trustworthy order once the clock has moved.
+    const latestByTeam = new Map<string, GroupMembershipEvent>()
+    for (const event of membershipEventsByDevice.get(deviceId) ?? []) {
+      const latest = latestByTeam.get(event.mission_team_id)
+      if (latest === undefined || event.sequence > latest.sequence) latestByTeam.set(event.mission_team_id, event)
+    }
+    return [...latestByTeam].some(([teamId, event]) => event.change === 'member' &&
+      groupParticipantsByTeam.get(teamId)?.some((participant) => participant.removed_at === null &&
+        (startsAheadOfClock(participant, timestamp) || event.observed_at > timestamp)) === true)
+  }
+
   function operationalDeviceIdsAt(timestamp: string): readonly string[] {
     return [...new Set([
       ...activeDeviceIdsAt(timestamp),
+      ...[...candidateDeviceIds].filter((deviceId) => isSelectedOnAFasterClock(deviceId, timestamp)),
       ...observedCurrentDeviceIds,
     ])].sort()
   }
@@ -265,6 +288,11 @@ function windowContains(participant: MissionParticipant, timestamp: string): boo
     participant.effective_from <= timestamp &&
     (participant.removed_at === null || timestamp < participant.removed_at)
   )
+}
+
+/** A start and a save time both later than now prove that the clock moved back. */
+function startsAheadOfClock(participant: MissionParticipant, timestamp: string): boolean {
+  return participant.effective_from > timestamp && participant.added_at > timestamp
 }
 
 /** Appends one value to a construction-time immutable-scope index. */

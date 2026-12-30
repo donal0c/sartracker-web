@@ -12,6 +12,7 @@ type StartMissionRuntimeDependencies = {
   readonly missionStore: Pick<
     MissionStore,
     | 'createMission'
+    | 'correctMissionStartTime'
     | 'listMissions'
     | 'getRecoverableMission'
     | 'pauseMission'
@@ -40,6 +41,8 @@ const MAX_START_OFFSET_MILLISECONDS = MAX_START_OFFSET_HOURS * 60 * 60 * 1000
 export type MissionRuntimeController = {
   readonly startMission: (input: StartMissionInput) => Promise<Mission>
   readonly hasMissionNameConflict: (name: string) => Promise<boolean>
+  /** Audited repair of a start recorded while the laptop clock was ahead (audit B4). */
+  readonly correctMissionStart: (input: { readonly startTime: string; readonly correctedBy: string }) => Promise<Mission>
   readonly pauseMission: () => Promise<Mission | null>
   readonly resumeMission: () => Promise<Mission | null>
   readonly finishMission: () => Promise<Mission | null>
@@ -89,6 +92,19 @@ export async function startMissionRuntime(
 
       const missions = await dependencies.missionStore.listMissions()
       return missions.some((mission) => mission.name.trim().toLowerCase() === normalizedName)
+    },
+    correctMissionStart: async ({ startTime, correctedBy }) => {
+      if (currentMission === null) throw new Error('Start or resume a mission before correcting its start time.')
+      if (dependencies.missionStore.correctMissionStartTime === undefined) {
+        throw new Error('Correcting the start time is not available in this version of SAR Tracker.')
+      }
+      const mission = await dependencies.missionStore.correctMissionStartTime({
+        mission_id: currentMission.id, start_time: startTime, corrected_by: correctedBy,
+      })
+      currentMission = mission
+      publishRuntime()
+      await requestAutosaveSync('mission-start-correction')
+      return mission
     },
     pauseMission: async () => {
       if (currentMission === null) {

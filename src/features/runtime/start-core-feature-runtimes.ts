@@ -61,6 +61,7 @@ import { loadAppSettings } from '../../infrastructure/settings-store/tauri-setti
 export type CoreFeatureRuntimeMissionStore = Pick<
   MissionStore,
   | 'createMission'
+  | 'correctMissionStartTime'
   | 'listMissions'
   | 'getIngestEvidenceHealth'
   | 'getRecoverableMission'

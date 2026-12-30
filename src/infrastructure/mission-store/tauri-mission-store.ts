@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import type { DotHistoryDelta, DotHistoryRequest } from '../../features/tracking/exact-dot-history'
 import type { LayerCatalogMetadataEntry } from '../../features/layers/layer-catalog-types'
+import type { CorrectMissionStartInput } from '../../../shared/mission-start-correction.mjs'
 import type { LegacyRosterAttestationInput } from '../../../shared/legacy-roster-attestation.mjs'
 import type {
   AcknowledgeIngestEvidenceLossInput,
@@ -1139,6 +1140,8 @@ export type MissionStore = Partial<RetiredGpxStore> & {
   readonly addMissionParticipant?: (
     input: AddMissionParticipantInput,
   ) => Promise<MissionParticipant>
+  /** Audited repair of a start recorded by a laptop clock that was ahead (audit B4). */
+  readonly correctMissionStartTime?: (input: CorrectMissionStartInput) => Promise<Mission>
   readonly resolveLegacyParticipantRoster?: (input: LegacyRosterAttestationInput) => Promise<MissionParticipant>
   readonly removeMissionParticipant?: (input: {
     readonly mission_id: string

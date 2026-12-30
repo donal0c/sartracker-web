@@ -365,6 +365,14 @@ function describeMissionEvent(
   switch (eventType) {
     case 'mission_created':
       return name === null ? 'Mission created.' : `Mission created as ${name}.`
+    case 'mission_start_corrected': {
+      const previousStart = readString(details, 'previous_start_time')
+      const start = readString(details, 'start_time')
+      const correctedBy = readString(details, 'corrected_by')
+      return previousStart === null || start === null
+        ? 'Mission start time corrected.'
+        : `Mission start corrected from ${previousStart} to ${start}${correctedBy === null ? '' : ` by ${correctedBy}`}; the laptop clock had been ahead.`
+    }
     case 'mission_paused':
       return reason === 'recovery_hold'
         ? 'Paused automatically after an unexpected shutdown, until the operator chose to resume.'
@@ -510,6 +518,7 @@ const EVENT_TITLES: Record<
   { readonly title: string; readonly description: string | null }
 > = {
   mission_created: { title: 'Mission Created', description: null },
+  mission_start_corrected: { title: 'Mission Start Corrected', description: null },
   mission_paused: { title: 'Mission Paused', description: 'Mission paused.' },
   mission_resumed: { title: 'Mission Resumed', description: 'Mission resumed.' },
   mission_finished: { title: 'Mission Finished', description: 'Mission finished.' },

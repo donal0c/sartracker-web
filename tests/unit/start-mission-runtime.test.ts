@@ -53,6 +53,30 @@ describe('startMissionRuntime', () => {
     )
   })
 
+  it('publishes the corrected start and asks for a backup [audit B4]', async () => {
+    const applyRuntime = vi.fn()
+    const requestAutosaveSync = vi.fn().mockResolvedValue(undefined)
+    const corrected = { ...ACTIVE_MISSION, start_time: '2026-04-09T09:00:00.000Z' }
+    const correctMissionStartTime = vi.fn().mockResolvedValue(corrected)
+    const runtime = await startMissionRuntime({
+      missionStore: createMissionStoreStub({
+        createMission: vi.fn().mockResolvedValue(ACTIVE_MISSION), correctMissionStartTime,
+      }),
+      applyRuntime,
+      requestAutosaveSync,
+    })
+    const input = { startTime: corrected.start_time, correctedBy: 'Coordinator' }
+    await expect(runtime.correctMissionStart(input)).rejects.toThrow(/Start or resume a mission/u)
+    await runtime.startMission({ name: 'Active Mission' })
+    await runtime.correctMissionStart(input)
+
+    expect(correctMissionStartTime).toHaveBeenCalledWith({
+      mission_id: 'mission-active', start_time: corrected.start_time, corrected_by: 'Coordinator',
+    })
+    expect(applyRuntime).toHaveBeenLastCalledWith(expect.objectContaining({ phase: 'active', currentMission: corrected }))
+    expect(requestAutosaveSync).toHaveBeenLastCalledWith('mission-start-correction')
+  })
+
   it('resumes a mission that was running before the crash into active runtime state', async () => {
     const applyRuntime = vi.fn()
     const resumeMission = vi.fn()

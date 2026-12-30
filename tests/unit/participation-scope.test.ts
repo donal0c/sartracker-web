@@ -62,6 +62,43 @@ describe('participation scope [DON-271]', () => {
     expect(scope.filterEvidenceSnapshot(snapshot, change).breadcrumbs).toEqual([before, after])
   })
 
+  it('keeps everyone on the live map when the laptop clock moves back after Start [audit B4]', () => {
+    const fastStart = '2026-08-20T11:00:00.000Z'
+    const corrected = '2026-08-20T10:00:00.000Z'
+    const team = participant({
+      id: 'participant-team', kind: 'group', traccar_device_id: null, mission_team_id: 'team-101',
+      effective_from: fastStart, added_at: fastStart,
+    })
+    const scope = createParticipationScope({
+      participants: [participant({ effective_from: fastStart, added_at: fastStart }), team],
+      membershipEvents: [
+        membership({ sequence: 1, observed_at: fastStart }),
+        membership({ id: 'left-13', sequence: 2, traccar_device_id: '13', observed_at: fastStart }),
+        // 13 left the group after the clock was corrected, so its time is earlier.
+        membership({ id: 'left-13b', sequence: 3, traccar_device_id: '13', change: 'left', observed_at: corrected }),
+      ],
+    })
+    const positions = ['11', '12', '13', '14'].map((id) => position(id, corrected))
+    const snapshot = { devices: ['11', '12', '13', '14'].map(device), positions, breadcrumbs: [] }
+
+    const live = scope.filterSnapshot(snapshot, corrected)
+    expect(live.positions.map((item) => item.device_id)).toEqual(['11', '12'])
+    expect(live.devices.map((item) => item.device_id)).toEqual(['11', '12'])
+    // The recorded start is not silently rewritten: evidence waits for the audited correction.
+    expect(scope.filterEvidenceSnapshot(snapshot, corrected).positions).toEqual([])
+  })
+
+  it('does not bring back someone removed before the clock moved back [audit B4]', () => {
+    const scope = createParticipationScope({
+      participants: [participant({
+        effective_from: '2026-08-20T11:00:00.000Z', added_at: '2026-08-20T11:00:00.000Z',
+        removed_at: '2026-08-20T11:05:00.000Z',
+      })],
+      membershipEvents: [],
+    })
+    expect(scope.operationalDeviceIdsAt('2026-08-20T10:10:00.000Z')).toEqual([])
+  })
+
   it('evaluates direct participant windows at each fix timestamp', () => {
     const scope = createParticipationScope({
       participants: [participant({

@@ -209,11 +209,19 @@ function readMissionLifecycle(database, input) {
     WHERE mission_id = ?
       AND event_type IN (
         'mission_created', 'mission_paused', 'mission_resumed',
-        'mission_finished', 'mission_finalized', 'mission_unlocked'
+        'mission_finished', 'mission_finalized', 'mission_unlocked', 'mission_start_corrected'
       )
       AND timestamp <= ?
       AND recorded_at IS NOT NULL
       AND recorded_at <= ?
+      -- A correction proves earlier events with a later time came from a fast clock.
+      AND NOT EXISTS (
+        SELECT 1 FROM mission_events AS correction
+        WHERE correction.mission_id = mission_events.mission_id
+          AND correction.event_type = 'mission_start_corrected'
+          AND correction.rowid > mission_events.rowid
+          AND correction.timestamp < mission_events.timestamp
+      )
     ORDER BY timestamp DESC, recorded_at DESC, rowid DESC LIMIT 1`)
     .get(input.missionId, input.selectedTime, input.selectedTime) ?? null
   return event === null
@@ -226,6 +234,7 @@ function missionLifecycleStateFromEventType(eventType) {
   switch (eventType) {
     case 'mission_created':
     case 'mission_resumed':
+    case 'mission_start_corrected': // Only a running mission can be corrected.
       return 'active'
     case 'mission_paused':
       return 'paused'
