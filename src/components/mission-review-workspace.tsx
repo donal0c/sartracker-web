@@ -113,11 +113,10 @@ export function MissionReviewWorkspace() {
   const [markerQuery, setMarkerQuery] = useState('')
   const [markerType, setMarkerType] = useState<'all' | 'ipp_lkp' | 'clue' | 'hazard' | 'casualty'>('all')
   const [selectedMarkerId, setSelectedMarkerId] = useState<string | null>(null)
-  const [pathStatus, setPathStatus] = useState<{
-    readonly view: string
+  const [pathStatuses, setPathStatuses] = useState<Readonly<Record<string, {
     readonly feedback: string | null
     readonly error: string | null
-  } | null>(null)
+  }>>>({})
   const [archiveAttachments, setArchiveAttachments] = useState<
     readonly ArchiveReviewAttachmentReference[]
   >([])
@@ -159,13 +158,13 @@ export function MissionReviewWorkspace() {
   const selectedMarker =
     filteredMarkers.find((marker) => marker.id === selectedMarkerId) ?? filteredMarkers[0] ?? null
   // An open result belongs to what was on screen when it was requested, so a
-  // late reply never appears beside another marker, tab or mission.
+  // late reply never appears beside, or clears, that of another marker, tab or mission.
   const pathView = JSON.stringify([
     reviewSource, selectedMissionId, activeTab,
     activeTab === 'marker-log' ? [selectedMarker?.id, selectedMarker?.attachmentPath] : null,
   ])
-  const pathFeedback = pathStatus?.view === pathView ? pathStatus.feedback : null
-  const pathError = pathStatus?.view === pathView ? pathStatus.error : null
+  const pathFeedback = pathStatuses[pathView]?.feedback ?? null
+  const pathError = pathStatuses[pathView]?.error ?? null
 
   useEffect(() => {
     if (!open || controller === null) {
@@ -631,8 +630,12 @@ export function MissionReviewWorkspace() {
     readonly referenceKind: string
     readonly referenceId: string
   } | null = null): Promise<void> {
+    /** Records this attempt's result against the view that requested it. */
+    const showResult = (result: { readonly feedback: string | null; readonly error: string | null }): void => {
+      setPathStatuses((statuses) => ({ ...statuses, [pathView]: result }))
+    }
     if (path === null) {
-      setPathStatus({ view: pathView, feedback: null, error: 'No path is available for this item yet.' })
+      showResult({ feedback: null, error: 'No path is available for this item yet.' })
       return
     }
 
@@ -666,9 +669,9 @@ export function MissionReviewWorkspace() {
         await openExternalPath(path)
         feedback = `Opened ${path}`
       }
-      setPathStatus({ view: pathView, feedback, error: null })
+      showResult({ feedback, error: null })
     } catch (error) {
-      setPathStatus({ view: pathView, feedback: null, error: toErrorMessage(error) })
+      showResult({ feedback: null, error: toErrorMessage(error) })
     }
   }
 

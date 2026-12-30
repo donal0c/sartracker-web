@@ -113,6 +113,20 @@ describe('live Mission Review attachment [audit B3]', () => {
     expect(host.querySelector(`[data-testid="mission-review-path-${outcome === 'success' ? 'feedback' : 'error'}"]`)).not.toBeNull()
   })
 
+  it('keeps another marker\'s failure on screen when an earlier open finishes late', async () => {
+    let settle: () => void = () => undefined
+    openReviewedMarkerAttachment
+      .mockImplementationOnce(() => new Promise((resolve) => { settle = () => resolve({ retainedFolder: null }) }))
+      .mockRejectedValueOnce(new Error('Another attachment is opening. Wait a moment and try again.'))
+    await click(host.querySelector('[data-testid="mission-review-marker-open-attachment"]'))
+    await click(Array.from(host.querySelectorAll('button')).find((button) => button.textContent?.includes('Other clue')))
+    await click(host.querySelector('[data-testid="mission-review-marker-open-attachment"]'))
+    await act(async () => { settle() })
+
+    expect(host.querySelector('[data-testid="mission-review-path-error"]')?.textContent).toMatch(/another attachment is opening/i)
+    expect(host.querySelector('[data-testid="mission-review-path-feedback"]')).toBeNull()
+  })
+
   /** Clicks one rendered control and settles its asynchronous handler. */
   async function click(element: HTMLElement | null | undefined): Promise<void> {
     if (!element) throw new Error('Expected a rendered control.')

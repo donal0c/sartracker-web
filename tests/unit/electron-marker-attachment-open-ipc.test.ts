@@ -508,19 +508,56 @@ describe('Mission Review attachment through Electron IPC [audit B3]', () => {
     await expect(stat(viewRoot)).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
-  it('clears a copy left by the previous release but keeps files it cannot tell apart', async () => {
+  it('clears a lone copy left by the previous release but keeps every file once another is beside it', async () => {
     const { userDataPath } = await saveMarkerPhoto()
     const viewRoot = path.join(realpathSync(userDataPath), '.marker-attachment-views')
-    const names = { 'photo-aaaaaa': ['attachment.png', 'notes.txt'], 'photo-bbbbbb': ['attachment.png', 'attachment.jpg'] }
+    // The older directory name does not say which file was the copy, so the
+    // photo beside the notes could be the operator's own export.
+    const names = {
+      'photo-aaaaaa': ['attachment.jpg', 'notes.txt'],
+      'photo-bbbbbb': ['attachment.jpg', 'attachment.png'],
+      'photo-cccccc': ['attachment.png'],
+    }
     for (const [directory, files] of Object.entries(names)) {
       await mkdir(path.join(viewRoot, directory), { recursive: true, mode: 0o700 })
       for (const file of files) await writeFile(path.join(viewRoot, directory, file), photo)
     }
     await chmod(viewRoot, 0o700)
     const run = await reopen(userDataPath, {}, false)
-    await expect(run.viewer.prepare()).rejects.toThrow()
-    expect(await readdir(path.join(viewRoot, 'photo-aaaaaa'))).toEqual(['notes.txt'])
-    expect((await readdir(path.join(viewRoot, 'photo-bbbbbb'))).sort()).toEqual(['attachment.jpg', 'attachment.png'])
+    await expect(run.viewer.prepare()).rejects.toThrow(/left by another app/i)
+    expect((await readdir(viewRoot)).sort()).toEqual(['photo-aaaaaa', 'photo-bbbbbb'])
+    for (const directory of ['photo-aaaaaa', 'photo-bbbbbb'] as const) {
+      expect((await readdir(path.join(viewRoot, directory))).sort()).toEqual(names[directory])
+    }
+    await run.viewer.close()
+  })
+
+  it('waits for the startup sweep to count every locked copy before opening another', async () => {
+    const { userDataPath, missionId, markerId, source } = await saveMarkerPhoto()
+    const viewRoot = path.join(realpathSync(userDataPath), '.marker-attachment-views')
+    for (const directory of ['photo.png-aaaaaa', 'photo.png-bbbbbb']) {
+      await mkdir(path.join(viewRoot, directory), { recursive: true, mode: 0o700 })
+      await writeFile(path.join(viewRoot, directory, 'attachment.png'), photo)
+    }
+    await chmod(viewRoot, 0o700)
+    let release: () => void = () => undefined
+    const paused = new Promise<void>((resolve) => { release = resolve })
+    const removeStageFile = vi.fn(async () => {
+      if (removeStageFile.mock.calls.length === 2) await paused
+      throw Object.assign(new Error('in use'), { code: 'EBUSY' })
+    })
+    const run = await reopen(userDataPath, {
+      platform: 'win32', stageLimits: { maxEntries: 2, maxBytes: 1000 }, unlinkStageFile: removeStageFile,
+    }, false)
+    const prepared = expect(run.viewer.prepare()).rejects.toThrow()
+    await vi.waitFor(() => expect(removeStageFile).toHaveBeenCalledTimes(2))
+    const opened = expect(run.bridge.openReviewedMarkerAttachment({ missionId, markerId, attachmentPath: source }))
+      .rejects.toThrow(/close any attachments/i)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    release()
+    await prepared
+    await opened
+    expect(run.openPath).not.toHaveBeenCalled()
     await run.viewer.close()
   })
 
@@ -593,6 +630,46 @@ describe('Mission Review attachment through Electron IPC [audit B3]', () => {
     expect(run.openExternal).not.toHaveBeenCalled()
     await run.bridge.openReviewedMarkerAttachment({ missionId, markerId, attachmentPath: replacement })
     expect(run.openExternal).toHaveBeenCalledOnce()
+    await run.viewer.close()
+  })
+
+  it.each([
+    ['the same size', Buffer.from(photo).fill(0, photo.length - 4)],
+    ['another size', Buffer.concat([photo, Buffer.from([1])])],
+  ])('refuses evidence overwritten in place with %s and warns that it was altered', async (_name, altered) => {
+    const { userDataPath, missionId, markerId, source } = await saveMarkerPhoto()
+    const run = await reopen(userDataPath)
+    await writeFile(source, altered)
+    const input = { missionId, markerId, attachmentPath: source }
+
+    await expect(run.bridge.openReviewedMarkerAttachment(input))
+      .rejects.toThrow(/no longer matches.*recorded.*do not rely on it/i)
+    expect(run.openExternal).not.toHaveBeenCalled()
+    expect(await readFile(source)).toEqual(altered)
+    expect(() => proveSealable(userDataPath, missionId)).toThrow(/custody digest/i)
+
+    await writeFile(source, photo)
+    await run.bridge.openReviewedMarkerAttachment(input)
+    expect(run.openExternal).toHaveBeenCalledOnce()
+    await run.viewer.close()
+  })
+
+  it.each([
+    ['opens evidence saved before digests were recorded', `json_remove(details_json, '$.custody_version', '$.sha256')`, null],
+    ['refuses evidence whose recorded digest is damaged', `json_set(details_json, '$.sha256', 'damaged')`, /could not confirm/i],
+  ])('%s', async (_name, details, message) => {
+    const { userDataPath, missionId, markerId, source } = await saveMarkerPhoto()
+    const db = new Database(path.join(userDataPath, 'mission-store.sqlite'), {})
+    try {
+      db.prepare(`UPDATE mission_events SET details_json = ${details} WHERE event_type = 'marker_attachment_ingested'`).run()
+    } finally {
+      db.close()
+    }
+    const run = await reopen(userDataPath)
+    const opened = run.bridge.openReviewedMarkerAttachment({ missionId, markerId, attachmentPath: source })
+    if (message === null) await opened
+    else await expect(opened).rejects.toThrow(message)
+    expect(run.openExternal).toHaveBeenCalledTimes(message === null ? 1 : 0)
     await run.viewer.close()
   })
 

@@ -160,7 +160,8 @@ function createMarkerAttachmentViewCache({ profile, platform, stageLimits = DEFA
     async acquire(bytes, extension, signal) {
       // An editor can leave its own files beside an old copy. Those are kept and
       // reported at startup, but must not stop evidence being viewed.
-      if (entries.size === 0) await prepare().catch(() => undefined)
+      // A sweep still running must finish first, so every locked copy is counted.
+      if (preparing !== null || entries.size === 0) await prepare().catch(() => undefined)
       await retryRetained()
       signal.throwIfAborted()
       await fs.mkdir(root, { mode: 0o700 }).catch((error) => {
@@ -215,15 +216,18 @@ function createMarkerAttachmentViewCache({ profile, platform, stageLimits = DEFA
   }
 }
 
-/** Finds the app's own copy by its directory name; the previous release did not record its type. */
+/**
+ * Finds the app's own copy by its directory name. The previous release did not
+ * record which file that was, so its directories are cleared only when they hold
+ * a single recognized file: any other could be the operator's own export.
+ */
 function findStagedCopy(directory, files) {
   const extension = STAGE_DIRECTORY_NAME.exec(path.basename(directory))?.[1]
   if (extension !== undefined) {
     const name = extension === '.' ? 'attachment' : `attachment${extension}`
     return files.find((file) => file === name)
   }
-  const candidates = files.filter((file) => LEGACY_FILE_NAME.test(file))
-  return candidates.length === 1 ? candidates[0] : undefined
+  return files.length === 1 && LEGACY_FILE_NAME.test(files[0]) ? files[0] : undefined
 }
 
 /** Reads a pinned regular file without following its leaf or exceeding the evidence size limit. */

@@ -1,5 +1,6 @@
 'use strict'
 
+const { createHash } = require('node:crypto')
 const { realpathSync } = require('node:fs')
 const path = require('node:path')
 const { createArchiveReviewDesktopOpener } = require('./archive-review-desktop-opener.cjs')
@@ -12,6 +13,8 @@ const CLEANUP_DEADLINE_MS = 250
 const VIEWER_CLOSING = 'SAR Tracker is closing. Open the attachment after restarting.'
 const UNSAFE_ATTACHMENT = 'The saved attachment could not be opened safely from this mission’s attachment folder.'
 const MISSING_ATTACHMENT = 'The saved attachment file is missing from this laptop.'
+const ALTERED_ATTACHMENT = 'This attachment no longer matches the copy recorded when it was saved, so it has been altered or damaged since. SAR Tracker did not open it. Do not rely on it as evidence. Leave the file where it is, and compare it with the original photo or file if someone still has it.'
+const UNCONFIRMED_ATTACHMENT = 'SAR Tracker could not confirm that this attachment is unchanged, because its saved integrity record is damaged. It was not opened. Leave the mission files where they are and report this.'
 const UNSUPPORTED_ATTACHMENT = 'This attachment is not a supported photo. Open a JPEG, PNG, WebP, HEIF, AVIF, GIF, TIFF or BMP photo from the marker.'
 /** Operator wording for a photo opened from its marker during the current mission. */
 const MARKER_WORDS = {
@@ -115,19 +118,21 @@ function createMarkerAttachmentViewer({
   /** Reads the marker under the same storage gate and deleted-marker rule as the rest of live Review. */
   async function readReviewedReference({ missionId, markerId, displayedPath, words }) {
     signal.throwIfAborted()
-    let marker
+    let saved
     try {
-      marker = await missionStore.getLiveReviewMarker({ missionId, markerId })
+      saved = await missionStore.getLiveReviewMarker({ missionId, markerId })
     } catch (error) {
       signal.throwIfAborted()
       if (REVIEW_BLOCKED_CODES.has(error?.code)) throw new Error(error.message)
+      if (error?.code === 'ARCHIVE_ATTACHMENT_INVALID') throw new Error(UNCONFIRMED_ATTACHMENT)
       throw new Error(error?.code === 'MISSION_REVIEW_MISSION_NOT_FOUND' ? words.markerGone : words.markerReadFailure)
     }
     signal.throwIfAborted()
-    if (marker === null) throw new Error(words.markerGone)
+    if (saved === null) throw new Error(words.markerGone)
+    const { marker, custody } = saved
     // Never show evidence other than the attachment the operator is looking at.
     if (marker.attachment_path !== displayedPath) throw new Error(words.changedReference)
-    return marker.attachment_path
+    return { source: marker.attachment_path, custody }
   }
 
   /** Resolves the latest saved reference for a marker in the current mission. */
@@ -150,14 +155,14 @@ function createMarkerAttachmentViewer({
     if (typeof marker.attachment_path !== 'string' || marker.attachment_path === '') {
       throw new Error('This marker has no saved attachment.')
     }
-    return marker.attachment_path
+    return { source: marker.attachment_path, custody: null }
   }
 
   /** Stages one bounded disposable copy and hands it to the platform viewer. */
   async function openSavedAttachment(request) {
     const { missionId, review, words } = request
     const readReference = review ? readReviewedReference : readSavedReference
-    const source = await readReference(request)
+    const { source, custody } = await readReference(request)
     const directory = path.join(profile, 'missions', missionId, 'attachments')
     const storedDirectory = path.dirname(source)
     if (!path.isAbsolute(source) || path.normalize(source) !== source
@@ -173,6 +178,11 @@ function createMarkerAttachmentViewer({
       signal.throwIfAborted()
       throw new Error(error?.code === 'ENOENT' ? MISSING_ATTACHMENT : UNSAFE_ATTACHMENT)
     }
+    // Evidence saved before digests were recorded has nothing to compare with.
+    if (custody !== null && (bytes.length !== custody.sizeBytes
+      || createHash('sha256').update(bytes).digest('hex') !== custody.sha256)) {
+      throw new Error(ALTERED_ATTACHMENT)
+    }
     const extension = review ? reviewExtension(source, bytes) : photoExtension(bytes)
     if (extension === null) throw new Error(UNSUPPORTED_ATTACHMENT)
 
@@ -187,7 +197,7 @@ function createMarkerAttachmentViewer({
     try {
       // The database and selected mission can change while disk IO is pending.
       // Recheck the saved reference immediately before handing off any bytes.
-      const currentSource = await readReference(request)
+      const { source: currentSource } = await readReference(request)
       if (currentSource !== source) {
         throw new Error(words.changedReference)
       }
