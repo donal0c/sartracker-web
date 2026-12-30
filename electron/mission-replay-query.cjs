@@ -3,6 +3,7 @@ const {
   isArchiveBearingDrawing, omitUnreadableBearingMetadata, scrubSessionPaths,
 } = require('./archive-review-result-projection.cjs')
 const { isStrictTrackingTimestamp } = require('./tracking-timestamp.cjs')
+const { alignAuditsToCorrectedStart } = require('../shared/mission-start-correction.mjs')
 const { createReplayPagingChangedError } = require('./mission-replay-paging-diagnostic.cjs')
 const {
   assertLegacyEventProvenanceReady,
@@ -203,7 +204,7 @@ function readMissionReplayFilterPageWithinSnapshot(database, input) {
 }
 
 function readMissionLifecycle(database, input) {
-  const event = database.prepare(`SELECT id, event_type, timestamp, details_json, recorded_at,
+  const events = database.prepare(`SELECT id, mission_id, event_type, timestamp, details_json, recorded_at,
       recording_completeness
     FROM mission_events
     WHERE mission_id = ?
@@ -211,22 +212,17 @@ function readMissionLifecycle(database, input) {
         'mission_created', 'mission_paused', 'mission_resumed',
         'mission_finished', 'mission_finalized', 'mission_unlocked', 'mission_start_corrected'
       )
-      AND timestamp <= ?
-      AND recorded_at IS NOT NULL
-      AND recorded_at <= ?
-      -- A correction proves earlier events with a later time came from a fast clock.
-      AND NOT EXISTS (
-        SELECT 1 FROM mission_events AS correction
-        WHERE correction.mission_id = mission_events.mission_id
-          AND correction.event_type = 'mission_start_corrected'
-          AND correction.rowid > mission_events.rowid
-          AND correction.timestamp < mission_events.timestamp
-      )
-    ORDER BY timestamp DESC, recorded_at DESC, rowid DESC LIMIT 1`)
-    .get(input.missionId, input.selectedTime, input.selectedTime) ?? null
-  return event === null
-    ? null
-    : { ...event, state: missionLifecycleStateFromEventType(event.event_type) }
+    ORDER BY rowid`).all(input.missionId)
+  // Times saved by a laptop clock that was ahead are read as corrected.
+  let latest = null
+  for (const event of alignAuditsToCorrectedStart(events)) {
+    if (event.recorded_at === null || event.timestamp > input.selectedTime || event.recorded_at > input.selectedTime) continue
+    if (latest === null || event.timestamp > latest.timestamp ||
+      (event.timestamp === latest.timestamp && event.recorded_at >= latest.recorded_at)) latest = event
+  }
+  if (latest === null) return null
+  const { mission_id: _missionId, ...event } = latest
+  return { ...event, state: missionLifecycleStateFromEventType(event.event_type) }
 }
 
 /** Converts lifecycle transition provenance into the mission state established by that event. */

@@ -24,7 +24,8 @@ const TRACKING_ADVICE: Record<TrackingCondition, { readonly happened: string; re
   lost: { happened: 'New positions have stopped arriving.', map: LAST_RECEIVED, todo: "Don't rely on the map until this clears. Check this computer's internet connection, then press Reconnect." },
   map: { happened: 'The map could not draw the latest positions. Positions are still arriving and are listed in People.', map: 'Positions from before the map stopped updating. They may not be where people are now.', todo: "Don't rely on positions drawn on the map until this clears. Use People for when each person was last heard. SAR Tracker redraws with each new position; if this does not clear, open More, then Diagnostics, and send the support bundle." },
   paused: { happened: 'The mission is paused, so positions are not updating.', map: LAST_RECEIVED, todo: 'Positions stopped because the mission is paused. Press Resume mission in the red bar to start them again.' },
-  clock: { happened: "This laptop's clock is earlier than the recorded mission start, usually because the clock was ahead at Start and has since been corrected. Positions are shown but are not being recorded.", map: 'The latest positions received.', todo: "Check this laptop's date and time now. If they are right, enter the real mission start time below. SAR Tracker then fetches the missing positions from Traccar. Do this now: it cannot be done once the clock passes the recorded start." },
+  clock: { happened: "This laptop's clock is earlier than times already saved in this mission, usually because the clock was ahead and has since been corrected. Everyone is shown, but positions for the people affected are not being recorded.", map: 'The latest positions received.', todo: "Check this laptop's date and time now. If they are right, enter the real time below. SAR Tracker then fetches the missing positions from Traccar." },
+  refetch: { happened: 'The corrected time was saved, but tracking did not restart, so the missing positions are not being fetched.', map: 'The latest positions received.', todo: 'Press Fetch missing positions below. If it fails again, restart SAR Tracker: it fetches them when it opens.' },
   record: { happened: 'Part of the mission record could not be saved.', map: 'Live positions. They are still updating.', todo: 'Keep this app open and carry on tracking. Do not finish the mission yet. Open More, then Diagnostics, and send the support bundle.' },
   recovery: { happened: 'A mission was interrupted and has not been resumed.', map: LAST_RECEIVED, todo: 'Choose Resume in the mission card if this is the same incident.' },
   credentials: { happened: 'Tracking cannot connect: the saved tracking password or token cannot be used on this computer.', map: 'No live positions yet.', todo: 'Open Settings, then Tracking sources. Enter the tracking password or token again, then press Save, Connect & Close. If the mission is paused, press Resume mission afterwards.' },
@@ -272,7 +273,7 @@ export function TrackingDetails(props: { readonly headline: TrackingHeadline; re
           <dt>What to do</dt>
           <dd data-testid="ws-tracking-advice">{todo}</dd>
         </dl>
-        <MissionStartCorrection needed={headline.startCorrectable === true} />
+        <MissionStartCorrection problem={headline.clockProblem} />
         {canReconnect ? <button
           className="sar-button my-2 w-full px-3 py-2 text-sm font-bold"
           data-testid="ws-reconnect"

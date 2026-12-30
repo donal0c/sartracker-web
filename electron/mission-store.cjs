@@ -146,6 +146,7 @@ const {
   assertMissionParticipantBackfillComplete,
   createParticipantStore,
   insertBackfillCheckpoint,
+  readMissionClockMovedBack,
 } = require('./participant-store.cjs')
 const { createResponsiveMissionWriter } = require('./responsive-mission-writer.cjs')
 const { readCustodyV2 } = require('./archive-attachments.cjs')
@@ -2321,6 +2322,10 @@ function createElectronMissionStore(options) {
     selectMissionParticipants: async (input) => runCoverageMutation(
       input.mission_id,
       () => participantStore.selectMissionParticipants(input),
+    ),
+    recordMissionClockMovedBack: async (missionId) => runCoverageMutation(
+      missionId,
+      () => withTrailPauses(db, getMission(db, participantStore.recordMissionClockMovedBack(missionId))),
     ),
     correctMissionStartTime: async (input) => runCoverageMutation(
       input?.mission_id,
@@ -6349,12 +6354,13 @@ function getMission(db, missionId) {
   return projectMissionStorageState(db, mission)
 }
 
-/** Only the live map needs the pause history. Leave stored and archived rows untouched. */
+/** Only the live mission needs its pause history and any clock problem. Leave stored and archived rows untouched. */
 function withTrailPauses(db, mission) {
   if (!mission) return mission
   const pauses = readTrailPauses(db, mission.id)
   const suspectFixes = readSuspectFixes(db, mission.id)
-  return { ...mission, ...(pauses.length ? { trail_pauses: pauses } : {}),
+  const clock = readMissionClockMovedBack(db, mission.id)
+  return { ...mission, ...(clock === null ? {} : { clock_moved_back: clock }), ...(pauses.length ? { trail_pauses: pauses } : {}),
     ...(suspectFixes.length ? { suspect_fixes: suspectFixes } : {}) }
 }
 

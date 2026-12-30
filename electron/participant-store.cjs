@@ -1,8 +1,13 @@
 const { randomUUID } = require('node:crypto')
 const {
+  CLOCK_ALIGNED_EVENT_TYPES,
+  MISSION_CLOCK_MOVED_BACK_EVENT,
   MISSION_START_CORRECTED_EVENT,
   alignAuditsToCorrectedStart,
+  describeClockMovedBack,
+  pausedSecondsCorrection,
   planMissionStartCorrection,
+  readOpenClockMovedBack,
 } = require('../shared/mission-start-correction.mjs')
 const { normalizeLegacyRosterAttestation, readLegacyRosterAttestation } = require('../shared/legacy-roster-attestation.mjs')
 const {
@@ -209,33 +214,38 @@ function createParticipantStore(options) {
     },
 
     /**
-     * Moves the mission start, and every participation time taken from the same
-     * fast clock, back together. Earlier audit events are never rewritten: the
-     * correction event keeps the original values.
+     * Saves, once, that the laptop clock is behind times already recorded. The
+     * event keeps the warning across restarts, and lists which rows were written
+     * before the clock moved so they can still be corrected after it catches up.
+     */
+    recordMissionClockMovedBack(missionId) {
+      const transaction = db.transaction(() => {
+        const mission = requireMutableMission(db, missionId)
+        openClockMovedBack(db, mission, readNow())
+        return mission.id
+      })
+      return transaction()
+    },
+
+    /**
+     * Moves the mission start, and every time taken from the same fast clock,
+     * back together. Earlier audit events are never rewritten: the correction
+     * event keeps the original values.
      */
     correctMissionStartTime(input) {
       const transaction = db.transaction(() => {
         const mission = requireMutableMission(db, input?.mission_id)
         const correctedBy = normalizeActor(input?.corrected_by, 'Mission start corrector')
         const now = readNow()
-        const rows = (table) => db.prepare(`SELECT * FROM ${table} WHERE mission_id = ? ORDER BY rowid`).all(mission.id)
-        const previous = {
-          participants: rows('mission_participants'),
-          membershipEvents: rows('mission_group_membership_events'),
-          checkpoints: rows('participant_backfill_checkpoints'),
-          teams: rows('mission_teams'),
-        }
+        const previous = readClockRows(db, mission.id)
         const plan = planMissionStartCorrection({
           ...previous,
           now,
+          clock: openClockMovedBack(db, mission, now),
           missionStatus: mission.status,
           missionStart: mission.start_time,
           correctedStart: input?.start_time,
-          // Only these are always stamped with the laptop clock as it was then.
-          eventTimestamps: db.prepare(`SELECT timestamp FROM mission_events WHERE mission_id = ?
-            AND event_type IN ('mission_created', 'mission_paused', 'mission_resumed')`).pluck().all(mission.id),
         })
-        db.prepare('UPDATE missions SET start_time = ? WHERE id = ?').run(plan.correctedStart, mission.id)
         const participant = db.prepare(`UPDATE mission_participants
           SET effective_from = ?, added_at = ?, removed_at = ? WHERE id = ?`)
         for (const row of plan.participants) participant.run(row.effective_from, row.added_at, row.removed_at, row.id)
@@ -252,16 +262,14 @@ function createParticipantStore(options) {
           checkpoint.run(mission.id, row.traccar_device_id, row.window_from, row.window_to,
             row.reconciled_until, row.completed, row.updated_at)
         }
-        // These cursors belong to the old start. Without them all history is fetched again from the new one.
+        // These cursors belong to the old times. Without them all history is fetched again from the new ones.
         const historyCheckpoints = db.prepare('DELETE FROM tracking_history_checkpoints WHERE mission_id = ?')
           .run(mission.id).changes
-        recordCoverageChange(mission.id, now, plan.correctedStart)
         failAfterMutation(faultInjection)
         insertAudit(db, mission.id, MISSION_START_CORRECTED_EVENT, now, {
-          previous_start_time: plan.previousStart,
-          start_time: plan.correctedStart,
-          offset_ms: plan.offsetMs,
+          ...plan.audit,
           corrected_by: correctedBy,
+          previous_paused_seconds: mission.paused_seconds,
           previous_participants: previous.participants.map((row) => ({
             participant_id: row.id, effective_from: row.effective_from, added_at: row.added_at, removed_at: row.removed_at,
           })),
@@ -272,6 +280,10 @@ function createParticipantStore(options) {
           })),
           restarted_history_checkpoints: historyCheckpoints,
         })
+        // A pause that began on the fast clock was saved with no length, or too short a one.
+        db.prepare('UPDATE missions SET start_time = ?, paused_seconds = MAX(0, paused_seconds + ?) WHERE id = ?')
+          .run(plan.correctedStart, pausedSecondsCorrection(readClockAudits(db, mission.id)), mission.id)
+        recordCoverageChange(mission.id, now, plan.affectedFrom)
         return mission.id
       })
       return transaction()
@@ -354,7 +366,7 @@ function createParticipantStore(options) {
           const observedAt = normalizeTimestamp(event?.observed_at, 'Membership observation')
           const latest = db.prepare(`SELECT change FROM mission_group_membership_events
             WHERE mission_id = ? AND mission_team_id = ? AND traccar_device_id = ?
-            ORDER BY observed_at DESC, COALESCE(sequence, rowid) DESC LIMIT 1`)
+            ORDER BY COALESCE(sequence, rowid) DESC LIMIT 1`)
             .get(mission.id, teamId, deviceId)
           if (latest?.change === change) continue
           inserted.push(insertMembershipEvent(db, {
@@ -414,6 +426,11 @@ function createParticipantStore(options) {
         const existing = db.prepare(`SELECT * FROM participant_backfill_checkpoints
           WHERE mission_id = ? AND traccar_device_id = ? AND window_from = ?`)
           .get(mission.id, deviceId, windowFrom)
+        // A late answer for a window that a clock correction replaced must not bring it back.
+        if (existing === undefined && db.prepare(`SELECT 1 FROM mission_events
+          WHERE mission_id = ? AND event_type = ? LIMIT 1`).get(mission.id, MISSION_START_CORRECTED_EVENT) !== undefined) {
+          throw new Error('This history window was replaced when the mission times were corrected.')
+        }
         if (existing !== undefined && existing.window_to !== windowTo) {
           throw new Error('Participant backfill window edges are immutable.')
         }
@@ -457,6 +474,59 @@ function createParticipantStore(options) {
         WHERE mission_id = ? ORDER BY traccar_device_id ASC, window_from ASC`).all(missionId)
     },
   }
+}
+
+/** Rows whose times came from the laptop clock, in the order they were written. */
+function readClockRows(db, missionId) {
+  const rows = (table) => db.prepare(`SELECT * FROM ${table} WHERE mission_id = ? ORDER BY rowid`).all(missionId)
+  return {
+    participants: rows('mission_participants'),
+    membershipEvents: db.prepare(`SELECT *, COALESCE(sequence, rowid) AS sequence
+      FROM mission_group_membership_events WHERE mission_id = ? ORDER BY COALESCE(sequence, rowid)`).all(missionId),
+    checkpoints: rows('participant_backfill_checkpoints'),
+    teams: rows('mission_teams'),
+    events: readClockAudits(db, missionId),
+  }
+}
+
+/** Audits that hold, or are read against, laptop clock times, in append order. */
+function readClockAudits(db, missionId) {
+  const types = [...CLOCK_ALIGNED_EVENT_TYPES, MISSION_CLOCK_MOVED_BACK_EVENT, MISSION_START_CORRECTED_EVENT]
+  return db.prepare(`SELECT id, mission_id, event_type, timestamp, recorded_at, details_json FROM mission_events
+    WHERE mission_id = ? AND event_type IN (${types.map(() => '?').join(', ')}) ORDER BY rowid`).all(missionId, ...types)
+}
+
+/** Returns the clock problem still to be corrected, saving it first when it is new. */
+function openClockMovedBack(db, mission, now) {
+  const rows = readClockRows(db, mission.id)
+  const open = readOpenClockMovedBack(rows.events)
+  if (open !== null) return open
+  const found = describeClockMovedBack({ ...rows, now, missionStart: mission.start_time })
+  if (found === null) return null
+  const details = { ...found, label: describeAffectedPerson(db, mission.id, found) }
+  insertAudit(db, mission.id, MISSION_CLOCK_MOVED_BACK_EVENT, now, details)
+  return details
+}
+
+/** Names who was added at the first affected time, so the coordinator knows which moment is meant. */
+function describeAffectedPerson(db, missionId, found) {
+  if (found.traccar_device_id !== null) {
+    return db.prepare('SELECT name FROM devices WHERE mission_id = ? AND device_id = ?')
+      .pluck().get(missionId, found.traccar_device_id) ?? `device ${found.traccar_device_id}`
+  }
+  if (found.participant_id === null) return null
+  return db.prepare(`SELECT team.name FROM mission_participants AS participant
+    JOIN mission_teams AS team ON team.id = participant.mission_team_id WHERE participant.id = ?`)
+    .pluck().get(found.participant_id) ?? null
+}
+
+/** The clock problem shown to the coordinator until it is corrected. */
+function readMissionClockMovedBack(db, missionId) {
+  const events = db.prepare(`SELECT event_type, details_json FROM mission_events
+    WHERE mission_id = ? AND event_type IN (?, ?) ORDER BY rowid`)
+    .all(missionId, MISSION_CLOCK_MOVED_BACK_EVENT, MISSION_START_CORRECTED_EVENT)
+  const open = readOpenClockMovedBack(events)
+  return open === null ? null : { affected: open.affected, first_time: open.first_time, label: open.label ?? null }
 }
 
 function insertParticipant(db, input) {
@@ -539,7 +609,11 @@ function insertMembershipEvent(db, input) {
   return event
 }
 
-/** Appends the complete observed membership delta for one later group selection. */
+/**
+ * Appends the complete observed membership delta for one later group selection.
+ * The latest state is the last one written: a laptop clock that moved back makes
+ * an older observation look newer.
+ */
 function synchronizeObservedGroupMembership(
   db,
   missionId,
@@ -552,7 +626,7 @@ function synchronizeObservedGroupMembership(
   const rows = db.prepare(`SELECT traccar_device_id, change
     FROM mission_group_membership_events
     WHERE mission_id = ? AND mission_team_id = ?
-    ORDER BY observed_at DESC, sequence DESC`).all(missionId, missionTeamId)
+    ORDER BY COALESCE(sequence, rowid) DESC`).all(missionId, missionTeamId)
   for (const row of rows) {
     if (!latestByDevice.has(row.traccar_device_id)) {
       latestByDevice.set(row.traccar_device_id, row.change)
@@ -807,10 +881,7 @@ function isDeviceCoveredByActiveGroup(db, missionId, deviceId) {
           WHERE newer.mission_id = membership.mission_id
             AND newer.mission_team_id = membership.mission_team_id
             AND newer.traccar_device_id = membership.traccar_device_id
-            AND (
-              newer.observed_at > membership.observed_at OR
-              (newer.observed_at = membership.observed_at AND newer.sequence > membership.sequence)
-            )
+            AND COALESCE(newer.sequence, newer.rowid) > COALESCE(membership.sequence, membership.rowid)
         )
       LIMIT 1`).get(missionId, deviceId) !== undefined
 }
@@ -832,10 +903,7 @@ function doesGroupCoverActiveDevice(db, missionId, teamId) {
           WHERE newer.mission_id = membership.mission_id
             AND newer.mission_team_id = membership.mission_team_id
             AND newer.traccar_device_id = membership.traccar_device_id
-            AND (
-              newer.observed_at > membership.observed_at OR
-              (newer.observed_at = membership.observed_at AND newer.sequence > membership.sequence)
-            )
+            AND COALESCE(newer.sequence, newer.rowid) > COALESCE(membership.sequence, membership.rowid)
         )
       LIMIT 1`).get(missionId, teamId) !== undefined
 }
@@ -1000,4 +1068,5 @@ module.exports = {
   assertMissionParticipantBackfillComplete,
   createParticipantStore,
   insertBackfillCheckpoint,
+  readMissionClockMovedBack,
 }

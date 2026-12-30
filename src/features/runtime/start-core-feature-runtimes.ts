@@ -62,6 +62,7 @@ export type CoreFeatureRuntimeMissionStore = Pick<
   MissionStore,
   | 'createMission'
   | 'correctMissionStartTime'
+  | 'recordMissionClockMovedBack'
   | 'listMissions'
   | 'getIngestEvidenceHealth'
   | 'getRecoverableMission'

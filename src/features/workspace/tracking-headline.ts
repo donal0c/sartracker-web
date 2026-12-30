@@ -74,7 +74,7 @@ export function useLastConfirmedAt(): string | null {
   return rememberLastConfirmedAt(missionId, reported)
 }
 
-export type TrackingCondition = 'ok' | 'waiting' | 'lost' | 'map' | 'paused' | 'clock' | 'record' | 'recovery' | 'credentials' | 'settings' | 'notConnected' | 'reconnecting' | 'disconnected' | 'attention'
+export type TrackingCondition = 'ok' | 'waiting' | 'lost' | 'map' | 'paused' | 'clock' | 'refetch' | 'record' | 'recovery' | 'credentials' | 'settings' | 'notConnected' | 'reconnecting' | 'disconnected' | 'attention'
 
 /** Where a mission whose tracking is not connected is connected [DON-375]. */
 const CONNECT_ADVICE = 'connect in Settings → Tracking sources'
@@ -120,8 +120,8 @@ export type TrackingHeadline = {
    * so the panel uses the map-failure wording for what the map shows [DON-375].
    */
   readonly mapUpdateFailed?: true
-  /** The mission start is later than now and can be corrected, whichever condition leads [audit B4]. */
-  readonly startCorrectable?: true
+  /** A clock problem the operator can settle now in the Tracking panel, whichever condition leads [audit B4]. */
+  readonly clockProblem?: MissionClockProblem
 }
 
 /** What the headline is decided from. */
@@ -143,7 +143,7 @@ export function describeTrackingHeadline(input: TrackingHeadlineInput): Tracking
   const headline = {
     ...primary,
     ...(input.trailProblem ? { trailAdvice: input.trailProblem.advice } : {}),
-    ...(input.missionClock?.state === 'behind' && input.phase === 'active' ? { startCorrectable: true as const } : {}),
+    ...(input.missionClock && input.phase === 'active' ? { clockProblem: input.missionClock } : {}),
   }
   if (!input.mapUpdateFailed || headline.condition === 'map') return headline
   // Which fixes the map still draws is unknown, so "last received" is not claimed.
@@ -186,9 +186,15 @@ function decideTrackingHeadline(input: {
   const missionClock = input.missionClock ?? null
   if (missionClock !== null) {
     const start = formatOperatorLocalTimestamp(missionClock.startTime).replace(/ GMT.*$/u, '')
-    issues.push(missionClock.state === 'behind'
-      ? `Laptop clock is earlier than the recorded mission start (${start}), so positions are not being recorded`
-      : `Positions before the recorded mission start (${start}) were not recorded, because the laptop clock changed after Start`)
+    issues.push(missionClock.state === 'restart'
+      ? 'The corrected time is saved, but the missing positions are not being fetched yet'
+      : missionClock.people !== undefined
+        ? missionClock.state === 'behind'
+          ? `Laptop clock is earlier than when people were added (${start}), so positions for ${missionClock.people.label ?? 'some people'}, and anyone added after, are not being recorded`
+          : `Some positions before ${start} were not recorded for people added while the laptop clock was ahead`
+        : missionClock.state === 'behind'
+          ? `Laptop clock is earlier than the recorded mission start (${start}), so positions are not being recorded`
+          : `Positions before the recorded mission start (${start}) were not recorded, because the laptop clock changed after Start`)
   }
   const evidenceFailed = input.evidenceState !== 'healthy' && !input.evidenceLossAcknowledged
   if (evidenceFailed) issues.push('Mission record not fully saved')
@@ -225,7 +231,8 @@ function decideTrackingHeadline(input: {
   const ranked: RankedProblem[] = []
   const name = (word: string, rank: number) => { if (!ranked.some((entry) => entry.word === word)) ranked.push({ word, rank }) }
   if (input.mapUpdateFailed) name(MAP_NOT_UPDATING_WORD, PROBLEM_RANK.mapNotUpdating)
-  if (missionClock?.state === 'behind') name('Clock behind start', PROBLEM_RANK.clock)
+  if (missionClock?.state === 'behind') name(missionClock.people === undefined ? 'Clock behind start' : 'Clock behind', PROBLEM_RANK.clock)
+  if (missionClock?.state === 'restart') name('Positions not fetched', PROBLEM_RANK.clock)
   if (missionClock?.state === 'passed') name('Early positions missing', PROBLEM_RANK.clockGap)
   if (evidenceFailed) name('Record not saved', PROBLEM_RANK.record)
   for (const entry of rankTrackingWarning(shown.warning, shown.warningCodes)) {
@@ -290,7 +297,8 @@ function decideTrackingHeadline(input: {
   if (paused) {
     return {
       condition: 'paused', tone: 'alert', text: prefixed('MISSION PAUSED'), problems: ['MISSION PAUSED', ...problems], detail: conditions,
-      alarm: notConfigured ? `MISSION PAUSED: positions are not updating; tracking is not connected: ${CONNECT_ADVICE}` : 'MISSION PAUSED: positions are not updating',
+      alarm: `${notConfigured ? `MISSION PAUSED: positions are not updating; tracking is not connected: ${CONNECT_ADVICE}` : 'MISSION PAUSED: positions are not updating'}${
+        missionClock === null || missionClock.state === 'restart' ? '' : '; the laptop clock was wrong: resume, then correct the time in Tracking'}`,
       issues, ...(notConfigured ? { remedy: CONNECT_WORD } : {}),
     }
   }
@@ -320,10 +328,13 @@ function decideTrackingHeadline(input: {
     }
   }
   // People stay on the map, but nothing they do is being saved until the start is corrected [audit B4].
-  if (missionClock?.state === 'behind') {
+  if (missionClock?.state === 'behind' || missionClock?.state === 'restart') {
     return {
-      condition: 'clock', tone: 'alert', text: summary, problems, detail: summary,
-      alarm: 'LAPTOP CLOCK IS BEHIND THE MISSION START: positions are not being recorded', issues,
+      condition: missionClock.state === 'restart' ? 'refetch' : 'clock', tone: 'alert', text: summary, problems, detail: summary,
+      alarm: missionClock.state === 'restart' ? 'MISSING POSITIONS NOT FETCHED: the corrected time is saved, but tracking did not restart'
+        : missionClock.people === undefined ? 'LAPTOP CLOCK IS BEHIND THE MISSION START: positions are not being recorded'
+          : 'LAPTOP CLOCK MOVED BACK: positions for some people are not being recorded',
+      issues,
       ...(status.mode === 'online' ? {} : { lastReceivedShown }),
     }
   }
@@ -346,6 +357,8 @@ function decideTrackingHeadline(input: {
   if (phase === 'active' && status.mode !== 'online' && status.warningCodes?.includes('tracking_reconnecting') === true) {
     return { condition: 'reconnecting', tone: 'warning', text: prefixed('Reconnecting tracking'), problems, detail: conditions, issues, lastReceivedShown }
   }
+  // Never hide a gap in the record behind a quiet grey status [audit B4].
+  if (status.mode !== 'online' && missionClock !== null) return { condition: 'disconnected', tone: 'warning', text: prefixed('Tracking not connected'), problems: ['Tracking not connected', ...problems], detail: conditions, issues }
   if (status.mode !== 'online') return { condition: 'disconnected', tone: 'neutral', text: 'Tracking not connected', problems: ['Tracking not connected'], detail: '', issues }
   if (issues.length > 0) return {
     condition: 'attention', tone: 'warning', text: summary, problems, detail: summary, issues,

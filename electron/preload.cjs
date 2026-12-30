@@ -78,6 +78,7 @@ const MISSION_STORE_CHANNELS = {
   selectMissionParticipants: 'sartracker:mission-store:select-mission-participants',
   addMissionParticipant: 'sartracker:mission-store:add-mission-participant',
   correctMissionStartTime: 'sartracker:mission-store:correct-mission-start-time',
+  recordMissionClockMovedBack: 'sartracker:mission-store:record-mission-clock-moved-back',
   resolveLegacyParticipantRoster: 'sartracker:mission-store:resolve-legacy-participant-roster',
   removeMissionParticipant: 'sartracker:mission-store:remove-mission-participant',
   listMissionParticipants: 'sartracker:mission-store:list-mission-participants',

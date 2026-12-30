@@ -16,7 +16,7 @@ type RealStore = Required<Pick<MissionStore,
   | 'selectMissionParticipants' | 'addMissionParticipant' | 'listMissionParticipants'
   | 'recordGroupMembershipEvents' | 'listGroupMembershipEvents'
   | 'upsertParticipantBackfillCheckpoint' | 'listParticipantBackfillCheckpoints'
-  | 'listTrackingHistoryCheckpoints' | 'correctMissionStartTime'>> & {
+  | 'listTrackingHistoryCheckpoints' | 'correctMissionStartTime' | 'recordMissionClockMovedBack' | 'getActiveMission' | 'getRecoverableMission'>> & {
     readonly close: () => void
     readonly prepareClose: () => Promise<void>
     readonly info: () => Promise<{ readonly database_path: string }>
@@ -192,13 +192,101 @@ describe('correcting a mission start recorded by a fast clock [audit B4]', () =>
     expect([await store.getMission(missionId), await store.listMissionParticipants(missionId)]).toEqual(before)
   })
 
-  it('refuses once the clock has caught up, and while paused', async () => {
+  it('refuses while paused, and when no saved time was ever ahead of the clock', async () => {
     const missionId = await startOnFastClock()
     await store.pauseMission(missionId)
     await expect(correct(missionId)).rejects.toThrow(/Resume the mission/u)
     await store.resumeMission(missionId)
+    const steady = await store.createMission({ name: 'Steady clock' }).catch(() => null)
+    expect(steady).toBeNull()
+    await correct(missionId)
     vi.setSystemTime('2026-08-20T11:30:00.000Z')
-    await expect(correct(missionId)).rejects.toThrow(/no longer behind/u)
+    await expect(correct(missionId, '2026-08-20T09:00:00.000Z')).rejects.toThrow(/not behind any saved mission time/u)
+  })
+
+  it('remembers the clock moved back, once, and still corrects it after the clock passes the start', async () => {
+    const missionId = await startOnFastClock()
+    const marked = await store.recordMissionClockMovedBack(missionId)
+    expect(marked.clock_moved_back).toEqual({ affected: 'start', first_time: FAST_START, label: null })
+    vi.setSystemTime('2026-08-20T11:30:00.000Z')
+    await store.recordMissionClockMovedBack(missionId)
+    // Added on the right clock, at a time the fast clock had also shown.
+    await store.addMissionParticipant({ mission_id: missionId, kind: 'device', ref: '40', confirmed_by: 'Coordinator' })
+    expect((await store.listMissionEvents(missionId)).filter((event) => event.event_type === 'mission_clock_moved_back')).toHaveLength(1)
+    await expect(store.getRecoverableMission()).resolves.toMatchObject({ clock_moved_back: { first_time: FAST_START } })
+
+    const corrected = await correct(missionId)
+    expect(corrected.start_time).toBe(TRUE_START)
+    expect(corrected).not.toHaveProperty('clock_moved_back')
+    const scope = await readScope(missionId)
+    expect(scope.includesAt('20', LOST_FIX)).toBe(true)
+    expect(scope.includesAt('40', '2026-08-20T11:29:59.000Z')).toBe(false)
+    expect(scope.includesAt('40', '2026-08-20T11:30:01.000Z')).toBe(true)
+  })
+
+  it('writes no marker while the clock is right', async () => {
+    const mission = await store.createMission({ name: 'Right clock' })
+    vi.setSystemTime('2026-08-20T11:00:10.000Z')
+    expect(await store.recordMissionClockMovedBack(mission.id)).not.toHaveProperty('clock_moved_back')
+    expect((await store.listMissionEvents(mission.id)).map((event) => event.event_type)).not.toContain('mission_clock_moved_back')
+  })
+
+  it('refuses a late answer for a history window the correction replaced', async () => {
+    const missionId = await startOnFastClock()
+    const before = await store.listParticipantBackfillCheckpoints(missionId)
+    await correct(missionId)
+    await expect(store.upsertParticipantBackfillCheckpoint({
+      mission_id: missionId, traccar_device_id: before[0]!.traccar_device_id, window_from: FAST_START,
+      window_to: FAST_START, reconciled_until: FAST_START, completed: true,
+    })).rejects.toThrow(/replaced when the mission times were corrected/u)
+    expect((await store.listParticipantBackfillCheckpoints(missionId)).every((row) => row.window_from < FAST_START)).toBe(true)
+  })
+
+  it('names and corrects people added on the fast clock when the start itself was typed correctly', async () => {
+    const mission = await store.createMission({ name: 'Backdated', start_time: TRUE_START })
+    vi.setSystemTime('2026-08-20T11:02:00.000Z')
+    await store.addMissionParticipant({ mission_id: mission.id, kind: 'device', ref: '30', confirmed_by: 'Coordinator' })
+    vi.setSystemTime(NOW)
+    expect((await readScope(mission.id)).includesAt('30', '2026-08-20T10:08:00.000Z')).toBe(false)
+    const marked = await store.recordMissionClockMovedBack(mission.id)
+    expect(marked.clock_moved_back).toEqual({ affected: 'people', first_time: '2026-08-20T11:02:00.000Z', label: 'device 30' })
+
+    await expect(correct(mission.id, '2026-08-20T09:30:00.000Z')).rejects.toThrow(/before the mission start/u)
+    const corrected = await correct(mission.id, '2026-08-20T10:02:00.000Z')
+    expect(corrected.start_time).toBe(TRUE_START)
+    expect(corrected).not.toHaveProperty('clock_moved_back')
+    const scope = await readScope(mission.id)
+    expect(scope.includesAt('30', '2026-08-20T10:01:59.000Z')).toBe(false)
+    expect(scope.includesAt('30', '2026-08-20T10:08:00.000Z')).toBe(true)
+  })
+
+  it('cuts the trail, counts the pause and replays the state at the true times', async () => {
+    const mission = await store.createMission({ name: 'Paused on the fast clock' })
+    const { id } = mission
+    await store.selectMissionParticipants({ mission_id: id, groups: [], devices: [{ traccar_device_id: '20' }], selected_by: 'Coordinator' })
+    vi.setSystemTime('2026-08-20T11:02:00.000Z')
+    await store.pauseMission(id)
+    vi.setSystemTime('2026-08-20T11:03:00.000Z')
+    await store.resumeMission(id)
+    vi.setSystemTime('2026-08-20T11:04:00.000Z')
+    await store.pauseMission(id)
+    vi.setSystemTime(NOW)
+    await store.resumeMission(id)
+    const corrected = await correct(id)
+    // 10:02 to 10:03, then 10:04 to 10:10.
+    expect(corrected.paused_seconds).toBe(60 + 360)
+    expect(corrected.trail_pauses).toEqual(['10:02', '10:03', '10:04', '10:10'].map((time) => `2026-08-20T${time}:00.000Z`))
+    const db = new Database((await store.info()).database_path, { readonly: true })
+    const stateAt = (time: string) => readMissionReplayState(db, {
+      missionId: id, selectedTime: `2026-08-20T${time}:00.000Z`, timezone: 'Europe/Dublin', trackOffset: 0, trackLimit: 10,
+    }).missionLifecycle
+    try {
+      expect(stateAt('10:01')).toMatchObject({ state: 'active', timestamp: TRUE_START })
+      expect(stateAt('10:05')).toMatchObject({ state: 'paused', timestamp: '2026-08-20T10:04:00.000Z' })
+      expect(stateAt('10:10')).toMatchObject({ state: 'active' })
+    } finally {
+      db.close()
+    }
   })
 
   it('rolls everything back when the write fails part way', async () => {

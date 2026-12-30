@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import type { DotHistoryDelta, DotHistoryRequest } from '../../features/tracking/exact-dot-history'
 import type { LayerCatalogMetadataEntry } from '../../features/layers/layer-catalog-types'
-import type { CorrectMissionStartInput } from '../../../shared/mission-start-correction.mjs'
+import type { CorrectMissionStartInput, MissionClockMovedBack } from '../../../shared/mission-start-correction.mjs'
 import type { LegacyRosterAttestationInput } from '../../../shared/legacy-roster-attestation.mjs'
 import type {
   AcknowledgeIngestEvidenceLossInput,
@@ -21,6 +21,8 @@ export type Mission = {
   readonly start_time: string
   readonly pause_time: string | null
   readonly trail_pauses?: readonly string[]
+  /** The laptop clock moved back after times were saved, and nobody has corrected them yet (audit B4). */
+  readonly clock_moved_back?: MissionClockMovedBack
   readonly suspect_fixes?: readonly import('../../../shared/trail-path.mjs').SuspectFix[]
   readonly finish_time: string | null
   readonly paused_seconds: number
@@ -1142,6 +1144,8 @@ export type MissionStore = Partial<RetiredGpxStore> & {
   ) => Promise<MissionParticipant>
   /** Audited repair of a start recorded by a laptop clock that was ahead (audit B4). */
   readonly correctMissionStartTime?: (input: CorrectMissionStartInput) => Promise<Mission>
+  /** Saves once that the laptop clock is behind saved times, so the warning survives a restart (audit B4). */
+  readonly recordMissionClockMovedBack?: (missionId: string) => Promise<Mission>
   readonly resolveLegacyParticipantRoster?: (input: LegacyRosterAttestationInput) => Promise<MissionParticipant>
   readonly removeMissionParticipant?: (input: {
     readonly mission_id: string

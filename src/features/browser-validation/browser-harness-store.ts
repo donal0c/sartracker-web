@@ -85,9 +85,14 @@ import {
 } from '../mission-review/audit-events'
 import { normalizeTrackingIsoTimestamp } from '../tracking/tracking-timestamp'
 import {
+  MISSION_CLOCK_MOVED_BACK_EVENT,
   MISSION_START_CORRECTED_EVENT,
   alignAuditsToCorrectedStart,
+  describeClockMovedBack,
+  pausedSecondsCorrection,
   planMissionStartCorrection,
+  readOpenClockMovedBack,
+  type ClockMovedBackDetails,
   type CorrectMissionStartInput,
 } from '../../../shared/mission-start-correction.mjs'
 import { evaluateParticipantBackfill, indexSelectionMembership } from '../../../shared/participant-backfill-completeness.mjs'
@@ -239,6 +244,7 @@ const EMERGENCY_PERSISTED_TRACKING_POSITIONS = 500
 
 export type BrowserHarnessStore = {
   readonly correctMissionStartTime: (input: CorrectMissionStartInput) => Promise<Mission>
+  readonly recordMissionClockMovedBack: (missionId: string) => Promise<Mission>
   readonly resolveLegacyParticipantRoster: (input: LegacyRosterAttestationInput) => Promise<MissionParticipant>
   readonly createMission: (input: CreateMissionInput) => Promise<Mission>
   readonly createOuting: (input: CreateOutingInput) => Promise<Outing>
@@ -915,16 +921,26 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
       save()
       return participant
     },
+    recordMissionClockMovedBack: async (missionId) => {
+      const mission = requireMutableParticipantMission(missionId, state.missions)
+      const opened = openHarnessClockMovedBack(state, mission, new Date().toISOString())
+      if (opened.state !== state) {
+        state = opened.state
+        save()
+      }
+      return requireMission(missionId, state.missions)
+    },
     correctMissionStartTime: async (input) => {
-      const mission = requireMission(input.mission_id, state.missions)
-      requireMutableParticipantMission(mission.id, state.missions)
+      const mission = requireMutableParticipantMission(input.mission_id, state.missions)
       if (input.corrected_by.trim() === '') throw new Error('Mission start corrector is required.')
       const now = new Date().toISOString()
+      const opened = openHarnessClockMovedBack(state, mission, now)
       const own = <Row extends { readonly mission_id: string }>(rows: readonly Row[]) =>
         rows.filter((row) => row.mission_id === mission.id)
       const participants = own(state.missionParticipants)
       const plan = planMissionStartCorrection({
         now,
+        clock: opened.clock,
         missionStatus: mission.status,
         missionStart: mission.start_time,
         correctedStart: input.start_time,
@@ -932,13 +948,24 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
         membershipEvents: own(state.groupMembershipEvents),
         checkpoints: own(state.participantBackfillCheckpoints),
         teams: own(state.missionTeams),
-        eventTimestamps: own(state.missionEvents)
-          .filter((event) => ['mission_created', 'mission_paused', 'mission_resumed'].includes(event.event_type))
-          .map((event) => event.timestamp),
+        events: own(state.missionEvents),
+      })
+      const missionEvents = appendEvent(opened.state.missionEvents, mission.id, MISSION_START_CORRECTED_EVENT, now, {
+        ...plan.audit,
+        corrected_by: input.corrected_by.trim(),
+        previous_participants: participants.map((row) => ({
+          participant_id: row.id, effective_from: row.effective_from, added_at: row.added_at, removed_at: row.removed_at,
+        })),
       })
       const replaceById = <Row extends { readonly id: string }>(rows: readonly Row[], changed: readonly Row[]) =>
         rows.map((row) => changed.find((candidate) => candidate.id === row.id) ?? row)
-      const corrected = { ...mission, start_time: plan.correctedStart }
+      const corrected: Mission = {
+        ...mission,
+        start_time: plan.correctedStart,
+        paused_seconds: Math.max(0, mission.paused_seconds + pausedSecondsCorrection(own(missionEvents))),
+        ...(mission.trail_pauses === undefined ? {} : { trail_pauses: readHarnessTrailPauses(own(missionEvents)) }),
+      }
+      delete (corrected as { clock_moved_back?: unknown }).clock_moved_back
       state = {
         ...state,
         missions: replaceById(state.missions, [corrected]),
@@ -949,15 +976,7 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
           ...state.participantBackfillCheckpoints.filter((row) => row.mission_id !== mission.id),
           ...plan.checkpoints,
         ],
-        missionEvents: appendEvent(state.missionEvents, mission.id, MISSION_START_CORRECTED_EVENT, now, {
-          previous_start_time: plan.previousStart,
-          start_time: plan.correctedStart,
-          offset_ms: plan.offsetMs,
-          corrected_by: input.corrected_by.trim(),
-          previous_participants: participants.map((row) => ({
-            participant_id: row.id, effective_from: row.effective_from, added_at: row.added_at, removed_at: row.removed_at,
-          })),
-        }),
+        missionEvents,
       }
       save()
       return corrected
@@ -1077,9 +1096,7 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
             event.mission_id === input.mission_id &&
             event.mission_team_id === candidate.mission_team_id &&
             event.traccar_device_id === candidate.traccar_device_id)
-          .toSorted((left, right) =>
-            right.observed_at.localeCompare(left.observed_at) ||
-            right.sequence - left.sequence)[0]
+          .toSorted((left, right) => right.sequence - left.sequence)[0]
         if (latest?.change === candidate.change) continue
         inserted.push({
           id: createId('membership'),
@@ -3690,6 +3707,42 @@ export async function buildBrowserReplay(
   }
 }
 
+/** Saves a new clock problem once, with the same rules as the desktop store. */
+function openHarnessClockMovedBack(state: BrowserHarnessState, mission: Mission, now: string): {
+  readonly state: BrowserHarnessState
+  readonly clock: ClockMovedBackDetails | null
+} {
+  const own = <Row extends { readonly mission_id: string }>(rows: readonly Row[]) =>
+    rows.filter((row) => row.mission_id === mission.id)
+  const open = readOpenClockMovedBack(own(state.missionEvents))
+  if (open !== null) return { state, clock: open }
+  const clock = describeClockMovedBack({
+    now, missionStart: mission.start_time, participants: own(state.missionParticipants),
+    membershipEvents: own(state.groupMembershipEvents), events: own(state.missionEvents),
+  })
+  if (clock === null) return { state, clock }
+  const label = clock.traccar_device_id === null
+    ? state.missionParticipants.find((row) => row.id === clock.participant_id)?.team_name ?? null
+    : `device ${clock.traccar_device_id}`
+  return {
+    clock,
+    state: {
+      ...state,
+      missions: state.missions.map((row) => row.id !== mission.id ? row
+        : { ...row, clock_moved_back: { affected: clock.affected, first_time: clock.first_time, label } }),
+      missionEvents: appendEvent(state.missionEvents, mission.id, MISSION_CLOCK_MOVED_BACK_EVENT, now, { ...clock, label }),
+    },
+  }
+}
+
+/** Operator pauses and resumes on the corrected timeline; recovery holds never cut a trail. */
+function readHarnessTrailPauses(events: readonly MissionEvent[]): readonly string[] {
+  return alignAuditsToCorrectedStart(events)
+    .filter((event) => (event.event_type === 'mission_paused' || event.event_type === 'mission_resumed') &&
+      !/"reason":"recovery_(?:hold|resume)"/u.test(event.details_json ?? ''))
+    .map((event) => event.timestamp).toSorted()
+}
+
 /** Reconstructs the browser-validation lifecycle state while retaining its transition evidence. */
 function readBrowserReplayLifecycle(
   events: readonly MissionEvent[],
@@ -3705,15 +3758,10 @@ function readBrowserReplayLifecycle(
     'mission_unlocked',
     MISSION_START_CORRECTED_EVENT,
   ])
-  const latest = events
+  const latest = alignAuditsToCorrectedStart(events.filter((event) => lifecycleEvents.has(event.event_type)))
     .map((event, index) => ({ event, index }))
-    .filter(({ event, index }) => event.mission_id === missionId
-      && lifecycleEvents.has(event.event_type)
-      && event.timestamp <= selectedTime
-      // A correction proves earlier events with a later time came from a fast clock.
-      && !events.some((correction, correctionIndex) => correction.mission_id === missionId
-        && correction.event_type === MISSION_START_CORRECTED_EVENT
-        && correctionIndex > index && correction.timestamp < event.timestamp))
+    .filter(({ event }) => event.mission_id === missionId
+      && event.timestamp <= selectedTime)
     .sort((left, right) => right.event.timestamp.localeCompare(left.event.timestamp)
       || right.index - left.index)[0]?.event
 
@@ -5039,8 +5087,7 @@ function latestHarnessMembershipChange(
       event.mission_id === missionId &&
       event.mission_team_id === teamId &&
       event.traccar_device_id === deviceId)
-    .toSorted((left, right) =>
-      right.observed_at.localeCompare(left.observed_at) || right.sequence - left.sequence)[0]
+    .toSorted((left, right) => right.sequence - left.sequence)[0]
   return latest?.change ?? null
 }
 

@@ -1815,11 +1815,8 @@ function collectMembershipChanges(
     for (const event of events) {
       if (event.mission_team_id !== participant.mission_team_id) continue
       const previous = latestByDevice.get(event.traccar_device_id)
-      if (
-        previous === undefined ||
-        event.observed_at > previous.observed_at ||
-        (event.observed_at === previous.observed_at && event.sequence > previous.sequence)
-      ) latestByDevice.set(event.traccar_device_id, event)
+      // Write order, not observed time: a clock that moved back makes older events look newer.
+      if (previous === undefined || event.sequence > previous.sequence) latestByDevice.set(event.traccar_device_id, event)
     }
     const known = new Set(
       [...latestByDevice.values()]
@@ -1895,8 +1892,7 @@ function currentMemberCount(events: readonly GroupMembershipEvent[], teamId: str
   for (const event of events) {
     if (event.mission_team_id !== teamId) continue
     const previous = latest.get(event.traccar_device_id)
-    if (previous === undefined || event.observed_at > previous.observed_at
-      || (event.observed_at === previous.observed_at && event.sequence > previous.sequence)) {
+    if (previous === undefined || event.sequence > previous.sequence) {
       latest.set(event.traccar_device_id, event)
     }
   }

@@ -8,7 +8,7 @@ import {
   describeStartCorrectionError,
   TRACKING_RESTART_FAILED,
 } from '../../src/features/mission/correct-mission-start'
-import { assessMissionClock, type MissionClockProblem } from '../../src/features/mission/mission-clock-store'
+import { assessMissionClock, recordMissionClock, useMissionClockStore, type MissionClockProblem } from '../../src/features/mission/mission-clock-store'
 import { useMissionStore } from '../../src/features/mission/mission-store'
 import type { MissionRuntimeController } from '../../src/features/mission/start-mission-runtime'
 import { useParticipantStore } from '../../src/features/participants/participant-store'
@@ -52,24 +52,76 @@ describe('laptop clock behind the mission start [audit B4]', () => {
   it('never says Tracking OK while nothing is being recorded', () => {
     expect(headline(null).text).toBe('Tracking OK')
     const alarm = headline(BEHIND)
-    expect(alarm).toMatchObject({ condition: 'clock', tone: 'alert', startCorrectable: true, problems: ['Clock behind start'] })
+    expect(alarm).toMatchObject({ condition: 'clock', tone: 'alert', clockProblem: BEHIND, problems: ['Clock behind start'] })
     expect(alarm.alarm).toContain('positions are not being recorded')
   })
 
   it('stays named when another alarm leads, and offers the correction only in a running mission', () => {
     const map = headline(BEHIND, { mapUpdateFailed: true })
-    expect(map).toMatchObject({ condition: 'map', startCorrectable: true })
+    expect(map).toMatchObject({ condition: 'map', clockProblem: BEHIND })
     expect(map.problems).toContain('Clock behind start')
     const paused = headline(BEHIND, { phase: 'paused' })
     expect(paused.condition).toBe('paused')
     expect(paused.problems).toContain('Clock behind start')
-    expect(paused).not.toHaveProperty('startCorrectable')
+    expect(paused.alarm).toContain('resume, then correct the time in Tracking')
+    expect(paused).not.toHaveProperty('clockProblem')
   })
 
   it('keeps saying positions are missing once the clock has passed the start', () => {
     const passed = headline({ ...BEHIND, state: 'passed' })
     expect(passed).toMatchObject({ condition: 'attention', problems: ['Early positions missing'] })
     expect(passed.issues[0]).toContain('were not recorded')
+    // The time can still be corrected, and losing the connection must not hide the gap.
+    expect(passed.clockProblem).toMatchObject({ state: 'passed' })
+    const offline = headline({ ...BEHIND, state: 'passed' }, { phase: 'idle', status: {
+      mode: 'idle', consecutiveFailures: 0, recovered: false, lastSuccessAt: null, warning: null,
+    } })
+    expect(offline.problems).toContain('Early positions missing')
+  })
+
+  it('lets the saved problem decide, so a restart after the clock caught up still warns', () => {
+    const saved = { ...MISSION, clock_moved_back: { affected: 'start' as const, first_time: START, label: null } }
+    expect(assessMissionClock(null, saved, at('11:30:00'))).toEqual({ ...BEHIND, state: 'passed' })
+    const people = { ...MISSION, start_time: '2026-08-20T10:00:00.000Z',
+      clock_moved_back: { affected: 'people' as const, first_time: '2026-08-20T11:02:00.000Z', label: 'device 30' } }
+    const problem = assessMissionClock(null, people, at('10:10:00'))
+    expect(problem).toEqual({ state: 'behind', missionId: 'mission-1', startTime: '2026-08-20T11:02:00.000Z', people: { label: 'device 30' } })
+    const alarm = headline(problem)
+    expect(alarm).toMatchObject({ condition: 'clock', tone: 'alert', problems: ['Clock behind'] })
+    expect(alarm.issues[0]).toContain('device 30')
+    expect(renderToStaticMarkup(<TrackingDetails headline={alarm} onClose={() => undefined} />)).toContain('Real time device 30 was added')
+  })
+
+  it('keeps a red alarm and a fetch button after a correction whose restart failed', () => {
+    const alarm = headline({ ...BEHIND, state: 'restart' })
+    expect(alarm).toMatchObject({ condition: 'refetch', tone: 'alert', problems: ['Positions not fetched'] })
+    const shown = renderToStaticMarkup(<TrackingDetails headline={alarm} onClose={() => undefined} />)
+    expect(shown).toContain('Fetch missing positions')
+    expect(shown).not.toContain('Correct the mission start time')
+  })
+
+  it('tries again when the problem could not be saved', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const recordClockMovedBack = vi.fn().mockRejectedValueOnce(new Error('disk busy')).mockResolvedValue(undefined)
+    useMissionStore.setState({ controller: { recordClockMovedBack } as unknown as MissionRuntimeController })
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(at('10:10:00'))
+    try {
+      recordMissionClock(null, at('10:10:00'))
+      recordMissionClock(MISSION, at('10:10:00'))
+      await vi.waitFor(() => expect(logged).toHaveBeenCalled())
+      recordMissionClock(MISSION, at('10:10:01'))
+      expect(recordClockMovedBack).toHaveBeenCalledTimes(1)
+      recordMissionClock(MISSION, at('10:10:31'))
+      expect(recordClockMovedBack).toHaveBeenCalledTimes(2)
+      // A clock that jumps back in a running mission is checked at once.
+      recordMissionClock(MISSION, at('09:10:31'))
+      expect(recordClockMovedBack).toHaveBeenCalledTimes(3)
+    } finally {
+      vi.useRealTimers()
+      useMissionStore.setState({ controller: null })
+      logged.mockRestore()
+    }
   })
 
   it('offers the correction in Tracking without inventing a time', () => {
@@ -89,16 +141,22 @@ describe('laptop clock behind the mission start [audit B4]', () => {
 
 describe('saving the corrected start [audit B4]', () => {
   const calls: string[] = []
+  let people: Partial<ReturnType<typeof useParticipantStore.getState>> = {}
   const reloadSettings = vi.fn()
 
   beforeEach(async () => {
     calls.length = 0
+    people = {}
+    useMissionClockStore.setState({ problem: null })
     reloadSettings.mockReset().mockImplementation(async () => { calls.push('restart tracking') })
     useMissionStore.setState({ controller: {
-      correctMissionStart: async () => { calls.push('save'); return { id: 'mission-1' } },
+      correctMissionStart: async () => { calls.push('save'); return { id: 'mission-1', start_time: '2026-08-20T10:00:00.000Z' } },
     } as unknown as MissionRuntimeController })
     useParticipantStore.setState({ controller: {
-      refreshMission: async () => { calls.push('reload people') },
+      refreshMission: async () => {
+        calls.push('reload people')
+        useParticipantStore.setState({ activeMissionId: 'mission-1', boundariesLoaded: true, saving: false, error: null, ...people })
+      },
     } as unknown as NonNullable<ReturnType<typeof useParticipantStore.getState>['controller']> })
     await applyAppRuntimeController({
       reloadSettings, isTrackingConnected: () => true, dispose: async () => undefined,
@@ -124,6 +182,19 @@ describe('saving the corrected start [audit B4]', () => {
     const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined)
     reloadSettings.mockRejectedValue(new Error('offline'))
     await expect(correctMissionStart(input)).resolves.toBe(TRACKING_RESTART_FAILED)
+    expect(useMissionClockStore.getState().problem).toMatchObject({ state: 'restart' })
+    logged.mockRestore()
+  })
+
+  it.each([
+    ['they were not loaded', { boundariesLoaded: false, error: 'read failed' }],
+    ['another change to people was being saved', { saving: true }],
+    ['another mission is open', { activeMissionId: 'mission-2' }],
+  ])('does not restart on old people when %s', async (_name, state) => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    people = state
+    await expect(correctMissionStart(input)).resolves.toBe(TRACKING_RESTART_FAILED)
+    expect(reloadSettings).not.toHaveBeenCalled()
     logged.mockRestore()
   })
 })
@@ -147,5 +218,21 @@ describe('browser demo store [audit B4]', () => {
       expect.objectContaining({ effective_from: input.start_time, added_at: input.start_time }),
     ])
     expect((await store.listMissionEvents(mission.id)).map((event) => event.event_type)).toContain('mission_start_corrected')
+  })
+
+  it('remembers the problem past the recorded start, and corrects pauses', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(START)
+    const store = getBrowserHarnessStore()
+    const { id } = await store.createMission({ name: 'Fast clock' })
+    vi.setSystemTime('2026-08-20T11:04:00.000Z')
+    await store.pauseMission(id)
+    vi.setSystemTime('2026-08-20T10:10:00.000Z')
+    await store.resumeMission(id)
+    expect(await store.recordMissionClockMovedBack(id)).toMatchObject({ clock_moved_back: { affected: 'start', first_time: START } })
+    vi.setSystemTime('2026-08-20T11:30:00.000Z')
+    const corrected = await store.correctMissionStartTime({ mission_id: id, start_time: '2026-08-20T10:00:00.000Z', corrected_by: 'Coordinator' })
+    expect(corrected).toMatchObject({ paused_seconds: 360, trail_pauses: ['2026-08-20T10:04:00.000Z', '2026-08-20T10:10:00.000Z'] })
+    expect(corrected).not.toHaveProperty('clock_moved_back')
   })
 })

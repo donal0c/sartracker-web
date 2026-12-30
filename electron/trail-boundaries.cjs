@@ -1,3 +1,4 @@
+const { MISSION_START_CORRECTED_EVENT, alignAuditsToCorrectedStart } = require('../shared/mission-start-correction.mjs')
 const { createTrailBoundaries, suspectTime } = require('../shared/trail-path.mjs')
 
 /** Project earlier accepted rows and newer rejection evidence without altering either. */
@@ -15,10 +16,12 @@ function readSuspectFixes(db, missionId) {
 
 /** Recovery holds are automatic, not a coordinator stopping and restarting a search. */
 function readTrailPauses(db, missionId) {
-  const events = db.prepare(`SELECT timestamp, details_json FROM mission_events
-    WHERE mission_id = ? AND event_type IN ('mission_paused', 'mission_resumed')
-    ORDER BY timestamp`).all(missionId)
-  return events.filter(event => {
+  const events = db.prepare(`SELECT id, mission_id, event_type, timestamp, details_json FROM mission_events
+    WHERE mission_id = ? AND event_type IN ('mission_paused', 'mission_resumed', ?)
+    ORDER BY rowid`).all(missionId, MISSION_START_CORRECTED_EVENT)
+  // A pause saved by a fast clock must cut the trail where it really happened.
+  return alignAuditsToCorrectedStart(events).filter(event => {
+    if (event.event_type === MISSION_START_CORRECTED_EVENT) return false
     try {
       const reason = event.details_json ? JSON.parse(event.details_json)?.reason : null
       return reason !== 'recovery_hold' && reason !== 'recovery_resume'
@@ -26,7 +29,7 @@ function readTrailPauses(db, missionId) {
       // Like isOnRecoveryHold, count an unrecognised pause as an operator break.
       return true
     }
-  }).map(event => event.timestamp)
+  }).map(event => event.timestamp).sort()
 }
 
 /** Read pauses and membership once per worker build, never once per fix. */

@@ -369,10 +369,17 @@ function describeMissionEvent(
       const previousStart = readString(details, 'previous_start_time')
       const start = readString(details, 'start_time')
       const correctedBy = readString(details, 'corrected_by')
+      const previousTime = readString(details, 'previous_first_time')
+      const time = readString(details, 'first_time')
+      if (readString(details, 'affected') === 'people' && previousTime !== null && time !== null) {
+        return `Times people were added corrected from ${previousTime} to ${time}${correctedBy === null ? '' : ` by ${correctedBy}`}; the laptop clock had been ahead.`
+      }
       return previousStart === null || start === null
         ? 'Mission start time corrected.'
         : `Mission start corrected from ${previousStart} to ${start}${correctedBy === null ? '' : ` by ${correctedBy}`}; the laptop clock had been ahead.`
     }
+    case 'mission_clock_moved_back':
+      return 'The laptop clock was found to be behind times already saved in this mission.'
     case 'mission_paused':
       return reason === 'recovery_hold'
         ? 'Paused automatically after an unexpected shutdown, until the operator chose to resume.'
@@ -518,6 +525,7 @@ const EVENT_TITLES: Record<
   { readonly title: string; readonly description: string | null }
 > = {
   mission_created: { title: 'Mission Created', description: null },
+  mission_clock_moved_back: { title: 'Laptop Clock Moved Back', description: null },
   mission_start_corrected: { title: 'Mission Start Corrected', description: null },
   mission_paused: { title: 'Mission Paused', description: 'Mission paused.' },
   mission_resumed: { title: 'Mission Resumed', description: 'Mission resumed.' },

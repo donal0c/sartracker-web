@@ -13,6 +13,7 @@ type StartMissionRuntimeDependencies = {
     MissionStore,
     | 'createMission'
     | 'correctMissionStartTime'
+    | 'recordMissionClockMovedBack'
     | 'listMissions'
     | 'getRecoverableMission'
     | 'pauseMission'
@@ -43,6 +44,8 @@ export type MissionRuntimeController = {
   readonly hasMissionNameConflict: (name: string) => Promise<boolean>
   /** Audited repair of a start recorded while the laptop clock was ahead (audit B4). */
   readonly correctMissionStart: (input: { readonly startTime: string; readonly correctedBy: string }) => Promise<Mission>
+  /** Saves that the laptop clock is behind saved times, so the warning survives a restart (audit B4). */
+  readonly recordClockMovedBack: () => Promise<void>
   readonly pauseMission: () => Promise<Mission | null>
   readonly resumeMission: () => Promise<Mission | null>
   readonly finishMission: () => Promise<Mission | null>
@@ -58,6 +61,7 @@ export async function startMissionRuntime(
 ): Promise<MissionRuntimeController> {
   const recoverableMission = await dependencies.missionStore.getRecoverableMission()
   let currentMission: Mission | null = null
+  let clockCorrections = 0
   // A mission still running at startup is held (paused with a recovery reason)
   // until the operator decides; an operator's own pause is left untouched.
   let currentRecoverableMission: Mission | null =
@@ -101,10 +105,23 @@ export async function startMissionRuntime(
       const mission = await dependencies.missionStore.correctMissionStartTime({
         mission_id: currentMission.id, start_time: startTime, corrected_by: correctedBy,
       })
+      clockCorrections += 1
       currentMission = mission
       publishRuntime()
       await requestAutosaveSync('mission-start-correction')
       return mission
+    },
+    recordClockMovedBack: async () => {
+      if (currentMission === null || dependencies.missionStore.recordMissionClockMovedBack === undefined) return
+      const { id } = currentMission
+      const corrections = clockCorrections
+      const { clock_moved_back } = await dependencies.missionStore.recordMissionClockMovedBack(id)
+      // Take only the clock problem from this answer: a pause may have finished
+      // meanwhile, and a correction or another mission makes the answer old.
+      if (clock_moved_back === undefined || currentMission === null || currentMission.id !== id ||
+        corrections !== clockCorrections || currentMission.clock_moved_back !== undefined) return
+      currentMission = { ...currentMission, clock_moved_back }
+      publishRuntime()
     },
     pauseMission: async () => {
       if (currentMission === null) {
