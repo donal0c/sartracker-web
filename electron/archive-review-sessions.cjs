@@ -751,8 +751,8 @@ function createArchiveReviewSessionManager(options) {
 
   let activeSession = null
   // The last session fully closed and recorded. If a failed close, reload or quit
-  // leaves its page open, that page can confirm the close and still has its
-  // refused changes audited.
+  // leaves its page open, that page still has its refused changes audited until it
+  // confirms the close or the final shutdown check passes.
   let lastClosed = null
   let activeOpening = null
   let activeClose = null
@@ -885,6 +885,15 @@ function createArchiveReviewSessionManager(options) {
   /** Records any denial still owed by a session that has already closed; throws while it cannot. */
   function flushClosedSessionDenials() {
     if (lastClosed !== null) flushPendingMutationDenials(lastClosed)
+  }
+
+  /**
+   * Ends a closed session once nothing is owed for it. Later denials are refused
+   * as an unknown session, so none can be left held only in memory.
+   */
+  function retireClosedSession() {
+    flushClosedSessionDenials()
+    lastClosed = null
   }
 
   /** Returns the closed session one page still shows, when no other has replaced it. */
@@ -1089,6 +1098,7 @@ function createArchiveReviewSessionManager(options) {
           'One archive cleanup lease is already active.',
         )
       }
+      flushClosedSessionDenials()
       const lease = { missionId, released: false }
       activeCleanupLease = lease
       return Object.freeze({
@@ -1244,6 +1254,9 @@ function createArchiveReviewSessionManager(options) {
         }
         opening.cleanupSource = source
         opening.cleanupDatabaseFileHandle = null
+        // The review this one replaces may have been refused a change during the
+        // restore. Nothing below waits, so no other can arrive before it is replaced.
+        flushClosedSessionDenials()
         const openedAt = now()
         try {
           registry.recordReviewOpened({
@@ -1307,7 +1320,7 @@ function createArchiveReviewSessionManager(options) {
     async close(input) {
       const senderId = normalizeSenderId(input?.senderId)
       if (closedSessionOwnedBy(senderId, input?.sessionId) !== null) {
-        flushClosedSessionDenials()
+        retireClosedSession()
         return
       }
       if (!UUID_V4.test(input?.sessionId ?? '')
@@ -1320,6 +1333,7 @@ function createArchiveReviewSessionManager(options) {
         )
       }
       await closeActiveSession(activeSession, 'explicit_close')
+      retireClosedSession()
     },
 
     /** Reserves and starts one authenticated correction snapshot before any async handoff. */
@@ -1498,6 +1512,7 @@ function createArchiveReviewSessionManager(options) {
       }
       pendingCorrectionSnapshot.consumerLease.handle.release()
       await closeActiveSession(activeSession, 'correction_restore')
+      retireClosedSession()
     },
 
     /** Cancels one sender-owned opening restore. */
@@ -1527,7 +1542,10 @@ function createArchiveReviewSessionManager(options) {
             'Archive review operation does not belong to this sender.',
           )
         }
-        return closeActiveSession(activeSession, 'explicit_close').then(() => true)
+        return closeActiveSession(activeSession, 'explicit_close').then(() => {
+          retireClosedSession()
+          return true
+        })
       }
       return Promise.resolve(false)
     },
@@ -1685,7 +1703,7 @@ function createArchiveReviewSessionManager(options) {
       if (activeSession !== null) {
         await closeActiveSession(activeSession, 'app_shutdown')
       }
-      flushClosedSessionDenials()
+      retireClosedSession()
     },
 
     /** Dispatches one source method only for its exact sender-owned session. */
