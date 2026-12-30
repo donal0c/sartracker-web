@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readdirSync, rmdirSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -12,6 +12,10 @@ type WorkerStart = (input: RecordValue) => Promise<unknown>
 type RejectionResult = {
   readonly acknowledgedDeliveryIds: readonly string[]
   readonly health: { readonly state: string; readonly pendingCount: number }
+}
+type Database = {
+  exec: (sql: string) => void
+  close: () => void
 }
 type Store = {
   createMission: (input: RecordValue) => Promise<{ id: string }>
@@ -34,6 +38,7 @@ const { createElectronMissionStore } = require('../../electron/mission-store.cjs
     startArchiveCleanupWorker: WorkerStart
   }) => Store
 }
+const Database = require('better-sqlite3') as new (file: string) => Database
 const { createIngestAnomalyOutbox } = require('../../electron/ingest-anomaly-outbox.cjs') as {
   createIngestAnomalyOutbox: (input: RecordValue) => {
     readRendererEvidencePending: () => Promise<{ missionIds: readonly string[]; uncertain: boolean }>
@@ -204,6 +209,60 @@ it('leaves a restart uncertain when a live crash marker fails during an archive 
     release()
     await running?.catch(() => undefined)
     await recovery?.catch(() => undefined)
+    await store.prepareClose()
+    store.close()
+    rmSync(directory, { recursive: true, force: true })
+  }
+}, 60_000)
+
+it('leaves a restart uncertain when a live crash marker fails while replay waits for the database writer [audit P4]', async () => {
+  const directory = mkdtempSync(path.join(tmpdir(), 'sartracker-archive-live-evidence-'))
+  const outboxPath = path.join(directory, 'ingest-anomaly-outbox')
+  const store = createElectronMissionStore({
+    userDataPath: directory, startMissionArchiveCreateWorker, startArchiveCleanupWorker,
+  })
+  let writer: Database | undefined
+  let replaying: Promise<unknown> | undefined
+  try {
+    const replayed = await store.createMission({ name: 'Mission with staged evidence' })
+    await store.finishMission(replayed.id)
+    const live = await store.createMission({ name: 'Live mission' })
+    await store.establishRendererEvidenceProtocol()
+    /** Names one mission's files as the outbox does. */
+    const scopeOf = (missionId: string) =>
+      createHash('sha256').update(missionId).digest('hex').slice(0, 16)
+    writeFileSync(
+      path.join(outboxPath, `${scopeOf(replayed.id)}-${'a'.repeat(64)}.json`),
+      JSON.stringify({ ...createRejection('staged'), missionId: replayed.id }),
+    )
+    // A second real connection owns the writer lock, as a cleanup worker does.
+    writer = new Database(path.join(directory, 'mission-store.sqlite'))
+    writer.exec('BEGIN IMMEDIATE')
+    let replaySettled = false
+    replaying = store.recordIngestRejections({ mission_id: replayed.id, rejections: [] })
+      .finally(() => { replaySettled = true })
+    void replaying.catch(() => undefined)
+
+    const blocker = path.join(outboxPath, `renderer-evidence-pending-${scopeOf(live.id)}.json.marker`)
+    mkdirSync(blocker)
+    await expect(store.setRendererEvidencePending({ mission_id: live.id, pending: true }))
+      .rejects.toThrow()
+    // The replay is still inside its retry allowance, so the lock was really held.
+    expect(replaySettled).toBe(false)
+    rmdirSync(blocker)
+    const restarted = createIngestAnomalyOutbox({
+      directoryPath: outboxPath, projectEnvelope: () => undefined,
+    })
+    await expect(restarted.readRendererEvidencePending())
+      .resolves.toMatchObject({ missionIds: [], uncertain: true })
+    expect(replaySettled).toBe(false)
+
+    writer.exec('ROLLBACK')
+    await expect(replaying).resolves.toMatchObject({ health: { pendingCount: 0 } })
+    await expect(store.listIngestAnomalies(replayed.id)).resolves.toHaveLength(1)
+  } finally {
+    writer?.close()
+    await replaying?.catch(() => undefined)
     await store.prepareClose()
     store.close()
     rmSync(directory, { recursive: true, force: true })

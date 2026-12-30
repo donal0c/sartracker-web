@@ -1188,6 +1188,71 @@ describe('durable ingest anomaly outbox [DON-268]', () => {
       expect(await readdir(directory)).toContain(protocolName)
     })
 
+    it.each(['background replay', 'live health check'] as const)(
+      'writes a crash marker and withdraws marker trust while a %s waits for the database',
+      async (holder) => {
+        directoryPath = await mkdtemp(path.join(tmpdir(), 'sartracker-ingest-outbox-'))
+        const directory = directoryPath
+        const scope = createHash('sha256').update('live').digest('hex').slice(0, 16)
+        await writeFile(
+          path.join(directory, `${scope}-${'a'.repeat(64)}.json`),
+          JSON.stringify(rejectionFor('live', 'staged')),
+        )
+        let projecting = false
+        const gate: { release: () => void } = { release: () => undefined }
+        const outbox = createIngestAnomalyOutbox({
+          directoryPath: directory,
+          projectEnvelope: () => {
+            projecting = true
+            return new Promise<void>((resolve) => { gate.release = resolve })
+          },
+        })
+        await outbox.establishRendererEvidenceProtocol()
+        const held = holder === 'background replay' ? outbox.initialize() : outbox.health('live')
+        await vi.waitFor(() => expect(projecting).toBe(true))
+        const events: string[] = []
+        const marked = outbox.setRendererEvidencePending('live', true)
+          .then(() => { events.push('marked') })
+        try {
+          await vi.waitFor(() => expect(events).toEqual(['marked']))
+          const withdrawn = outbox.invalidateRendererEvidenceProtocol()
+            .then(() => { events.push('withdrawn') })
+          await vi.waitFor(() => expect(events).toEqual(['marked', 'withdrawn']))
+          await withdrawn
+          const names = await readdir(directory)
+          expect(names).toContain(`renderer-evidence-pending-${scope}.json.marker`)
+          expect(names).not.toContain('renderer-evidence-protocol-v1.json.marker')
+        } finally { gate.release() }
+        await Promise.all([held, marked])
+      },
+    )
+
+    it('removes a crash marker only after the earlier evidence of its mission has settled', async () => {
+      directoryPath = await mkdtemp(path.join(tmpdir(), 'sartracker-ingest-outbox-'))
+      const directory = directoryPath
+      let projecting = false
+      const gate: { release: () => void } = { release: () => undefined }
+      const outbox = createIngestAnomalyOutbox({
+        directoryPath: directory,
+        projectEnvelope: () => {
+          projecting = true
+          return new Promise<void>((resolve) => { gate.release = resolve })
+        },
+      })
+      const markers = async () => (await readdir(directory)).filter((name) =>
+        name.startsWith('renderer-evidence-pending-'))
+      await outbox.setRendererEvidencePending('live', true)
+      const delivered = outbox.deliver(rejectionFor('live', 'live-1'))
+      await vi.waitFor(() => expect(projecting).toBe(true))
+      const cleared = outbox.setRendererEvidencePending('live', false)
+      // Another mission's marker round trip proves the marker queue moved on.
+      await outbox.setRendererEvidencePending('other', true)
+      expect(await markers()).toHaveLength(2)
+      gate.release()
+      await Promise.all([delivered, cleared])
+      expect(await markers()).toHaveLength(1)
+    })
+
     it('keeps retrying a failed live projection during the archive', async () => {
       let attempts = 0
       const { gate, fenced, outbox } = await holdFence({

@@ -61,8 +61,13 @@ function createIngestAnomalyOutbox(options) {
   const rendererEvidenceIncidentsByKey = new Map()
   const lossGenerationByScope = new Map()
   let failureStateInitialized = false
-  // Every filesystem step runs on this one short queue, whatever its mission.
+  let failureStateInitialization = null
+  // Evidence files, their health state and their projection share this queue. A
+  // projection can wait seconds here for the database writer.
   let operationTail = Promise.resolve()
+  // Pending markers and the protocol file only. No database work may run here:
+  // a crash while a marker waited would leave a restart trusting its absence.
+  let markerFileTail = Promise.resolve()
   // Admission order per mission scope. A mission's fence holds only its lane.
   const laneTails = new Map()
   let globalBarrier = Promise.resolve()
@@ -90,6 +95,13 @@ function createIngestAnomalyOutbox(options) {
   function runSerialized(operation) {
     const result = operationTail.then(operation)
     operationTail = result.catch(() => undefined)
+    return result
+  }
+
+  /** Serializes pending-marker and protocol files apart from slower evidence work. */
+  function runMarkerFile(operation) {
+    const result = markerFileTail.then(operation)
+    markerFileTail = result.catch(() => undefined)
     return result
   }
 
@@ -144,7 +156,7 @@ function createIngestAnomalyOutbox(options) {
       clearTimeout(replayRetryTimer)
       replayRetryTimer = null
     }
-    return Promise.all([operationTail, globalBarrier, ...laneTails.values()])
+    return Promise.all([operationTail, markerFileTail, globalBarrier, ...laneTails.values()])
       .then(() => undefined)
   }
 
@@ -153,10 +165,15 @@ function createIngestAnomalyOutbox(options) {
    * one mission that is not yet in this outbox. Main-side loss after a renderer
    * or process failure applies only where this marker says something was held.
    * Each marker carries a key, so sealing the same marker twice never makes a
-   * second loss generation.
+   * second loss generation. Setting a marker waits for no evidence work, only
+   * for a fence or seal of its own mission; removing one also waits for that
+   * mission's earlier evidence.
    */
   function setRendererEvidencePending(missionId, pending) {
-    return enqueueForMissions([missionId], async () => {
+    const lanes = pending === true
+      ? pendingMarkerLanes(missionId)
+      : evidenceAndMarkerLanes(missionId)
+    return admit(lanes, () => runMarkerFile(async () => {
       validateMissionScope(missionId)
       if (typeof pending !== 'boolean') {
         throw new Error('Renderer evidence pending state must be true or false.')
@@ -187,7 +204,7 @@ function createIngestAnomalyOutbox(options) {
         }),
         { platform },
       )
-    })
+    }))
   }
 
   /**
@@ -196,7 +213,7 @@ function createIngestAnomalyOutbox(options) {
    * protocol, makes the answer uncertain, never "nothing pending".
    */
   function readRendererEvidencePending() {
-    return enqueueGlobal(async () => {
+    return admit(null, () => runMarkerFile(async () => {
       let names
       try {
         names = await fs.readdir(options.directoryPath)
@@ -218,7 +235,7 @@ function createIngestAnomalyOutbox(options) {
       }
       markers.sort((left, right) => left.missionId.localeCompare(right.missionId))
       return { markers, missionIds: markers.map((marker) => marker.missionId), uncertain }
-    })
+    }))
   }
 
   /**
@@ -227,7 +244,7 @@ function createIngestAnomalyOutbox(options) {
    * caller has just sealed). With no list, removes every marker.
    */
   function clearRendererEvidencePending(missionIds) {
-    return enqueueGlobal(async () => {
+    return admit(null, () => runMarkerFile(async () => {
       let names
       try {
         names = await fs.readdir(options.directoryPath)
@@ -250,7 +267,7 @@ function createIngestAnomalyOutbox(options) {
           await removeFileIfPresent(markerPath)
         }
       }
-    })
+    }))
   }
 
   /**
@@ -260,7 +277,7 @@ function createIngestAnomalyOutbox(options) {
    */
   function establishRendererEvidenceProtocol() {
     const withdrawalsAtRequest = rendererEvidenceProtocolWithdrawals
-    return admit([RENDERER_EVIDENCE_PROTOCOL_LANE], () => runSerialized(async () => {
+    return admit([RENDERER_EVIDENCE_PROTOCOL_LANE], () => runMarkerFile(async () => {
       if (rendererEvidenceProtocolWithdrawals !== withdrawalsAtRequest) return
       await fs.mkdir(options.directoryPath, { recursive: true })
       await writeFileDurably(
@@ -273,13 +290,14 @@ function createIngestAnomalyOutbox(options) {
 
   /**
    * Withdraws the protocol after a failed marker write, so absence proves
-   * nothing. It never waits for a fence or for profile-wide work behind one: a
-   * crash in that wait would leave a restart trusting the missing marker.
+   * nothing. It never waits for a fence, for profile-wide work behind one, or
+   * for a projection waiting on the database: a crash in that wait would leave
+   * a restart trusting the missing marker.
    * Overtaking a waiting read is safe, as it can only make that read uncertain.
    */
   function invalidateRendererEvidenceProtocol() {
     rendererEvidenceProtocolWithdrawals += 1
-    return runSerialized(() => removeFileIfPresent(
+    return runMarkerFile(() => removeFileIfPresent(
       path.join(options.directoryPath, RENDERER_EVIDENCE_PROTOCOL_MARKER_NAME),
     ))
   }
@@ -390,7 +408,11 @@ function createIngestAnomalyOutbox(options) {
 
   /** Persists the honest completeness block when volatile evidence cannot be retained. */
   function markEvidenceLoss(missionId, reason, sealKey) {
-    return enqueueForMissions([missionId], async () => {
+    // Only a sealed marker key affects which marker a later holding may reuse.
+    const lanes = sealKey === undefined
+      ? missionLanes([missionId])
+      : evidenceAndMarkerLanes(missionId)
+    return admit(lanes, () => runSerialized(async () => {
       await assertMissionMutationAllowed(missionId)
       await initializeDirectoryAndFailureState()
       if (![
@@ -414,7 +436,7 @@ function createIngestAnomalyOutbox(options) {
         recoveryKeysByScope.get(scope)?.get(reason) === sealKey
       ) return
       await sealEvidenceLoss(scope, missionId, reason, sealKey)
-    })
+    }))
   }
 
   /** Stages one durable incident before projecting any per-mission health markers. */
@@ -554,12 +576,12 @@ function createIngestAnomalyOutbox(options) {
   }
 
   /**
-   * Holds one mission's evidence lane while its completeness operation runs.
+   * Holds one mission's evidence and marker lanes while its completeness operation runs.
    * That mission's earlier deliveries drain first and its later ones observe
    * finalized state. Other missions keep delivering throughout.
    */
   function runWithHealthyEvidenceFence(missionId, operationName, operation, fenceOptions = {}) {
-    return admit(missionLanes([missionId]), async () => {
+    return admit(evidenceAndMarkerLanes(missionId), async () => {
       const { completion } = await runSerialized(async () => {
         await assertHealthyEvidence(missionId, operationName, fenceOptions)
         // Start inside the checked turn: nothing may run between the health
@@ -698,10 +720,21 @@ function createIngestAnomalyOutbox(options) {
     replayRetryTimer.unref?.()
   }
 
-  /** Creates the directory and reloads a durable degraded marker after restart. */
+  /**
+   * Creates the directory and reloads durable degraded state once after restart.
+   * Both queues may ask at the same time, so they share one reload; a failed
+   * reload is retried by the next caller.
+   */
   async function initializeDirectoryAndFailureState() {
     await fs.mkdir(options.directoryPath, { recursive: true })
     if (failureStateInitialized) return
+    failureStateInitialization ??= loadFailureState()
+      .finally(() => { failureStateInitialization = null })
+    await failureStateInitialization
+  }
+
+  /** Reloads durable degraded markers and seals incidents left by an earlier run. */
+  async function loadFailureState() {
     const names = await fs.readdir(options.directoryPath)
     const incidentNames = names.filter(isRendererEvidenceIncidentFileName)
     let corruptIncidentDetected = false
@@ -1163,6 +1196,17 @@ function failureScope(missionId) {
 function missionLanes(missionIds) {
   const lanes = new Set(missionIds.map(failureScope))
   return lanes.size === 0 || lanes.has('global') ? null : [...lanes]
+}
+
+/** Names the lane that orders one mission's pending marker, apart from its evidence. */
+function pendingMarkerLanes(missionId) {
+  return missionLanes([missionId])?.map((lane) => `pending-marker:${lane}`) ?? null
+}
+
+/** Names both lanes, for work that must order one mission's evidence and its marker. */
+function evidenceAndMarkerLanes(missionId) {
+  const evidence = missionLanes([missionId])
+  return evidence === null ? null : [...evidence, ...pendingMarkerLanes(missionId)]
 }
 
 /** Rejects evidence-loss requests that cannot be attributed to a mission. */
