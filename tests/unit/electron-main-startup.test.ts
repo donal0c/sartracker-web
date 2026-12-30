@@ -167,6 +167,7 @@ describe('Electron main startup', () => {
   })
 
   it('warns about a diagnostic gap and replaces that notice if logging stops again', async () => {
+    Object.defineProperty(process, 'platform', { value: 'linux' })
     process.env.ELECTRON_RENDERER_URL = 'http://localhost:5173'
     const electron = createElectronMock(vi.fn(), undefined, true)
     const factory = vi.fn(require('../../electron/startup-evidence-service.cjs').createStartupEvidenceService)
@@ -193,9 +194,61 @@ describe('Electron main startup', () => {
     expect(electron.app.exit).not.toHaveBeenCalled()
   })
 
-  it.each(['quit', 'fatal fault', 'startup failure'])(
+  it.each(['absent', 'hidden', 'minimised', 'destroyed', 'visible', 'dialog failed'])(
+    'keeps the macOS warning asynchronous when the owner is %s',
+    async (state) => {
+      Object.defineProperty(process, 'platform', { value: 'darwin' })
+      process.env.ELECTRON_RENDERER_URL = 'http://localhost:5173'
+      const owner = {
+        isDestroyed: () => state === 'destroyed',
+        isVisible: () => state !== 'hidden',
+        isMinimized: () => state === 'minimised',
+      }
+      const electron = createElectronMock(vi.fn(), undefined, true)
+      const show = vi.fn()
+      const close = vi.fn()
+      const once = vi.fn()
+      const Notification = vi.fn(function () { return { show, close, once } })
+      const factory = vi.fn(require('../../electron/startup-evidence-service.cjs').createStartupEvidenceService)
+      Module._load = ((request: string, parent: NodeJS.Module | null, isMain: boolean) => {
+        if (request === 'electron') return { ...electron, Notification }
+        if (request === './startup-evidence-service.cjs') return { createStartupEvidenceService: factory }
+        return originalLoad(request, parent, isMain)
+      }) as typeof Module._load
+      require('../../electron/main.cjs')
+      await vi.waitFor(() => expect(electron.BrowserWindow).toHaveBeenCalledOnce())
+      electron.BrowserWindow.getAllWindows.mockReturnValue(state === 'absent' ? [] : [owner])
+      if (state === 'dialog failed') electron.dialog.showMessageBox.mockRejectedValueOnce(new Error('private'))
+      const { onInterruption } = factory.mock.calls[0][0] as { onInterruption: (status: string) => Promise<void> }
+      await onInterruption('recovered')
+      if (state === 'visible' || state === 'dialog failed') {
+        expect(electron.dialog.showMessageBox).toHaveBeenCalledWith(owner, expect.objectContaining({
+          message: 'Diagnostic logging resumed', signal: expect.any(AbortSignal),
+        }))
+      } else {
+        expect(electron.dialog.showMessageBox).not.toHaveBeenCalled()
+      }
+      if (state === 'visible') {
+        expect(show).not.toHaveBeenCalled()
+      } else {
+        expect(show).toHaveBeenCalledOnce()
+        expect(Notification).toHaveBeenCalledWith(expect.objectContaining({ title: 'Diagnostic logging resumed' }))
+        await onInterruption('unavailable')
+        expect(close).toHaveBeenCalledOnce()
+        if (state === 'absent') {
+          // A delayed OS dismissal for the first notice cannot clear the second.
+          once.mock.calls[0][1]()
+          await onInterruption('unavailable')
+          expect(close).toHaveBeenCalledTimes(2)
+        }
+      }
+    },
+  )
+
+  it.each(['quit', 'failed quit', 'fatal fault', 'startup failure'])(
     'cancels the diagnostic notice and suppresses further notices and restarts on %s',
     async (trigger) => {
+      Object.defineProperty(process, 'platform', { value: 'linux' })
       process.env.ELECTRON_RENDERER_URL = 'http://localhost:5173'
       const processOn = vi.spyOn(process, 'on').mockImplementation(() => process)
       let rejectLoad!: (error: Error) => void
@@ -203,6 +256,8 @@ describe('Electron main startup', () => {
         ? new Promise<never>((_, reject) => { rejectLoad = reject })
         : Promise.resolve())
       const electron = createElectronMock(vi.fn(), undefined, true, [], load)
+      const teardown = rendererTeardownCoordinatorStub()
+      if (trigger === 'failed quit') teardown.ensureUnexpectedRendererLossFenced.mockRejectedValue(new Error('failed'))
       let hooks!: { canRestart: () => boolean; onInterruption: (status: string) => Promise<void> }
       Module._load = ((request: string, parent: NodeJS.Module | null, isMain: boolean) => {
         if (request === 'electron') return electron
@@ -213,7 +268,7 @@ describe('Electron main startup', () => {
           } }
         }
         if (request === './renderer-teardown-coordinator.cjs') {
-          return { createRendererTeardownCoordinator: rendererTeardownCoordinatorStub }
+          return { createRendererTeardownCoordinator: () => teardown }
         }
         return originalLoad(request, parent, isMain)
       }) as typeof Module._load
@@ -236,8 +291,17 @@ describe('Electron main startup', () => {
       }
       expect(hooks.canRestart()).toBe(false)
       expect(notice.signal.aborted).toBe(true)
-      await hooks.onInterruption('unavailable')
+      void hooks.onInterruption('unavailable')
       expect(electron.dialog.showMessageBox).toHaveBeenCalledOnce()
+      if (trigger === 'failed quit') {
+        await vi.waitFor(() => expect(hooks.canRestart()).toBe(true))
+        expect(electron.dialog.showMessageBox).toHaveBeenCalledTimes(2)
+        expect(electron.dialog.showMessageBox).toHaveBeenLastCalledWith(expect.objectContaining({
+          message: 'Diagnostic logging is unavailable',
+        }))
+        expect(electron.app.exit).not.toHaveBeenCalled()
+        return
+      }
       if (trigger !== 'startup failure') await vi.waitFor(() => expect(electron.app.exit).toHaveBeenCalledOnce())
     },
   )

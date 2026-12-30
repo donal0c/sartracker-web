@@ -1924,13 +1924,44 @@ function startupFailureOperatorMessage(error) {
 }
 
 let diagnosticNotice = null
+let deferredDiagnosticStatus = null
+
+/** A system notification cannot stall the mission loop while no safe sheet owner exists. */
+function showDiagnosticNotification(title, body, status) {
+  try {
+    const notification = new Notification({ title, body })
+    const notice = {
+      status,
+      abort() {
+        if (diagnosticNotice === notice) diagnosticNotice = null
+        try {
+          notification.close()
+        } catch {
+          // A dismissed OS notification must never prevent quit or a fatal response.
+        }
+      },
+    }
+    notification.once('close', () => {
+      if (diagnosticNotice === notice) diagnosticNotice = null
+    })
+    notification.show()
+    diagnosticNotice = notice
+  } catch {
+    console.warn('SAR Tracker diagnostic logging was interrupted.')
+  }
+}
 
 /** Leave tracking independent of the dialog and replace any superseded notice. */
 async function showDiagnosticInterruption(status) {
-  if (cleanExitInProgress || terminalFaultState.phase !== 'none') return
+  if (terminalFaultState.phase !== 'none') return
+  if (cleanExitInProgress) {
+    deferredDiagnosticStatus = status
+    return
+  }
   diagnosticNotice?.abort()
   const controller = new AbortController()
-  diagnosticNotice = controller
+  const notice = { status, abort: () => controller.abort() }
+  diagnosticNotice = notice
   const recovered = status === 'recovered'
   const message = recovered ? 'Diagnostic logging resumed' : 'Diagnostic logging is unavailable'
   const detail = [
@@ -1941,14 +1972,19 @@ async function showDiagnosticInterruption(status) {
     type: 'warning', title: 'SAR Tracker', message, detail, buttons: ['OK'], signal: controller.signal,
   }
   try {
-    // macOS needs a window for an asynchronous sheet. Leave Linux controls accessible.
-    const owner = process.platform === 'darwin' ? applicationWindows()[0] : undefined
-    if (owner) await dialog.showMessageBox(owner, options)
-    else await dialog.showMessageBox(options)
+    if (process.platform === 'darwin') {
+      // An unparented macOS alert is synchronous and ignores its abort signal.
+      const owner = applicationWindows().find((window) =>
+        !window.isDestroyed() && window.isVisible() && !window.isMinimized())
+      if (!owner) return showDiagnosticNotification(message, detail, status)
+      await dialog.showMessageBox(owner, options)
+    } else {
+      await dialog.showMessageBox(options)
+    }
   } catch {
-    if (!controller.signal.aborted) new Notification({ title: message, body: detail }).show()
+    if (!controller.signal.aborted) showDiagnosticNotification(message, detail, status)
   } finally {
-    if (diagnosticNotice === controller) diagnosticNotice = null
+    if (diagnosticNotice === notice) diagnosticNotice = null
   }
 }
 
@@ -2330,6 +2366,7 @@ async function markCleanExitAndQuit(
     return
   }
   cleanExitInProgress = true
+  deferredDiagnosticStatus = diagnosticNotice?.status ?? null
   diagnosticNotice?.abort()
   try {
     // Cancel viewing now. Disposable file cleanup can wait for the mission flush.
@@ -2364,6 +2401,13 @@ async function markCleanExitAndQuit(
     // A refused shutdown has closed services; never reopen the session for use.
     if (terminalFaultState.phase !== 'shutdown-refused') cleanExitInProgress = false
     reportUnsafeRendererTeardown(error, runtimeLog)
+    // A failed quit can return control to the operator. Restore the latest
+    // cancelled or suppressed notice, including a writer lost during teardown.
+    if (!cleanExitInProgress && deferredDiagnosticStatus !== null) {
+      const status = deferredDiagnosticStatus
+      deferredDiagnosticStatus = null
+      void showDiagnosticInterruption(status)
+    }
   }
 }
 
