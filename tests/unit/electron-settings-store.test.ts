@@ -130,6 +130,50 @@ describe('electron settings store', () => {
     expect(current.missionDefaults).not.toHaveProperty('backupMissionRoot')
   })
 
+  it.each([
+    ['both folders', '/synthetic/primary', ' /synthetic/usb ', ['Primary mission root: /synthetic/primary', 'Backup mission root: /synthetic/usb']],
+    ['only a backup folder', '', '/synthetic/usb', ['Backup mission root: /synthetic/usb']],
+  ])('warns that nothing was written to a saved mission root until Settings are saved: %s [audit B10]', async (_label, primary, backup, named) => {
+    const runtimeLog = { append: vi.fn(async () => undefined) }
+    const store = await createStore({ backend: 'gnome_libsecret', runtimeLog })
+    await writeFile(path.join(userDataPath as string, 'settings.json'), JSON.stringify({
+      missionDefaults: { primaryMissionRoot: primary, backupMissionRoot: backup },
+    }))
+
+    // Reading does not use the warning up: it is there every time until a save.
+    await store.loadAppSettings()
+    const loaded = await store.loadAppSettings()
+
+    for (const text of named) expect(loaded.unusedMissionRootsNotice).toContain(text)
+    expect(loaded.unusedMissionRootsNotice?.includes('Primary mission root')).toBe(primary !== '')
+    expect(loaded.unusedMissionRootsNotice).toContain('never wrote mission data or a backup')
+    expect(runtimeLog.append).not.toHaveBeenCalled()
+
+    const saved = await store.saveAppSettings(createSettingsDraft(loaded))
+
+    expect(saved).not.toHaveProperty('unusedMissionRootsNotice')
+    expect(await store.loadAppSettings()).not.toHaveProperty('unusedMissionRootsNotice')
+    expect(runtimeLog.append).toHaveBeenCalledExactlyOnceWith({
+      level: 'warn',
+      event: 'unused_mission_roots_removed',
+      fields: { primary: primary !== '', backup: true },
+    })
+  })
+
+  it('gives no mission root warning when the old settings were left blank [audit B10]', async () => {
+    const runtimeLog = { append: vi.fn(async () => undefined) }
+    const store = await createStore({ backend: 'gnome_libsecret', runtimeLog })
+    await writeFile(path.join(userDataPath as string, 'settings.json'), JSON.stringify({
+      missionDefaults: { primaryMissionRoot: '', backupMissionRoot: '  ' },
+    }))
+
+    const loaded = await store.loadAppSettings()
+    await store.saveAppSettings(createSettingsDraft(loaded))
+
+    expect(loaded).not.toHaveProperty('unusedMissionRootsNotice')
+    expect(runtimeLog.append).not.toHaveBeenCalled()
+  })
+
   it('persists settings under userData and keeps the Traccar secret out of settings JSON', async () => {
     const store = await createStore({ backend: 'gnome_libsecret' })
     const draft = createSettingsDraft(DEFAULT_APP_SETTINGS)

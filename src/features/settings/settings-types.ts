@@ -120,6 +120,11 @@ export type AppSettings = {
    * defaults until the operator saves; says what to re-enter (M-47).
    */
   readonly settingsRecoveryNotice?: string
+  /**
+   * Present until the next save when an earlier version saved a mission folder
+   * that was never written to; says not to rely on a backup there [audit B10].
+   */
+  readonly unusedMissionRootsNotice?: string
 }
 
 export type AppSettingsDraft = {

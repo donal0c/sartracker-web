@@ -94,6 +94,28 @@ describe('SettingsWorkspace', () => {
     expect(document.querySelector('[data-testid="settings-recovery-notice"]')).toBeNull()
   })
 
+  it('warns on the first Settings screen about a saved folder that was never written to, and keeps the warning when Save fails [audit B10]', async () => {
+    const notice = 'SAR Tracker never wrote mission data or a backup to the folder saved in Settings. Backup mission root: /synthetic/usb.'
+    const { SettingsWorkspace } = await import('../../src/components/settings-workspace')
+    arrangeDefaults({ ...DEFAULT_APP_SETTINGS, unusedMissionRootsNotice: notice })
+    mocks.saveAppSettings.mockRejectedValueOnce(new Error('Settings store unavailable.'))
+    mocks.saveAppSettings.mockResolvedValueOnce(DEFAULT_APP_SETTINGS)
+    render(React.createElement(SettingsWorkspace, { open: true, onClose: vi.fn() }))
+    await waitForEnabledButton('[data-testid="settings-save"]')
+
+    const banner = () => document.querySelector('[data-testid="settings-unused-mission-roots-notice"]')
+    expect(getButton('[data-testid="settings-section-tracking-sources"]').getAttribute('aria-current')).toBe('page')
+    expect(banner()?.textContent).toBe(notice)
+    expect(banner()?.getAttribute('role')).toBe('alert')
+    expect(document.querySelector('[data-testid="settings-recovery-notice"]')).toBeNull()
+
+    await act(async () => getButton('[data-testid="settings-save"]').click())
+    expect(banner()?.textContent).toBe(notice)
+
+    await act(async () => getButton('[data-testid="settings-save"]').click())
+    expect(banner()).toBeNull()
+  })
+
   it('refreshes groups and devices through the Start step path when it opens with no mission running [DON-402]', async () => {
     const { SettingsWorkspace } = await import('../../src/components/settings-workspace')
     const { useParticipantStore } = await import('../../src/features/participants/participant-store')
@@ -179,6 +201,7 @@ describe('SettingsWorkspace', () => {
       const location = document.querySelector('[data-testid="settings-storage-location"]')?.textContent ?? ''
       expect(location).toContain('SAR Tracker data folder on this computer')
       expect(location).toContain('in the same folder')
+      expect(location).toContain('With Auto-save off, that copy is not kept up to date')
       expect(location).toContain('does not protect against losing this computer or its disk')
       expect(location).toContain('More → Diagnostics')
     })

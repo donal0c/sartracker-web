@@ -291,6 +291,14 @@ function createElectronSettingsStore(options) {
           fields: { setAsideFileName: gap.setAsideFileName },
         })
       }
+      const unusedRoots = previous.unusedMissionRoots
+      if (describeUnusedMissionRoots(unusedRoots) !== null) {
+        logSettingsEvent({
+          level: 'warn',
+          event: 'unused_mission_roots_removed',
+          fields: { primary: unusedRoots.primary !== '', backup: unusedRoots.backup !== '' },
+        })
+      }
       // Publication is already durable. A cleanup warning must not prevent
       // the renderer from applying the committed revision.
       let mapNotice
@@ -629,6 +637,7 @@ function normalizePersistedSettings(parsed, settingsRecovery) {
   return {
     settingsRecovery,
     settingsRecoveries: readSettingsRecoveries(parsed.settingsRecoveries),
+    unusedMissionRoots: readUnusedMissionRoots(parsed.missionDefaults),
     credentialGeneration: readCredentialGeneration(parsed.credentialGeneration),
     adminRosterHistory: readAdminRosterHistory(parsed.adminRosterHistory),
     missionDefaults: normalizeMissionDefaults({
@@ -647,6 +656,28 @@ function normalizePersistedSettings(parsed, settingsRecovery) {
       links: normalizeWeatherLinks(parsed.weather?.links),
     },
   }
+}
+
+/**
+ * Reads the folders an earlier version let the team save as mission roots.
+ * Nothing was ever written to them, so the team must be told [audit B10].
+ */
+function readUnusedMissionRoots(missionDefaults) {
+  const saved = readObject(missionDefaults)
+  return {
+    primary: readOptionalString(saved.primaryMissionRoot).trim(),
+    backup: readOptionalString(saved.backupMissionRoot).trim(),
+  }
+}
+
+/** Says which saved folders never received any data, or null when none were saved [audit B10]. */
+function describeUnusedMissionRoots(roots) {
+  const folders = [
+    ...(roots?.primary ? [`Primary mission root: ${roots.primary}`] : []),
+    ...(roots?.backup ? [`Backup mission root: ${roots.backup}`] : []),
+  ]
+  if (folders.length === 0) return null
+  return `An earlier version let you save a mission folder in Settings, but SAR Tracker never wrote mission data or a backup there. Do not rely on finding a backup in it. ${folders.join('. ')}. Mission data and its backup copy are in the SAR Tracker data folder on this computer. This message is removed when you save Settings.`
 }
 
 /**
@@ -826,6 +857,7 @@ async function writeJsonAtomically(filePath, payload, options = {}) {
 }
 
 function toView(persisted, secretPresent) {
+  const unusedMissionRootsNotice = describeUnusedMissionRoots(persisted.unusedMissionRoots)
   return {
     missionDefaults: persisted.missionDefaults,
     dataSource: {
@@ -840,6 +872,7 @@ function toView(persisted, secretPresent) {
       : {
         settingsRecoveryNotice: `${SETTINGS_UNREADABLE_MESSAGE} The damaged file was kept as ${persisted.settingsRecovery.setAsideFileName} in the SAR Tracker data folder.`,
       }),
+    ...(unusedMissionRootsNotice === null ? {} : { unusedMissionRootsNotice }),
   }
 }
 
@@ -876,7 +909,8 @@ function validateSettingsDraft(input, existingSecretPresent) {
 /**
  * Keeps only the mission defaults the app uses. Older settings files may also
  * hold `primaryMissionRoot` and `backupMissionRoot`: nothing ever read them, so
- * they are ignored on load and leave the file at the next save [audit B10].
+ * they are left out here and leave the file at the next save. Until then
+ * `readUnusedMissionRoots` tells a team that saved one [audit B10].
  */
 function normalizeMissionDefaults(input) {
   return {

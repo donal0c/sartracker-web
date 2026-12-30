@@ -192,7 +192,12 @@ describe('browser settings store', () => {
         ...DEFAULT_APP_SETTINGS.missionDefaults,
         autoSaveIntervalSeconds: 77,
       })
-      await saveAppSettings(createSettingsDraft(loaded))
+      // A save drops the old keys even if a caller still sends them.
+      const draft = createSettingsDraft(loaded)
+      await saveAppSettings({
+        ...draft,
+        missionDefaults: { ...draft.missionDefaults, ...{ backupMissionRoot: '/synthetic/backup' } },
+      })
       expect(window.localStorage.getItem('sartracker:browser-settings')).not.toContain('MissionRoot')
     } finally {
       window.localStorage.clear()

@@ -295,7 +295,7 @@ function toBrowserSettings(input: AppSettingsDraft): AppSettings {
   const secret = resolveBrowserSecret(input)
 
   return {
-    missionDefaults: input.missionDefaults,
+    missionDefaults: withoutRetiredMissionRoots(input.missionDefaults),
     dataSource: {
       providerType: input.dataSource.providerType,
       baseUrl: input.dataSource.baseUrl,

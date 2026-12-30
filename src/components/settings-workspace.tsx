@@ -83,6 +83,7 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
   const [feedback, setFeedback] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [recoveryNotice, setRecoveryNotice] = useState<string | null>(null)
+  const [unusedRootsNotice, setUnusedRootsNotice] = useState<string | null>(null)
   const [coordinateDisplayMode, setCoordinateDisplayMode] = useState(readCoordinateDisplayMode)
   const availableTraccarGroups = useParticipantStore((state) => state.availableGroups)
   const traccarGroupListGap = useGroupListGap()
@@ -153,6 +154,7 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
           const loadedDraft = createSettingsDraft(settings)
           const loadedCoordinateDisplayMode = readCoordinateDisplayMode()
           setRecoveryNotice(settings.settingsRecoveryNotice ?? null)
+          setUnusedRootsNotice(settings.unusedMissionRootsNotice ?? null)
           setListedGroupsConnection(trackingConnectionKeyOf(settings.dataSource))
           setHasSavedServer(trackingServerKey(settings.dataSource.baseUrl) !== null)
           setDraft(loadedDraft)
@@ -229,6 +231,15 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
                     role="alert"
                   >
                     {recoveryNotice}
+                  </div>
+                )}
+                {unusedRootsNotice === null ? null : (
+                  <div
+                    className="break-words border border-amber-500/50 bg-amber-950/50 px-4 py-3 text-sm text-amber-100"
+                    data-testid="settings-unused-mission-roots-notice"
+                    role="alert"
+                  >
+                    {unusedRootsNotice}
                   </div>
                 )}
                 <SectionHeading section={activeSection} />
@@ -578,6 +589,7 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
       const saved = await saveAppSettings(draft)
       setHasSavedServer(trackingServerKey(saved.dataSource.baseUrl) !== null)
       setRecoveryNotice(saved.settingsRecoveryNotice ?? null)
+      setUnusedRootsNotice(saved.unusedMissionRootsNotice ?? null)
       persistCoordinateDisplayMode(coordinateDisplayMode)
       const savedDraft = createSettingsDraft(saved)
       setDraft(savedDraft)
