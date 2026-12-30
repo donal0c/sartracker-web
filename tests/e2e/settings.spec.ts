@@ -502,7 +502,6 @@ test.describe('M12 settings workspace', () => {
 
     await page.getByTestId('settings-section-advanced').click()
     await page.getByTestId('settings-auto-save-interval').fill('90')
-    await page.getByTestId('settings-primary-root').fill('/missions/primary')
     await page.getByTestId('settings-tracking-cache-enabled').uncheck()
     await page.getByTestId('settings-section-mapping').click()
     await page.getByRole('button', { name: 'TM65 first' }).click()
@@ -513,7 +512,9 @@ test.describe('M12 settings workspace', () => {
     await page.getByTestId('open-settings-workspace').click()
     await page.getByTestId('settings-section-advanced').click()
     await expect(page.getByTestId('settings-auto-save-interval')).toHaveValue('90')
-    await expect(page.getByTestId('settings-primary-root')).toHaveValue('/missions/primary')
+    await expect(page.getByTestId('settings-storage-location')).toBeVisible()
+    await expect(page.getByTestId('settings-primary-root')).toHaveCount(0)
+    await expect(page.getByTestId('settings-backup-root')).toHaveCount(0)
     await expect(page.getByTestId('settings-tracking-cache-enabled')).not.toBeChecked()
     await page.getByTestId('settings-section-mapping').click()
     await expect(page.getByRole('button', { name: 'TM65 first' })).toHaveClass(/bg-amber-500/)
@@ -547,11 +548,11 @@ test.describe('M12 settings workspace', () => {
     const dialog = page.getByRole('dialog', { name: 'Operational Settings' })
     await expect(dialog).toBeVisible()
     await page.getByTestId('settings-section-advanced').click()
-    await page.getByTestId('settings-primary-root').fill('/missions/draft-root')
+    await page.getByTestId('settings-auto-save-interval').fill('77')
     // An edit in one section is kept, and still guarded, after visiting another [DON-343].
     await page.getByTestId('settings-section-weather-links').click()
     await page.getByTestId('settings-section-advanced').click()
-    await expect(page.getByTestId('settings-primary-root')).toHaveValue('/missions/draft-root')
+    await expect(page.getByTestId('settings-auto-save-interval')).toHaveValue('77')
     await page.getByTestId('settings-section-mission-defaults').click()
 
     await page.keyboard.press('Escape')
@@ -561,7 +562,7 @@ test.describe('M12 settings workspace', () => {
     await page.getByTestId('settings-keep-editing').click()
     await expect(page.getByTestId('settings-discard-confirmation')).toBeHidden()
     await page.getByTestId('settings-section-advanced').click()
-    await expect(page.getByTestId('settings-primary-root')).toHaveValue('/missions/draft-root')
+    await expect(page.getByTestId('settings-auto-save-interval')).toHaveValue('77')
 
     await page.keyboard.press('Escape')
     await page.getByTestId('settings-discard-changes').click()
@@ -570,7 +571,7 @@ test.describe('M12 settings workspace', () => {
 
     await opener.click()
     await page.getByTestId('settings-section-advanced').click()
-    await expect(page.getByTestId('settings-primary-root')).not.toHaveValue('/missions/draft-root')
+    await expect(page.getByTestId('settings-auto-save-interval')).not.toHaveValue('77')
   })
 })
 
