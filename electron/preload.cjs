@@ -309,6 +309,8 @@ const PR5_IPC_STRING_LIMITS = Object.freeze({
   display_name: 500,
   metadata_json: 512 * 1_024,
   assigned_by: 120,
+  // A path of up to 4,096 characters, in UTF-8 bytes.
+  expected_source_path: 16_384,
   name: 120,
   status: 120,
   geometry_json: 512 * 1_024,
@@ -1624,7 +1626,7 @@ contextBridge.exposeInMainWorld('sartrackerElectron', {
       ['assignGpxImportToOuting', async (input) => ipcRenderer.invoke(
         MISSION_STORE_CHANNELS.assignGpxImportToOuting,
         projectPr5ObjectForIpc(
-          input, 'GPX outing assignment', ['import_id', 'outing_id', 'assigned_by'],
+          input, 'GPX outing assignment', ['import_id', 'outing_id', 'assigned_by', 'expected_source_path'],
         ),
       )],
       ['listGpxImportPage', async (input) => ipcRenderer.invoke(
@@ -1643,9 +1645,12 @@ contextBridge.exposeInMainWorld('sartrackerElectron', {
         MISSION_STORE_CHANNELS.restoreGpxImport,
         projectPr5ObjectForIpc(input, 'GPX restore', ['mission_id', 'id', 'retired_at'], ['revision_sequence']),
       )],
-      ['deleteGpxImport', async (importId) => ipcRenderer.invoke(
+      ['deleteGpxImport', async (importId, expectedSourcePath) => ipcRenderer.invoke(
         MISSION_STORE_CHANNELS.deleteGpxImport,
         projectPr5ScalarForIpc(importId, 'GPX import identity', 1_000),
+        ...(expectedSourcePath === undefined ? [] : [projectPr5ScalarForIpc(
+          expectedSourcePath, 'GPX import source path', PR5_IPC_STRING_LIMITS.expected_source_path,
+        )]),
       )],
       ['listGpxImportRevisionPage', async (input) => ipcRenderer.invoke(
         MISSION_STORE_CHANNELS.listGpxImportRevisionPage,
@@ -1662,7 +1667,7 @@ contextBridge.exposeInMainWorld('sartrackerElectron', {
       ['updateGpxImportPresentation', async (input) => ipcRenderer.invoke(
         MISSION_STORE_CHANNELS.updateGpxImportPresentation,
         projectPr5ObjectForIpc(
-          input, 'GPX presentation', ['id', 'mission_id', 'display_name', 'metadata_json'],
+          input, 'GPX presentation', ['id', 'mission_id', 'display_name', 'metadata_json', 'expected_source_path'],
         ),
       )],
       ['upsertSearchArea', async (input) => ipcRenderer.invoke(

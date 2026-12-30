@@ -253,6 +253,39 @@ describe('GPX runtime map coverage and watched rescans [DON-350]', () => {
     expect(store.listGpxMapProjectionPage).toHaveBeenCalled()
   })
 
+  it('re-reads names after a changed file leaves a shared track for one already shown [audit B5]', async () => {
+    const applyRuntime = vi.fn()
+    let stored = [
+      { ...storedImport('shared'), source_path: '/watch/Current.gpx', file_name: 'Current.gpx', display_name: 'Current' },
+      { ...storedImport('third'), source_path: '/watch/Team2.gpx', file_name: 'Team2.gpx', display_name: 'Team2' },
+    ]
+    const importGpxEvidencePaths = vi.fn().mockImplementation(async () => {
+      stored = [{ ...stored[0]!, source_path: '/watch/Team1.gpx', file_name: 'Team1.gpx', display_name: 'Team1' }, stored[1]!]
+      return {
+        imports: [{ id: 'third', revision_sequence: 1, separated_from_import_id: 'shared' }],
+        unchanged: [], failures: [], dispatchDurationMs: 1,
+      }
+    })
+    const controller = await startGpxRuntime({
+      gpxStore: pagedStore([], {
+        importGpxEvidencePaths,
+        listGpxImportPage: vi.fn().mockImplementation(async () => ({ entries: stored, nextCursor: null })),
+        listGpxMapProjectionPage: vi.fn().mockImplementation(async () => (
+          { entries: stored, undrawn: [], totalActive: 2, truncated: false, nextCursor: null })),
+      }),
+      watchSource: { listDirectoryFiles: vi.fn(), listDirectoryPaths: vi.fn().mockResolvedValue(['/watch/Current.gpx']) },
+      applyRuntime,
+    })
+    await controller.refreshMission('mission-1')
+    expect(lastRuntime(applyRuntime).mapImports[0]).toMatchObject({ id: 'shared', display_name: 'Current' })
+    await controller.addWatchedDirectory('/watch')
+
+    const runtime = lastRuntime(applyRuntime)
+    const renamed = { id: 'shared', display_name: 'Team1', source_path: '/watch/Team1.gpx' }
+    expect(runtime.imports.find((entry) => entry.id === 'shared')).toMatchObject(renamed)
+    expect(runtime.mapImports.find((entry) => entry.id === 'shared')).toMatchObject(renamed)
+  })
+
   it('one watched folder that cannot be listed does not stop the others [M-40]', async () => {
     const applyRuntime = vi.fn()
     const listWatchedDirectoryPaths = vi.fn().mockImplementation(async (directory: string) => {
@@ -370,6 +403,28 @@ describe('GPX runtime map coverage and watched rescans [DON-350]', () => {
     const error = lastRuntime(applyRuntime).error ?? ''
     expect(error).toContain('Import worker crashed')
     expect(error).toContain('/watch holds more than 1000 GPX files')
+  })
+
+  it.each(['retire', 'outing', 'colour'] as const)('names the file on the row for a %s change, and re-reads the list when the store refuses it [audit B5]', async (action) => {
+    const applyRuntime = vi.fn()
+    const listed = [storedImport('Current')]
+    const refused = vi.fn().mockRejectedValue(new Error("Error invoking remote method 'x': Error: Nothing was changed."))
+    const store = pagedStore(listed, {
+      deleteGpxImport: refused, assignGpxImportToOuting: refused, updateGpxImportPresentation: refused,
+    })
+    const controller = await startGpxRuntime({ gpxStore: store, applyRuntime })
+    await controller.refreshMission('mission-1')
+    // A scan that is still running gave the row's ID to the other file.
+    listed[0] = { ...storedImport('Current'), source_path: '/watch/Team1.gpx', file_name: 'Team1.gpx', display_name: 'Team1' }
+
+    await expect(action === 'retire' ? controller.deleteImport('Current')
+      : action === 'outing' ? controller.assignImportToOuting('Current', 'outing-1')
+        : controller.updateImportColor('Current', '#F032E6')).rejects.toThrow(/^Nothing was changed\.$/u)
+
+    if (action === 'retire') expect(refused).toHaveBeenCalledWith('Current', '/watch/Current.gpx')
+    else expect(refused).toHaveBeenCalledWith(expect.objectContaining({ expected_source_path: '/watch/Current.gpx' }))
+    expect(lastRuntime(applyRuntime).imports).toMatchObject([{ id: 'Current', display_name: 'Team1' }])
+    expect(lastRuntime(applyRuntime).mapImports).toMatchObject([{ id: 'Current', display_name: 'Team1' }])
   })
 
   it('re-reads the list, issues and map when a native import is stopped part way [M-36]', async () => {

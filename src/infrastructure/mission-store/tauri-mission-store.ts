@@ -1403,8 +1403,11 @@ export type MissionStore = Partial<RetiredGpxStore> & {
     readonly mission_id: string
     readonly display_name?: string
     readonly metadata_json?: string | null
+    /** The file the operator's row named; a track that moved to another file is refused. */
+    readonly expected_source_path?: string
   }) => Promise<GpxTrackImport>
-  readonly deleteGpxImport: (importId: string) => Promise<boolean>
+  /** `expectedSourcePath` is the file the operator's row named; a track that moved to another file is refused. */
+  readonly deleteGpxImport: (importId: string, expectedSourcePath?: string) => Promise<boolean>
   readonly listGpxImportRevisions?: (importId: string) => Promise<readonly Readonly<Record<string, unknown>>[]>
   readonly listGpxImportRevisionPage?: (input: {
     readonly importId: string
@@ -1418,13 +1421,19 @@ export type MissionStore = Partial<RetiredGpxStore> & {
     readonly import_id: string
     readonly outing_id: string
     readonly assigned_by?: string | null
+    /** The file the operator's row named; a track that moved to another file is refused. */
+    readonly expected_source_path?: string
   }) => Promise<GpxTrackImport>
   readonly importGpxEvidencePaths?: (input: {
     readonly missionId: string
     readonly paths: readonly string[]
     readonly skipRetiredSources?: boolean
   }) => Promise<{
-    readonly imports: readonly { readonly id: string }[]
+    readonly imports: readonly {
+      readonly id: string
+      /** The shared track this file left; its name, path or outing may have changed too. */
+      readonly separated_from_import_id?: string
+    }[]
     readonly failures: readonly { readonly sourcePath: string; readonly reason: string }[]
     /** Watched paths whose bytes already back a live import; nothing was written for them. */
     readonly unchanged?: readonly string[]
