@@ -27,6 +27,9 @@ const ACKNOWLEDGEABLE_EVIDENCE_LOSS_REASONS = new Set([
   'renderer_pending_capacity_exhausted',
 ])
 const RENDERER_EVIDENCE_PENDING_REASON = 'renderer_evidence_pending'
+// Lane of the profile-wide protocol file. It belongs to no mission, so a
+// mission fence must not delay withdrawing trust in the pending markers.
+const RENDERER_EVIDENCE_PROTOCOL_LANE = 'renderer-evidence-protocol'
 const RENDERER_EVIDENCE_SCOPE_REASONS = new Set([
   'active_mission',
   'paused_recoverable_mission',
@@ -58,7 +61,13 @@ function createIngestAnomalyOutbox(options) {
   const rendererEvidenceIncidentsByKey = new Map()
   const lossGenerationByScope = new Map()
   let failureStateInitialized = false
+  // Every filesystem step runs on this one short queue, whatever its mission.
   let operationTail = Promise.resolve()
+  // Admission order per mission scope. A mission's fence holds only its lane.
+  const laneTails = new Map()
+  let globalBarrier = Promise.resolve()
+  // Missions whose finalization, archive or cleanup is running right now.
+  const fencedScopes = new Set()
   let replayRetryTimer = null
   let replayCursorName = null
   let disposed = false
@@ -76,26 +85,65 @@ function createIngestAnomalyOutbox(options) {
     addFailureToMap(failuresByScope, scope, reason)
 
   /** Serializes filesystem mutation and replay so concurrent deliveries cannot race. */
-  function enqueue(operation) {
+  function runSerialized(operation) {
     const result = operationTail.then(operation)
     operationTail = result.catch(() => undefined)
     return result
   }
 
-  /** Initializes and replays durable records; later calls retry in the same process. */
-  function initialize() {
-    if (disposed) return Promise.resolve()
-    return enqueue(initializeAndReplay)
+  /**
+   * Admits work in request order within each named lane. Work without lanes is
+   * profile-wide: it waits for every lane, including a held mission fence, and
+   * later work in any lane waits for it.
+   */
+  function admit(lanes, run) {
+    const predecessors = lanes === null
+      ? [globalBarrier, ...laneTails.values()]
+      : [globalBarrier, ...lanes.map((lane) => laneTails.get(lane))]
+    const result = Promise.all(predecessors).then(run)
+    const settled = result.then(() => undefined, () => undefined)
+    if (lanes === null) {
+      globalBarrier = settled
+      laneTails.clear()
+      return result
+    }
+    for (const lane of lanes) {
+      laneTails.set(lane, settled)
+      void settled.then(() => {
+        if (laneTails.get(lane) === settled) laneTails.delete(lane)
+      })
+    }
+    return result
   }
 
-  /** Stops background replay before the owning mission store closes. */
+  /** Queues one profile-wide operation behind every mission's earlier work. */
+  function enqueueGlobal(operation) {
+    return admit(null, () => runSerialized(operation))
+  }
+
+  /** Queues one operation behind earlier work, and any fence, of its own missions only. */
+  function enqueueForMissions(missionIds, operation) {
+    return admit(missionLanes(missionIds), () => runSerialized(operation))
+  }
+
+  /**
+   * Initializes and replays durable records; later calls retry in the same
+   * process. Replay skips fenced missions, so this never waits for a fence.
+   */
+  function initialize() {
+    if (disposed) return Promise.resolve()
+    return runSerialized(initializeAndReplay)
+  }
+
+  /** Stops background replay and settles once all admitted work and fences end. */
   function dispose() {
     disposed = true
     if (replayRetryTimer !== null) {
       clearTimeout(replayRetryTimer)
       replayRetryTimer = null
     }
-    return operationTail
+    return Promise.all([operationTail, globalBarrier, ...laneTails.values()])
+      .then(() => undefined)
   }
 
   /**
@@ -106,7 +154,7 @@ function createIngestAnomalyOutbox(options) {
    * second loss generation.
    */
   function setRendererEvidencePending(missionId, pending) {
-    return enqueue(async () => {
+    return enqueueForMissions([missionId], async () => {
       validateMissionScope(missionId)
       if (typeof pending !== 'boolean') {
         throw new Error('Renderer evidence pending state must be true or false.')
@@ -146,7 +194,7 @@ function createIngestAnomalyOutbox(options) {
    * protocol, makes the answer uncertain, never "nothing pending".
    */
   function readRendererEvidencePending() {
-    return enqueue(async () => {
+    return enqueueGlobal(async () => {
       let names
       try {
         names = await fs.readdir(options.directoryPath)
@@ -177,7 +225,7 @@ function createIngestAnomalyOutbox(options) {
    * caller has just sealed). With no list, removes every marker.
    */
   function clearRendererEvidencePending(missionIds) {
-    return enqueue(async () => {
+    return enqueueGlobal(async () => {
       let names
       try {
         names = await fs.readdir(options.directoryPath)
@@ -203,9 +251,14 @@ function createIngestAnomalyOutbox(options) {
     })
   }
 
+  /** Orders protocol changes with each other and with profile-wide reads and clears. */
+  function enqueueProtocol(operation) {
+    return admit([RENDERER_EVIDENCE_PROTOCOL_LANE], () => runSerialized(operation))
+  }
+
   /** Records that this profile's renderer now keeps pending markers. */
   function establishRendererEvidenceProtocol() {
-    return enqueue(async () => {
+    return enqueueProtocol(async () => {
       await fs.mkdir(options.directoryPath, { recursive: true })
       await writeFileDurably(
         path.join(options.directoryPath, RENDERER_EVIDENCE_PROTOCOL_MARKER_NAME),
@@ -217,7 +270,7 @@ function createIngestAnomalyOutbox(options) {
 
   /** Withdraws the protocol after a failed marker write, so absence proves nothing. */
   function invalidateRendererEvidenceProtocol() {
-    return enqueue(() => removeFileIfPresent(
+    return enqueueProtocol(() => removeFileIfPresent(
       path.join(options.directoryPath, RENDERER_EVIDENCE_PROTOCOL_MARKER_NAME),
     ))
   }
@@ -253,7 +306,7 @@ function createIngestAnomalyOutbox(options) {
 
   /** Writes, projects, and only then removes one canonical envelope. */
   function deliver(envelope) {
-    return enqueue(async () => {
+    return enqueueForMissions([envelope?.missionId], async () => {
       await assertMissionMutationAllowed(envelope?.missionId)
       await fs.mkdir(options.directoryPath, { recursive: true })
       await initializeDirectoryAndFailureState()
@@ -308,7 +361,7 @@ function createIngestAnomalyOutbox(options) {
 
   /** Reports only bounded state and failure class, never anomaly content. */
   function health(missionId) {
-    return enqueue(async () => {
+    return enqueueForMissions([missionId], async () => {
       await initializeDirectoryAndFailureState()
       await replayPending()
       const names = await fs.readdir(options.directoryPath)
@@ -328,7 +381,7 @@ function createIngestAnomalyOutbox(options) {
 
   /** Persists the honest completeness block when volatile evidence cannot be retained. */
   function markEvidenceLoss(missionId, reason, sealKey) {
-    return enqueue(async () => {
+    return enqueueForMissions([missionId], async () => {
       await assertMissionMutationAllowed(missionId)
       await initializeDirectoryAndFailureState()
       if (![
@@ -357,7 +410,8 @@ function createIngestAnomalyOutbox(options) {
 
   /** Stages one durable incident before projecting any per-mission health markers. */
   function stageRendererEvidenceIncident(scopes, incidentId, validateScopes) {
-    return enqueue(async () => {
+    const missionIds = Array.isArray(scopes) ? scopes.map((entry) => entry?.missionId) : []
+    return enqueueForMissions(missionIds, async () => {
       validateRendererEvidenceIncidentId(incidentId)
       const normalizedScopes = normalizeRendererEvidenceIncidentScopes(scopes)
       await initializeDirectoryAndFailureState()
@@ -426,7 +480,7 @@ function createIngestAnomalyOutbox(options) {
 
   /** Retracts a clean late drain or seals an actual renderer-loss occurrence exactly once. */
   function resolveRendererEvidenceUncertainty(missionId, incidentId, outcome) {
-    return enqueue(async () => {
+    return enqueueForMissions([missionId], async () => {
       validateMissionScope(missionId)
       validateRendererEvidenceIncidentId(incidentId)
       if (!['drained', 'lost'].includes(outcome)) {
@@ -447,7 +501,7 @@ function createIngestAnomalyOutbox(options) {
 
   /** Resolves one exact incident or sweeps every earlier incident after a clean drain. */
   function resolveRendererEvidenceIncidents(incidentId, outcome) {
-    return enqueue(async () => {
+    return enqueueGlobal(async () => {
       if (incidentId !== null) validateRendererEvidenceIncidentId(incidentId)
       if (!['drained', 'lost'].includes(outcome)) {
         throw new Error('Renderer evidence-drain outcome is invalid.')
@@ -476,7 +530,7 @@ function createIngestAnomalyOutbox(options) {
 
   /** Returns the exact durable loss occurrence an admin may acknowledge. */
   function readEvidenceLossAcknowledgementCandidate(missionId) {
-    return enqueue(async () => {
+    return enqueueForMissions([missionId], async () => {
       validateMissionScope(missionId)
       await initializeDirectoryAndFailureState()
       const names = await fs.readdir(options.directoryPath)
@@ -491,50 +545,65 @@ function createIngestAnomalyOutbox(options) {
   }
 
   /**
-   * Holds the durable-delivery queue while one completeness operation runs.
-   * Earlier deliveries drain first; later deliveries observe finalized state.
+   * Holds one mission's evidence lane while its completeness operation runs.
+   * That mission's earlier deliveries drain first and its later ones observe
+   * finalized state. Other missions keep delivering throughout.
    */
   function runWithHealthyEvidenceFence(missionId, operationName, operation, fenceOptions = {}) {
-    return enqueue(async () => {
-      validateMissionScope(missionId)
-      await initializeDirectoryAndFailureState()
-      await replayPending()
-      const names = await fs.readdir(options.directoryPath)
-      const pendingCount = names.filter((name) =>
-        name.endsWith('.json') && fileBelongsToMission(name, missionId),
-      ).length
-      const corruptCount = names.filter((name) =>
-        name.endsWith('.corrupt') && fileBelongsToMission(name, missionId),
-      ).length
-      const failure = selectFailure(missionId, corruptCount)
-      let acknowledgedLossMatches = false
-      if (failure !== null) {
-        let candidate = null
-        try {
-          candidate = createEvidenceLossAcknowledgementCandidate(missionId)
-        } catch {}
-        if (candidate !== null) {
-          const acknowledgedLossToken = typeof fenceOptions.acknowledgedLossToken === 'string'
-            ? fenceOptions.acknowledgedLossToken
-            : typeof fenceOptions.readAcknowledgedLossToken === 'function'
-              ? await fenceOptions.readAcknowledgedLossToken()
-              : null
-          acknowledgedLossMatches = acknowledgedLossToken === candidate.token
-        }
-      }
-      if (
-        pendingCount > 0 ||
-        corruptCount > 0 ||
-        (failure !== null && !acknowledgedLossMatches)
-      ) {
-        const error = new Error(
-          `Degraded evidence health blocks ${operationName}; resolve durable ingest evidence before continuing.`,
-        )
-        error.code = 'EVIDENCE_HEALTH_BLOCKED'
-        throw error
-      }
-      return operation()
+    return admit(missionLanes([missionId]), async () => {
+      const { completion } = await runSerialized(async () => {
+        await assertHealthyEvidence(missionId, operationName, fenceOptions)
+        // Start inside the checked turn: nothing may run between the health
+        // proof and the fence. Return a wrapper so the shared queue moves on.
+        const scope = failureScope(missionId)
+        fencedScopes.add(scope)
+        const running = (async () => operation())()
+          .finally(() => { fencedScopes.delete(scope) })
+        return { completion: running }
+      })
+      return completion
     })
+  }
+
+  /** Refuses a completeness operation unless its mission's evidence is durably settled. */
+  async function assertHealthyEvidence(missionId, operationName, fenceOptions) {
+    validateMissionScope(missionId)
+    await initializeDirectoryAndFailureState()
+    await replayPending()
+    const names = await fs.readdir(options.directoryPath)
+    const pendingCount = names.filter((name) =>
+      name.endsWith('.json') && fileBelongsToMission(name, missionId),
+    ).length
+    const corruptCount = names.filter((name) =>
+      name.endsWith('.corrupt') && fileBelongsToMission(name, missionId),
+    ).length
+    const failure = selectFailure(missionId, corruptCount)
+    let acknowledgedLossMatches = false
+    if (failure !== null) {
+      let candidate = null
+      try {
+        candidate = createEvidenceLossAcknowledgementCandidate(missionId)
+      } catch {}
+      if (candidate !== null) {
+        const acknowledgedLossToken = typeof fenceOptions.acknowledgedLossToken === 'string'
+          ? fenceOptions.acknowledgedLossToken
+          : typeof fenceOptions.readAcknowledgedLossToken === 'function'
+            ? await fenceOptions.readAcknowledgedLossToken()
+            : null
+        acknowledgedLossMatches = acknowledgedLossToken === candidate.token
+      }
+    }
+    if (
+      pendingCount > 0 ||
+      corruptCount > 0 ||
+      (failure !== null && !acknowledgedLossMatches)
+    ) {
+      const error = new Error(
+        `Degraded evidence health blocks ${operationName}; resolve durable ingest evidence before continuing.`,
+      )
+      error.code = 'EVIDENCE_HEALTH_BLOCKED'
+      throw error
+    }
   }
 
   /** Replays committed files in deterministic order and quarantines corruption. */
@@ -548,10 +617,13 @@ function createIngestAnomalyOutbox(options) {
     await replayPending()
   }
 
-  /** Replays every currently staged envelope until projection becomes unavailable. */
+  /**
+   * Replays staged envelopes until projection becomes unavailable. A mission
+   * whose fence is held is skipped, so no other mission's work can change it.
+   */
   async function replayPending() {
     const pendingNames = (await fs.readdir(options.directoryPath))
-      .filter((name) => name.endsWith('.json'))
+      .filter((name) => name.endsWith('.json') && !fencedScopes.has(name.slice(0, 16)))
       .sort()
     const names = selectReplayBatch(pendingNames, replayCursorName, replayBatchSize)
     if (names.length > 0) replayCursorName = names.at(-1)
@@ -568,11 +640,18 @@ function createIngestAnomalyOutbox(options) {
         await persistFailureForFile(name, 'outbox_corrupt_record')
         continue
       }
+      // The filename normally names the mission; trust the content as well.
+      if (fencedScopes.has(failureScope(envelope.missionId))) continue
       try {
         await assertMissionMutationAllowed(envelope.missionId)
         await options.projectEnvelope(envelope)
       } catch (error) {
-        if (error?.code === 'ARCHIVE_CORRECTION_ATTACHMENT_RECOVERY_REQUIRED') {
+        // A closing store cancels the write before it commits. The staged file
+        // stays pending for the next start; that is not a projection failure.
+        if (
+          error?.code === 'ARCHIVE_CORRECTION_ATTACHMENT_RECOVERY_REQUIRED' ||
+          error?.name === 'AbortError'
+        ) {
           recoveryPaused = true
           break
         }
@@ -1069,6 +1148,12 @@ function failureScope(missionId) {
   return typeof missionId === 'string' && missionId.trim() !== ''
     ? createMissionFilePrefix(missionId)
     : 'global'
+}
+
+/** Names the lanes of the given missions; an unattributable one makes the work profile-wide. */
+function missionLanes(missionIds) {
+  const lanes = new Set(missionIds.map(failureScope))
+  return lanes.size === 0 || lanes.has('global') ? null : [...lanes]
 }
 
 /** Rejects evidence-loss requests that cannot be attributed to a mission. */

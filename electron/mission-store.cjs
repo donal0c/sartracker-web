@@ -1268,12 +1268,16 @@ function createElectronMissionStore(options) {
     faultInjection: ingestEvidenceFaultInjection,
     assertMissionMutationAllowed: (missionId) =>
       assertMissionArchiveCorrectionWritable(db, missionId),
-    projectEnvelope: (envelope) => {
+    // Live evidence can project while another mission's cleanup worker owns the
+    // writer lock, so it must wait for that lock without blocking this thread.
+    projectEnvelope: async (envelope) => {
       if (ingestEvidenceFaultInjection.failProjection === true) {
         throw new Error('Injected ingest anomaly projection failure.')
       }
-      assertMissionArchiveCorrectionWritable(db, envelope.missionId)
-      recordRejectedAnomaly(db, envelope)
+      await responsiveWriter.run(() => {
+        assertMissionArchiveCorrectionWritable(db, envelope.missionId)
+        recordRejectedAnomaly(db, envelope)
+      })
       // Outbox custody can precede projection by many replay passes. Verify
       // this exact cut after commit, including idempotent redelivery.
       if (envelope.reasonClass === 'suspect_zero_pair' && db.prepare(`SELECT 1 FROM ingest_anomalies

@@ -24,6 +24,7 @@ type Store = {
   readCoverageChunk: (input: RecordValue, requestId: string) => Promise<unknown>
   syncCoverageTileCatalog: (input: RecordValue, requestId?: string) => Promise<unknown>
   cancelCoverageQuery: (requestId: string) => Promise<boolean>
+  recordIngestRejections: (input: RecordValue) => Promise<{ acknowledgedDeliveryIds: readonly string[]; health: RecordValue }>
   listIngestAnomalies: (missionId: string) => Promise<readonly unknown[]>
   startMissionCleanup: (input: RecordValue, context: RecordValue) => Promise<{ state: string }>
   prepareClose: () => Promise<void>
@@ -40,7 +41,7 @@ const Database = require('better-sqlite3') as new (file: string, options: Record
   close: () => void
 }
 
-it.each(['devices', 'single-devices', 'positions', 'one-position', 'positions-bulk', 'history', 'conflict-position', 'coverage', 'coverage-manifest', 'coverage-page', 'coverage-stale', 'finished-devices', 'ordered-devices', 'cancel-coverage', 'shutdown-coverage'] as const)(
+it.each(['devices', 'single-devices', 'positions', 'one-position', 'positions-bulk', 'history', 'conflict-position', 'coverage', 'coverage-manifest', 'coverage-page', 'coverage-stale', 'finished-devices', 'ordered-devices', 'cancel-coverage', 'shutdown-coverage', 'rejected-evidence'] as const)(
   'keeps live %s responsive and durable while the real cleanup worker owns the writer lock [DON-252]',
   async (kind) => {
     const directory = mkdtempSync(path.join(tmpdir(), 'sartracker-cleanup-live-write-'))
@@ -138,6 +139,12 @@ it.each(['devices', 'single-devices', 'positions', 'one-position', 'positions-bu
       function startContendedOperation(): Promise<unknown> {
         const positionBatch = { mission_id: active.id, positions: [{ ...position, source_position_id: 'new-fix' }] }
         switch (kind) {
+          case 'rejected-evidence':
+            return store.recordIngestRejections({ mission_id: active.id, rejections: [{
+              deliveryId: 'live-rejection', anomalyKey: 'live-anomaly', deviceId: device.device_id,
+              sourcePositionId: 'rejected-fix', reasonClass: 'invalid_coordinates',
+              receivedAt: position.timestamp, canonicalEvidence: { latitude: null },
+            }] })
           case 'single-devices':
             return store.upsertDevice({ mission_id: active.id, ...device, name: 'Updated tracker' })
           case 'devices':
@@ -196,7 +203,13 @@ it.each(['devices', 'single-devices', 'positions', 'one-position', 'positions-bu
       else await expect(cleanup).resolves.toMatchObject({ state: 'completed' })
       const inspection = new Database(path.join(directory, 'mission-store.sqlite'), { readonly: true })
       try {
-        if (kind.includes('devices')) {
+        if (kind === 'rejected-evidence') {
+          // Projected on the first attempt: a busy writer is waited for, not reported as a failure.
+          expect(outcome.value).toMatchObject({
+            acknowledgedDeliveryIds: ['live-rejection'], health: { state: 'healthy', pendingCount: 0 },
+          })
+          await expect(store.listIngestAnomalies(active.id)).resolves.toHaveLength(1)
+        } else if (kind.includes('devices')) {
           const expectedName = kind === 'finished-devices' ? 'Tracker' : kind === 'ordered-devices' ? 'Newest tracker' : 'Updated tracker'
           expect(inspection.prepare('SELECT name FROM devices WHERE mission_id = ? AND device_id = ?').get(active.id, device.device_id)).toMatchObject({ name: expectedName })
         } else if (['positions', 'one-position', 'positions-bulk', 'history'].includes(kind)) {
