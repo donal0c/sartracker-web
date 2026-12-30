@@ -1309,6 +1309,7 @@
           </table>
           <ul>
             <li><strong>Casualty markers need Name, Casualty Status and Evacuation Priority</strong> before Save works. Missing ones are marked <em>Required</em>.</li>
+            <li><strong>Chose the wrong marker type?</strong> Choose the right one again before you save. Everything you entered for it, including the treatment log and hazard severity, comes back. Save keeps only the details for the type selected at that moment.</li>
             <li><strong>Treatment log</strong>: type each update in <strong>New Treatment Update</strong> and press <strong>Add Update</strong>, or press <strong>Save</strong> to add the typed update and save the marker together. Each entry is timestamped and earlier ones stay in the log.</li>
             <li>Closing a marker with unsaved changes asks before discarding them. Choose <strong>Keep editing</strong> to continue or <strong>Discard changes</strong> to close without saving.</li>
             <li>Marker load or placement failures show a warning banner over the map. For a load failure, press <strong>Retry</strong>; markers on the map may be incomplete until the load succeeds.</li>
@@ -1421,6 +1422,22 @@
             While a slot clears, you can still type in the other slots.
             Save each aircraft separately before leaving the panel or changing missions.
             <strong>Hide empty slots</strong> tidies the panel. Show or hide helicopters on the map in Layers.
+          </p>
+          <p>
+            <strong>Last Update</strong> is when the aircraft was seen at that position. If you change the
+            latitude, longitude, altitude, speed or heading and leave Last Update alone, it is set to the time
+            you save. Changing only the call sign or HEX ID keeps it. To record an earlier sighting, enter a
+            full date and time with a time zone, such as <strong>2026-04-11T14:30:00Z</strong> (UTC) or
+            <strong>2026-04-11T15:30:00+01:00</strong> (Irish summer time). Anything else is refused. Clear the
+            field to use the time you save. Review lists each change at the time it was saved and shows its Last Update
+            beside it. Changes saved in earlier versions may still be listed at their old Last Update time.
+            If an earlier version stored a time that is not a full, valid date and time with a time zone, Review shows
+            it exactly as recorded and marks it unverified.
+          </p>
+          <p>
+            Altitude, speed and heading are optional, but must be numbers without units: enter
+            <strong>900</strong>, not <strong>900ft</strong>. The slot will not save until an unreadable value
+            is corrected or cleared.
           </p>
         </section>
 
@@ -1559,6 +1576,7 @@
             <li>Open <strong>Review</strong> and find the mission under <strong>Saved Mission Archives</strong>.</li>
             <li>Select the archive, choose <strong>Passphrase</strong> or <strong>Recovery code</strong>, enter it, and press <strong>Open Read-only Archive</strong>.</li>
             <li>The banner says <strong>Archived mission - read-only</strong> and shows the archive's SHA-256. Look around, use Replay.</li>
+            <li>If an older version could not open an archive that has an attachment with an accented name, such as <em>Séan.jpg</em>, open it again in this version. You do not need to make a new archive.</li>
             <li>Press <strong>Close Archive Review</strong> when finished so the temporary copy is removed. If it warns that cleanup failed, use the retry.</li>
           </ol>
           <figure class="screenshot">
@@ -1702,13 +1720,11 @@
             opened, the Weather menu stays open and says why. SAR Tracker does not fetch or forecast weather itself.
           </p>
           <h3>Advanced</h3>
-          <figure class="screenshot narrow">
-            <img src="assets/settings-advanced.png" alt="Advanced: auto-save, mission roots, tracking cache, replay and repair" />
-            <figcaption>Advanced. Change only when asked by support or your team lead.</figcaption>
-          </figure>
+          <p>Change these only when asked by support or your team lead.</p>
           <ul>
             <li><strong>Auto-save</strong> and its <strong>interval</strong> (seconds, default 30).</li>
-            <li><strong>Primary</strong> and <strong>Backup mission root</strong>: where mission files are kept. Leave blank unless an admin tells you otherwise.</li>
+            <li><strong>Where mission data is kept</strong>: in the SAR Tracker data folder on this computer. The automatic backup copy is kept in the same folder, so it does not protect against losing this computer or its disk. With Auto-save off, that copy is not kept up to date. Neither location can be changed in Settings. To see the exact <strong>Database path</strong> and <strong>Backup path</strong>, open <strong>More → Diagnostics</strong>.</li>
+            <li>Earlier desktop betas showed <strong>Primary</strong> and <strong>Backup mission root</strong> boxes here. They had no effect: <strong>they never controlled where mission data or its backup was kept</strong>. If your team entered a folder, do not count on finding a separate backup in it. SAR Tracker shows a warning on the main screen, in Settings and in <strong>More → Diagnostics</strong> until you next save Settings. Only the warning in Settings names the folder, so note it before you save.</li>
             <li><strong>Tracking cache</strong>: keeps the last good positions when Traccar cannot be reached.</li>
             <li><strong>Replay defaults</strong> and the reserved <strong>Repair Layer Structure</strong> action.</li>
           </ul>

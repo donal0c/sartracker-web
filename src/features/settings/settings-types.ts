@@ -14,8 +14,6 @@ export type MissionDefaultsSettings = {
   readonly autoRefreshIntervalSeconds: number
   readonly autoSaveEnabled: boolean
   readonly autoSaveIntervalSeconds: number
-  readonly primaryMissionRoot: string
-  readonly backupMissionRoot: string
   readonly coordinatorRoster: readonly string[]
   readonly adminRoster: readonly string[]
   readonly stationaryAttentionHeartbeatMinutes?: number
@@ -122,6 +120,11 @@ export type AppSettings = {
    * defaults until the operator saves; says what to re-enter (M-47).
    */
   readonly settingsRecoveryNotice?: string
+  /**
+   * Present until the next save when an earlier version saved a mission folder
+   * that never had any effect; says not to rely on a backup there [audit B10].
+   */
+  readonly unusedMissionRootsNotice?: string
 }
 
 export type AppSettingsDraft = {
@@ -156,6 +159,8 @@ export type RuntimeBootstrapSettings = {
    * the Traccar settings must be entered again (M-47).
    */
   readonly trackingDisabledCode?: 'tracking_credentials_unreadable' | 'tracking_settings_unreadable'
+  /** Short main-screen form of `AppSettings.unusedMissionRootsNotice`; names no folder [audit B10]. */
+  readonly unusedMissionRootsNotice?: string
   readonly stationaryAttentionConfig?: {
     readonly heartbeatWindowMs: number
     readonly heartbeatToleranceMs: number
@@ -171,8 +176,6 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
     autoRefreshIntervalSeconds: 30,
     autoSaveEnabled: true,
     autoSaveIntervalSeconds: 30,
-    primaryMissionRoot: '',
-    backupMissionRoot: '',
     coordinatorRoster: [],
     adminRoster: [],
     stationaryAttentionHeartbeatMinutes: 20,

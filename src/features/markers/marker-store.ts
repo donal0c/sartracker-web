@@ -53,12 +53,17 @@ export function applyMarkerController(controller: MarkerRuntimeController): void
   useMarkerStore.setState({ controller })
 }
 
-/** Compares every draft field by value against the opening snapshot, including coordinates. */
+/**
+ * Compares every draft field by value against the opening snapshot, including coordinates
+ * and values hidden by the current marker type, which closing would also lose.
+ */
 export function isMarkerDialogDirty(dialog: MarkerDialogState): boolean {
   if (dialog.pendingTreatmentUpdate !== '') return true
 
   const { draft, baselineDraft } = dialog
   return (Object.keys(draft) as (keyof MarkerDraft)[]).some((field) => {
+    // Bookkeeping for type changes; the size in use is compared through labelSize.
+    if (field === 'labelSizeByType') return false
     if (field === 'coordinates') {
       return (Object.keys(draft.coordinates) as (keyof MarkerDraft['coordinates'])[])
         .some((coordinate) => draft.coordinates[coordinate] !== baselineDraft.coordinates[coordinate])
