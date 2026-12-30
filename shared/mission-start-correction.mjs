@@ -62,7 +62,7 @@ export function describeClockMovedBack(input) {
  * Stands in for a kept clock problem that can no longer be read. The clock did
  * move back, but nothing shows which times were wrong, so only the start the
  * coordinator gives can move, with the event that Start itself saved. Everyone's
- * history is then fetched for the whole mission.
+ * history is then fetched again (`windowsWithoutEvidence`).
  */
 export function describeUnreadableClockProblem(input) {
   const created = startWasTyped(input) ? [] : input.events.filter((row) => row.event_type === 'mission_created').map((row) => row.id)
@@ -139,8 +139,10 @@ export function planMissionStartCorrection(input) {
   if (correctedMs >= anchorMs && !confirmed) {
     throw new Error(`The corrected ${people ? 'time' : 'start'} must be earlier than the recorded ${people ? 'time' : 'start'}.`)
   }
-  if (detectedMs - correctedMs > MAX_START_AGE_MS) {
-    throw new Error('The corrected start cannot be more than 48 hours in the past.')
+  // Measured from the recorded time when that is the earlier: a damaged note can be found days into a mission.
+  if (Math.min(detectedMs, anchorMs) - correctedMs > MAX_START_AGE_MS) {
+    throw new Error(detectedMs <= anchorMs ? 'The corrected start cannot be more than 48 hours in the past.'
+      : 'The corrected start cannot be more than 48 hours before the recorded start.')
   }
 
   const addedBefore = input.participants.find((row) => Date.parse(row.added_at) < Date.parse(row.effective_from))
@@ -206,6 +208,7 @@ export function planMissionStartCorrection(input) {
     if (written(row, 'added_at')) {
       moved.set(row.effective_from, next.effective_from)
       moved.set(row.added_at, next.added_at)
+      if (row.removed_at !== null) moved.set(lastMomentBefore(row.removed_at), lastMomentBefore(next.removed_at))
     }
     return ['effective_from', 'added_at', 'removed_at'].some((field) => next[field] !== row[field]) ? [next] : []
   })
@@ -214,7 +217,9 @@ export function planMissionStartCorrection(input) {
     .map((row) => ({ ...row, observed_at: shift(row.observed_at),
       ...(typeof row.recorded_at === 'string' ? { recorded_at: shift(row.recorded_at) } : {}) }))
   for (const row of membershipEvents) {
-    moved.set(input.membershipEvents.find((event) => event.sequence === row.sequence).observed_at, row.observed_at)
+    const { observed_at: observedAt } = input.membershipEvents.find((event) => event.sequence === row.sequence)
+    moved.set(observedAt, row.observed_at)
+    moved.set(lastMomentBefore(observedAt), lastMomentBefore(row.observed_at))
   }
   const move = (value) => moved.get(value) ?? value
   // The window saved with someone's selection follows that person: another person can have the same time from the right clock.
@@ -250,10 +255,10 @@ export function planMissionStartCorrection(input) {
     event_ids: clock.event_ids,
     ...(confirmed ? { recorded_time_confirmed: true } : {}),
     ...(fromMs < provenMs ? { earlier_times_confirmed_wrong: true } : {}),
-    ...(clock.evidence_unreadable === true ? { whole_mission_history_requested: true } : {}),
+    ...(clock.evidence_unreadable === true ? { history_requested_from_start: true } : {}),
   }
   const recovery = clock.evidence_unreadable === true
-    ? wholeMissionWindows(input, correctedStart, nextParticipants, nextMembership)
+    ? windowsWithoutEvidence(checkpoints, input, correctedStart, nextParticipants, nextMembership)
     : addRecoveryWindows(checkpoints, input, { participants: affectedParticipants, joins: affectedJoins }, nextParticipants, nextMembership)
   return {
     previousStart: input.missionStart,
@@ -300,45 +305,63 @@ function addRecoveryWindows(checkpoints, input, affected, participants, membersh
     if (from >= to || (existing !== undefined && existing.window_to >= to)) return
     windows.set(windowKey(deviceId, from), unfetchedWindow(input, deviceId, from, to))
   }
-  for (const participant of participants) {
-    const participantAffected = affected.participants.has(participant.id)
-    const end = earliest(participant.removed_at, input.now)
-    if (participant.mission_team_id === null) {
-      if (participantAffected) add(participant.traccar_device_id, participant.added_at, end)
-      continue
-    }
-    const events = membershipEvents.filter((row) => row.mission_team_id === participant.mission_team_id)
-      .toSorted((a, b) => a.sequence - b.sequence)
-    for (const [index, event] of events.entries()) {
-      if (event.change !== 'member' || !(participantAffected || affected.joins.has(event.sequence))) continue
-      const next = events.slice(index + 1).find((row) => row.traccar_device_id === event.traccar_device_id)
-      add(event.traccar_device_id, [participant.added_at, event.observed_at].sort()[1], earliest(next?.observed_at, end))
-    }
+  for (const { participant, joined, deviceId, from, to } of listTimesTakingPart(participants, membershipEvents, input.now)) {
+    if (affected.participants.has(participant.id) || (joined !== null && affected.joins.has(joined.sequence))) add(deviceId, from, to)
   }
   return [...windows.values()]
 }
 
 /**
- * Replaces every history window when nothing shows which times were wrong. Any
- * joining time may be later than the real one, and any finished window may have
- * asked for times that had not happened, so each device is fetched from the
- * mission start until it left. No recorded joining time is changed.
+ * Lists each time a device was taking part after it was added, up to now. A
+ * download includes both ends of its window, but someone is out from the moment
+ * they left, so a window that ends with a departure ends just before it.
  */
-function wholeMissionWindows(input, missionStart, participants, membershipEvents) {
-  const ends = new Map()
-  for (const participant of participants) {
-    const last = new Map(participant.mission_team_id === null ? [[participant.traccar_device_id, undefined]]
-      : JSON.parse(participant.starting_member_device_ids_json ?? '[]').map((deviceId) => [deviceId, undefined]))
-    for (const event of membershipEvents.toSorted((a, b) => a.sequence - b.sequence)) {
-      if (participant.mission_team_id !== null && event.mission_team_id === participant.mission_team_id) last.set(event.traccar_device_id, event)
+function listTimesTakingPart(participants, membershipEvents, now) {
+  return participants.flatMap((participant) => {
+    const until = (leftAt) => leftAt === undefined || leftAt > now ? now : lastMomentBefore(leftAt)
+    if (participant.mission_team_id === null) {
+      return [{ participant, joined: null, deviceId: participant.traccar_device_id,
+        from: participant.added_at, to: until(earliest(participant.removed_at)) }]
     }
-    for (const [deviceId, event] of last) {
-      const left = earliest(event?.change === 'left' ? event.observed_at : null, participant.removed_at, input.now)
-      ends.set(deviceId, [ends.get(deviceId) ?? missionStart, participant.added_at, left].sort().at(-1))
-    }
+    const events = membershipEvents.filter((row) => row.mission_team_id === participant.mission_team_id)
+      .toSorted((a, b) => a.sequence - b.sequence)
+    return events.flatMap((joined, index) => {
+      if (joined.change !== 'member') return []
+      const next = events.slice(index + 1).find((row) => row.traccar_device_id === joined.traccar_device_id)
+      return [{ participant, joined, deviceId: joined.traccar_device_id,
+        from: [participant.added_at, joined.observed_at].sort()[1], to: until(earliest(next?.observed_at, participant.removed_at)) }]
+    })
+  })
+}
+
+/**
+ * Replaces every history window when nothing shows which times were wrong. Any
+ * finished window may have asked for times that had not happened, so all are
+ * fetched again. A first joining time may be later than the real one, so each
+ * device is fetched from the mission start. The time between a recorded
+ * departure and joining again stays out: the record says they were not taking
+ * part. No recorded joining time is changed.
+ */
+function windowsWithoutEvidence(checkpoints, input, missionStart, participants, membershipEvents) {
+  const byDevice = new Map()
+  const times = [
+    ...checkpoints.map((row) => ({ deviceId: row.traccar_device_id, from: row.window_from, to: row.window_to })),
+    ...listTimesTakingPart(participants, membershipEvents, input.now),
+  ]
+  for (const { deviceId, from, to } of times) {
+    // Someone who left before the time they joined at joined on the fast clock; only their leaving time is right.
+    byDevice.set(deviceId, [...(byDevice.get(deviceId) ?? []), { from: from < to ? from : to, to }])
   }
-  return [...ends].filter(([, end]) => end > missionStart)
-    .map(([deviceId, end]) => unfetchedWindow(input, deviceId, missionStart, end))
+  return [...byDevice].flatMap(([deviceId, periods]) => {
+    const [first, ...rest] = periods.toSorted((a, b) => a.from.localeCompare(b.from))
+    const joined = [{ from: missionStart, to: first.to }]
+    for (const period of rest) {
+      const last = joined.at(-1)
+      if (period.from > last.to) joined.push(period)
+      else if (period.to > last.to) last.to = period.to
+    }
+    return joined.filter(({ from, to }) => from < to).map(({ from, to }) => unfetchedWindow(input, deviceId, from, to))
+  })
 }
 
 /**
@@ -391,6 +414,11 @@ function windowKey(deviceId, from) {
 function unfetchedWindow(input, deviceId, from, to) {
   return { mission_id: input.missionId, traccar_device_id: deviceId,
     window_from: from, window_to: to, reconciled_until: from, completed: 0, updated_at: input.now }
+}
+
+/** The last millisecond before a time. */
+function lastMomentBefore(time) {
+  return new Date(Date.parse(time) - 1).toISOString()
 }
 
 /** The earliest of the times that are known. */

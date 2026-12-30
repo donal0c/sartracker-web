@@ -40,6 +40,7 @@ export async function correctMissionStart(input: {
  */
 export async function fetchPositionsAfterCorrection(missionId: string): Promise<boolean> {
   const { problem: alarm } = useMissionClockStore.getState()
+  let peopleReloaded = false
   try {
     const participants = useParticipantStore.getState().controller
     const runtime = getAppRuntimeController()
@@ -50,6 +51,7 @@ export async function fetchPositionsAfterCorrection(missionId: string): Promise<
     if (people.activeMissionId !== missionId || !people.boundariesLoaded || people.saving) {
       throw new Error(people.error ?? 'The people taking part could not be reloaded.')
     }
+    peopleReloaded = true
     useMissionClockStore.getState().allowRestart(missionId)
     await runtime.reloadSettings({ forceConnect: true })
     if (!runtime.isTrackingConnected()) throw new Error('Tracking is not connected.')
@@ -72,7 +74,11 @@ export async function fetchPositionsAfterCorrection(missionId: string): Promise<
     return true
   } catch (error) {
     // The poller being replaced can still have sent a request, so the alarm is raised again, not just kept.
-    if (alarm?.missionId === missionId && alarm.state === 'restart') useMissionClockStore.getState().requireRestart({ id: missionId, start_time: alarm.startTime })
+    if (alarm?.missionId === missionId && alarm.state === 'restart') {
+      useMissionClockStore.getState().requireRestart({ id: missionId, start_time: alarm.startTime })
+      // The next request then asks with the corrected people, whoever starts it, and clears the alarm.
+      if (peopleReloaded) useMissionClockStore.getState().allowRestart(missionId)
+    }
     console.error('Tracking did not restart after the mission start correction.', error)
     return false
   }

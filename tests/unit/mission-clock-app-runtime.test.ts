@@ -10,7 +10,7 @@ import { correctMissionStart, fetchPositionsAfterCorrection, TRACKING_RESTART_FA
 import { recordMissionClock, useMissionClockStore } from '../../src/features/mission/mission-clock-store'
 import { useMissionStore } from '../../src/features/mission/mission-store'
 import { useParticipantStore } from '../../src/features/participants/participant-store'
-import { applyAppRuntimeController, clearAppRuntimeControllerForTest } from '../../src/features/runtime/app-runtime-controller'
+import { applyAppRuntimeController, clearAppRuntimeControllerForTest, getAppRuntimeController } from '../../src/features/runtime/app-runtime-controller'
 import { startAppRuntime } from '../../src/features/runtime/start-app-runtime'
 import { useTrackingStore } from '../../src/features/tracking/tracking-store'
 import type { TrackingPollerClient } from '../../src/features/tracking/polling-manager'
@@ -337,6 +337,63 @@ describe('correcting a fast clock through the running app [audit B4]', () => {
     await expect(correctMissionStart(correction)).resolves.toBeNull()
     await vi.waitFor(async () => { await useMissionStore.getState().controller!.finishMission() }, { timeout: 8_000, interval: 200 })
     expect(await savedFixes(mission.id)).toEqual(expectedFixes(day('11:30:00')))
+    logged.mockRestore()
+  }, 25_000)
+
+  it('leaves out positions from between leaving and joining again when the kept problem was damaged', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    vi.setSystemTime(day('10:00:00'))
+    const { id } = await store.createMission({ name: 'Damaged note' })
+    const add = () => store.addMissionParticipant({ mission_id: id, kind: 'device', ref: '20', confirmed_by: 'Coordinator' })
+    vi.setSystemTime(day('10:05:00'))
+    const first = await add()
+    vi.setSystemTime(day('10:25:00'))
+    await store.removeMissionParticipant({ mission_id: id, participant_id: first.id, removed_by: 'Coordinator' })
+    vi.setSystemTime(day('11:05:00'))
+    await add()
+    await store.prepareClose()
+    store.close()
+    await writeFile(path.join(directory, 'unsaved-clock-problems.json'), '{"broken')
+    vi.setSystemTime(day('11:30:00'))
+    store = createElectronMissionStore({ userDataPath: directory })
+    await startApp()
+    await useMissionStore.getState().controller!.resumeRecoverableMission()
+    await checkClock()
+    await expect(correctMissionStart(correction)).resolves.toBeNull()
+    await vi.waitFor(async () => { await useMissionStore.getState().controller!.finishMission() }, { timeout: 8_000, interval: 200 })
+    expect((await savedFixes(id)).map((fix) => fix.timestamp)).toEqual(
+      ['10:00:01', '10:10:01', '10:20:01', '11:10:01', '11:20:01'].map(day))
+    logged.mockRestore()
+  }, 25_000)
+
+  it('does not save a position from the exact moment someone left', async () => {
+    const { id } = await store.createMission({ name: 'Left on the fast clock' })
+    const person = await store.addMissionParticipant({ mission_id: id, kind: 'device', ref: '20', confirmed_by: 'Coordinator' })
+    // Really 10:20:01, when Traccar also has a position.
+    vi.setSystemTime(day('11:20:01'))
+    await store.removeMissionParticipant({ mission_id: id, participant_id: person.id, removed_by: 'Coordinator' })
+    vi.setSystemTime(day('10:30:00'))
+    await startApp()
+    await useMissionStore.getState().controller!.resumeRecoverableMission()
+    await checkClock()
+    await expect(correctMissionStart(correction)).resolves.toBeNull()
+    await vi.waitFor(async () => { await useMissionStore.getState().controller!.finishMission() }, { timeout: 8_000, interval: 200 })
+    expect((await savedFixes(id)).map((fix) => fix.timestamp)).toEqual([day('10:00:01'), day('10:10:01')])
+  }, 25_000)
+
+  it('clears the recovery alarm by itself once tracking connects again and asks for the positions', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    await startApp()
+    const missionId = await startMissionOnFastClock()
+    vi.setSystemTime(day('10:45:00'))
+    await checkClock()
+    afterCorrection = async () => { trackingConfigured = false }
+    await expect(correctMissionStart(correction)).resolves.toBe(TRACKING_RESTART_FAILED)
+    expect(useMissionClockStore.getState().problem).toMatchObject({ state: 'restart', missionId })
+    // Saving working settings reconnects without anyone pressing Fetch missing positions.
+    trackingConfigured = true
+    await getAppRuntimeController()!.reloadSettings({ forceConnect: true })
+    await vi.waitFor(() => expect(useMissionClockStore.getState().problem).toBeNull(), { timeout: 8_000 })
     logged.mockRestore()
   }, 25_000)
 
