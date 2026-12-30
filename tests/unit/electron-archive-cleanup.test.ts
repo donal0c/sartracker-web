@@ -1009,10 +1009,15 @@ describe('kill-safe archive-backed live-store cleanup [DON-253]', () => {
     }
   })
 
-  it('checks deleted audit events against retained evidence by index, never by scanning it [audit P5]', async () => {
+  it.each(['new', 'upgraded'])('checks deleted audit events against retained evidence by index in %s stores, never by scanning it [audit P5]', async (origin) => {
     const preparedSql: string[] = []
     const fixture = await createFixture({ preparedSql })
     try {
+      if (origin === 'upgraded') {
+        // Startup leaves these to cleanup on a store from an earlier release.
+        fixture.db.prepare('DROP INDEX idx_gpx_revisions_audit_event').run()
+        fixture.db.prepare('DROP INDEX idx_mission_object_versions_audit_event').run()
+      }
       const retainedVersionId = insertAuditedObjectVersion(fixture.db, fixture.otherMissionId)
 
       await fixture.coordinator.start(fixture.evidence)

@@ -29,7 +29,7 @@ afterEach(async () => {
 })
 
 describe('audit event index migration [audit P5]', () => {
-  it('upgrades a released schema-15 store without changing its recorded evidence', async () => {
+  it('upgrades a released schema-15 store without reading its GPX into an index or changing its evidence', async () => {
     const userDataPath = await mkdtemp(path.join(tmpdir(), 'sartracker-audit-index-'))
     temporaryDirectories.push(userDataPath)
     const store = createElectronMissionStore({ userDataPath })
@@ -40,11 +40,13 @@ describe('audit event index migration [audit P5]', () => {
     })
     const databasePath = (await store.info()).database_path
     store.close()
+    expect(readAuditIndexes(databasePath)).toEqual(AUDIT_INDEXES)
 
     const released = new Database(databasePath)
     let before: unknown
     try {
       for (const name of AUDIT_INDEXES) released.exec(`DROP INDEX IF EXISTS ${name}`)
+      insertGpxRevision(released, mission.id)
       released.prepare("UPDATE metadata SET value = '15' WHERE key = 'schema_version'").run()
       before = readEvidence(released)
     } finally {
@@ -58,11 +60,11 @@ describe('audit event index migration [audit P5]', () => {
     } finally {
       upgraded.close()
     }
+    // Building them here would read every stored GPX file inside the startup
+    // deadline. Cleanup builds them instead.
+    expect(readAuditIndexes(databasePath)).toEqual([])
     const inspection = new Database(databasePath, { readonly: true })
     try {
-      expect(inspection.prepare(`SELECT name FROM sqlite_master
-        WHERE type = 'index' AND name LIKE '%_audit_event' ORDER BY name`).pluck().all())
-        .toEqual(AUDIT_INDEXES)
       expect(inspection.prepare("SELECT value FROM metadata WHERE key = 'schema_version'").pluck().get())
         .toBe('16')
       expect(readEvidence(inspection)).toEqual(before)
@@ -73,9 +75,38 @@ describe('audit event index migration [audit P5]', () => {
   })
 })
 
-/** Reads the retained versions and audit rows that the upgrade must leave alone. */
+/** Lists the audit-event indexes present in a closed store. */
+function readAuditIndexes(databasePath: string): unknown {
+  const database = new Database(databasePath, { readonly: true })
+  try {
+    return database.prepare(`SELECT name FROM sqlite_master
+      WHERE type = 'index' AND name LIKE '%_audit_event' ORDER BY name`).pluck().all()
+  } finally {
+    database.close()
+  }
+}
+
+/** Stores one GPX revision that points at an existing audit event. */
+function insertGpxRevision(database: typeof Database, missionId: string) {
+  const recordedAt = '2026-08-30T10:00:00.000Z'
+  database.prepare(`INSERT INTO gpx_track_imports (
+    id, mission_id, source_path, file_name, display_name, geometry_json, imported_at, updated_at
+  ) VALUES ('gpx', ?, '/synthetic.gpx', 'synthetic.gpx', 'Synthetic', '{}', ?, ?)`)
+    .run(missionId, recordedAt, recordedAt)
+  database.prepare(`INSERT INTO gpx_import_revisions (
+    id, mission_id, import_id, revision_sequence, source_revision_sequence, source_bytes_base64,
+    source_path, file_name, display_name, geometry_json, timing_class, completeness, recorded_at,
+    audit_event_id
+  ) VALUES ('gpx-revision', ?, 'gpx', 1, 1, ?, '/synthetic.gpx', 'synthetic.gpx', 'Synthetic', '{}',
+    'undated', 'complete', ?, (SELECT id FROM mission_events ORDER BY rowid LIMIT 1))`)
+    .run(missionId, 'A'.repeat(50_000), recordedAt)
+}
+
+/** Reads the retained evidence and audit rows that the upgrade must leave alone. */
 function readEvidence(database: typeof Database) {
   const versions = database.prepare('SELECT * FROM mission_object_versions ORDER BY id').all()
+  const revisions = database.prepare('SELECT * FROM gpx_import_revisions ORDER BY id').all()
   expect(versions).not.toEqual([])
-  return { versions, events: database.prepare('SELECT * FROM mission_events ORDER BY rowid').all() }
+  expect(revisions).toHaveLength(1)
+  return { versions, revisions, events: database.prepare('SELECT * FROM mission_events ORDER BY rowid').all() }
 }

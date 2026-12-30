@@ -190,7 +190,8 @@ const { installLiveOnlyIndexes } = require('./live-only-indexes.cjs')
 
 // 14 added GPX restoration and its replay visibility history [DON-309].
 // 15 records the optional typed Irish Grid reference on the marker [DON-393].
-// 16 indexes the audit event behind each GPX revision and object version [audit P5].
+// 16 allows indexes on the audit event behind each GPX revision and object
+// version. New stores have them; cleanup adds them to older stores [audit P5].
 const CURRENT_SCHEMA_VERSION = 16
 // The archive table inventory stays on format 13. The copied schema_version
 // row identifies the database schema inside the archive.
@@ -4969,7 +4970,7 @@ function migrate(db, archiveDirectory) {
           9007199254740991)
       )`).run(migrationTime)
 
-    installLiveOnlyIndexes(db)
+    installLiveOnlyIndexes(db, existingSchemaVersion === 0)
     repairZeroPairCoverage(db, migrationTime)
     repairCoverageAfterUnfencedReplayGenerations(db, migrationTime)
 

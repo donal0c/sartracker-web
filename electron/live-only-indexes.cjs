@@ -3,7 +3,7 @@
 /**
  * Lookup indexes that exist only in the live store. They hold no evidence and
  * are not part of archive format 13, so archive creation omits them, but only
- * when a stored definition matches exactly. The live migration runs these same
+ * when a stored definition matches exactly. The live store runs these same
  * definitions, which keeps the two from drifting apart.
  */
 const LIVE_ONLY_INDEX_SQL = Object.freeze({
@@ -18,11 +18,63 @@ const LIVE_ONLY_INDEX_SQL = Object.freeze({
     'CREATE INDEX idx_mission_object_versions_audit_event ON mission_object_versions(audit_event_id)',
 })
 
-/** Creates any missing live-only index inside the caller's migration transaction. */
-function installLiveOnlyIndexes(db) {
-  for (const sql of Object.values(LIVE_ONLY_INDEX_SQL)) {
-    db.exec(sql.replace('CREATE INDEX ', 'CREATE INDEX IF NOT EXISTS '))
+const AUDIT_EVENT_INDEX_TABLES = Object.freeze({
+  idx_gpx_revisions_audit_event: 'gpx_import_revisions',
+  idx_mission_object_versions_audit_event: 'mission_object_versions',
+})
+const AUDIT_EVENT_WARM_ROWS = 16
+
+/**
+ * Installs live-only indexes during the startup migration. Only a new store
+ * gets the audit-event indexes here. Building them on an existing store reads
+ * every stored GPX file, which must not count against the startup deadline, so
+ * cleanup builds them when it first needs them.
+ */
+function installLiveOnlyIndexes(db, isNewStore) {
+  for (const [name, sql] of Object.entries(LIVE_ONLY_INDEX_SQL)) {
+    if (!isNewStore && Object.hasOwn(AUDIT_EVENT_INDEX_TABLES, name)) continue
+    createIndexIfMissing(db, sql)
   }
 }
 
-module.exports = { LIVE_ONLY_INDEX_SQL, installLiveOnlyIndexes }
+/** Lists the audit-event indexes that this store does not have yet. */
+function listMissingAuditEventIndexes(db) {
+  const find = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?")
+  return Object.keys(AUDIT_EVENT_INDEX_TABLES).filter((name) => find.get(name) === undefined)
+}
+
+/**
+ * Reads the indexed column a few rows at a time without the write lock. The
+ * column sits behind each stored GPX file, so this brings those pages into the
+ * file cache and the index build holds the lock for less time.
+ */
+async function warmAuditEventColumn(db, indexName, betweenPages) {
+  const page = db.prepare(`SELECT rowid AS position, audit_event_id
+    FROM ${AUDIT_EVENT_INDEX_TABLES[indexName]} WHERE rowid > ? ORDER BY rowid LIMIT ${AUDIT_EVENT_WARM_ROWS}`)
+  let cursor = 0
+  while (true) {
+    await betweenPages()
+    const next = page.all(cursor).at(-1)?.position
+    // This read is only an optimisation; stop at any rowid it cannot page past.
+    if (!Number.isSafeInteger(next) || next <= cursor) return
+    cursor = next
+  }
+}
+
+/** Builds one audit-event index in its own write transaction. */
+function createAuditEventIndex(db, indexName) {
+  createIndexIfMissing(db, LIVE_ONLY_INDEX_SQL[indexName])
+}
+
+/** Runs one exact definition unless an index of that name already exists. */
+function createIndexIfMissing(db, sql) {
+  db.prepare(sql.replace('CREATE INDEX ', 'CREATE INDEX IF NOT EXISTS ')).run()
+}
+
+module.exports = {
+  LIVE_ONLY_INDEX_SQL,
+  createAuditEventIndex,
+  installLiveOnlyIndexes,
+  listMissingAuditEventIndexes,
+  warmAuditEventColumn,
+}
