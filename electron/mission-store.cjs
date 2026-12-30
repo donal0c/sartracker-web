@@ -787,8 +787,10 @@ function createElectronMissionStore(options) {
     })
     const reads = activeLiveReviewReadsByMission.get(missionId) ?? new Set()
     activeLiveReviewReadsByMission.set(missionId, reads)
+    // One worker can serve many pages, so waiting for its exit must not retain their results.
+    const settled = checked.then(() => undefined, () => undefined)
     let tracked
-    tracked = Promise.allSettled([checked, workerExited]).then(() => undefined).finally(() => {
+    tracked = Promise.allSettled([settled, workerExited]).then(() => undefined).finally(() => {
       reads.delete(tracked)
       if (reads.size === 0 && activeLiveReviewReadsByMission.get(missionId) === reads) {
         activeLiveReviewReadsByMission.delete(missionId)

@@ -3,6 +3,8 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { setFlagsFromString } from 'node:v8'
+import { runInNewContext } from 'node:vm'
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -105,6 +107,7 @@ async function loadMap(options: {
   /** Seeks as a runtime without shared map reading would, leaving no pinned evidence. */
   readonly separateSeek?: boolean
   readonly beforeObjectPage?: () => void
+  readonly onTrackResult?: (page: object) => void
 } = {}) {
   const first = await store.readMissionReplay!({ missionId, selectedTime: new Date().toISOString(),
     ...SEEK_REQUEST, ...(options.separateSeek ? {} : { mapSession: true as const }) }, 'seek') as MissionReplayReadResult
@@ -116,7 +119,11 @@ async function loadMap(options: {
   await loadReplayMap({
     first, isCurrent: () => true, requestId: () => `map-${++sequence}`,
     store: {
-      readMissionReplayTrackChunk: (query, id) => store.readMissionReplayTrackChunk!(query, id),
+      readMissionReplayTrackChunk: async (query, id) => {
+        const page = await store.readMissionReplayTrackChunk!(query, id)
+        options.onTrackResult?.(page)
+        return page
+      },
       readMissionReplayObjectChunk: (query, id) => {
         options.beforeObjectPage?.()
         return store.readMissionReplayObjectChunk!(query, id)
@@ -209,6 +216,38 @@ describe('Replay map loading through the real mission store [audit P3]', () => {
     const { last } = await loadMap({ afterFinish: apply })
     expect(last).toMatchObject({ status: 'partial', data: expect.anything() })
     expect(last.message).toMatch(/changed while this map was loading/u)
+  }, 30_000)
+
+  it('never adds a fix the app stores after the seek to that selected time', async () => {
+    const { first, last } = await loadMap({ afterFinish: async () => {
+      // Recorded by the device long before the selected time, but only received now.
+      await store.addPosition({ mission_id: missionId, device_id: 'device-1', lat: 52.1, lon: -9.6,
+        timestamp: '2026-08-27T07:00:00.000Z', timestamp_source: 'fix' } as never)
+    } })
+    const seekAt = (selectedTime: string) => store.readMissionReplay!({ missionId, selectedTime, ...SEEK_REQUEST }, 'again')
+    expect(last).toMatchObject({ status: 'ready' })
+    expect(await seekAt(first.selectedTime)).toMatchObject({ totalTrackCount: FIX_COUNT })
+    expect(await seekAt(new Date().toISOString())).toMatchObject({ totalTrackCount: FIX_COUNT + 1 })
+  }, 30_000)
+
+  it('releases each page from main-process memory while the map worker is still running', async () => {
+    setFlagsFromString('--expose-gc')
+    const collectGarbage = runInNewContext('gc') as () => void
+    const results: WeakRef<object>[] = []
+    let retained: number | undefined
+    await loadMap({
+      onTrackResult: (page) => { results.push(new WeakRef(page)) },
+      afterTrackPage: async (page) => {
+        if (page !== 5) return
+        // Weak references are only cleared between tasks.
+        await new Promise((resolve) => setTimeout(resolve, 20))
+        collectGarbage()
+        retained = results.slice(0, 3).filter((result) => result.deref() !== undefined).length
+      },
+    })
+    expect(startedWorkers).toHaveLength(1)
+    expect(results).toHaveLength(5)
+    expect(retained).toBe(0)
   }, 30_000)
 
   it('keeps the map evidence when drawing one page takes longer than two seconds', async () => {

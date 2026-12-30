@@ -21,6 +21,7 @@ const { registerMissionReplayQueryIpcHandlers } = require(
       readonly trackChunk: string
       readonly objectChunk: string
       readonly filterPage?: string
+      readonly mapFinish?: string
     }
     readonly cancelChannel: string
     readonly missionStore: {
@@ -38,6 +39,7 @@ const { registerMissionReplayQueryIpcHandlers } = require(
         query: unknown,
         requestId: string,
       ) => Promise<unknown>
+      readonly finishMissionReplayMapLoad?: (query: unknown, requestId: string) => Promise<unknown>
       readonly cancelMissionReplay: (requestId: string) => Promise<boolean>
     }
     readonly validateIpcSender: (event: unknown) => void
@@ -409,6 +411,28 @@ describe('Mission Replay query IPC ownership [DON-278]', () => {
       outingIds: null,
       timezone: 'Europe/Dublin',
     }, '12:mission-replay:bounded-query')
+  })
+
+  it('routes the map evidence comparison to the store with only its bounded fields [audit P3]', async () => {
+    const handlers = new Map<string, (event: unknown, ...args: readonly unknown[]) => unknown>()
+    const finishMissionReplayMapLoad = vi.fn().mockResolvedValue({ evidenceChanged: true })
+    registerMissionReplayQueryIpcHandlers({
+      ipcMain: { handle: (channel, handler) => handlers.set(channel, handler) },
+      readChannels: { state: 'state', trackChunk: 'trackChunk', objectChunk: 'objectChunk', mapFinish: 'mapFinish' },
+      cancelChannel: 'cancel',
+      missionStore: { readMissionReplay: vi.fn(), readMissionReplayFilterPage: vi.fn(),
+        readMissionReplayTrackChunk: vi.fn(), readMissionReplayObjectChunk: vi.fn(),
+        cancelMissionReplay: vi.fn(), finishMissionReplayMapLoad },
+      validateIpcSender: vi.fn(),
+    })
+    const sender = Object.assign(new EventEmitter(), { id: 12 })
+    const query = { missionId: 'mission-1', selectedTime: '2026-08-28T12:00:00.000Z', trackLimit: 100,
+      replayGeneration: 3, totalTrackCount: 7 }
+
+    await expect(handlers.get('mapFinish')?.({ sender }, { ...query, extra: 'x' }, 'finish'))
+      .resolves.toEqual({ evidenceChanged: true })
+    expect(finishMissionReplayMapLoad).toHaveBeenCalledWith({ ...query, objectLimit: 100,
+      deviceIds: null, outingIds: null, timezone: 'Europe/Dublin' }, '12:mission-replay:finish')
   })
 
   it('owns bounded Replay filter-choice page IPC on the same cancellable worker lane', async () => {

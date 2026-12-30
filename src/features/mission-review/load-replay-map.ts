@@ -144,9 +144,11 @@ export async function loadReplayMap(input: {
     const limitations = first.limitations.filter((entry) => !['large_object_details_summarized', 'undated_gpx_static', 'outing_filter_choices_paged', 'static_gpx_summary_truncated'].includes(entry.code))
     const data = await projector.finish(objects)
     if (!isCurrent()) return
-    // Drawing can take seconds, so compare again immediately before showing the map.
-    const evidenceChanged = changedBeforeDrawing || await hasEvidenceChanged()
+    // Always compare again before showing the map: this read also refuses a mission
+    // that became unavailable during drawing, even if a change was already found.
+    const changedWhileDrawing = await hasEvidenceChanged()
     if (!isCurrent()) return
+    const evidenceChanged = changedBeforeDrawing || changedWhileDrawing
     const hasLimitations = limitations.length > 0 || data.limitations.length > 0
     const message = hasLimitations ? 'Map loaded with evidence limitations; see the warnings below.' : 'Selected-time dated evidence loaded. Undated GPX is excluded from this timeline.'
     input.publish({ status: hasLimitations || evidenceChanged ? 'partial' : 'ready', data, loaded: total, total,
