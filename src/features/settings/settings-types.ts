@@ -122,7 +122,7 @@ export type AppSettings = {
   readonly settingsRecoveryNotice?: string
   /**
    * Present until the next save when an earlier version saved a mission folder
-   * that was never written to; says not to rely on a backup there [audit B10].
+   * that never had any effect; says not to rely on a backup there [audit B10].
    */
   readonly unusedMissionRootsNotice?: string
 }
@@ -159,6 +159,8 @@ export type RuntimeBootstrapSettings = {
    * the Traccar settings must be entered again (M-47).
    */
   readonly trackingDisabledCode?: 'tracking_credentials_unreadable' | 'tracking_settings_unreadable'
+  /** The same warning as `AppSettings.unusedMissionRootsNotice`, for the main screen [audit B10]. */
+  readonly unusedMissionRootsNotice?: string
   readonly stationaryAttentionConfig?: {
     readonly heartbeatWindowMs: number
     readonly heartbeatToleranceMs: number

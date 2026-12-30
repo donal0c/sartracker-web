@@ -251,6 +251,15 @@ function createElectronSettingsStore(options) {
         })
       }
       if (settingsRecoveries.length > 0) next.settingsRecoveries = settingsRecoveries
+      // Record the removed folders in the same atomic write that removes them,
+      // so the evidence survives even if the runtime log cannot be written.
+      const unusedRoots = previous.unusedMissionRoots
+      const removesUnusedRoots = describeUnusedMissionRoots(unusedRoots) !== null
+      const rootRemovals = [
+        ...previous.unusedMissionRootRemovals,
+        ...(removesUnusedRoots ? [{ recordedAt: now().toISOString(), ...unusedRoots }] : []),
+      ]
+      if (rootRemovals.length > 0) next.unusedMissionRootRemovals = rootRemovals
       const history = [...previous.adminRosterHistory]
       if (JSON.stringify(previous.missionDefaults.adminRoster) !== JSON.stringify(next.missionDefaults.adminRoster)) {
         if (history.length >= 10_000) throw new Error('Administrator roster history is full. Contact support before changing it.')
@@ -291,8 +300,7 @@ function createElectronSettingsStore(options) {
           fields: { setAsideFileName: gap.setAsideFileName },
         })
       }
-      const unusedRoots = previous.unusedMissionRoots
-      if (describeUnusedMissionRoots(unusedRoots) !== null) {
+      if (removesUnusedRoots) {
         logSettingsEvent({
           level: 'warn',
           event: 'unused_mission_roots_removed',
@@ -332,6 +340,7 @@ function createElectronSettingsStore(options) {
 
   async function loadRuntimeBootstrapSettings(forceConnect = false) {
     const persisted = await readPersisted()
+    const unusedMissionRootsNotice = describeUnusedMissionRoots(persisted.unusedMissionRoots)
     const secretResult = await readSecret(
       persisted.dataSource.authMode,
       persisted.credentialGeneration,
@@ -376,6 +385,7 @@ function createElectronSettingsStore(options) {
       ...(persisted.settingsRecovery !== null
         ? { trackingDisabledCode: 'tracking_settings_unreadable' }
         : credentialsUnreadable ? { trackingDisabledCode: 'tracking_credentials_unreadable' } : {}),
+      ...(unusedMissionRootsNotice === null ? {} : { unusedMissionRootsNotice }),
     }
   }
 
@@ -638,6 +648,7 @@ function normalizePersistedSettings(parsed, settingsRecovery) {
     settingsRecovery,
     settingsRecoveries: readSettingsRecoveries(parsed.settingsRecoveries),
     unusedMissionRoots: readUnusedMissionRoots(parsed.missionDefaults),
+    unusedMissionRootRemovals: readUnusedMissionRootRemovals(parsed.unusedMissionRootRemovals),
     credentialGeneration: readCredentialGeneration(parsed.credentialGeneration),
     adminRosterHistory: readAdminRosterHistory(parsed.adminRosterHistory),
     missionDefaults: normalizeMissionDefaults({
@@ -660,7 +671,7 @@ function normalizePersistedSettings(parsed, settingsRecovery) {
 
 /**
  * Reads the folders an earlier version let the team save as mission roots.
- * Nothing was ever written to them, so the team must be told [audit B10].
+ * They never had any effect, so the team must be told [audit B10].
  */
 function readUnusedMissionRoots(missionDefaults) {
   const saved = readObject(missionDefaults)
@@ -670,14 +681,23 @@ function readUnusedMissionRoots(missionDefaults) {
   }
 }
 
-/** Says which saved folders never received any data, or null when none were saved [audit B10]. */
+/**
+ * Reads the record of removed mission roots so later saves keep it. No decision
+ * depends on it, so an unexpected value is carried over rather than refused or dropped.
+ */
+function readUnusedMissionRootRemovals(value) {
+  if (value === undefined) return []
+  return Array.isArray(value) ? value : [value]
+}
+
+/** Says which saved folders never had any effect, or null when none were saved [audit B10]. */
 function describeUnusedMissionRoots(roots) {
   const folders = [
     ...(roots?.primary ? [`Primary mission root: ${roots.primary}`] : []),
     ...(roots?.backup ? [`Backup mission root: ${roots.backup}`] : []),
   ]
   if (folders.length === 0) return null
-  return `An earlier version let you save a mission folder in Settings, but SAR Tracker never wrote mission data or a backup there. Do not rely on finding a backup in it. ${folders.join('. ')}. Mission data and its backup copy are in the SAR Tracker data folder on this computer. This message is removed when you save Settings.`
+  return `An earlier version let you save a mission folder in Settings, but that setting never controlled where SAR Tracker kept mission data or its backup. Do not rely on a separate backup there. ${folders.join('. ')}. Mission data and its backup copy are in the SAR Tracker data folder on this computer. This message is removed when you save Settings.`
 }
 
 /**
