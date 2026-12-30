@@ -1,5 +1,5 @@
-import { randomUUID } from 'node:crypto'
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { createHash, randomUUID } from 'node:crypto'
+import { mkdirSync, mkdtempSync, readdirSync, rmdirSync, rmSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -20,6 +20,8 @@ type Store = {
   startMissionCleanup: (input: RecordValue, context: RecordValue) => Promise<{ state: string }>
   recordIngestRejections: (input: RecordValue) => Promise<RejectionResult>
   setRendererEvidencePending: (input: RecordValue) => Promise<void>
+  establishRendererEvidenceProtocol: () => Promise<void>
+  listRendererEvidenceScopesAwaitingClosure: () => Promise<readonly RecordValue[]>
   readCoverageClaim: (input: RecordValue, requestId: string) => Promise<{ databaseReady: boolean; blockers: readonly string[] }>
   listIngestAnomalies: (missionId: string) => Promise<readonly unknown[]>
   prepareClose: () => Promise<void>
@@ -31,6 +33,11 @@ const { createElectronMissionStore } = require('../../electron/mission-store.cjs
     startMissionArchiveCreateWorker: WorkerStart
     startArchiveCleanupWorker: WorkerStart
   }) => Store
+}
+const { createIngestAnomalyOutbox } = require('../../electron/ingest-anomaly-outbox.cjs') as {
+  createIngestAnomalyOutbox: (input: RecordValue) => {
+    readRendererEvidencePending: () => Promise<{ missionIds: readonly string[]; uncertain: boolean }>
+  }
 }
 const { startMissionArchiveCreateWorker } = require('../../electron/mission-archive-runner.cjs') as {
   startMissionArchiveCreateWorker: WorkerStart
@@ -135,3 +142,70 @@ it.each(['finalize', 'cleanup'] as const)(
     }
   }, 60_000,
 )
+
+it('leaves a restart uncertain when a live crash marker fails during an archive with recovery waiting [audit P4]', async () => {
+  const directory = mkdtempSync(path.join(tmpdir(), 'sartracker-archive-live-evidence-'))
+  let workerEntered = false
+  let release: () => void = () => undefined
+  const released = new Promise<void>((resolve) => { release = resolve })
+  const store = createElectronMissionStore({
+    userDataPath: directory,
+    startMissionArchiveCreateWorker: async (input) => {
+      workerEntered = true
+      await released
+      return startMissionArchiveCreateWorker(input)
+    },
+    startArchiveCleanupWorker,
+  })
+  let running: Promise<unknown> | undefined
+  let recovery: Promise<unknown> | undefined
+  try {
+    const archived = await store.createMission({ name: 'Archived mission' })
+    await store.finishMission(archived.id)
+    const live = await store.createMission({ name: 'Live mission' })
+    await store.establishRendererEvidenceProtocol()
+    running = store.finalizeMission(archived.id, {
+      passphrase: 'Four calm words 2026!',
+      recoveryCode: '01234-56789-ABCDE-FGHJK-MNPQR-STVWX-YZ012-34567',
+    }, { operationId: randomUUID(), onProgress: () => undefined })
+    void running.catch(() => undefined)
+    await vi.waitFor(() => expect(workerEntered).toBe(true), { timeout: 20_000 })
+
+    // A directory in the marker's place makes the real durable write fail.
+    const outboxPath = path.join(directory, 'ingest-anomaly-outbox')
+    const scope = createHash('sha256').update(live.id).digest('hex').slice(0, 16)
+    const blocker = path.join(outboxPath, `renderer-evidence-pending-${scope}.json.marker`)
+    mkdirSync(blocker)
+    let failure: unknown
+    const marked = store.setRendererEvidencePending({ mission_id: live.id, pending: true })
+      .catch((error: unknown) => { failure = error })
+    let recoverySettled = false
+    recovery = store.listRendererEvidenceScopesAwaitingClosure()
+      .finally(() => { recoverySettled = true })
+    void recovery.catch(() => undefined)
+    await vi.waitFor(() => expect(failure).toBeInstanceOf(Error), { timeout: 5_000 })
+    await marked
+    expect(recoverySettled).toBe(false)
+
+    // A restart now sees only the files on disk, without the failed marker.
+    rmdirSync(blocker)
+    const restarted = createIngestAnomalyOutbox({
+      directoryPath: outboxPath, projectEnvelope: () => undefined,
+    })
+    await expect(restarted.readRendererEvidencePending())
+      .resolves.toMatchObject({ missionIds: [], uncertain: true })
+
+    release()
+    await running
+    await expect(recovery).resolves.toEqual(expect.arrayContaining([
+      expect.objectContaining({ mission_id: live.id }),
+    ]))
+  } finally {
+    release()
+    await running?.catch(() => undefined)
+    await recovery?.catch(() => undefined)
+    await store.prepareClose()
+    store.close()
+    rmSync(directory, { recursive: true, force: true })
+  }
+}, 60_000)

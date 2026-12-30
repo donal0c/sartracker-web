@@ -27,8 +27,8 @@ const ACKNOWLEDGEABLE_EVIDENCE_LOSS_REASONS = new Set([
   'renderer_pending_capacity_exhausted',
 ])
 const RENDERER_EVIDENCE_PENDING_REASON = 'renderer_evidence_pending'
-// Lane of the profile-wide protocol file. It belongs to no mission, so a
-// mission fence must not delay withdrawing trust in the pending markers.
+// Lane for establishing the profile-wide protocol file. It belongs to no
+// mission, so a mission fence alone does not delay it. Withdrawal uses no lane.
 const RENDERER_EVIDENCE_PROTOCOL_LANE = 'renderer-evidence-protocol'
 const RENDERER_EVIDENCE_SCOPE_REASONS = new Set([
   'active_mission',
@@ -66,6 +66,8 @@ function createIngestAnomalyOutbox(options) {
   // Admission order per mission scope. A mission's fence holds only its lane.
   const laneTails = new Map()
   let globalBarrier = Promise.resolve()
+  // Counts withdrawals, so an older queued establishment cannot restore trust.
+  let rendererEvidenceProtocolWithdrawals = 0
   // Missions whose finalization, archive or cleanup is running right now.
   const fencedScopes = new Set()
   let replayRetryTimer = null
@@ -251,26 +253,33 @@ function createIngestAnomalyOutbox(options) {
     })
   }
 
-  /** Orders protocol changes with each other and with profile-wide reads and clears. */
-  function enqueueProtocol(operation) {
-    return admit([RENDERER_EVIDENCE_PROTOCOL_LANE], () => runSerialized(operation))
-  }
-
-  /** Records that this profile's renderer now keeps pending markers. */
+  /**
+   * Records that this profile's renderer now keeps pending markers. It waits
+   * for earlier profile-wide reads, which must still see the old state, and
+   * does nothing if trust was withdrawn after it was requested.
+   */
   function establishRendererEvidenceProtocol() {
-    return enqueueProtocol(async () => {
+    const withdrawalsAtRequest = rendererEvidenceProtocolWithdrawals
+    return admit([RENDERER_EVIDENCE_PROTOCOL_LANE], () => runSerialized(async () => {
+      if (rendererEvidenceProtocolWithdrawals !== withdrawalsAtRequest) return
       await fs.mkdir(options.directoryPath, { recursive: true })
       await writeFileDurably(
         path.join(options.directoryPath, RENDERER_EVIDENCE_PROTOCOL_MARKER_NAME),
         JSON.stringify({ version: 1 }),
         { platform },
       )
-    })
+    }))
   }
 
-  /** Withdraws the protocol after a failed marker write, so absence proves nothing. */
+  /**
+   * Withdraws the protocol after a failed marker write, so absence proves
+   * nothing. It never waits for a fence or for profile-wide work behind one: a
+   * crash in that wait would leave a restart trusting the missing marker.
+   * Overtaking a waiting read is safe, as it can only make that read uncertain.
+   */
   function invalidateRendererEvidenceProtocol() {
-    return enqueueProtocol(() => removeFileIfPresent(
+    rendererEvidenceProtocolWithdrawals += 1
+    return runSerialized(() => removeFileIfPresent(
       path.join(options.directoryPath, RENDERER_EVIDENCE_PROTOCOL_MARKER_NAME),
     ))
   }

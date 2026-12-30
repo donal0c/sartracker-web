@@ -1167,6 +1167,27 @@ describe('durable ingest anomaly outbox [DON-268]', () => {
       await fenced
     })
 
+    it('withdraws marker trust before the archive ends even when profile-wide recovery is waiting', async () => {
+      const { outbox, events, gate, fenced, directory } = await holdFence()
+      const protocolName = 'renderer-evidence-protocol-v1.json.marker'
+      await outbox.establishRendererEvidenceProtocol()
+      const waitingRead = outbox.readRendererEvidencePending()
+      // This older request must not restore the trust withdrawn after it.
+      const waitingEstablish = outbox.establishRendererEvidenceProtocol()
+      const withdrawn = outbox.invalidateRendererEvidenceProtocol()
+        .then(() => { events.push('withdrawn') })
+      try {
+        await vi.waitFor(() => expect(events).toEqual(['started', 'withdrawn']))
+        expect(await readdir(directory)).not.toContain(protocolName)
+      } finally { gate.release() }
+      await Promise.all([fenced, withdrawn, waitingEstablish])
+      await expect(waitingRead).resolves.toMatchObject({ uncertain: true })
+      expect(await readdir(directory)).not.toContain(protocolName)
+      // A request made after the withdrawal starts a new trusted period.
+      await outbox.establishRendererEvidenceProtocol()
+      expect(await readdir(directory)).toContain(protocolName)
+    })
+
     it('keeps retrying a failed live projection during the archive', async () => {
       let attempts = 0
       const { gate, fenced, outbox } = await holdFence({
