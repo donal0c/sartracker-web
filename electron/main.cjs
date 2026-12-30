@@ -952,6 +952,8 @@ function installCrashCapture(crashLog, runtimeLog) {
   })
 }
 
+const followOnCrashWrites = new Set()
+
 async function handleFatalMainProcessError(input) {
   const summary =
     input.error instanceof Error
@@ -988,7 +990,12 @@ async function handleFatalMainProcessError(input) {
       event: input.kind === 'uncaughtException' ? 'uncaught_exception' : 'unhandled_rejection',
       fields: { name: input.error instanceof Error ? input.error.name : 'Error' },
     })),
-  ])
+  ]).then(async results => {
+    // Include overlapping crash records in the same bounded wait. A second
+    // fault never starts a new exit decision or extends the first deadline.
+    while (followOnCrashWrites.size) await Promise.allSettled([...followOnCrashWrites])
+    return results
+  })
   const rendererTeardownCoordinator =
     electronRuntimeContext.rendererTeardownCoordinator
   const rendererFenceWait = rendererTeardownCoordinator === null
@@ -1067,9 +1074,11 @@ async function handleFatalMainProcessError(input) {
 
 /** Records a fault raised while another terminal fault response owns the process. */
 function recordFollowOnFatal(input, summary, detail) {
-  void Promise.resolve()
+  const write = Promise.resolve()
     .then(() => input.crashLog.record({ kind: input.kind, summary, detail }))
     .catch(() => undefined)
+  followOnCrashWrites.add(write)
+  void write.then(() => followOnCrashWrites.delete(write))
   void Promise.resolve()
     .then(() => input.runtimeLog.append({
       level: 'error',

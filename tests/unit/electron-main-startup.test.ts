@@ -2046,6 +2046,34 @@ describe('Electron main startup', () => {
     )
   })
 
+  it('lets the second concurrent crash record finish before exiting [DON-449]', async () => {
+    const processOn = vi.spyOn(process, 'on').mockImplementation(() => process)
+    const electronMock = createElectronMock(vi.fn(), undefined, true)
+    const logs = createInMemoryStartupLogs()
+    let release!: () => void
+    const held = new Promise<undefined>(resolve => { release = () => resolve(undefined) })
+    logs.crashLog.record.mockResolvedValueOnce(undefined).mockImplementationOnce(() => held)
+    Module._load = ((request: string, parent: NodeJS.Module | null, isMain: boolean) => {
+      if (request === 'electron') return electronMock
+      if (request === './crash-log.cjs') return { ...originalLoad(request, parent, isMain), createCrashLog: () => logs.crashLog }
+      if (request === './renderer-teardown-coordinator.cjs') {
+        return { createRendererTeardownCoordinator: () => rendererTeardownCoordinatorStub() }
+      }
+      return originalLoad(request, parent, isMain)
+    }) as typeof Module._load
+    require('../../electron/main.cjs')
+    const fatal = await findFatalHandler(processOn, 'unhandledRejection')
+    fatal(new Error('first fatal fault'))
+    fatal(new Error('second fatal fault'))
+    try {
+      await vi.waitFor(() => expect(logs.crashLog.record).toHaveBeenCalledTimes(2))
+      await new Promise(resolve => setTimeout(resolve, 100))
+      expect(electronMock.app.exit).not.toHaveBeenCalled()
+    } finally { release() }
+    await vi.waitFor(() => expect(electronMock.app.exit).toHaveBeenCalledWith(1))
+    expect(electronMock.app.relaunch).toHaveBeenCalledOnce()
+  })
+
   it('handles concurrent fatal faults with one response and one relaunch', async () => {
     const processOn = vi.spyOn(process, 'on').mockImplementation(() => process)
     const electronMock = createElectronMock(vi.fn(), undefined, true)
@@ -2063,7 +2091,6 @@ describe('Electron main startup', () => {
     fatalHandler(new Error('first fatal fault'))
     fatalHandler(new Error('second fatal fault'))
     await vi.waitFor(() => expect(electronMock.app.exit).toHaveBeenCalledWith(1))
-    await new Promise((resolve) => setTimeout(resolve, 50))
 
     expect(electronMock.app.relaunch).toHaveBeenCalledOnce()
     expect(electronMock.app.exit).toHaveBeenCalledOnce()
