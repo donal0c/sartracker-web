@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MissionReviewWorkspace } from '../../src/components/mission-review-workspace'
 import { useReviewFailureStore } from '../../src/features/mission-review/review-failure-store'
 import { formatDublinDateTimeLocal } from '../../src/features/mission-review/dublin-local-time'
+import { shouldIgnoreMapInteraction } from '../../src/features/map/map-interaction-guards'
 import { useMapTargetStore } from '../../src/features/map/map-target-store'
 import {
   applyMissionReviewController,
@@ -114,7 +115,7 @@ describe('docked Review follows the running mission [audit B9]', { timeout: 30_0
 
     clickButton('Zoom')
     expect(useMapTargetStore.getState().activeTarget).toMatchObject({
-      latitude: 53.02, longitude: -9.7, label: SECOND_MARKER,
+      latitude: 53.02, longitude: expect.closeTo(-8.02, 6), label: SECOND_MARKER,
     })
 
     await clickRefresh()
@@ -418,7 +419,9 @@ describe('docked Review follows the running mission [audit B9]', { timeout: 30_0
       await setOpen(false)
       expect(notices()).toEqual([expect.stringContaining(failedEntry)])
       expect(notices()[0]).toContain(`not recorded for ${FIRST_NAME}`)
-      expect(notices()[0]).toContain(`Outing: ${FIRST_AREA} outing`)
+      expect(notices()[0]).toContain(`Outing: ${FIRST_AREA} outing, started `)
+      const { areas } = useMissionReviewStore.getState().searchOperations
+      expect(notices()[0]).toContain(`Search area: ${FIRST_AREA} (${areas[0]!.id})`)
       clickButton('Dismiss')
       expect(notices()).toEqual([])
     },
@@ -478,6 +481,51 @@ describe('docked Review follows the running mission [audit B9]', { timeout: 30_0
     expect(notices()).toEqual([])
   })
 
+  it('puts the newest failure first with a pinned count, and scrolls back to it', async () => {
+    const report = (key: string, reason: string) => act(async () => useReviewFailureStore.getState().reportFailure({
+      key, kind: 'pass', missionName: FIRST_NAME, details: ['Notes: long entry'], reason,
+    }))
+    await report('one', 'First refusal.')
+    expect(field('review-failures-count')).toBeNull()
+    const list = host.querySelector<HTMLElement>('[data-testid="review-failures-list"]')!
+    list.scrollTop = 200
+    await report('two', 'Second refusal.')
+    expect(notices()).toEqual([
+      expect.stringContaining('Second refusal.'), expect.stringContaining('First refusal.'),
+    ])
+    expect(list.scrollTop).toBe(0)
+    expect(field('review-failures-count')?.textContent).toContain('2 failures')
+    expect(list.contains(field('review-failures-count'))).toBe(false)
+
+    // An older entry that fails again is news too.
+    list.scrollTop = 200
+    await report('one', 'Refused again.')
+    expect(notices()).toEqual([
+      expect.stringContaining('Refused again.'), expect.stringContaining('Second refusal.'),
+    ])
+    expect(list.scrollTop).toBe(0)
+
+    // The second click of a double-click lands on the next notice and must not dismiss it.
+    const dismiss = (detail: number) => act(() => {
+      findButton('Dismiss')!.dispatchEvent(new MouseEvent('click', { bubbles: true, detail }))
+    })
+    dismiss(1)
+    dismiss(2)
+    expect(notices()).toEqual([expect.stringContaining('Second refusal.')])
+  })
+
+  it('keeps clicks on the notice text away from the live map', async () => {
+    await act(async () => useReviewFailureStore.getState().reportFailure({
+      key: 'one', kind: 'pass', missionName: FIRST_NAME, details: ['Team: Team One'], reason: 'Disk is full.',
+    }))
+    for (const target of host.querySelectorAll('[data-testid="review-failures"] *')) {
+      expect(shouldIgnoreMapInteraction({
+        currentMissionId: 'mission-1', missionPhase: 'active', target,
+        interactiveSelector: 'button, input, select, label, textarea, a',
+      })).toBe(true)
+    }
+  })
+
   it('moves an open full-width Review from a finished mission to the one that starts', async () => {
     const first = await startMission(FIRST_NAME, FIRST_MARKER, 52.01)
     await act(async () => { await missions.finishMission() })
@@ -509,7 +557,18 @@ describe('docked Review follows the running mission [audit B9]', { timeout: 30_0
       missionStore: {
         ...store,
         listMissions: () => listMissions(),
-        listArchiveAttachmentPage: async () => ({ entries: [], nextCursor: null, totalCount: 0 }),
+        // Two retained files that share one name, as an archive can hold.
+        listArchiveAttachmentPage: async () => ({
+          entries: ['marker-1', 'marker-2'].map((referenceId) => ({
+            attachmentPath: 'photo.jpg', referenceKind: 'marker', referenceId,
+          })),
+          nextCursor: null,
+          totalCount: 2,
+        }),
+        openAttachment: async ({ referenceId }: { readonly referenceId: string }) => {
+          if (referenceId === 'marker-1') throw new Error('Attachment missing.')
+          return true
+        },
       },
       layerCatalogStore: { listMetadata: async () => [] },
       applyRuntime: applyMissionReviewRuntime,
@@ -518,6 +577,12 @@ describe('docked Review follows the running mission [audit B9]', { timeout: 30_0
     await waitForSnapshot(first.id)
     clickButton('Marker Log')
     expect(host.textContent).toContain(FIRST_MARKER)
+
+    // Opening one of two files with the same name leaves the other's refusal in place.
+    await waitUntil(() => expect(field('mission-review-archived-attachment-marker-1')).not.toBeNull())
+    await press('mission-review-archived-attachment-marker-1')
+    await press('mission-review-archived-attachment-marker-2')
+    expect(notices()).toEqual([expect.stringContaining('Attached to: marker marker-1')])
 
     await clickRefresh()
     await waitUntil(() => expect(useMissionReviewStore.getState().refreshing).toBe(false))
@@ -650,7 +715,7 @@ describe('docked Review follows the running mission [audit B9]', { timeout: 30_0
     await act(async () => { mission = await missions.startMission({ name, startTime: wholeMinute(-10) }) })
     await store.upsertMarker({
       mission_id: mission.id, type: 'clue', name: marker, description: null,
-      lat, lon: -9.7, irish_grid_e: 480000, irish_grid_n: 580000,
+      lat, lon: 45 - lat, irish_grid_e: 480000, irish_grid_n: 580000,
       display_order: 0, label_size: 14, attachment_path: `/field/${lat}.jpg`,
     } as Parameters<MissionStore['upsertMarker']>[0])
     return mission

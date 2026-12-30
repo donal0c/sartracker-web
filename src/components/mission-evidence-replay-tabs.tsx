@@ -267,8 +267,8 @@ export function SearchOperationsTab(props: {
         missionName: props.mission.name,
         reason,
         details: [
-          `Search area: ${area.name}`,
-          `Outing: ${outing.label}`,
+          `Search area: ${area.name} (${area.id})`,
+          `Outing: ${outing.label}, started ${formatReplayTime(outing.started_at, 'Europe/Dublin')}`,
           `Team: ${teamId}`,
           `Coordinator: ${coordinatorName}`,
           ...detailLine('Participants', assignmentParticipantIds),
@@ -315,8 +315,8 @@ export function SearchOperationsTab(props: {
         missionName: props.mission.name,
         reason,
         details: [
-          `Search area: ${area.name}`,
-          ...detailLine('Outing', outing?.label ?? ''),
+          `Search area: ${area.name} (${area.id})`,
+          ...(outing === null ? [] : [`Outing: ${outing.label}, started ${formatReplayTime(outing.started_at, 'Europe/Dublin')}`]),
           `Team: ${assignment.team_id}`,
           `Assignment: ${assignment.id}`,
           `Outcome: ${outcome}`,

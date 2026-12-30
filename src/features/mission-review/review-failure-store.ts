@@ -12,8 +12,9 @@ export type ReviewFailure = {
 }
 
 type ReviewFailureStoreState = {
+  /** Newest first, so the latest failure is the one in view. */
   readonly failures: readonly ReviewFailure[]
-  /** Adds a failure, or updates it in place when the same entry fails again. */
+  /** Puts a failure first, replacing any earlier notice for the same entry. */
   readonly reportFailure: (failure: ReviewFailure) => void
   /** Removes one failure: the operator dismissed it, or that same entry has now succeeded. */
   readonly clearFailure: (key: string) => void
@@ -27,9 +28,7 @@ type ReviewFailureStoreState = {
 export const useReviewFailureStore = create<ReviewFailureStoreState>((set) => ({
   failures: [],
   reportFailure: (failure) => set((state) => ({
-    failures: state.failures.some((entry) => entry.key === failure.key)
-      ? state.failures.map((entry) => entry.key === failure.key ? failure : entry)
-      : [...state.failures, failure],
+    failures: [failure, ...state.failures.filter((entry) => entry.key !== failure.key)],
   })),
   clearFailure: (key) => set((state) => ({
     failures: state.failures.filter((failure) => failure.key !== key),

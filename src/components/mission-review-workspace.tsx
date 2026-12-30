@@ -663,7 +663,11 @@ export function MissionReviewWorkspace() {
       return
     }
     const openedFromMissionName = snapshot?.mission.name ?? 'an unnamed mission'
-    const failureKey = JSON.stringify(['file', openedFromMissionId, path])
+    // Different archived attachments can share a file name, so the retained reference tells them apart.
+    const archivedReference = reviewSource === 'archive' && reference !== null
+      ? `${reference.referenceKind} ${reference.referenceId}`
+      : null
+    const failureKey = JSON.stringify(['file', openedFromMissionId, path, archivedReference])
 
     try {
       if (retainedArchiveSession !== null && reviewSource !== 'archive') {
@@ -695,7 +699,7 @@ export function MissionReviewWorkspace() {
         kind: 'file',
         missionName: openedFromMissionName,
         reason,
-        details: [`File: ${path}`],
+        details: [`File: ${path}`, ...(archivedReference === null ? [] : [`Attached to: ${archivedReference}`])],
       })
       if (shownMissionIdRef.current !== openedFromMissionId) return
       setPathFeedback(null)
