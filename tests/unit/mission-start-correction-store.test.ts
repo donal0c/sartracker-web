@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -26,6 +26,7 @@ const require = createRequire(import.meta.url)
 const Database = require('better-sqlite3')
 const { readMissionReplayState } = require('../../electron/mission-replay-query.cjs')
 const { readCoverageDeviceUniverse } = require('../../electron/coverage-query.cjs')
+const { hasUnreconciledCoverageHistory } = require('../../electron/coverage-history-completeness.cjs')
 const { createTrailBoundaries } = require('../../shared/trail-path.mjs')
 const { createElectronMissionStore } = require('../../electron/mission-store.cjs') as {
   readonly createElectronMissionStore: (options: {
@@ -565,6 +566,116 @@ describe('correcting a mission start recorded by a fast clock [audit B4]', () =>
     await expect(remove()).rejects.toThrow(/clock is earlier .* correct the time first/u)
     await correct(missionId)
     await expect(remove()).resolves.toMatchObject({ removed_at: NOW })
+  })
+
+  it('moves a chosen history start that would otherwise fall after the person was added, and can still finish', async () => {
+    vi.setSystemTime('2026-08-20T09:00:00.000Z')
+    const { id } = await store.createMission({ name: 'Chosen history start' })
+    const chosen = '2026-08-20T10:30:00.000Z'
+    vi.setSystemTime('2026-08-20T11:10:00.000Z')
+    await store.addMissionParticipant({ mission_id: id, kind: 'device', ref: '30', effective_from: chosen, confirmed_by: 'Coordinator' })
+    await store.addMissionParticipant({ mission_id: id, kind: 'group', effective_from: chosen, confirmed_by: 'Coordinator',
+      ref: { traccar_group_id: '101', name: 'Team A', member_device_ids: ['11'] } })
+    vi.setSystemTime('2026-08-20T10:40:00.000Z')
+    await store.recordMissionClockMovedBack(id)
+    // The same chosen time, on the right clock, stays as it is.
+    await store.addMissionParticipant({ mission_id: id, kind: 'device', ref: '31', effective_from: chosen, confirmed_by: 'Coordinator' })
+    await correct(id, '2026-08-20T10:10:00.000Z')
+    const people = new Map((await store.listMissionParticipants(id)).map((row) => [row.traccar_device_id ?? 'group', row]))
+    for (const key of ['30', 'group']) {
+      expect(people.get(key)).toMatchObject({ effective_from: '2026-08-20T09:30:00.000Z', added_at: '2026-08-20T10:10:00.000Z' })
+    }
+    expect(people.get('31')).toMatchObject({ effective_from: chosen, added_at: '2026-08-20T10:40:00.000Z' })
+    expect((await store.listParticipantBackfillCheckpoints(id)).filter((row) => row.traccar_device_id === '31')
+      .map((row) => [row.window_from, row.window_to])).toEqual([[chosen, '2026-08-20T10:40:00.000Z']])
+    await completeHistory(id)
+    await expect(store.finishMission(id)).resolves.toMatchObject({ status: 'finished' })
+  })
+
+  it('leaves alone someone removed on the right clock before the problem was saved', async () => {
+    const [started, added, removed] = ['09:00', '09:05', '09:40'].map((time) => `2026-08-20T${time}:00.000Z`)
+    vi.setSystemTime(started!)
+    const { id } = await store.createMission({ name: 'Removed later' })
+    vi.setSystemTime(added!)
+    const first = await store.addMissionParticipant({ mission_id: id, kind: 'device', ref: '20', confirmed_by: 'Coordinator' })
+    vi.setSystemTime('2026-08-20T10:30:00.000Z')
+    await store.addMissionParticipant({ mission_id: id, kind: 'device', ref: '30', confirmed_by: 'Coordinator' })
+    vi.setSystemTime(removed!)
+    await store.removeMissionParticipant({ mission_id: id, participant_id: first.id, removed_by: 'Coordinator' })
+    vi.setSystemTime('2026-08-20T09:41:00.000Z')
+    await expect(correct(id, '2026-08-20T09:30:00.000Z')).resolves.toMatchObject({ start_time: started })
+    expect((await store.listMissionParticipants(id)).map((row) => [row.added_at, row.removed_at])).toEqual([
+      [added, removed], ['2026-08-20T09:30:00.000Z', null]])
+  })
+
+  it('keeps the full history window of someone added at the very time the fast clock had also shown', async () => {
+    const missionId = await startOnFastClock()
+    await store.recordMissionClockMovedBack(missionId)
+    const added = '2026-08-20T11:05:00.000Z'
+    vi.setSystemTime(added)
+    await store.addMissionParticipant({ mission_id: missionId, kind: 'device', ref: '41', effective_from: FAST_START, confirmed_by: 'Coordinator' })
+    vi.setSystemTime('2026-08-20T11:40:00.000Z')
+    await correct(missionId)
+    expect((await store.listParticipantBackfillCheckpoints(missionId)).filter((row) => row.traccar_device_id === '41' && row.window_from === TRUE_START)
+      .map((row) => row.window_to)).toEqual([added])
+    await completeHistory(missionId)
+    await expect(store.finishMission(missionId)).resolves.toMatchObject({ status: 'finished' })
+  })
+
+  it('discards only history cursors that ran ahead of the clock', async () => {
+    vi.setSystemTime('2026-08-20T09:00:00.000Z')
+    const { id } = await store.createMission({ name: 'Radio gone from Traccar' })
+    const db = new Database((await store.info()).database_path)
+    try {
+      const saved = '2026-08-20T09:30:00.000Z'
+      for (const [device, until] of [['20', saved], ['30', '2026-08-20T11:02:00.000Z']]) {
+        db.prepare(`INSERT INTO devices (id, mission_id, device_id, name, color, status) VALUES (?, ?, ?, ?, '#fff', 'online')`).run(`d${device}`, id, device, device)
+        db.prepare(`INSERT INTO tracking_history_checkpoints (mission_id, device_id, history_from, reconciled_until, requested_from, requested_until, updated_at)
+          VALUES (?, ?, '2026-08-20T09:00:00.000Z', ?, '2026-08-20T09:00:00.000Z', ?, ?)`).run(id, device, until, until, until)
+      }
+      vi.setSystemTime('2026-08-20T11:02:00.000Z')
+      await store.addMissionParticipant({ mission_id: id, kind: 'device', ref: '30', confirmed_by: 'Coordinator' })
+      vi.setSystemTime(NOW)
+      await correct(id, '2026-08-20T10:02:00.000Z')
+      expect((await store.listTrackingHistoryCheckpoints(id)).map((row) => row.device_id)).toEqual(['20'])
+      expect(hasUnreconciledCoverageHistory(db, id, ['20', '30'])).toBe(true)
+      // Once device 30 is fetched again nothing is left open for the radio Traccar no longer lists.
+      db.prepare(`INSERT INTO tracking_history_checkpoints (mission_id, device_id, history_from, reconciled_until, requested_from, requested_until, updated_at)
+        VALUES (?, '30', '2026-08-20T09:00:00.000Z', ?, '2026-08-20T09:00:00.000Z', ?, ?)`).run(id, NOW, NOW, NOW)
+      expect(hasUnreconciledCoverageHistory(db, id, ['20', '30'])).toBe(false)
+    } finally {
+      db.close()
+    }
+  })
+
+  it.each([
+    ['corrected', TRUE_START], ['confirmed', FAST_START],
+  ])('warns and blocks Finish when the kept problem cannot be read, until the time is %s', async (_name, time) => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const missionId = await startOnFastClock()
+    await store.prepareClose()
+    store.close()
+    await writeFile(path.join(directory, 'unsaved-clock-problems.json'), '{"broken')
+    vi.setSystemTime('2026-08-20T11:30:00.000Z')
+    const reopen = () => { store = createElectronMissionStore({ userDataPath: directory }) }
+    reopen()
+    await completeHistory(missionId)
+    await expect(store.finishMission(missionId)).rejects.toThrow(/clock moved back/u)
+    expect((await store.recordMissionClockMovedBack(missionId)).clock_moved_back)
+      .toEqual({ affected: 'start', first_time: FAST_START, label: null, evidence_unreadable: true })
+    // The warning is now in the mission record, so it no longer depends on the damaged file.
+    await store.prepareClose()
+    store.close()
+    reopen()
+    await expect(store.getRecoverableMission()).resolves.toMatchObject({ clock_moved_back: { evidence_unreadable: true } })
+    await expect(correct(missionId, time)).resolves.toMatchObject({ start_time: time })
+    // Nothing shows who was affected, so everyone's history is fetched again and no added time is moved.
+    expect(new Set((await store.listParticipantBackfillCheckpoints(missionId)).filter((row) => row.completed === 0)
+      .map((row) => row.traccar_device_id))).toEqual(new Set(['11', '12', '20', '30']))
+    expect((await store.listMissionParticipants(missionId)).find((row) => row.traccar_device_id === '30')!.added_at).toBe('2026-08-20T11:05:00.000Z')
+    await completeHistory(missionId)
+    await expect(store.finishMission(missionId)).resolves.toMatchObject({ status: 'finished' })
+    logged.mockRestore()
   })
 
   it('rolls everything back when the write fails part way', async () => {

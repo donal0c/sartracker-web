@@ -6,6 +6,7 @@ const {
   MISSION_START_CORRECTED_EVENT,
   alignAuditsToCorrectedStart,
   describeClockMovedBack,
+  describeUnreadableClockProblem,
   pausedSecondsCorrection,
   planMissionStartCorrection,
   readOpenClockMovedBack,
@@ -224,7 +225,7 @@ function createParticipantStore(options) {
     recordMissionClockMovedBack(missionId) {
       const transaction = db.transaction(() => {
         const mission = requireMutableMission(db, missionId)
-        openClockMovedBack(db, mission, readNow(), unsavedClocks.get(missionId))
+        openClockMovedBack(db, mission, readNow(), unsavedClocks)
         return mission.id
       })
       const id = transaction()
@@ -248,7 +249,7 @@ function createParticipantStore(options) {
 
     /** Refuses to finish while a clock problem is open, found now, or known but not yet saved. */
     assertMissionClockSettled(mission, now) {
-      assertMissionClockSettled(db, mission, now, unsavedClocks.get(mission.id))
+      assertMissionClockSettled(db, mission, now, unsavedClocks)
     },
 
     /**
@@ -262,11 +263,12 @@ function createParticipantStore(options) {
         const correctedBy = normalizeActor(input?.corrected_by, 'Mission start corrector')
         const now = readNow()
         const previous = readClockRows(db, mission.id)
+        const clock = openClockMovedBack(db, mission, now, unsavedClocks)
         const plan = planMissionStartCorrection({
           ...previous,
           missionId: mission.id,
           now,
-          clock: openClockMovedBack(db, mission, now, unsavedClocks.get(mission.id)),
+          clock,
           missionStatus: mission.status,
           missionStart: mission.start_time,
           correctedStart: input?.start_time,
@@ -288,9 +290,10 @@ function createParticipantStore(options) {
           checkpoint.run(mission.id, row.traccar_device_id, row.window_from, row.window_to,
             row.reconciled_until, row.completed, row.updated_at)
         }
-        // These cursors belong to the old times. Without them all history is fetched again from the new ones.
-        const historyCheckpoints = db.prepare('DELETE FROM tracking_history_checkpoints WHERE mission_id = ?')
-          .run(mission.id).changes
+        // A cursor ahead of the clock asked for times that had not happened, so that device is fetched again.
+        // The others still hold: a radio Traccar no longer lists could never earn its cursor back.
+        const historyCheckpoints = db.prepare('DELETE FROM tracking_history_checkpoints WHERE mission_id = ? AND reconciled_until > ?')
+          .run(mission.id, clock.detected_at).changes
         failAfterMutation(faultInjection)
         insertAudit(db, mission.id, MISSION_START_CORRECTED_EVENT, now, {
           ...plan.audit,
@@ -523,17 +526,19 @@ function readClockRows(db, missionId) {
 
 /** Audits that hold, or are read against, laptop clock times, in append order. */
 function readClockAudits(db, missionId) {
-  const types = [...CLOCK_ALIGNED_EVENT_TYPES, MISSION_CLOCK_MOVED_BACK_EVENT, MISSION_START_CORRECTED_EVENT]
+  const types = [...CLOCK_ALIGNED_EVENT_TYPES, 'participant_removed', MISSION_CLOCK_MOVED_BACK_EVENT, MISSION_START_CORRECTED_EVENT]
   return db.prepare(`SELECT id, mission_id, event_type, timestamp, recorded_at, details_json FROM mission_events
     WHERE mission_id = ? AND event_type IN (${types.map(() => '?').join(', ')}) ORDER BY rowid`).all(missionId, ...types)
 }
 
 /** Returns the clock problem still to be corrected, saving it first when it is new. */
-function openClockMovedBack(db, mission, now, unsaved) {
+function openClockMovedBack(db, mission, now, unsavedClocks) {
   const rows = readClockRows(db, mission.id)
   const open = readOpenClockMovedBack(rows.events)
   if (open !== null) return open
-  const found = stillUnsaved(rows.events, unsaved) ?? describeClockMovedBack({ ...rows, now, missionStart: mission.start_time })
+  const found = stillUnsaved(rows.events, unsavedClocks.get(mission.id)) ??
+    describeClockMovedBack({ ...rows, now, missionStart: mission.start_time }) ??
+    (unsavedClocks.isUnreadable() ? describeUnreadableClockProblem({ now, missionStart: mission.start_time }) : null)
   if (found === null) return null
   const details = { ...found, label: describeAffectedPerson(db, mission.id, found) }
   insertAudit(db, mission.id, MISSION_CLOCK_MOVED_BACK_EVENT, now, details)
@@ -545,9 +550,10 @@ function openClockMovedBack(db, mission, now, unsaved) {
  * A finished mission can no longer be corrected, so the positions missed
  * meanwhile would be lost for good.
  */
-function assertMissionClockSettled(db, mission, now, unsaved) {
+function assertMissionClockSettled(db, mission, now, unsavedClocks) {
   const rows = readClockRows(db, mission.id)
-  if (readOpenClockMovedBack(rows.events) === null && stillUnsaved(rows.events, unsaved) === null &&
+  if (!unsavedClocks.isUnreadable() && readOpenClockMovedBack(rows.events) === null &&
+    stillUnsaved(rows.events, unsavedClocks.get(mission.id)) === null &&
     describeClockMovedBack({ ...rows, now, missionStart: mission.start_time }) === null) return
   throw new Error(CLOCK_UNSETTLED_FINISH_REFUSAL)
 }
@@ -577,7 +583,8 @@ function readMissionClockMovedBack(db, missionId) {
     WHERE mission_id = ? AND event_type IN (?, ?) ORDER BY rowid`)
     .all(missionId, MISSION_CLOCK_MOVED_BACK_EVENT, MISSION_START_CORRECTED_EVENT)
   const open = readOpenClockMovedBack(events)
-  return open === null ? null : { affected: open.affected, first_time: open.first_time, label: open.label ?? null }
+  return open === null ? null : { affected: open.affected, first_time: open.first_time, label: open.label ?? null,
+    ...(open.evidence_unreadable === true ? { evidence_unreadable: true } : {}) }
 }
 
 function insertParticipant(db, input) {

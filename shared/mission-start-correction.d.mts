@@ -20,6 +20,8 @@ export type MissionClockMovedBack = {
   readonly first_time: string
   /** Who was added at `first_time`, when people rather than the start are affected. */
   readonly label: string | null
+  /** The kept note of the problem was damaged, so nothing shows which times were wrong. */
+  readonly evidence_unreadable?: true
 }
 
 type ParticipantTimes = {
@@ -71,6 +73,7 @@ export type ClockMovedBackDetails = {
   }[]
   readonly last_membership_sequence: number
   readonly event_ids: readonly string[]
+  readonly evidence_unreadable?: true
 }
 
 /** The first start or addition saved later than `now`, or null when there is none. */
@@ -88,6 +91,11 @@ export function describeClockMovedBack(input: {
   readonly membershipEvents: readonly MembershipTimes[]
   readonly events: readonly EventTimes[]
 }): ClockMovedBackDetails | null
+
+export function describeUnreadableClockProblem(input: {
+  readonly now: string
+  readonly missionStart: string
+}): ClockMovedBackDetails
 
 export function readOpenClockMovedBack(
   audits: readonly { readonly event_type: string; readonly details_json: string | null }[],

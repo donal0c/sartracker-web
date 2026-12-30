@@ -96,6 +96,31 @@ describe('laptop clock behind the mission start [audit B4]', () => {
     expect(renderToStaticMarkup(<TrackingDetails headline={alarm} onClose={() => undefined} />)).toContain('Real time device 30 was added')
   })
 
+  it('stays red after the clock passes the start while someone added later is still not recorded', () => {
+    const saved = { ...MISSION, clock_moved_back: { affected: 'start' as const, first_time: START, label: null } }
+    const added = '2026-08-20T11:20:00.000Z'
+    const roster = { activeMissionId: 'mission-1', membershipEvents: [], participants: [{
+      id: 'p1', mission_team_id: null, traccar_device_id: '30', effective_from: added, added_at: added, removed_at: null }] } as never
+    const waiting = assessMissionClock(null, saved, at('11:05:00'), roster)
+    expect(waiting).toEqual({ ...BEHIND, stillAhead: { time: added, label: 'device 30' } })
+    expect(assessMissionClock(waiting, saved, at('11:05:01'), roster)).toBe(waiting)
+    const alarm = headline(waiting)
+    expect(alarm).toMatchObject({ condition: 'clock', tone: 'alert', problems: ['Clock behind'] })
+    expect(alarm.alarm).toContain('positions for some people may not be recorded')
+    expect(alarm.issues[0]).toContain('device 30')
+    // The time still to be corrected is the mission start.
+    expect(renderToStaticMarkup(<TrackingDetails headline={alarm} onClose={() => undefined} />)).toContain('Real start time')
+    expect(assessMissionClock(waiting, saved, at('11:20:00'), roster)).toEqual({ ...BEHIND, state: 'passed' })
+  })
+
+  it('says the saved note was damaged instead of claiming what was lost', () => {
+    const problem = assessMissionClock(null, { ...MISSION, clock_moved_back: {
+      affected: 'start', first_time: START, label: null, evidence_unreadable: true } }, at('11:30:00'))
+    const shown = headline(problem)
+    expect(shown).toMatchObject({ condition: 'attention', tone: 'warning', problems: ['Check mission start time'] })
+    expect(shown.issues[0]).toMatch(/could not be read.*may be missing/u)
+  })
+
   it('keeps a red alarm and a fetch button after a correction whose restart failed', () => {
     const alarm = headline({ ...BEHIND, state: 'restart' })
     expect(alarm).toMatchObject({ condition: 'refetch', tone: 'alert', problems: ['Positions not fetched'] })
@@ -190,6 +215,11 @@ describe('laptop clock behind the mission start [audit B4]', () => {
       expect(save.mock.calls.map(([input]) => (input as { earlierTimesWrong?: boolean }).earlierTimesWrong)).toEqual([undefined, true])
       type('time', '2026-08-20T11:06:00')
       expect(find('earlier')).toBeNull()
+      // An old message must not outlive the problem it was about.
+      await act(async () => find('save')!.click())
+      expect(host.querySelector('[role="alert"]')).not.toBeNull()
+      act(() => root.render(<MissionStartCorrection problem={undefined} />))
+      expect(host.querySelector('[role="alert"]')).toBeNull()
     } finally {
       act(() => root.unmount())
       host.remove()

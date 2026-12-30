@@ -11,7 +11,9 @@ const { closeSync, fsyncSync, openSync, readFileSync, renameSync, rmSync, writeS
  * @param filePath where to keep the copy, or null to keep it in memory only
  */
 function createUnsavedClockProblems(filePath = null) {
-  const problems = readProblems(filePath)
+  const kept = readProblems(filePath)
+  const problems = kept ?? new Map()
+  let unreadable = kept === null
 
   /** Replaces the file in one step. The copy in memory still blocks Finish if this fails. */
   function write() {
@@ -37,24 +39,29 @@ function createUnsavedClockProblems(filePath = null) {
 
   return {
     get: (missionId) => problems.get(missionId) ?? null,
+    /** Whether a problem was kept but its details are lost. True until a mission has it on record. */
+    isUnreadable: () => unreadable,
     remember(missionId, problem) {
       problems.set(missionId, problem)
       write()
     },
     forget(missionId) {
-      if (problems.delete(missionId)) write()
+      if (!problems.delete(missionId) && !unreadable) return
+      unreadable = false
+      write()
     },
   }
 }
 
-/** Reads the copies left by an earlier run. An unreadable file is reported and left in place. */
+/** Reads the copies left by an earlier run, or returns null when there is a file that cannot be read. */
 function readProblems(filePath) {
   if (filePath === null) return new Map()
   try {
     return new Map(Object.entries(JSON.parse(readFileSync(filePath, 'utf8'))))
   } catch (error) {
-    if (error?.code !== 'ENOENT') console.error('The copy of an unsaved laptop clock problem could not be read.', error)
-    return new Map()
+    if (error?.code === 'ENOENT') return new Map()
+    console.error('The copy of an unsaved laptop clock problem could not be read. The running mission will ask for its times to be checked.', error)
+    return null
   }
 }
 

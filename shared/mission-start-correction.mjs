@@ -39,18 +39,30 @@ export function describeClockMovedBack(input) {
   const eventIsAhead = (row) => ahead(row.recorded_at ?? row.timestamp)
   // Only the audits show whether someone whose own time is not ahead was added before or after the clock moved.
   const addedLater = new Set(input.events.slice(input.events.findLastIndex(eventIsAhead) + 1)
-    .filter((row) => row.event_type === 'participants_selected' || row.event_type === 'participant_added').map((row) => row.timestamp))
+    .filter((row) => ['participants_selected', 'participant_added', 'participant_removed'].includes(row.event_type)).map((row) => row.timestamp))
   const lastAhead = input.participants.findLastIndex(
     (row) => ahead(row.effective_from) || ahead(row.added_at) || ahead(row.removed_at))
   return {
     detected_at: input.now,
     ...affected,
     participants: input.participants.filter((row, index) => index <= lastAhead || !addedLater.has(row.added_at))
-      .map((row) => ({ participant_id: row.id, effective_from: row.effective_from, added_at: row.added_at, removed_at: row.removed_at })),
+      // A removal after the clock moved back is a right time, so it is left out.
+      .map((row) => ({ participant_id: row.id, effective_from: row.effective_from, added_at: row.added_at,
+        removed_at: row.removed_at !== null && addedLater.has(row.removed_at) ? null : row.removed_at })),
     last_membership_sequence: members.at(-1)?.sequence ?? 0,
     event_ids: throughLast(input.events, eventIsAhead)
       .filter((row) => CLOCK_ALIGNED_EVENT_TYPES.includes(row.event_type)).map((row) => row.id),
   }
+}
+
+/**
+ * Stands in for a kept clock problem that can no longer be read. The clock did
+ * move back, but nothing shows which times were wrong, so none is listed: only
+ * the start the coordinator gives can move, and everyone's history is fetched again.
+ */
+export function describeUnreadableClockProblem(input) {
+  return { detected_at: input.now, affected: 'start', first_time: input.missionStart, participant_id: null, traccar_device_id: null,
+    participants: [], last_membership_sequence: 0, event_ids: [], evidence_unreadable: true }
 }
 
 /** Tells whether a saved time is later than the laptop clock by more than a routine adjustment. */
@@ -185,6 +197,7 @@ export function planMissionStartCorrection(input) {
     const next = { ...row, effective_from: written(row, 'effective_from') ? shift(row.effective_from)
       : row.effective_from === input.missionStart ? correctedStart : row.effective_from,
     added_at: move('added_at'), removed_at: move('removed_at') }
+    next.effective_from = notAfterAdded(row.effective_from, next, correctedStart, offsetMs)
     if (written(row, 'added_at')) {
       moved.set(row.effective_from, next.effective_from)
       moved.set(row.added_at, next.added_at)
@@ -199,19 +212,21 @@ export function planMissionStartCorrection(input) {
     moved.set(input.membershipEvents.find((event) => event.sequence === row.sequence).observed_at, row.observed_at)
   }
   const move = (value) => moved.get(value) ?? value
-  // A window for someone added after the clock moved ends at a right time, even if the fast clock had shown it too.
-  const rightEnds = new Set(input.participants.filter((row) => !written(row, 'added_at')).map((row) => row.added_at))
-  const endedAhead = (value) => Date.parse(value) > detectedMs && !rightEnds.has(value)
+  // The window saved with someone's selection follows that person: another person can have the same time from the right clock.
+  const selections = new Map(input.participants.map((row) => [JSON.stringify([row.effective_from, row.added_at]),
+    { fast: written(row, 'added_at'), next: participants.find((next) => next.id === row.id) ?? row }]))
   const checkpoints = input.checkpoints.map((row) => {
-    const windowFrom = move(row.window_from)
-    const movedTo = moved.get(row.window_to) ?? (endedAhead(row.window_to) ? shift(row.window_to) : row.window_to)
+    const selection = selections.get(JSON.stringify([row.window_from, row.window_to]))
+    const windowFrom = selection?.next.effective_from ?? move(row.window_from)
+    const ended = Date.parse(row.window_to) > detectedMs && selection?.fast !== false
+    const movedTo = selection?.next.added_at ?? moved.get(row.window_to) ?? (ended ? shift(row.window_to) : row.window_to)
     const windowTo = movedTo < windowFrom ? windowFrom : movedTo
     // A window that ended after the clock had asked the server for times that had not happened, so it proves nothing.
-    return windowFrom === row.window_from && windowTo === row.window_to && !endedAhead(row.window_to) ? row
+    return windowFrom === row.window_from && windowTo === row.window_to && !ended ? row
       : { ...row, window_from: windowFrom, window_to: windowTo, reconciled_until: windowFrom,
         completed: windowFrom === windowTo ? 1 : 0, updated_at: input.now }
   })
-  const affectedParticipants = new Set(input.participants.filter((row) =>
+  const affectedParticipants = new Set(input.participants.filter((row) => clock.evidence_unreadable === true ||
     (written(row, 'added_at') && Date.parse(row.added_at) >= fromMs) ||
     participants.some((next) => next.id === row.id && next.effective_from !== row.effective_from)).map((row) => row.id))
   const affectedJoins = new Set(input.membershipEvents.filter((row) =>
@@ -242,6 +257,17 @@ export function planMissionStartCorrection(input) {
       ...(fromMs < provenMs ? { earlier_times_confirmed_wrong: true } : {}),
     },
   }
+}
+
+/**
+ * A chosen history start cannot be later than the moment the person was added.
+ * When a correction would leave it so, it was chosen on the fast clock too, and
+ * moves by the same amount, but never to before the mission start.
+ */
+function notAfterAdded(original, corrected, missionStart, offsetMs) {
+  if (corrected.effective_from <= corrected.added_at || corrected.effective_from === missionStart) return corrected.effective_from
+  const shifted = new Date(Date.parse(original) - offsetMs).toISOString()
+  return shifted < missionStart ? missionStart : shifted
 }
 
 /**
@@ -325,7 +351,9 @@ export function alignAuditsToCorrectedStart(audits) {
       return next // The reader already treats unreadable details conservatively.
     }
     if (typeof details?.effective_from !== 'string') return next
-    const effectiveFrom = details.effective_from === correction.previousStart ? correction.start : move(details.effective_from)
+    const moved = details.effective_from === correction.previousStart ? correction.start : move(details.effective_from)
+    const effectiveFrom = !early || aligned.event_type !== 'participant_added' ? moved : notAfterAdded(
+      details.effective_from, { effective_from: moved, added_at: next.timestamp }, correction.start, correction.offsetMs)
     return { ...next, details_json: JSON.stringify({ ...details, effective_from: effectiveFrom }) }
   }, audit))
 }

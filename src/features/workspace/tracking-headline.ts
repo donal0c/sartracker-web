@@ -184,17 +184,21 @@ function decideTrackingHeadline(input: {
   const issues: string[] = []
   if (input.mapUpdateFailed) issues.push(MAP_NOT_UPDATING_ISSUE)
   const missionClock = input.missionClock ?? null
+  /** Set when it is people, not the mission start, that the clock is or was behind. */
+  const waitingPeople = missionClock?.stillAhead ?? missionClock?.people
   if (missionClock !== null) {
-    const start = formatOperatorLocalTimestamp(missionClock.startTime).replace(/ GMT.*$/u, '')
+    const start = formatOperatorLocalTimestamp(missionClock.stillAhead?.time ?? missionClock.startTime).replace(/ GMT.*$/u, '')
     issues.push(missionClock.state === 'restart'
       ? 'The corrected time is saved, but the missing positions are not being fetched yet'
-      : missionClock.people !== undefined
-        ? missionClock.state === 'behind'
-          ? `Laptop clock is earlier than when people were added (${start}), so positions for ${missionClock.people.label ?? 'some people'}, and anyone added after, may not be recorded correctly`
-          : `Some positions before ${start} may be missing for people added while the laptop clock was ahead`
-        : missionClock.state === 'behind'
-          ? `Laptop clock is earlier than the recorded mission start (${start}), so positions are not being recorded`
-          : `Positions before the recorded mission start (${start}) were not recorded, because the laptop clock changed after Start`)
+      : missionClock.evidenceUnreadable === true
+        ? `A saved note that the laptop clock moved back could not be read, so positions may be missing. Check that the mission start (${start}) is right`
+        : waitingPeople !== undefined
+          ? missionClock.state === 'behind'
+            ? `Laptop clock is earlier than when people were added (${start}), so positions for ${waitingPeople.label ?? 'some people'}, and anyone added after, may not be recorded correctly`
+            : `Some positions before ${start} may be missing for people added while the laptop clock was ahead`
+          : missionClock.state === 'behind'
+            ? `Laptop clock is earlier than the recorded mission start (${start}), so positions are not being recorded`
+            : `Positions before the recorded mission start (${start}) were not recorded, because the laptop clock changed after Start`)
   }
   const evidenceFailed = input.evidenceState !== 'healthy' && !input.evidenceLossAcknowledged
   if (evidenceFailed) issues.push('Mission record not fully saved')
@@ -231,9 +235,9 @@ function decideTrackingHeadline(input: {
   const ranked: RankedProblem[] = []
   const name = (word: string, rank: number) => { if (!ranked.some((entry) => entry.word === word)) ranked.push({ word, rank }) }
   if (input.mapUpdateFailed) name(MAP_NOT_UPDATING_WORD, PROBLEM_RANK.mapNotUpdating)
-  if (missionClock?.state === 'behind') name(missionClock.people === undefined ? 'Clock behind start' : 'Clock behind', PROBLEM_RANK.clock)
+  if (missionClock?.state === 'behind') name(waitingPeople === undefined ? 'Clock behind start' : 'Clock behind', PROBLEM_RANK.clock)
   if (missionClock?.state === 'restart') name('Positions not fetched', PROBLEM_RANK.clock)
-  if (missionClock?.state === 'passed') name('Early positions missing', PROBLEM_RANK.clockGap)
+  if (missionClock?.state === 'passed') name(missionClock.evidenceUnreadable === true ? 'Check mission start time' : 'Early positions missing', PROBLEM_RANK.clockGap)
   if (evidenceFailed) name('Record not saved', PROBLEM_RANK.record)
   for (const entry of rankTrackingWarning(shown.warning, shown.warningCodes)) {
     // The TRACKING LOST lead already says it is offline.
@@ -332,7 +336,7 @@ function decideTrackingHeadline(input: {
     return {
       condition: missionClock.state === 'restart' ? 'refetch' : 'clock', tone: 'alert', text: summary, problems, detail: summary,
       alarm: missionClock.state === 'restart' ? 'MISSING POSITIONS NOT FETCHED: the corrected time is saved, but tracking did not restart'
-        : missionClock.people === undefined ? 'LAPTOP CLOCK IS BEHIND THE MISSION START: positions are not being recorded'
+        : waitingPeople === undefined ? 'LAPTOP CLOCK IS BEHIND THE MISSION START: positions are not being recorded'
           : 'LAPTOP CLOCK MOVED BACK: positions for some people may not be recorded',
       issues,
       ...(status.mode === 'online' ? {} : { lastReceivedShown }),

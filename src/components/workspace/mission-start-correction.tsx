@@ -92,7 +92,8 @@ export function MissionStartCorrection(props: { readonly problem: MissionClockPr
           </> : null}
         </fieldset>
       ) : null}
-      {error === null ? null : <p className="sar-inline-alert p-2 text-sm" role="alert">{error}</p>}
+      {/* A message must not outlive the problem it was about. */}
+      {error === null || problem === undefined ? null : <p className="sar-inline-alert p-2 text-sm" role="alert">{error}</p>}
     </>
   )
 }

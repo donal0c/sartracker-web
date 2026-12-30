@@ -22,6 +22,10 @@ export type MissionClockProblem = {
   readonly startTime: string
   /** Set when the start is right but people were added on the fast clock; names the first of them. */
   readonly people?: { readonly label: string | null }
+  /** Set when that time has passed but someone added later is still ahead of the clock, so still not recorded. */
+  readonly stillAhead?: { readonly time: string; readonly label: string | null }
+  /** The kept note of the problem was damaged, so what is missing is not known. */
+  readonly evidenceUnreadable?: true
   /** Set in `restart` once people were reloaded, so a request sent from now on uses the corrected times. */
   readonly peopleReloaded?: true
 }
@@ -49,16 +53,46 @@ export function assessMissionClock(
   const known = previous?.missionId === mission.id &&
     (previous.startTime === mission.start_time || previous.people !== undefined) ? previous : null
   if (known?.state === 'restart' && saved === undefined) return known
-  const problem = saved !== undefined ? describeProblem(saved.affected, saved.first_time, saved.label)
+  const problem = saved !== undefined ? { ...describeProblem(saved.affected, saved.first_time, saved.label),
+      ...(saved.evidence_unreadable === true ? { evidenceUnreadable: true as const } : {}) }
     : findUnsavedProblem(known, mission, nowMs, roster)
   if (problem === null) return null
-  // Once behind, it stays behind until the clock really reaches that time.
-  const state = Date.parse(problem.startTime) > nowMs ? 'behind' : 'passed'
-  if (known?.state === state && known.startTime === problem.startTime && known.people?.label === problem.people?.label) return known
-  return { state, missionId: mission.id, ...problem }
+  // Once behind, it stays behind until the clock really reaches that time, and that of everyone added after it.
+  const reached = Date.parse(problem.startTime) <= nowMs
+  const stillAhead = reached ? findStillAhead(mission, nowMs, roster) : null
+  const state = !reached || stillAhead !== null ? 'behind' : 'passed'
+  if (known?.state === state && known.startTime === problem.startTime && known.people?.label === problem.people?.label &&
+    known.stillAhead?.time === stillAhead?.time && known.evidenceUnreadable === problem.evidenceUnreadable) return known
+  return { state, missionId: mission.id, startTime: problem.startTime,
+    ...(problem.people === undefined ? {} : { people: problem.people }),
+    ...(stillAhead === null ? {} : { stillAhead }),
+    ...(problem.evidenceUnreadable === undefined ? {} : { evidenceUnreadable: problem.evidenceUnreadable }) }
 }
 
-type ProblemSubject = Pick<MissionClockProblem, 'startTime' | 'people'>
+type ProblemSubject = Pick<MissionClockProblem, 'startTime' | 'people' | 'evidenceUnreadable'>
+
+/** Finds whoever is still waiting for the clock to reach the time they were added. */
+function findStillAhead(mission: ClockMission, nowMs: number, roster: ClockRoster | null): NonNullable<MissionClockProblem['stillAhead']> | null {
+  // Without the tolerance: until the clock really gets there, their positions are not saved.
+  const { found, loaded } = findAhead(mission, nowMs - CLOCK_TOLERANCE_MS, roster)
+  return found === null ? null : { time: found.first_time, label: labelAffected(found, loaded) }
+}
+
+/** Looks for saved times later than the clock among the people already loaded. */
+function findAhead(mission: ClockMission, nowMs: number, roster: ClockRoster | null) {
+  const loaded = roster?.activeMissionId === mission.id ? roster : null
+  const found = findTimesAheadOfClock({
+    now: new Date(nowMs).toISOString(), missionStart: mission.start_time,
+    participants: loaded?.participants ?? [], membershipEvents: loaded?.membershipEvents ?? [],
+  })
+  return { found, loaded }
+}
+
+/** Names the person or team first affected. */
+function labelAffected(found: NonNullable<ReturnType<typeof findTimesAheadOfClock>>, loaded: ClockRoster | null): string | null {
+  return found.traccar_device_id !== null ? `device ${found.traccar_device_id}`
+    : loaded?.participants.find((row) => row.id === found.participant_id)?.team_name ?? null
+}
 
 function describeProblem(affected: 'start' | 'people', startTime: string, label: string | null): ProblemSubject {
   return { startTime, ...(affected === 'people' ? { people: { label } } : {}) }
@@ -71,18 +105,12 @@ function findUnsavedProblem(
   nowMs: number,
   roster: ClockRoster | null,
 ): ProblemSubject | null {
-  const loaded = roster?.activeMissionId === mission.id ? roster : null
-  const found = findTimesAheadOfClock({
-    now: new Date(nowMs).toISOString(), missionStart: mission.start_time,
-    participants: loaded?.participants ?? [], membershipEvents: loaded?.membershipEvents ?? [],
-  })
+  const { found, loaded } = findAhead(mission, nowMs, roster)
   if (known !== null && found?.affected !== 'start') {
     return { startTime: known.startTime, ...(known.people === undefined ? {} : { people: known.people }) }
   }
   if (found === null) return null
-  const label = found.traccar_device_id !== null ? `device ${found.traccar_device_id}`
-    : loaded?.participants.find((row) => row.id === found.participant_id)?.team_name ?? null
-  return describeProblem(found.affected, found.first_time, label)
+  return describeProblem(found.affected, found.first_time, labelAffected(found, loaded))
 }
 
 type MissionClockState = {
