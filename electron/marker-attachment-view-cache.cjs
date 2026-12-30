@@ -11,8 +11,8 @@ const DEFAULT_LIMITS = { maxEntries: 8, maxBytes: 64 * 1024 * 1024 }
 // beside the copy is never mistaken for it, even after a restart.
 const STAGE_DIRECTORY_NAME = /^photo(\.[A-Za-z0-9_+-]{0,16})-[a-zA-Z0-9]{6}$/u
 const LEGACY_DIRECTORY_NAME = /^photo-[a-zA-Z0-9]{6}$/u
-const LEGACY_FILE_NAME = /^attachment\.(?:jpg|png|gif|tiff|bmp|webp|avif|heic|heif)$/u
 const UNSAFE_DIRECTORY = 'VIEW_DIRECTORY_UNSAFE'
+const UNCHECKED_ROOT = 'VIEW_ROOT_UNCHECKED'
 
 /** Keeps a bounded, least-recently-used cache of private disposable attachments. */
 function createMarkerAttachmentViewCache({ profile, platform, stageLimits = DEFAULT_LIMITS, unlinkStageFile = fs.unlink }) {
@@ -43,7 +43,7 @@ function createMarkerAttachmentViewCache({ profile, platform, stageLimits = DEFA
       await checkDirectory(root)
       await checkDirectory(directory)
       const files = await fs.readdir(directory)
-      const copy = findStagedCopy(directory, files)
+      const copy = files.find((file) => file === stagedCopyName(directory))
       if (copy !== undefined) await unlinkStageFile(path.join(directory, copy)).catch(ignoreMissing)
       if (files.some((file) => file !== copy)) return false
       await fs.rmdir(directory)
@@ -64,12 +64,16 @@ function createMarkerAttachmentViewCache({ profile, platform, stageLimits = DEFA
 
   /** Charges a copy that cannot be removed yet, so repeated opens cannot exceed the limits. */
   async function chargeRetained(directory) {
-    let size = 0
+    const copy = stagedCopyName(directory)
+    // The previous release's folders cannot increase, and the operator's own
+    // files in them must not use up the room for viewing evidence.
+    if (copy === null) return
+    let size
     try {
-      const copy = findStagedCopy(directory, await fs.readdir(directory))
-      if (copy !== undefined) size = (await fs.lstat(path.join(directory, copy))).size
-    } catch {
-      // An unreadable copy still uses one place in the cache.
+      size = (await fs.lstat(path.join(directory, copy))).size
+    } catch (error) {
+      // A copy that cannot be measured is charged as the largest one possible.
+      size = error?.code === 'ENOENT' ? 0 : MAX_ATTACHMENT_BYTES
     }
     release(directory)
     entries.set(directory, { key: directory, directory, size })
@@ -83,8 +87,8 @@ function createMarkerAttachmentViewCache({ profile, platform, stageLimits = DEFA
       await checkDirectory(root)
       directories = await fs.readdir(root)
     } catch (error) {
-      ignoreMissing(error)
-      return
+      if (error?.code === 'ENOENT') return
+      throw Object.assign(new Error('The viewing directory could not be checked.', { cause: error }), { code: UNCHECKED_ROOT })
     }
     let failure
     for (const name of directories) {
@@ -95,7 +99,7 @@ function createMarkerAttachmentViewCache({ profile, platform, stageLimits = DEFA
         failure ??= new Error('Files left by another app remain in the viewing directory.')
       } catch (error) {
         failure ??= error
-        if (error?.code !== UNSAFE_DIRECTORY) await chargeRetained(directory)
+        await chargeRetained(directory)
       }
       retained.add(directory)
     }
@@ -161,7 +165,12 @@ function createMarkerAttachmentViewCache({ profile, platform, stageLimits = DEFA
       // An editor can leave its own files beside an old copy. Those are kept and
       // reported at startup, but must not stop evidence being viewed.
       // A sweep still running must finish first, so every locked copy is counted.
-      if (preparing !== null || entries.size === 0) await prepare().catch(() => undefined)
+      // Copies that cannot be counted could already fill the cache, so no more are added.
+      if (preparing !== null || entries.size === 0) {
+        await prepare().catch((error) => {
+          if (error?.code === UNCHECKED_ROOT) throw error
+        })
+      }
       await retryRetained()
       signal.throwIfAborted()
       await fs.mkdir(root, { mode: 0o700 }).catch((error) => {
@@ -206,6 +215,7 @@ function createMarkerAttachmentViewCache({ profile, platform, stageLimits = DEFA
       return { entry, created: true }
     },
     discard,
+    root,
     /** Names the viewing folder while it holds leftovers that could not be cleared. */
     retainedFolder: () => (retained.size === 0 ? null : root),
     /** Sweeps after the caller has stopped accepting new opens. */
@@ -217,17 +227,14 @@ function createMarkerAttachmentViewCache({ profile, platform, stageLimits = DEFA
 }
 
 /**
- * Finds the app's own copy by its directory name. The previous release did not
- * record which file that was, so its directories are cleared only when they hold
- * a single recognized file: any other could be the operator's own export.
+ * Names the app's own copy from its directory name. Returns null for the
+ * previous release's directories, which do not record it: any file there could
+ * be the operator's own export, so only an empty one is ever removed.
  */
-function findStagedCopy(directory, files) {
+function stagedCopyName(directory) {
   const extension = STAGE_DIRECTORY_NAME.exec(path.basename(directory))?.[1]
-  if (extension !== undefined) {
-    const name = extension === '.' ? 'attachment' : `attachment${extension}`
-    return files.find((file) => file === name)
-  }
-  return files.length === 1 && LEGACY_FILE_NAME.test(files[0]) ? files[0] : undefined
+  if (extension === undefined) return null
+  return extension === '.' ? 'attachment' : `attachment${extension}`
 }
 
 /** Reads a pinned regular file without following its leaf or exceeding the evidence size limit. */

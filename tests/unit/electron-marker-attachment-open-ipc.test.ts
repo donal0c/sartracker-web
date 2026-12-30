@@ -508,28 +508,98 @@ describe('Mission Review attachment through Electron IPC [audit B3]', () => {
     await expect(stat(viewRoot)).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
-  it('clears a lone copy left by the previous release but keeps every file once another is beside it', async () => {
-    const { userDataPath } = await saveMarkerPhoto()
+  it('never deletes a file from a previous release\'s folder, even once it is the only one left', async () => {
+    const { userDataPath, missionId, markerId, source } = await saveMarkerPhoto()
     const viewRoot = path.join(realpathSync(userDataPath), '.marker-attachment-views')
-    // The older directory name does not say which file was the copy, so the
-    // photo beside the notes could be the operator's own export.
-    const names = {
-      'photo-aaaaaa': ['attachment.jpg', 'notes.txt'],
-      'photo-bbbbbb': ['attachment.jpg', 'attachment.png'],
-      'photo-cccccc': ['attachment.png'],
+    // The older directory name does not say which file was the copy, so any
+    // photo in it could be the operator's own export.
+    const exported = path.join(viewRoot, 'photo-aaaaaa', 'attachment.jpg')
+    const notes = path.join(viewRoot, 'photo-aaaaaa', 'notes.txt')
+    const lone = path.join(viewRoot, 'photo-bbbbbb', 'attachment.png')
+    for (const file of [exported, notes, lone]) {
+      await mkdir(path.dirname(file), { recursive: true, mode: 0o700 })
+      await writeFile(file, 'saved by the operator')
     }
-    for (const [directory, files] of Object.entries(names)) {
-      await mkdir(path.join(viewRoot, directory), { recursive: true, mode: 0o700 })
-      for (const file of files) await writeFile(path.join(viewRoot, directory, file), photo)
-    }
+    await mkdir(path.join(viewRoot, 'photo-cccccc'), { mode: 0o700 })
     await chmod(viewRoot, 0o700)
-    const run = await reopen(userDataPath, {}, false)
-    await expect(run.viewer.prepare()).rejects.toThrow(/left by another app/i)
+    const input = { missionId, markerId, attachmentPath: source }
+    // One place in the cache: the older folders must not use it up either.
+    const options = { stageLimits: { maxEntries: 1, maxBytes: 1000 } }
+
+    const first = await reopen(userDataPath, options, false)
+    await expect(first.viewer.prepare()).rejects.toThrow(/left/i)
     expect((await readdir(viewRoot)).sort()).toEqual(['photo-aaaaaa', 'photo-bbbbbb'])
-    for (const directory of ['photo-aaaaaa', 'photo-bbbbbb'] as const) {
-      expect((await readdir(path.join(viewRoot, directory))).sort()).toEqual(names[directory])
+    await rm(notes)
+    expect((await first.bridge.openReviewedMarkerAttachment(input)).retainedFolder).toBe(viewRoot)
+    for (const file of [exported, lone]) expect(await readFile(file, 'utf8')).toBe('saved by the operator')
+    await first.viewer.close()
+
+    const second = await reopen(userDataPath, options, false)
+    await expect(second.viewer.prepare()).rejects.toThrow(/left/i)
+    expect((await second.bridge.openReviewedMarkerAttachment(input)).retainedFolder).toBe(viewRoot)
+    for (const file of [exported, lone]) expect(await readFile(file, 'utf8')).toBe('saved by the operator')
+
+    await Promise.all([exported, lone].map((file) => rm(file)))
+    expect((await second.bridge.openReviewedMarkerAttachment(input)).retainedFolder).toBeNull()
+    await second.viewer.close()
+    await expect(stat(viewRoot)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it.skipIf(process.platform === 'win32')('refuses to add a copy while the viewing folder cannot be listed', async () => {
+    const { userDataPath, missionId, markerId, source } = await saveMarkerPhoto()
+    const input = { missionId, markerId, attachmentPath: source }
+    const viewRoot = path.join(realpathSync(userDataPath), '.marker-attachment-views')
+    const interrupted = await reopen(userDataPath)
+    await interrupted.bridge.openReviewedMarkerAttachment(input)
+    const [existing] = await readdir(viewRoot)
+
+    // Files can still be created and opened by path, but not counted.
+    await chmod(viewRoot, 0o300)
+    try {
+      const run = await reopen(userDataPath, { stageLimits: { maxEntries: 1, maxBytes: 1000 } }, false)
+      await expect(run.viewer.prepare()).rejects.toThrow()
+      for (const open of [
+        () => run.bridge.openReviewedMarkerAttachment(input),
+        () => run.bridge.openSavedMarkerAttachment({ missionId, markerId }),
+      ]) {
+        await expect(open()).rejects.toThrow(`could not check its folder of viewing copies, so it did not open the attachment. Check that ${viewRoot} `)
+      }
+      expect(run.openExternal).not.toHaveBeenCalled()
+      await chmod(viewRoot, 0o700)
+      expect(await readdir(viewRoot)).toEqual([existing])
+
+      expect((await run.bridge.openReviewedMarkerAttachment(input)).retainedFolder).toBeNull()
+      expect(await readdir(viewRoot)).not.toContain(existing)
+      await run.viewer.close()
+    } finally {
+      await chmod(viewRoot, 0o700).catch(() => undefined)
     }
-    await run.viewer.close()
+  })
+
+  it.skipIf(process.platform === 'win32').each([
+    ['cannot be listed', 0o300],
+    ['cannot be entered', 0o600],
+    ['is no longer private', 0o755],
+  ])('counts the stored size of a leftover copy whose folder %s', async (_name, mode) => {
+    const { userDataPath, missionId, markerId, source } = await saveMarkerPhoto()
+    const viewRoot = path.join(realpathSync(userDataPath), '.marker-attachment-views')
+    const leftover = path.join(viewRoot, 'photo.png-aaaaaa')
+    await mkdir(leftover, { recursive: true, mode: 0o700 })
+    await writeFile(path.join(leftover, 'attachment.png'), photo)
+    await chmod(viewRoot, 0o700)
+    await chmod(leftover, mode)
+    try {
+      const run = await reopen(userDataPath, { stageLimits: { maxEntries: 8, maxBytes: photo.length * 2 - 1 } }, false)
+      const input = { missionId, markerId, attachmentPath: source }
+      await expect(run.bridge.openReviewedMarkerAttachment(input)).rejects.toThrow(`Files left from earlier viewing are in ${viewRoot}.`)
+      expect(run.openExternal).not.toHaveBeenCalled()
+      await chmod(leftover, 0o700)
+      await run.bridge.openReviewedMarkerAttachment(input)
+      expect(run.openExternal).toHaveBeenCalledOnce()
+      await run.viewer.close()
+    } finally {
+      await chmod(leftover, 0o700).catch(() => undefined)
+    }
   })
 
   it('waits for the startup sweep to count every locked copy before opening another', async () => {

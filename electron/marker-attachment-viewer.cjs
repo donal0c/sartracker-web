@@ -191,7 +191,13 @@ function createMarkerAttachmentViewer({
       copy = await stages.acquire(bytes, extension, signal)
     } catch (error) {
       signal.throwIfAborted()
-      throw new Error(error?.code === 'VIEW_CACHE_FULL' ? words.stagingFull : words.stagingFailure)
+      if (error?.code === 'VIEW_ROOT_UNCHECKED') {
+        throw new Error(`SAR Tracker could not check its folder of viewing copies, so it did not open the attachment. Check that ${stages.root} is a normal folder that only your user account can open, then try again.`)
+      }
+      if (error?.code !== 'VIEW_CACHE_FULL') throw new Error(words.stagingFailure)
+      const leftovers = stages.retainedFolder()
+      throw new Error(leftovers === null ? words.stagingFull
+        : `${words.stagingFull} Files left from earlier viewing are in ${leftovers}.`)
     }
 
     try {
