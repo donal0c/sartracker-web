@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
 
-import { runParticipantBackfillPass } from '../../src/features/participants/participant-backfill-runtime'
+import {
+  ParticipantHistoryWrongDeviceError,
+  runParticipantBackfillPass,
+} from '../../src/features/participants/participant-backfill-runtime'
 import { createRejectionEvidenceDelivery } from '../../src/features/tracking/rejection-evidence-delivery'
 import type { ParticipantBackfillCheckpoint } from '../../src/infrastructure/mission-store/tauri-mission-store'
 
@@ -92,7 +95,7 @@ describe('participant backfill runtime [DON-271]', () => {
     await delivery.dispose()
   })
 
-  it('saves what a window left out with its cursor, counting a row on the shared edge once [audit B13]', async () => {
+  it('saves what a window left out with its cursor, and which rows sit on its edges [audit B13]', async () => {
     const reject = (anomalyKey: string, fixTime: string, rowIndex: number) => ({
       deviceId: 'device-1', reason: 'invalid_validity' as const, rowIndex, anomalyKey,
       canonicalEvidence: { fix_time: fixTime },
@@ -113,9 +116,31 @@ describe('participant backfill runtime [DON-271]', () => {
     }
 
     await expect(settle('2026-08-23T00:00:00.000Z', rejected.slice(0, 1)))
-      .resolves.toEqual({ rejected_count: 1, usable_count: 0 })
-    await expect(settle(cursor, rejected)).resolves.toEqual({ rejected_count: 1, usable_count: 0 })
-    await expect(settle(cursor, rejected.slice(0, 1))).resolves.toBeUndefined()
+      .resolves.toEqual({ rejected_count: 1, usable_count: 0, opening_edge_keys: [], closing_edge_keys: ['edge'] })
+    await expect(settle(cursor, rejected)).resolves
+      .toEqual({ rejected_count: 2, usable_count: 0, opening_edge_keys: ['edge'], closing_edge_keys: [] })
+  })
+
+  it('keeps the good fixes but not the cursor when a reply also holds another device\'s rows [audit B13]', async () => {
+    const recordRejections = vi.fn().mockResolvedValue(undefined)
+    const persistChunk = vi.fn().mockResolvedValue(undefined)
+    const updateCheckpoint = vi.fn()
+    const row = { reason: 'invalid_identity' as const, rowIndex: 1, anomalyKey: 'other' }
+    const run = (deviceId: string | null) => runParticipantBackfillPass({
+      checkpoint: CHECKPOINT,
+      getBreadcrumbsWithReport: vi.fn().mockResolvedValue({
+        accepted: [position('2026-08-23T01:00:00.000Z')], rejected: [{ ...row, deviceId }],
+      }),
+      recordRejections, persistChunk, updateCheckpoint,
+    })
+
+    await expect(run('device-2')).rejects.toThrow(ParticipantHistoryWrongDeviceError)
+    expect(recordRejections).toHaveBeenCalledOnce()
+    expect(persistChunk.mock.calls[0]![0].positions).toHaveLength(1)
+    expect(updateCheckpoint).not.toHaveBeenCalled()
+    // A row that names no device at all is only an unusable row.
+    await expect(run(null)).resolves.toMatchObject({ rejected_count: 1 })
+    expect(updateCheckpoint).toHaveBeenCalledOnce()
   })
 
   it('saves nothing and keeps the checkpoint when a later piece of rejected rows cannot be recorded [audit B13]', async () => {

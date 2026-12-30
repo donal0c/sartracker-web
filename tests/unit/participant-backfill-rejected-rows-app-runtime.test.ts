@@ -72,7 +72,10 @@ function mixedHistory(windowFromMs: number): readonly unknown[] {
 /** Starts the application runtime over a real store holding one unfinished history window. */
 async function startAppWithUnfinishedHistory(setup: {
   readonly overrideStore?: (store: MissionStore & AutosaveStore) => Partial<MissionStore>
-  readonly history?: (windowFromMs: number) => readonly unknown[]
+  /** The server's reply to one history request, given the mission start and that request's own start. */
+  readonly history?: (windowFromMs: number, requestedFromMs: number) => readonly unknown[]
+  /** How long ago the mission started; the participant's history runs from then until now. */
+  readonly missionAgeMs?: number
   readonly faults?: { failStage?: boolean; failProjection?: boolean }
   /** Runs once the poller exists and before the participant scope lets backfill start. */
   readonly beforeBackfill?: (app: {
@@ -96,24 +99,23 @@ async function startAppWithUnfinishedHistory(setup: {
     },
   })
   cleanups.push(() => realStore.close())
-  const windowFromMs = Date.now() - 3 * HOUR_MS
+  const windowFromMs = Date.now() - (setup.missionAgeMs ?? HOUR_MS)
   const mission = await realStore.createMission({
     name: 'Rejected history rows', start_time: new Date(windowFromMs).toISOString(),
   })
   await realStore.upsertDevice({
     mission_id: mission.id, device_id: DEVICE_ID, name: 'Hill Team', color: '#ff0000', status: 'online',
   })
-  await realStore.upsertParticipantBackfillCheckpoint!({
-    mission_id: mission.id, traccar_device_id: DEVICE_ID,
-    window_from: new Date(windowFromMs).toISOString(),
-    window_to: new Date(windowFromMs + HOUR_MS).toISOString(),
-    reconciled_until: new Date(windowFromMs).toISOString(),
-    completed: false,
+  // A real late selection: Finish then checks this person's own history.
+  await realStore.selectMissionParticipants!({
+    mission_id: mission.id, groups: [], devices: [{ traccar_device_id: DEVICE_ID }], selected_by: 'Coordinator',
   })
   const traccarHttpRequest = vi.fn(async (request: { readonly url: string }) => ({
     status: 200, statusText: 'OK', headers: { 'content-type': 'application/json' },
     body: JSON.stringify(
-      new URL(request.url).pathname.endsWith('/positions') ? readHistory(windowFromMs) : [],
+      new URL(request.url).pathname.endsWith('/positions')
+        ? readHistory(windowFromMs, Date.parse(new URL(request.url).searchParams.get('from') ?? ''))
+        : [],
     ),
   }))
   vi.stubGlobal('sartrackerElectron', {
@@ -130,6 +132,9 @@ async function startAppWithUnfinishedHistory(setup: {
   let publishStatus: ((status: TrackingConnectionStatus) => void) | undefined
   let operatorStore: MissionStore | undefined
   let reportPollRejections: ((rows: readonly CurrentPositionRejection[]) => void) | undefined
+  let trackingSettings: Readonly<Record<string, unknown>> = {
+    trackingConfig: { baseUrl: 'https://traccar.invalid', token: 'synthetic' },
+  }
   /** Starts the application over the same store, as a first launch or a restart. */
   const launch = () => startAppRuntime({
     registerServiceWorker: vi.fn().mockResolvedValue(undefined),
@@ -139,7 +144,7 @@ async function startAppWithUnfinishedHistory(setup: {
     readRuntimeBootstrapSettings: vi.fn().mockResolvedValue({
       autosaveEnabled: false, autosaveIntervalMs: 45_000, trackingPollIntervalMs: 60_000,
       trackingCacheEnabled: false,
-      trackingConfig: { baseUrl: 'https://traccar.invalid', token: 'synthetic' },
+      ...trackingSettings,
     }),
     startCoreFeatureRuntimes: vi.fn().mockImplementation(async (input: { readonly missionStore: MissionStore }) => {
       operatorStore = input.missionStore
@@ -174,6 +179,18 @@ async function startAppWithUnfinishedHistory(setup: {
       useTrackingStore.setState(useTrackingStore.getInitialState())
       runtime = await launch()
     },
+    /** The same, but the saved tracking login can no longer be read. */
+    restartWithoutTracking: async (idleWarning: string) => {
+      await runtime?.dispose()
+      useTrackingStore.setState(useTrackingStore.getInitialState())
+      trackingSettings = {
+        trackingConfig: null, trackingDisabledReason: idleWarning,
+        trackingDisabledCode: 'tracking_credentials_unreadable',
+      }
+      runtime = await launch()
+    },
+    /** Closes the application without opening it again. */
+    quit: async () => runtime?.dispose(),
     historyRequestCount: () => vi.mocked(traccarHttpRequest).mock.calls
       .filter(([request]) => new URL(request.url).searchParams.has('from')).length,
     /** The refused-Finish "Try again" button. */
@@ -261,6 +278,109 @@ describe('participant history containing unusable Traccar rows, through the app 
     expect(before).toMatch(/Hill Team: 3 rows between .*no usable position/u)
     expect(app.historyRequestCount()).toBe(requests)
     expect(useIngestHealthStore.getState().evidenceHealth.state).toBe('healthy')
+  })
+
+  it('still names the participant after a restart that cannot connect to tracking', async () => {
+    const app = await startAppWithUnfinishedHistory()
+    await vi.waitFor(() => expect(useTrackingStore.getState().status.warning)
+      .toContain('EARLIER POSITIONS LEFT OUT'), { timeout: 3_000 })
+    const requests = app.historyRequestCount()
+
+    await app.restartWithoutTracking('Enter the tracking password again.')
+
+    await vi.waitFor(() => expect(useTrackingStore.getState().status.warning)
+      .toMatch(/^Enter the tracking password again\. EARLIER POSITIONS LEFT OUT.*Hill Team: 3 rows between /u))
+    expect(useTrackingStore.getState().status).toMatchObject({
+      mode: 'idle', warningCodes: ['tracking_credentials_unreadable', 'history_rows_rejected'],
+    })
+    expect(app.historyRequestCount()).toBe(requests)
+
+    await app.realStore.finishMission(app.missionId)
+    useMissionStore.setState({ phase: 'idle', currentMission: null })
+    expect(useTrackingStore.getState().status.warning).toBe('Enter the tracking password again.')
+  })
+
+  it('refuses Finish, visibly, while the server answers with another device\'s history', async () => {
+    let answersForAnotherDevice = true
+    const app = await startAppWithUnfinishedHistory({
+      history: (fromMs) => answersForAnotherDevice
+        ? [1, 2].map((id) => sourceRow(id, fromMs + id * 60_000, { deviceId: 2 }))
+        : [sourceRow(3, fromMs + 180_000)],
+    })
+
+    await vi.waitFor(() => expect(useTrackingStore.getState().status.warning)
+      .toMatch(/PARTICIPANT HISTORY REFUSED.*device 1/u), { timeout: 3_000 })
+    expect(useTrackingStore.getState().status.warning).not.toContain('LEFT OUT')
+    expect((await app.readCheckpoint()).completed).toBe(0)
+    await expect(app.realStore.listPositions(app.missionId)).resolves.toHaveLength(0)
+    await expect(app.realStore.getIngestEvidenceHealth!(app.missionId))
+      .resolves.toMatchObject({ rejectedCount: 2 })
+    await expect(app.finishMission()).rejects.toThrow(/history backfill checkpoint\(s\) are incomplete/u)
+
+    answersForAnotherDevice = false
+    await app.tryAgain()
+    await vi.waitFor(async () => {
+      expect((await app.readCheckpoint()).completed).toBe(1)
+    }, { timeout: 8_000 })
+    await vi.waitFor(() => expect(useTrackingStore.getState().status.warning ?? '').not.toContain('REFUSED'))
+    await expect(app.finishMission()).resolves.toMatchObject({ status: 'finished' })
+  }, 15_000)
+
+  it('reports a bad row on a window edge that only arrives with the next window, once', async () => {
+    const leftOutAfterBothWindows = async (inFirstWindow: boolean) => {
+      const app = await startAppWithUnfinishedHistory({
+        missionAgeMs: 3 * HOUR_MS,
+        history: (fromMs, requestedFromMs) => requestedFromMs > fromMs || inFirstWindow
+          ? [sourceRow(1, fromMs + 2 * HOUR_MS, { valid: false })]
+          : [],
+      })
+      await vi.waitFor(async () => {
+        expect((await app.readCheckpoint()).completed).toBe(1)
+      }, { timeout: 5_000 })
+      await vi.waitFor(() => expect(useTrackingStore.getState().status.warning)
+        .toMatch(/EARLIER POSITIONS LEFT OUT.*Hill Team: 1 row between /u))
+      const reopened = createElectronMissionStore({ userDataPath: app.userDataPath })
+      try {
+        return await reopened.listParticipantHistoryExclusions!(app.missionId)
+      } finally {
+        reopened.close()
+        await app.quit()
+      }
+    }
+
+    await expect(leftOutAfterBothWindows(false)).resolves.toMatchObject([{ rejected_count: 1 }])
+    await expect(leftOutAfterBothWindows(true)).resolves.toMatchObject([{ rejected_count: 1 }])
+  }, 20_000)
+
+  it('stops between pieces when the app closes, and fetches the window again next time', async () => {
+    let releaseFirstWrite = (): void => undefined
+    const firstWrite = new Promise<void>((resolve) => { releaseFirstWrite = resolve })
+    const writes = vi.fn()
+    const app = await startAppWithUnfinishedHistory({
+      history: (fromMs) => Array.from({ length: 1_000 }, (_unused, index) =>
+        sourceRow(index + 1, fromMs + (index + 1) * 1_000, { valid: false })),
+      // Acknowledged in memory: only how many pieces are written matters here.
+      overrideStore: () => ({
+        recordIngestRejections: async (input) => {
+          writes()
+          await firstWrite
+          return {
+            acknowledgedDeliveryIds: input.rejections.map((row) => row.deliveryId),
+            health: { state: 'healthy', reason: null, pendingCount: 0, corruptCount: 0, conflictCount: 0,
+              rejectedCount: 0, affectedDeviceCount: 0, conflictDeviceIds: [] },
+          }
+        },
+      }),
+    })
+    await vi.waitFor(() => expect(writes).toHaveBeenCalledOnce(), { timeout: 3_000 })
+
+    const closed = app.quit()
+    releaseFirstWrite()
+    await closed
+
+    expect(writes).toHaveBeenCalledOnce()
+    const checkpoint = await app.readCheckpoint()
+    expect(checkpoint).toMatchObject({ completed: 0, reconciled_until: checkpoint.window_from })
   })
 
   it('says so when it cannot read what was left out, and shows it once it can', async () => {

@@ -814,6 +814,47 @@ describe('Electron participant store [DON-271]', () => {
     }
   })
 
+  it('counts a left-out row on a shared edge once, and only if the earlier period counted it [audit B13]', async () => {
+    const store = await createStore()
+    const settle = async (firstPeriod: object | undefined, secondPeriod: object) => {
+      const mission = await store.createMission({
+        name: 'Shared edge mission', start_time: '2026-08-20T08:00:00.000Z',
+      })
+      const window = {
+        mission_id: mission.id, traccar_device_id: '20',
+        window_from: '2026-08-20T09:00:00.000Z', window_to: '2026-08-20T13:00:00.000Z',
+      }
+      await store.upsertParticipantBackfillCheckpoint({
+        ...window, reconciled_until: window.window_from, completed: false,
+      })
+      await store.upsertParticipantBackfillCheckpoint({
+        ...window, reconciled_until: '2026-08-20T11:00:00.000Z', completed: false, left_out: firstPeriod,
+      })
+      await store.upsertParticipantBackfillCheckpoint({
+        ...window, reconciled_until: window.window_to, completed: true, left_out: secondPeriod,
+      })
+      const exclusions = await store.listParticipantHistoryExclusions(mission.id)
+      await store.finishMission(mission.id)
+      return exclusions
+    }
+    const counted = { rejected_count: 1, usable_count: 4, closing_edge_keys: ['edge'] }
+    const edgeOnly = { rejected_count: 1, usable_count: 0, opening_edge_keys: ['edge'] }
+
+    // Never seen before: reported, for the period it arrived with.
+    await expect(settle(undefined, edgeOnly)).resolves.toEqual([expect.objectContaining({
+      rejected_count: 1, window_from: '2026-08-20T11:00:00.000Z', has_period_without_usable_fix: 1,
+    })])
+    // Already counted: adds neither a row nor an empty period.
+    await expect(settle(counted, edgeOnly)).resolves.toEqual([expect.objectContaining({
+      rejected_count: 1, window_to: '2026-08-20T11:00:00.000Z', has_period_without_usable_fix: 0,
+    })])
+    await expect(settle(counted, { ...edgeOnly, rejected_count: 2 })).resolves
+      .toEqual([expect.objectContaining({ rejected_count: 2 })])
+    // A different row at the same instant is not the one counted before.
+    await expect(settle(counted, { ...edgeOnly, opening_edge_keys: ['other'] })).resolves
+      .toEqual([expect.objectContaining({ rejected_count: 2 })])
+  })
+
   it('rolls back selection and its audit event on an injected failure', async () => {
     const store = await createStore({ failAfterMutation: true })
     const mission = await store.createMission({

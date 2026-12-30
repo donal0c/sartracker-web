@@ -422,6 +422,18 @@ function describeMissionEvent(
       return `GPX import stopped part way: ${completed} of ${total} file${total === 1 ? '' : 's'} imported`
         + `${failed === null ? '' : `, ${failed} listed as import issues`}.`
     }
+    case 'participant_history_rows_left_out': {
+      const historyDeviceId = readString(details, 'traccar_device_id')
+      const from = readString(details, 'window_from')
+      const to = readString(details, 'window_to')
+      const count = readCount(details, 'rejected_count')
+      if (historyDeviceId === null || from === null || to === null || count === null) {
+        return 'Earlier positions the tracking server sent were unusable and left out of the trail.'
+      }
+      return `${count} unusable ${count === 1 ? 'row' : 'rows'} left out of the trail of device ${historyDeviceId}`
+        + ` between ${from} and ${to}.`
+        + `${readCount(details, 'usable_count') === 0 ? ' The server sent no usable position for that period.' : ''}`
+    }
     case 'mission_archived':
     case 'mission_archive_succeeded':
       return archivePath === null ? 'Mission archive created.' : `Archive created at ${archivePath}.`

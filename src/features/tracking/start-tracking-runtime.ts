@@ -63,12 +63,11 @@ import type {
 } from '../../infrastructure/mission-store/tauri-mission-store'
 import {
   BACKFILL_CHUNK_MILLISECONDS,
+  ParticipantBackfillClosedError,
+  ParticipantHistoryWrongDeviceError,
   runParticipantBackfillPass,
 } from '../participants/participant-backfill-runtime'
-import {
-  buildParticipantHistoryExclusionWarning,
-  type ParticipantHistoryExclusions,
-} from '../participants/participant-history-exclusions'
+import { createParticipantHistoryExclusionReader } from '../participants/participant-history-exclusions'
 import {
   PARTICIPANT_HISTORY_RETRY_NOT_CONNECTED,
   type ParticipantHistoryRetryOutcome,
@@ -217,7 +216,6 @@ type PersistedPositionKeyCache = {
 
 const MAX_RESTART_BREADCRUMBS_PER_DEVICE = 5_000
 const DEFAULT_PARTICIPANT_SCOPE_READY_TIMEOUT_MS = 5_000
-const PARTICIPANT_HISTORY_EXCLUSIONS_RETRY_MS = 5_000
 const MAX_TRUSTED_OPERATIONAL_SCOPE_AGE_MS = 30_000
 const SNAPSHOT_DIAGNOSTIC_HEARTBEAT_MS = 10 * 60_000
 const GROWING_SNAPSHOT_DIAGNOSTIC_FIELDS = new Set([
@@ -548,9 +546,8 @@ export async function startTrackingRuntime(
     readonly missionId: string
     readonly deviceIds: readonly string[]
   } | null = null
-  let participantHistoryExclusions: ParticipantHistoryExclusions | null = null
-  let participantHistoryExclusionsReadSequence = 0
-  let participantHistoryExclusionsRetryTimer: ReturnType<typeof setTimeout> | null = null
+  /** Checkpoints whose last answer held another device's rows, until one settles. */
+  const participantBackfillWrongDevice = new Map<string, ParticipantBackfillCheckpoint>()
   let participantBackfillRetryTimer: ReturnType<typeof setTimeout> | null = null
   // Try again pressed while a pass was running: run another as soon as it ends.
   let participantBackfillRetryRequested = false
@@ -608,19 +605,42 @@ export async function startTrackingRuntime(
   } | null = null
   const participantBackfillAbortController = new AbortController()
   let unregisterMissionEvidenceSettler: () => void = () => undefined
+  const participantHistoryExclusions = createParticipantHistoryExclusionReader({
+    read: () => dependencies.missionStore.listParticipantHistoryExclusions,
+    currentMissionId: () => useMissionStore.getState().currentMission?.id ?? null,
+    isActive: () => acceptingRuntimeUpdates && runtimeGeneration === activeTrackingRuntimeGeneration,
+    onChange: () => { refreshTrackingStatus() },
+    logger,
+  })
 
   if (dependencies.config === null) {
-    dependencies.applyStatus({
+    latestTrackingStatus = {
       mode: 'idle',
       consecutiveFailures: 0,
       recovered: false,
       lastSuccessAt: null,
       warning: dependencies.idleWarning ?? 'Tracking is not configured.',
       warningCodes: [dependencies.idleWarningCode ?? 'tracking_not_configured'],
+    }
+    dependencies.applyStatus(latestTrackingStatus)
+    // Saved trails still show without a connection, so what is missing from
+    // them must too. This reads only the mission store.
+    const unsubscribeMission = useMissionStore.subscribe((state, previousState) => {
+      if (state.currentMission?.id === previousState.currentMission?.id) return
+      if (runtimeGeneration !== activeTrackingRuntimeGeneration) return
+      participantHistoryExclusions.clear()
+      refreshTrackingStatus()
+      void participantHistoryExclusions.refresh()
     })
+    void participantHistoryExclusions.refresh()
 
     return Object.assign(
-      async () => invalidateTrackingRuntimeGeneration(runtimeGeneration),
+      async () => {
+        acceptingRuntimeUpdates = false
+        unsubscribeMission()
+        participantHistoryExclusions.dispose()
+        invalidateTrackingRuntimeGeneration(runtimeGeneration)
+      },
       { retryParticipantHistoryNow: async () => PARTICIPANT_HISTORY_RETRY_NOT_CONNECTED },
     )
   }
@@ -1352,9 +1372,9 @@ export async function startTrackingRuntime(
       currentContacts.clear()
       currentTransportFreshness.reset()
       cachedOperationalDataWarning = null
-      participantHistoryExclusions = null
+      participantHistoryExclusions.clear()
       refreshTrackingStatus()
-      void readParticipantHistoryExclusions()
+      void participantHistoryExclusions.refresh()
       if (isOperationalMissionCurrent(missionId)) {
         dependencies.applySnapshot({ devices: [], positions: [], breadcrumbs: [] })
       }
@@ -1408,7 +1428,7 @@ export async function startTrackingRuntime(
     unsubscribeParticipationScope()
     throw error
   }
-  void readParticipantHistoryExclusions()
+  void participantHistoryExclusions.refresh()
   let selectedTransportStopped = false
   let evidenceSettled = false
   /** Admission may close only when no transport can transfer another observation. */
@@ -1419,6 +1439,7 @@ export async function startTrackingRuntime(
       clearBreadcrumbTransferStatus()
       if (clearActiveBreadcrumbTransferStatus === clearBreadcrumbTransferStatus) clearActiveBreadcrumbTransferStatus = null
       acceptingRuntimeUpdates = false
+      participantHistoryExclusions.dispose()
       selectedSeedController?.abort()
       settleParticipantHistoryRetry(PARTICIPANT_HISTORY_RETRY_RESTARTING)
       unregisterCatalogueSource()
@@ -1442,8 +1463,6 @@ export async function startTrackingRuntime(
       try {
         if (participantBackfillRetryTimer !== null) clearTimeout(participantBackfillRetryTimer)
         participantBackfillRetryTimer = null
-        if (participantHistoryExclusionsRetryTimer !== null) clearTimeout(participantHistoryExclusionsRetryTimer)
-        participantHistoryExclusionsRetryTimer = null
         if (participantBackfillTask !== null) await participantBackfillTask
       } finally {
         participantBackfillAbortController.abort()
@@ -2041,6 +2060,10 @@ export async function startTrackingRuntime(
   ): void {
     state.failureCount += 1
     state.successCount = 0
+    if (error instanceof ParticipantHistoryWrongDeviceError) {
+      participantBackfillWrongDevice.set(participantBackfillKey(checkpoint), checkpoint)
+      refreshTrackingStatus()
+    }
     const retryDelayMs = Math.min(
       1_000 * 2 ** (state.failureCount - 1),
       PARTICIPANT_BACKFILL_MAX_RETRY_DELAY_MS,
@@ -2088,34 +2111,17 @@ export async function startTrackingRuntime(
     refreshTrackingStatus()
   }
 
-  /**
-   * Reads from the mission store whose earlier history had unusable rows, for
-   * the lasting operator warning. Read when the mission changes or the app
-   * starts, and after each window that left rows out, so the warning does not
-   * depend on this process having fetched them. A failed read is shown and
-   * tried again; it is never taken as "nothing is missing".
-   */
-  async function readParticipantHistoryExclusions(): Promise<void> {
-    const sequence = ++participantHistoryExclusionsReadSequence
-    if (participantHistoryExclusionsRetryTimer !== null) clearTimeout(participantHistoryExclusionsRetryTimer)
-    participantHistoryExclusionsRetryTimer = null
-    const missionId = useMissionStore.getState().currentMission?.id
-    if (missionId === undefined || dependencies.missionStore.listParticipantHistoryExclusions === undefined) return
-    const isCurrent = (): boolean => sequence === participantHistoryExclusionsReadSequence &&
-      acceptingRuntimeUpdates && runtimeGeneration === activeTrackingRuntimeGeneration
-    try {
-      const devices = await dependencies.missionStore.listParticipantHistoryExclusions(missionId)
-      if (!isCurrent()) return
-      participantHistoryExclusions = { missionId, devices }
-    } catch (error) {
-      if (!isCurrent()) return
-      logger.warn('Participant history left out of this mission could not be read; it will retry.', error)
-      participantHistoryExclusions = { missionId, devices: null }
-      participantHistoryExclusionsRetryTimer = setTimeout(() => {
-        void readParticipantHistoryExclusions()
-      }, PARTICIPANT_HISTORY_EXCLUSIONS_RETRY_MS)
+  /** The lasting warning for participants whose history request was answered with another device's rows. */
+  function participantHistoryWrongDeviceWarning(currentMissionId: string | null): TrackingWarning | null {
+    const deviceIds = [...new Set([...participantBackfillWrongDevice.values()]
+      .filter((checkpoint) => checkpoint.mission_id === currentMissionId)
+      .map((checkpoint) => checkpoint.traccar_device_id))].sort()
+    if (deviceIds.length === 0) return null
+    const devices = `${deviceIds.length === 1 ? 'device' : 'devices'} ${deviceIds.join(', ')}`
+    return {
+      code: 'participant_history_unavailable',
+      text: `PARTICIPANT HISTORY REFUSED — asked for the earlier history of Traccar ${devices}, the tracking server sent positions for a different device. They are not on the trail, that history is still missing and Finish stays blocked. SAR Tracker keeps trying; if this does not clear, tell your technical lead.`,
     }
-    refreshTrackingStatus()
   }
 
   /** The lasting warning for participant history that cannot be downloaded [M-34]. */
@@ -2263,10 +2269,13 @@ export async function startTrackingRuntime(
           },
           updateCheckpoint: dependencies.missionStore.upsertParticipantBackfillCheckpoint!,
           signal: participantBackfillAbortController.signal,
+          isClosing: () => !acceptingRuntimeUpdates,
           windowMs: state.windowMs,
         })
       } catch (error) {
         if (participantBackfillAbortController.signal.aborted) throw error
+        // Left for the next start on purpose, not a failure to report.
+        if (error instanceof ParticipantBackfillClosedError) return { kind: 'idle' }
         noteParticipantBackfillFailure(checkpoint, state, error)
         return { kind: 'continue' }
       }
@@ -2277,8 +2286,9 @@ export async function startTrackingRuntime(
           event: 'participant_history_rows_rejected',
           fields: { rejectedRows: leftOut.rejected_count, usableRows: leftOut.usable_count },
         })
-        await readParticipantHistoryExclusions()
+        await participantHistoryExclusions.refresh()
       }
+      if (participantBackfillWrongDevice.delete(key)) refreshTrackingStatus()
       state.failureCount = 0
       state.retryAtMs = 0
       state.successCount += 1
@@ -2550,11 +2560,8 @@ export async function startTrackingRuntime(
       participantHistoryUnavailableWarning(
         useMissionStore.getState().currentMission?.id ?? participantBackfillMissingDevices?.missionId ?? null,
       ),
-      buildParticipantHistoryExclusionWarning(
-        participantHistoryExclusions,
-        useMissionStore.getState().currentMission?.id ?? null,
-        now().getTime(),
-      ),
+      participantHistoryWrongDeviceWarning(useMissionStore.getState().currentMission?.id ?? null),
+      participantHistoryExclusions.warning(now().getTime()),
     )
     return {
       ...status,

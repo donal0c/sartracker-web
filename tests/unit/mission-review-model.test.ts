@@ -183,6 +183,32 @@ describe('mission review model', () => {
     ])
   })
 
+  it('says whose earlier positions were left out, how many and when [audit B13]', () => {
+    const period = {
+      traccar_device_id: '20', window_from: '2026-08-20T09:00:00.000Z', window_to: '2026-08-20T11:00:00.000Z',
+    }
+    const snapshot = buildMissionReviewSnapshot({
+      mission: createMission(),
+      info: createStoreInfo(),
+      events: [
+        createEvent('participant_history_rows_left_out', { ...period, rejected_count: 3, usable_count: 0 }),
+        createEvent('participant_history_rows_left_out', { ...period, rejected_count: 1, usable_count: 4 }),
+      ],
+      markers: [],
+      devices: [],
+      breadcrumbCount: 0,
+      drawings: [],
+      gpxImports: [],
+      layerMetadata: [],
+    })
+
+    const between = 'left out of the trail of device 20 between 2026-08-20T09:00:00.000Z and 2026-08-20T11:00:00.000Z.'
+    expect(snapshot.eventRows.map((row) => row.description)).toEqual([
+      `3 unusable rows ${between} The server sent no usable position for that period.`,
+      `1 unusable row ${between}`,
+    ])
+  })
+
   it('produces safe coordinate display for invalid lat/lon', () => {
     const snapshot = buildMissionReviewSnapshot({
       mission: createMission(),

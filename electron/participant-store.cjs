@@ -8,6 +8,7 @@ const {
 } = require('../shared/participant-backfill-completeness.mjs')
 
 const HISTORY_ROWS_LEFT_OUT_EVENT = 'participant_history_rows_left_out'
+const MAX_LEFT_OUT_EDGE_KEYS = 256
 
 /** Creates the transactional mission participant subsystem. */
 function createParticipantStore(options) {
@@ -373,15 +374,20 @@ function createParticipantStore(options) {
           if (reconciledUntil <= leftOutFrom) {
             throw new Error('Rows left out of participant history must belong to a newly settled period.')
           }
+          const rejectedCount = leftOut.rejectedCount
+            - countAlreadyLeftOut(db, mission.id, deviceId, leftOutFrom, leftOut.openingEdgeKeys)
           // Commits with the cursor: this period is never fetched again, so
           // this is what later tells the operator it is incomplete.
-          insertAudit(db, mission.id, HISTORY_ROWS_LEFT_OUT_EVENT, updatedAt, {
-            traccar_device_id: deviceId,
-            window_from: leftOutFrom,
-            window_to: reconciledUntil,
-            rejected_count: leftOut.rejectedCount,
-            usable_count: leftOut.usableCount,
-          })
+          if (rejectedCount > 0) {
+            insertAudit(db, mission.id, HISTORY_ROWS_LEFT_OUT_EVENT, updatedAt, {
+              traccar_device_id: deviceId,
+              window_from: leftOutFrom,
+              window_to: reconciledUntil,
+              rejected_count: rejectedCount,
+              usable_count: leftOut.usableCount,
+              closing_edge_keys: leftOut.closingEdgeKeys,
+            })
+          }
         }
         if (completed === 1 && existing?.completed !== 1) {
           insertAudit(db, mission.id, 'participant_backfill_completed', updatedAt, {
@@ -431,7 +437,34 @@ function normalizeLeftOutRows(value) {
     || !Number.isSafeInteger(usableCount) || usableCount < 0) {
     throw new Error('Rows left out of participant history need whole-number counts.')
   }
-  return { rejectedCount, usableCount }
+  const openingEdgeKeys = normalizeEdgeKeys(value.opening_edge_keys)
+  const closingEdgeKeys = normalizeEdgeKeys(value.closing_edge_keys)
+  if (openingEdgeKeys.length > rejectedCount || closingEdgeKeys.length > rejectedCount) {
+    throw new Error('Rows left out on a history edge must be part of the count.')
+  }
+  return { rejectedCount, usableCount, openingEdgeKeys, closingEdgeKeys }
+}
+
+/** Reads the distinct identities of left-out rows that sit exactly on a period's edge. */
+function normalizeEdgeKeys(value) {
+  if (value === undefined) return []
+  if (!Array.isArray(value) || value.length > MAX_LEFT_OUT_EDGE_KEYS
+    || value.some((key) => typeof key !== 'string' || key === '')) {
+    throw new Error('Rows left out on a history edge need a bounded list of identities.')
+  }
+  return [...new Set(value)]
+}
+
+/** Counts rows on a period's opening edge that a period ending there already reported. */
+function countAlreadyLeftOut(db, missionId, deviceId, edge, openingEdgeKeys) {
+  if (openingEdgeKeys.length === 0) return 0
+  const reported = new Set(db.prepare(`SELECT details_json FROM mission_events
+      WHERE mission_id = ? AND event_type = ?
+        AND json_extract(details_json, '$.traccar_device_id') = ?
+        AND json_extract(details_json, '$.window_to') = ?`)
+    .all(missionId, HISTORY_ROWS_LEFT_OUT_EVENT, deviceId, edge)
+    .flatMap((event) => JSON.parse(event.details_json).closing_edge_keys ?? []))
+  return openingEdgeKeys.filter((key) => reported.has(key)).length
 }
 
 function insertParticipant(db, input) {

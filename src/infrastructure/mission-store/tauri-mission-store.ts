@@ -254,6 +254,10 @@ export type ParticipantHistoryLeftOutRows = {
   readonly rejected_count: number
   /** Usable fixes in the same period; zero means the trail has nothing for it. */
   readonly usable_count: number
+  /** Counted rows exactly on the period's start; the store drops those the period before already counted. */
+  readonly opening_edge_keys?: readonly string[]
+  /** Counted rows exactly on the period's end, kept so the next period can recognise them. */
+  readonly closing_edge_keys?: readonly string[]
 }
 
 /** What settled participant history had to leave out for one device. */
