@@ -484,6 +484,35 @@ describe('traccar client', () => {
     expect(fetch).toHaveBeenCalledTimes(2)
   })
 
+  it('keeps the newer session when a cancelled sign-in returns a cookie late [DON-447]', async () => {
+    const controller = new AbortController()
+    let entered = () => {}
+    const refreshing = new Promise<void>((resolve) => { entered = resolve })
+    let deliver = () => {}
+    const session = (id: string) => createJsonResponse({}, { headers: { 'Set-Cookie': `JSESSIONID=${id}` } })
+    const cookies: (string | null)[] = []
+    const client = createTraccarClient({
+      baseUrl: 'https://tracking.example.test', email: 'demo', password: 'demo', maxRetries: 0,
+    }, async (url, init) => {
+      if (url.endsWith('/api/session')) {
+        if (!init?.signal) return session('new')
+        entered()
+        return new Promise<Response>((resolve) => { deliver = () => resolve(session('obsolete')) })
+      }
+      if (url.includes('deviceId=')) return new Response('', { status: 401 })
+      cookies.push(new Headers(init?.headers).get('Cookie'))
+      return createJsonResponse(devicesFixture)
+    })
+    const history = client.getBreadcrumbs('1', new Date(), new Date(), controller.signal)
+    await refreshing
+    await client.authenticate()
+    controller.abort()
+    deliver()
+    await expect(history).rejects.toMatchObject({ name: 'AbortError' })
+    await client.getDevices()
+    expect(cookies).toEqual(['JSESSIONID=new'])
+  })
+
   it('does not clear a newer session when a cancelled history retry returns 401 [DON-447]', async () => {
     let session = 0
     let historyAttempts = 0

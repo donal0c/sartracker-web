@@ -61,6 +61,25 @@ describe('electron Traccar fetch adapter', () => {
     expect(request).not.toHaveBeenCalled()
   })
 
+  it('retains the renderer timeout reason when the desktop download rejects on abort [DON-447]', async () => {
+    const controller = new AbortController()
+    const timeout = new Error('Traccar request timed out after 10000 ms.')
+    let interrupt = () => {}
+    const request = vi.fn(() => new Promise((_resolve, reject) => {
+      interrupt = () => reject(new Error('Desktop request aborted.'))
+    }))
+    Object.defineProperty(window, 'sartrackerElectron', {
+      configurable: true, value: {
+        traccarHttpRequest: request,
+        traccarHttpCancel: async () => { interrupt(); return true },
+      },
+    })
+    const pending = createElectronTraccarFetch()('https://tracking.example.test', { signal: controller.signal })
+    await vi.waitFor(() => expect(request).toHaveBeenCalledOnce())
+    controller.abort(timeout)
+    await expect(pending).rejects.toBe(timeout)
+  })
+
   it('cancels just the unfinished request and keeps a complete reply crossing cancellation [DON-447]', async () => {
     const reply = { body: '[1]', status: 200, statusText: 'OK', headers: {} }
     let deliver = () => {}
