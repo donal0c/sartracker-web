@@ -244,10 +244,13 @@ describe('fetched fixes while one tracker is unanswered [audit P1]', () => {
         return inputs.map(() => ({ status: 'fulfilled', value: undefined }))
       },
       persistHistoryChunk: async () => ({ changed: false, keptPositions: [] }),
-      persistJoinableHistoryChunks: async (takeInputs) => {
-        savedAt.push(...takeInputs().map(() => Date.now()))
-        return { keptPositions: [] }
-      },
+      persistJoinableHistoryChunks: (takeInputs) => ({
+        isLastQueued: () => true,
+        answers: Promise.resolve().then(() => takeInputs().map(async () => {
+          savedAt.push(Date.now())
+          return { keptPositions: [] }
+        })),
+      }),
       onSnapshot: vi.fn(), onStatusChange: vi.fn(),
       logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
     })

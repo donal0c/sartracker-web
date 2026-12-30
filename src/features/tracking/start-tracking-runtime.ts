@@ -894,22 +894,20 @@ export async function startTrackingRuntime(
       }
     }))
   }
-  /**
-   * Saves several devices' chunks of one phase in one transaction. `takeInputs`
-   * is read only when the write's turn in the save queue comes, so live chunks
-   * can join a write that is still waiting [audit P1].
-   */
+  /** Waits for its own turn in the save queue, then runs one save. */
+  const inOwnTurn: RunTrackingSave = (save) => enqueueTrackingPersistence(runtimeGeneration, save)
+  /** Saves several devices' chunks of one phase in one transaction. */
   const persistChunksTogether = async (
     phase: 'initial' | 'incremental',
-    takeInputs: () => readonly TrackingHistoryChunkPersistenceInput[],
+    inputs: readonly TrackingHistoryChunkPersistenceInput[],
+    runSave: RunTrackingSave,
   ): Promise<TrackingHistoryStoreAnswer> => {
     let changedPositionCount = 0
     let keptPositions: readonly NormalizedTrackingPosition[] = []
     // Fixes handed to the store whose saving has not been confirmed.
     let unconfirmedPositionCount = 0
     try {
-      await enqueueTrackingPersistence(runtimeGeneration, async () => {
-        const inputs = takeInputs()
+      await runSave(async () => {
         const firstInput = inputs[0]
         if (firstInput === undefined) {
           return
@@ -1011,19 +1009,59 @@ export async function startTrackingRuntime(
         dependencies.notifyDurablePositionChange?.(unconfirmedPositionCount)
       }
       if (phase === 'incremental') {
-        // The poller saves each live chunk of a failed group on its
-        // own next, and that write records any fix truly not saved. A
-        // loss recorded here would claim fixes that are about to be
-        // stored [audit P1].
+        // Each live chunk of a failed group is saved on its own next, and
+        // that write records any fix truly not saved. A loss recorded here
+        // would claim fixes that are about to be stored [audit P1].
         logger.warn('Live tracking fixes could not be saved together; saving each tracker separately.', error)
         throw error
       }
       await retainMissionPersistenceFailure(
         error,
-        takeInputs()[0]?.expectedMissionId ?? null,
+        inputs[0]?.expectedMissionId ?? null,
         'Tracking history wave persistence failed.',
       )
       throw error
+    }
+  }
+  /**
+   * Saves the live chunks that joined one turn of the save queue. If the shared
+   * transaction fails, each chunk is saved on its own within the same turn, so
+   * no save queued later can reach the store before them [audit P1].
+   */
+  const persistJoinableHistoryChunks: PersistJoinableHistoryChunks = (takeInputs) => {
+    const answers: Promise<TrackingHistoryStoreAnswer>[] = []
+    /** Adds one chunk's own save, which also records its loss if it fails. */
+    const saveAlone = (input: TrackingHistoryChunkPersistenceInput, runSave: RunTrackingSave): void => {
+      const answer = hooks.persistHistoryChunk(input, runSave)
+      // The poller receives this failure once the whole turn has ended.
+      answer.catch(() => undefined)
+      answers.push(answer)
+    }
+    const turn = inOwnTurn(async () => {
+      const inputs = takeInputs()
+      if (inputs.length > 1) {
+        try {
+          const answer = await persistChunksTogether('incremental', inputs, (save) => save())
+          answers.push(...inputs.map(() => Promise.resolve(answer)))
+          return
+        } catch {
+          // Already logged; each chunk below settles for itself.
+        }
+      }
+      for (const input of inputs) {
+        let written: Promise<void> = Promise.resolve()
+        saveAlone(input, (save) => (written = runInTrackingGeneration(runtimeGeneration, save)))
+        // Only the write itself holds the turn, not the recording of its loss.
+        await written.catch(() => undefined)
+      }
+    })
+    const queuedAs = trackingPersistenceTail
+    return {
+      isLastQueued: () => trackingPersistenceTail === queuedAs,
+      answers: turn.catch((reason: unknown) => {
+        // The turn never started, so nothing was saved: every chunk is a loss.
+        for (const input of takeInputs()) saveAlone(input, () => Promise.reject(reason))
+      }).then(() => answers),
     }
   }
   const hooks = {
@@ -1050,17 +1088,17 @@ export async function startTrackingRuntime(
       ? {}
       : {
           persistHistoryChunks: (inputs: readonly TrackingHistoryChunkPersistenceInput[]) =>
-            persistChunksTogether('initial', () => inputs),
-          persistJoinableHistoryChunks: (takeInputs: () => readonly TrackingHistoryChunkPersistenceInput[]) =>
-            persistChunksTogether('incremental', takeInputs),
+            persistChunksTogether('initial', inputs, inOwnTurn),
+          persistJoinableHistoryChunks,
         }),
     persistHistoryChunk: async (
       input: TrackingHistoryChunkPersistenceInput,
+      runSave: RunTrackingSave = inOwnTurn,
     ): Promise<TrackingHistoryChunkPersistenceResult> => {
       let changedPositionCount = 0
       let keptPositions: readonly NormalizedTrackingPosition[] = []
       try {
-        await enqueueTrackingPersistence(runtimeGeneration, async () => {
+        await runSave(async () => {
           const activeMission = await dependencies.missionStore.getActiveMission()
           if (
             input.expectedMissionId === null ||
@@ -3159,16 +3197,25 @@ function invalidateTrackingRuntimeGeneration(runtimeGeneration: number): void {
   }
 }
 
+/** Runs one mission save, either in its own turn of the save queue or inside a turn already held. */
+type RunTrackingSave = (save: () => Promise<void>) => Promise<void>
+
+/** Runs one mission save unless the tracking runtime that accepted it has been replaced. */
+async function runInTrackingGeneration(
+  runtimeGeneration: number,
+  operation: () => Promise<void>,
+): Promise<void> {
+  if (runtimeGeneration !== activeTrackingRuntimeGeneration) {
+    throw new Error('Tracking runtime changed before accepted mission evidence could be persisted.')
+  }
+  await operation()
+}
+
 function enqueueTrackingPersistence(
   runtimeGeneration: number,
   operation: () => Promise<void>,
 ): Promise<void> {
-  const run = trackingPersistenceTail.then(async () => {
-    if (runtimeGeneration !== activeTrackingRuntimeGeneration) {
-      throw new Error('Tracking runtime changed before accepted mission evidence could be persisted.')
-    }
-    await operation()
-  })
+  const run = trackingPersistenceTail.then(() => runInTrackingGeneration(runtimeGeneration, operation))
   trackingPersistenceTail = run.catch(() => undefined)
   return run
 }

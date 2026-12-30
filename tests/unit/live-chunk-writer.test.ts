@@ -33,10 +33,15 @@ function createQueue() {
     tail = run.catch(() => undefined)
     return run
   }
-  const persistJoined = vi.fn<PersistJoinableHistoryChunks>((takeInputs) => enqueue(
-    () => takeInputs().map(({ deviceId }) => deviceId),
-    () => ({ keptPositions: takeInputs().flatMap(({ positions }) => positions) }),
-  ))
+  const persistJoined = vi.fn<PersistJoinableHistoryChunks>((takeInputs) => {
+    const answers = enqueue(
+      () => takeInputs().map(({ deviceId }) => deviceId),
+      () => takeInputs().map(({ deviceId, positions }) => deviceId === 'bad'
+        ? Promise.reject(new Error('not in mission')) : Promise.resolve({ keptPositions: positions })),
+    )
+    const queuedAs = tail
+    return { isLastQueued: () => tail === queuedAs, answers }
+  })
   const persistChunk = vi.fn((input: TrackingHistoryChunkPersistenceInput) => enqueue(
     () => [`alone ${input.deviceId}`], () => ({ changed: true, keptPositions: input.positions }),
   ))
@@ -51,22 +56,29 @@ function createQueue() {
 }
 
 describe('live chunk writer [audit P1]', () => {
-  it('shares one write behind a busy disk and never waits behind a save queued later', async () => {
+  it('shares one write behind a busy disk until its turn comes', async () => {
     const { log, enqueue, finishNext, save } = createQueue()
     void enqueue(() => ['running save'], () => undefined)
-    const first = save(chunk('a'))
-    void enqueue(() => ['later save'], () => undefined)
-    const others = [save(chunk('b')), save(chunk('c'))]
+    const saves = [save(chunk('a')), save(chunk('b')), save(chunk('c'))]
     await finishNext()
-    expect(log).toEqual([['running save'], ['a', 'b', 'c']])
     // Its turn has come, so a newcomer queues its own write.
-    const newcomer = save(chunk('d'))
-    await finishNext()
-    await Promise.all([first, ...others])
+    saves.push(save(chunk('d')))
     await finishNext()
     await finishNext()
-    await newcomer
-    expect(log.slice(2)).toEqual([['later save'], ['d']])
+    await Promise.all(saves)
+    expect(log).toEqual([['running save'], ['a', 'b', 'c'], ['d']])
+  })
+
+  it('never lets a chunk pass a save queued before it', async () => {
+    const { log, enqueue, finishNext, save } = createQueue()
+    void enqueue(() => ['running save'], () => undefined)
+    const saves = [save(chunk('a'))]
+    void enqueue(() => ['later save'], () => undefined)
+    saves.push(save(chunk('b')), save(chunk('big', 300)), save(chunk('c')))
+    for (let index = 0; index < 7; index += 1) await finishNext()
+    await Promise.all(saves)
+    // As on their own, a large chunk's later pieces queue behind newer saves.
+    expect(log).toEqual([['running save'], ['a'], ['later save'], ['b'], ['alone big'], ['c'], ['alone big']])
   })
 
   it('starts another write when a queued one has no room, and saves an oversized chunk in pieces', async () => {
@@ -80,22 +92,17 @@ describe('live chunk writer [audit P1]', () => {
     expect(persistChunk.mock.calls.map(([input]) => input.positions.length)).toEqual([256, 44])
   })
 
-  it('saves each chunk of a failed write on its own', async () => {
-    const persistChunk = vi.fn(async (input: TrackingHistoryChunkPersistenceInput) => {
-      if (input.deviceId === 'bad') throw new Error('not in mission')
-      return { changed: true, keptPositions: input.positions }
-    })
-    let failTurn!: () => void
-    const turn = new Promise<void>((resolve) => { failTurn = resolve })
-    const persistJoined = vi.fn<PersistJoinableHistoryChunks>(async () => { await turn; throw new Error('rolled back') })
-    const save = createLiveChunkWriter({ persistJoined, persistChunk, yieldBetweenPieces: async () => undefined })
-    const outcomes = Promise.allSettled([save(chunk('good')), save(chunk('bad'))])
-    failTurn()
-    expect((await outcomes).map(({ status }) => status)).toEqual(['fulfilled', 'rejected'])
-    expect(persistJoined).toHaveBeenCalledTimes(1)
-    // A write that failed before its turn is closed too, so nothing joins it late.
-    await save(chunk('next'))
-    expect(persistJoined).toHaveBeenCalledTimes(2)
-    expect(persistChunk.mock.calls.map(([input]) => input.deviceId)).toEqual(['good', 'bad', 'next'])
+  it('gives each chunk of a shared write its own answer', async () => {
+    const { log, enqueue, finishNext, save } = createQueue()
+    void enqueue(() => ['running save'], () => undefined)
+    const good = chunk('good')
+    const outcomes = Promise.allSettled([save(good), save(chunk('bad'))])
+    await finishNext()
+    await finishNext()
+    expect(await outcomes).toEqual([
+      { status: 'fulfilled', value: { keptPositions: good.positions } },
+      { status: 'rejected', reason: new Error('not in mission') },
+    ])
+    expect(log).toEqual([['running save'], ['good', 'bad']])
   })
 })

@@ -5,13 +5,21 @@ import type {
 } from './polling-manager'
 import { HISTORY_PIECE_ROW_BUDGET, persistHistoryChunkInPieces } from './split-history-chunk'
 
+/** One write waiting in the store's save queue, which more chunks may still join. */
+export type JoinableHistoryWrite = {
+  /** False once any other save has been queued behind this write. */
+  readonly isLastQueued: () => boolean
+  /** Each chunk's own answer, in the order they joined, once the write's turn has ended. */
+  readonly answers: Promise<readonly Promise<TrackingHistoryStoreAnswer>[]>
+}
+
 /**
- * Saves several chunks in one store transaction. The store's save queue calls
- * `takeInputs` when this write's turn comes, so chunks can join until then.
+ * Queues one write for several chunks. The save queue calls `takeInputs` when
+ * the write's turn comes, never before this returns, so chunks can join until then.
  */
 export type PersistJoinableHistoryChunks = (
   takeInputs: () => readonly TrackingHistoryChunkPersistenceInput[],
-) => Promise<TrackingHistoryStoreAnswer>
+) => JoinableHistoryWrite
 
 type LiveChunkWriterOptions = {
   readonly persistJoined: PersistJoinableHistoryChunks | undefined
@@ -21,20 +29,20 @@ type LiveChunkWriterOptions = {
   readonly yieldBetweenPieces: () => Promise<void>
 }
 
-type OpenWrite = {
+type OpenWrite = JoinableHistoryWrite & {
   readonly inputs: TrackingHistoryChunkPersistenceInput[]
   rows: number
-  saved: Promise<TrackingHistoryStoreAnswer>
 }
 
 /**
  * Saves the chunks one live poll fetches, sharing transactions without holding
- * any fix back [audit P1]. A chunk joins a write that is still queued, or else
- * queues its own at once, so it never sits further back in the save queue than
- * it would alone. Trackers share a transaction only while the disk is busy.
+ * any fix back [audit P1]. A chunk joins the write at the very end of the save
+ * queue, or else queues its own at once. Trackers share a transaction only
+ * while the disk is busy.
  *
- * If a shared write fails, each of its chunks is saved on its own, so only the
- * device at fault fails, and that write records its loss.
+ * The store keeps the first fix it is given for a Traccar id, so chunks must
+ * reach it in the order they were received: a write that has any other save
+ * queued behind it takes no more chunks.
  */
 export function createLiveChunkWriter(
   options: LiveChunkWriterOptions,
@@ -42,21 +50,15 @@ export function createLiveChunkWriter(
   let open: OpenWrite | null = null
 
   /** Queues a new write that others may join until its turn comes. */
-  function openWrite(
-    first: TrackingHistoryChunkPersistenceInput,
-    persistJoined: PersistJoinableHistoryChunks,
-  ): OpenWrite {
-    const inputs = [first]
-    let closed = false
-    /** Admits no more chunks, so none can join a write that has already been read. */
-    const close = (): void => {
-      closed = true
+  function openWrite(persistJoined: PersistJoinableHistoryChunks): OpenWrite {
+    const inputs: TrackingHistoryChunkPersistenceInput[] = []
+    const queued = persistJoined(() => {
+      // Its turn has come: a chunk joining now would never be saved.
       if (open?.inputs === inputs) open = null
-    }
-    const saved = persistJoined(() => { close(); return inputs }).finally(close)
-    const write = { inputs, rows: first.positions.length, saved }
-    if (!closed) open = write
-    return write
+      return inputs
+    })
+    open = { ...queued, inputs, rows: 0 }
+    return open
   }
 
   return async (input) => {
@@ -65,18 +67,11 @@ export function createLiveChunkWriter(
     if (options.persistJoined === undefined || rows > HISTORY_PIECE_ROW_BUDGET) {
       return persistHistoryChunkInPieces(input, options.persistChunk, options.yieldBetweenPieces)
     }
-    let write = open
-    if (write !== null && write.rows + rows <= HISTORY_PIECE_ROW_BUDGET) {
-      write.inputs.push(input)
-      write.rows += rows
-    } else {
-      write = openWrite(input, options.persistJoined)
-    }
-    try {
-      return await write.saved
-    } catch {
-      // The shared write logged its own failure.
-      return options.persistChunk(input)
-    }
+    const write = open !== null && open.isLastQueued() && open.rows + rows <= HISTORY_PIECE_ROW_BUDGET
+      ? open
+      : openWrite(options.persistJoined)
+    const index = write.inputs.push(input) - 1
+    write.rows += rows
+    return (await write.answers)[index]!
   }
 }

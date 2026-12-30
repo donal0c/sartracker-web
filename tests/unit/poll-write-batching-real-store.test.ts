@@ -439,6 +439,66 @@ describe('live poll writes against the real mission store [audit P1]', () => {
       .toBeLessThanOrEqual(2 * (Math.ceil(DEVICE_COUNT / HISTORY_SLOTS) + 1))
   }, 60_000)
 
+  /**
+   * Behind a held save, `answers` arrive one at a time in order, then the disk
+   * is released. Two of them reuse one Traccar id for different coordinates.
+   */
+  async function saveInArrivalOrder(tracking: Tracking, answers: readonly (readonly NormalizedTrackingPosition[])[]) {
+    const { release, writing } = holdFixes(tracking.answers)
+    const answerNext = [...answers, []].map(() => {
+      let go!: () => void
+      const turn = new Promise<void>((resolve) => { go = resolve })
+      return { go, turn }
+    })
+    tracking.pollWith(async (id, until) => {
+      const index = ALL_DEVICE_IDS.indexOf(id)
+      if (index === 0) return [fix('disk-busy', id, new Date(until.getTime() - 1_000).toISOString())]
+      await answerNext[Math.min(index - 1, answers.length)]!.turn
+      return answers[index - 1] ?? []
+    })
+    await writing
+    for (const { go } of answerNext.slice(0, -1)) {
+      go()
+      await pause(20)
+    }
+    release()
+    answerNext.at(-1)!.go()
+    await tracking.waitForHistoryPoll(2)
+  }
+
+  /** More fixes than one save may hold, starting with one that has a given Traccar id. */
+  const oversized = (id: string, first: NormalizedTrackingPosition) => [first, ...Array.from({ length: 299 }, (_, index) =>
+    fix(`${id}-${index}`, id, new Date(Date.parse(first.timestamp) + (index + 1) * 5).toISOString()))]
+
+  it('keeps the first received of two conflicting fixes when a large save sits between them', async () => {
+    const tracking = await startSettledTracking()
+    const [, a, b, c] = ALL_DEVICE_IDS as [string, string, string, string]
+    const at = new Date(Date.now() - 3_000).toISOString()
+    await saveInArrivalOrder(tracking, [
+      [fix('a-1', a, at)], oversized(b, fix('reused', b, at, 52.2)), [fix('reused', c, at, 52.9)],
+    ])
+
+    const stored = await tracking.store.listPositions(tracking.missionId)
+    expect(stored.filter(({ source_position_id }) => source_position_id === 'reused').map(({ lat }) => lat)).toEqual([52.2])
+    expect(tracking.conflicts().map(({ device_id }) => device_id)).toEqual([c])
+    expect(tracking.snapshots.at(-1)!.breadcrumbs.filter(({ id }) => id === 'reused').map(({ lat }) => lat)).toEqual([52.2])
+  }, 60_000)
+
+  it('keeps the first received of two conflicting fixes when its shared save fails and is repeated singly', async () => {
+    const tracking = await startSettledTracking()
+    const [, bad, a, b] = ALL_DEVICE_IDS as [string, string, string, string]
+    const at = new Date(Date.now() - 3_000).toISOString()
+    await saveInArrivalOrder(tracking, [
+      [fix('stray', 'not-in-mission', at)], [fix('reused', a, at, 52.2)], oversized(b, fix('reused', b, at, 52.9)),
+    ])
+
+    const stored = await tracking.store.listPositions(tracking.missionId)
+    expect(stored.filter(({ source_position_id }) => source_position_id === 'reused').map(({ lat }) => lat)).toEqual([52.2])
+    expect(tracking.conflicts().map(({ device_id }) => device_id)).toEqual([b])
+    expect(tracking.checkpoint(bad)!.reconciled_until).not.toBe(tracking.checkpoint(bad)!.requested_until)
+    expect(tracking.recordMissionEvidenceLoss).toHaveBeenCalledTimes(1)
+  }, 60_000)
+
   it('keeps received fixes through a crash while one tracker is still unanswered', async () => {
     const tracking = await startSettledTracking()
     const answered = ALL_DEVICE_IDS.slice(0, 2)
