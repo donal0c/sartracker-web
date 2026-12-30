@@ -7,6 +7,7 @@ const require = createRequire(import.meta.url)
 const { runMissionReplayInWorker } = require('../../electron/mission-replay-runner.cjs') as {
   runMissionReplayInWorker(input: Readonly<Record<string, unknown>>): Promise<unknown> & {
     readonly workerExited: Promise<void>
+    readonly workerStopFailed: Promise<Error>
   }
 }
 
@@ -163,6 +164,25 @@ describe('mission replay worker runner [DON-278]', () => {
     controller.abort()
     await expect(query).rejects.toMatchObject({ name: 'AbortError' })
     expect(terminate).toHaveBeenCalledOnce()
+  })
+
+  it('reports a worker that a timed-out read could not stop, without delaying the timeout error [audit B12]', async () => {
+    vi.useFakeTimers()
+    try {
+      const worker = Object.assign(new EventEmitter(), {
+        terminate: vi.fn().mockRejectedValue(new Error('terminate failed')),
+      })
+      const query = runMissionReplayInWorker({
+        databasePath: '/tmp/unused.sqlite',
+        kind: 'state',
+        query: { missionId: 'mission-1', selectedTime: '2026-08-27T08:00:00Z', trackLimit: 1 },
+        createWorker: () => worker,
+      })
+      const outcome = expect(query).rejects.toThrow('Mission replay worker timed out.')
+      await vi.advanceTimersByTimeAsync(30_000)
+      await outcome
+      await expect(query.workerStopFailed).resolves.toMatchObject({ message: expect.stringMatching(/could not be stopped: terminate failed/u) })
+    } finally { vi.useRealTimers() }
   })
 
   it('settles workerExited when Worker construction throws synchronously', async () => {

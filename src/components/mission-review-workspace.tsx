@@ -395,7 +395,7 @@ export function MissionReviewWorkspace() {
             <div className="min-h-0 flex-1 overflow-y-auto pt-5" data-testid="mission-review-workspace">
               {replayCancellationFailed ? (
                 <p className="mb-4 rounded-xl border border-amber-400/40 bg-amber-400/10 p-4 text-sm text-amber-100" data-testid="mission-review-replay-cancel-warning" role="alert">
-                  An earlier Replay request could not be stopped and is still running in the background. Its results will not be shown. The app may be slower until it ends, when this message will clear.
+                  An earlier Replay request could not be stopped and is still running in the background. Its results will not be shown. Replay may not start again until it ends, when this message will clear. If the message stays, restart SAR Tracker.
                 </p>
               ) : null}
               {loading && snapshot === null ? <EmptyState message="Loading mission review…" /> : null}

@@ -10,7 +10,7 @@ const {
 const {
   runMissionReviewReadQueryInWorker,
 } = require('./mission-review-read-query-runner.cjs')
-const { runMissionReplayInWorker } = require('./mission-replay-runner.cjs')
+const { runMissionReplayInWorker, waitForReplayCancellation } = require('./mission-replay-runner.cjs')
 const { runSearchOperationPageInWorker } = require('./search-operations-page-runner.cjs')
 const {
   ArchiveReviewSourceError,
@@ -338,7 +338,7 @@ function createArchiveReviewSource(options) {
     const active = map.get(normalized)
     if (active === undefined) return false
     active.controller.abort()
-    await active.completion.catch(() => undefined)
+    await waitForReplayCancellation(active.completion, active.completion.workerStopFailed)
     return true
   }
 

@@ -25,7 +25,8 @@ const {
 const {
   runMissionReviewReadQueryInWorker,
 } = require('./mission-review-read-query-runner.cjs')
-const { runMissionReplayInWorker } = require('./mission-replay-runner.cjs')
+const { createMissionReplayReadQueue } = require('./mission-replay-read-queue.cjs')
+const { runMissionReplayInWorker, waitForReplayCancellation } = require('./mission-replay-runner.cjs')
 const { runSearchOperationPageInWorker } = require('./search-operations-page-runner.cjs')
 const {
   runSqliteBackupInWorker,
@@ -616,7 +617,7 @@ function createElectronMissionStore(options) {
   const cleanupReviewBarrierByMission = new Map()
   let breadcrumbQueryTail = Promise.resolve()
   let missionReviewWorkerTail = Promise.resolve()
-  let missionReplayWorkerTail = Promise.resolve()
+  const missionReplayReadQueue = createMissionReplayReadQueue((input) => missionReplayRunner({ databasePath, ...input }))
   let outingFixSummaryWorkerTail = Promise.resolve()
   let coverageChunkWorkerTail = Promise.resolve()
   const queuedGpxEvidenceImports = []
@@ -2880,7 +2881,7 @@ function createElectronMissionStore(options) {
       const activeQuery = missionReplayQueryControllersByRequestId.get(normalizedRequestId)
       if (activeQuery === undefined) return false
       activeQuery.controller.abort()
-      await activeQuery.completion.catch(() => undefined)
+      await waitForReplayCancellation(activeQuery.completion, activeQuery.completion.workerStopFailed)
       return true
     },
     listTrackingHistoryCheckpoints: async (missionId) =>
@@ -3424,7 +3425,7 @@ function createElectronMissionStore(options) {
       throw new Error('Mission replay request ID is already active.')
     }
     const controller = new AbortController()
-    const query = enqueueMissionReplayRead({ query: input, signal: controller.signal, kind })
+    const query = missionReplayReadQueue.run({ query: input, signal: controller.signal, kind })
     const activeQuery = { controller, completion: query }
     if (normalizedRequestId !== null) {
       missionReplayQueryControllersByRequestId.set(normalizedRequestId, activeQuery)
@@ -3437,41 +3438,6 @@ function createElectronMissionStore(options) {
     Object.defineProperty(result, 'workerExited', {
       value: query.workerExited ?? query,
     })
-    return result
-  }
-
-  function enqueueMissionReplayRead(input) {
-    const previousWorker = missionReplayWorkerTail
-    let releaseWorkerSlot = () => undefined
-    let resolveWorkerExit = () => undefined
-    const workerSlot = new Promise((resolve) => { releaseWorkerSlot = resolve })
-    const workerExited = new Promise((resolve) => { resolveWorkerExit = resolve })
-    missionReplayWorkerTail = previousWorker.then(() => workerSlot)
-    const result = previousWorker.then(() => {
-      let operation
-      try {
-        operation = missionReplayRunner({
-          databasePath,
-          query: input.query,
-          signal: input.signal,
-          kind: input.kind,
-        })
-      } catch (error) {
-        releaseWorkerSlot()
-        resolveWorkerExit()
-        throw error
-      }
-      const physicalExit = operation.workerExited ?? operation
-      void Promise.resolve(physicalExit).then(() => {
-        releaseWorkerSlot()
-        resolveWorkerExit()
-      }, () => {
-        releaseWorkerSlot()
-        resolveWorkerExit()
-      })
-      return operation
-    })
-    Object.defineProperty(result, 'workerExited', { value: workerExited })
     return result
   }
 

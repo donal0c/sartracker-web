@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events'
 import { createHash } from 'node:crypto'
 import { constants, fstatSync } from 'node:fs'
 import {
@@ -743,6 +744,28 @@ describe('archive-backed Mission Review source [DON-252 / BCP-15]', () => {
     await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
     expect(cancellation.signal?.aborted).toBe(true)
     await cancellingSource.close()
+  })
+
+  it('reports a Replay cancellation whose worker could not be stopped [audit B12]', async () => {
+    const fixture = await createV13Fixture()
+    const worker = Object.assign(new EventEmitter(), {
+      terminate: vi.fn().mockRejectedValue(new Error('terminate failed')),
+    })
+    const createWorker = vi.fn(() => worker)
+    const source = createSource(fixture, {
+      runMissionReplayRead: (input) => runMissionReplayInWorker({ ...input, createWorker } as typeof input),
+    })
+    const read = source.readMissionReplay({
+      missionId: fixture.missionId, selectedTime: fixture.selectedTime,
+      timezone: 'Europe/Dublin', trackLimit: 100, objectLimit: 100,
+    }, 'stuck-replay')
+    const outcome = expect(read).rejects.toMatchObject({ name: 'AbortError' })
+    await vi.waitFor(() => expect(createWorker).toHaveBeenCalledOnce())
+    await expect(source.cancelMissionReplay('stuck-replay')).rejects.toThrow(/could not be stopped/u)
+
+    worker.emit('exit', 1)
+    await outcome
+    await source.close()
   })
 
   it('delegates every simple database projection off-main without opening SQLite in the source isolate', async () => {
