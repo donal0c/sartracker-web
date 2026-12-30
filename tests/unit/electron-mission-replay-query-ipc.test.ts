@@ -85,6 +85,8 @@ describe('Mission Replay query IPC ownership [DON-278]', () => {
       readonly deleteMarker: (markerId: unknown) => Promise<unknown>
       readonly deleteDrawing: (drawingId: unknown) => Promise<unknown>
       readonly listGpxImportPage: (input: unknown) => Promise<unknown>
+      readonly listRetiredGpxPage: (input: unknown) => Promise<unknown>
+      readonly restoreGpxImport: (input: unknown) => Promise<unknown>
       readonly importGpxEvidencePaths: (input: unknown) => Promise<unknown>
       readonly assignGpxImportToOuting: (input: unknown) => Promise<unknown>
       readonly listGpxImportIssues: (input: unknown) => Promise<unknown>
@@ -279,6 +281,12 @@ describe('Mission Replay query IPC ownership [DON-278]', () => {
     )
 
     const oversizedUnknown = 'x'.repeat(32 * 1024 * 1024)
+    await missionStore.listRetiredGpxPage({ missionId: 'mission-1', limit: 25, blob: oversizedUnknown })
+    expect(invoke).toHaveBeenLastCalledWith('sartracker:mission-store:list-retired-gpx-page', { missionId: 'mission-1', limit: 25 })
+    const target = { mission_id: 'mission-1', id: 'track', retired_at: '2026-10-01T10:00:00Z', revision_sequence: 1 }
+    await missionStore.restoreGpxImport({ ...target, source_path: oversizedUnknown })
+    expect(invoke).toHaveBeenLastCalledWith('sartracker:mission-store:restore-gpx-import', target)
+    await expect(missionStore.restoreGpxImport({ ...target, retired_at: oversizedUnknown })).rejects.toThrow(/invalid/i)
     await missionStore.listGpxImportPage({
       missionId: 'mission-1', limit: 25, rendererControlledBlob: oversizedUnknown,
     })

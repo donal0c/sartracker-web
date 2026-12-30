@@ -105,6 +105,8 @@ export type CoreFeatureRuntimeMissionStore = Pick<
   | 'listGpxImports'
   | 'upsertGpxImport'
   | 'deleteGpxImport'
+  | 'listRetiredGpxPage'
+  | 'restoreGpxImport'
   | 'importGpxEvidencePaths'
 >
 

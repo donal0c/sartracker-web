@@ -107,6 +107,36 @@ function packGpxRendererPage(rows, options = {}) {
   return { entries, hasMore: entries.length < rows.length }
 }
 
+/** Only published, mission-owned revisions can appear in the list or be restored. */
+const RETIRED_GPX_IMPORT_PREDICATE = `retired_at IS NOT NULL AND import_state = 'complete'
+  AND EXISTS (SELECT 1 FROM gpx_import_revisions AS revisions
+    WHERE revisions.import_id = gpx_track_imports.id
+      AND revisions.mission_id = gpx_track_imports.mission_id
+      AND revisions.import_state = 'complete'
+      AND revisions.revision_sequence = gpx_track_imports.revision_sequence)`
+
+/** Lists retired evidence newest first, without reading geometry, points or source bytes. */
+function listRetiredGpxPage(db, input) {
+  const missionId = normalizePageText(input?.missionId, 'GPX mission')
+  const limit = normalizePageLimit(input?.limit)
+  const cursor = decodePageCursor(input?.cursor, 'retired', missionId)
+  const rows = db.prepare(`SELECT id, mission_id, display_name, file_name, source_path,
+      retired_at, revision_sequence
+    FROM gpx_track_imports
+    WHERE mission_id = ? AND ${RETIRED_GPX_IMPORT_PREDICATE}
+      ${cursor === null ? '' : 'AND (retired_at, id) < (?, ?)'}
+    ORDER BY retired_at DESC, id DESC LIMIT ?`)
+    .all(missionId, ...(cursor === null ? [] : [cursor.retiredAt, cursor.id]), limit + 1)
+  const packed = packGpxRendererPage(rows, { limit, byteLimit: DEFAULT_PAGE_BYTE_LIMIT - 1024 })
+  const last = packed.entries.at(-1)
+  return {
+    entries: packed.entries,
+    nextCursor: packed.hasMore && last !== undefined
+      ? encodePageCursor({ kind: 'retired', contextId: missionId, retiredAt: last.retired_at, id: last.id })
+      : null,
+  }
+}
+
 /** Reads one keyset page of GPX display projections without exact source bytes. */
 function listGpxImportProjectionPage(db, input) {
   const missionId = normalizePageText(input?.missionId, 'GPX mission')
@@ -376,6 +406,8 @@ function decodePageCursor(value, expectedKind, expectedContextId) {
     ) {
       throw new Error('GPX renderer page cursor is invalid.')
     }
+  } else if (expectedKind === 'retired') {
+    if (!isBoundedCursorText(parsed.retiredAt, false, 64)) throw new Error('GPX renderer page cursor is invalid.')
   } else if (!Number.isSafeInteger(parsed.revisionSequence) || parsed.revisionSequence < 1) {
     throw new Error('GPX renderer page cursor is invalid.')
   }
@@ -394,6 +426,8 @@ module.exports = {
   DEFAULT_PAGE_BYTE_LIMIT,
   compactGpxDisplayGeometry,
   listGpxImportProjectionPage,
+  listRetiredGpxPage,
+  RETIRED_GPX_IMPORT_PREDICATE,
   listGpxImportRevisionProjectionPage,
   projectGpxRevisionMetadata,
   listGpxMapProjectionPage,

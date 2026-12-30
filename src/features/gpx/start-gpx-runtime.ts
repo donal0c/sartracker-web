@@ -2,6 +2,9 @@ import type {
   GpxImportIssue,
   GpxMapProjectionPage,
   GpxTrackImport,
+  GpxRestoreTarget,
+  RetiredGpxPage,
+  RetiredGpxStore,
   Outing,
   UpsertGpxTrackImportInput,
 } from '../../infrastructure/mission-store/tauri-mission-store'
@@ -13,7 +16,7 @@ import {
   readGpxMapProjection,
 } from './read-gpx-map-projection'
 
-type GpxStoreBoundary = {
+type GpxStoreBoundary = Partial<RetiredGpxStore> & {
   readonly listGpxImports: (missionId: string) => Promise<readonly GpxTrackImport[]>
   readonly listGpxImportPage?: (input: {
     readonly missionId: string
@@ -167,6 +170,10 @@ type StartGpxRuntimeDependencies = {
 }
 
 export type GpxRuntimeController = {
+  readonly retiredTracks: {
+    readonly list: (missionId: string, cursor?: string) => Promise<RetiredGpxPage>
+    readonly restore: (target: GpxRestoreTarget) => Promise<void>
+  } | null
   readonly refreshMission: (missionId: string | null) => Promise<void>
   readonly loadNextImports: () => Promise<void>
   readonly returnToFirstImports: () => Promise<void>
@@ -237,7 +244,22 @@ export async function startGpxRuntime(
 
   publishRuntime()
 
+  const { listRetiredGpxPage, restoreGpxImport } = dependencies.gpxStore
   const controller: GpxRuntimeController = {
+    retiredTracks: listRetiredGpxPage === undefined || restoreGpxImport === undefined ? null : {
+      list: async (missionId, cursor) => {
+        if (missionId !== state.activeMissionId) throw new Error('The active mission changed. Reopen Retired tracks.')
+        return listRetiredGpxPage({ missionId, limit: GPX_RENDERER_PAGE_LIMIT, ...(cursor === undefined ? {} : { cursor }) })
+      },
+      restore: async (target) => {
+        const generation = missionGeneration
+        if (target.mission_id !== state.activeMissionId) throw new Error('The active mission changed. Reopen Retired tracks.')
+        await restoreGpxImport(target)
+        if (generation !== missionGeneration || target.mission_id !== state.activeMissionId) return
+        importPublication += 1
+        await controller.refreshMission(target.mission_id)
+      },
+    },
     refreshMission: async (missionId: string | null) => {
       const token = ++refreshToken
       const publication = importPublication

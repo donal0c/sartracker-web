@@ -9,6 +9,7 @@ import type {
   FinalizeMissionResult,
   GpxMapProjectionPage,
   GpxTrackImport,
+  RetiredGpxStore,
   Helicopter,
   Marker,
   ListAuditEventsOptions,
@@ -421,6 +422,8 @@ export type BrowserHarnessStore = {
     readonly display_name?: string
     readonly metadata_json?: string | null
   }) => Promise<GpxTrackImport>
+  readonly listRetiredGpxPage: RetiredGpxStore['listRetiredGpxPage']
+  readonly restoreGpxImport: RetiredGpxStore['restoreGpxImport']
   readonly deleteGpxImport: (importId: string) => Promise<boolean>
   readonly assignGpxImportToOuting: (input: { readonly import_id: string; readonly outing_id: string; readonly assigned_by?: string | null }) => Promise<GpxTrackImport>
   readonly readMissionReplay: (input: MissionReplayReadInput, requestId?: string) => Promise<MissionReplayReadResult>
@@ -2659,6 +2662,34 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
       save()
       return updated
     },
+    listRetiredGpxPage: async ({ missionId, cursor, limit = 25 }) => {
+      const rows = state.gpxImports.flatMap(({ id, mission_id, display_name, file_name, source_path, retired_at, revision_sequence }) =>
+        mission_id !== missionId || retired_at == null || revision_sequence === undefined
+          ? [] : [{ id, mission_id, display_name, file_name, source_path, retired_at, revision_sequence }])
+        .sort((a, b) => b.retired_at.localeCompare(a.retired_at) || b.id.localeCompare(a.id))
+      const start = cursor === undefined ? 0 : rows.findIndex((entry) => entry.id === cursor) + 1
+      if (cursor !== undefined && start === 0) throw new Error('Retired tracks changed. Reopen the list.')
+      const entries = rows.slice(start, start + limit)
+      return { entries, nextCursor: start + limit < rows.length ? entries.at(-1)?.id ?? null : null }
+    },
+    restoreGpxImport: async (target) => {
+      ensureMissionMutable(target.mission_id, state.missions)
+      const row = state.gpxImports.find((entry) => entry.id === target.id && entry.mission_id === target.mission_id)
+      if (row?.retired_at == null || row.retired_at !== target.retired_at || row.revision_sequence !== target.revision_sequence) {
+        throw new Error('GPX evidence changed. Check the track in GPX Tracks before trying again.')
+      }
+      const timestamp = new Date().toISOString()
+      state = {
+        ...state,
+        gpxImports: state.gpxImports.map((entry) => entry === row
+          ? { ...entry, retired_at: null, retired_by: null, updated_at: timestamp } : entry),
+        missionEvents: appendEvent(state.missionEvents, row.mission_id, 'gpx_import_restored', timestamp, {
+          gpx_import_id: row.id, previous_retired_at: row.retired_at, source_path: row.source_path,
+          previous_revision_sequence: row.revision_sequence, revision_sequence: row.revision_sequence, restored: true,
+        }),
+      }
+      save()
+    },
     deleteGpxImport: async (importId) => {
       const gpxImport = state.gpxImports.find((candidate) => candidate.id === importId)
       if (gpxImport === undefined) {
@@ -3270,17 +3301,27 @@ function browserSearchOperationGeneration(state: BrowserHarnessState, missionId:
   return eventCount + versionTotal
 }
 
+/** Keep closed retirement gaps out of both browser Replay tracks and outing filters. */
+function browserReplayGpxIds(state: BrowserHarnessState, missionId: string, selectedTime: string): Set<string> {
+  const ids = new Set(state.gpxImports
+    .filter((entry) => entry.mission_id === missionId && (entry.retired_at == null || entry.retired_at > selectedTime))
+    .map((entry) => entry.id))
+  for (const event of state.missionEvents) {
+    if (event.mission_id !== missionId || event.event_type !== 'gpx_import_restored'
+      || event.timestamp <= selectedTime || event.details_json === null) continue
+    const details = JSON.parse(event.details_json) as { previous_retired_at: string; gpx_import_id: string }
+    if (details.previous_retired_at <= selectedTime) ids.delete(details.gpx_import_id)
+  }
+  return ids
+}
+
 /** Reads every eligible browser-harness outing identity known at the selected time. */
 function readBrowserEligibleReplayOutingIds(
   state: BrowserHarnessState,
   missionId: string,
   selectedTime: string,
 ): readonly string[] {
-  const missionImportIds = new Set(state.gpxImports
-    .filter((entry) => entry.mission_id === missionId
-      && (entry.retired_at === null || entry.retired_at === undefined
-        || entry.retired_at > selectedTime))
-    .map((entry) => entry.id))
+  const missionImportIds = browserReplayGpxIds(state, missionId, selectedTime)
   const latestRevision = new Map<string, number>()
   for (const point of state.gpxEvidencePoints) {
     if (missionImportIds.has(point.importId) && point.recordedAt <= selectedTime) {
@@ -3416,12 +3457,7 @@ export async function buildBrowserReplay(
     || cursor.eligiblePositionCount !== positionTracks.length)) {
     throw new Error('Mission replay evidence changed while paging. Re-seek the selected time.')
   }
-  const missionImportIds = new Set(state.gpxImports
-    .filter((entry) => entry.mission_id === missionId
-      && (entry.retired_at === null
-        || entry.retired_at === undefined
-        || entry.retired_at > selectedTime))
-    .map((entry) => entry.id))
+  const missionImportIds = browserReplayGpxIds(state, missionId, selectedTime)
   const eligibleRevisionByImport = new Map<string, number>()
   for (const point of state.gpxEvidencePoints) {
     if (missionImportIds.has(point.importId) && point.recordedAt <= selectedTime) {

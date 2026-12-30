@@ -4,6 +4,26 @@ import { startGpxRuntime } from '../../src/features/gpx/start-gpx-runtime'
 import type { GpxTrackImport } from '../../src/infrastructure/mission-store/tauri-mission-store'
 
 describe('startGpxRuntime', () => {
+  it('rejects a stale restore selection and never refreshes the previous mission [DON-323]', async () => {
+    let finish!: () => void
+    const restoreGpxImport = vi.fn(() => new Promise<void>((resolve) => { finish = resolve }))
+    const listGpxImports = vi.fn().mockResolvedValue([])
+    const runtime = await startGpxRuntime({
+      gpxStore: { listGpxImports, deleteGpxImport: vi.fn(), upsertGpxImport: vi.fn(), restoreGpxImport,
+        listRetiredGpxPage: vi.fn().mockResolvedValue({ entries: [], nextCursor: null }) },
+      applyRuntime: vi.fn(),
+    })
+    const row = { mission_id: 'a', id: 'track', retired_at: '2026-10-01T10:00:00Z', revision_sequence: 1 }
+    await runtime.refreshMission('a')
+    const restoring = runtime.retiredTracks!.restore(row)
+    await runtime.refreshMission('b')
+    finish()
+    await restoring
+    await expect(runtime.retiredTracks!.restore(row)).rejects.toThrow(/mission/i)
+    expect(restoreGpxImport).toHaveBeenCalledTimes(1)
+    expect(listGpxImports).toHaveBeenLastCalledWith('b')
+  })
+
   it('imports files for the active mission and skips path duplicates', async () => {
     const applyRuntime = vi.fn()
     const upsertImport = vi.fn().mockImplementation(async (input) => ({

@@ -7,6 +7,7 @@ import type { GpxImportOperationResult } from '../features/gpx/start-gpx-runtime
 import { isTauriRuntimeAvailable } from '../lib/tauri-runtime'
 import { isElectronRuntimeAvailable } from '../lib/desktop-runtime'
 import { ColorPaletteInput } from './color-palette-input'
+import { RetiredGpxTracks } from './retired-gpx-tracks'
 import { describeGpxMapVisibility, type GpxMapVisibility } from '../features/gpx/gpx-map-visibility'
 import { revealGpxImportOnMap, revealNewGpxImportsOnMap } from '../features/gpx/gpx-map-reveal'
 import { useLayerCatalogStore } from '../features/layers/layer-catalog-store'
@@ -21,6 +22,7 @@ const gpxImportSource = createDesktopGpxImportSource()
  */
 export function GpxImportPanel() {
   const controller = useGpxStore((state) => state.controller)
+  const activeMissionId = useGpxStore((state) => state.activeMissionId)
   const imports = useGpxStore((state) => state.imports)
   const mapImports = useGpxStore((state) => state.mapImports)
   const mapImportTotal = useGpxStore((state) => state.mapImportTotal)
@@ -181,6 +183,14 @@ export function GpxImportPanel() {
           {statusMessage}
         </p>
       ) : null}
+      {controller?.retiredTracks && openMissionId !== null && activeMissionId === openMissionId && (
+        <RetiredGpxTracks key={openMissionId} missionId={openMissionId} tracks={controller.retiredTracks}
+          beginRestore={() => {
+            const request = ++statusRequest.current
+            setStatusMessage(null)
+            return (name) => setStatusForRequest(request, `Restored GPX track ${name}.`)
+          }} />
+      )}
       <input
         className="mt-3 w-full rounded-lg border border-stone-700 bg-stone-950 px-3 py-2 text-xs text-stone-100"
         data-testid="gpx-outing-assigned-by"

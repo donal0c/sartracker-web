@@ -436,6 +436,21 @@ export type GpxImportIssuePage = {
   readonly nextCursor: string | null
 }
 
+export type GpxRestoreTarget = Pick<GpxTrackImport, 'id' | 'mission_id'> & {
+  readonly retired_at: string
+  readonly revision_sequence: number
+}
+
+export type RetiredGpxPage = {
+  readonly entries: readonly (GpxRestoreTarget & Pick<GpxTrackImport, 'display_name' | 'file_name' | 'source_path'>)[]
+  readonly nextCursor: string | null
+}
+
+export type RetiredGpxStore = {
+  readonly listRetiredGpxPage: (input: { missionId: string; cursor?: string; limit?: number }) => Promise<RetiredGpxPage>
+  readonly restoreGpxImport: (target: GpxRestoreTarget) => Promise<void>
+}
+
 export type GpxImportPage = {
   readonly entries: readonly GpxTrackImport[]
   readonly nextCursor: string | null
@@ -1085,7 +1100,7 @@ export type NewDrawingShown = {
   readonly catalogEntries: readonly LayerCatalogMetadataEntry[]
 }
 
-export type MissionStore = {
+export type MissionStore = Partial<RetiredGpxStore> & {
   readonly info: () => Promise<MissionStoreInfo>
   readonly syncBackup: (trigger?: string) => Promise<string>
   readonly createMissionArchive?: (missionId: string) => Promise<MissionArchiveInfo>

@@ -108,6 +108,27 @@ describe('GPX panel shows when tracks are hidden on the map [DON-319]', () => {
   const button = (testId: string) => host.querySelector<HTMLButtonElement>(`[data-testid="${testId}"]`)!
   const layersGroup = () => findCatalogNode(useLayerCatalogStore.getState().root, GPX_TRACKS_GROUP_NODE_ID)?.isVisible
 
+  it('shows a restore refusal and refreshes the list without opening a file [DON-323]', async () => {
+    const row = { ...track('c'), retired_at: '2026-10-01T10:00:00Z', revision_sequence: 1 }
+    const list = vi.fn().mockResolvedValue({ entries: [row], nextCursor: null })
+    const restore = vi.fn().mockRejectedValueOnce(new Error('Mission locked'))
+    useGpxStore.setState({ controller: { retiredTracks: { list, restore } } as unknown as GpxRuntimeController })
+    act(() => root.render(createElement(GpxImportPanel)))
+    expect(list).not.toHaveBeenCalled()
+    await act(async () => button('gpx-retired-toggle').click())
+    expect(text('gpx-retired-list')).toContain('/tracks/c.gpx')
+    await act(async () => button('gpx-restore-c').click())
+    expect(text('gpx-retired-list')).toContain('Mission locked')
+    expect(restore).toHaveBeenCalledWith(row)
+    expect(list).toHaveBeenCalledTimes(2)
+    expect(text('gpx-import-status')).not.toContain('Restored')
+    list.mockResolvedValue({ entries: [], nextCursor: null })
+    await act(async () => button('gpx-restore-c').click())
+    expect(text('gpx-retired-list')).toContain('No retired tracks')
+    expect(text('gpx-import-status')).toContain('Restored GPX track Track c')
+    expect(source.chooseFilePaths).not.toHaveBeenCalled()
+  })
+
   it('counts tracks on the map honestly and marks each hidden one', () => {
     act(() => root.render(createElement(GpxImportPanel)))
 

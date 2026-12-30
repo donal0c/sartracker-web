@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test'
 import { openMissionSections } from './helpers/mission-sections'
 import { expandAllLayers } from './helpers/layers'
 import { readFileSync } from 'node:fs'
-import { captureAndRegister } from './visual/helpers/verification-manifest'
+import { captureAndRegister, captureElementAndRegister } from './visual/helpers/verification-manifest'
 import { closeMissionPanel, openMissionPanel, openMissionReview, openWorkspacePanel } from './helpers/workspace-panels'
 
 test.describe('M22 GPX import parity', () => {
@@ -19,6 +19,38 @@ test.describe('M22 GPX import parity', () => {
     await expect(page.getByTestId('mission-control')).toHaveAttribute('data-mission-phase', 'active')
     await openWorkspacePanel(page, 'tools')
     await expect(page.getByTestId('gpx-import-panel')).toBeVisible()
+  })
+
+  test('restores the chosen retired track without a file, even with repeated names [DON-323]', async ({ page }) => {
+    await page.evaluate(() => window.__SARTRACKER_BROWSER_HARNESS__!.importGpxFiles(
+      ['north', 'south'].map((folder, index) => ({
+        sourcePath: '/tracks/' + folder + '/team.gpx', fileName: 'team.gpx',
+        contents: `<gpx><trk><trkseg><trkpt lat="52.${index}" lon="-9"/><trkpt lat="53" lon="-9"/></trkseg></trk></gpx>`,
+      })),
+    ))
+    const active = page.getByTestId('gpx-import-list')
+    const retire = active.getByRole('button', { name: 'Retire' })
+    await expect(retire).toHaveCount(2)
+    await retire.first().click()
+    await page.getByRole('button', { name: 'Retired tracks', exact: true }).click()
+    const retired = page.getByTestId('gpx-retired-list')
+    await expect(retired.getByRole('button', { name: 'Restore' })).toHaveCount(1)
+    await retire.click()
+    await expect(retired.getByRole('button', { name: 'Restore' })).toHaveCount(2)
+    await captureElementAndRegister(page, 'gpx-retired-list', {
+      testId: 'gpx-retired-tracks', testName: 'Choose between same-name retired tracks', area: 'layers', severity: 'high',
+      verificationPrompt: 'Both north and south file paths and retirement times should be readable. Each row has its own Restore button.',
+      playwrightAssertions: ['Two retired tracks have Restore buttons'],
+    })
+    const south = retired.getByRole('listitem').filter({ hasText: '/tracks/south/team.gpx' })
+    await south.getByRole('button', { name: 'Restore' }).click()
+    await expect(retired).toContainText('/tracks/north/team.gpx')
+    await expect(retired).not.toContainText('/tracks/south/team.gpx')
+    await expect(retire).toHaveCount(1)
+    await expect(page.getByTestId('gpx-import-panel')).toContainText('1 listed · 1 on map')
+    await retired.getByRole('button', { name: 'Restore' }).click()
+    await expect(retired).toContainText('No retired tracks')
+    await expect(retire).toHaveCount(2)
   })
 
   test('publishes successful files around a malformed source and names the failure [DON-274]', async ({ page }) => {

@@ -144,6 +144,8 @@ const MISSION_STORE_CHANNELS = {
   listGpxImportPage: 'sartracker:mission-store:list-gpx-import-page',
   listGpxImportIssues: 'sartracker:mission-store:list-gpx-import-issues',
   deleteGpxImport: 'sartracker:mission-store:delete-gpx-import',
+  listRetiredGpxPage: 'sartracker:mission-store:list-retired-gpx-page',
+  restoreGpxImport: 'sartracker:mission-store:restore-gpx-import',
   listGpxImportRevisionPage: 'sartracker:mission-store:list-gpx-import-revision-page',
   listGpxMapProjectionPage: 'sartracker:mission-store:list-gpx-map-projection-page',
   importGpxEvidencePaths: 'sartracker:mission-store:import-gpx-evidence-paths',
@@ -194,6 +196,8 @@ const BOUNDED_EVIDENCE_STORE_METHODS = new Set([
   'listGpxImportPage',
   'listGpxImportIssues',
   'deleteGpxImport',
+  'listRetiredGpxPage',
+  'restoreGpxImport',
   'listGpxImportRevisionPage',
   'listGpxMapProjectionPage',
   'importGpxEvidencePaths',
@@ -308,6 +312,7 @@ const PR5_IPC_STRING_LIMITS = Object.freeze({
   status: 120,
   geometry_json: 512 * 1_024,
   effective_at: 64,
+  retired_at: 64,
   updated_by: 120,
   team_id: 120,
   notes: 2_000,
@@ -1625,6 +1630,14 @@ contextBridge.exposeInMainWorld('sartrackerElectron', {
       ['listGpxImportIssues', async (input) => ipcRenderer.invoke(
         MISSION_STORE_CHANNELS.listGpxImportIssues,
         projectPr5ObjectForIpc(input, 'GPX import issues', ['missionId', 'cursor'], ['limit']),
+      )],
+      ['listRetiredGpxPage', async (input) => ipcRenderer.invoke(
+        MISSION_STORE_CHANNELS.listRetiredGpxPage,
+        projectPr5ObjectForIpc(input, 'Retired GPX page', ['missionId', 'cursor'], ['limit']),
+      )],
+      ['restoreGpxImport', async (input) => ipcRenderer.invoke(
+        MISSION_STORE_CHANNELS.restoreGpxImport,
+        projectPr5ObjectForIpc(input, 'GPX restore', ['mission_id', 'id', 'retired_at'], ['revision_sequence']),
       )],
       ['deleteGpxImport', async (importId) => ipcRenderer.invoke(
         MISSION_STORE_CHANNELS.deleteGpxImport,
