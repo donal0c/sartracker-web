@@ -10,7 +10,11 @@ const require = createRequire(import.meta.url)
 const Database = require('better-sqlite3') as typeof import('better-sqlite3')
 
 type ImportResult = {
-  readonly imports: readonly { readonly id: string; readonly revision_sequence: number }[]
+  readonly imports: readonly {
+    readonly id: string
+    readonly revision_sequence: number
+    readonly separated_from_import_id?: string
+  }[]
   readonly failures: readonly { readonly sourcePath: string; readonly reason: string }[]
   readonly unchanged: readonly string[]
 }
@@ -21,6 +25,10 @@ type Store = {
   close(): void
   info(): Promise<{ readonly database_path: string }>
   createMission(input: { readonly name: string }): Promise<{ readonly id: string }>
+  createOuting(input: Readonly<Record<string, unknown>>): Promise<{ readonly id: string }>
+  endOuting(input: Readonly<Record<string, unknown>>): Promise<unknown>
+  assignGpxImportToOuting(input: Readonly<Record<string, unknown>>): Promise<{ readonly outing_id: string }>
+  readMissionReplay(input: Readonly<Record<string, unknown>>): Promise<{ readonly totalTrackCount: number }>
   deleteGpxImport(importId: string): Promise<boolean>
   upsertGpxImport(input: Readonly<Record<string, unknown>>): Promise<unknown>
   updateGpxImportPresentation(input: Readonly<Record<string, unknown>>): Promise<unknown>
@@ -37,6 +45,7 @@ type TrackRow = {
   readonly display_name: string
   readonly content_sha256: string
   readonly metadata_json: string
+  readonly outing_id: string | null
   readonly retired_at: string | null
   readonly revision_sequence: number
 }
@@ -76,7 +85,7 @@ describe('watched GPX files that once held the same bytes [audit B5]', () => {
   let missionId: string
   let current: string
   let team1: string
-  let stopWorker = false
+  let stopWorker: false | 'staged' | 'retained' = false
 
   beforeEach(async () => {
     stopWorker = false
@@ -84,7 +93,7 @@ describe('watched GPX files that once held the same bytes [audit B5]', () => {
     store = createElectronMissionStore({
       userDataPath,
       runGpxEvidenceImportInWorker: (input) => runGpxEvidenceImportInWorker(stopWorker
-        ? { ...input, workerPath: path.resolve('tests/fixtures/gpx-exit-after-chunk-worker.cjs') }
+        ? { ...input, workerPath: path.resolve(`tests/fixtures/gpx-exit-${stopWorker === 'staged' ? 'after-chunk' : 'after-retained'}-worker.cjs`) }
         : input),
     })
     missionId = (await store.createMission({ name: 'Diverging copies' })).id
@@ -229,10 +238,12 @@ describe('watched GPX files that once held the same bytes [audit B5]', () => {
     await writeFile(third, other)
     const thirdId = (await scan(third)).imports[0]!.id
     await writeFile(current, other)
-    expect((await scan()).imports).toEqual([expect.objectContaining({ id: thirdId, revision_sequence: 1 })])
+    expect((await scan()).imports).toEqual([
+      expect.objectContaining({ id: thirdId, revision_sequence: 1, separated_from_import_id: sharedId }),
+    ])
     expect((await tracks()).map((row) => [row.id, row.source_path])).toEqual([[sharedId, team1], [thirdId, third]])
     expect(await events('gpx_import_file_separated'))
-      .toEqual([expect.objectContaining({ gpx_import_id: thirdId, previous_gpx_import_id: sharedId, source_path: current })])
+      .toEqual([expect.objectContaining({ gpx_import_id: thirdId, previous_gpx_import_id: sharedId, source_path: current, joined_existing_track: true })])
     await expectSettled()
   }, 60_000)
 
@@ -275,8 +286,9 @@ describe('watched GPX files that once held the same bytes [audit B5]', () => {
     } finally {
       db.close()
     }
-    expect(await tracks()).toMatchObject([{ id: sharedId, source_path: team1, retired_at: expect.any(String) }])
+    expect(await tracks()).toMatchObject([{ id: sharedId, source_path: current, retired_at: expect.any(String) }])
     expect(await events('gpx_import_file_separated')).toEqual([])
+    expect(await events('gpx_import_source_reassigned')).toEqual([])
   }, 60_000)
 
   it('repairs a mission where one file had already replaced the other', async () => {
@@ -302,17 +314,141 @@ describe('watched GPX files that once held the same bytes [audit B5]', () => {
     const original = gpxTrack('Team 1', CHUNKED_POINTS)
     const sharedId = await shareOneTrack(original)
     await writeFile(current, gpxTrack('Team 2', CHUNKED_POINTS, 500))
-    stopWorker = true
+    stopWorker = 'staged'
     await expect(scan()).rejects.toThrow(/exited with code 17/u)
     expect(await tracks()).toMatchObject([
-      { id: sharedId, source_path: team1, content_sha256: sha256(original), retired_at: null, revision_sequence: 1 },
+      { id: sharedId, source_path: current, content_sha256: sha256(original), retired_at: null, revision_sequence: 1 },
     ])
     expect(await events('gpx_import_file_separated')).toEqual([])
+    expect(await events('gpx_import_source_reassigned')).toEqual([])
 
     stopWorker = false
     expect((await scan()).failures).toEqual([])
     expect((await tracks()).map((row) => row.source_path)).toEqual([current, team1])
     expect(await events('gpx_import_source_reassigned')).toHaveLength(1)
+    await expectSettled()
+  }, 60_000)
+
+  /** Gives a track an outing, as the operator does from its row. */
+  async function assignOuting(importId: string, label: string): Promise<string> {
+    const outing = await store.createOuting({ mission_id: missionId, label })
+    await store.assignGpxImportToOuting({ import_id: importId, outing_id: outing.id })
+    return outing.id
+  }
+
+  const replayPoints = async (outingId: string) => (await store.readMissionReplay({
+    missionId, selectedTime: new Date().toISOString(), timezone: 'Europe/Dublin', trackLimit: 100, outingIds: [outingId],
+  })).totalTrackCount
+
+  /** Saves the copy over the shared track, as versions before this fix did. */
+  const overwriteSharedTrack = (id: string, sourcePath: string, contents: string) => store.upsertGpxImport({
+    id, mission_id: missionId, source_path: sourcePath, file_name: path.basename(sourcePath),
+    display_name: path.basename(sourcePath, '.gpx'), geometry_json: '{"type":"MultiLineString","coordinates":[]}',
+    timing_class: 'undated', content_sha256: sha256(contents), source_bytes_base64: Buffer.from(contents).toString('base64'),
+  })
+
+  it.each([
+    { order: 'original first', points: INLINE_POINTS },
+    { order: 'copy first', points: INLINE_POINTS },
+    { order: 'original first', points: CHUNKED_POINTS },
+    { order: 'copy first', points: CHUNKED_POINTS },
+  ])('gives neither file the shared outing when both changed, $order ($points points)', async ({ order, points }) => {
+    const sharedId = await shareOneTrack(gpxTrack('Team 1', points))
+    const outingId = await assignOuting(sharedId, 'Team 1 outing')
+    expect(await replayPoints(outingId)).toBe(points)
+    await writeFile(current, gpxTrack('Team 2', points, 500))
+    await writeFile(team1, gpxTrack('Team 3', points, 900))
+    expect((await scan(...(order === 'copy first' ? [team1, current] : [current, team1]))).failures).toEqual([])
+    expect((await tracks()).map((row) => row.outing_id)).toEqual([null, null])
+    expect(await replayPoints(outingId)).toBe(0)
+    expect(await events('gpx_import_outing_cleared')).toEqual([
+      expect.objectContaining({ gpx_import_id: sharedId, previous_outing_id: outingId, revision_sequence: 3 }),
+    ])
+    await expectSettled()
+  }, 60_000)
+
+  it('keeps the outing with the unchanged file, and once the operator chooses again it follows that file', async () => {
+    const sharedId = await shareOneTrack(gpxTrack('Team 1', INLINE_POINTS))
+    const outingId = await assignOuting(sharedId, 'Team 1 outing')
+    await writeFile(current, gpxTrack('Team 2', INLINE_POINTS, 500))
+    await scan()
+    expect(await tracks()).toMatchObject([{ outing_id: null }, { id: sharedId, outing_id: outingId }])
+    expect(await events('gpx_import_outing_cleared')).toEqual([])
+    await store.endOuting({ mission_id: missionId, outing_id: outingId, ended_at: new Date().toISOString() })
+    const chosen = await assignOuting(sharedId, 'Chosen after the split')
+    await writeFile(team1, gpxTrack('Team 1', INLINE_POINTS + 1))
+    await scan()
+    expect(await tracks()).toMatchObject([{ outing_id: null }, { id: sharedId, outing_id: chosen }])
+  }, 60_000)
+
+  it.each([
+    { shown: 'the other file', restored: false },
+    { shown: 'the file the outing was given to', restored: true },
+  ])('repairs an affected mission without a wrong outing when it shows $shown', async ({ restored }) => {
+    const original = gpxTrack('Team 1', INLINE_POINTS)
+    const other = gpxTrack('Team 2', INLINE_POINTS, 500)
+    const sharedId = await shareOneTrack(original)
+    const outingId = await assignOuting(sharedId, 'Team 1 outing')
+    await writeFile(team1, other)
+    await overwriteSharedTrack(sharedId, team1, other)
+    if (restored) await overwriteSharedTrack(sharedId, current, original)
+    expect((await scan()).failures).toEqual([])
+    const outings = new Map((await tracks()).map((row) => [row.content_sha256, row.outing_id]))
+    expect(outings).toEqual(new Map([[sha256(original), restored ? outingId : null], [sha256(other), null]]))
+    expect(await events('gpx_import_outing_cleared')).toHaveLength(restored ? 0 : 1)
+    await expectSettled()
+  }, 60_000)
+
+  it('keeps the outing of a file that grew by itself before it was copied', async () => {
+    await writeFile(team1, gpxTrack('Team 1', INLINE_POINTS))
+    const sharedId = (await scan(team1)).imports[0]!.id
+    const outingId = await assignOuting(sharedId, 'Team 1 outing')
+    const grown = gpxTrack('Team 1', INLINE_POINTS + 1)
+    await writeFile(team1, grown)
+    await scan(team1)
+    await writeFile(current, grown)
+    await scan()
+    await writeFile(current, gpxTrack('Team 2', INLINE_POINTS, 500))
+    await scan()
+    expect(await tracks()).toMatchObject([{ outing_id: null }, { id: sharedId, outing_id: outingId }])
+  }, 60_000)
+
+  it('records an interrupted re-import of the shared bytes as a failure, not as saved', async () => {
+    const original = gpxTrack('Team 1', INLINE_POINTS)
+    await shareOneTrack(original)
+    const other = gpxTrack('Team 2', INLINE_POINTS, 500)
+    await writeFile(current, other)
+    const newId = (await scan()).imports[0]!.id
+    await writeFile(current, original)
+    stopWorker = 'retained'
+    await expect(scan(current)).rejects.toThrow(/exited with code 17/u)
+    expect(await read('SELECT status, failed_files FROM gpx_import_batches ORDER BY rowid DESC LIMIT 1'))
+      .toEqual([{ status: 'interrupted', failed_files: 1 }])
+    expect(await read('SELECT source_path, content_sha256 FROM gpx_import_failures'))
+      .toEqual([{ source_path: current, content_sha256: sha256(original) }])
+
+    stopWorker = false
+    expect((await scan()).failures).toEqual([])
+    expect((await tracks()).find((row) => row.id === newId)).toMatchObject({ content_sha256: sha256(original) })
+  }, 60_000)
+
+  it('leaves nothing staged or moved when saving a separated file fails, and the next scan finishes it', async () => {
+    const original = gpxTrack('Team 1', CHUNKED_POINTS)
+    const sharedId = await shareOneTrack(original)
+    await writeFile(current, gpxTrack('Team 2', CHUNKED_POINTS, 500))
+    const db = new Database((await store.info()).database_path)
+    try {
+      db.exec("CREATE TRIGGER fail_split BEFORE INSERT ON gpx_evidence_points BEGIN SELECT RAISE(ABORT, 'disk trouble'); END")
+      expect((await scan()).failures).toEqual([{ sourcePath: current, reason: 'disk trouble' }])
+      expect(await tracks()).toMatchObject([{ id: sharedId, source_path: current, display_name: 'Current' }])
+      expect(await read("SELECT id FROM gpx_import_revisions WHERE import_state = 'staging'")).toEqual([])
+      expect(await events('gpx_import_source_reassigned')).toEqual([])
+      db.exec('DROP TRIGGER fail_split')
+    } finally {
+      db.close()
+    }
+    expect((await scan()).failures).toEqual([])
+    expect((await tracks()).map((row) => row.source_path)).toEqual([current, team1])
     await expectSettled()
   }, 60_000)
 })

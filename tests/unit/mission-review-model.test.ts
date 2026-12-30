@@ -170,6 +170,10 @@ describe('mission review model', () => {
         createEvent('gpx_import_source_reassigned', {
           display_name: 'Team1', source_path: '/watch/Team1.gpx', previous_source_path: '/watch/Current.gpx',
         }),
+        createEvent('gpx_import_file_separated', {
+          file_name: 'Current.gpx', source_path: '/watch/Current.gpx', joined_existing_track: true,
+        }),
+        createEvent('gpx_import_outing_cleared', { display_name: 'Team1' }),
       ],
       markers: [],
       devices: [],
@@ -180,8 +184,10 @@ describe('mission review model', () => {
     })
 
     expect(snapshot.eventRows.map((row) => `${row.title}: ${row.description}`)).toEqual([
-      'GPX File Given Its Own Track: Current.gpx changed and no longer matches the file it shared a track with, so it now has its own track. Source: /watch/Current.gpx.',
+      'GPX File Left Shared Track: Current.gpx changed and no longer matches the file it shared a track with, so it now has its own track. Source: /watch/Current.gpx.',
       'GPX Track Kept With Other File: GPX track Team1 stays with the other file that shared it. Source: /watch/Team1.gpx. Changed file: /watch/Current.gpx.',
+      'GPX File Left Shared Track: Current.gpx changed and no longer matches the file it shared a track with. It now matches another track already in the mission and shares that one. Source: /watch/Current.gpx.',
+      'GPX Track Outing Removed: GPX track Team1 no longer has an outing, because the outing may belong to a different file that shared the track. Check the track and choose its outing again.',
     ])
   })
 

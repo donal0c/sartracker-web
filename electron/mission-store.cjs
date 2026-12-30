@@ -5301,12 +5301,17 @@ function recoverUnsettledGpxImportReceipts(
             AND revisions.completeness = 'complete'
             AND revisions.source_bytes_base64 IS NOT NULL
             AND imports.import_state = 'complete' AND imports.retired_at IS NULL
-            AND (revisions.source_path = ? OR aliases.source_path IS NOT NULL)
+            -- A revision keeps the path it was first read from, even after that
+            -- file moved to a track of its own; the current alias decides.
+            AND (aliases.source_path IS NOT NULL OR (revisions.source_path = ?
+              AND NOT EXISTS (SELECT 1 FROM gpx_import_aliases AS moved
+                WHERE moved.mission_id = revisions.mission_id AND moved.source_path = ?)))
           LIMIT 1`)
           .get(
             receipt.source_path,
             receipt.mission_id,
             receipt.content_sha256,
+            receipt.source_path,
             receipt.source_path,
           )
         : undefined
@@ -11455,6 +11460,9 @@ function removeReportedGpxStage(db, input, failureId, failureBatchId) {
       SELECT id FROM gpx_track_imports WHERE mission_id = @missionId AND source_path = @sourcePath
       UNION ALL
       SELECT import_id FROM gpx_import_aliases WHERE mission_id = @missionId AND source_path = @sourcePath
+      UNION ALL
+      SELECT id FROM gpx_track_imports WHERE mission_id = @missionId AND import_state = 'staging'
+        AND source_path = '${STAGED_GPX_PATH_PREFIX}' || id
     ) LIMIT 2`).safeIntegers(true).all({ missionId: input.missionId, sourcePath: input.sourcePath })
   if (stages.length !== 1) return
   const stage = stages[0]
@@ -11890,19 +11898,37 @@ function findOtherGpxSourcePath(db, shared, sourcePath) {
 }
 
 /**
- * Leaves the shared track with another file that shares it, inside the caller's
- * transaction and before the changed file's own track takes over its path. The
- * track keeps its evidence, history, outing and any name or colour the operator
- * chose; only a name taken from the changed file follows the remaining file.
+ * Re-reads the shared track inside the publishing transaction. Undefined means it
+ * changed, was retired, or no longer shares its bytes with another file, so the
+ * separation decided earlier is stale.
  */
-function releaseSharedGpxPath(db, separation, changedPath, changedHash, timestamp) {
-  const { shared, sharedPath } = separation
+function readSeparableGpxTrack(db, separation, changedPath) {
+  const { shared } = separation
   const current = db.prepare('SELECT * FROM gpx_track_imports WHERE id = ?').get(shared.id)
   if (current === undefined || current.import_state !== 'complete'
     || current.source_path !== shared.source_path || current.retired_at !== shared.retired_at
-    || current.content_sha256 !== shared.content_sha256
-    || Number(current.revision_sequence) !== Number(shared.revision_sequence)) {
+    || current.content_sha256 !== shared.content_sha256) return undefined
+  const sharedPath = findOtherGpxSourcePath(db, current, changedPath)
+  return sharedPath === undefined ? undefined : { current, sharedPath }
+}
+
+/**
+ * Leaves the shared track with another file that shares it, in the transaction
+ * that publishes the changed file's own track. The track keeps its evidence,
+ * history and any name or colour the operator chose; only a name taken from the
+ * changed file follows the remaining file. Its outing stays unless another
+ * file's bytes replaced the ones the outing was given to.
+ */
+function releaseSharedGpxPath(db, separation, changedPath, changedHash, timestamp) {
+  const separable = readSeparableGpxTrack(db, separation, changedPath)
+  if (separable === undefined) {
     throw new Error('GPX evidence changed while a changed copy was being separated from it; retry the import.')
+  }
+  const { current, sharedPath } = separable
+  if (current.outing_id !== null && hasGpxOutingFromReplacedBytes(db, current)) {
+    const revisionSequence = Number(current.revision_sequence) + 1
+    const auditEventId = insertGpxOutingClearedEvent(db, current, revisionSequence, timestamp)
+    insertGpxOutingRevision(db, current, null, revisionSequence, timestamp, auditEventId)
   }
   if (current.source_path !== changedPath) return
   const displayName = current.display_name === defaultGpxDisplayName(current.file_name)
@@ -11923,8 +11949,62 @@ function releaseSharedGpxPath(db, separation, changedPath, changedHash, timestam
   })
 }
 
+/** Finds the last time an operator chose this track's outing; an outing set at import has none. */
+function readLastGpxOutingAssignment(db, track) {
+  const row = db.prepare(`SELECT rowid AS event_rowid,
+      json_extract(details_json, '$.revision_sequence') AS revision_sequence
+    FROM mission_events
+    WHERE mission_id = ? AND event_type = 'gpx_import_outing_assigned'
+      AND json_extract(details_json, '$.gpx_import_id') = ?
+    ORDER BY rowid DESC LIMIT 1`).get(track.mission_id, track.id)
+  return { eventRowid: Number(row?.event_rowid ?? 0), revisionSequence: Number(row?.revision_sequence ?? 1) }
+}
+
+/**
+ * True when older versions let another file replace the bytes this track's outing
+ * was given to, so the outing may belong to a different team than the bytes shown.
+ */
+function hasGpxOutingFromReplacedBytes(db, track) {
+  const assignment = readLastGpxOutingAssignment(db, track)
+  const assigned = db.prepare(`SELECT content_sha256, source_path FROM gpx_import_revisions
+    WHERE import_id = ? AND revision_sequence = ?`).get(track.id, assignment.revisionSequence)
+  if (assigned === undefined) return true
+  if (assigned.content_sha256 === track.content_sha256) return false
+  return db.prepare(`SELECT 1 FROM mission_events
+    WHERE mission_id = ? AND event_type = 'gpx_import_updated' AND rowid > ?
+      AND json_extract(details_json, '$.gpx_import_id') = ?
+      AND json_extract(details_json, '$.source_path') <> ? LIMIT 1`)
+    .get(track.mission_id, assignment.eventRowid, track.id, assigned.source_path) !== undefined
+}
+
+/**
+ * The outing a file's new bytes may keep. An outing given to bytes that several
+ * files shared does not say which file it was for. Once one of those files has
+ * changed away and this one changes too, neither may claim it: the track becomes
+ * unassigned until the operator chooses again, never another team's.
+ */
+function inheritGpxOuting(db, existing) {
+  if (existing === undefined || existing.outing_id === null) return null
+  const assignment = readLastGpxOutingAssignment(db, existing)
+  const separatedSince = db.prepare(`SELECT 1 FROM mission_events
+    WHERE mission_id = ? AND event_type = 'gpx_import_file_separated' AND rowid > ?
+      AND json_extract(details_json, '$.previous_gpx_import_id') = ? LIMIT 1`)
+    .get(existing.mission_id, assignment.eventRowid, existing.id)
+  return separatedSince === undefined ? existing.outing_id : null
+}
+
+/** Audits that a track lost its outing because the outing may be another file's. */
+function insertGpxOutingClearedEvent(db, track, revisionSequence, timestamp) {
+  return insertEvent(db, track.mission_id, 'gpx_import_outing_cleared', timestamp, {
+    gpx_import_id: track.id,
+    display_name: track.display_name,
+    previous_outing_id: track.outing_id,
+    revision_sequence: revisionSequence,
+  })
+}
+
 /** Records, with its publication, that a changed file now has a track of its own. */
-function insertGpxFileSeparatedEvent(db, separation, input, importId, contentSha256, timestamp) {
+function insertGpxFileSeparatedEvent(db, separation, input, importId, contentSha256, timestamp, joinedExisting = false) {
   insertEvent(db, input.mission_id, 'gpx_import_file_separated', timestamp, {
     gpx_import_id: importId,
     previous_gpx_import_id: separation.shared.id,
@@ -11932,8 +12012,25 @@ function insertGpxFileSeparatedEvent(db, separation, input, importId, contentSha
     file_name: input.file_name,
     previous_content_sha256: separation.shared.content_sha256,
     content_sha256: contentSha256,
+    ...(joinedExisting ? { joined_existing_track: true } : {}),
   })
 }
+
+/**
+ * Returns the stored track, naming the shared track its file left. That track's
+ * name, path or outing may have changed too, so the caller must re-read it.
+ */
+function readPublishedGpxImport(db, importId, separation) {
+  const stored = getById(db, 'gpx_track_imports', importId, 'GPX import')
+  return separation === null ? stored : { ...stored, separated_from_import_id: separation.shared.id }
+}
+
+/**
+ * Path held by a staged track whose real path still belongs to the shared track.
+ * Paths are unique, and the shared track must not move until publication. It is
+ * not an absolute path, so no imported file can have it.
+ */
+const STAGED_GPX_PATH_PREFIX = 'sartracker-staged-gpx:'
 
 /** The name a track gets from its file until the operator chooses one. */
 function defaultGpxDisplayName(fileName) {
@@ -11974,7 +12071,7 @@ function upsertGpxEvidence(db, input, publicationReceipt = null) {
         }
         if (separation !== null) {
           releaseSharedGpxPath(db, separation, input.source_path, normalizedHash, timestamp)
-          insertGpxFileSeparatedEvent(db, separation, input, current.id, normalizedHash, timestamp)
+          insertGpxFileSeparatedEvent(db, separation, input, current.id, normalizedHash, timestamp, true)
         }
         upsertGpxAlias(db, missionId, current.id, input.source_path, input.file_name, timestamp)
         insertEvent(db, missionId, 'gpx_import_alias_added', timestamp, {
@@ -11987,7 +12084,7 @@ function upsertGpxEvidence(db, input, publicationReceipt = null) {
         }
       })
       transaction.immediate()
-      return getById(db, 'gpx_track_imports', contentMatch.id, 'GPX import')
+      return readPublishedGpxImport(db, contentMatch.id, separation)
     }
   }
 
@@ -12023,7 +12120,7 @@ function upsertGpxEvidence(db, input, publicationReceipt = null) {
     content_sha256: normalizedHash ?? existing?.content_sha256 ?? null,
     source_bytes_base64: input.source_bytes_base64 ?? existing?.source_bytes_base64 ?? null,
     timing_class: normalizeGpxTimingClass(input.timing_class ?? existing?.timing_class ?? 'undated'),
-    outing_id: input.outing_id ?? existing?.outing_id ?? null,
+    outing_id: input.outing_id ?? (changedSource ? inheritGpxOuting(db, existing) : existing?.outing_id ?? null),
     import_state: 'complete',
     revision_sequence: revisionSequence,
     retired_at: null,
@@ -12082,6 +12179,9 @@ function upsertGpxEvidence(db, input, publicationReceipt = null) {
       .run(...columns.map((column) => row[column]))
     upsertGpxAlias(db, missionId, id, input.source_path, input.file_name, timestamp)
     if (restoring) insertGpxRestoredEvent(db, missionId, existing, row, input.source_path, timestamp)
+    if (existing !== undefined && existing.outing_id !== null && row.outing_id === null) {
+      insertGpxOutingClearedEvent(db, existing, revisionSequence, timestamp)
+    }
     const auditEventId = insertEvent(
       db,
       missionId,
@@ -12139,7 +12239,7 @@ function upsertGpxEvidence(db, input, publicationReceipt = null) {
     }
   })
   transaction.immediate()
-  return getById(db, 'gpx_track_imports', id, 'GPX import')
+  return readPublishedGpxImport(db, id, separation)
 }
 
 /** Refuses same-byte retries whose evidence projection or parsed rows disagree. */
@@ -12262,7 +12362,7 @@ async function upsertGpxEvidenceChunked(db, input, chunkSize = 25, publicationRe
     // turn and can delay current-position commits on slower field storage.
     source_bytes_base64: null,
     timing_class: normalizeGpxTimingClass(input.timing_class ?? existing?.timing_class ?? 'undated'),
-    outing_id: input.outing_id ?? existing?.outing_id ?? null,
+    outing_id: input.outing_id ?? inheritGpxOuting(db, existing),
     import_state: 'complete',
     revision_sequence: revisionSequence,
     retired_at: null,
@@ -12279,15 +12379,14 @@ async function upsertGpxEvidenceChunked(db, input, chunkSize = 25, publicationRe
     originalMetadataJson: row.metadata_json,
     stagingBatchId: publicationReceipt?.batchId ?? null,
   })
+  // Nothing about the shared track changes until this file is published.
+  const stagedSourcePath = separation?.shared.source_path === row.source_path
+    ? `${STAGED_GPX_PATH_PREFIX}${id}`
+    : row.source_path
   const stage = db.transaction(() => {
     ensureWritableMission(db, missionId)
-    // The staged track needs the changed file's path, so the shared track moves
-    // to its other file first. That stays true if this stage never publishes.
-    if (separation !== null) {
-      releaseSharedGpxPath(db, separation, input.source_path, normalizedHash, timestamp)
-    }
     if (existing === undefined) {
-      const stagedRow = { ...row, import_state: 'staging' }
+      const stagedRow = { ...row, source_path: stagedSourcePath, import_state: 'staging' }
       const columns = Object.keys(stagedRow)
       db.prepare(`INSERT INTO gpx_track_imports (${columns.join(', ')})
         VALUES (${columns.map(() => '?').join(', ')})`)
@@ -12360,8 +12459,9 @@ async function upsertGpxEvidenceChunked(db, input, chunkSize = 25, publicationRe
         .get(separation.shared.id) !== undefined
     const currentMatchesStage = existing === undefined
       ? !sharedRetiredWhileStaged && current?.mission_id === missionId && current.import_state === 'staging'
+        && (separation === null || readSeparableGpxTrack(db, separation, input.source_path) !== undefined)
         && Number(current.revision_sequence) === revisionSequence
-        && current.source_path === row.source_path
+        && current.source_path === stagedSourcePath
         && current.content_sha256 === row.content_sha256
       : current?.mission_id === existing.mission_id && current.import_state === 'complete'
         && current.retired_at === existing.retired_at
@@ -12402,6 +12502,9 @@ async function upsertGpxEvidenceChunked(db, input, chunkSize = 25, publicationRe
       imported_at: existing?.imported_at ?? publicationTimestamp,
       updated_at: publicationTimestamp,
     }
+    if (separation !== null) {
+      releaseSharedGpxPath(db, separation, input.source_path, normalizedHash, publicationTimestamp)
+    }
     const columns = Object.keys(publishedRow)
     const assignments = columns
       .filter((column) => !IMMUTABLE_UPSERT_COLUMNS.gpx_track_imports.has(column))
@@ -12421,6 +12524,9 @@ async function upsertGpxEvidenceChunked(db, input, chunkSize = 25, publicationRe
     }
     if (restoring) {
       insertGpxRestoredEvent(db, missionId, existing, row, input.source_path, publicationTimestamp)
+    }
+    if (existing !== undefined && existing.outing_id !== null && row.outing_id === null) {
+      insertGpxOutingClearedEvent(db, existing, revisionSequence, publicationTimestamp)
     }
     const auditEventId = insertEvent(
       db,
@@ -12451,7 +12557,7 @@ async function upsertGpxEvidenceChunked(db, input, chunkSize = 25, publicationRe
   })
   const publication = publish.immediate()
   if (!publication.published) throw new Error(publication.reason)
-  return getById(db, 'gpx_track_imports', id, 'GPX import')
+  return readPublishedGpxImport(db, id, separation)
 }
 
 /** Updates renderer presentation metadata without resending or rewriting retained GPX evidence. */
@@ -12526,6 +12632,22 @@ function readGpxImportWithoutRetainedBytes(db, importId) {
   return row
 }
 
+/** Saves a track's new outing (or none) as an immutable revision of the same evidence. */
+function insertGpxOutingRevision(db, track, outingId, nextSequence, timestamp, auditEventId) {
+  db.prepare(`UPDATE gpx_track_imports
+    SET outing_id = ?, revision_sequence = ?, updated_at = ? WHERE id = ?`)
+    .run(outingId, nextSequence, timestamp, track.id)
+  db.prepare(`INSERT INTO gpx_import_revisions (
+    id, mission_id, import_id, revision_sequence, source_revision_sequence, content_sha256,
+    source_bytes_base64, source_path, file_name, display_name, geometry_json,
+    metadata_json, timing_class, outing_id, completeness, recorded_at, audit_event_id
+  ) SELECT ?, mission_id, import_id, ?, source_revision_sequence, content_sha256, NULL,
+    source_path, file_name, display_name, geometry_json, metadata_json, timing_class,
+    ?, completeness, ?, ?
+  FROM gpx_import_revisions WHERE import_id = ? AND revision_sequence = ?`)
+    .run(randomUUID(), nextSequence, outingId, timestamp, auditEventId, track.id, Number(track.revision_sequence))
+}
+
 /** Assigns retained GPX evidence to an outing as a new immutable revision. */
 function assignGpxEvidenceToOuting(db, input) {
   const candidate = normalizeGpxRendererRecord(input, 'GPX outing assignment')
@@ -12553,8 +12675,7 @@ function assignGpxEvidenceToOuting(db, input) {
   }
   if (existing.outing_id === outingId) return readGpxImportWithoutRetainedBytes(db, importId)
   const timestamp = now()
-  const previousSequence = Number(existing.revision_sequence)
-  const nextSequence = previousSequence + 1
+  const nextSequence = Number(existing.revision_sequence) + 1
   const transaction = db.transaction(() => {
     ensureWritableMission(db, existing.mission_id)
     const auditEventId = insertEvent(db, existing.mission_id, 'gpx_import_outing_assigned', timestamp, {
@@ -12563,18 +12684,7 @@ function assignGpxEvidenceToOuting(db, input) {
       assigned_by: assignedBy,
       revision_sequence: nextSequence,
     })
-    db.prepare(`UPDATE gpx_track_imports
-      SET outing_id = ?, revision_sequence = ?, updated_at = ? WHERE id = ?`)
-      .run(outingId, nextSequence, timestamp, importId)
-    db.prepare(`INSERT INTO gpx_import_revisions (
-      id, mission_id, import_id, revision_sequence, source_revision_sequence, content_sha256,
-      source_bytes_base64, source_path, file_name, display_name, geometry_json,
-      metadata_json, timing_class, outing_id, completeness, recorded_at, audit_event_id
-    ) SELECT ?, mission_id, import_id, ?, source_revision_sequence, content_sha256, NULL,
-      source_path, file_name, display_name, geometry_json, metadata_json, timing_class,
-      ?, completeness, ?, ?
-    FROM gpx_import_revisions WHERE import_id = ? AND revision_sequence = ?`)
-      .run(randomUUID(), nextSequence, outingId, timestamp, auditEventId, importId, previousSequence)
+    insertGpxOutingRevision(db, existing, outingId, nextSequence, timestamp, auditEventId)
   })
   transaction.immediate()
   return readGpxImportWithoutRetainedBytes(db, importId)

@@ -53,7 +53,12 @@ type GpxStoreBoundary = Partial<RetiredGpxStore> & {
     readonly paths: readonly string[]
     readonly skipRetiredSources?: boolean
   }) => Promise<{
-    readonly imports: readonly { readonly id: string; readonly revision_sequence?: number }[]
+    readonly imports: readonly {
+      readonly id: string
+      readonly revision_sequence?: number
+      /** The shared track this file left; its name, path or outing may have changed too. */
+      readonly separated_from_import_id?: string
+    }[]
     /** Watched paths whose bytes match their live import; nothing was written for them [DON-350]. */
     readonly unchanged?: readonly string[]
     readonly failures?: readonly { readonly sourcePath: string; readonly reason: string }[]
@@ -943,7 +948,7 @@ export async function startGpxRuntime(
     state = { ...state, importing: true, error: null }
     publishRuntime()
     const isCurrent = () => missionToken === missionGeneration && state.activeMissionId === missionId
-    const imports: { readonly id: string; readonly revision_sequence?: number }[] = []
+    const imports: Awaited<ReturnType<typeof importNativePaths>>['imports'][number][] = []
     const nativeFailures: { readonly sourcePath: string; readonly reason: string }[] = []
     let finishedPaths = 0
     try {
@@ -973,7 +978,7 @@ export async function startGpxRuntime(
         imports.push(...result.imports)
         if ('failures' in result && Array.isArray(result.failures)) nativeFailures.push(...result.failures)
       }
-      // Only a new identity or a new revision changes what is shown; an unchanged rescan keeps the page [M-37].
+      // Only a new identity, a new revision or a file leaving a shared track changes what is shown; an unchanged rescan keeps the page [M-37].
       const projectionChanged = changesProjection(imports)
       const [importPage, issuePage] = await Promise.all([
         projectionChanged
@@ -1025,13 +1030,17 @@ export async function startGpxRuntime(
     }
   }
 
-  /** True when a returned import is new to the map or carries a different revision. */
+  /** True when a returned import is new to the map, carries a different revision, or left a shared track. */
   function changesProjection(
-    imports: readonly { readonly id: string; readonly revision_sequence?: number }[],
+    imports: readonly {
+      readonly id: string
+      readonly revision_sequence?: number
+      readonly separated_from_import_id?: string
+    }[],
   ): boolean {
     const known = new Map(state.mapImports.map((entry) => [entry.id, entry.revision_sequence]))
     return imports.some((entry) => {
-      if (!known.has(entry.id)) return true
+      if (!known.has(entry.id) || entry.separated_from_import_id !== undefined) return true
       const revision = known.get(entry.id)
       return revision === undefined || entry.revision_sequence === undefined || revision !== entry.revision_sequence
     })

@@ -1393,7 +1393,11 @@ export type MissionStore = Partial<RetiredGpxStore> & {
     readonly paths: readonly string[]
     readonly skipRetiredSources?: boolean
   }) => Promise<{
-    readonly imports: readonly { readonly id: string }[]
+    readonly imports: readonly {
+      readonly id: string
+      /** The shared track this file left; its name, path or outing may have changed too. */
+      readonly separated_from_import_id?: string
+    }[]
     readonly failures: readonly { readonly sourcePath: string; readonly reason: string }[]
     /** Watched paths whose bytes already back a live import; nothing was written for them. */
     readonly unchanged?: readonly string[]

@@ -415,8 +415,13 @@ function describeMissionEvent(
         .filter((value): value is string => value !== null)
         .join(' ')
     case 'gpx_import_file_separated':
-      return `${fileName ?? 'A GPX file'} changed and no longer matches the file it shared a track with, so it now has its own track.`
+      return `${fileName ?? 'A GPX file'} changed and no longer matches the file it shared a track with`
+        + (details?.joined_existing_track === true
+          ? '. It now matches another track already in the mission and shares that one.'
+          : ', so it now has its own track.')
         + `${sourcePath === null ? '' : ` Source: ${sourcePath}.`}`
+    case 'gpx_import_outing_cleared':
+      return `${displayName === null ? 'A GPX track' : `GPX track ${displayName}`} no longer has an outing, because the outing may belong to a different file that shared the track. Check the track and choose its outing again.`
     case 'gpx_import_source_reassigned': {
       const previousPath = readString(details, 'previous_source_path')
       return `${displayName === null ? 'A GPX track' : `GPX track ${displayName}`} stays with the other file that shared it.`
@@ -536,7 +541,8 @@ const EVENT_TITLES: Record<
   gpx_import_updated: { title: 'GPX Import Updated', description: null },
   gpx_import_restored: { title: 'GPX Import Restored', description: null },
   gpx_import_deleted: { title: 'GPX Import Retired', description: null },
-  gpx_import_file_separated: { title: 'GPX File Given Its Own Track', description: null },
+  gpx_import_file_separated: { title: 'GPX File Left Shared Track', description: null },
+  gpx_import_outing_cleared: { title: 'GPX Track Outing Removed', description: null },
   gpx_import_source_reassigned: { title: 'GPX Track Kept With Other File', description: null },
   gpx_import_batch_interrupted: { title: 'GPX Import Stopped', description: null },
 }
