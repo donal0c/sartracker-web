@@ -45,4 +45,43 @@ describe('electron Traccar fetch adapter', () => {
       'Electron Traccar bridge is not available.',
     )
   })
+
+  it('never sends already cancelled requests, including during body preparation [DON-447]', async () => {
+    const request = vi.fn()
+    Object.defineProperty(window, 'sartrackerElectron', {
+      configurable: true, value: { traccarHttpRequest: request },
+    })
+    const fetch = createElectronTraccarFetch()
+    const controller = new AbortController()
+    const pending = fetch('https://tracking.example.test', { signal: controller.signal })
+    controller.abort()
+    await expect(pending).rejects.toBe(controller.signal.reason)
+    await expect(fetch('https://tracking.example.test', { signal: controller.signal }))
+      .rejects.toBe(controller.signal.reason)
+    expect(request).not.toHaveBeenCalled()
+  })
+
+  it('cancels just the unfinished request and keeps a complete reply crossing cancellation [DON-447]', async () => {
+    const reply = { body: '[1]', status: 200, statusText: 'OK', headers: {} }
+    let deliver = () => {}
+    const request = vi.fn().mockResolvedValueOnce(reply).mockImplementationOnce(() =>
+      new Promise((resolve) => { deliver = () => resolve(reply) }))
+    const cancel = vi.fn().mockResolvedValue(false)
+    Object.defineProperty(window, 'sartrackerElectron', {
+      configurable: true, value: { traccarHttpRequest: request, traccarHttpCancel: cancel },
+    })
+    const fetch = createElectronTraccarFetch()
+    const controller = new AbortController()
+    const init = { signal: controller.signal }
+    await fetch('https://tracking.example.test', init)
+    const pending = fetch('https://tracking.example.test', init)
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2))
+    deliver()
+    controller.abort()
+    const id = request.mock.calls[1][0].requestId
+    expect(id).toEqual(expect.any(String))
+    expect(id).not.toBe(request.mock.calls[0][0].requestId)
+    expect(cancel).toHaveBeenCalledExactlyOnceWith(id)
+    expect(await (await pending).json()).toEqual([1])
+  })
 })

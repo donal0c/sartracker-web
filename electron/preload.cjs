@@ -2,6 +2,7 @@ const { contextBridge, ipcRenderer } = require('electron')
 let archiveProgressListenerCount = 0
 
 const TRACCAR_REQUEST_CHANNEL = 'sartracker:traccar-http-request'
+const TRACCAR_CANCEL_CHANNEL = 'sartracker:traccar-http-cancel'
 const LOAD_SETTINGS_CHANNEL = 'sartracker:load-app-settings'
 const SAVE_SETTINGS_CHANNEL = 'sartracker:save-app-settings'
 const TEST_TRACKING_CONNECTION_CHANNEL = 'sartracker:test-tracking-connection'
@@ -1689,5 +1690,8 @@ contextBridge.exposeInMainWorld('sartrackerElectron', {
   ),
   traccarHttpRequest(input) {
     return ipcRenderer.invoke(TRACCAR_REQUEST_CHANNEL, input)
+  },
+  traccarHttpCancel(requestId) {
+    return ipcRenderer.invoke(TRACCAR_CANCEL_CHANNEL, requestId)
   },
 })

@@ -99,6 +99,8 @@ const {
 } = require('./renderer-teardown-coordinator.cjs')
 
 const TRACCAR_REQUEST_CHANNEL = 'sartracker:traccar-http-request'
+const TRACCAR_CANCEL_CHANNEL = 'sartracker:traccar-http-cancel'
+const { createTraccarRequests } = require('./traccar-requests.cjs')
 const LOAD_SETTINGS_CHANNEL = 'sartracker:load-app-settings'
 const SAVE_SETTINGS_CHANNEL = 'sartracker:save-app-settings'
 const TEST_TRACKING_CONNECTION_CHANNEL = 'sartracker:test-tracking-connection'
@@ -1099,22 +1101,23 @@ function installValidationNetworkBlock() {
 /**
  * Handles Traccar HTTP requests from the renderer without exposing Node.
  */
-function createTraccarHttpRequestHandler(settingsStore) {
+function createTraccarHttpRequestHandler(settingsStore, requests) {
   return async function handleTraccarHttpRequest(event, input) {
     validateIpcSender(event)
     const request = normalizeTraccarRequest(input)
-    await assertConfiguredTraccarOrigin(settingsStore, request.url)
     const controller = new AbortController()
+    const release = requests.register(event.sender, input.requestId, controller)
     let timedOut = false
-    const timeout =
-      request.timeoutMs === null
-        ? undefined
-        : setTimeout(() => {
-            timedOut = true
-            controller.abort()
-          }, request.timeoutMs)
-
+    let timeout
     try {
+      await assertConfiguredTraccarOrigin(settingsStore, request.url)
+      controller.signal.throwIfAborted()
+      if (request.timeoutMs !== null) {
+        timeout = setTimeout(() => {
+          timedOut = true
+          controller.abort()
+        }, request.timeoutMs)
+      }
       const response = await fetch(request.url, {
         method: request.method,
         headers: request.headers,
@@ -1128,6 +1131,7 @@ function createTraccarHttpRequestHandler(settingsStore) {
         throw new Error('Traccar response is too large.')
       }
       const body = await readTraccarResponseText(response, MAX_TRACCAR_PROXY_RESPONSE_BYTES)
+      controller.signal.throwIfAborted()
 
       return {
         status: response.status,
@@ -1143,6 +1147,7 @@ function createTraccarHttpRequestHandler(settingsStore) {
       }
       throw error
     } finally {
+      release()
       if (timeout !== undefined) {
         clearTimeout(timeout)
       }
@@ -1204,7 +1209,12 @@ function registerIpcHandlers(
   archiveReviewSessionManager,
   previousSessionEndedUncleanly,
 ) {
-  ipcMain.handle(TRACCAR_REQUEST_CHANNEL, createTraccarHttpRequestHandler(settingsStore))
+  const requests = createTraccarRequests()
+  ipcMain.handle(TRACCAR_REQUEST_CHANNEL, createTraccarHttpRequestHandler(settingsStore, requests))
+  ipcMain.handle(TRACCAR_CANCEL_CHANNEL, async (event, id) => {
+    validateIpcSender(event)
+    return requests.cancel(event.sender, id)
+  })
   registerWhat3words({ ipcMain, validateIpcSender, userDataPath: app.getPath('userData'), safeStorage })
   ipcMain.handle(LOAD_SETTINGS_CHANNEL, (event) => {
     validateIpcSender(event)

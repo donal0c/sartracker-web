@@ -1,4 +1,5 @@
 import Module from 'node:module'
+import { EventEmitter } from 'node:events'
 import os from 'node:os'
 import path from 'node:path'
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -1428,7 +1429,7 @@ describe('Electron main startup', () => {
   })
 
   /** Loads main with a configured Traccar provider and returns its proxy handler. */
-  async function loadConfiguredTraccarProxy(): Promise<(event: unknown, input: unknown) => Promise<unknown>> {
+  async function loadConfiguredTraccarProxy() {
     seedSettings({
       dataSource: {
         providerType: 'traccar_http',
@@ -1448,10 +1449,68 @@ describe('Electron main startup', () => {
     await vi.waitFor(() => expect(electronMock.ipcMain.handle.mock.calls.find(
       ([channel]) => channel === 'sartracker:traccar-http-request',
     )?.[1]).toEqual(expect.any(Function)))
-    return electronMock.ipcMain.handle.mock.calls.find(
-      ([channel]) => channel === 'sartracker:traccar-http-request',
-    )?.[1]
+    const handler = (name: string) => electronMock.ipcMain.handle.mock.calls.find(
+      ([channel]) => channel === name,
+    )?.[1] as (event: unknown, input: unknown) => Promise<unknown>
+    return Object.assign(handler('sartracker:traccar-http-request'), {
+      cancel: handler('sartracker:traccar-http-cancel'),
+    })
   }
+
+  it('isolates cancellation by sender, covers settings lookup and releases listeners [DON-447]', async () => {
+    const handler = await loadConfiguredTraccarProxy()
+    const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('[]'))
+    const event = { ...createPackagedSenderEvent(), sender: new EventEmitter() }
+    const input = {
+      url: 'https://traccar.example.test/api/positions', method: 'GET', headers: {},
+      requestId: crypto.randomUUID(), timeoutMs: 2000,
+    }
+    const pending = handler(event, input)
+    const cancelled = handler.cancel(event, input.requestId)
+    await expect(pending).rejects.toThrow(/abort/i)
+    await expect(cancelled).resolves.toBe(true)
+    expect(fetch).not.toHaveBeenCalled()
+    await expect(handler.cancel(event, input.requestId)).resolves.toBe(false)
+    expect(event.sender.listenerCount('destroyed')).toBe(0)
+    await expect(handler.cancel({ ...event, senderFrame: undefined }, input.requestId))
+      .rejects.toThrow(/unknown renderer/)
+    await expect(handler.cancel(event, '')).rejects.toThrow(/request id/i)
+    await expect(handler(event, input)).resolves.toMatchObject({ body: '[]' })
+    expect(event.sender.listenerCount('destroyed')).toBe(0)
+  })
+
+  it('interrupts a streaming reply only for its owner and retires outstanding work on destruction [DON-447]', async () => {
+    const handler = await loadConfiguredTraccarProxy()
+    const signals: AbortSignal[] = []
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+      const signal = init!.signal!
+      signals.push(signal)
+      return new Response(new ReadableStream({
+        start(stream) {
+          stream.enqueue(new TextEncoder().encode('['))
+          signal.addEventListener('abort', () => stream.error(signal.reason))
+        },
+      }))
+    })
+    const a = { ...createPackagedSenderEvent(), sender: new EventEmitter() }
+    const b = { ...createPackagedSenderEvent(), sender: new EventEmitter() }
+    const input = {
+      url: 'https://traccar.example.test/api/positions', method: 'GET', headers: {},
+      requestId: crypto.randomUUID(), timeoutMs: 2000,
+    }
+    const first = handler(a, input)
+    await vi.waitFor(() => expect(signals).toHaveLength(1))
+    await expect(handler(a, input)).rejects.toThrow(/already/)
+    const second = handler(b, input)
+    await vi.waitFor(() => expect(signals).toHaveLength(2))
+    await expect(handler.cancel(a, input.requestId)).resolves.toBe(true)
+    await expect(first).rejects.toThrow(/abort/i)
+    expect(signals[1].aborted).toBe(false)
+    b.sender.emit('destroyed')
+    await expect(second).rejects.toThrow(/abort/i)
+    expect(a.sender.listenerCount('destroyed')).toBe(0)
+    expect(b.sender.listenerCount('destroyed')).toBe(0)
+  })
 
   it('stops reading an unsized Traccar reply as soon as it passes the size limit [DON-338]', async () => {
     let pulledChunks = 0

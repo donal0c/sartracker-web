@@ -35,6 +35,7 @@ export type OfficialMapImportProgress = {
 }
 
 export type ElectronTraccarHttpRequest = {
+  readonly requestId?: string
   readonly url: string
   readonly method: string
   readonly headers: Record<string, string>
@@ -175,6 +176,7 @@ export type SarTrackerElectronBridge = {
   readonly traccarHttpRequest: (
     input: ElectronTraccarHttpRequest,
   ) => Promise<ElectronTraccarHttpResponse>
+  readonly traccarHttpCancel: (requestId: string) => Promise<boolean>
 }
 
 declare global {

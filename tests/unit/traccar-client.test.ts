@@ -466,6 +466,69 @@ describe('traccar client', () => {
     expect(breadcrumbs).toHaveLength(3)
   })
 
+  it('stops history session refresh with its caller [DON-447]', async () => {
+    const controller = new AbortController()
+    const fetch = vi.fn<TraccarFetch>(async (url, init) => {
+      if (url.endsWith('/api/session')) {
+        controller.abort()
+        init?.signal?.throwIfAborted()
+        throw new Error('Refresh did not receive cancellation.')
+      }
+      return new Response('', { status: 401 })
+    })
+    const client = createTraccarClient({
+      baseUrl: 'https://tracking.example.test', email: 'demo', password: 'demo', maxRetries: 0,
+    }, fetch)
+    await expect(client.getBreadcrumbs('1', new Date(), new Date(), controller.signal))
+      .rejects.toMatchObject({ name: 'AbortError' })
+    expect(fetch).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not clear a newer session when a cancelled history retry returns 401 [DON-447]', async () => {
+    let session = 0
+    let historyAttempts = 0
+    let devicesAttempts = 0
+    const expired = () => new Response('', { status: 401 })
+    const controller = new AbortController()
+    let entered = () => {}
+    const retryStarted = new Promise<void>((resolve) => { entered = resolve })
+    let fail = () => {}
+    const cookies: (string | null)[] = []
+    const client = createTraccarClient({
+      baseUrl: 'https://tracking.example.test', email: 'demo', password: 'demo', maxRetries: 0,
+    }, async (url, init) => {
+      if (url.endsWith('/api/session')) {
+        return createJsonResponse({}, { headers: { 'Set-Cookie': `JSESSIONID=s${++session}` } })
+      }
+      if (url.includes('deviceId=')) {
+        if (++historyAttempts === 1) return expired()
+        entered()
+        return new Promise<Response>((resolve) => { fail = () => resolve(expired()) })
+      }
+      cookies.push(new Headers(init?.headers).get('Cookie'))
+      return ++devicesAttempts === 1 ? expired() : createJsonResponse(devicesFixture)
+    })
+    const history = client.getBreadcrumbs('1', new Date(), new Date(), controller.signal)
+    await retryStarted
+    await client.getDevices()
+    controller.abort()
+    fail()
+    await expect(history).rejects.toThrow()
+    await client.getDevices()
+    expect(cookies).toEqual(['JSESSIONID=s1', 'JSESSIONID=s2', 'JSESSIONID=s2'])
+  })
+
+  it('keeps the timeout recognisable if the client timer fires first [DON-447]', async () => {
+    const client = createTraccarClient({
+      baseUrl: 'https://tracking.example.test', timeoutMs: 20, maxRetries: 0,
+    }, (_url, init) => new Promise((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(init.signal?.reason))
+    }))
+    const check = expect(client.getBreadcrumbs('1', new Date(), new Date()))
+      .rejects.toThrow('Traccar request timed out after 20 ms.')
+    await Promise.all([check, vi.advanceTimersByTimeAsync(20)])
+  })
+
   it('cancels an obsolete breadcrumb transport without retrying it [DON-267]', async () => {
     const fetchFn: TraccarFetch = vi.fn((_url, init) => new Promise((_resolve, reject) => {
       init?.signal?.addEventListener('abort', () => {
