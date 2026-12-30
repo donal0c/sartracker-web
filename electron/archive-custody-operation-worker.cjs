@@ -535,7 +535,16 @@ function quarantineArchive(ticket, cancellationFlag, emit) {
     emit('inspect', 'files', 1, 1)
     return createConflictResult(ticket, error, emit)
   }
-  return transferArchive(ticket, cancellationFlag, emit)
+  const result = transferArchive(ticket, cancellationFlag, emit)
+  if (result.outcome !== 'neither_present') return result
+  try {
+    // Staging is read again last, because a file may have returned while the other paths were checked.
+    assertPublishOperationDirectory(ticket, false)
+    return result
+  } catch (error) {
+    if (!(error instanceof CustodyOutcomeError)) throw error
+    return createResult(ticket, error.outcome)
+  }
 }
 
 /** Executes publish or quarantine via crash-recoverable no-overwrite link then unlink. */

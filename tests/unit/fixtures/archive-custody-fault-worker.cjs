@@ -92,6 +92,31 @@ function replaceStagingDuringFinalTargetCheck() {
   })
 }
 
+/** Puts a file at the staging path only after recovery has first found staging empty. */
+function restoreStagingDuringAbsenceChecks(origin) {
+  const { archiveDirectory, finalRelativePath, stagingRelativePath } = workerData.ticket
+  const stagingPath = path.join(archiveDirectory, stagingRelativePath)
+  const finalPath = path.join(archiveDirectory, finalRelativePath)
+  if (origin === 'final') {
+    let armed = true
+    wrap('lstatSync', (real, candidate, ...args) => {
+      if (armed && candidate === finalPath) {
+        armed = false
+        fs.renameSync(finalPath, stagingPath)
+      }
+      return real(candidate, ...args)
+    })
+    return
+  }
+  let finalChecked = false
+  onceAfter('lstatSync', (candidate) => candidate === finalPath, () => { finalChecked = true })
+  // The quarantine path is checked straight after the final path.
+  onceAfter('lstatSync', (candidate) => finalChecked
+    && candidate.startsWith(path.join(archiveDirectory, 'quarantine')), () => {
+    fs.renameSync(path.join(archiveDirectory, 'moved-aside'), stagingPath)
+  })
+}
+
 const isDirectoryDescriptor = (descriptor) => fs.fstatSync(descriptor).isDirectory()
 
 if (fault === 'hold-mid-hash') {
@@ -121,6 +146,10 @@ if (fault === 'hold-mid-hash') {
   onceAfter('readSync', () => true, rewriteStagingSameSize)
 } else if (fault === 'replace-staging-during-final-target-check') {
   replaceStagingDuringFinalTargetCheck()
+} else if (fault === 'restore-staging-after-absence-checks') {
+  restoreStagingDuringAbsenceChecks('moved-aside')
+} else if (fault === 'return-final-to-staging-during-absence-checks') {
+  restoreStagingDuringAbsenceChecks('final')
 } else if (fault === 'move-linked-file-away-during-directory-sync') {
   onceAfter('fsyncSync', isDirectoryDescriptor, moveLinkedFileAway)
 } else if (fault === 'replace-target-after-link') {

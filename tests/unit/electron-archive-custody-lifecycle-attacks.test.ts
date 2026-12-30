@@ -562,6 +562,7 @@ describe('archive custody lifecycle attacks', () => {
     ['the staging file was renamed', null, 'changed'],
     ['the final file of an interrupted publish is moved away',
       'move-linked-file-away-during-directory-sync', 'not_regular'],
+    ['a missing staging file returns during the last checks', 'restore-staging-after-absence-checks', 'changed'],
   ] as const)('records a conflict and keeps every file when %s [audit B7]', async (_scenario, fault, outcome) => {
     const userDataPath = mkdtempSync(path.join(tmpdir(), 'sartracker-quarantine-replaced-'))
     temporaryDirectories.add(userDataPath)
@@ -572,12 +573,15 @@ describe('archive custody lifecycle attacks', () => {
           return startCustodyWithFault(input, fault === 'move-linked-file-away-during-directory-sync'
             ? 'die-after-link' : 'refuse-links')
         }
-        if (fault !== null) return startCustodyWithFault(input, fault)
         const { archiveDirectory, stagingRelativePath } = input.ticket as unknown as {
           readonly archiveDirectory: string
           readonly stagingRelativePath: string
         }
         const stagingPath = path.join(archiveDirectory, stagingRelativePath)
+        if (fault === 'restore-staging-after-absence-checks') {
+          renameSync(stagingPath, path.join(archiveDirectory, 'moved-aside'))
+        }
+        if (fault !== null) return startCustodyWithFault(input, fault)
         renameSync(stagingPath, path.join(path.dirname(stagingPath), 'renamed.tmp'))
         return startArchiveCustodyOperation(input)
       },

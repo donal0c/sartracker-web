@@ -481,6 +481,20 @@ describe('archive custody operation worker', () => {
     await expect(run(unpublishedQuarantineTicket(missing))).resolves.toMatchObject({ outcome: 'neither_present' })
   })
 
+  it.each([
+    ['is restored after both other locations were found absent', 'restore-staging-after-absence-checks'],
+    ['is moved back from the final path', 'return-final-to-staging-during-absence-checks'],
+  ])('never reports a missing archive when the staging file %s [audit B7]', async (_scenario, fault) => {
+    const fixture = await createFixture()
+    renameSync(fixture.sourcePath, fault === 'restore-staging-after-absence-checks'
+      ? path.join(fixture.root, 'moved-aside') : fixture.targetPath)
+    const result = await startWithFault(unpublishedQuarantineTicket(fixture), fault)
+    // The file did return, so the outcome below is about a file that exists.
+    expect(readFileSync(fixture.sourcePath)).toEqual(fixture.content)
+    expect(existsSync(fixture.targetPath)).toBe(false)
+    expect(result).toMatchObject({ outcome: 'changed', sourceIdentity: null, targetIdentity: null })
+  })
+
   it('keeps every byte when a publish is cancelled part-way through hashing [audit B7]', async () => {
     const fixture = await createFixture(randomBytes(12 * 1024 * 1024))
     const progress: Array<{ phase: string; completed: number; total: number }> = []
