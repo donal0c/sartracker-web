@@ -2,7 +2,10 @@
 
 const path = require('node:path')
 
-const { normalizeCustodyFileIdentity } = require('./archive-custody-file.cjs')
+const {
+  normalizeCustodyFileIdentity,
+  normalizeRetainedCustodyFileIdentity,
+} = require('./archive-custody-file.cjs')
 
 const PROTOCOL_VERSION = 1
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u
@@ -244,10 +247,9 @@ function normalizeArchiveCustodyOperationTicket(input) {
   })
 }
 
-/** Returns whether one identity is the single-link file named by the issued ticket. */
+/** Returns whether one normalized identity is the file named by the issued ticket. */
 function provesExpectedFile(identity, expected) {
   return identity !== null
-    && identity.linkCount === 1
     && identity.device === expected.expectedFileIdentity.device
     && identity.inode === expected.expectedFileIdentity.inode
     && identity.modifiedTimeNanoseconds === expected.expectedFileIdentity.modifiedTimeNanoseconds
@@ -277,7 +279,9 @@ function normalizeArchiveCustodyOperationResult(input, expectedInput) {
   let targetIdentity = null
   try {
     if (input.sourceIdentity !== null) {
-      sourceIdentity = normalizeCustodyFileIdentity(input.sourceIdentity)
+      sourceIdentity = input.outcome === 'staging_retained'
+        ? normalizeRetainedCustodyFileIdentity(input.sourceIdentity)
+        : normalizeCustodyFileIdentity(input.sourceIdentity)
     }
     if (input.targetIdentity !== null) {
       targetIdentity = normalizeCustodyFileIdentity(input.targetIdentity)

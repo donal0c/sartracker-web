@@ -9,7 +9,7 @@ const { workerData } = require('node:worker_threads')
 const fault = process.env.SARTRACKER_TEST_CUSTODY_FAULT
 const cancellationFlag = new Int32Array(workerData.cancellationBuffer)
 const realReadSync = fs.readSync
-const damageDuringSync = /^(refuse-links-and-)?(replace|remove|rewrite|expose)-staging-during-directory-sync$/u.exec(fault)
+const damageDuringSync = /^(replace|remove|rewrite|expose)-staging-during-directory-sync$/u.exec(fault)
 
 /** Ends this worker thread immediately, as process death would at the same instruction. */
 function die() {
@@ -23,12 +23,8 @@ function wrap(name, replacement) {
 }
 
 /** Fails every hard link, as some drives and network shares do. */
-function refuseLinks(occupyFinal) {
+function refuseLinks() {
   wrap('linkSync', () => {
-    const { archiveDirectory, finalRelativePath } = workerData.ticket
-    if (occupyFinal) {
-      fs.writeFileSync(path.join(archiveDirectory, finalRelativePath), 'unrelated file', { mode: 0o600 })
-    }
     throw Object.assign(new Error('operation not supported'), { code: 'ENOTSUP' })
   })
 }
@@ -58,16 +54,18 @@ function rewriteStagingSameSize() {
   fs.utimesSync(stagingPath, atime, mtime)
 }
 
-/** Runs one action just after the first call of a filesystem function that matches. */
+/** Runs one action just after the first matching filesystem call, whether or not it succeeded. */
 function onceAfter(name, matches, action) {
   let armed = true
   wrap(name, (real, ...args) => {
-    const result = real(...args)
-    if (armed && matches(...args)) {
-      armed = false
-      action()
+    try {
+      return real(...args)
+    } finally {
+      if (armed && matches(...args)) {
+        armed = false
+        action()
+      }
     }
-    return result
   })
 }
 
@@ -78,6 +76,20 @@ function moveLinkedFileAway() {
     .map((relativePath) => path.join(archiveDirectory, relativePath))
     .find((candidate) => fs.existsSync(candidate))
   fs.renameSync(linked, path.join(archiveDirectory, 'moved-away'))
+}
+
+/** Swaps the staging file for an unrelated one during the first other-name check after a directory sync. */
+function replaceStagingDuringFinalTargetCheck() {
+  const { archiveDirectory, finalRelativePath, stagingRelativePath, targetRelativePath } = workerData.ticket
+  const stagingPath = path.join(archiveDirectory, stagingRelativePath)
+  const otherPaths = [finalRelativePath, targetRelativePath]
+    .map((relativePath) => path.join(archiveDirectory, relativePath))
+  let synced = false
+  onceAfter('fsyncSync', isDirectoryDescriptor, () => { synced = true })
+  onceAfter('lstatSync', (candidate) => synced && otherPaths.includes(candidate), () => {
+    fs.renameSync(stagingPath, path.join(archiveDirectory, 'moved-aside'))
+    fs.writeFileSync(stagingPath, 'unrelated file', { mode: 0o600 })
+  })
 }
 
 const isDirectoryDescriptor = (descriptor) => fs.fstatSync(descriptor).isDirectory()
@@ -94,24 +106,21 @@ if (fault === 'hold-mid-hash') {
     }
     return realReadSync(descriptor, buffer, offset, length, position)
   }
-} else if (fault === 'occupy-target-before-move') {
-  const occupy = (real, source, target) => {
-    fs.writeFileSync(target, 'unrelated file', { mode: 0o600, flag: 'wx' })
-    return real(source, target)
-  }
-  wrap('linkSync', occupy)
-  wrap('renameSync', occupy)
-} else if (fault === 'refuse-links' || fault === 'refuse-links-and-occupy-final') {
-  refuseLinks(fault === 'refuse-links-and-occupy-final')
+} else if (fault === 'occupy-final-during-directory-sync') {
+  onceAfter('fsyncSync', isDirectoryDescriptor, () => {
+    const { archiveDirectory, finalRelativePath } = workerData.ticket
+    fs.writeFileSync(path.join(archiveDirectory, finalRelativePath), 'unrelated file', { mode: 0o600 })
+  })
+} else if (fault === 'refuse-links') {
+  refuseLinks()
 } else if (damageDuringSync !== null) {
-  if (damageDuringSync[1] !== undefined) refuseLinks(false)
-  damageStagingDuringDirectorySync(damageDuringSync[2])
-} else if (fault === 'refuse-links-and-rewrite-same-size-during-hash') {
-  refuseLinks(false)
-  onceAfter('readSync', () => true, rewriteStagingSameSize)
-} else if (fault === 'refuse-links-and-rewrite-same-size-during-directory-sync') {
-  refuseLinks(false)
+  damageStagingDuringDirectorySync(damageDuringSync[1])
+} else if (fault === 'rewrite-same-size-during-directory-sync') {
   onceAfter('fsyncSync', isDirectoryDescriptor, rewriteStagingSameSize)
+} else if (fault === 'rewrite-same-size-during-hash') {
+  onceAfter('readSync', () => true, rewriteStagingSameSize)
+} else if (fault === 'replace-staging-during-final-target-check') {
+  replaceStagingDuringFinalTargetCheck()
 } else if (fault === 'move-linked-file-away-during-directory-sync') {
   onceAfter('fsyncSync', isDirectoryDescriptor, moveLinkedFileAway)
 } else if (fault === 'replace-target-after-link') {
@@ -125,6 +134,8 @@ if (fault === 'hold-mid-hash') {
     real(...args)
     die()
   })
+} else if (fault === 'die-during-directory-sync') {
+  onceAfter('fsyncSync', isDirectoryDescriptor, die)
 } else if (fault === 'die-before-directory-cleanup') {
   wrap('rmdirSync', die)
 } else {

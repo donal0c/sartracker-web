@@ -241,29 +241,35 @@ describe('archive custody operation worker', () => {
     })).resolves.toMatchObject({ outcome: 'target_only' })
   })
 
-  it('quarantines a proven unpublished staging file and resumes after interruption [audit B7]', async () => {
+  it.each(['staging only', 'staging and final'])(
+    'proves an unpublished archive held at %s and leaves it untouched on every drive [audit B7]', async (names) => {
+      const fixture = await createFixture()
+      if (names === 'staging and final') linkSync(fixture.sourcePath, fixture.targetPath)
+      const before = projectIdentity(fixture.sourcePath)
+      const quarantineTicket = unpublishedQuarantineTicket(fixture)
+      const progress: string[] = []
+      const retained = { outcome: 'staging_retained', sourceIdentity: before, targetIdentity: null }
+      await expect(run(quarantineTicket, {
+        onProgress: (entry: { phase: string }) => progress.push(entry.phase),
+      })).resolves.toMatchObject(retained)
+      expect(progress).toEqual(['preflight', 'inspect', 'hash', 'sync'])
+      // Running again after an interruption, or without hard links, reaches the same result.
+      await expect(startWithFault({
+        ...quarantineTicket, maintenanceOperationId: randomUUID(),
+      }, 'refuse-links')).resolves.toMatchObject(retained)
+      expect(projectIdentity(fixture.sourcePath)).toEqual(before)
+      expect(readFileSync(fixture.sourcePath)).toEqual(fixture.content)
+      expect(existsSync(fixture.targetPath)).toBe(names === 'staging and final')
+      expect(existsSync(path.join(fixture.root, 'quarantine'))).toBe(false)
+    },
+  )
+
+  it('reports a file that appears at the final path while staging is proven [audit B7]', async () => {
     const fixture = await createFixture()
-    const quarantineTicket = unpublishedQuarantineTicket(fixture)
-    const quarantinePath = path.join(fixture.root, quarantineTicket.targetRelativePath)
-    const progress: Array<Record<string, unknown>> = []
-
-    await expect(run(quarantineTicket, {
-      onProgress: (entry: Record<string, unknown>) => progress.push(entry),
-    })).resolves.toMatchObject({ outcome: 'moved', sourceIdentity: null })
-    expect(readFileSync(quarantinePath)).toEqual(fixture.content)
-    expect(existsSync(path.dirname(fixture.sourcePath))).toBe(false)
-    expect(existsSync(fixture.targetPath)).toBe(false)
-    expect(progress.map((entry) => entry.phase)).toEqual(
-      expect.arrayContaining(['inspect', 'hash', 'transfer', 'cleanup', 'sync']),
-    )
-
-    // A process can die after the move but before the empty directory is removed.
-    mkdirSync(path.dirname(fixture.sourcePath), { mode: 0o700 })
-    await expect(run({
-      ...quarantineTicket, maintenanceOperationId: randomUUID(),
-    })).resolves.toMatchObject({ outcome: 'target_only' })
-    expect(readFileSync(quarantinePath)).toEqual(fixture.content)
-    expect(existsSync(path.dirname(fixture.sourcePath))).toBe(false)
+    await expect(startWithFault(unpublishedQuarantineTicket(fixture), 'occupy-final-during-directory-sync'))
+      .resolves.toMatchObject({ outcome: 'changed', sourceIdentity: null, targetIdentity: null })
+    expect(readFileSync(fixture.sourcePath)).toEqual(fixture.content)
+    expect(readFileSync(fixture.targetPath, 'utf8')).toBe('unrelated file')
   })
 
   it.each([
@@ -303,106 +309,9 @@ describe('archive custody operation worker', () => {
     expect(existsSync(path.join(fixture.root, quarantineTicket.targetRelativePath))).toBe(false)
   })
 
-  it('never overwrites a file that appears at the quarantine path just before the move [audit B7]', async () => {
-    const fixture = await createFixture()
-    const quarantineTicket = unpublishedQuarantineTicket(fixture)
-    const operation = startWithFault(quarantineTicket, 'occupy-target-before-move')
-
-    await expect(operation).resolves.toMatchObject({ outcome: 'changed' })
-    expect(readFileSync(path.join(fixture.root, quarantineTicket.targetRelativePath), 'utf8'))
-      .toBe('unrelated file')
-    expect(readFileSync(fixture.sourcePath)).toEqual(fixture.content)
-  })
-
-  it.each([
-    ['die-after-link', 'moved'],
-    ['die-before-directory-cleanup', 'target_only'],
-  ])('resumes an unpublished quarantine stopped at %s [audit B7]', async (fault, outcome) => {
-    const fixture = await createFixture()
-    const quarantineTicket = unpublishedQuarantineTicket(fixture)
-    const quarantinePath = path.join(fixture.root, quarantineTicket.targetRelativePath)
-    const stopped = startWithFault(quarantineTicket, fault)
-    await expect(stopped).rejects.toThrow(/without valid completion/i)
-    await stopped.workerExited
-    expect(readFileSync(quarantinePath)).toEqual(fixture.content)
-    expect(existsSync(path.dirname(fixture.sourcePath))).toBe(true)
-
-    await expect(run({ ...quarantineTicket, maintenanceOperationId: randomUUID() }))
-      .resolves.toMatchObject({ outcome, sourceIdentity: null })
-    expect(readFileSync(quarantinePath)).toEqual(fixture.content)
-    expect(statSync(quarantinePath).nlink).toBe(1)
-    expect(existsSync(path.dirname(fixture.sourcePath))).toBe(false)
-  })
-
-  it.each([
-    ['an unexpected neighbour', 'changed'],
-    ['a replacement staging file', 'changed'],
-    ['a symbolic-link directory', 'not_regular'],
-    ['a file in place of the directory', 'not_regular'],
-    ['a symbolic-link staging root', 'not_regular'],
-  ])('reports a conflict when quarantine resumes beside %s [audit B7]', async (damage, outcome) => {
-    const fixture = await createFixture()
-    const quarantineTicket = unpublishedQuarantineTicket(fixture)
-    const quarantinePath = path.join(fixture.root, quarantineTicket.targetRelativePath)
-    const operationDirectory = path.dirname(fixture.sourcePath)
-    const stopped = startWithFault(quarantineTicket, 'die-before-directory-cleanup')
-    await expect(stopped).rejects.toThrow()
-    await stopped.workerExited
-
-    let survivor = path.join(operationDirectory, 'unexpected.txt')
-    if (damage === 'a replacement staging file') survivor = fixture.sourcePath
-    if (damage === 'a symbolic-link directory' || damage === 'a symbolic-link staging root') {
-      const outside = await mkdtemp(path.join(tmpdir(), 'sartracker-custody-outside-'))
-      roots.push(outside)
-      const replaced = damage === 'a symbolic-link directory'
-        ? operationDirectory : path.dirname(operationDirectory)
-      await rm(replaced, { recursive: true })
-      symlinkSync(outside, replaced)
-      survivor = path.join(outside, 'unexpected.txt')
-    }
-    if (damage === 'a file in place of the directory') {
-      await rm(operationDirectory, { recursive: true })
-      survivor = operationDirectory
-    }
-    writeFileSync(survivor, 'preserve me', { mode: 0o600 })
-
-    await expect(run({ ...quarantineTicket, maintenanceOperationId: randomUUID() }))
-      .resolves.toMatchObject({ outcome, sourceIdentity: null, targetIdentity: null })
-    expect(readFileSync(quarantinePath)).toEqual(fixture.content)
-    expect(readFileSync(survivor, 'utf8')).toBe('preserve me')
-  })
-
-  it('quarantines a publish that stopped between linking the final file and unlinking staging [audit B7]', async () => {
-    const fixture = await createFixture()
-    const stopped = startWithFault(fixture.ticket, 'die-after-link')
-    await expect(stopped).rejects.toThrow()
-    await stopped.workerExited
-    expect(statSync(fixture.targetPath).nlink).toBe(2)
-
-    const quarantineTicket = unpublishedQuarantineTicket(fixture)
-    await expect(run(quarantineTicket)).resolves.toMatchObject({ outcome: 'moved' })
-    expect(readFileSync(path.join(fixture.root, quarantineTicket.targetRelativePath)))
-      .toEqual(fixture.content)
-    expect(existsSync(fixture.targetPath)).toBe(false)
-    expect(existsSync(path.dirname(fixture.sourcePath))).toBe(false)
-  })
-
-  it('proves the bytes of an interrupted publish with progress that only moves forward [audit B7]', async () => {
-    const fixture = await createFixture(randomBytes(12 * 1024 * 1024))
-    linkSync(fixture.sourcePath, fixture.targetPath)
-    const hashed: number[] = []
-    await expect(run(unpublishedQuarantineTicket(fixture), {
-      onProgress: (entry: { phase: string; completed: number }) => {
-        if (entry.phase === 'hash') hashed.push(entry.completed)
-      },
-    })).resolves.toMatchObject({ outcome: 'moved' })
-    expect(hashed).toEqual([...hashed].sort((left, right) => left - right))
-    expect(hashed.at(-1)).toBe(fixture.content.length * 2)
-  })
-
   it.each([
     ['changed bytes', 'changed'],
-    ['an unrelated file at the quarantine path', 'not_regular'],
+    ['an unrelated file at the quarantine path', 'changed'],
     ['an unexpected neighbour', 'changed'],
     ['a third hard link', 'not_regular'],
   ])('leaves both names of an interrupted publish in place with %s [audit B7]', async (damage, outcome) => {
@@ -436,12 +345,12 @@ describe('archive custody operation worker', () => {
     expect(existsSync(quarantinePath)).toBe(damage === 'an unrelated file at the quarantine path')
   })
 
-  it('never removes a file that replaces staging while an interrupted publish is completed [audit B7]', async () => {
+  it('never removes a file that replaces staging while an interrupted publish is proven [audit B7]', async () => {
     const fixture = await createFixture()
     linkSync(fixture.sourcePath, fixture.targetPath)
     const quarantineTicket = unpublishedQuarantineTicket(fixture)
     await expect(startWithFault(quarantineTicket, 'replace-staging-during-directory-sync'))
-      .resolves.toMatchObject({ outcome: 'not_regular' })
+      .resolves.toMatchObject({ outcome: 'changed' })
     expect(readFileSync(fixture.sourcePath, 'utf8')).toBe('unrelated file')
     expect(readFileSync(fixture.targetPath)).toEqual(fixture.content)
     expect(existsSync(path.join(fixture.root, quarantineTicket.targetRelativePath))).toBe(false)
@@ -473,32 +382,12 @@ describe('archive custody operation worker', () => {
     const quarantineTicket = unpublishedQuarantineTicket(fixture)
     await expect(run(quarantineTicket)).resolves.toMatchObject({ outcome })
     if (survivor === null) {
-      expect(existsSync(operationDirectory)).toBe(false)
       expect(existsSync(fixture.targetPath)).toBe(false)
     } else {
       expect(readFileSync(survivor, 'utf8')).toBe('preserve me')
       expect(readFileSync(fixture.targetPath)).toEqual(fixture.content)
       expect(existsSync(path.join(fixture.root, quarantineTicket.targetRelativePath))).toBe(false)
     }
-  })
-
-  it('keeps a proven staging file in place when the drive refuses hard links [audit B7]', async () => {
-    const fixture = await createFixture()
-    await expect(startWithFault(fixture.ticket, 'refuse-links')).rejects.toThrow(/failed safely/i)
-    const quarantineTicket = unpublishedQuarantineTicket(fixture)
-    await expect(startWithFault(quarantineTicket, 'refuse-links')).resolves.toMatchObject({
-      outcome: 'staging_retained',
-      sourceIdentity: projectIdentity(fixture.sourcePath),
-      targetIdentity: null,
-    })
-    expect(readFileSync(fixture.sourcePath)).toEqual(fixture.content)
-    expect(existsSync(path.join(fixture.root, quarantineTicket.targetRelativePath))).toBe(false)
-
-    const occupied = await createFixture()
-    await expect(startWithFault(unpublishedQuarantineTicket(occupied), 'refuse-links-and-occupy-final'))
-      .resolves.toMatchObject({ outcome: 'changed', sourceIdentity: null })
-    expect(readFileSync(occupied.sourcePath)).toEqual(occupied.content)
-    expect(readFileSync(occupied.targetPath, 'utf8')).toBe('unrelated file')
   })
 
   it.each([
@@ -512,7 +401,7 @@ describe('archive custody operation worker', () => {
     const fixture = await createFixture()
     const quarantineTicket = unpublishedQuarantineTicket(fixture)
     await expect(startWithFault(
-      quarantineTicket, `refuse-links-and-${damage}-staging-during-directory-sync`,
+      quarantineTicket, `${damage}-staging-during-directory-sync`,
     )).resolves.toMatchObject({ outcome, sourceIdentity: null, targetIdentity: null })
     expect(existsSync(fixture.sourcePath) ? readFileSync(fixture.sourcePath, 'utf8') : null).toBe(remaining)
     expect(existsSync(path.join(fixture.root, quarantineTicket.targetRelativePath))).toBe(false)
@@ -528,7 +417,7 @@ describe('archive custody operation worker', () => {
         ...unpublishedQuarantineTicket(fixture),
         expectedFileIdentity: projectIdentity(fixture.sourcePath),
       }
-      await expect(startWithFault(quarantineTicket, `refuse-links-and-rewrite-same-size-during-${moment}`))
+      await expect(startWithFault(quarantineTicket, `rewrite-same-size-during-${moment}`))
         .resolves.toMatchObject({ outcome: 'changed', sourceIdentity: null, targetIdentity: null })
       expect(projectIdentity(fixture.sourcePath)).toMatchObject({
         modifiedTimeNanoseconds: quarantineTicket.expectedFileIdentity.modifiedTimeNanoseconds,
@@ -538,28 +427,44 @@ describe('archive custody operation worker', () => {
     },
   )
 
-  it.each(['a publish', 'a quarantine', 'an interrupted publish'])(
-    'keeps the staging name when the linked file is moved away during %s [audit B7]',
-    async (scenario) => {
+  it.each(['staging only', 'an interrupted publish'])(
+    'never removes a file that replaces staging during the last check of %s [audit B7]', async (scenario) => {
       const fixture = await createFixture()
       if (scenario === 'an interrupted publish') linkSync(fixture.sourcePath, fixture.targetPath)
-      const ticket = scenario === 'a publish' ? fixture.ticket : unpublishedQuarantineTicket(fixture)
-      await expect(startWithFault(ticket, 'move-linked-file-away-during-directory-sync'))
-        .resolves.toMatchObject({ outcome: 'changed', sourceIdentity: null, targetIdentity: null })
-      expect(readFileSync(fixture.sourcePath)).toEqual(fixture.content)
-      expect(readFileSync(path.join(fixture.root, 'moved-away'))).toEqual(fixture.content)
+      const result = await startWithFault(
+        unpublishedQuarantineTicket(fixture), 'replace-staging-during-final-target-check',
+      )
+      expect(readFileSync(fixture.sourcePath, 'utf8')).toBe('unrelated file')
+      expect(readFileSync(path.join(fixture.root, 'moved-aside'))).toEqual(fixture.content)
+      expect(result.outcome).toBe('changed')
     },
   )
+
+  it('keeps the staging name when the final file of an interrupted publish is moved away [audit B7]', async () => {
+    const fixture = await createFixture()
+    linkSync(fixture.sourcePath, fixture.targetPath)
+    await expect(startWithFault(
+      unpublishedQuarantineTicket(fixture), 'move-linked-file-away-during-directory-sync',
+    )).resolves.toMatchObject({ outcome: 'not_regular', sourceIdentity: null, targetIdentity: null })
+    expect(readFileSync(fixture.sourcePath)).toEqual(fixture.content)
+    expect(readFileSync(path.join(fixture.root, 'moved-away'))).toEqual(fixture.content)
+  })
 
   it.each(['publish', 'quarantine'])(
     'never removes a file that replaces the %s destination straight after the link [audit B7]',
     async (action) => {
       const fixture = await createFixture()
       const ticket = action === 'publish' ? fixture.ticket : unpublishedQuarantineTicket(fixture)
+      const source = path.join(fixture.root, ticket.sourceRelativePath)
+      if (action === 'quarantine') {
+        // Only a completed publish is moved, so its staging directory is already gone.
+        renameSync(fixture.sourcePath, source)
+        await rm(path.dirname(fixture.sourcePath), { recursive: true })
+      }
       await expect(startWithFault(ticket, 'replace-target-after-link')).resolves.toMatchObject({
         outcome: 'not_regular', sourceIdentity: null, targetIdentity: null,
       })
-      expect(readFileSync(fixture.sourcePath)).toEqual(fixture.content)
+      expect(readFileSync(source)).toEqual(fixture.content)
       expect(readFileSync(path.join(fixture.root, ticket.targetRelativePath), 'utf8')).toBe('unrelated file')
     },
   )
@@ -574,7 +479,6 @@ describe('archive custody operation worker', () => {
     const missing = await createFixture()
     await rm(missing.sourcePath)
     await expect(run(unpublishedQuarantineTicket(missing))).resolves.toMatchObject({ outcome: 'neither_present' })
-    expect(existsSync(path.dirname(missing.sourcePath))).toBe(false)
   })
 
   it('keeps every byte when a publish is cancelled part-way through hashing [audit B7]', async () => {
@@ -594,10 +498,9 @@ describe('archive custody operation worker', () => {
     expect(last?.completed).toBeLessThan(fixture.content.length)
     expect(existsSync(fixture.targetPath)).toBe(false)
 
-    const quarantineTicket = unpublishedQuarantineTicket(fixture)
-    await expect(run(quarantineTicket)).resolves.toMatchObject({ outcome: 'moved' })
-    expect(readFileSync(path.join(fixture.root, quarantineTicket.targetRelativePath))
-      .equals(fixture.content)).toBe(true)
+    await expect(run(unpublishedQuarantineTicket(fixture)))
+      .resolves.toMatchObject({ outcome: 'staging_retained' })
+    expect(readFileSync(fixture.sourcePath).equals(fixture.content)).toBe(true)
   })
 
   it('removes only the exact abandoned staging directory without following internal symlinks', async () => {

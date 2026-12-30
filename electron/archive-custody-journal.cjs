@@ -4,7 +4,10 @@ const path = require('node:path')
 const { randomUUID } = require('node:crypto')
 
 const { canonicalJson } = require('./archive-container.cjs')
-const { normalizeCustodyFileIdentity } = require('./archive-custody-file.cjs')
+const {
+  normalizeCustodyFileIdentity,
+  normalizeRetainedCustodyFileIdentity,
+} = require('./archive-custody-file.cjs')
 const {
   readCurrentMissionFinalizationBoundary,
 } = require('./mission-finalization-boundary.cjs')
@@ -617,7 +620,9 @@ function normalizeMaintenanceResult(input, ticket) {
   let sourceIdentity = null
   let targetIdentity = null
   try {
-    if (input.sourceIdentity !== null) {
+    if (input.outcome === 'staging_retained') {
+      sourceIdentity = normalizeRetainedCustodyFileIdentity(input.sourceIdentity)
+    } else if (input.sourceIdentity !== null) {
       sourceIdentity = normalizeCustodyFileIdentity(input.sourceIdentity)
     }
     if (input.targetIdentity !== null) {
@@ -1354,7 +1359,7 @@ function createArchiveCustodyJournal({
           lastErrorCode = 'quarantine_neither_present'
         } else if (result.outcome === 'staging_retained') {
           terminalState = 'staging_retained'
-          lastErrorCode = 'quarantine_link_failed'
+          lastErrorCode = 'publish_not_completed'
         } else {
           terminalState = 'conflict'
           lastErrorCode = `quarantine_${result.outcome}`

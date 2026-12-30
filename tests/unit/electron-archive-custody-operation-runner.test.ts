@@ -295,9 +295,13 @@ describe('archive custody operation runner', () => {
       return operation
     }
     await expect(run(quarantine, retained)).resolves.toMatchObject(retained)
+    // An interrupted publish leaves the same file at its staging and final names.
+    const twoNames = { ...retained, sourceIdentity: { ...identity, linkCount: 2 } }
+    await expect(run(quarantine, twoNames)).resolves.toMatchObject(twoNames)
     for (const [ticket, result] of [
       [quarantine, { ...retained, sourceIdentity: null }],
       [quarantine, { ...retained, sourceIdentity: { ...identity, inode: '999' } }],
+      [quarantine, { ...retained, sourceIdentity: { ...identity, linkCount: 3 } }],
       [quarantine, { ...retained, targetIdentity: identity }],
       [{}, retained],
     ]) {

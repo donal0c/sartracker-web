@@ -147,8 +147,10 @@ function enlargeMission(userDataPath: string, missionId: string) {
   }
 }
 
-/** Requires one settled failure, no lock left behind, and the exact encrypted copy in quarantine. */
-function expectQuarantinedFailure(userDataPath: string, missionId: string, auditedCode: string) {
+/** Requires one settled failure, no lock left behind, and the exact encrypted copy where it was recorded. */
+function expectSettledFailure(
+  userDataPath: string, missionId: string, auditedCode: string, outcome: 'staging_retained' | 'quarantined',
+) {
   const db = openDatabase(userDataPath, { readonly: true })
   try {
     expect(db.prepare('SELECT * FROM mission_finalization_fences').all()).toEqual([])
@@ -157,15 +159,14 @@ function expectQuarantinedFailure(userDataPath: string, missionId: string, audit
     expect(db.prepare(`SELECT mission_id, json_extract(details_json, '$.custody_outcome') outcome,
       json_extract(details_json, '$.error_code') code
       FROM mission_events WHERE event_type = 'mission_archive_failed'`).all())
-      .toEqual([{ mission_id: missionId, outcome: 'quarantined', code: auditedCode }])
+      .toEqual([{ mission_id: missionId, outcome, code: auditedCode }])
     const settled = db.prepare(`SELECT value FROM metadata
       WHERE key GLOB 'archive_custody_operation:*'`).all()
       .map(({ value }: { value: string }) => JSON.parse(value))
-      .find(({ state }: { state: string }) => state === 'quarantined')
-    const kept = readFileSync(path.join(userDataPath, 'archives', settled.quarantine.relativePath))
+      .find(({ state }: { state: string }) => state === outcome)
+    const kept = readFileSync(path.join(userDataPath, 'archives', outcome === 'quarantined'
+      ? settled.quarantine.relativePath : settled.temporaryRelativePath))
     expect(createHash('sha256').update(kept).digest('hex')).toBe(settled.receipt.ciphertextSha256)
-    expect(existsSync(path.join(userDataPath, 'archives', settled.finalRelativePath))).toBe(false)
-    expect(existsSync(path.join(userDataPath, 'archives/.staging', settled.operationId))).toBe(false)
   } finally {
     db.close()
   }
@@ -368,7 +369,7 @@ describe('archive custody lifecycle attacks', () => {
         expect(reached).toMatchObject({ phase: 'hash' })
         expect(reached?.completed).toBeGreaterThan(0)
         expect(reached?.completed).toBeLessThan(reached?.total ?? 0)
-        expectQuarantinedFailure(userDataPath, affected.id, 'ARCHIVE_CANCELLED')
+        expectSettledFailure(userDataPath, affected.id, 'ARCHIVE_CANCELLED', 'staging_retained')
 
         await closeStore(store)
         store = createElectronMissionStore({ userDataPath })
@@ -384,7 +385,7 @@ describe('archive custody lifecycle attacks', () => {
             mission: { id, status: 'finalized' }, archive: { status: 'verified' },
           })
         }
-        expectQuarantinedFailure(userDataPath, affected.id, 'ARCHIVE_CANCELLED')
+        expectSettledFailure(userDataPath, affected.id, 'ARCHIVE_CANCELLED', 'staging_retained')
       } finally {
         await closeStore(store)
       }
@@ -392,13 +393,13 @@ describe('archive custody lifecycle attacks', () => {
   )
 
   it.each([
-    ['publishing fails before the final file exists', null, null],
-    ['publishing stops between link and unlink', 'die-after-link', null],
-    ['publishing stops before directory cleanup', 'die-before-directory-cleanup', null],
-    ['quarantine stops between link and unlink', null, 'die-after-link'],
-    ['quarantine stops before directory cleanup', null, 'die-before-directory-cleanup'],
+    ['publishing fails before the final file exists', null, null, 'staging_retained'],
+    ['publishing stops between link and unlink', 'die-after-link', null, 'staging_retained'],
+    ['publishing stops before directory cleanup', 'die-before-directory-cleanup', null, 'quarantined'],
+    ['recovery of an unpublished file stops', null, 'die-during-directory-sync', 'staging_retained'],
+    ['quarantine of a final file stops', 'die-before-directory-cleanup', 'die-after-link', 'quarantined'],
   ] as const)('releases the mission and archiving after %s [audit B7]', async (
-    _scenario, publishFault, quarantineFault,
+    _scenario, publishFault, quarantineFault, outcome,
   ) => {
     const userDataPath = mkdtempSync(path.join(tmpdir(), 'sartracker-publish-stop-'))
     temporaryDirectories.add(userDataPath)
@@ -437,8 +438,8 @@ describe('archive custody lifecycle attacks', () => {
           mission: { id, status: 'finalized' }, archive: { status: 'verified' },
         })
       }
-      expectQuarantinedFailure(userDataPath, affected.id, quarantineFault === null
-        ? 'ARCHIVE_CREATE_FAILED' : 'ARCHIVE_CREATE_INTERRUPTED')
+      expectSettledFailure(userDataPath, affected.id, quarantineFault === null
+        ? 'ARCHIVE_CREATE_FAILED' : 'ARCHIVE_CREATE_INTERRUPTED', outcome)
     } finally {
       await closeStore(store)
     }
@@ -493,7 +494,7 @@ describe('archive custody lifecycle attacks', () => {
           expect(retained).toHaveLength(2)
           for (const record of retained) {
             expect(record).toMatchObject({
-              state: 'staging_retained', lastErrorCode: 'quarantine_link_failed',
+              state: 'staging_retained', lastErrorCode: 'publish_not_completed',
             })
             const kept = readFileSync(path.join(userDataPath, 'archives', record.temporaryRelativePath))
             expect(createHash('sha256').update(kept).digest('hex')).toBe(record.receipt.ciphertextSha256)
@@ -556,11 +557,11 @@ describe('archive custody lifecycle attacks', () => {
   }, 60_000)
 
   it.each([
-    ['the quarantine destination is replaced after the link', 'replace-target-after-link', 'not_regular'],
-    ['a kept staging file is replaced', 'refuse-links-and-replace-staging-during-directory-sync', 'changed'],
+    ['a kept staging file is replaced', 'replace-staging-during-directory-sync', 'changed'],
+    ['a kept staging file is rewritten during the hash', 'rewrite-same-size-during-hash', 'changed'],
     ['the staging file was renamed', null, 'changed'],
     ['the final file of an interrupted publish is moved away',
-      'move-linked-file-away-during-directory-sync', 'changed'],
+      'move-linked-file-away-during-directory-sync', 'not_regular'],
   ] as const)('records a conflict and keeps every file when %s [audit B7]', async (_scenario, fault, outcome) => {
     const userDataPath = mkdtempSync(path.join(tmpdir(), 'sartracker-quarantine-replaced-'))
     temporaryDirectories.add(userDataPath)
@@ -599,11 +600,10 @@ describe('archive custody lifecycle attacks', () => {
         const archives = path.join(userDataPath, 'archives')
         const staging = path.join(archives, settled.temporaryRelativePath)
         const archivePath = fault === null ? path.join(path.dirname(staging), 'renamed.tmp') : staging
-        if (fault === 'replace-target-after-link') {
-          expect(readFileSync(path.join(archives, settled.quarantine.relativePath), 'utf8')).toBe('unrelated file')
-        }
-        if (fault === 'refuse-links-and-replace-staging-during-directory-sync') {
+        if (fault === 'replace-staging-during-directory-sync') {
           expect(readFileSync(staging, 'utf8')).toBe('unrelated file')
+        } else if (fault === 'rewrite-same-size-during-hash') {
+          expect(existsSync(staging)).toBe(true)
         } else {
           expect(createHash('sha256').update(readFileSync(archivePath)).digest('hex'))
             .toBe(settled.receipt.ciphertextSha256)
@@ -616,7 +616,7 @@ describe('archive custody lifecycle attacks', () => {
     }
   }, 60_000)
 
-  it('keeps an unexpected staging file visible as a conflict when quarantine resumes [audit B7]', async () => {
+  it('keeps an unexpected staging file visible as a conflict when recovery resumes [audit B7]', async () => {
     const userDataPath = mkdtempSync(path.join(tmpdir(), 'sartracker-quarantine-conflict-'))
     temporaryDirectories.add(userDataPath)
     const store = createElectronMissionStore({
@@ -625,7 +625,7 @@ describe('archive custody lifecycle attacks', () => {
         ? Object.assign(Promise.reject(new Error('simulated link failure')), {
             workerExited: Promise.resolve(), cancel: () => undefined,
           })
-        : startCustodyWithFault(input, 'die-before-directory-cleanup'),
+        : startCustodyWithFault(input, 'die-during-directory-sync'),
     })
     const mission = await store.createMission({ name: 'Conflicted seal' })
     await store.finishMission(mission.id)
@@ -648,7 +648,7 @@ describe('archive custody lifecycle attacks', () => {
         .get(`archive_custody_operation:${active.operationId}`).value)
       expect(settled).toMatchObject({ state: 'conflict', lastErrorCode: 'quarantine_changed' })
       expect(readFileSync(unexpected, 'utf8')).toBe('preserve me')
-      expect(existsSync(path.join(userDataPath, 'archives', active.quarantine.relativePath))).toBe(true)
+      expect(existsSync(path.join(userDataPath, 'archives', active.temporaryRelativePath))).toBe(true)
     } finally {
       db.close()
       await closeStore(reopened)
