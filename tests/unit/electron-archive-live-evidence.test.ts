@@ -6,15 +6,20 @@ import path from 'node:path'
 
 import { expect, it, vi } from 'vitest'
 
+import type { CurrentPositionRejection } from '../../src/features/tracking/ingest-health'
+import { createRejectionEvidenceDelivery } from '../../src/features/tracking/rejection-evidence-delivery'
+import type { IngestEvidenceHealth } from '../../src/infrastructure/mission-store/tauri-mission-store'
+
 const require = createRequire(import.meta.url)
 type RecordValue = Readonly<Record<string, unknown>>
 type WorkerStart = (input: RecordValue) => Promise<unknown>
 type RejectionResult = {
   readonly acknowledgedDeliveryIds: readonly string[]
-  readonly health: { readonly state: string; readonly pendingCount: number }
+  readonly health: IngestEvidenceHealth
 }
 type Database = {
   exec: (sql: string) => void
+  prepare: (sql: string) => { get: (...values: readonly unknown[]) => unknown }
   close: () => void
 }
 type Store = {
@@ -27,6 +32,9 @@ type Store = {
   establishRendererEvidenceProtocol: () => Promise<void>
   listRendererEvidenceScopesAwaitingClosure: () => Promise<readonly RecordValue[]>
   readCoverageClaim: (input: RecordValue, requestId: string) => Promise<{ databaseReady: boolean; blockers: readonly string[] }>
+  recordIngestEvidenceLoss: (input: RecordValue) => Promise<IngestEvidenceHealth>
+  acknowledgeIngestEvidenceLoss: (input: RecordValue) => Promise<IngestEvidenceHealth>
+  getIngestEvidenceHealth: (missionId: string) => Promise<IngestEvidenceHealth>
   listIngestAnomalies: (missionId: string) => Promise<readonly unknown[]>
   prepareClose: () => Promise<void>
   close: () => void
@@ -36,6 +44,7 @@ const { createElectronMissionStore } = require('../../electron/mission-store.cjs
     userDataPath: string
     startMissionArchiveCreateWorker: WorkerStart
     startArchiveCleanupWorker: WorkerStart
+    readAdminRoster?: () => Promise<readonly string[]>
   }) => Store
 }
 const Database = require('better-sqlite3') as new (file: string) => Database
@@ -263,6 +272,107 @@ it('leaves a restart uncertain when a live crash marker fails while replay waits
   } finally {
     writer?.close()
     await replaying?.catch(() => undefined)
+    await store.prepareClose()
+    store.close()
+    rmSync(directory, { recursive: true, force: true })
+  }
+}, 60_000)
+
+it('stages every live rejected fix, in this batch and the next, while the database writer stays locked [audit P4]', async () => {
+  const directory = mkdtempSync(path.join(tmpdir(), 'sartracker-archive-live-evidence-'))
+  const outboxPath = path.join(directory, 'ingest-anomaly-outbox')
+  const open = () => createElectronMissionStore({
+    userDataPath: directory, startMissionArchiveCreateWorker, startArchiveCleanupWorker,
+  })
+  let store = open()
+  let writer: Database | undefined
+  const stagedCount = () => readdirSync(outboxPath).filter((name) => name.endsWith('.json')).length
+  const healths: IngestEvidenceHealth[] = []
+  const missionStore = store
+  const delivery = createRejectionEvidenceDelivery({
+    missionStore: {
+      recordIngestRejections: (input) => missionStore.recordIngestRejections(input),
+      setRendererEvidencePending: (input) => missionStore.setRendererEvidencePending(input),
+      getIngestEvidenceHealth: (missionId) => missionStore.getIngestEvidenceHealth(missionId),
+    },
+    applyRejections: () => undefined,
+    applyEvidenceHealth: (health) => { healths.push(health) },
+    retryDelayMs: 50,
+  })
+  /** Reports a run of distinct rejected fixes exactly as a tracking poll does. */
+  const poll = (missionId: string, first: number, count: number): void => {
+    delivery.record(Array.from({ length: count }, (_, index): CurrentPositionRejection => ({
+      deviceId: 'tracker', rowIndex: index, reason: 'invalid_coordinates',
+      anomalyKey: `source:${first + index}`, sourcePositionId: String(first + index),
+      canonicalEvidence: { latitude: null, source_position_id: String(first + index) },
+    })), { missionId, observedAt: '2026-12-30T12:00:00.000Z' })
+  }
+  try {
+    const live = await store.createMission({ name: 'Live mission' })
+    writer = new Database(path.join(directory, 'mission-store.sqlite'))
+    writer.exec('BEGIN IMMEDIATE')
+
+    poll(live.id, 0, 12)
+    await vi.waitFor(() => expect(stagedCount()).toBe(12), { timeout: 2_500 })
+    poll(live.id, 12, 12)
+    await vi.waitFor(() => expect(stagedCount()).toBe(24), { timeout: 2_500 })
+
+    // Nothing has reached the database, and every reader says so without waiting for it.
+    await expect(store.getIngestEvidenceHealth(live.id))
+      .resolves.toMatchObject({ state: 'degraded', pendingCount: 24 })
+    const claim = await store.readCoverageClaim({ missionId: live.id, selectedKeys: [] }, 'during-lock')
+    expect(claim.blockers).toContain('ingest_outbox_pending')
+    await expect(store.listIngestAnomalies(live.id)).resolves.toEqual([])
+    // The renderer holds nothing now, so a crash here would lose nothing.
+    await vi.waitFor(() => expect(readdirSync(outboxPath).filter((name) =>
+      name.startsWith('renderer-evidence-pending-'))).toEqual([]), { timeout: 2_500 })
+    expect(stagedCount()).toBe(24)
+
+    // Close with the writer still locked, then restart on what is on disk.
+    await delivery.dispose()
+    const closing = store.prepareClose()
+    writer.exec('ROLLBACK')
+    await closing
+    store.close()
+    store = open()
+    await vi.waitFor(async () => expect(await store.getIngestEvidenceHealth(live.id))
+      .toMatchObject({ state: 'healthy', pendingCount: 0 }), { timeout: 10_000 })
+    await expect(store.listIngestAnomalies(live.id)).resolves.toHaveLength(24)
+    expect(healths.length).toBeGreaterThan(0)
+  } finally {
+    writer?.close()
+    await delivery.dispose().catch(() => undefined)
+    await store.prepareClose()
+    store.close()
+    rmSync(directory, { recursive: true, force: true })
+  }
+}, 60_000)
+
+it('waits for the database writer without freezing when loss is acknowledged on another mission [audit P4]', async () => {
+  const directory = mkdtempSync(path.join(tmpdir(), 'sartracker-archive-live-evidence-'))
+  const store = createElectronMissionStore({
+    userDataPath: directory, startMissionArchiveCreateWorker, startArchiveCleanupWorker,
+    readAdminRoster: async () => ['Coordinator'],
+  })
+  let writer: Database | undefined
+  let release: ReturnType<typeof setTimeout> | undefined
+  try {
+    const mission = await store.createMission({ name: 'Finished mission with a gap' })
+    await store.recordIngestEvidenceLoss({ mission_id: mission.id, reason: 'renderer_pending_evidence_lost' })
+    await store.finishMission(mission.id)
+    writer = new Database(path.join(directory, 'mission-store.sqlite'))
+    writer.exec('BEGIN IMMEDIATE')
+    // This timer can release the lock only if the main thread is not blocked on it.
+    release = setTimeout(() => { writer?.exec('ROLLBACK') }, 300)
+    await expect(store.acknowledgeIngestEvidenceLoss({
+      mission_id: mission.id, admin_name: 'Coordinator', reason: 'Known gap',
+    })).resolves.toMatchObject({ acknowledgedLoss: { adminName: 'Coordinator' } })
+    expect(writer.prepare(`SELECT COUNT(*) AS count FROM mission_events
+      WHERE mission_id = ? AND event_type = 'mission_evidence_loss_acknowledged'`).get(mission.id))
+      .toEqual({ count: 1 })
+  } finally {
+    clearTimeout(release)
+    writer?.close()
     await store.prepareClose()
     store.close()
     rmSync(directory, { recursive: true, force: true })

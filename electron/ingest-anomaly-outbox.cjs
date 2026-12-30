@@ -12,6 +12,9 @@ const INGEST_ANOMALY_OUTBOX_MAX_ENVELOPE_BYTES_HYPOTHESIS = 16 * 1024
 const INGEST_ANOMALY_OUTBOX_MAX_PENDING_FILES_HYPOTHESIS = 4_096
 const INGEST_ANOMALY_OUTBOX_MAX_PENDING_BYTES_HYPOTHESIS = 64 * 1024 * 1024
 const INGEST_ANOMALY_OUTBOX_REPLAY_BATCH_HYPOTHESIS = 8
+// How long a delivery or health read waits for the database before it answers
+// with the evidence still pending. The files are already durable by then.
+const INGEST_ANOMALY_OUTBOX_PROJECTION_WAIT_MS_HYPOTHESIS = 500
 const DEGRADED_HEALTH_MARKER_NAME = 'degraded-health.json.marker'
 const RENDERER_EVIDENCE_INCIDENT_PREFIX = 'renderer-evidence-incident-'
 const RENDERER_EVIDENCE_INCIDENT_SUFFIX = '.json.marker'
@@ -62,9 +65,15 @@ function createIngestAnomalyOutbox(options) {
   const lossGenerationByScope = new Map()
   let failureStateInitialized = false
   let failureStateInitialization = null
-  // Evidence files, their health state and their projection share this queue. A
-  // projection can wait seconds here for the database writer.
+  // Evidence files and their health state only. No database write may run here:
+  // a rejected fix waiting behind one would exist only in renderer memory.
   let operationTail = Promise.resolve()
+  // Replay passes and fence checks. A projection can wait seconds here for the
+  // database writer. Work here may use the file queue, never the reverse.
+  let projectionTail = Promise.resolve()
+  let queuedReplay = null
+  // Calls still waiting for a projection after leaving their lane.
+  const activeCalls = new Set()
   // Pending markers and the protocol file only. No database work may run here:
   // a crash while a marker waited would leave a restart trusting its absence.
   let markerFileTail = Promise.resolve()
@@ -86,16 +95,61 @@ function createIngestAnomalyOutbox(options) {
   const replayBatchSize = options.replayBatchSize ??
     INGEST_ANOMALY_OUTBOX_REPLAY_BATCH_HYPOTHESIS
   const retryDelayMs = options.retryDelayMs ?? 1_000
+  const projectionWaitMs = options.projectionWaitMs ??
+    INGEST_ANOMALY_OUTBOX_PROJECTION_WAIT_MS_HYPOTHESIS
   const assertMissionMutationAllowed = options.assertMissionMutationAllowed
     ?? (() => undefined)
   const addFailure = (scope, reason) =>
     addFailureToMap(failuresByScope, scope, reason)
 
-  /** Serializes filesystem mutation and replay so concurrent deliveries cannot race. */
+  /** Serializes evidence-file and health-state mutation so concurrent work cannot race. */
   function runSerialized(operation) {
     const result = operationTail.then(operation)
     operationTail = result.catch(() => undefined)
     return result
+  }
+
+  /** Serializes projection into the database apart from the staging of new evidence. */
+  function runProjection(operation) {
+    const result = projectionTail.then(operation)
+    projectionTail = result.catch(() => undefined)
+    return result
+  }
+
+  /** Joins the replay pass that has not started yet, or queues one; it sees all files staged so far. */
+  function requestReplay() {
+    queuedReplay ??= runProjection(() => {
+      queuedReplay = null
+      return replayPending()
+    })
+    return queuedReplay
+  }
+
+  /**
+   * Waits until one mission's staged evidence is projected or projection stops
+   * progressing, but only briefly: a longer replay continues in the background.
+   */
+  async function waitForProjection(missionId) {
+    let timer
+    const expired = new Promise((resolve) => {
+      timer = setTimeout(() => resolve(null), projectionWaitMs)
+    })
+    try {
+      let pass
+      do {
+        pass = await Promise.race([requestReplay(), expired])
+      } while (pass !== null && canProjectMore(pass, missionId))
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  /** Lets disposal wait for a call that no longer holds any queue or lane. */
+  function trackCall(call) {
+    activeCalls.add(call)
+    const forget = () => { activeCalls.delete(call) }
+    call.then(forget, forget)
+    return call
   }
 
   /** Serializes pending-marker and protocol files apart from slower evidence work. */
@@ -146,18 +200,25 @@ function createIngestAnomalyOutbox(options) {
    */
   function initialize() {
     if (disposed) return Promise.resolve()
-    return runSerialized(initializeAndReplay)
+    return runProjection(initializeAndReplay)
   }
 
   /** Stops background replay and settles once all admitted work and fences end. */
-  function dispose() {
+  async function dispose() {
     disposed = true
     if (replayRetryTimer !== null) {
       clearTimeout(replayRetryTimer)
       replayRetryTimer = null
     }
-    return Promise.all([operationTail, markerFileTail, globalBarrier, ...laneTails.values()])
-      .then(() => undefined)
+    // A call that was still staging may request one more replay, so look again.
+    let settledProjection
+    do {
+      settledProjection = projectionTail
+      await Promise.allSettled([
+        operationTail, markerFileTail, projectionTail, globalBarrier,
+        ...laneTails.values(), ...activeCalls,
+      ])
+    } while (settledProjection !== projectionTail)
   }
 
   /**
@@ -166,8 +227,8 @@ function createIngestAnomalyOutbox(options) {
    * or process failure applies only where this marker says something was held.
    * Each marker carries a key, so sealing the same marker twice never makes a
    * second loss generation. Setting a marker waits for no evidence work, only
-   * for a fence or seal of its own mission; removing one also waits for that
-   * mission's earlier evidence.
+   * for a fence or seal of its own mission; removing one also waits until that
+   * mission's earlier evidence is staged here.
    */
   function setRendererEvidencePending(missionId, pending) {
     const lanes = pending === true
@@ -331,8 +392,20 @@ function createIngestAnomalyOutbox(options) {
     return { missionId: marker.missionId, markerKey: marker.markerKey }
   }
 
-  /** Writes, projects, and only then removes one canonical envelope. */
+  /**
+   * Stages one canonical envelope durably, then waits briefly for projection.
+   * The lane is free once the file is durable, so later evidence of the same
+   * mission never waits in memory for the database.
+   */
   function deliver(envelope) {
+    return trackCall(stage(envelope).then(async () => {
+      await waitForProjection(envelope.missionId)
+      return { persisted: true }
+    }))
+  }
+
+  /** Writes one envelope to durable storage behind its mission's earlier work. */
+  function stage(envelope) {
     return enqueueForMissions([envelope?.missionId], async () => {
       await assertMissionMutationAllowed(envelope?.missionId)
       await fs.mkdir(options.directoryPath, { recursive: true })
@@ -380,17 +453,22 @@ function createIngestAnomalyOutbox(options) {
         }
       }
       await clearMatchedStorageFailure(envelope.missionId, envelope.deliveryId)
-      await replayPending()
-      await clearRecoveredFailures(envelope.missionId)
-      return { persisted: true }
     })
   }
 
-  /** Reports only bounded state and failure class, never anomaly content. */
+  /**
+   * Reports only bounded state and failure class, never anomaly content.
+   * Evidence still waiting for the database is reported as pending.
+   */
   function health(missionId) {
-    return enqueueForMissions([missionId], async () => {
-      await initializeDirectoryAndFailureState()
-      await replayPending()
+    return trackCall(enqueueForMissions([missionId], initializeDirectoryAndFailureState)
+      .then(() => waitForProjection(missionId))
+      .then(() => readHealth(missionId)))
+  }
+
+  /** Reads one mission's current evidence state between file mutations. */
+  function readHealth(missionId) {
+    return runSerialized(async () => {
       const names = await fs.readdir(options.directoryPath)
       const pendingCount = names.filter((name) =>
         name.endsWith('.json') && fileBelongsToMission(name, missionId),
@@ -582,15 +660,24 @@ function createIngestAnomalyOutbox(options) {
    */
   function runWithHealthyEvidenceFence(missionId, operationName, operation, fenceOptions = {}) {
     return admit(evidenceAndMarkerLanes(missionId), async () => {
-      const { completion } = await runSerialized(async () => {
-        await assertHealthyEvidence(missionId, operationName, fenceOptions)
-        // Start inside the checked turn: nothing may run between the health
-        // proof and the fence. Return a wrapper so the shared queue moves on.
-        const scope = failureScope(missionId)
-        fencedScopes.add(scope)
-        const running = (async () => operation())()
-          .finally(() => { fencedScopes.delete(scope) })
-        return { completion: running }
+      const { completion } = await runProjection(async () => {
+        validateMissionScope(missionId)
+        await runSerialized(initializeDirectoryAndFailureState)
+        let pass
+        do {
+          pass = await replayPending()
+        } while (canProjectMore(pass, missionId))
+        return runSerialized(async () => {
+          await assertHealthyEvidence(missionId, operationName, fenceOptions)
+          // Start inside the checked turn of both queues: no file change or
+          // projection may run between the health proof and the fence. Return a
+          // wrapper so the shared queues move on.
+          const scope = failureScope(missionId)
+          fencedScopes.add(scope)
+          const running = (async () => operation())()
+            .finally(() => { fencedScopes.delete(scope) })
+          return { completion: running }
+        })
       })
       return completion
     })
@@ -598,9 +685,6 @@ function createIngestAnomalyOutbox(options) {
 
   /** Refuses a completeness operation unless its mission's evidence is durably settled. */
   async function assertHealthyEvidence(missionId, operationName, fenceOptions) {
-    validateMissionScope(missionId)
-    await initializeDirectoryAndFailureState()
-    await replayPending()
     const names = await fs.readdir(options.directoryPath)
     const pendingCount = names.filter((name) =>
       name.endsWith('.json') && fileBelongsToMission(name, missionId),
@@ -643,32 +727,36 @@ function createIngestAnomalyOutbox(options) {
     // Once disposal wins that race, startup must not recreate app-addressable
     // outbox state after the store has released its filesystem ownership.
     if (disposed) return
-    await initializeDirectoryAndFailureState()
+    await runSerialized(initializeDirectoryAndFailureState)
     if (disposed) return
     await replayPending()
   }
 
   /**
-   * Replays staged envelopes until projection becomes unavailable. A mission
-   * whose fence is held is skipped, so no other mission's work can change it.
+   * Replays a bounded batch of staged envelopes, stopping when the database
+   * stays locked. A mission whose fence is held is skipped, so no other
+   * mission's work can change it. Runs only on the projection queue and takes
+   * the file queue just for each file change, so staging never waits for it.
    */
   async function replayPending() {
     const pendingNames = (await fs.readdir(options.directoryPath))
       .filter((name) => name.endsWith('.json') && !fencedScopes.has(name.slice(0, 16)))
       .sort()
     const names = selectReplayBatch(pendingNames, replayCursorName, replayBatchSize)
-    if (names.length > 0) replayCursorName = names.at(-1)
     let projectedCount = 0
     let recoveryPaused = false
     for (const name of names) {
+      replayCursorName = name
       const filePath = path.join(options.directoryPath, name)
       let envelope
       try {
         envelope = parseEnvelope(await fs.readFile(filePath, 'utf8'))
       } catch {
-        await fs.rename(filePath, `${filePath}.corrupt`)
-        await syncDirectoryDurably(options.directoryPath, { platform })
-        await persistFailureForFile(name, 'outbox_corrupt_record')
+        await runSerialized(async () => {
+          await fs.rename(filePath, `${filePath}.corrupt`)
+          await syncDirectoryDurably(options.directoryPath, { platform })
+          await persistFailureForFile(name, 'outbox_corrupt_record')
+        })
         continue
       }
       // The filename normally names the mission; trust the content as well.
@@ -686,27 +774,34 @@ function createIngestAnomalyOutbox(options) {
           recoveryPaused = true
           break
         }
-        await persistFailure(
+        await runSerialized(() => persistFailure(
           envelope.missionId,
           error?.code === 'LATE_EVIDENCE_AFTER_FINALIZATION'
             ? 'late_evidence_after_finalization'
             : 'ledger_projection_failed',
-        )
+        ))
+        // The writer already used its whole retry allowance. Every other file
+        // would wait as long for the same lock, so leave them for the retry.
+        if (typeof error?.code === 'string' && error.code.startsWith('SQLITE_BUSY')) break
         continue
       }
-      if (options.faultInjection?.failRemovalAfterProjection === true) {
-        await persistFailure(envelope.missionId, 'outbox_removal_failed')
-        throw new Error('Injected outbox removal after projection failure.')
-      }
-      await fs.unlink(filePath)
-      await syncDirectoryDurably(options.directoryPath, { platform })
+      await runSerialized(async () => {
+        if (options.faultInjection?.failRemovalAfterProjection === true) {
+          await persistFailure(envelope.missionId, 'outbox_removal_failed')
+          throw new Error('Injected outbox removal after projection failure.')
+        }
+        await fs.unlink(filePath)
+        await syncDirectoryDurably(options.directoryPath, { platform })
+        await clearRecoveredFailures(envelope.missionId)
+      })
       projectedCount += 1
-      await clearRecoveredFailures(envelope.missionId)
       await yieldToMainEventLoop()
     }
-    const remainingPendingCount = (await fs.readdir(options.directoryPath))
-      .filter((name) => name.endsWith('.json')).length
-    scheduleReplayRetry(remainingPendingCount, recoveryPaused ? 0 : projectedCount)
+    const remainingNames = (await fs.readdir(options.directoryPath))
+      .filter((name) => name.endsWith('.json'))
+    const progress = recoveryPaused ? 0 : projectedCount
+    scheduleReplayRetry(remainingNames.length, progress)
+    return { projectedCount: progress, remainingNames }
   }
 
   /** Retries bounded replay in background, draining quickly only after progress. */
@@ -1183,6 +1278,12 @@ function fileBelongsToMission(fileName, missionId) {
   if (missionId === undefined) return true
   const scopedPattern = /^[a-f0-9]{16}-[a-f0-9]{64}\.json(?:\.corrupt)?$/u
   return !scopedPattern.test(fileName) || fileName.startsWith(`${createMissionFilePrefix(missionId)}-`)
+}
+
+/** Returns whether another replay pass could still project evidence of this mission. */
+function canProjectMore(pass, missionId) {
+  return pass.projectedCount > 0 &&
+    pass.remainingNames.some((name) => fileBelongsToMission(name, missionId))
 }
 
 /** Returns the opaque marker scope for a mission, or the conservative global scope. */

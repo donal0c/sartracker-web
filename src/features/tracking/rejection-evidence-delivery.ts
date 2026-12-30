@@ -10,6 +10,7 @@ import type { IngestEvidenceLossReason } from '../../domain/tracking-ingest-evid
 
 export const REJECTION_EVIDENCE_DELIVERY_BATCH_HYPOTHESIS = 256
 export const REJECTION_EVIDENCE_PENDING_MEMORY_CAP_HYPOTHESIS = 4_096
+const PENDING_HEALTH_REFRESH_MAX_DELAY_MS = 30_000
 
 type RejectionEvidenceMissionStore = {
   readonly recordIngestRejections: (input: {
@@ -28,6 +29,8 @@ type RejectionEvidenceMissionStore = {
     readonly mission_id: string
     readonly pending: boolean
   }) => Promise<void>
+  /** Re-reads durable health while saved evidence still waits for the database. */
+  readonly getIngestEvidenceHealth?: (missionId: string) => Promise<IngestEvidenceHealth>
 }
 
 type RejectionEvidenceDeliveryDependencies = {
@@ -148,6 +151,7 @@ export function createRejectionEvidenceDelivery(
   const pendingMarkerDurableByMission = new Map<string, boolean>()
   const pendingMarkerSyncByMission = new Map<string, Promise<void>>()
   const pendingMarkerFailedMissionIds = new Set<string>()
+  const healthRefreshByMission = new Map<string, ReturnType<typeof globalThis.setTimeout>>()
 
   /** Tracks one current-position observation until its mission evidence is staged. */
   function beginMissionObservation(missionId: string | null): MissionEvidenceObservation {
@@ -297,6 +301,8 @@ export function createRejectionEvidenceDelivery(
       retryTimer = null
     }
     disposed = true
+    for (const timer of healthRefreshByMission.values()) clearTimeoutFn(timer)
+    healthRefreshByMission.clear()
     unsubscribeProjection?.()
     awaitingProjection.clear()
     disposing = false
@@ -525,6 +531,7 @@ export function createRejectionEvidenceDelivery(
       if (removedCount > 0) syncPendingMarker(first.missionId)
       if (!disposed) {
         publishEvidenceHealth(first.missionId, result.health)
+        if (result.health.pendingCount > 0) scheduleHealthRefresh(first.missionId, retryDelayMs)
         if (removedCount === 0 && pendingByMissionAndAnomaly.size > 0) {
           scheduleRetry()
         }
@@ -572,6 +579,27 @@ export function createRejectionEvidenceDelivery(
       retryTimer = null
       scheduleFlush()
     }, retryDelayMs)
+  }
+
+  /**
+   * Main answers before saved evidence reaches the database when that is busy.
+   * Re-reads until nothing is pending, so the warning does not outlive its
+   * cause, and backs off because some evidence can stay pending for good.
+   */
+  function scheduleHealthRefresh(missionId: string, delayMs: number): void {
+    const readHealth = dependencies.missionStore.getIngestEvidenceHealth
+    if (readHealth === undefined || disposed || disposing || healthRefreshByMission.has(missionId)) return
+    healthRefreshByMission.set(missionId, setTimeoutFn(() => {
+      void readHealth(missionId).then((health) => {
+        if (!disposed) applyMissionHealth(missionId, health)
+        return health.pendingCount > 0
+      }, () => true).then((stillPending) => {
+        healthRefreshByMission.delete(missionId)
+        if (stillPending) {
+          scheduleHealthRefresh(missionId, Math.min(delayMs * 2, PENDING_HEALTH_REFRESH_MAX_DELAY_MS))
+        }
+      })
+    }, delayMs))
   }
 
   /** Persists one sticky completeness block without retaining further unique payloads. */
@@ -747,6 +775,7 @@ export function createRejectionEvidenceDelivery(
       return
     }
     publishEvidenceHealth(missionId, health)
+    if (health.pendingCount > 0) scheduleHealthRefresh(missionId, retryDelayMs)
   }
 
   /**

@@ -71,6 +71,33 @@ describe('rejection evidence delivery [DON-268]', () => {
     ]))
   })
 
+  it('re-reads health until saved evidence has left the outbox [audit P4]', async () => {
+    const applyEvidenceHealth = vi.fn()
+    const getIngestEvidenceHealth = vi.fn()
+      .mockResolvedValueOnce({ ...degraded(), pendingCount: 1 })
+      .mockRejectedValueOnce(new Error('read failed'))
+      .mockResolvedValue(healthy())
+    const delivery = createRejectionEvidenceDelivery({
+      missionStore: {
+        recordIngestRejections: vi.fn(async (input) => ({
+          acknowledgedDeliveryIds: input.rejections.map((entry) => entry.deliveryId),
+          health: { ...degraded(), pendingCount: 2 },
+        })),
+        getIngestEvidenceHealth,
+      },
+      applyRejections: vi.fn(),
+      applyEvidenceHealth,
+      retryDelayMs: 1,
+    })
+    delivery.record([createRejection('source:busy')], observation('mission-1'))
+    await vi.waitFor(() => expect(applyEvidenceHealth)
+      .toHaveBeenLastCalledWith(expect.objectContaining({ state: 'healthy', pendingCount: 0 })))
+    expect(getIngestEvidenceHealth.mock.calls).toEqual([['mission-1'], ['mission-1'], ['mission-1']])
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(getIngestEvidenceHealth).toHaveBeenCalledTimes(3)
+    await delivery.dispose()
+  })
+
   it('never writes a marker when nothing was held [DON-318]', async () => {
     const setRendererEvidencePending = vi.fn(async () => undefined)
     const delivery = createRejectionEvidenceDelivery({

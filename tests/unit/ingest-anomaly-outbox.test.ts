@@ -14,6 +14,7 @@ const {
 } = require('../../electron/ingest-anomaly-outbox.cjs') as {
   readonly createIngestAnomalyOutbox: (options: {
     readonly directoryPath: string
+    readonly projectionWaitMs?: number
     readonly projectEnvelope: (envelope: RejectionEnvelope) => void | Promise<void>
     readonly assertMissionMutationAllowed?: (missionId: string) => void | Promise<void>
     readonly platform?: NodeJS.Platform
@@ -1084,8 +1085,8 @@ describe('durable ingest anomaly outbox [DON-268]', () => {
         outbox.setRendererEvidencePending('live', true),
         outbox.deliver(rejectionFor('live', 'live-1')),
         outbox.health('live'),
-        outbox.markEvidenceLoss('live', 'renderer_pending_capacity_exhausted'),
-      ]).then(([, delivered, health]) => {
+      ]).then(async ([, delivered, health]) => {
+        await outbox.markEvidenceLoss('live', 'renderer_pending_capacity_exhausted')
         events.push('live-saved')
         return { delivered, health }
       })
@@ -1121,7 +1122,9 @@ describe('durable ingest anomaly outbox [DON-268]', () => {
       await fenced
       await Promise.all(waiting)
       expect(projected).toEqual(['live-1', 'archived-1'])
-      expect(events).toEqual(['started', 'finished', 'health', 'loss'])
+      // Health reads the newest state, so it may answer after the later loss.
+      expect(events.slice(0, 2)).toEqual(['started', 'finished'])
+      expect(events.slice(2).sort()).toEqual(['health', 'loss'])
       expect((await readdir(directory)).filter((name) =>
         name.startsWith('renderer-evidence-pending-'))).toEqual([])
     })
@@ -1227,30 +1230,86 @@ describe('durable ingest anomaly outbox [DON-268]', () => {
       },
     )
 
-    it('removes a crash marker only after the earlier evidence of its mission has settled', async () => {
+    it('removes a crash marker once the earlier evidence of its mission is on disk, not before', async () => {
       directoryPath = await mkdtemp(path.join(tmpdir(), 'sartracker-ingest-outbox-'))
       const directory = directoryPath
-      let projecting = false
-      const gate: { release: () => void } = { release: () => undefined }
+      let staging = false
+      const stageGate: { release: () => void } = { release: () => undefined }
+      const projectGate: { release: () => void } = { release: () => undefined }
       const outbox = createIngestAnomalyOutbox({
         directoryPath: directory,
-        projectEnvelope: () => {
-          projecting = true
-          return new Promise<void>((resolve) => { gate.release = resolve })
+        assertMissionMutationAllowed: () => {
+          if (staging) return undefined
+          staging = true
+          return new Promise<void>((resolve) => { stageGate.release = resolve })
         },
+        projectEnvelope: () => new Promise<void>((resolve) => { projectGate.release = resolve }),
       })
       const markers = async () => (await readdir(directory)).filter((name) =>
         name.startsWith('renderer-evidence-pending-'))
       await outbox.setRendererEvidencePending('live', true)
       const delivered = outbox.deliver(rejectionFor('live', 'live-1'))
-      await vi.waitFor(() => expect(projecting).toBe(true))
+      await vi.waitFor(() => expect(staging).toBe(true))
       const cleared = outbox.setRendererEvidencePending('live', false)
       // Another mission's marker round trip proves the marker queue moved on.
       await outbox.setRendererEvidencePending('other', true)
       expect(await markers()).toHaveLength(2)
-      gate.release()
-      await Promise.all([delivered, cleared])
+      stageGate.release()
+      await cleared
       expect(await markers()).toHaveLength(1)
+      expect((await readdir(directory)).filter((name) => name.endsWith('.json'))).toHaveLength(1)
+      projectGate.release()
+      await delivered
+    })
+
+    it('stages later evidence and reports it pending while one projection waits, then drains before a fence', async () => {
+      directoryPath = await mkdtemp(path.join(tmpdir(), 'sartracker-ingest-outbox-'))
+      const directory = directoryPath
+      const projected: string[] = []
+      const gate: { release: () => void } = { release: () => undefined }
+      const held = new Promise<void>((resolve) => { gate.release = resolve })
+      const outbox = createIngestAnomalyOutbox({
+        directoryPath: directory,
+        projectionWaitMs: 20,
+        projectEnvelope: async (envelope) => {
+          await held
+          projected.push(envelope.deliveryId)
+        },
+      })
+      const ids = Array.from({ length: 20 }, (_, index) => `live-${index}`)
+      await expect(Promise.all(ids.map((id) => outbox.deliver(rejectionFor('live', id)))))
+        .resolves.toHaveLength(20)
+      expect((await readdir(directory)).filter((name) => name.endsWith('.json'))).toHaveLength(20)
+      await expect(outbox.health('live')).resolves.toMatchObject({ pendingCount: 20 })
+      expect(projected).toEqual([])
+      const pendingAtFence = outbox.runWithHealthyEvidenceFence('live', 'finalization', async () =>
+        (await readdir(directory)).filter((name) => name.endsWith('.json')).length)
+      // Joined after the fence: it must not change the mission under it.
+      const late = outbox.deliver(rejectionFor('live', 'late'))
+      gate.release()
+      await expect(pendingAtFence).resolves.toBe(0)
+      await late
+      expect([...projected].sort()).toEqual([...ids, 'late'].sort())
+      expect(projected.at(-1)).toBe('late')
+    })
+
+    it('spends one retry allowance per replay pass when the database stays locked', async () => {
+      directoryPath = await mkdtemp(path.join(tmpdir(), 'sartracker-ingest-outbox-'))
+      let attempts = 0
+      const outbox = createIngestAnomalyOutbox({
+        directoryPath,
+        retryDelayMs: 60_000,
+        projectEnvelope: () => {
+          attempts += 1
+          throw Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' })
+        },
+      })
+      await Promise.all(['a', 'b', 'c'].map((id) => outbox.deliver(rejectionFor('live', id))))
+      attempts = 0
+      await expect(outbox.health('live')).resolves.toMatchObject({
+        pendingCount: 3, lastFailure: 'ledger_projection_failed',
+      })
+      expect(attempts).toBe(1)
     })
 
     it('keeps retrying a failed live projection during the archive', async () => {

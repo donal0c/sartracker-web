@@ -2319,8 +2319,10 @@ describe('electron mission store', () => {
   })
 
   it('confirms projected rows independently of a failed sibling and earlier evidence loss [DON-400]', async () => {
-    const injection = { failStage: false }
-    const changed = vi.fn().mockImplementationOnce(() => { injection.failStage = true })
+    // Only the second fix fails to reach the disk; the batch is staged before it is projected.
+    const stageFailures = [false, true]
+    const injection = { get failStage() { return stageFailures.shift() ?? false } }
+    const changed = vi.fn()
     store = await createStore({ onCoverageChanged: changed, ingestEvidenceFaultInjection: injection })
     const { id } = await store.createMission({ name: 'Earlier loss' })
     await store.upsertDevice({ mission_id: id, device_id: 'tracker-1', name: 'One', color: '#00AAFF', status: 'unknown' })
@@ -2331,7 +2333,6 @@ describe('electron mission store', () => {
     await expect(store.recordIngestRejections({ mission_id: id, rejections: [zero, other] }))
       .resolves.toMatchObject({ acknowledgedDeliveryIds: [zero.deliveryId], health: { state: 'critical' } })
     expect(changed.mock.calls).toEqual([[id, expect.any(Number), zero.deliveryId]])
-    injection.failStage = false
     await store.recordIngestRejections({ mission_id: id, rejections: [other] })
     expect(changed).toHaveBeenLastCalledWith(id, expect.any(Number), other.deliveryId)
     await store.recordIngestRejections({ mission_id: id, rejections: [
