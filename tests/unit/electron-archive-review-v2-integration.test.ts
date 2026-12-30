@@ -1,6 +1,6 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { fork } from 'node:child_process'
-import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -36,6 +36,21 @@ const { createArchiveReviewSource } = require(
     readonly missionId: string
     readonly sessionId: string
   }) => Readonly<Record<string, unknown>> & { readonly close: () => Promise<void> }
+}
+const { openVerifiedRestoredAttachment } = require(
+  '../../electron/archive-review-attachment-opener.cjs',
+) as {
+  readonly openVerifiedRestoredAttachment: (
+    input: Readonly<Record<string, unknown>>,
+  ) => Promise<boolean>
+}
+const { createElectronFileSystem } = require('../../electron/file-system.cjs') as {
+  readonly createElectronFileSystem: (options: Readonly<Record<string, unknown>>) => {
+    readonly ingestMarkerAttachment: (
+      input: { readonly missionId: string; readonly fileName: string; readonly bytesBase64: string },
+      store: unknown,
+    ) => Promise<string>
+  }
 }
 const { computeTableContentDigest } = require('../../electron/archive-inventory.cjs') as {
   readonly computeTableContentDigest: (
@@ -1219,10 +1234,180 @@ describe('verified SARARCH2 archive-backed review integration [DON-252 / BCP-15]
       store.close()
     }
   }, 120_000)
+
+  it('reviews, opens and restores a sealed mission whose attachment name has decomposed accents [audit B2]', async () => {
+    // Restored attachment paths are resolved, and macOS reaches its temporary folder through a link.
+    const userDataPath = await realpath(await mkdtemp(path.join(tmpdir(), 'sartracker-archive-review-accent-')))
+    temporaryDirectories.add(userDataPath)
+    const store = createElectronMissionStoreWithCorrectionUtility({
+      userDataPath,
+      readAdminRoster: async () => ['Duty Admin'],
+    })
+    const openedStages: { readonly name: string; readonly bytes: Buffer }[] = []
+    let manager: ArchiveReviewSessionManager | null = null
+    try {
+      // A file already stored by an earlier version keeps its decomposed name on disk and in SQLite.
+      const storedName = 'S\u0065\u0301an.txt'
+      const mission = await seedReviewMission(store, storedName)
+      const fileSystem = createElectronFileSystem({ userDataPath })
+      const ingested: {
+        readonly markerId: string
+        readonly path: string
+        readonly stagedName: string
+        readonly bytes: Buffer
+      }[] = []
+      // This letter doubles in size when composed. At 36 letters the stored name would pass
+      // 255 bytes; at 35 it would pass once the archive adds its own prefix.
+      for (const [index, fileName] of [
+        storedName, `${'\u0958'.repeat(36)}.jpg`, `${'\u0958'.repeat(35)}.jpg`,
+      ].entries()) {
+        const bytes = Buffer.from(`NEWLY ATTACHED PHOTO ${index}`, 'utf8')
+        const ingestedPath = await fileSystem.ingestMarkerAttachment({
+          missionId: mission.id, fileName, bytesBase64: bytes.toString('base64'),
+        }, store)
+        const marker = await store.upsertMarker({
+          mission_id: mission.id, type: 'clue', name: `Newly attached ${index}`, display_order: index + 1,
+          lat: 52.0599, lon: -9.5045, irish_grid_e: 480000, irish_grid_n: 580000,
+          attachment_path: ingestedPath,
+        })
+        const name = path.basename(ingestedPath)
+        const composed = name.normalize('NFC')
+        ingested.push({
+          markerId: marker.id,
+          path: ingestedPath,
+          stagedName: Buffer.byteLength(composed, 'utf8') > 255 ? name : composed,
+          bytes,
+        })
+      }
+      await store.finishMission(mission.id)
+      const finalized = await store.finalizeMission(
+        mission.id,
+        { passphrase: PASSPHRASE, recoveryCode: RECOVERY_CODE },
+        { operationId: CREATE_OPERATION_ID, onProgress: () => undefined },
+      )
+      expect(finalized).toMatchObject({ archive: { status: 'verified' } })
+      manager = createArchiveReviewSessionManager({
+        reviewRoot: path.join(userDataPath, 'archive-review'),
+        archiveDirectory: path.join(userDataPath, 'archives'),
+        registry: {
+          issueReviewTicket: (archiveId) => store.issueMissionArchiveReviewTicket(archiveId),
+          recordReviewOpened: (input) => store.recordMissionArchiveReviewOpened(input),
+          recordReviewClosed: (input) => store.recordMissionArchiveReviewClosed(input),
+          recordReviewMutationDenied: (input) => store.recordMissionArchiveReviewMutationDenied(input),
+        },
+        openRestoredAttachment: (input) => openVerifiedRestoredAttachment({
+          ...input,
+          openPath: async (stagePath: string) => {
+            openedStages.push({ name: path.basename(stagePath), bytes: await readFile(stagePath) })
+            return ''
+          },
+        }),
+      })
+      await manager.sweepStartup()
+      const session = await manager.open({
+        senderId: SENDER_ID,
+        request: {
+          archiveId: finalized.archive.id,
+          containerVersion: 2,
+          operationId: OPEN_OPERATION_ID,
+          slotType: 'passphrase',
+        },
+        secret: PASSPHRASE,
+      })
+      const facade = createManagerFacade(manager, session.sessionId)
+      const listedMarkers = requireRecordArray(
+        await facade.call('listMarkers', [mission.id]), 'Archived markers',
+      )
+      for (const referenceId of [mission.attachment.markerId, ...ingested.map((item) => item.markerId)]) {
+        const attachmentPath = listedMarkers.find((marker) => marker.id === referenceId)?.attachment_path
+        await expect(facade.call('openAttachment', [{
+          missionId: mission.id, attachmentPath, referenceKind: 'marker', referenceId,
+        }])).resolves.toBe(true)
+      }
+      expect(openedStages).toEqual([
+        { name: storedName.normalize('NFC'), bytes: mission.attachment.bytes },
+        ...ingested.map((item) => ({ name: item.stagedName, bytes: item.bytes })),
+      ])
+
+      await manager.close({ senderId: SENDER_ID, sessionId: session.sessionId })
+      await store.startMissionCleanup({
+        missionId: mission.id,
+        archiveId: finalized.archive.id,
+        slotType: 'recovery',
+        secret: RECOVERY_CODE,
+      }, {
+        operationId: REBOUND_RESTORE_OPERATION_ID,
+        reviewActivity: false,
+        onProgress: () => undefined,
+      })
+      const correctionSession = await manager.open({
+        senderId: SENDER_ID,
+        request: {
+          archiveId: finalized.archive.id,
+          containerVersion: 2,
+          operationId: REBOUND_RESTORE_OPERATION_ID,
+          slotType: 'passphrase',
+        },
+        secret: PASSPHRASE,
+      })
+      const correctionUse = manager.beginCorrectionSnapshotUse({
+        senderId: SENDER_ID,
+        sessionId: correctionSession.sessionId,
+        operationId: REBOUND_RESTORE_OPERATION_ID,
+        archiveId: finalized.archive.id,
+        cancel: vi.fn(),
+      })
+      const snapshot = await correctionUse.snapshotPromise
+      await expect(store.unlockFinalizedMission({
+        mission_id: mission.id,
+        archive_id: finalized.archive.id,
+        operation_id: REBOUND_RESTORE_OPERATION_ID,
+        snapshot_path: snapshot.snapshotPath,
+        snapshot_database_identity: snapshot.databaseIdentity,
+        snapshot_database_sha256: snapshot.databaseSha256,
+        attachment_directory: snapshot.attachmentDirectory,
+        attachment_mappings: snapshot.attachmentMappings,
+        admin_name: 'Duty Admin',
+        reason: 'Correct a recorded clue.',
+      })).resolves.toMatchObject({ status: 'finished', storage_state: 'live' })
+      await manager.completeCorrectionSnapshot({
+        senderId: SENDER_ID,
+        sessionId: correctionSession.sessionId,
+        operationId: REBOUND_RESTORE_OPERATION_ID,
+        archiveId: finalized.archive.id,
+        lease: correctionUse.lease,
+      })
+      const database = new Database((await store.info()).database_path, { readonly: true })
+      try {
+        for (const [markerId, bytes] of [
+          [mission.attachment.markerId, mission.attachment.bytes],
+          ...ingested.map((item) => [item.markerId, item.bytes] as const),
+        ] as const) {
+          const row = database.prepare('SELECT attachment_path FROM markers WHERE id = ?').get(markerId)
+          expect(await readFile(String(row?.attachment_path))).toEqual(bytes)
+        }
+      } finally {
+        database.close()
+      }
+      // The corrected mission keeps the original display names in custody and must seal again.
+      await expect(store.finalizeMission(
+        mission.id,
+        { passphrase: PASSPHRASE, recoveryCode: RECOVERY_CODE },
+        { operationId: randomUUID(), onProgress: () => undefined },
+      )).resolves.toMatchObject({ archive: { status: 'verified' } })
+    } finally {
+      await manager?.prepareClose().catch(() => undefined)
+      await store.prepareClose().catch(() => undefined)
+      store.close()
+    }
+  }, 120_000)
 })
 
 /** Seeds mission evidence that exercises Review, Replay, search paging and undated GPX semantics. */
-async function seedReviewMission(store: MissionStore): Promise<{
+async function seedReviewMission(
+  store: MissionStore,
+  attachmentFileName = 'archive-review-briefing.txt',
+): Promise<{
   readonly id: string
   readonly attachment: {
     readonly fileName: string
@@ -1254,7 +1439,6 @@ async function seedReviewMission(store: MissionStore): Promise<{
     })
   }
   const storeInfo = await store.info()
-  const attachmentFileName = 'archive-review-briefing.txt'
   const attachmentBytes = Buffer.from('ARCHIVED REVIEW BRIEFING', 'utf8')
   const attachmentDirectory = path.join(
     path.dirname(storeInfo.database_path),

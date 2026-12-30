@@ -164,7 +164,6 @@ function normalizePortableAttachmentName(value, label) {
   if (typeof value !== 'string'
     || value.length < 1
     || Buffer.byteLength(value, 'utf8') > 1_024
-    || value !== value.normalize('NFC')
     || value.includes('/')
     || value.includes('\\')
     || /[\u0000-\u001f\u007f]/u.test(value)
@@ -203,7 +202,6 @@ function normalizeAttachmentMappings(input, attachmentCount) {
     if (typeof mapping.entryName !== 'string'
       || !mapping.entryName.startsWith('attachments/')
       || mapping.entryName.includes('\\')
-      || mapping.entryName !== mapping.entryName.normalize('NFC')
       || path.posix.dirname(mapping.entryName) !== 'attachments'
       || path.posix.normalize(mapping.entryName) !== mapping.entryName) {
       throw createFailure('LEGACY_ARCHIVE_RESTORE_FAILED')
