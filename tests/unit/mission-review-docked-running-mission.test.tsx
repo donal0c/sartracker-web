@@ -10,6 +10,8 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { MissionReviewWorkspace } from '../../src/components/mission-review-workspace'
+import { useEvidenceSaveFailureStore } from '../../src/features/mission-review/evidence-save-failure-store'
+import { formatDublinDateTimeLocal } from '../../src/features/mission-review/dublin-local-time'
 import { useMapTargetStore } from '../../src/features/map/map-target-store'
 import {
   applyMissionReviewController,
@@ -26,6 +28,9 @@ import {
 import type { ArchiveReviewPublicSession } from '../../src/infrastructure/archive-review/archive-review-types'
 import type { Mission, MissionStore } from '../../src/infrastructure/mission-store/tauri-mission-store'
 
+// The Replay map needs WebGL; the reconstructed evidence beside it is what these tests read.
+vi.mock('../../src/features/mission-review/replay-map-view', () => ({ ReplayMapView: () => null }))
+
 const { createElectronMissionStore } = createRequire(import.meta.url)(
   '../../electron/mission-store.cjs',
 ) as {
@@ -37,6 +42,8 @@ const FIRST_NAME = 'First search'
 const SECOND_NAME = 'Second search'
 const FIRST_MARKER = 'First search clue'
 const SECOND_MARKER = 'Second search clue'
+const FIRST_AREA = 'First search area'
+const SECOND_AREA = 'Second search area'
 
 describe('docked Review follows the running mission [audit B9]', { timeout: 30_000 }, () => {
   let host: HTMLDivElement
@@ -46,18 +53,25 @@ describe('docked Review follows the running mission [audit B9]', { timeout: 30_0
   let missions: MissionRuntimeController
   /** Overrides the review facade's mission list; the SQLite store stays real. */
   let listMissions: () => Promise<readonly Mission[]>
+  /** Delays or observes single store calls; each default goes straight to SQLite. */
+  let upsertSearchPass: MissionStore['upsertSearchPass']
+  let upsertSearchAssignment: MissionStore['upsertSearchAssignment']
+  let readMissionReview: MissionStore['readMissionReview']
+  let readMissionReplay: MissionStore['readMissionReplay']
+  let cancelMissionReplay: ReturnType<typeof vi.fn>
 
   beforeEach(async () => {
     globalThis.IS_REACT_ACT_ENVIRONMENT = true
     userDataPath = await mkdtemp(path.join(tmpdir(), 'sar-docked-review-'))
     store = createElectronMissionStore({ userDataPath })
     listMissions = () => store.listMissions()
+    upsertSearchPass = store.upsertSearchPass
+    upsertSearchAssignment = store.upsertSearchAssignment
+    readMissionReview = store.readMissionReview
+    readMissionReplay = store.readMissionReplay
+    cancelMissionReplay = vi.fn(async (requestId: string) => await store.cancelMissionReplay!(requestId))
     missions = await startMissionRuntime({ missionStore: store, applyRuntime: applyMissionRuntime })
-    applyMissionReviewController(await startMissionReviewRuntime({
-      missionStore: { ...store, listMissions: () => listMissions() },
-      layerCatalogStore: { listMetadata: async () => [] },
-      applyRuntime: applyMissionReviewRuntime,
-    }))
+    await startLiveReview()
     host = document.createElement('div')
     document.body.append(host)
     root = createRoot(host)
@@ -71,6 +85,7 @@ describe('docked Review follows the running mission [audit B9]', { timeout: 30_0
     useMissionReviewStore.setState(useMissionReviewStore.getInitialState())
     useMissionStore.setState(useMissionStore.getInitialState())
     useMapTargetStore.setState({ activeTarget: null })
+    useEvidenceSaveFailureStore.setState({ failures: [] })
     vi.restoreAllMocks()
     store.close()
     await rm(userDataPath, { recursive: true, force: true })
@@ -99,7 +114,7 @@ describe('docked Review follows the running mission [audit B9]', { timeout: 30_0
 
     clickButton('Zoom')
     expect(useMapTargetStore.getState().activeTarget).toMatchObject({
-      latitude: 53.02, label: SECOND_MARKER,
+      latitude: 53.02, longitude: -9.7, label: SECOND_MARKER,
     })
 
     await clickRefresh()
@@ -152,7 +167,9 @@ describe('docked Review follows the running mission [audit B9]', { timeout: 30_0
     const first = await startMission(FIRST_NAME, FIRST_MARKER, 52.01)
     await store.finishMission(first.id)
     const second = await store.createMission({ name: SECOND_NAME })
-    listMissions = async () => [first]
+    listMissions = async () => [{ ...first, storage_state: 'archived' }]
+    const readReview = vi.fn(store.readMissionReview)
+    readMissionReview = readReview
     await act(async () => applyMissionRuntime({
       phase: 'active', currentMission: second, recoverableMission: null,
     }))
@@ -162,13 +179,242 @@ describe('docked Review follows the running mission [audit B9]', { timeout: 30_0
     ).toContain(SECOND_NAME))
     expect(host.querySelector('[data-testid="mission-review-workspace"]')?.textContent)
       .not.toContain(FIRST_NAME)
+    expect(host.querySelector('[data-testid="mission-review-error"]')).toBeNull()
+
+    // A live-stored earlier mission must not be read in its place either.
+    listMissions = async () => [first]
+    await clickRefresh()
+    await waitUntil(() => expect(useMissionReviewStore.getState().loading).toBe(false))
+    expect(host.querySelector('[data-testid="mission-review-running-mission-missing"]')).not.toBeNull()
+    expect(readReview).not.toHaveBeenCalled()
+
+    listMissions = () => store.listMissions()
+    await clickRefresh()
+    await waitForSnapshot(second.id)
+  })
+
+  it('records a search pass for the paused second mission only, with its own audit history', async () => {
+    const first = await startMission(FIRST_NAME, FIRST_MARKER, 52.01)
+    await addSearchArea(first, FIRST_AREA)
+    await openReview()
+    await waitForSnapshot(first.id)
+    await setOpen(false)
+    await act(async () => { await missions.finishMission() })
+    const second = await startMission(SECOND_NAME, SECOND_MARKER, 53.02)
+    await addSearchArea(second, SECOND_AREA)
+    await act(async () => { await missions.pauseMission() })
+    expect(useMissionStore.getState().phase).toBe('paused')
+
+    await openReview()
+    await waitForSnapshot(second.id)
+    await openSearchPasses()
+    expect(host.textContent).toContain(SECOND_AREA)
+    expect(host.textContent).not.toContain(FIRST_AREA)
+    await recordAssignment()
+    await waitUntil(() => expect(useMissionReviewStore.getState().searchOperations.assignments).toHaveLength(1))
+    await submitPass()
+    await waitUntil(() => expect(useMissionReviewStore.getState().searchOperations.passes).toHaveLength(1))
+
+    expect(await store.listSearchPasses!(second.id)).toMatchObject([
+      { mission_id: second.id, outcome: 'partial', coordinator_name: 'Coordinator One' },
+    ])
+    expect(await store.listSearchPasses!(first.id)).toEqual([])
+    expect(await auditTypes(second.id)).toEqual(expect.arrayContaining([
+      'search_assignment_created', 'search_pass_created',
+    ]))
+    expect(await auditTypes(first.id)).not.toContain('search_pass_created')
+
+    clickButton('Mission Details')
+    expect(host.querySelector('[data-testid="mission-review-workspace"]')?.textContent).toContain(SECOND_NAME)
+    expect(host.querySelector('[data-testid="mission-review-workspace"]')?.textContent).not.toContain(FIRST_NAME)
+    expect(host.querySelector('[data-testid="mission-review-event-log"]')?.textContent)
+      .toContain('search_pass_created')
+  })
+
+  it('drops a late Replay answer for the earlier mission and replays only the running one', async () => {
+    const first = await startMission(FIRST_NAME, FIRST_MARKER, 52.01)
+    await openReview()
+    await waitForSnapshot(first.id)
+    clickButton('Replay')
+    const firstReplay = deferred<void>()
+    readMissionReplay = async (...input) => {
+      const result = await store.readMissionReplay!(...input)
+      await firstReplay.promise
+      return result
+    }
+    await seekReplayNow()
+    expect(useMissionReviewStore.getState().replay.loading).toBe(true)
+    await setOpen(false)
+    await act(async () => { await missions.finishMission() })
+    const second = await startMission(SECOND_NAME, SECOND_MARKER, 53.02)
+    await openReview()
+    await waitForSnapshot(second.id)
+    expect(cancelMissionReplay).toHaveBeenCalledTimes(1)
+    await act(async () => firstReplay.resolve())
+    expect(useMissionReviewStore.getState().replay.result).toBeNull()
+
+    readMissionReplay = store.readMissionReplay
+    await seekReplayNow()
+    await waitUntil(() => expect(useMissionReviewStore.getState().replay.result?.missionId).toBe(second.id))
+    const replayText = host.querySelector('[data-testid="mission-replay-workspace"]')?.textContent
+    expect(replayText).toContain(SECOND_MARKER)
+    expect(replayText).not.toContain(FIRST_MARKER)
+  })
+
+  it('loads the running mission when an earlier save completes during the load', async () => {
+    const first = await startMission(FIRST_NAME, FIRST_MARKER, 52.01)
+    await addSearchArea(first, FIRST_AREA)
+    await openReview()
+    await waitForSnapshot(first.id)
+    await openSearchPasses()
+    await recordAssignment()
+    await waitUntil(() => expect(useMissionReviewStore.getState().searchOperations.assignments).toHaveLength(1))
+    const saveGate = deferred<void>()
+    upsertSearchPass = async (input) => {
+      const saved = await store.upsertSearchPass!(input)
+      await saveGate.promise
+      return saved
+    }
+    await submitPass()
+    await setOpen(false)
+    await act(async () => { await missions.finishMission() })
+    const second = await startMission(SECOND_NAME, SECOND_MARKER, 53.02)
+    await addSearchArea(second, SECOND_AREA)
+
+    const loadGate = deferred<void>()
+    readMissionReview = async (...input) => {
+      const review = await store.readMissionReview(...input)
+      await loadGate.promise
+      return review
+    }
+    await openReview()
+    await act(async () => saveGate.resolve())
+    await act(async () => loadGate.resolve())
+    await waitForSnapshot(second.id)
+
+    upsertSearchPass = store.upsertSearchPass
+    await waitUntil(() => expect(host.textContent).toContain(SECOND_AREA))
+    await recordAssignment()
+    await waitUntil(() => expect(useMissionReviewStore.getState().searchOperations.assignments).toHaveLength(1))
+    await submitPass()
+    await waitUntil(() => expect(useMissionReviewStore.getState().searchOperations.passes).toHaveLength(1))
+    expect(await store.listSearchPasses!(second.id)).toMatchObject([{ mission_id: second.id }])
+    expect(await store.listSearchPasses!(first.id)).toMatchObject([{ mission_id: first.id }])
+    expect(useEvidenceSaveFailureStore.getState().failures).toEqual([])
+  })
+
+  it.each(['pass', 'assignment'] as const)(
+    'keeps a failed %s save visible, naming its mission, after Review closed and another began',
+    async (kind) => {
+      const first = await startMission(FIRST_NAME, FIRST_MARKER, 52.01)
+      await addSearchArea(first, FIRST_AREA)
+      await openReview()
+      await waitForSnapshot(first.id)
+      await openSearchPasses()
+      const saveGate = deferred<void>()
+      if (kind === 'pass') {
+        await recordAssignment()
+        await waitUntil(() => expect(useMissionReviewStore.getState().searchOperations.assignments).toHaveLength(1))
+        upsertSearchPass = async (input) => {
+          await saveGate.promise
+          return await store.upsertSearchPass!(input)
+        }
+        await submitPass()
+      } else {
+        upsertSearchAssignment = async (input) => {
+          await saveGate.promise
+          return await store.upsertSearchAssignment!(input)
+        }
+        await recordAssignment()
+      }
+      await setOpen(false)
+      await act(async () => { await missions.finishMission() })
+      const second = await startMission(SECOND_NAME, SECOND_MARKER, 53.02)
+
+      // The real store refuses a record for the mission that has now finished.
+      await act(async () => saveGate.resolve())
+      const notice = () => host.querySelector('[data-testid="evidence-save-failure"]')
+      await waitUntil(() => expect(notice()?.textContent).toContain(`not recorded for ${FIRST_NAME}`))
+      expect(notice()?.getAttribute('role')).toBe('alert')
+      expect(notice()?.textContent).toContain(FIRST_AREA)
+      expect(notice()?.textContent).toContain('Coordinator One')
+
+      await openReview()
+      await waitForSnapshot(second.id)
+      expect(notice()).not.toBeNull()
+      clickButton('Dismiss')
+      expect(notice()).toBeNull()
+    },
+  )
+
+  it('turns a failure shown in the form into a notice when the form goes, unless it was retried', async () => {
+    const first = await startMission(FIRST_NAME, FIRST_MARKER, 52.01)
+    await addSearchArea(first, FIRST_AREA)
+    await openReview()
+    await waitForSnapshot(first.id)
+    await openSearchPasses()
+    upsertSearchAssignment = async () => { throw new Error('Disk is full.') }
+    await recordAssignment()
+    await waitUntil(() => expect(
+      host.querySelector('[data-testid="search-operation-error"]')?.textContent,
+    ).toBe('Disk is full.'))
+    expect(host.querySelector('[data-testid="evidence-save-failure"]')).toBeNull()
+    clickButton('Marker Log')
+    expect(host.querySelector('[data-testid="evidence-save-failure"]')?.textContent).toContain('Disk is full.')
+    clickButton('Dismiss')
+
+    await openSearchPasses()
+    await recordAssignment()
+    await waitUntil(() => expect(host.querySelector('[data-testid="search-operation-error"]')).not.toBeNull())
+    upsertSearchAssignment = store.upsertSearchAssignment
+    await press('search-assignment-record')
+    await waitUntil(() => expect(useMissionReviewStore.getState().searchOperations.assignments).toHaveLength(1))
+    clickButton('Marker Log')
+    expect(host.querySelector('[data-testid="evidence-save-failure"]')).toBeNull()
+  })
+
+  it.each(['opened', 'refused'] as const)(
+    'does not show a late %s attachment result from the earlier mission',
+    async (outcome) => {
+      const first = await startMission(FIRST_NAME, FIRST_MARKER, 52.01)
+      await openReview()
+      await waitForSnapshot(first.id)
+      clickButton('Marker Log')
+      const opening = deferred<void>()
+      const openPath = vi.fn(() => opening.promise)
+      vi.stubGlobal('sartrackerElectron', { openExternalPath: openPath })
+      await act(async () => findButton('Open Attachment')!.click())
+      vi.unstubAllGlobals()
+      expect(openPath).toHaveBeenCalledTimes(1)
+      await act(async () => { await missions.finishMission() })
+      const second = await startMission(SECOND_NAME, SECOND_MARKER, 53.02)
+      await waitForSnapshot(second.id)
+      await act(async () => outcome === 'opened'
+        ? opening.resolve()
+        : opening.reject(new Error('Attachment missing.')))
+      clickButton('Mission Details')
+      expect(host.querySelector('[data-testid="mission-review-path-feedback"]')).toBeNull()
+      expect(host.querySelector('[data-testid="mission-review-path-error"]')).toBeNull()
+    },
+  )
+
+  it('moves an open full-width Review from a finished mission to the one that starts', async () => {
+    const first = await startMission(FIRST_NAME, FIRST_MARKER, 52.01)
+    await act(async () => { await missions.finishMission() })
+    expect(useMissionStore.getState().phase).toBe('idle')
+    await openReview()
+    await waitForSnapshot(first.id)
+    const second = await startMission(SECOND_NAME, SECOND_MARKER, 53.02)
+    await waitForSnapshot(second.id)
+    clickButton('Marker Log')
+    expect(host.textContent).not.toContain(FIRST_MARKER)
   })
 
   it('leaves an explicit archive Review on its archived mission during a running mission', async () => {
     const first = await startMission(FIRST_NAME, FIRST_MARKER, 52.01)
     await act(async () => { await missions.finishMission() })
     const archived = (await store.listMissions()).find((mission) => mission.id === first.id)!
-    await startMission(SECOND_NAME, SECOND_MARKER, 53.02)
+    const second = await startMission(SECOND_NAME, SECOND_MARKER, 53.02)
     // Only the read-only session wrapper is a stand-in; its evidence comes from SQLite.
     listMissions = async () => [archived]
     await act(async () => applyMissionReviewController(await startMissionReviewRuntime({
@@ -197,12 +443,126 @@ describe('docked Review follows the running mission [audit B9]', { timeout: 30_0
     await waitUntil(() => expect(useMissionReviewStore.getState().refreshing).toBe(false))
     expect(useMissionReviewStore.getState().selectedMissionId).toBe(first.id)
     expect(host.textContent).toContain(FIRST_MARKER)
+
+    // Closing the archive starts a fresh live runtime, which binds to the running mission.
+    listMissions = () => store.listMissions()
+    await act(async () => { await startLiveReview() })
+    await waitForSnapshot(second.id)
+    expect(host.textContent).toContain(SECOND_MARKER)
+    expect(host.textContent).not.toContain(FIRST_MARKER)
   })
+
+  /** Starts live Review as the runtime bridge does at startup and after an archive closes. */
+  async function startLiveReview(): Promise<void> {
+    applyMissionReviewController(await startMissionReviewRuntime({
+      missionStore: {
+        ...store,
+        listMissions: () => listMissions(),
+        upsertSearchPass: (input) => upsertSearchPass!(input),
+        upsertSearchAssignment: (input) => upsertSearchAssignment!(input),
+        readMissionReview: (...input) => readMissionReview(...input),
+        readMissionReplay: (...input) => readMissionReplay!(...input),
+        cancelMissionReplay: (requestId) => cancelMissionReplay(requestId),
+      },
+      layerCatalogStore: { listMetadata: async () => [] },
+      applyRuntime: applyMissionReviewRuntime,
+    }))
+  }
+
+  /** Gives a mission the search area and outing that an assignment and a pass need. */
+  async function addSearchArea(mission: Mission, name: string): Promise<void> {
+    await store.createOuting!({ mission_id: mission.id, label: `${name} outing`, started_at: wholeMinute(-8) })
+    await store.upsertSearchArea!({
+      mission_id: mission.id, name, status: 'active',
+      geometry_json: '{"type":"Polygon","coordinates":[]}', updated_by: 'Coordinator One',
+    })
+  }
+
+  async function openSearchPasses(): Promise<void> {
+    clickButton('Search Passes')
+    await waitUntil(() => expect(field('search-operation-area')).not.toBeNull())
+  }
+
+  /** Fills the visible form and records an assignment for its only area and outing. */
+  async function recordAssignment(): Promise<void> {
+    const { areas, outings } = useMissionReviewStore.getState().searchOperations
+    fill('search-operation-area', areas[0]!.id)
+    fill('search-operation-outing', outings[0]!.id)
+    fill('search-operation-coordinator', 'Coordinator One')
+    fill('search-assignment-team', 'Team One')
+    await press('search-assignment-record')
+  }
+
+  /** Declares a completed pass inside the outing. */
+  async function submitPass(): Promise<void> {
+    const { assignments } = useMissionReviewStore.getState().searchOperations
+    await waitUntil(() => expect(field('search-pass-assignment')?.closest('fieldset')?.disabled).toBe(false))
+    fill('search-pass-assignment', assignments[0]!.id)
+    fill('search-pass-start', localMinute(-6))
+    fill('search-pass-end', localMinute(-3))
+    await press('search-pass-record')
+  }
+
+  async function seekReplayNow(): Promise<void> {
+    await waitUntil(() => expect(field('mission-replay-time')).not.toBeNull())
+    // Replay refuses future times, and jsdom misreads fractions written without three digits.
+    let now = new Date()
+    while (!/\.[1-9]\d[1-9]Z$/u.test(now.toISOString())) {
+      await new Promise((resolve) => setTimeout(resolve, 1))
+      now = new Date()
+    }
+    fill('mission-replay-time', formatDublinDateTimeLocal(now.toISOString()))
+    await press('mission-replay-seek')
+  }
+
+  /** An instant this many minutes from now on a whole minute. */
+  function wholeMinute(offset: number): string {
+    return new Date((Math.floor(Date.now() / 60_000) + offset) * 60_000).toISOString()
+  }
+
+  /** The same instant as the Dublin form fields hold it, without the zero seconds. */
+  function localMinute(offset: number): string {
+    return formatDublinDateTimeLocal(wholeMinute(offset)).slice(0, 16)
+  }
+
+  async function auditTypes(missionId: string): Promise<readonly string[]> {
+    const review = await store.readMissionReview({ missionId, includeTelemetry: false, auditLimit: 100 })
+    return review.auditEvents.map((event) => event.event_type)
+  }
+
+  function field(testId: string): HTMLInputElement | HTMLSelectElement | null {
+    return host.querySelector(`[data-testid="${testId}"]`)
+  }
+
+  /** Changes one form control the way a person does, so React sees the event. */
+  function fill(testId: string, value: string): void {
+    const control = field(testId)
+    if (control === null) throw new Error(`Missing field ${testId}`)
+    const prototype = control instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype
+    act(() => {
+      Object.getOwnPropertyDescriptor(prototype, 'value')!.set!.call(control, value)
+      control.dispatchEvent(new Event(control instanceof HTMLSelectElement ? 'change' : 'input', { bubbles: true }))
+    })
+    expect(control.value).toBe(value)
+  }
+
+  async function press(testId: string): Promise<void> {
+    const button = host.querySelector<HTMLButtonElement>(`[data-testid="${testId}"]`)
+    expect(button?.disabled).toBe(false)
+    await act(async () => button!.click())
+  }
+
+  function deferred<T>() {
+    let resolve!: (value: T) => void
+    let reject!: (error: Error) => void
+    const promise = new Promise<T>((settle, fail) => { resolve = settle; reject = fail })
+    return { promise, resolve, reject }
+  }
 
   /** Starts a mission through the real runtime and saves one marker for it. */
   async function startMission(name: string, marker: string, lat: number): Promise<Mission> {
     let mission!: Mission
-    await act(async () => { mission = await missions.startMission({ name }) })
+    await act(async () => { mission = await missions.startMission({ name, startTime: wholeMinute(-10) }) })
     await store.upsertMarker({
       mission_id: mission.id, type: 'clue', name: marker, description: null,
       lat, lon: -9.7, irish_grid_e: 480000, irish_grid_n: 580000,

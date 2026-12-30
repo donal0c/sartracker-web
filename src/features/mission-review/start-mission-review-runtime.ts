@@ -201,7 +201,14 @@ export type MissionReplayRuntimeState = {
 }
 
 export type MissionReviewController = {
-  readonly load: (preferredMissionId?: string | null) => Promise<void>
+  /**
+   * Loads one mission. With `only`, no other mission stands in when it is not in
+   * the store, and every later refresh stays on it until another load or selection.
+   */
+  readonly load: (
+    preferredMissionId?: string | null,
+    options?: { readonly only?: boolean },
+  ) => Promise<void>
   readonly selectMission: (missionId: string) => Promise<void>
   readonly refreshSelectedMission: () => Promise<void>
   readonly loadNextGpxImports: () => Promise<void>
@@ -307,6 +314,10 @@ export async function startMissionReviewRuntime(
   }
   let state: MissionReviewRuntimeState = { ...EMPTY_RUNTIME, source, archiveSession }
   let refreshToken = 0
+  /** The only mission Review may load, or null when another may stand in. */
+  let onlyMissionId: string | null = null
+  /** The mission of the newest load, which may still be running or have failed. */
+  let requestedMissionId: string | null = null
   let requestSequence = 0
   const requestNamespace = globalThis.crypto.randomUUID()
   let activeReviewRequestId: string | null = null
@@ -326,10 +337,12 @@ export async function startMissionReviewRuntime(
   publishRuntime()
 
   return {
-    load: async (preferredMissionId) => {
+    load: async (preferredMissionId, options) => {
+      onlyMissionId = options?.only === true ? preferredMissionId ?? null : null
       await loadMission(preferredMissionId ?? null, false)
     },
     selectMission: async (missionId) => {
+      onlyMissionId = null
       await loadMission(missionId, true)
     },
     refreshSelectedMission: async () => {
@@ -404,11 +417,12 @@ export async function startMissionReviewRuntime(
       if (state.source === 'archive') {
         throw new Error('Archived mission review is read-only.')
       }
-      if (state.selectedMissionId === null || dependencies.missionStore.upsertSearchAssignment === undefined) {
+      const missionId = state.selectedMissionId
+      if (missionId === null || dependencies.missionStore.upsertSearchAssignment === undefined) {
         throw new Error('Search assignment recording is unavailable in this runtime.')
       }
       await dependencies.missionStore.upsertSearchAssignment({
-        mission_id: state.selectedMissionId,
+        mission_id: missionId,
         search_area_id: input.searchAreaId,
         outing_id: input.outingId,
         team_id: input.teamId,
@@ -416,17 +430,18 @@ export async function startMissionReviewRuntime(
         notes: input.notes,
         updated_by: input.coordinatorName,
       })
-      await loadMission(state.selectedMissionId, true)
+      await reloadAfterSave(missionId)
     },
     recordSearchPass: async (input) => {
       if (state.source === 'archive') {
         throw new Error('Archived mission review is read-only.')
       }
-      if (state.selectedMissionId === null || dependencies.missionStore.upsertSearchPass === undefined) {
+      const missionId = state.selectedMissionId
+      if (missionId === null || dependencies.missionStore.upsertSearchPass === undefined) {
         throw new Error('Search pass recording is unavailable in this runtime.')
       }
       await dependencies.missionStore.upsertSearchPass({
-        mission_id: state.selectedMissionId,
+        mission_id: missionId,
         search_area_id: input.searchAreaId,
         assignment_id: input.assignmentId,
         started_at: input.startedAt,
@@ -438,7 +453,7 @@ export async function startMissionReviewRuntime(
         clue_ids: input.clueIds,
         track_evidence_ids: input.trackEvidenceIds,
       })
-      await loadMission(state.selectedMissionId, true)
+      await reloadAfterSave(missionId)
     },
     openAttachment: async (input) => {
       if (state.source === 'archive') {
@@ -471,6 +486,12 @@ export async function startMissionReviewRuntime(
     },
   }
 
+  /** Shows a saved record, unless Review has since moved on to another mission. */
+  async function reloadAfterSave(missionId: string): Promise<void> {
+    if (requestedMissionId !== missionId) return
+    await loadMission(missionId, true)
+  }
+
   async function loadMission(
     preferredMissionId: string | null,
     preserveSnapshot: boolean,
@@ -478,10 +499,13 @@ export async function startMissionReviewRuntime(
     gpxPageNumber: number = 1,
   ): Promise<void> {
     const currentToken = ++refreshToken
+    const targetMissionId = onlyMissionId ?? preferredMissionId ?? state.selectedMissionId
+    const targetOnly = onlyMissionId !== null
+    requestedMissionId = targetMissionId
     invalidateSearchOperationReads()
     let startedReviewRequestId: string | null = null
     cancelActiveReviewRead()
-    if (preferredMissionId !== null && preferredMissionId !== state.selectedMissionId) {
+    if (targetMissionId !== null && targetMissionId !== state.selectedMissionId) {
       replayToken += 1
       cancelActiveReplayRead()
     }
@@ -501,8 +525,10 @@ export async function startMissionReviewRuntime(
     try {
       const missions = await dependencies.missionStore.listMissions()
       if (currentToken !== refreshToken) return
-      const selectedMission =
-        selectMissionFromList(missions, preferredMissionId ?? state.selectedMissionId) ?? null
+      const selectedMission = targetOnly
+        ? missions.find((mission) => mission.id === targetMissionId) ?? null
+        : selectMissionFromList(missions, targetMissionId)
+      if (!targetOnly) requestedMissionId = selectedMission?.id ?? null
 
       if (selectedMission?.id !== state.selectedMissionId) {
         replayToken += 1

@@ -1,6 +1,7 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import { openExternalPath } from '../infrastructure/file-launcher/tauri-file-launcher'
+import { EvidenceSaveFailureNotice } from './evidence-save-failure-notice'
 import { WorkspaceOverlay, WorkspaceHeader } from './workspace-overlay'
 import { useWorkspaceBlockerCount } from '../lib/modal-workspace-registry'
 import { useMapTargetStore } from '../features/map/map-target-store'
@@ -168,7 +169,8 @@ export function MissionReviewWorkspace() {
   const selectedMarker =
     filteredMarkers.find((marker) => marker.id === selectedMarkerId) ?? filteredMarkers[0] ?? null
 
-  useEffect(() => {
+  // Before paint, so an earlier mission's error or a "not loaded" line never flashes.
+  useLayoutEffect(() => {
     if (!open || controller === null) {
       lastAutomaticLoadRef.current = null
       return
@@ -181,16 +183,18 @@ export function MissionReviewWorkspace() {
       return
     }
     lastAutomaticLoadRef.current = { controller, missionPhase, runningMissionId }
-    void controller.load(
-      reviewSource === 'live' && runningMissionId !== null
-        ? runningMissionId
-        : preferredMissionIdRef.current,
-    )
+    if (reviewSource === 'live' && runningMissionId !== null) {
+      void controller.load(runningMissionId, { only: true })
+    } else {
+      void controller.load(preferredMissionIdRef.current)
+    }
   }, [controller, missionPhase, open, reviewSource, runningMissionId])
 
   // An "Opened …" or path-error line belongs to the mission it was pressed on.
   const shownMissionId = snapshot?.mission.id ?? null
-  useEffect(() => {
+  const shownMissionIdRef = useRef(shownMissionId)
+  useLayoutEffect(() => {
+    shownMissionIdRef.current = shownMissionId
     setPathFeedback(null)
     setPathError(null)
   }, [shownMissionId])
@@ -260,9 +264,7 @@ export function MissionReviewWorkspace() {
             onClick={() => {
               if (controller === null) return
               void Promise.all([
-                boundMission === null
-                  ? controller.refreshSelectedMission()
-                  : controller.selectMission(boundMission.id),
+                controller.refreshSelectedMission(),
                 archiveReviewController?.refreshTimeline() ?? Promise.resolve(),
               ])
             }}
@@ -501,6 +503,7 @@ export function MissionReviewWorkspace() {
                       controller={controller}
                       hideMutationControls={archiveReadOnlyBoundaryActive}
                       key={snapshot.mission.id}
+                      mission={snapshot.mission}
                       operations={searchOperations}
                       readOnly={archiveReadOnlyBoundaryActive
                         || (snapshot.mission.status === 'finished' && !correctionAuthorizationActive)
@@ -555,6 +558,7 @@ export function MissionReviewWorkspace() {
           </section>
         </div>
     </WorkspaceOverlay>
+    <EvidenceSaveFailureNotice />
     {cleanupMission !== null ? (
       <Suspense fallback={<p role="status">Loading live-store archival controls…</p>}>
         <MissionArchiveCleanupDialog
@@ -651,6 +655,7 @@ export function MissionReviewWorkspace() {
     readonly referenceKind: string
     readonly referenceId: string
   } | null = null): Promise<void> {
+    const openedFromMissionId = shownMissionId
     if (path === null) {
       setPathError('No path is available for this item yet.')
       setPathFeedback(null)
@@ -673,11 +678,13 @@ export function MissionReviewWorkspace() {
       } else {
         await openExternalPath(path)
       }
+      if (shownMissionIdRef.current !== openedFromMissionId) return
       setPathError(null)
       setPathFeedback(reviewSource === 'archive'
         ? 'Archived attachment sent.'
         : `Opened ${path}`)
     } catch (error) {
+      if (shownMissionIdRef.current !== openedFromMissionId) return
       setPathFeedback(null)
       setPathError(toErrorMessage(error))
     }
