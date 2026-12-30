@@ -400,7 +400,7 @@ function finishLinkedTransfer(ticket, pinned, emit) {
   )
   const currentSource = inspectNode(ticket.archiveDirectory, ticket.sourceRelativePath)
   if (currentSource.state !== 'present') {
-    if (ticket.action === 'publish') {
+    if (ticket.ownsOperationDirectory) {
       try {
         removeEmptyPublishOperationDirectory(ticket)
       } catch (error) {
@@ -430,7 +430,7 @@ function finishLinkedTransfer(ticket, pinned, emit) {
     throw new CustodyOutcomeError('both_present')
   }
   fs.unlinkSync(currentSource.path)
-  if (ticket.action === 'publish') {
+  if (ticket.ownsOperationDirectory) {
     try {
       removeEmptyPublishOperationDirectory(ticket)
     } catch (error) {
@@ -455,84 +455,77 @@ function finishLinkedTransfer(ticket, pinned, emit) {
   return createResult(ticket, 'moved', null, completedIdentity)
 }
 
-/** Requires that no final or quarantined file exists before an unpublished file may move. */
-function assertUnpublished(ticket) {
-  for (const relativePath of [ticket.finalRelativePath, ticket.targetRelativePath]) {
-    const state = inspectNode(ticket.archiveDirectory, relativePath).state
-    if (state !== 'absent') {
-      throw new CustodyOutcomeError(state === 'unsafe' ? 'not_regular' : 'changed')
-    }
+/** Returns whether a publish stopped after linking the final file but before unlinking staging. */
+function isInterruptedPublishLink(ticket, staging, final) {
+  if (staging.state !== 'present' || final.state !== 'present') return false
+  try {
+    const stagingIdentity = requireRegularIdentity(staging, [2])
+    return sameInode(stagingIdentity, requireRegularIdentity(final, [2]))
+      && sameTransferIdentity(ticket.expectedFileIdentity, stagingIdentity)
+  } catch (error) {
+    if (error instanceof CustodyOutcomeError) return false
+    throw error
   }
-}
-
-/** Returns the directories whose entries change when an unpublished file is quarantined. */
-function unpublishedQuarantineDirectories(ticket) {
-  return [
-    ...custodyAncestorDirectories(ticket.archiveDirectory, ticket.stagingRelativePath),
-    ...custodyAncestorDirectories(ticket.archiveDirectory, ticket.targetRelativePath),
-  ]
 }
 
 /**
- * Quarantines a staging file whose publish stopped before the final file existed.
+ * Removes the redundant staging name of an interrupted publish, leaving the final name.
  *
- * The file moves only after its operation directory, inode, size and full hash match the
- * journalled receipt and the final path is still absent. Anything else is left in place and
- * reported as a conflict. Returns null when there is no staging file either.
+ * Both names are the journalled inode, so no bytes are lost. Quarantine then hashes the final
+ * file as usual. Any other pair of files is left alone for the transfer to report.
  */
-function quarantineUnpublishedStaging(ticket, cancellationFlag, emit) {
+function finishInterruptedPublishLink(ticket) {
   const staging = inspectNode(ticket.archiveDirectory, ticket.stagingRelativePath)
-  if (staging.state === 'unsafe') throw new CustodyOutcomeError('not_regular')
-  if (staging.state === 'absent') return null
-  requireRegularIdentity(staging, [1])
+  const final = inspectNode(ticket.archiveDirectory, ticket.finalRelativePath)
+  if (!isInterruptedPublishLink(ticket, staging, final)) return
   assertPublishOperationDirectory(ticket, true)
-  const pinned = verifyCandidate({
-    node: staging,
-    ticket,
-    cancellationFlag,
-    identityMode: 'transfer',
-    allowedLinkCounts: [1],
-    emitHashProgress: (completed, total) => emit('hash', 'bytes', completed, total),
-  })
-  try {
-    assertNotCancelled(cancellationFlag)
-    const target = ensureParent(ticket.archiveDirectory, ticket.targetRelativePath)
-    if (fs.readdirSync(target.parent).length !== 0) throw new CustodyOutcomeError('changed')
-    assertPinnedCurrent(pinned, [1])
-    assertUnpublished(ticket)
-    // One atomic rename leaves no half-moved state to recover, and still works on a drive
-    // whose refusal to create hard links was the reason that publishing failed.
-    fs.renameSync(staging.path, target.path)
-    emit('transfer', 'files', 1, 1)
-    // The move is durable before cleanup, which can still report a conflict.
-    syncFileAndDirectories(pinned.descriptor, unpublishedQuarantineDirectories(ticket))
-    removeEmptyPublishOperationDirectory(ticket)
-    emit('cleanup', 'files', 1, 1)
-    syncFileAndDirectories(pinned.descriptor, unpublishedQuarantineDirectories(ticket))
-    if (inspectNode(ticket.archiveDirectory, ticket.finalRelativePath).state !== 'absent') {
-      throw new CustodyOutcomeError('changed')
-    }
-    const completedIdentity = readCompletedTarget(ticket)
-    emit('sync', 'directories', 1, 1)
-    return createResult(ticket, 'moved', null, completedIdentity)
-  } finally {
-    fs.closeSync(pinned.descriptor)
-  }
+  syncFileAndDirectories(null, [ticket.archiveDirectory])
+  fs.unlinkSync(staging.path)
+  removeEmptyPublishOperationDirectory(ticket)
+  syncFileAndDirectories(
+    null,
+    custodyAncestorDirectories(ticket.archiveDirectory, ticket.stagingRelativePath),
+  )
 }
 
-/** Repeats the cleanup and sync that a crash can skip after an unpublished file has moved. */
-function finishInterruptedStagingQuarantine(ticket) {
-  try {
-    removeEmptyPublishOperationDirectory(ticket)
-  } catch (error) {
-    // The archive is already proven in quarantine. Unexpected neighbours stay untouched.
-    if (!(error instanceof CustodyOutcomeError)) throw error
-  }
-  syncFileAndDirectories(null, unpublishedQuarantineDirectories(ticket))
-}
-
-/** Executes publish or quarantine via crash-recoverable no-overwrite link then unlink. */
+/**
+ * Executes one publish or quarantine transfer.
+ *
+ * Quarantine normally moves the final file. When publishing stopped before that file existed,
+ * the journalled staging file is moved instead, with the same proof, no-overwrite link and
+ * crash recovery as a publish. Results always describe the issued ticket's own paths.
+ */
 function transferArchive(ticket, cancellationFlag, emit) {
+  if (ticket.action === 'publish') {
+    return moveArchive({ ...ticket, ownsOperationDirectory: true }, cancellationFlag, emit)
+  }
+  assertNotCancelled(cancellationFlag)
+  try {
+    finishInterruptedPublishLink(ticket)
+  } catch (error) {
+    if (!(error instanceof CustodyOutcomeError)) throw error
+    syncFileAndDirectories(null, [ticket.archiveDirectory])
+    return createResult(ticket, error.outcome)
+  }
+  if (inspectNode(ticket.archiveDirectory, ticket.finalRelativePath).state !== 'absent') {
+    return moveArchive({ ...ticket, ownsOperationDirectory: false }, cancellationFlag, emit)
+  }
+  const result = moveArchive({
+    ...ticket,
+    sourceRelativePath: ticket.stagingRelativePath,
+    ownsOperationDirectory: true,
+  }, cancellationFlag, emit)
+  // A final file that appeared meanwhile, or a different file already at the quarantine path,
+  // is a conflict. Both files stay where they are.
+  if (inspectNode(ticket.archiveDirectory, ticket.finalRelativePath).state !== 'absent'
+    || result.outcome === 'both_present') {
+    return createResult(ticket, 'changed')
+  }
+  return Object.freeze({ ...result, sourceRelativePath: ticket.sourceRelativePath })
+}
+
+/** Moves one proven file via crash-recoverable no-overwrite link then unlink. */
+function moveArchive(ticket, cancellationFlag, emit) {
   assertNotCancelled(cancellationFlag)
   const source = inspectNode(ticket.archiveDirectory, ticket.sourceRelativePath)
   const target = inspectNode(ticket.archiveDirectory, ticket.targetRelativePath)
@@ -543,24 +536,14 @@ function transferArchive(ticket, cancellationFlag, emit) {
     return createResult(ticket, 'not_regular')
   }
   if (source.state === 'absent' && target.state === 'absent') {
-    let outcome = 'neither_present'
-    try {
-      if (ticket.action === 'quarantine') {
-        const quarantined = quarantineUnpublishedStaging(ticket, cancellationFlag, emit)
-        if (quarantined !== null) return quarantined
-      }
-    } catch (error) {
-      if (!(error instanceof CustodyOutcomeError)) throw error
-      outcome = error.outcome
-    }
     syncFileAndDirectories(null, [ticket.archiveDirectory])
     emit('sync', 'directories', 1, 1)
-    return createResult(ticket, outcome)
+    return createResult(ticket, 'neither_present')
   }
   if (source.state === 'absent') {
     let pinned
     try {
-      if (ticket.action === 'publish') assertPublishOperationDirectory(ticket, false)
+      if (ticket.ownsOperationDirectory) assertPublishOperationDirectory(ticket, false)
       pinned = verifyCandidate({
         node: target,
         ticket,
@@ -570,11 +553,9 @@ function transferArchive(ticket, cancellationFlag, emit) {
         emitHashProgress: (completed, total) => emit('hash', 'bytes', completed, total),
       })
       fs.fsyncSync(pinned.descriptor)
-      if (ticket.action === 'publish') {
+      if (ticket.ownsOperationDirectory) {
         removeEmptyPublishOperationDirectory(ticket)
         emit('cleanup', 'files', 1, 1)
-      } else {
-        finishInterruptedStagingQuarantine(ticket)
       }
       fs.closeSync(pinned.descriptor)
       syncFileAndDirectories(null, [
@@ -628,7 +609,7 @@ function transferArchive(ticket, cancellationFlag, emit) {
       return createResult(ticket, 'not_regular')
     }
     try {
-      if (ticket.action === 'publish') assertPublishOperationDirectory(ticket, true)
+      if (ticket.ownsOperationDirectory) assertPublishOperationDirectory(ticket, true)
       const pinned = verifyCandidate({
         node: target,
         ticket,
@@ -662,7 +643,7 @@ function transferArchive(ticket, cancellationFlag, emit) {
 
   let pinned
   try {
-    if (ticket.action === 'publish') assertPublishOperationDirectory(ticket, true)
+    if (ticket.ownsOperationDirectory) assertPublishOperationDirectory(ticket, true)
     pinned = verifyCandidate({
       node: source,
       ticket,

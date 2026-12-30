@@ -8,7 +8,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs'
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -64,6 +64,15 @@ type ArchiveWorkerOperation = Promise<Readonly<Record<string, unknown>>> & {
 type CustodyOperationInput = {
   readonly ticket: { readonly action: string }
   readonly signal?: AbortSignal
+  readonly workerPath?: string
+  readonly cancelGraceMs?: number
+  readonly onProgress?: (progress: CustodyProgress) => void
+}
+
+type CustodyProgress = {
+  readonly phase: string
+  readonly completed: number
+  readonly total: number
 }
 
 type MissionStore = {
@@ -103,6 +112,62 @@ async function closeStore(store: MissionStore | null) {
   if (store === null) return
   await store.prepareClose()
   store.close()
+}
+
+/** Runs the real custody worker with one filesystem boundary held or stopped. */
+function startCustodyWithFault(input: CustodyOperationInput, fault: string): ArchiveWorkerOperation {
+  process.env.SARTRACKER_TEST_CUSTODY_FAULT = fault
+  try {
+    return startArchiveCustodyOperation({
+      ...input,
+      workerPath: path.join(__dirname, 'fixtures/archive-custody-fault-worker.cjs'),
+    })
+  } finally {
+    delete process.env.SARTRACKER_TEST_CUSTODY_FAULT
+  }
+}
+
+/** Adds enough incompressible mission history for its archive to exceed several hash reports. */
+function enlargeMission(userDataPath: string, missionId: string) {
+  const db = openDatabase(userDataPath)
+  try {
+    const insert = db.prepare(`INSERT INTO mission_events (
+      id, mission_id, event_type, timestamp, details_json, recorded_at, recording_completeness
+    ) VALUES (?, ?, 'archive_size_fixture', ?, ?, ?, 'complete')`)
+    const at = new Date().toISOString()
+    db.transaction(() => {
+      for (let index = 0; index < 300; index += 1) {
+        insert.run(randomUUID(), missionId, at,
+          JSON.stringify({ padding: randomBytes(30 * 1024).toString('base64') }), at)
+      }
+    })()
+  } finally {
+    db.close()
+  }
+}
+
+/** Requires one settled failure, no lock left behind, and the exact encrypted copy in quarantine. */
+function expectQuarantinedFailure(userDataPath: string, missionId: string, auditedCode: string) {
+  const db = openDatabase(userDataPath, { readonly: true })
+  try {
+    expect(db.prepare('SELECT * FROM mission_finalization_fences').all()).toEqual([])
+    expect(db.prepare(`SELECT value FROM metadata WHERE key IN (?, 'archive_custody_blocking_conflict')`)
+      .all(ACTIVE_ARCHIVE_CUSTODY_JOURNAL_KEY)).toEqual([])
+    expect(db.prepare(`SELECT mission_id, json_extract(details_json, '$.custody_outcome') outcome,
+      json_extract(details_json, '$.error_code') code
+      FROM mission_events WHERE event_type = 'mission_archive_failed'`).all())
+      .toEqual([{ mission_id: missionId, outcome: 'quarantined', code: auditedCode }])
+    const settled = db.prepare(`SELECT value FROM metadata
+      WHERE key GLOB 'archive_custody_operation:*'`).all()
+      .map(({ value }: { value: string }) => JSON.parse(value))
+      .find(({ state }: { state: string }) => state === 'quarantined')
+    const kept = readFileSync(path.join(userDataPath, 'archives', settled.quarantine.relativePath))
+    expect(createHash('sha256').update(kept).digest('hex')).toBe(settled.receipt.ciphertextSha256)
+    expect(existsSync(path.join(userDataPath, 'archives', settled.finalRelativePath))).toBe(false)
+    expect(existsSync(path.join(userDataPath, 'archives/.staging', settled.operationId))).toBe(false)
+  } finally {
+    db.close()
+  }
 }
 
 /** Inserts one exact journal-owned v2 request and its PR5 fence into a schema-v13 store. */
@@ -260,84 +325,159 @@ describe('archive custody lifecycle attacks', () => {
     }
   }, 60_000)
 
+  it.each(['cancel', 'close'] as const)(
+    'releases the mission and archiving after a %s part-way through the publish hash [audit B7]',
+    async (interruption) => {
+      const userDataPath = mkdtempSync(path.join(tmpdir(), 'sartracker-publish-cancel-'))
+      temporaryDirectories.add(userDataPath)
+      const operationId = randomUUID()
+      let armed = true
+      let interrupted: Promise<unknown> | null = null
+      let lastPublishProgress: CustodyProgress | null = null
+      let store = createElectronMissionStore({
+        userDataPath,
+        startArchiveCustodyOperation: (input) => {
+          if (!armed || input.ticket.action !== 'publish') return startArchiveCustodyOperation(input)
+          armed = false
+          return startCustodyWithFault({
+            ...input,
+            cancelGraceMs: 5_000,
+            onProgress: (progress) => {
+              lastPublishProgress = progress
+              if (progress.phase !== 'hash' || interrupted !== null) return
+              interrupted = interruption === 'cancel'
+                ? store.cancelMissionArchiveOperation(operationId)
+                : store.prepareClose()
+            },
+          }, 'hold-mid-hash')
+        },
+      })
+      try {
+        const affected = await store.createMission({ name: 'Cancelled seal' })
+        enlargeMission(userDataPath, affected.id)
+        await store.finishMission(affected.id)
+        const other = await store.createMission({ name: 'Independent mission' })
+        await store.finishMission(other.id)
+
+        await expect(store.finalizeMission(affected.id, custody, {
+          operationId, onProgress: () => undefined,
+        })).rejects.toMatchObject({ code: 'ARCHIVE_CANCELLED' })
+        await interrupted
+        const reached = lastPublishProgress as CustodyProgress | null
+        expect(reached).toMatchObject({ phase: 'hash' })
+        expect(reached?.completed).toBeGreaterThan(0)
+        expect(reached?.completed).toBeLessThan(reached?.total ?? 0)
+        expectQuarantinedFailure(userDataPath, affected.id, 'ARCHIVE_CANCELLED')
+
+        await closeStore(store)
+        store = createElectronMissionStore({ userDataPath })
+        const db = openDatabase(userDataPath, { readonly: true })
+        try {
+          expect(db.prepare('SELECT status FROM missions WHERE id = ?').get(affected.id))
+            .toEqual({ status: 'finished' })
+        } finally {
+          db.close()
+        }
+        for (const id of [other.id, affected.id]) {
+          await expect(store.finalizeMission(id, custody)).resolves.toMatchObject({
+            mission: { id, status: 'finalized' }, archive: { status: 'verified' },
+          })
+        }
+        expectQuarantinedFailure(userDataPath, affected.id, 'ARCHIVE_CANCELLED')
+      } finally {
+        await closeStore(store)
+      }
+    }, 60_000,
+  )
+
   it.each([
-    ['cancelled while publishing', 'ARCHIVE_CANCELLED'],
-    ['failed while publishing', 'ARCHIVE_CREATE_FAILED'],
-    ['interrupted during quarantine', 'ARCHIVE_CREATE_INTERRUPTED'],
-  ] as const)('releases the mission and archiving after a seal is %s [audit B7]', async (
-    scenario, auditedCode,
+    ['publishing fails before the final file exists', null, null],
+    ['publishing stops between link and unlink', 'die-after-link', null],
+    ['quarantine stops between link and unlink', null, 'die-after-link'],
+    ['quarantine stops before directory cleanup', null, 'die-before-directory-cleanup'],
+  ] as const)('releases the mission and archiving after %s [audit B7]', async (
+    _scenario, publishFault, quarantineFault,
   ) => {
-    const userDataPath = mkdtempSync(path.join(tmpdir(), 'sartracker-publish-cancel-'))
+    const userDataPath = mkdtempSync(path.join(tmpdir(), 'sartracker-publish-stop-'))
     temporaryDirectories.add(userDataPath)
-    const operationId = randomUUID()
     let armed = true
     let store = createElectronMissionStore({
       userDataPath,
       startArchiveCustodyOperation: (input) => {
         if (armed && input.ticket.action === 'publish') {
-          if (scenario === 'cancelled while publishing') {
-            // The real worker observes the operator's Cancel before it creates the final file.
-            const operation = startArchiveCustodyOperation(input)
-            void store.cancelMissionArchiveOperation(operationId)
-            return operation
-          }
+          if (publishFault !== null) return startCustodyWithFault(input, publishFault)
           return Object.assign(Promise.reject(new Error('simulated link failure')), {
             workerExited: Promise.resolve(), cancel: () => undefined,
           })
         }
-        if (armed && scenario === 'interrupted during quarantine') {
-          return Object.assign(Promise.reject(new Error('simulated process death')), {
-            workerExited: Promise.resolve(), cancel: () => undefined,
-          })
-        }
+        if (armed && quarantineFault !== null) return startCustodyWithFault(input, quarantineFault)
         return startArchiveCustodyOperation(input)
       },
     })
-    const db = openDatabase(userDataPath, { readonly: true })
     try {
-      const affected = await store.createMission({ name: 'Cancelled seal' })
+      const affected = await store.createMission({ name: 'Stopped seal' })
       await store.finishMission(affected.id)
       const other = await store.createMission({ name: 'Independent mission' })
       await store.finishMission(other.id)
 
-      await expect(store.finalizeMission(affected.id, custody, {
-        operationId, onProgress: () => undefined,
-      })).rejects.toMatchObject(scenario === 'cancelled while publishing'
-        ? { code: 'ARCHIVE_CANCELLED' }
-        : scenario === 'interrupted during quarantine'
+      await expect(store.finalizeMission(affected.id, custody)).rejects.toMatchObject(
+        quarantineFault !== null
           ? { code: 'ARCHIVE_CUSTODY_RECOVERY_REQUIRED' }
-          : { message: 'simulated link failure' })
+          : { message: expect.stringMatching(/simulated link failure|without valid completion/u) },
+      )
       armed = false
-      if (scenario === 'interrupted during quarantine') {
+      if (quarantineFault !== null) {
         await closeStore(store)
         store = createElectronMissionStore({ userDataPath })
       }
-
-      // Both the affected mission and an unrelated one can be sealed straight away.
       for (const id of [other.id, affected.id]) {
         await expect(store.finalizeMission(id, custody)).resolves.toMatchObject({
           mission: { id, status: 'finalized' }, archive: { status: 'verified' },
         })
       }
-      expect(db.prepare('SELECT * FROM mission_finalization_fences').all()).toEqual([])
-      expect(db.prepare("SELECT value FROM metadata WHERE key = 'archive_custody_blocking_conflict'")
-        .all()).toEqual([])
-      expect(db.prepare(`SELECT mission_id, json_extract(details_json, '$.custody_outcome') outcome,
-        json_extract(details_json, '$.error_code') code
-        FROM mission_events WHERE event_type = 'mission_archive_failed'`).all())
-        .toEqual([{ mission_id: affected.id, outcome: 'quarantined', code: auditedCode }])
+      expectQuarantinedFailure(userDataPath, affected.id, quarantineFault === null
+        ? 'ARCHIVE_CREATE_FAILED' : 'ARCHIVE_CREATE_INTERRUPTED')
+    } finally {
+      await closeStore(store)
+    }
+  }, 60_000)
 
-      // The unregistered encrypted copy is kept, at exactly the journalled path.
-      const settled = db.prepare(`SELECT value FROM metadata
-        WHERE key GLOB 'archive_custody_operation:*'`).all()
-        .map(({ value }: { value: string }) => JSON.parse(value))
-        .find(({ state }: { state: string }) => state === 'quarantined')
-      const kept = readFileSync(path.join(userDataPath, 'archives', settled.quarantine.relativePath))
-      expect(createHash('sha256').update(kept).digest('hex')).toBe(settled.receipt.ciphertextSha256)
-      expect(existsSync(path.join(userDataPath, 'archives', settled.finalRelativePath))).toBe(false)
+  it('keeps an unexpected staging file visible as a conflict when quarantine resumes [audit B7]', async () => {
+    const userDataPath = mkdtempSync(path.join(tmpdir(), 'sartracker-quarantine-conflict-'))
+    temporaryDirectories.add(userDataPath)
+    const store = createElectronMissionStore({
+      userDataPath,
+      startArchiveCustodyOperation: (input) => input.ticket.action === 'publish'
+        ? Object.assign(Promise.reject(new Error('simulated link failure')), {
+            workerExited: Promise.resolve(), cancel: () => undefined,
+          })
+        : startCustodyWithFault(input, 'die-before-directory-cleanup'),
+    })
+    const mission = await store.createMission({ name: 'Conflicted seal' })
+    await store.finishMission(mission.id)
+    await expect(store.finalizeMission(mission.id, custody)).rejects.toMatchObject({
+      code: 'ARCHIVE_CUSTODY_RECOVERY_REQUIRED',
+    })
+    await closeStore(store)
+
+    const db = openDatabase(userDataPath, { readonly: true })
+    const active = JSON.parse(db.prepare('SELECT value FROM metadata WHERE key = ?')
+      .get(ACTIVE_ARCHIVE_CUSTODY_JOURNAL_KEY).value)
+    const unexpected = path.join(userDataPath, 'archives/.staging', active.operationId, 'unexpected.txt')
+    writeFileSync(unexpected, 'preserve me')
+    const reopened = createElectronMissionStore({ userDataPath })
+    try {
+      await expect(reopened.finalizeMission(mission.id, custody)).rejects.toMatchObject({
+        code: 'ARCHIVE_CUSTODY_RECOVERY_REQUIRED',
+      })
+      const settled = JSON.parse(db.prepare('SELECT value FROM metadata WHERE key = ?')
+        .get(`archive_custody_operation:${active.operationId}`).value)
+      expect(settled).toMatchObject({ state: 'conflict', lastErrorCode: 'quarantine_changed' })
+      expect(readFileSync(unexpected, 'utf8')).toBe('preserve me')
+      expect(existsSync(path.join(userDataPath, 'archives', active.quarantine.relativePath))).toBe(true)
     } finally {
       db.close()
-      await closeStore(store)
+      await closeStore(reopened)
     }
   }, 60_000)
 
