@@ -12,7 +12,7 @@ import type { NormalizedTrackingPosition } from '../../src/features/tracking/tra
 function createGroup(write: (inputs: readonly number[]) => Promise<readonly PromiseSettledResult<string>[]>) {
   const state = { ready: false }
   const group = createPollWriteGroup<number, string>({
-    write, isReady: () => state.ready, maxWaitMs: () => 100, setTimeout, clearTimeout,
+    write, isReady: () => state.ready, maxWaitMs: 100, setTimeout, clearTimeout,
   })
   return { group, state }
 }
@@ -63,7 +63,7 @@ describe('poll write group [audit P1]', () => {
     expect((await outcomes).map(({ status }) => status)).toEqual(['fulfilled', 'rejected'])
     state.ready = true
     const failing = createPollWriteGroup<number, string>({
-      write: () => Promise.reject(new Error('disk full')), isReady: () => true, maxWaitMs: () => 100, setTimeout, clearTimeout,
+      write: () => Promise.reject(new Error('disk full')), isReady: () => true, maxWaitMs: 100, setTimeout, clearTimeout,
     })
     await expect(failing.add(1)).rejects.toThrow('disk full')
   })
@@ -221,12 +221,8 @@ describe('live request targets that wait for a group [audit P1]', () => {
   })
 })
 
-describe('fetched fixes that wait for a group [audit P1]', () => {
-  it.each([
-    { disk: 'quick', targetSaveMs: 5, heldMs: 20 },
-    { disk: 'slow', targetSaveMs: 150, heldMs: 600 },
-    { disk: 'very slow', targetSaveMs: 900, heldMs: 1_000 },
-  ])('holds fixes on a $disk disk for $heldMs ms while one tracker is unanswered', async ({ targetSaveMs, heldMs }) => {
+describe('fetched fixes while one tracker is unanswered [audit P1]', () => {
+  it('saves them at once on an idle disk, however slow the last save was', async () => {
     const startedAt = Date.now()
     const savedAt: number[] = []
     const poller = createPollingManager({
@@ -244,21 +240,20 @@ describe('fetched fixes that wait for a group [audit P1]', () => {
       intervalMs: 3_600_000, staleThresholdMs: 3_600_000, getHistoryResetKey: () => 'mission-a',
       getInitialBreadcrumbFrom: () => new Date(Date.now() - 60_000),
       persistHistoryRequests: async (inputs) => {
-        await new Promise((resolve) => { setTimeout(resolve, targetSaveMs) })
+        await new Promise((resolve) => { setTimeout(resolve, 150) })
         return inputs.map(() => ({ status: 'fulfilled', value: undefined }))
       },
       persistHistoryChunk: async () => ({ changed: false, keptPositions: [] }),
-      persistHistoryChunks: async (inputs) => {
-        savedAt.push(...inputs.filter(({ phase }) => phase === 'incremental').map(() => Date.now()))
+      persistJoinableHistoryChunks: async (takeInputs) => {
+        savedAt.push(...takeInputs().map(() => Date.now()))
         return { keptPositions: [] }
       },
       onSnapshot: vi.fn(), onStatusChange: vi.fn(),
       logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
     })
     poller.start()
-    await vi.advanceTimersByTimeAsync(targetSaveMs + 2_000)
+    await vi.advanceTimersByTimeAsync(2_150)
     await poller.stop()
-    // Both answer as soon as their targets are saved, then share one write.
-    expect(savedAt.map((at) => at - startedAt)).toEqual([targetSaveMs + heldMs, targetSaveMs + heldMs])
+    expect(savedAt.map((at) => at - startedAt)).toEqual([150, 150])
   })
 })

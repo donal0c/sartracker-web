@@ -126,6 +126,7 @@ function withoutHistoryPersistenceHooks(hooks: CapturedPollerHooks): CapturedPol
   delete filtered.persistHistoryRequests
   delete filtered.persistHistoryChunk
   delete filtered.persistHistoryChunks
+  delete filtered.persistJoinableHistoryChunks
   return filtered as CapturedPollerHooks
 }
 

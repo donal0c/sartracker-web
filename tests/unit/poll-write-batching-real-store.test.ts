@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { cp, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { createRequire } from 'node:module'
@@ -211,7 +211,7 @@ async function startSettledTracking(options: { readonly devicesWithoutRecord?: r
   notifyDurablePositionChange.mockClear()
 
   return {
-    missionId, createMission, followMission, custody, applyEvidenceHealth, store, writes, answers, snapshots, recordMissionEvidenceLoss, notifyDurablePositionChange, stop,
+    userDataPath, missionId, createMission, followMission, custody, applyEvidenceHealth, store, writes, answers, snapshots, recordMissionEvidenceLoss, notifyDurablePositionChange, stop,
     /** Committed history transactions so far: the store bumps this once per changing transaction. */
     committedChanges: () => Number((reader.prepare('SELECT change_seq FROM coverage_missions WHERE mission_id = ?')
       .get(missionId) as { change_seq: number } | undefined)?.change_seq ?? 0),
@@ -241,13 +241,18 @@ const unanswered = (signal?: AbortSignal): Promise<never> => new Promise((_resol
 })
 
 /** Holds every write that carries fixes; `writing` settles when the first one arrives. */
-function holdFixes(answers: Tracking['answers']): { readonly release: () => void; readonly writing: Promise<void> } {
+function holdFixes(answers: Tracking['answers']): {
+  readonly release: () => void
+  readonly fail: (reason: Error) => void
+  readonly writing: Promise<void>
+} {
   let release!: () => void
+  let fail!: (reason: Error) => void
   let started!: () => void
-  const released = new Promise<void>((resolve) => { release = resolve })
+  const released = new Promise<void>((resolve, reject) => { release = resolve; fail = reject })
   const writing = new Promise<void>((resolve) => { started = resolve })
   answers.beforeFixes = () => { started(); return released }
-  return { release, writing }
+  return { release, fail, writing }
 }
 
 /** Polls so that only `answered` devices return a fix, and waits until all of them have. */
@@ -259,10 +264,7 @@ async function answerSome(
   lateAnswered: readonly string[] = [],
 ): Promise<readonly string[]> {
   const requested: string[] = []
-  // The first targets save slowly, so the fixes that follow wait for a group.
-  tracking.answers.writeDelayMs = 300
   tracking.pollWith(async (id, until, signal) => {
-    tracking.answers.writeDelayMs = 0
     requested.push(id)
     if (!answered.includes(id)) {
       await others(signal, id)
@@ -294,9 +296,11 @@ describe('live poll writes against the real mission store [audit P1]', () => {
 
     expect(targetWasDurable).toEqual(Array.from({ length: DEVICE_COUNT }, () => true))
     const requestGroups = Math.ceil(DEVICE_COUNT / HISTORY_SLOTS)
-    // Unbatched this was 60: one request and one chunk commit per device.
-    expect(tracking.writes.length).toBeLessThanOrEqual(2 * (requestGroups + 1))
-    expect(tracking.committedChanges() - before).toBeLessThanOrEqual(2 * (requestGroups + 1))
+    // Unbatched this was 60: one request and one chunk commit per device. Now a
+    // group of eight takes one for its targets, one for the first answer on an
+    // idle disk and one for the answers that arrive while that is saving.
+    expect(tracking.writes.length).toBeLessThanOrEqual(3 * (requestGroups + 1))
+    expect(tracking.committedChanges() - before).toBeLessThanOrEqual(3 * (requestGroups + 1))
     const drawn = tracking.drawnIds()
     for (const id of ALL_DEVICE_IDS) {
       await expect(tracking.store.listPositions(tracking.missionId, id)).resolves.toHaveLength(1)
@@ -377,8 +381,8 @@ describe('live poll writes against the real mission store [audit P1]', () => {
 
     // The retry finds every fix already stored and reports no change, so only
     // this notice makes the recorded dots reload.
-    const notified = tracking.notifyDurablePositionChange.mock.calls.map(([count]) => count)
-    expect(Math.max(...notified)).toBeGreaterThanOrEqual(DEVICE_COUNT)
+    const notified = tracking.notifyDurablePositionChange.mock.calls.reduce((total, [count]) => total + count, 0)
+    expect(notified).toBeGreaterThanOrEqual(DEVICE_COUNT)
   }, 60_000)
 
   it('keeps one conflict record when a grouped write is delivered again after its answer was lost', async () => {
@@ -423,8 +427,43 @@ describe('live poll writes against the real mission store [audit P1]', () => {
     expect(targetWrites.flatMap(({ requests }) => requests!.map(({ device_id }) => device_id)).sort()).toEqual(ALL_DEVICE_IDS)
     // One group per filled set of slots, plus one for a slot that misses the bounded wait.
     expect(targetWrites.length).toBeLessThanOrEqual(Math.ceil(DEVICE_COUNT / HISTORY_SLOTS) + 1)
-    // Unbatched this was one write per device; the wait scales with the 150 ms saves.
-    expect(tracking.writes.filter(({ positions }) => positions.length > 0).length).toBeLessThanOrEqual(DEVICE_COUNT / 2)
+  }, 60_000)
+
+  it('shares saves of fixes while the disk is busy, so commits cannot pile up', async () => {
+    const tracking = await startSettledTracking()
+    tracking.answers.writeDelayMs = 150
+    tracking.pollWith(async (id, until) => [fix(`${id}-new`, id, new Date(until.getTime() - 1_000).toISOString())])
+    await tracking.waitForHistoryPoll(2)
+    // One write on its own and one shared write per group of slots, plus the snapshot; unbatched, 31.
+    expect(tracking.writes.filter(({ positions }) => positions.length > 0).length)
+      .toBeLessThanOrEqual(2 * (Math.ceil(DEVICE_COUNT / HISTORY_SLOTS) + 1))
+  }, 60_000)
+
+  it('keeps received fixes through a crash while one tracker is still unanswered', async () => {
+    const tracking = await startSettledTracking()
+    const answered = ALL_DEVICE_IDS.slice(0, 2)
+    let answeredAt = 0
+    tracking.answers.writeDelayMs = 300
+    tracking.pollWith(async (id, until, signal) => {
+      tracking.answers.writeDelayMs = 0
+      if (!answered.includes(id)) return unanswered(signal)
+      answeredAt = performance.now()
+      return [fix(`${id}-new`, id, new Date(until.getTime() - 1_000).toISOString())]
+    })
+    await vi.waitFor(async () => {
+      await expect(tracking.store.listPositions(tracking.missionId)).resolves.toHaveLength(answered.length)
+    }, { timeout: 10_000, interval: 5 })
+    // Holding fixes for other trackers after a 300 ms save took a full second.
+    expect(performance.now() - answeredAt).toBeLessThan(700)
+
+    // The files as a crash would leave them now, opened by a new store.
+    const restartedPath = await mkdtemp(path.join(tmpdir(), 'sartracker-poll-batching-restart-'))
+    cleanups.push(() => rm(restartedPath, { recursive: true, force: true }))
+    await cp(tracking.userDataPath, restartedPath, { recursive: true })
+    const restarted = createElectronMissionStore({ userDataPath: restartedPath })
+    cleanups.push(() => restarted.close())
+    const stored = await restarted.listPositions(tracking.missionId)
+    expect(stored.map(({ source_position_id }) => source_position_id).sort()).toEqual(answered.map((id) => `${id}-new`))
   }, 60_000)
 
   it('saves answered devices while one device is still waiting on Traccar', async () => {
@@ -489,8 +528,6 @@ describe('live poll writes against the real mission store [audit P1]', () => {
     const answered = ALL_DEVICE_IDS.slice(0, 5)
     const { release, writing } = holdFixes(tracking.answers)
     const requested = await answerSome(tracking, answered)
-    // The other requests are still open, so these fixes exist only in memory.
-    expect(tracking.writes.some(({ positions }) => positions.length > 0)).toBe(false)
 
     let stopped = false
     const stopping = tracking.stop().then(() => { stopped = true })
@@ -513,10 +550,13 @@ describe('live poll writes against the real mission store [audit P1]', () => {
   it('records a durable, visible loss when fixes waiting at stop cannot be saved', async () => {
     const tracking = await startSettledTracking()
     const answered = ALL_DEVICE_IDS.slice(0, 5)
-    tracking.answers.beforeFixes = () => Promise.reject(new Error('disk full'))
+    const { fail, writing } = holdFixes(tracking.answers)
     await answerSome(tracking, answered)
+    await writing
     const reconciledBefore = answered.map((id) => tracking.checkpoint(id)?.reconciled_until)
-    await tracking.stop()
+    const stopping = tracking.stop()
+    fail(new Error('disk full'))
+    await stopping
 
     await expect(tracking.store.listPositions(tracking.missionId)).resolves.toHaveLength(0)
     expect(answered.map((id) => tracking.checkpoint(id)?.reconciled_until)).toEqual(reconciledBefore)
@@ -586,10 +626,15 @@ describe('live poll writes against the real mission store [audit P1]', () => {
     const late = ALL_DEVICE_IDS.at(-1)!
     let answerLate!: () => void
     const lateAnswer = new Promise<void>((resolve) => { answerLate = resolve })
-    const requested = await answerSome(tracking, answered, async (_signal, id) => {
+    let answerWithFixes!: () => void
+    const fixesAnswer = new Promise<void>((resolve) => { answerWithFixes = resolve })
+    // Every request goes out first, because a held write also holds later targets.
+    const requested = await answerSome(tracking, [], async (_signal, id) => {
       if (id === late) await lateAnswer
-    })
-    await vi.waitFor(() => { expect(requested).toContain(late) }, { timeout: 10_000, interval: 5 })
+      if (answered.includes(id)) await fixesAnswer
+    }, answered)
+    await vi.waitFor(() => { expect(requested).toHaveLength(DEVICE_COUNT) }, { timeout: 10_000, interval: 5 })
+    answerWithFixes()
 
     const finish = vi.fn(() => tracking.store.finishMission(first))
     const finishing = tracking.custody.runWithMissionFinishFence(first, finish)
@@ -619,13 +664,16 @@ describe('live poll writes against the real mission store [audit P1]', () => {
     const tracking = await startSettledTracking()
     const first = tracking.missionId
     const answered = ALL_DEVICE_IDS.slice(0, 5)
+    const { release, writing } = holdFixes(tracking.answers)
     await answerSome(tracking, answered)
+    await writing
     // Not possible through the app, whose Finish waits for these fixes: the
     // mission is replaced underneath them.
     await tracking.store.finishMission(first)
     const second = await tracking.createMission()
     tracking.answerWith(async (id, until) => [fix(`${id}-second`, id, new Date(until.getTime() - 1_000).toISOString())])
     tracking.followMission(second)
+    release()
 
     await vi.waitFor(async () => {
       await expect(tracking.store.getIngestEvidenceHealth(first)).resolves.toMatchObject({

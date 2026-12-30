@@ -21,7 +21,7 @@ type PollWriteGroupOptions<Input, Result> = {
   /** True once no other device is about to join, given how many are waiting. */
   readonly isReady: (waitingCount: number) => boolean
   /** Longest a new group waits for others, so one slow device holds nobody back. */
-  readonly maxWaitMs: () => number
+  readonly maxWaitMs: number
   readonly setTimeout: typeof globalThis.setTimeout
   readonly clearTimeout: typeof globalThis.clearTimeout
 }
@@ -75,7 +75,7 @@ export function createPollWriteGroup<Input, Result>(
       waiting.push({ input, resolve, reject })
       writeIfReady()
       if (waiting.length > 0 && timer === null) {
-        timer = options.setTimeout(writeNow, options.maxWaitMs())
+        timer = options.setTimeout(writeNow, options.maxWaitMs)
       }
     }),
     writeIfReady,

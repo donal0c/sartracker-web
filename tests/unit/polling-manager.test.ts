@@ -2296,10 +2296,8 @@ describe('polling manager', () => {
     poller.start()
     await vi.advanceTimersByTimeAsync(0)
 
-    // The live chunks of both devices share a write of their own [audit P1].
-    const initialWaves = persistHistoryChunks.mock.calls.filter(([inputs]) => inputs[0]?.phase === 'initial')
-    expect(initialWaves).toHaveLength(1)
-    expect(initialWaves[0]?.[0]).toEqual([
+    expect(persistHistoryChunks).toHaveBeenCalledOnce()
+    expect(persistHistoryChunks.mock.calls[0]?.[0]).toEqual([
       expect.objectContaining({
         phase: 'initial',
         deviceId: NORMALIZED_DEVICES[0]!.device_id,

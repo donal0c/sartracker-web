@@ -456,6 +456,9 @@ export async function startAppRuntime(
           ...(hooks.persistHistoryChunk === undefined
             ? {}
             : { persistHistoryChunk: hooks.persistHistoryChunk }),
+          ...(hooks.persistJoinableHistoryChunks === undefined
+            ? {}
+            : { persistJoinableHistoryChunks: hooks.persistJoinableHistoryChunks }),
           ...(hooks.persistHistoryChunks === undefined
             ? {}
             : { persistHistoryChunks: hooks.persistHistoryChunks }),
