@@ -303,8 +303,10 @@ const HISTORY_TRANSPORT_MAX_CONCURRENCY = 8
 const HISTORY_TRANSPORT_BACKGROUND_MAX_CONCURRENCY = 6
 
 // Longest an admitted live request waits for other admitted devices before its
-// target is recorded and it goes to Traccar [audit P1].
-const LIVE_REQUEST_GROUP_MAX_WAIT_MS = 100
+// target is recorded and it goes to Traccar. Traccar's answers free the slots one
+// at a time, so a short wait would record each remaining device on its own; this
+// one keeps live target commits about a second apart at worst [audit P1].
+const LIVE_REQUEST_GROUP_MAX_WAIT_MS = 1_000
 // Longest a fetched live chunk waits for other devices before it is saved. The
 // trail is drawn only once every device settles, so this delays no drawing; it
 // only bounds how long one slow device can hold back saving the rest [audit P1].
@@ -515,6 +517,9 @@ export function createPollingManager(
   // Only requests already holding a transport slot join, so a target is never
   // recorded for a device whose request was not admitted. The group is ready
   // once every live slot holder is waiting here, or none is left to admit.
+  // Slots whose target is being written count as neither: a device admitted
+  // meanwhile would only queue behind that write, so it gathers others until
+  // the write settles, which checks readiness again.
   const liveRequestGroup = createPollWriteGroup<LiveHistoryRequest, void>({
     write: persistLiveHistoryRequests,
     isReady: (waitingCount) => {

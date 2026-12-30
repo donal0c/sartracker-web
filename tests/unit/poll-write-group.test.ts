@@ -111,9 +111,9 @@ describe('live request targets that wait for a group [audit P1]', () => {
   it('sends an admitted device to Traccar after the bounded wait even if nobody joins it', async () => {
     const { poller, recorded, dispatched, answerOne } = await startWithBusySlots()
     answerOne()
-    await vi.advanceTimersByTimeAsync(50)
+    await vi.advanceTimersByTimeAsync(900)
     expect(dispatched).toHaveLength(8)
-    await vi.advanceTimersByTimeAsync(60)
+    await vi.advanceTimersByTimeAsync(110)
     expect(dispatched).toEqual(recorded)
     expect(dispatched).toHaveLength(9)
     await poller.stop()

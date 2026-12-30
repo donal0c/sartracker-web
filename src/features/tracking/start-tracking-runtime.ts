@@ -920,6 +920,8 @@ export async function startTrackingRuntime(
           ): Promise<TrackingHistoryStoreAnswer> => {
             let changedPositionCount = 0
             let keptPositions: readonly NormalizedTrackingPosition[] = []
+            // Fixes handed to the store whose saving has not been confirmed.
+            let unconfirmedPositionCount = 0
             try {
               await enqueueTrackingPersistence(runtimeGeneration, async () => {
                 const firstInput = inputs[0]
@@ -973,6 +975,7 @@ export async function startTrackingRuntime(
                         ...(input.reconciledFrom === undefined ? {} : { reconciled_from: input.reconciledFrom }),
                         reconciled_until: input.reconciledUntil,
                       }])
+                unconfirmedPositionCount = positions.length
                 if (
                   dependencies.missionStore.persistTrackingPositionsBulk !== undefined
                 ) {
@@ -1014,6 +1017,13 @@ export async function startTrackingRuntime(
               }
               return { keptPositions }
             } catch (error) {
+              // The store may have committed before its answer was lost or
+              // unreadable. The retry then finds those fixes already stored and
+              // reports no change, so ask for the recorded dots to be read
+              // again now [audit P1].
+              if (unconfirmedPositionCount > 0) {
+                dependencies.notifyDurablePositionChange?.(unconfirmedPositionCount)
+              }
               if (inputs[0]?.phase === 'incremental') {
                 // The poller saves each live chunk of a failed group on its
                 // own next, and that write records any fix truly not saved. A

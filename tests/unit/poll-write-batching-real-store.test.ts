@@ -69,6 +69,9 @@ afterEach(async () => {
 const deviceId = (index: number): string => `tracker-${String(index).padStart(2, '0')}`
 const ALL_DEVICE_IDS = Array.from({ length: DEVICE_COUNT }, (_, index) => deviceId(index))
 
+/** Waits in real time, as a slow server or disk would. */
+const pause = (ms: number): Promise<void> => new Promise((resolve) => { setTimeout(resolve, ms) })
+
 function device(id: string): NormalizedTrackingDevice {
   return { device_id: id, name: `Unit ${id}`, status: 'online', last_seen: new Date().toISOString(), unique_id: id, category: null }
 }
@@ -107,7 +110,8 @@ async function startSettledTracking(options: { readonly devicesWithoutRecord?: r
 
   const writes: BulkInput[] = []
   /** When set, a grouped write commits but its answer never arrives. */
-  const answers = { loseGrouped: false }
+  const answers = { loseGrouped: false, writeDelayMs: 0 }
+  const notifyDurablePositionChange = vi.fn<(changedPositionCount: number) => void>()
   const snapshots: TrackingSnapshot[] = []
   const recordMissionEvidenceLoss = vi.fn().mockResolvedValue(undefined)
   let respond: (id: string, until: Date, signal?: AbortSignal) => Promise<readonly NormalizedTrackingPosition[]> = async () => []
@@ -148,7 +152,9 @@ async function startSettledTracking(options: { readonly devicesWithoutRecord?: r
       persistTrackingPositionsBulk: (input) => {
         const bulk = input as BulkInput
         writes.push(bulk)
-        const write = store.persistTrackingPositionsBulk(bulk)
+        const write = answers.writeDelayMs === 0
+          ? store.persistTrackingPositionsBulk(bulk)
+          : pause(answers.writeDelayMs).then(() => store.persistTrackingPositionsBulk(bulk))
         const deviceCount = (bulk.requests?.length ?? 0) + (bulk.checkpoints?.length ?? 0)
         if (!answers.loseGrouped || deviceCount < 2) return write as never
         return write.then(() => { throw new Error('acknowledgement lost') }) as never
@@ -157,6 +163,7 @@ async function startSettledTracking(options: { readonly devicesWithoutRecord?: r
     applySnapshot: vi.fn(),
     applyStatus: vi.fn(),
     recordMissionEvidenceLoss,
+    notifyDurablePositionChange,
     writeCache: false,
     logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
   })
@@ -171,15 +178,20 @@ async function startSettledTracking(options: { readonly devicesWithoutRecord?: r
   }, { timeout: 20_000, interval: 300 })
   writes.length = 0
   recordMissionEvidenceLoss.mockClear()
+  notifyDurablePositionChange.mockClear()
 
   return {
-    missionId: mission.id, store, writes, answers, snapshots, recordMissionEvidenceLoss, stop,
+    missionId: mission.id, store, writes, answers, snapshots, recordMissionEvidenceLoss, notifyDurablePositionChange, stop,
     /** Committed history transactions so far: the store bumps this once per changing transaction. */
     committedChanges: () => Number((reader.prepare('SELECT change_seq FROM coverage_missions WHERE mission_id = ?')
       .get(mission.id) as { change_seq: number } | undefined)?.change_seq ?? 0),
     checkpoint: (id: string) => reader.prepare(
       'SELECT device_id, reconciled_until, requested_until FROM tracking_history_checkpoints WHERE mission_id = ? AND device_id = ?',
     ).get(mission.id, id) as CheckpointRow | undefined,
+    /** Every recorded conflicting observation, with how often the store was given it. */
+    conflicts: () => reader.prepare(
+      "SELECT device_id, occurrence_count FROM ingest_anomalies WHERE mission_id = ? AND kind = 'conflict'",
+    ).all(mission.id) as { readonly device_id: string; readonly occurrence_count: number }[],
     /** Requests one more poll whose history answers come from `next`. */
     pollWith: (next: typeof respond) => { respond = next; poller.requestPollNow() },
     waitForHistoryPoll: (count: number) => vi.waitFor(
@@ -274,6 +286,62 @@ describe('live poll writes against the real mission store [audit P1]', () => {
     }
     expect(useCoverageStore.getState().historyAdmissionFailures[tracking.missionId]).toBeUndefined()
     expect(tracking.recordMissionEvidenceLoss).not.toHaveBeenCalled()
+  }, 60_000)
+
+  it('tells the recorded dots about fixes a grouped write committed before its answer was lost', async () => {
+    const tracking = await startSettledTracking()
+    tracking.answers.loseGrouped = true
+    tracking.pollWith(async (id, until) => [fix(`${id}-new`, id, new Date(until.getTime() - 1_000).toISOString())])
+    await tracking.waitForHistoryPoll(2)
+
+    // The retry finds every fix already stored and reports no change, so only
+    // this notice makes the recorded dots reload.
+    const notified = tracking.notifyDurablePositionChange.mock.calls.map(([count]) => count)
+    expect(Math.max(...notified)).toBeGreaterThanOrEqual(DEVICE_COUNT)
+  }, 60_000)
+
+  it('keeps one conflict record when a grouped write is delivered again after its answer was lost', async () => {
+    const tracking = await startSettledTracking()
+    const conflicted = deviceId(5)
+    const at = new Date(Date.now() - 500).toISOString()
+    let round = 0
+    const respond = async (id: string, until: Date) => [
+      fix(`${id}-first`, id, at, round > 0 && id === conflicted ? 52.9 : 52.1),
+      ...(round > 0 ? [fix(`${id}-r${round}`, id, until.toISOString())] : []),
+    ]
+    tracking.pollWith(respond)
+    await tracking.waitForHistoryPoll(2)
+    const deliveries: number[] = []
+    for (round = 1; round <= 2; round += 1) {
+      tracking.answers.loseGrouped = round === 2
+      tracking.pollWith(respond)
+      await tracking.waitForHistoryPoll(2 + round)
+      const conflicts = tracking.conflicts()
+      expect(conflicts.map(({ device_id }) => device_id)).toEqual([conflicted])
+      deliveries.push(conflicts[0]!.occurrence_count)
+    }
+    // occurrence_count counts deliveries to the store, not observations: an
+    // ordinary poll already delivers each fix twice, once in its live chunk and
+    // once with the snapshot. The retry is one more delivery.
+    expect(deliveries).toEqual([2, 5])
+    const stored = await tracking.store.listPositions(tracking.missionId, conflicted)
+    expect(stored.filter(({ source_position_id }) => source_position_id === `${conflicted}-first`)
+      .map(({ lat }) => lat)).toEqual([52.1])
+  }, 60_000)
+
+  it('keeps request-target commits few when answers and the disk are slow and staggered', async () => {
+    const tracking = await startSettledTracking()
+    tracking.answers.writeDelayMs = 150
+    tracking.pollWith(async (id, until) => {
+      await pause(120 * (ALL_DEVICE_IDS.indexOf(id) % HISTORY_SLOTS))
+      return [fix(`${id}-new`, id, new Date(until.getTime() - 1_000).toISOString())]
+    })
+    await tracking.waitForHistoryPoll(2)
+
+    const targetWrites = tracking.writes.filter(({ requests }) => (requests?.length ?? 0) > 0)
+    expect(targetWrites.flatMap(({ requests }) => requests!.map(({ device_id }) => device_id)).sort()).toEqual(ALL_DEVICE_IDS)
+    // One group per filled set of slots, plus one for a slot that misses the bounded wait.
+    expect(targetWrites.length).toBeLessThanOrEqual(Math.ceil(DEVICE_COUNT / HISTORY_SLOTS) + 1)
   }, 60_000)
 
   it('saves answered devices while one device is still waiting on Traccar', async () => {
