@@ -1,6 +1,7 @@
 'use strict'
 
 const fs = require('node:fs')
+const path = require('node:path')
 const { workerData } = require('node:worker_threads')
 
 // Runs the real custody worker with one filesystem boundary controlled, so a test can hold or
@@ -39,6 +40,26 @@ if (fault === 'hold-mid-hash') {
   }
   wrap('linkSync', occupy)
   wrap('renameSync', occupy)
+} else if (fault === 'refuse-links' || fault === 'refuse-links-and-occupy-final') {
+  // Some drives and network shares do not support hard links at all.
+  wrap('linkSync', () => {
+    const { archiveDirectory, finalRelativePath } = workerData.ticket
+    if (fault === 'refuse-links-and-occupy-final') {
+      fs.writeFileSync(path.join(archiveDirectory, finalRelativePath), 'unrelated file', { mode: 0o600 })
+    }
+    throw Object.assign(new Error('operation not supported'), { code: 'ENOTSUP' })
+  })
+} else if (fault === 'replace-staging-during-directory-sync') {
+  const stagingPath = path.join(workerData.ticket.archiveDirectory, workerData.ticket.stagingRelativePath)
+  let armed = true
+  wrap('fsyncSync', (real, descriptor) => {
+    if (armed && fs.fstatSync(descriptor).isDirectory()) {
+      armed = false
+      fs.unlinkSync(stagingPath)
+      fs.writeFileSync(stagingPath, 'unrelated file', { mode: 0o600 })
+    }
+    return real(descriptor)
+  })
 } else if (fault === 'die-after-link') {
   wrap('linkSync', (real, ...args) => {
     real(...args)

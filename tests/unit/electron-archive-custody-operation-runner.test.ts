@@ -279,6 +279,32 @@ describe('archive custody operation runner', () => {
     }
   })
 
+  it('accepts a retained staging file only with its exact identity and only from quarantine [audit B7]', async () => {
+    const quarantine = {
+      action: 'quarantine',
+      sourceRelativePath: `${ARCHIVE_ID}.sararch`,
+      targetRelativePath: `quarantine/orphan-${MAINTENANCE_OPERATION_ID}/${ARCHIVE_ID}.sararch`,
+    }
+    const retained = { outcome: 'staging_retained', sourceIdentity: identity, targetIdentity: null }
+    const run = (ticketOverrides: Record<string, unknown>, result: Record<string, unknown>) => {
+      const ticket = createTicket(ticketOverrides)
+      const worker = new FakeWorker()
+      const operation = startArchiveCustodyOperation({ ticket, cancelGraceMs: 0, createWorker: () => worker })
+      worker.emit('message', { ...createComplete(ticket), ...result })
+      worker.emit('exit', 0)
+      return operation
+    }
+    await expect(run(quarantine, retained)).resolves.toMatchObject(retained)
+    for (const [ticket, result] of [
+      [quarantine, { ...retained, sourceIdentity: null }],
+      [quarantine, { ...retained, sourceIdentity: { ...identity, inode: '999' } }],
+      [quarantine, { ...retained, targetIdentity: identity }],
+      [{}, retained],
+    ]) {
+      await expect(run(ticket, result)).rejects.toThrow(/invalid or substituted result/i)
+    }
+  })
+
   it('uses the frozen 60-second default lack-of-progress watchdog', async () => {
     vi.useFakeTimers()
     try {

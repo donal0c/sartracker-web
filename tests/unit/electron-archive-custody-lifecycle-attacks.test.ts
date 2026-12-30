@@ -393,6 +393,7 @@ describe('archive custody lifecycle attacks', () => {
   it.each([
     ['publishing fails before the final file exists', null, null],
     ['publishing stops between link and unlink', 'die-after-link', null],
+    ['publishing stops before directory cleanup', 'die-before-directory-cleanup', null],
     ['quarantine stops between link and unlink', null, 'die-after-link'],
     ['quarantine stops before directory cleanup', null, 'die-before-directory-cleanup'],
   ] as const)('releases the mission and archiving after %s [audit B7]', async (
@@ -437,6 +438,117 @@ describe('archive custody lifecycle attacks', () => {
       }
       expectQuarantinedFailure(userDataPath, affected.id, quarantineFault === null
         ? 'ARCHIVE_CREATE_FAILED' : 'ARCHIVE_CREATE_INTERRUPTED')
+    } finally {
+      await closeStore(store)
+    }
+  }, 60_000)
+
+  it.each(['immediately', 'after reopening'] as const)(
+    'releases the mission %s when the drive refuses every hard link [audit B7]', async (recovery) => {
+      const userDataPath = mkdtempSync(path.join(tmpdir(), 'sartracker-no-links-'))
+      temporaryDirectories.add(userDataPath)
+      let stopBeforeRecovery = recovery === 'after reopening'
+      let linksWork = false
+      const startCustody = (input: CustodyOperationInput) => {
+        if (linksWork) return startArchiveCustodyOperation(input)
+        if (input.ticket.action === 'quarantine' && stopBeforeRecovery) {
+          // The application stops before recovery could run.
+          return Object.assign(Promise.reject(new Error('simulated stop')), {
+            workerExited: Promise.resolve(), cancel: () => undefined,
+          })
+        }
+        return startCustodyWithFault(input, 'refuse-links')
+      }
+      let store = createElectronMissionStore({ userDataPath, startArchiveCustodyOperation: startCustody })
+      try {
+        const affected = await store.createMission({ name: 'No hard links' })
+        await store.finishMission(affected.id)
+        const other = await store.createMission({ name: 'Independent mission' })
+        await store.finishMission(other.id)
+        await expect(store.finalizeMission(affected.id, custody)).rejects.toMatchObject(
+          recovery === 'immediately'
+            ? { message: expect.stringMatching(/failed safely/u) }
+            : { code: 'ARCHIVE_CUSTODY_RECOVERY_REQUIRED' },
+        )
+        stopBeforeRecovery = false
+        await closeStore(store)
+        store = createElectronMissionStore({ userDataPath, startArchiveCustodyOperation: startCustody })
+        // Each attempt still fails visibly on this drive, but is never locked out by the last one.
+        await expect(store.finalizeMission(other.id, custody)).rejects.toMatchObject({
+          message: expect.stringMatching(/failed safely/u),
+        })
+
+        const db = openDatabase(userDataPath, { readonly: true })
+        try {
+          expect(db.prepare('SELECT * FROM mission_finalization_fences').all()).toEqual([])
+          expect(db.prepare(`SELECT value FROM metadata WHERE key IN (?, 'archive_custody_blocking_conflict')`)
+            .all(ACTIVE_ARCHIVE_CUSTODY_JOURNAL_KEY)).toEqual([])
+          expect(db.prepare(`SELECT mission_id, json_extract(details_json, '$.custody_outcome') outcome
+            FROM mission_events WHERE event_type = 'mission_archive_failed' ORDER BY rowid`).all())
+            .toEqual([affected.id, other.id].map((id) => ({ mission_id: id, outcome: 'staging_retained' })))
+          const retained = db.prepare(`SELECT value FROM metadata
+            WHERE key GLOB 'archive_custody_operation:*'`).all()
+            .map(({ value }: { value: string }) => JSON.parse(value))
+          expect(retained).toHaveLength(2)
+          for (const record of retained) {
+            expect(record).toMatchObject({
+              state: 'staging_retained', lastErrorCode: 'quarantine_link_failed',
+            })
+            const kept = readFileSync(path.join(userDataPath, 'archives', record.temporaryRelativePath))
+            expect(createHash('sha256').update(kept).digest('hex')).toBe(record.receipt.ciphertextSha256)
+          }
+        } finally {
+          db.close()
+        }
+
+        linksWork = true
+        for (const id of [other.id, affected.id]) {
+          await expect(store.finalizeMission(id, custody)).resolves.toMatchObject({
+            mission: { id, status: 'finalized' }, archive: { status: 'verified' },
+          })
+        }
+      } finally {
+        await closeStore(store)
+      }
+    }, 60_000,
+  )
+
+  it('keeps an unexpected file beside a published archive visible as a conflict [audit B7]', async () => {
+    const userDataPath = mkdtempSync(path.join(tmpdir(), 'sartracker-publish-neighbour-'))
+    temporaryDirectories.add(userDataPath)
+    let unexpected = ''
+    const store = createElectronMissionStore({
+      userDataPath,
+      startArchiveCustodyOperation: (input) => {
+        if (input.ticket.action === 'publish') {
+          return startCustodyWithFault(input, 'die-before-directory-cleanup')
+        }
+        const { archiveDirectory, stagingRelativePath } = input.ticket as unknown as {
+          readonly archiveDirectory: string
+          readonly stagingRelativePath: string
+        }
+        unexpected = path.join(archiveDirectory, path.dirname(stagingRelativePath), 'unexpected.txt')
+        writeFileSync(unexpected, 'preserve me')
+        return startArchiveCustodyOperation(input)
+      },
+    })
+    try {
+      const mission = await store.createMission({ name: 'Conflicted publish' })
+      await store.finishMission(mission.id)
+      await expect(store.finalizeMission(mission.id, custody)).rejects.toMatchObject({
+        code: 'ARCHIVE_CUSTODY_RECOVERY_REQUIRED',
+      })
+      const db = openDatabase(userDataPath, { readonly: true })
+      try {
+        const settled = JSON.parse(db.prepare(`SELECT value FROM metadata
+          WHERE key GLOB 'archive_custody_operation:*'`).get().value)
+        expect(settled).toMatchObject({ state: 'conflict', lastErrorCode: 'quarantine_changed' })
+        const kept = readFileSync(path.join(userDataPath, 'archives', settled.finalRelativePath))
+        expect(createHash('sha256').update(kept).digest('hex')).toBe(settled.receipt.ciphertextSha256)
+      } finally {
+        db.close()
+      }
+      expect(readFileSync(unexpected, 'utf8')).toBe('preserve me')
     } finally {
       await closeStore(store)
     }

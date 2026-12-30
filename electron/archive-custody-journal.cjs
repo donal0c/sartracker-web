@@ -30,6 +30,7 @@ const TERMINAL_STATES = new Set([
   'registered',
   'staging_removed',
   'quarantined',
+  'staging_retained',
   'missing',
   'conflict',
 ])
@@ -536,7 +537,7 @@ function parseJournalValue(value, expectedStateClass = null) {
                 : parsed.state === 'quarantined'
                   ? parsed.revision === 4 && hasReceipt && hasQuarantine
                     && parsed.lastErrorCode === null
-                  : parsed.state === 'missing'
+                  : ['missing', 'staging_retained'].includes(parsed.state)
                     ? parsed.revision === 4 && hasReceipt && hasQuarantine
                       && parsed.lastErrorCode !== null
                     : parsed.state === 'conflict'
@@ -602,7 +603,10 @@ function normalizeMaintenanceResult(input, ticket) {
   const allowedOutcomes = ticket.action === 'publish'
     ? new Set(['moved', 'target_only', 'both_present', 'neither_present', 'not_regular', 'changed'])
     : ticket.action === 'quarantine'
-      ? new Set(['moved', 'target_only', 'both_present', 'neither_present', 'not_regular', 'changed'])
+      ? new Set([
+        'moved', 'target_only', 'both_present', 'neither_present', 'not_regular', 'changed',
+        'staging_retained',
+      ])
       : new Set(['removed', 'source_absent', 'unexpected_final', 'not_regular'])
   if (!allowedOutcomes.has(input.outcome)) {
     throw new ArchiveCustodyJournalError(
@@ -1348,6 +1352,9 @@ function createArchiveCustodyJournal({
         } else if (result.outcome === 'neither_present') {
           terminalState = 'missing'
           lastErrorCode = 'quarantine_neither_present'
+        } else if (result.outcome === 'staging_retained') {
+          terminalState = 'staging_retained'
+          lastErrorCode = 'quarantine_link_failed'
         } else {
           terminalState = 'conflict'
           lastErrorCode = `quarantine_${result.outcome}`

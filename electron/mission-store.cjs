@@ -7733,7 +7733,7 @@ function hasLaterArchiveTransition(db, missionId, requestEventRowid) {
 
 /** A safe failure releases only its own request. It never authorizes sealing or cleanup. */
 function recordArchiveFailureWithinTransaction(db, terminal, errorCode) {
-  if (!db.inTransaction || !['staging_removed', 'quarantined', 'missing'].includes(terminal.state)
+  if (!db.inTransaction || !['staging_removed', 'quarantined', 'staging_retained', 'missing'].includes(terminal.state)
     || readFencedArchiveRequests(db, terminal.missionId, terminal.fenceRequestedAt).length !== 1
     || hasOtherArchiveCustodyClaim(db, terminal.requestEventId, terminal.missionId, terminal.fenceRequestedAt, terminal)
     || db.prepare(`SELECT 1 FROM mission_archives

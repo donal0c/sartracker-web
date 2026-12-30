@@ -488,6 +488,7 @@ describe('archive custody metadata journal', () => {
   it.each([
     ['both_present', 'conflict'],
     ['neither_present', 'missing'],
+    ['staging_retained', 'staging_retained'],
     ['not_regular', 'conflict'],
   ])('preserves a publish-recovery %s observation as terminal %s', async (
     outcome,
