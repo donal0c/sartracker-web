@@ -1,7 +1,8 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { Mission } from '../../src/infrastructure/mission-store/tauri-mission-store'
 import { startMissionRuntime } from '../../src/features/mission/start-mission-runtime'
+import { markTrackingStopped, useTrackingStore } from '../../src/features/tracking/tracking-store'
 
 const ACTIVE_MISSION: Mission = {
   id: 'mission-active',
@@ -24,6 +25,30 @@ const PAUSED_MISSION: Mission = {
 }
 
 describe('startMissionRuntime', () => {
+  afterEach(() => { useTrackingStore.setState(useTrackingStore.getInitialState(), true) })
+
+  it.each([
+    ['startMission', null], ['resumeMission', PAUSED_MISSION],
+    ['resumeRecoverableMission', PAUSED_MISSION], ['startFresh', PAUSED_MISSION],
+  ] as const)('refuses %s once tracking has stopped in this window, and changes nothing [audit B1]', async (action, recoverable) => {
+    const writes = {
+      createMission: vi.fn(), resumeMission: vi.fn(), finishMission: vi.fn(),
+      resumeRecoveredMission: vi.fn().mockResolvedValue(PAUSED_MISSION),
+      pauseMission: vi.fn().mockResolvedValue(PAUSED_MISSION),
+    }
+    const runtime = await startMissionRuntime({
+      missionStore: createMissionStoreStub({ getRecoverableMission: vi.fn().mockResolvedValue(recoverable), ...writes }),
+      applyRuntime: vi.fn(),
+    })
+    if (action === 'resumeMission') await runtime.resumeRecoverableMission()
+    for (const write of Object.values(writes)) write.mockClear()
+    markTrackingStopped()
+
+    await expect(action === 'startMission' ? runtime.startMission({ name: 'Late' }) : runtime[action]())
+      .rejects.toThrow(/Tracking has stopped, so a mission cannot be started or resumed/u)
+    for (const write of Object.values(writes)) expect(write).not.toHaveBeenCalled()
+  })
+
   it('treats an active persisted mission as recoverable by placing it on a recovery hold at startup', async () => {
     const pauseMission = vi.fn()
     const holdMissionForRecovery = vi.fn().mockResolvedValue({

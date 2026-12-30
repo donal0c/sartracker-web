@@ -15,6 +15,7 @@ const path = require('node:path')
 const fs = require('node:fs')
 const os = require('node:os')
 const { monitorEventLoopDelay } = require('node:perf_hooks')
+const { randomUUID } = require('node:crypto')
 const { fileURLToPath, pathToFileURL } = require('node:url')
 
 let startupWindowReady = false
@@ -96,6 +97,7 @@ const { createStorageDiagnostics } = require('./storage-diagnostics.cjs')
 const { missionCounterContext } = require('./mission-counter-context.cjs')
 const { applyTrackingSoakRuntimeOverride } = require('./tracking-soak-validation.cjs')
 const {
+  RENDERER_TEARDOWN_REQUEST_CHANNEL,
   createRendererTeardownCoordinator,
 } = require('./renderer-teardown-coordinator.cjs')
 
@@ -685,9 +687,53 @@ async function drainWindowForTeardown(
   archiveReviewSessionManager,
 ) {
   await archiveReviewSessionManager.closeForSender(window.webContents.id)
-  trackingStoppedRenderers.add(window.webContents)
-  await rendererTeardownCoordinator.prepare(window, reason)
+  await stopRendererTracking(window, reason, rendererTeardownCoordinator)
   await archiveReviewSessionManager.closeForSender(window.webContents.id)
+}
+
+/**
+ * Drains one page, then refuses it any new positions. The drain also ends when
+ * the page never received the request or the operator stopped waiting for it, so
+ * the refusal, not the page's answer, is what proves tracking stopped [audit B1].
+ */
+async function stopRendererTracking(window, reason, rendererTeardownCoordinator) {
+  const { webContents } = window
+  trackingStoppedRenderers.add(webContents)
+  try {
+    await rendererTeardownCoordinator.prepare(window, reason)
+  } finally {
+    trackingRefusedRenderers.add(webContents)
+  }
+}
+
+/**
+ * Stops tracking in a page that must not run it, and makes the page say so. The
+ * request names no pending drain, so the coordinator ignores the answer.
+ */
+function announceTrackingStopped(webContents) {
+  trackingStoppedRenderers.add(webContents)
+  trackingRefusedRenderers.add(webContents)
+  try {
+    if (webContents.isDestroyed()) return
+    webContents.send(RENDERER_TEARDOWN_REQUEST_CHANNEL, {
+      requestId: randomUUID(),
+      reason: TRACKING_STOPPED_REASON,
+    })
+  } catch {
+    // Its position requests are refused, so it still cannot look live.
+  }
+}
+
+/** True for a page that arrived after a quit stopped waiting for it, or after services closed. */
+function arrivedTooLate(webContents) {
+  return missionServicesClosed || abandonedPageLoads.has(webContents)
+}
+
+/** Refuses one page's request that needs tracking to be running. */
+function assertTrackingNotStopped(webContents) {
+  if (missionServicesClosed || trackingRefusedRenderers.has(webContents)) {
+    throw new Error('Tracking has stopped in this window. Close SAR Tracker, then start it again.')
+  }
 }
 
 /**
@@ -741,6 +787,12 @@ function installWindowTeardownGuards(
     })
   })
 
+  // However a page came to load, it must not look live once a quit has closed
+  // the store or has given up waiting for it [audit B1].
+  window.webContents.on('did-finish-load', () => {
+    if (arrivedTooLate(window.webContents)) announceTrackingStopped(window.webContents)
+  })
+
   window.webContents.on('will-navigate', (event, targetUrl) => {
     const currentUrl =
       typeof window.webContents.getURL === 'function' ? window.webContents.getURL() : ''
@@ -769,7 +821,14 @@ function installWindowTeardownGuards(
       const load = window.loadURL(targetUrl)
       trackPageReplacement(window.webContents, load)
       reloadInProgress = false
-      await load
+      try {
+        await load
+      } catch (error) {
+        // The quit that stopped this load reports its own outcome.
+        if (arrivedTooLate(window.webContents)) return
+        throw error
+      }
+      if (arrivedTooLate(window.webContents)) return
       trackingStoppedRenderers.delete(window.webContents)
       await rendererTeardownCoordinator.markRendererAvailable()
     }).catch((error) => {
@@ -811,20 +870,22 @@ function installWindowTeardownGuards(
         return
       }
       allowNextUnload = true
+      abandonMapImport(runtimeLog)
+      window.webContents.reload()
+      reloadInProgress = false
+      // The load reports later, so a reload that throws leaves nothing behind.
       trackPageReplacement(window.webContents, new Promise((resolve) => {
         for (const event of ['did-finish-load', 'did-fail-load', 'render-process-gone', 'destroyed']) {
           window.webContents.once(event, resolve)
         }
       }))
       window.webContents.once('did-finish-load', () => {
+        if (arrivedTooLate(window.webContents)) return
         trackingStoppedRenderers.delete(window.webContents)
         void rendererTeardownCoordinator.markRendererAvailable().catch((error) => {
           reportUnsafeRendererRestore(error, runtimeLog)
         })
       })
-      abandonMapImport(runtimeLog)
-      window.webContents.reload()
-      reloadInProgress = false
     }).catch((error) => {
       allowNextUnload = false
       reloadInProgress = false
@@ -842,6 +903,9 @@ function quitOwnsTeardown() {
 
 /** Remembers a page load that has been issued but has not finished. */
 function trackPageReplacement(webContents, load) {
+  // The fresh page may ask for positions before its load is reported finished.
+  abandonedPageLoads.delete(webContents)
+  trackingRefusedRenderers.delete(webContents)
   const settled = Promise.resolve(load).then(() => undefined, () => undefined)
   pageReplacements.set(webContents, settled)
   void settled.then(() => {
@@ -851,17 +915,28 @@ function trackPageReplacement(webContents, load) {
 
 /**
  * Lets an issued page load finish before a quit drains the window, so the drain
- * reaches the new page and not the old one it is about to replace [audit B1].
+ * reaches the new page and not the old one it is about to replace. A load that
+ * takes too long is stopped and, if it still arrives, never tracks [audit B1].
  */
 async function awaitPageReplacement(webContents) {
   const load = pageReplacements.get(webContents)
   if (load === undefined) return
   let timer
-  await Promise.race([
-    load,
-    new Promise((resolve) => { timer = setTimeout(resolve, PAGE_REPLACEMENT_WAIT_MS) }),
+  const settled = await Promise.race([
+    load.then(() => true),
+    new Promise((resolve) => { timer = setTimeout(() => resolve(false), PAGE_REPLACEMENT_WAIT_MS) }),
   ])
   clearTimeout(timer)
+  if (settled) return
+  abandonedPageLoads.add(webContents)
+  pageReplacements.delete(webContents)
+  trackingStoppedRenderers.add(webContents)
+  trackingRefusedRenderers.add(webContents)
+  try {
+    webContents.stop()
+  } catch {
+    // The page is refused tracking whether or not its load could be stopped.
+  }
 }
 
 /**
@@ -874,12 +949,18 @@ function reportUnsafeRendererTeardown(error, runtimeLog, { trackingStopped, wind
   const archiveReviewPlaintextMayRemain = !(error instanceof AggregateError)
     && typeof error?.code === 'string'
     && error.code.startsWith('ARCHIVE_REVIEW_')
+  const archiveRecordFailed = typeof error?.code === 'string'
+    && error.code.startsWith('ARCHIVE_REGISTRY_')
   void runtimeLog?.append({
     level: 'error',
     event: 'renderer_teardown_blocked',
     fields: {
       failureClass: archiveReviewPlaintextMayRemain
         ? 'archive_review_plaintext_cleanup_blocked'
+        : archiveRecordFailed
+          ? 'archive_record_failed'
+        : missionServicesClosed
+          ? 'mission_store_shutdown_failed'
         : error instanceof Error
           ? 'evidence_loss_marker_unavailable'
           : 'unknown_teardown_failure',
@@ -892,7 +973,11 @@ function reportUnsafeRendererTeardown(error, runtimeLog, { trackingStopped, wind
     : windowLost ? TRACKING_STOPPED_MESSAGE : `${TRACKING_STOPPED_MESSAGE} ${CLOSE_AGAIN_ADVICE}`
   const cause = archiveReviewPlaintextMayRemain
     ? 'Archive Review plaintext cleanup did not complete. A permission-restricted decrypted archive-review working copy may remain app-addressable.'
-    : 'Pending tracking evidence could not be drained or marked safely.'
+    : archiveRecordFailed
+      ? 'An archive record could not be checked or saved.'
+      : missionServicesClosed
+        ? 'Mission storage did not shut down cleanly.'
+        : 'Pending tracking evidence could not be drained or marked safely.'
   const held = trackingStopped && !windowLost
     ? 'SAR Tracker has kept the current process open. If it still will not close, preserve the profile and contact support before forcing it closed.'
     : 'SAR Tracker has kept the current process open. Preserve the profile and contact support before forcing it closed.'
@@ -903,6 +988,12 @@ function reportUnsafeRendererTeardown(error, runtimeLog, { trackingStopped, wind
   // Closed services cannot be reopened, so hold the session but let the
   // operator retry the quit; no window, reload or restart may reuse it.
   if (missionServicesClosed) terminalFaultState.holdForFailedShutdown(notice)
+  if (trackingStopped) {
+    // A page that never received the drain request would still say Tracking OK.
+    for (const window of applicationWindows()) {
+      if (trackingStoppedRenderers.has(window.webContents)) announceTrackingStopped(window.webContents)
+    }
+  }
   try {
     dialog.showErrorBox(notice.title, notice.message)
   } catch {
@@ -1242,6 +1333,7 @@ function installValidationNetworkBlock() {
 function createTraccarHttpRequestHandler(settingsStore, requests) {
   return async function handleTraccarHttpRequest(event, input) {
     validateIpcSender(event)
+    assertTrackingNotStopped(event.sender)
     const request = normalizeTraccarRequest(input)
     const controller = new AbortController()
     const release = requests.register(event.sender, input.requestId, controller)
@@ -1270,6 +1362,7 @@ function createTraccarHttpRequestHandler(settingsStore, requests) {
       }
       const body = await readTraccarResponseText(response, MAX_TRACCAR_PROXY_RESPONSE_BYTES)
       controller.signal.throwIfAborted()
+      assertTrackingNotStopped(event.sender)
 
       return {
         status: response.status,
@@ -1548,6 +1641,13 @@ function registerIpcHandlers(
 // else is refused once shutdown starts, so a new channel is refused by default.
 const READ_ONLY_CHANNEL = /:(?:info|(?:get|list|read|count|latest|cancel|start-breadcrumb-query|finish-breadcrumb-query)(?:-[a-z-]+)?|close)$/u
 
+// Starting or resuming a mission records that its search is being tracked.
+const NEEDS_TRACKING_CHANNELS = new Set([
+  MISSION_STORE_CHANNELS.createMission,
+  MISSION_STORE_CHANNELS.resumeMission,
+  MISSION_STORE_CHANNELS.resumeRecoveredMission,
+])
+
 /**
  * Registers handlers that refuse changes once a quit has closed the mission
  * store's writer. Direct writes would otherwise still commit, without their
@@ -1559,6 +1659,10 @@ const missionIpcMain = {
       if (missionServicesClosed) {
         validateIpcSender(event)
         throw new Error('Not saved: SAR Tracker is closing and cannot record changes. Close SAR Tracker, then start it again.')
+      }
+      if (NEEDS_TRACKING_CHANNELS.has(channel)) {
+        validateIpcSender(event)
+        assertTrackingNotStopped(event.sender)
       }
       return handler(event, ...args)
     })
@@ -2526,6 +2630,11 @@ const trackingStoppedRenderers = new WeakSet()
 // Reloads and navigations that have been issued but have not finished loading.
 const pageReplacements = new WeakMap()
 const PAGE_REPLACEMENT_WAIT_MS = 10_000
+// Pages whose load a quit stopped waiting for. If one still arrives it must not track.
+const abandonedPageLoads = new WeakSet()
+// Pages refused new positions and a running mission: their drain has ended, however it ended.
+const trackingRefusedRenderers = new WeakSet()
+const TRACKING_STOPPED_REASON = 'tracking_stopped'
 // Set once a quit starts closing the mission store, which cannot be reopened.
 let missionServicesClosed = false
 let missionStoreClosed = false
@@ -2556,6 +2665,8 @@ async function markCleanExitAndQuit(
   cleanExitInProgress = true
   deferredDiagnosticStatus = diagnosticNotice?.status ?? null
   diagnosticNotice?.abort()
+  // Kept apart from the windows: one that crashed mid-drain is no longer listed.
+  let trackingStopRequested = false
   try {
     // A retried quit skips the drain: it already succeeded, and the closed store
     // could not record a second one.
@@ -2569,15 +2680,18 @@ async function markCleanExitAndQuit(
           window.webContents.id, 'app_shutdown', { deferActiveCorrection: true },
         )
       }
-      // Viewing cannot be re-enabled, so cancel it only once the quit is past the
-      // step that can leave the session running. Its files wait for the flush.
-      markerAttachmentViewer.cancelOpens()
       for (const window of applicationWindows()) {
-        trackingStoppedRenderers.add(window.webContents)
-        await rendererTeardownCoordinator.prepare(window, 'app_quit')
+        trackingStopRequested = true
+        await stopRendererTracking(window, 'app_quit', rendererTeardownCoordinator)
       }
       await rendererTeardownCoordinator.ensureUnexpectedRendererLossFenced()
+      // Viewing cannot be re-enabled, so cancel it only once this quit can no
+      // longer hand back a session that a reload would restore. Its files wait
+      // for the flush.
+      markerAttachmentViewer.cancelOpens()
       missionServicesClosed = true
+      // The store may now fail or take minutes to stop with the window open.
+      for (const window of applicationWindows()) announceTrackingStopped(window.webContents)
     }
     if (!missionStoreClosed) await prepareMissionStoreForExit(missionStore, runtimeLog)
     // Join correction/restore workers before the review manager sweeps their
@@ -2613,7 +2727,7 @@ async function markCleanExitAndQuit(
       error,
       runtimeLog,
       {
-        trackingStopped: missionServicesClosed
+        trackingStopped: missionServicesClosed || trackingStopRequested
           || applicationWindows().some((window) => trackingStoppedRenderers.has(window.webContents)),
       },
     )

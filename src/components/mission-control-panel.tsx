@@ -115,6 +115,7 @@ export function MissionControlPanel({
     canStart,
     canPauseOrResume,
     pauseResumeLabel,
+    trackingStoppedNote,
     canFinish,
     startMission,
     pauseOrResume,
@@ -365,6 +366,11 @@ export function MissionControlPanel({
 
         {/* Status Messages */}
         <div className="empty:hidden">
+          {trackingStoppedNote && (
+            <p className="border border-rose-400/24 bg-rose-400/10 p-2 text-xs text-rose-400" data-testid="mission-tracking-stopped-note" role="alert">
+              {trackingStoppedNote}
+            </p>
+          )}
           {startError !== null ? (
             <div role="alert" className="border border-rose-400/24 bg-rose-400/10 p-2 text-xs text-rose-400">
               <p>{startError}</p>

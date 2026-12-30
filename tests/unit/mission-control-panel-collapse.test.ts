@@ -65,6 +65,14 @@ describe('MissionControlPanel collapse behavior', () => {
     expect(query('[data-testid="mission-finish-btn"]')).toBeNull()
   })
 
+  it('says why a mission cannot be started or resumed once tracking has stopped [audit B1]', async () => {
+    const { MissionControlPanel } = await import('../../src/components/mission-control-panel')
+    missionControlMock.model = createModel({ phase: 'paused', canPauseOrResume: false, trackingStoppedNote: 'Tracking has stopped here.' })
+    render(React.createElement(MissionControlPanel, { minimized: false, onMinimizedChange: vi.fn() }))
+    expect(query('[data-testid="mission-tracking-stopped-note"]')?.textContent).toBe('Tracking has stopped here.')
+    expect((query('[data-testid="mission-pause-resume-btn"]') as HTMLButtonElement).disabled).toBe(true)
+  })
+
   it('shows a Start enrolment failure even when already minimized [DON-412]', async () => {
     const { MissionControlPanel } = await import('../../src/components/mission-control-panel')
     const acknowledgeStartWarning = vi.fn()

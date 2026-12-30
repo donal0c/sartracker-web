@@ -24,6 +24,8 @@ import { useParticipantStore } from '../participants/participant-store'
 import { StartSelectionRefused } from '../participants/start-participant-runtime'
 import { isMissionModelEnabled } from '../runtime/mission-model-flag'
 import { getAppRuntimeController } from '../runtime/app-runtime-controller'
+import { TRACKING_STOPPED_MISSION_MESSAGE } from '../tracking/stopped-tracking'
+import { useTrackingStore } from '../tracking/tracking-store'
 import type { ParticipantHistoryRetryOutcome } from '../tracking/participant-history-retry'
 import type { ParticipantBackfillCheckpoint } from '../../infrastructure/mission-store/tauri-mission-store'
 import {
@@ -93,6 +95,8 @@ export type MissionControlViewModel = {
   readonly canStart: boolean
   readonly canPauseOrResume: boolean
   readonly pauseResumeLabel: 'Pause' | 'Resume'
+  /** Why Start and Resume are off, when this window's tracking has stopped for good. */
+  readonly trackingStoppedNote: string | null
   readonly canFinish: boolean
   readonly startMission: () => Promise<void>
   readonly pauseOrResume: () => Promise<void>
@@ -141,6 +145,7 @@ export function useMissionControlViewModel(): MissionControlViewModel {
   const governanceCandidates = useMissionStore((state) => state.governanceCandidates)
   const governanceEvidenceHealth = useMissionStore((state) => state.governanceEvidenceHealth)
   const governanceController = useMissionStore((state) => state.governanceController)
+  const trackingStopped = useTrackingStore((state) => state.stoppedReport !== null)
   const participantController = useParticipantStore((state) => state.controller)
   const startWarning = useParticipantStore((state) => state.startWarning)
   const openReviewWorkspace = useMissionReviewWorkspaceStore((state) => state.openWorkspace)
@@ -687,8 +692,10 @@ export function useMissionControlViewModel(): MissionControlViewModel {
     setEvidenceLossReason,
     canOpenReview: currentMission !== null || governanceMission !== null || recoverableMission !== null,
     openReviewWorkspace,
-    canStart: controller !== null && phase === 'idle',
-    canPauseOrResume: controller !== null && (phase === 'active' || phase === 'paused'),
+    // Pause and Finish stay: they stop the clock, and the open store still saves them.
+    canStart: controller !== null && phase === 'idle' && !trackingStopped,
+    canPauseOrResume: controller !== null && (phase === 'active' || (phase === 'paused' && !trackingStopped)),
+    trackingStoppedNote: trackingStopped && phase !== 'active' ? TRACKING_STOPPED_MISSION_MESSAGE : null,
     pauseResumeLabel: phase === 'paused' ? 'Resume' : 'Pause',
     canFinish: controller !== null && (phase === 'active' || phase === 'paused'),
     startMission,

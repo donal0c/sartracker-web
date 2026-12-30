@@ -9,6 +9,10 @@ import type { TrackingWarningCode } from './tracking-warnings'
 export const TRACKING_STOPPED_RECONNECT_MESSAGE =
   'Tracking has stopped and cannot reconnect in this window. Close SAR Tracker, then start it again.'
 
+/** Shown when the operator tries to start or resume a mission in a stopped window. */
+export const TRACKING_STOPPED_MISSION_MESSAGE =
+  'Tracking has stopped, so a mission cannot be started or resumed in this window. Close SAR Tracker, then start it again.'
+
 const STOPPED_NOTICE = 'Tracking has stopped because SAR Tracker was asked to close or reload.'
 
 /**
