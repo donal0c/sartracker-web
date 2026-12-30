@@ -34,68 +34,10 @@ function createStartupEvidenceService(options) {
     })
   }
 
-  if (typeof options.utilityProcess?.fork !== 'function') {
-    return createUnavailableService(options.userDataPath)
-  }
-
-  let child
-  try {
-    child = options.utilityProcess.fork(options.workerPath ?? WORKER_PATH, [], {
-      serviceName: 'SAR Tracker startup evidence',
-      stdio: 'ignore',
-      allowLoadingUnsignedLibraries: false,
-    })
-  } catch {
-    return createUnavailableService(options.userDataPath)
-  }
-  if (child === null || typeof child !== 'object'
-    || typeof child.on !== 'function'
-    || typeof child.postMessage !== 'function'
-    || typeof child.kill !== 'function') {
-    try {
-      child?.kill?.()
-    } catch {
-      // A malformed utility-process handle cannot be safely managed further.
-    }
-    return createUnavailableService(options.userDataPath)
-  }
-
-  let state = 'starting'
-  let nextRequestId = 1
-  let readyTimer
-  let terminationPromise = null
-  const pending = new Map()
-  const readyDeferred = createDeferred()
-  const exitedDeferred = createDeferred()
-  const ready = readyDeferred.promise
-  const exited = exitedDeferred.promise
-
-  readyTimer = setTimeout(() => {
-    failWorker(createServiceError('Startup evidence utility process did not become ready.'))
-  }, READY_TIMEOUT_MS)
-  readyTimer.unref?.()
-
-  try {
-    child.on('message', handleMessage)
-    child.on('error', () => {
-      failWorker(createServiceError('Startup evidence utility process failed.'))
-    })
-    child.on('exit', (code) => {
-      if (state !== 'exited') state = 'exited'
-      clearTimeout(readyTimer)
-      if (!readyDeferred.settled) {
-        readyDeferred.reject(createServiceError('Startup evidence utility process exited before readiness.'))
-      }
-      for (const request of pending.values()) {
-        request.reject(createServiceError('Startup evidence utility process exited before completing a write.'))
-      }
-      pending.clear()
-      exitedDeferred.resolve(code)
-    })
-    child.postMessage({ id: 0, type: 'initialize', userDataPath: options.userDataPath })
-  } catch {
-    failWorker(createServiceError('Could not initialize the isolated startup evidence process.'))
-  }
+  let stopping = false
+  let interrupted = false
+  let attempted = false
+  let current = createWorker(options, handleInterruption)
 
   const service = {
     runtimeLog: Object.freeze({
@@ -117,11 +59,145 @@ function createStartupEvidenceService(options) {
       hadUncleanShutdown: () => call('crash.hadUncleanShutdown'),
       crashLogPath: path.join(options.userDataPath, 'crashes', 'crash-log.json'),
     }),
-    ready,
-    close,
-    terminate,
+    ready: current.ready,
+    get interrupted() { return interrupted },
+    close: (settings) => {
+      stopping = true
+      return interrupted ? current.terminate() : current.close(settings)
+    },
+    terminate: () => {
+      stopping = true
+      return current.terminate()
+    },
   }
   return Object.freeze(service)
+
+  /** Never queue mission-related work behind a replacement or replay an uncertain write. */
+  function call(type, input) {
+    if (interrupted || stopping) {
+      return Promise.reject(createServiceError('Startup evidence utility process is not available.'))
+    }
+    return current.call(type, input)
+  }
+
+  /** Each worker signals once. A failed replacement is handled by its own readiness/write check. */
+  function handleInterruption() {
+    if (stopping || interrupted) return
+    interrupted = true
+    void recover().then(() => {
+      if (stopping) return
+      // The process may exit in the same turn as its acknowledgement.
+      if (!current.isReady()) return unavailable()
+      interrupted = false
+      void notify('recovered')
+    }, unavailable)
+  }
+
+  /** Keep the handle so shutdown still observes a failure to reap. */
+  function unavailable() {
+    if (stopping) return
+    void current.terminate().catch(() => undefined)
+    void notify('unavailable')
+  }
+
+  /** Permit one replacement per launch, only after the previous writer has exited. */
+  async function recover() {
+    if (attempted) throw createServiceError('Diagnostic writer restart limit reached.')
+    attempted = true
+    await current.terminate()
+    if (stopping) return
+    if (options.canRestart?.() === false) throw createServiceError('App shutdown in progress.')
+    current = createWorker(options, handleInterruption)
+    await current.ready
+    if (stopping) return
+    const marker = current.call('runtime.appendDurable', {
+      level: 'warn', event: 'diagnostic_logging_interrupted',
+    })
+    if (!(await settlesWithin(marker, READY_TIMEOUT_MS))) {
+      throw createServiceError('Diagnostic writer did not confirm recovery.')
+    }
+    await marker
+  }
+
+  /** Never include payloads or worker error details, or log back through the failed service. */
+  async function notify(status) {
+    try {
+      await options.onInterruption?.(status)
+    } catch {
+      console.warn('SAR Tracker diagnostic logging was interrupted.')
+    }
+  }
+}
+
+/** Owns one process, including its request IDs, pending work and shutdown. */
+function createWorker(options, interrupted) {
+  if (typeof options.utilityProcess?.fork !== 'function') {
+    return createUnavailableWorker()
+  }
+
+  let child
+  try {
+    child = options.utilityProcess.fork(options.workerPath ?? WORKER_PATH, [], {
+      serviceName: 'SAR Tracker startup evidence',
+      stdio: 'ignore',
+      allowLoadingUnsignedLibraries: false,
+    })
+  } catch {
+    return createUnavailableWorker()
+  }
+  if (child === null || typeof child !== 'object'
+    || typeof child.on !== 'function'
+    || typeof child.postMessage !== 'function'
+    || typeof child.kill !== 'function') {
+    try {
+      child?.kill?.()
+    } catch {
+      // A malformed utility-process handle cannot be safely managed further.
+    }
+    return createUnavailableWorker()
+  }
+
+  let state = 'starting'
+  let nextRequestId = 1
+  let readyTimer
+  let terminationPromise = null
+  const pending = new Map()
+  const readyDeferred = createDeferred()
+  const exitedDeferred = createDeferred()
+  const ready = readyDeferred.promise
+  void ready.catch(() => undefined)
+  const exited = exitedDeferred.promise
+
+  readyTimer = setTimeout(() => {
+    failWorker(createServiceError('Startup evidence utility process did not become ready.'))
+  }, READY_TIMEOUT_MS)
+  readyTimer.unref?.()
+
+  try {
+    child.on('message', handleMessage)
+    child.on('error', () => {
+      failWorker(createServiceError('Startup evidence utility process failed.'))
+    })
+    child.on('exit', (code) => {
+      const unexpected = state === 'ready'
+      state = 'exited'
+      clearTimeout(readyTimer)
+      if (!readyDeferred.settled) {
+        readyDeferred.reject(createServiceError('Startup evidence utility process exited before readiness.'))
+      }
+      for (const request of pending.values()) {
+        request.reject(createServiceError('Startup evidence utility process exited before completing a write.'))
+      }
+      pending.clear()
+      exitedDeferred.resolve(code)
+      if (unexpected) interrupted()
+    })
+    child.postMessage({ id: 0, type: 'initialize', userDataPath: options.userDataPath })
+  } catch {
+    failWorker(createServiceError('Could not initialize the isolated startup evidence process.'))
+  }
+
+  return { ready, call, close, terminate, isReady: () => state === 'ready' }
 
   /** Sends one operation and settles it only when the helper returns its result. */
   function call(type, input, allowClosing = false) {
@@ -177,11 +253,13 @@ function createStartupEvidenceService(options) {
   /** Rejects all requests after an initialization or process-level failure. */
   function failWorker(error) {
     if (state === 'exited' || state === 'terminating') return
+    const unexpected = state === 'ready'
     state = 'failed'
     clearTimeout(readyTimer)
     if (!readyDeferred.settled) readyDeferred.reject(error)
     for (const request of pending.values()) request.reject(error)
     pending.clear()
+    if (unexpected) interrupted()
   }
 
   /** Drains all helper work, falling back to termination when a write stays pending. */
@@ -301,35 +379,18 @@ function createRemoteError(input) {
   return error
 }
 
-/** Returns an evidence boundary that fails closed without doing file I/O in Electron main. */
-function createUnavailableService(userDataPath) {
+/** A failed fork has no child to reap and cannot perform any operations. */
+function createUnavailableWorker() {
   const error = createServiceError('Could not initialize the isolated startup evidence process.')
   const ready = Promise.reject(error)
-  // The startup path observes this rejection, while the handler prevents a
-  // bootstrap error from becoming an unhandled rejection before that point.
   void ready.catch(() => undefined)
-  const reject = () => Promise.reject(error)
-  return Object.freeze({
-    runtimeLog: Object.freeze({
-      append: async () => undefined,
-      appendDurable: reject,
-      readRecent: reject,
-      readSupportEntries: reject,
-      logFilePath: path.join(userDataPath, 'logs', 'runtime.log'),
-    }),
-    crashLog: Object.freeze({
-      record: async () => undefined,
-      recordDurably: reject,
-      readRecent: reject,
-      markSessionStart: reject,
-      markCleanExit: reject,
-      hadUncleanShutdown: reject,
-      crashLogPath: path.join(userDataPath, 'crashes', 'crash-log.json'),
-    }),
+  return {
     ready,
+    call: () => Promise.reject(error),
+    isReady: () => false,
     close: async () => undefined,
     terminate: async () => undefined,
-  })
+  }
 }
 
 /** Normalizes a positive close timeout before it reaches a timer. */

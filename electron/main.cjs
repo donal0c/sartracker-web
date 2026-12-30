@@ -4,6 +4,7 @@ const {
   crashReporter,
   dialog,
   ipcMain,
+  Notification,
   powerMonitor,
   safeStorage,
   session,
@@ -967,6 +968,7 @@ async function handleFatalMainProcessError(input) {
     recordFollowOnFatal(input, summary, detail)
     return
   }
+  diagnosticNotice?.abort()
   const crashWrite = Promise.resolve().then(() =>
     (input.crashLog.recordDurably ?? input.crashLog.record)({
       kind: input.kind,
@@ -1000,7 +1002,9 @@ async function handleFatalMainProcessError(input) {
     rendererFenceWait,
   ])
   let evidenceWriterStopped = true
-  if (!evidenceWriteResult.completed) {
+  // During recovery a mandatory write rejects immediately, even while a helper
+  // still owns the profile. Confirm its exit before allowing another process.
+  if (!evidenceWriteResult.completed || electronRuntimeContext.startupEvidenceService?.interrupted) {
     if (electronRuntimeContext.startupEvidenceService !== null
       && electronRuntimeContext.startupEvidenceService !== undefined) {
       try {
@@ -1918,6 +1922,35 @@ function startupFailureOperatorMessage(error) {
   return 'SAR Tracker could not open its operational data safely. Preserve the profile and contact support before retrying. The application will now close.'
 }
 
+let diagnosticNotice = null
+
+/** Leave tracking independent of the dialog and replace any superseded notice. */
+async function showDiagnosticInterruption(status) {
+  if (cleanExitInProgress || terminalFaultState.phase !== 'none') return
+  diagnosticNotice?.abort()
+  const controller = new AbortController()
+  diagnosticNotice = controller
+  const recovered = status === 'recovered'
+  const message = recovered ? 'Diagnostic logging resumed' : 'Diagnostic logging is unavailable'
+  const detail = [
+    'Some support records may be missing. Mission recording runs separately.',
+    recovered ? 'Note the time for support.' : 'Note the time and restart SAR Tracker when it is safe to do so.',
+  ].join(' ')
+  const options = {
+    type: 'warning', title: 'SAR Tracker', message, detail, buttons: ['OK'], signal: controller.signal,
+  }
+  try {
+    // macOS needs a window for an asynchronous sheet. Leave Linux controls accessible.
+    const owner = process.platform === 'darwin' ? applicationWindows()[0] : undefined
+    if (owner) await dialog.showMessageBox(owner, options)
+    else await dialog.showMessageBox(options)
+  } catch {
+    if (!controller.signal.aborted) new Notification({ title: message, body: detail }).show()
+  } finally {
+    if (diagnosticNotice === controller) diagnosticNotice = null
+  }
+}
+
 /**
  * Starts the SAR Tracker runtime once this process owns the single-instance lock.
  */
@@ -1927,6 +1960,8 @@ async function startElectronApp(startupWatchdog) {
   const startupEvidenceService = createStartupEvidenceService({
     userDataPath,
     utilityProcess,
+    onInterruption: showDiagnosticInterruption,
+    canRestart: () => !cleanExitInProgress && terminalFaultState.phase === 'none',
     enabled: typeof process.versions.electron === 'string',
   })
   const runtimeLog = startupEvidenceService.runtimeLog
@@ -2294,6 +2329,7 @@ async function markCleanExitAndQuit(
     return
   }
   cleanExitInProgress = true
+  diagnosticNotice?.abort()
   try {
     // Cancel viewing now. Disposable file cleanup can wait for the mission flush.
     markerAttachmentViewer.cancelOpens()

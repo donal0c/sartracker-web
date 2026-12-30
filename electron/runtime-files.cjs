@@ -73,7 +73,7 @@ function createElectronRuntimeFiles(options) {
     const incidentWindow = normalizeIncidentWindow(input?.timeFrame)
     const [report, crashes, logResult, storageDiagnostics] = await Promise.all([
       buildReport(input.contents),
-      readRecentCrashes().catch(() => []),
+      readRecentCrashes().catch(() => null),
       readRecentLog()
         .then((entries) => ({ entries, unavailable: false }))
         .catch(() => ({ entries: [], unavailable: true })),
@@ -82,7 +82,9 @@ function createElectronRuntimeFiles(options) {
     const bundle = [
       report,
       ...(incidentWindow === null ? [] : [formatIncidentWindow(incidentWindow), '']),
-      formatCrashHistory(filterEntriesByIncidentWindow(crashes, incidentWindow), userDataPath),
+      crashes === null
+        ? '[crash-history]\ncrash history unavailable: read failed'
+        : formatCrashHistory(filterEntriesByIncidentWindow(crashes, incidentWindow), userDataPath),
       '',
       formatRuntimeLog(filterEntriesByIncidentWindow(logResult.entries, incidentWindow), userDataPath, logResult.unavailable),
       '',

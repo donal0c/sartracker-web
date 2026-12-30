@@ -589,6 +589,7 @@ describe('electron runtime files', () => {
 
   it('retains an explicit runtime-log failure instead of silently dropping the section', async () => {
     const files = await createRuntimeFiles({
+      readRecentCrashes: async () => { throw new Error('private crash path') },
       readRecentLog: async () => {
         throw new Error('log read failed')
       },
@@ -602,6 +603,9 @@ describe('electron runtime files', () => {
     const bundle = await readFile(exportPath, 'utf8')
     expect(bundle).toContain('[runtime-log]')
     expect(bundle).toContain('runtime log unavailable')
+    expect(bundle).toContain('crash history unavailable')
+    expect(bundle).not.toContain('private crash path')
+    expect(bundle).not.toContain('crash count: 0')
   })
 
   it('preserves escaped JSON quotes while redacting private paths at final write', async () => {

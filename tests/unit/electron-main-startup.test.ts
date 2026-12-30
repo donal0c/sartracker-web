@@ -166,6 +166,33 @@ describe('Electron main startup', () => {
     )
   })
 
+  it('warns about a diagnostic gap and replaces that notice if logging stops again', async () => {
+    process.env.ELECTRON_RENDERER_URL = 'http://localhost:5173'
+    const electron = createElectronMock(vi.fn(), undefined, true)
+    const factory = vi.fn(require('../../electron/startup-evidence-service.cjs').createStartupEvidenceService)
+    Module._load = ((request: string, parent: NodeJS.Module | null, isMain: boolean) => {
+      if (request === 'electron') return electron
+      if (request === './startup-evidence-service.cjs') return { createStartupEvidenceService: factory }
+      return originalLoad(request, parent, isMain)
+    }) as typeof Module._load
+    require('../../electron/main.cjs')
+    await vi.waitFor(() => expect(electron.BrowserWindow).toHaveBeenCalledOnce())
+    const { onInterruption } = factory.mock.calls[0][0] as { onInterruption: (status: string) => void }
+    electron.dialog.showMessageBox.mockImplementationOnce(() => new Promise<never>(() => {}))
+    void onInterruption('recovered')
+    const notice = () => electron.dialog.showMessageBox.mock.calls.at(-1)?.at(-1) as {
+      signal: AbortSignal; message: string; detail: string
+    }
+    const first = notice()
+    expect(first.message).toContain('resumed')
+    expect(first.detail).toContain('may be missing')
+    void onInterruption('unavailable')
+    expect(first.signal.aborted).toBe(true)
+    expect(notice().message).toContain('unavailable')
+    expect(notice().detail).toContain('safe')
+    expect(electron.app.exit).not.toHaveBeenCalled()
+  })
+
   it('keeps operational window timers active when minimized', async () => {
     process.env.ELECTRON_RENDERER_URL = 'http://localhost:5173'
     const electronMock = createElectronMock(vi.fn(), undefined, true)
@@ -1727,11 +1754,18 @@ describe('Electron main startup', () => {
   it.each([
     { terminationError: null, expectedTitle: 'SAR Tracker runtime fault', relaunches: true },
     {
+      interrupted: true,
+      terminationError: new Error('recovering writer could not be reaped'),
+      expectedTitle: 'SAR Tracker could not restart safely',
+      relaunches: false,
+    },
+    {
       terminationError: new Error('evidence writer could not be reaped'),
       expectedTitle: 'SAR Tracker could not restart safely',
       relaunches: false,
     },
-  ])('bounds a stalled fatal evidence write and respects writer exit: $expectedTitle', async ({
+  ])('bounds a stalled or interrupted fatal evidence write and respects writer exit: $expectedTitle', async ({
+    interrupted = false,
     terminationError,
     expectedTitle,
     relaunches,
@@ -1749,7 +1783,7 @@ describe('Electron main startup', () => {
       hadUncleanShutdown: vi.fn(async () => false),
       markSessionStart: vi.fn(async () => undefined),
       record: vi.fn(async () => undefined),
-      recordDurably: vi.fn(() => new Promise<void>(() => {})),
+      recordDurably: vi.fn(() => interrupted ? Promise.reject(new Error('interrupted')) : new Promise<void>(() => {})),
     }
     const runtimeLog = {
       append: vi.fn(async () => undefined),
@@ -1757,6 +1791,7 @@ describe('Electron main startup', () => {
     }
     const markRendererUnavailable = vi.fn(async () => undefined)
     const startupEvidenceService = {
+      interrupted,
       crashLog,
       runtimeLog,
       ready: Promise.resolve(),
@@ -1810,11 +1845,12 @@ describe('Electron main startup', () => {
     vi.useFakeTimers()
     unhandledRejectionHandler?.(new Error('fatal runtime fault'))
     await vi.advanceTimersByTimeAsync(0)
-    expect(electronMock.dialog.showErrorBox).not.toHaveBeenCalled()
-
-    await vi.advanceTimersByTimeAsync(9_999)
-    expect(electronMock.dialog.showErrorBox).not.toHaveBeenCalled()
-    await vi.advanceTimersByTimeAsync(1)
+    if (!interrupted) {
+      expect(electronMock.dialog.showErrorBox).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(9_999)
+      expect(electronMock.dialog.showErrorBox).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+    }
 
     await vi.waitFor(() => expect(electronMock.dialog.showErrorBox).toHaveBeenCalledWith(
       expectedTitle,
