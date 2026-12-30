@@ -1934,6 +1934,29 @@ describe('browser harness store', () => {
     await expect(store.listDrawings(mission.id)).resolves.toEqual([])
   })
 
+  it('applies the desktop Last Update rules to helicopter saves [audit B6]', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(new Date('2026-07-06T10:00:00.000Z'))
+      const store = getBrowserHarnessStore()
+      const mission = await store.createMission({ name: 'Helicopter Times' })
+      const input = { mission_id: mission.id, slot_key: 'slot_1', call_sign: 'Rescue 118', lat: 52, lon: -9 } as const
+      const saved = await store.upsertHelicopter(input)
+      vi.setSystemTime(new Date('2026-07-06T14:00:00.000Z'))
+      expect((await store.upsertHelicopter({ ...input, call_sign: 'Rescue 116' })).last_update).toBe(saved.last_update)
+      expect((await store.upsertHelicopter({ ...input, lat: 52.1 })).last_update).toBe('2026-07-06T14:00:00.000Z')
+      const before = await store.listHelicopters(mission.id)
+      for (const last_update of ['14:30', 5 as unknown as string]) {
+        await expect(store.upsertHelicopter({ ...input, last_update })).rejects.toThrow(/Last Update must be/)
+      }
+      await expect(store.upsertHelicopter({ ...input, altitude: Number.NaN }))
+        .rejects.toThrow(/Helicopter altitude must be a finite number/)
+      await expect(store.listHelicopters(mission.id)).resolves.toEqual(before)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('persists helicopters per slot and records audit events', async () => {
     const store = getBrowserHarnessStore()
     const mission = await store.createMission({ name: 'Helicopter Mission' })

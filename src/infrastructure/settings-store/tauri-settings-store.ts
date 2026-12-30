@@ -241,7 +241,7 @@ function readBrowserSettings(): AppSettings {
     return {
       missionDefaults: {
         ...DEFAULT_APP_SETTINGS.missionDefaults,
-        ...parsed.missionDefaults,
+        ...withoutRetiredMissionRoots(parsed.missionDefaults),
       },
       dataSource: {
         ...DEFAULT_APP_SETTINGS.dataSource,
@@ -273,6 +273,14 @@ function readBrowserSettings(): AppSettings {
   }
 }
 
+/** Drops the retired mission root settings, which older saved settings may still hold [audit B10]. */
+function withoutRetiredMissionRoots(saved: AppSettings['missionDefaults']): AppSettings['missionDefaults'] {
+  const retired = new Set(['primaryMissionRoot', 'backupMissionRoot'])
+  return Object.fromEntries(
+    Object.entries(saved ?? {}).filter(([key]) => !retired.has(key)),
+  ) as AppSettings['missionDefaults']
+}
+
 function getElectronSettingsBridge() {
   const bridge = window.sartrackerElectron
   if (bridge === undefined) {
@@ -287,7 +295,7 @@ function toBrowserSettings(input: AppSettingsDraft): AppSettings {
   const secret = resolveBrowserSecret(input)
 
   return {
-    missionDefaults: input.missionDefaults,
+    missionDefaults: withoutRetiredMissionRoots(input.missionDefaults),
     dataSource: {
       providerType: input.dataSource.providerType,
       baseUrl: input.dataSource.baseUrl,

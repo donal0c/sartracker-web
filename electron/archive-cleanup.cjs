@@ -21,6 +21,11 @@ const {
   assertArchiveCleanupMembershipGeneration,
   withArchiveCleanupMembershipBypass,
 } = require('./archive-cleanup-membership.cjs')
+const {
+  createAuditEventIndex,
+  listMissingAuditEventIndexes,
+  warmAuditEventColumn,
+} = require('./live-only-indexes.cjs')
 
 const CLEANUP_PROGRESS_VERSION = 2
 const CLEANUP_GUARD_VERSION = 1
@@ -360,6 +365,35 @@ function createArchiveCleanupCoordinator(options) {
     return runFromJournal(evidence, execution)
   }
 
+  /**
+   * Adds the audit-event indexes an upgraded store lacks before anything is
+   * deleted. Each build reads its table once under the write lock, instead of
+   * once for every deleted audit event [audit P5].
+   */
+  async function ensureAuditEventIndexes(signal) {
+    /** Lets live writes and cancellation in while no transaction is open. */
+    const yieldBetweenReads = async () => {
+      await yieldToMain()
+      await options.yieldForForegroundWrites?.()
+      assertNotCancelled(signal)
+    }
+    for (const indexName of listMissingAuditEventIndexes(db)) {
+      await warmAuditEventColumn(db, indexName, yieldBetweenReads)
+      let busyRetries = 0
+      while (true) {
+        await yieldBetweenReads()
+        try {
+          withBusyTimeoutDisabled(db, () => createAuditEventIndex(db, indexName))
+          break
+        } catch (error) {
+          if (!isRetryableSqliteBusy(error) || busyRetries >= CLEANUP_BUSY_RETRY_LIMIT) throw error
+          busyRetries += 1
+          await yieldAfterBusyRetry()
+        }
+      }
+    }
+  }
+
   /** Advances one transaction-sized cursor at a time and yields after every boundary. */
   async function runFromJournal(evidence, executionOptions) {
     let committedDeletionBatches = 0
@@ -370,6 +404,7 @@ function createArchiveCleanupCoordinator(options) {
       cursor: null,
     }
     try {
+      await ensureAuditEventIndexes(executionOptions.signal)
       while (true) {
         await options.yieldForForegroundWrites?.()
         assertNotCancelled(executionOptions.signal)
