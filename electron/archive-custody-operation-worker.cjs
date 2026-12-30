@@ -520,16 +520,23 @@ function transferArchive(ticket, cancellationFlag, emit) {
 /**
  * Keeps a proven unpublished file at its staging path when the drive will not link it.
  *
- * No other move is guaranteed not to overwrite, so nothing is moved. The file must still be the
- * hashed inode, alone in its operation directory, with nothing at the quarantine path.
+ * No other move is guaranteed not to overwrite, so nothing is moved. After the final sync the file
+ * must still be the hashed inode with its recorded size, times and permissions, alone in its
+ * operation directory, with nothing at the quarantine path.
  */
 function retainStagingFile(ticket, pinned, emit) {
-  const identity = assertPinnedCurrent(pinned, [1])
+  syncFileAndDirectories(pinned.descriptor, transferDirectories(ticket))
   assertPublishOperationDirectory(ticket, true)
   if (inspectNode(ticket.archiveDirectory, ticket.targetRelativePath).state !== 'absent') {
     throw new CustodyOutcomeError('changed')
   }
-  syncFileAndDirectories(pinned.descriptor, transferDirectories(ticket))
+  const identity = requireRegularIdentity(
+    inspectNode(ticket.archiveDirectory, ticket.stagingRelativePath),
+    [1],
+  )
+  if (!sameTransferIdentity(ticket.expectedFileIdentity, identity)) {
+    throw new CustodyOutcomeError('changed')
+  }
   fs.closeSync(pinned.descriptor)
   emit('sync', 'directories', 1, 1)
   return createResult(ticket, 'staging_retained', identity)
@@ -547,9 +554,17 @@ function moveArchive(ticket, cancellationFlag, emit) {
     return createResult(ticket, 'not_regular')
   }
   if (source.state === 'absent' && target.state === 'absent') {
-    syncFileAndDirectories(null, [ticket.archiveDirectory])
+    let outcome = 'neither_present'
+    try {
+      // A renamed or unexpected file in the operation directory is a conflict, not a missing archive.
+      removeEmptyPublishOperationDirectory(ticket)
+    } catch (error) {
+      if (!(error instanceof CustodyOutcomeError)) throw error
+      outcome = error.outcome
+    }
+    syncFileAndDirectories(null, transferDirectories(ticket))
     emit('sync', 'directories', 1, 1)
-    return createResult(ticket, 'neither_present')
+    return createResult(ticket, outcome)
   }
   if (source.state === 'absent') {
     let pinned
@@ -695,26 +710,12 @@ function moveArchive(ticket, cancellationFlag, emit) {
       throw error
     }
     emit('transfer', 'files', 1, 1)
-    const linkedTarget = inspectNode(ticket.archiveDirectory, ticket.targetRelativePath)
-    let linkedIdentity
-    try {
-      linkedIdentity = requireRegularIdentity(linkedTarget, [2])
-    } catch (error) {
-      try { fs.unlinkSync(targetResolved.path) } catch {}
-      syncFileAndDirectories(
-        null,
-        custodyAncestorDirectories(ticket.archiveDirectory, ticket.targetRelativePath),
-      )
-      throw error
-    }
-    if (!sameInode(linkedIdentity, pinned.identity)) {
-      fs.unlinkSync(targetResolved.path)
-      syncFileAndDirectories(
-        null,
-        custodyAncestorDirectories(ticket.archiveDirectory, ticket.targetRelativePath),
-      )
-      throw new CustodyOutcomeError('changed')
-    }
+    // Anything unexpected at the target may belong to someone else, so it is reported, never removed.
+    const linkedIdentity = requireRegularIdentity(
+      inspectNode(ticket.archiveDirectory, ticket.targetRelativePath),
+      [2],
+    )
+    if (!sameInode(linkedIdentity, pinned.identity)) throw new CustodyOutcomeError('changed')
     pinned.identity = assertPinnedCurrent(pinned, [2])
     return finishLinkedTransfer(ticket, pinned, emit)
   } catch (error) {

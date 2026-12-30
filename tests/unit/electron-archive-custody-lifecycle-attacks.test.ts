@@ -4,6 +4,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
   unlinkSync,
   writeFileSync,
@@ -549,6 +550,62 @@ describe('archive custody lifecycle attacks', () => {
         db.close()
       }
       expect(readFileSync(unexpected, 'utf8')).toBe('preserve me')
+    } finally {
+      await closeStore(store)
+    }
+  }, 60_000)
+
+  it.each([
+    ['the quarantine destination is replaced after the link', 'replace-target-after-link', 'not_regular'],
+    ['a kept staging file is replaced', 'refuse-links-and-replace-staging-during-directory-sync', 'changed'],
+    ['the staging file was renamed', null, 'changed'],
+  ] as const)('records a conflict and keeps every file when %s [audit B7]', async (_scenario, fault, outcome) => {
+    const userDataPath = mkdtempSync(path.join(tmpdir(), 'sartracker-quarantine-replaced-'))
+    temporaryDirectories.add(userDataPath)
+    const store = createElectronMissionStore({
+      userDataPath,
+      startArchiveCustodyOperation: (input) => {
+        if (input.ticket.action === 'publish') return startCustodyWithFault(input, 'refuse-links')
+        if (fault !== null) return startCustodyWithFault(input, fault)
+        const { archiveDirectory, stagingRelativePath } = input.ticket as unknown as {
+          readonly archiveDirectory: string
+          readonly stagingRelativePath: string
+        }
+        const stagingPath = path.join(archiveDirectory, stagingRelativePath)
+        renameSync(stagingPath, path.join(path.dirname(stagingPath), 'renamed.tmp'))
+        return startArchiveCustodyOperation(input)
+      },
+    })
+    try {
+      const mission = await store.createMission({ name: 'Replaced during recovery' })
+      await store.finishMission(mission.id)
+      await expect(store.finalizeMission(mission.id, custody)).rejects.toMatchObject({
+        code: 'ARCHIVE_CUSTODY_RECOVERY_REQUIRED',
+      })
+      const db = openDatabase(userDataPath, { readonly: true })
+      try {
+        const settled = JSON.parse(db.prepare(`SELECT value FROM metadata
+          WHERE key GLOB 'archive_custody_operation:*'`).get().value)
+        expect(settled).toMatchObject({ state: 'conflict', lastErrorCode: `quarantine_${outcome}` })
+        expect(db.prepare('SELECT mission_id FROM mission_finalization_fences').all())
+          .toEqual([{ mission_id: mission.id }])
+        expect(db.prepare(`SELECT id FROM mission_events
+          WHERE event_type = 'mission_archive_failed'`).all()).toEqual([])
+        const archives = path.join(userDataPath, 'archives')
+        const staging = path.join(archives, settled.temporaryRelativePath)
+        const archivePath = fault === null ? path.join(path.dirname(staging), 'renamed.tmp') : staging
+        if (fault === 'replace-target-after-link') {
+          expect(readFileSync(path.join(archives, settled.quarantine.relativePath), 'utf8')).toBe('unrelated file')
+        }
+        if (fault !== null && fault !== 'replace-target-after-link') {
+          expect(readFileSync(staging, 'utf8')).toBe('unrelated file')
+        } else {
+          expect(createHash('sha256').update(readFileSync(archivePath)).digest('hex'))
+            .toBe(settled.receipt.ciphertextSha256)
+        }
+      } finally {
+        db.close()
+      }
     } finally {
       await closeStore(store)
     }
