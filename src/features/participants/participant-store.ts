@@ -46,6 +46,8 @@ export type ParticipantRuntimeState = {
   readonly draftNotice: string | null
   /** True when the device list is the tracker's previous roster, not a fresh answer [DON-402]. */
   readonly rosterLastKnown: boolean
+  /** Previous connection's roster is visible until this connection answers. */
+  readonly rosterReconnectPending: boolean
   /** Ticked radios the latest (incomplete) roster does not list, shown so they can be unticked [DON-402]. */
   readonly unlistedDraftDevices: readonly { readonly deviceId: string, readonly name: string }[]
   readonly membershipNotices: readonly string[]
@@ -93,6 +95,7 @@ const EMPTY_PARTICIPANT_RUNTIME: ParticipantRuntimeState = {
   defaultGroupMissingMessage: null,
   draftNotice: null,
   rosterLastKnown: false,
+  rosterReconnectPending: false,
   unlistedDraftDevices: [],
   membershipNotices: [],
   changeNotices: [],

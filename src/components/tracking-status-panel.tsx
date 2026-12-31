@@ -1,5 +1,5 @@
 import { useMemo } from 'react'
-import type { TrackingConnectionStatus } from '../features/tracking/tracking-types'
+import type { TrackingConnectionStatus, TrackingSnapshot } from '../features/tracking/tracking-types'
 import { describeCurrentPositionsFreshness } from '../features/tracking/current-positions-freshness'
 import { POSITION_CONFLICT_GUIDANCE } from '../features/tracking/store-write-outcome'
 import { useTrackingStore } from '../features/tracking/tracking-store'
@@ -16,6 +16,7 @@ import {
   describeTrailLineNotDrawn,
   summarizeTrailDrawing,
 } from '../features/tracking/trail-line-visibility'
+import { useEnrolledRoster } from '../features/participants/use-enrolled-roster'
 import { useIngestHealthStore } from '../features/tracking/ingest-health-store'
 import { useStationaryAttentionStore } from '../features/tracking/stationary-attention-store'
 import { useCoverageStore } from '../features/tracking/coverage-store'
@@ -39,13 +40,168 @@ type TrackingStatusPanelProps = {
   readonly variant?: 'standard' | 'simplified'
 }
 
-/**
- * Renders the operator-facing tracking status summary.
- */
+/** Full panel, with the original simplified option for callers choosing at runtime. */
 export function TrackingStatusPanel(props: TrackingStatusPanelProps = {}) {
-  const snapshot = useTrackingStore((state) => state.snapshot)
+  return props.variant === 'simplified'
+    ? <SimplifiedTrackingStatusPanel {...props} />
+    : <StandardTrackingStatusPanel {...props} />
+}
+
+/** Keep the header and safety messages on the same connection and fix-time checks. */
+function useTrackingReadout(snapshot: TrackingSnapshot) {
   const status = useTrackingStore((state) => state.status)
+  const criticalTrustWarning = isCriticalTrackingTrustWarning(status.warning)
+  const unverifiedFixTimePositions = snapshot.positions.filter(
+    (position) => position.fix_time_unverified === true,
+  )
+  return { snapshot, status, criticalTrustWarning, unverifiedFixTimePositions }
+}
+
+/** Static entry for the workspace so its initial bundle needs no standard controls. */
+export function SimplifiedTrackingStatusPanel(props: Omit<TrackingStatusPanelProps, 'variant'> = {}) {
+  const snapshot = useTrackingStore((state) => state.snapshot)
+  const readout = useTrackingReadout(snapshot)
+  return (
+    <div className="text-sm" data-testid="tracking-status">
+      <TrackingDetails {...props} readout={readout} variant="simplified" />
+    </div>
+  )
+}
+
+/** Standard controls, roster summary and counters surround the same safety details. */
+function StandardTrackingStatusPanel(props: TrackingStatusPanelProps) {
+  const { snapshot, unlisted } = useEnrolledRoster()
+  const readout = useTrackingReadout(snapshot)
+  const { status, criticalTrustWarning, unverifiedFixTimePositions } = readout
   const openWorkspace = useDeviceWorkspaceStore((state) => state.openWorkspace)
+  const stationaryAttentionCount = useStationaryAttentionStore((state) =>
+    Object.values(state.byDevice).filter((attention) => attention.state === 'attention').length,
+  )
+  const staleDeviceCount = snapshot.positions.filter((position) => position.device_cache_stale).length
+  const unverifiedFixTimeCount = unverifiedFixTimePositions.length
+  const cachedDeviceCount = snapshot.positions.filter((position) => position.data_origin === 'cache').length
+  const modeLabel = getTrackingModeLabel(status)
+  // Online with old or unverified positions is not healthy: same rule as the
+  // Devices header and the top bar [M-20].
+  const freshnessWarning = describeTrackingFreshness(staleDeviceCount, unverifiedFixTimeCount)
+  const feedHealthy = !unlisted.size && status.mode === 'online' && !criticalTrustWarning && status.warning === null && freshnessWarning === null
+  // Connection-aware words for old positions: never "Feed connected" while
+  // tracking is offline or not connected [DON-358].
+  const feedMessage = !unlisted.size && freshnessWarning === null && status.warning === null
+    ? null
+    : describeTrackingFeed(status, staleDeviceCount, unverifiedFixTimeCount, '', false, unlisted.size > 0)
+  const modeChipClassName =
+    feedHealthy
+      ? 'sar-status-chip-success'
+      : status.mode === 'online' && !criticalTrustWarning
+        ? 'sar-status-chip-warning'
+      : status.mode === 'offline' || criticalTrustWarning
+        ? 'sar-status-chip-alert'
+        : 'sar-status-chip-neutral'
+
+  return (
+    <div className="sar-panel p-4 text-sm" data-testid="tracking-status">
+      <div className="mb-4 flex items-center justify-between border-b border-[var(--sar-line)] pb-3">
+        <div>
+          <span className="sar-section-label text-amber-300">Tracking System</span>
+          <p className="mt-1 text-[11px] uppercase tracking-[0.12em] text-stone-300">
+            telemetry stream
+          </p>
+        </div>
+        <div
+          className={`flex items-center gap-2 px-2 py-1 ${modeChipClassName}`}
+          data-testid="tracking-mode-chip"
+        >
+          <div
+            className={`h-2 w-2 rounded-full ${
+              feedHealthy
+                ? 'bg-emerald-300'
+                : status.mode === 'online' && !criticalTrustWarning
+                  ? 'bg-amber-300'
+                : status.mode === 'offline' || criticalTrustWarning
+                  ? 'bg-red-200 animate-pulse shadow-[0_0_10px_rgba(248,113,113,0.85)]'
+                  : 'bg-stone-300'
+            }`}
+          />
+          <span className="font-bold uppercase text-[11px]">{modeLabel}</span>
+        </div>
+      </div>
+
+      <div className="mb-4 flex">
+        <button
+          className="sar-button w-full px-3 py-2 text-xs font-bold uppercase tracking-[0.1em]"
+          aria-describedby={feedMessage === null ? undefined : 'tracking-status-message'}
+          data-testid="open-devices-workspace"
+          onClick={() => openWorkspace()}
+          type="button"
+        >
+          Open Devices
+        </button>
+      </div>
+
+      {feedMessage === null ? null : (
+        <TrackingStatusMessage tone={feedMessage.tone === 'alert' ? 'critical' : 'warning'}>
+          {feedMessage.headline}
+        </TrackingStatusMessage>
+      )}
+
+      <TrackingDetails {...props} readout={readout}>
+        {stationaryAttentionCount === 0 ? null : (
+          <p
+            className="mb-4 border-l-4 border-l-amber-400 bg-amber-400/15 px-3 py-2 text-xs font-medium leading-relaxed text-amber-100"
+            data-testid="stationary-attention-summary"
+          >
+            STATIONARY ATTENTION — {stationaryAttentionCount}{' '}
+            {stationaryAttentionCount === 1 ? 'device needs' : 'devices need'} stationary attention. Open Devices to review or acknowledge the presentation; movement clears the underlying state.
+          </p>
+        )}
+      </TrackingDetails>
+
+      <div
+        className="grid grid-cols-4 border border-[var(--sar-line)] bg-[var(--sar-panel-sunken)] font-mono text-[13px] tracking-tight text-stone-100"
+        data-testid="tracking-counters"
+      >
+        <div className="border-r border-[var(--sar-line)] px-3 py-3">
+          <span className="block text-[10px] font-bold uppercase tracking-[0.12em] text-stone-300">Devices</span>
+          <span className="mt-1 block text-lg font-black text-stone-100">{snapshot.devices.length}</span>
+        </div>
+        <div className="border-r border-[var(--sar-line)] px-3 py-3">
+          <span className="block text-[10px] font-bold uppercase tracking-[0.12em] text-stone-300">Fixes</span>
+          <span className="mt-1 block text-lg font-black text-stone-100">{snapshot.positions.length}</span>
+        </div>
+        <div className="border-r border-[var(--sar-line)] px-3 py-3">
+          <span className="block text-[10px] font-bold uppercase tracking-[0.12em] text-stone-300">Cache</span>
+          <span className="mt-1 block text-lg font-black text-amber-400">{cachedDeviceCount}</span>
+        </div>
+        <div className="px-3 py-3">
+          <span className="block text-[10px] font-bold uppercase tracking-[0.12em] text-stone-300">Stale</span>
+          <span className={`mt-1 block text-lg font-black ${staleDeviceCount > 0 ? 'text-rose-300' : 'text-stone-200'}`}>{staleDeviceCount}</span>
+        </div>
+      </div>
+
+      <div className="mt-4 space-y-3 border-t border-[var(--sar-line)] pt-4">
+        <div className="sar-readout px-3 py-2 text-[11px] font-medium text-stone-300">
+          <span className="block">Last success</span>
+          <span className="mt-1 block text-right font-mono font-bold text-stone-300">
+            {formatOperatorLocalTimestamp(status.lastSuccessAt)}
+          </span>
+        </div>
+        {feedHealthy ? (
+          <TrackingStatusMessage tone="healthy">
+            Telemetry stream healthy
+          </TrackingStatusMessage>
+        ) : null}
+      </div>
+    </div>
+  )
+}
+
+/** Shared tracking warnings and history, with standard-only stationary attention in place. */
+function TrackingDetails(props: TrackingStatusPanelProps & {
+  readonly readout: ReturnType<typeof useTrackingReadout>
+  readonly children?: React.ReactNode
+}) {
+  const { snapshot, status, criticalTrustWarning, unverifiedFixTimePositions } = props.readout
   const breadcrumbTrailMode = useTrackingStyleStore((state) => state.breadcrumbTrailMode)
   const setBreadcrumbTrailMode = useTrackingStyleStore((state) => state.setBreadcrumbTrailMode)
   const coverageState = useCoverageStore((state) => state.state)
@@ -84,9 +240,6 @@ export function TrackingStatusPanel(props: TrackingStatusPanelProps = {}) {
     governanceEvidenceHealth !== null
     ? governanceEvidenceHealth
     : activeEvidenceHealth
-  const stationaryAttentionCount = useStationaryAttentionStore((state) =>
-    Object.values(state.byDevice).filter((attention) => attention.state === 'attention').length,
-  )
   const exactBreadcrumbDotState = props.exactBreadcrumbDotState ?? storedExactBreadcrumbDotState
   // Judge what is drawn from the renderers' own geometry inputs, never the roster:
   // the line comes from the live trail, dots from inspection and its history.
@@ -117,15 +270,10 @@ export function TrackingStatusPanel(props: TrackingStatusPanelProps = {}) {
     [trailsVisible, hiddenBreadcrumbDeviceIds, lineDeviceIds, dotDeviceIds],
   )
   const trailLineNotDrawnSentence = describeTrailLineNotDrawn(trailDrawing.line)
-  const staleDeviceCount = snapshot.positions.filter((position) => position.device_cache_stale).length
-  const unverifiedFixTimePositions = snapshot.positions.filter(
-    (position) => position.fix_time_unverified === true,
-  )
   const unverifiedFixTimeCount = unverifiedFixTimePositions.length
   const aheadOfClockCount = snapshot.positions.filter(
     (position) => position.fix_time_ahead_of_clock === true,
   ).length
-  const cachedDeviceCount = snapshot.positions.filter((position) => position.data_origin === 'cache').length
   const boundedBreadcrumbDeviceCount =
     snapshot.breadcrumbMetadata?.deviceBudgets.filter((budget) => budget.truncated).length ?? 0
   const degradedBreadcrumbBudgets =
@@ -146,85 +294,13 @@ export function TrackingStatusPanel(props: TrackingStatusPanelProps = {}) {
         : Math.max(maximum ?? 0, budget.geometryErrorBoundMetres),
     null,
   )
-  const criticalTrustWarning = isCriticalTrackingTrustWarning(status.warning)
   // History and evidence warnings must not call positions live while the top bar says they are not [DON-375].
   const trackingLive = status.mode === 'online' && !criticalTrustWarning
   const historyTransfer = status.savedHistoryTransfer?.missionId === missionId ? status.savedHistoryTransfer : undefined
-  const modeLabel = getTrackingModeLabel(status)
-  // Online with old or unverified positions is not healthy: same rule as the
-  // Devices header and the top bar [M-20].
-  const freshnessWarning = describeTrackingFreshness(staleDeviceCount, unverifiedFixTimeCount)
-  const feedHealthy = status.mode === 'online' && !criticalTrustWarning && status.warning === null && freshnessWarning === null
-  // Connection-aware words for old positions: never "Feed connected" while
-  // tracking is offline or not connected [DON-358].
-  const freshnessMessage = freshnessWarning === null
-    ? null
-    : describeTrackingFeed(status, staleDeviceCount, unverifiedFixTimeCount, '')
-  const modeChipClassName =
-    feedHealthy
-      ? 'sar-status-chip-success'
-      : status.mode === 'online' && !criticalTrustWarning
-        ? 'sar-status-chip-warning'
-      : status.mode === 'offline' || criticalTrustWarning
-        ? 'sar-status-chip-alert'
-        : 'sar-status-chip-neutral'
-
   const simplified = props.variant === 'simplified'
 
   return (
-    <div
-      className={simplified ? 'text-sm' : 'sar-panel p-4 text-sm'}
-      data-testid="tracking-status"
-    >
-      {simplified ? null : <div className="mb-4 flex items-center justify-between border-b border-[var(--sar-line)] pb-3">
-        <div>
-          <span className="sar-section-label text-amber-300">Tracking System</span>
-          <p className="mt-1 text-[11px] uppercase tracking-[0.12em] text-stone-300">
-            telemetry stream
-          </p>
-        </div>
-        <div
-          className={`flex items-center gap-2 px-2 py-1 ${modeChipClassName}`}
-          data-testid="tracking-mode-chip"
-        >
-          <div
-            className={`h-2 w-2 rounded-full ${
-              feedHealthy
-                ? 'bg-emerald-300'
-                : status.mode === 'online' && !criticalTrustWarning
-                  ? 'bg-amber-300'
-                : status.mode === 'offline' || criticalTrustWarning
-                  ? 'bg-red-200 animate-pulse shadow-[0_0_10px_rgba(248,113,113,0.85)]'
-                  : 'bg-stone-300'
-            }`}
-          />
-          <span className="font-bold uppercase text-[11px]">{modeLabel}</span>
-        </div>
-      </div>}
-
-      {simplified ? null : <div className="mb-4 flex">
-        <button
-          className="sar-button w-full px-3 py-2 text-xs font-bold uppercase tracking-[0.1em]"
-          aria-describedby={status.warning === null && freshnessWarning === null ? undefined : 'tracking-status-message'}
-          data-testid="open-devices-workspace"
-          onClick={() => openWorkspace()}
-          type="button"
-        >
-          Open Devices
-        </button>
-      </div>}
-
-      {status.warning === null || simplified ? null : (
-        <TrackingStatusMessage tone={criticalTrustWarning ? 'critical' : 'warning'}>
-          {status.warning}
-        </TrackingStatusMessage>
-      )}
-      {status.warning !== null || freshnessMessage === null || simplified ? null : (
-        <TrackingStatusMessage tone={freshnessMessage.tone === 'alert' ? 'critical' : 'warning'}>
-          {freshnessMessage.headline}
-        </TrackingStatusMessage>
-      )}
-
+    <>
       {historyTransfer === undefined ? null : (
         <div className="mb-3 text-xs" role="status" data-testid="saved-history-transfer-status">
           <p className="mb-2">
@@ -308,15 +384,7 @@ export function TrackingStatusPanel(props: TrackingStatusPanelProps = {}) {
         </p>
       )}
 
-      {stationaryAttentionCount === 0 || simplified ? null : (
-        <p
-          className="mb-4 border-l-4 border-l-amber-400 bg-amber-400/15 px-3 py-2 text-xs font-medium leading-relaxed text-amber-100"
-          data-testid="stationary-attention-summary"
-        >
-          STATIONARY ATTENTION — {stationaryAttentionCount}{' '}
-          {stationaryAttentionCount === 1 ? 'device needs' : 'devices need'} stationary attention. Open Devices to review or acknowledge the presentation; movement clears the underlying state.
-        </p>
-      )}
+      {props.children}
 
       <CoverageStatusPanel
         state={missionCoverageState}
@@ -385,43 +453,7 @@ export function TrackingStatusPanel(props: TrackingStatusPanelProps = {}) {
           {trailLineNotDrawnSentence === null ? null : ` ${trailLineNotDrawnSentence}`}
         </p>
       ) : null}
-
-      {simplified ? null : <><div
-        className="grid grid-cols-4 border border-[var(--sar-line)] bg-[var(--sar-panel-sunken)] font-mono text-[13px] tracking-tight text-stone-100"
-        data-testid="tracking-counters"
-      >
-        <div className="border-r border-[var(--sar-line)] px-3 py-3">
-          <span className="block text-[10px] font-bold uppercase tracking-[0.12em] text-stone-300">Devices</span>
-          <span className="mt-1 block text-lg font-black text-stone-100">{snapshot.devices.length}</span>
-        </div>
-        <div className="border-r border-[var(--sar-line)] px-3 py-3">
-          <span className="block text-[10px] font-bold uppercase tracking-[0.12em] text-stone-300">Fixes</span>
-          <span className="mt-1 block text-lg font-black text-stone-100">{snapshot.positions.length}</span>
-        </div>
-        <div className="border-r border-[var(--sar-line)] px-3 py-3">
-          <span className="block text-[10px] font-bold uppercase tracking-[0.12em] text-stone-300">Cache</span>
-          <span className="mt-1 block text-lg font-black text-amber-400">{cachedDeviceCount}</span>
-        </div>
-        <div className="px-3 py-3">
-          <span className="block text-[10px] font-bold uppercase tracking-[0.12em] text-stone-300">Stale</span>
-          <span className={`mt-1 block text-lg font-black ${staleDeviceCount > 0 ? 'text-rose-300' : 'text-stone-200'}`}>{staleDeviceCount}</span>
-        </div>
-      </div>
-
-      <div className="mt-4 space-y-3 border-t border-[var(--sar-line)] pt-4">
-        <div className="sar-readout px-3 py-2 text-[11px] font-medium text-stone-300">
-          <span className="block">Last success</span>
-          <span className="mt-1 block text-right font-mono font-bold text-stone-300">
-            {formatOperatorLocalTimestamp(status.lastSuccessAt)}
-          </span>
-        </div>
-        {feedHealthy ? (
-          <TrackingStatusMessage tone="healthy">
-            Telemetry stream healthy
-          </TrackingStatusMessage>
-        ) : null}
-      </div></>}
-    </div>
+    </>
   )
 }
 

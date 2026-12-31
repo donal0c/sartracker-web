@@ -486,7 +486,14 @@ describe('live positions timed before the recorded start, through the running ap
     let answer = () => {}
     answering = new Promise((resolve) => { answer = resolve })
     realTime('11:00:01')
-    const mission = await start(['12'])
+    const mission = await start([])
+    // The operator needs a listed choice before Add. Supply only discovery,
+    // keeping the first poll (and every position) behind the existing gate.
+    await useParticipantStore.getState().controller!.applyRoster([{
+      device_id: '12', name: 'Tracker 12', status: 'unknown', last_seen: null,
+      unique_id: null, category: null, group_id: '101',
+    }])
+    expect(await add('12')).not.toBeNull()
     realTime('11:00:21')
     answer()
     for (const time of ['11:00:21', '11:01:01', '11:01:51']) {
@@ -508,9 +515,11 @@ describe('live positions timed before the recorded start, through the running ap
     outside = ['12']
     realTime('11:00:30')
     const mission = await start([])
-    await useParticipantStore.getState().controller!.addParticipant({
+    const people = useParticipantStore.getState().controller!
+    people.applyGroups([{ group_id: '101', name: 'Team A', parent_group_id: null }])
+    expect(await people.addParticipant({
       kind: 'group', confirmed_by: 'Coordinator', ref: { traccar_group_id: '101', name: 'Team A', member_device_ids: [] },
-    })
+    })).not.toBeNull()
     let saveJoining = () => {}
     let answer = () => {}
     beforeGroupSave = () => {

@@ -33,7 +33,7 @@ vi.mock('../../src/components/mission-control-panel', () => ({ MissionControlPan
 vi.mock('../../src/components/deferred-gpx-import-panel', () => ({ DeferredGpxImportPanel: nothing }))
 vi.mock('../../src/components/helicopter-panel', () => ({ HelicopterPanel: nothing }))
 vi.mock('../../src/components/tracking-status-panel', () => ({
-  TrackingStatusPanel: () => React.createElement('div', { 'data-testid': 'tracking-panel-stub' }),
+  SimplifiedTrackingStatusPanel: () => React.createElement('div', { 'data-testid': 'tracking-panel-stub' }),
 }))
 vi.mock('../../src/components/layer-filter-panel', () => ({
   LayerFilterPanel: () => React.createElement('div', { 'data-testid': 'layers-panel-stub' }),
