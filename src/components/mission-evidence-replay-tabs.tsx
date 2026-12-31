@@ -265,9 +265,10 @@ export function SearchOperationsTab(props: {
     const failureKey = JSON.stringify(['assignment', props.mission.id, input])
     // A second click can arrive before the form is redrawn as disabled, so it is refused here too.
     if (!beginSave(props.mission.id, 'assignment')) return
-    const recordId = recordIdFor(failureKey)
     setMessage(null)
+    let recordId: string | undefined
     try {
+      recordId = recordIdFor(failureKey)
       await props.controller.recordSearchAssignment({ ...input, id: recordId })
       clearFailure(failureKey)
       setMessage('Assignment recorded as a revision-safe operational record.')
@@ -319,9 +320,10 @@ export function SearchOperationsTab(props: {
     }
     const failureKey = JSON.stringify(['pass', props.mission.id, input])
     if (!beginSave(props.mission.id, 'pass')) return
-    const recordId = recordIdFor(failureKey)
     setMessage(null)
+    let recordId: string | undefined
     try {
+      recordId = recordIdFor(failureKey)
       await props.controller.recordSearchPass({ ...input, id: recordId })
       clearFailure(failureKey)
       setMessage(`Coordinator-declared ${outcome} pass recorded. Geometry did not set the outcome.`)

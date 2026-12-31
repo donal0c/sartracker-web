@@ -13,7 +13,7 @@ export type ReviewFailure = {
    * The id a search record was sent under. The save may have reached the database, so an
    * identical retry reuses it while this notice stands; once the notice goes, so does the id.
    */
-  readonly recordId?: string
+  readonly recordId?: string | undefined
 }
 
 /** What did not happen, as the first words of every notice. */

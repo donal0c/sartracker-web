@@ -524,6 +524,25 @@ describe('docked Review follows the running mission [audit B9]', { timeout: 30_0
       expect(await stored()).toHaveLength(1)
     })
 
+    it('reports the failure and unlocks the form when no record id can be made', async () => {
+      const makeId = vi.spyOn(globalThis.crypto, 'randomUUID')
+        .mockImplementationOnce(() => { throw new Error('No id could be made.') })
+      try {
+        await record()
+        await waitUntil(() => expect(field('search-operation-error')?.textContent).toBe('No id could be made.'))
+      } finally {
+        makeId.mockRestore()
+      }
+      expect(notices()).toHaveLength(1)
+      expect(writes).toBe(0)
+      await waitForForm()
+
+      await press(button)
+      await waitUntil(() => expect(field('search-operation-feedback')).not.toBeNull())
+      expect(await stored()).toHaveLength(1)
+      expect(notices()).toEqual([])
+    })
+
     it('does not overwrite an unconfirmed record when the entry is changed first', async () => {
       aroundWrite = async (write) => { await write(); throw new Error('The answer was lost.') }
       await record()
