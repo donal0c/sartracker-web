@@ -10,6 +10,8 @@ import type { IngestEvidenceLossReason } from '../../domain/tracking-ingest-evid
 
 export const REJECTION_EVIDENCE_DELIVERY_BATCH_HYPOTHESIS = 256
 export const REJECTION_EVIDENCE_PENDING_MEMORY_CAP_HYPOTHESIS = 4_096
+/** History waits for storage beyond half the buffer: current positions cannot be asked for again. */
+const HISTORY_EVIDENCE_PENDING_SHARE = REJECTION_EVIDENCE_PENDING_MEMORY_CAP_HYPOTHESIS / 2
 const PENDING_HEALTH_REFRESH_MAX_DELAY_MS = 30_000
 
 type RejectionEvidenceMissionStore = {
@@ -274,11 +276,11 @@ export function createRejectionEvidenceDelivery(
   }
 
   /**
-   * Schedules delivery of one live history reply's unusable rows. It waits only
-   * when the buffer cannot hold the next piece, so a burst larger than the
-   * buffer is saved in turn instead of being counted as lost. If storage takes
-   * nothing, it rejects: the caller then leaves that history window open and
-   * asks for the same rows again [DON-464].
+   * Schedules delivery of one history reply's unusable rows. Trails are cut for
+   * the whole reply first. Rows beyond history's share of the buffer then wait
+   * for storage, so a large burst is saved in turn. If storage takes nothing,
+   * the rest is held as far as the buffer allows and any row that does not fit
+   * is recorded as lost, so no received row goes unaccounted for [DON-464].
    */
   async function recordHistoryEvidence(
     rejections: readonly CurrentPositionRejection[],
@@ -289,31 +291,35 @@ export function createRejectionEvidenceDelivery(
       recordEvidence(rejections, context)
       return
     }
+    if (accepting) interruptRejectedTrails(missionId, rejections)
     for (let start = 0; start < rejections.length; start += REJECTION_EVIDENCE_DELIVERY_BATCH_HYPOTHESIS) {
       const batch = rejections.slice(start, start + REJECTION_EVIDENCE_DELIVERY_BATCH_HYPOTHESIS)
       // No await may separate this check from staging: another caller could take the room.
-      while (accepting && !hasPollingRoom(missionId, batch)) await makePollingRoom(missionId)
+      while (accepting && !hasHistoryRoom(missionId, batch)) {
+        if (!await makeHistoryRoom(missionId) && accepting) {
+          recordEvidence(rejections.slice(start), context)
+          return
+        }
+      }
       if (!accepting) throw new Error('Rejected-position evidence is no longer accepted.')
       stageEvidence(batch, context, false)
     }
   }
 
-  /** Whether the buffer polling uses fits the rows of a batch not already held or saved. */
-  function hasPollingRoom(missionId: string, batch: readonly CurrentPositionRejection[]): boolean {
+  /** Whether history's share of the buffer fits the rows of a batch not already held or saved. */
+  function hasHistoryRoom(missionId: string, batch: readonly CurrentPositionRejection[]): boolean {
     const held = pendingByMissionAndAnomaly.size - awaitedMissionByPendingKey.size
-    return held + countNewRows(missionId, batch) <= REJECTION_EVIDENCE_PENDING_MEMORY_CAP_HYPOTHESIS
+    return held + countNewRows(missionId, batch) <= HISTORY_EVIDENCE_PENDING_SHARE
   }
 
-  /** Saves one held batch, this mission's own first, or rejects when storage takes nothing. */
-  async function makePollingRoom(missionId: string): Promise<void> {
+  /** Saves one held batch, this mission's own first. Returns false when storage takes nothing. */
+  async function makeHistoryRoom(missionId: string): Promise<boolean> {
     if (flushInFlight !== null) {
       // This may be another mission's batch, so its failure decides nothing here.
       await flushInFlight
-      return
+      return true
     }
-    if (!await runTrackedFlush(hasPendingMission(missionId) ? missionId : undefined)) {
-      throw new Error('Rejected-position evidence could not be saved, so this history reply will be requested again.')
-    }
+    return runTrackedFlush(hasPendingMission(missionId) ? missionId : undefined)
   }
 
   /** Counts the distinct rows of a batch that are neither held nor already saved. */
