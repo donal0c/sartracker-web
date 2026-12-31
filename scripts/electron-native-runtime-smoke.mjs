@@ -64,7 +64,7 @@ async function main() {
   report.harness = Object.fromEntries(await Promise.all([
     'scripts/electron-native-runtime-smoke.mjs', 'build/packaged-page-diagnostics.js',
     'build/electron-repair-train-d-smoke-lib.js', 'electron/diagnostic-sanitizer.cjs',
-    'build/native-runtime-smoke-receipt.js',
+    'shared/diagnostic-sanitizer.mjs', 'build/native-runtime-smoke-receipt.js',
   ].map(async file => [file, hash(await readFile(path.join(root, file)))])))
   app = await electron.launch({
     executablePath,

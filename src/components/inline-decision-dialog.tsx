@@ -15,12 +15,14 @@ type InlineDecisionDialogProps = {
   readonly className: string
   readonly 'data-testid': string
   readonly onCancel: () => void
+  /** The confirmed action is running and cannot be stopped: Escape must not hide it. */
+  readonly busy?: boolean
   readonly children: ReactNode
 }
 
-/** Keeps one destructive inline decision keyboard-contained and dismissible. */
+/** Keeps one destructive inline decision keyboard-contained and dismissible until its action is running. */
 export function InlineDecisionDialog(props: InlineDecisionDialogProps) {
-  const { onCancel } = props
+  const { onCancel, busy = false } = props
   const panelRef = useRef<HTMLDivElement>(null)
   const returnFocusRef = useRef<Element | null>(null)
   const [refusedWorkspace, setRefusedWorkspace] = useState<string | null>(null)
@@ -45,6 +47,17 @@ export function InlineDecisionDialog(props: InlineDecisionDialogProps) {
     }
   }, [])
 
+  // The pressed button turns off while busy, so hold the keyboard on the
+  // question, then hand it back to the first control if the action is refused.
+  const wasBusyRef = useRef(false)
+  useEffect(() => {
+    const panel = panelRef.current
+    if (panel === null || busy === wasBusyRef.current) return
+    wasBusyRef.current = busy
+    if (busy) panel.focus()
+    else focusFirstElement(panel)
+  }, [busy])
+
   useEffect(() => {
     const handleDocumentKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return
@@ -53,18 +66,18 @@ export function InlineDecisionDialog(props: InlineDecisionDialogProps) {
       event.preventDefault()
       event.stopPropagation()
       event.stopImmediatePropagation()
-      onCancel()
+      if (!busy) onCancel()
     }
     document.addEventListener('keydown', handleDocumentKeyDown, true)
     return () => document.removeEventListener('keydown', handleDocumentKeyDown, true)
-  }, [onCancel])
+  }, [busy, onCancel])
 
   function handleKeyDown(event: ReactKeyboardEvent<HTMLDivElement>): void {
     if (event.key === 'Escape') {
       event.preventDefault()
       event.stopPropagation()
       event.nativeEvent.stopImmediatePropagation()
-      onCancel()
+      if (!busy) onCancel()
       return
     }
     if (panelRef.current !== null) trapTabKey(event.nativeEvent, panelRef.current)
@@ -72,6 +85,7 @@ export function InlineDecisionDialog(props: InlineDecisionDialogProps) {
 
   return (
     <div
+      aria-busy={busy}
       aria-describedby={props.describedBy}
       aria-labelledby={props.labelledBy}
       className={props.className}
@@ -83,7 +97,7 @@ export function InlineDecisionDialog(props: InlineDecisionDialogProps) {
     >
       {refusedWorkspace === null ? null : (
         <p className="mb-2 text-[13px] font-semibold text-amber-300" data-testid="decision-refused-workspace" role="status">
-          {refusedWorkspace} did not open. Answer this question first.
+          {refusedWorkspace} did not open. {busy ? 'Wait for this to finish.' : 'Answer this question first.'}
         </p>
       )}
       {props.children}

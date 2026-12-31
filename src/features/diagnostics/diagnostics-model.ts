@@ -1,3 +1,4 @@
+import { sanitizeReportText } from '../../../shared/diagnostic-sanitizer.mjs'
 import type { MissionRuntimeState } from '../mission/mission-store'
 import type { MissionGovernanceRuntimeState } from '../mission/start-mission-governance-runtime'
 import type { AppSettings, RuntimeBootstrapSettings } from '../settings/settings-types'
@@ -196,12 +197,12 @@ export function buildDiagnosticsSnapshot(
           : `${repairMission.name} (${repairMission.status})`,
       available: repairMission !== undefined,
     },
-    supportReport: buildSupportReport({
+    supportReport: sanitizeReportText(buildSupportReport({
       ...input,
       reportFileName,
       warnings,
       repairMission,
-    }),
+    })),
   }
 }
 

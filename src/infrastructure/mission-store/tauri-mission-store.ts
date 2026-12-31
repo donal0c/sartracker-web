@@ -1427,10 +1427,11 @@ export type MissionStore = Partial<RetiredGpxStore> & {
     readonly display_name?: string
     readonly metadata_json?: string | null
     /** The file the operator's row named; a track that moved to another file is refused. */
-    readonly expected_source_path?: string
+    readonly expected_source_path: string
+    readonly expected_revision_sequence: number
   }) => Promise<GpxTrackImport>
   /** `expectedSourcePath` is the file the operator's row named; a track that moved to another file is refused. */
-  readonly deleteGpxImport: (importId: string, expectedSourcePath?: string) => Promise<boolean>
+  readonly deleteGpxImport: (importId: string, expectedSourcePath: string, expectedRevision: number) => Promise<boolean>
   readonly listGpxImportRevisions?: (importId: string) => Promise<readonly Readonly<Record<string, unknown>>[]>
   readonly listGpxImportRevisionPage?: (input: {
     readonly importId: string
@@ -1445,7 +1446,8 @@ export type MissionStore = Partial<RetiredGpxStore> & {
     readonly outing_id: string
     readonly assigned_by?: string | null
     /** The file the operator's row named; a track that moved to another file is refused. */
-    readonly expected_source_path?: string
+    readonly expected_source_path: string
+    readonly expected_revision_sequence: number
   }) => Promise<GpxTrackImport>
   readonly importGpxEvidencePaths?: (input: {
     readonly missionId: string
@@ -1584,7 +1586,9 @@ export function createTauriMissionStore(): MissionStore {
     upsertGpxImport: (input) => invoke<GpxTrackImport>('upsert_gpx_import', { input }),
     listGpxImports: (missionId) =>
       invoke<readonly GpxTrackImport[]>('list_gpx_imports', { missionId }),
-    deleteGpxImport: (importId) => invoke<boolean>('delete_gpx_import', { importId }),
+    deleteGpxImport: async () => {
+      throw new Error('This runtime cannot verify the selected GPX version. Use the desktop app to retire this track.')
+    },
     getMission: (missionId) => invoke<Mission>('get_mission', { missionId }),
     listMissions: () => invoke<readonly Mission[]>('list_missions'),
     getActiveMission: () => invoke<Mission | null>('get_active_mission'),

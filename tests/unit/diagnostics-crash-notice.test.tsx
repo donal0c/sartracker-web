@@ -21,7 +21,7 @@ afterEach(() => { cleanup?.() })
 /** Opens Diagnostics with a stub controller and the given previous-session state. */
 async function openDiagnostics(state: CrashRecoveryState) {
   fake.crashState = state
-  useDiagnosticsStore.setState({ controller: { load: async () => undefined } as never })
+  useDiagnosticsStore.setState({ controller: { load: async () => undefined, clearFeedback: vi.fn() } as never })
   useDiagnosticsWorkspaceStore.setState({ open: true })
   const host = document.createElement('div')
   document.body.append(host)
@@ -31,6 +31,33 @@ async function openDiagnostics(state: CrashRecoveryState) {
   await act(async () => undefined)
   return document.body
 }
+
+it('filters raw report values at the clipboard boundary [DON-458]', async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined)
+  vi.stubGlobal('navigator', { clipboard: { writeText } })
+  try {
+    useDiagnosticsStore.setState({ snapshot: {
+      summaryRows: [], storageRows: [], trackingRows: [], configurationRows: [], missionOptions: [],
+      repair: {}, warnings: [], supportReport: [
+        'pass phrase=Dummy Tail', 'RecoveryCode: Dummy Tail', 'Cookie: sid=Dummy Tail; extra=Second',
+        'Authorization: Bearer\r\n  SyntheticTail', "token: 'Dummy", '[configuration]',
+        'auth: Dummy Tail', JSON.stringify({ cookie: { nested: ['Dummy Tail'] }, echo: 'Dummy Tail', retry: 3 }),
+        'status: healthy',
+      ].join('\n'),
+    } as never })
+    const body = await openDiagnostics({ uncleanShutdown: false, lastCrash: null })
+    await act(async () => body.querySelector<HTMLButtonElement>('[data-testid="diagnostics-copy-report"]')!.click())
+    expect(writeText).toHaveBeenCalledOnce()
+    const copied = writeText.mock.calls[0]![0]
+    expect(copied).not.toMatch(/Dummy|Tail|Second/)
+    expect(copied).toContain('"retry":3')
+    expect(copied).toContain('[configuration]')
+    expect(copied).toContain('status: healthy')
+  } finally {
+    vi.unstubAllGlobals()
+    act(() => useDiagnosticsStore.setState({ snapshot: null }))
+  }
+})
 
 it('uses the agreed wording after a genuine unexpected shutdown [DON-284]', async () => {
   const body = await openDiagnostics({ uncleanShutdown: true, lastCrash: null })

@@ -617,6 +617,7 @@
             created, check the selection and try again. Wait until Start finishes before changing tracking settings.
             If the mission starts with an enrolment warning, check People and add anyone missing with history
             from Mission start. Select <strong>I’ve checked People</strong> to dismiss the warning.
+            The mission is already running, so its name and roll back time are cleared from the Start form.
             Before you press Start, a ticked radio that disappears from the server's device list is
             unticked with a message naming it. If the group list was read more recently than the device
             list, groups cannot be ticked until a newer device list arrives, and the Start step says so.
@@ -792,7 +793,7 @@
             <figcaption>Finish asks you to confirm. Data remains saved.</figcaption>
           </figure>
           <ol>
-            <li>Press <strong>Finish</strong>, then <strong>Confirm Finish</strong> (or <strong>Cancel</strong>).</li>
+            <li>Press <strong>Finish</strong>, then <strong>Confirm Finish</strong> (or <strong>Cancel</strong>). While it says <strong>Finishing…</strong> it can no longer be cancelled, so <strong>Cancel</strong> and Escape do nothing. If Finish is refused, the reason shows and you can cancel or try again.</li>
             <li>While the Finish question is showing, Settings, Diagnostics and All devices do not open over it; the question says so. Answer it first. If Review is open beside the map, it stays open and fills the screen once Finish is done.</li>
             <li>If an outing is still open, the dialog says so and offers <strong>End outing now</strong>. Finishing does not invent an end time for it.</li>
             <li>The mission returns to <strong>IDLE</strong> and a <a href="#archive"><strong>Mission Governance</strong></a> card appears so you can archive and lock it.</li>
@@ -1416,6 +1417,7 @@
             <li>With many tracks, each one is drawn with less detail so they all fit. If the map still cannot draw every track (more than 512, or a track with too many separate pieces), a yellow notice on the map says <em>Map shows X of Y imported GPX tracks</em> and names the ones left out (the notice shows two lines; hold the pointer over it to read it all, and every left-out track is marked in the GPX panel); the panel summary adds <em>N not drawn</em> and those rows say <strong>Not drawn on map</strong>. If the map could not be refreshed, the notice starts with <em>GPX map not refreshed</em>, says how many tracks it still shows from the last successful read and that newer imports may be missing; the map keeps the tracks it last drew.</li>
             <li>Each track's row says <strong>On map</strong>, or <strong>Hidden on map</strong> with the reason (<em>GPX Tracks is off in Layers</em> or <em>this track is off in Layers</em>) and a <strong>Show on map</strong> button. A listed track is not necessarily drawn: check this line if you cannot find a track.</li>
             <li><strong>Show on map</strong> displays the chosen track once the change is saved. If GPX Tracks was switched off, the other hidden tracks stay hidden. If saving fails, the map and Layers keep their saved settings and the GPX panel shows a warning. Press <strong>Show on map</strong> again to retry.</li>
+            <li>If a track changes while you are assigning an outing, changing its colour or retiring it, SAR Tracker stops the action and refreshes the list and map. This can happen even when the file name stays the same or new points are added. Check the latest track before choosing again. The action is never retried automatically.</li>
             <li>Each imported track has its own colour. <strong>Retire</strong> takes it off the map but keeps the record; the retired track stays in the mission history and Replay.</li>
             <li><strong>Bring a retired track back</strong> from <strong>Layers → Add GPX, helicopters → Retired tracks</strong>. Check the file path and retirement time, then press <strong>Restore</strong>. You don’t need the file. The saved track keeps its name, colour and outing. If it’s hidden, use <strong>Show on map</strong>. Review records the restore and Replay keeps the track hidden while it was retired. A locked mission must be unlocked for correction first.</li>
             <li>To use a changed file instead, import the same file again with <strong>Import Files</strong> or <strong>Import Folder</strong>. The same track returns with the new version saved too.</li>
@@ -1647,6 +1649,9 @@
             archive. You must type the archive's credential again and the mission name. It frees space for
             reuse; it is not secure erasure. <strong>Keep the archive file and its passphrase or recovery
             code</strong>: recovering those rows depends on them. Do not run cleanup during operations.
+            If cleanup says it <em>could not confirm that the archive file is present and unchanged</em>, do not
+            rely on that archive: look for another copy, then close and reopen <strong>Review Archive Cleanup</strong>
+            to check again.
           </p>
 
           <h3>If the app says evidence was lost</h3>
@@ -1797,6 +1802,12 @@
             <img src="assets/diagnostics-export.png" alt="Diagnostics buttons: Copy Report, Export Report, Export Support Bundle, incident time box and Export Incident Bundle" />
             <figcaption>The export buttons.</figcaption>
           </figure>
+          <p>
+            <strong>Keep earlier reports, clipboard copies and test screenshots private until reviewed.</strong>
+            Copy Report and the export buttons hide recognised secrets. Names and other details in free text
+            can still identify people. Check the preview before copying and check the saved file before sharing.
+            Copying or exporting does not change your error reporting choice.
+          </p>
           <ol>
             <li>Take a screenshot of what you see, if you can.</li>
             <li>Note the time it happened.</li>

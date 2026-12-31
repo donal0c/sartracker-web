@@ -33,7 +33,7 @@ export async function createReplayOutingFixture(profile) {
         const match = /^replay-outing-(\d{3})\.gpx$/u.exec(entry.file_name)
         if (!match) throw new Error('Replay outing imported filename differs.')
         const index = Number(match[1])
-        await store.assignGpxImportToOuting({import_id:entry.id,outing_id:outings[index],assigned_by:'Synthetic replay fixture'})
+        await store.assignGpxImportToOuting({import_id:entry.id,expected_source_path:entry.source_path,expected_revision_sequence:entry.revision_sequence,outing_id:outings[index],assigned_by:'Synthetic replay fixture'})
         imports.push({id:entry.id,outingId:outings[index],index})
       }
     }

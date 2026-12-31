@@ -6,6 +6,7 @@ export const COMPOSITE_SOURCE_MANIFEST_PATHS = Object.freeze([
   'electron/mission-archive-ipc.cjs', 'electron/archive-review-ipc.cjs',
   'electron/archive-review-sessions.cjs', 'electron/gpx-evidence-import-worker.cjs',
   'electron/diagnostic-sanitizer.cjs',
+  'shared/diagnostic-sanitizer.mjs',
   'src/features/diagnostics/diagnostic-event-log.ts',
   'scripts/qualification/composite-probe.mjs',
   'scripts/qualification/composite-family-receipts.mjs',

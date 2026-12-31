@@ -91,6 +91,35 @@ describe('electron runtime files', () => {
     expect(entries).not.toContain('tracking-cache.tmp')
   })
 
+  it('removes whole private fields from reports and both bundle types [DON-458]', async () => {
+    const ts = '2026-06-09T17:12:00.000Z'
+    const files = await createRuntimeFiles({
+      readRecentCrashes: async () => [{ ts, summary: 'Cookie: id=Dummy Tail; sid=Second', detail: 'auth: Dummy Tail' }],
+      readRecentLog: async () => [{ ts, event: 'poll_failed', cookie: ['Dummy Tail'], echo: 'Dummy Tail' }],
+    })
+    const contents = [
+      'Diagnostics Report', 'passphrase: Dummy Tail', 'recovery code=Dummy Tail', 'auth: Dummy Tail',
+      'Cookie: id=Dummy Tail; sid=Second', 'Set-Cookie: Dummy Tail', 'api key: Dummy Tail',
+      'Cookie: test=Dummy;\n  second=SyntheticTail', 'layer failure: {"type":"broken',
+      '[configuration]', 'status: healthy',
+      'event: ' + JSON.stringify({ auth: { nested: ['Dummy Tail'] }, retry: 3, echo: 'Dummy Tail' }, null, 2),
+      JSON.stringify({ payload: JSON.stringify({ cookie: ['Dummy Tail'] }) }),
+      'status: healthy',
+    ].join('\n')
+    for (const file of [
+      await files.exportDiagnosticsReport({ fileName: 'report.txt', contents }),
+      await files.exportSupportBundle({ fileName: 'bundle.txt', contents }),
+      await files.exportSupportBundle({ fileName: 'incident.txt', contents,
+        timeFrame: { incidentAt: ts, beforeMinutes: 30, afterMinutes: 30 } }),
+    ]) {
+      const report = await readFile(file, 'utf8')
+      expect(report).not.toMatch(/Dummy|Tail|Second/)
+      expect(report).toContain('[configuration]\nstatus: healthy')
+      expect(report).toContain('"retry":3')
+      if (!file.endsWith('report.txt')) expect(report).toContain('poll_failed')
+    }
+  })
+
   it('exports a sanitized allow-listed diagnostics report without profile files or secrets', async () => {
     const files = await createRuntimeFiles()
 
