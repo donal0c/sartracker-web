@@ -73,6 +73,16 @@ describe('traccar normalization', () => {
     expect(position.speed).toBeCloseTo(18.52, 3)
   })
 
+  it('uses the original server receipt on a first poll after restart without changing GPS evidence [DON-523]', () => {
+    const raw = { ...positionsFixture[0], fixTime: '2026-04-06T10:40:00.000Z' }
+    expect(normalizeTraccarPosition(raw, 'live')).toMatchObject({
+      timestamp: raw.fixTime, timestamp_source: 'fix', fix_time_unverified: false, fix_time_suspect: true,
+    })
+    for (const serverTime of ['2026-04-06T10:38:00Z', 'invalid', undefined]) {
+      expect(normalizeTraccarPosition({ ...raw, serverTime }, 'live').fix_time_suspect).toBeUndefined()
+    }
+  })
+
   it('keeps a device-time-only current location explicitly fix-time unverified [DON-267] [SAR-QA-021]', () => {
     const position = normalizeTraccarPosition(
       {

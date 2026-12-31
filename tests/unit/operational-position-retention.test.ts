@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { selectNewestKnownFixes } from '../../src/features/tracking/newest-known-fix'
 
 import { createOperationalPositionRetention } from '../../src/features/participants/operational-position-retention'
 import { createParticipationScope } from '../../src/features/participants/participation-scope'
@@ -89,17 +90,55 @@ const ACTIVE_PARTICIPANT_SCOPE = createParticipationScope({
 })
 
 describe('operational position retention', () => {
+  it('keeps an impossible time suspect across polls and delayed history, without poisoning corrected fixes [DON-523]', () => {
+    const retention = createOperationalPositionRetention()
+    const future = { ...POSITION, timestamp: '2026-04-06T11:10:00.000Z' }
+    const corrected = { ...POSITION, id: '2', lat: 52.001, timestamp: '2026-04-06T11:08:30.000Z' }
+    const poll = (time: string, position: NormalizedTrackingPosition, breadcrumbs: NormalizedTrackingPosition[] = []) =>
+      retention.apply({ ...FIRST_SNAPSHOT, positions: [position], breadcrumbs }, ACTIVE_PARTICIPANT_SCOPE,
+        new Date('2026-04-06T' + time + 'Z'), 'mission-1')
+    poll('11:00:00', future)
+    const repeated = poll('11:08:05', { ...future })
+    expect(repeated.positions[0]).toMatchObject({ device_cache_stale: true, fix_time_suspect: true })
+    expect(repeated.devices[0]?.last_seen).toBe(DEVICE.last_seen)
+    expect(poll('11:08:35', corrected).positions).toEqual([corrected])
+    const delayed = poll('11:10:05', corrected, [{ ...future }])
+    expect(selectNewestKnownFixes(delayed.positions, delayed.breadcrumbs)).toEqual([corrected])
+    expect(delayed.breadcrumbs[0]?.timestamp).toBe(future.timestamp)
+    expect(poll('11:10:06', POSITION).positions).toEqual([corrected])
+    expect(poll('11:10:07', { ...future }).positions).toEqual([corrected])
+    expect(poll('11:10:08', { ...future, timestamp: '2026-04-06T11:10:08.000Z' }).positions[0]?.device_cache_stale).toBe(false)
+    for (const time of ['11:16:00', '11:16:30']) {
+      expect(poll(time, POSITION).positions[0]).toMatchObject({ timestamp: '2026-04-06T11:10:08.000Z', device_cache_stale: true })
+    }
+  })
+
+  it('rechecks history on a backwards clock step and retains the warning when time catches up [DON-523]', () => {
+    const retention = createOperationalPositionRetention()
+    const breadcrumbs = [POSITION]
+    const poll = (time: string) => retention.apply({ ...FIRST_SNAPSHOT, breadcrumbs }, ACTIVE_PARTICIPANT_SCOPE,
+      new Date('2026-04-06T' + time + 'Z'), 'mission-1')
+    expect(poll('11:00:00').positions).toEqual([POSITION])
+    expect(poll('10:56:00').breadcrumbs[0]?.fix_time_suspect).toBe(true)
+    expect(poll('11:00:00').positions[0]?.device_cache_stale).toBe(true)
+  })
+
   it('updates health without rereading unchanged history on omitted polls [DON-427]', () => {
     let reads = 0
-    const breadcrumbs = Array.from({ length: 1_000 }, (_, i) => ({
+    const breadcrumbs = Array.from({ length: 100_000 }, (_, i) => ({
       ...POSITION, id: String(i),
-      get timestamp() { reads++; return POSITION.timestamp },
+      get timestamp() { reads++; return i === 99_999 ? '2026-04-06T11:10:00.000Z' : POSITION.timestamp },
     }))
     const retention = createOperationalPositionRetention()
     retention.apply({ ...FIRST_SNAPSHOT, breadcrumbs }, ACTIVE_PARTICIPANT_SCOPE,
       new Date('2026-04-06T11:00:00Z'), 'mission-1')
     reads = 0
     const omitted = { ...EMPTY_SNAPSHOT, breadcrumbs }
+    for (let i = 1; i < 30; i++) {
+      const current = retention.apply(omitted, ACTIVE_PARTICIPANT_SCOPE,
+        new Date(Date.parse('2026-04-06T11:00:00Z') + i * 1000), 'mission-1')
+      expect(current.breadcrumbs.at(-1)?.fix_time_suspect).toBe(true)
+    }
     expect(retention.apply(omitted, ACTIVE_PARTICIPANT_SCOPE,
       new Date('2026-04-06T11:01:00Z'), 'mission-1').positions).toEqual([POSITION])
     expect(retention.apply(omitted, ACTIVE_PARTICIPANT_SCOPE,
@@ -127,10 +166,7 @@ describe('operational position retention', () => {
     expect(omitted.devices.map((device) => device.device_id)).toEqual([DEVICE.device_id])
   })
 
-  it('keeps the clock warning on a retained marker whose newest breadcrumb is ahead of the clock [DON-349 M-06 review]', () => {
-    // The current fix is on time, but the device's newest breadcrumb is five
-    // minutes ahead. Marker selection draws that breadcrumb, so the retained
-    // position must keep the warning when a later poll omits the current row.
+  it('keeps a sound current marker instead of switching it to an impossible breadcrumb [DON-523]', () => {
     const retention = createOperationalPositionRetention()
     const futureBreadcrumb: NormalizedTrackingPosition = {
       ...POSITION,
@@ -144,10 +180,8 @@ describe('operational position retention', () => {
     const omitted = retention.apply({ ...EMPTY_SNAPSHOT, devices: [DEVICE], breadcrumbs: [POSITION, futureBreadcrumb] },
       ACTIVE_PARTICIPANT_SCOPE, new Date('2026-04-06T11:00:05.000Z'), 'mission-1')
 
-    expect(omitted.positions).toEqual([expect.objectContaining({
-      device_id: DEVICE.device_id,
-      fix_time_ahead_of_clock: true,
-    })])
+    expect(omitted.breadcrumbs[1]?.fix_time_suspect).toBe(true)
+    expect(selectNewestKnownFixes(omitted.positions, omitted.breadcrumbs)).toEqual([POSITION])
   })
 
   it('advances retained cache age and expires by cache age after an omitted current row [DON-267]', () => {

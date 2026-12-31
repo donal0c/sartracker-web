@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { openWorkspacePanel } from './helpers/workspace-panels'
+import { openParticipantPickers, openWorkspacePanel } from './helpers/workspace-panels'
 import { pauseMission, startMission } from './visual/helpers/test-setup'
 import { expectMapTargetAt } from './helpers/map-target'
 
@@ -116,6 +116,54 @@ for (const renderer of ['maplibre', 'leaflet']) {
     await expect(card).toHaveCount(0)
   })
 }
+
+test('clock catch-up cannot refresh a position or undo a correction [DON-523]', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1180, height: 760 })
+  await page.goto('/?missionHarness=1&missionModel=1')
+  await page.getByTestId('app-title').waitFor()
+  await page.evaluate(() => window.__SARTRACKER_BROWSER_HARNESS__!.setParticipantDiscovery({
+    groups: [], devices: [{ device_id: 'alpha', name: 'Alpha', status: 'online',
+      last_seen: new Date().toISOString(), unique_id: null, category: null }],
+  }))
+  await openParticipantPickers(page)
+  await page.getByTestId('participant-device-picker').getByText('Alpha', { exact: true }).click()
+  await page.getByTestId('mission-name-input').fill('Synthetic position times')
+  await page.getByTestId('mission-start-btn').click()
+  await expect(page.getByTestId('mission-control')).toHaveAttribute('data-mission-phase', 'active')
+  const start = Date.now()
+  const poll = async (seconds: number) => {
+    await page.clock.setFixedTime(new Date(start + seconds * 1000))
+    await page.evaluate(async ({ start, seconds }) => {
+      const future = {
+        id: '3', device_id: 'alpha', lat: 51.99817, lon: -9.74406, altitude: null,
+        speed: null, battery: null, accuracy: null, timestamp: new Date(start + 600000).toISOString(),
+        timestamp_source: 'fix' as const, source: null, data_origin: 'live' as const,
+        cache_age_seconds: null, device_cache_stale: false,
+      }
+      const corrected = { ...future, id: '4', lat: 51.99917, timestamp: new Date(start + 510000).toISOString() }
+      await window.__SARTRACKER_BROWSER_HARNESS__!.injectTrackingSnapshot({
+        devices: [{ device_id: 'alpha', name: 'Alpha', status: 'online', last_seen: new Date().toISOString(), unique_id: null, category: null }],
+        positions: [seconds < 510 ? future : corrected], breadcrumbs: seconds >= 600 ? [future] : [],
+      })
+    }, { start, seconds })
+  }
+  await poll(0)
+  await openWorkspacePanel(page, 'people')
+  await page.getByRole('button', { name: 'Show position for Alpha' }).click()
+  const card = page.getByTestId('person-card')
+  await expect(card).toContainText('ahead of laptop clock')
+  await poll(485)
+  await expect(card).toContainText('age unknown')
+  await expect(page.getByTestId('ws-person-status-alpha')).toContainText('age unknown')
+  await expect(page.getByTestId('ws-tracking-headline')).toHaveClass(/ws-health-warning/)
+  await page.screenshot({ path: testInfo.outputPath('suspect.png') })
+  await poll(515)
+  await expect(card).toContainText('V 80269 84392')
+  await poll(605)
+  await expect(card).toContainText('V 80269 84392')
+  await expect(card).not.toContainText('age unknown')
+  await page.screenshot({ path: testInfo.outputPath('corrected.png') })
+})
 
 test('a clock ahead of the laptop gets an amber explanation without an invented age [DON-386]', async ({ page }, testInfo) => {
   await page.goto('/?missionHarness=1')

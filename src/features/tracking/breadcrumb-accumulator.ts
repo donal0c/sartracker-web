@@ -533,6 +533,7 @@ export const COMPARED_POSITION_KEYS = [
   'timestamp_source',
   'fix_time_unverified',
   'fix_time_ahead_of_clock',
+  'fix_time_suspect',
   'source',
   'data_origin',
   'cache_age_seconds',

@@ -1,8 +1,10 @@
 import { getNewestBreadcrumbMsByDevice } from '../tracking/newest-known-fix'
+import { createObservationClock } from '../tracking/observation-clock'
 import {
   annotatePositionHealth,
   DEFAULT_CACHE_STALE_TTL_MS,
   DEFAULT_DEVICE_STALE_THRESHOLD_MS,
+  FIX_TIME_AHEAD_TOLERANCE_MS,
   isPositionExpired,
 } from '../tracking/tracking-snapshot-health'
 import type {
@@ -13,6 +15,7 @@ import type {
 import type { ParticipationScope } from './participation-scope'
 
 export type OperationalPositionRetention = {
+  readonly markForCache: (position: NormalizedTrackingPosition) => NormalizedTrackingPosition
   readonly apply: (
     snapshot: TrackingSnapshot,
     scope: ParticipationScope,
@@ -29,12 +32,14 @@ export type OperationalPositionRetention = {
  */
 export function createOperationalPositionRetention(): OperationalPositionRetention {
   const positionsByDevice = new Map<string, NormalizedTrackingPosition>()
+  let clock = createObservationClock()
   const devicesById = new Map<string, NormalizedTrackingDevice>()
   const cacheWrittenAtByDevice = new Map<string, number>()
   let activeContextKey: string | null = null
 
   /** Clears all current-position state at a mission/runtime boundary. */
   function reset(): void {
+    clock = createObservationClock()
     positionsByDevice.clear()
     devicesById.clear()
     cacheWrittenAtByDevice.clear()
@@ -42,15 +47,41 @@ export function createOperationalPositionRetention(): OperationalPositionRetenti
   }
 
   return {
+    get markForCache() { return clock.mark },
     apply: (snapshot, scope, observedAt, contextKey) => {
       if (activeContextKey !== contextKey) {
-        positionsByDevice.clear()
-        devicesById.clear()
-        cacheWrittenAtByDevice.clear()
+        reset()
         activeContextKey = contextKey
       }
 
-      const filtered = scope.filterSnapshot(snapshot, observedAt.toISOString())
+      const scoped = scope.filterSnapshot(snapshot, observedAt.toISOString())
+      const now = observedAt.getTime()
+      // Remember which rows were already known before this batch. The first
+      // bad current report must still warn if history contains the same row.
+      const repeated = scoped.positions.map(clock.known)
+      for (const fix of scoped.positions) clock.observe(fix, now)
+      const breadcrumbs = clock.breadcrumbs(scoped.breadcrumbs, now)
+      const newest = getNewestBreadcrumbMsByDevice(breadcrumbs)
+      const positions = scoped.positions.map((incoming, index) => {
+        const previous = positionsByDevice.get(incoming.device_id)
+        const candidate = clock.mark(incoming)
+        // A corrected tracker can send a smaller time. Never use a suspect
+        // time as a high-water mark, or let its delayed copy undo recovery.
+        if (previous && !clock.known(previous) && !previous.fix_time_suspect && previous.timestamp_source === 'fix' &&
+          Date.parse(previous.timestamp) - now <= FIX_TIME_AHEAD_TOLERANCE_MS &&
+          (repeated[index] || (!candidate.fix_time_suspect && candidate.timestamp_source === 'fix' &&
+            Date.parse(candidate.timestamp) < Date.parse(previous.timestamp)))) {
+          return annotatePositionHealth(previous, newest.get(previous.device_id), observedAt,
+            DEFAULT_DEVICE_STALE_THRESHOLD_MS, now - (cacheWrittenAtByDevice.get(previous.device_id) ?? now),
+            DEFAULT_CACHE_STALE_TTL_MS)
+        }
+        return candidate.fix_time_suspect || candidate.fix_time_ahead_of_clock
+          ? annotatePositionHealth(candidate, newest.get(candidate.device_id), observedAt,
+            DEFAULT_DEVICE_STALE_THRESHOLD_MS, candidate.cache_age_seconds === null ? null : candidate.cache_age_seconds * 1000,
+            DEFAULT_CACHE_STALE_TTL_MS)
+          : candidate
+      })
+      const filtered = { ...scoped, positions, breadcrumbs }
       for (const device of filtered.devices) {
         devicesById.set(device.device_id, device)
       }
@@ -64,8 +95,6 @@ export function createOperationalPositionRetention(): OperationalPositionRetenti
         }
       }
 
-      // Share the marker index, including ahead-of-clock breadcrumbs [DON-349].
-      const newest = getNewestBreadcrumbMsByDevice(filtered.breadcrumbs)
       const refreshedPositions = [...positionsByDevice.values()].map((position) => annotatePositionHealth(
         position,
         newest.get(position.device_id),
@@ -88,7 +117,7 @@ export function createOperationalPositionRetention(): OperationalPositionRetenti
       const retainedPositions: NormalizedTrackingPosition[] = []
       for (const position of refreshedPositions) {
         // A fix ahead of the clock is kept and stays labelled [DON-349 M-06].
-        if (isPositionExpired(position)) {
+        if (isPositionExpired(position) && !incomingDeviceIds.has(position.device_id)) {
           positionsByDevice.delete(position.device_id)
           devicesById.delete(position.device_id)
           cacheWrittenAtByDevice.delete(position.device_id)

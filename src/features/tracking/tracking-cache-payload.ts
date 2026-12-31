@@ -376,6 +376,7 @@ function normalizeCachedPosition(
       accuracy: readOptionalFiniteNumber(entry.accuracy, 'Cached tracking accuracy'),
       timestamp,
       ...readTimestampProvenance(entry),
+      ...(entry.fix_time_suspect === true ? { fix_time_suspect: true as const } : {}),
       ...(entry.trail_spacing_unverified === true ? { trail_spacing_unverified: true as const } : {}),
       source: readOptionalString(entry.source, 'Cached tracking source'),
       data_origin: 'cache',

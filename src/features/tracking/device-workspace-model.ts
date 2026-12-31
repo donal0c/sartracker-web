@@ -105,7 +105,7 @@ export function buildDeviceWorkspaceRows(
           position,
           !confirmed || device.suspect_contact === true,
         ),
-        fixTimeUnverified: position?.fix_time_unverified === true,
+        fixTimeUnverified: position?.fix_time_unverified === true || position?.fix_time_suspect === true,
         ingestWarning: rejected === undefined
           ? null
           : `${rejected.count} position ${rejected.count === 1 ? 'row' : 'rows'} rejected — ${formatCurrentPositionRejectionReason(rejected.lastReason)}.`,
@@ -147,7 +147,7 @@ function describeSource(
   if (position === null) return 'No position'
   const provenance = position.fix_time_ahead_of_clock === true
     ? 'Position time ahead of laptop clock'
-    : position.fix_time_unverified === true
+    : position.fix_time_unverified === true || position.fix_time_suspect
       ? 'Position time not confirmed'
       : notLive && position.data_origin === 'live'
         ? 'Last known'
