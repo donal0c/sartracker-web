@@ -534,16 +534,31 @@ describe('Electron filesystem service', () => {
     ).rejects.toThrow('Cannot write data to finished mission mission-1')
   })
 
-  it('opens existing paths through Electron shell', async () => {
+  it('opens operator-selected files through Electron shell', async () => {
+    const externalDirectory = await mkdtemp(path.join(tmpdir(), 'sartracker-open-selected-'))
+    const filePath = path.join(externalDirectory, 'team.gpx')
+    await writeFile(filePath, '<gpx/>')
+    const shell = { openPath: vi.fn().mockResolvedValue('') }
+    const dialog = { showOpenDialog: vi.fn().mockResolvedValue({ canceled: false, filePaths: [filePath] }) }
+    const service = await createService({ shell, dialog })
+    try {
+      await service.chooseGpxFilePaths()
+      await service.openExternalPath(filePath)
+      expect(shell.openPath).toHaveBeenCalledWith(await realpath(filePath))
+    } finally {
+      await rm(externalDirectory, { recursive: true, force: true })
+    }
+  })
+
+  it('never hands original mission evidence to another application [audit B3]', async () => {
     const shell = { openPath: vi.fn().mockResolvedValue('') }
     const service = await createService({ shell })
-    const filePath = path.join(userDataPath!, 'missions', 'mission-1', 'attachments', 'report.txt')
+    const filePath = path.join(userDataPath!, 'missions', 'mission-1', 'attachments', 'photo.jpg')
     await mkdir(path.dirname(filePath), { recursive: true })
-    await writeFile(filePath, 'report')
+    await writeFile(filePath, 'original evidence')
 
-    await service.openExternalPath(filePath)
-
-    expect(shell.openPath).toHaveBeenCalledWith(await realpath(filePath))
+    await expect(service.openExternalPath(filePath)).rejects.toThrow(/protected/iu)
+    expect(shell.openPath).not.toHaveBeenCalled()
   })
 
   it('refuses private app state and symlinks from live attachments into protected files', async () => {

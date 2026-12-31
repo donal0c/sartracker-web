@@ -150,7 +150,7 @@ const {
   insertBackfillCheckpoint,
 } = require('./participant-store.cjs')
 const { createResponsiveMissionWriter } = require('./responsive-mission-writer.cjs')
-const { readCustodyV2 } = require('./archive-attachments.cjs')
+const { readCustodyV2, readRecordedAttachmentCustody } = require('./archive-attachments.cjs')
 const { runOutingFixSummaryInWorker } = require('./outing-fix-summary-runner.cjs')
 const { runCoverageQueryInWorker } = require('./coverage-query-runner.cjs')
 const {
@@ -2965,6 +2965,19 @@ function createElectronMissionStore(options) {
       markerDefaults,
     ),
     getMarker: async (markerId) => getById(db, 'markers', markerId, 'Marker'),
+    /**
+     * Reads one marker that live Review can still show with its attachment's
+     * recorded digest, or null once the marker is deleted.
+     */
+    getLiveReviewMarker: async ({ missionId, markerId }) => readLiveMissionReviewFacet(
+      missionId,
+      () => {
+        const marker = db.prepare('SELECT * FROM markers WHERE id = ? AND mission_id = ? AND retired_at IS NULL')
+          .get(markerId, missionId)
+        if (marker === undefined) return null
+        return { marker, custody: readRecordedAttachmentCustody(db, missionId, marker.attachment_path) }
+      },
+    ),
     listMarkers: async (missionId) => readLiveMissionReviewFacet(
       missionId,
       () => all(db, 'SELECT * FROM markers WHERE mission_id = ? AND retired_at IS NULL ORDER BY display_order ASC, name ASC', missionId),

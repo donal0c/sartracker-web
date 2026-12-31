@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
-import { openExternalPath } from '../infrastructure/file-launcher/tauri-file-launcher'
+import { openExternalPath, openReviewedMarkerAttachment } from '../infrastructure/file-launcher/tauri-file-launcher'
 import { ReviewFailureNotice } from './review-failure-notice'
 import { WorkspaceOverlay, WorkspaceHeader } from './workspace-overlay'
 import { useWorkspaceBlockerCount } from '../lib/modal-workspace-registry'
@@ -126,8 +126,7 @@ export function MissionReviewWorkspace() {
   const [markerQuery, setMarkerQuery] = useState('')
   const [markerType, setMarkerType] = useState<'all' | 'ipp_lkp' | 'clue' | 'hazard' | 'casualty'>('all')
   const [selectedMarkerId, setSelectedMarkerId] = useState<string | null>(null)
-  const [pathFeedback, setPathFeedback] = useState<string | null>(null)
-  const [pathError, setPathError] = useState<string | null>(null)
+  const [pathStatuses, setPathStatuses] = useState<Readonly<Record<string, PathOpenResult>>>({})
   const [archiveAttachments, setArchiveAttachments] = useState<
     readonly ArchiveReviewAttachmentReference[]
   >([])
@@ -169,6 +168,14 @@ export function MissionReviewWorkspace() {
 
   const selectedMarker =
     filteredMarkers.find((marker) => marker.id === selectedMarkerId) ?? filteredMarkers[0] ?? null
+  // An open result belongs to what was on screen when it was requested, so a
+  // late reply never appears beside, or clears, that of another marker or tab.
+  const pathView = JSON.stringify([
+    reviewSource, activeTab,
+    activeTab === 'marker-log' ? [selectedMarker?.id, selectedMarker?.attachmentPath] : null,
+  ])
+  const pathFeedback = pathStatuses[pathView]?.feedback ?? null
+  const pathError = pathStatuses[pathView]?.error ?? null
 
   // Before paint, so an earlier mission's error or a "not loaded" line never flashes.
   useLayoutEffect(() => {
@@ -191,13 +198,12 @@ export function MissionReviewWorkspace() {
     }
   }, [controller, missionPhase, open, reviewSource, runningMissionId])
 
-  // An "Opened …" or path-error line belongs to the mission it was pressed on.
+  // Open results belong to the mission they were pressed on.
   const shownMissionId = snapshot?.mission.id ?? null
   const shownMissionIdRef = useRef(shownMissionId)
   useLayoutEffect(() => {
     shownMissionIdRef.current = shownMissionId
-    setPathFeedback(null)
-    setPathError(null)
+    setPathStatuses({})
   }, [shownMissionId])
 
   useEffect(() => {
@@ -529,6 +535,8 @@ export function MissionReviewWorkspace() {
                         referenceId: selectedMarker.id,
                       })}
                       onSelectMarker={setSelectedMarkerId}
+                      pathError={pathError}
+                      pathFeedback={pathFeedback}
                       onZoomMarker={() => {
                         if (
                           selectedMarker === null ||
@@ -547,7 +555,8 @@ export function MissionReviewWorkspace() {
                         hasMore={archiveAttachmentCursor !== null}
                         loading={archiveAttachmentLoading}
                         onLoadMore={() => void loadNextArchiveAttachments()}
-                        onOpen={(entry) => void handleOpenPath(entry.attachmentPath, entry)}
+                        onOpen={(entry) => void handleOpenPath(entry.attachmentPath, entry, archivedAttachmentView(entry))}
+                        resultFor={(entry) => pathStatuses[archivedAttachmentView(entry)]}
                         totalCount={archiveAttachmentTotal}
                       />
                     ) : null}
@@ -653,23 +662,34 @@ export function MissionReviewWorkspace() {
     </>
   )
 
+  /** Ties an archived opening to its own evidence reference, whichever marker is selected. */
+  function archivedAttachmentView(entry: ArchiveReviewAttachmentReference): string {
+    return JSON.stringify([
+      'archived-attachment', archiveSession?.sessionId,
+      entry.attachmentPath, entry.referenceKind, entry.referenceId,
+    ])
+  }
+
   async function handleOpenPath(path: string | null, reference: {
     readonly referenceKind: string
     readonly referenceId: string
-  } | null = null): Promise<void> {
+  } | null = null, view = pathView): Promise<void> {
     const openedFromMissionId = shownMissionId
+    /** Records this attempt's result against the view that requested it, while its mission is still shown. */
+    const showResult = (result: PathOpenResult): void => {
+      if (shownMissionIdRef.current !== openedFromMissionId) return
+      setPathStatuses((statuses) => ({ ...statuses, [view]: result }))
+    }
     if (path === null) {
-      setPathError('No path is available for this item yet.')
-      setPathFeedback(null)
+      showResult({ feedback: null, error: 'No path is available for this item yet.' })
       return
     }
     const openedFromMissionName = snapshot?.mission.name ?? 'an unnamed mission'
-    // Different archived attachments can share a file name, so the retained reference tells them apart.
-    const archivedReference = reviewSource === 'archive' && reference !== null
-      ? `${reference.referenceKind} ${reference.referenceId}`
-      : null
-    const failureKey = JSON.stringify(['file', openedFromMissionId, path, archivedReference])
+    // Different attachments can share a file name, so the evidence reference tells them apart.
+    const evidenceReference = reference === null ? null : `${reference.referenceKind} ${reference.referenceId}`
+    const failureKey = JSON.stringify(['file', reviewSource, openedFromMissionId, path, evidenceReference])
 
+    let feedback: string
     try {
       if (retainedArchiveSession !== null && reviewSource !== 'archive') {
         throw new Error('Archive Review cleanup must complete before opening evidence paths.')
@@ -683,28 +703,37 @@ export function MissionReviewWorkspace() {
           referenceKind: reference.referenceKind,
           referenceId: reference.referenceId,
         })
+        feedback = 'Archived attachment sent.'
+      } else if (reference !== null) {
+        if (snapshot === null) throw new Error('Refresh Review and try again.')
+        const viewingCopy = await openReviewedMarkerAttachment({
+          missionId: snapshot.mission.id,
+          markerId: reference.referenceId,
+          attachmentPath: path,
+        })
+        feedback = viewingCopy === null
+          ? `Opened ${path}`
+          : 'Viewing copy sent to your default app. Changes made there are not saved to the mission.'
+        if (viewingCopy !== null && viewingCopy.retainedFolder !== null) {
+          feedback += ` Files left from earlier viewing are still on this laptop in ${viewingCopy.retainedFolder}. Close the other app, move anything you need out of that folder, then delete the rest.`
+        }
       } else {
         await openExternalPath(path)
+        feedback = `Opened ${path}`
       }
       useReviewFailureStore.getState().clearFailure(failureKey)
-      if (shownMissionIdRef.current !== openedFromMissionId) return
-      setPathError(null)
-      setPathFeedback(reviewSource === 'archive'
-        ? 'Archived attachment sent.'
-        : `Opened ${path}`)
+      showResult({ feedback, error: null })
     } catch (error) {
       const reason = toErrorMessage(error)
-      // The line below shows only on Mission Details of this mission; the notice always shows.
+      // The line beside the button shows only while this view does; the notice always shows.
       useReviewFailureStore.getState().reportFailure({
         key: failureKey,
         kind: 'file',
         missionName: openedFromMissionName,
         reason,
-        details: [`File: ${path}`, ...(archivedReference === null ? [] : [`Attached to: ${archivedReference}`])],
+        details: [`File: ${path}`, ...(evidenceReference === null ? [] : [`Attached to: ${evidenceReference}`])],
       })
-      if (shownMissionIdRef.current !== openedFromMissionId) return
-      setPathFeedback(null)
-      setPathError(reason)
+      showResult({ feedback: null, error: reason })
     }
   }
 
@@ -867,16 +896,7 @@ function MissionDetailsTab(props: {
             ))}
           </div>
 
-          {props.pathFeedback !== null ? (
-            <p className="mt-3 text-sm text-emerald-300" data-testid="mission-review-path-feedback">
-              {props.pathFeedback}
-            </p>
-          ) : null}
-          {props.pathError !== null ? (
-            <p className="mt-3 text-sm text-rose-300" data-testid="mission-review-path-error">
-              {props.pathError}
-            </p>
-          ) : null}
+          <PathStatus error={props.pathError} feedback={props.pathFeedback} />
         </section>
       </div>
     </div>
@@ -894,6 +914,8 @@ function MarkerLogTab(props: {
   readonly onSelectMarker: (markerId: string) => void
   readonly onZoomMarker: () => void
   readonly onOpenPath: (path: string | null) => void
+  readonly pathFeedback: string | null
+  readonly pathError: string | null
 }) {
   const selectedMarker = props.selectedMarker
 
@@ -1008,6 +1030,7 @@ function MarkerLogTab(props: {
                 Open Attachment
               </button>
             </div>
+            <PathStatus error={props.pathError} feedback={props.pathFeedback} />
 
             <div className="mt-5 rounded-2xl border border-stone-800 bg-stone-950/30 p-4">
               <p className="text-[10px] font-bold uppercase tracking-wider text-stone-400">
@@ -1048,6 +1071,7 @@ function ArchivedAttachmentLedger(props: {
   readonly loading: boolean
   readonly onLoadMore: () => void
   readonly onOpen: (entry: ArchiveReviewAttachmentReference) => void
+  readonly resultFor: (entry: ArchiveReviewAttachmentReference) => PathOpenResult | undefined
   readonly totalCount: number
 }) {
   return (
@@ -1074,19 +1098,24 @@ function ArchivedAttachmentLedger(props: {
       ) : (
         <div className="mt-3 space-y-2">
           {props.entries.map((entry) => (
-            <button
-              className="flex w-full items-center justify-between gap-3 rounded-xl border border-stone-700 bg-stone-900/60 px-3 py-3 text-left text-sm text-stone-100 disabled:opacity-50"
-              data-testid={`mission-review-archived-attachment-${entry.referenceId.replace(/[^A-Za-z0-9_-]/gu, '-')}`}
-              disabled={props.loading}
-              key={`${entry.attachmentPath}\u0000${entry.referenceKind}\u0000${entry.referenceId}`}
-              onClick={() => props.onOpen(entry)}
-              type="button"
-            >
-              <span className="break-all font-medium">{entry.attachmentPath}</span>
-              <span className="shrink-0 font-mono text-[11px] text-stone-400">
-                {entry.referenceKind.replaceAll('_', ' ')}
-              </span>
-            </button>
+            <div key={`${entry.attachmentPath}\u0000${entry.referenceKind}\u0000${entry.referenceId}`}>
+              <button
+                className="flex w-full items-center justify-between gap-3 rounded-xl border border-stone-700 bg-stone-900/60 px-3 py-3 text-left text-sm text-stone-100 disabled:opacity-50"
+                data-testid={`mission-review-archived-attachment-${entry.referenceId.replace(/[^A-Za-z0-9_-]/gu, '-')}`}
+                disabled={props.loading}
+                onClick={() => props.onOpen(entry)}
+                type="button"
+              >
+                <span className="break-all font-medium">{entry.attachmentPath}</span>
+                <span className="shrink-0 font-mono text-[11px] text-stone-400">
+                  {entry.referenceKind.replaceAll('_', ' ')}
+                </span>
+              </button>
+              <PathStatus
+                error={props.resultFor(entry)?.error ?? null}
+                feedback={props.resultFor(entry)?.feedback ?? null}
+              />
+            </div>
           ))}
         </div>
       )}
@@ -1194,6 +1223,27 @@ function EmptyState(props: { readonly message: string; readonly testId?: string 
     >
       {props.message}
     </div>
+  )
+}
+
+/** The outcome of one attempt to hand a file or attachment to another app. */
+type PathOpenResult = { readonly feedback: string | null; readonly error: string | null }
+
+/** Shows whether the last file or attachment was handed to another app. */
+function PathStatus(props: PathOpenResult) {
+  return (
+    <>
+      {props.feedback !== null ? (
+        <p className="mt-3 text-sm text-emerald-300" data-testid="mission-review-path-feedback" role="status">
+          {props.feedback}
+        </p>
+      ) : null}
+      {props.error !== null ? (
+        <p className="mt-3 text-sm text-rose-300" data-testid="mission-review-path-error" role="alert">
+          {props.error}
+        </p>
+      ) : null}
+    </>
   )
 }
 
