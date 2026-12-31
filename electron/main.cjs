@@ -808,7 +808,7 @@ function installWindowTeardownGuards(
     }).catch((error) => {
       closeInProgress = false
       reportUnsafeRendererTeardown(error, runtimeLog, {
-        trackingStopped: trackingStoppedRenderers.has(window.webContents),
+        trackingStopped: trackingStoppedRenderers.has(window.webContents), reporter: 'window',
       })
     })
   })
@@ -853,7 +853,7 @@ function installWindowTeardownGuards(
       allowNextUnload = false
       reloadInProgress = false
       reportUnsafeRendererTeardown(error, runtimeLog, {
-        trackingStopped: trackingStoppedRenderers.has(window.webContents),
+        trackingStopped: trackingStoppedRenderers.has(window.webContents), reporter: 'window',
       })
     })
   })
@@ -902,7 +902,7 @@ function installWindowTeardownGuards(
       allowNextUnload = false
       reloadInProgress = false
       reportUnsafeRendererTeardown(error, runtimeLog, {
-        trackingStopped: trackingStoppedRenderers.has(window.webContents),
+        trackingStopped: trackingStoppedRenderers.has(window.webContents), reporter: 'window',
       })
     })
   })
@@ -1031,9 +1031,16 @@ async function awaitPageReplacement(webContents) {
  * Keeps the current window alive and tells the operator when fail-closed
  * teardown fails, always saying whether tracking has stopped [audit B1].
  *
- * @param state whether tracking stopped, and whether its window has gone
+ * Only a quit's own failure holds the session for another quit: anything else
+ * failing while a quit waits must not replace what that quit told the operator.
+ *
+ * @param state whether tracking stopped, whether its window has gone, and who
+ *   reports: `quit`, or `window` for a close or reload, which a quit can take over
  */
-function reportUnsafeRendererTeardown(error, runtimeLog, { trackingStopped, windowLost = false }) {
+function reportUnsafeRendererTeardown(error, runtimeLog, { trackingStopped, windowLost = false, reporter = null }) {
+  const quitFailedAfterClosing = reporter === 'quit' && missionServicesClosed
+  // That quit repeats the same cleanup and reports it if it still fails.
+  const leftToQuit = reporter === 'window' && cleanExitInProgress
   const code = typeof error?.code === 'string' ? error.code : ''
   // These come after the decrypted copy was swept: only the record is missing.
   const archiveRecordFailed = code.startsWith('ARCHIVE_REGISTRY_')
@@ -1043,7 +1050,7 @@ function reportUnsafeRendererTeardown(error, runtimeLog, { trackingStopped, wind
     && !(error instanceof AggregateError)
     && code.startsWith('ARCHIVE_REVIEW_')
   const pageLoadFailed = code === PAGE_LOAD_FAILED_CODE
-  const storeShutdownFailed = missionServicesClosed && code !== EVIDENCE_LOSS_UNRECORDED_CODE
+  const storeShutdownFailed = quitFailedAfterClosing && code !== EVIDENCE_LOSS_UNRECORDED_CODE
   void runtimeLog?.append({
     level: 'error',
     event: 'renderer_teardown_blocked',
@@ -1060,8 +1067,10 @@ function reportUnsafeRendererTeardown(error, runtimeLog, { trackingStopped, wind
           ? 'evidence_loss_marker_unavailable'
           : 'unknown_teardown_failure',
       trackingStopped,
+      ...(leftToQuit ? { leftToQuit } : {}),
     },
   })
+  if (leftToQuit) return
   // A crashed window cannot be closed again; its recovery says what comes next.
   const lead = !trackingStopped
     ? TRACKING_UNAFFECTED_MESSAGE
@@ -1084,7 +1093,7 @@ function reportUnsafeRendererTeardown(error, runtimeLog, { trackingStopped, wind
   }
   // Closed services cannot be reopened, so hold the session but let the
   // operator retry the quit; no window, reload or restart may reuse it.
-  if (missionServicesClosed) terminalFaultState.holdForFailedShutdown(notice)
+  if (quitFailedAfterClosing) terminalFaultState.holdForFailedShutdown(notice)
   if (trackingStopped) {
     // A page that never received the drain request would still say Tracking OK.
     for (const window of applicationWindows()) {
@@ -2843,6 +2852,7 @@ async function markCleanExitAndQuit(
       error,
       runtimeLog,
       {
+        reporter: 'quit',
         windowLost,
         trackingStopped: windowLost || missionServicesClosed
           || applicationWindows().some((window) => trackingStoppedRenderers.has(window.webContents)),

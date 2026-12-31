@@ -1052,7 +1052,14 @@ function createArchiveReviewSessionManager(options) {
         failure.cause = error
         throw failure
       }
-      lastClosed = session
+      // Keep only what a later audit record needs, not the closed review's contents.
+      lastClosed = {
+        senderId: session.senderId,
+        ticket: { archiveId: session.ticket.archiveId, missionId: session.ticket.missionId },
+        internal: { sessionId: session.internal.sessionId },
+        pendingMutationDenials: session.pendingMutationDenials,
+        mutationDenialCount: session.mutationDenialCount,
+      }
       activeSession = null
       pendingCorrectionSnapshot = null
       cleanupFailure = null

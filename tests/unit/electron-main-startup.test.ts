@@ -1955,6 +1955,119 @@ describe('Electron main startup', () => {
       }
     })
 
+    it.each(['close', 'reload', 'navigate', 'crash'] as const)(
+      'keeps a quit that is waiting for a backup held when a %s it took over from fails late',
+      async (trigger) => {
+        const sessionManager = archiveReviewSessionManagerStub()
+        let failCleanup: ((error: Error) => void) | undefined
+        const pendingCleanup = () => new Promise<undefined>((_, reject) => { failCleanup = reject })
+        if (trigger !== 'crash') {
+          sessionManager.closeForSender
+            .mockResolvedValueOnce(undefined)
+            .mockResolvedValueOnce(undefined)
+            .mockImplementationOnce(pendingCleanup)
+        }
+        let settle: (() => void) | undefined
+        const app = await startMain({
+          sessionManager,
+          adjustStore: (store) => {
+            store.prepareClose = vi.fn()
+              .mockRejectedValueOnce(Object.assign(new Error('deadline'), { code: 'SHUTDOWN_DEADLINE_EXCEEDED', backupInProgress: true }))
+              .mockResolvedValue(undefined)
+            store.whenShutdownSettled = () => new Promise<void>((resolve) => { settle = resolve })
+          },
+        })
+        const notices = () => app.electronMock.dialog.showMessageBox.mock.calls
+          .map(([options]: unknown[]) => (options as { title: string }).title)
+        if (trigger !== 'crash') {
+          app[trigger]()
+          await eventually(() => expect(app.teardownRequests()).toHaveLength(1))
+        }
+        app.quit()
+        await eventually(() => expect(sessionManager.closeForSender).toHaveBeenCalledTimes(trigger === 'crash' ? 1 : 2))
+        await app.acknowledge(1)
+        await eventually(() => expect(notices()).toHaveLength(1))
+        if (trigger === 'crash') {
+          sessionManager.closeForSender.mockImplementationOnce(pendingCleanup)
+          app.crash()
+          app.electronMock.BrowserWindow.getAllWindows.mockReturnValue([])
+        }
+        await eventually(() => expect(failCleanup).toBeDefined())
+
+        failCleanup?.(cleanupFailure())
+        await eventually(() => expect(readFileSync(path.join(testUserDataPath, 'logs', 'runtime.log'), 'utf8'))
+          .toContain('renderer_teardown_blocked'))
+        // The quit repeats the cleanup itself, so a close it took over from adds no dialog of its own.
+        expect(app.errorMessages()).toHaveLength(trigger === 'crash' ? 1 : 0)
+
+        // Quitting or launching again still says why the app is open, not nothing at all.
+        app.quit()
+        app.secondInstance()
+        await eventually(() => expect(notices()).toHaveLength(3))
+        expect(new Set(notices())).toEqual(new Set(['SAR Tracker is finishing a backup']))
+
+        settle?.()
+        await eventually(() => expect(app.electronMock.app.exit).toHaveBeenCalledWith(0))
+        expect(sessionManager.prepareClose).toHaveBeenCalledOnce()
+      },
+    )
+
+    it('names the lost evidence, not mission storage, when a crash during a quit cannot be recorded', async () => {
+      const sessionManager = archiveReviewSessionManagerStub()
+      let finishReview: (() => void) | undefined
+      sessionManager.prepareClose.mockImplementationOnce(() => new Promise<undefined>((resolve) => { finishReview = () => resolve(undefined) }))
+      let refuseRecords = false
+      const app = await startMain({
+        sessionManager,
+        adjustStore: (store) => {
+          const resolveIncidents = store.resolveRendererEvidenceIncidents
+          store.resolveRendererEvidenceIncidents = (...args) => refuseRecords
+            ? Promise.reject(new Error('record refused')) : resolveIncidents(...args)
+        },
+      })
+      app.quit()
+      await app.acknowledge(1)
+      await eventually(() => expect(finishReview).toBeDefined())
+      refuseRecords = true
+      app.crash()
+      app.electronMock.BrowserWindow.getAllWindows.mockReturnValue([])
+
+      await eventually(() => expect(app.errorMessages()).toHaveLength(1))
+      expect(app.errorMessages()[0]).toMatch(/^TRACKING HAS STOPPED/u)
+      expect(app.errorMessages()[0]).toMatch(/evidence could not be drained or marked/u)
+      expect(app.errorMessages()[0]).not.toMatch(/Mission storage/u)
+      finishReview?.()
+      await eventually(() => expect(app.electronMock.app.exit).toHaveBeenCalledWith(0))
+    })
+
+    it('still reports a cleanup a quit took over when the quit cannot finish it either', async () => {
+      const sessionManager = archiveReviewSessionManagerStub()
+      let failCleanup: ((error: Error) => void) | undefined
+      sessionManager.closeForSender
+        .mockResolvedValueOnce(undefined)
+        .mockResolvedValueOnce(undefined)
+        .mockImplementationOnce(() => new Promise<undefined>((_, reject) => { failCleanup = reject }))
+      let failReview: ((error: Error) => void) | undefined
+      sessionManager.prepareClose.mockImplementationOnce(() => new Promise<undefined>((_, reject) => { failReview = reject }))
+      const app = await startMain({ sessionManager })
+      app.close()
+      await eventually(() => expect(app.teardownRequests()).toHaveLength(1))
+      app.quit()
+      await eventually(() => expect(sessionManager.closeForSender).toHaveBeenCalledTimes(2))
+      await app.acknowledge(1)
+      await eventually(() => expect(failReview).toBeDefined())
+      failCleanup?.(cleanupFailure())
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(app.errorMessages()).toHaveLength(0)
+
+      failReview?.(cleanupFailure())
+      await eventually(() => expect(app.errorMessages()).toHaveLength(1))
+      expect(app.errorMessages()[0]).toMatch(/^TRACKING HAS STOPPED/u)
+      expect(app.errorMessages()[0]).toMatch(/decrypted archive-review working copy/u)
+      app.quit()
+      await eventually(() => expect(app.electronMock.app.exit).toHaveBeenCalledWith(0))
+    })
+
     it.each([true, false])('says tracking has stopped while a shutdown past its deadline finishes (backup: %s)', async (backupInProgress) => {
       let settle: (() => void) | undefined
       const app = await startMain({
