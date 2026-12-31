@@ -56,6 +56,12 @@ describe('laptop clock behind the mission start [audit B4a]', () => {
     expect(people.alarm).toContain('2 people')
   })
 
+  it('gives the start with its UTC offset, because a local time happens twice when the clocks go back', () => {
+    for (const problem of [MISSION_BEHIND, { affected: 'people', count: 2, until: LATER } as const]) {
+      expect(headline(problem).issues.join(' ')).toMatch(/\d{2}:\d{2}:\d{2} GMT[+-]\d{2}:\d{2}/u)
+    }
+  })
+
   it('stays in the alarm and the advice when another alarm leads', () => {
     const offline = { mode: 'offline' as const, consecutiveFailures: 3, recovered: false, lastSuccessAt: null, warning: null }
     for (const [condition, overrides] of [

@@ -252,8 +252,11 @@ export function createParticipationScope(input: ScopeInput): ParticipationScope 
 
   function waitingForClockAt(timestamp: string): readonly { readonly deviceId: string; readonly from: string }[] {
     return operationalDeviceIdsAt(timestamp).flatMap((deviceId) => {
-      const from = currentStart(deviceId) ?? (includesAt(deviceId, timestamp) ? null
-        : firstEvidenceTimestampAtOrAfter(deviceId, timestamp, LATEST_TIMESTAMP) ?? observedGroupStarts.get(deviceId) ?? null)
+      // With no open saved period, the group the server lists them in now goes first:
+      // an earlier period can cover this moment and still end before that group starts.
+      const groupStart = observedGroupStarts.get(deviceId) ?? null
+      const from = currentStart(deviceId) ?? (groupStart !== null && groupStart > timestamp ? groupStart
+        : includesAt(deviceId, timestamp) ? null : firstEvidenceTimestampAtOrAfter(deviceId, timestamp, LATEST_TIMESTAMP))
       return from === null || from <= timestamp ? [] : [{ deviceId, from }]
     })
   }

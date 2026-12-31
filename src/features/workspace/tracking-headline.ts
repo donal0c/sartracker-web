@@ -126,7 +126,8 @@ export type TrackingHeadline = {
 
 /** Plain words for a clock problem: its short word, the alarm, the same as a clause, and the full line. */
 function describeMissionClock(problem: MissionClockProblem) {
-  const until = formatOperatorLocalTimestamp(problem.until).replace(/ GMT.*$/u, '')
+  // The offset stays: when the clocks go back, the same local time happens twice.
+  const until = formatOperatorLocalTimestamp(problem.until).replace(/ \(.*$/u, '')
   if (problem.affected === 'mission') {
     const effect = `positions timed before ${until} are not being recorded`
     return {

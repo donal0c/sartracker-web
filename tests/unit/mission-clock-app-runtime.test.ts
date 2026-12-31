@@ -232,6 +232,52 @@ describe('laptop clock put back after Start, through the running app [audit B4a]
     expect(at('11:00:00')).toBeNull()
   })
 
+  it('warns without a break until the group start of someone who came back, though they took part individually before', async () => {
+    vi.setSystemTime(day('10:00:00'))
+    members = []
+    outside = ['12']
+    await startApp()
+    const mission = await useMissionStore.getState().controller!.startMission({ name: 'Individual, then group' })
+    const alone = await store.addMissionParticipant({
+      mission_id: mission.id, kind: 'device', ref: '12', confirmed_by: 'Coordinator',
+    })
+    vi.setSystemTime(day('10:30:00'))
+    await store.removeMissionParticipant({ mission_id: mission.id, participant_id: alone.id, removed_by: 'Coordinator' })
+    vi.setSystemTime(day('11:00:00'))
+    members = ['12']
+    outside = []
+    const group = await store.addMissionParticipant({
+      mission_id: mission.id, kind: 'group', confirmed_by: 'Coordinator',
+      ref: { traccar_group_id: '101', name: 'Team A', member_device_ids: members },
+    })
+    await useParticipantStore.getState().controller!.refreshMission(mission.id)
+    await vi.waitFor(() => expect(shownIds()).toEqual(['12']), wait)
+
+    members = []
+    outside = ['12']
+    vi.setSystemTime(day('11:10:00'))
+    await vi.waitFor(async () => expect((await store.listGroupMembershipEvents(mission.id))
+      .some((event) => event.change === 'left')).toBe(true), wait)
+    await vi.waitFor(() => expect(shownIds()).toEqual([]), wait)
+
+    vi.setSystemTime(day('10:15:00'))
+    members = ['12']
+    outside = []
+    await vi.waitFor(() => expect(useParticipantStore.getState().availableDevices
+      .find((device) => device.device_id === '12')?.group_id).toBe('101'), wait)
+    for (const time of ['10:15:00', '10:29:59', '10:30:00', '10:59:59']) {
+      vi.setSystemTime(day(time))
+      expect(problem()).toEqual({ affected: 'people', count: 1, until: group.effective_from })
+      // Still so after the next roster and position checks at that time.
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      expect(problem()).toEqual({ affected: 'people', count: 1, until: group.effective_from })
+      expect(shownIds()).toEqual(['12'])
+    }
+    vi.setSystemTime(day('11:00:00'))
+    expect(problem()).toBeNull()
+    expect(useParticipantStore.getState().scope.includesAt('12', day('11:00:00'))).toBe(true)
+  }, 30_000)
+
   it('keeps the alarm when the list of people cannot be read, until it is read again', async () => {
     vi.setSystemTime(day('10:00:00'))
     await startApp()

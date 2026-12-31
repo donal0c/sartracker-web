@@ -156,6 +156,26 @@ describe('participation scope [DON-271]', () => {
       expect(scope.includesAt('11', '2026-08-20T10:35:00.000Z')).toBe(false)
     })
 
+    it("counts someone back in a group until that group's start, even inside an earlier individual period", () => {
+      const scope = createParticipationScope({
+        participants: [
+          participant({ traccar_device_id: '12', effective_from: '2026-08-20T10:00:00.000Z', removed_at: '2026-08-20T10:30:00.000Z' }),
+          { ...group, effective_from: start },
+        ],
+        membershipEvents: [membership({ observed_at: start, sequence: 1 }),
+          membership({ id: 'left', change: 'left', observed_at: '2026-08-20T11:10:00.000Z', sequence: 2 }),
+          membership({ id: 'back', observed_at: '2026-08-20T10:15:00.000Z', sequence: 3 })],
+        observedCurrentMembers: [{ deviceId: '12', groupStart: start }],
+      })
+      for (const time of ['10:15:00', '10:29:59', '10:30:00', '10:59:59']) {
+        expect(scope.waitingForClockAt(`2026-08-20T${time}.000Z`)).toEqual([{ deviceId: '12', from: start }])
+      }
+      expect(scope.waitingForClockAt(start)).toEqual([])
+      // What counts as evidence is unchanged.
+      expect(scope.includesAt('12', '2026-08-20T10:15:00.000Z')).toBe(true)
+      expect(scope.includesAt('12', '2026-08-20T10:30:00.000Z')).toBe(false)
+    })
+
     it('does not count someone already covered without a break when they were added a second way', () => {
       const scope = createParticipationScope({ membershipEvents: [], participants: [
         participant({ id: 'first', effective_from: '2026-08-20T10:00:00.000Z' }),
