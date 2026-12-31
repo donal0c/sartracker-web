@@ -1,8 +1,16 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { startHelicopterRuntime } from '../../src/features/helicopters/start-helicopter-runtime'
+import { startHelicopterRuntime as startRuntime } from '../../src/features/helicopters/start-helicopter-runtime'
+
+type RuntimeDependencies = Parameters<typeof startRuntime>[0]
+type FailureNotes = Pick<RuntimeDependencies, 'reportFailure' | 'clearFailure' | 'missionName'>
+/** Cases that are not about failure notes leave them out. */
+const startHelicopterRuntime = (dependencies: Omit<RuntimeDependencies, keyof FailureNotes> & Partial<FailureNotes>) =>
+  startRuntime({ reportFailure: () => undefined, clearFailure: () => undefined, missionName: () => null, ...dependencies })
 
 describe('startHelicopterRuntime', () => {
+  afterEach(() => { vi.restoreAllMocks() })
+
   it('refuses writes while reloading a mission with an assigned slot', async () => {
     const first = createHelicopter('heli-1', 'slot_1', 'Rescue 118')
     const helicopterStore = {
@@ -67,6 +75,94 @@ describe('startHelicopterRuntime', () => {
     expect(await result).toBe(action === 'save' ? null : false)
     expect(before).toMatchObject({ saving: false, helicopters: [second] })
     expect(applyRuntime.mock.lastCall?.[0]).toBe(before)
+  })
+
+  describe('a failed save or clear is always reported, naming the aircraft and its mission [DON-466]', () => {
+    /** A runtime with Rescue 118 loaded in mission-1 and its next write held. */
+    async function withHeldWrite() {
+      const first = createHelicopter('heli-1', 'slot_1', 'Rescue 118')
+      let resolve!: (value: never) => void
+      let reject!: (error: Error) => void
+      const write = vi.fn(() => new Promise<never>((yes, no) => { resolve = yes; reject = no }))
+      const reportFailure = vi.fn()
+      const clearFailure = vi.fn()
+      const applyRuntime = vi.fn()
+      const controller = await startHelicopterRuntime({
+        helicopterStore: {
+          listHelicopters: vi.fn(async (missionId: string) => missionId === 'mission-1' ? [first] : []),
+          upsertHelicopter: write,
+          deleteHelicopter: write,
+        },
+        applyRuntime,
+        reportFailure,
+        clearFailure,
+        missionName: (missionId) => missionId === 'mission-1' ? 'Glen Search' : 'Next Mission',
+      })
+      await controller.refreshMission('mission-1')
+      return {
+        controller, first, reportFailure, clearFailure, state: () => applyRuntime.mock.lastCall?.[0],
+        resolve: (value: unknown) => resolve(value as never), reject: (error: Error) => reject(error),
+      }
+    }
+
+    it.each([
+      ['save', 'mission-2'], ['clear', 'mission-2'], ['save', null], ['clear', null],
+      ['save', 'back'], ['clear', 'back'], ['save', 'stay'], ['clear', 'stay'],
+    ] as const)('reports a failed %s when the operator has moved to %s', async (action, destination) => {
+      vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      const app = await withHeldWrite()
+      const result = action === 'save' ? app.controller.upsertSlot(app.first) : app.controller.clearSlot('slot_1')
+      if (destination === 'back') await app.controller.refreshMission('mission-2')
+      if (destination !== 'stay') await app.controller.refreshMission(destination === 'back' ? 'mission-1' : destination)
+      const before = app.state()
+      app.reject(new Error('disk full'))
+      expect(await result).toBe(action === 'save' ? null : false)
+      expect(app.reportFailure).toHaveBeenCalledTimes(1)
+      expect(app.reportFailure).toHaveBeenCalledWith(expect.objectContaining({
+        kind: 'helicopter', missionId: 'mission-1', missionName: 'Glen Search', subject: 'Rescue 118',
+        headline: action === 'save' ? 'Not saved' : 'Not cleared',
+        message: expect.stringContaining('disk full'),
+      }))
+      if (destination === 'stay') expect(app.state()).toMatchObject({ saving: false, error: 'disk full' })
+      else expect(app.state()).toBe(before)
+    })
+
+    it('a late success removes no warning: a newer change to the same aircraft may have failed since', async () => {
+      const app = await withHeldWrite()
+      const saving = app.controller.upsertSlot(app.first)
+      await app.controller.refreshMission('mission-2')
+      await app.controller.refreshMission('mission-1')
+      app.resolve(app.first)
+      expect(await saving).toBeNull()
+      expect(app.clearFailure).not.toHaveBeenCalled()
+      expect(app.reportFailure).not.toHaveBeenCalled()
+    })
+
+    it('reports a late clear the store did not carry out', async () => {
+      const app = await withHeldWrite()
+      const result = app.controller.clearSlot('slot_1')
+      await app.controller.refreshMission('mission-2')
+      app.resolve(false)
+      expect(await result).toBe(false)
+      expect(app.reportFailure).toHaveBeenCalledWith(expect.objectContaining({ headline: 'Not cleared', subject: 'Rescue 118' }))
+    })
+
+    it('a later success removes only the warning for the same aircraft, slot and action', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      const app = await withHeldWrite()
+      const failing = app.controller.upsertSlot(app.first)
+      app.reject(new Error('disk full'))
+      await failing
+      const key = app.reportFailure.mock.calls[0]![0].key as string
+      const other = app.controller.upsertSlot({ ...app.first, call_sign: 'Rescue 115' })
+      app.resolve({ ...app.first, call_sign: 'Rescue 115' })
+      await other
+      expect(app.clearFailure).not.toHaveBeenCalledWith(key)
+      const retry = app.controller.upsertSlot(app.first)
+      app.resolve(app.first)
+      await retry
+      expect(app.clearFailure).toHaveBeenLastCalledWith(key)
+    })
   })
 
   it('loads persisted helicopter slots for the selected mission', async () => {

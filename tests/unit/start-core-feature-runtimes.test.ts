@@ -115,7 +115,11 @@ describe('startCoreFeatureRuntimes', () => {
       expect.objectContaining({ drawingStore: missionStore }),
     )
     expect(startHelicopterRuntime).toHaveBeenCalledWith(
-      expect.objectContaining({ helicopterStore: missionStore }),
+      // Without these a failed save would be written only to the console [DON-466].
+      expect.objectContaining({
+        helicopterStore: missionStore,
+        reportFailure: expect.any(Function), clearFailure: expect.any(Function), missionName: expect.any(Function),
+      }),
     )
     expect(startGpxRuntime).toHaveBeenCalledWith(
       expect.objectContaining({ gpxStore: missionStore }),

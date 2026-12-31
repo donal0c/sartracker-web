@@ -8,6 +8,9 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import { MapDegradedAlert } from '../../src/components/map-degraded-alert'
+import { clearDrawingFailure, reportDrawingFailure, useLayerVisibilitySaveStore } from '../../src/features/layers/layer-visibility-save-store'
+import { useMissionStore } from '../../src/features/mission/mission-store'
 import { HelicopterPanel } from '../../src/components/helicopter-panel'
 import { applyHelicopterRuntime, useHelicopterStore } from '../../src/features/helicopters/helicopter-store'
 import { startHelicopterRuntime } from '../../src/features/helicopters/start-helicopter-runtime'
@@ -77,7 +80,10 @@ beforeEach(async () => {
     lat: 52.1, lon: -9.2, altitude: 900, speed: 80, heading: 45,
   })
   vi.setSystemTime(new Date(TWO))
-  const controller = await startHelicopterRuntime({ applyRuntime: applyHelicopterRuntime, helicopterStore: store })
+  const controller = await startHelicopterRuntime({
+    applyRuntime: applyHelicopterRuntime, helicopterStore: store,
+    reportFailure: reportDrawingFailure, clearFailure: clearDrawingFailure, missionName: () => 'Helicopter Panel',
+  })
   await controller.refreshMission(missionId)
   useHelicopterStore.setState({ controller })
   host = document.createElement('div')
@@ -156,4 +162,42 @@ it('keeps an impossible historical Last Update and marks it unverified in Review
     timestampDisplay: shown(TWO),
     description: `Helicopter saved as Rescue 116. Last Update recorded as "${recorded}" (unverified: not a full, valid date and time with a time zone).`,
   })
+})
+
+it('a save the store refuses after the mission was switched is shown on the map, naming the aircraft and its mission [DON-466]', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => undefined)
+  let deliver = () => undefined as void
+  const held = new Promise<void>((resolve) => { deliver = resolve })
+  const controller = await startHelicopterRuntime({
+    applyRuntime: applyHelicopterRuntime,
+    // The save reaches the real store only after its mission was finished, so the store refuses it.
+    helicopterStore: { ...store, upsertHelicopter: async (input) => { await held; return store.upsertHelicopter(input) } },
+    reportFailure: reportDrawingFailure,
+    clearFailure: clearDrawingFailure,
+    missionName: () => 'Helicopter Panel',
+  })
+  await controller.refreshMission(missionId)
+  const before = await store.listHelicopters(missionId)
+  const saving = controller.upsertSlot({ slot_key: 'slot_1', call_sign: 'Rescue 118', lat: 52.2, lon: -9.3 })
+  await store.finishMission(missionId)
+  const next = (await store.createMission({ name: 'Next Mission' })).id
+  await controller.refreshMission(next)
+  deliver()
+  expect(await saving).toBeNull()
+
+  expect(useHelicopterStore.getState()).toMatchObject({ activeMissionId: next, helicopters: [], error: null })
+  expect(await store.listHelicopters(missionId)).toEqual(before)
+  useMissionStore.setState({ currentMission: { id: next, name: 'Next Mission' } as never })
+  const alertHost = document.createElement('div')
+  const alertRoot = createRoot(alertHost)
+  act(() => alertRoot.render(createElement(MapDegradedAlert, {
+    mapHealth: { status: 'ready', message: 'ready' } as never, offlineReadiness: { tone: 'success', label: 'ready' } as never,
+  })))
+  expect(alertHost.textContent).toContain('A helicopter change was not saved.')
+  expect(alertHost.textContent).toContain('Not saved: Rescue 118')
+  expect(alertHost.textContent).toContain('Cannot write data to finished mission')
+  expect(alertHost.textContent).toContain('It was for mission "Helicopter Panel", which is no longer open.')
+  act(() => alertRoot.unmount())
+  useLayerVisibilitySaveStore.setState(useLayerVisibilitySaveStore.getInitialState(), true)
+  useMissionStore.setState({ currentMission: null })
 })

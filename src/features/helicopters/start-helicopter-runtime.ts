@@ -14,6 +14,26 @@ type HelicopterStoreBoundary = Pick<
 type StartHelicopterRuntimeDependencies = {
   readonly helicopterStore: HelicopterStoreBoundary
   readonly applyRuntime: (runtime: HelicopterRuntimeState) => void
+  /**
+   * Records a save or clear that failed. It is called for every failure, whatever
+   * mission or panel is open by then, so none goes unseen [DON-466].
+   */
+  readonly reportFailure: (failure: HelicopterFailure) => void
+  /** Removes the failure recorded under one key: that same change has now succeeded. */
+  readonly clearFailure: (key: string) => void
+  /** The open mission's name, read when a request is made so a later failure can name it. */
+  readonly missionName: (missionId: string) => string | null
+}
+
+type HelicopterFailure = {
+  readonly key: string
+  readonly kind: 'helicopter'
+  readonly missionId: string
+  readonly missionName: string | null
+  readonly message: string
+  readonly headline: string
+  readonly subject: string
+  readonly detail: string
 }
 
 export type HelicopterRuntimeController = {
@@ -100,6 +120,7 @@ export async function startHelicopterRuntime(
         return null
       }
       const token = refreshToken
+      const note = failureNote('save', missionId, input.slot_key, input.call_sign)
 
       state = {
         ...state,
@@ -113,7 +134,9 @@ export async function startHelicopterRuntime(
           ...input,
           mission_id: missionId,
         })
+        // Only a save made since the last switch may remove a warning: a late one says nothing about a newer failure.
         if (token !== refreshToken) return null
+        note.clear()
         state = {
           ...state,
           helicopters: upsertHelicopter(state.helicopters, helicopter),
@@ -124,6 +147,7 @@ export async function startHelicopterRuntime(
         return helicopter
       } catch (error) {
         console.error('Helicopter save failed', error)
+        note.report(toErrorMessage(error))
         if (token !== refreshToken) return null
         state = {
           ...state,
@@ -144,6 +168,7 @@ export async function startHelicopterRuntime(
       if (helicopter === undefined) {
         return false
       }
+      const note = failureNote('clear', helicopter.mission_id, slotKey, helicopter.call_sign)
 
       state = {
         ...state,
@@ -155,7 +180,9 @@ export async function startHelicopterRuntime(
 
       try {
         const didDelete = await dependencies.helicopterStore.deleteHelicopter(helicopter.id)
+        if (!didDelete) note.report('it was not found in the saved mission')
         if (token !== refreshToken) return false
+        if (didDelete) note.clear()
         state = {
           ...state,
           helicopters: didDelete
@@ -169,6 +196,7 @@ export async function startHelicopterRuntime(
         return didDelete
       } catch (error) {
         console.error('Helicopter clear failed', error)
+        note.report(toErrorMessage(error))
         if (token !== refreshToken) return false
         state = {
           ...state,
@@ -180,6 +208,30 @@ export async function startHelicopterRuntime(
         return false
       }
     },
+  }
+
+  /**
+   * The failure note for one save or clear, with its mission's name fixed when the request
+   * is made. Keyed by aircraft as well as slot, so another aircraft saved in the same slot
+   * never removes the warning that this one was not.
+   */
+  function failureNote(action: 'save' | 'clear', missionId: string, slotKey: HelicopterSlotKey, callSign: string): {
+    readonly report: (reason: string) => void
+    readonly clear: () => void
+  } {
+    const key = `helicopter-${action}:${missionId}:${slotKey}:${callSign}`
+    const missionName = dependencies.missionName(missionId)
+    const headline = action === 'save' ? 'Not saved' : 'Not cleared'
+    return {
+      report: (reason) => {
+        const detail = `The helicopter could not be ${action === 'save' ? 'saved' : 'cleared'} (${reason}). Nothing was changed.`
+        dependencies.reportFailure({
+          key, kind: 'helicopter', missionId, missionName, headline, subject: callSign, detail,
+          message: `${headline}: "${callSign}". ${detail}`,
+        })
+      },
+      clear: () => dependencies.clearFailure(key),
+    }
   }
 
   function publishRuntime(): void {
