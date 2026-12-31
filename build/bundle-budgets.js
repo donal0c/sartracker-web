@@ -26,9 +26,8 @@ export const BUNDLE_BUDGETS = [
     // The audit fixes merged by 31 December 2026 took main to 619.9 KB. The
     // "positions are not being recorded" alarm [audit S3] adds 2.7 KB of
     // first-paint warning code and words (622.7 KB); the bound moves to 625 KB.
-    // DON-522 keeps missing radios and their warning on the initial screen.
     pattern: /^index-.*\.js$/,
-    maxBytes: 627_000,
+    maxBytes: 625_000,
     reason: 'Main chunk holds first-paint JS, including Review loaded at startup (PR 76).',
   },
 ]

@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import devicesFixture from '../fixtures/traccar-devices.json'
 import positionsFixture from '../fixtures/traccar-positions.json'
 import breadcrumbsFixture from '../fixtures/traccar-breadcrumbs.json'
-import { TrackingStatusPanel } from '../../src/components/tracking-status-panel'
+import { SimplifiedTrackingStatusPanel, TrackingStatusPanel } from '../../src/components/tracking-status-panel'
 import { useParticipantStore } from '../../src/features/participants/participant-store'
 import { useDeviceWorkspaceStore } from '../../src/features/tracking/device-workspace-store'
 import { startMissionTrackingStatusBridge } from '../../src/features/tracking/mission-tracking-status-bridge'
@@ -32,6 +32,19 @@ let root: Root | null = null
 let host: HTMLDivElement | null = null
 
 describe('TrackingStatusPanel', () => {
+  it('keeps the workspace warning without standard controls in both simplified entry points [DON-522]', () => {
+    useIngestHealthStore.getState().applyRejections([
+      { deviceId: 'device-1', reason: 'invalid_coordinates', rowIndex: 1 },
+    ])
+    render(React.createElement(SimplifiedTrackingStatusPanel))
+    expect(getText('[data-testid="current-position-ingest-warning"]')).toContain('Valid current fixes remain visible')
+    expect(host!.querySelector('[data-testid="tracking-counters"]')).toBeNull()
+    expect(host!.querySelector('[data-testid="open-devices-workspace"]')).toBeNull()
+    const workspaceMarkup = host!.innerHTML
+    act(() => root?.render(React.createElement(TrackingStatusPanel, { variant: 'simplified' })))
+    expect(host!.innerHTML).toBe(workspaceMarkup)
+  })
+
   it('associates one message with Devices while roster and server warnings coexist [DON-522]', () => {
     const saved = useParticipantStore.getState()
     try {
