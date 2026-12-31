@@ -15,8 +15,17 @@ export type ParticipationScope = {
   readonly activeDeviceIdsAt: (timestamp: string) => readonly string[]
   /** Devices with any authorized evidence window at or before the timestamp. */
   readonly historicalDeviceIdsThrough: (timestamp: string) => readonly string[]
-  /** Current-map scope, including newly observed selected-group members awaiting durable audit. */
+  /**
+   * Current-map scope, including newly observed selected-group members awaiting
+   * durable audit, and anyone still selected whose saved start is later than a
+   * laptop clock that has moved back [audit B4a].
+   */
   readonly operationalDeviceIdsAt: (timestamp: string) => readonly string[]
+  /**
+   * People on the live map who are not recorded yet because the laptop clock is
+   * behind their saved start, with the time recording begins [audit B4a].
+   */
+  readonly waitingForClockAt: (timestamp: string) => readonly { readonly deviceId: string; readonly from: string }[]
   readonly filterSnapshot: (
     snapshot: TrackingSnapshot,
     observedAt?: string,
@@ -56,6 +65,9 @@ export function createParticipationScopePublisher(): (input: ScopeInput) => Part
 }
 
 type Trail = TrackingSnapshot['breadcrumbs']
+
+/** Later than any saved time, for looking ahead without a limit. */
+const LATEST_TIMESTAMP = '9999-12-31T23:59:59.999Z'
 
 /** Allocate a filtered trail only after the first exclusion. */
 function filterTrail(trail: Trail, accept: (fix: Trail[number]) => boolean): Trail {
@@ -186,9 +198,34 @@ export function createParticipationScope(input: ScopeInput): ParticipationScope 
     return null
   }
 
+  /**
+   * Whether someone is still selected, whatever the clock says. Only a clock
+   * that moved back makes this differ from taking part now. Membership is read
+   * in the order it was written, because a fast clock's times are not in order.
+   */
+  function isStillSelected(deviceId: string): boolean {
+    if (directParticipantsByDevice.get(deviceId)?.some((participant) => participant.removed_at === null) === true) return true
+    const latestByTeam = new Map<string, GroupMembershipEvent>()
+    for (const event of membershipEventsByDevice.get(deviceId) ?? []) {
+      const latest = latestByTeam.get(event.mission_team_id)
+      if (latest === undefined || event.sequence > latest.sequence) latestByTeam.set(event.mission_team_id, event)
+    }
+    return [...latestByTeam].some(([teamId, event]) => event.change === 'member' &&
+      groupParticipantsByTeam.get(teamId)?.some((participant) => participant.removed_at === null) === true)
+  }
+
+  function waitingForClockAt(timestamp: string): readonly { readonly deviceId: string; readonly from: string }[] {
+    return operationalDeviceIdsAt(timestamp).flatMap((deviceId) => {
+      if (includesAt(deviceId, timestamp)) return []
+      const from = firstEvidenceTimestampAtOrAfter(deviceId, timestamp, LATEST_TIMESTAMP)
+      return from === null ? [] : [{ deviceId, from }]
+    })
+  }
+
   function operationalDeviceIdsAt(timestamp: string): readonly string[] {
     return [...new Set([
       ...activeDeviceIdsAt(timestamp),
+      ...[...candidateDeviceIds].filter(isStillSelected),
       ...observedCurrentDeviceIds,
     ])].sort()
   }
@@ -199,6 +236,7 @@ export function createParticipationScope(input: ScopeInput): ParticipationScope 
     activeDeviceIdsAt,
     historicalDeviceIdsThrough,
     operationalDeviceIdsAt,
+    waitingForClockAt,
     filterSnapshot: (snapshot, observedAt = new Date().toISOString()) => {
       // The live map shows only who is taking part now. Someone removed from
       // the mission leaves the map, People and its warnings at once, even if
@@ -206,7 +244,10 @@ export function createParticipationScope(input: ScopeInput): ParticipationScope 
       // recorded stays in the mission record and Review [DON-374].
       const activeDeviceIds = new Set(operationalDeviceIdsAt(observedAt))
       // Recovered history in a suspect cache is not a new current observation.
-      const ineligible = new Set(snapshot.devices.filter(d => d.suspect_contact && d.last_seen &&
+      // While the clock is behind someone's start every contact looks too early,
+      // so their last known position stays instead of vanishing [audit B4a].
+      const waiting = new Set(waitingForClockAt(observedAt).map((row) => row.deviceId))
+      const ineligible = new Set(snapshot.devices.filter(d => d.suspect_contact && d.last_seen && !waiting.has(d.device_id) &&
         !includesAt(d.device_id, d.last_seen)).map(d => d.device_id))
       return {
         ...snapshot,

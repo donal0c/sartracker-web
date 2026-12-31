@@ -1852,8 +1852,9 @@ function collectObservedCurrentGroupMembers(
   if (!rosterObservationReceived) return []
   const selectedGroups = participants.filter((participant) =>
     participant.kind === 'group' &&
-    participant.effective_from <= observedAt &&
-    (participant.removed_at === null || observedAt < participant.removed_at))
+    // A start later than now means the laptop clock moved back; the group is still selected [audit B4a].
+    (participant.removed_at === null ||
+      (participant.effective_from <= observedAt && observedAt < participant.removed_at)))
   const selectedGroupIds = new Set(selectedGroups
     .filter((participant) => participant.traccar_group_id !== null)
     .map((participant) => participant.traccar_group_id!))
