@@ -14,6 +14,8 @@ const {
 const {
   clearCorrectionAttachmentCustody,
   createCorrectionAttachmentCustodyPlan,
+  hasCheckedCorrectionAttachmentCopies,
+  markCorrectionAttachmentCopiesChecked,
   prepareCorrectionAttachmentCustodyReconciliation,
   reconcileCorrectionAttachmentCustody,
   writeCorrectionAttachmentCustody,
@@ -223,6 +225,7 @@ async function runCorrection(request) {
               targetName: entry.targetName,
               peerName: entry.peerName,
               expected: entry,
+              copiesChecked: hasCheckedCorrectionAttachmentCopies(custodyState.plan),
             })
           },
         })
@@ -317,6 +320,7 @@ async function restoreAttachmentCustody(database, request, custodyState) {
     }
   }
   throwIfCancelled()
+  custodyState.plan = markCorrectionAttachmentCopiesChecked(database, plan)
   return Object.freeze({ references, checkedPhotos })
 }
 

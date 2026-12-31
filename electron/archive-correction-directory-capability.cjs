@@ -159,7 +159,10 @@ function inspectCorrectionAttachmentResidue(input) {
   return proveCorrectionAttachmentResidue(input).state
 }
 
-/** Computes the full digest and topology proof used by two-phase reconciliation. */
+/**
+ * Computes the full digest and topology proof used by two-phase reconciliation. A hidden copy
+ * with the wrong size is an interrupted copy only while `copiesChecked` is not set.
+ */
 function proveCorrectionAttachmentResidue(input) {
   validatePairInput(input)
   const target = safeLeafStat(input.targetName)
@@ -169,7 +172,7 @@ function proveCorrectionAttachmentResidue(input) {
   }
   if (target === null && peer !== null) {
     requireSafeInertPeer(peer)
-    if (peer.size === BigInt(input.expected.sizeBytes)) {
+    if (input.copiesChecked === true || peer.size === BigInt(input.expected.sizeBytes)) {
       requireExpectedProof(digestRelativeAttachment(input.peerName, peer.size), input.expected)
     }
     const peerAfter = safeLeafStat(input.peerName)

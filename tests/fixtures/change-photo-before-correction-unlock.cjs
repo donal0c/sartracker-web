@@ -30,6 +30,11 @@ function changeFirstPhoto(input) {
     fs.unlinkSync(first.targetName)
     if (change === 'replaced') {
       fs.writeFileSync(first.targetName, Buffer.alloc(first.expected.sizeBytes, 'x'), { mode: 0o600 })
+    } else if (change.startsWith('removed and its hidden copy')) {
+      // A shorter file is what an interrupted copy would leave; a longer one never is.
+      const size = first.expected.sizeBytes + (change.endsWith('shorter file') ? -1 : 1)
+      fs.unlinkSync(first.peerName)
+      fs.writeFileSync(first.peerName, Buffer.alloc(size, 'x'), { mode: 0o600 })
     }
   }
   fs.writeFileSync(path.join(path.dirname(first.sourcePath), 'photo-changed'), '')

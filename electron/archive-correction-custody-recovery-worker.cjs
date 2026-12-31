@@ -4,6 +4,7 @@ const path = require('node:path')
 
 const Database = require('better-sqlite3')
 const {
+  hasCheckedCorrectionAttachmentCopies,
   prepareCorrectionAttachmentCustodyReconciliation,
   readCorrectionAttachmentCustody,
   reconcileCorrectionAttachmentCustody,
@@ -106,6 +107,7 @@ function recover(request) {
           targetName: entry.targetName,
           peerName: entry.peerName,
           expected: entry,
+          copiesChecked: hasCheckedCorrectionAttachmentCopies(plan),
         })
       },
       plan,

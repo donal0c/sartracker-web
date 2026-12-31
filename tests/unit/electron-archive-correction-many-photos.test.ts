@@ -887,12 +887,14 @@ describe('archive correction for a mission with many photos [audit B8]', () => {
     // The app never deletes a file it did not write, so recovery stays required and visible.
     ['replaced', 'ARCHIVE_REHYDRATE_CLEANUP_REQUIRED'],
     ['overwritten in place', 'ARCHIVE_REHYDRATE_CLEANUP_REQUIRED'],
+    ['removed and its hidden copy replaced by a shorter file', 'ARCHIVE_REHYDRATE_CLEANUP_REQUIRED'],
+    ['removed and its hidden copy replaced by a longer file', 'ARCHIVE_REHYDRATE_CLEANUP_REQUIRED'],
     ['removed while its custody is cleared', 'ARCHIVE_REHYDRATE_ATTACHMENT_INVALID'],
     ['removed during the final check', 'ARCHIVE_REHYDRATE_ATTACHMENT_INVALID'],
     ['moved away with its folder', 'ARCHIVE_REHYDRATE_ATTACHMENT_INVALID'],
   ])('refuses, before commit, a restore whose photo is %s after it was copied and checked', async (change, code) => {
     const userDataPath = createUserDataPath()
-    const store = openStore(userDataPath, path.resolve('tests/fixtures/change-photo-before-correction-unlock.cjs'))
+    let store = openStore(userDataPath, path.resolve('tests/fixtures/change-photo-before-correction-unlock.cjs'))
     vi.stubEnv('SARTRACKER_TEST_PHOTO_CHANGE', change)
     try {
       const { missionId, attachments, request } = await archiveMissionWithManyPhotos(userDataPath, store)
@@ -906,7 +908,21 @@ describe('archive correction for a mission with many photos [audit B8]', () => {
       })
       if (code === 'ARCHIVE_REHYDRATE_ATTACHMENT_INVALID') {
         expect(readdirSync(attachments).filter((name) => name.includes('correction-'))).toEqual([])
+        return
       }
+      // The file the app cannot vouch for survives a restart, which still asks for recovery.
+      const changedFiles = () => readdirSync(attachments).filter((name) => name.includes('correction-'))
+        .map((name) => [name, readFileSync(path.join(attachments, name), 'utf8')])
+      const before = changedFiles()
+      expect(before.some(([, bytes]) => /^x+$/u.test(String(bytes)))).toBe(true)
+      await closeStore(store)
+      store = openStore(userDataPath)
+      await vi.waitFor(() => withDatabase(userDataPath, (database) => {
+        expect(database.prepare('SELECT value FROM metadata WHERE key = ?').get(RECOVERY_KEY))
+          .toEqual({ value: 'ARCHIVE_CORRECTION_ATTACHMENT_RECOVERY_REQUIRED' })
+      }), { timeout: 30_000, interval: 20 })
+      expect((await store.getMission(missionId)).storage_state).toBe('recovery_required')
+      expect(changedFiles()).toEqual(before)
     } finally {
       vi.unstubAllEnvs()
       await closeStore(store)
