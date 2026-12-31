@@ -121,7 +121,7 @@ describe('watching the laptop clock [audit B4a]', () => {
   it('raises and clears by itself with no tracking update', async () => {
     vi.setSystemTime(LATER)
     useMissionStore.setState({ phase: 'active', currentMission: { id: 'mission-1', start_time: START } as Mission })
-    useParticipantStore.setState({ activeMissionId: 'mission-1', scope: SCOPE })
+    useParticipantStore.setState({ activeMissionId: 'mission-1', boundariesLoaded: true, scope: SCOPE })
     /** Shows the hook's current answer. */
     function Probe() { return <p>{JSON.stringify(useMissionClockProblem())}</p> }
     const container = document.createElement('div')

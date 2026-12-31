@@ -100,7 +100,7 @@ describe('participation scope [DON-271]', () => {
 
     it('counts a group member who is shown before their joining is saved', () => {
       const scope = createParticipationScope({
-        participants: [{ ...group, effective_from: start }], membershipEvents: [], observedCurrentDeviceIds: ['12'],
+        participants: [{ ...group, effective_from: start }], membershipEvents: [], observedCurrentMembers: [{ deviceId: '12', groupStart: start }],
       })
       expect(scope.operationalDeviceIdsAt(now)).toEqual(['12'])
       expect(scope.waitingForClockAt(now)).toEqual([{ deviceId: '12', from: start }])
@@ -124,7 +124,7 @@ describe('participation scope [DON-271]', () => {
           membership({ id: 'left', change: 'left', observed_at: '2026-08-20T10:05:00.000Z', sequence: 2 })],
       }
       expect(createParticipationScope(input).operationalDeviceIdsAt(now)).toEqual([])
-      const rejoined = createParticipationScope({ ...input, observedCurrentDeviceIds: ['12'] })
+      const rejoined = createParticipationScope({ ...input, observedCurrentMembers: [{ deviceId: '12', groupStart: group.effective_from }] })
       expect(rejoined.operationalDeviceIdsAt(now)).toEqual(['12'])
       // Shown, but still not recorded, so the alarm has to count them.
       expect(rejoined.waitingForClockAt(now)).toEqual([{ deviceId: '12', from: start }])
@@ -138,7 +138,7 @@ describe('participation scope [DON-271]', () => {
         membership({ id: 'back', observed_at: '2026-08-20T10:30:00.000Z', sequence: 3 }),
       ] }
       expect(createParticipationScope(input).operationalDeviceIdsAt('2026-08-20T11:20:00.000Z')).toEqual([])
-      expect(createParticipationScope({ ...input, observedCurrentDeviceIds: ['12'] })
+      expect(createParticipationScope({ ...input, observedCurrentMembers: [{ deviceId: '12', groupStart: group.effective_from }] })
         .operationalDeviceIdsAt('2026-08-20T10:35:00.000Z')).toEqual(['12'])
     })
 

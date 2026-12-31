@@ -41,8 +41,15 @@ type ScopeInput = {
   readonly participants: readonly MissionParticipant[]
   readonly membershipEvents: readonly GroupMembershipEvent[]
   readonly backfillCheckpoints?: readonly ParticipantBackfillCheckpoint[]
-  readonly observedCurrentDeviceIds?: readonly string[]
+  readonly observedCurrentMembers?: readonly ObservedGroupMember[]
 }
+
+/**
+ * Someone the server lists in a selected group now, whether or not their joining
+ * is saved yet. `groupStart` is the saved start of that group, not of any other
+ * one, or null when the group is no longer selected [audit B4a].
+ */
+export type ObservedGroupMember = { readonly deviceId: string; readonly groupStart: string | null }
 
 /**
  * Keep notifying even on metadata-only refreshes. The clock may have crossed
@@ -53,12 +60,13 @@ export function createParticipationScopePublisher(): (input: ScopeInput) => Part
   let previous: { input: ScopeInput; scope: ParticipationScope } | undefined
   return (input) => {
     const last = previous?.input
-    const currentIds = input.observedCurrentDeviceIds ?? []
+    const members = input.observedCurrentMembers ?? []
     if (!previous || !last || last.participants !== input.participants ||
         last.membershipEvents !== input.membershipEvents ||
         last.backfillCheckpoints !== input.backfillCheckpoints ||
-        currentIds.length !== (last.observedCurrentDeviceIds?.length ?? 0) ||
-        currentIds.some((id, i) => last.observedCurrentDeviceIds?.[i] !== id)) {
+        members.length !== (last.observedCurrentMembers?.length ?? 0) ||
+        members.some((member, i) => last.observedCurrentMembers?.[i]?.deviceId !== member.deviceId ||
+          last.observedCurrentMembers[i].groupStart !== member.groupStart)) {
       previous = { input, scope: createParticipationScope(input) }
     }
     return { ...previous.scope }
@@ -92,7 +100,8 @@ export function createParticipationScope(input: ScopeInput): ParticipationScope 
   const membershipEventsByDevice = new Map<string, GroupMembershipEvent[]>()
   const backfillCheckpointsByDevice = new Map<string, ParticipantBackfillCheckpoint[]>()
   const candidateDeviceIds = new Set<string>()
-  const observedCurrentDeviceIds = new Set(input.observedCurrentDeviceIds ?? [])
+  const observedGroupStarts = new Map((input.observedCurrentMembers ?? [])
+    .map((member) => [member.deviceId, member.groupStart]))
 
   for (const participant of input.participants) {
     if (participant.kind === 'device' && participant.traccar_device_id !== null) {
@@ -136,11 +145,6 @@ export function createParticipationScope(input: ScopeInput): ParticipationScope 
     }
     return false
   }
-
-  /** The latest start of a group still selected, for a member shown before their joining is saved. */
-  const openGroupStart = [...groupParticipantsByTeam.values()].flat()
-    .filter((participant) => participant.removed_at === null)
-    .map((participant) => participant.effective_from).sort().at(-1) ?? null
 
   const currentStarts = new Map<string, string | null>()
   const liveTrails = new WeakMap<Trail, { ids: ReadonlySet<string>; result: Trail }>()
@@ -249,7 +253,7 @@ export function createParticipationScope(input: ScopeInput): ParticipationScope 
   function waitingForClockAt(timestamp: string): readonly { readonly deviceId: string; readonly from: string }[] {
     return operationalDeviceIdsAt(timestamp).flatMap((deviceId) => {
       const from = currentStart(deviceId) ?? (includesAt(deviceId, timestamp) ? null
-        : firstEvidenceTimestampAtOrAfter(deviceId, timestamp, LATEST_TIMESTAMP) ?? openGroupStart)
+        : firstEvidenceTimestampAtOrAfter(deviceId, timestamp, LATEST_TIMESTAMP) ?? observedGroupStarts.get(deviceId) ?? null)
       return from === null || from <= timestamp ? [] : [{ deviceId, from }]
     })
   }
@@ -258,7 +262,7 @@ export function createParticipationScope(input: ScopeInput): ParticipationScope 
     return [...new Set([
       ...activeDeviceIdsAt(timestamp),
       ...[...candidateDeviceIds].filter(isStillSelected),
-      ...observedCurrentDeviceIds,
+      ...observedGroupStarts.keys(),
     ])].sort()
   }
 

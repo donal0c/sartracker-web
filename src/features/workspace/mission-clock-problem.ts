@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { useMissionStore } from '../mission/mission-store'
 import type { ParticipationScope } from '../participants/participation-scope'
@@ -36,13 +36,22 @@ export function assessMissionClock(
   return until === undefined ? null : { affected: 'people', count: waiting.length, until }
 }
 
-/** Watches the clock every second, because it can change when no tracking update arrives. */
+/**
+ * Watches the clock every second, because it can change when no tracking update
+ * arrives. A failed read of who is taking part empties the list, which does not
+ * mean nobody is waiting, so the last list read for this mission is used until
+ * another read succeeds.
+ */
 export function useMissionClockProblem(): MissionClockProblem | null {
   const missionId = useMissionStore((state) => state.currentMission?.id ?? null)
   const missionStart = useMissionStore((state) => state.currentMission?.start_time ?? null)
-  const scope = useParticipantStore((state) => state.activeMissionId === missionId ? state.scope : null)
+  const loadedScope = useParticipantStore((state) =>
+    state.activeMissionId === missionId && state.boundariesLoaded ? state.scope : null)
+  const lastLoaded = useRef<{ readonly missionId: string | null; readonly scope: ParticipationScope } | null>(null)
   const [encoded, setEncoded] = useState('null')
   useEffect(() => {
+    if (loadedScope !== null) lastLoaded.current = { missionId, scope: loadedScope }
+    const scope = lastLoaded.current?.missionId === missionId ? lastLoaded.current.scope : null
     // Without the mission model, positions are recorded whatever their start time.
     const watched = missionStart !== null && isMissionModelEnabled() ? missionStart : null
     const check = () => setEncoded(JSON.stringify(watched === null ? null : assessMissionClock(watched, scope, Date.now())))
@@ -50,7 +59,7 @@ export function useMissionClockProblem(): MissionClockProblem | null {
     if (watched === null) return undefined
     const timer = setInterval(check, CLOCK_CHECK_INTERVAL_MS)
     return () => clearInterval(timer)
-  }, [missionStart, scope])
+  }, [missionId, missionStart, loadedScope])
   // Compared as text, so an unchanged answer does not redraw the workspace every second.
   return useMemo(() => JSON.parse(encoded) as MissionClockProblem | null, [encoded])
 }

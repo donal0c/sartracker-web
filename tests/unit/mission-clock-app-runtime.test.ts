@@ -3,6 +3,8 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
+import { createElement } from 'react'
+import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import positionsFixture from '../fixtures/traccar-positions.json'
@@ -14,7 +16,7 @@ import { startAppRuntime } from '../../src/features/runtime/start-app-runtime'
 import type { TrackingPollerClient } from '../../src/features/tracking/polling-manager'
 import { useTrackingStore } from '../../src/features/tracking/tracking-store'
 import { normalizeTraccarPosition } from '../../src/features/tracking/traccar-normalization'
-import { assessMissionClock } from '../../src/features/workspace/mission-clock-problem'
+import { assessMissionClock, useMissionClockProblem } from '../../src/features/workspace/mission-clock-problem'
 import type { MissionStore } from '../../src/infrastructure/mission-store/tauri-mission-store'
 
 // Audit B4a through the production wiring: real app, participant, tracking and
@@ -49,24 +51,30 @@ let store: RealStore
 let members: readonly string[]
 /** Devices still reporting to the server, but outside the group. */
 let outside: readonly string[]
+/** Devices the server lists in a second group. */
+let secondTeam: readonly string[]
+/** Whether the app's reads of the participant list, or its saves of group changes, fail at this moment. */
+let failing: { read: boolean; save: boolean }
 
 beforeEach(async () => {
   vi.useFakeTimers({ toFake: ['Date'] })
   vi.setSystemTime(day('11:00:00'))
   members = ['12', '20']
   outside = []
+  secondTeam = []
+  failing = { read: false, save: false }
   directory = await mkdtemp(path.join(tmpdir(), 'sartracker-clock-app-'))
   store = createElectronMissionStore({ userDataPath: directory })
   const between = (deviceId: string, from: Date, to: Date) => fixesFor(deviceId)
     .filter((fix) => fix.timestamp >= from.toISOString() && fix.timestamp <= to.toISOString())
   traccar.client = {
     authenticate: async () => undefined,
-    getGroups: async () => [{ id: '101', name: 'Team A' }],
-    getDevices: async () => [...members, ...outside].map((id) => ({
+    getGroups: async () => [{ id: '101', name: 'Team A' }, { id: '102', name: 'Team B' }],
+    getDevices: async () => [...members, ...outside, ...secondTeam].map((id) => ({
       device_id: id, name: `Tracker ${id}`, status: 'online' as const, last_seen: new Date().toISOString(),
-      unique_id: null, category: null, group_id: members.includes(id) ? '101' : null,
+      unique_id: null, category: null, group_id: members.includes(id) ? '101' : secondTeam.includes(id) ? '102' : null,
     })),
-    getCurrentPositions: async () => [...members, ...outside].flatMap((id) =>
+    getCurrentPositions: async () => [...members, ...outside, ...secondTeam].flatMap((id) =>
       fixesFor(id).filter((fix) => fix.timestamp <= new Date().toISOString()).slice(-1)),
     getBreadcrumbs: async (id: string, from: Date, to: Date) => between(id, from, to),
     getBreadcrumbsWithReport: async (id: string, from: Date, to: Date) => ({ accepted: between(id, from, to), rejected: [] }),
@@ -90,7 +98,17 @@ async function startApp(): Promise<void> {
     registerServiceWorker: async () => undefined,
     isTauriRuntimeAvailable: () => false,
     isElectronRuntimeAvailable: () => true,
-    createMissionStore: () => store,
+    createMissionStore: () => ({
+      ...store,
+      listMissionParticipants: async (missionId) => {
+        if (failing.read) throw new Error('disk read failed')
+        return store.listMissionParticipants(missionId)
+      },
+      recordGroupMembershipEvents: async (input) => {
+        if (failing.save) throw new Error('disk full')
+        return store.recordGroupMembershipEvents(input)
+      },
+    }),
     readRuntimeBootstrapSettings: async () => ({
       autosaveEnabled: false, autosaveIntervalMs: 60_000, trackingPollIntervalMs: 50, trackingMinimumPollIntervalMs: 50,
       trackingCacheEnabled: false, trackingConfig: { baseUrl: 'http://synthetic.invalid', token: 'synthetic' },
@@ -213,4 +231,71 @@ describe('laptop clock put back after Start, through the running app [audit B4a]
     }
     expect(at('11:00:00')).toBeNull()
   })
+
+  it('keeps the alarm when the list of people cannot be read, until it is read again', async () => {
+    vi.setSystemTime(day('10:00:00'))
+    await startApp()
+    const mission = await useMissionStore.getState().controller!.startMission({ name: 'Failed read' })
+    const people = useParticipantStore.getState().controller!
+    await people.refreshMission(mission.id)
+    vi.setSystemTime(day('11:00:00'))
+    const added = await people.addParticipant({ kind: 'device', ref: '12', confirmed_by: 'Coordinator' })
+    const container = document.createElement('div')
+    const root = createRoot(container)
+    /** Shows what the alarm is decided from. */
+    const Probe = () => createElement('p', null, JSON.stringify(useMissionClockProblem()))
+    root.render(createElement(Probe))
+    const waiting = JSON.stringify({ affected: 'people', count: 1, until: added!.effective_from })
+    try {
+      await vi.waitFor(() => expect(container.textContent).toBe('null'), wait)
+      vi.setSystemTime(day('10:30:00'))
+      await vi.waitFor(() => expect(container.textContent).toBe(waiting), wait)
+
+      failing.read = true
+      expect(await people.removeParticipant(added!.id, 'Coordinator')).toBeNull()
+      expect(useParticipantStore.getState()).toMatchObject({ participants: [], error: 'disk read failed' })
+      // Longer than one check of the clock.
+      await new Promise((resolve) => setTimeout(resolve, 1_300))
+      expect(useParticipantStore.getState().boundariesLoaded).toBe(false)
+      expect(container.textContent).toBe(waiting)
+
+      failing.read = false
+      await vi.waitFor(() => expect(useParticipantStore.getState().boundariesLoaded).toBe(true), wait)
+      expect(container.textContent).toBe(waiting)
+      vi.setSystemTime(day('11:00:00'))
+      await vi.waitFor(() => expect(container.textContent).toBe('null'), wait)
+    } finally {
+      root.unmount()
+    }
+  }, 30_000)
+
+  it("uses only their own group's start for someone whose joining cannot be saved", async () => {
+    vi.setSystemTime(day('10:00:00'))
+    members = ['12']
+    secondTeam = ['20']
+    await startApp()
+    const mission = await useMissionStore.getState().controller!.startMission({ name: 'Two groups' })
+    const addGroup = (id: string, name: string, ids: readonly string[]) => store.addMissionParticipant({
+      mission_id: mission.id, kind: 'group', confirmed_by: 'Coordinator',
+      ref: { traccar_group_id: id, name, member_device_ids: ids },
+    })
+    vi.setSystemTime(day('11:00:00'))
+    const first = await addGroup('101', 'Team A', members)
+    vi.setSystemTime(day('12:00:00'))
+    const second = await addGroup('102', 'Team B', secondTeam)
+    failing.save = true
+    vi.setSystemTime(day('10:30:00'))
+    await useParticipantStore.getState().controller!.refreshMission(mission.id)
+    members = ['12', '30']
+    await vi.waitFor(() => expect(useParticipantStore.getState().scope.operationalDeviceIdsAt(new Date().toISOString()))
+      .toEqual(['12', '20', '30']), wait)
+    await vi.waitFor(() => expect(useParticipantStore.getState().rosterError).toContain('disk full'), wait)
+    const waitingFor = () => useParticipantStore.getState().scope.waitingForClockAt(new Date().toISOString())
+    expect(waitingFor()).toEqual([
+      { deviceId: '12', from: first.effective_from }, { deviceId: '20', from: second.effective_from },
+      { deviceId: '30', from: first.effective_from }])
+    vi.setSystemTime(day('11:30:00'))
+    expect(waitingFor()).toEqual([{ deviceId: '20', from: second.effective_from }])
+    expect(problem()).toEqual({ affected: 'people', count: 1, until: second.effective_from })
+  }, 30_000)
 })
