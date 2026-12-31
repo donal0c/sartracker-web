@@ -115,6 +115,7 @@ export function MissionControlPanel({
     canStart,
     canPauseOrResume,
     pauseResumeLabel,
+    trackingStoppedNote,
     canFinish,
     startMission,
     pauseOrResume,
@@ -266,7 +267,7 @@ export function MissionControlPanel({
               {phasePresentation.banner.heading}
             </p>
             <p className="mt-1 text-[12px] font-semibold leading-snug text-white">
-              {phasePresentation.banner.detail}
+              {trackingStoppedNote ?? phasePresentation.banner.detail}
             </p>
           </div>
           <button
@@ -285,7 +286,7 @@ export function MissionControlPanel({
         {/* Primary Telemetry; compact during a mission (also shown in the mast) [DON-300] */}
         {resumeChoice && recoverableMission !== null ? (
           <ResumeMissionChoice
-            busy={governanceBusy}
+            busy={governanceBusy || Boolean(trackingStoppedNote)}
             mission={recoverableMission}
             onResume={resumeRecoverable}
             onStartNew={startFresh}
@@ -365,6 +366,11 @@ export function MissionControlPanel({
 
         {/* Status Messages */}
         <div className="empty:hidden">
+          {trackingStoppedNote && (
+            <p className="border border-rose-400/24 bg-rose-400/10 p-2 text-xs text-rose-400" data-testid="mission-tracking-stopped-note" role="alert">
+              {trackingStoppedNote}
+            </p>
+          )}
           {startError !== null ? (
             <div role="alert" className="border border-rose-400/24 bg-rose-400/10 p-2 text-xs text-rose-400">
               <p>{startError}</p>
@@ -633,14 +639,16 @@ export function MissionControlPanel({
           </p>
           <div className="mt-4 flex gap-2">
             <button
-              className="flex-1 bg-[#b45309] px-3 py-2 text-[12px] font-semibold text-white hover:bg-[#92400e]"
+              className="flex-1 bg-[#b45309] px-3 py-2 text-[12px] font-semibold text-white hover:bg-[#92400e] disabled:cursor-not-allowed disabled:opacity-40"
+              disabled={Boolean(trackingStoppedNote)}
               onClick={() => void resumeRecoverable()}
               type="button"
             >
               Resume
             </button>
             <button
-              className="flex-1 bg-stone-800 px-3 py-2 text-[12px] font-semibold text-stone-200 hover:bg-stone-700"
+              className="flex-1 bg-stone-800 px-3 py-2 text-[12px] font-semibold text-stone-200 hover:bg-stone-700 disabled:cursor-not-allowed disabled:opacity-40"
+              disabled={Boolean(trackingStoppedNote)}
               onClick={() => void startFresh()}
               type="button"
             >

@@ -15,6 +15,7 @@ type TerminalFaultState = {
   readonly withholdRelaunch: (notice: Notice) => void
   readonly holdForUnreapedWriter: (notice: Notice) => void
   readonly holdForRefusedShutdown: (notice: Notice) => void
+  readonly holdForFailedShutdown: (notice: Notice) => void
   readonly phase: string
   readonly notice: Notice | null
   readonly allowsCleanExitMarker: () => boolean
@@ -23,6 +24,7 @@ type TerminalFaultState = {
 
 const WITHHELD = { title: 'SAR Tracker could not restart safely', message: 'Relaunch withheld.' }
 const UNREAPED = { title: 'SAR Tracker could not close safely', message: 'Writer still live.' }
+const FAILED = { title: 'SAR Tracker could not close safely', message: 'Tracking has stopped.' }
 const REFUSED = { title: 'SAR Tracker is still closing', message: 'A backup copy is still being written.' }
 
 describe('terminal fault state', () => {
@@ -112,6 +114,37 @@ describe('terminal fault state', () => {
 
     expect(state.phase).toBe('relaunch-withheld')
     expect(state.notice).toEqual(WITHHELD)
+  })
+
+  it('holds a failed shutdown but leaves quit available for a retry [audit B1]', () => {
+    const state = createTerminalFaultState()
+    state.holdForRefusedShutdown(REFUSED)
+    state.holdForFailedShutdown(FAILED)
+
+    expect(state.phase).toBe('shutdown-failed')
+    expect(state.notice).toEqual(FAILED)
+    expect(state.blocksQuit()).toBe(false)
+    expect(state.beginFatalResponse()).toBe(false)
+    state.withholdRelaunch(WITHHELD)
+    expect(state.notice).toEqual(FAILED)
+    expect(state.allowsCleanExitMarker()).toBe(true)
+    // A retried quit may itself have to wait for outstanding work.
+    state.holdForRefusedShutdown(REFUSED)
+    expect(state.phase).toBe('shutdown-refused')
+  })
+
+  it('does not let a failed shutdown replace a fault response or a lock hold [audit B1]', () => {
+    const withheld = createTerminalFaultState()
+    withheld.beginFatalResponse()
+    withheld.withholdRelaunch(WITHHELD)
+    withheld.holdForFailedShutdown(FAILED)
+    expect(withheld.phase).toBe('relaunch-withheld')
+    expect(withheld.allowsCleanExitMarker()).toBe(false)
+
+    const unreaped = createTerminalFaultState()
+    unreaped.holdForUnreapedWriter(UNREAPED)
+    unreaped.holdForFailedShutdown(FAILED)
+    expect(unreaped.phase).toBe('writer-unreaped')
   })
 
   it('refuses a hold without an operator notice', () => {

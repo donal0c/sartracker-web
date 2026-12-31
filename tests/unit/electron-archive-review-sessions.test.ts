@@ -16,7 +16,13 @@ import os from 'node:os'
 import path from 'node:path'
 import { createRequire } from 'node:module'
 
+import Database from 'better-sqlite3'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import {
+  startMissionArchiveReviewRuntime,
+  type MissionArchiveReviewRuntimeState,
+} from '../../src/features/mission-review/start-mission-archive-review-runtime'
 
 const require = createRequire(import.meta.url)
 const { createArchiveReviewSessionManager, removeOwnedSessionDirectory } = require(
@@ -61,7 +67,7 @@ interface ArchiveReviewSessionManager {
     readonly senderId: number
     readonly operationId: string
   }) => Promise<boolean>
-  readonly closeForSender: (senderId: number) => Promise<void>
+  readonly closeForSender: (senderId: number, reason?: string) => Promise<void>
   readonly beginCorrectionSnapshotUse: (input: {
     readonly senderId: number
     readonly sessionId: string
@@ -750,6 +756,18 @@ describe('archive review session manager', () => {
     expect(await readdir(harness.reviewRoot)).toEqual([])
   })
 
+  it('records a review closed ahead of a quit as an app shutdown, not a destroyed window [audit B1]', async () => {
+    const harness = await createHarness()
+    await openSession(harness)
+
+    await harness.manager.closeForSender(SENDER_ID, 'app_shutdown')
+
+    expect(await readdir(harness.reviewRoot)).toEqual([])
+    expect(harness.registry.recordReviewClosed).toHaveBeenCalledWith(
+      expect.objectContaining({ reason: 'app_shutdown', plaintextSweepConfirmed: true }),
+    )
+  })
+
   it('serializes concurrent close requests to one source close, plaintext sweep, and close audit', async () => {
     const sourceCloseGate = deferred<void>()
     const sourceClose = vi.fn(async () => sourceCloseGate.promise)
@@ -1061,6 +1079,226 @@ describe('archive review session manager', () => {
       expect(harness.registry.recordReviewClosed).toHaveBeenCalledOnce()
     },
   )
+
+  it('leaves a running correction to prepareClose when a quit defers it [audit B1]', async () => {
+    const harness = await createHarness({
+      startRestoreFactory: (reviewRoot) => async (restoreInput) => {
+        const request = restoreInput.request as Readonly<Record<string, unknown>>
+        const sessionDirectory = path.join(reviewRoot, request.sessionId as string)
+        const databasePath = path.join(sessionDirectory, 'mission-store.sqlite')
+        await mkdir(sessionDirectory, { recursive: false, mode: 0o700 })
+        await writeFile(databasePath, 'RESTORED-PLAINTEXT', { mode: 0o600 })
+        const identity = await stat(databasePath)
+        return internalRestoreResult(reviewRoot, {
+          sessionDirectory,
+          databasePath,
+          databaseIdentity: { dev: identity.dev, ino: identity.ino, sizeBytes: identity.size },
+        })
+      },
+    })
+    const cancel = vi.fn()
+    await openSession(harness)
+    const correctionUse = harness.manager.beginCorrectionSnapshotUse({
+      senderId: SENDER_ID,
+      sessionId: SESSION_ID,
+      operationId: OPERATION_ID,
+      archiveId: ARCHIVE_ID,
+      cancel,
+    })
+    await correctionUse.snapshotPromise
+    const defer = { deferActiveCorrection: true }
+
+    // The correction worker has not finished, so this must neither cancel it
+    // nor wait for it without a deadline.
+    await harness.manager.closeForSender(SENDER_ID, 'app_shutdown', defer)
+    expect(cancel).not.toHaveBeenCalled()
+    expect(harness.registry.recordReviewClosed).not.toHaveBeenCalled()
+
+    // The mission store has now joined the worker, which released its lease.
+    correctionUse.lease.release()
+    await harness.manager.prepareClose()
+    expect(harness.registry.recordReviewClosed).toHaveBeenCalledOnce()
+  })
+
+  it('still closes an ordinary review when a quit defers corrections [audit B1]', async () => {
+    const harness = await createHarness()
+    await openSession(harness)
+    await harness.manager.closeForSender(SENDER_ID, 'app_shutdown', { deferActiveCorrection: true })
+    expect(harness.registry.recordReviewClosed).toHaveBeenCalledOnce()
+  })
+
+  it('confirms a close the page asks for after main already closed its review, without a second audit [audit B1]', async () => {
+    const harness = await createHarness()
+    await openSession(harness)
+    // A window close swept the review, then failed at a later step.
+    await harness.manager.closeForSender(SENDER_ID)
+
+    const request = { senderId: SENDER_ID, sessionId: SESSION_ID }
+    await expect(harness.manager.close(request)).resolves.toBeUndefined()
+    expect(harness.registry.recordReviewClosed).toHaveBeenCalledOnce()
+    await expect(harness.manager.close({ ...request, senderId: OTHER_SENDER_ID }))
+      .rejects.toMatchObject({ code: 'ARCHIVE_REVIEW_SESSION_OWNER_MISMATCH' })
+    await expect(harness.manager.close({ ...request, sessionId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' }))
+      .rejects.toMatchObject({ code: 'ARCHIVE_REVIEW_SESSION_OWNER_MISMATCH' })
+  })
+
+  it('still audits a refused change on a review main already closed, and keeps it when the record fails [audit B1]', async () => {
+    const harness = await createHarness()
+    await openSession(harness)
+    // A quit closed the review, then the mission store failed to stop.
+    await harness.manager.closeForSender(SENDER_ID, 'app_shutdown')
+
+    const denied = { senderId: SENDER_ID, sessionId: SESSION_ID, boundary: 'facade' }
+    expect(harness.manager.recordMutationDenied({ ...denied, attemptedMethod: 'createMarker' })).toBe(true)
+    expect(harness.registry.recordReviewMutationDenied).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ sessionId: SESSION_ID, attemptedMethod: 'createMarker' }),
+    )
+    expect(() => harness.manager.recordMutationDenied({ ...denied, senderId: OTHER_SENDER_ID, attemptedMethod: 'createMarker' }))
+      .toThrow(/does not belong/u)
+
+    const unavailable = () => { throw new Error('audit unavailable') }
+    harness.registry.recordReviewMutationDenied
+      .mockImplementationOnce(unavailable).mockImplementationOnce(unavailable)
+      .mockImplementationOnce(unavailable).mockImplementationOnce(unavailable)
+      .mockImplementationOnce(unavailable)
+    const failed = { code: 'ARCHIVE_REVIEW_MUTATION_AUDIT_FAILED' }
+    expect(() => harness.manager.recordMutationDenied({ ...denied, attemptedMethod: 'deleteMarker' }))
+      .toThrow(expect.objectContaining(failed))
+    // Nothing may move on from this review while its record is still owed.
+    await expect(harness.manager.close({ senderId: SENDER_ID, sessionId: SESSION_ID })).rejects.toMatchObject(failed)
+    await expect(harness.manager.closeForSender(SENDER_ID)).rejects.toMatchObject(failed)
+    await expect(openSession(harness)).rejects.toMatchObject(failed)
+    expect(() => harness.manager.acquireCleanupLease(MISSION_ID)).toThrow(expect.objectContaining(failed))
+    await harness.manager.prepareClose()
+    expect(harness.registry.recordReviewMutationDenied).toHaveBeenLastCalledWith(
+      expect.objectContaining({ attemptedMethod: 'deleteMarker' }),
+    )
+    expect(harness.registry.recordReviewClosed).toHaveBeenCalledOnce()
+  })
+
+  it('does not lose a refused change on a closed review when its record fails while another review is opening [audit B1]', async () => {
+    const restoring = deferred<void>()
+    let opens = 0
+    const harness = await createHarness({
+      startRestoreFactory: (reviewRoot) => (restoreInput) => decorateRestoreOperation((async () => {
+        opens += 1
+        if (opens === 2) await restoring.promise
+        const { operationId, sessionId } = restoreInput.request as { operationId: string; sessionId: string }
+        const sessionDirectory = path.join(reviewRoot, sessionId)
+        const databasePath = path.join(sessionDirectory, 'mission-store.sqlite')
+        await mkdir(sessionDirectory, { mode: 0o700 })
+        await writeFile(databasePath, 'RESTORED-PLAINTEXT', { mode: 0o600 })
+        const identity = await stat(databasePath)
+        return internalRestoreResult(reviewRoot, {
+          operationId, sessionId, sessionDirectory, databasePath,
+          databaseIdentity: { dev: identity.dev, ino: identity.ino, sizeBytes: identity.size },
+        })
+      })()),
+    })
+    await openSession(harness)
+    await harness.manager.closeForSender(SENDER_ID)
+    const opening = openSession(harness)
+    await vi.waitFor(() => expect(opens).toBe(2))
+
+    const failed = { code: 'ARCHIVE_REVIEW_MUTATION_AUDIT_FAILED' }
+    harness.registry.recordReviewMutationDenied.mockImplementation(() => { throw new Error('audit unavailable') })
+    expect(() => harness.manager.recordMutationDenied({
+      senderId: SENDER_ID, sessionId: SESSION_ID, attemptedMethod: 'deleteMarker', boundary: 'facade',
+    })).toThrow(expect.objectContaining(failed))
+    restoring.resolve()
+
+    // The next review must not replace the only reference to the owed record.
+    await expect(opening).rejects.toMatchObject(failed)
+    expect(harness.registry.recordReviewOpened).toHaveBeenCalledOnce()
+    expect(await readdir(harness.reviewRoot)).toEqual([])
+    await expect(harness.manager.prepareClose()).rejects.toMatchObject(failed)
+    harness.registry.recordReviewMutationDenied.mockReset()
+    await harness.manager.prepareClose()
+    expect(harness.registry.recordReviewMutationDenied).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ sessionId: SESSION_ID, attemptedMethod: 'deleteMarker' }),
+    )
+  })
+
+  it.each([
+    ['the final shutdown check', (manager: ArchiveReviewSessionManager) => manager.prepareClose()],
+    ['the page has confirmed the close', (manager: ArchiveReviewSessionManager) =>
+      manager.close({ senderId: SENDER_ID, sessionId: SESSION_ID })],
+  ])('takes no further record for a closed review after %s [audit B1]', async (_when, finish) => {
+    const harness = await createHarness()
+    await openSession(harness)
+    await harness.manager.closeForSender(SENDER_ID, 'app_shutdown')
+    await finish(harness.manager)
+
+    // Refused as an unknown session, never held only in memory while the app exits.
+    harness.registry.recordReviewMutationDenied.mockImplementation(() => { throw new Error('audit unavailable') })
+    expect(() => harness.manager.recordMutationDenied({
+      senderId: SENDER_ID, sessionId: SESSION_ID, attemptedMethod: 'deleteMarker', boundary: 'facade',
+    })).toThrow(expect.objectContaining({ code: 'ARCHIVE_REVIEW_SESSION_OWNER_MISMATCH' }))
+    expect(harness.registry.recordReviewMutationDenied).not.toHaveBeenCalled()
+    await expect(harness.manager.prepareClose()).resolves.toBeUndefined()
+  })
+
+  it('lets the review screen return to the live mission after main already closed its review [audit B1]', async () => {
+    const harness = await createHarness()
+    let latest: MissionArchiveReviewRuntimeState | undefined
+    const switchMissionReviewSource = vi.fn(async () => undefined)
+    const controller = await startMissionArchiveReviewRuntime({
+      missionStore: {
+        listMissions: async () => [{
+          id: MISSION_ID, name: 'Reviewed', status: 'finalized', start_time: OPENED_AT, pause_time: null,
+          finish_time: OPENED_AT, paused_seconds: 0, notes: null, schema_version: 13,
+        }],
+        listMissionArchives: async () => [{
+          id: ARCHIVE_ID, mission_id: MISSION_ID, protected_finalization_epoch: 1, archive_kind: 'finalized',
+          container_version: 2, archive_path: `/archives/${ARCHIVE_ID}.sararch`, ciphertext_sha256: CIPHERTEXT_SHA256,
+          size_bytes: 4096, created_at: OPENED_AT, verified_at: OPENED_AT, previous_archive_id: null,
+          previous_archive_sha256: null, revision_sequence: 1, revision_count: 1, supplement_authority: null,
+          supplement_reason: null, supplement_created_at: null, status: 'verified', availability: 'present',
+          availability_reason: null, slots: [{ slotId: 'passphrase-main', slotType: 'passphrase' }], last_non_machine_unwrap_at: null,
+        }],
+        verifyMissionArchive: vi.fn(),
+        cancelMissionArchiveOperation: vi.fn(),
+        restoreMissionForCorrection: vi.fn(),
+      },
+      archiveReview: {
+        open: async () => ({ operationId: OPERATION_ID, ...await openSession(harness) }) as never,
+        close: async ({ sessionId }) => { await harness.manager.close({ senderId: SENDER_ID, sessionId }); return true },
+        cancel: async () => true,
+        onProgress: () => () => undefined,
+      },
+      switchMissionReviewSource,
+      applyRuntime: (state) => { latest = state },
+      randomUUID: () => OPERATION_ID,
+    })
+    await controller.openArchive({ archiveId: ARCHIVE_ID, containerVersion: 2, slotType: 'passphrase', secret: SECRET })
+    expect(latest?.phase).toBe('open')
+    // The window close swept the review; then its tracking drain failed.
+    await harness.manager.closeForSender(SENDER_ID)
+
+    await controller.closeArchiveReview()
+    expect(switchMissionReviewSource).toHaveBeenLastCalledWith({ source: 'live' })
+    expect(latest).toMatchObject({ phase: 'idle', recoveryRequired: 'none', error: null })
+    expect(harness.registry.recordReviewClosed).toHaveBeenCalledOnce()
+  })
+
+  it('names a failed closing record as that, once the decrypted copy is gone [audit B1]', async () => {
+    const harness = await createHarness()
+    await openSession(harness)
+    // A real SQLite failure, not one of the registry's own validation codes.
+    const database = new Database(':memory:')
+    database.exec('CREATE TABLE mission_events (id TEXT)')
+    database.pragma('query_only = ON')
+    harness.registry.recordReviewClosed
+      .mockImplementationOnce(() => { database.prepare("INSERT INTO mission_events VALUES ('closed')").run() })
+
+    await expect(harness.manager.closeForSender(SENDER_ID)).rejects.toMatchObject({
+      code: 'ARCHIVE_REVIEW_CLOSE_AUDIT_FAILED', cause: { code: 'SQLITE_READONLY' },
+    })
+    database.close()
+    expect(await readdir(harness.reviewRoot)).toEqual([])
+    await expect(harness.manager.closeForSender(SENDER_ID)).resolves.toBeUndefined()
+    expect(harness.registry.recordReviewClosed).toHaveBeenCalledTimes(2)
+  })
 
   it('retains retryable manager ownership when the close audit fails after a confirmed sweep', async () => {
     const sourceClose = vi.fn(async () => undefined)

@@ -1,4 +1,5 @@
 import { useMemo } from 'react'
+import type { TrackingConnectionStatus } from '../features/tracking/tracking-types'
 import { describeCurrentPositionsFreshness } from '../features/tracking/current-positions-freshness'
 import { POSITION_CONFLICT_GUIDANCE } from '../features/tracking/store-write-outcome'
 import { useTrackingStore } from '../features/tracking/tracking-store'
@@ -149,7 +150,7 @@ export function TrackingStatusPanel(props: TrackingStatusPanelProps = {}) {
   // History and evidence warnings must not call positions live while the top bar says they are not [DON-375].
   const trackingLive = status.mode === 'online' && !criticalTrustWarning
   const historyTransfer = status.savedHistoryTransfer?.missionId === missionId ? status.savedHistoryTransfer : undefined
-  const modeLabel = getTrackingModeLabel(status.mode, status.warning)
+  const modeLabel = getTrackingModeLabel(status)
   // Online with old or unverified positions is not healthy: same rule as the
   // Devices header and the top bar [M-20].
   const freshnessWarning = describeTrackingFreshness(staleDeviceCount, unverifiedFixTimeCount)
@@ -485,7 +486,9 @@ function formatEvidenceRecovery(reason: string | null): string {
   return 'until storage is repaired'
 }
 
-function getTrackingModeLabel(mode: 'idle' | 'offline' | 'online', warning: string | null): string {
+/** Names the feed's mode; a pause has its own word, but never over tracking that has stopped for good. */
+function getTrackingModeLabel({ mode, warning, warningCodes }: TrackingConnectionStatus): string {
+  if (warningCodes?.includes('tracking_stopped') === true) return mode
   if (warning !== null && /live refresh suspended/i.test(warning)) {
     return 'paused'
   }
