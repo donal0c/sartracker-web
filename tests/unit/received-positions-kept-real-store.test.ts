@@ -513,4 +513,36 @@ describe('positions already received from the tracking server [DON-462]', () => 
     const [checkpoint] = await store.listTrackingHistoryCheckpoints(id)
     expect(checkpoint).toMatchObject({ history_from: from, reconciled_until: from })
   }, 30_000)
+
+  it.each([
+    ['while the store is open', false],
+    ['while a quit is draining the store', true],
+  ])('withdraws the history claim after a save queued before it, %s', async (_name, closing) => {
+    const userDataPath = await mkdtemp(path.join(tmpdir(), 'sartracker-withdraw-queued-'))
+    cleanups.push(() => rm(userDataPath, { recursive: true, force: true }))
+    const store = createElectronMissionStore({ userDataPath })
+    cleanups.push(() => store.close())
+    const from = new Date(Date.now() - HOUR_MS).toISOString()
+    const until = new Date().toISOString()
+    const { id } = await store.createMission({ name: 'Queued save', start_time: from })
+    await store.upsertDevice({ mission_id: id, device_id: 'tracker-1', name: 'tracker-1', color: '#336699', status: 'online' })
+    // Starts at the history start, so it joins even a checkpoint that was withdrawn.
+    const save = () => store.persistTrackingPositionsBulk({
+      mission_id: id, positions: [],
+      checkpoints: [{ device_id: 'tracker-1', history_from: from, reconciled_until: until, reconciled_from: from }],
+    } as BulkInput)
+    await save()
+    const queued = [save(), save()]
+    const closed = closing ? store.prepareClose() : Promise.resolve()
+    await store.withdrawOpenMissionHistoryClaims()
+    await Promise.all([...queued, closed])
+    const [checkpoint] = await store.listTrackingHistoryCheckpoints(id)
+    expect(checkpoint).toMatchObject({ history_from: from, reconciled_until: from })
+    const reader = new Database(path.join(userDataPath, 'mission-store.sqlite'), { readonly: true })
+    try {
+      expect(hasUnreconciledCoverageHistory(reader, id, ['tracker-1'])).toBe(true)
+    } finally {
+      reader.close()
+    }
+  }, 30_000)
 })

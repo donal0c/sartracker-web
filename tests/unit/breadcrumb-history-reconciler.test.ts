@@ -97,6 +97,44 @@ describe('breadcrumb history reconciler', () => {
     reconciler.reset()
   })
 
+  // Saving an empty reply for stopped work can fail and record a loss of nothing.
+  it.each(['catch-up', 're-check'])(
+    '[DON-462] never submits an empty %s reply once its work has stopped, however late the stop lands',
+    async (phase) => {
+      for (let turns = 0; turns <= 12; turns += 1) {
+        let stopping = false
+        let stopped = false
+        const submittedAfterStop: boolean[] = []
+        const reconciler = createBreadcrumbHistoryReconciler({
+          fetchBreadcrumbs: () => {
+            const reply = Promise.resolve([])
+            if (stopping) {
+              let turn: Promise<unknown> = reply
+              for (let index = 0; index < turns; index += 1) turn = turn.then(() => undefined)
+              void turn.then(() => { stopped = true; reconciler.suspend() })
+            }
+            return reply
+          },
+          onChunk: async () => { submittedAfterStop.push(stopped) },
+          onProgress: vi.fn(), shouldContinue: () => !stopped, logger: { warn: vi.fn() },
+          antiEntropyIntervalMs: 1_000,
+        })
+        const range = { devices: [DEVICE], from: new Date(0), until: new Date(3_600_000) }
+        if (phase === 'catch-up') stopping = true
+        reconciler.reconcile(range)
+        await vi.advanceTimersByTimeAsync(0)
+        if (phase === 're-check') {
+          expect(submittedAfterStop).toEqual([false])
+          stopping = true
+          await vi.advanceTimersByTimeAsync(1_000)
+        }
+        expect(stopped).toBe(true)
+        expect(submittedAfterStop, `stopped ${turns} turns after the reply`).not.toContain(true)
+        reconciler.reset()
+      }
+    },
+  )
+
   it('[DON-435] a rollback cannot extend a device’s recheck time budget', async () => {
     let elapsed = 0
     const fetchBreadcrumbs = vi.fn(async () => {

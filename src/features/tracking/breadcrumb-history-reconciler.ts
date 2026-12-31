@@ -574,7 +574,9 @@ export function createBreadcrumbHistoryReconciler(
    * Fetches one window under the device's admission lock. `stillWanted` only
    * decides whether to ask: once Traccar has answered, the caller saves the
    * fixes under its custody even if the work has since been stopped, paused
-   * or replaced, and only then drops its own progress [DON-462].
+   * or replaced, and only then drops its own progress [DON-462]. An empty reply
+   * holds no fix to keep, so the caller drops it if its work has stopped, in the
+   * same step as it would submit it; the window is asked for again.
    */
   const fetchUnderLock = async (
     deviceId: string,
@@ -588,9 +590,7 @@ export function createBreadcrumbHistoryReconciler(
     const release = typeof acquired === 'function' ? acquired : await acquired
     try {
       if (!stillWanted()) return null
-      const positions = await options.fetchBreadcrumbs(deviceId, new Date(fromMs), new Date(toMs), custody)
-      // An empty reply to stopped work holds no fix to keep; its window is asked for again.
-      return positions.length === 0 && !stillWanted() ? null : positions
+      return await options.fetchBreadcrumbs(deviceId, new Date(fromMs), new Date(toMs), custody)
     } finally {
       release()
     }
@@ -819,7 +819,7 @@ export function createBreadcrumbHistoryReconciler(
         () => isCurrentJob(job, drainGeneration),
         custody,
       )
-      if (fetched === null) {
+      if (fetched === null || (fetched.length === 0 && !isCurrentJob(job, drainGeneration))) {
         requeueInterruptedJob(job)
         return
       }
@@ -1218,7 +1218,7 @@ export function createBreadcrumbHistoryReconciler(
     const historyOrigin = captureHistoryOrigin(lanes.deviceId, window.fromMs)
     try {
       const fetched = await fetchUnderLock(lanes.deviceId, window.fromMs, window.toMs, isCurrent, custody)
-      if (fetched === null) return 'stop'
+      if (fetched === null || (fetched.length === 0 && !isCurrent())) return 'stop'
       positions = fetched
     } catch (error) {
       if (!isCurrent()) return 'stop'
@@ -1314,7 +1314,7 @@ export function createBreadcrumbHistoryReconciler(
     const historyOrigin = captureHistoryOrigin(lanes.deviceId, window.fromMs)
     try {
       const fetched = await fetchUnderLock(lanes.deviceId, window.fromMs, window.toMs, isCurrent, custody)
-      if (fetched === null) return 'stop'
+      if (fetched === null || (fetched.length === 0 && !isCurrent())) return 'stop'
       positions = fetched
     } catch (error) {
       if (!isCurrent()) return 'stop'
@@ -1445,7 +1445,7 @@ export function createBreadcrumbHistoryReconciler(
     const historyOrigin = captureHistoryOrigin(gap.deviceId, gap.historyFromMs)
     try {
       const fetched = await fetchUnderLock(lanes.deviceId, window.fromMs, window.toMs, isCurrent, custody)
-      if (fetched === null) return 'stop'
+      if (fetched === null || (fetched.length === 0 && !isCurrent())) return 'stop'
       positions = fetched
     } catch (error) {
       if (!isCurrent()) return 'stop'
