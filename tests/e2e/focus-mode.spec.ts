@@ -144,13 +144,14 @@ async function rightClickMap(page: Page, position: { readonly x: number; readonl
 
 async function injectMockTracking(page: Page) {
   await page.evaluate(() => {
+    const at = (minutesAgo: number): string => new Date(Date.now() - minutesAgo * 60_000).toISOString()
     window.__SARTRACKER_BROWSER_HARNESS__.injectTrackingSnapshot({
       devices: [
         {
           device_id: 'alpha',
           name: 'Alpha Team',
           status: 'online',
-          last_seen: '2026-04-10T12:00:00.000Z',
+          last_seen: at(0),
           unique_id: null,
           category: 'person',
         },
@@ -158,7 +159,7 @@ async function injectMockTracking(page: Page) {
           device_id: 'bravo',
           name: 'Bravo Team',
           status: 'offline',
-          last_seen: '2026-04-10T11:50:00.000Z',
+          last_seen: at(10),
           unique_id: null,
           category: 'person',
         },
@@ -173,7 +174,7 @@ async function injectMockTracking(page: Page) {
           speed: 1.2,
           battery: 85,
           accuracy: 8,
-          timestamp: '2026-04-10T12:00:00.000Z',
+          timestamp: at(0),
           source: 'osmand',
           data_origin: 'live',
           cache_age_seconds: null,
@@ -188,7 +189,7 @@ async function injectMockTracking(page: Page) {
           speed: 0,
           battery: 42,
           accuracy: 15,
-          timestamp: '2026-04-10T11:50:00.000Z',
+          timestamp: at(10),
           source: 'osmand',
           data_origin: 'cache',
           cache_age_seconds: 180,

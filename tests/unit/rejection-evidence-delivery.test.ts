@@ -1,3 +1,5 @@
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
 import { describe, expect, it, vi } from 'vitest'
 import * as cuts from '../../src/features/tracking/suspect-fixes'
 
@@ -7,6 +9,8 @@ import {
   createRejectionEvidenceDelivery,
 } from '../../src/features/tracking/rejection-evidence-delivery'
 import type { CurrentPositionRejection } from '../../src/features/tracking/ingest-health'
+import { attributeRejectionsToRequest } from '../../src/features/tracking/rejected-position-evidence'
+import { useMissionStore } from '../../src/features/mission/mission-store'
 
 describe('rejection evidence delivery [DON-268]', () => {
   it('tracks a deferred cut after custody acknowledgement independently of other deliveries [DON-400]', async () => {
@@ -899,6 +903,199 @@ describe('rejection evidence delivery [DON-268]', () => {
       reason: 'renderer_pending_capacity_exhausted',
       pendingCount: REJECTION_EVIDENCE_PENDING_MEMORY_CAP_HYPOTHESIS,
     }))
+  })
+
+  it('saves a history burst larger than the buffer in turn, with none counted as lost [DON-464]', async () => {
+    const recorded = new Set<string>()
+    const recordIngestEvidenceLoss = vi.fn().mockResolvedValue(capacityFailure())
+    const recordIngestRejections = vi.fn(async (input: {
+      readonly rejections: readonly { readonly deliveryId: string; readonly anomalyKey: string }[]
+    }) => {
+      for (const entry of input.rejections) recorded.add(entry.anomalyKey)
+      return { acknowledgedDeliveryIds: input.rejections.map((entry) => entry.deliveryId), health: healthy() }
+    })
+    const delivery = createRejectionEvidenceDelivery({
+      missionStore: { recordIngestRejections, recordIngestEvidenceLoss },
+      applyRejections: vi.fn(), applyEvidenceHealth: vi.fn(),
+    })
+    const count = REJECTION_EVIDENCE_PENDING_MEMORY_CAP_HYPOTHESIS + 1_000
+    const burst = Array.from({ length: count }, (_unused, index) => createRejection(`burst:${index}`))
+
+    await delivery.recordHistoryEvidence(burst, observation('mission-1'))
+    await vi.waitFor(() => expect(recorded.size).toBe(count))
+
+    expect(recordIngestEvidenceLoss).not.toHaveBeenCalled()
+    // One write per 256 rows: waiting for room adds no extra writes.
+    expect(recordIngestRejections).toHaveBeenCalledTimes(
+      Math.ceil(count / REJECTION_EVIDENCE_DELIVERY_BATCH_HYPOTHESIS),
+    )
+    await delivery.dispose()
+  })
+
+  it('accounts for every row of a history burst storage refuses, before Finish can pass [DON-464]', async () => {
+    let storageWorks = false
+    const recorded = new Set<string>()
+    const recordIngestEvidenceLoss = vi.fn(async () => {
+      if (!storageWorks) throw new Error('evidence storage unavailable')
+      return capacityFailure()
+    })
+    const delivery = createRejectionEvidenceDelivery({
+      missionStore: {
+        recordIngestRejections: async (input) => {
+          if (!storageWorks) throw new Error('evidence storage unavailable')
+          for (const entry of input.rejections) recorded.add(entry.anomalyKey)
+          return { acknowledgedDeliveryIds: input.rejections.map((entry) => entry.deliveryId), health: healthy() }
+        },
+        recordIngestEvidenceLoss,
+      },
+      applyRejections: vi.fn(), applyEvidenceHealth: vi.fn(),
+    })
+    const burst = Array.from({ length: REJECTION_EVIDENCE_PENDING_MEMORY_CAP_HYPOTHESIS + 1 },
+      (_unused, index) => createRejection(`burst:${index}`))
+
+    // The reply is accepted, so its good fixes are not held back by the outage.
+    await delivery.recordHistoryEvidence(burst, observation('mission-1'))
+    const finish = vi.fn().mockResolvedValue(undefined)
+    await expect(delivery.runWithMissionFinishFence('mission-1', finish)).rejects.toThrow()
+    expect(finish).not.toHaveBeenCalled()
+
+    storageWorks = true
+    recordIngestEvidenceLoss.mockClear()
+    await delivery.runWithMissionFinishFence('mission-1', async () => {
+      // The one row that never fitted is a durable loss before Finish runs.
+      expect(recorded.size).toBe(REJECTION_EVIDENCE_PENDING_MEMORY_CAP_HYPOTHESIS)
+      await expect(recordIngestEvidenceLoss.mock.results[0]?.value).resolves.toEqual(capacityFailure())
+      await finish()
+    })
+    expect(finish).toHaveBeenCalledOnce()
+    expect(recordIngestEvidenceLoss).toHaveBeenCalledWith({
+      mission_id: 'mission-1', reason: 'renderer_pending_capacity_exhausted',
+    })
+    await delivery.dispose()
+  })
+
+  it('cuts the trail for a 0,0 fix late in a burst before storage answers [DON-464]', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const mission = { id: 'mission-late-cut' } as NonNullable<ReturnType<typeof useMissionStore.getState>['currentMission']>
+    useMissionStore.setState({ currentMission: mission })
+    /** Reads the live cuts through the hook the map uses. */
+    let cutDevices: readonly (readonly [string, number | null])[] = []
+    const root = createRoot(document.createElement('div'))
+    const Probe = () => {
+      cutDevices = (cuts.useSuspectFixes(mission.id) ?? []).map(({ deviceId, time }) => [deviceId, time] as const)
+      return null
+    }
+    let answerStorage = (): void => undefined
+    const storageHeld = new Promise<void>((resolve) => { answerStorage = resolve })
+    const delivery = createRejectionEvidenceDelivery({
+      missionStore: {
+        recordIngestRejections: async (input) => {
+          await storageHeld
+          return { acknowledgedDeliveryIds: input.rejections.map((entry) => entry.deliveryId), health: healthy() }
+        },
+        recordIngestEvidenceLoss: vi.fn().mockResolvedValue(capacityFailure()),
+      },
+      applyRejections: vi.fn(), applyEvidenceHealth: vi.fn(),
+    })
+    const zero = { ...createRejection('burst:zero'), reason: 'suspect_zero_pair' as const }
+    // The last two rows are past the buffer: this tracker's own, and one naming another tracker.
+    const burst = attributeRejectionsToRequest([
+      ...Array.from({ length: REJECTION_EVIDENCE_PENDING_MEMORY_CAP_HYPOTHESIS },
+        (_unused, index) => createRejection(`burst:${index}`)),
+      zero,
+      { ...zero, deviceId: 'tracker-2', anomalyKey: 'burst:other' },
+    ], 'tracker-1')
+
+    try {
+      await act(async () => { root.render(createElement(Probe)) })
+      let saving: Promise<void> | undefined
+      act(() => { saving = delivery.recordHistoryEvidence(burst, observation(mission.id)) })
+      expect(cutDevices.map(([deviceId]) => deviceId)).toEqual(['tracker-1'])
+      answerStorage()
+      await act(async () => { await saving })
+      expect(cutDevices).toHaveLength(1)
+    } finally {
+      answerStorage()
+      await delivery.dispose()
+      act(() => { root.unmount() })
+      useMissionStore.setState(useMissionStore.getInitialState())
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('leaves room for current positions while a history burst waits for storage [DON-464]', async () => {
+    const answers: (() => void)[] = []
+    const recorded = new Set<string>()
+    const recordIngestEvidenceLoss = vi.fn().mockResolvedValue(capacityFailure())
+    const delivery = createRejectionEvidenceDelivery({
+      missionStore: {
+        recordIngestRejections: async (input) => {
+          await new Promise<void>((resolve) => { answers.push(resolve) })
+          for (const entry of input.rejections) recorded.add(entry.anomalyKey)
+          return { acknowledgedDeliveryIds: input.rejections.map((entry) => entry.deliveryId), health: healthy() }
+        },
+        recordIngestEvidenceLoss,
+      },
+      applyRejections: vi.fn(), applyEvidenceHealth: vi.fn(),
+    })
+    const burst = Array.from({ length: 4_500 }, (_unused, index) => createRejection(`burst:${index}`))
+    let saved = false
+    const saving = delivery.recordHistoryEvidence(burst, observation('mission-1')).then(() => { saved = true })
+
+    // A current position is refused before every storage answer of the burst.
+    let currentCount = 0
+    while (!saved) {
+      delivery.record([createRejection(`current:${currentCount}`)], observation('mission-1'))
+      currentCount += 1
+      await vi.waitFor(() => expect(answers.length).toBeGreaterThan(0))
+      answers.shift()?.()
+      await new Promise((resolve) => { setTimeout(resolve, 0) })
+    }
+    await saving
+    const draining = delivery.dispose()
+    const drain = setInterval(() => answers.shift()?.(), 0)
+    await draining
+    clearInterval(drain)
+
+    expect(currentCount).toBeGreaterThan(1)
+    expect(recordIngestEvidenceLoss).not.toHaveBeenCalled()
+    expect(recorded.size).toBe(burst.length + currentCount)
+  })
+
+  it('marks a waiting history burst as pending until its last row is saved, behind another mission [DON-464]', async () => {
+    const answers: (() => void)[] = []
+    const events: string[] = []
+    let savedForSecond = 0
+    const delivery = createRejectionEvidenceDelivery({
+      missionStore: {
+        recordIngestRejections: async (input) => {
+          await new Promise<void>((resolve) => { answers.push(resolve) })
+          if (input.mission_id === 'mission-2') savedForSecond += input.rejections.length
+          return { acknowledgedDeliveryIds: input.rejections.map((entry) => entry.deliveryId), health: healthy() }
+        },
+        recordIngestEvidenceLoss: vi.fn().mockResolvedValue(capacityFailure()),
+        setRendererEvidencePending: async ({ mission_id, pending }) => {
+          if (mission_id === 'mission-2') events.push(`${String(pending)} after ${savedForSecond}`)
+        },
+      },
+      applyRejections: vi.fn(), applyEvidenceHealth: vi.fn(),
+    })
+    // The first mission leaves no room for a whole batch of the second.
+    delivery.recordEvidence(Array.from({ length: 1_900 },
+      (_unused, index) => createRejection(`first:${index}`)), observation('mission-1'))
+    const saving = delivery.recordHistoryEvidence(Array.from({ length: 4_500 },
+      (_unused, index) => createRejection(`second:${index}`)), observation('mission-2'))
+    await vi.waitFor(() => expect(answers).toHaveLength(1))
+    expect(events).toEqual(['true after 0'])
+
+    const answering = setInterval(() => answers.shift()?.(), 0)
+    try {
+      await saving
+      await delivery.dispose()
+    } finally {
+      clearInterval(answering)
+    }
+    expect(events).toEqual(['true after 0', 'false after 4500'])
   })
 
   it('makes room in a nearly full buffer instead of losing awaited evidence [audit B13]', async () => {

@@ -1,9 +1,14 @@
 import { create } from 'zustand'
 
-/** One drawing change that could not be saved, kept until that same change succeeds or is dismissed. */
+/**
+ * One drawing change that could not be saved, or helicopter change that failed, kept until that same change
+ * succeeds or is dismissed. Helicopters share the drawings' notes [DON-466].
+ */
 export type DrawingFailure = {
-  /** Identifies the one drawing change this failure belongs to. */
+  /** Identifies the one change this failure belongs to. */
   readonly key: string
+  /** What the change was made to; a drawing unless it says otherwise. */
+  readonly kind?: 'helicopter'
   readonly missionId: string
   /** The mission it was meant for, in the operator's words; shown once that mission is no longer the open one. */
   readonly missionName: string | null
@@ -15,7 +20,7 @@ export type DrawingFailure = {
    * failure itself out of view [DON-406].
    */
   readonly headline?: string
-  /** The drawing's name. */
+  /** The drawing's name, or the aircraft's call sign. */
   readonly subject?: string
   /** The reason and what it means, after the headline. */
   readonly detail?: string
@@ -59,6 +64,17 @@ export function reportDrawingFailure(failure: DrawingFailure): void {
   useLayerVisibilitySaveStore.setState((state) => ({
     drawingFailures: [...state.drawingFailures.filter((earlier) => earlier.key !== failure.key), failure],
   }))
+}
+
+/**
+ * The line above the notes: how many changes failed, and of what kind when they are all the same.
+ * A failed helicopter change may still have been recorded, so a count with one in it says "may not".
+ */
+export function describeFailureCount(failures: readonly DrawingFailure[]): string {
+  const helicopters = failures.filter((failure) => failure.kind === 'helicopter').length
+  const kind = helicopters === failures.length ? 'helicopter ' : ''
+  if (helicopters > 0) return `${failures.length === 1 ? 'A' : failures.length} ${kind}change${failures.length === 1 ? '' : 's'} may not have been saved.`
+  return failures.length === 1 ? 'A drawing change was not saved.' : `${failures.length} drawing changes were not saved.`
 }
 
 /** The words for one drawing failure, saying which mission it was for when that mission is not the open one. */

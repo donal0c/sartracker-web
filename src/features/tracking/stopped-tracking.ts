@@ -1,5 +1,4 @@
-import { DEFAULT_DEVICE_STALE_THRESHOLD_MS, annotatePositionHealth } from './tracking-snapshot-health'
-import type { TrackingConnectionStatus, TrackingSnapshot } from './tracking-types'
+import type { TrackingConnectionStatus } from './tracking-types'
 import type { TrackingWarningCode } from './tracking-warnings'
 
 // Rules for a window whose tracking runtime has shut down but which is still
@@ -87,22 +86,4 @@ export function toStoppedStatus(report: StoppedReport, lastSuccessAt: string | n
     warning: problems.size === 0 ? STOPPED_NOTICE : `${STOPPED_NOTICE} Also reported: ${[...problems].join(' ')}`,
     warningCodes: ['tracking_stopped', ...report],
   }
-}
-
-/** Whether any position is still shown as fresh. */
-export function hasFreshPosition(snapshot: TrackingSnapshot): boolean {
-  return snapshot.positions.some((position) => !position.device_cache_stale)
-}
-
-/** Marks positions that have gone out of date since the last poll. A stale position never turns fresh. */
-export function ageStoppedSnapshot(snapshot: TrackingSnapshot, now: Date): TrackingSnapshot {
-  let changed = false
-  const positions = snapshot.positions.map((position) => {
-    if (position.device_cache_stale) return position
-    const aged = annotatePositionHealth(position, undefined, now, DEFAULT_DEVICE_STALE_THRESHOLD_MS, null, 0)
-    if (!aged.device_cache_stale) return position
-    changed = true
-    return { ...position, device_cache_stale: true }
-  })
-  return changed ? { ...snapshot, positions } : snapshot
 }

@@ -43,6 +43,7 @@ import {
   fetchRosterAndCurrentPositions,
 } from './current-position-poll'
 import type { CurrentPositionRejection } from './ingest-health'
+import { attributeRejectionsToRequest } from './rejected-position-evidence'
 import { onlyKeptPositions, readKeptPositions } from './store-refused-positions'
 import type {
   BreadcrumbNormalizationResult,
@@ -1597,8 +1598,9 @@ export function createPollingManager(
             rejected: [],
           }))
         )
-        await publishBreadcrumbRejections(result.rejected, observation.missionId)
-        return result
+        const rejected = attributeRejectionsToRequest(result.rejected, deviceId)
+        await publishBreadcrumbRejections(rejected, observation.missionId)
+        return { accepted: result.accepted, rejected }
       } finally {
         endDispatch()
         releaseTransport?.()

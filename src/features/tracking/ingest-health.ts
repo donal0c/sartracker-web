@@ -6,6 +6,7 @@ export type CurrentPositionRejectionReason =
   | 'invalid_timestamp'
   | 'invalid_validity'
   | 'invalid_text_field'
+  | 'wrong_device'
   | 'unknown'
 
 export type CurrentPositionRejection = {
@@ -89,6 +90,8 @@ export function formatCurrentPositionRejectionReason(
       return 'invalid fix validity'
     case 'invalid_text_field':
       return 'invalid text data'
+    case 'wrong_device':
+      return 'a row for a different tracker than the one asked about'
     case 'unknown':
       return 'unrecognized position data'
   }

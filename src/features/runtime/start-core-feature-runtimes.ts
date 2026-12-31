@@ -257,17 +257,21 @@ export async function startCoreFeatureRuntimes(
   applyMarkerController(markerRuntimeController)
   cleanups.push(() => undefined)
 
+  // Failed drawing and helicopter changes name the mission they were for, even after it closes [DON-406, DON-466].
+  const failureNotes = {
+    reportFailure: reportDrawingFailure,
+    clearFailure: clearDrawingFailure,
+    missionName: (missionId: string) => {
+      const mission = useMissionStore.getState().currentMission
+      return mission?.id === missionId ? mission.name : null
+    },
+  }
   const drawingRuntimeController = await startDrawing({
     drawingStore: options.missionStore,
     applyRuntime: applyDrawingRuntime,
     // A new drawing and its layer being shown are one store transaction [DON-406].
     saveNewDrawing: (input) => saveNewDrawingShown(options.missionStore, input),
-    reportFailure: reportDrawingFailure,
-    clearFailure: clearDrawingFailure,
-    missionName: (missionId) => {
-      const mission = useMissionStore.getState().currentMission
-      return mission?.id === missionId ? mission.name : null
-    },
+    ...failureNotes,
   })
   applyDrawingController(drawingRuntimeController)
   cleanups.push(() => undefined)
@@ -275,6 +279,7 @@ export async function startCoreFeatureRuntimes(
   const helicopterRuntimeController = await startHelicopter({
     helicopterStore: options.missionStore,
     applyRuntime: applyHelicopterRuntime,
+    ...failureNotes,
   })
   applyHelicopterController(helicopterRuntimeController)
   cleanups.push(() => undefined)

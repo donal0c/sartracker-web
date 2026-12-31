@@ -3,7 +3,7 @@ import { useLayoutEffect, useRef, useState } from 'react'
 import type { MapHealth } from '../lib/map-health'
 import type { OfflineMapReadiness } from '../features/map/offline-map-readiness'
 import { useDrawingStore } from '../features/drawings/drawing-store'
-import { clearDrawingFailure, describeDrawingFailure, describeDrawingFailureParts, type DrawingFailure, useLayerVisibilitySaveStore } from '../features/layers/layer-visibility-save-store'
+import { clearDrawingFailure, describeDrawingFailure, describeDrawingFailureParts, describeFailureCount, type DrawingFailure, useLayerVisibilitySaveStore } from '../features/layers/layer-visibility-save-store'
 import { useMissionStore } from '../features/mission/mission-store'
 import { MAP_ALERTS_HEIGHT_VAR, usePublishMapOverlayHeight } from './map-overlay-space'
 
@@ -29,7 +29,7 @@ export function MapDegradedAlert({ mapHealth, offlineReadiness, discoveryDetail,
   const startupMapNotice = mapHealth.startupMapNotice ?? null
   // A drawing or validation error from Map Tools, shown here so it is never covered or clipped (DON-381).
   const drawingError = useDrawingStore((state) => state.error)
-  // Drawing changes that could not be saved, one note each, shown here for the same reason [DON-406].
+  // Drawing and helicopter changes that could not be saved, one note each, shown here for the same reason [DON-406].
   const drawingFailures = useLayerVisibilitySaveStore((state) => state.drawingFailures)
   const missionId = useMissionStore((state) => state.currentMission?.id ?? null)
   const announcement = useNewDrawingFailureInView(regionRef, drawingFailures, missionId)
@@ -118,7 +118,7 @@ export function MapDegradedAlert({ mapHealth, offlineReadiness, discoveryDetail,
           data-testid="map-tools-drawing-failures-summary"
           role="alert"
         >
-          <p>{drawingFailures.length === 1 ? 'A drawing change was not saved.' : `${drawingFailures.length} drawing changes were not saved.`}</p>
+          <p>{describeFailureCount(drawingFailures)}</p>
           <button
             className="sar-button shrink-0 px-1.5 py-0.5 text-[11px] font-semibold"
             data-testid="map-tools-drawing-failures-dismiss-all"

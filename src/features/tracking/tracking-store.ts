@@ -4,10 +4,9 @@ import type {
   TrackingConnectionStatus,
   TrackingSnapshot,
 } from './tracking-types'
+import { ageTrackingSnapshot, nextAgeingCheckMs } from './position-ageing'
 import { applyStationaryAttentionSnapshot } from './stationary-attention-store'
 import {
-  ageStoppedSnapshot,
-  hasFreshPosition,
   mergeStoppedReport,
   toStoppedStatus,
   type StoppedReport,
@@ -46,14 +45,16 @@ export const useTrackingStore = create<TrackingStore>((set) => ({
 }))
 
 /**
- * Applies a tracking snapshot outside React render code.
+ * Applies a tracking snapshot outside React render code. Its positions keep
+ * going out of date until the next one, however long that takes [DON-486].
  */
 export function applyTrackingSnapshot(
   snapshot: TrackingSnapshot,
   missionId?: string | null,
   activeDeviceIds?: readonly string[],
 ): void {
-  useTrackingStore.setState({ snapshot: isTrackingStopped() ? ageStoppedSnapshot(snapshot, new Date()) : snapshot })
+  useTrackingStore.setState({ snapshot: ageTrackingSnapshot(snapshot, new Date()) })
+  scheduleAgeingCheck()
   applyStationaryAttentionSnapshot(snapshot, missionId, activeDeviceIds)
 }
 
@@ -70,9 +71,28 @@ export function applyTrackingStatus(status: TrackingConnectionStatus): void {
   })
 }
 
-/** How often positions left on a stopped map are checked for having gone out of date. */
-const STOPPED_AGING_INTERVAL_MS = 15_000
-let agingTimer: ReturnType<typeof setInterval> | null = null
+let ageingTimer: ReturnType<typeof setInterval> | null = null
+
+/**
+ * Checks the shown positions again when the next one is due to go out of date.
+ * A refresh interval can be up to an hour, and a stopped window has no polls at
+ * all, so this never waits for one. Only the shown snapshot changes: nothing is
+ * saved or logged, and the not-moving check is not run again. Each check replaces
+ * the timer with one for the next position due.
+ */
+function scheduleAgeingCheck(): void {
+  if (ageingTimer !== null) clearInterval(ageingTimer)
+  ageingTimer = null
+  const wait = nextAgeingCheckMs(useTrackingStore.getState().snapshot, new Date())
+  if (wait === null) return
+  // Repeating, so an error in a screen listening to the store cannot end the checks.
+  ageingTimer = setInterval(() => {
+    const { snapshot } = useTrackingStore.getState()
+    const aged = ageTrackingSnapshot(snapshot, new Date())
+    if (aged !== snapshot) useTrackingStore.setState({ snapshot: aged })
+    scheduleAgeingCheck()
+  }, wait)
+}
 
 /** True once this window has stopped tracking; only a fresh page can start it again. */
 export function isTrackingStopped(): boolean {
@@ -92,19 +112,8 @@ export function markTrackingStopped(): void {
     return {
       stoppedReport,
       status: toStoppedStatus(stoppedReport, status.lastSuccessAt),
-      snapshot: ageStoppedSnapshot(snapshot, new Date()),
+      snapshot: ageTrackingSnapshot(snapshot, new Date()),
     }
   })
-  if (agingTimer !== null) clearInterval(agingTimer)
-  const timer = setInterval(() => {
-    const { snapshot, stoppedReport } = useTrackingStore.getState()
-    if (stoppedReport === null) {
-      clearInterval(timer)
-      return
-    }
-    if (hasFreshPosition(snapshot)) {
-      useTrackingStore.setState({ snapshot: ageStoppedSnapshot(snapshot, new Date()) })
-    }
-  }, STOPPED_AGING_INTERVAL_MS)
-  agingTimer = timer
+  scheduleAgeingCheck()
 }

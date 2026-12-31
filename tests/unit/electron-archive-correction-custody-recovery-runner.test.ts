@@ -176,7 +176,7 @@ describe('archive correction custody recovery runner', () => {
     await expect(operation.workerExited).resolves.toBeUndefined()
   })
 
-  it.each(['pair', 'peer', 'absent'])('reclaims uncommitted %s residue before clearing its durable custody plan', async (residue) => {
+  it.each(['pair', 'peer', 'interrupted copy', 'absent'])('reclaims uncommitted %s residue before clearing its durable custody plan', async (residue) => {
     const root = mkdtempSync(path.join(tmpdir(), 'sartracker-correction-recovery-utility-'))
     roots.push(root)
     const missionId = '11111111-1111-4111-8111-111111111111'
@@ -244,7 +244,9 @@ describe('archive correction custody recovery runner', () => {
     const [entry] = plan.entries
     const peerPath = path.join(attachmentRoot, entry.peerName)
     const targetPath = path.join(attachmentRoot, entry.targetName)
-    if (residue !== 'absent') writeFileSync(peerPath, bytes, { mode: 0o600 })
+    if (residue !== 'absent') {
+      writeFileSync(peerPath, residue === 'interrupted copy' ? bytes.subarray(0, 5) : bytes, { mode: 0o600 })
+    }
     if (residue === 'pair') linkSync(peerPath, targetPath)
     writeCorrectionAttachmentCustody(database, plan)
     database.close()

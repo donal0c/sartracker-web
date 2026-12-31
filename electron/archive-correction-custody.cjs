@@ -12,6 +12,10 @@ const CORRECTION_ATTACHMENT_CUSTODY_KEY = 'archive_correction_attachment_custody
 const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
 const MAX_CUSTODY_BYTES = 4 * 1024 * 1024
 const MAX_CUSTODY_ENTRIES = 4_096
+// Version 3 is a version 2 record whose photos were all copied and checked. The version is the
+// only difference, so marking a record cannot push it over its size limit.
+const COPYING_VERSION = 2
+const COPIES_CHECKED_VERSION = 3
 const IDENTIFIER = /^[A-Za-z0-9_-]{1,200}$/u
 const SHA256 = /^[0-9a-f]{64}$/u
 
@@ -35,7 +39,7 @@ function createCorrectionAttachmentCustodyPlan(input) {
     })
   })
   const plan = Object.freeze({
-    version: 2,
+    version: COPYING_VERSION,
     missionId: input?.missionId,
     archiveId: input?.archiveId,
     operationId: input?.operationId,
@@ -64,6 +68,27 @@ function writeCorrectionAttachmentCustody(db, plan) {
     failure.cause = error
     throw failure
   }
+}
+
+/**
+ * Records that every photo of the active plan was copied and checked. From then on a hidden
+ * copy with the wrong size is a changed file, not an interrupted copy the app may delete.
+ */
+function markCorrectionAttachmentCopiesChecked(db, plan) {
+  validateDatabase(db)
+  validateCorrectionAttachmentCustodyPlan(plan)
+  const checkedPlan = Object.freeze({ ...plan, version: COPIES_CHECKED_VERSION })
+  const result = db.prepare('UPDATE metadata SET value = ? WHERE key = ? AND value = ?')
+    .run(JSON.stringify(checkedPlan), CORRECTION_ATTACHMENT_CUSTODY_KEY, JSON.stringify(plan))
+  if (result?.changes !== 1) {
+    throw new Error('Correction attachment custody record changed before its copies were recorded as checked.')
+  }
+  return checkedPlan
+}
+
+/** Reports whether a plan's photos had all been copied and checked. */
+function hasCheckedCorrectionAttachmentCopies(plan) {
+  return plan.version === COPIES_CHECKED_VERSION
 }
 
 /** Reads and validates the sole durable correction attachment plan. */
@@ -238,7 +263,7 @@ function validateCorrectionAttachmentCustodyPlan(value) {
   if (value === null || typeof value !== 'object' || Array.isArray(value)
     || Object.keys(value).sort().join(',')
       !== 'archiveId,entries,finalizedEpoch,missionId,operationId,targetIdentity,version'
-    || value.version !== 2
+    || ![COPYING_VERSION, COPIES_CHECKED_VERSION].includes(value.version)
     || !IDENTIFIER.test(value.missionId ?? '')
     || !IDENTIFIER.test(value.archiveId ?? '')
     || !IDENTIFIER.test(value.operationId ?? '')
@@ -422,9 +447,11 @@ module.exports = {
   correctionAttachmentPeerName,
   createCorrectionAttachmentCustodyPlan,
   createOperationAttachmentPathCheck,
+  hasCheckedCorrectionAttachmentCopies,
   hasCorrectionAttachmentCustody,
   isCorrectionAttachmentNameFrom,
   isCorrectionAttachmentTargetName,
+  markCorrectionAttachmentCopiesChecked,
   prepareCorrectionAttachmentCustodyReconciliation,
   readCorrectionAttachmentCustody,
   readCorrectionAttachmentNameDigest,
