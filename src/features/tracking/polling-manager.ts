@@ -519,11 +519,12 @@ export function createPollingManager(
   // Reconciler windows from request until their save has settled. Stop joins
   // these, so a reply received before it is saved before stop resolves [DON-462].
   const openHistoryWindows = new Set<Promise<void>>()
-  // Late fixes saved while the trail could not be drawn (a pause), and how many
-  // of those saves a store reload has since covered. Their re-check reports no
-  // change, so only a reload can draw them [DON-462].
-  let undrawnLateSaves = 0
-  let undrawnLateSavesReloaded = 0
+  // Saves whose fixes were stored but not drawn because of a pause, and how many
+  // of them a store reload has since covered. Late fixes re-check as unchanged,
+  // and live fixes older than the cursor overlap are not asked for again, so
+  // only a reload can draw them [DON-462] [DON-498] [DON-499].
+  let undrawnSaves = 0
+  let undrawnSavesReloaded = 0
   // Live requests past target recording that still hold their transport slot.
   let dispatchedLiveHistoryTransportCount = 0
   // Those of them at Traccar for so long that nobody waits for their slot.
@@ -828,7 +829,7 @@ export function createPollingManager(
       }
       if (input.expectedMissionId !== activeHistoryResetKey) return
       if (chunk.phase === 'anti_entropy' && persistenceResult?.changed === true && !isHistoryReconciliationCurrent()) {
-        undrawnLateSaves += 1
+        undrawnSaves += 1
       }
       acceptPersistedHistoryChunk(
         chunk,
@@ -1022,7 +1023,7 @@ export function createPollingManager(
     // Unconfirmed writes up to here may be in what this read returns; any
     // later one may not, so it keeps the line awaiting agreement.
     const agreementFence = unconfirmedTrailWrites
-    const undrawnLateSavesFence = undrawnLateSaves
+    const undrawnSavesFence = undrawnSaves
     const abortController = new AbortController()
     const state = {
       sequence,
@@ -1078,7 +1079,7 @@ export function createPollingManager(
         },
       )
       completedSuccessfully = true
-      undrawnLateSavesReloaded = undrawnLateSavesFence
+      undrawnSavesReloaded = undrawnSavesFence
       if (agreementFence > trailWritesAgreedThrough) {
         trailWritesAgreedThrough = agreementFence
         if (!trailAwaitsStoreAgreement()) options.onTrailStoreAgreementChange?.(false)
@@ -1824,6 +1825,8 @@ export function createPollingManager(
         canonicalizationSequence += 1
         canonicalizationRefreshPending = false
         forgetAwaitedStoreAgreement()
+        // The new line is seeded from the store, so nothing is owed for the old one.
+        undrawnSavesReloaded = undrawnSaves
         initialCatchUpSettled = 'pending'
         initialReconciliationSelectionKey = null
         canonicalizationInFlight?.abortController.abort()
@@ -1883,7 +1886,7 @@ export function createPollingManager(
       // Resume pump: a reload owed by an unconfirmed write whose reload was
       // skipped or discarded while polling was not active [DON-338 round 11].
       requestOwedTrailReload()
-      if (undrawnLateSaves > undrawnLateSavesReloaded) requestCanonicalization()
+      if (undrawnSaves > undrawnSavesReloaded) requestCanonicalization()
 
       await withPollPhase('authentication', authenticateIfNeeded())
       if (stopping || discardSupersededPoll(generation, pollHistoryResetKey)) return
@@ -2345,7 +2348,14 @@ export function createPollingManager(
       })
     }
     const breadcrumbFetch = await breadcrumbFetchPromise
-    if (!isHistoryRefreshCurrent(request)) return
+    if (!isHistoryRefreshCurrent(request)) {
+      // Trackers that answered before the pause have already moved their cursors
+      // past these saved fixes, so the trail owes one reload on resume [DON-499].
+      if (breadcrumbFetch.recentPositions.length > 0 && request.historyResetKey === activeHistoryResetKey) {
+        undrawnSaves += 1
+      }
+      return
+    }
 
     const previousBreadcrumbPositions = breadcrumbPositions
     const previousObservedCount = breadcrumbMetadata?.totalObserved ?? 0
