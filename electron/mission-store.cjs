@@ -1331,6 +1331,9 @@ function createElectronMissionStore(options) {
     faultInjection: ingestEvidenceFaultInjection,
     assertMissionMutationAllowed: (missionId) =>
       assertMissionArchiveCorrectionWritable(db, missionId),
+    onReplayFailure: (code) => console.error(
+      `Saved rejected-position evidence could not be processed (${code}); it stays on disk and will be tried again.`,
+    ),
     // Live evidence can project while another mission's cleanup worker owns the
     // writer lock, so it must wait for that lock without blocking this thread.
     projectEnvelope: async (envelope) => {
@@ -1351,6 +1354,7 @@ function createElectronMissionStore(options) {
       }
     },
   })
+  // The outbox reports a failed start through onReplayFailure and tries again.
   void ingestAnomalyOutbox.initialize().catch(() => undefined)
   const backupCoordinator = createBackupCoordinator(
     db,
