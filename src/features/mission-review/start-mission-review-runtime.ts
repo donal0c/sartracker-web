@@ -226,6 +226,8 @@ export type MissionReviewController = {
   readonly loadNextReplayObjects: () => Promise<void>
   readonly loadPreviousReplayObjects: () => Promise<void>
   readonly returnToLive: () => void
+  /** Stops Replay work still running when the operator leaves it. Evidence already read stays. */
+  readonly cancelRunningReplay: () => void
   readonly searchSearchOperations: (
     kind: SearchOperationPageKind,
     search: string,
@@ -304,6 +306,8 @@ const EMPTY_RUNTIME: MissionReviewRuntimeState = {
     },
   },
 }
+
+const REPLAY_STOPPED_MESSAGE = 'Loading stopped because Review closed or another mission was opened. Press Replay data known at this time to run it again'
 
 export async function startMissionReviewRuntime(
   dependencies: StartMissionReviewRuntimeDependencies,
@@ -386,6 +390,9 @@ export async function startMissionReviewRuntime(
       invalidateReplay()
       state = { ...state, replay: { ...EMPTY_RUNTIME.replay } }
       publishRuntime()
+    },
+    cancelRunningReplay: () => {
+      if (stopRunningReplay()) publishRuntime()
     },
     searchSearchOperations: async (kind, search) => {
       await loadSearchOperationPage(kind, search, undefined, 1)
@@ -506,6 +513,7 @@ export async function startMissionReviewRuntime(
     let startedReviewRequestId: string | null = null
     cancelActiveReviewRead()
     if (targetMissionId !== null && targetMissionId !== state.selectedMissionId) {
+      stopRunningReplay()
       replayToken += 1
       cancelActiveReplayRead()
     }
@@ -1079,6 +1087,33 @@ export async function startMissionReviewRuntime(
     replayToken += 1
     cancelActiveReplayRead()
     resetReplayObjectPagination()
+  }
+
+  /**
+   * Cancels Replay work in flight, fences its late results and says that it was
+   * stopped, so no spinner outlives its request. Returns whether any was running.
+   */
+  function stopRunningReplay(): boolean {
+    const { replay } = state
+    const mapLoading = replay.mapEvidence?.status === 'loading'
+    const reading = replay.loading || replay.loadingMore || replay.outingFilters.loading
+    if (!mapLoading && !reading) return false
+    replayToken += 1
+    cancelActiveReplayRead()
+    state = {
+      ...state,
+      replay: {
+        ...replay,
+        loading: false,
+        loadingMore: false,
+        outingFilters: { ...replay.outingFilters, loading: false },
+        error: reading ? REPLAY_STOPPED_MESSAGE : replay.error,
+        ...(replay.mapEvidence === undefined || !mapLoading ? {} : {
+          mapEvidence: { ...replay.mapEvidence, status: 'error', message: `${REPLAY_STOPPED_MESSAGE}.` },
+        }),
+      },
+    }
+    return true
   }
 
   function resetReplayObjectPagination(): void {

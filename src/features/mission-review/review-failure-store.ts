@@ -4,7 +4,7 @@ import { create } from 'zustand'
 export type ReviewFailure = {
   /** Identifies the exact entry or file, so only that one can replace or clear it. */
   readonly key: string
-  readonly kind: 'assignment' | 'pass' | 'file'
+  readonly kind: 'assignment' | 'pass' | 'file' | 'mission-panel'
   readonly missionName: string
   /** What the coordinator entered or pressed, one line each. */
   readonly details: readonly string[]
@@ -16,6 +16,25 @@ const TITLES: Readonly<Record<ReviewFailure['kind'], string>> = {
   assignment: 'Search assignment not recorded',
   pass: 'Search pass not recorded',
   file: 'File not opened',
+  'mission-panel': 'Mission panel not updated',
+}
+
+/** The main process sends only words, so an evidence refusal is recognised by them. */
+const UNTRUSTED_FILE = /has been altered or damaged since|saved integrity record is damaged/u
+
+/** What to do about a file that would not open. An altered file must never be retried as if it were missing. */
+export function fileFailureAdvice(reason: string): string {
+  return UNTRUSTED_FILE.test(reason)
+    ? 'Do not rely on this file as evidence. Leave it where it is and report it. Trying again will not repair it.'
+    : 'Check that the file is still there, then open it again from that mission in Review.'
+}
+
+/** What the operator should do next about one failure. */
+export function reviewFailureAdvice(failure: ReviewFailure): string {
+  if (failure.kind === 'file') return fileFailureAdvice(failure.reason)
+  return failure.kind === 'mission-panel'
+    ? 'The Mission panel may show an old status for this mission. Press Refresh in Review to read it again.'
+    : 'Keep a note of these details. Check Search Passes for that mission before entering them again.'
 }
 
 /** Names one failure and the mission it belongs to. */
@@ -41,7 +60,8 @@ type ReviewFailureStoreState = {
 }
 
 /**
- * Holds failed search-assignment and search-pass saves and refused file opens.
+ * Holds failed search-assignment and search-pass saves, refused file opens and a
+ * Mission panel that could not be re-read after an archive restore.
  * Each can finish after Review closes, the tab changes or another mission
  * starts, so it lives here rather than in the form or tab that began it.
  */

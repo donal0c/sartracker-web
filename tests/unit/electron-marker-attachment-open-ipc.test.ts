@@ -9,6 +9,7 @@ import { runInNewContext } from 'node:vm'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { buildMarkerSaveInput, createMarkerDraftAtCoordinate } from '../../src/features/markers/marker-draft'
+import { fileFailureAdvice } from '../../src/features/mission-review/review-failure-store'
 import type { MissionStore } from '../../src/infrastructure/mission-store/tauri-mission-store'
 
 const require = createRequire(import.meta.url)
@@ -947,6 +948,9 @@ describe('Mission Review attachment through Electron IPC [audit B3]', () => {
 
     await expect(run.bridge.openReviewedMarkerAttachment(input))
       .rejects.toThrow(/no longer matches.*recorded.*do not rely on it/i)
+    // The Review notice recognises this refusal by its words, so both must agree [DON-481].
+    const refusal: unknown = await run.bridge.openReviewedMarkerAttachment(input).catch((error: unknown) => error)
+    expect(fileFailureAdvice((refusal as Error).message)).toMatch(/do not rely on.*leave it where it is/iu)
     expect(run.openExternal).not.toHaveBeenCalled()
     expect(await readFile(source)).toEqual(altered)
     expect(() => proveSealable(userDataPath, missionId)).toThrow(/custody digest/i)

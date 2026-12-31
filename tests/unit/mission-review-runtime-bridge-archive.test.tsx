@@ -428,6 +428,7 @@ function controller(identity: string): MissionReviewController {
   return Object.freeze({
     identity,
     load: vi.fn().mockResolvedValue(undefined),
+    cancelRunningReplay: vi.fn(),
     selectMission: vi.fn().mockResolvedValue(undefined),
     refreshSelectedMission: vi.fn().mockResolvedValue(undefined),
     loadNextGpxImports: vi.fn().mockResolvedValue(undefined),
