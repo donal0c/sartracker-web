@@ -180,7 +180,7 @@ export async function startHelicopterRuntime(
 
       try {
         const didDelete = await dependencies.helicopterStore.deleteHelicopter(helicopter.id)
-        if (!didDelete) note.reportNotCleared()
+        if (!didDelete) note.reportNotFound()
         if (token !== refreshToken) return false
         if (didDelete) note.clear()
         state = {
@@ -215,13 +215,15 @@ export async function startHelicopterRuntime(
    * is made. A save is keyed by everything it recorded, so saving another aircraft or another
    * position never removes the warning about this one. `report` is for a request that failed:
    * the store may have saved it before the failure, so the note never says nothing changed.
+   * `reportNotFound` is for a clear of an aircraft the store no longer holds, as when an earlier
+   * clear was recorded and its answer lost.
    */
   function failureNote(
     action: 'save' | 'clear', missionId: string, slotKey: HelicopterSlotKey, callSign: string,
     saved?: Omit<UpsertHelicopterInput, 'mission_id'>,
   ): {
     readonly report: (reason: string) => void
-    readonly reportNotCleared: () => void
+    readonly reportNotFound: () => void
     readonly clear: () => void
   } {
     const key = JSON.stringify(['helicopter', action, missionId, slotKey, callSign, ...(saved === undefined ? [] : savedDetails(saved))])
@@ -236,9 +238,13 @@ export async function startHelicopterRuntime(
     return {
       report: (reason) => add(
         action === 'save' ? 'Save not confirmed' : 'Clear not confirmed',
-        `${change} failed (${reason}). It may or may not have been recorded. Open Review to check.`,
+        `${change} failed (${reason}). It may or may not have been recorded. With its mission open, ${
+          action === 'save' ? 'save its current position to be sure' : 'clear it again if it still shows and should be gone'}.`,
       ),
-      reportNotCleared: () => add('Not cleared', 'The helicopter was not found in the saved mission. Nothing was changed.'),
+      reportNotFound: () => add(
+        'Clear not confirmed',
+        'It is not in the saved mission. An earlier clear may already have removed it. If the map still shows it, it is out of date until the mission is opened again or the app restarts.',
+      ),
       clear: () => dependencies.clearFailure(key),
     }
   }

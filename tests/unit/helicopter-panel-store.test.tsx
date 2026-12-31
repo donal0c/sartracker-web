@@ -278,6 +278,56 @@ it('a save that was recorded but whose answer was lost is never described as unc
   const alert = mountAlert(missionId)
   expect(alert.text()).toContain('answer lost')
   expect(alert.text()).toContain('may or may not have been recorded')
-  expect(alert.text()).not.toMatch(/Nothing was changed|Not saved|was not saved/)
+  expect(alert.text()).not.toMatch(/Nothing was changed|Not saved|was not saved|Review/)
+
+  // What the note asks for works: saving the current position is confirmed, and the panel matches the store.
+  expect(alert.text()).toContain('With its mission open, save its current position to be sure.')
+  await pressSave()
+  expect(useHelicopterStore.getState().helicopters).toEqual(await store.listHelicopters(missionId))
+  expect(alert.text()).not.toContain('answer lost')
+  alert.unmount()
+})
+
+it('retrying a clear that was recorded but whose answer was lost never says nothing changed [DON-466]', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => undefined)
+  let lose = true
+  const controller = await startHelicopterRuntime({
+    applyRuntime: applyHelicopterRuntime,
+    helicopterStore: { ...store, deleteHelicopter: async (id) => {
+      const deleted = await store.deleteHelicopter(id)
+      if (!lose) return deleted
+      lose = false
+      throw new Error('answer lost')
+    } },
+    reportFailure: reportDrawingFailure, clearFailure: clearDrawingFailure, missionName: () => 'Helicopter Panel',
+  })
+  await act(async () => { await controller.refreshMission(missionId) })
+  act(() => useHelicopterStore.setState({ controller }))
+  expand()
+  const alert = mountAlert(missionId)
+  const pressClear = () => act(async () => {
+    control('clear').click()
+    while (useHelicopterStore.getState().saving) await new Promise((resolve) => setImmediate(resolve))
+  })
+  const deletions = async () => (await store.listMissionEvents(missionId)).filter((event) => event.event_type === 'helicopter_deleted')
+
+  await pressClear()
+  expect(await store.listHelicopters(missionId)).toEqual([])
+  expect(await deletions()).toHaveLength(1)
+  expect(alert.text()).toContain('Clear not confirmed: Rescue 118')
+  expect(alert.text()).toContain('may or may not have been recorded')
+
+  await pressClear()
+  expect(await deletions()).toHaveLength(1)
+  // The aircraft is still drawn, as before this change, so the note says that marker is out of date.
+  expect(useHelicopterStore.getState().helicopters).toHaveLength(1)
+  expect(alert.text()).toContain('Clear not confirmed: Rescue 118')
+  expect(alert.text()).toContain('An earlier clear may already have removed it.')
+  expect(alert.text()).toContain('it is out of date')
+  expect(alert.text()).not.toMatch(/Nothing was changed|Not cleared|Review/)
+
+  await act(async () => { await controller.refreshMission(null) })
+  await act(async () => { await controller.refreshMission(missionId) })
+  expect(useHelicopterStore.getState().helicopters).toEqual([])
   alert.unmount()
 })

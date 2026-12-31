@@ -144,7 +144,10 @@ describe('startHelicopterRuntime', () => {
       await app.controller.refreshMission('mission-2')
       app.resolve(false)
       expect(await result).toBe(false)
-      expect(app.reportFailure).toHaveBeenCalledWith(expect.objectContaining({ headline: 'Not cleared', subject: 'Rescue 118' }))
+      expect(app.reportFailure).toHaveBeenCalledWith(expect.objectContaining({
+        headline: 'Clear not confirmed', subject: 'Rescue 118',
+        detail: expect.stringContaining('not in the saved mission'),
+      }))
     })
 
     it('a save that leaves the sighting time alone and one that resets it are different changes', async () => {
