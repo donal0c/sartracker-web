@@ -99,8 +99,8 @@ export function trackStationaryCheckOffSince(
 export type KeptTrail = {
   readonly keptCount: number
   readonly newestKeptMs: number | null
-  /** The newest position is away from where the kept trail ends, and nothing kept confirms the move. */
-  readonly moveUnconfirmed: boolean
+  /** The newest position is away from where the kept trail ends, so no stop is being timed there. */
+  readonly newestFixAway: boolean
 }
 
 /** A person whose live positions have moved on while their kept trail has not grown [DON-500]. */
@@ -138,7 +138,7 @@ export function trackStalledTrails(
   for (const position of positions) {
     const deviceId = position.device_id
     const trail = trailByDevice.get(deviceId)
-    if (trail === undefined || trail.keptCount < 2 || trail.newestKeptMs === null || !trail.moveUnconfirmed) continue
+    if (trail === undefined || trail.keptCount < 2 || trail.newestKeptMs === null || !trail.newestFixAway) continue
     if (position.data_origin !== 'live' || excluded.has(deviceId)) continue
     const liveMs = Date.parse(position.timestamp)
     if (!(liveMs > trail.newestKeptMs)) continue
@@ -152,8 +152,9 @@ export function trackStalledTrails(
 
 /**
  * Counts the people whose trail has stayed short of two kept positions, or has
- * stopped growing behind them, for the grace period while the mission is running and tracking is connected, and names
- * the possible causes the app can see.
+ * stopped growing behind them, for the grace period while the mission is
+ * running and tracking is connected, and names the possible causes the app can
+ * see.
  *
  * @param input when each person was first seen short, the current positions, the
  *   monotonic time, the grace period, when the running-and-connected gate last
@@ -168,9 +169,11 @@ export function summarizeStationaryCheckOff(input: {
   readonly gateOpenedAtMs: number | null
   readonly warningCodes: readonly TrackingWarningCode[] | undefined
   /**
-   * People whose not-moving warning is showing: they are left out of the count
-   * while it shows, but their clock keeps running so a brief warning cannot
-   * restart the wait.
+   * People whose not-moving warning is showing for where they are now: they are
+   * left out of the count while it shows, but their clock keeps running so a
+   * brief warning cannot restart the wait. Someone who has left that place with
+   * a stalled trail is not included, because the warning says nothing about
+   * where they are now [DON-500].
    */
   readonly stationaryShown?: ReadonlySet<string>
 }): StationaryCheckOffSummary {

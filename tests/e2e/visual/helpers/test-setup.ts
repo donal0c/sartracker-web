@@ -142,7 +142,7 @@ export async function injectStandardTracking(page: Page): Promise<void> {
           speed: 0,
           battery: 12,
           accuracy: 20,
-          timestamp: at(4),
+          timestamp: at(2),
           source: 'osmand',
           data_origin: 'live' as const,
           cache_age_seconds: null,

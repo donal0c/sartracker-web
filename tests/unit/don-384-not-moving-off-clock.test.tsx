@@ -196,6 +196,57 @@ describe('the not-moving-off line, driven through the stores [DON-384]', () => {
       }
     })
 
+    it.each([
+      ['two kept positions apart', [0, 0.001]],
+      ['a longer walk', [0, 0.001, 0.002, 0.003]],
+      ['a long stop, then one kept step away', [0, 0, 0.001]],
+    ])('says the check is off when the trail stopped part-way through a walk: %s', (_name, offsets) => {
+      const walked = offsets.map((offset, index) =>
+        ({ ...fix(`walked-${index}`, index === 0 ? -25 : index - offsets.length + 1), lat: 52 + offset }))
+      const elsewhere = (minute: number) => ({ ...fix(`live-${minute}`, minute), lat: 52.006 })
+      const result = renderHeadline()
+      publish(walked, elsewhere(1))
+      advance(10 * 60_000)
+      // One position away is still not enough, however long it is on show.
+      expect(result.current.issues).not.toContain(LINE)
+      for (let minute = 11; minute <= 45; minute++) {
+        publish(walked, elsewhere(minute))
+        advance(60_000)
+      }
+      expect(useStationaryAttentionStore.getState().byDevice.one?.state).toBe('none')
+      expect(result.current.issues).toContain(LINE)
+    })
+
+    it('stays quiet when the newest position is beside the last kept step of a walk, and that warning still fires', () => {
+      const walked = [fix('a', -1), { ...fix('b', 0), lat: 52.001 }]
+      const result = renderHeadline()
+      for (let minute = 1; minute <= 20; minute++) {
+        publish(walked, { ...fix(`live-${minute}`, minute), lat: 52.001 })
+        advance(60_000)
+        expect(result.current.issues).not.toContain(LINE)
+      }
+      expect(useStationaryAttentionStore.getState().byDevice.one?.state).toBe('attention')
+    })
+
+    it.each([true, false])('says so for someone who has left an earlier stop that still shows as not moving (noted: %s)', (noted) => {
+      const stopped = [fix('a', -25), fix('b', 0)]
+      const result = renderHeadline()
+      publish(stopped, fix('b', 0))
+      if (noted) act(() => { useStationaryAttentionStore.getState().acknowledge('one') })
+      // Still at the stop: the warning showing is about where they are now.
+      for (let minute = 1; minute <= 4; minute++) {
+        publish(stopped, fix(`still-${minute}`, minute))
+        advance(60_000)
+      }
+      expect(result.current.issues).not.toContain(LINE)
+      for (let minute = 5; minute <= 40; minute++) {
+        publish(stopped, away(`live-${minute}`, minute))
+        advance(60_000)
+      }
+      expect(useStationaryAttentionStore.getState().byDevice.one).toMatchObject({ state: 'attention', acknowledged: noted })
+      expect(result.current.issues).toContain(LINE)
+    })
+
     it('clears when the trail is recorded again', () => {
       const result = renderHeadline()
       for (let minute = 1; minute <= 4; minute++) {

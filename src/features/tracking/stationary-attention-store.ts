@@ -112,7 +112,7 @@ export const useStationaryAttentionStore = create<StationaryAttentionStore>((set
       new Map(Object.entries(byDevice).map(([deviceId, evaluation]) => [deviceId, {
         keptCount: stationaryAttentionProjector.keptFixCount(deviceId),
         newestKeptMs: stationaryAttentionProjector.newestKeptFixMs(deviceId),
-        moveUnconfirmed: evaluation.latestFixUnreliable === true,
+        newestFixAway: evaluation.newestFixAway === true,
       }])),
       snapshot.positions,
       nowMs,

@@ -124,6 +124,20 @@ describe('positions go out of date between polls [DON-486]', () => {
     expect(people[0]).toMatchObject({ statusText: 'Last known position 6 min ago', onlyPaused: true })
   })
 
+  it('ages each person at their own five minutes', () => {
+    const older = fix({ id: 'q1', device_id: 'bravo', timestamp: new Date(NOW.getTime() - 2 * MINUTE).toISOString() })
+    const first = snapshot()
+    poll({
+      ...first,
+      devices: [...first.devices, { ...first.devices[0]!, device_id: 'bravo', name: 'Bravo' }],
+      positions: [...first.positions, older],
+    })
+    advance(3 * MINUTE + 1_000)
+    expect(headline?.issues).toContain('1 position out of date')
+    advance(2 * MINUTE)
+    expect(headline?.issues).toContain('2 positions out of date')
+  })
+
   it('publishes once when a position expires, and does not touch the not-moving check', () => {
     poll()
     const attention = useStationaryAttentionStore.getState()
