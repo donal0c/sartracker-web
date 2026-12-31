@@ -329,6 +329,43 @@ describe('mission autosave', () => {
     expect(selectAutosaveWarning(useAutosaveStatusStore.getState())).toBeNull()
   })
 
+  it('keeps an older lifecycle failure visible when a newer failure is the one resolved [DON-466]', () => {
+    const status = useAutosaveStatusStore.getState()
+    status.configure({ enabled: true, intervalMs: 10_000 })
+    status.markSyncFailed({ reason: 'mission-pause', message: 'pause backup failed' })
+    status.markSyncFailed({ reason: 'interval', message: 'interval backup failed' })
+
+    expect(selectAutosaveWarning(useAutosaveStatusStore.getState())).toContain('interval backup failed')
+    expect(selectLifecycleBackupFailureAlert(useAutosaveStatusStore.getState()))
+      .toMatchObject({ reason: 'mission-pause', message: 'pause backup failed' })
+
+    status.markSyncSucceeded({ reason: 'interval', backupPath: '/tmp/backup.sqlite' })
+
+    expect(useAutosaveStatusStore.getState().phase).toBe('failed')
+    expect(selectAutosaveWarning(useAutosaveStatusStore.getState())).toContain('pause backup failed')
+    expect(selectLifecycleBackupFailureAlert(useAutosaveStatusStore.getState())?.reason).toBe('mission-pause')
+  })
+
+  it('names every unresolved lifecycle failure until each one is resolved [DON-466]', () => {
+    const status = useAutosaveStatusStore.getState()
+    status.configure({ enabled: true, intervalMs: 10_000 })
+    status.markSyncFailed({ reason: 'mission-pause', message: 'pause backup failed' })
+    status.markSyncFailed({ reason: 'mission-finish', message: 'finish backup failed' })
+
+    expect(selectLifecycleBackupFailureAlert(useAutosaveStatusStore.getState())).toEqual({
+      reason: 'mission-finish', reasonLabel: 'mission pause, mission finish', message: 'finish backup failed',
+    })
+
+    status.markSyncSucceeded({ reason: 'mission-finish', backupPath: '/tmp/backup.sqlite' })
+    expect(selectLifecycleBackupFailureAlert(useAutosaveStatusStore.getState())).toEqual({
+      reason: 'mission-pause', reasonLabel: 'mission pause', message: 'pause backup failed',
+    })
+
+    status.markSyncSucceeded({ reason: 'mission-pause', backupPath: '/tmp/backup.sqlite' })
+    expect(selectLifecycleBackupFailureAlert(useAutosaveStatusStore.getState())).toBeNull()
+    expect(useAutosaveStatusStore.getState().phase).toBe('synced')
+  })
+
   it('attempts a final sync when the page is hidden', async () => {
     const store = {
       getActiveMission: vi.fn().mockResolvedValue({ id: 'm-1' }),

@@ -3,7 +3,7 @@ import { EventEmitter, once } from 'node:events'
 import { createServer } from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
-import { lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { performance } from 'node:perf_hooks'
 import { pathToFileURL } from 'node:url'
@@ -1400,6 +1400,8 @@ describe('Electron main startup', () => {
       readonly realArchiveReviewIpc?: boolean
       /** Changes the real mission store, to make one of its shutdown steps fail. */
       readonly adjustStore?: (store: Record<string, (...args: unknown[]) => unknown>) => void
+      /** Replaces the crash marker and log writer. */
+      readonly evidenceService?: object
     }) {
       const electronMock = createElectronMock(vi.fn(), undefined, true)
       Module._load = ((request: string, parent: NodeJS.Module | null, isMain: boolean) => {
@@ -1409,6 +1411,9 @@ describe('Electron main startup', () => {
         }
         if (request === './archive-review-ipc.cjs' && options.realArchiveReviewIpc !== true) {
           return { registerArchiveReviewIpcHandlers: vi.fn() }
+        }
+        if (request === './startup-evidence-service.cjs' && options.evidenceService !== undefined) {
+          return { createStartupEvidenceService: () => options.evidenceService }
         }
         if (request === './mission-store.cjs' && options.adjustStore !== undefined) {
           const original = originalLoad(request, parent, isMain)
@@ -2307,6 +2312,56 @@ describe('Electron main startup', () => {
       app.quit()
       await eventually(() => expect(app.electronMock.app.exit).toHaveBeenCalledWith(0))
       expect(app.teardownRequests()).toHaveLength(1)
+    })
+
+    it('marks a clean exit only once the mission store has closed [DON-480]', async () => {
+      const app = await startMain({
+        sessionManager: archiveReviewSessionManagerStub(),
+        adjustStore: (store) => {
+          const close = store.close!
+          store.close = vi.fn(() => close()).mockImplementationOnce(() => { throw new Error('final store close failed') })
+        },
+      })
+      const crashFile = (name: string) => path.join(testUserDataPath, 'crashes', name)
+      app.quit()
+      await app.acknowledge(1)
+      await eventually(() => expect(app.errorMessages()).toHaveLength(1))
+      expect(app.errorMessages()[0]).toMatch(/Mission storage did not shut down cleanly/u)
+      // Forced closed here, the next start must still check this session.
+      expect(existsSync(crashFile('last-clean-exit'))).toBe(false)
+      expect(existsSync(crashFile('active-session'))).toBe(true)
+
+      app.quit()
+      await eventually(() => expect(app.electronMock.app.exit).toHaveBeenCalledWith(0))
+      expect(existsSync(crashFile('last-clean-exit'))).toBe(true)
+      expect(existsSync(crashFile('active-session'))).toBe(false)
+    })
+
+    it('logs a failure to clear photo viewing copies while the log can still be written [DON-480]', async () => {
+      const { crashLog, runtimeLog } = createInMemoryStartupLogs()
+      let writerClosed = false
+      const logged: string[] = []
+      runtimeLog.append.mockImplementation((async (input: { event: string }) => {
+        if (writerClosed) throw new Error('Startup evidence utility process is not available.')
+        logged.push(input.event)
+      }) as never)
+      const app = await startMain({
+        sessionManager: archiveReviewSessionManagerStub(),
+        evidenceService: {
+          crashLog, runtimeLog, ready: Promise.resolve(),
+          close: async () => { writerClosed = true },
+          terminate: async () => undefined,
+        },
+      })
+      expect(logged).not.toContain('marker_attachment_view_cleanup_failed')
+      // A viewing folder that is not a folder cannot be checked or cleared.
+      writeFileSync(path.join(testUserDataPath, '.marker-attachment-views'), 'not a folder')
+
+      app.quit()
+      await app.acknowledge(1)
+      await eventually(() => expect(app.electronMock.app.exit).toHaveBeenCalledWith(0))
+      expect(logged).toContain('marker_attachment_view_cleanup_failed')
+      expect(crashLog.markCleanExit).toHaveBeenCalledOnce()
     })
 
     it('keeps saved photos openable after a quit that failed before tracking stopped', async () => {

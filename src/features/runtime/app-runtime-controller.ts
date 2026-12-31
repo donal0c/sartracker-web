@@ -6,6 +6,7 @@ export type AppRuntimeController = {
   readonly isTrackingConnected: () => boolean
   /** Fetches incomplete participant history now, skipping its backoff (DON-376). */
   readonly retryParticipantHistory: () => Promise<ParticipantHistoryRetryOutcome>
+  /** Ends tracking for good. Backups continue until the page is gone [DON-463]. */
   readonly dispose: () => Promise<void>
 }
 
