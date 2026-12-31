@@ -3,7 +3,7 @@ import { EventEmitter, once } from 'node:events'
 import { createServer } from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
-import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { performance } from 'node:perf_hooks'
 import { pathToFileURL } from 'node:url'
@@ -31,6 +31,7 @@ describe('Electron main startup', () => {
   beforeEach(() => {
     originalElectronVersion = Object.getOwnPropertyDescriptor(process.versions, 'electron')
     startupProcessExit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never)
+    settleErrorReportingReadsImmediately()
   })
 
   afterEach(() => {
@@ -5664,6 +5665,21 @@ function expectStartupFailureWindow(
       && typeof expectedMessage.asymmetricMatch === 'function'
       && expectedMessage.asymmetricMatch(page)
   expect(messageMatches).toBe(true)
+}
+
+/**
+ * Startup and exit wait for the saved error-reporting choice. A fake clock cannot
+ * advance a disk read, so this one file is read synchronously, with its real
+ * content and errors. Every other file keeps its normal asynchronous access.
+ */
+function settleErrorReportingReadsImmediately() {
+  const files = require('node:fs/promises') as typeof import('node:fs/promises')
+  const { lstat, readFile } = files
+  const isReportingFile = (file: unknown) => file === path.join(testUserDataPath, 'error-reporting.json')
+  vi.spyOn(files, 'lstat').mockImplementation((async (...input: Parameters<typeof lstat>) =>
+    isReportingFile(input[0]) ? lstatSync(input[0]) : lstat(...input)) as typeof lstat)
+  vi.spyOn(files, 'readFile').mockImplementation((async (...input: Parameters<typeof readFile>) =>
+    isReportingFile(input[0]) ? readFileSync(input[0] as string, input[1] as BufferEncoding) : readFile(...input)) as typeof readFile)
 }
 
 /** Returns a distinct profile directory for each startup test invocation. */
