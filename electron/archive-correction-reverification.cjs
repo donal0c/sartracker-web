@@ -88,7 +88,7 @@ function releaseReverifiedCorrectionCommit(db, provenEventId, appendAuditEvent) 
       db.prepare('INSERT INTO metadata (key, value) VALUES (?, ?)').run(RECOVERY_KEY, COMMIT_UNVERIFIED)
       return false
     }
-    appendAuditEvent(event.missionId, 'mission_archive_correction_reverified', {
+    appendAuditEvent(event.missionId, 'mission_archive_correction_confirmed', {
       archive_id: details.restored_from_archive_id,
       archive_correction_operation_id: details.archive_correction_operation_id,
       unlock_event_id: event.id,

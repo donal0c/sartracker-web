@@ -159,12 +159,13 @@ async function createMissionWithManyPhotos(userDataPath: string, store: MissionS
       },
     }
   })
+  const inputs: Row[] = []
   for (const [index, photo] of photos.entries()) {
     await store.runMarkerAttachmentIngest(mission.id, async () => {
       writeFileSync(photo.livePath, photo.bytes, { mode: 0o600 })
       return photo.custody === null ? photo.livePath : { attachmentPath: photo.livePath, custody: photo.custody }
     })
-    await store.upsertMarker({
+    const input = {
       mission_id: mission.id,
       id: `${markerPrefix}-0000-4000-8000-${String(index).padStart(12, '0')}`,
       type: 'clue',
@@ -176,7 +177,15 @@ async function createMissionWithManyPhotos(userDataPath: string, store: MissionS
       irish_grid_n: 580_000 + index,
       display_order: index,
       attachment_path: photo.livePath,
-    })
+    }
+    await store.upsertMarker(input)
+    inputs.push(input)
+  }
+  // The last two markers exchanged photos and changed back, so each archived history holds real edits.
+  const [first, second] = inputs.slice(-2)
+  for (const [marker, other] of [[first, second], [second, first]]) {
+    await store.upsertMarker({ ...marker, attachment_path: other?.attachment_path })
+    await store.upsertMarker({ ...marker })
   }
   return { mission, attachments, photos }
 }
@@ -363,7 +372,7 @@ async function expectBlockKept(userDataPath: string, missionId: string): Promise
   withDatabase(userDataPath, (database) => {
     expect(database.prepare('SELECT value FROM metadata WHERE key = ?').get(RECOVERY_KEY)).toEqual({ value: UNVERIFIED })
     expect(database.prepare(`SELECT 1 FROM mission_events
-      WHERE event_type = 'mission_archive_correction_reverified'`).get()).toBeUndefined()
+      WHERE event_type = 'mission_archive_correction_confirmed'`).get()).toBeUndefined()
   })
 }
 
@@ -423,7 +432,7 @@ describe('archive correction for a mission with many photos [audit B8]', () => {
       await closeStore(store)
       withDatabase(userDataPath, (database) => {
         expect(database.prepare(`SELECT 1 FROM mission_events
-          WHERE event_type = 'mission_archive_correction_reverified'`).get()).toBeUndefined()
+          WHERE event_type = 'mission_archive_correction_confirmed'`).get()).toBeUndefined()
         database.prepare(`UPDATE mission_events SET details_json = json_set(details_json,
           '$.archive_correction_operation_id', ?)
           WHERE mission_id = ? AND event_type = 'mission_unlocked'`).run(operationId, missionId)
@@ -441,7 +450,7 @@ describe('archive correction for a mission with many photos [audit B8]', () => {
       withDatabase(userDataPath, (database) => {
         expect(database.prepare('SELECT value FROM metadata WHERE key = ?').get(RECOVERY_KEY)).toBeUndefined()
         const events = database.prepare(`SELECT details_json FROM mission_events
-          WHERE mission_id = ? AND event_type = 'mission_archive_correction_reverified'`).all(missionId)
+          WHERE mission_id = ? AND event_type = 'mission_archive_correction_confirmed'`).all(missionId)
         expect(events).toHaveLength(1)
         expect(JSON.parse(events[0].details_json)).toMatchObject({
           archive_id: archiveId, archive_correction_operation_id: operationId,
@@ -567,10 +576,13 @@ describe('archive correction for a mission with many photos [audit B8]', () => {
     try {
       const { missionId } = await restoreMissionWithManyPhotos(userDataPath, store)
       // Extra marker versions, really in the mission, and longer original paths enlarge the list.
+      // Each copies the latest version of its marker, so that the history keeps its order.
+      const latest = withDatabase(userDataPath, (database) => new Set(database.prepare(`SELECT id, MAX(version_sequence)
+        FROM mission_object_versions WHERE object_type = 'marker' GROUP BY object_id`).all().map(({ id }: Row) => id)))
       let count = 0
       const added: { readonly source: string; readonly id: string }[] = []
       editRelocations(userDataPath, (relocations) => {
-        const versions = relocations.filter(({ referenceKind }) => referenceKind === 'marker_version')
+        const versions = relocations.filter(({ referenceId }) => latest.has(referenceId))
         const copies = Math.ceil((9 * 1024 * 1024) / (versions.length * 3_000))
         const enlarged = [...relocations, ...Array.from({ length: copies }, (_, copy) => versions.map((relocation) => {
           const id = `${relocation.referenceId}-${copy}`
@@ -1151,6 +1163,92 @@ describe('archive correction for a mission with many photos [audit B8]', () => {
       })
       await expect(store.getMission(missionId)).resolves.toMatchObject({ storage_state: 'cleanup_in_progress' })
     } finally {
+      await closeStore(store)
+    }
+  }, 120_000)
+
+  /** Gives two saved versions of one marker each other's place in its history. */
+  function swapVersionOrder(database: InstanceType<typeof Database>, markerId: unknown, one: number, other: number): void {
+    const move = database.prepare(`UPDATE mission_object_versions SET version_sequence = ? WHERE ${VERSIONS_OF} AND version_sequence = ?`)
+    for (const [to, from] of [[-1, one], [one, other], [other, -1]]) expect(move.run(to, markerId, from).changes).toBe(1)
+  }
+
+  // Each case edits photo A to the named photos after the restore, then damages the saved versions.
+  it.each<readonly [string, readonly string[], string, (database: InstanceType<typeof Database>, marker: Row) => void]>([
+    ['its last two edits are saved in the wrong order', ['B', 'C'], 'B',
+      (database, { id }) => swapVersionOrder(database, id, 2, 3)],
+    ['its restored version is saved after its only edit', ['B'], 'A',
+      (database, { id }) => swapVersionOrder(database, id, 1, 2)],
+    ['it has a legacy baseline and its last edit has no saved version', ['B', 'A'], 'B', (database, marker) => {
+      makeLegacyBaselines(database, [marker])
+      expect(database.prepare(`DELETE FROM mission_object_versions WHERE ${VERSIONS_OF} AND version_sequence = 3`)
+        .run(marker.id).changes).toBe(1)
+    }],
+  ])('refuses a large restore, and keeps an earlier block, when a marker shows an earlier photo because %s', async (_label, edits, shown, damage) => {
+    const userDataPath = createUserDataPath()
+    const store = openStore(userDataPath)
+    let missionId = ''
+    try {
+      ({ missionId } = await restoreMissionWithManyPhotos(userDataPath, store))
+      const markers = withDatabase(userDataPath, (database) => database
+        .prepare('SELECT * FROM markers WHERE mission_id = ? ORDER BY display_order LIMIT 3').all(missionId)) as Row[]
+      const marker = markers[0] as Row
+      const photos = new Map(['A', 'B', 'C'].map((name, index) => [name, markers[index]?.attachment_path]))
+      for (const name of edits) await store.upsertMarker({ ...marker, attachment_path: photos.get(name) })
+      await expect(store.getMission(missionId)).resolves.toMatchObject({ storage_state: 'live' })
+      withDatabase(userDataPath, (database) => {
+        damage(database, marker)
+        database.prepare('UPDATE markers SET attachment_path = ? WHERE id = ?').run(photos.get(shown), marker.id)
+      })
+      await expect(store.getMission(missionId)).resolves.toMatchObject({ storage_state: 'cleanup_in_progress' })
+      await expect(store.readMissionReview({ missionId, includeTelemetry: false, auditLimit: 500 })).rejects.toThrow()
+    } finally {
+      await closeStore(store)
+    }
+    storeEarlierVersionBlock(userDataPath)
+    await expectBlockKept(userDataPath, missionId)
+  }, 120_000)
+
+  it('refuses a large restore when edits made before archiving are saved in the wrong order', async () => {
+    const userDataPath = createUserDataPath()
+    const store = openStore(userDataPath)
+    try {
+      const { missionId } = await restoreMissionWithManyPhotos(userDataPath, store)
+      const [marker, other] = withDatabase(userDataPath, (database) => database
+        .prepare('SELECT * FROM markers WHERE mission_id = ? ORDER BY display_order DESC LIMIT 2').all(missionId)) as Row[]
+      await expect(store.getMission(missionId)).resolves.toMatchObject({ storage_state: 'live' })
+      withDatabase(userDataPath, (database) => {
+        swapVersionOrder(database, marker?.id, 2, 3)
+        database.prepare('UPDATE markers SET attachment_path = ? WHERE id = ?').run(other?.attachment_path, marker?.id)
+      })
+      // The list agrees with the wrong photo, so only the order of the audit events contradicts it.
+      editRelocations(userDataPath, (relocations) => {
+        const source = relocations.find(({ referenceKind, referenceId }) => referenceKind === 'marker' && referenceId === other?.id)
+        return editFirst(relocations, ({ referenceKind, referenceId }) => referenceKind === 'marker' && referenceId === marker?.id,
+          (entry) => ({ ...entry, previous: source?.previous, replacement: source?.replacement }))
+      })
+      await expect(store.getMission(missionId)).resolves.toMatchObject({ storage_state: 'cleanup_in_progress' })
+    } finally {
+      await closeStore(store)
+    }
+  }, 120_000)
+
+  it('keeps a large restore live when the clock steps back between two photo edits', async () => {
+    const userDataPath = createUserDataPath()
+    const store = openStore(userDataPath)
+    try {
+      const { missionId } = await restoreMissionWithManyPhotos(userDataPath, store)
+      const [marker, other] = withDatabase(userDataPath, (database) => database
+        .prepare('SELECT * FROM markers WHERE mission_id = ? ORDER BY display_order LIMIT 2').all(missionId)) as Row[]
+      const start = Date.now()
+      vi.useFakeTimers({ toFake: ['Date'], now: start + 3_600_000 })
+      await store.upsertMarker({ ...marker, attachment_path: other?.attachment_path })
+      vi.setSystemTime(start)
+      await store.upsertMarker({ ...marker, attachment_path: marker?.attachment_path })
+      vi.useRealTimers()
+      await expect(store.getMission(missionId)).resolves.toMatchObject({ storage_state: 'live' })
+    } finally {
+      vi.useRealTimers()
       await closeStore(store)
     }
   }, 120_000)

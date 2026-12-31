@@ -145,6 +145,7 @@ function matchesRestoredReferences(database, missionId, unlockEventRowid, reloca
  * Throws ArchiveAttachmentError for a record that the archive reader would refuse, and
  * for a marker whose current photo, saved versions and audit events disagree or are not
  * linked: the app writes all three together, so a gap could put a photo at the wrong location.
+ * Events keep the order they were written in, because cleanup and restore leave them in place.
  */
 function readRestoredReferences(database, missionId, unlockEventRowid) {
   const references = new Map()
@@ -154,7 +155,8 @@ function readRestoredReferences(database, missionId, unlockEventRowid) {
   const markerEvents = new Map()
   // Photos named by events that no saved version is linked to: those older than a legacy baseline.
   const unversionedPhotos = new Map()
-  for (const event of database.prepare(`SELECT id, event_type, details_json, rowid > ? AS follows,
+  const versionedMarkers = new Set()
+  for (const event of database.prepare(`SELECT rowid AS position, id, event_type, details_json, rowid > ? AS follows,
       id IN (SELECT audit_event_id FROM mission_object_versions
         WHERE mission_id = ? AND object_type = 'marker' AND audit_event_id IS NOT NULL) AS versioned
     FROM mission_events WHERE mission_id = ? AND (event_type IN ('marker_created', 'marker_updated', 'marker_deleted')
@@ -163,8 +165,16 @@ function readRestoredReferences(database, missionId, unlockEventRowid) {
     const { details, custody } = readEventAttachment(event.event_type, event.details_json, missionId)
     const photo = details.attachment_path
     if (event.event_type !== 'marker_attachment_ingested') {
-      markerEvents.set(event.id, { type: event.event_type, markerId: details.marker_id, photo, follows: event.follows === 1 })
-      if (event.versioned === 0 && photo !== undefined) unversionedPhotos.set(details.marker_id, photo)
+      markerEvents.set(event.id, {
+        type: event.event_type, markerId: details.marker_id, photo, position: event.position, follows: event.follows === 1,
+      })
+      if (event.versioned === 1) {
+        versionedMarkers.add(details.marker_id)
+      } else {
+        // Once the app saves versions of a marker, each later edit saves one too.
+        if (event.follows === 1 || versionedMarkers.has(details.marker_id)) throw contradictoryMarkerError()
+        if (photo !== undefined) unversionedPhotos.set(details.marker_id, photo)
+      }
     } else if (custody === undefined && !hasExactKeys(details, 'attachment_path')) {
       // Before version 2 custody the app recorded only the path, so any other field here is
       // what remains of a damaged version 2 record, not a photo saved without custody.
@@ -178,6 +188,7 @@ function readRestoredReferences(database, missionId, unlockEventRowid) {
   // A marker edited after the restore keeps its restored photo in the version before the edit.
   const restoredPhotos = new Map()
   const latestPhotos = new Map()
+  const latestPositions = new Map()
   const editedMarkers = new Set()
   for (const version of database.prepare(`SELECT id, object_id AS marker_id, operation, completeness, audit_event_id, state_json
     FROM mission_object_versions WHERE mission_id = ? AND object_type = 'marker'
@@ -197,6 +208,9 @@ function readRestoredReferences(database, missionId, unlockEventRowid) {
       if (isFirst && unversionedPhotos.has(version.marker_id)) throw contradictoryMarkerError()
       requireSameValue(event?.type, EVENT_TYPE_OF_OPERATION[version.operation] ?? 'none')
       requireSameValue(event.markerId, version.marker_id)
+      // Versions must follow the order of their events, or an earlier photo could pass as the latest.
+      if (event.position < (latestPositions.get(version.marker_id) ?? 0)) throw contradictoryMarkerError()
+      latestPositions.set(version.marker_id, event.position)
       // Removing a marker keeps its photo, and its audit event names none.
       expected = version.operation === 'retired' ? latestPhotos.get(version.marker_id) : event.photo
     }
