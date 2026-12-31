@@ -32,6 +32,8 @@ import type {
   MissionParticipant,
   GroupMembershipEvent,
   ParticipantBackfillCheckpoint,
+  ParticipantHistoryExclusion,
+  ParticipantHistoryLeftOutRows,
   SelectMissionParticipantsInput,
   AddMissionParticipantInput,
   Position,
@@ -274,11 +276,15 @@ export type BrowserHarnessStore = {
   readonly upsertParticipantBackfillCheckpoint: (
     input: Omit<ParticipantBackfillCheckpoint, 'completed' | 'updated_at'> & {
       readonly completed: boolean
+      readonly left_out?: ParticipantHistoryLeftOutRows
     },
   ) => Promise<ParticipantBackfillCheckpoint>
   readonly listParticipantBackfillCheckpoints: (
     missionId: string,
   ) => Promise<readonly ParticipantBackfillCheckpoint[]>
+  readonly listParticipantHistoryExclusions: (
+    missionId: string,
+  ) => Promise<readonly ParticipantHistoryExclusion[]>
   readonly listMissions: () => Promise<readonly Mission[]>
   readonly getActiveMission: () => Promise<Mission | null>
   readonly getRecoverableMission: () => Promise<Mission | null>
@@ -1119,6 +1125,15 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
               candidate.window_from === checkpoint.window_from)),
           checkpoint,
         ],
+        ...(input.left_out === undefined ? {} : {
+          missionEvents: appendEvent(
+            state.missionEvents, input.mission_id, 'participant_history_rows_left_out', checkpoint.updated_at, {
+              traccar_device_id: input.traccar_device_id,
+              window_from: existing?.reconciled_until ?? windowFrom,
+              window_to: reconciledUntil,
+              ...input.left_out,
+            }),
+        }),
       }
       save()
       return checkpoint
@@ -1127,6 +1142,28 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
       requireMission(missionId, state.missions)
       return state.participantBackfillCheckpoints.filter((checkpoint) =>
         checkpoint.mission_id === missionId)
+    },
+    listParticipantHistoryExclusions: async (missionId) => {
+      requireMission(missionId, state.missions)
+      const byDevice = new Map<string, ParticipantHistoryExclusion>()
+      for (const event of state.missionEvents) {
+        if (event.mission_id !== missionId || event.event_type !== 'participant_history_rows_left_out') continue
+        const period = JSON.parse(event.details_json ?? '{}') as ParticipantHistoryLeftOutRows &
+          Pick<ParticipantHistoryExclusion, 'traccar_device_id' | 'window_from' | 'window_to'>
+        const known = byDevice.get(period.traccar_device_id)
+        byDevice.set(period.traccar_device_id, {
+          traccar_device_id: period.traccar_device_id,
+          device_name: state.devices.find((device) => device.mission_id === missionId
+            && device.device_id === period.traccar_device_id)?.name ?? null,
+          window_from: known !== undefined && known.window_from < period.window_from
+            ? known.window_from : period.window_from,
+          window_to: known !== undefined && known.window_to > period.window_to ? known.window_to : period.window_to,
+          rejected_count: (known?.rejected_count ?? 0) + period.rejected_count,
+          has_period_without_usable_fix:
+            known?.has_period_without_usable_fix === 1 || period.usable_count === 0 ? 1 : 0,
+        })
+      }
+      return [...byDevice.values()]
     },
     // Mirrors the Electron store: newest start time first.
     listMissions: async () => [...state.missions]

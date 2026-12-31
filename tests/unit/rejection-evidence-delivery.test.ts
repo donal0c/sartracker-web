@@ -71,6 +71,113 @@ describe('rejection evidence delivery [DON-268]', () => {
     ]))
   })
 
+  it('re-reads health until saved evidence has left the outbox [audit P4]', async () => {
+    const applyEvidenceHealth = vi.fn()
+    const getIngestEvidenceHealth = vi.fn()
+      .mockResolvedValueOnce({ ...degraded(), pendingCount: 1 })
+      .mockRejectedValueOnce(new Error('read failed'))
+      .mockResolvedValue(healthy())
+    const delivery = createRejectionEvidenceDelivery({
+      missionStore: {
+        recordIngestRejections: vi.fn(async (input) => ({
+          acknowledgedDeliveryIds: input.rejections.map((entry) => entry.deliveryId),
+          health: { ...degraded(), pendingCount: 2 },
+        })),
+        getIngestEvidenceHealth,
+      },
+      applyRejections: vi.fn(),
+      applyEvidenceHealth,
+      retryDelayMs: 1,
+    })
+    delivery.record([createRejection('source:busy')], observation('mission-1'))
+    await vi.waitFor(() => expect(applyEvidenceHealth)
+      .toHaveBeenLastCalledWith(expect.objectContaining({ state: 'healthy', pendingCount: 0 })))
+    expect(getIngestEvidenceHealth.mock.calls).toEqual([['mission-1'], ['mission-1'], ['mission-1']])
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(getIngestEvidenceHealth).toHaveBeenCalledTimes(3)
+    await delivery.dispose()
+  })
+
+  it('warns that evidence health is unavailable when a pending re-read fails, until it recovers [audit P4]', async () => {
+    const applyEvidenceHealth = vi.fn()
+    let readable = false
+    const delivery = createRejectionEvidenceDelivery({
+      missionStore: {
+        recordIngestRejections: vi.fn(async (input) => ({
+          acknowledgedDeliveryIds: input.rejections.map((entry) => entry.deliveryId),
+          health: { ...degraded(), pendingCount: 2, corruptCount: 1 },
+        })),
+        getIngestEvidenceHealth: vi.fn(async () => {
+          if (!readable) throw new Error('store unavailable')
+          return healthy()
+        }),
+      },
+      applyRejections: vi.fn(),
+      applyEvidenceHealth,
+      retryDelayMs: 1,
+    })
+    delivery.record([createRejection('source:busy')], observation('mission-1'))
+    await vi.waitFor(() => expect(applyEvidenceHealth).toHaveBeenLastCalledWith(expect.objectContaining({
+      state: 'critical', reason: 'evidence_delivery_unavailable', pendingCount: 2, corruptCount: 1,
+    })))
+    readable = true
+    await vi.waitFor(() => expect(applyEvidenceHealth)
+      .toHaveBeenLastCalledWith(expect.objectContaining({ state: 'healthy', pendingCount: 0 })))
+    await delivery.dispose()
+  })
+
+  it('stops re-reading health for a finalized mission even when the reads fail [audit P4]', async () => {
+    let failRead: () => void = () => undefined
+    const getIngestEvidenceHealth = vi.fn(() => new Promise<never>((_resolve, reject) => {
+      failRead = () => { reject(new Error('store unavailable')) }
+    }))
+    const delivery = createRejectionEvidenceDelivery({
+      missionStore: {
+        recordIngestRejections: vi.fn(async (input) => ({
+          acknowledgedDeliveryIds: input.rejections.map((entry) => entry.deliveryId),
+          health: { ...degraded(), pendingCount: 1 },
+        })),
+        getIngestEvidenceHealth,
+      },
+      applyRejections: vi.fn(),
+      applyEvidenceHealth: vi.fn(),
+      retryDelayMs: 1,
+    })
+    delivery.record([createRejection('source:busy')], observation('mission-1'))
+    await vi.waitFor(() => expect(getIngestEvidenceHealth).toHaveBeenCalledOnce())
+    await delivery.runWithMissionFinalizationFence('mission-1', async () => undefined)
+    failRead()
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(getIngestEvidenceHealth).toHaveBeenCalledOnce()
+    await delivery.dispose()
+  })
+
+  it('starts no health re-read once disposal has begun [audit P4]', async () => {
+    const getIngestEvidenceHealth = vi.fn(async () => healthy())
+    let releaseMarker: () => void = () => undefined
+    const markerHeld = new Promise<void>((resolve) => { releaseMarker = resolve })
+    const delivery = createRejectionEvidenceDelivery({
+      missionStore: {
+        recordIngestRejections: vi.fn(async (input) => ({
+          acknowledgedDeliveryIds: input.rejections.map((entry) => entry.deliveryId),
+          health: { ...degraded(), pendingCount: 1 },
+        })),
+        setRendererEvidencePending: vi.fn(() => markerHeld),
+        getIngestEvidenceHealth,
+      },
+      applyRejections: vi.fn(),
+      applyEvidenceHealth: vi.fn(),
+      retryDelayMs: 20,
+    })
+    delivery.record([createRejection('source:busy')], observation('mission-1'))
+    await delivery.flushMission('mission-1')
+    const disposed = delivery.dispose()
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    expect(getIngestEvidenceHealth).not.toHaveBeenCalled()
+    releaseMarker()
+    await disposed
+  })
+
   it('never writes a marker when nothing was held [DON-318]', async () => {
     const setRendererEvidencePending = vi.fn(async () => undefined)
     const delivery = createRejectionEvidenceDelivery({
@@ -792,6 +899,147 @@ describe('rejection evidence delivery [DON-268]', () => {
       reason: 'renderer_pending_capacity_exhausted',
       pendingCount: REJECTION_EVIDENCE_PENDING_MEMORY_CAP_HYPOTHESIS,
     }))
+  })
+
+  it('makes room in a nearly full buffer instead of losing awaited evidence [audit B13]', async () => {
+    let storageWorks = false
+    const recorded = new Set<string>()
+    const recordIngestEvidenceLoss = vi.fn().mockResolvedValue(capacityFailure())
+    const delivery = createRejectionEvidenceDelivery({
+      missionStore: {
+        recordIngestRejections: async (input) => {
+          if (!storageWorks) throw new Error('evidence storage unavailable')
+          for (const entry of input.rejections) recorded.add(entry.anomalyKey)
+          return {
+            acknowledgedDeliveryIds: input.rejections.map((entry) => entry.deliveryId),
+            health: healthy(),
+          }
+        },
+        recordIngestEvidenceLoss,
+      },
+      applyRejections: vi.fn(),
+      applyEvidenceHealth: vi.fn(),
+    })
+    // Ordinary polling already holds 4,000 rows when backfill submits 256.
+    delivery.recordEvidence(Array.from({ length: 4_000 }, (_unused, index) =>
+      createRejection(`poll:${index}`)), observation('mission-1'))
+    const awaited = Array.from({ length: 256 }, (_unused, index) => createRejection(`backfill:${index}`))
+
+    await expect(delivery.recordEvidenceAndFlush(awaited, observation('mission-1'))).rejects.toThrow()
+    expect(recordIngestEvidenceLoss).not.toHaveBeenCalled()
+
+    storageWorks = true
+    await delivery.recordEvidenceAndFlush(awaited, observation('mission-1'))
+    expect(awaited.every((row) => recorded.has(row.anomalyKey!))).toBe(true)
+    expect(recorded.size).toBe(4_256)
+    expect(recordIngestEvidenceLoss).not.toHaveBeenCalled()
+    await delivery.dispose()
+  })
+
+  it('records awaited evidence although another mission\'s stuck rows are first in the buffer [audit B13]', async () => {
+    const recorded = new Set<string>()
+    const recordIngestEvidenceLoss = vi.fn().mockResolvedValue(capacityFailure())
+    const delivery = createRejectionEvidenceDelivery({
+      missionStore: {
+        recordIngestRejections: async (input) => {
+          if (input.mission_id === 'mission-stuck') throw new Error('mission cannot be written')
+          for (const entry of input.rejections) recorded.add(entry.anomalyKey)
+          return {
+            acknowledgedDeliveryIds: input.rejections.map((entry) => entry.deliveryId),
+            health: healthy(),
+          }
+        },
+        recordIngestEvidenceLoss,
+      },
+      applyRejections: vi.fn(),
+      applyEvidenceHealth: vi.fn(),
+    })
+    delivery.recordEvidence([createRejection('stuck')], observation('mission-stuck'))
+    delivery.recordEvidence(Array.from({ length: 4_000 }, (_unused, index) =>
+      createRejection(`poll:${index}`)), observation('mission-1'))
+    const awaited = Array.from({ length: 256 }, (_unused, index) => createRejection(`backfill:${index}`))
+
+    await vi.waitFor(() => delivery.recordEvidenceAndFlush(awaited, observation('mission-1')))
+
+    expect(awaited.every((row) => recorded.has(row.anomalyKey!))).toBe(true)
+    expect(recordIngestEvidenceLoss).not.toHaveBeenCalled()
+  })
+
+  it('leaves polling its whole buffer while awaited evidence is being written [audit B13]', async () => {
+    let releaseFirstWrite = (): void => undefined
+    const firstWrite = new Promise<void>((resolve) => { releaseFirstWrite = resolve })
+    const recorded = new Set<string>()
+    const recordIngestEvidenceLoss = vi.fn().mockResolvedValue(capacityFailure())
+    const delivery = createRejectionEvidenceDelivery({
+      missionStore: {
+        recordIngestRejections: async (input) => {
+          await firstWrite
+          for (const entry of input.rejections) recorded.add(entry.anomalyKey)
+          return {
+            acknowledgedDeliveryIds: input.rejections.map((entry) => entry.deliveryId),
+            health: healthy(),
+          }
+        },
+        recordIngestEvidenceLoss,
+      },
+      applyRejections: vi.fn(),
+      applyEvidenceHealth: vi.fn(),
+    })
+    const awaited = delivery.recordEvidenceAndFlush(
+      Array.from({ length: 256 }, (_unused, index) => createRejection(`backfill:${index}`)),
+      observation('mission-1'),
+    )
+    // As many rows as polling could hold before backfill shared the buffer.
+    delivery.recordEvidence(Array.from({ length: 4_096 }, (_unused, index) =>
+      createRejection(`poll:${index}`)), observation('mission-1'))
+    expect(recordIngestEvidenceLoss).not.toHaveBeenCalled()
+
+    releaseFirstWrite()
+    await awaited
+    await delivery.flushMission('mission-1')
+    expect(recorded.size).toBe(4_352)
+    expect(recordIngestEvidenceLoss).not.toHaveBeenCalled()
+    await delivery.dispose()
+  })
+
+  it('records awaited evidence while another mission\'s awaited rows are stuck [audit B13]', async () => {
+    const recorded = new Set<string>()
+    const recordIngestEvidenceLoss = vi.fn().mockResolvedValue(capacityFailure())
+    const delivery = createRejectionEvidenceDelivery({
+      missionStore: {
+        recordIngestRejections: async (input) => {
+          if (input.mission_id === 'mission-stuck') throw new Error('mission cannot be written')
+          for (const entry of input.rejections) recorded.add(entry.anomalyKey)
+          return {
+            acknowledgedDeliveryIds: input.rejections.map((entry) => entry.deliveryId),
+            health: healthy(),
+          }
+        },
+        recordIngestEvidenceLoss,
+      },
+      applyRejections: vi.fn(),
+      applyEvidenceHealth: vi.fn(),
+    })
+    const rows = (prefix: string) =>
+      Array.from({ length: 256 }, (_unused, index) => createRejection(`${prefix}:${index}`))
+    await expect(delivery.recordEvidenceAndFlush(rows('stuck'), observation('mission-stuck'))).rejects.toThrow()
+    // A different window of the stuck mission is refused, not dropped as saved.
+    await expect(delivery.recordEvidenceAndFlush(rows('stuck-next'), observation('mission-stuck'))).rejects.toThrow()
+
+    await delivery.recordEvidenceAndFlush(rows('next'), observation('mission-1'))
+    expect(recorded.size).toBe(256)
+    expect(recordIngestEvidenceLoss).not.toHaveBeenCalled()
+  })
+
+  it('refuses awaited evidence after teardown instead of reporting it saved [audit B13]', async () => {
+    const delivery = createRejectionEvidenceDelivery({
+      missionStore: { recordIngestRejections: vi.fn() },
+      applyRejections: vi.fn(),
+      applyEvidenceHealth: vi.fn(),
+    })
+    await delivery.dispose()
+    await expect(delivery.recordEvidenceAndFlush([createRejection('late')], observation('mission-1')))
+      .rejects.toThrow(/no longer accepted/u)
   })
 
   it('retries a failed capacity-loss marker before Finish may complete', async () => {

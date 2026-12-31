@@ -12,6 +12,7 @@ function registerMissionReplayQueryIpcHandlers(input) {
     trackChunk: 'readMissionReplayTrackChunk',
     objectChunk: 'readMissionReplayObjectChunk',
     filterPage: 'readMissionReplayFilterPage',
+    mapFinish: 'finishMissionReplayMapLoad',
   }
 
   for (const [kind, channel] of Object.entries(input.readChannels)) {
@@ -26,8 +27,14 @@ function registerMissionReplayQueryIpcHandlers(input) {
         ? 'chunk'
         : kind === 'objectChunk'
           ? 'objects'
-          : kind === 'filterPage' ? 'filters' : 'state'
+          : kind === 'filterPage'
+            ? 'filters'
+            : kind === 'mapFinish' ? 'finish' : 'state'
       const normalizedQuery = normalizeReplayWorkerQuery(query, workerKind)
+      if (normalizedQuery.mapSession !== undefined) {
+        // Scoped like its seek's request ID, so cancelling that ID also releases the map load.
+        normalizedQuery.mapSession = scopeMissionReplayRequestId(event, normalizedQuery.mapSession)
+      }
       let cleanupRequested = false
       const cancelDestroyedSenderQuery = () => {
         if (cleanupRequested) return

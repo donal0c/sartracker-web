@@ -37,15 +37,25 @@ export type BreadcrumbHistoryChunkAcknowledgement =
   | void
   | readonly PromiseSettledResult<void>[]
 
+/** One mission observation held from a window's request until its save has settled. */
+export type BreadcrumbHistoryCustody = {
+  readonly missionId: string | null
+  readonly complete: () => void
+}
+
 export type BreadcrumbHistoryReconcilerOptions = {
+  /** Opens the custody passed to a window's fetch and save; completed when both have settled. */
+  readonly beginCustody?: () => BreadcrumbHistoryCustody
   readonly fetchBreadcrumbs: (
     deviceId: string,
     from: Date,
     to: Date,
+    custody: BreadcrumbHistoryCustody,
   ) => Promise<readonly NormalizedTrackingPosition[]>
-  readonly onChunk: (chunk: BreadcrumbHistoryChunk) => void | Promise<void>
+  readonly onChunk: (chunk: BreadcrumbHistoryChunk, custody: BreadcrumbHistoryCustody) => void | Promise<void>
   readonly onChunks?: (
     chunks: readonly BreadcrumbHistoryChunk[],
+    custody: BreadcrumbHistoryCustody,
   ) => BreadcrumbHistoryChunkAcknowledgement | Promise<BreadcrumbHistoryChunkAcknowledgement>
   readonly onProgress: (progress: BreadcrumbHistoryProgress) => void
   readonly shouldContinue: () => boolean
@@ -531,19 +541,35 @@ export function createBreadcrumbHistoryReconciler(
     })
   }
 
+  /**
+   * Fetches and saves under one custody, so a mission Finish waits for fixes
+   * already requested instead of passing between their answer and their save.
+   */
+  const underCustody = async <Result>(
+    work: (custody: BreadcrumbHistoryCustody) => Promise<Result>,
+  ): Promise<Result> => {
+    const custody = options.beginCustody?.() ?? { missionId: null, complete: () => undefined }
+    try {
+      return await work(custody)
+    } finally {
+      custody.complete()
+    }
+  }
+
   /** Fetches one window under the device's admission lock. */
   const fetchUnderLock = async (
     deviceId: string,
     fromMs: number,
     toMs: number,
     stillWanted: () => boolean,
+    custody: BreadcrumbHistoryCustody,
   ): Promise<readonly NormalizedTrackingPosition[] | null> => {
     // A free device is fetched synchronously, as before the lock existed.
     const acquired = acquireDevice(deviceId)
     const release = typeof acquired === 'function' ? acquired : await acquired
     try {
       if (!stillWanted()) return null
-      return await options.fetchBreadcrumbs(deviceId, new Date(fromMs), new Date(toMs))
+      return await options.fetchBreadcrumbs(deviceId, new Date(fromMs), new Date(toMs), custody)
     } finally {
       release()
     }
@@ -753,6 +779,7 @@ export function createBreadcrumbHistoryReconciler(
   const processJob = async (
     job: DeviceReconciliationJob,
     drainGeneration: number,
+    custody: BreadcrumbHistoryCustody,
   ): Promise<void> => {
     const fromMs = job.cursorMs
     const toMs = Math.min(fromMs + job.windowMs, job.targetMs)
@@ -768,6 +795,7 @@ export function createBreadcrumbHistoryReconciler(
         fromMs,
         toMs,
         () => isCurrentJob(job, drainGeneration),
+        custody,
       )
       if (fetched === null) return
       positions = fetched
@@ -799,7 +827,7 @@ export function createBreadcrumbHistoryReconciler(
         from: new Date(fromMs),
         to: new Date(toMs),
         positions,
-      })
+      }, custody)
       if (
         drainGeneration !== generation ||
         !options.shouldContinue() ||
@@ -865,6 +893,7 @@ export function createBreadcrumbHistoryReconciler(
   const createInitialChunk = async (
     job: DeviceReconciliationJob,
     drainGeneration: number,
+    custody: BreadcrumbHistoryCustody,
   ): Promise<BreadcrumbHistoryChunk | null> => {
     const fromMs = job.cursorMs
     const toMs = Math.min(fromMs + job.windowMs, job.targetMs)
@@ -878,6 +907,7 @@ export function createBreadcrumbHistoryReconciler(
         fromMs,
         toMs,
         () => isCurrentJob(job, drainGeneration),
+        custody,
       )
       if (positions === null || !isCurrentJob(job, drainGeneration)) {
         return null
@@ -920,11 +950,12 @@ export function createBreadcrumbHistoryReconciler(
   const processJobBatch = async (
     jobs: readonly DeviceReconciliationJob[],
     drainGeneration: number,
+    custody: BreadcrumbHistoryCustody,
   ): Promise<void> => {
     const fetched = await Promise.all(
       jobs.map(async (job) => ({
         job,
-        chunk: await createInitialChunk(job, drainGeneration),
+        chunk: await createInitialChunk(job, drainGeneration, custody),
       })),
     )
     const accepted = fetched.filter(
@@ -938,13 +969,13 @@ export function createBreadcrumbHistoryReconciler(
     }
     let acknowledgement: BreadcrumbHistoryChunkAcknowledgement
     try {
-      acknowledgement = await options.onChunks(accepted.map((entry) => entry.chunk))
+      acknowledgement = await options.onChunks(accepted.map((entry) => entry.chunk), custody)
     } catch {
       const currentAccepted = accepted.filter((entry) =>
         isCurrentJob(entry.job, drainGeneration),
       )
       const fallbackResults = await Promise.allSettled(
-        currentAccepted.map((entry) => options.onChunk(entry.chunk)),
+        currentAccepted.map((entry) => options.onChunk(entry.chunk, custody)),
       )
       for (const [index, entry] of currentAccepted.entries()) {
         const result = fallbackResults[index]
@@ -1025,10 +1056,10 @@ export function createBreadcrumbHistoryReconciler(
 
       if (options.onChunks === undefined) {
         await Promise.all(
-          eligibleJobs.map((job) => processJob(job, drainGeneration)),
+          eligibleJobs.map((job) => underCustody((custody) => processJob(job, drainGeneration, custody))),
         )
       } else {
-        await processJobBatch(eligibleJobs, drainGeneration)
+        await underCustody((custody) => processJobBatch(eligibleJobs, drainGeneration, custody))
       }
       for (const job of eligibleJobs) {
         activeInitialJobs.delete(job)
@@ -1165,10 +1196,11 @@ export function createBreadcrumbHistoryReconciler(
     lane: 'recent' | 'older',
     window: TimeRange,
     isCurrent: () => boolean,
+    custody: BreadcrumbHistoryCustody,
   ): Promise<TurnRequestOutcome> => {
     let positions: readonly NormalizedTrackingPosition[]
     try {
-      const fetched = await fetchUnderLock(lanes.deviceId, window.fromMs, window.toMs, isCurrent)
+      const fetched = await fetchUnderLock(lanes.deviceId, window.fromMs, window.toMs, isCurrent, custody)
       if (fetched === null) return 'stop'
       positions = fetched
     } catch (error) {
@@ -1207,7 +1239,7 @@ export function createBreadcrumbHistoryReconciler(
         from: new Date(window.fromMs),
         to: new Date(window.toMs),
         positions,
-      })
+      }, custody)
     } catch (error) {
       if (isCurrent()) markAntiEntropyFailed(lanes, error)
       return 'stop'
@@ -1260,10 +1292,11 @@ export function createBreadcrumbHistoryReconciler(
     lanes: DeviceLanes,
     window: TimeRange,
     isCurrent: () => boolean,
+    custody: BreadcrumbHistoryCustody,
   ): Promise<TurnRequestOutcome> => {
     let positions: readonly NormalizedTrackingPosition[]
     try {
-      const fetched = await fetchUnderLock(lanes.deviceId, window.fromMs, window.toMs, isCurrent)
+      const fetched = await fetchUnderLock(lanes.deviceId, window.fromMs, window.toMs, isCurrent, custody)
       if (fetched === null) return 'stop'
       positions = fetched
     } catch (error) {
@@ -1301,7 +1334,7 @@ export function createBreadcrumbHistoryReconciler(
         from: new Date(window.fromMs),
         to: new Date(window.toMs),
         positions,
-      })
+      }, custody)
     } catch (error) {
       if (isCurrent()) markAntiEntropyFailed(lanes, error)
       return 'stop'
@@ -1381,6 +1414,7 @@ export function createBreadcrumbHistoryReconciler(
     gap: HistoryGapRecord,
     window: TimeRange,
     isCurrent: () => boolean,
+    custody: BreadcrumbHistoryCustody,
   ): Promise<TurnRequestOutcome> => {
     lanes.gapCursorMs = window.toMs
     const noteFailure = (error: unknown, reason: BreadcrumbHistoryGapReason): void => {
@@ -1393,7 +1427,7 @@ export function createBreadcrumbHistoryReconciler(
     gap.lastAttemptAtMs = Date.now()
     let positions: readonly NormalizedTrackingPosition[]
     try {
-      const fetched = await fetchUnderLock(lanes.deviceId, window.fromMs, window.toMs, isCurrent)
+      const fetched = await fetchUnderLock(lanes.deviceId, window.fromMs, window.toMs, isCurrent, custody)
       if (fetched === null) return 'stop'
       positions = fetched
     } catch (error) {
@@ -1424,7 +1458,7 @@ export function createBreadcrumbHistoryReconciler(
         from: new Date(window.fromMs),
         to: new Date(window.toMs),
         positions,
-      })
+      }, custody)
     } catch (error) {
       if (isCurrent()) {
         noteFailure(error, 'unconfirmed')
@@ -1516,7 +1550,7 @@ export function createBreadcrumbHistoryReconciler(
         idleLanes = 0
         lanes.nextLaneIndex = laneIndex
         requestCount += 1
-        outcome = await fetchGapSlice(lanes, next.gap, next.window, isCurrent)
+        outcome = await underCustody((custody) => fetchGapSlice(lanes, next.gap, next.window, isCurrent, custody))
         if (outcome === 'outage') outage = true
       } else if (lane === 'rejoin') {
         const window = rejoinFailedThisTurn ? null : nextRejoinWindow(lanes)
@@ -1527,7 +1561,7 @@ export function createBreadcrumbHistoryReconciler(
         idleLanes = 0
         lanes.nextLaneIndex = laneIndex
         requestCount += 1
-        outcome = await fetchRejoinWindow(lanes, window, isCurrent)
+        outcome = await underCustody((custody) => fetchRejoinWindow(lanes, window, isCurrent, custody))
         // A failed rejoin window waits for the next turn; the other lanes go on.
         if (outcome === 'failed') rejoinFailedThisTurn = true
       } else {
@@ -1540,14 +1574,10 @@ export function createBreadcrumbHistoryReconciler(
         lanes.nextLaneIndex = laneIndex
         requestCount += 1
         // Recent slices are read from their newest end, older slices from their oldest.
-        outcome = await fetchLaneHead(
-          lanes,
-          lane,
-          lane === 'recent'
-            ? { fromMs: Math.max(head.fromMs, head.toMs - lanes.windowMs), toMs: head.toMs }
-            : { fromMs: head.fromMs, toMs: Math.min(head.toMs, head.fromMs + lanes.windowMs) },
-          isCurrent,
-        )
+        const window = lane === 'recent'
+          ? { fromMs: Math.max(head.fromMs, head.toMs - lanes.windowMs), toMs: head.toMs }
+          : { fromMs: head.fromMs, toMs: Math.min(head.toMs, head.fromMs + lanes.windowMs) }
+        outcome = await underCustody((custody) => fetchLaneHead(lanes, lane, window, isCurrent, custody))
       }
       if (outcome === 'stop') return
       if (outcome === 'failed' || outcome === 'outage') failed = true

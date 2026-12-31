@@ -22,6 +22,7 @@ describe('search operations finalized-mission containment [DON-279]', () => {
     root = createRoot(host)
     act(() => root?.render(React.createElement(SearchOperationsTab, {
       controller: null,
+      mission: { id: 'mission-1', name: 'Mission One' },
       readOnly: true,
       reviewBusy: false,
       writeBlocked: false,
@@ -61,6 +62,7 @@ describe('search operations finalized-mission containment [DON-279]', () => {
     root = createRoot(host)
     act(() => root?.render(React.createElement(SearchOperationsTab, {
       controller: null,
+      mission: { id: 'mission-1', name: 'Mission One' },
       readOnly: false,
       reviewBusy: true,
       writeBlocked: false,
@@ -87,6 +89,7 @@ describe('search operations finalized-mission containment [DON-279]', () => {
     root = createRoot(host)
     act(() => root?.render(React.createElement(SearchOperationsTab, {
       controller: null,
+      mission: { id: 'mission-1', name: 'Mission One' },
       readOnly: false,
       reviewBusy: false,
       writeBlocked: false,
@@ -116,6 +119,7 @@ describe('search operations finalized-mission containment [DON-279]', () => {
     root = createRoot(host)
     const renderWithSearch = (search: string) => act(() => root?.render(React.createElement(SearchOperationsTab, {
       controller: null,
+      mission: { id: 'mission-1', name: 'Mission One' },
       readOnly: false,
       reviewBusy: false,
       writeBlocked: true,
@@ -147,6 +151,7 @@ describe('search operations finalized-mission containment [DON-279]', () => {
     root = createRoot(host)
     const renderPage = (loading: boolean, pageNumber: number) => act(() => root?.render(React.createElement(SearchOperationsTab, {
       controller: null,
+      mission: { id: 'mission-1', name: 'Mission One' },
       readOnly: false,
       reviewBusy: false,
       writeBlocked: false,

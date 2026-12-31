@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
 
-import { runParticipantBackfillPass } from '../../src/features/participants/participant-backfill-runtime'
+import {
+  ParticipantHistoryWrongDeviceError,
+  runParticipantBackfillPass,
+} from '../../src/features/participants/participant-backfill-runtime'
+import { createRejectionEvidenceDelivery } from '../../src/features/tracking/rejection-evidence-delivery'
 import type { ParticipantBackfillCheckpoint } from '../../src/infrastructure/mission-store/tauri-mission-store'
 
 const CHECKPOINT: ParticipantBackfillCheckpoint = {
@@ -49,6 +53,117 @@ describe('participant backfill runtime [DON-271]', () => {
       'position-durable',
       'checkpoint-complete',
     ])
+  })
+
+  it('records a window of more rejected rows than renderer memory holds without losing evidence [audit B13]', async () => {
+    const rejected = Array.from({ length: 5_000 }, (_, rowIndex) => ({
+      deviceId: 'device-1', reason: 'invalid_validity' as const, rowIndex,
+      anomalyKey: `source:${rowIndex}`, sourcePositionId: String(rowIndex),
+      canonicalEvidence: { source_position_id: String(rowIndex) },
+    }))
+    const health = {
+      state: 'healthy' as const, reason: null, pendingCount: 0, corruptCount: 0,
+      conflictCount: 0, rejectedCount: 0, affectedDeviceCount: 0, conflictDeviceIds: [],
+    }
+    const recorded = new Set<string>()
+    const recordIngestEvidenceLoss = vi.fn().mockResolvedValue(health)
+    const delivery = createRejectionEvidenceDelivery({
+      missionStore: {
+        recordIngestRejections: async ({ rejections }) => {
+          for (const entry of rejections) recorded.add(entry.anomalyKey)
+          return { acknowledgedDeliveryIds: rejections.map((entry) => entry.deliveryId), health }
+        },
+        recordIngestEvidenceLoss,
+      },
+      applyRejections: vi.fn(),
+      applyEvidenceHealth: vi.fn(),
+    })
+    const updateCheckpoint = vi.fn(async () => {
+      expect(recorded.size).toBe(rejected.length)
+    })
+
+    await runParticipantBackfillPass({
+      checkpoint: CHECKPOINT,
+      getBreadcrumbsWithReport: vi.fn().mockResolvedValue({ accepted: [], rejected }),
+      recordRejections: delivery.recordEvidenceAndFlush,
+      persistChunk: vi.fn().mockResolvedValue(undefined),
+      updateCheckpoint,
+    })
+
+    expect(updateCheckpoint).toHaveBeenCalledOnce()
+    expect(recordIngestEvidenceLoss).not.toHaveBeenCalled()
+    await delivery.dispose()
+  })
+
+  it('saves what a window left out with its cursor, and which rows sit on its edges [audit B13]', async () => {
+    const reject = (anomalyKey: string, fixTime: string, rowIndex: number) => ({
+      deviceId: 'device-1', reason: 'invalid_validity' as const, rowIndex, anomalyKey,
+      canonicalEvidence: { fix_time: fixTime },
+    })
+    const cursor = '2026-08-23T02:00:00.000Z'
+    const rejected = [reject('edge', '2026-08-23T03:00:00.000+01:00', 0), reject('later', '2026-08-23T02:30:00.000Z', 1)]
+    const settle = async (reconciledUntil: string, rows: typeof rejected) => {
+      const updateCheckpoint = vi.fn().mockResolvedValue(undefined)
+      await runParticipantBackfillPass({
+        checkpoint: { ...CHECKPOINT, window_from: '2026-08-23T00:00:00.000Z',
+          window_to: '2026-08-23T04:00:00.000Z', reconciled_until: reconciledUntil },
+        getBreadcrumbsWithReport: vi.fn().mockResolvedValue({ accepted: [], rejected: rows }),
+        recordRejections: vi.fn().mockResolvedValue(undefined),
+        persistChunk: vi.fn().mockResolvedValue(undefined),
+        updateCheckpoint,
+      })
+      return updateCheckpoint.mock.calls[0]![0].left_out
+    }
+
+    await expect(settle('2026-08-23T00:00:00.000Z', rejected.slice(0, 1)))
+      .resolves.toEqual({ rejected_count: 1, usable_count: 0, opening_edge_keys: [], closing_edge_keys: ['edge'] })
+    await expect(settle(cursor, rejected)).resolves
+      .toEqual({ rejected_count: 2, usable_count: 0, opening_edge_keys: ['edge'], closing_edge_keys: [] })
+  })
+
+  it('keeps the good fixes but not the cursor when a reply also holds another device\'s rows [audit B13]', async () => {
+    const recordRejections = vi.fn().mockResolvedValue(undefined)
+    const persistChunk = vi.fn().mockResolvedValue(undefined)
+    const updateCheckpoint = vi.fn()
+    const row = { reason: 'invalid_identity' as const, rowIndex: 1, anomalyKey: 'other' }
+    const run = (deviceId: string | null) => runParticipantBackfillPass({
+      checkpoint: CHECKPOINT,
+      getBreadcrumbsWithReport: vi.fn().mockResolvedValue({
+        accepted: [position('2026-08-23T01:00:00.000Z')],
+        rejected: [{ ...row, deviceId }, { ...row, deviceId: 'device-1', anomalyKey: 'own' }],
+      }),
+      recordRejections, persistChunk, updateCheckpoint,
+    })
+
+    await expect(run('device-2')).rejects.toThrow(ParticipantHistoryWrongDeviceError)
+    // The requested device's own bad row is evidence; the other device's is not.
+    expect(recordRejections.mock.calls.flatMap(([rows]) => rows)).toMatchObject([{ anomalyKey: 'own' }])
+    expect(persistChunk.mock.calls[0]![0].positions).toHaveLength(1)
+    expect(updateCheckpoint).not.toHaveBeenCalled()
+    // A row that names no device at all is only an unusable row.
+    await expect(run(null)).resolves.toMatchObject({ rejected_count: 2 })
+    expect(updateCheckpoint).toHaveBeenCalledOnce()
+  })
+
+  it('saves nothing and keeps the checkpoint when a later piece of rejected rows cannot be recorded [audit B13]', async () => {
+    const rejected = Array.from({ length: 300 }, (_, rowIndex) => ({
+      deviceId: 'device-1', reason: 'invalid_validity' as const, rowIndex,
+    }))
+    const recordRejections = vi.fn()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('evidence storage unavailable'))
+    const persistChunk = vi.fn()
+    const updateCheckpoint = vi.fn()
+
+    await expect(runParticipantBackfillPass({
+      checkpoint: CHECKPOINT,
+      getBreadcrumbsWithReport: vi.fn().mockResolvedValue({ accepted: [], rejected }),
+      recordRejections, persistChunk, updateCheckpoint,
+    })).rejects.toThrow('evidence storage unavailable')
+
+    expect(recordRejections.mock.calls.map(([rows]) => rows.length)).toEqual([256, 44])
+    expect(persistChunk).not.toHaveBeenCalled()
+    expect(updateCheckpoint).not.toHaveBeenCalled()
   })
 
   it('advances only one bounded two-hour chunk and preserves the fixed window edges', async () => {

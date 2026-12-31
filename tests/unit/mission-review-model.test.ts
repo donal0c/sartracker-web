@@ -200,6 +200,36 @@ describe('mission review model', () => {
     ])
   })
 
+  it('says in plain words when a changed GPX copy gets its own track [audit B5]', () => {
+    const snapshot = buildMissionReviewSnapshot({
+      mission: createMission(),
+      info: createStoreInfo(),
+      events: [
+        createEvent('gpx_import_file_separated', { file_name: 'Current.gpx', source_path: '/watch/Current.gpx' }),
+        createEvent('gpx_import_source_reassigned', {
+          display_name: 'Team1', source_path: '/watch/Team1.gpx', previous_source_path: '/watch/Current.gpx',
+        }),
+        createEvent('gpx_import_file_separated', {
+          file_name: 'Current.gpx', source_path: '/watch/Current.gpx', joined_existing_track: true,
+        }),
+        createEvent('gpx_import_outing_cleared', { display_name: 'Team1' }),
+      ],
+      markers: [],
+      devices: [],
+      breadcrumbCount: 0,
+      drawings: [],
+      gpxImports: [],
+      layerMetadata: [],
+    })
+
+    expect(snapshot.eventRows.map((row) => `${row.title}: ${row.description}`)).toEqual([
+      'GPX File Left Shared Track: Current.gpx changed and no longer matches the file it shared a track with, so it now has its own track. Source: /watch/Current.gpx.',
+      'GPX Track Kept With Other File: GPX track Team1 stays with the other file that shared it. Source: /watch/Team1.gpx. Changed file: /watch/Current.gpx.',
+      'GPX File Left Shared Track: Current.gpx changed and no longer matches the file it shared a track with. It now matches another track already in the mission and shares that one. Source: /watch/Current.gpx.',
+      'GPX Track Outing Removed: GPX track Team1 no longer has an outing, because the outing may belong to a different file that shared the track. Check the track and choose its outing again.',
+    ])
+  })
+
   it('names a GPX import that was stopped part way and settled [DON-350]', () => {
     const snapshot = buildMissionReviewSnapshot({
       mission: createMission(),
@@ -219,6 +249,32 @@ describe('mission review model', () => {
     expect(snapshot.eventRows.map((row) => `${row.title}: ${row.description}`)).toEqual([
       'GPX Import Stopped: GPX import stopped part way: 37 of 100 files imported, 63 listed as import issues.',
       'GPX Import Stopped: GPX import stopped part way; its files were settled for review.',
+    ])
+  })
+
+  it('says whose earlier positions were left out, how many and when [audit B13]', () => {
+    const period = {
+      traccar_device_id: '20', window_from: '2026-08-20T09:00:00.000Z', window_to: '2026-08-20T11:00:00.000Z',
+    }
+    const snapshot = buildMissionReviewSnapshot({
+      mission: createMission(),
+      info: createStoreInfo(),
+      events: [
+        createEvent('participant_history_rows_left_out', { ...period, rejected_count: 3, usable_count: 0 }),
+        createEvent('participant_history_rows_left_out', { ...period, rejected_count: 1, usable_count: 4 }),
+      ],
+      markers: [],
+      devices: [],
+      breadcrumbCount: 0,
+      drawings: [],
+      gpxImports: [],
+      layerMetadata: [],
+    })
+
+    const between = 'left out of the trail of device 20 between 2026-08-20T09:00:00.000Z and 2026-08-20T11:00:00.000Z.'
+    expect(snapshot.eventRows.map((row) => row.description)).toEqual([
+      `3 unusable rows ${between} The server sent no usable position for that period.`,
+      `1 unusable row ${between}`,
     ])
   })
 

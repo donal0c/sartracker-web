@@ -441,6 +441,20 @@ function describeMissionEvent(
       ]
         .filter((value): value is string => value !== null)
         .join(' ')
+    case 'gpx_import_file_separated':
+      return `${fileName ?? 'A GPX file'} changed and no longer matches the file it shared a track with`
+        + (details?.joined_existing_track === true
+          ? '. It now matches another track already in the mission and shares that one.'
+          : ', so it now has its own track.')
+        + `${sourcePath === null ? '' : ` Source: ${sourcePath}.`}`
+    case 'gpx_import_outing_cleared':
+      return `${displayName === null ? 'A GPX track' : `GPX track ${displayName}`} no longer has an outing, because the outing may belong to a different file that shared the track. Check the track and choose its outing again.`
+    case 'gpx_import_source_reassigned': {
+      const previousPath = readString(details, 'previous_source_path')
+      return `${displayName === null ? 'A GPX track' : `GPX track ${displayName}`} stays with the other file that shared it.`
+        + `${sourcePath === null ? '' : ` Source: ${sourcePath}.`}`
+        + `${previousPath === null ? '' : ` Changed file: ${previousPath}.`}`
+    }
     case 'gpx_import_batch_interrupted': {
       const completed = readCount(details, 'completed_files')
       const total = readCount(details, 'total_files')
@@ -448,6 +462,18 @@ function describeMissionEvent(
       if (completed === null || total === null) return 'GPX import stopped part way; its files were settled for review.'
       return `GPX import stopped part way: ${completed} of ${total} file${total === 1 ? '' : 's'} imported`
         + `${failed === null ? '' : `, ${failed} listed as import issues`}.`
+    }
+    case 'participant_history_rows_left_out': {
+      const historyDeviceId = readString(details, 'traccar_device_id')
+      const from = readString(details, 'window_from')
+      const to = readString(details, 'window_to')
+      const count = readCount(details, 'rejected_count')
+      if (historyDeviceId === null || from === null || to === null || count === null) {
+        return 'Earlier positions the tracking server sent were unusable and left out of the trail.'
+      }
+      return `${count} unusable ${count === 1 ? 'row' : 'rows'} left out of the trail of device ${historyDeviceId}`
+        + ` between ${from} and ${to}.`
+        + `${readCount(details, 'usable_count') === 0 ? ' The server sent no usable position for that period.' : ''}`
     }
     case 'mission_archived':
     case 'mission_archive_succeeded':
@@ -555,5 +581,8 @@ const EVENT_TITLES: Record<
   gpx_import_updated: { title: 'GPX Import Updated', description: null },
   gpx_import_restored: { title: 'GPX Import Restored', description: null },
   gpx_import_deleted: { title: 'GPX Import Retired', description: null },
+  gpx_import_file_separated: { title: 'GPX File Left Shared Track', description: null },
+  gpx_import_outing_cleared: { title: 'GPX Track Outing Removed', description: null },
+  gpx_import_source_reassigned: { title: 'GPX Track Kept With Other File', description: null },
   gpx_import_batch_interrupted: { title: 'GPX Import Stopped', description: null },
 }

@@ -4,6 +4,7 @@ import type {
   Mission,
   SearchOperationPageKind,
 } from '../../src/infrastructure/mission-store/tauri-mission-store'
+import { createElectronArchiveReviewSource } from '../../src/infrastructure/archive-review/electron-archive-review-source'
 import {
   createMissionReviewRuntimeState,
   startMissionReviewRuntime,
@@ -119,6 +120,45 @@ describe('archive-backed Mission Review runtime [DON-253]', () => {
         mission: expect.objectContaining({ id: MISSION_ID, status: 'active' }),
       }),
     }))
+  })
+
+  it('loads the Replay map through the real read-only source without a mutation denial [audit P3]', async () => {
+    const selectedTime = '2026-08-29T09:00:00.000Z'
+    const stub = createArchiveMissionReviewSource({ readMissionReplay: vi.fn().mockResolvedValue({
+      missionId: MISSION_ID, selectedTime, replayGeneration: 0, timezone: 'Europe/Dublin', tracks: [], objects: [],
+      totalTrackCount: 0, totalObjectCount: 0, objectTypeCounts: {}, trackCursor: '0', objectCursor: '0',
+      nextCursor: null, previousCursor: null, nextObjectCursor: null, availableDeviceIds: [], availableOutingIds: [],
+      deviceFilterIds: [], outingFilterIds: [], staticGpxEvidence: [], staticGpxPointCount: 0, progress: 1, limitations: [],
+    }) }) as unknown as Record<string, (input: unknown) => Promise<unknown>>
+    const read = vi.fn((request: { readonly method: string; readonly input: unknown }) => stub[request.method]!(request.input))
+    Object.defineProperty(window, 'sartrackerElectron', { configurable: true, value: { archiveReview: { read } } })
+    vi.stubGlobal('Worker', class {
+      onmessage?: (event: MessageEvent) => void
+      postMessage(): void {
+        this.onmessage?.(new MessageEvent('message', { data: { blob: new Blob(), bounds: null, limitations: [] } }))
+      }
+      terminate(): void { /* Nothing outlives the synchronous acknowledgement. */ }
+    })
+    try {
+      const onMutationDenied = vi.fn()
+      const applyRuntime = vi.fn()
+      const runtime = await startMissionReviewRuntime({
+        source: 'archive', archiveSession: ARCHIVE_SESSION, applyRuntime,
+        missionStore: createElectronArchiveReviewSource(ARCHIVE_SESSION, { onMutationDenied }),
+        layerCatalogStore: { listMetadata: vi.fn().mockResolvedValue([]) },
+      })
+      await runtime.load(MISSION_ID)
+      await runtime.seekReplay(selectedTime, undefined, true)
+      expect(onMutationDenied).not.toHaveBeenCalled()
+      expect(applyRuntime.mock.lastCall![0].replay).toMatchObject({
+        error: null, result: { selectedTime }, mapEvidence: { status: 'ready' },
+      })
+      const seek = read.mock.calls.find(([request]) => request.method === 'readMissionReplay')![0]
+      expect(seek.input).not.toHaveProperty('mapSession')
+    } finally {
+      vi.unstubAllGlobals()
+      Reflect.deleteProperty(window, 'sartrackerElectron')
+    }
   })
 
   it('blocks every Search Operations write for an archive even if its restored row says active', async () => {

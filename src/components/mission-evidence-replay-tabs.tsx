@@ -1,6 +1,7 @@
 import { memo, useState } from 'react'
 import { ReplayMapView } from '../features/mission-review/replay-map-view'
 
+import { useReviewFailureStore } from '../features/mission-review/review-failure-store'
 import type {
   MissionReplayRuntimeState,
   MissionReviewController,
@@ -193,6 +194,8 @@ export function MissionReplayTab(props: {
 /** Coordinator entry and revision display for stable areas, assignments, and repeated passes. */
 export function SearchOperationsTab(props: {
   readonly controller: MissionReviewController | null
+  /** The mission these records belong to, named in the notice if a save fails. */
+  readonly mission: { readonly id: string; readonly name: string }
   readonly operations: MissionReviewRuntimeState['searchOperations']
   readonly readOnly: boolean
   readonly hideMutationControls: boolean
@@ -237,44 +240,94 @@ export function SearchOperationsTab(props: {
     entry.search_area_id === area?.id && entry.outing_id === outing?.id)
   const assignment = eligibleAssignments.find((entry) => entry.id === selectedAssignmentId) ?? null
 
+  const { reportFailure, clearFailure } = useReviewFailureStore.getState()
+
   const recordAssignment = async () => {
     if (props.readOnly || area === null || outing === null || props.controller === null) return
     setError(null)
+    const input = {
+      searchAreaId: area.id,
+      outingId: outing.id,
+      teamId,
+      participantIds: parseIdList(assignmentParticipantIds),
+      notes: emptyToNull(assignmentNotes),
+      coordinatorName,
+    }
+    const failureKey = JSON.stringify(['assignment', props.mission.id, input])
     try {
-      await props.controller.recordSearchAssignment({
-        searchAreaId: area.id,
-        outingId: outing.id,
-        teamId,
-        participantIds: parseIdList(assignmentParticipantIds),
-        notes: emptyToNull(assignmentNotes),
-        coordinatorName,
-      })
+      await props.controller.recordSearchAssignment(input)
+      clearFailure(failureKey)
       setMessage('Assignment recorded as a revision-safe operational record.')
     } catch (nextError) {
-      setError(nextError instanceof Error ? nextError.message : 'Assignment could not be recorded.')
+      const reason = nextError instanceof Error ? nextError.message : 'Assignment could not be recorded.'
+      setError(reason)
+      reportFailure({
+        key: failureKey,
+        kind: 'assignment',
+        missionName: props.mission.name,
+        reason,
+        details: [
+          `Search area: ${area.name} (${area.id})`,
+          `Outing: ${outing.label}, started ${formatReplayTime(outing.started_at, 'Europe/Dublin')}`,
+          `Team: ${teamId}`,
+          `Coordinator: ${coordinatorName}`,
+          ...detailLine('Participants', assignmentParticipantIds),
+          ...detailLine('Notes', assignmentNotes),
+        ],
+      })
     }
   }
   const recordPass = async () => {
     if (props.readOnly || area === null || assignment === null || props.controller === null) return
     setError(null)
+    let startedAt: string
+    let endedAt: string | null
     try {
-      const startedAt = parseDublinDateTimeLocal(passStartedLocal)
-      const endedAt = passEndedLocal.trim() === '' ? null : parseDublinDateTimeLocal(passEndedLocal)
-      await props.controller.recordSearchPass({
-        searchAreaId: area.id,
-        assignmentId: assignment.id,
-        startedAt,
-        endedAt,
-        outcome,
-        notes: emptyToNull(passNotes),
-        coordinatorName,
-        participantIds: parseIdList(passParticipantIds),
-        clueIds: parseIdList(clueIds),
-        trackEvidenceIds: parseIdList(trackEvidenceIds),
-      })
+      startedAt = parseDublinDateTimeLocal(passStartedLocal)
+      endedAt = passEndedLocal.trim() === '' ? null : parseDublinDateTimeLocal(passEndedLocal)
+    } catch (invalidTime) {
+      setError(invalidTime instanceof Error ? invalidTime.message : 'Enter valid Europe/Dublin pass times.')
+      return
+    }
+    const input = {
+      searchAreaId: area.id,
+      assignmentId: assignment.id,
+      startedAt,
+      endedAt,
+      outcome,
+      notes: emptyToNull(passNotes),
+      coordinatorName,
+      participantIds: parseIdList(passParticipantIds),
+      clueIds: parseIdList(clueIds),
+      trackEvidenceIds: parseIdList(trackEvidenceIds),
+    }
+    const failureKey = JSON.stringify(['pass', props.mission.id, input])
+    try {
+      await props.controller.recordSearchPass(input)
+      clearFailure(failureKey)
       setMessage(`Coordinator-declared ${outcome} pass recorded. Geometry did not set the outcome.`)
     } catch (nextError) {
-      setError(nextError instanceof Error ? nextError.message : 'Search pass could not be recorded.')
+      const reason = nextError instanceof Error ? nextError.message : 'Search pass could not be recorded.'
+      setError(reason)
+      reportFailure({
+        key: failureKey,
+        kind: 'pass',
+        missionName: props.mission.name,
+        reason,
+        details: [
+          `Search area: ${area.name} (${area.id})`,
+          ...(outing === null ? [] : [`Outing: ${outing.label}, started ${formatReplayTime(outing.started_at, 'Europe/Dublin')}`]),
+          `Team: ${assignment.team_id}`,
+          `Assignment: ${assignment.id}`,
+          `Outcome: ${outcome}`,
+          `Time: ${formatEnteredTime(startedAt)} to ${endedAt === null ? 'not entered' : formatEnteredTime(endedAt)}`,
+          `Coordinator: ${coordinatorName}`,
+          ...detailLine('Participants', passParticipantIds),
+          ...detailLine('Clues', clueIds),
+          ...detailLine('Tracks', trackEvidenceIds),
+          ...detailLine('Notes', passNotes),
+        ],
+      })
     }
   }
 
@@ -327,6 +380,16 @@ export function SearchOperationsTab(props: {
       {props.operations.passes.length === 0 ? <p className="mt-3 text-sm text-stone-400">No passes match this page.</p> : props.operations.passes.map((pass) => <div className="mt-3 rounded-xl border border-stone-800 p-3 text-sm" data-testid={`search-pass-${pass.id}`} key={pass.id}><p><strong>Coordinator-declared: {pass.outcome}</strong> · revision {pass.version_sequence}</p><p className="mt-1 text-xs text-stone-400">{formatReplayTime(pass.started_at, 'Europe/Dublin')} → {pass.ended_at === null ? 'active' : formatReplayTime(pass.ended_at, 'Europe/Dublin')}</p><p className="mt-1 font-mono text-[11px] text-stone-500">Area {pass.search_area_id} · assignment {pass.assignment_id}</p><p className="mt-1 text-xs text-stone-500">Links: {pass.participant_count} participants · {pass.clue_count} clues · {pass.track_evidence_count} tracks</p></div>)}
     </section>
   </div>
+}
+
+/** A pass time exactly as the form holds it, with any fraction of a second, so it can be entered again. */
+function formatEnteredTime(value: string): string {
+  return `${formatDublinDateTimeLocal(value).replace('T', ' ')} (Europe/Dublin)`
+}
+
+/** One "Label: value" line, or nothing when the coordinator left the field empty. */
+function detailLine(label: string, value: string): readonly string[] {
+  return value.trim() === '' ? [] : [`${label}: ${value.trim()}`]
 }
 
 /** Bounded searchable page controls for one Search Operations evidence class. */

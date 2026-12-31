@@ -126,6 +126,8 @@ async function run() {
           revision_sequence: stored.revision_sequence,
           imported_at: stored.imported_at,
           updated_at: stored.updated_at,
+          ...(stored.separated_from_import_id === undefined
+            ? {} : { separated_from_import_id: stored.separated_from_import_id }),
         })
       } catch (error) {
         const reason = error instanceof TypeError && /encoded data/u.test(error.message)

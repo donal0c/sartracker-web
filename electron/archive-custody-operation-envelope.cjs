@@ -2,7 +2,10 @@
 
 const path = require('node:path')
 
-const { normalizeCustodyFileIdentity } = require('./archive-custody-file.cjs')
+const {
+  normalizeCustodyFileIdentity,
+  normalizeRetainedCustodyFileIdentity,
+} = require('./archive-custody-file.cjs')
 
 const PROTOCOL_VERSION = 1
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u
@@ -62,7 +65,7 @@ const OUTCOMES = Object.freeze({
   ]),
   quarantine: new Set([
     'moved', 'target_only', 'both_present', 'neither_present', 'not_regular', 'changed',
-    'staging_only',
+    'staging_retained',
   ]),
   staging_cleanup: new Set([
     'removed', 'source_absent', 'unexpected_final', 'not_regular',
@@ -244,6 +247,17 @@ function normalizeArchiveCustodyOperationTicket(input) {
   })
 }
 
+/** Returns whether one normalized identity is the file named by the issued ticket. */
+function provesExpectedFile(identity, expected) {
+  return identity !== null
+    && identity.device === expected.expectedFileIdentity.device
+    && identity.inode === expected.expectedFileIdentity.inode
+    && identity.modifiedTimeNanoseconds === expected.expectedFileIdentity.modifiedTimeNanoseconds
+    && identity.sizeBytes === expected.expectedSizeBytes
+    && BigInt(identity.changedTimeNanoseconds)
+      >= BigInt(expected.expectedFileIdentity.changedTimeNanoseconds)
+}
+
 /** Validates a terminal worker result against its complete issued ticket. */
 function normalizeArchiveCustodyOperationResult(input, expectedInput) {
   const expected = normalizeArchiveCustodyOperationTicket(expectedInput)
@@ -265,7 +279,9 @@ function normalizeArchiveCustodyOperationResult(input, expectedInput) {
   let targetIdentity = null
   try {
     if (input.sourceIdentity !== null) {
-      sourceIdentity = normalizeCustodyFileIdentity(input.sourceIdentity)
+      sourceIdentity = input.outcome === 'staging_retained'
+        ? normalizeRetainedCustodyFileIdentity(input.sourceIdentity)
+        : normalizeCustodyFileIdentity(input.sourceIdentity)
     }
     if (input.targetIdentity !== null) {
       targetIdentity = normalizeCustodyFileIdentity(input.targetIdentity)
@@ -282,17 +298,16 @@ function normalizeArchiveCustodyOperationResult(input, expectedInput) {
       )
     }
   } else if (['moved', 'target_only'].includes(input.outcome)) {
-    if (sourceIdentity !== null || targetIdentity === null
-      || targetIdentity.linkCount !== 1
-      || targetIdentity.device !== expected.expectedFileIdentity.device
-      || targetIdentity.inode !== expected.expectedFileIdentity.inode
-      || targetIdentity.modifiedTimeNanoseconds
-        !== expected.expectedFileIdentity.modifiedTimeNanoseconds
-      || targetIdentity.sizeBytes !== expected.expectedSizeBytes
-      || BigInt(targetIdentity.changedTimeNanoseconds)
-        < BigInt(expected.expectedFileIdentity.changedTimeNanoseconds)) {
+    if (sourceIdentity !== null || !provesExpectedFile(targetIdentity, expected)) {
       throw new ArchiveCustodyOperationEnvelopeError(
         'Successful archive custody transfer lacks its exact target identity.',
+      )
+    }
+  } else if (input.outcome === 'staging_retained') {
+    // The proven file never left its journalled staging path, so its identity is the source's.
+    if (targetIdentity !== null || !provesExpectedFile(sourceIdentity, expected)) {
+      throw new ArchiveCustodyOperationEnvelopeError(
+        'Retained archive staging file lacks its exact identity.',
       )
     }
   } else if (input.outcome === 'both_present') {

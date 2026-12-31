@@ -718,6 +718,11 @@
             <strong>Try again</strong> on the refused Finish message (see <a href="#mission-finish">Finish</a>). If it
             fails, the Mission panel says so in words, for example <em>Earlier positions for Hill Team
             could not be loaded</em>.
+            Unusable rows in the server's history (marked invalid, at 0,0, or with no time) do not hold this up.
+            The app leaves them out of the trail, keeps them as evidence and saves the good fixes. The Tracking
+            panel then shows <strong>EARLIER POSITIONS LEFT OUT</strong> with the device's name and times, and
+            shows it again when you resume the mission after a restart. If it cannot
+            save that evidence, <strong>EVIDENCE HEALTH</strong> turns red and Finish stays refused until it can.
           </p>
           <p>
             <strong>Unknown roster from an older version.</strong> If a group was selected in an older
@@ -913,6 +918,9 @@
               <tr><td><strong>MISSION BREADCRUMB STORAGE FAILED</strong></td><td>Positions may still be live, but saved history might not survive a restart. Export a support bundle before restarting if it is safe to.</td></tr>
               <tr><td><strong>TRACKING FALLBACK CACHE UPDATE FAILED</strong></td><td>The saved mission is still correct, but the last-known view after a restart may be out of date.</td></tr>
               <tr><td><strong>BREADCRUMB EVIDENCE WARNING</strong></td><td>Some rows in a history reply were rejected. Valid fixes carry on; the rejected rows are kept out of the trail.</td></tr>
+              <tr><td><strong>EARLIER POSITIONS LEFT OUT</strong></td><td>The server's earlier history for the named device had rows the app could not use, so they are missing from the trail for the times shown. <strong>No usable position</strong> means that for some or all of that time the server sent nothing the app could use. Do not read that stretch as "nobody was there"; check with the team. The rows are kept as evidence. The warning stays until the mission is finished, and comes back when you resume the mission after a restart, even if tracking is not connected.</td></tr>
+              <tr><td><strong>PARTICIPANT HISTORY REFUSED</strong></td><td>The app asked for the earlier history of the device shown (by its Traccar number) and the server sent positions for a different device. They are kept off the trail, the history is still missing and Finish stays blocked. The app keeps trying. If it does not clear, tell your technical lead.</td></tr>
+              <tr><td><strong>EARLIER POSITIONS CHECK FAILED</strong></td><td>The app could not read whether earlier positions were left out of this mission. Do not assume the trails are complete. It keeps trying; restart the app if this does not clear.</td></tr>
               <tr><td><strong>POSITION SOURCE CONFLICT</strong></td><td>The server sent different fixes with the same position ID. The saved trail keeps the first accepted fix. SAR Tracker records the conflicting fix separately in the mission record. The device marker may still show the conflicting fix. Check positions with the team. This warning can appear after a restart, before the next update.</td></tr>
               <tr><td><strong>EVIDENCE HEALTH</strong> (amber or red)</td><td>Rejected-position or other evidence is waiting to be saved, or could not be saved. Positions keep updating while tracking is live; if tracking is not live, the warning says current positions are not live. The warning stays until the evidence is saved or the storage problem is fixed; read its words and export a support bundle if it does not clear.</td></tr>
               <tr><td><strong>TRACKING REPLACEMENT EVIDENCE UNSETTLED</strong></td><td>An earlier connection has not finished saving its evidence. Keep the app open, check Diagnostics, and try <strong>Reconnect</strong>. It is not confirmed data loss, but do not ignore it because new positions are arriving.</td></tr>
@@ -1401,6 +1409,7 @@
             <li>To use a changed file instead, import the same file again with <strong>Import Files</strong> or <strong>Import Folder</strong>. The same track returns with the new version saved too.</li>
             <li>A watched folder never brings a retired track back: the file stays in the folder but is not imported. If it changes, SAR Tracker tells you once; use <strong>Import Files</strong> to bring the track back with the new version.</li>
             <li>A renamed copy of a retired file imports as a separate, new track.</li>
+            <li>Files with exactly the same contents share one track. If one of them later changes, it gets its own new track and the other file keeps the original, with its name, colour and outing. Check the new track's name and outing. If the other file changes later too, the original track also loses its outing, because SAR Tracker cannot tell which file the outing was for; choose it again on the track's row. If an earlier version had already replaced the shared track with one file's changed contents, the next scan gives each file its own track and removes an outing that may belong to the other file. If one of the two files is gone, or both now hold the same contents, nothing is separated: check that track's outing yourself. Mission Review lists each outing SAR Tracker removed. If you retire, colour or assign an outing to a track just as a scan gives its file a new track, SAR Tracker refuses the change, says so and shows the updated list; check it and choose again. The message stays in that mission's GPX panel until that change succeeds or you press <strong>Dismiss</strong>. This also applies if you rename a file and the renamed file then changes: the earlier track stays, so <strong>Retire</strong> it if you no longer need it. If the shared track was retired, importing the changed file adds a new track and the retired one stays retired.</li>
             <li>Points with no time are kept as <em>static</em> evidence and are not placed at an invented time.</li>
             <li>To link a track to an outing, type the coordinator's name in <strong>Coordinator name for outing assignments</strong>, then choose the outing on the track's row.</li>
             <li>If an import stops part way, the message says how many files were imported. Tracks already saved stay available. Check <strong>Retained import issues</strong> for the reason. If a file could not be saved, keep the original and fix the problem. Once SAR Tracker has recorded the failure, you can rescan or import again without restarting. Large watched folders are sent in groups of 100. If a group stops, the message says how many files were never tried. If SAR Tracker still reports an unfinished import, wait for it to finish or restart SAR Tracker to recover it before using <strong>Finish</strong>.</li>
@@ -1451,6 +1460,7 @@
           </figure>
           <ul>
             <li>Close it with <strong>Close</strong> or <strong>Esc</strong> to get the map back. If a marker form is open on top, the first Esc closes the form.</li>
+            <li>During a running or paused mission, Review shows that mission, even if you looked at another one earlier. If it cannot load, Review says so and does not show another mission in its place. Press <strong>Refresh</strong> to try again. To look at another mission, finish the running one first. A saved archive that is already open stays open, with its banner, until you close it.</li>
             <li>With no active mission, Review opens full screen with a <strong>mission selector</strong>.</li>
             <li>Tabs: <strong>Mission Details</strong> (counts, dates, the audit log), <strong>Replay</strong>, <strong>Search Passes</strong>, <strong>Marker Log</strong>, <strong>Layer Console</strong>.</li>
             <li>In <strong>Marker Log</strong>, use <strong>Irish Grid</strong> for the TM65 letter reference. It keeps the entered precision when the reference matches the saved position. Otherwise it uses the saved latitude and longitude. <strong>Outside Ireland</strong> means the position is beyond the supported grid area. <strong>ITM</strong> is the separate pair of recorded metre coordinates.</li>
@@ -1469,6 +1479,7 @@
             <li>Where dots overlap, zoom in or hide a category to inspect another point. If you move the map before the details appear, click the dot again.</li>
             <li>If Replay says the map is still updating, click again once the points settle. If details are unavailable, press <strong>Replay data known at this time</strong> again.</li>
             <li>Tick or untick the categories to focus. This only changes the Replay map.</li>
+            <li>If another mission opens while Replay is still loading, that Replay is cancelled. Press <strong>Replay data known at this time</strong> again for the mission now shown.</li>
             <li>Press <strong>Return to Live / now</strong> to leave.</li>
           </ol>
           <p>
@@ -1476,6 +1487,11 @@
             it shows evidence. Future times are refused. A time that does not exist (clocks going forward) is
             refused. In the repeated autumn hour you are asked to choose which one you mean. If something is
             missing or could not be drawn, Replay says so instead of showing a clean map.
+          </p>
+          <p>
+            If the mission record changes while the Replay map is loading, the map still finishes. It shows the record as it was when
+            loading started and says so. Press <strong>Replay data known at this time</strong> again to
+            include any changes. A very long load may instead stop and ask you to re-seek the selected time.
           </p>
           <p>
             The Replay map uses the map you chose in <strong>Maps</strong>. If you chose
@@ -1506,6 +1522,19 @@
             be in the future. Finished missions show these records but do not accept new ones. The one
             exception is a correction: after an audited unlock of a locked mission, or an archive restore for
             correction, new records may be entered until the corrected archive is finalized.
+          </p>
+          <p>
+            If an assignment or pass cannot be recorded, a red <strong>not recorded</strong> line under the top
+            bar names the mission. Open <strong>Review and replay</strong> to see what you entered and why it
+            failed. Both stay, even after you close Review, change tab or start another mission, until you
+            record exactly the same entry or press <strong>Dismiss</strong> in Review. If you
+            correct the entry and record that instead, dismiss the notice for the first one. Otherwise note the
+            details, then check Search Passes for that mission before entering them again. If there is more than
+            one, the line gives the number and Review lists the newest first. Scroll the list to see the rest.
+          </p>
+          <p>
+            If an attachment or other file will not open from Review, a <strong>File not opened</strong> line
+            and notice appear in the same two places. They stay until the file opens or you press <strong>Dismiss</strong>.
           </p>
         </section>
 
@@ -1554,6 +1583,10 @@
             <li>If mission times conflict, check the computer clock. If it is correct, wait until the
               recorded times have passed. Never advance the clock to force a seal.</li>
             <li>Let GPX imports finish. For low disk space, free space without deleting mission or archive files.</li>
+            <li>If you cancel, or saving fails, before the archive is sealed, the mission normally stays <strong>FINISHED</strong>
+              and you can press <strong>Archive &amp; Lock</strong> again. You will get a fresh recovery code. If saving
+              fails every time, stop retrying, leave all files in place and contact support. If SAR Tracker
+              says <strong>Archive recovery needs review</strong>, leave all files in place and contact support.</li>
             <li>If the archive may be damaged or evidence checks keep failing, leave all files in place and contact support.</li>
           </ul>
           <figure class="screenshot narrow">
