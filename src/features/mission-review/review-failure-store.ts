@@ -23,7 +23,7 @@ const TITLES: Readonly<Record<ReviewFailure['kind'], string>> = {
 export const MISSION_PANEL_FAILURE_KEY = 'mission-panel'
 
 /** The main process sends only words, so an evidence refusal is recognised by them. */
-const UNTRUSTED_FILE = /has been altered or damaged since|saved integrity record is damaged/u
+const UNTRUSTED_FILE = /been altered or damaged|saved integrity record is damaged/u
 
 /** What to do about a file that would not open. An altered file must never be retried as if it were missing. */
 export function fileFailureAdvice(reason: string): string {

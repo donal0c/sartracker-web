@@ -675,7 +675,7 @@ describe('docked Review follows the running mission [audit B9]', { timeout: 30_0
     await setOpen(false)
     await openReview()
     await waitForSnapshot(first.id)
-    expect(field('mission-replay-error')?.textContent).toMatch(/could not stop.*may still be running/u)
+    expect(field('mission-replay-error')?.textContent).toMatch(/left unfinished.*may still be running/u)
     await act(async () => gate.resolve())
     expect(useMissionReviewStore.getState().replay).toMatchObject({ loading: false, result: null })
   })

@@ -27,7 +27,7 @@ export const BUNDLE_BUDGETS = [
     // "positions are not being recorded" alarm [audit S3] adds 2.7 KB of
     // first-paint warning code and words (622.7 KB); the bound moves to 625 KB.
     // Main then reached 623.9 KB. The Mission Review fixes [DON-467, DON-474,
-    // DON-475, DON-476, DON-481] add 2.2 KB of warnings and reasons (626.1 KB);
+    // DON-475, DON-476, DON-481] add 1.8 KB of warnings and reasons (625.7 KB);
     // the bound moves to 627 KB.
     pattern: /^index-.*\.js$/,
     maxBytes: 627_000,

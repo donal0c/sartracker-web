@@ -1130,43 +1130,45 @@ describe('startMissionReviewRuntime', () => {
     }
 
     for (const testCase of cases) {
-      it(`says a ${testCase.name} may still be running when its cancellation fails [DON-474]`, async () => {
+      it(`never claims a ${testCase.name} stopped, whether or not its cancellation fails [DON-474]`, async () => {
         const cancellation = Promise.withResolvers<boolean>()
         const held = await startHeldSwitch(testCase, vi.fn().mockReturnValue(cancellation.promise))
-        const shownMessage = () => {
-          const { replay } = held.applyRuntime.mock.lastCall![0]
-          return testCase.includeMap ? replay.mapEvidence.message : replay.error
-        }
         held.runtime.cancelRunningReplay()
-        // Nothing has confirmed the stop yet, so the first message must not claim it.
-        expect.soft(shownMessage()).toMatch(/left unfinished/u)
-        expect.soft(shownMessage()).not.toMatch(/stopped/u)
+        const { replay } = held.applyRuntime.mock.lastCall![0]
+        const message = testCase.includeMap ? replay.mapEvidence.message : replay.error
+        expect(message).toMatch(/left unfinished.*may still be running/u)
+        expect(message).not.toMatch(/stopped/u)
 
         cancellation.reject(new Error('cancel channel failed'))
-        await vi.waitFor(() => expect(shownMessage()).toMatch(/could not stop.*may still be running/u))
-        expect(held.applyRuntime.mock.lastCall![0].replay).toMatchObject({ loading: false, loadingMore: false })
-
+        await vi.waitFor(() => expect(diagnostics.recordDiagnosticEvent).toHaveBeenCalledWith(expect.objectContaining({
+          level: 'error', event: 'replay_cancellation_failed', fields: { error: 'cancel channel failed' },
+        })))
+        expect(held.applyRuntime.mock.lastCall![0].replay).toEqual(replay)
         held.detailRead.reject(new Error('mission B unavailable'))
         await held.switching
-        expect(shownMessage()).toMatch(/could not stop.*may still be running/u)
+        expect(held.applyRuntime.mock.lastCall![0].replay).toEqual(replay)
         held.replayRead.resolve({ ...firstReplay, entries: [], totalCount: 0 })
         await held.replaying
       })
     }
 
-    it('does not put a late cancellation failure over a newer Replay [DON-474]', async () => {
+    it('never blames a second unfinished Replay for the first one\'s failed cancellation [DON-474]', async () => {
       const cancellation = Promise.withResolvers<boolean>()
-      const held = await startHeldSwitch(cases[1], vi.fn().mockReturnValueOnce(cancellation.promise).mockResolvedValue(true))
+      const cancelMissionReplay = vi.fn().mockReturnValueOnce(cancellation.promise).mockResolvedValue(true)
+      const held = await startHeldSwitch(cases[0], cancelMissionReplay)
       held.runtime.cancelRunningReplay()
-      await held.runtime.seekReplay(time)
-      const published = held.applyRuntime.mock.calls.length
+      const second = held.runtime.seekReplay(time)
+      held.runtime.cancelRunningReplay()
+      expect(cancelMissionReplay).toHaveBeenCalledTimes(2)
+      const { replay } = held.applyRuntime.mock.lastCall![0]
+
       cancellation.reject(new Error('cancel channel failed'))
       await new Promise((resolve) => setTimeout(resolve, 0))
-      expect(held.applyRuntime).toHaveBeenCalledTimes(published)
-      expect(held.applyRuntime.mock.lastCall![0].replay).toMatchObject({ error: null, result: firstReplay })
+      expect(held.applyRuntime.mock.lastCall![0].replay).toEqual(replay)
+      expect(replay.error).not.toMatch(/could not stop/u)
       held.replayRead.resolve(firstReplay)
       held.detailRead.resolve({ auditEvents: [], breadcrumbCount: 1 })
-      await Promise.all([held.replaying, held.switching])
+      await Promise.all([held.replaying, second, held.switching])
     })
 
     it('keeps the replay under mission A when mission B fails to load', async () => {

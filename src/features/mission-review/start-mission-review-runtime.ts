@@ -307,9 +307,8 @@ const EMPTY_RUNTIME: MissionReviewRuntimeState = {
   },
 }
 
-/** Makes no claim that the read itself ended, because the cancellation is not yet confirmed. */
-const REPLAY_UNFINISHED_MESSAGE = 'Replay was left unfinished because Review closed or another mission was opened. Press Replay data known at this time to run it again'
-const REPLAY_NOT_STOPPED_MESSAGE = 'SAR Tracker could not stop the unfinished Replay. It may still be running and may slow the next one. Press Replay data known at this time to run it again'
+/** Holds whether or not the cancellation succeeds, so it never claims that the read ended. */
+const REPLAY_UNFINISHED_MESSAGE = 'Replay was left unfinished because Review closed or another mission was opened. It may still be running and may slow the next one. Press Replay data known at this time to run it again'
 
 export async function startMissionReviewRuntime(
   dependencies: StartMissionReviewRuntimeDependencies,
@@ -517,7 +516,7 @@ export async function startMissionReviewRuntime(
     if (targetMissionId !== null && targetMissionId !== state.selectedMissionId) {
       stopRunningReplay()
       replayToken += 1
-      void cancelActiveReplayRead()
+      cancelActiveReplayRead()
     }
     state = {
       ...state,
@@ -814,7 +813,7 @@ export async function startMissionReviewRuntime(
     }
     const normalizedTime = new Date(selectedTime).toISOString()
     const currentToken = ++replayToken
-    void cancelActiveReplayRead()
+    cancelActiveReplayRead()
     resetReplayObjectPagination()
     const requestId = `mission-replay-${requestNamespace}-${++requestSequence}`
     activeReplayRequestId = requestId
@@ -909,7 +908,7 @@ export async function startMissionReviewRuntime(
     const missionId = state.selectedMissionId
     const readPage = dependencies.missionStore.readMissionReplayFilterPage
     if (replay.result === null || missionId === null || readPage === undefined) return
-    void cancelActiveReplayRead(false)
+    cancelActiveReplayRead(false)
     const currentToken = replayToken
     const requestId = `mission-replay-${requestNamespace}-${++requestSequence}`
     activeReplayRequestId = requestId
@@ -970,7 +969,7 @@ export async function startMissionReviewRuntime(
     const missionId = state.selectedMissionId
     if (replay.result === null || cursor === null || missionId === null
       || dependencies.missionStore.readMissionReplayTrackChunk === undefined) return
-    void cancelActiveReplayRead(false)
+    cancelActiveReplayRead(false)
     const currentToken = replayToken
     const requestId = `mission-replay-${requestNamespace}-${++requestSequence}`
     activeReplayRequestId = requestId
@@ -1026,7 +1025,7 @@ export async function startMissionReviewRuntime(
     const missionId = state.selectedMissionId
     if (replay.result === null || missionId === null
       || dependencies.missionStore.readMissionReplayObjectChunk === undefined) return
-    void cancelActiveReplayRead(false)
+    cancelActiveReplayRead(false)
     const currentToken = replayToken
     const requestId = `mission-replay-${requestNamespace}-${++requestSequence}`
     activeReplayRequestId = requestId
@@ -1090,14 +1089,14 @@ export async function startMissionReviewRuntime(
   /** Cancels all Replay work and fences its late results before the scope changes. */
   function invalidateReplay(): void {
     replayToken += 1
-    void cancelActiveReplayRead()
+    cancelActiveReplayRead()
     resetReplayObjectPagination()
   }
 
   /**
    * Cancels Replay work in flight, fences its late results and says that it was
-   * left unfinished, so no spinner outlives its request. A failed cancellation
-   * is then reported in its place. Returns whether any was running.
+   * left unfinished, so no spinner outlives its request. Returns whether any was
+   * running. A failed cancellation is logged.
    */
   function stopRunningReplay(): boolean {
     const { replay } = state
@@ -1105,7 +1104,7 @@ export async function startMissionReviewRuntime(
     const reading = replay.loading || replay.loadingMore || replay.outingFilters.loading
     if (!mapLoading && !reading) return false
     replayToken += 1
-    void cancelActiveReplayRead().then((accepted) => { if (!accepted) reportReplayNotStopped() })
+    cancelActiveReplayRead()
     state = {
       ...state,
       replay: {
@@ -1122,59 +1121,36 @@ export async function startMissionReviewRuntime(
     return true
   }
 
-  /** Corrects a shown unfinished-Replay message once its cancellation has failed. */
-  function reportReplayNotStopped(): void {
-    const { replay } = state
-    const errorShown = replay.error === REPLAY_UNFINISHED_MESSAGE
-    const mapShown = replay.mapEvidence?.message === `${REPLAY_UNFINISHED_MESSAGE}.`
-    if (!errorShown && !mapShown) return
-    state = {
-      ...state,
-      replay: {
-        ...replay,
-        error: errorShown ? REPLAY_NOT_STOPPED_MESSAGE : replay.error,
-        ...(replay.mapEvidence === undefined || !mapShown ? {} : {
-          mapEvidence: { ...replay.mapEvidence, message: `${REPLAY_NOT_STOPPED_MESSAGE}.` },
-        }),
-      },
-    }
-    publishRuntime()
-  }
-
   function resetReplayObjectPagination(): void {
     replayObjectPageCursors = [null]
     replayObjectPageIndex = 0
   }
 
-  /** Requests cancellation of the reads in flight. Resolves false if any request failed. */
-  async function cancelActiveReplayRead(includeMap = true): Promise<boolean> {
-    const requestIds: string[] = []
+  function cancelActiveReplayRead(includeMap = true): void {
     if (includeMap) {
       activeReplayMapProjection?.abort()
       activeReplayMapProjection = null
     }
     if (includeMap && activeReplayMapRequestId !== null) {
-      requestIds.push(activeReplayMapRequestId)
+      const mapRequestId = activeReplayMapRequestId
       activeReplayMapRequestId = null
+      void cancelReplayRead(mapRequestId)
     }
-    if (activeReplayRequestId !== null) {
-      requestIds.push(activeReplayRequestId)
-      activeReplayRequestId = null
-    }
-    return (await Promise.all(requestIds.map(cancelReplayRead))).every(Boolean)
+    const requestId = activeReplayRequestId
+    if (requestId === null) return
+    activeReplayRequestId = null
+    void cancelReplayRead(requestId)
   }
 
-  /** Requests one cancellation. A failure is logged and returned as false, never discarded. */
-  async function cancelReplayRead(requestId: string): Promise<boolean> {
+  /** Requests cancellation without delaying the caller; a failure is logged, never discarded. */
+  async function cancelReplayRead(requestId: string): Promise<void> {
     try {
       await dependencies.missionStore.cancelMissionReplay?.(requestId)
-      return true
     } catch (error) {
       void recordDiagnosticEvent({
         level: 'error', category: 'runtime', event: 'replay_cancellation_failed',
         fields: { error: toErrorMessage(error) },
       })
-      return false
     }
   }
 

@@ -1043,8 +1043,11 @@ describe('Mission Review attachment through Electron IPC [audit B3]', () => {
     const { userDataPath, missionId, markerId, source } = await saveMarkerPhoto()
     await truncate(source, size)
     const run = await reopen(userDataPath)
-    await expect(run.bridge.openReviewedMarkerAttachment({ missionId, markerId, attachmentPath: source }))
-      .rejects.toThrow(/altered or damaged/i)
+    const refusal: unknown = await run.bridge
+      .openReviewedMarkerAttachment({ missionId, markerId, attachmentPath: source }).catch((error: unknown) => error)
+    expect((refusal as Error).message).toMatch(/altered or damaged/i)
+    // The Review notice must not tell the operator to retry this file [DON-481].
+    expect(fileFailureAdvice((refusal as Error).message)).toMatch(/do not rely on.*leave it where it is/iu)
     await expect(run.bridge.openSavedMarkerAttachment({ missionId, markerId }))
       .rejects.toThrow(/altered or damaged/i)
     expect(run.openExternal).not.toHaveBeenCalled()
@@ -1067,7 +1070,11 @@ describe('Mission Review attachment through Electron IPC [audit B3]', () => {
     const run = await reopen(userDataPath)
     const opened = run.bridge.openReviewedMarkerAttachment({ missionId, markerId, attachmentPath: source })
     if (message === null) await opened
-    else await expect(opened).rejects.toThrow(message)
+    else {
+      const refusal: unknown = await opened.then(() => null, (error: unknown) => error)
+      expect((refusal as Error).message).toMatch(message)
+      expect(fileFailureAdvice((refusal as Error).message)).toMatch(/do not rely on.*leave it where it is/iu)
+    }
     const markerOpen = run.bridge.openSavedMarkerAttachment({ missionId, markerId })
     if (message === null) await markerOpen
     else await expect(markerOpen).rejects.toThrow(message)
