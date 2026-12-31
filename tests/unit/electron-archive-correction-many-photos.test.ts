@@ -254,11 +254,12 @@ function fillReferenceLedger(database: InstanceType<typeof Database>, mappings: 
     for (let index = 0; index < count; index += 1) {
       const id = `filler-${index}-`.padEnd(200, 'x')
       const target = index < 9_000 ? mapping : mappings.find((candidate) => candidate !== mapping)
-      const targetPath = database.prepare('SELECT attachment_path FROM markers WHERE id = ?')
-        .get(target?.references.find(({ referenceKind }) => referenceKind === 'marker')?.referenceId).attachment_path
+      // Each belongs to the marker that holds the photo, as every version the app writes does.
+      const marker = database.prepare('SELECT id, attachment_path FROM markers WHERE id = ?')
+        .get(target?.references.find(({ referenceKind }) => referenceKind === 'marker')?.referenceId)
       insert.run({
-        ...template, id, version_sequence: 1_000 + index,
-        state_json: JSON.stringify({ ...JSON.parse(template.state_json), attachment_path: targetPath }),
+        ...template, id, object_id: marker.id, audit_event_id: null, version_sequence: 1_000 + index,
+        state_json: JSON.stringify({ ...JSON.parse(template.state_json), attachment_path: marker.attachment_path }),
       })
       target?.references.push({ referenceId: id, referenceKind: 'marker_version' })
     }
@@ -975,6 +976,96 @@ describe('archive correction for a mission with many photos [audit B8]', () => {
       editRelocations(userDataPath, () => original.filter(({ referenceKind, referenceId }) =>
         referenceKind !== 'marker' || referenceId !== markers[2]?.id))
       await expect(store.getMission(missionId)).resolves.toMatchObject({ storage_state: 'cleanup_in_progress' })
+    } finally {
+      await closeStore(store)
+    }
+  }, 120_000)
+
+  /** Exchanges the photos of two markers in the named records and in the matching list entries. */
+  function exchangePhotos(userDataPath: string, markers: readonly Row[], kinds: readonly string[]): void {
+    const [first, second] = markers
+    const other = new Map([[first?.attachment_path, second?.attachment_path], [second?.attachment_path, first?.attachment_path]])
+    const exchanged: Relocation[] = []
+    editRelocations(userDataPath, (relocations) => {
+      const previous = new Map(relocations.map((entry) => [entry.replacement.attachment_path, entry.previous.attachment_path]))
+      return relocations.map((entry) => {
+        const photo = other.get(entry.replacement.attachment_path)
+        if (photo === undefined || !kinds.includes(entry.referenceKind)) return entry
+        const moved = { ...entry, previous: { attachment_path: previous.get(photo) }, replacement: { attachment_path: photo } }
+        exchanged.push(moved)
+        return moved
+      })
+    })
+    expect(exchanged).toHaveLength(kinds.length * 2)
+    withDatabase(userDataPath, (database) => {
+      for (const { referenceKind, referenceId, replacement } of exchanged) {
+        database.prepare(referenceKind === 'marker'
+          ? 'UPDATE markers SET attachment_path = ? WHERE id = ?'
+          : "UPDATE mission_object_versions SET state_json = json_set(state_json, '$.attachment_path', ?) WHERE id = ?")
+          .run(replacement.attachment_path, referenceId)
+      }
+    })
+  }
+
+  it.each([
+    ['their saved versions', ['marker']],
+    ['their audit events', ['marker', 'marker_version']],
+  ])('refuses a large restore, and keeps an earlier block, when two markers hold exchanged photos unlike %s', async (_label, kinds) => {
+    const userDataPath = createUserDataPath()
+    const store = openStore(userDataPath)
+    let missionId = ''
+    try {
+      ({ missionId } = await restoreMissionWithManyPhotos(userDataPath, store))
+      const markers = withDatabase(userDataPath, (database) => database
+        .prepare('SELECT * FROM markers WHERE mission_id = ? ORDER BY display_order LIMIT 4').all(missionId)) as Row[]
+      // A legitimate edit elsewhere, and one which really exchanges two photos, keep the mission live.
+      await store.upsertMarker({ ...markers[2], attachment_path: markers[3]?.attachment_path })
+      await store.upsertMarker({ ...markers[3], attachment_path: markers[2]?.attachment_path })
+      await expect(store.getMission(missionId)).resolves.toMatchObject({ storage_state: 'live' })
+      exchangePhotos(userDataPath, markers.slice(0, 2), kinds)
+      await expect(store.getMission(missionId)).resolves.toMatchObject({ storage_state: 'cleanup_in_progress' })
+      await expect(store.readMissionReview({ missionId, includeTelemetry: false, auditLimit: 500 })).rejects.toThrow()
+    } finally {
+      await closeStore(store)
+    }
+    storeEarlierVersionBlock(userDataPath)
+    await expectBlockKept(userDataPath, missionId)
+  }, 120_000)
+
+  it('refuses a marker edited after a large restore whose current photo is not the one its last edit saved', async () => {
+    const userDataPath = createUserDataPath()
+    const store = openStore(userDataPath)
+    try {
+      const { missionId } = await restoreMissionWithManyPhotos(userDataPath, store)
+      const [first, second] = withDatabase(userDataPath, (database) => database
+        .prepare('SELECT * FROM markers WHERE mission_id = ? ORDER BY display_order LIMIT 2').all(missionId)) as Row[]
+      await store.upsertMarker({ ...first, name: 'Renamed after the restore' })
+      await expect(store.getMission(missionId)).resolves.toMatchObject({ storage_state: 'live' })
+      withDatabase(userDataPath, (database) => database.prepare('UPDATE markers SET attachment_path = ? WHERE id = ?')
+        .run(second?.attachment_path, first?.id))
+      await expect(store.getMission(missionId)).resolves.toMatchObject({ storage_state: 'cleanup_in_progress' })
+    } finally {
+      await closeStore(store)
+    }
+  }, 120_000)
+
+  it('accepts a large restore holding a marker whose oversized original was only summarised in its history', async () => {
+    const userDataPath = createUserDataPath()
+    const store = openStore(userDataPath)
+    try {
+      const { missionId } = await restoreMissionWithManyPhotos(userDataPath, store)
+      let versionId = ''
+      editRelocations(userDataPath, (relocations) => relocations.filter((entry) => {
+        if (versionId !== '' || entry.referenceKind !== 'marker_version') return true
+        versionId = entry.referenceId
+        return false
+      }))
+      // The form that the legacy baseline stores when a marker is too large to copy.
+      withDatabase(userDataPath, (database) => database.prepare(`UPDATE mission_object_versions
+        SET operation = 'legacy_baseline', completeness = 'legacy_baseline', audit_event_id = NULL,
+          state_json = json_object('id', object_id, 'mission_id', mission_id, 'legacy_state_omitted', json('true'))
+        WHERE id = ?`).run(versionId))
+      await expect(store.getMission(missionId)).resolves.toMatchObject({ storage_state: 'live' })
     } finally {
       await closeStore(store)
     }

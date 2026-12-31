@@ -184,9 +184,9 @@ function readCustodyV2(details, missionId, attachmentPath) {
   })
 }
 
-/** Reads the photo path held by one stored marker version, rejecting a corrupt record. */
-function readVersionAttachment(stateJson) {
-  return parseReferenceJson(stateJson, 'marker-version evidence').attachment_path
+/** Reads the marker state held by one stored version, rejecting a corrupt record. */
+function readVersionState(stateJson) {
+  return parseReferenceJson(stateJson, 'marker-version evidence')
 }
 
 /** Reads the photo path and custody held by one stored audit event, rejecting an incomplete record. */
@@ -223,7 +223,7 @@ function enumerateReferences(db, missionId) {
     ORDER BY object_id, version_sequence, id`).iterate(missionId)
   for (const version of versions) {
     addReference(records, {
-      path: readVersionAttachment(version.state_json),
+      path: readVersionState(version.state_json).attachment_path,
       referenceKind: 'marker_version',
       referenceId: version.id,
     }, budget)
@@ -679,7 +679,7 @@ module.exports = {
   projectAttachmentManifest,
   readCustodyV2,
   readEventAttachment,
-  readVersionAttachment,
+  readVersionState,
   readArchiveAttachmentReferenceLedger,
   streamArchiveAttachment,
   verifyArchiveAttachmentEntryProofs,
