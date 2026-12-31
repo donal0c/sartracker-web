@@ -214,6 +214,16 @@ it('distinguishes a retired point during refresh from unavailable details after 
   expect(fake.notice).toHaveBeenLastCalledWith(fake.map, [-9, 52], expect.stringContaining('Re-seek'))
 })
 
+it('marks a map with evidence warnings differently from an ordinary loaded map [audit P3]', async () => {
+  const { host, render } = await mount()
+  await render(loaded)
+  const status = () => host.querySelector('[data-testid="mission-replay-map"] > p')!
+  expect(status().className).not.toContain('text-amber-200')
+  await render({ ...loaded, status: 'partial', message: 'The mission record changed while this map was loading.' })
+  expect(status().textContent).toContain('changed while this map was loading')
+  expect(status().className).toContain('text-amber-200')
+})
+
 it('clears a transient basemap failure when that source finishes loading', async () => {
   const { host } = await mount()
   act(() => emit('error', { sourceId: 'basemap', tile: { tileID: { key: 'failed-tile' } }, error: new Error('503') }))

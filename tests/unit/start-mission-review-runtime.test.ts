@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type {
   Device,
@@ -15,7 +15,113 @@ import {
   type MissionReviewController,
 } from '../../src/features/mission-review/start-mission-review-runtime'
 
+const diagnostics = vi.hoisted(() => ({ recordDiagnosticEvent: vi.fn().mockResolvedValue(undefined) }))
+vi.mock('../../src/features/diagnostics/diagnostic-event-log', () => diagnostics)
+
+/** Acknowledges every projection message so runtime tests can finish a Replay map. */
+function stubReplayMapWorker(): void {
+  vi.stubGlobal('Worker', class {
+    onmessage?: (event: MessageEvent) => void
+    postMessage(message: { readonly finish?: boolean }): void {
+      this.onmessage?.(new MessageEvent('message', { data: message.finish
+        ? { blob: new Blob(), bounds: null, limitations: [] } : { ready: true } }))
+    }
+    terminate(): void { /* Nothing outlives the synchronous acknowledgement. */ }
+  })
+}
+
 describe('startMissionReviewRuntime', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('pins the evidence of a live seek only when its map will be loaded [audit P3]', async () => {
+    stubReplayMapWorker()
+    const selectedTime = '2026-04-10T08:20:00.000Z'
+    const readMissionReplay = vi.fn().mockResolvedValue({ ...replayResult(selectedTime, 'live'), replayGeneration: 0 })
+    const finishMissionReplayMapLoad = vi.fn().mockResolvedValue({ missionId: FIRST_MISSION.id, selectedTime, evidenceChanged: false })
+    const cancelMissionReplay = vi.fn().mockResolvedValue(true)
+    const runtime = await startMissionReviewRuntime({
+      missionStore: createMissionReviewStoreStub({ readMissionReplay, finishMissionReplayMapLoad, cancelMissionReplay }),
+      layerCatalogStore: { listMetadata: vi.fn().mockResolvedValue([]) }, applyRuntime: vi.fn(),
+    })
+    await runtime.load(FIRST_MISSION.id)
+    await runtime.seekReplay(selectedTime)
+    expect(readMissionReplay.mock.lastCall![0]).not.toHaveProperty('mapSession')
+    expect(cancelMissionReplay).not.toHaveBeenCalled()
+    await runtime.seekReplay(selectedTime, undefined, true)
+    const [seek, seekRequestId] = readMissionReplay.mock.lastCall!
+    expect(seek).toHaveProperty('mapSession', seekRequestId)
+    expect(finishMissionReplayMapLoad).toHaveBeenCalledWith(expect.objectContaining({ mapSession: seekRequestId }), expect.any(String))
+    expect(cancelMissionReplay.mock.calls).toEqual([[seekRequestId]])
+  })
+
+  it('releases the pinned evidence of a map load that a newer seek replaced [audit P3]', async () => {
+    stubReplayMapWorker()
+    const selectedTime = '2026-04-10T08:20:00.000Z'
+    const readMissionReplay = vi.fn().mockResolvedValue({ ...replayResult(selectedTime, 'live'), replayGeneration: 0 })
+    const result = { missionId: FIRST_MISSION.id, selectedTime, evidenceChanged: false }
+    let releaseFirst: (value: typeof result) => void = () => undefined
+    const finishMissionReplayMapLoad = vi.fn().mockResolvedValue(result)
+      .mockReturnValueOnce(new Promise((resolve) => { releaseFirst = resolve }))
+    const cancelMissionReplay = vi.fn().mockResolvedValue(true)
+    const runtime = await startMissionReviewRuntime({
+      missionStore: createMissionReviewStoreStub({ readMissionReplay, finishMissionReplayMapLoad, cancelMissionReplay }),
+      layerCatalogStore: { listMetadata: vi.fn().mockResolvedValue([]) }, applyRuntime: vi.fn(),
+    })
+    await runtime.load(FIRST_MISSION.id)
+    const first = runtime.seekReplay(selectedTime, undefined, true)
+    await vi.waitFor(() => expect(finishMissionReplayMapLoad).toHaveBeenCalledOnce())
+    await runtime.seekReplay(selectedTime, undefined, true)
+    releaseFirst(result)
+    await first
+    const seeks = readMissionReplay.mock.calls.map(([, requestId]) => requestId)
+    expect(seeks).toHaveLength(2)
+    for (const seek of seeks) expect(cancelMissionReplay).toHaveBeenCalledWith(seek)
+  })
+
+  it('cancels a pinned seek once when a newer seek replaces it before it answers [audit P3]', async () => {
+    stubReplayMapWorker()
+    const selectedTime = '2026-04-10T08:20:00.000Z'
+    const answer = { ...replayResult(selectedTime, 'live'), replayGeneration: 0 }
+    let answerFirst: (value: typeof answer) => void = () => undefined
+    const readMissionReplay = vi.fn().mockResolvedValue(answer)
+      .mockReturnValueOnce(new Promise((resolve) => { answerFirst = resolve }))
+    const finishMissionReplayMapLoad = vi.fn().mockResolvedValue({ missionId: FIRST_MISSION.id, selectedTime, evidenceChanged: false })
+    const cancelMissionReplay = vi.fn().mockResolvedValue(true)
+    const runtime = await startMissionReviewRuntime({
+      missionStore: createMissionReviewStoreStub({ readMissionReplay, finishMissionReplayMapLoad, cancelMissionReplay }),
+      layerCatalogStore: { listMetadata: vi.fn().mockResolvedValue([]) }, applyRuntime: vi.fn(),
+    })
+    await runtime.load(FIRST_MISSION.id)
+    const first = runtime.seekReplay(selectedTime, undefined, true)
+    await runtime.seekReplay(selectedTime, undefined, true)
+    answerFirst(answer)
+    await first
+    const seeks = readMissionReplay.mock.calls.map(([, requestId]) => requestId)
+    expect(cancelMissionReplay.mock.calls).toEqual(seeks.map((seek) => [seek]))
+  })
+
+  it('logs a failure to release a finished map load and keeps the map [audit P3]', async () => {
+    stubReplayMapWorker()
+    diagnostics.recordDiagnosticEvent.mockClear()
+    const selectedTime = '2026-04-10T08:20:00.000Z'
+    const applyRuntime = vi.fn()
+    const runtime = await startMissionReviewRuntime({
+      missionStore: createMissionReviewStoreStub({
+        readMissionReplay: vi.fn().mockResolvedValue({ ...replayResult(selectedTime, 'live'), replayGeneration: 0 }),
+        finishMissionReplayMapLoad: vi.fn().mockResolvedValue({ missionId: FIRST_MISSION.id, selectedTime, evidenceChanged: false }),
+        cancelMissionReplay: vi.fn().mockRejectedValue(new Error('cancel channel failed')),
+      }),
+      layerCatalogStore: { listMetadata: vi.fn().mockResolvedValue([]) }, applyRuntime,
+    })
+    await runtime.load(FIRST_MISSION.id)
+    await runtime.seekReplay(selectedTime, undefined, true)
+    await vi.waitFor(() => expect(diagnostics.recordDiagnosticEvent).toHaveBeenCalledExactlyOnceWith({
+      level: 'error', category: 'runtime', event: 'replay_cancellation_failed',
+      fields: { error: 'cancel channel failed' },
+    }))
+    expect(applyRuntime.mock.lastCall![0].replay).toMatchObject({ error: null, mapEvidence: { data: expect.anything() } })
+  })
+
   it('recovers a failed first-page continuation without resetting Review [DON-279]', async () => {
     let fail = false
     const listSearchOperationPage = vi.fn().mockImplementation(async (input: {
@@ -801,6 +907,138 @@ describe('startMissionReviewRuntime', () => {
       selectedMissionId: SECOND_MISSION.id,
       replay: expect.objectContaining({ mode: 'live', result: null }),
     }))
+  })
+
+  describe('Replay work started on mission A while mission B is still loading [audit B12]', () => {
+    const time = '2026-04-10T08:20:00.000Z'
+    const firstReplay = {
+      ...replayResult(time, 'mission-a-fix'),
+      totalTrackCount: 2,
+      nextCursor: 'mission-a-tracks-2',
+      nextObjectCursor: 'mission-a-objects-2',
+      availableOutingNextCursor: 'mission-a-outings-2',
+    }
+    const cases = [
+      { name: 'seek', read: 'readMissionReplay', displayedFirst: false, includeMap: false,
+        start: (runtime: MissionReviewController) => runtime.seekReplay(time) },
+      { name: 'track page', read: 'readMissionReplayTrackChunk', displayedFirst: true, includeMap: false,
+        start: (runtime: MissionReviewController) => runtime.loadNextReplayChunk() },
+      { name: 'object page', read: 'readMissionReplayObjectChunk', displayedFirst: true, includeMap: false,
+        start: (runtime: MissionReviewController) => runtime.loadNextReplayObjects() },
+      { name: 'outing filter page', read: 'readMissionReplayFilterPage', displayedFirst: true, includeMap: false,
+        start: (runtime: MissionReviewController) => runtime.loadNextReplayOutingFilters() },
+      { name: 'map evidence', read: 'readMissionReplayTrackChunk', displayedFirst: false, includeMap: true,
+        start: (runtime: MissionReviewController) => runtime.seekReplay(time, {}, true) },
+    ] as const
+
+    /** Opens mission A, then holds mission B's detailed read open so A stays interactive. */
+    async function startHeldSwitch(
+      testCase: typeof cases[number],
+      cancelMissionReplay = vi.fn().mockResolvedValue(true),
+    ) {
+      vi.stubGlobal('Worker', class {
+        onmessage?: (event: MessageEvent) => void
+        terminate() {}
+        postMessage() { this.onmessage?.(new MessageEvent('message', { data: { ready: true } })) }
+      })
+      const replayRead = Promise.withResolvers<unknown>()
+      const detailRead = Promise.withResolvers<unknown>()
+      const read = vi.fn().mockReturnValue(replayRead.promise)
+      const readMissionReview = vi.fn().mockImplementation(async (input: { missionId: string }) =>
+        input.missionId === SECOND_MISSION.id
+          ? await detailRead.promise
+          : { auditEvents: [], breadcrumbCount: 1 })
+      const applyRuntime = vi.fn()
+      const runtime = await startMissionReviewRuntime({
+        missionStore: createMissionReviewStoreStub({
+          listMissions: vi.fn().mockResolvedValue([FIRST_MISSION, SECOND_MISSION]),
+          readMissionReview,
+          readMissionReplay: vi.fn().mockResolvedValue(firstReplay),
+          cancelMissionReplay,
+          [testCase.read]: read,
+        }),
+        layerCatalogStore: { listMetadata: vi.fn().mockResolvedValue([]) },
+        applyRuntime,
+      })
+      await runtime.load(FIRST_MISSION.id)
+      if (testCase.displayedFirst) await runtime.seekReplay(time)
+      const switching = runtime.selectMission(SECOND_MISSION.id)
+      await vi.waitFor(() => expect(readMissionReview).toHaveBeenCalledWith(
+        expect.objectContaining({ missionId: SECOND_MISSION.id }), expect.any(String),
+      ))
+      const replaying = testCase.start(runtime)
+      await vi.waitFor(() => expect(read).toHaveBeenCalledOnce())
+      return {
+        replayRead, detailRead, switching, replaying, cancelMissionReplay, applyRuntime,
+        requestId: read.mock.calls[0]![1] as string,
+      }
+    }
+
+    afterEach(() => { vi.unstubAllGlobals() })
+
+    for (const testCase of cases) {
+      for (const outcome of ['result', 'failure'] as const) {
+        it(`never publishes a late ${testCase.name} ${outcome} under mission B`, async () => {
+          const held = await startHeldSwitch(testCase)
+          held.detailRead.resolve({ auditEvents: [], breadcrumbCount: 1 })
+          await held.switching
+          const publishedAtCommit = held.applyRuntime.mock.calls.length
+          expect.soft(held.cancelMissionReplay).toHaveBeenCalledWith(held.requestId)
+
+          if (outcome === 'result') held.replayRead.resolve({ ...firstReplay, entries: [], totalCount: 0 })
+          else held.replayRead.reject(new Error('mission A replay failed'))
+          await held.replaying
+
+          expect(held.applyRuntime).toHaveBeenCalledTimes(publishedAtCommit)
+          expect(held.applyRuntime).toHaveBeenLastCalledWith(expect.objectContaining({
+            selectedMissionId: SECOND_MISSION.id,
+            replay: expect.objectContaining({
+              mode: 'live', result: null, loading: false, loadingMore: false, error: null,
+            }),
+          }))
+          expect(held.applyRuntime.mock.lastCall![0].replay.mapEvidence).toBeUndefined()
+        })
+      }
+    }
+
+    for (const { name, cancel } of [
+      { name: 'rejects', cancel: () => Promise.reject(new Error('cancel channel failed')) },
+      { name: 'throws immediately', cancel: () => { throw new Error('cancel channel failed') } },
+    ]) {
+      it(`opens mission B and logs the failure when cancellation ${name}`, async () => {
+        diagnostics.recordDiagnosticEvent.mockClear()
+        const held = await startHeldSwitch(cases[0], vi.fn().mockImplementation(cancel))
+        held.detailRead.resolve({ auditEvents: [], breadcrumbCount: 1 })
+        await held.switching
+        held.replayRead.resolve(firstReplay)
+        await held.replaying
+
+        expect(held.applyRuntime).toHaveBeenLastCalledWith(expect.objectContaining({
+          selectedMissionId: SECOND_MISSION.id,
+          error: null,
+          replay: expect.objectContaining({ mode: 'live', result: null, loading: false, error: null }),
+        }))
+        expect(diagnostics.recordDiagnosticEvent).toHaveBeenCalledExactlyOnceWith({
+          level: 'error', category: 'runtime', event: 'replay_cancellation_failed',
+          fields: { error: 'cancel channel failed' },
+        })
+      })
+    }
+
+    it('keeps the replay under mission A when mission B fails to load', async () => {
+      const held = await startHeldSwitch(cases[0])
+      held.detailRead.reject(new Error('mission B unavailable'))
+      await held.switching
+      held.replayRead.resolve(firstReplay)
+      await held.replaying
+
+      expect(held.cancelMissionReplay).not.toHaveBeenCalledWith(held.requestId)
+      expect(held.applyRuntime).toHaveBeenLastCalledWith(expect.objectContaining({
+        selectedMissionId: FIRST_MISSION.id,
+        error: 'mission B unavailable',
+        replay: expect.objectContaining({ mode: 'replay', loading: false, result: firstReplay }),
+      }))
+    })
   })
 
   it('loads audit and exact breadcrumb count through one bounded Review query [DON-251]', async () => {

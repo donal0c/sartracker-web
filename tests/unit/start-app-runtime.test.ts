@@ -443,6 +443,8 @@ describe('app runtime startup', () => {
     const onCurrentSnapshot = vi.fn()
     const waitForCurrentEvidenceCapacity = vi.fn()
     const persistHistoryChunks = vi.fn().mockResolvedValue(undefined)
+    const persistHistoryRequests = vi.fn()
+    const persistJoinableHistoryChunks = vi.fn()
     const startTrackingRuntime = vi.fn().mockImplementation(async (input) => {
       input.createPoller({}, {
         onSnapshot: vi.fn(),
@@ -465,6 +467,8 @@ describe('app runtime startup', () => {
         }),
         persistHistoryChunk: vi.fn().mockResolvedValue({ changed: false }),
         persistHistoryChunks,
+        persistHistoryRequests,
+        persistJoinableHistoryChunks,
         onPollDiagnostic: vi.fn(),
       })
       return vi.fn()
@@ -521,6 +525,8 @@ describe('app runtime startup', () => {
     })
     expect(pollingOptions.persistHistoryChunk).toEqual(expect.any(Function))
     expect(pollingOptions.persistHistoryChunks).toBe(persistHistoryChunks)
+    // Without these the app would save each tracker separately again [audit P1].
+    expect(pollingOptions).toMatchObject({ persistHistoryRequests, persistJoinableHistoryChunks })
     await expect(
       pollingOptions.getCanonicalBreadcrumbs?.('mission-1'),
     ).resolves.toEqual({

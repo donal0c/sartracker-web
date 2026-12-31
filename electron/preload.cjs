@@ -84,6 +84,7 @@ const MISSION_STORE_CHANNELS = {
   listGroupMembershipEvents: 'sartracker:mission-store:list-group-membership-events',
   upsertParticipantBackfillCheckpoint: 'sartracker:mission-store:upsert-participant-backfill-checkpoint',
   listParticipantBackfillCheckpoints: 'sartracker:mission-store:list-participant-backfill-checkpoints',
+  listParticipantHistoryExclusions: 'sartracker:mission-store:list-participant-history-exclusions',
   upsertDevice: 'sartracker:mission-store:upsert-device',
   upsertDevicesBulk: 'sartracker:mission-store:upsert-devices-bulk',
   getDevice: 'sartracker:mission-store:get-device',
@@ -121,6 +122,7 @@ const MISSION_STORE_CHANNELS = {
   readMissionReplayTrackChunk: 'sartracker:mission-store:read-mission-replay-track-chunk',
   readMissionReplayObjectChunk: 'sartracker:mission-store:read-mission-replay-object-chunk',
   readMissionReplayFilterPage: 'sartracker:mission-store:read-mission-replay-filter-page',
+  finishMissionReplayMapLoad: 'sartracker:mission-store:finish-mission-replay-map-load',
   assignGpxImportToOuting: 'sartracker:mission-store:assign-gpx-import-to-outing',
   cancelMissionReplay: 'sartracker:mission-store:cancel-mission-replay',
   listIngestAnomalies: 'sartracker:mission-store:list-ingest-anomalies',
@@ -184,6 +186,7 @@ const REPLAY_STORE_METHODS = new Set([
   'readMissionReplayTrackChunk',
   'readMissionReplayObjectChunk',
   'readMissionReplayFilterPage',
+  'finishMissionReplayMapLoad',
   'cancelMissionReplay',
 ])
 const BOUNDED_EVIDENCE_STORE_METHODS = new Set([
@@ -249,6 +252,7 @@ const ARCHIVE_PROGRESS_PHASES = new Set([
 const ARCHIVE_PROGRESS_UNITS = new Set(['bytes', 'files', 'phases', 'rows', 'tables'])
 
 const REPLAY_IPC_STRING_LIMITS = Object.freeze({
+  mapSession: 100,
   missionId: 200,
   selectedTime: 64,
   timezone: 64,
@@ -308,6 +312,8 @@ const PR5_IPC_STRING_LIMITS = Object.freeze({
   display_name: 500,
   metadata_json: 512 * 1_024,
   assigned_by: 120,
+  // A path of up to 4,096 characters, in UTF-8 bytes.
+  expected_source_path: 16_384,
   name: 120,
   status: 120,
   geometry_json: 512 * 1_024,
@@ -339,7 +345,7 @@ function projectReplayQueryForIpc(input, kind) {
   if (input === null || typeof input !== 'object' || Array.isArray(input)) {
     throw new Error('Mission replay request is invalid.')
   }
-  if (!['state', 'chunk', 'objects', 'filters'].includes(kind)) {
+  if (!['state', 'chunk', 'objects', 'filters', 'finish'].includes(kind)) {
     throw new Error('Mission replay request kind is invalid.')
   }
 
@@ -352,8 +358,13 @@ function projectReplayQueryForIpc(input, kind) {
   copyReplayFilter(input, projected, 'deviceIds')
   copyReplayFilter(input, projected, 'outingIds')
 
+  if (kind !== 'filters') copyReplayString(input, projected, 'mapSession')
   if (kind === 'chunk') {
     copyReplayString(input, projected, 'cursor')
+    if (input.mapSession !== undefined) copyReplayInteger(input, projected, 'replayGeneration')
+  } else if (kind === 'finish') {
+    copyReplayInteger(input, projected, 'replayGeneration')
+    copyReplayInteger(input, projected, 'totalTrackCount')
   } else if (kind === 'objects') {
     copyReplayString(input, projected, 'objectCursor')
     copyReplayInteger(input, projected, 'replayGeneration')
@@ -1538,6 +1549,12 @@ contextBridge.exposeInMainWorld('sartrackerElectron', {
         requestId,
         'filters',
       )],
+      ['finishMissionReplayMapLoad', (query, requestId) => invokeReplayReadForIpc(
+        MISSION_STORE_CHANNELS.finishMissionReplayMapLoad,
+        query,
+        requestId,
+        'finish',
+      )],
       ['cancelMissionReplay', (requestId) => ipcRenderer.invoke(
         MISSION_STORE_CHANNELS.cancelMissionReplay,
         projectReplayRequestIdForIpc(requestId),
@@ -1623,7 +1640,7 @@ contextBridge.exposeInMainWorld('sartrackerElectron', {
       ['assignGpxImportToOuting', async (input) => ipcRenderer.invoke(
         MISSION_STORE_CHANNELS.assignGpxImportToOuting,
         projectPr5ObjectForIpc(
-          input, 'GPX outing assignment', ['import_id', 'outing_id', 'assigned_by'],
+          input, 'GPX outing assignment', ['import_id', 'outing_id', 'assigned_by', 'expected_source_path'],
         ),
       )],
       ['listGpxImportPage', async (input) => ipcRenderer.invoke(
@@ -1642,9 +1659,12 @@ contextBridge.exposeInMainWorld('sartrackerElectron', {
         MISSION_STORE_CHANNELS.restoreGpxImport,
         projectPr5ObjectForIpc(input, 'GPX restore', ['mission_id', 'id', 'retired_at'], ['revision_sequence']),
       )],
-      ['deleteGpxImport', async (importId) => ipcRenderer.invoke(
+      ['deleteGpxImport', async (importId, expectedSourcePath) => ipcRenderer.invoke(
         MISSION_STORE_CHANNELS.deleteGpxImport,
         projectPr5ScalarForIpc(importId, 'GPX import identity', 1_000),
+        ...(expectedSourcePath === undefined ? [] : [projectPr5ScalarForIpc(
+          expectedSourcePath, 'GPX import source path', PR5_IPC_STRING_LIMITS.expected_source_path,
+        )]),
       )],
       ['listGpxImportRevisionPage', async (input) => ipcRenderer.invoke(
         MISSION_STORE_CHANNELS.listGpxImportRevisionPage,
@@ -1661,7 +1681,7 @@ contextBridge.exposeInMainWorld('sartrackerElectron', {
       ['updateGpxImportPresentation', async (input) => ipcRenderer.invoke(
         MISSION_STORE_CHANNELS.updateGpxImportPresentation,
         projectPr5ObjectForIpc(
-          input, 'GPX presentation', ['id', 'mission_id', 'display_name', 'metadata_json'],
+          input, 'GPX presentation', ['id', 'mission_id', 'display_name', 'metadata_json', 'expected_source_path'],
         ),
       )],
       ['upsertSearchArea', async (input) => ipcRenderer.invoke(

@@ -118,6 +118,12 @@ function normalizeCustodyFileIdentity(value) {
   })
 }
 
+/** Normalizes a file kept in staging, which an interrupted publish may have left with a second link. */
+function normalizeRetainedCustodyFileIdentity(value) {
+  if (value?.linkCount !== 2) return normalizeCustodyFileIdentity(value)
+  return Object.freeze({ ...normalizeCustodyFileIdentity({ ...value, linkCount: 1 }), linkCount: 2 })
+}
+
 /** Returns whether two closed filesystem identities denote one unchanged file. */
 function sameFileIdentity(left, right) {
   return IDENTITY_KEYS.every((key) => left[key] === right[key])
@@ -351,6 +357,7 @@ module.exports = {
   digestPinnedCustodyFile,
   inspectArchiveCustodyFile,
   normalizeCustodyFileIdentity,
+  normalizeRetainedCustodyFileIdentity,
   openPinnedCustodyFile,
   readArchiveCustodyFileIdentity,
   withPinnedCustodyFileIdentity,

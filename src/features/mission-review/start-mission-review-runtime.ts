@@ -19,7 +19,8 @@ import type { ArchiveReviewPublicSession } from '../../infrastructure/archive-re
 import type { ArchiveReviewAttachmentPage } from '../../infrastructure/archive-review/electron-archive-review-source'
 import { buildMissionReviewSnapshot, type MissionReviewSnapshot } from './mission-review-model'
 import { DEFAULT_AUDIT_EVENT_LIMIT } from './audit-events'
-import { loadReplayMap, type ReplayMapState } from './load-replay-map'
+import { loadReplayMap, supportsReplayMapSession, type ReplayMapState } from './load-replay-map'
+import { recordDiagnosticEvent } from '../diagnostics/diagnostic-event-log'
 
 type MissionReviewStoreBoundary = Pick<
   MissionStore,
@@ -30,6 +31,7 @@ type MissionReviewStoreBoundary = Pick<
   | 'readMissionReplay'
   | 'readMissionReplayTrackChunk'
   | 'readMissionReplayObjectChunk'
+  | 'finishMissionReplayMapLoad'
   | 'cancelMissionReplay'
   | 'listMarkers'
   | 'listDevices'
@@ -201,7 +203,14 @@ export type MissionReplayRuntimeState = {
 }
 
 export type MissionReviewController = {
-  readonly load: (preferredMissionId?: string | null) => Promise<void>
+  /**
+   * Loads one mission. With `only`, no other mission stands in when it is not in
+   * the store, and every later refresh stays on it until another load or selection.
+   */
+  readonly load: (
+    preferredMissionId?: string | null,
+    options?: { readonly only?: boolean },
+  ) => Promise<void>
   readonly selectMission: (missionId: string) => Promise<void>
   readonly refreshSelectedMission: () => Promise<void>
   readonly loadNextGpxImports: () => Promise<void>
@@ -307,6 +316,10 @@ export async function startMissionReviewRuntime(
   }
   let state: MissionReviewRuntimeState = { ...EMPTY_RUNTIME, source, archiveSession }
   let refreshToken = 0
+  /** The only mission Review may load, or null when another may stand in. */
+  let onlyMissionId: string | null = null
+  /** The mission of the newest load, which may still be running or have failed. */
+  let requestedMissionId: string | null = null
   let requestSequence = 0
   const requestNamespace = globalThis.crypto.randomUUID()
   let activeReviewRequestId: string | null = null
@@ -326,10 +339,12 @@ export async function startMissionReviewRuntime(
   publishRuntime()
 
   return {
-    load: async (preferredMissionId) => {
+    load: async (preferredMissionId, options) => {
+      onlyMissionId = options?.only === true ? preferredMissionId ?? null : null
       await loadMission(preferredMissionId ?? null, false)
     },
     selectMission: async (missionId) => {
+      onlyMissionId = null
       await loadMission(missionId, true)
     },
     refreshSelectedMission: async () => {
@@ -368,9 +383,7 @@ export async function startMissionReviewRuntime(
       await loadReplayObjectChunk(replayObjectPageCursors[targetPageIndex] ?? null, targetPageIndex)
     },
     returnToLive: () => {
-      replayToken += 1
-      cancelActiveReplayRead()
-      resetReplayObjectPagination()
+      invalidateReplay()
       state = { ...state, replay: { ...EMPTY_RUNTIME.replay } }
       publishRuntime()
     },
@@ -404,11 +417,12 @@ export async function startMissionReviewRuntime(
       if (state.source === 'archive') {
         throw new Error('Archived mission review is read-only.')
       }
-      if (state.selectedMissionId === null || dependencies.missionStore.upsertSearchAssignment === undefined) {
+      const missionId = state.selectedMissionId
+      if (missionId === null || dependencies.missionStore.upsertSearchAssignment === undefined) {
         throw new Error('Search assignment recording is unavailable in this runtime.')
       }
       await dependencies.missionStore.upsertSearchAssignment({
-        mission_id: state.selectedMissionId,
+        mission_id: missionId,
         search_area_id: input.searchAreaId,
         outing_id: input.outingId,
         team_id: input.teamId,
@@ -416,17 +430,18 @@ export async function startMissionReviewRuntime(
         notes: input.notes,
         updated_by: input.coordinatorName,
       })
-      await loadMission(state.selectedMissionId, true)
+      await reloadAfterSave(missionId)
     },
     recordSearchPass: async (input) => {
       if (state.source === 'archive') {
         throw new Error('Archived mission review is read-only.')
       }
-      if (state.selectedMissionId === null || dependencies.missionStore.upsertSearchPass === undefined) {
+      const missionId = state.selectedMissionId
+      if (missionId === null || dependencies.missionStore.upsertSearchPass === undefined) {
         throw new Error('Search pass recording is unavailable in this runtime.')
       }
       await dependencies.missionStore.upsertSearchPass({
-        mission_id: state.selectedMissionId,
+        mission_id: missionId,
         search_area_id: input.searchAreaId,
         assignment_id: input.assignmentId,
         started_at: input.startedAt,
@@ -438,7 +453,7 @@ export async function startMissionReviewRuntime(
         clue_ids: input.clueIds,
         track_evidence_ids: input.trackEvidenceIds,
       })
-      await loadMission(state.selectedMissionId, true)
+      await reloadAfterSave(missionId)
     },
     openAttachment: async (input) => {
       if (state.source === 'archive') {
@@ -471,6 +486,12 @@ export async function startMissionReviewRuntime(
     },
   }
 
+  /** Shows a saved record, unless Review has since moved on to another mission. */
+  async function reloadAfterSave(missionId: string): Promise<void> {
+    if (requestedMissionId !== missionId) return
+    await loadMission(missionId, true)
+  }
+
   async function loadMission(
     preferredMissionId: string | null,
     preserveSnapshot: boolean,
@@ -478,10 +499,13 @@ export async function startMissionReviewRuntime(
     gpxPageNumber: number = 1,
   ): Promise<void> {
     const currentToken = ++refreshToken
+    const targetMissionId = onlyMissionId ?? preferredMissionId ?? state.selectedMissionId
+    const targetOnly = onlyMissionId !== null
+    requestedMissionId = targetMissionId
     invalidateSearchOperationReads()
     let startedReviewRequestId: string | null = null
     cancelActiveReviewRead()
-    if (preferredMissionId !== null && preferredMissionId !== state.selectedMissionId) {
+    if (targetMissionId !== null && targetMissionId !== state.selectedMissionId) {
       replayToken += 1
       cancelActiveReplayRead()
     }
@@ -501,13 +525,13 @@ export async function startMissionReviewRuntime(
     try {
       const missions = await dependencies.missionStore.listMissions()
       if (currentToken !== refreshToken) return
-      const selectedMission =
-        selectMissionFromList(missions, preferredMissionId ?? state.selectedMissionId) ?? null
+      const selectedMission = targetOnly
+        ? missions.find((mission) => mission.id === targetMissionId) ?? null
+        : selectMissionFromList(missions, targetMissionId)
+      if (!targetOnly) requestedMissionId = selectedMission?.id ?? null
 
       if (selectedMission?.id !== state.selectedMissionId) {
-        replayToken += 1
-        cancelActiveReplayRead()
-        resetReplayObjectPagination()
+        invalidateReplay()
       }
 
       if (selectedMission === null) {
@@ -533,9 +557,7 @@ export async function startMissionReviewRuntime(
         ? liveReviewUnavailableMessage(selectedMission)
         : null
       if (liveSourceUnavailable !== null) {
-        replayToken += 1
-        cancelActiveReplayRead()
-        resetReplayObjectPagination()
+        invalidateReplay()
         state = {
           ...state,
           missions,
@@ -598,24 +620,30 @@ export async function startMissionReviewRuntime(
       // chronological order, so trim to the page size and reverse to ascending.
       const events = reviewRead.auditEvents.slice(0, auditEventLimit).slice().reverse()
 
+      const snapshot = buildMissionReviewSnapshot({
+        mission: selectedMission,
+        correctionAuthorized: reviewRead.correctionAuthorized
+          ?? selectedMission.correction_authorized === true,
+        info,
+        events,
+        markers,
+        devices,
+        breadcrumbCount: reviewRead.breadcrumbCount,
+        drawings,
+        helicopters,
+        gpxImports: gpxPage.entries,
+        layerMetadata,
+      })
+      const missionChanged = selectedMission.id !== state.selectedMissionId
+      // The previous mission stays usable while this one loads, so Replay work may
+      // have started since the earlier invalidation. It must not outlive the switch.
+      if (missionChanged) invalidateReplay()
+
       state = {
         ...state,
         missions,
         selectedMissionId: selectedMission.id,
-        snapshot: buildMissionReviewSnapshot({
-          mission: selectedMission,
-          correctionAuthorized: reviewRead.correctionAuthorized
-            ?? selectedMission.correction_authorized === true,
-          info,
-          events,
-          markers,
-          devices,
-          breadcrumbCount: reviewRead.breadcrumbCount,
-          drawings,
-          helicopters,
-          gpxImports: gpxPage.entries,
-          layerMetadata,
-        }),
+        snapshot,
         loading: false,
         refreshing: false,
         error: null,
@@ -627,9 +655,7 @@ export async function startMissionReviewRuntime(
           loading: false,
           nextCursor: gpxPage.nextCursor,
         },
-        replay: selectedMission.id === state.selectedMissionId
-          ? state.replay
-          : { ...EMPTY_RUNTIME.replay },
+        replay: missionChanged ? { ...EMPTY_RUNTIME.replay } : state.replay,
         searchOperations: {
           areas: searchAreasPage.entries as readonly SearchAreaProjection[],
           assignments: searchAssignmentsPage.entries as readonly SearchAssignmentProjection[],
@@ -759,8 +785,8 @@ export async function startMissionReviewRuntime(
     readonly deviceIds?: readonly string[]
     readonly outingIds?: readonly string[]
   }, includeMap = false): Promise<void> {
-    const selectedMissionId = state.selectedMissionId
-    if (selectedMissionId === null) return
+    const missionId = state.selectedMissionId
+    if (missionId === null) return
     if (dependencies.missionStore.readMissionReplay === undefined) {
       state = {
         ...state,
@@ -779,6 +805,8 @@ export async function startMissionReviewRuntime(
     resetReplayObjectPagination()
     const requestId = `mission-replay-${requestNamespace}-${++requestSequence}`
     activeReplayRequestId = requestId
+    const mapSession = includeMap && supportsReplayMapSession(dependencies.missionStore) ? requestId : undefined
+    let seekWasCancelled = false
     state = {
       ...state,
       replay: {
@@ -790,15 +818,16 @@ export async function startMissionReviewRuntime(
     publishRuntime()
     try {
       const result = await dependencies.missionStore.readMissionReplay({
-        missionId: selectedMissionId,
+        missionId,
         selectedTime: normalizedTime,
         timezone: 'Europe/Dublin',
         trackLimit: 500,
         objectLimit: 100,
+        ...(mapSession === undefined ? {} : { mapSession }),
         ...(filters?.deviceIds === undefined ? {} : { deviceIds: filters.deviceIds }),
         ...(filters?.outingIds === undefined ? {} : { outingIds: filters.outingIds }),
-      }, requestId)
-      if (currentToken !== replayToken || activeReplayRequestId !== requestId) return
+      }, requestId).finally(() => { seekWasCancelled = activeReplayRequestId !== requestId })
+      if (!isCurrentReplay(currentToken, missionId) || activeReplayRequestId !== requestId) return
       activeReplayRequestId = null
       state = {
         ...state,
@@ -809,20 +838,21 @@ export async function startMissionReviewRuntime(
         },
       }
       publishRuntime()
-      if (!includeMap || currentToken !== replayToken) return
+      if (!includeMap || !isCurrentReplay(currentToken, missionId)) return
       activeReplayMapProjection = new AbortController()
       await loadReplayMap({
         signal: activeReplayMapProjection.signal,
         first: result,
         store: dependencies.missionStore,
+        ...(mapSession === undefined ? {} : { mapSession }),
         requestId: () => {
           const id = `mission-replay-${requestNamespace}-${++requestSequence}`
           activeReplayMapRequestId = id
           return id
         },
-        isCurrent: () => currentToken === replayToken,
+        isCurrent: () => isCurrentReplay(currentToken, missionId),
         publish: (mapEvidence) => {
-          if (currentToken !== replayToken) return
+          if (!isCurrentReplay(currentToken, missionId)) return
           state = { ...state, replay: { ...state.replay, mapEvidence } }
           publishRuntime()
         },
@@ -833,7 +863,7 @@ export async function startMissionReviewRuntime(
         }
       })
     } catch (error) {
-      if (currentToken !== replayToken) return
+      if (!isCurrentReplay(currentToken, missionId)) return
       if (activeReplayRequestId === requestId) activeReplayRequestId = null
       state = {
         ...state,
@@ -844,6 +874,10 @@ export async function startMissionReviewRuntime(
         },
       }
       publishRuntime()
+    } finally {
+      // Release the pinned evidence however this load ended, including when it was superseded.
+      // Cancelling the seek itself already released it, because both share one ID.
+      if (mapSession !== undefined && !seekWasCancelled) void cancelReplayRead(mapSession)
     }
   }
 
@@ -887,7 +921,7 @@ export async function startMissionReviewRuntime(
         filterLimit: 100,
         ...(cursor === undefined ? {} : { filterCursor: cursor }),
       }, requestId)
-      if (currentToken !== replayToken || activeReplayRequestId !== requestId) return
+      if (!isCurrentReplay(currentToken, missionId) || activeReplayRequestId !== requestId) return
       activeReplayRequestId = null
       state = {
         ...state,
@@ -904,7 +938,7 @@ export async function startMissionReviewRuntime(
       }
       publishRuntime()
     } catch (error) {
-      if (currentToken !== replayToken || activeReplayRequestId !== requestId) return
+      if (!isCurrentReplay(currentToken, missionId) || activeReplayRequestId !== requestId) return
       activeReplayRequestId = null
       state = {
         ...state,
@@ -944,7 +978,7 @@ export async function startMissionReviewRuntime(
           ? {}
           : { outingIds: replay.result.outingFilterIds }),
       }, requestId)
-      if (currentToken !== replayToken || activeReplayRequestId !== requestId) return
+      if (!isCurrentReplay(currentToken, missionId) || activeReplayRequestId !== requestId) return
       activeReplayRequestId = null
       state = {
         ...state,
@@ -964,7 +998,7 @@ export async function startMissionReviewRuntime(
       }
       publishRuntime()
     } catch (error) {
-      if (currentToken !== replayToken || activeReplayRequestId !== requestId) return
+      if (!isCurrentReplay(currentToken, missionId) || activeReplayRequestId !== requestId) return
       activeReplayRequestId = null
       state = { ...state, replay: { ...state.replay, loadingMore: false, error: toErrorMessage(error) } }
       publishRuntime()
@@ -1001,7 +1035,7 @@ export async function startMissionReviewRuntime(
           : { outingIds: replay.result.outingFilterIds }),
         ...(objectCursor === null ? {} : { objectCursor }),
       }, requestId)
-      if (currentToken !== replayToken || activeReplayRequestId !== requestId) return
+      if (!isCurrentReplay(currentToken, missionId) || activeReplayRequestId !== requestId) return
       activeReplayRequestId = null
       replayObjectPageCursors = [
         ...replayObjectPageCursors.slice(0, targetPageIndex),
@@ -1028,11 +1062,23 @@ export async function startMissionReviewRuntime(
       }
       publishRuntime()
     } catch (error) {
-      if (currentToken !== replayToken || activeReplayRequestId !== requestId) return
+      if (!isCurrentReplay(currentToken, missionId) || activeReplayRequestId !== requestId) return
       activeReplayRequestId = null
       state = { ...state, replay: { ...state.replay, loadingMore: false, error: toErrorMessage(error) } }
       publishRuntime()
     }
+  }
+
+  /** Confirms a Replay continuation still belongs to the newest scope and the displayed mission. */
+  function isCurrentReplay(token: number, missionId: string): boolean {
+    return token === replayToken && missionId === state.selectedMissionId
+  }
+
+  /** Cancels all Replay work and fences its late results before the scope changes. */
+  function invalidateReplay(): void {
+    replayToken += 1
+    cancelActiveReplayRead()
+    resetReplayObjectPagination()
   }
 
   function resetReplayObjectPagination(): void {
@@ -1048,12 +1094,24 @@ export async function startMissionReviewRuntime(
     if (includeMap && activeReplayMapRequestId !== null) {
       const mapRequestId = activeReplayMapRequestId
       activeReplayMapRequestId = null
-      void dependencies.missionStore.cancelMissionReplay?.(mapRequestId).catch(() => undefined)
+      void cancelReplayRead(mapRequestId)
     }
     const requestId = activeReplayRequestId
     if (requestId === null) return
     activeReplayRequestId = null
-    void dependencies.missionStore.cancelMissionReplay?.(requestId).catch(() => undefined)
+    void cancelReplayRead(requestId)
+  }
+
+  /** Requests cancellation without delaying the caller; a failure is logged, never discarded. */
+  async function cancelReplayRead(requestId: string): Promise<void> {
+    try {
+      await dependencies.missionStore.cancelMissionReplay?.(requestId)
+    } catch (error) {
+      void recordDiagnosticEvent({
+        level: 'error', category: 'runtime', event: 'replay_cancellation_failed',
+        fields: { error: toErrorMessage(error) },
+      })
+    }
   }
 
   function cancelReviewReadIfActive(requestId: string | null): void {

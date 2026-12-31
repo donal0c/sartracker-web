@@ -4,7 +4,10 @@ const path = require('node:path')
 const { randomUUID } = require('node:crypto')
 
 const { canonicalJson } = require('./archive-container.cjs')
-const { normalizeCustodyFileIdentity } = require('./archive-custody-file.cjs')
+const {
+  normalizeCustodyFileIdentity,
+  normalizeRetainedCustodyFileIdentity,
+} = require('./archive-custody-file.cjs')
 const {
   readCurrentMissionFinalizationBoundary,
 } = require('./mission-finalization-boundary.cjs')
@@ -30,6 +33,7 @@ const TERMINAL_STATES = new Set([
   'registered',
   'staging_removed',
   'quarantined',
+  'staging_retained',
   'missing',
   'conflict',
 ])
@@ -536,7 +540,7 @@ function parseJournalValue(value, expectedStateClass = null) {
                 : parsed.state === 'quarantined'
                   ? parsed.revision === 4 && hasReceipt && hasQuarantine
                     && parsed.lastErrorCode === null
-                  : parsed.state === 'missing'
+                  : ['missing', 'staging_retained'].includes(parsed.state)
                     ? parsed.revision === 4 && hasReceipt && hasQuarantine
                       && parsed.lastErrorCode !== null
                     : parsed.state === 'conflict'
@@ -603,8 +607,8 @@ function normalizeMaintenanceResult(input, ticket) {
     ? new Set(['moved', 'target_only', 'both_present', 'neither_present', 'not_regular', 'changed'])
     : ticket.action === 'quarantine'
       ? new Set([
-        'moved', 'target_only', 'both_present', 'neither_present', 'not_regular',
-        'changed', 'staging_only',
+        'moved', 'target_only', 'both_present', 'neither_present', 'not_regular', 'changed',
+        'staging_retained',
       ])
       : new Set(['removed', 'source_absent', 'unexpected_final', 'not_regular'])
   if (!allowedOutcomes.has(input.outcome)) {
@@ -616,7 +620,9 @@ function normalizeMaintenanceResult(input, ticket) {
   let sourceIdentity = null
   let targetIdentity = null
   try {
-    if (input.sourceIdentity !== null) {
+    if (input.outcome === 'staging_retained') {
+      sourceIdentity = normalizeRetainedCustodyFileIdentity(input.sourceIdentity)
+    } else if (input.sourceIdentity !== null) {
       sourceIdentity = normalizeCustodyFileIdentity(input.sourceIdentity)
     }
     if (input.targetIdentity !== null) {
@@ -1351,6 +1357,9 @@ function createArchiveCustodyJournal({
         } else if (result.outcome === 'neither_present') {
           terminalState = 'missing'
           lastErrorCode = 'quarantine_neither_present'
+        } else if (result.outcome === 'staging_retained') {
+          terminalState = 'staging_retained'
+          lastErrorCode = 'publish_not_completed'
         } else {
           terminalState = 'conflict'
           lastErrorCode = `quarantine_${result.outcome}`
