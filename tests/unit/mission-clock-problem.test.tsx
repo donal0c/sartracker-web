@@ -165,6 +165,32 @@ describe('live positions timed before the recorded start [audit S3]', () => {
     expect(find(livePosition('11', '10:59:00'))).toEqual([{ from: START, confirmed: true }])
   })
 
+  it.each([['after', '11:01:00', null], ['before', '10:59:00', START]])(
+    "counts a position seen while someone's joining is still being saved as their first, when it is %s the start of the group", (_name, first, from) => {
+      const group: MissionParticipant = { ...person('11', START), kind: 'group', traccar_device_id: null, mission_team_id: 'team-1', traccar_group_id: '101', team_name: 'Team A' }
+      const joined = '2026-08-20T11:05:00.001Z'
+      const saving = createParticipationScope({ participants: [group], membershipEvents: [], observedCurrentMembers: [{ deviceId: '30', groupStart: START }] })
+      const saved = createParticipationScope({ participants: [group], membershipEvents: [{
+        id: 'event-1', sequence: 1, mission_id: 'mission-1', mission_team_id: 'team-1', traccar_device_id: '30', change: 'member', observed_at: joined }] })
+      const firstSeen = new Map<string, string>()
+      // The answer that showed the joining came just before the time saved for it.
+      const find = (scope: typeof SCOPE, time: string, answeredAt: string) => findEarlyReports(scope, answer([livePosition('30', time)]), answeredAt, firstSeen)
+      const early = find(saving, first, LATER)
+      expect(early).toEqual([{ from, confirmed: false }])
+      expect(assessMissionClock(START, saving, now, early)).toEqual({ affected: 'unconfirmed', count: 1 })
+      expect(find(saved, first, LATER)).toEqual([{ from: joined, confirmed: false }])
+      expect(find(saved, '11:02:00', NOW)).toEqual([{ from: joined, confirmed: true }])
+    })
+
+  it('starts afresh for someone removed and added again', () => {
+    const firstSeen = new Map<string, string>()
+    const find = (scope: typeof SCOPE, time: string) => findEarlyReports(scope, answer([livePosition('11', time)]), NOW, firstSeen)
+    expect(find(SCOPE, '10:58:00')).toEqual([{ from: START, confirmed: false }])
+    expect(find(createParticipationScope({ participants: [], membershipEvents: [] }), '10:58:00')).toEqual([])
+    const again = createParticipationScope({ participants: [person('11', LATER)], membershipEvents: [] })
+    expect(find(again, '10:59:00')).toEqual([{ from: LATER, confirmed: false }])
+  })
+
   it('is amber, not an alarm and never Tracking OK, until a new report shows which it is', () => {
     const result = headline({ affected: 'unconfirmed', count: 2 })
     expect(result).toMatchObject({ condition: 'attention', tone: 'warning', problems: ['2 not recorded yet'] })

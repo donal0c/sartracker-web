@@ -56,6 +56,8 @@ let outside: readonly string[]
 let secondTeam: readonly string[]
 /** Whether the app's reads of the participant list, or its saves of group changes, fail at this moment. */
 let failing: { read: boolean; save: boolean }
+/** Called when the app starts to save a group change, which waits for what it returns. */
+let beforeGroupSave: () => Promise<void>
 /** How far the laptop clock is ahead of the server and radios. */
 let laptopFastMs: number
 let reportEveryMs: number
@@ -76,6 +78,7 @@ beforeEach(async () => {
   outside = []
   secondTeam = []
   failing = { read: false, save: false }
+  beforeGroupSave = async () => undefined
   laptopFastMs = 0
   reportEveryMs = 600_000
   currentLagMs = 0
@@ -96,8 +99,11 @@ beforeEach(async () => {
         unique_id: null, category: null, group_id: members.includes(id) ? '101' : secondTeam.includes(id) ? '102' : null,
       }))
     },
-    getCurrentPositions: async () => [...members, ...outside, ...secondTeam].flatMap((id) =>
-      fixesFor(id).filter((fix) => Date.parse(fix.timestamp) <= Date.parse(realNow()) - currentLagMs).slice(-1)),
+    getCurrentPositions: async () => {
+      await answering
+      return [...members, ...outside, ...secondTeam].flatMap((id) =>
+        fixesFor(id).filter((fix) => Date.parse(fix.timestamp) <= Date.parse(realNow()) - currentLagMs).slice(-1))
+    },
     getBreadcrumbs: async (id: string, from: Date, to: Date) => between(id, from, to),
     getBreadcrumbsWithReport: async (id: string, from: Date, to: Date) => ({ accepted: between(id, from, to), rejected: [] }),
   } as unknown as TrackingPollerClient
@@ -127,6 +133,7 @@ async function startApp(): Promise<void> {
         return store.listMissionParticipants(missionId)
       },
       recordGroupMembershipEvents: async (input) => {
+        await beforeGroupSave()
         if (failing.save) throw new Error('disk full')
         return store.recordGroupMembershipEvents(input)
       },
@@ -493,6 +500,44 @@ describe('live positions timed before the recorded start, through the running ap
     expect(latest()).toContain("check this laptop's clock")
     expect(withPosition.length).toBeGreaterThan(0)
     expect(withPosition.filter((text) => !NOT_YET.test(text))).toEqual([])
+  }, 30_000)
+
+  it('is amber for the first position of a radio joining a selected group, before and after its joining is saved, and alarms on a newer one', async () => {
+    laptopFastMs = 4 * 60_000
+    members = []
+    outside = ['12']
+    realTime('11:00:30')
+    const mission = await start([])
+    await useParticipantStore.getState().controller!.addParticipant({
+      kind: 'group', confirmed_by: 'Coordinator', ref: { traccar_group_id: '101', name: 'Team A', member_device_ids: [] },
+    })
+    let saveJoining = () => {}
+    let answer = () => {}
+    beforeGroupSave = () => {
+      // Only the answer that lists the joining holds the first position; the next one waits.
+      answering = new Promise((resolve) => { answer = resolve })
+      return new Promise((resolve) => { saveJoining = resolve })
+    }
+    // The group's start is 11:04:30 by the laptop and the radio's own start is 11:10:30, so its position is between the two.
+    realTime('11:06:30')
+    withPosition = []
+    members = ['12']
+    outside = []
+    await vi.waitFor(() => expect(useTrackingStore.getState().snapshot.positions.map((row) => row.timestamp)).toEqual([day('11:06:01')]), wait)
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(await store.listGroupMembershipEvents(mission.id)).toEqual([])
+    expect(latest()).toMatch(NOT_YET)
+    saveJoining()
+    await vi.waitFor(() => expect(useParticipantStore.getState().membershipEvents).toHaveLength(1), wait)
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(withPosition.length).toBeGreaterThan(0)
+    expect(withPosition.filter((text) => !NOT_YET.test(text))).toEqual([])
+
+    realTime('11:07:30')
+    answer()
+    await polled('11:07:01', ['12'])
+    expect(latest()).toMatch(/^notRecorded\/alert\/POSITIONS ARE NOT BEING RECORDED: .*1 person/u)
+    expect(await saved(mission.id)).toEqual([])
   }, 30_000)
 
   it('says not recorded yet, and never alarms, at a normal start, when the last known positions are older than the start', async () => {

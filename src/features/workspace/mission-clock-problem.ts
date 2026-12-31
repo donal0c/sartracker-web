@@ -25,9 +25,9 @@ export type MissionClockProblem =
   /** The newest positions of these people are timed before their start, but may only be their last ones from before it. Not an alarm, but never "Tracking OK". */
   | { readonly affected: 'unconfirmed'; readonly count: number }
 
-/** Someone whose newest position is timed before their recorded start, with that start. */
+/** Someone whose newest position is timed before their recorded start, with that start, or null while it is still being saved. */
 type EarlyReport = {
-  readonly from: string
+  readonly from: string | null
   /** True when it is newer than the first one seen after that start; false while it is that first one. */
   readonly confirmed: boolean
 }
@@ -38,31 +38,38 @@ type EarlyReport = {
  * is remembered, because it cannot show a fast clock from an ordinary start;
  * only a later one that is still before the start is known to be new. Each
  * person is judged alone, and stays until a position of theirs is recorded.
+ * Someone joining a selected group is on the map before their start is saved,
+ * so a position seen then counts as the first one.
  *
  * @param scope who is taking part, and from when
  * @param snapshot what the tracking server last answered
  * @param answeredAt when it last answered, by the laptop clock
- * @param firstSeen the first position time seen after each start; added to here
+ * @param firstSeen each person's first position time still not recorded; kept up to date here
  */
 export function findEarlyReports(
-  scope: Pick<ParticipationScope, 'waitingForClockAt' | 'includesAt'>,
+  scope: Pick<ParticipationScope, 'waitingForClockAt' | 'includesAt' | 'operationalDeviceIdsAt'>,
   snapshot: Pick<TrackingSnapshot, 'positions' | 'breadcrumbs'>,
   answeredAt: string | null,
   firstSeen: Map<string, string>,
 ): readonly EarlyReport[] {
+  const takingPart = new Set(scope.operationalDeviceIdsAt(new Date().toISOString()))
+  // Someone removed and added again starts afresh.
+  for (const deviceId of [...firstSeen.keys()]) if (!takingPart.has(deviceId)) firstSeen.delete(deviceId)
   // The same choice as the map and People: history can be ahead of the current answer.
   return selectNewestKnownFixes(snapshot.positions, snapshot.breadcrumbs).flatMap<EarlyReport>((position) => {
-    if (position.data_origin !== 'live' || position.fix_time_unverified === true ||
-        scope.includesAt(position.device_id, position.timestamp)) return []
-    // Whose start is later than the moment this position was taken.
-    const from = scope.waitingForClockAt(position.timestamp).find((row) => row.deviceId === position.device_id)?.from
-    if (from === undefined) return []
-    const key = `${position.device_id} ${from}`
-    // An answer from before the start cannot show what the radio has sent since.
-    if (!firstSeen.has(key) && answeredAt !== null && answeredAt >= from) firstSeen.set(key, position.timestamp)
-    const first = firstSeen.get(key)
+    const { device_id: deviceId, timestamp } = position
+    if (position.data_origin !== 'live' || position.fix_time_unverified === true || !takingPart.has(deviceId)) return []
+    if (scope.includesAt(deviceId, timestamp)) {
+      firstSeen.delete(deviceId)
+      return []
+    }
+    // Whose start is later than the moment this position was taken; none while their joining is being saved.
+    const from = scope.waitingForClockAt(timestamp).find((row) => row.deviceId === deviceId)?.from ?? null
+    // An answer from before a saved start cannot show what the radio has sent since.
+    if (!firstSeen.has(deviceId) && (from === null || (answeredAt !== null && answeredAt >= from))) firstSeen.set(deviceId, timestamp)
+    const first = firstSeen.get(deviceId)
     // Out of date or not: a fast clock makes a new position look old, and it is not recorded either way.
-    return [{ from, confirmed: first !== undefined && position.timestamp > first }]
+    return [{ from, confirmed: from !== null && first !== undefined && timestamp > first }]
   })
 }
 
@@ -86,10 +93,10 @@ export function assessMissionClock(
   const waiting = scope?.waitingForClockAt(new Date(nowMs).toISOString()) ?? []
   const until = waiting.map((row) => row.from).sort().at(-1)
   if (until !== undefined) return { affected: 'people', count: waiting.length, until }
-  const lastStart = early.map((row) => row.from).sort().at(-1)
-  if (lastStart === undefined) return null
+  if (early.length === 0) return null
+  const lastStart = early.flatMap((row) => row.from ?? []).sort().at(-1)
   // One known to be new is enough for the alarm, which then counts everyone not being recorded.
-  return early.some((row) => row.confirmed) ? { affected: 'positions', count: early.length, until: lastStart }
+  return lastStart !== undefined && early.some((row) => row.confirmed) ? { affected: 'positions', count: early.length, until: lastStart }
     : { affected: 'unconfirmed', count: early.length }
 }
 
