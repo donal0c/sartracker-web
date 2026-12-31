@@ -1053,7 +1053,7 @@ describe('startMissionReviewRuntime', () => {
         selectedMissionId: FIRST_MISSION.id,
         error: 'mission B unavailable',
         replay: expect.objectContaining({
-          loading: false, result: null, selectedTime: time, error: expect.stringMatching(/stopped.*another mission/u),
+          loading: false, result: null, selectedTime: time, error: expect.stringMatching(/left unfinished.*another mission/u),
         }),
       }))
     })
@@ -1087,7 +1087,7 @@ describe('startMissionReviewRuntime', () => {
         const stopped = expect.objectContaining({
           selectedMissionId: FIRST_MISSION.id,
           replay: expect.objectContaining({
-            loading: false, selectedTime: time, error: expect.stringMatching(/stopped.*another mission/u),
+            loading: false, selectedTime: time, error: expect.stringMatching(/left unfinished.*another mission/u),
           }),
         })
         expect(cancelMissionReplay).toHaveBeenCalledOnce()
@@ -1118,7 +1118,7 @@ describe('startMissionReviewRuntime', () => {
           result: testCase.displayedFirst || testCase.includeMap ? firstReplay : null,
         })
         expect(testCase.includeMap ? stopped.mapEvidence : { status: 'error', message: stopped.error })
-          .toMatchObject({ status: 'error', message: expect.stringMatching(/stopped/u) })
+          .toMatchObject({ status: 'error', message: expect.stringMatching(/left unfinished/u) })
         const published = held.applyRuntime.mock.calls.length
         held.runtime.cancelRunningReplay()
         held.replayRead.resolve({ ...firstReplay, entries: [], totalCount: 0 })
@@ -1128,6 +1128,46 @@ describe('startMissionReviewRuntime', () => {
         await held.switching
       })
     }
+
+    for (const testCase of cases) {
+      it(`says a ${testCase.name} may still be running when its cancellation fails [DON-474]`, async () => {
+        const cancellation = Promise.withResolvers<boolean>()
+        const held = await startHeldSwitch(testCase, vi.fn().mockReturnValue(cancellation.promise))
+        const shownMessage = () => {
+          const { replay } = held.applyRuntime.mock.lastCall![0]
+          return testCase.includeMap ? replay.mapEvidence.message : replay.error
+        }
+        held.runtime.cancelRunningReplay()
+        // Nothing has confirmed the stop yet, so the first message must not claim it.
+        expect.soft(shownMessage()).toMatch(/left unfinished/u)
+        expect.soft(shownMessage()).not.toMatch(/stopped/u)
+
+        cancellation.reject(new Error('cancel channel failed'))
+        await vi.waitFor(() => expect(shownMessage()).toMatch(/could not stop.*may still be running/u))
+        expect(held.applyRuntime.mock.lastCall![0].replay).toMatchObject({ loading: false, loadingMore: false })
+
+        held.detailRead.reject(new Error('mission B unavailable'))
+        await held.switching
+        expect(shownMessage()).toMatch(/could not stop.*may still be running/u)
+        held.replayRead.resolve({ ...firstReplay, entries: [], totalCount: 0 })
+        await held.replaying
+      })
+    }
+
+    it('does not put a late cancellation failure over a newer Replay [DON-474]', async () => {
+      const cancellation = Promise.withResolvers<boolean>()
+      const held = await startHeldSwitch(cases[1], vi.fn().mockReturnValueOnce(cancellation.promise).mockResolvedValue(true))
+      held.runtime.cancelRunningReplay()
+      await held.runtime.seekReplay(time)
+      const published = held.applyRuntime.mock.calls.length
+      cancellation.reject(new Error('cancel channel failed'))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(held.applyRuntime).toHaveBeenCalledTimes(published)
+      expect(held.applyRuntime.mock.lastCall![0].replay).toMatchObject({ error: null, result: firstReplay })
+      held.replayRead.resolve(firstReplay)
+      held.detailRead.resolve({ auditEvents: [], breadcrumbCount: 1 })
+      await Promise.all([held.replaying, held.switching])
+    })
 
     it('keeps the replay under mission A when mission B fails to load', async () => {
       const held = await startHeldSwitch(cases[0])

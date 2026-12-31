@@ -646,7 +646,7 @@ describe('docked Review follows the running mission [audit B9]', { timeout: 30_0
 
     await openReview()
     await waitForSnapshot(first.id)
-    expect(field('mission-replay-error')?.textContent).toMatch(/stopped because Review closed/u)
+    expect(field('mission-replay-error')?.textContent).toMatch(/left unfinished because Review closed/u)
     readMissionReplay = store.readMissionReplay
     await seekReplayNow()
     await waitUntil(() => expect(useMissionReviewStore.getState().replay.result?.missionId).toBe(first.id))
@@ -657,6 +657,27 @@ describe('docked Review follows the running mission [audit B9]', { timeout: 30_0
     const { replay } = useMissionReviewStore.getState()
     await setOpen(false)
     expect(useMissionReviewStore.getState().replay).toBe(replay)
+  })
+
+  it('says on reopening that a Replay may still be running when it could not be cancelled [DON-474]', async () => {
+    const first = await startMission(FIRST_NAME, FIRST_MARKER, 52.01)
+    await openReview()
+    await waitForSnapshot(first.id)
+    clickButton('Replay')
+    const gate = deferred<void>()
+    readMissionReplay = async (...input) => {
+      const result = await store.readMissionReplay!(...input)
+      await gate.promise
+      return result
+    }
+    await seekReplayNow()
+    cancelMissionReplay.mockRejectedValueOnce(new Error('cancel channel failed'))
+    await setOpen(false)
+    await openReview()
+    await waitForSnapshot(first.id)
+    expect(field('mission-replay-error')?.textContent).toMatch(/could not stop.*may still be running/u)
+    await act(async () => gate.resolve())
+    expect(useMissionReviewStore.getState().replay).toMatchObject({ loading: false, result: null })
   })
 
   it('never says live positions are working from Review, which does not check them [DON-475]', async () => {

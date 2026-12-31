@@ -26,8 +26,11 @@ export const BUNDLE_BUDGETS = [
     // The audit fixes merged by 31 December 2026 took main to 619.9 KB. The
     // "positions are not being recorded" alarm [audit S3] adds 2.7 KB of
     // first-paint warning code and words (622.7 KB); the bound moves to 625 KB.
+    // Main then reached 623.9 KB. The Mission Review fixes [DON-467, DON-474,
+    // DON-475, DON-476, DON-481] add 2.2 KB of warnings and reasons (626.1 KB);
+    // the bound moves to 627 KB.
     pattern: /^index-.*\.js$/,
-    maxBytes: 625_000,
+    maxBytes: 627_000,
     reason: 'Main chunk holds first-paint JS, including Review loaded at startup (PR 76).',
   },
 ]
