@@ -77,6 +77,12 @@ afterEach(async () => {
   useMissionStore.setState(useMissionStore.getInitialState())
 })
 
+/** Drains background start-up work before closing, as the app does on quit. */
+async function closeStore(store: RealStore): Promise<void> {
+  await store.prepareClose()
+  store.close()
+}
+
 function fix(id: string, device_id: string, timestamp: string): NormalizedTrackingPosition {
   return {
     id, device_id, lat: 52.1, lon: -9.7, altitude: null, speed: null, battery: null, accuracy: null,
@@ -101,7 +107,7 @@ async function startTracking(options: {
     ?? await mkdtemp(path.join(tmpdir(), 'sartracker-received-positions-'))
   cleanups.push(() => rm(userDataPath, { recursive: true, force: true }))
   const store = createElectronMissionStore({ userDataPath })
-  cleanups.push(() => store.close())
+  cleanups.push(() => closeStore(store))
   const historyFrom = options.restart?.historyFrom ?? new Date(Date.now() - options.missionHours * HOUR_MS)
   const missionId = options.restart?.missionId ?? (await store.createMission({ name: 'Received positions', start_time: historyFrom.toISOString() })).id
   for (const id of DEVICES) {
@@ -429,7 +435,7 @@ describe('positions already received from the tracking server [DON-462]', () => 
     release()
 
     const restarted = createElectronMissionStore({ userDataPath: crashed })
-    cleanups.push(() => restarted.close())
+    cleanups.push(() => closeStore(restarted))
     await expect(tracking.savedIds(restarted)).resolves.toEqual([])
     expect(tracking.historyMayBeMissing(crashed)).toBe(true)
   }, 30_000)
@@ -466,7 +472,7 @@ describe('positions already received from the tracking server [DON-462]', () => 
     await reopened.withdrawOpenMissionHistoryClaims()
     const events = await reopened.listMissionEvents(tracking.missionId)
     expect(events.filter(({ event_type }) => event_type === 'tracking_history_recheck_required')).toHaveLength(1)
-    reopened.close()
+    await closeStore(reopened)
 
     const restarted = await startTracking({
       missionHours: 1,
@@ -486,7 +492,7 @@ describe('positions already received from the tracking server [DON-462]', () => 
     const userDataPath = await mkdtemp(path.join(tmpdir(), 'sartracker-withdraw-busy-'))
     cleanups.push(() => rm(userDataPath, { recursive: true, force: true }))
     const store = createElectronMissionStore({ userDataPath })
-    cleanups.push(() => store.close())
+    cleanups.push(() => closeStore(store))
     const from = new Date(Date.now() - HOUR_MS).toISOString()
     const until = new Date().toISOString()
     const { id } = await store.createMission({ name: 'Busy store', start_time: from })
@@ -521,7 +527,7 @@ describe('positions already received from the tracking server [DON-462]', () => 
     const userDataPath = await mkdtemp(path.join(tmpdir(), 'sartracker-withdraw-queued-'))
     cleanups.push(() => rm(userDataPath, { recursive: true, force: true }))
     const store = createElectronMissionStore({ userDataPath })
-    cleanups.push(() => store.close())
+    cleanups.push(() => closeStore(store))
     const from = new Date(Date.now() - HOUR_MS).toISOString()
     const until = new Date().toISOString()
     const { id } = await store.createMission({ name: 'Queued save', start_time: from })
