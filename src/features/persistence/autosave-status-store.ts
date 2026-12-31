@@ -79,7 +79,10 @@ export type AutosaveStatusState = {
   readonly lastSuccessAt: string | null
   readonly lastSuccessReason: AutosaveSyncReason | null
   readonly lastBackupPath: string | null
+  /** The newest unresolved failure of any kind. */
   readonly lastFailure: AutosaveFailure | null
+  /** Unresolved lifecycle failures, one per reason, newest last [DON-466]. */
+  readonly lifecycleFailures: readonly AutosaveFailure[]
   readonly observedMsSinceLastSuccess: number
   readonly configure: (input: AutosaveConfigureInput) => void
   readonly markDisabled: () => void
@@ -102,6 +105,7 @@ const INITIAL_STATE = {
   lastSuccessReason: null,
   lastBackupPath: null,
   lastFailure: null,
+  lifecycleFailures: [],
   observedMsSinceLastSuccess: 0,
 }
 
@@ -135,7 +139,9 @@ export const useAutosaveStatusStore = create<AutosaveStatusState>((set) => ({
     }),
   markSyncSucceeded: (input) =>
     set((state) => {
-      const lastFailure = selectRemainingFailure(state.lastFailure, input.reason)
+      // A good backup resolves routine failures and its own lifecycle reason.
+      const lifecycleFailures = withoutReason(state.lifecycleFailures, input.reason)
+      const lastFailure = lifecycleFailures.at(-1) ?? null
       return {
         phase: lastFailure === null ? 'synced' : 'failed',
         enabled: true,
@@ -144,19 +150,27 @@ export const useAutosaveStatusStore = create<AutosaveStatusState>((set) => ({
         lastSuccessReason: input.reason,
         lastBackupPath: input.backupPath,
         lastFailure,
+        lifecycleFailures,
         observedMsSinceLastSuccess: 0,
       }
     }),
   markSyncFailed: (input) =>
-    set({
-      phase: 'failed',
-      enabled: true,
-      lastAttemptAt: toIso(input.now),
-      lastFailure: {
+    set((state) => {
+      const lastFailure = {
         message: input.message,
         reason: input.reason,
         at: toIso(input.now),
-      },
+      }
+      return {
+        phase: 'failed',
+        enabled: true,
+        lastAttemptAt: toIso(input.now),
+        lastFailure,
+        // A newer failure must not hide an older one that still matters.
+        lifecycleFailures: LIFECYCLE_SYNC_REASONS.has(input.reason)
+          ? [...withoutReason(state.lifecycleFailures, input.reason), lastFailure]
+          : state.lifecycleFailures,
+      }
     }),
   markObservedElapsed: (input) =>
     set((state) => {
@@ -203,19 +217,20 @@ export function selectAutosaveWarning(state: AutosaveStatusState): string | null
 }
 
 /**
- * Returns a high-prominence alert only for lifecycle-forced backup failures.
+ * Returns a high-prominence alert only for lifecycle-forced backup failures,
+ * naming every unresolved one with the newest failure's message.
  */
 export function selectLifecycleBackupFailureAlert(
   state: AutosaveStatusState,
 ): LifecycleBackupFailureAlert | null {
-  const failure = state.lastFailure
-  if (failure === null || !LIFECYCLE_SYNC_REASONS.has(failure.reason)) {
+  const failure = state.lifecycleFailures.at(-1)
+  if (failure === undefined) {
     return null
   }
 
   return {
     reason: failure.reason,
-    reasonLabel: formatReasonLabel(failure.reason),
+    reasonLabel: state.lifecycleFailures.map(({ reason }) => formatReasonLabel(reason)).join(', '),
     message: failure.message,
   }
 }
@@ -225,20 +240,12 @@ function toIso(now?: Date): string {
   return (now ?? new Date()).toISOString()
 }
 
-/** Preserves lifecycle-specific failures until the matching lifecycle write succeeds. */
-function selectRemainingFailure(
-  lastFailure: AutosaveFailure | null,
-  successReason: AutosaveSyncReason,
-): AutosaveFailure | null {
-  if (lastFailure === null) {
-    return null
-  }
-
-  if (!LIFECYCLE_SYNC_REASONS.has(lastFailure.reason)) {
-    return null
-  }
-
-  return lastFailure.reason === successReason ? null : lastFailure
+/** Drops the failure resolved or replaced by a newer attempt for the same reason. */
+function withoutReason(
+  failures: readonly AutosaveFailure[],
+  reason: AutosaveSyncReason,
+): readonly AutosaveFailure[] {
+  return failures.filter((failure) => failure.reason !== reason)
 }
 
 /** Converts sync reason ids into readable operator-facing words. */

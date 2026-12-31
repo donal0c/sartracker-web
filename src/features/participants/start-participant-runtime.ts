@@ -299,6 +299,12 @@ export async function startParticipantRuntime(
   // A checkpoint refresh reads participants but not the membership event log.
   // It can recover its own read failure, never a failed full hydration.
   let membershipLoaded = false
+  // True while `participants` and `membershipEvents` hold a real read of this
+  // mission, false once a failed read has emptied them. Queued sightings are
+  // compared only with a real read: against the emptied list a join looks like
+  // no change and is lost. Unlike `membershipLoaded` it is already true while
+  // hydration works through the queue [DON-497].
+  let membershipRead = false
   let checkpointsLoaded = false
   let saving = false
   let rosterReadError: string | null = null
@@ -351,6 +357,7 @@ export async function startParticipantRuntime(
     pendingGroupNotices.clear()
     membershipWriteError = null
     membershipLoaded = false
+    membershipRead = false
     checkpointsLoaded = false
     saving = false
     loading = missionId !== null
@@ -398,12 +405,17 @@ export async function startParticipantRuntime(
       participants = nextParticipants
       membershipEvents = nextEvents
       backfillCheckpoints = nextCheckpoints
+      membershipRead = true
       // The first ready publication flushes deferred fixes synchronously.
       // Include observations made during the write, failed reads and replay.
       if (pendingMembershipWrite !== null && membershipWriteError !== null) {
         if (!await persistMembershipWrite(pendingMembershipWrite)) throw new Error(membershipWriteError)
         if (token !== refreshToken || activeMissionId !== missionId) return
-        if (pendingRosterObservations.length > 0) await drainRosterReconciliation()
+      }
+      // Sightings kept through a failed read wait here even when no save is
+      // owed; they are older than the held ones below [DON-497].
+      if (pendingRosterObservations.length > 0) {
+        await drainRosterReconciliation()
         if (token !== refreshToken || activeMissionId !== missionId) return
         if (membershipWriteError !== null) throw new Error(membershipWriteError)
       }
@@ -420,6 +432,7 @@ export async function startParticipantRuntime(
         participants = []
         membershipEvents = []
         backfillCheckpoints = []
+        membershipRead = false
         error = toErrorMessage(runtimeError)
       }
     } finally {
@@ -1137,7 +1150,11 @@ export async function startParticipantRuntime(
       observation.missionGeneration !== fence.missionGeneration)
   }
 
-  /** Serializes roster churn while preserving every accepted observation time. */
+  /**
+   * Serializes roster churn while preserving every accepted observation time.
+   * Until the people and membership have been read, this mission's sightings
+   * stay queued in order for the next successful read [DON-497].
+   */
   async function drainRosterReconciliation(): Promise<void> {
     if (rosterReconciliationRunning) return
     rosterReconciliationRunning = true
@@ -1154,6 +1171,12 @@ export async function startParticipantRuntime(
           resolveRosterWaiters(observation.version)
           continue
         }
+        if (!membershipRead) {
+          // Release the callers; hydration works through the queue later.
+          resolveRosterWaitersThroughQueued(observation.version)
+          retryBlocked = true
+          break
+        }
         if (pendingMembershipWrite !== null) {
           const retrySucceeded = await persistMembershipWrite(pendingMembershipWrite)
           if (!retrySucceeded) {
@@ -1161,14 +1184,8 @@ export async function startParticipantRuntime(
             retryBlocked = true
             break
           }
-          if (
-            activeMissionId !== observation.missionId ||
-            missionGeneration !== observation.missionGeneration
-          ) {
-            pendingRosterObservations.shift()
-            resolveRosterWaiters(observation.version)
-            continue
-          }
+          // The mission or the read may have changed during the save: check again.
+          continue
         }
         pendingRosterObservations.shift()
         const noticesBefore = membershipNotices
@@ -1312,16 +1329,23 @@ export async function startParticipantRuntime(
     return participants.find((participant) => participant.mission_team_id === teamId)?.team_name ?? 'selected group'
   }
 
-  /** Waits until every roster observation accepted before the finish fence has settled. */
+  /**
+   * Waits until every roster observation accepted before the finish fence has
+   * settled. Sightings kept until the people are read cannot settle here, so
+   * they are not waited for; Finish refuses while any remain [DON-497].
+   */
   async function waitForRosterReconciliation(): Promise<void> {
     while (
       inFlightRosterApplicationCount > 0 ||
       rosterReconciliationRunning ||
-      (pendingRosterObservations.length > 0 && membershipWriteError === null)
+      (pendingRosterObservations.length > 0 && membershipWriteError === null && membershipRead)
     ) {
       await new Promise<void>((resolve) => {
         rosterReconciliationWaiters.push(resolve)
+        // While unread, the queue stops at once and wakes this wait: looping on
+        // it would freeze the app before the outstanding read could reply.
         if (
+          membershipRead &&
           pendingRosterObservations.length > 0 &&
           !rosterReconciliationRunning
         ) void drainRosterReconciliation()
