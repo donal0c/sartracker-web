@@ -59,8 +59,12 @@ export function createOperationalPositionRetention(): OperationalPositionRetenti
       // Remember which rows were already known before this batch. The first
       // bad current report must still warn if history contains the same row.
       const repeated = scoped.positions.map(clock.known)
-      for (const fix of scoped.positions) clock.observe(fix, now)
-      const breadcrumbs = clock.breadcrumbs(scoped.breadcrumbs, now)
+      const current = new Map(positionsByDevice)
+      for (const fix of scoped.positions) {
+        clock.observe(fix, now, positionsByDevice.get(fix.device_id))
+        current.set(fix.device_id, fix)
+      }
+      const breadcrumbs = clock.breadcrumbs(scoped.breadcrumbs, now, current)
       const newest = getNewestBreadcrumbMsByDevice(breadcrumbs)
       const positions = scoped.positions.map((incoming, index) => {
         const previous = positionsByDevice.get(incoming.device_id)
@@ -75,7 +79,8 @@ export function createOperationalPositionRetention(): OperationalPositionRetenti
             DEFAULT_DEVICE_STALE_THRESHOLD_MS, now - (cacheWrittenAtByDevice.get(previous.device_id) ?? now),
             DEFAULT_CACHE_STALE_TTL_MS)
         }
-        return candidate.fix_time_suspect || candidate.fix_time_ahead_of_clock
+        return candidate.fix_time_suspect || candidate.fix_time_ahead_of_clock ||
+          Date.parse(candidate.timestamp) - now > FIX_TIME_AHEAD_TOLERANCE_MS
           ? annotatePositionHealth(candidate, newest.get(candidate.device_id), observedAt,
             DEFAULT_DEVICE_STALE_THRESHOLD_MS, candidate.cache_age_seconds === null ? null : candidate.cache_age_seconds * 1000,
             DEFAULT_CACHE_STALE_TTL_MS)
@@ -130,7 +135,8 @@ export function createOperationalPositionRetention(): OperationalPositionRetenti
           retainedPositions.push(position)
         }
       }
-      if (retainedPositions.length === 0) return filtered
+      const warned = filtered.positions.map(fix => clock.warn(fix, now))
+      if (retainedPositions.length === 0) return { ...filtered, positions: warned }
 
       const visibleDeviceIds = new Set([
         ...filtered.devices.map((device) => device.device_id),
@@ -144,7 +150,7 @@ export function createOperationalPositionRetention(): OperationalPositionRetenti
             .filter((device) => visibleDeviceIds.has(device.device_id))
             .map((device) => [device.device_id, device] as const),
         ]).values()],
-        positions: [...filtered.positions, ...retainedPositions],
+        positions: [...warned, ...retainedPositions.map(fix => clock.warn(fix, now))],
       }
     },
     reset,

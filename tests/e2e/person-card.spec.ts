@@ -163,6 +163,15 @@ test('clock catch-up cannot refresh a position or undo a correction [DON-523]', 
   await expect(card).toContainText('V 80269 84392')
   await expect(card).not.toContainText('age unknown')
   await page.screenshot({ path: testInfo.outputPath('corrected.png') })
+  await page.evaluate(() => window.__SARTRACKER_BROWSER_HARNESS__!.injectTrackingSnapshot({
+    devices: [{ device_id: 'alpha', name: 'Alpha', status: 'online', last_seen: new Date().toISOString(), unique_id: null, category: null }],
+    positions: [], breadcrumbs: [{ id: '5', device_id: 'alpha', lat: 51.99817, lon: -9.74406,
+      altitude: null, speed: null, battery: null, accuracy: null, timestamp: new Date(Date.now() + 300000).toISOString(),
+      timestamp_source: 'fix', source: null, data_origin: 'live', cache_age_seconds: null, device_cache_stale: false }],
+  }))
+  await expect(card).toContainText('V 80269 84392')
+  await expect(page.getByTestId('ws-tracking-headline')).toContainText('1 position time ahead of laptop clock')
+  await page.screenshot({ path: testInfo.outputPath('history-warning.png') })
 })
 
 test('a clock ahead of the laptop gets an amber explanation without an invented age [DON-386]', async ({ page }, testInfo) => {

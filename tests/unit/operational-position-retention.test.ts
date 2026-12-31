@@ -113,14 +113,17 @@ describe('operational position retention', () => {
     }
   })
 
-  it('rechecks history on a backwards clock step and retains the warning when time catches up [DON-523]', () => {
+  it('warns temporarily after a backwards step without poisoning a previously sound observation [DON-523]', () => {
     const retention = createOperationalPositionRetention()
     const breadcrumbs = [POSITION]
     const poll = (time: string) => retention.apply({ ...FIRST_SNAPSHOT, breadcrumbs }, ACTIVE_PARTICIPANT_SCOPE,
       new Date('2026-04-06T' + time + 'Z'), 'mission-1')
     expect(poll('11:00:00').positions).toEqual([POSITION])
-    expect(poll('10:56:00').breadcrumbs[0]?.fix_time_suspect).toBe(true)
-    expect(poll('11:00:00').positions[0]?.device_cache_stale).toBe(true)
+    const stepped = poll('10:56:00')
+    expect(stepped.positions[0]?.fix_time_ahead_of_clock).toBe(true)
+    expect(stepped.breadcrumbs[0]?.fix_time_suspect).toBeUndefined()
+    expect(retention.markForCache(POSITION).fix_time_suspect).toBeUndefined()
+    expect(poll('11:00:00').positions).toEqual([POSITION])
   })
 
   it('updates health without rereading unchanged history on omitted polls [DON-427]', () => {
@@ -140,9 +143,13 @@ describe('operational position retention', () => {
       expect(current.breadcrumbs.at(-1)?.fix_time_suspect).toBe(true)
     }
     expect(retention.apply(omitted, ACTIVE_PARTICIPANT_SCOPE,
-      new Date('2026-04-06T11:01:00Z'), 'mission-1').positions).toEqual([POSITION])
-    expect(retention.apply(omitted, ACTIVE_PARTICIPANT_SCOPE,
-      new Date('2026-04-06T11:05:00Z'), 'mission-1').positions).toEqual([])
+      new Date('2026-04-06T11:01:00Z'), 'mission-1').positions[0]?.fix_time_ahead_of_clock).toBe(true)
+    for (let i = 1; i < 10; i++) {
+      const skewed = { ...POSITION, id: 'skew-' + i, timestamp: new Date(Date.parse('2026-04-06T11:01:00Z') + i * 1000).toISOString(),
+        fix_time_suspect: true as const }
+      retention.apply({ ...omitted, positions: [skewed] }, ACTIVE_PARTICIPANT_SCOPE,
+        new Date(skewed.timestamp), 'mission-1')
+    }
     expect(reads).toBe(0)
   })
 
@@ -181,7 +188,14 @@ describe('operational position retention', () => {
       ACTIVE_PARTICIPANT_SCOPE, new Date('2026-04-06T11:00:05.000Z'), 'mission-1')
 
     expect(omitted.breadcrumbs[1]?.fix_time_suspect).toBe(true)
-    expect(selectNewestKnownFixes(omitted.positions, omitted.breadcrumbs)).toEqual([POSITION])
+    expect(selectNewestKnownFixes(omitted.positions, omitted.breadcrumbs)[0]).toMatchObject({
+      id: POSITION.id, device_cache_stale: true, fix_time_ahead_of_clock: true,
+    })
+    const fixed = { ...POSITION, id: 'fixed', timestamp: '2026-04-06T11:00:10.000Z' }
+    const recovered = retention.apply({ ...FIRST_SNAPSHOT, positions: [fixed], breadcrumbs: [POSITION, futureBreadcrumb] },
+      ACTIVE_PARTICIPANT_SCOPE, new Date(fixed.timestamp), 'mission-1')
+    expect(recovered.positions).toEqual([fixed])
+    expect(selectNewestKnownFixes(recovered.positions, recovered.breadcrumbs)).toEqual([fixed])
   })
 
   it('advances retained cache age and expires by cache age after an omitted current row [DON-267]', () => {

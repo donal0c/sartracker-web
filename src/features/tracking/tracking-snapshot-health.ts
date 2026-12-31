@@ -131,10 +131,8 @@ export function annotatePositionHealth(
 ): NormalizedTrackingPosition {
   const fixTimeMs = Date.parse(position.timestamp)
   const positionAgeMs = Math.max(0, now.getTime() - fixTimeMs)
-  const ahead = fixTimeMs - now.getTime() > FIX_TIME_AHEAD_TOLERANCE_MS
-  const suspect = position.fix_time_suspect || ahead
   const fixTimeAheadOfClock =
-    ahead ||
+    fixTimeMs - now.getTime() > FIX_TIME_AHEAD_TOLERANCE_MS ||
     (newestBreadcrumbMs !== undefined && newestBreadcrumbMs - now.getTime() > FIX_TIME_AHEAD_TOLERANCE_MS)
   const cacheAgeSeconds = position.data_origin === 'cache' && cacheAgeMs !== null
     ? Math.floor(cacheAgeMs / 1000)
@@ -142,13 +140,12 @@ export function annotatePositionHealth(
   const fixTimeUnverified =
     position.fix_time_unverified === true || position.timestamp_source !== 'fix'
   const deviceCacheStale =
-    suspect ||
+    position.fix_time_suspect === true ||
     fixTimeAheadOfClock ||
     positionAgeMs > deviceStaleThresholdMs ||
     (position.data_origin === 'cache' && cacheAgeMs !== null && cacheAgeMs > cacheStaleTtlMs)
 
   if (
-    (position.fix_time_suspect === true) === suspect &&
     position.cache_age_seconds === cacheAgeSeconds &&
     position.device_cache_stale === deviceCacheStale &&
     position.fix_time_unverified === fixTimeUnverified &&
@@ -166,7 +163,6 @@ export function annotatePositionHealth(
     cache_age_seconds: cacheAgeSeconds,
     device_cache_stale: deviceCacheStale,
     fix_time_unverified: fixTimeUnverified,
-    ...(suspect ? { fix_time_suspect: true } : {}),
     ...(fixTimeAheadOfClock ? { fix_time_ahead_of_clock: true } : {}),
   }
 }
