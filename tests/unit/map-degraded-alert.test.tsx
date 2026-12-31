@@ -108,10 +108,16 @@ describe('saved drawings that did not load [DON-493]', () => {
       expect(note()?.getAttribute('role')).toBe('alert')
       expect(note()?.textContent).toContain('Saved drawings did not load')
       expect(note()?.textContent).toContain('disk read failed')
+      // The note itself can scroll away under a later failure; the pinned line says so whatever is scrolled.
+      // Its place on screen is measured in tests/e2e/devices-workspace.spec.ts.
+      const pinned = () => [...host.querySelectorAll('.sticky')].map((element) => element.textContent)
+      expect(pinned()).toEqual(['Saved drawings missing. '])
       act(() => useDrawingStore.setState({ error: 'Search areas require at least three points.' }))
       expect(host.querySelector('[data-testid="drawing-error"]')).not.toBeNull()
+      expect(pinned()).toEqual(['Saved drawings missing. Map Tools error: Search areas require at least three points.'])
       act(() => useDrawingStore.setState({ error: null }))
       expect(note()).not.toBeNull()
+      expect(pinned()).toEqual(['Saved drawings missing. '])
       const retry = () => host.querySelector<HTMLButtonElement>('[data-testid="drawing-load-retry"]')!
       act(() => retry().click())
       expect(retries).toBe(1)

@@ -102,20 +102,22 @@ export function MapDegradedAlert({ mapHealth, offlineReadiness, discoveryDetail,
       role="region"
       tabIndex={0}
     >
-      {drawingError === null ? null : (
+      {drawingError === null && drawingLoadError === null ? null : (
         // Sticky at the top of the list, so it is in view however far the warnings have been scrolled (DON-381).
-        // It is the only pinned alert, exactly as before DON-406: the pinned height never grows.
+        // It is the only pinned alert (DON-406). Missing drawings are named in it in three words, on the same
+        // line, so a later failure that scrolls the list cannot hide them; the note below says the rest [DON-493].
         <p
           className="pointer-events-auto sticky top-0 z-10 shrink-0 border border-rose-300/75 bg-stone-950 px-3 py-1.5 text-left text-xs font-bold text-rose-50 shadow-lg shadow-black/40"
-          data-testid="drawing-error"
+          data-testid={drawingError === null ? 'drawings-missing-pinned' : 'drawing-error'}
           role="alert"
         >
-          Map Tools error: {drawingError}
+          {drawingLoadError === null ? null : <span data-testid="drawings-missing">Saved drawings missing. </span>}
+          {drawingError === null ? null : `Map Tools error: ${drawingError}`}
         </p>
       )}
       {drawingLoadError === null ? null : (
         <div
-          className="pointer-events-auto shrink-0 border border-rose-300/75 bg-stone-950 px-3 py-1.5 text-left text-xs font-bold text-rose-50 shadow-lg shadow-black/40"
+          className="pointer-events-auto max-w-full shrink-0 break-words border border-rose-300/75 bg-stone-950 px-3 py-1.5 text-left text-xs font-bold text-rose-50 shadow-lg shadow-black/40"
           data-testid="drawing-load-error"
           role="alert"
         >
