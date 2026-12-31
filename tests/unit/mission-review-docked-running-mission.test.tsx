@@ -59,6 +59,8 @@ describe('docked Review follows the running mission [audit B9]', { timeout: 30_0
   let upsertSearchAssignment: MissionStore['upsertSearchAssignment']
   let readMissionReview: MissionStore['readMissionReview']
   let readMissionReplay: MissionStore['readMissionReplay']
+  let readMissionReplayTrackChunk: MissionStore['readMissionReplayTrackChunk']
+  let readMissionReplayFilterPage: MissionStore['readMissionReplayFilterPage']
   let cancelMissionReplay: ReturnType<typeof vi.fn>
 
   beforeEach(async () => {
@@ -70,6 +72,8 @@ describe('docked Review follows the running mission [audit B9]', { timeout: 30_0
     upsertSearchAssignment = store.upsertSearchAssignment
     readMissionReview = store.readMissionReview
     readMissionReplay = store.readMissionReplay
+    readMissionReplayTrackChunk = store.readMissionReplayTrackChunk
+    readMissionReplayFilterPage = store.readMissionReplayFilterPage
     cancelMissionReplay = vi.fn(async (requestId: string) => await store.cancelMissionReplay!(requestId))
     missions = await startMissionRuntime({ missionStore: store, applyRuntime: applyMissionRuntime })
     await startLiveReview()
@@ -680,6 +684,37 @@ describe('docked Review follows the running mission [audit B9]', { timeout: 30_0
     expect(useMissionReviewStore.getState().replay).toMatchObject({ loading: false, result: null })
   })
 
+  it('keeps the reason an outing search failed when Review closes after it replaced a track page [DON-474]', async () => {
+    const first = await startMission(FIRST_NAME, FIRST_MARKER, 52.01)
+    await openReview()
+    await waitForSnapshot(first.id)
+    clickButton('Replay')
+    readMissionReplay = async (...input) => ({ ...await store.readMissionReplay!(...input), nextCursor: 'next-page' })
+    const trackPage = deferred<never>()
+    // The map reads the same pages with its own larger limit; only the page button is held.
+    readMissionReplayTrackChunk = async (input) => {
+      if (input.trackLimit === 1_000) throw new Error('map page unavailable')
+      return await trackPage.promise
+    }
+    readMissionReplayFilterPage = async () => { throw new Error('outing search failed on disk') }
+    await seekReplayNow()
+    await waitUntil(() => expect(useMissionReviewStore.getState().replay.mapEvidence?.status).toBe('error'))
+    await press('mission-replay-load-more')
+    expect(field('mission-replay-load-more')?.disabled).toBe(true)
+    await press('mission-replay-outing-filter-search-apply')
+    await waitUntil(() => expect(field('mission-replay-error')?.textContent).toContain('outing search failed on disk'))
+
+    await setOpen(false)
+    await openReview()
+    await waitForSnapshot(first.id)
+    expect(field('mission-replay-error')?.textContent).toContain('outing search failed on disk')
+    expect(field('mission-replay-error')?.textContent).not.toContain('left unfinished')
+    expect(field('mission-replay-load-more')?.disabled).toBe(false)
+    expect(field('mission-replay-outing-filter-search-apply')?.disabled).toBe(false)
+    await act(async () => trackPage.reject(new Error('late track failure')))
+    expect(field('mission-replay-error')?.textContent).toContain('outing search failed on disk')
+  })
+
   it('never says live positions are working from Review, which does not check them [DON-475]', async () => {
     const first = await startMission(FIRST_NAME, FIRST_MARKER, 52.01)
     await openReview()
@@ -762,6 +797,8 @@ describe('docked Review follows the running mission [audit B9]', { timeout: 30_0
         upsertSearchAssignment: (input) => upsertSearchAssignment!(input),
         readMissionReview: (...input) => readMissionReview(...input),
         readMissionReplay: (...input) => readMissionReplay!(...input),
+        readMissionReplayTrackChunk: (...input) => readMissionReplayTrackChunk!(...input),
+        readMissionReplayFilterPage: (...input) => readMissionReplayFilterPage!(...input),
         cancelMissionReplay: (requestId) => cancelMissionReplay(requestId),
       },
       layerCatalogStore: { listMetadata: async () => [] },

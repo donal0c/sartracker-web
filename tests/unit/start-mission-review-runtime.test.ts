@@ -1152,6 +1152,42 @@ describe('startMissionReviewRuntime', () => {
       })
     }
 
+    for (const outcome of ['failure', 'success'] as const) {
+      for (const [held, settled] of [
+        [cases[1], cases[3]], [cases[2], cases[3]], [cases[3], cases[1]], [cases[3], cases[2]],
+      ] as const) {
+        it(`clears a ${held.name} replaced by the ${settled.name} without hiding the latter's ${outcome} [DON-474]`, async () => {
+          const settledRead = outcome === 'failure'
+            ? vi.fn().mockRejectedValue(new Error('evidence read failed'))
+            : vi.fn().mockResolvedValue({ ...firstReplay, entries: [], totalCount: 0 })
+          const applyRuntime = vi.fn()
+          const runtime = await startMissionReviewRuntime({
+            missionStore: createMissionReviewStoreStub({
+              listMissions: vi.fn().mockResolvedValue([FIRST_MISSION]),
+              readMissionReview: vi.fn().mockResolvedValue({ auditEvents: [], breadcrumbCount: 1 }),
+              readMissionReplay: vi.fn().mockResolvedValue(firstReplay),
+              cancelMissionReplay: vi.fn().mockResolvedValue(true),
+              [held.read]: vi.fn().mockReturnValue(new Promise(() => undefined)),
+              [settled.read]: settledRead,
+            }),
+            layerCatalogStore: { listMetadata: vi.fn().mockResolvedValue([]) },
+            applyRuntime,
+          })
+          await runtime.load(FIRST_MISSION.id)
+          await runtime.seekReplay(time)
+          void held.start(runtime)
+          await settled.start(runtime)
+          expect(settledRead).toHaveBeenCalledOnce()
+
+          runtime.cancelRunningReplay()
+          expect(applyRuntime.mock.lastCall![0].replay).toMatchObject({
+            loading: false, loadingMore: false, outingFilters: { loading: false },
+            error: outcome === 'failure' ? 'evidence read failed' : null,
+          })
+        })
+      }
+    }
+
     it('never blames a second unfinished Replay for the first one\'s failed cancellation [DON-474]', async () => {
       const cancellation = Promise.withResolvers<boolean>()
       const cancelMissionReplay = vi.fn().mockReturnValueOnce(cancellation.promise).mockResolvedValue(true)

@@ -1095,14 +1095,17 @@ export async function startMissionReviewRuntime(
 
   /**
    * Cancels Replay work in flight, fences its late results and says that it was
-   * left unfinished, so no spinner outlives its request. Returns whether any was
-   * running. A failed cancellation is logged.
+   * left unfinished, so no spinner outlives its request. Returns whether anything
+   * was still shown as loading. A failed cancellation is logged.
    */
   function stopRunningReplay(): boolean {
     const { replay } = state
     const mapLoading = replay.mapEvidence?.status === 'loading'
     const reading = replay.loading || replay.loadingMore || replay.outingFilters.loading
     if (!mapLoading && !reading) return false
+    // A read replaced by another leaves its loading flag set. If that other read has
+    // settled, nothing is running, and the reason it failed must stay on screen.
+    const requestRunning = activeReplayRequestId !== null
     replayToken += 1
     cancelActiveReplayRead()
     state = {
@@ -1112,7 +1115,7 @@ export async function startMissionReviewRuntime(
         loading: false,
         loadingMore: false,
         outingFilters: { ...replay.outingFilters, loading: false },
-        error: reading ? REPLAY_UNFINISHED_MESSAGE : replay.error,
+        error: requestRunning ? REPLAY_UNFINISHED_MESSAGE : replay.error,
         ...(replay.mapEvidence === undefined || !mapLoading ? {} : {
           mapEvidence: { ...replay.mapEvidence, status: 'error', message: `${REPLAY_UNFINISHED_MESSAGE}.` },
         }),
