@@ -257,8 +257,9 @@ function fillReferenceLedger(database: InstanceType<typeof Database>, mappings: 
       // Each belongs to the marker that holds the photo, as every version the app writes does.
       const marker = database.prepare('SELECT id, attachment_path FROM markers WHERE id = ?')
         .get(target?.references.find(({ referenceKind }) => referenceKind === 'marker')?.referenceId)
+      const created = target?.references.find(({ referenceKind }) => referenceKind === 'marker_created')?.referenceId
       insert.run({
-        ...template, id, object_id: marker.id, audit_event_id: null, version_sequence: 1_000 + index,
+        ...template, id, object_id: marker.id, audit_event_id: created, version_sequence: 1_000 + index,
         state_json: JSON.stringify({ ...JSON.parse(template.state_json), attachment_path: marker.attachment_path }),
       })
       target?.references.push({ referenceId: id, referenceKind: 'marker_version' })
@@ -1007,10 +1008,36 @@ describe('archive correction for a mission with many photos [audit B8]', () => {
     })
   }
 
-  it.each([
-    ['their saved versions', ['marker']],
-    ['their audit events', ['marker', 'marker_version']],
-  ])('refuses a large restore, and keeps an earlier block, when two markers hold exchanged photos unlike %s', async (_label, kinds) => {
+  /** Turns the first saved version of each marker into the baseline recorded for older missions. */
+  function makeLegacyBaselines(database: InstanceType<typeof Database>, markers: readonly Row[]): void {
+    for (const { id } of markers) {
+      expect(database.prepare(`UPDATE mission_object_versions SET operation = 'legacy_baseline',
+        completeness = 'legacy_baseline', audit_event_id = NULL
+        WHERE object_type = 'marker' AND object_id = ? AND version_sequence = 1`).run(id).changes).toBe(1)
+    }
+  }
+
+  const VERSIONS_OF = "object_type = 'marker' AND object_id = ?"
+
+  it.each<readonly [string, readonly string[], (database: InstanceType<typeof Database>, markers: readonly Row[]) => void]>([
+    ['unlike their saved versions', ['marker'], () => undefined],
+    ['unlike their audit events', ['marker', 'marker_version'], () => undefined],
+    ['and their versions have lost their audit links', ['marker', 'marker_version'], (database, markers) => {
+      for (const { id } of markers) {
+        database.prepare(`UPDATE mission_object_versions SET audit_event_id = NULL WHERE ${VERSIONS_OF}`).run(id)
+      }
+    }],
+    ['and their versions link to another kind of event', ['marker', 'marker_version'], (database, markers) => {
+      const other = database.prepare("SELECT id FROM mission_events WHERE event_type = 'marker_attachment_ingested'").get()
+      for (const { id } of markers) {
+        database.prepare(`UPDATE mission_object_versions SET audit_event_id = ? WHERE ${VERSIONS_OF}`).run(other.id, id)
+      }
+    }],
+    ['and their legacy baselines are unlike their earlier audit events', ['marker', 'marker_version'], makeLegacyBaselines],
+    ['and they have no saved version', ['marker'], (database, markers) => {
+      for (const { id } of markers) database.prepare(`DELETE FROM mission_object_versions WHERE ${VERSIONS_OF}`).run(id)
+    }],
+  ])('refuses a large restore, and keeps an earlier block, when two markers hold exchanged photos %s', async (_label, kinds, damage) => {
     const userDataPath = createUserDataPath()
     const store = openStore(userDataPath)
     let missionId = ''
@@ -1022,7 +1049,16 @@ describe('archive correction for a mission with many photos [audit B8]', () => {
       await store.upsertMarker({ ...markers[2], attachment_path: markers[3]?.attachment_path })
       await store.upsertMarker({ ...markers[3], attachment_path: markers[2]?.attachment_path })
       await expect(store.getMission(missionId)).resolves.toMatchObject({ storage_state: 'live' })
-      exchangePhotos(userDataPath, markers.slice(0, 2), kinds)
+      const exchanged = markers.slice(0, 2)
+      exchangePhotos(userDataPath, exchanged, kinds)
+      withDatabase(userDataPath, (database) => damage(database, exchanged))
+      if (!kinds.includes('marker_version')) {
+        // The list names only the versions which are still stored.
+        const stored = withDatabase(userDataPath, (database) => new Set(database
+          .prepare('SELECT id FROM mission_object_versions').all().map(({ id }: Row) => id)))
+        editRelocations(userDataPath, (relocations) => relocations.filter(({ referenceKind, referenceId }) =>
+          referenceKind !== 'marker_version' || stored.has(referenceId)))
+      }
       await expect(store.getMission(missionId)).resolves.toMatchObject({ storage_state: 'cleanup_in_progress' })
       await expect(store.readMissionReview({ missionId, includeTelemetry: false, auditLimit: 500 })).rejects.toThrow()
     } finally {
@@ -1030,6 +1066,48 @@ describe('archive correction for a mission with many photos [audit B8]', () => {
     }
     storeEarlierVersionBlock(userDataPath)
     await expectBlockKept(userDataPath, missionId)
+  }, 120_000)
+
+  it('accepts a large restore of an older mission whose markers have legacy baselines, before and after an edit', async () => {
+    const userDataPath = createUserDataPath()
+    const store = openStore(userDataPath)
+    try {
+      const { missionId } = await restoreMissionWithManyPhotos(userDataPath, store)
+      const markers = withDatabase(userDataPath, (database) => {
+        const all = database.prepare('SELECT * FROM markers WHERE mission_id = ? ORDER BY display_order').all(missionId) as Row[]
+        makeLegacyBaselines(database, all)
+        return all
+      })
+      await expect(store.getMission(missionId)).resolves.toMatchObject({ storage_state: 'live' })
+      await store.upsertMarker({ ...markers[0], attachment_path: null })
+      await store.deleteMarker(String(markers[1]?.id))
+      await expect(store.getMission(missionId)).resolves.toMatchObject({ storage_state: 'live' })
+    } finally {
+      await closeStore(store)
+    }
+  }, 120_000)
+
+  it('refuses two markers whose photos and saved edits after a large restore are exchanged unlike the audit events', async () => {
+    const userDataPath = createUserDataPath()
+    const store = openStore(userDataPath)
+    try {
+      const { missionId } = await restoreMissionWithManyPhotos(userDataPath, store)
+      const [first, second] = withDatabase(userDataPath, (database) => database
+        .prepare('SELECT * FROM markers WHERE mission_id = ? ORDER BY display_order LIMIT 2').all(missionId)) as Row[]
+      await store.upsertMarker({ ...first, name: 'First renamed' })
+      await store.upsertMarker({ ...second, name: 'Second renamed' })
+      await expect(store.getMission(missionId)).resolves.toMatchObject({ storage_state: 'live' })
+      withDatabase(userDataPath, (database) => {
+        for (const [marker, other] of [[first, second], [second, first]]) {
+          database.prepare('UPDATE markers SET attachment_path = ? WHERE id = ?').run(other?.attachment_path, marker?.id)
+          database.prepare(`UPDATE mission_object_versions SET state_json = json_set(state_json, '$.attachment_path', ?)
+            WHERE ${VERSIONS_OF} AND version_sequence = 2`).run(other?.attachment_path, marker?.id)
+        }
+      })
+      await expect(store.getMission(missionId)).resolves.toMatchObject({ storage_state: 'cleanup_in_progress' })
+    } finally {
+      await closeStore(store)
+    }
   }, 120_000)
 
   it('refuses a marker edited after a large restore whose current photo is not the one its last edit saved', async () => {

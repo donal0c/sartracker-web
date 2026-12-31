@@ -24,6 +24,10 @@ const REFERENCE_KINDS = new Set([
   'marker_attachment_ingested', 'marker_created', 'marker_updated', 'marker_deleted',
 ])
 
+const EVENT_TYPE_OF_OPERATION = Object.freeze({
+  created: 'marker_created', updated: 'marker_updated', retired: 'marker_deleted',
+})
+
 /** Parses one bounded event object, allowing extra size only for a valid correction relocation ledger. */
 function parseBoundedMissionEventDetails(eventType, detailsJson, missionId) {
   if (typeof detailsJson !== 'string') return null
@@ -139,62 +143,76 @@ function matchesRestoredReferences(database, missionId, unlockEventRowid, reloca
 /**
  * Reads each photo reference as the restore left it, keyed by its kind and record ID.
  * Throws ArchiveAttachmentError for a record that the archive reader would refuse, and
- * for a marker whose current photo, saved versions and audit events disagree: the app
- * writes all three together, so a difference could put a photo at the wrong location.
+ * for a marker whose current photo, saved versions and audit events disagree or are not
+ * linked: the app writes all three together, so a gap could put a photo at the wrong location.
  */
 function readRestoredReferences(database, missionId, unlockEventRowid) {
   const references = new Map()
   const add = (kind, id, photo, relativePath) => {
     if (photo !== undefined && photo !== null && photo !== '') references.set(`${kind}\0${id}`, { photo, relativePath })
   }
-  const savedMarkers = new Map()
-  for (const event of database.prepare(`SELECT id, event_type, details_json FROM mission_events
-    WHERE mission_id = ? AND rowid < ? AND event_type IN (
-      'marker_attachment_ingested', 'marker_created', 'marker_updated', 'marker_deleted')`)
-    .iterate(missionId, unlockEventRowid)) {
+  const markerEvents = new Map()
+  // Photos named by events that no saved version is linked to: those older than a legacy baseline.
+  const unversionedPhotos = new Map()
+  for (const event of database.prepare(`SELECT id, event_type, details_json, rowid > ? AS follows,
+      id IN (SELECT audit_event_id FROM mission_object_versions
+        WHERE mission_id = ? AND object_type = 'marker' AND audit_event_id IS NOT NULL) AS versioned
+    FROM mission_events WHERE mission_id = ? AND (event_type IN ('marker_created', 'marker_updated', 'marker_deleted')
+      OR (event_type = 'marker_attachment_ingested' AND rowid < ?)) ORDER BY rowid`)
+    .iterate(unlockEventRowid, missionId, missionId, unlockEventRowid)) {
     const { details, custody } = readEventAttachment(event.event_type, event.details_json, missionId)
-    // Before version 2 custody the app recorded only the path, so any other field here is
-    // what remains of a damaged version 2 record, not a photo saved without custody.
-    if (event.event_type === 'marker_attachment_ingested' && custody === undefined
-      && !hasExactKeys(details, 'attachment_path')) {
+    const photo = details.attachment_path
+    if (event.event_type !== 'marker_attachment_ingested') {
+      markerEvents.set(event.id, { type: event.event_type, markerId: details.marker_id, photo, follows: event.follows === 1 })
+      if (event.versioned === 0 && photo !== undefined) unversionedPhotos.set(details.marker_id, photo)
+    } else if (custody === undefined && !hasExactKeys(details, 'attachment_path')) {
+      // Before version 2 custody the app recorded only the path, so any other field here is
+      // what remains of a damaged version 2 record, not a photo saved without custody.
       throw new ArchiveAttachmentError(
         'ARCHIVE_ATTACHMENT_INVALID', 'Restored photo custody record is incomplete.')
     }
-    if (event.event_type === 'marker_created' || event.event_type === 'marker_updated') savedMarkers.set(event.id, details)
-    add(event.event_type, event.id, details.attachment_path,
-      details.custody_version === 2 ? details.relative_path : null)
+    if (event.follows === 0) {
+      add(event.event_type, event.id, photo, details.custody_version === 2 ? details.relative_path : null)
+    }
   }
   // A marker edited after the restore keeps its restored photo in the version before the edit.
   const restoredPhotos = new Map()
   const latestPhotos = new Map()
   const editedMarkers = new Set()
-  for (const version of database.prepare(`SELECT id, object_id, operation, audit_event_id, state_json,
-      EXISTS (SELECT 1 FROM mission_events AS event
-        WHERE event.id = mission_object_versions.audit_event_id AND event.rowid > ?) AS follows
+  for (const version of database.prepare(`SELECT id, object_id AS marker_id, operation, completeness, audit_event_id, state_json
     FROM mission_object_versions WHERE mission_id = ? AND object_type = 'marker'
-    ORDER BY object_id, version_sequence`).iterate(unlockEventRowid, missionId)) {
+    ORDER BY object_id, version_sequence`).iterate(missionId)) {
     const state = readVersionState(version.state_json)
     const photo = state.attachment_path
-    if (version.follows === 1) {
-      editedMarkers.add(version.object_id)
+    const event = markerEvents.get(version.audit_event_id)
+    let expected
+    if (version.operation === 'legacy_baseline' && version.completeness === 'legacy_baseline'
+      && !latestPhotos.has(version.marker_id)) {
+      // Only the first record of an older marker has no audit event of its own. The baseline of
+      // a marker too large to copy says so, and leaves only its earlier events to compare.
+      expected = unversionedPhotos.has(version.marker_id) ? unversionedPhotos.get(version.marker_id) : photo
     } else {
-      const saved = savedMarkers.get(version.audit_event_id)
-      if (saved !== undefined) {
-        requireSameValue(saved.marker_id, version.object_id)
-        requireSameValue(saved.attachment_path, photo)
-      } else if (version.operation === 'retired' && latestPhotos.has(version.object_id)) {
-        // Removing a marker keeps its photo, and its audit event names none.
-        requireSameValue(latestPhotos.get(version.object_id), photo)
-      }
-      restoredPhotos.set(version.object_id, photo)
+      requireSameValue(event?.type, EVENT_TYPE_OF_OPERATION[version.operation] ?? 'none')
+      requireSameValue(event.markerId, version.marker_id)
+      // Removing a marker keeps its photo, and its audit event names none.
+      expected = version.operation === 'retired' ? latestPhotos.get(version.marker_id) : event.photo
+    }
+    if (state.legacy_state_omitted !== true) requireSameValue(expected, photo)
+    latestPhotos.set(version.marker_id, expected)
+    if (event?.follows === true) {
+      editedMarkers.add(version.marker_id)
+    } else {
+      restoredPhotos.set(version.marker_id, photo)
       add('marker_version', version.id, photo, null)
     }
-    // The baseline of a marker too large to copy says so, and holds no photo to compare.
-    if (state.legacy_state_omitted !== true) latestPhotos.set(version.object_id, photo)
   }
   for (const marker of database.prepare('SELECT id, attachment_path AS photo FROM markers WHERE mission_id = ?')
     .iterate(missionId)) {
-    if (latestPhotos.has(marker.id)) requireSameValue(latestPhotos.get(marker.id), marker.photo)
+    // Every marker has a saved version before its mission can be archived.
+    if (!latestPhotos.has(marker.id)) throw contradictoryMarkerError()
+    const latest = latestPhotos.get(marker.id)
+    // Undefined means a summarised baseline with no earlier event, so nothing recorded its photo.
+    if (latest !== undefined) requireSameValue(latest, marker.photo)
     add('marker', marker.id, editedMarkers.has(marker.id) ? restoredPhotos.get(marker.id) : marker.photo, null)
   }
   return references
@@ -202,10 +220,13 @@ function readRestoredReferences(database, missionId, unlockEventRowid) {
 
 /** Requires two records of one marker to hold the same value, treating every form of none as equal. */
 function requireSameValue(left, right) {
-  if ((left || null) !== (right || null)) {
-    throw new ArchiveAttachmentError(
-      'ARCHIVE_ATTACHMENT_INVALID', 'Restored marker photo records contradict each other.')
-  }
+  if ((left || null) !== (right || null)) throw contradictoryMarkerError()
+}
+
+/** Builds the refusal for a marker whose photo records are incomplete or disagree. */
+function contradictoryMarkerError() {
+  return new ArchiveAttachmentError(
+    'ARCHIVE_ATTACHMENT_INVALID', 'Restored marker photo records are incomplete or contradict each other.')
 }
 
 /** Accepts the path fields recorded for one side of a relocation. */
