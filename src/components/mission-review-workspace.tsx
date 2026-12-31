@@ -13,7 +13,7 @@ import {
   type MissionReviewSnapshot,
 } from '../features/mission-review/mission-review-model'
 import { getMissionReviewSelectionClassName } from '../features/mission-review/mission-review-selection-style'
-import { useReviewFailureStore } from '../features/mission-review/review-failure-store'
+import { MISSION_PANEL_FAILURE_KEY, useReviewFailureStore } from '../features/mission-review/review-failure-store'
 import { useMissionReviewStore } from '../features/mission-review/mission-review-store'
 import type { MissionReviewController } from '../features/mission-review/start-mission-review-runtime'
 import { useMissionReviewWorkspaceStore } from '../features/mission-review/mission-review-workspace-store'
@@ -691,17 +691,16 @@ export function MissionReviewWorkspace() {
 
   /**
    * Re-reads the Mission panel's status after an archive restore. A failure is
-   * reported as its own problem, because the restore itself may have been saved.
+   * reported as its own problem, because the restore itself may have been saved. The
+   * governance runtime clears that report on its next successful read.
    */
   async function refreshMissionPanel(missionName: string): Promise<void> {
-    const key = 'mission-panel'
     try {
       if (governanceController === null) throw new Error('Mission controls are unavailable.')
       await governanceController.refreshGovernanceMission()
-      useReviewFailureStore.getState().clearFailure(key)
     } catch (error) {
       useReviewFailureStore.getState().reportFailure({
-        key,
+        key: MISSION_PANEL_FAILURE_KEY,
         kind: 'mission-panel',
         missionName,
         reason: error instanceof Error ? error.message : 'The mission status could not be read.',

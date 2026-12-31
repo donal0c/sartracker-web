@@ -6,7 +6,7 @@ import { describeReviewFailure, reviewFailureAdvice, useReviewFailureStore } fro
  * Lists, inside Review and above its tabs, each search assignment or pass that
  * could not be recorded and each file that could not be opened. Each stays until
  * dismissed or until that same entry succeeds. An out-of-date Mission panel stays
- * until Refresh re-reads it, because dismissing would hide a panel that is still
+ * until it is re-read, because dismissing would hide a panel that is still
  * wrong. The newest is first and scrolled into view, under a count that never
  * scrolls away. While any is outstanding, the strip under the top bar says so
  * whether or not Review is open.

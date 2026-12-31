@@ -155,6 +155,17 @@ describe('Mission panel after Restore for correction [DON-467]', { timeout: 60_0
     expect(useMissionStore.getState().governanceMission?.status).toBe('finished')
   })
 
+  it('clears the notice when the Mission panel re-reads itself without Review\'s Refresh', async () => {
+    listGovernanceMissions = async () => { throw new Error('Mission list unavailable.') }
+    await restore()
+    await waitUntil(() => expect(notices()).toHaveLength(1))
+
+    listGovernanceMissions = () => store.listMissions()
+    await act(async () => useMissionStore.getState().governanceController!.refreshGovernanceMission())
+    expect(useMissionStore.getState().governanceMission?.status).toBe('finished')
+    expect(notices()).toEqual([])
+  })
+
   /** Fills the correction form and presses Restore for correction. */
   async function restore(): Promise<void> {
     fill('archive-review-correction-admin', 'Duty Admin')

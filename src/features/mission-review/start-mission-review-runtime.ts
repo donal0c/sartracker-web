@@ -539,6 +539,9 @@ export async function startMissionReviewRuntime(
       if (!targetOnly) requestedMissionId = selectedMission?.id ?? null
 
       if (selectedMission?.id !== state.selectedMissionId) {
+        // Replay may have started while the list was loading. If the next mission
+        // then fails to load, this one stays on screen and must not keep a spinner.
+        if (stopRunningReplay()) publishRuntime()
         invalidateReplay()
       }
 

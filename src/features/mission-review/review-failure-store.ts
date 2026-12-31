@@ -19,6 +19,9 @@ const TITLES: Readonly<Record<ReviewFailure['kind'], string>> = {
   'mission-panel': 'Mission panel not updated',
 }
 
+/** One key, because there is one Mission panel. Any successful re-read of it clears the report. */
+export const MISSION_PANEL_FAILURE_KEY = 'mission-panel'
+
 /** The main process sends only words, so an evidence refusal is recognised by them. */
 const UNTRUSTED_FILE = /has been altered or damaged since|saved integrity record is damaged/u
 
