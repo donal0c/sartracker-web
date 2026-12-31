@@ -59,6 +59,15 @@ Everything else in this file is guidance for feature work, not a release gate.
   When magnetic conversion is unavailable, explain why and allow true input.
   Keep recorded geometry, values and labels through descriptive edits and replay.
 
+**State and identity**
+- Read the operator's selection before the first `await`. After every `await`,
+  including in `catch`/`finally`, change shared state only if this exact request
+  is still current; a matching mission id is not proof (A to B to A) (DON-338).
+- Identify an action's target, cache, lock or draft by its own id plus mission
+  id, never by list position, "latest", name or matching bytes (DON-294).
+- Change a safety rule or guard on every path that applies it: MapLibre/Leaflet,
+  live/Replay, restart, archive, IPC. Make safety callbacks required (PR #199).
+
 **Persistence**
 - SQLite in WAL mode behind the Electron mission store; the renderer never
   touches the database directly.
@@ -66,9 +75,35 @@ Everything else in this file is guidance for feature work, not a release gate.
   event for every state-changing operation.
 - Never invent data to fill a gap (for example backfilling provenance columns
   that were never observed). Record the gap truthfully.
+- Advance a checkpoint, clear a buffer or report "saved" or "cancelled" only when
+  that outcome is confirmed (PR #199).
+- Whatever save accepts, Finish, Archive, Review and restore must accept: share
+  the limit or validator, and test the oddest value through reopen (PR #198).
+- Edits save only the fields the operator changed, over the latest stored
+  record; defaults apply only to new records (DON-406). Unreadable typed input
+  blocks the save and names the field; it never becomes blank or 0 (PR #202).
+- Delete, move or overwrite a file only with proof the app created it and it is
+  unchanged; a name or path is not proof (PR #203). Replace the last good backup
+  only after the new copy passes a full `integrity_check` (DON-363).
+- The laptop clock can jump back: order saved changes by write sequence (GPS by
+  fix time). Audit events use the store's clock, never a form value (PR #202).
+- Archive, backfill and Replay never use all of a queue, pool or buffer that live
+  saves need, and one bad device or row never fails the batch (commit ce8d97af).
+- Code run per poll, frame or row checks for change before building anything, and
+  never does a full-mission scan or a commit per item (PR #211).
 
 **Fail visible**
-- No silent failures: log and surface errors in words a volunteer can act on.
+- No silent failures: log errors, and tell the operator in words a volunteer can
+  act on what did not happen, somewhere still visible if the panel closes. A bare
+  `void` call or an ignored library `error` event is a silent failure (DON-357).
+- Never turn a failed, partial or unknown read into 0, `[]` or a default.
+  Show "live", "healthy" or "saved" only where that exact fact was checked; one
+  missing answer does not prove someone left (DON-300).
+- Each unresolved failure is its own entry, cleared only when that operation
+  succeeds or is dismissed. Missing-data warnings survive restart (DON-352).
+- Anything that stops tracking or blocks Finish, Archive or close has a tested
+  way out after cancel, error and restart. A timeout means "outcome unknown", and
+  recovery clears a block only after full proof for that mission (PR #203).
 - If a safety-critical path fails, stop visibly rather than fall back quietly.
 - TypeScript strict mode, no `any`. JSDoc on functions.
 
@@ -76,8 +111,8 @@ Everything else in this file is guidance for feature work, not a release gate.
 
 - **Tests first.** Reproduce a bug with a failing regression before fixing it.
   For a feature, write the expected visible behaviour and its failing tests
-  first. Test the real persistence, IPC, cancellation or error boundary, not
-  only a mocked happy path.
+  first. Test the real persistence, IPC, cancellation or error boundary, not only a mocked
+  happy path, and show the test goes red with the fix removed (PR #197).
 - **Choose checks by risk** using [docs/testing-and-review-cadence.md](docs/testing-and-review-cadence.md):
   documentation-only changes need no runtime reruns; renderer changes need the
   affected Playwright flows; SQLite, IPC, workers, credentials, restart or
@@ -85,6 +120,12 @@ Everything else in this file is guidance for feature work, not a release gate.
 - **Browser verification** for operator-facing changes: look at the rendered
   surface, not only DOM assertions. Visual review tooling is described in the
   cadence doc.
+  Put alerts in the safety banner or existing alert band, never floating over the
+  map, and attach a screenshot at the smallest supported window (PR #204).
+- **Checks in `scripts/`:** start as NOT TESTED; PASS only when product output
+  matches an independent value, never from a literal (`startup-probe.mjs`).
+- **Review repairs:** fix the broken guarantee on every path, and file unrelated
+  problems as follow-ups. Redesign a mechanism blocked in two rounds (PR #210).
 - **Ambiguity:** do not code through an unclear safety rule, state transition
   or persistence decision. Record the question on the Linear issue.
 - **Team answers:** what the SAR team said lives in
