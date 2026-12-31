@@ -19,7 +19,8 @@ export function useEnrolledDevices() {
   const available = useParticipantStore(state => state.availableDevices)
   const lastKnown = useParticipantStore(state => state.rosterLastKnown)
   const complete = useParticipantStore(state => state.rosterComplete)
-  const confirmed = complete && !lastKnown && online && phase === 'active'
+  const live = online && phase === 'active'
+  const confirmed = complete && !lastKnown && live
 
   return useMemo(() => {
     const unlisted = new Map<string, string>()
@@ -31,11 +32,15 @@ export function useEnrolledDevices() {
           participant.removed_at === null && participant.traccar_device_id !== null) {
         const id = participant.traccar_device_id
         direct.set(id, roster.get(id) ?? `Device ${id}`)
-        if (!roster.has(id) || lastKnown) unlisted.set(id, confirmed ? 'Not listed by server' : 'Roster unconfirmed')
+        // A shared outage or pause already explains a retained roster. Only
+        // single out a listed radio if a live feed still relies on an old list.
+        if (!roster.has(id) || (live && lastKnown)) {
+          unlisted.set(id, confirmed ? 'Not listed by server' : 'Roster unconfirmed')
+        }
       }
     }
     return { direct, unlisted, confirmed }
-  }, [activeId, available, confirmed, lastKnown, missionId, participants, phase])
+  }, [activeId, available, confirmed, lastKnown, live, missionId, participants, phase])
 }
 
 /** Supplement the display without changing accepted source data. */

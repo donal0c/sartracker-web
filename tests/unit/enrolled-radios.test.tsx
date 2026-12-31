@@ -8,7 +8,9 @@ import { useTrackingStore } from '../../src/features/tracking/tracking-store'
 import { buildDeviceWorkspaceRows, buildDeviceWorkspaceSummary } from '../../src/features/tracking/device-workspace-model'
 import { useEnrolledRoster } from '../../src/features/participants/use-enrolled-roster'
 import { describeTrackingFeed } from '../../src/features/tracking/persistent-tracking-health'
-import { countPeopleWithoutPosition, type PersonRow } from '../../src/features/workspace/people-model'
+import {
+  countPeopleNeedingAttention, countPeopleWithoutPosition, selectExceptionsForMap, type PersonRow,
+} from '../../src/features/workspace/people-model'
 import { useTrackingHeadline } from '../../src/features/workspace/tracking-headline'
 import { usePeopleRows } from '../../src/features/workspace/use-people-rows'
 
@@ -16,6 +18,68 @@ it('keeps the roster warning beside a stale position [DON-522]', () => {
   const { headline } = describeTrackingFeed({ mode: 'online', warning: null }, 1, 0, '', false, true)
   expect(headline).toContain('1 position not current')
   expect(headline).toContain('Check the device roster')
+})
+
+it.each(['active', 'paused'] as const)('prioritises individual problems during a shared outage (%s) [DON-522]', phase => {
+  const root = createRoot(document.createElement('div'))
+  const mission = useMissionStore.getState()
+  const participants = useParticipantStore.getState()
+  const tracking = useTrackingStore.getState()
+  const now = Date.now()
+  const status = {
+    ...tracking.status, mode: phase === 'active' ? 'offline' as const : 'idle' as const,
+    warning: null, lastSuccessAt: new Date(now).toISOString(),
+  }
+  // Two direct enrolments plus a healthy group member. The older fix must
+  // come first despite that radio's name sorting last.
+  const devices = ['Alpha', 'Zulu', 'Bravo'].map(name => ({
+    device_id: name, name, status: 'online' as const, unique_id: null, category: null, last_seen: null,
+  }))
+  const positions = devices.map(({ name }) => ({
+    id: name, device_id: name, lat: 52, lon: -9, altitude: null, speed: null, battery: null,
+    timestamp: new Date(now - (name === 'Zulu' ? 600_000 : 60_000)).toISOString(),
+    accuracy: null, source: null, data_origin: 'live' as const, cache_age_seconds: null, device_cache_stale: false,
+  }))
+  let people: readonly PersonRow[] = []
+  let header = ''
+  /** Read the committed People priority and Devices guidance together. */
+  function Screen() {
+    const rows = usePeopleRows()
+    const roster = useEnrolledRoster()
+    const devices = buildDeviceWorkspaceRows(roster.snapshot, [], undefined, undefined, status.mode, roster.unlisted)
+    useLayoutEffect(() => {
+      people = rows
+      header = buildDeviceWorkspaceSummary(devices, status, phase).headline
+    })
+    return null
+  }
+  try {
+    useMissionStore.setState({ phase, currentMission: { id: 'outage' } as never })
+    useParticipantStore.setState({
+      activeMissionId: 'outage', availableDevices: devices, rosterComplete: true, rosterLastKnown: true,
+      participants: ['Alpha', 'Zulu'].map(id => ({
+        id, mission_id: 'outage', kind: 'device' as const, traccar_device_id: id, mission_team_id: null,
+        provenance: 'explicit' as const, effective_from: '2026-01-01T00:00:00Z', added_at: '2026-01-01T00:00:00Z',
+        added_by: 'Coordinator', removed_at: null, removed_by: null,
+      })),
+    })
+    useTrackingStore.setState({ status, snapshot: { devices, positions, breadcrumbs: [] } })
+    act(() => root.render(<Screen />))
+    expect(people.map(person => person.name)).toEqual(['Zulu', 'Alpha', 'Bravo'])
+    expect(selectExceptionsForMap(people).map(person => person.name)).toEqual(['Zulu'])
+    expect(countPeopleNeedingAttention(people)).toBe(phase === 'paused' ? 1 : 3)
+    expect(header).not.toContain('Check the device roster')
+    act(() => useParticipantStore.setState({ availableDevices: devices.slice(1) }))
+    expect(people).toHaveLength(3)
+    expect(people.find(row => row.deviceId === 'Alpha')?.statusText).toContain('Roster unconfirmed')
+    expect(countPeopleNeedingAttention(people)).toBe(phase === 'paused' ? 2 : 3)
+    expect(header).toContain('Check the device roster')
+  } finally {
+    act(() => root.unmount())
+    useMissionStore.setState(mission)
+    useTrackingStore.setState(tracking)
+    useParticipantStore.setState(participants)
+  }
 })
 
 it('counts direct enrolment before any fix, through roster loss, return and removal [DON-522]', () => {
