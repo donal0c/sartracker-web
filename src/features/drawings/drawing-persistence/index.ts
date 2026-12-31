@@ -33,7 +33,7 @@ export function buildDrawingInput({
         }
         return buildLineDrawingInput(missionId, displayOrder, draft)
       case 'search_area':
-        return buildSearchAreaDrawingInput(missionId, displayOrder, draft)
+        return buildSearchAreaDrawingInput(missionId, displayOrder, draft, original)
       case 'range_ring':
         if (original?.type === 'range_ring' && original.id === draft.id) {
           const saved = createRangeRingDraftFromDrawing(original)

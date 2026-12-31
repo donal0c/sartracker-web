@@ -14,6 +14,8 @@ export type DrawingRuntimeState = {
   readonly loading: boolean
   readonly saving: boolean
   readonly error: string | null
+  /** Why the open mission's saved drawings are missing; stays until they load or the mission changes [DON-493]. */
+  readonly loadError: string | null
   readonly activeTool: DrawingTool
   readonly sketch: DrawingSketchState
   readonly dialog: DrawingDialogState | null
@@ -32,6 +34,7 @@ const EMPTY_DRAWING_RUNTIME: DrawingRuntimeState = {
   loading: false,
   saving: false,
   error: null,
+  loadError: null,
   activeTool: 'select',
   sketch: null,
   dialog: null,

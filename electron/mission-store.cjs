@@ -10609,7 +10609,9 @@ function upsertDrawingEvidence(db, versionStore, input) {
  * paused): a save made in one mission cannot change another, and a save that
  * arrives after its mission was finished is refused, even if that mission was
  * later unlocked for correction. Refuses a drawing that already exists; edits use the plain upsert and
- * never change what is shown. Returns the drawing and the layer rows changed.
+ * never change what is shown. A map whose saved drawings did not load cannot
+ * know the last place in the order, so a place at or before a current drawing
+ * is moved to the end [DON-493]. Returns the drawing and the layer rows changed.
  */
 function createDrawingShown(db, versionStore, input) {
   const transaction = db.transaction(() => {
@@ -10623,7 +10625,10 @@ function createDrawingShown(db, versionStore, input) {
     if (missionId !== '' && getActiveMission(db)?.id !== missionId) {
       throw new Error(`Mission ${missionId} is not the mission that is running, so the new drawing was not saved.`)
     }
-    const drawing = upsertDrawingEvidence(db, versionStore, input)
+    const last = db.prepare('SELECT MAX(display_order) AS place FROM drawings WHERE mission_id = ? AND retired_at IS NULL').get(missionId).place
+    const placed = last !== null && Number.isSafeInteger(input?.display_order) && input.display_order <= last
+      ? { ...input, display_order: last + 1 } : input
+    const drawing = upsertDrawingEvidence(db, versionStore, placed)
     return { drawing, catalogEntries: showNewDrawingLayer(db, drawing) }
   })
   return transaction.immediate()

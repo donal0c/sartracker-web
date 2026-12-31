@@ -84,18 +84,6 @@ export function normalizeOptionalText(value: string): string | null {
 }
 
 /**
- * Normalizes optional numeric text fields to the persisted null-or-number contract.
- */
-export function normalizeOptionalNumber(value: string): number | null {
-  const normalized = value.trim()
-  if (normalized === '') {
-    return null
-  }
-
-  return Number(normalized)
-}
-
-/**
  * Parses a required positive numeric field for persistence.
  */
 export function parseRequiredPositiveNumber(value: string, label: string): number {

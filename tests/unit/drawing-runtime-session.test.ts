@@ -58,7 +58,8 @@ describe('drawing runtime session', () => {
       expect.objectContaining({
         drawings: [],
         loading: false,
-        error: 'Load failed',
+        error: null,
+        loadError: 'Load failed',
       }),
     )
   })
