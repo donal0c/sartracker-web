@@ -80,7 +80,8 @@ function proveCorrectionRestore(db, databasePath) {
  * Earlier versions did not record which mission the block was for. It was always a
  * finished mission, so every finished mission must prove live before release. This
  * version records its subject, and such a block is never released here because its
- * reader already accepts large unlock records. Returns whether the block was released.
+ * reader already accepts large unlock records. Returns whether the block was released,
+ * and throws, leaving the block and the audit history as they were, when a file changed.
  */
 function releaseReverifiedCorrectionCommit(db, proof, appendAuditEvent) {
   return db.transaction(() => {
@@ -93,8 +94,7 @@ function releaseReverifiedCorrectionCommit(db, proof, appendAuditEvent) {
     db.prepare('DELETE FROM metadata WHERE key = ?').run(RECOVERY_KEY)
     const finished = db.prepare("SELECT id FROM missions WHERE status = 'finished'").all()
     if (!finished.some(({ id }) => id === event.missionId)
-      || !finished.every(({ id }) => isProvenLive(db, id))
-      || !proof.files.every(({ sourcePath, state }) => state !== null && readPathState(sourcePath) === state)) {
+      || !finished.every(({ id }) => isProvenLive(db, id))) {
       db.prepare('INSERT INTO metadata (key, value) VALUES (?, ?)').run(RECOVERY_KEY, COMMIT_UNVERIFIED)
       return false
     }
@@ -106,6 +106,10 @@ function releaseReverifiedCorrectionCommit(db, proof, appendAuditEvent) {
       resulting_status: 'finished',
       storage_state: 'live',
     })
+    // Last, so that only the commit itself follows the check. Throwing undoes everything above.
+    if (!proof.files.every(({ sourcePath, state }) => state !== null && readPathState(sourcePath) === state)) {
+      throw new Error('A restored photo or its folder changed after it was checked.')
+    }
     return true
   }).immediate()
 }

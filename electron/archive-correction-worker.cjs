@@ -179,7 +179,6 @@ async function runCorrection(request) {
           timestamp,
         )
         assertCorrectionUnlockReadable(database, request.missionId, unlock.lastInsertRowid)
-        assertRestoredPhotosUnchanged(attachmentCustody.checkedPhotos, custodyState.targetRoot)
         database.prepare(`INSERT INTO mission_replay_generations (mission_id, generation)
           VALUES (?, 1) ON CONFLICT(mission_id) DO UPDATE SET generation = generation + 1`)
           .run(request.missionId)
@@ -192,6 +191,8 @@ async function runCorrection(request) {
           }
           clearCorrectionAttachmentCustody(database, request.operationId)
         }
+        // Last, so that only the commit itself follows the check.
+        assertRestoredPhotosUnchanged(attachmentCustody.checkedPhotos, custodyState.targetRoot)
       },
     })
     transactionCommitted = true

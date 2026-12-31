@@ -886,6 +886,8 @@ describe('archive correction for a mission with many photos [audit B8]', () => {
     ['removed', 'ARCHIVE_REHYDRATE_ATTACHMENT_INVALID'],
     // The app never deletes a file it did not write, so recovery stays required and visible.
     ['replaced', 'ARCHIVE_REHYDRATE_CLEANUP_REQUIRED'],
+    ['overwritten in place', 'ARCHIVE_REHYDRATE_CLEANUP_REQUIRED'],
+    ['removed while its custody is cleared', 'ARCHIVE_REHYDRATE_ATTACHMENT_INVALID'],
     ['removed during the final check', 'ARCHIVE_REHYDRATE_ATTACHMENT_INVALID'],
     ['moved away with its folder', 'ARCHIVE_REHYDRATE_ATTACHMENT_INVALID'],
   ])('refuses, before commit, a restore whose photo is %s after it was copied and checked', async (change, code) => {
@@ -911,6 +913,20 @@ describe('archive correction for a mission with many photos [audit B8]', () => {
     }
   }, 120_000)
 
+  /** Requires a changed photo to keep the block and to undo the confirmation event written before it was seen. */
+  function expectReleaseRefused(database: InstanceType<typeof Database>, proof: unknown, whileConfirming: () => void = () => undefined): void {
+    let written = 0
+    expect(() => releaseReverifiedCorrectionCommit(database, proof, (missionId, eventType, details) => {
+      written += Number(database.prepare(`INSERT INTO mission_events (id, mission_id, event_type, timestamp, details_json)
+        VALUES (?, ?, ?, ?, ?)`).run(randomUUID(), missionId, eventType, new Date().toISOString(), JSON.stringify(details)).changes)
+      whileConfirming()
+    })).toThrow('A restored photo or its folder changed after it was checked.')
+    expect(written).toBe(1)
+    expect(database.prepare("SELECT 1 FROM mission_events WHERE event_type = 'mission_archive_correction_confirmed'")
+      .get()).toBeUndefined()
+    expect(database.prepare('SELECT value FROM metadata WHERE key = ?').get(RECOVERY_KEY)).toEqual({ value: UNVERIFIED })
+  }
+
   it('keeps an earlier block when a photo already read is replaced while the others are still being checked', async () => {
     const userDataPath = createUserDataPath()
     const store = openStore(userDataPath)
@@ -932,10 +948,7 @@ describe('archive correction for a mission with many photos [audit B8]', () => {
       }
       expect(proof).not.toBeNull()
       expect(readFileSync(photo, 'utf8')).toMatch(/^x+$/u)
-      const events: unknown[] = []
-      expect(releaseReverifiedCorrectionCommit(database, proof, (...event) => { events.push(event) })).toBe(false)
-      expect(events).toEqual([])
-      expect(database.prepare('SELECT value FROM metadata WHERE key = ?').get(RECOVERY_KEY)).toEqual({ value: UNVERIFIED })
+      expectReleaseRefused(database, proof)
     })
   }, 120_000)
 
@@ -958,15 +971,27 @@ describe('archive correction for a mission with many photos [audit B8]', () => {
         }
         return lstatSync(file, options)
       }) as typeof nodeFs.lstatSync)
-      const events: unknown[] = []
       try {
-        expect(releaseReverifiedCorrectionCommit(database, proof, (...event) => { events.push(event) })).toBe(false)
+        expectReleaseRefused(database, proof)
       } finally {
         lstat.mockRestore()
       }
       expect(removed).toBe(true)
-      expect(events).toEqual([])
-      expect(database.prepare('SELECT value FROM metadata WHERE key = ?').get(RECOVERY_KEY)).toEqual({ value: UNVERIFIED })
+    })
+  }, 120_000)
+
+  it.each<readonly [string, (photo: string) => void]>([
+    ['removed', rmSync], ['overwritten in place', (photo) => writeFileSync(photo, Buffer.alloc(statSync(photo).size, 'x'))],
+  ])('keeps an earlier block when a photo is %s while the confirmation is being written', async (_label, change) => {
+    const userDataPath = createUserDataPath()
+    const store = openStore(userDataPath)
+    const { attachments } = await restoreMissionWithManyPhotos(userDataPath, store).finally(() => closeStore(store))
+    storeEarlierVersionBlock(userDataPath)
+    const photo = path.join(attachments, String(readdirSync(attachments).find((name) => name.startsWith('correction-'))))
+    withDatabase(userDataPath, (database) => {
+      const proof = proveCorrectionRestore(database, path.join(userDataPath, 'mission-store.sqlite'))
+      expect(proof).not.toBeNull()
+      expectReleaseRefused(database, proof, () => { change(photo) })
     })
   }, 120_000)
 
