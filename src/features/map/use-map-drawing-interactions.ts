@@ -17,6 +17,7 @@ import { useLayerVisibilityStore } from '../layers/layer-visibility-store'
 import { selectVisibleDrawings } from '../layers/select-visible-map-evidence'
 import {
   createTextLabelDragState,
+  projectTextLabelCentre,
   resolveDraggableTextLabelId,
 } from './text-label-drag'
 import { useMapInteractionMode } from './use-map-interaction-mode'
@@ -194,12 +195,14 @@ export function useMapDrawingInteractions(
           project: (coordinate) => map.project(coordinate),
           renderedLabelDrawingIds: readRenderedTextLabelDrawingIds(map, resolved.point),
         })
-        if (labelId !== null) {
+        const label = labelId === null ? undefined : drawings.find((drawing) => drawing.id === labelId)
+        const centre = label === undefined ? null : projectTextLabelCentre(label, (coordinate) => map.project(coordinate))
+        if (label !== undefined && centre !== null) {
           labelDrag = {
             pointerId: event.pointerId,
             pointerType: event.pointerType,
             restorePan: map.dragPan.isEnabled(),
-            drag: createTextLabelDragState(labelId, resolved.point),
+            drag: createTextLabelDragState(label.id, resolved.point, centre),
           }
           if (labelDrag.restorePan) map.dragPan.disable()
         }
@@ -238,7 +241,8 @@ export function useMapDrawingInteractions(
         suppressLabelDragClickRef.current = event.pointerId
         const resolved = resolveMapPoint(event)
         if (resolved !== null) {
-          const lngLat = map.unproject([resolved.point.x, resolved.point.y])
+          const labelCentre = activeDrag.centreAt(resolved.point)
+          const lngLat = map.unproject([labelCentre.x, labelCentre.y])
           void controller.moveTextLabel(activeDrag.drawingId, lngLat.lng, lngLat.lat)
         }
       }

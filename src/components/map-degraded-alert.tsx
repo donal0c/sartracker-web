@@ -29,6 +29,10 @@ export function MapDegradedAlert({ mapHealth, offlineReadiness, discoveryDetail,
   const startupMapNotice = mapHealth.startupMapNotice ?? null
   // A drawing or validation error from Map Tools, shown here so it is never covered or clipped (DON-381).
   const drawingError = useDrawingStore((state) => state.error)
+  // Saved drawings missing from the map: apart from tool errors, so using a tool never clears it [DON-493].
+  const drawingLoadError = useDrawingStore((state) => state.loadError)
+  const drawingsLoading = useDrawingStore((state) => state.loading)
+  const drawingController = useDrawingStore((state) => state.controller)
   // Drawing and helicopter changes that could not be saved, one note each, shown here for the same reason [DON-406].
   const drawingFailures = useLayerVisibilitySaveStore((state) => state.drawingFailures)
   const missionId = useMissionStore((state) => state.currentMission?.id ?? null)
@@ -83,7 +87,7 @@ export function MapDegradedAlert({ mapHealth, offlineReadiness, discoveryDetail,
   )
 
   if (!showMapDegraded && !showOfflineWarning && !discoveryDetail && !gridStatus && overlayWarnings.length === 0
-    && startupMapNotice === null && drawingError === null && drawingFailures.length === 0) {
+    && startupMapNotice === null && drawingError === null && drawingLoadError === null && drawingFailures.length === 0) {
     return announcer
   }
 
@@ -108,6 +112,25 @@ export function MapDegradedAlert({ mapHealth, offlineReadiness, discoveryDetail,
         >
           Map Tools error: {drawingError}
         </p>
+      )}
+      {drawingLoadError === null ? null : (
+        <div
+          className="pointer-events-auto shrink-0 border border-rose-300/75 bg-stone-950 px-3 py-1.5 text-left text-xs font-bold text-rose-50 shadow-lg shadow-black/40"
+          data-testid="drawing-load-error"
+          role="alert"
+        >
+          <p>Saved drawings did not load. Search areas, lines and labels may be missing from this map.</p>
+          <p className="font-semibold">Reason: {drawingLoadError}</p>
+          <button
+            className="sar-button mt-1.5 px-2 py-1 text-[11px] font-semibold"
+            data-testid="drawing-load-retry"
+            disabled={drawingsLoading}
+            onClick={() => void drawingController?.retryLoad()}
+            type="button"
+          >
+            {drawingsLoading ? 'Loading drawings...' : 'Retry'}
+          </button>
+        </div>
       )}
       {drawingFailures.length === 0 ? null : (
         // Drawing changes that were not saved lead the scrolling list, above the other warnings, so they

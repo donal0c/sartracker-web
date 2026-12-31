@@ -97,7 +97,7 @@ describe('resolveDraggableTextLabelId', () => {
 
 describe('createTextLabelDragState', () => {
   it('reports a drag only after the pointer moves past the threshold', () => {
-    const drag = createTextLabelDragState('label-1', { x: 100, y: 100 })
+    const drag = createTextLabelDragState('label-1', { x: 100, y: 100 }, { x: 60, y: 90 })
     expect(drag.hasMoved()).toBe(false)
 
     drag.recordMove({ x: 102, y: 101 })
@@ -106,5 +106,6 @@ describe('createTextLabelDragState', () => {
     drag.recordMove({ x: 120, y: 118 })
     expect(drag.hasMoved()).toBe(true)
     expect(drag.drawingId).toBe('label-1')
+    expect(drag.centreAt({ x: 120, y: 118 })).toEqual({ x: 80, y: 108 })
   })
 })

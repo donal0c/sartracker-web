@@ -78,6 +78,18 @@ const saved = async (missionId: string) => Object.fromEntries(
 )
 const eventTypes = async (missionId: string) => (await store!.listMissionEvents(missionId)).map((event) => event.event_type)
 
+describe('where a new drawing is placed in the order [DON-493]', () => {
+  it('goes after every current drawing when the map asked for a place already taken, and keeps a free later place', async () => {
+    const missionStore = await createStore()
+    const mission = await missionStore.createMission({ name: 'Order' })
+    await missionStore.upsertDrawing(line(mission.id, 'Saved'))
+    const placed = async (name: string, displayOrder: number) => (await missionStore.createDrawingShown(line(mission.id, name, { display_order: displayOrder }))).drawing.display_order
+    expect(await placed('Map had not loaded', 1)).toBe(8)
+    expect(await placed('Same place again', 8)).toBe(9)
+    expect(await placed('Free place', 20)).toBe(20)
+  })
+})
+
 describe('recorded bearing evidence [DON-399]', () => {
   it('keeps new model evidence and legacy values through descriptive edits, reopening SQLite and Replay', async () => {
     const missionStore = await createStore()
