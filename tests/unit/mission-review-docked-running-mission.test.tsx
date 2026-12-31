@@ -39,6 +39,13 @@ const { createElectronMissionStore } = createRequire(import.meta.url)(
     MissionStore & { readonly close: () => void }
 }
 
+/** One real click, and two in the same turn of the event loop. */
+const singleClick = HTMLElement.prototype.click
+function doubleClick(this: HTMLElement): void {
+  singleClick.call(this)
+  singleClick.call(this)
+}
+
 const FIRST_NAME = 'First search'
 const SECOND_NAME = 'Second search'
 const FIRST_MARKER = 'First search clue'
@@ -387,6 +394,120 @@ describe('docked Review follows the running mission [audit B9]', { timeout: 30_0
     await act(async () => saveGate.resolve())
     await waitUntil(() => expect(useMissionReviewStore.getState().searchOperations.assignments).toHaveLength(1))
     expect(notices()).toEqual([])
+  })
+
+  describe.each(['pass', 'assignment'] as const)('one press records one %s [DON-492]', (kind) => {
+    const button = kind === 'pass' ? 'search-pass-record' : 'search-assignment-record'
+    let mission: Mission
+    /** Runs before (or instead of) the real SQLite write; the store call itself is never replaced. */
+    let aroundWrite: (write: () => Promise<unknown>) => Promise<unknown>
+    let writes: number
+
+    beforeEach(async () => {
+      mission = await startMission(FIRST_NAME, FIRST_MARKER, 52.01)
+      await addSearchArea(mission, FIRST_AREA)
+      if (kind === 'pass') {
+        const [area] = await store.listSearchAreas!(mission.id)
+        const [outing] = await store.listOutings!(mission.id)
+        await store.upsertSearchAssignment!({
+          mission_id: mission.id, search_area_id: area!.id, outing_id: outing!.id,
+          team_id: 'Team One', participant_ids: [], updated_by: 'Coordinator One',
+        })
+      }
+      writes = 0
+      aroundWrite = (write) => write()
+      const observe = <T, >(write: () => Promise<T>): Promise<T> => {
+        writes += 1
+        return aroundWrite(write) as Promise<T>
+      }
+      if (kind === 'pass') upsertSearchPass = (input) => observe(() => store.upsertSearchPass!(input))
+      else upsertSearchAssignment = (input) => observe(() => store.upsertSearchAssignment!(input))
+      await openReview()
+      await waitForSnapshot(mission.id)
+      await openSearchPasses()
+    })
+
+    /** Fills the whole form and presses Record. */
+    async function record(): Promise<void> {
+      if (kind === 'assignment') return await recordAssignment()
+      const { areas, outings } = useMissionReviewStore.getState().searchOperations
+      fill('search-operation-area', areas[0]!.id)
+      fill('search-operation-outing', outings[0]!.id)
+      fill('search-operation-coordinator', 'Coordinator One')
+      await submitPass()
+    }
+
+    async function stored() {
+      return kind === 'pass'
+        ? await store.listSearchPasses!(mission.id)
+        : await store.listSearchAssignments!(mission.id)
+    }
+
+    /** The first save is over and the form accepts input again. */
+    async function waitForForm(): Promise<void> {
+      await waitUntil(() => expect(field(button)?.closest('fieldset')?.disabled).toBe(false))
+    }
+
+    it('stores one record for a double-click during a slow save, then allows a separate one', async () => {
+      const gate = deferred<void>()
+      aroundWrite = async (write) => { await gate.promise; return await write() }
+      // Both clicks land before React can redraw, so a disabled button alone would not stop the second.
+      HTMLElement.prototype.click = doubleClick
+      try {
+        await record()
+      } finally {
+        HTMLElement.prototype.click = singleClick
+      }
+      expect(writes).toBe(1)
+      expect(field(button)?.closest('fieldset')?.disabled).toBe(true)
+      expect(field('search-operation-saving')?.textContent).toContain(`Saving the ${kind}`)
+      await act(async () => field(button)!.click())
+      expect(writes).toBe(1)
+
+      await act(async () => gate.resolve())
+      await waitForForm()
+      expect(await stored()).toHaveLength(1)
+      expect(field('search-operation-saving')).toBeNull()
+      expect(field('search-operation-feedback')).not.toBeNull()
+
+      // The same area searched again is a second record, even with identical entries.
+      await press(button)
+      await waitForForm()
+      const records = await stored()
+      expect(records).toHaveLength(2)
+      expect(records.map((entry) => entry.version_sequence)).toEqual([1, 1])
+    })
+
+    it('keeps the entry after a failed save and stores one record when it is retried', async () => {
+      // The write reached the database but its answer was lost, so Review reports a failure.
+      aroundWrite = async (write) => { await write(); throw new Error('The answer was lost.') }
+      await record()
+      await waitUntil(() => expect(field('search-operation-error')?.textContent).toBe('The answer was lost.'))
+      await waitForForm()
+      expect((field('search-operation-coordinator') as HTMLInputElement).value).toBe('Coordinator One')
+
+      aroundWrite = (write) => write()
+      await press(button)
+      await waitUntil(() => expect(field('search-operation-feedback')).not.toBeNull())
+      expect(writes).toBe(2)
+      expect(await stored()).toMatchObject([{ version_sequence: 2 }])
+      expect(notices()).toEqual([])
+    })
+
+    it('does not overwrite an unconfirmed record when the entry is changed first', async () => {
+      aroundWrite = async (write) => { await write(); throw new Error('The answer was lost.') }
+      await record()
+      await waitUntil(() => expect(field('search-operation-error')).not.toBeNull())
+      await waitForForm()
+
+      aroundWrite = (write) => write()
+      fill(kind === 'pass' ? 'search-pass-notes' : 'search-assignment-notes', 'A different entry')
+      await press(button)
+      await waitUntil(() => expect(field('search-operation-feedback')).not.toBeNull())
+      const records = await stored()
+      expect(records.map((entry) => entry.version_sequence)).toEqual([1, 1])
+      expect(records.map((entry) => entry.notes).sort()).toEqual(['A different entry', null].sort())
+    })
   })
 
   it.each(['pass', 'assignment'] as const)(

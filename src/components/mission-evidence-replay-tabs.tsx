@@ -1,4 +1,4 @@
-import { memo, useState } from 'react'
+import { memo, useRef, useState } from 'react'
 import { ReplayMapView } from '../features/mission-review/replay-map-view'
 
 import { useReviewFailureStore } from '../features/mission-review/review-failure-store'
@@ -218,6 +218,10 @@ export function SearchOperationsTab(props: {
   const [passEndedLocal, setPassEndedLocal] = useState('')
   const [message, setMessage] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [saving, setSaving] = useState<'assignment' | 'pass' | null>(null)
+  /** Set in the same instant as the press: a second click can arrive before the form is redrawn. */
+  const savingRef = useRef(false)
+  const entryDisabled = props.readOnly || props.reviewBusy || props.writeBlocked || saving !== null
   const [areaSearch, setAreaSearch] = useAuthoritativeDraft(
     props.operations.pages.areas.search,
     searchPageDraftKey(props.operations.pages.areas),
@@ -242,8 +246,19 @@ export function SearchOperationsTab(props: {
 
   const { reportFailure, clearFailure } = useReviewFailureStore.getState()
 
+  /** Claims the form for one save; the matching endSave always runs, so a failure can be retried. */
+  const beginSave = (kind: 'assignment' | 'pass') => {
+    savingRef.current = true
+    setSaving(kind)
+    setMessage(null)
+  }
+  const endSave = () => {
+    savingRef.current = false
+    setSaving(null)
+  }
+
   const recordAssignment = async () => {
-    if (props.readOnly || area === null || outing === null || props.controller === null) return
+    if (savingRef.current || props.readOnly || area === null || outing === null || props.controller === null) return
     setError(null)
     const input = {
       searchAreaId: area.id,
@@ -254,6 +269,7 @@ export function SearchOperationsTab(props: {
       coordinatorName,
     }
     const failureKey = JSON.stringify(['assignment', props.mission.id, input])
+    beginSave('assignment')
     try {
       await props.controller.recordSearchAssignment(input)
       clearFailure(failureKey)
@@ -275,10 +291,12 @@ export function SearchOperationsTab(props: {
           ...detailLine('Notes', assignmentNotes),
         ],
       })
+    } finally {
+      endSave()
     }
   }
   const recordPass = async () => {
-    if (props.readOnly || area === null || assignment === null || props.controller === null) return
+    if (savingRef.current || props.readOnly || area === null || assignment === null || props.controller === null) return
     setError(null)
     let startedAt: string
     let endedAt: string | null
@@ -302,6 +320,7 @@ export function SearchOperationsTab(props: {
       trackEvidenceIds: parseIdList(trackEvidenceIds),
     }
     const failureKey = JSON.stringify(['pass', props.mission.id, input])
+    beginSave('pass')
     try {
       await props.controller.recordSearchPass(input)
       clearFailure(failureKey)
@@ -328,6 +347,8 @@ export function SearchOperationsTab(props: {
           ...detailLine('Notes', passNotes),
         ],
       })
+    } finally {
+      endSave()
     }
   }
 
@@ -345,9 +366,9 @@ export function SearchOperationsTab(props: {
     {!props.hideMutationControls && props.operations.areas.length > 0 ? <section className="rounded-2xl border border-stone-800 bg-stone-900/30 p-5" data-testid="search-operation-entry">
       <p className="mb-3 text-xs font-medium text-amber-200">Pass outcomes are coordinator-declared. Coverage remains advisory only and never declares an area searched.</p>
       <fieldset
-        aria-disabled={props.readOnly || props.reviewBusy || props.writeBlocked}
-        className={props.readOnly || props.reviewBusy || props.writeBlocked ? 'opacity-50' : undefined}
-        disabled={props.readOnly || props.reviewBusy || props.writeBlocked}
+        aria-disabled={entryDisabled}
+        className={entryDisabled ? 'opacity-50' : undefined}
+        disabled={entryDisabled}
       >
       <div className="grid gap-3 md:grid-cols-2">
         <label className="text-xs text-stone-300">Search area<select className="mt-1 w-full bg-stone-950 p-2" data-testid="search-operation-area" onChange={(event) => { setSelectedAreaId(event.target.value); setSelectedAssignmentId('') }} value={area?.id ?? ''}><option value="">Select search area</option>{props.operations.areas.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}</select></label>
@@ -370,6 +391,7 @@ export function SearchOperationsTab(props: {
       </div>
       <button className="mt-3 rounded-lg bg-amber-500 px-3 py-2 text-xs font-bold text-[#0c0a09] disabled:opacity-40" data-testid="search-pass-record" disabled={props.readOnly || assignment === null || coordinatorName.trim() === '' || passStartedLocal.trim() === '' || passEndedLocal.trim() === ''} onClick={() => void recordPass()} type="button">Record coordinator-declared completed pass</button>
       </fieldset>
+      {saving !== null ? <p className="mt-3 text-sm text-stone-200" data-testid="search-operation-saving" role="status">Saving the {saving}… Wait for this to finish before recording another.</p> : null}
       {message !== null ? <p className="mt-3 text-sm text-emerald-200" data-testid="search-operation-feedback">{message}</p> : null}
       {error !== null ? <p className="mt-3 text-sm text-rose-200" data-testid="search-operation-error" role="alert">{error}</p> : null}
     </section> : null}

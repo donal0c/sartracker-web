@@ -326,6 +326,8 @@ export async function startMissionReviewRuntime(
   /** The mission of the newest load, which may still be running or have failed. */
   let requestedMissionId: string | null = null
   let requestSequence = 0
+  /** Ids of search records sent to the store but never confirmed saved, by exact entry. */
+  const unconfirmedSearchRecordIds = new Map<string, string>()
   const requestNamespace = globalThis.crypto.randomUUID()
   let activeReviewRequestId: string | null = null
   let replayToken = 0
@@ -429,7 +431,7 @@ export async function startMissionReviewRuntime(
       if (missionId === null || dependencies.missionStore.upsertSearchAssignment === undefined) {
         throw new Error('Search assignment recording is unavailable in this runtime.')
       }
-      await dependencies.missionStore.upsertSearchAssignment({
+      await saveSearchRecord('assignment', dependencies.missionStore.upsertSearchAssignment, {
         mission_id: missionId,
         search_area_id: input.searchAreaId,
         outing_id: input.outingId,
@@ -448,7 +450,7 @@ export async function startMissionReviewRuntime(
       if (missionId === null || dependencies.missionStore.upsertSearchPass === undefined) {
         throw new Error('Search pass recording is unavailable in this runtime.')
       }
-      await dependencies.missionStore.upsertSearchPass({
+      await saveSearchRecord('pass', dependencies.missionStore.upsertSearchPass, {
         mission_id: missionId,
         search_area_id: input.searchAreaId,
         assignment_id: input.assignmentId,
@@ -492,6 +494,23 @@ export async function startMissionReviewRuntime(
         limit: input.limit,
       })
     },
+  }
+
+  /**
+   * Saves one search record under an id chosen here, so that repeating an entry whose
+   * save was never confirmed cannot add a second copy. A changed entry gets its own id,
+   * and so does the same entry once it has been saved: that is a separate search.
+   */
+  async function saveSearchRecord(
+    kind: 'assignment' | 'pass',
+    save: (input: Readonly<Record<string, unknown>>) => Promise<unknown>,
+    entry: Readonly<Record<string, unknown>>,
+  ): Promise<void> {
+    const entryKey = JSON.stringify([kind, entry])
+    const id = unconfirmedSearchRecordIds.get(entryKey) ?? crypto.randomUUID()
+    unconfirmedSearchRecordIds.set(entryKey, id)
+    await save({ ...entry, id })
+    unconfirmedSearchRecordIds.delete(entryKey)
   }
 
   /** Shows a saved record, unless Review has since moved on to another mission. */
