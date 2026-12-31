@@ -21,7 +21,11 @@ const {
   createArchiveInventoryDocument,
   digestArchiveInventoryDocument,
 } = require('./archive-inventory.cjs')
-const { streamArchiveAttachment } = require('./archive-attachments.cjs')
+const {
+  projectAttachmentEntryProofs,
+  projectAttachmentManifest,
+  streamArchiveAttachment,
+} = require('./archive-attachments.cjs')
 const { createMissionArchiveScratch } = require('./archive-scratch.cjs')
 
 const { MAX_ARCHIVE_MANIFEST_BYTES, MAX_ARCHIVE_MANIFEST_ENTRIES } = require('./archive-manifest-limits.cjs')
@@ -146,22 +150,6 @@ function removeOperationDirectory(operationDirectory) {
   }
 }
 
-/** Projects internal attachment descriptors into encrypted manifest metadata. */
-function projectAttachmentManifest(descriptors) {
-  return descriptors.map((descriptor) => ({
-    attachment_id: descriptor.attachmentId,
-    custody_class: descriptor.custodyClass,
-    entry_name: descriptor.entryName,
-    references: descriptor.references.map((reference) => ({
-      reference_id: reference.referenceId,
-      reference_kind: reference.referenceKind,
-    })),
-    sha256: descriptor.sha256,
-    size_bytes: descriptor.sizeBytes,
-    source_relative_path: descriptor.sourceRelativePath,
-  }))
-}
-
 /** Creates one complete encrypted archive in worker-owned staging. */
 async function createMissionArchiveFile(input) {
   const { request, passphraseBytes, recoveryCodeBytes, cancellationFlag, onProgress } = input
@@ -245,11 +233,7 @@ async function createMissionArchiveFile(input) {
       { name: 'mission.json', size_bytes: missionBytes.length, sha256: digestBuffer(missionBytes) },
       { name: 'inventory.json', size_bytes: inventoryBytes.length, sha256: digestBuffer(inventoryBytes) },
       { name: 'mission-store.sqlite', size_bytes: sqliteProof.sizeBytes, sha256: sqliteProof.sha256 },
-      ...scratch.attachments.map((descriptor) => ({
-        name: descriptor.entryName,
-        size_bytes: descriptor.sizeBytes,
-        sha256: descriptor.sha256,
-      })),
+      ...projectAttachmentEntryProofs(scratch.attachments),
     ]
     const manifest = {
       archive_id: request.archiveId,

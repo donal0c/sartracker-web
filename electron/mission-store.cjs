@@ -16,6 +16,8 @@ const { missionCounterContext } = require('./mission-counter-context.cjs')
 // weak association keeps the fence at the store boundary without leaking
 // closed stores.
 const archiveCorrectionWriterGuards = new WeakMap()
+/** Stores still rechecking an earlier version's correction block, shown as recovery in progress. */
+const correctionCommitRechecks = new WeakSet()
 
 const { createBreadcrumbQuerySessionRegistry } = require('./breadcrumb-query-session-registry.cjs')
 const { startBreadcrumbQuerySession } = require('./breadcrumb-query-session.cjs')
@@ -86,6 +88,12 @@ const {
 const {
   startArchiveCorrectionAttachmentRecovery,
 } = require('./archive-correction-custody-recovery-runner.cjs')
+const { startArchiveCorrectionRecheck } = require('./archive-correction-recheck-runner.cjs')
+const {
+  mayRecheckCorrectionCommit,
+  recordCorrectionCommitUnverified,
+  releaseReverifiedCorrectionCommit,
+} = require('./archive-correction-reverification.cjs')
 const {
   startArchiveCustodyOperation,
 } = require('./archive-custody-operation-runner.cjs')
@@ -701,11 +709,46 @@ function createElectronMissionStore(options) {
       markArchiveCorrectionAttachmentRecoveryRequired()
     }
   }
+
+  /**
+   * Rechecks a block left by an earlier version without delaying callouts. The stored
+   * block stays until the proof commits; any doubt, failure or shutdown keeps it.
+   */
+  function startCorrectionCommitRecheck() {
+    try {
+      if (!mayRecheckCorrectionCommit(db)) return
+      const operation = startArchiveCorrectionRecheck({ databasePath })
+      activeArchiveWorkerOperations.add(operation)
+      correctionCommitRechecks.add(db)
+      archiveCorrectionAttachmentRecoveryPromise = (async () => {
+        try {
+          const { provenEventId, code } = await operation
+          if (archiveCorrectionAttachmentRecoveryShutdownRequested) return
+          if (provenEventId !== null && releaseReverifiedCorrectionCommit(db, provenEventId,
+            (missionId, eventType, details) => appendEvent(db, missionId, eventType, details))) {
+            archiveCorrectionAttachmentRecoveryFailure = null
+          } else {
+            console.error(`Archive correction recheck did not prove the saved correction (${code ?? 'records differ'}); archive work stays blocked.`)
+          }
+        } catch (error) {
+          if (archiveCorrectionAttachmentRecoveryShutdownRequested) return
+          console.error('Archive correction recheck failed; archive work stays blocked.', error)
+        } finally {
+          await operation.workerExited
+          correctionCommitRechecks.delete(db)
+          activeArchiveWorkerOperations.delete(operation)
+        }
+      })()
+    } catch (error) {
+      console.error('Archive correction recheck could not start; archive work stays blocked.', error)
+    }
+  }
   const existingCorrectionRecoveryFailure = db.prepare(
     'SELECT value FROM metadata WHERE key = ?',
   ).get(ARCHIVE_CORRECTION_RECOVERY_METADATA_KEY)
   if (existingCorrectionRecoveryFailure?.value === ARCHIVE_REHYDRATE_COMMIT_UNVERIFIED) {
     archiveCorrectionAttachmentRecoveryFailure = ARCHIVE_REHYDRATE_COMMIT_UNVERIFIED
+    startCorrectionCommitRecheck()
   } else if (hasCorrectionAttachmentCustody(db)) {
     startCorrectionRecovery()
   } else {
@@ -1405,23 +1448,20 @@ function createElectronMissionStore(options) {
 
   /** Retains an unresolved correction journal as a durable archive-lane blocker. */
   function markArchiveCorrectionAttachmentRecoveryRequired() {
-    markArchiveCorrectionRecoveryRequired(ARCHIVE_CORRECTION_ATTACHMENT_RECOVERY_REQUIRED)
-  }
-
-  /** Retains an exact-operation commit ambiguity across restart. */
-  function markArchiveCorrectionCommitUnverified() {
-    markArchiveCorrectionRecoveryRequired(ARCHIVE_REHYDRATE_COMMIT_UNVERIFIED)
-  }
-
-  /** Persists one closed correction recovery failure code. */
-  function markArchiveCorrectionRecoveryRequired(code) {
-    archiveCorrectionAttachmentRecoveryFailure = code
+    archiveCorrectionAttachmentRecoveryFailure = ARCHIVE_CORRECTION_ATTACHMENT_RECOVERY_REQUIRED
     if (storeClosed) return
     db.prepare(`INSERT INTO metadata (key, value) VALUES (?, ?)
       ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run(
       ARCHIVE_CORRECTION_RECOVERY_METADATA_KEY,
       archiveCorrectionAttachmentRecoveryFailure,
     )
+  }
+
+  /** Retains an exact-operation commit ambiguity and its subject across restart. */
+  function markArchiveCorrectionCommitUnverified(correction) {
+    archiveCorrectionAttachmentRecoveryFailure = ARCHIVE_REHYDRATE_COMMIT_UNVERIFIED
+    if (storeClosed) return
+    recordCorrectionCommitUnverified(db, correction)
   }
 
   /** Releases the exact correction admission after its worker has physically exited. */
@@ -3297,7 +3337,7 @@ function createElectronMissionStore(options) {
               const currentMission = getMission(db, rehydrationInput.missionId)
               if (currentMission.status === 'finished'
                 || hasCorrectionAttachmentRecoveryResidue()) {
-                markArchiveCorrectionCommitUnverified()
+                markArchiveCorrectionCommitUnverified(rehydrationInput)
               }
               const failure = new Error(
                 'Archive correction utility success did not match the exact durable commit.',
@@ -3319,7 +3359,7 @@ function createElectronMissionStore(options) {
             )
             const status = getMission(db, rehydrationInput.missionId).status
             if (!committedCorrection && status === 'finished') {
-              markArchiveCorrectionCommitUnverified()
+              markArchiveCorrectionCommitUnverified(rehydrationInput)
               if (error?.code === ARCHIVE_REHYDRATE_COMMIT_UNVERIFIED) throw error
               const failure = new Error(
                 'Archive correction durable state does not identify the exact operation.',
@@ -6496,6 +6536,7 @@ function projectMissionStorageState(db, mission) {
     ...mission,
     storage_state: storageState,
     ...(storageState === 'recovery_required' && isCorrectionCommitUnverified(db)
+      && !correctionCommitRechecks.has(db)
       ? { archive_recovery_code: ARCHIVE_REHYDRATE_COMMIT_UNVERIFIED } : {}),
   }
 }
@@ -13617,7 +13658,7 @@ function assertMissionArchiveCorrectionWritable(db, missionId) {
 
 /** Explains why an archive correction still blocks editing or unlocking. */
 function correctionRecoveryBlocker(db) {
-  const uncertain = isCorrectionCommitUnverified(db)
+  const uncertain = isCorrectionCommitUnverified(db) && !correctionCommitRechecks.has(db)
   const error = new Error(uncertain ? CORRECTION_UNVERIFIED_GUIDANCE
     : 'Wait for archive recovery. If still blocked, restart SAR Tracker when safe. If the warning persists, export a support bundle and contact support.')
   // Evidence outbox replay pauses on this exact code for both kinds of block.

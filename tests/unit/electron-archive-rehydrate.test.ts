@@ -1723,6 +1723,14 @@ describe('archived mission correction rehydration', () => {
       await store.prepareClose()
       store.close()
 
+      const database = new Database(path.join(userDataPath, 'mission-store.sqlite'))
+      const subject = database.prepare(`SELECT value FROM metadata
+        WHERE key = 'archive_correction_commit_unverified_subject'`).get()
+      database.close()
+      expect(JSON.parse(subject.value)).toEqual({
+        missionId: mission.id, archiveId, operationId: '30303030-3030-4030-8030-303030303030',
+      })
+
       store = createElectronMissionStore({
         userDataPath,
         readAdminRoster: async () => ['Duty Admin'],

@@ -7,6 +7,7 @@ const MAX_AUDIT_QUERY_LIMIT = 5_001
 const {
   assertMissionLiveReviewAvailable,
 } = require('./mission-live-review-access.cjs')
+const { summarizeOversizedCorrectionUnlock } = require('./archive-correction-unlock-event.cjs')
 const {
   deriveArchiveLifecycleEventId,
   readCurrentMissionFinalizationBoundary,
@@ -21,7 +22,8 @@ function readMissionReviewSummary(database, input) {
   const readSnapshot = database.transaction(() => {
     assertMissionLiveReviewAvailable(database, normalized.missionId)
     return {
-      auditEvents: listMissionReviewAuditEvents(database, normalized),
+      auditEvents: listMissionReviewAuditEvents(database, normalized)
+        .map((event) => summarizeOversizedCorrectionUnlock(event, normalized.missionId)),
       breadcrumbCount: countMissionPositions(database, normalized.missionId),
       correctionAuthorized: readMissionCorrectionAuthorization(
         database,

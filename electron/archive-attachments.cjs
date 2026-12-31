@@ -184,6 +184,24 @@ function readCustodyV2(details, missionId, attachmentPath) {
   })
 }
 
+/** Reads the marker state held by one stored version, rejecting a corrupt record. */
+function readVersionState(stateJson) {
+  return parseReferenceJson(stateJson, 'marker-version evidence')
+}
+
+/** Reads the photo path and custody held by one stored audit event, rejecting an incomplete record. */
+function readEventAttachment(eventType, detailsJson, missionId) {
+  const details = parseReferenceJson(detailsJson, 'attachment audit evidence')
+  if (eventType !== 'marker_attachment_ingested') return { details, custody: undefined }
+  if (typeof details.attachment_path !== 'string') {
+    throw new ArchiveAttachmentError(
+      'ARCHIVE_ATTACHMENT_INVALID',
+      'Mission archive attachment custody event has no path.',
+    )
+  }
+  return { details, custody: readCustodyV2(details, missionId, details.attachment_path) }
+}
+
 /** Enumerates every current, immutable-version and audit attachment reference. */
 function enumerateReferences(db, missionId) {
   const records = new Map()
@@ -204,9 +222,8 @@ function enumerateReferences(db, missionId) {
     WHERE mission_id = ? AND object_type = 'marker'
     ORDER BY object_id, version_sequence, id`).iterate(missionId)
   for (const version of versions) {
-    const state = parseReferenceJson(version.state_json, 'marker-version evidence')
     addReference(records, {
-      path: state.attachment_path,
+      path: readVersionState(version.state_json).attachment_path,
       referenceKind: 'marker_version',
       referenceId: version.id,
     }, budget)
@@ -216,18 +233,7 @@ function enumerateReferences(db, missionId) {
     WHERE mission_id = ? AND event_type IN (?, ?, ?, ?)
     ORDER BY timestamp, rowid`).iterate(missionId, ...ATTACHMENT_EVENT_TYPES)
   for (const event of events) {
-    const details = parseReferenceJson(event.details_json, 'attachment audit evidence')
-    if (event.event_type === 'marker_attachment_ingested'
-      && typeof details.attachment_path !== 'string') {
-      throw new ArchiveAttachmentError(
-        'ARCHIVE_ATTACHMENT_INVALID',
-        'Mission archive attachment custody event has no path.',
-      )
-    }
-    const custody = event.event_type === 'marker_attachment_ingested'
-      && typeof details.attachment_path === 'string'
-      ? readCustodyV2(details, missionId, details.attachment_path)
-      : undefined
+    const { details, custody } = readEventAttachment(event.event_type, event.details_json, missionId)
     addReference(records, {
       path: details.attachment_path,
       referenceKind: event.event_type,
@@ -629,6 +635,31 @@ function enumerateArchiveAttachments(input) {
   })))
 }
 
+/** Projects internal attachment descriptors into encrypted manifest metadata. */
+function projectAttachmentManifest(descriptors) {
+  return descriptors.map((descriptor) => ({
+    attachment_id: descriptor.attachmentId,
+    custody_class: descriptor.custodyClass,
+    entry_name: descriptor.entryName,
+    references: descriptor.references.map((reference) => ({
+      reference_id: reference.referenceId,
+      reference_kind: reference.referenceKind,
+    })),
+    sha256: descriptor.sha256,
+    size_bytes: descriptor.sizeBytes,
+    source_relative_path: descriptor.sourceRelativePath,
+  }))
+}
+
+/** Projects the encrypted-entry proof recorded for each attachment. */
+function projectAttachmentEntryProofs(descriptors) {
+  return descriptors.map((descriptor) => ({
+    name: descriptor.entryName,
+    size_bytes: descriptor.sizeBytes,
+    sha256: descriptor.sha256,
+  }))
+}
+
 /** Streams one prehashed attachment and rejects any byte/path mutation before completion. */
 async function* streamArchiveAttachment(descriptor) {
   const attachmentRoot = path.dirname(descriptor.sourcePath)
@@ -671,8 +702,13 @@ module.exports = {
   ArchiveAttachmentError,
   MAX_ATTACHMENT_BYTES,
   enumerateArchiveAttachments,
+  normalizeRestoredAttachmentPath,
+  projectAttachmentEntryProofs,
+  projectAttachmentManifest,
   readCustodyV2,
+  readEventAttachment,
   readRecordedAttachmentCustody,
+  readVersionState,
   readArchiveAttachmentReferenceLedger,
   streamArchiveAttachment,
   verifyArchiveAttachmentEntryProofs,

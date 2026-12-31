@@ -7,6 +7,11 @@ const {
   readCurrentCompletedArchiveCleanupProof,
 } = require('./archive-cleanup.cjs')
 const {
+  isOversizedMissionEvent,
+  matchesRestoredReferences,
+  parseBoundedMissionEventDetails,
+} = require('./archive-correction-unlock-event.cjs')
+const {
   deriveArchiveLifecycleEventId,
   readCurrentMissionFinalizationBoundary,
   readMissionFinalizationBoundaryByEpoch,
@@ -26,20 +31,14 @@ function projectMissionEvent(row, missionId, expectedEventType) {
     || row.timestamp.length < 1 || row.timestamp.length > 100
     || Number.isNaN(Date.parse(row.timestamp))
     || new Date(row.timestamp).toISOString() !== row.timestamp) return null
-  let details
-  try {
-    if (typeof row.details_json !== 'string'
-      || Buffer.byteLength(row.details_json, 'utf8') > 64 * 1024) return null
-    details = JSON.parse(row.details_json)
-  } catch {
-    return null
-  }
-  if (details === null || typeof details !== 'object' || Array.isArray(details)) return null
+  const details = parseBoundedMissionEventDetails(expectedEventType, row.details_json, missionId)
+  if (details === null) return null
   return Object.freeze({
     eventRowid,
     id: row.id,
     timestamp: row.timestamp,
     details: Object.freeze(details),
+    oversized: isOversizedMissionEvent(row.details_json),
   })
 }
 
@@ -139,7 +138,10 @@ function readCompletedArchiveCorrectionRestore(
     || details.storage_state !== 'live'
     || authorization === null
     || typeof operationId !== 'string'
-    || !/^[A-Za-z0-9_-]{1,200}$/u.test(operationId)) return null
+    || !/^[A-Za-z0-9_-]{1,200}$/u.test(operationId)
+    // Review shows only a count for a list this large, so it must not hide wrong or missing references.
+    || (event.oversized && !matchesRestoredReferences(
+      database, missionId, event.eventRowid, details.attachment_reference_relocations))) return null
   return Object.freeze({
     ...authorization,
     eventId: event.id,

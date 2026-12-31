@@ -1,0 +1,341 @@
+'use strict'
+
+const {
+  ArchiveAttachmentError,
+  normalizeRestoredAttachmentPath,
+  readEventAttachment,
+  readVersionState,
+} = require('./archive-attachments.cjs')
+const {
+  createOperationAttachmentPathCheck,
+  isCorrectionAttachmentNameFrom,
+  readCorrectionAttachmentNameDigest,
+} = require('./archive-correction-custody.cjs')
+
+const MAX_MISSION_EVENT_BYTES = 64 * 1024
+// The relocation ledger repeats full previous and replacement paths, so it is
+// several times larger than the 4 MiB reference ledger it was built from. The
+// correction worker checks this same bound before commit: no committed unlock
+// can be too large for the readers.
+const MAX_CORRECTION_UNLOCK_EVENT_BYTES = 16 * 1024 * 1024
+const MAX_ATTACHMENT_PATH_BYTES = 4_096
+const IDENTIFIER = /^[A-Za-z0-9_-]{1,200}$/u
+const REFERENCE_KINDS = new Set([
+  'marker', 'marker_version',
+  'marker_attachment_ingested', 'marker_created', 'marker_updated', 'marker_deleted',
+])
+
+const EVENT_TYPE_OF_OPERATION = Object.freeze({
+  created: 'marker_created', updated: 'marker_updated', retired: 'marker_deleted',
+})
+
+/** Parses one bounded event object, allowing extra size only for a valid correction relocation ledger. */
+function parseBoundedMissionEventDetails(eventType, detailsJson, missionId) {
+  if (typeof detailsJson !== 'string') return null
+  const oversized = isOversizedMissionEvent(detailsJson)
+  if (oversized && (eventType !== 'mission_unlocked'
+    || Buffer.byteLength(detailsJson, 'utf8') > MAX_CORRECTION_UNLOCK_EVENT_BYTES)) return null
+  let details
+  try { details = JSON.parse(detailsJson) } catch { return null }
+  if (details === null || typeof details !== 'object' || Array.isArray(details)) return null
+  if (oversized) {
+    const { attachment_reference_relocations: relocations, ...authority } = details
+    if (!isCorrectionRelocationLedger(authority, relocations, missionId)) return null
+    // Extra fields nested too deeply to serialize are malformed, not a reader failure.
+    try { if (isOversizedMissionEvent(JSON.stringify(authority))) return null } catch { return null }
+  }
+  return details
+}
+
+/** Reports whether event details are above the limit for every event except a correction unlock. */
+function isOversizedMissionEvent(detailsJson) {
+  return Buffer.byteLength(detailsJson, 'utf8') > MAX_MISSION_EVENT_BYTES
+}
+
+/** Requires a restore unlock whose ledger holds only distinct, consistent relocations it made. */
+function isCorrectionRelocationLedger(authority, relocations, missionId) {
+  if (![authority.archive_correction_operation_id, authority.restored_from_archive_id]
+    .every((value) => typeof value === 'string' && IDENTIFIER.test(value))
+    || authority.resulting_status !== 'finished' || authority.storage_state !== 'live'
+    || !Array.isArray(relocations) || relocations.length < 1) return false
+  const isOperationPath = createOperationAttachmentPathCheck(authority.archive_correction_operation_id)
+  const references = new Set()
+  for (const relocation of relocations) {
+    if (!hasExactKeys(relocation, 'previous,referenceId,referenceKind,replacement')) return false
+    const { previous, referenceId, referenceKind, replacement } = relocation
+    if (!REFERENCE_KINDS.has(referenceKind) || !isBoundedText(referenceId, 200)
+      || !isRelocatedPath(previous) || !isRelocatedPath(replacement)
+      || Object.keys(previous).length !== Object.keys(replacement).length
+      || !isOperationPath(replacement.attachment_path)
+      || ![previous, replacement].every((side) => side.relative_path === undefined
+        || side.relative_path === relativeAttachmentPath(missionId, side.attachment_path))) return false
+    references.add(`${referenceKind}\0${referenceId}`)
+  }
+  return references.size === relocations.length && hasConsistentPaths(missionId, relocations)
+}
+
+/**
+ * Requires each restored photo to have one original, each original to have one restored
+ * photo carrying its name, and each side to use one attachment folder of this mission,
+ * written as the archive reader itself requires.
+ */
+function hasConsistentPaths(missionId, relocations) {
+  const sources = new Map()
+  const previousFolders = new Set()
+  const replacementFolders = new Set()
+  for (const { previous, replacement } of relocations) {
+    const source = previous.attachment_path
+    const known = sources.get(replacement.attachment_path)
+    if (known !== undefined && known !== source) return false
+    if (known !== undefined) continue
+    if (![source, replacement.attachment_path].every((value) => isArchivedPath(value, missionId))) return false
+    sources.set(replacement.attachment_path, source)
+    previousFolders.add(folderOf(source))
+    replacementFolders.add(folderOf(replacement.attachment_path))
+    if (!isCorrectionAttachmentNameFrom(fileName(replacement.attachment_path), fileName(source))) return false
+  }
+  return new Set(sources.values()).size === sources.size
+    && previousFolders.size === 1 && replacementFolders.size === 1
+}
+
+/** Applies the archive reader's own rule for a photo path recorded on any platform. */
+function isArchivedPath(value, missionId) {
+  try { return normalizeRestoredAttachmentPath(value, missionId) === value } catch { return false }
+}
+
+/** Returns the last part of a path written with either separator. */
+function fileName(value) {
+  return value.split(/[\\/]/u).at(-1)
+}
+
+/** Returns a path up to and including its last separator. */
+function folderOf(value) {
+  return value.slice(0, value.length - fileName(value).length)
+}
+
+/** Derives the mission-relative path that version 2 custody records for one full path. */
+function relativeAttachmentPath(missionId, attachmentPath) {
+  return `missions/${missionId}/attachments/${fileName(attachmentPath)}`
+}
+
+/**
+ * Requires the relocation list to be exactly the photo references the mission held when
+ * the restore committed: none missing, invented or naming another photo. Versions and
+ * events are append-only, so records added by later edits are told apart by their audit
+ * event, which follows the unlock. Each stored record is read by the archive reader's own
+ * rules, so evidence it would refuse is refused here even when the list omits it too.
+ */
+function matchesRestoredReferences(database, missionId, unlockEventRowid, relocations) {
+  let restored
+  try {
+    restored = readRestoredReferences(database, missionId, unlockEventRowid)
+  } catch (error) {
+    if (error instanceof ArchiveAttachmentError) return false
+    throw error
+  }
+  return restored.size === relocations.length
+    && relocations.every(({ referenceKind, referenceId, replacement }) => {
+      const reference = restored.get(`${referenceKind}\0${referenceId}`)
+      return reference !== undefined && reference.photo === replacement.attachment_path
+        && reference.relativePath === (replacement.relative_path ?? null)
+    })
+}
+
+/**
+ * Reads each photo reference as the restore left it, keyed by its kind and record ID.
+ * Throws ArchiveAttachmentError for a record that the archive reader would refuse, and
+ * for a marker whose current photo, saved versions and audit events disagree or are not
+ * linked: the app writes all three together, so a gap could put a photo at the wrong location.
+ * A recorded marker that no longer exists is refused too, because it would be missing from the map.
+ * Events keep the order they were written in, because cleanup and restore leave them in place.
+ */
+function readRestoredReferences(database, missionId, unlockEventRowid) {
+  const references = new Map()
+  const add = (kind, id, photo, relativePath) => {
+    if (photo !== undefined && photo !== null && photo !== '') references.set(`${kind}\0${id}`, { photo, relativePath })
+  }
+  const markerEvents = new Map()
+  // Photos named by events that no saved version is linked to: those older than a legacy baseline.
+  const unversionedPhotos = new Map()
+  const versionedMarkers = new Set()
+  // Markers that the records say must still exist, less those found below.
+  const missingMarkers = new Set()
+  for (const event of database.prepare(`SELECT rowid AS position, id, event_type, details_json, rowid > ? AS follows,
+      id IN (SELECT audit_event_id FROM mission_object_versions
+        WHERE mission_id = ? AND object_type = 'marker' AND audit_event_id IS NOT NULL) AS versioned
+    FROM mission_events WHERE mission_id = ? AND (event_type IN ('marker_created', 'marker_updated', 'marker_deleted')
+      OR (event_type = 'marker_attachment_ingested' AND rowid < ?)) ORDER BY rowid`)
+    .iterate(unlockEventRowid, missionId, missionId, unlockEventRowid)) {
+    const { details, custody } = readEventAttachment(event.event_type, event.details_json, missionId)
+    const photo = details.attachment_path
+    if (event.event_type !== 'marker_attachment_ingested') {
+      markerEvents.set(event.id, {
+        type: event.event_type, markerId: details.marker_id, photo, position: event.position, follows: event.follows === 1,
+      })
+      // Early versions deleted a marker outright and kept only its events. Any saved version requires it again below.
+      if (event.event_type === 'marker_deleted') missingMarkers.delete(details.marker_id)
+      else missingMarkers.add(details.marker_id)
+      if (event.versioned === 1) {
+        versionedMarkers.add(details.marker_id)
+      } else {
+        // Once the app saves versions of a marker, each later edit saves one too.
+        if (event.follows === 1 || versionedMarkers.has(details.marker_id)) throw contradictoryMarkerError()
+        if (photo !== undefined) unversionedPhotos.set(details.marker_id, photo)
+      }
+    } else if (custody === undefined && !hasExactKeys(details, 'attachment_path')) {
+      // Before version 2 custody the app recorded only the path, so any other field here is
+      // what remains of a damaged version 2 record, not a photo saved without custody.
+      throw new ArchiveAttachmentError(
+        'ARCHIVE_ATTACHMENT_INVALID', 'Restored photo custody record is incomplete.')
+    } else if (custody !== undefined
+      && readCorrectionAttachmentNameDigest(fileName(photo)) !== custody.sha256.slice(0, 16)) {
+      // The restored name holds the start of the digest that the archive proved for this photo.
+      throw new ArchiveAttachmentError(
+        'ARCHIVE_ATTACHMENT_INVALID', 'Restored photo custody record contradicts the restored photo name.')
+    }
+    if (event.follows === 0) {
+      add(event.event_type, event.id, photo, details.custody_version === 2 ? details.relative_path : null)
+    }
+  }
+  // A marker edited after the restore keeps its restored photo in the version before the edit.
+  const restoredPhotos = new Map()
+  const latestPhotos = new Map()
+  const latestPositions = new Map()
+  const editedMarkers = new Set()
+  for (const version of database.prepare(`SELECT id, object_id AS marker_id, operation, completeness, audit_event_id, state_json
+    FROM mission_object_versions WHERE mission_id = ? AND object_type = 'marker'
+    ORDER BY object_id, version_sequence`).iterate(missionId)) {
+    missingMarkers.add(version.marker_id)
+    const state = readVersionState(version.state_json)
+    const photo = state.attachment_path
+    const event = markerEvents.get(version.audit_event_id)
+    const isFirst = !latestPhotos.has(version.marker_id)
+    // Only the first record of an older marker has no audit event of its own.
+    const isBaseline = isFirst && version.operation === 'legacy_baseline'
+      && version.completeness === 'legacy_baseline' && version.audit_event_id === null
+    let expected
+    if (isBaseline) {
+      expected = unversionedPhotos.has(version.marker_id) ? unversionedPhotos.get(version.marker_id) : photo
+    } else {
+      // Without a baseline, every audit event of the marker has its own saved version.
+      if (isFirst && unversionedPhotos.has(version.marker_id)) throw contradictoryMarkerError()
+      requireSameValue(event?.type, EVENT_TYPE_OF_OPERATION[version.operation] ?? 'none')
+      requireSameValue(event.markerId, version.marker_id)
+      // Versions must follow the order of their events, or an earlier photo could pass as the latest.
+      if (event.position < (latestPositions.get(version.marker_id) ?? 0)) throw contradictoryMarkerError()
+      latestPositions.set(version.marker_id, event.position)
+      // Removing a marker keeps its photo, and its audit event names none.
+      expected = version.operation === 'retired' ? latestPhotos.get(version.marker_id) : event.photo
+    }
+    // The baseline of a marker too large to copy says so and holds no photo of its own.
+    const isSummary = isBaseline && state.legacy_state_omitted === true && photo === undefined
+    if (!isSummary) requireSameValue(expected, photo)
+    latestPhotos.set(version.marker_id, expected)
+    if (event?.follows === true) {
+      editedMarkers.add(version.marker_id)
+    } else {
+      restoredPhotos.set(version.marker_id, photo)
+      add('marker_version', version.id, photo, null)
+    }
+  }
+  for (const marker of database.prepare('SELECT id, attachment_path AS photo FROM markers WHERE mission_id = ?')
+    .iterate(missionId)) {
+    missingMarkers.delete(marker.id)
+    // Every marker has a saved version before its mission can be archived.
+    if (!latestPhotos.has(marker.id)) throw contradictoryMarkerError()
+    const latest = latestPhotos.get(marker.id)
+    // Undefined means a summarised baseline with no earlier event, so nothing recorded its photo.
+    if (latest !== undefined) requireSameValue(latest, marker.photo)
+    add('marker', marker.id, editedMarkers.has(marker.id) ? restoredPhotos.get(marker.id) : marker.photo, null)
+  }
+  // The app retires a marker with saved versions and keeps its row, so a missing row is damage.
+  if (missingMarkers.size > 0) throw contradictoryMarkerError()
+  return references
+}
+
+/** Requires two records of one marker to hold the same value, treating every form of none as equal. */
+function requireSameValue(left, right) {
+  if ((left || null) !== (right || null)) throw contradictoryMarkerError()
+}
+
+/** Builds the refusal for a marker whose photo records are incomplete or disagree. */
+function contradictoryMarkerError() {
+  return new ArchiveAttachmentError(
+    'ARCHIVE_ATTACHMENT_INVALID', 'Restored marker photo records are incomplete or contradict each other.')
+}
+
+/** Accepts the path fields recorded for one side of a relocation. */
+function isRelocatedPath(value) {
+  return (hasExactKeys(value, 'attachment_path')
+      || (hasExactKeys(value, 'attachment_path,relative_path')
+        && isBoundedText(value.relative_path, MAX_ATTACHMENT_PATH_BYTES)))
+    && isBoundedText(value.attachment_path, MAX_ATTACHMENT_PATH_BYTES)
+}
+
+/** Accepts one plain object with exactly the named keys. */
+function hasExactKeys(value, keys) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    && Object.keys(value).sort().join(',') === keys
+}
+
+/** Accepts one non-empty string within a byte limit. */
+function isBoundedText(value, maximumBytes) {
+  return typeof value === 'string' && value.length > 0 && Buffer.byteLength(value, 'utf8') <= maximumBytes
+}
+
+/**
+ * Replaces an oversized relocation ledger with its entry count for Review and Replay,
+ * whose results are size-limited. The stored event is unchanged, and any record that
+ * is not a valid oversized correction is returned as it is.
+ */
+function summarizeOversizedCorrectionUnlock(event, missionId) {
+  if (event?.event_type !== 'mission_unlocked' || typeof event.details_json !== 'string'
+    || !isOversizedMissionEvent(event.details_json)) return event
+  const details = parseBoundedMissionEventDetails(event.event_type, event.details_json, missionId)
+  if (details === null) return event
+  const { attachment_reference_relocations: relocations, ...authority } = details
+  return {
+    ...event,
+    details_json: JSON.stringify({
+      ...authority,
+      attachment_reference_relocation_count: relocations.length,
+    }),
+  }
+}
+
+/** Serializes an unlock audit record, refusing one its readers would later reject. */
+function serializeCorrectionUnlockDetails(details, missionId) {
+  const document = JSON.stringify(details)
+  if (parseBoundedMissionEventDetails('mission_unlocked', document, missionId) === null) {
+    throw correctionReferencesError('Archive correction attachment references are too many or inconsistent to restore safely.')
+  }
+  return document
+}
+
+/** Refuses, before commit, an oversized unlock whose stored photo records its readers would later reject. */
+function assertCorrectionUnlockReadable(database, missionId, unlockEventRowid) {
+  const { details_json: detailsJson } = database.prepare('SELECT details_json FROM mission_events WHERE rowid = ?')
+    .get(unlockEventRowid)
+  if (isOversizedMissionEvent(detailsJson) && !matchesRestoredReferences(
+    database, missionId, unlockEventRowid, JSON.parse(detailsJson).attachment_reference_relocations)) {
+    throw correctionReferencesError('Archived photo records are incomplete or do not match the restored photos.')
+  }
+}
+
+/** Builds the refusal that makes the correction worker remove its photo copies. */
+function correctionReferencesError(message) {
+  const error = new Error(message)
+  error.code = 'ARCHIVE_REHYDRATE_ATTACHMENT_INVALID'
+  return error
+}
+
+module.exports = {
+  assertCorrectionUnlockReadable,
+  MAX_CORRECTION_UNLOCK_EVENT_BYTES,
+  MAX_MISSION_EVENT_BYTES,
+  isOversizedMissionEvent,
+  matchesRestoredReferences,
+  parseBoundedMissionEventDetails,
+  serializeCorrectionUnlockDetails,
+  summarizeOversizedCorrectionUnlock,
+}

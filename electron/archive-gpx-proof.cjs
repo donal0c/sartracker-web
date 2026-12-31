@@ -400,6 +400,7 @@ function verifyArchiveGpxContentProof(db, input) {
 }
 
 module.exports = {
+  MAX_GPX_PROOF_BYTES,
   assertGpxProofRecordBound,
   ArchiveGpxProofError,
   assertArchiveGpxCustodyReady,
