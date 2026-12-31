@@ -233,6 +233,20 @@ describe('GPX operator action results [DON-274]', () => {
     expect(status()).toBe('GPX import failed: Disk full.')
   })
 
+  it('still shows a folder import failure after a watched folder is removed meanwhile [DON-473]', async () => {
+    let failRead: (error: Error) => void = () => { throw new Error('Directory was not read') }
+    source.chooseDirectoryPath.mockResolvedValue('/slow-drive')
+    source.listDirectoryPaths.mockImplementation(() => new Promise<string[]>((_resolve, reject) => { failRead = reject }))
+    useGpxStore.setState({ controller: { removeWatchedDirectory: vi.fn() } as unknown as GpxRuntimeController })
+    act(() => root.render(createElement(GpxImportPanel)))
+    await click('gpx-import-folder')
+    await click('gpx-watch-list--tracks')
+    expect(status()).toBe('Stopped watching /tracks')
+    await act(async () => { failRead(new Error('Drive removed.')) })
+    expect(status()).toBe('GPX folder import failed: Drive removed.')
+    expect(statusLine()?.getAttribute('role')).toBe('alert')
+  })
+
   it('keeps a late failure apart from the open mission, and names its own [DON-473]', async () => {
     source.chooseFilePaths.mockResolvedValue(['/tracks/a.gpx'])
     const fail: ((error: Error) => void)[] = []

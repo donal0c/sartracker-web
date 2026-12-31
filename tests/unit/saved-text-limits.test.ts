@@ -19,6 +19,7 @@ import { buildDrawingInput } from '../../src/features/drawings/drawing-builders'
 import { buildMovedTextLabelDrawingInput } from '../../src/features/drawings/drawing-persistence/text-label-drawing-persistence'
 import { useDrawingStore } from '../../src/features/drawings/drawing-store'
 import type { SearchAreaDrawingDraft, TextLabelDrawingDraft } from '../../src/features/drawings/drawing-types'
+import { useReviewFailureStore } from '../../src/features/mission-review/review-failure-store'
 import { buildMarkerSaveInput, createMarkerDraftAtCoordinate } from '../../src/features/markers/marker-draft'
 import { useMarkerStore } from '../../src/features/markers/marker-store'
 import { describeSavedTextOverLimit, SAVED_NAME_LIMIT, SAVED_NOTES_LIMIT } from '../../src/lib/saved-text-limit'
@@ -208,6 +209,7 @@ describe('forms show the limit while typing [DON-478]', () => {
     host.remove()
     useDrawingStore.setState({ dialog: null, controller: null })
     useMarkerStore.setState({ dialog: null, controller: null })
+    useReviewFailureStore.setState({ failures: [] })
   })
 
   it('shows it beside a map label and never cuts pasted text to fit', () => {
@@ -233,7 +235,7 @@ describe('forms show the limit while typing [DON-478]', () => {
     expect(find('marker-name-input').closest('label')?.textContent).toMatch(TOO_LONG)
   })
 
-  it('names the search-operation field that is too long and sends nothing', async () => {
+  it('names the search-operation field that is too long, sends nothing and keeps the entry for recovery', async () => {
     const recordSearchAssignment = vi.fn().mockResolvedValue(undefined)
     const recordSearchPass = vi.fn().mockResolvedValue(undefined)
     const page = { visibleCount: 1, totalCount: 1, pageNumber: 1, hasMore: false, loading: false, error: null, search: '' }
@@ -254,6 +256,11 @@ describe('forms show the limit while typing [DON-478]', () => {
     await act(async () => { find('search-assignment-record').click() })
     expect(recordSearchAssignment).not.toHaveBeenCalled()
     expect(find('search-operation-error').textContent).toMatch(TOO_LONG)
+    // Kept outside the form, so closing Review or changing mission does not lose what was entered.
+    expect(useReviewFailureStore.getState().failures).toEqual([expect.objectContaining({
+      kind: 'assignment', missionName: 'Mission One', reason: expect.stringMatching(TOO_LONG),
+      details: expect.arrayContaining([`Team: ${FADA_OVER_LIMIT}`, 'Coordinator: Áine']),
+    })])
 
     enter('search-assignment-team', FADA_AT_LIMIT)
     await act(async () => { find('search-assignment-record').click() })
@@ -266,6 +273,10 @@ describe('forms show the limit while typing [DON-478]', () => {
     await act(async () => { find('search-pass-record').click() })
     expect(recordSearchPass).not.toHaveBeenCalled()
     expect(find('search-operation-error').textContent).toMatch(/Pass notes is too long to save.*2,002 of 2,000/)
+    expect(useReviewFailureStore.getState().failures[0]).toMatchObject({
+      kind: 'pass', missionName: 'Mission One', reason: expect.stringMatching(/2,002 of 2,000/),
+      details: expect.arrayContaining(['Team: Team 1', `Notes: ${'é'.repeat(1_001)}`]),
+    })
     // Notes are trimmed before they are sent, so a trailing space does not count.
     enter('search-pass-notes', `${'é'.repeat(1_000)} `)
     await act(async () => { find('search-pass-record').click() })

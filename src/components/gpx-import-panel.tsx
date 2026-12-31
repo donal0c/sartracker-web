@@ -10,6 +10,7 @@ import {
   dismissRefusedGpxChanges,
   recordGpxActionResult,
   recordRefusedGpxChange,
+  showGpxActionResult,
   useGpxStore,
   type GpxActionOutcome,
   type GpxActionRequest,
@@ -262,7 +263,8 @@ export function GpxImportPanel() {
             actionLabel: 'Remove',
             onAction: () => {
               controller?.removeWatchedDirectory(directoryPath)
-              recordGpxActionResult(beginRequest(activeMissionId), done(`Stopped watching ${directoryPath}`))
+              // Not a new request: an import still reading its folder must be able to report a failure after this.
+              showGpxActionResult({ missionId: activeMissionId, missionName: null }, done(`Stopped watching ${directoryPath}`))
             },
           }))}
           testId="gpx-watch-list"

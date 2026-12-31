@@ -250,9 +250,7 @@ export function SearchOperationsTab(props: {
 
   const recordAssignment = async () => {
     if (props.readOnly || area === null || outing === null || props.controller === null) return
-    const tooLong = coordinatorTooLong ?? teamTooLong ?? assignmentNotesTooLong
-    setError(tooLong)
-    if (tooLong !== null) return
+    setError(null)
     const input = {
       searchAreaId: area.id,
       outingId: outing.id,
@@ -263,6 +261,9 @@ export function SearchOperationsTab(props: {
     }
     const failureKey = JSON.stringify(['assignment', props.mission.id, input])
     try {
+      // Refused here, but reported like any failed save so the entry can still be recovered.
+      const tooLong = coordinatorTooLong ?? teamTooLong ?? assignmentNotesTooLong
+      if (tooLong !== null) throw new Error(tooLong)
       await props.controller.recordSearchAssignment(input)
       clearFailure(failureKey)
       setMessage('Assignment recorded as a revision-safe operational record.')
@@ -287,9 +288,7 @@ export function SearchOperationsTab(props: {
   }
   const recordPass = async () => {
     if (props.readOnly || area === null || assignment === null || props.controller === null) return
-    const tooLong = coordinatorTooLong ?? passNotesTooLong
-    setError(tooLong)
-    if (tooLong !== null) return
+    setError(null)
     let startedAt: string
     let endedAt: string | null
     try {
@@ -313,6 +312,8 @@ export function SearchOperationsTab(props: {
     }
     const failureKey = JSON.stringify(['pass', props.mission.id, input])
     try {
+      const tooLong = coordinatorTooLong ?? passNotesTooLong
+      if (tooLong !== null) throw new Error(tooLong)
       await props.controller.recordSearchPass(input)
       clearFailure(failureKey)
       setMessage(`Coordinator-declared ${outcome} pass recorded. Geometry did not set the outcome.`)
@@ -396,9 +397,9 @@ export function SearchOperationsTab(props: {
   </div>
 }
 
-/** Says beside the form that one field is too long to save. */
+/** Names a field that is too long to save, on its own row so it never sits under another field. */
 function SavedTextProblem({ problem }: { readonly problem: string | null }) {
-  return problem === null ? null : <p className="text-xs text-rose-300" role="alert">{problem}</p>
+  return problem === null ? null : <p className="text-xs text-rose-300 md:col-span-2" role="alert">{problem}</p>
 }
 
 /** A pass time exactly as the form holds it, with any fraction of a second, so it can be entered again. */

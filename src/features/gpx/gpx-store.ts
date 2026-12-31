@@ -89,8 +89,13 @@ export function beginGpxAction(missionId: string | null, missionName: string | n
 
 /** Records a result for the mission it was for, never in another mission's place [DON-473]. */
 export function recordGpxActionResult(request: GpxActionRequest, outcome: GpxActionOutcome): void {
-  const { id, missionId, missionName } = request
-  if (id !== latestActionByMission.get(missionId)) return
+  if (request.id === latestActionByMission.get(request.missionId)) showGpxActionResult(request, outcome)
+}
+
+/** Shows a result at once, leaving any action still running free to report its own later [DON-473]. */
+export function showGpxActionResult(
+  { missionId, missionName }: Omit<GpxActionRequest, 'id'>, outcome: GpxActionOutcome,
+): void {
   useGpxStore.setState((state) => ({
     actionResults: [...state.actionResults.filter((entry) => entry.missionId !== missionId),
       { ...outcome, missionId, missionName, late: outcome.tone === 'problem' && state.activeMissionId !== missionId }],
