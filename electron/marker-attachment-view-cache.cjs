@@ -11,6 +11,9 @@ const DEFAULT_LIMITS = { maxEntries: 8, maxBytes: 64 * 1024 * 1024 }
 // beside the copy is never mistaken for it, even after a restart.
 const STAGE_DIRECTORY_NAME = /^photo(\.[A-Za-z0-9_+-]{0,16})-[a-zA-Z0-9]{6}$/u
 const LEGACY_DIRECTORY_NAME = /^photo-[a-zA-Z0-9]{6}$/u
+// Left in a folder whose copy has been removed, so a file later saved under the
+// copy's old name is kept, even after a restart.
+const COPY_REMOVED_NOTE = '.sar-tracker-copy-removed'
 const UNSAFE_DIRECTORY = 'VIEW_DIRECTORY_UNSAFE'
 const UNCHECKED_ROOT = 'VIEW_ROOT_UNCHECKED'
 
@@ -43,15 +46,40 @@ function createMarkerAttachmentViewCache({ profile, platform, stageLimits = DEFA
       await checkDirectory(root)
       await checkDirectory(directory)
       const files = await fs.readdir(directory)
-      const copy = files.find((file) => file === stagedCopyName(directory))
-      if (copy !== undefined) await unlinkStageFile(path.join(directory, copy)).catch(ignoreMissing)
-      if (files.some((file) => file !== copy)) return false
+      const copyRemoved = files.includes(COPY_REMOVED_NOTE)
+      const copyName = copyRemoved ? null : stagedCopyName(directory)
+      const othersRemain = files.some((file) => file !== copyName && file !== COPY_REMOVED_NOTE)
+      // Noted before the copy goes, so a failure can only keep a file, never lose one.
+      if (othersRemain && copyName !== null) await noteCopyRemoved(directory)
+      if (copyName !== null && files.includes(copyName)) {
+        try {
+          await unlinkStageFile(path.join(directory, copyName)).catch(ignoreMissing)
+        } catch (error) {
+          await fs.rm(path.join(directory, COPY_REMOVED_NOTE), { force: true })
+          throw error
+        }
+      }
+      if (othersRemain) return false
+      if (copyRemoved) await fs.unlink(path.join(directory, COPY_REMOVED_NOTE)).catch(ignoreMissing)
       await fs.rmdir(directory)
     } catch (error) {
-      if (error?.code === 'ENOTEMPTY' || error?.code === 'EEXIST') return false
+      if (error?.code === 'ENOTEMPTY' || error?.code === 'EEXIST') {
+        // Another app saved a file here after the folder was listed.
+        if (stagedCopyName(directory) !== null) await noteCopyRemoved(directory)
+        return false
+      }
       ignoreMissing(error)
     }
     return true
+  }
+
+  /** Records that every file left in a viewing folder belongs to the operator or another app. */
+  async function noteCopyRemoved(directory) {
+    await fs.writeFile(path.join(directory, COPY_REMOVED_NOTE),
+      'SAR Tracker removed its viewing copy from this folder. It will not delete the other files here.\n',
+      { flag: 'wx', mode: 0o600 }).catch((error) => {
+      if (error?.code !== 'EEXIST') throw error
+    })
   }
 
   /** Stops charging one copy to the cache. */

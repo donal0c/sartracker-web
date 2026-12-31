@@ -542,6 +542,74 @@ describe('Mission Review attachment through Electron IPC [audit B3]', () => {
     await expect(stat(viewRoot)).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
+  it.each(['same session', 'after restart'])('never deletes an operator file that takes the name of a copy already removed, %s', async (when) => {
+    const { userDataPath, missionId, markerId, source } = await saveMarkerPhoto()
+    const input = { missionId, markerId, attachmentPath: source }
+    let run = await reopen(userDataPath)
+    await run.bridge.openReviewedMarkerAttachment(input)
+    const copy = fileURLToPath(run.openExternal.mock.calls[0]![0])
+    const viewRoot = path.dirname(path.dirname(copy))
+    const exported = path.join(path.dirname(copy), 'attachment.jpg')
+    await writeFile(exported, 'saved by the operator')
+    /** Makes SAR Tracker clear what it owns, by restarting or by replacing a changed copy. */
+    const cleanUp = async () => {
+      if (when === 'after restart') {
+        await run.viewer.close()
+        run = await reopen(userDataPath, {}, false)
+      }
+      return run.bridge.openReviewedMarkerAttachment(input)
+    }
+    if (when === 'same session') {
+      await chmod(copy, 0o600)
+      await writeFile(copy, 'edited')
+    }
+    expect((await cleanUp()).retainedFolder).toBe(viewRoot)
+    await expect(stat(copy)).rejects.toMatchObject({ code: 'ENOENT' })
+
+    await writeFile(copy, 'converted back by the operator')
+    for (let pass = 0; pass < 2; pass += 1) {
+      expect((await cleanUp()).retainedFolder).toBe(viewRoot)
+      expect(await readFile(copy, 'utf8')).toBe('converted back by the operator')
+      expect(await readFile(exported, 'utf8')).toBe('saved by the operator')
+    }
+    // Still protected once it is the only file left.
+    await rm(exported)
+    expect((await cleanUp()).retainedFolder).toBe(viewRoot)
+    expect(await readFile(copy, 'utf8')).toBe('converted back by the operator')
+
+    await rm(copy)
+    expect((await cleanUp()).retainedFolder).toBeNull()
+    await run.viewer.close()
+    await expect(stat(viewRoot)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('still clears a locked copy with an operator file beside it once the lock is released', async () => {
+    const { userDataPath, missionId, markerId, source } = await saveMarkerPhoto()
+    const input = { missionId, markerId, attachmentPath: source }
+    let locked = true
+    const options = {
+      platform: 'win32',
+      unlinkStageFile: async (file: string) => {
+        if (locked) throw Object.assign(new Error('in use'), { code: 'EBUSY' })
+        await unlink(file)
+      },
+    }
+    const first = await reopen(userDataPath, options)
+    await first.bridge.openReviewedMarkerAttachment(input)
+    const copy = first.openPath.mock.calls[0]![0]
+    const exported = path.join(path.dirname(copy), 'attachment.jpg')
+    await writeFile(exported, 'saved by the operator')
+    await first.viewer.close()
+    expect(await readFile(copy)).toEqual(photo)
+
+    locked = false
+    const second = await reopen(userDataPath, options, false)
+    await second.bridge.openReviewedMarkerAttachment(input)
+    await expect(stat(copy)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await readFile(exported, 'utf8')).toBe('saved by the operator')
+    await second.viewer.close()
+  })
+
   it('never deletes a file from a previous release\'s folder, even once it is the only one left', async () => {
     const { userDataPath, missionId, markerId, source } = await saveMarkerPhoto()
     const viewRoot = path.join(realpathSync(userDataPath), '.marker-attachment-views')
