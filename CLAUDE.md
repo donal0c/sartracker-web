@@ -63,7 +63,7 @@ Everything else in this file is guidance for feature work, not a release gate.
 - A superseded request never publishes stale results or overwrites newer state.
   It still releases what it owns, restores displaced state unless replaced, and
   reports or blocks on failed saves, cleanup or lost evidence for its own mission.
-  Fix target before the first `await`; mission id alone misses A to B to A (86e6cba6).
+  Capture target before the first `await`; mission id alone misses A to B to A (86e6cba6).
 - Act only on the item meant: a record by its id and mission, an unsaved draft
   by its dialog session, a default by a domain rule, never list order (DON-294).
 - A lock covers exactly the resource shared (PR #213). A cached result is never
@@ -81,7 +81,8 @@ Everything else in this file is guidance for feature work, not a release gate.
   that were never observed). Record the gap truthfully.
 - Never report "saved" or "cancelled" or discard buffered work until confirmed.
   Record each unavoidable loss incident durably, if not every row. A checkpoint
-  never advances past a row not accounted for, marker or not (c80deb28).
+  never advances past a row not accounted for, even after recording a loss
+  incident (c80deb28).
 - What input validation accepts, now or when it was saved, passes every later limit
   on a record's size, name or characters, through archive, Review and restore,
   unless explicitly quarantined. Use one unit; test longest accented values (PR #198).
@@ -93,11 +94,13 @@ Everything else in this file is guidance for feature work, not a release gate.
   only with a copy that passed `integrity_check` (DON-363).
 - A laptop clock jump must not hide people or reorder history. Time intervals
   within a run on a monotonic clock; pick the newer saved change by write order
-  (GPS: fix time). Keep audit save time distinct from typed observed/effective times (DON-435).
+  (GPS: fix time). Audit event timestamps are save time (except mission start);
+  typed observed/effective times stay in their own fields (DON-435).
 - One bad record or slow job never stops or crowds out other live position saves;
-  record the bad one. Archive, restore and checkpoints never report complete past
-  an unaccounted row: record or quarantine it durably, or fail closed (ce8d97af).
-- Routine polls and redraws batch costly work and skip it for unchanged data (PR #211).
+  record the bad one. Archive and restore fail closed on a bad or unaccounted row.
+  A checkpoint advances past a bad source row only once it is durably recorded
+  or quarantined (ce8d97af).
+- Routine polls and redraws batch costly work and skip it for unchanged inputs, time included where it matters (PR #211).
 
 **Fail visible**
 - No silent failures: log and surface errors in words a volunteer can act on.
@@ -116,7 +119,7 @@ Everything else in this file is guidance for feature work, not a release gate.
   or by an explicitly allowed, recorded override for that failure, never on a
   timeout. A deliberate fatal or support-only stop needs no in-app way out (PR #203).
 - An alert never adds a new map overlay, hides another alert or lets a click
-  through; test clicking it and double-clicking Dismiss. Field errors stay by
+  through; test clicking it and double-clicking Dismiss when present. Field errors stay by
   the field; lasting failures use an existing banner, alarm or list (4305a283).
 - If a safety-critical path fails, stop visibly rather than fall back quietly.
 - TypeScript strict mode, no `any`. JSDoc on functions.
@@ -133,7 +136,7 @@ Everything else in this file is guidance for feature work, not a release gate.
   native changes also need the packaged smoke for that boundary.
 - **Browser verification** for operator-facing changes: look at the rendered
   surface, not only DOM assertions. Visual review tooling is described in the
-  cadence doc. For alert or layout work, link a minimum-size (1180×760) screenshot.
+  cadence doc. For alert or layout work, link a screenshot at the affected window's minimum size (main: 1180×760).
 - **Verification checks:** PASS needs evidence from this run. Missing evidence is
   NOT TESTED. Keep observed failures. Claims of absence need observation (b4292f07).
 - **Repairs:** fix the promise, not the example; remove an unnecessary risky step
