@@ -99,7 +99,9 @@ describe('operational position retention', () => {
       const current = createOperationalPositionRetention().apply({ ...FIRST_SNAPSHOT, positions, breadcrumbs },
         ACTIVE_PARTICIPANT_SCOPE, new Date('2026-04-06T11:00:00Z'), 'mission-1')
       return describeTrackingHeadline({
-        ...current, status: { mode: 'online', consecutiveFailures: 0, recovered: false, lastSuccessAt: null, warning: null },
+        positions: current.positions,
+        status: { mode: 'online', consecutiveFailures: 0, recovered: false, lastSuccessAt: null, warning: null,
+          historyClockWarning: current.historyClockWarning },
         phase: 'active', ingestRejected: 0, evidenceState: 'healthy', evidenceLossAcknowledged: false,
         conflictCount: 0, stationaryCount: 0, notedCount: 0, coverage: { status: 'inactive' },
         hiddenLocationCount: 0, allLocationsHidden: false, mapUpdateFailed: false,
