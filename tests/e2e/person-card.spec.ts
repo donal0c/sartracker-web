@@ -118,7 +118,8 @@ for (const renderer of ['maplibre', 'leaflet']) {
 }
 
 for (const renderer of ['maplibre', 'leaflet']) {
-test(`clock catch-up cannot refresh a position or undo a correction on ${renderer} [DON-523]`, async ({ page }, testInfo) => {
+for (const scenario of ['correction', 'omission']) {
+test(`clock catch-up cannot refresh a position after ${scenario} on ${renderer} [DON-523]`, async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1180, height: 760 })
   await page.goto('/?missionHarness=1&missionModel=1' + (renderer === 'leaflet' ? '&mapRenderer=leaflet' : ''))
   await page.getByTestId('app-title').waitFor()
@@ -148,6 +149,17 @@ test(`clock catch-up cannot refresh a position or undo a correction on ${rendere
       })
     }, { start, seconds, historyOnly })
   }
+  if (scenario === 'omission') {
+    await poll(0)
+    await poll(901, true)
+    await expect(page.getByTestId('ws-tracking-headline')).toContainText('Check trail time')
+    await openWorkspacePanel(page, 'people')
+    await expect(page.getByTestId('ws-person-status-alpha')).toContainText('No position')
+    await page.getByRole('button', { name: 'Show position for Alpha' }).click()
+    await expect(page.getByTestId('person-card').getByRole('button', { name: 'Go to' })).toBeDisabled()
+    await expect(page.getByTestId('person-card')).not.toContainText('V 80266')
+    return
+  }
   await poll(0, true)
   await expect(page.getByTestId('ws-tracking-headline')).toContainText('Check trail time')
   await poll(0)
@@ -167,6 +179,8 @@ test(`clock catch-up cannot refresh a position or undo a correction on ${rendere
   await expect(card).toContainText('V 80269 84392')
   await expect(card).not.toContainText('age unknown')
   await page.screenshot({ path: testInfo.outputPath('corrected.png') })
+  await poll(815)
+  await expect(page.getByTestId('ws-tracking-headline')).toHaveAttribute('title', /1 position out of date/)
   await page.evaluate(() => window.__SARTRACKER_BROWSER_HARNESS__!.injectTrackingSnapshot({
     devices: [{ device_id: 'alpha', name: 'Alpha', status: 'online', last_seen: new Date().toISOString(), unique_id: null, category: null }],
     positions: [], breadcrumbs: [{ id: '5', device_id: 'alpha', lat: 51.99817, lon: -9.74406,
@@ -177,6 +191,7 @@ test(`clock catch-up cannot refresh a position or undo a correction on ${rendere
   await expect(page.getByTestId('ws-tracking-headline')).toContainText('1 position time ahead of laptop clock')
   await page.screenshot({ path: testInfo.outputPath('history-warning.png') })
 })
+}
 }
 
 test('a clock ahead of the laptop gets an amber explanation without an invented age [DON-386]', async ({ page }, testInfo) => {

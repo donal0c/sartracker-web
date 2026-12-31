@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { annotateTrackingSnapshotHealth } from '../../src/features/tracking/tracking-snapshot-health'
 import { selectNewestKnownFixes } from '../../src/features/tracking/newest-known-fix'
 import { normalizeTraccarPosition } from '../../src/features/tracking/traccar-normalization'
 import { describeTrackingHeadline } from '../../src/features/workspace/tracking-headline'
@@ -92,6 +93,41 @@ const ACTIVE_PARTICIPANT_SCOPE = createParticipationScope({
 })
 
 describe('operational position retention', () => {
+  it('does not refresh an ageing correction when the raw history clock catches up [DON-523]', () => {
+    const retention = createOperationalPositionRetention()
+    const future = { ...POSITION, timestamp: '2026-04-06T11:10:00.000Z' }
+    const corrected = { ...POSITION, id: 'good', timestamp: '2026-04-06T11:03:00.000Z' }
+    const poll = (time: string, current: NormalizedTrackingPosition) => {
+      const now = new Date('2026-04-06T' + time + 'Z')
+      const raw = annotateTrackingSnapshotHealth({ ...FIRST_SNAPSHOT, positions: [current], breadcrumbs: [future] }, { now })
+      const shown = retention.apply(raw, ACTIVE_PARTICIPANT_SCOPE, now, 'mission-1')
+      return [raw.positions[0]?.device_cache_stale, shown.positions[0]?.device_cache_stale]
+    }
+    expect(poll('11:00:00', future)).toEqual([true, true])
+    expect(poll('11:03:00', corrected)).toEqual([true, false])
+    for (const time of ['11:08:05', '11:08:06', '11:10:00', '11:15:00']) {
+      expect(poll(time, corrected)).toEqual([true, true])
+    }
+  })
+
+  it.each(['live', 'cache'] as const)('warns when the only suspect %s position expires on omission [DON-523]', origin => {
+    const retention = createOperationalPositionRetention()
+    const future = { ...POSITION, timestamp: '2026-04-06T11:10:00.000Z', data_origin: origin }
+    const poll = (time: string, positions: NormalizedTrackingPosition[]) => {
+      const now = new Date('2026-04-06T' + time + 'Z')
+      const raw = annotateTrackingSnapshotHealth({ ...FIRST_SNAPSHOT, positions, breadcrumbs: [future] },
+        { now, cacheAgeMs: origin === 'cache' ? 0 : null })
+      return retention.apply(raw, ACTIVE_PARTICIPANT_SCOPE, now, 'mission-1')
+    }
+    poll('11:00:00', [future])
+    const omitted = poll(origin === 'cache' ? '11:05:01' : '11:15:01', [])
+    expect(omitted.positions).toEqual([])
+    expect(omitted.historyClockWarning).toBe(true)
+    const fixed = poll('11:16:00', [{ ...POSITION, id: 'good', timestamp: '2026-04-06T11:16:00.000Z' }])
+    expect(fixed.historyClockWarning).toBeUndefined()
+    expect(fixed.positions[0]?.device_cache_stale).toBe(false)
+  })
+
   it('keeps a new trail warning when the same poll has an older current fix [DON-523]', () => {
     const retention = createOperationalPositionRetention()
     const current = { ...POSITION, id: 'good', timestamp: '2026-04-06T11:00:00.000Z' }

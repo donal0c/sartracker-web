@@ -102,7 +102,13 @@ export function createObservationClock() {
    * credible observation arrives. Never attach the bad clock to that grid. */
   function warn(fix: Fix, now: number): Fix {
     const conflict = conflicts.get(fix.device_id)
-    if (!conflict || fix.fix_time_suspect) return fix
+    // A suspect current can arrive before its copy in history. Keep its
+    // warning after the marker expires, without retaining the marker itself.
+    if (fix.fix_time_suspect) {
+      if (!conflict) conflicts.set(fix.device_id, { time: Date.parse(fix.timestamp), baseline: -Infinity })
+      return fix
+    }
+    if (!conflict) return fix
     if (fix.timestamp_source === 'fix' && !fix.fix_time_unverified &&
       Date.parse(fix.timestamp) > conflict.baseline && Date.parse(fix.timestamp) - now <= FIX_TIME_AHEAD_TOLERANCE_MS) {
       conflicts.delete(fix.device_id)
