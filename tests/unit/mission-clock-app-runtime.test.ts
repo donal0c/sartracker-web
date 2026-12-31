@@ -540,6 +540,34 @@ describe('live positions timed before the recorded start, through the running ap
     expect(await saved(mission.id)).toEqual([])
   }, 30_000)
 
+  it('is amber again for the first position of someone removed and added again while tracking is paused, and alarms on a newer one', async () => {
+    laptopFastMs = 4 * 60_000
+    realTime('11:00:30')
+    const mission = await start(['12', '20'])
+    await polled('11:00:01', ['12', '20'])
+    expect(latest()).toMatch(NOT_YET)
+
+    const missions = useMissionStore.getState().controller!
+    const people = useParticipantStore.getState().controller!
+    await missions.pauseMission()
+    await vi.waitFor(() => expect(latest()).toMatch(/^paused/u), wait)
+    for (const person of useParticipantStore.getState().participants) await people.removeParticipant(person.id, 'Coordinator')
+    await vi.waitFor(() => expect(shownIds()).toEqual([]), wait)
+    // Their new start is later than the position taken while they were away.
+    realTime('11:02:30')
+    await add('12')
+    withPosition = []
+    await missions.resumeMission()
+    await polled('11:02:01', ['12'])
+    expect(latest()).toMatch(/^attention\/warning\/Latest position of 1 person was taken before their recorded start/u)
+    expect(withPosition.filter((text) => ALARM.test(text))).toEqual([])
+
+    realTime('11:03:30')
+    await polled('11:03:01', ['12'])
+    expect(latest()).toMatch(/^notRecorded\/alert\/POSITIONS ARE NOT BEING RECORDED: .*1 person/u)
+    expect(await saved(mission.id)).toEqual([])
+  }, 30_000)
+
   it('says not recorded yet, and never alarms, at a normal start, when the last known positions are older than the start', async () => {
     realTime('11:00:30')
     const mission = await start(['12', '20'])

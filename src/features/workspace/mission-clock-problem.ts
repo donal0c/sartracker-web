@@ -10,6 +10,7 @@ import type { TrackingSnapshot } from '../tracking/tracking-types'
 
 const CLOCK_CHECK_INTERVAL_MS = 1_000
 const NO_REPORTS: readonly EarlyReport[] = []
+const NO_POSITIONS: Pick<TrackingSnapshot, 'positions' | 'breadcrumbs'> = { positions: [], breadcrumbs: [] }
 
 /**
  * Positions timed before a start time already saved in the running mission are
@@ -118,8 +119,9 @@ function checkMissionClock(input: {
   // Without the mission model, positions are recorded whatever their start time.
   if (input.missionStart === null || !isMissionModelEnabled()) return null
   const { scope, firstSeen } = memory
-  const early = scope === null || input.snapshot === null ? NO_REPORTS
-    : findEarlyReports(scope, input.snapshot, input.answeredAt, firstSeen)
+  // Still asked while tracking is not live, so that someone removed meanwhile is forgotten.
+  const early = scope === null ? NO_REPORTS
+    : findEarlyReports(scope, input.snapshot ?? NO_POSITIONS, input.answeredAt, firstSeen)
   return assessMissionClock(input.missionStart, scope, Date.now(), early)
 }
 
