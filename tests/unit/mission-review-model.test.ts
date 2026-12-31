@@ -126,6 +126,22 @@ describe('mission review model', () => {
     },
   )
 
+  it.each([
+    [{ error_code: 'ARCHIVE_DISK_FULL' }, 'Archive failed. Free up disk space without deleting mission or archive files, then retry. (Code ARCHIVE_DISK_FULL)'],
+    [{ error_code: 'ARCHIVE_CANCELLED' }, 'Archive failed. It was cancelled before it finished. (Code ARCHIVE_CANCELLED)'],
+    [{ error_code: 'ARCHIVE_CREATE_INTERRUPTED' }, 'Archive failed. It was interrupted before it finished. (Code ARCHIVE_CREATE_INTERRUPTED)'],
+    [{ error_code: 'ARCHIVE_CREATE_FAILED' }, 'Archive failed. No more detail was recorded. If it fails again, contact support with this code. (Code ARCHIVE_CREATE_FAILED)'],
+    [{ error: 'ENOSPC' }, 'Archive failed: ENOSPC'],
+    [{}, 'Archive failed. No reason was recorded.'],
+  ])('says why an archive failed from the saved record %j [DON-476]', (details, description) => {
+    const [row] = buildMissionReviewSnapshot({
+      mission: createMission(), info: createStoreInfo(), markers: [], devices: [],
+      breadcrumbCount: 0, drawings: [], helicopters: [], gpxImports: [], layerMetadata: [],
+      events: [createEvent('mission_archive_failed', details)],
+    }).eventRows
+    expect(row?.description).toBe(description)
+  })
+
   it('builds a valid snapshot with zero data', () => {
     const snapshot = buildMissionReviewSnapshot({
       mission: createMission(),

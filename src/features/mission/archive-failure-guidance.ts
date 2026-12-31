@@ -80,6 +80,18 @@ export function finalizationStage(code: string | null): 'unknown' | 'sealed' | '
     ? 'sealed' : 'unknown'
 }
 
+/** Says in the mission timeline why one past archive attempt failed, from its saved code. */
+export function archiveFailureDescription(code: string): string {
+  const advice = creationGuidance(code)
+  const reason = code === 'ARCHIVE_CANCELLED' ? 'It was cancelled before it finished.'
+    : code === 'ARCHIVE_CREATE_INTERRUPTED' ? 'It was interrupted before it finished.'
+      // The general advice sends the reader to the timeline, which is where this is shown.
+      : advice === creationGuidance(null)
+        ? 'No more detail was recorded. If it fails again, contact support with this code.'
+        : advice
+  return `Archive failed. ${reason} (Code ${code})`
+}
+
 /** A failed creation needs a fresh issuance only after the underlying problem is resolved. */
 export function creationGuidance(code: string | null): string {
   switch (code) {
