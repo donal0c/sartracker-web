@@ -457,9 +457,11 @@ export function useTrackingHeadline(awaitingPositions = false): TrackingHeadline
   const checkOffSinceByDevice = useStationaryAttentionStore((state) => state.checkOffSinceByDevice)
   const checkOffGraceMs = useStationaryAttentionStore((state) => state.checkOffGraceMs)
   const stationaryByDevice = useStationaryAttentionStore((state) => state.byDevice)
+  const stalledTrailByDevice = useStationaryAttentionStore((state) => state.stalledTrailByDevice)
+  // A warning for a place someone has since left does not cover where they are now [DON-500].
   const stationaryShown = useMemo(() => new Set(Object.entries(stationaryByDevice)
-    .filter(([, attention]) => attention.state === 'attention')
-    .map(([deviceId]) => deviceId)), [stationaryByDevice])
+    .filter(([deviceId, attention]) => attention.state === 'attention' && stalledTrailByDevice[deviceId]?.sustained !== true)
+    .map(([deviceId]) => deviceId)), [stalledTrailByDevice, stationaryByDevice])
   const checkOffGateOpenedAtMs = useStationaryAttentionStore((state) => state.checkOffGateOpenedAtMs)
   // Only a running mission with tracking connected is expected to grow a trail:
   // a pause suspends refreshes and a lost connection has its own alarm.
