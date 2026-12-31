@@ -28,44 +28,28 @@ export type MissionClockProblem =
 /** Someone whose newest position is timed before their recorded start, with that start. */
 type EarlyReport = {
   readonly from: string
-  /** True when the radio is known to have sent it since that start; false when it may be their last one from before. */
+  /** True when it is newer than the first one seen after that start; false while it is that first one. */
   readonly confirmed: boolean
 }
 
-/** What was known of someone in the first answer after their start, when it held no position for them. */
-const NO_POSITION = ''
-
 /**
  * People whose newest position is timed before their recorded start, so it is
- * not being recorded [audit S3]. A radio's last position from before the start
- * is ordinary until it reports again, so what the first answer after the start
- * holds is remembered: anything later, or anything at all from someone who had
- * no position then, is a new report. Each person is judged alone, and stays
- * until a position of theirs is recorded.
+ * not being recorded [audit S3]. The first such position seen after the start
+ * is remembered, because it cannot show a fast clock from an ordinary start;
+ * only a later one that is still before the start is known to be new. Each
+ * person is judged alone, and stays until a position of theirs is recorded.
  *
  * @param scope who is taking part, and from when
  * @param snapshot what the tracking server last answered
  * @param answeredAt when it last answered, by the laptop clock
- * @param firstSeen the position time in the first answer after each start; added to here
+ * @param firstSeen the first position time seen after each start; added to here
  */
 export function findEarlyReports(
   scope: Pick<ParticipationScope, 'waitingForClockAt' | 'includesAt'>,
-  snapshot: Pick<TrackingSnapshot, 'devices' | 'positions' | 'breadcrumbs'>,
+  snapshot: Pick<TrackingSnapshot, 'positions' | 'breadcrumbs'>,
   answeredAt: string | null,
   firstSeen: Map<string, string>,
 ): readonly EarlyReport[] {
-  /** Remembers the first answer after a start. One from before it cannot show what the radio has sent since. */
-  const remember = (deviceId: string, from: string, time: string) => {
-    const key = `${deviceId} ${from}`
-    if (!firstSeen.has(key) && answeredAt !== null && answeredAt >= from) firstSeen.set(key, time)
-    return firstSeen.get(key)
-  }
-  // Only people listed in the answer: anyone else was not taking part when it was shown, so nothing is known of them.
-  const listed = new Set(snapshot.devices.map((device) => device.device_id))
-  for (const position of snapshot.positions) listed.delete(position.device_id)
-  if (listed.size > 0) {
-    for (const row of scope.waitingForClockAt('')) if (listed.has(row.deviceId)) remember(row.deviceId, row.from, NO_POSITION)
-  }
   // The same choice as the map and People: history can be ahead of the current answer.
   return selectNewestKnownFixes(snapshot.positions, snapshot.breadcrumbs).flatMap<EarlyReport>((position) => {
     if (position.data_origin !== 'live' || position.fix_time_unverified === true ||
@@ -73,7 +57,10 @@ export function findEarlyReports(
     // Whose start is later than the moment this position was taken.
     const from = scope.waitingForClockAt(position.timestamp).find((row) => row.deviceId === position.device_id)?.from
     if (from === undefined) return []
-    const first = remember(position.device_id, from, position.timestamp)
+    const key = `${position.device_id} ${from}`
+    // An answer from before the start cannot show what the radio has sent since.
+    if (!firstSeen.has(key) && answeredAt !== null && answeredAt >= from) firstSeen.set(key, position.timestamp)
+    const first = firstSeen.get(key)
     // Out of date or not: a fast clock makes a new position look old, and it is not recorded either way.
     return [{ from, confirmed: first !== undefined && position.timestamp > first }]
   })

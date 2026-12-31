@@ -26,9 +26,9 @@ const SCOPE = createParticipationScope({ participants: [person('11', START), per
 const livePosition = (deviceId: string, time: string, extra: Partial<NormalizedTrackingPosition> = {}) => ({
   device_id: deviceId, timestamp: `2026-08-20T${time}.000Z`, lat: 52, lon: -9.7, data_origin: 'live', device_cache_stale: false, ...extra,
 }) as NormalizedTrackingPosition
-/** A server answer listing these people, with these positions. */
-const answer = (positions: readonly NormalizedTrackingPosition[], ids = ['11', '12']) => ({
-  devices: ids.map((device_id) => ({ device_id })), positions, breadcrumbs: [],
+/** A server answer with these positions. */
+const answer = (positions: readonly NormalizedTrackingPosition[]) => ({
+  devices: [], positions, breadcrumbs: [],
 }) as unknown as TrackingSnapshot
 const MISSION_BEHIND: MissionClockProblem = { affected: 'mission', until: START }
 
@@ -157,15 +157,12 @@ describe('live positions timed before the recorded start [audit S3]', () => {
     expect(find('10:59:30', START)).toEqual([{ from: START, confirmed: true }])
   })
 
-  it('takes the first position of someone listed without one as new, but not of someone who was not listed', () => {
-    const find = (ids: readonly string[], firstAnswerAt: string) => {
-      const firstSeen = new Map<string, string>()
-      expect(findEarlyReports(SCOPE, answer([], [...ids]), firstAnswerAt, firstSeen)).toEqual([])
-      return findEarlyReports(SCOPE, answer([livePosition('11', '10:58:00')]), NOW, firstSeen)
-    }
-    expect(find(['11'], START)).toEqual([{ from: START, confirmed: true }])
-    expect(find([], START)).toEqual([{ from: START, confirmed: false }])
-    expect(find(['11'], '2026-08-20T10:59:59.999Z')).toEqual([{ from: START, confirmed: false }])
+  it('takes the first position of someone listed without one as unconfirmed, and only a later one as new', () => {
+    const firstSeen = new Map<string, string>()
+    const find = (...positions: NormalizedTrackingPosition[]) => findEarlyReports(SCOPE, answer(positions), NOW, firstSeen)
+    expect(find()).toEqual([])
+    for (let poll = 0; poll < 2; poll += 1) expect(find(livePosition('11', '10:58:00'))).toEqual([{ from: START, confirmed: false }])
+    expect(find(livePosition('11', '10:59:00'))).toEqual([{ from: START, confirmed: true }])
   })
 
   it('is amber, not an alarm and never Tracking OK, until a new report shows which it is', () => {

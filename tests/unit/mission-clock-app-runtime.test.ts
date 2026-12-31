@@ -442,11 +442,11 @@ describe('live positions timed before the recorded start, through the running ap
     expect(latest()).not.toMatch(ALARM)
   }, 30_000)
 
-  it('alarms on the very first position of a radio that had none, and keeps the alarm if it never reports again', async () => {
+  it('is amber for the first position of a radio that had none, however long it stays quiet, and alarms on a newer one still before the start', async () => {
     laptopFastMs = 4 * 60_000
-    reportEveryMs = 600_000
+    reportEveryMs = 120_000
     silentUntil = { 12: day('11:00:31'), 20: day('12:00:00') }
-    // One fix every ten minutes, moved so that the first comes 30 seconds after the start.
+    // One fix every two minutes, moved so that the first comes 30 seconds after the start.
     fixOffsetMs = 30_000
     realTime('11:00:01')
     const mission = await start(['12', '20'])
@@ -455,16 +455,20 @@ describe('live positions timed before the recorded start, through the running ap
       expect(useTrackingStore.getState().status.lastSuccessAt! > useParticipantStore.getState().participants.map((row) => row.effective_from).sort().at(-1)!).toBe(true)
     }, wait)
     expect(shownIds()).toEqual([])
-    shown = []
-    for (const time of ['11:00:31', '11:01:01', '11:01:31']) {
+    for (const time of ['11:00:31', '11:01:01', '11:01:31', '11:02:21']) {
       realTime(time)
       await polled('11:00:31', ['12'])
-      expect(latest()).toMatch(/^notRecorded\/alert\/POSITIONS ARE NOT BEING RECORDED: .*1 person/u)
+      expect(latest()).toMatch(/^attention\/warning\/Latest position of 1 person was taken before their recorded start/u)
       expect(await saved(mission.id)).toEqual([])
     }
-    // No headline drawn with the position on the map was anything but the alarm.
+    // Every headline drawn with the position on the map was the amber line: never green, never the alarm.
     expect(withPosition.length).toBeGreaterThan(0)
-    expect(withPosition.filter((text) => !ALARM.test(text))).toEqual([])
+    expect(withPosition.filter((text) => !NOT_YET.test(text))).toEqual([])
+
+    realTime('11:02:32')
+    await polled('11:02:31', ['12'])
+    expect(latest()).toMatch(/^notRecorded\/alert\/POSITIONS ARE NOT BEING RECORDED: .*1 person/u)
+    expect(await saved(mission.id)).toEqual([])
   }, 30_000)
 
   it('says a first position already in the first answer is not recorded, and keeps saying so once it looks out of date', async () => {
