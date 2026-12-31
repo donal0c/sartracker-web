@@ -184,6 +184,20 @@ function readCustodyV2(details, missionId, attachmentPath) {
   })
 }
 
+const CUSTODY_V2_FIELDS = Object.freeze(['attachment_id', 'size_bytes', 'sha256', 'relative_path', 'display_name'])
+
+/**
+ * Refuses a version 2 custody record that has lost its version, which would otherwise pass
+ * as a photo saved before custody was recorded. Records from that time hold only a path.
+ * Sealed archives are not judged here: one holding such a record must still be readable.
+ */
+function assertCustodyVersionRecorded(details) {
+  if (details.custody_version === undefined && CUSTODY_V2_FIELDS.some((field) => details[field] !== undefined)) {
+    throw new ArchiveAttachmentError(
+      'ARCHIVE_ATTACHMENT_INVALID', 'Mission archive attachment custody record has lost its version.')
+  }
+}
+
 /** Reads the marker state held by one stored version, rejecting a corrupt record. */
 function readVersionState(stateJson) {
   return parseReferenceJson(stateJson, 'marker-version evidence')
@@ -203,7 +217,7 @@ function readEventAttachment(eventType, detailsJson, missionId) {
 }
 
 /** Enumerates every current, immutable-version and audit attachment reference. */
-function enumerateReferences(db, missionId) {
+function enumerateReferences(db, missionId, restored) {
   const records = new Map()
   const budget = { count: 0, bytes: 0 }
   const markers = db.prepare(`SELECT CASE WHEN length(CAST(id AS BLOB)) <= 200 THEN id ELSE NULL END AS id,
@@ -234,6 +248,7 @@ function enumerateReferences(db, missionId) {
     ORDER BY timestamp, rowid`).iterate(missionId, ...ATTACHMENT_EVENT_TYPES)
   for (const event of events) {
     const { details, custody } = readEventAttachment(event.event_type, event.details_json, missionId)
+    if (!restored && event.event_type === 'marker_attachment_ingested') assertCustodyVersionRecorded(details)
     addReference(records, {
       path: details.attachment_path,
       referenceKind: event.event_type,
@@ -263,6 +278,7 @@ function readRecordedAttachmentCustody(db, missionId, attachmentPath) {
       )
     }
     if (details.attachment_path !== attachmentPath) continue
+    assertCustodyVersionRecorded(details)
     custody = mergeCustody(custody, readCustodyV2(details, missionId, attachmentPath))
   }
   return custody
@@ -295,7 +311,7 @@ function readArchiveAttachmentReferenceLedger(input) {
   const attachmentRoot = input.restored === true
     ? null
     : trustedAttachmentRoot(input.databasePath, input.missionId)
-  const records = enumerateReferences(input.db, input.missionId)
+  const records = enumerateReferences(input.db, input.missionId, input.restored === true)
   const ledger = []
   for (const record of records.values()) {
     const attachmentPath = input.restored === true

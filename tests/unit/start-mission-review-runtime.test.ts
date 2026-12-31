@@ -267,6 +267,27 @@ describe('startMissionReviewRuntime', () => {
     expect(String(applyRuntime.mock.calls.at(-1)?.[0]?.error)).not.toMatch(/resume/iu)
   })
 
+  it('says that photo records do not match instead of sending the operator to cleanup [DON-468]', async () => {
+    const mission: Mission = { ...FIRST_MISSION, storage_state: 'photo_records_conflict' }
+    const readMissionReview = vi.fn()
+    const applyRuntime = vi.fn()
+    const runtime = await startMissionReviewRuntime({
+      missionStore: createMissionReviewStoreStub({
+        listMissions: vi.fn().mockResolvedValue([mission]),
+        readMissionReview,
+      }),
+      layerCatalogStore: { listMetadata: vi.fn().mockResolvedValue([]) },
+      applyRuntime,
+    })
+
+    await runtime.load(mission.id)
+
+    expect(readMissionReview).not.toHaveBeenCalled()
+    const error = String(applyRuntime.mock.calls.at(-1)?.[0]?.error)
+    expect(error).toMatch(/photo or marker records do not match.*nothing was changed.*contact support/iu)
+    expect(error).not.toMatch(/cleanup/iu)
+  })
+
   it('keeps one review GPX projection page in renderer state and replaces it on demand [DON-274]', async () => {
     const listGpxImports = vi.fn().mockRejectedValue(new Error('unbounded API must not be called'))
     const listGpxImportPage = vi

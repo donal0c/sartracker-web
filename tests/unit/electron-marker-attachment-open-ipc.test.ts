@@ -1057,7 +1057,9 @@ describe('Mission Review attachment through Electron IPC [audit B3]', () => {
 
   it.each([
     ['opens a historical path-only record', `json_object('attachment_path', json_extract(details_json, '$.attachment_path'))`, null],
-    ['opens evidence saved before digests were recorded', `json_remove(details_json, '$.custody_version', '$.sha256')`, null],
+    // No version ever saved such a record: before version 2 custody only the path was recorded [DON-470].
+    ['refuses a custody record that has lost its version', `json_remove(details_json, '$.custody_version')`, /could not confirm/i],
+    ['refuses a custody record that has lost its version and digest', `json_remove(details_json, '$.custody_version', '$.sha256')`, /could not confirm/i],
     ['refuses evidence whose recorded digest is damaged', `json_set(details_json, '$.sha256', 'damaged')`, /could not confirm/i],
   ])('%s', async (_name, details, message) => {
     const { userDataPath, missionId, markerId, source } = await saveMarkerPhoto()
@@ -1082,6 +1084,7 @@ describe('Mission Review attachment through Electron IPC [audit B3]', () => {
     await run.viewer.close()
     expect(await readFile(source)).toEqual(photo)
     if (message === null) expect(proveSealable(userDataPath, missionId)).toMatchObject([{ custodyClass: 'legacy_path_only' }])
+    else expect(() => proveSealable(userDataPath, missionId)).toThrow(/custody record/iu)
   })
 
   it('refuses a marker deleted after Review loaded', async () => {
