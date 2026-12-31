@@ -556,7 +556,26 @@ export function createBreadcrumbHistoryReconciler(
     }
   }
 
-  /** Fetches one window under the device's admission lock. */
+  /**
+   * Fixes the history start to save a window under, before its request. The
+   * reply may arrive after a mission reset has forgotten this device or an
+   * earlier start has replaced its job, and the store refuses a start later
+   * than the one it holds, which would lose the received fixes [DON-462].
+   */
+  const captureHistoryOrigin = (deviceId: string, fallbackMs: number): (() => Date) => {
+    const epoch = missionEpoch
+    const originMs = historyFromFor(deviceId, fallbackMs)
+    return () => new Date(epoch === missionEpoch
+      ? Math.min(originMs, historyFromFor(deviceId, originMs))
+      : originMs)
+  }
+
+  /**
+   * Fetches one window under the device's admission lock. `stillWanted` only
+   * decides whether to ask: once Traccar has answered, the caller saves the
+   * fixes under its custody even if the work has since been stopped, paused
+   * or replaced, and only then drops its own progress [DON-462].
+   */
   const fetchUnderLock = async (
     deviceId: string,
     fromMs: number,
@@ -569,7 +588,9 @@ export function createBreadcrumbHistoryReconciler(
     const release = typeof acquired === 'function' ? acquired : await acquired
     try {
       if (!stillWanted()) return null
-      return await options.fetchBreadcrumbs(deviceId, new Date(fromMs), new Date(toMs), custody)
+      const positions = await options.fetchBreadcrumbs(deviceId, new Date(fromMs), new Date(toMs), custody)
+      // An empty reply to stopped work holds no fix to keep; its window is asked for again.
+      return positions.length === 0 && !stillWanted() ? null : positions
     } finally {
       release()
     }
@@ -789,6 +810,7 @@ export function createBreadcrumbHistoryReconciler(
     }
 
     let positions: readonly NormalizedTrackingPosition[]
+    const historyOrigin = captureHistoryOrigin(job.deviceId, job.missionStartMs)
     try {
       const fetched = await fetchUnderLock(
         job.deviceId,
@@ -797,42 +819,27 @@ export function createBreadcrumbHistoryReconciler(
         () => isCurrentJob(job, drainGeneration),
         custody,
       )
-      if (fetched === null) return
+      if (fetched === null) {
+        requeueInterruptedJob(job)
+        return
+      }
       positions = fetched
     } catch (error) {
       handleInitialFetchFailure(job, fromMs, toMs, drainGeneration, error)
       return
     }
     try {
-      if (
-        drainGeneration !== generation ||
-        !options.shouldContinue() ||
-        jobsByDeviceId.get(job.deviceId) !== job
-      ) {
-        if (
-          jobsByDeviceId.get(job.deviceId) === job &&
-          !deviceQueue.includes(job.deviceId)
-        ) {
-          deviceQueue.push(job.deviceId)
-          scheduleDrain(monotonicNow())
-        }
-        return
-      }
-
       await options.onChunk({
         phase: 'initial',
         deviceId: job.deviceId,
         deviceName: job.deviceName,
-        historyFrom: new Date(job.missionStartMs),
+        historyFrom: historyOrigin(),
         from: new Date(fromMs),
         to: new Date(toMs),
         positions,
       }, custody)
-      if (
-        drainGeneration !== generation ||
-        !options.shouldContinue() ||
-        jobsByDeviceId.get(job.deviceId) !== job
-      ) {
+      if (!isCurrentJob(job, drainGeneration)) {
+        requeueInterruptedJob(job)
         return
       }
       job.cursorMs = toMs
@@ -846,8 +853,16 @@ export function createBreadcrumbHistoryReconciler(
         deviceQueue.push(job.deviceId)
       }
     } catch (error) {
-      markJobFailed(job, drainGeneration, error)
+      if (isCurrentJob(job, drainGeneration)) markJobFailed(job, drainGeneration, error)
+      else requeueInterruptedJob(job)
     }
+  }
+
+  /** Lets a job whose drain was suspended mid-window run again once tracking resumes. */
+  const requeueInterruptedJob = (job: DeviceReconciliationJob): void => {
+    if (jobsByDeviceId.get(job.deviceId) !== job || deviceQueue.includes(job.deviceId)) return
+    deviceQueue.push(job.deviceId)
+    scheduleDrain(monotonicNow())
   }
 
   const isCurrentJob = (
@@ -901,6 +916,7 @@ export function createBreadcrumbHistoryReconciler(
       completeInitialJob(job)
       return null
     }
+    const historyOrigin = captureHistoryOrigin(job.deviceId, job.missionStartMs)
     try {
       const positions = await fetchUnderLock(
         job.deviceId,
@@ -909,14 +925,12 @@ export function createBreadcrumbHistoryReconciler(
         () => isCurrentJob(job, drainGeneration),
         custody,
       )
-      if (positions === null || !isCurrentJob(job, drainGeneration)) {
-        return null
-      }
+      if (positions === null) return null
       return {
         phase: 'initial',
         deviceId: job.deviceId,
         deviceName: job.deviceName,
-        historyFrom: new Date(job.missionStartMs),
+        historyFrom: historyOrigin(),
         from: new Date(fromMs),
         to: new Date(toMs),
         positions,
@@ -962,7 +976,7 @@ export function createBreadcrumbHistoryReconciler(
       (entry): entry is {
         readonly job: DeviceReconciliationJob
         readonly chunk: BreadcrumbHistoryChunk
-      } => entry.chunk !== null && isCurrentJob(entry.job, drainGeneration),
+      } => entry.chunk !== null,
     )
     if (accepted.length === 0 || options.onChunks === undefined) {
       return
@@ -971,13 +985,10 @@ export function createBreadcrumbHistoryReconciler(
     try {
       acknowledgement = await options.onChunks(accepted.map((entry) => entry.chunk), custody)
     } catch {
-      const currentAccepted = accepted.filter((entry) =>
-        isCurrentJob(entry.job, drainGeneration),
-      )
       const fallbackResults = await Promise.allSettled(
-        currentAccepted.map((entry) => options.onChunk(entry.chunk, custody)),
+        accepted.map((entry) => options.onChunk(entry.chunk, custody)),
       )
-      for (const [index, entry] of currentAccepted.entries()) {
+      for (const [index, entry] of accepted.entries()) {
         const result = fallbackResults[index]
         if (result?.status === 'fulfilled') {
           advanceAcknowledgedChunk(entry.job, entry.chunk, drainGeneration)
@@ -1199,6 +1210,7 @@ export function createBreadcrumbHistoryReconciler(
     custody: BreadcrumbHistoryCustody,
   ): Promise<TurnRequestOutcome> => {
     let positions: readonly NormalizedTrackingPosition[]
+    const historyOrigin = captureHistoryOrigin(lanes.deviceId, window.fromMs)
     try {
       const fetched = await fetchUnderLock(lanes.deviceId, window.fromMs, window.toMs, isCurrent, custody)
       if (fetched === null) return 'stop'
@@ -1229,13 +1241,12 @@ export function createBreadcrumbHistoryReconciler(
       }, 1, error)
       return 'done'
     }
-    if (!isCurrent()) return 'stop'
     try {
       await options.onChunk({
         phase: 'anti_entropy',
         deviceId: lanes.deviceId,
         deviceName: lanes.deviceName,
-        historyFrom: new Date(historyFromFor(lanes.deviceId, window.fromMs)),
+        historyFrom: historyOrigin(),
         from: new Date(window.fromMs),
         to: new Date(window.toMs),
         positions,
@@ -1295,6 +1306,7 @@ export function createBreadcrumbHistoryReconciler(
     custody: BreadcrumbHistoryCustody,
   ): Promise<TurnRequestOutcome> => {
     let positions: readonly NormalizedTrackingPosition[]
+    const historyOrigin = captureHistoryOrigin(lanes.deviceId, window.fromMs)
     try {
       const fetched = await fetchUnderLock(lanes.deviceId, window.fromMs, window.toMs, isCurrent, custody)
       if (fetched === null) return 'stop'
@@ -1323,14 +1335,13 @@ export function createBreadcrumbHistoryReconciler(
       // The walk waits at the new gap's start until it is filled.
       return 'done'
     }
-    if (!isCurrent()) return 'stop'
     const advance = prepareRejoin(lanes.deviceId, window)
     try {
       await options.onChunk({
         phase: 'anti_entropy',
         deviceId: lanes.deviceId,
         deviceName: lanes.deviceName,
-        historyFrom: new Date(historyFromFor(lanes.deviceId, window.fromMs)),
+        historyFrom: historyOrigin(),
         from: new Date(window.fromMs),
         to: new Date(window.toMs),
         positions,
@@ -1426,6 +1437,7 @@ export function createBreadcrumbHistoryReconciler(
     }
     gap.lastAttemptAtMs = Date.now()
     let positions: readonly NormalizedTrackingPosition[]
+    const historyOrigin = captureHistoryOrigin(gap.deviceId, gap.historyFromMs)
     try {
       const fetched = await fetchUnderLock(lanes.deviceId, window.fromMs, window.toMs, isCurrent, custody)
       if (fetched === null) return 'stop'
@@ -1445,7 +1457,6 @@ export function createBreadcrumbHistoryReconciler(
       })
       return reason === null ? 'outage' : 'failed'
     }
-    if (!isCurrent()) return 'stop'
     const advance = prepareRejoin(lanes.deviceId, window)
     try {
       await options.onChunk({
@@ -1454,7 +1465,7 @@ export function createBreadcrumbHistoryReconciler(
         deviceName: gap.deviceName,
         // The device's current history start: a range expansion since the gap
         // was recorded moved it, and the store rejects a later one.
-        historyFrom: new Date(historyFromFor(gap.deviceId, gap.historyFromMs)),
+        historyFrom: historyOrigin(),
         from: new Date(window.fromMs),
         to: new Date(window.toMs),
         positions,
@@ -1869,8 +1880,8 @@ export function createBreadcrumbHistoryReconciler(
       suspend()
       // A reset is a hard mission boundary. Requests from the previous mission
       // may still be unresolved, but their concurrency slots must not prevent
-      // the new mission from starting. `processJob`'s generation check still
-      // discards any late result from those requests. Ordinary `suspend()`
+      // the new mission from starting. A late reply is still saved to the
+      // mission that asked for it, but moves no job here. Ordinary `suspend()`
       // deliberately retains this set so resuming the same mission cannot
       // duplicate an in-flight history window.
       activeInitialJobs.clear()

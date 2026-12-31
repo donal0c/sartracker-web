@@ -515,6 +515,14 @@ export function createPollingManager(
   }
   const historyEvidenceOperations = new Set<Promise<BreadcrumbNormalizationResult>>()
   const historyPersistenceOperations = new Set<Promise<unknown>>()
+  // Reconciler windows from request until their save has settled. Stop joins
+  // these, so a reply received before it is saved before stop resolves [DON-462].
+  const openHistoryWindows = new Set<Promise<void>>()
+  // Late fixes saved while the trail could not be drawn (a pause), and how many
+  // of those saves a store reload has since covered. Their re-check reports no
+  // change, so only a reload can draw them [DON-462].
+  let undrawnLateSaves = 0
+  let undrawnLateSavesReloaded = 0
   // Live requests past target recording that still hold their transport slot.
   let dispatchedLiveHistoryTransportCount = 0
   // Those of them at Traccar for so long that nobody waits for their slot.
@@ -539,11 +547,13 @@ export function createPollingManager(
     clearTimeout: clearScheduledTimeout,
   })
 
+  /** One chunk as a save for the mission that requested it, which may no longer be the active one [DON-462]. */
   const createHistoryPersistenceInput = (
     chunk: BreadcrumbHistoryChunk,
+    missionId: string | null,
   ): TrackingHistoryChunkPersistenceInput => ({
     phase: chunk.phase,
-    expectedMissionId: activeHistoryResetKey,
+    expectedMissionId: missionId,
     deviceId: chunk.deviceId,
     historyFrom: chunk.historyFrom.toISOString(),
     reconciledUntil: chunk.to.toISOString(),
@@ -559,6 +569,22 @@ export function createPollingManager(
    */
   function beginHistoryObservation(missionId: string | null): TrackingMissionEvidenceObservation {
     return options.beginMissionEvidenceObservation?.(missionId) ?? { missionId, complete: () => undefined }
+  }
+
+  /** Opens a reconciler window's observation and keeps it joinable by stop until it completes. */
+  function beginHistoryWindow(): TrackingMissionEvidenceObservation {
+    const observation = beginHistoryObservation(activeHistoryResetKey)
+    let settle!: () => void
+    const open = new Promise<void>((resolve) => { settle = resolve })
+    openHistoryWindows.add(open)
+    return {
+      missionId: observation.missionId,
+      complete: () => {
+        observation.complete()
+        openHistoryWindows.delete(open)
+        settle()
+      },
+    }
   }
 
   /** Saves history under its request's own observation and joins the write on stop. */
@@ -755,7 +781,7 @@ export function createPollingManager(
   }
 
   const historyReconciler = createBreadcrumbHistoryReconciler({
-    beginCustody: () => beginHistoryObservation(activeHistoryResetKey),
+    beginCustody: beginHistoryWindow,
     fetchBreadcrumbs: async (deviceId, from, to, custody) => {
       const expectedHistoryResetKey = activeHistoryResetKey
       return (await fetchBreadcrumbsWithEvidence(
@@ -767,11 +793,10 @@ export function createPollingManager(
         custody,
       )).accepted
     },
+    // Neither save checks that tracking is still active: a received reply is
+    // saved, or recorded as lost, whatever has happened since [DON-462].
     onChunk: async (chunk, custody) => {
-      if (!isHistoryReconciliationCurrent()) {
-        return
-      }
-      const input = createHistoryPersistenceInput(chunk)
+      const input = createHistoryPersistenceInput(chunk, custody.missionId)
       let persistedDirectly = false
       let persistenceResult: TrackingHistoryChunkPersistenceResult | null = null
       let keptPositions: readonly NormalizedTrackingPosition[] = []
@@ -800,6 +825,10 @@ export function createPollingManager(
         recordUnconfirmedTrailWrite(input.expectedMissionId)
         throw reason
       }
+      if (input.expectedMissionId !== activeHistoryResetKey) return
+      if (chunk.phase === 'anti_entropy' && persistenceResult?.changed === true && !isHistoryReconciliationCurrent()) {
+        undrawnLateSaves += 1
+      }
       acceptPersistedHistoryChunk(
         chunk,
         persistedDirectly,
@@ -808,10 +837,7 @@ export function createPollingManager(
       )
     },
     onChunks: async (chunks, custody) => {
-      if (!isHistoryReconciliationCurrent()) {
-        return
-      }
-      const inputs = chunks.map(createHistoryPersistenceInput)
+      const inputs = chunks.map((chunk) => createHistoryPersistenceInput(chunk, custody.missionId))
       if (options.persistHistoryChunks !== undefined) {
         try {
           const groupResults = await runMissionEvidencePersistence(
@@ -854,9 +880,7 @@ export function createPollingManager(
             recordUnconfirmedTrailWrite(input.expectedMissionId)
             throw reason
           })))
-        if (!isHistoryReconciliationCurrent()) {
-          return
-        }
+        if (custody.missionId !== activeHistoryResetKey) return
         chunks.forEach((chunk, index) => {
           acceptPersistedHistoryChunk(
             chunk,
@@ -997,6 +1021,7 @@ export function createPollingManager(
     // Unconfirmed writes up to here may be in what this read returns; any
     // later one may not, so it keeps the line awaiting agreement.
     const agreementFence = unconfirmedTrailWrites
+    const undrawnLateSavesFence = undrawnLateSaves
     const abortController = new AbortController()
     const state = {
       sequence,
@@ -1052,6 +1077,7 @@ export function createPollingManager(
         },
       )
       completedSuccessfully = true
+      undrawnLateSavesReloaded = undrawnLateSavesFence
       if (agreementFence > trailWritesAgreedThrough) {
         trailWritesAgreedThrough = agreementFence
         if (!trailAwaitsStoreAgreement()) options.onTrailStoreAgreementChange?.(false)
@@ -1855,6 +1881,7 @@ export function createPollingManager(
       // Resume pump: a reload owed by an unconfirmed write whose reload was
       // skipped or discarded while polling was not active [DON-338 round 11].
       requestOwedTrailReload()
+      if (undrawnLateSaves > undrawnLateSavesReloaded) requestCanonicalization()
 
       await withPollPhase('authentication', authenticateIfNeeded())
       if (stopping || discardSupersededPoll(generation, pollHistoryResetKey)) return
@@ -2574,6 +2601,9 @@ export function createPollingManager(
     }
     if (historyEvidenceOperations.size > 0) {
       await Promise.allSettled([...historyEvidenceOperations])
+    }
+    if (openHistoryWindows.size > 0) {
+      await Promise.allSettled([...openHistoryWindows])
     }
     if (historyPersistenceOperations.size > 0) {
       await Promise.allSettled([...historyPersistenceOperations])
