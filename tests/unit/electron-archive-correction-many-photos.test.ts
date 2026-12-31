@@ -950,6 +950,11 @@ describe('archive correction for a mission with many photos [audit B8]', () => {
       const combined: readonly (readonly [string, Relocation, (json: string) => string, unknown[]])[] = [
         ['version 2 custody without its relative path', custodyEntry, removeField('relative_path'), withoutRelativePaths],
         ['version 2 custody without its digest', custodyEntry, removeField('sha256'), original],
+        ['version 2 custody whose digest differs from the restored photo name', custodyEntry, (json) => {
+          const details = JSON.parse(json) as Row
+          const digest = String(details.sha256)
+          return JSON.stringify({ ...details, sha256: `${digest.startsWith('0') ? '1' : '0'}${digest.slice(1)}` })
+        }, original],
         ['version 2 custody without its version', custodyEntry, removeField('custody_version'), withoutRelativePaths],
         ['an ingestion event without its photo', legacyEntry, removeField('attachment_path'), without(legacyEntry)],
         ['a corrupt event', createdEntry, () => '{', without(createdEntry)],
@@ -1100,6 +1105,62 @@ describe('archive correction for a mission with many photos [audit B8]', () => {
     }
     storeEarlierVersionBlock(userDataPath)
     await expectBlockKept(userDataPath, missionId)
+  }, 120_000)
+
+  /** Removes one marker, optionally with its saved versions, and the list entries for what was removed. */
+  function removeMarker(userDataPath: string, markerId: unknown, withVersions: boolean): void {
+    const removed = new Set([markerId])
+    withDatabase(userDataPath, (database) => {
+      expect(database.prepare('DELETE FROM markers WHERE id = ?').run(markerId).changes).toBe(1)
+      if (!withVersions) return
+      for (const { id } of database.prepare(`SELECT id FROM mission_object_versions WHERE ${VERSIONS_OF}`).all(markerId)) removed.add(id)
+      database.prepare(`DELETE FROM mission_object_versions WHERE ${VERSIONS_OF}`).run(markerId)
+    })
+    editRelocations(userDataPath, (relocations) => relocations.filter(({ referenceId }) => !removed.has(referenceId)))
+  }
+
+  it.each([
+    ['its saved versions and audit events remain', false],
+    ['only its audit events remain', true],
+  ])('refuses a large restore, and keeps an earlier block, when a marker is missing but %s', async (_label, withVersions) => {
+    const userDataPath = createUserDataPath()
+    const store = openStore(userDataPath)
+    let missionId = ''
+    try {
+      ({ missionId } = await restoreMissionWithManyPhotos(userDataPath, store))
+      const marker = withDatabase(userDataPath, (database) => database
+        .prepare('SELECT id FROM markers WHERE mission_id = ? ORDER BY display_order LIMIT 1').get(missionId))
+      removeMarker(userDataPath, marker.id, withVersions)
+      await expect(store.getMission(missionId)).resolves.toMatchObject({ storage_state: 'cleanup_in_progress' })
+      await expect(store.readMissionReview({ missionId, includeTelemetry: false, auditLimit: 500 })).rejects.toThrow()
+    } finally {
+      await closeStore(store)
+    }
+    storeEarlierVersionBlock(userDataPath)
+    await expectBlockKept(userDataPath, missionId)
+  }, 120_000)
+
+  it('accepts a large restore holding the audit events of a marker that an early version deleted outright', async () => {
+    const userDataPath = createUserDataPath()
+    const store = openStore(userDataPath)
+    try {
+      const { missionId } = await restoreMissionWithManyPhotos(userDataPath, store)
+      // Before saved versions existed, a deletion removed the marker and kept only its audit events.
+      const marker = withDatabase(userDataPath, (database) => database
+        .prepare('SELECT id FROM markers WHERE mission_id = ? ORDER BY display_order DESC LIMIT 1').get(missionId))
+      removeMarker(userDataPath, marker.id, true)
+      let eventId = ''
+      withDatabase(userDataPath, (database) => {
+        eventId = database.prepare(`SELECT id FROM mission_events WHERE event_type = 'marker_updated'
+          AND json_extract(details_json, '$.marker_id') = ? ORDER BY rowid DESC LIMIT 1`).get(marker.id).id
+        database.prepare(`UPDATE mission_events SET event_type = 'marker_deleted',
+          details_json = json_remove(details_json, '$.attachment_path') WHERE id = ?`).run(eventId)
+      })
+      editRelocations(userDataPath, (relocations) => relocations.filter(({ referenceId }) => referenceId !== eventId))
+      await expect(store.getMission(missionId)).resolves.toMatchObject({ storage_state: 'live' })
+    } finally {
+      await closeStore(store)
+    }
   }, 120_000)
 
   it('accepts a large restore of an older mission whose markers have legacy baselines, before and after an edit', async () => {

@@ -9,6 +9,7 @@ const {
 const {
   createOperationAttachmentPathCheck,
   isCorrectionAttachmentNameFrom,
+  readCorrectionAttachmentNameDigest,
 } = require('./archive-correction-custody.cjs')
 
 const MAX_MISSION_EVENT_BYTES = 64 * 1024
@@ -145,6 +146,7 @@ function matchesRestoredReferences(database, missionId, unlockEventRowid, reloca
  * Throws ArchiveAttachmentError for a record that the archive reader would refuse, and
  * for a marker whose current photo, saved versions and audit events disagree or are not
  * linked: the app writes all three together, so a gap could put a photo at the wrong location.
+ * A recorded marker that no longer exists is refused too, because it would be missing from the map.
  * Events keep the order they were written in, because cleanup and restore leave them in place.
  */
 function readRestoredReferences(database, missionId, unlockEventRowid) {
@@ -156,6 +158,8 @@ function readRestoredReferences(database, missionId, unlockEventRowid) {
   // Photos named by events that no saved version is linked to: those older than a legacy baseline.
   const unversionedPhotos = new Map()
   const versionedMarkers = new Set()
+  // Markers that the records say must still exist, less those found below.
+  const missingMarkers = new Set()
   for (const event of database.prepare(`SELECT rowid AS position, id, event_type, details_json, rowid > ? AS follows,
       id IN (SELECT audit_event_id FROM mission_object_versions
         WHERE mission_id = ? AND object_type = 'marker' AND audit_event_id IS NOT NULL) AS versioned
@@ -168,6 +172,9 @@ function readRestoredReferences(database, missionId, unlockEventRowid) {
       markerEvents.set(event.id, {
         type: event.event_type, markerId: details.marker_id, photo, position: event.position, follows: event.follows === 1,
       })
+      // Early versions deleted a marker outright and kept only its events. Any saved version requires it again below.
+      if (event.event_type === 'marker_deleted') missingMarkers.delete(details.marker_id)
+      else missingMarkers.add(details.marker_id)
       if (event.versioned === 1) {
         versionedMarkers.add(details.marker_id)
       } else {
@@ -180,6 +187,11 @@ function readRestoredReferences(database, missionId, unlockEventRowid) {
       // what remains of a damaged version 2 record, not a photo saved without custody.
       throw new ArchiveAttachmentError(
         'ARCHIVE_ATTACHMENT_INVALID', 'Restored photo custody record is incomplete.')
+    } else if (custody !== undefined
+      && readCorrectionAttachmentNameDigest(fileName(photo)) !== custody.sha256.slice(0, 16)) {
+      // The restored name holds the start of the digest that the archive proved for this photo.
+      throw new ArchiveAttachmentError(
+        'ARCHIVE_ATTACHMENT_INVALID', 'Restored photo custody record contradicts the restored photo name.')
     }
     if (event.follows === 0) {
       add(event.event_type, event.id, photo, details.custody_version === 2 ? details.relative_path : null)
@@ -193,6 +205,7 @@ function readRestoredReferences(database, missionId, unlockEventRowid) {
   for (const version of database.prepare(`SELECT id, object_id AS marker_id, operation, completeness, audit_event_id, state_json
     FROM mission_object_versions WHERE mission_id = ? AND object_type = 'marker'
     ORDER BY object_id, version_sequence`).iterate(missionId)) {
+    missingMarkers.add(version.marker_id)
     const state = readVersionState(version.state_json)
     const photo = state.attachment_path
     const event = markerEvents.get(version.audit_event_id)
@@ -227,6 +240,7 @@ function readRestoredReferences(database, missionId, unlockEventRowid) {
   }
   for (const marker of database.prepare('SELECT id, attachment_path AS photo FROM markers WHERE mission_id = ?')
     .iterate(missionId)) {
+    missingMarkers.delete(marker.id)
     // Every marker has a saved version before its mission can be archived.
     if (!latestPhotos.has(marker.id)) throw contradictoryMarkerError()
     const latest = latestPhotos.get(marker.id)
@@ -234,6 +248,8 @@ function readRestoredReferences(database, missionId, unlockEventRowid) {
     if (latest !== undefined) requireSameValue(latest, marker.photo)
     add('marker', marker.id, editedMarkers.has(marker.id) ? restoredPhotos.get(marker.id) : marker.photo, null)
   }
+  // The app retires a marker with saved versions and keeps its row, so a missing row is damage.
+  if (missingMarkers.size > 0) throw contradictoryMarkerError()
   return references
 }
 
