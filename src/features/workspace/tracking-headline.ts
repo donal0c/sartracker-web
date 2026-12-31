@@ -74,7 +74,7 @@ export function useLastConfirmedAt(): string | null {
   return rememberLastConfirmedAt(missionId, reported)
 }
 
-export type TrackingCondition = 'ok' | 'waiting' | 'stopped' | 'lost' | 'map' | 'paused' | 'clock' | 'record' | 'recovery' | 'credentials' | 'settings' | 'notConnected' | 'reconnecting' | 'disconnected' | 'attention'
+export type TrackingCondition = 'ok' | 'waiting' | 'stopped' | 'lost' | 'map' | 'paused' | 'clock' | 'notRecorded' | 'record' | 'recovery' | 'credentials' | 'settings' | 'notConnected' | 'reconnecting' | 'disconnected' | 'attention'
 
 /** Where a mission whose tracking is not connected is connected [DON-375]. */
 const CONNECT_ADVICE = 'connect in Settings → Tracking sources'
@@ -120,12 +120,24 @@ export type TrackingHeadline = {
    * so the panel uses the map-failure wording for what the map shows [DON-375].
    */
   readonly mapUpdateFailed?: true
-  /** The laptop clock is behind a saved start, whichever condition leads, so its advice is always given [audit B4a]. */
-  readonly clockBehind?: true
+  /**
+   * Positions are timed before a saved start, whichever condition leads, so the
+   * matching advice is always given: the laptop clock is behind that start
+   * [audit B4a], or only the positions are [audit S3].
+   */
+  readonly clockProblem?: 'clock' | 'notRecorded'
+}
+
+/** A clock problem that is known to be stopping positions being recorded. */
+type ClockAlarm = Exclude<MissionClockProblem, { readonly affected: 'unconfirmed' }>
+
+/** The clock problem when it is an alarm; one not confirmed yet is only a line to check. */
+function clockAlarmOf(problem: MissionClockProblem | null | undefined): ClockAlarm | null {
+  return problem == null || problem.affected === 'unconfirmed' ? null : problem
 }
 
 /** Plain words for a clock problem: its short word, the alarm, the same as a clause, and the full line. */
-function describeMissionClock(problem: MissionClockProblem) {
+function describeMissionClock(problem: ClockAlarm) {
   // The offset stays: when the clocks go back, the same local time happens twice.
   const until = formatOperatorLocalTimestamp(problem.until).replace(/ \(.*$/u, '')
   if (problem.affected === 'mission') {
@@ -136,6 +148,16 @@ function describeMissionClock(problem: MissionClockProblem) {
       issue: `Laptop clock is earlier than the recorded mission start, so ${effect}, and the app does not add them later. Anyone whose own recorded start is later may not be recorded until that start`,
     }
   }
+  if (problem.affected === 'positions') {
+    // The clock may be right: a position taken just before the start can arrive after it.
+    const whose = `the latest live ${problem.count === 1 ? 'position of 1 person is' : `positions of ${problem.count} people are`} timed before their recorded start`
+    const effect = `${problem.count === 1 ? 'it is' : 'they are'} not being recorded`
+    return {
+      word: 'Not being recorded', alarm: `POSITIONS ARE NOT BEING RECORDED: ${whose}; check this laptop's clock`,
+      clause: `${whose}, so ${effect}; check this laptop's clock`,
+      issue: `${whose.replace(/^t/u, 'T')} (up to ${until}), so ${effect}, and the app does not add positions timed before that start later. This laptop's clock may have been ahead when the start was saved`,
+    }
+  }
   // The start chosen for someone can be earlier than when they were added, so only the recorded start is named.
   const people = `the recorded start of ${problem.count} ${problem.count === 1 ? 'person' : 'people'}`
   const effect = 'their positions timed before their start are not being recorded, except for any earlier period they were taking part'
@@ -144,6 +166,11 @@ function describeMissionClock(problem: MissionClockProblem) {
     clause: `laptop clock is earlier than ${people}, so ${effect}`,
     issue: `Laptop clock is earlier than ${people} (up to ${until}), so ${effect}. The app does not add the missing positions later`,
   }
+}
+
+/** Which advice a clock problem needs. */
+function clockConditionOf(problem: ClockAlarm): 'clock' | 'notRecorded' {
+  return problem.affected === 'positions' ? 'notRecorded' : 'clock'
 }
 
 /**
@@ -177,13 +204,14 @@ type TrackingHeadlineInput = Parameters<typeof decideTrackingHeadline>[0]
  */
 export function describeTrackingHeadline(input: TrackingHeadlineInput): TrackingHeadline {
   const primary = decideTrackingHeadline(input)
-  const clock = input.missionClock ? describeMissionClock(input.missionClock) : null
+  const clockAlarm = clockAlarmOf(input.missionClock)
+  const clock = clockAlarm === null ? null : describeMissionClock(clockAlarm)
   const headline: TrackingHeadline = {
     ...(clock === null || primary.tone === 'alert' ? primary : raiseClockAlarm(primary, clock)),
     ...(input.trailProblem ? { trailAdvice: input.trailProblem.advice } : {}),
-    ...(clock === null ? {} : { clockBehind: true }),
+    ...(clockAlarm === null ? {} : { clockProblem: clockConditionOf(clockAlarm) }),
     // There is one alarm strip, so another alarm that leads carries this one too.
-    ...(clock === null || primary.condition === 'clock' || primary.tone !== 'alert' ? {}
+    ...(clock === null || primary.condition === 'clock' || primary.condition === 'notRecorded' || primary.tone !== 'alert' ? {}
       : { alarm: `${primary.alarm ?? primary.text}; ${clock.clause}` }),
   }
   if (!input.mapUpdateFailed || headline.condition === 'map') return headline
@@ -224,8 +252,12 @@ function decideTrackingHeadline(input: {
   const shown = withoutPauseNotice(status, paused)
   const issues: string[] = []
   if (input.mapUpdateFailed) issues.push(MAP_NOT_UPDATING_ISSUE)
-  const clock = input.missionClock ? describeMissionClock(input.missionClock) : null
+  const clockAlarm = clockAlarmOf(input.missionClock)
+  const clock = clockAlarm === null ? null : describeMissionClock(clockAlarm)
   if (clock !== null) issues.push(clock.issue)
+  // Not recorded either way, so never "Tracking OK"; the next report shows whether it is an alarm [audit S3].
+  const notYet = input.missionClock?.affected === 'unconfirmed' ? input.missionClock.count : 0
+  if (notYet > 0) issues.push(`Latest ${notYet === 1 ? 'position of 1 person was' : `positions of ${notYet} people were`} taken before their recorded start, so not recorded. This clears when newer positions are recorded; if it does not, check this laptop's clock`)
   const evidenceFailed = input.evidenceState !== 'healthy' && !input.evidenceLossAcknowledged
   if (evidenceFailed) issues.push('Mission record not fully saved')
   if (input.evidenceState !== 'healthy' && input.evidenceLossAcknowledged) issues.push('Some mission record was lost (acknowledged)')
@@ -262,6 +294,7 @@ function decideTrackingHeadline(input: {
   const name = (word: string, rank: number) => { if (!ranked.some((entry) => entry.word === word)) ranked.push({ word, rank }) }
   if (input.mapUpdateFailed) name(MAP_NOT_UPDATING_WORD, PROBLEM_RANK.mapNotUpdating)
   if (clock !== null) name(clock.word, PROBLEM_RANK.clock)
+  if (notYet > 0) name(`${notYet} not recorded yet`, PROBLEM_RANK.notRecordedYet)
   if (evidenceFailed) name('Record not saved', PROBLEM_RANK.record)
   for (const entry of rankTrackingWarning(shown.warning, shown.warningCodes)) {
     // The TRACKING LOST lead already says it is offline.
@@ -371,8 +404,8 @@ function decideTrackingHeadline(input: {
   }
   // People are on the map, but not being recorded. When the feed is not online
   // the connection leads instead, with this alarm raised on it [audit B4a].
-  if (clock !== null && status.mode === 'online') {
-    return { condition: 'clock', tone: 'alert', text: summary, problems, detail: summary, alarm: clock.alarm, issues }
+  if (clockAlarm !== null && clock !== null && status.mode === 'online') {
+    return { condition: clockConditionOf(clockAlarm), tone: 'alert', text: summary, problems, detail: summary, alarm: clock.alarm, issues }
   }
   if (phase === 'recovery') return { condition: 'recovery', tone: 'warning', text: 'Mission needs resuming: tracking not live', problems: ['Mission needs resuming'], detail: 'tracking not live', issues }
   // Before a mission starts amber is enough: nobody relies on the map yet.

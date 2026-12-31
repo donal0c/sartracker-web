@@ -18,6 +18,9 @@ import { CONNECT_WORD } from '../../features/workspace/tracking-problem-labels'
 const LAST_RECEIVED = 'The last positions received. They may not be where people are now.'
 /** SAR Tracker cannot change a saved start time, so this never sends anyone looking for a way to [audit B4a]. */
 const CLOCK_ADVICE = "Check this laptop's date and time. If they are wrong, put them right. If they are right, keep tracking and write down important positions and times: this warning clears by itself when the clock passes the saved start times. Do not move the clock forward to clear it."
+/** A new position timed before the start usually means a fast clock, but one sent just before the start can arrive late [audit S3]. */
+const NOT_RECORDED_ADVICE = "Check this laptop's date and time against a phone. If they are wrong, put them right. Until this clears, write down important positions and times. If the laptop is right, the positions were taken before the start and arrived late: this clears once those radios report a position taken after the start. Do not move the clock forward to clear it."
+const CLOCK_PROBLEM_ADVICE = { clock: CLOCK_ADVICE, notRecorded: NOT_RECORDED_ADVICE } as const
 const TRACKING_ADVICE: Record<TrackingCondition, { readonly happened: string; readonly map: string; readonly todo: string }> = {
   ok: { happened: 'Positions are coming in normally.', map: 'The latest positions received.', todo: 'Nothing. Positions are coming in normally.' },
   waiting: { happened: 'Tracking is connected. Not everyone has a position yet.', map: 'Anyone without a position has no marker.', todo: 'Open People to see who has no position yet.' },
@@ -27,6 +30,7 @@ const TRACKING_ADVICE: Record<TrackingCondition, { readonly happened: string; re
   map: { happened: 'The map could not draw the latest positions. Positions are still arriving and are listed in People.', map: 'Positions from before the map stopped updating. They may not be where people are now.', todo: "Don't rely on positions drawn on the map until this clears. Use People for when each person was last heard. SAR Tracker redraws with each new position; if this does not clear, open More, then Diagnostics, and send the support bundle." },
   paused: { happened: 'The mission is paused, so positions are not updating.', map: LAST_RECEIVED, todo: 'Positions stopped because the mission is paused. Press Resume mission in the red bar to start them again.' },
   clock: { happened: "This laptop's clock is earlier than a start time saved in this mission, usually because the clock was ahead and has since been put right.", map: 'The latest positions received.', todo: CLOCK_ADVICE },
+  notRecorded: { happened: 'Positions are arriving, but some are timed before the start saved in this mission, so they are not being recorded.', map: 'The latest positions received.', todo: NOT_RECORDED_ADVICE },
   record: { happened: 'Part of the mission record could not be saved.', map: 'Live positions. They are still updating.', todo: 'Keep this app open and carry on tracking. Do not finish the mission yet. Open More, then Diagnostics, and send the support bundle.' },
   recovery: { happened: 'A mission was interrupted and has not been resumed.', map: LAST_RECEIVED, todo: 'Choose Resume in the mission card if this is the same incident.' },
   credentials: { happened: 'Tracking cannot connect: the saved tracking password or token cannot be used on this computer.', map: 'No live positions yet.', todo: 'Open Settings, then Tracking sources. Enter the tracking password or token again, then press Save, Connect & Close. If the mission is paused, press Resume mission afterwards.' },
@@ -250,7 +254,7 @@ export function TrackingDetails(props: { readonly headline: TrackingHeadline; re
   const primaryAdvice = connectToo
     ? 'The mission is paused and tracking is not connected. Open Settings, then Tracking sources. Check the tracking server, user and password, and that Auto-refresh is on, then press Save, Connect & Close. Then press Resume mission in the red bar.'
     : advice.todo
-  const ownAdvice = headline.clockBehind === true && headline.condition !== 'clock' ? `${primaryAdvice} ${CLOCK_ADVICE}` : primaryAdvice
+  const ownAdvice = headline.clockProblem !== undefined && headline.condition !== headline.clockProblem ? `${primaryAdvice} ${CLOCK_PROBLEM_ADVICE[headline.clockProblem]}` : primaryAdvice
   const todo = headline.trailAdvice === undefined ? ownAdvice
     : headline.condition === 'attention' && headline.issues.length === 1
       ? headline.trailAdvice : `${ownAdvice} ${headline.trailAdvice}`

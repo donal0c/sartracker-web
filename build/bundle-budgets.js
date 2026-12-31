@@ -23,8 +23,11 @@ export const BUNDLE_BUDGETS = [
     // Irish Grid position on the device card, cursor grid chip, removed
     // people, stationary line) took main to 614.1 KB;
     // the bound moves to 620 KB rather than splitting first-paint code.
+    // The audit fixes merged by 31 December 2026 took main to 619.9 KB. The
+    // "positions are not being recorded" alarm [audit S3] adds 2.7 KB of
+    // first-paint warning code and words (622.7 KB); the bound moves to 625 KB.
     pattern: /^index-.*\.js$/,
-    maxBytes: 620_000,
+    maxBytes: 625_000,
     reason: 'Main chunk holds first-paint JS, including Review loaded at startup (PR 76).',
   },
 ]
