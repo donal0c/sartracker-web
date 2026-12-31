@@ -9,6 +9,7 @@ const {
 const {
   createOperationAttachmentPathCheck,
   isCorrectionAttachmentNameFrom,
+  isCorrectionAttachmentTargetName,
   readCorrectionAttachmentNameDigest,
 } = require('./archive-correction-custody.cjs')
 
@@ -124,6 +125,7 @@ function relativeAttachmentPath(missionId, attachmentPath) {
  * events are append-only, so records added by later edits are told apart by their audit
  * event, which follows the unlock. Each stored record is read by the archive reader's own
  * rules, so evidence it would refuse is refused here even when the list omits it too.
+ * Each recorded attachment ID must also be the one that the photo was first saved under.
  */
 function matchesRestoredReferences(database, missionId, unlockEventRowid, relocations) {
   let restored
@@ -139,6 +141,49 @@ function matchesRestoredReferences(database, missionId, unlockEventRowid, reloca
       return reference !== undefined && reference.photo === replacement.attachment_path
         && reference.relativePath === (replacement.relative_path ?? null)
     })
+    && matchesSavedAttachmentIds(database, missionId, unlockEventRowid, relocations)
+}
+
+/**
+ * Requires each version 2 custody record to hold the attachment ID that begins the name its
+ * photo was first saved under. A photo whose first name cannot be traced is refused.
+ */
+function matchesSavedAttachmentIds(database, missionId, unlockEventRowid, relocations) {
+  const ingested = relocations.filter(({ referenceKind }) => referenceKind === 'marker_attachment_ingested')
+  const savedNames = readSavedPhotoNames(database, missionId, unlockEventRowid,
+    ingested.map(({ previous }) => fileName(previous.attachment_path)))
+  const readDetails = database.prepare('SELECT details_json FROM mission_events WHERE id = ? AND mission_id = ?')
+  return ingested.every(({ referenceId, previous }) => {
+    const details = JSON.parse(readDetails.get(referenceId, missionId).details_json)
+    return details.custody_version !== 2
+      || savedNames.get(fileName(previous.attachment_path)).startsWith(`${details.attachment_id}-`)
+  })
+}
+
+/**
+ * Finds the name each photo was first saved under. Every restore renames the photo and cuts
+ * its earlier name short, but its unlock event keeps that name in full, so the earlier
+ * unlocks are followed back, newest first. A name that cannot be followed stays a restored one.
+ */
+function readSavedPhotoNames(database, missionId, unlockEventRowid, names) {
+  const savedNames = new Map(names.map((name) => [name, name]))
+  if (!names.some(isCorrectionAttachmentTargetName)) return savedNames
+  for (const { details_json: detailsJson } of database.prepare(`SELECT details_json FROM mission_events
+    WHERE mission_id = ? AND event_type = 'mission_unlocked' AND rowid < ? ORDER BY rowid DESC`)
+    .iterate(missionId, unlockEventRowid)) {
+    const relocations = parseBoundedMissionEventDetails('mission_unlocked', detailsJson, missionId)
+      ?.attachment_reference_relocations
+    if (!Array.isArray(relocations)) continue
+    const previousNames = new Map()
+    for (const relocation of relocations) {
+      if (!isRelocatedPath(relocation?.previous) || !isRelocatedPath(relocation.replacement)) continue
+      const name = fileName(relocation.replacement.attachment_path)
+      const previousName = fileName(relocation.previous.attachment_path)
+      if (isCorrectionAttachmentNameFrom(name, previousName)) previousNames.set(name, previousName)
+    }
+    for (const [name, current] of savedNames) savedNames.set(name, previousNames.get(current) ?? current)
+  }
+  return savedNames
 }
 
 /**
@@ -312,12 +357,15 @@ function serializeCorrectionUnlockDetails(details, missionId) {
   return document
 }
 
-/** Refuses, before commit, an oversized unlock whose stored photo records its readers would later reject. */
+/**
+ * Refuses, before commit, an unlock of any size that would release a wrongly identified photo,
+ * and an oversized one whose stored photo records its readers would later reject.
+ */
 function assertCorrectionUnlockReadable(database, missionId, unlockEventRowid) {
   const { details_json: detailsJson } = database.prepare('SELECT details_json FROM mission_events WHERE rowid = ?')
     .get(unlockEventRowid)
-  if (isOversizedMissionEvent(detailsJson) && !matchesRestoredReferences(
-    database, missionId, unlockEventRowid, JSON.parse(detailsJson).attachment_reference_relocations)) {
+  const matches = isOversizedMissionEvent(detailsJson) ? matchesRestoredReferences : matchesSavedAttachmentIds
+  if (!matches(database, missionId, unlockEventRowid, JSON.parse(detailsJson).attachment_reference_relocations)) {
     throw correctionReferencesError('Archived photo records are incomplete or do not match the restored photos.')
   }
 }
