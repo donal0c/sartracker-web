@@ -8,7 +8,7 @@ const {
 } = require('./archive-cleanup.cjs')
 const {
   isOversizedMissionEvent,
-  namesMissionEvidence,
+  matchesRestoredReferences,
   parseBoundedMissionEventDetails,
 } = require('./archive-correction-unlock-event.cjs')
 const {
@@ -139,9 +139,9 @@ function readCompletedArchiveCorrectionRestore(
     || authorization === null
     || typeof operationId !== 'string'
     || !/^[A-Za-z0-9_-]{1,200}$/u.test(operationId)
-    // Review shows only a count for a list this large, so it must not hide wrong references.
-    || (event.oversized
-      && !namesMissionEvidence(database, missionId, details.attachment_reference_relocations))) return null
+    // Review shows only a count for a list this large, so it must not hide wrong or missing references.
+    || (event.oversized && !matchesRestoredReferences(
+      database, missionId, event.eventRowid, details.attachment_reference_relocations))) return null
   return Object.freeze({
     ...authorization,
     eventId: event.id,

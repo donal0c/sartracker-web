@@ -109,30 +109,58 @@ function relativeAttachmentPath(missionId, attachmentPath) {
 }
 
 /**
- * Requires every relocated reference to name a record of this mission that holds the
- * listed restored photo. Versions and events are append-only, so theirs never changes.
- * A marker's photo may be changed or cleared later, but every archived marker has a
- * version from before the restore, which keeps it. Later photo edits and deletions
- * therefore still pass.
+ * Requires the relocation list to be exactly the photo references the mission held when
+ * the restore committed: none missing, invented or naming another photo. Versions and
+ * events are append-only, so records added by later edits are told apart by their audit
+ * event, which follows the unlock.
  */
-function namesMissionEvidence(database, missionId, relocations) {
-  // Damaged JSON is a mismatch, not a reader failure.
-  const versionPath = "CASE WHEN json_valid(state_json) THEN json_extract(state_json, '$.attachment_path') END"
-  const marker = database.prepare(`SELECT 1 FROM markers WHERE id = @referenceId AND mission_id = @missionId
-    AND (attachment_path = @photo OR EXISTS (SELECT 1 FROM mission_object_versions
-      WHERE mission_id = @missionId AND object_type = 'marker' AND object_id = @referenceId
-        AND ${versionPath} = @photo))`)
-  const version = database.prepare(`SELECT 1 FROM mission_object_versions
-    WHERE id = @referenceId AND mission_id = @missionId AND object_type = 'marker' AND ${versionPath} = @photo`)
-  const event = database.prepare(`SELECT 1 FROM mission_events
-    WHERE id = @referenceId AND mission_id = @missionId AND event_type = @referenceKind
-      AND CASE WHEN json_valid(details_json) THEN json_extract(details_json, '$.attachment_path') END = @photo`)
-  return relocations.every(({ referenceKind, referenceId, replacement }) => {
-    const record = { referenceId, missionId, photo: replacement.attachment_path }
-    if (referenceKind === 'marker') return marker.get(record) !== undefined
-    if (referenceKind === 'marker_version') return version.get(record) !== undefined
-    return event.get({ ...record, referenceKind }) !== undefined
-  })
+function matchesRestoredReferences(database, missionId, unlockEventRowid, relocations) {
+  const restored = readRestoredReferences(database, missionId, unlockEventRowid)
+  return restored.size === relocations.length
+    && relocations.every(({ referenceKind, referenceId, replacement }) => {
+      const reference = restored.get(`${referenceKind}\0${referenceId}`)
+      return reference !== undefined && reference.photo === replacement.attachment_path
+        && reference.relativePath === (replacement.relative_path ?? null)
+    })
+}
+
+/** Reads each photo reference as the restore left it, keyed by its kind and record ID. */
+function readRestoredReferences(database, missionId, unlockEventRowid) {
+  const references = new Map()
+  const add = (kind, id, photo, relativePath = null) => {
+    if (photo !== null && photo !== '') references.set(`${kind}\0${id}`, { photo, relativePath })
+  }
+  // A marker edited after the restore keeps its restored photo in the version before the edit.
+  const restoredPhotos = new Map()
+  const editedMarkers = new Set()
+  // Damaged JSON leaves its reference out, which is a mismatch rather than a reader failure.
+  for (const version of database.prepare(`SELECT id, object_id,
+      CASE WHEN json_valid(state_json) THEN json_extract(state_json, '$.attachment_path') END AS photo,
+      EXISTS (SELECT 1 FROM mission_events AS event
+        WHERE event.id = mission_object_versions.audit_event_id AND event.rowid > ?) AS follows
+    FROM mission_object_versions WHERE mission_id = ? AND object_type = 'marker'
+    ORDER BY object_id, version_sequence`).iterate(unlockEventRowid, missionId)) {
+    if (version.follows === 1) {
+      editedMarkers.add(version.object_id)
+    } else {
+      restoredPhotos.set(version.object_id, version.photo)
+      add('marker_version', version.id, version.photo)
+    }
+  }
+  for (const marker of database.prepare('SELECT id, attachment_path AS photo FROM markers WHERE mission_id = ?')
+    .iterate(missionId)) {
+    add('marker', marker.id, editedMarkers.has(marker.id) ? restoredPhotos.get(marker.id) ?? null : marker.photo)
+  }
+  for (const event of database.prepare(`SELECT id, event_type,
+      CASE WHEN json_valid(details_json) THEN json_extract(details_json, '$.attachment_path') END AS photo,
+      CASE WHEN json_valid(details_json) AND json_extract(details_json, '$.custody_version') = 2
+        THEN json_extract(details_json, '$.relative_path') END AS relative_path
+    FROM mission_events WHERE mission_id = ? AND rowid < ? AND event_type IN (
+      'marker_attachment_ingested', 'marker_created', 'marker_updated', 'marker_deleted')`)
+    .iterate(missionId, unlockEventRowid)) {
+    add(event.event_type, event.id, event.photo, event.relative_path)
+  }
+  return references
 }
 
 /** Accepts the path fields recorded for one side of a relocation. */
@@ -189,7 +217,7 @@ module.exports = {
   MAX_CORRECTION_UNLOCK_EVENT_BYTES,
   MAX_MISSION_EVENT_BYTES,
   isOversizedMissionEvent,
-  namesMissionEvidence,
+  matchesRestoredReferences,
   parseBoundedMissionEventDetails,
   serializeCorrectionUnlockDetails,
   summarizeOversizedCorrectionUnlock,

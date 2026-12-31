@@ -704,6 +704,51 @@ describe('archive correction for a mission with many photos [audit B8]', () => {
     }
   }, 120_000)
 
+  it('keeps an earlier block when the record of a completed cleanup is missing', async () => {
+    const userDataPath = createUserDataPath()
+    const store = openStore(userDataPath)
+    const { missionId, otherId } = await (async () => {
+      const { missionId: restoredId } = await restoreMissionWithManyPhotos(userDataPath, store)
+      const { id } = await store.createMission({ name: 'Other mission' })
+      await store.finishMission(id)
+      return { missionId: restoredId, otherId: id }
+    })().finally(() => closeStore(store))
+    storeEarlierVersionBlock(userDataPath)
+
+    // Without the cleanup journal and its guard, ordinary reads take the mission for one never cleaned up.
+    const { journal, guard } = withDatabase(userDataPath, (database) => {
+      const key = `archive_cleanup_guard_v1:${createHash('sha256').update(missionId).digest('hex')}`
+      const removed = {
+        journal: database.prepare('SELECT * FROM mission_cleanup_journal WHERE mission_id = ?').get(missionId) as Row,
+        guard: database.prepare('SELECT key, value FROM metadata WHERE key = ?').get(key) as Row,
+      }
+      expect(database.prepare('DELETE FROM metadata WHERE key = ?').run(key).changes).toBe(1)
+      expect(database.prepare('DELETE FROM mission_cleanup_journal WHERE mission_id = ?').run(missionId).changes).toBe(1)
+      return removed
+    })
+    await expectBlockKept(userDataPath, missionId)
+    withDatabase(userDataPath, (database) => {
+      database.prepare(`INSERT INTO mission_cleanup_journal (${Object.keys(journal).join(', ')})
+        VALUES (${Object.keys(journal).map((column) => `@${column}`).join(', ')})`).run(journal)
+      database.prepare('INSERT INTO metadata (key, value) VALUES (@key, @value)').run(guard)
+      // The block names no mission, so another finished mission with this gap also keeps it.
+      database.prepare(`INSERT INTO mission_events (id, mission_id, event_type, timestamp, details_json, recorded_at,
+        recording_completeness) VALUES ('other-cleanup', ?, 'mission_cleanup_completed', @time, '{}', @time, 'complete')`)
+        .run(otherId, { time: '2026-01-01T00:00:00.000Z' })
+    })
+    await expectBlockKept(userDataPath, missionId)
+
+    // The same block is released once every proof is back.
+    withDatabase(userDataPath, (database) => database
+      .prepare("DELETE FROM mission_events WHERE id = 'other-cleanup'").run())
+    const reopened = openStore(userDataPath)
+    try {
+      await expect(getRecheckedMission(reopened, missionId)).resolves.toMatchObject({ status: 'finished', storage_state: 'live' })
+    } finally {
+      await closeStore(reopened)
+    }
+  }, 120_000)
+
   it('keeps a block that may belong to another mission', async () => {
     const userDataPath = createUserDataPath()
     const store = openStore(userDataPath)
@@ -805,6 +850,16 @@ describe('archive correction for a mission with many photos [audit B8]', () => {
           ...entry, previous: { attachment_path: `/elsewhere${String(entry.previous.attachment_path)}` },
         })),
         ...['marker', 'marker_version', 'marker_attachment_ingested'].map((kind) => editFirst(original, isKind(kind), invent)),
+        // One reference of each kind missing from the list, which stays above 64 KiB.
+        ...['marker', 'marker_version', 'marker_created', 'marker_attachment_ingested'].map((kind) => {
+          const missing = original.find(isKind(kind))
+          return original.filter((entry) => entry !== missing)
+        }),
+        // Both relative paths removed from one photo whose record holds version 2 custody.
+        editFirst(original, ({ replacement }) => replacement.relative_path !== undefined, ({ previous, replacement, ...entry }) => ({
+          ...entry, previous: { attachment_path: previous.attachment_path },
+          replacement: { attachment_path: replacement.attachment_path },
+        })),
         // Two real records of one kind listed against each other's photos.
         ...['marker', 'marker_version', 'marker_created', 'marker_attachment_ingested'].map((kind) => {
           const [first, second] = original.filter((entry) => isKind(kind)(entry)
@@ -820,14 +875,21 @@ describe('archive correction for a mission with many photos [audit B8]', () => {
       }
       editRelocations(userDataPath, () => original)
       const markers = withDatabase(userDataPath, (database) => database
-        .prepare('SELECT * FROM markers WHERE mission_id = ? ORDER BY display_order LIMIT 2').all(missionId)) as Row[]
+        .prepare('SELECT * FROM markers WHERE mission_id = ? ORDER BY display_order LIMIT 3').all(missionId)) as Row[]
 
+      // Edits after the restore add records which name restored photos but were never in the list.
+      await store.upsertMarker({ ...markers[2], name: 'Renamed after the restore' })
+      await expect(store.getMission(missionId)).resolves.toMatchObject({ status: 'finished', storage_state: 'live' })
       await store.upsertMarker({ ...markers[0], attachment_path: null })
       await store.deleteMarker(String(markers[1]?.id))
       withDatabase(userDataPath, (database) => expect(database.prepare('SELECT retired_at FROM markers WHERE id = ?')
         .get(markers[1]?.id).retired_at).not.toBeNull())
       await expect(store.getMission(missionId)).resolves.toMatchObject({ status: 'finished', storage_state: 'live' })
       await expect(store.readMissionReview({ missionId, includeTelemetry: false, auditLimit: 500 })).resolves.toBeDefined()
+      // An edited marker must still have been listed.
+      editRelocations(userDataPath, () => original.filter(({ referenceKind, referenceId }) =>
+        referenceKind !== 'marker' || referenceId !== markers[2]?.id))
+      await expect(store.getMission(missionId)).resolves.toMatchObject({ storage_state: 'cleanup_in_progress' })
     } finally {
       await closeStore(store)
     }

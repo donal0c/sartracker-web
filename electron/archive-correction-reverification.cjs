@@ -3,10 +3,7 @@
 const fs = require('node:fs')
 const path = require('node:path')
 
-const {
-  enumerateArchiveAttachments,
-  readArchiveAttachmentReferenceLedger,
-} = require('./archive-attachments.cjs')
+const { enumerateArchiveAttachments } = require('./archive-attachments.cjs')
 const {
   hasCorrectionAttachmentCustody,
   readCorrectionAttachmentNameDigest,
@@ -15,6 +12,7 @@ const { assertCorrectionCanBeArchivedAgain } = require('./archive-correction-rea
 const {
   MAX_CORRECTION_UNLOCK_EVENT_BYTES,
   MAX_MISSION_EVENT_BYTES,
+  matchesRestoredReferences,
   parseBoundedMissionEventDetails,
 } = require('./archive-correction-unlock-event.cjs')
 const { deriveArchiveLifecycleEventId } = require('./mission-finalization-boundary.cjs')
@@ -48,7 +46,7 @@ function isEarlierVersionBlock(db) {
  */
 function proveCorrectionRestore(db, databasePath) {
   const event = readNewestOversizedUnlock(db)
-  if (event === null || !matchesRestoredAttachments(db, event)) return null
+  if (event === null || !provesCompletedRestore(db, event)) return null
   // Restored paths use the resolved folder, as the correction worker recorded them.
   const resolvedPath = path.join(fs.realpathSync(path.dirname(databasePath)), path.basename(databasePath))
   const photos = enumerateArchiveAttachments({ db, databasePath: resolvedPath, missionId: event.missionId })
@@ -79,14 +77,14 @@ function releaseReverifiedCorrectionCommit(db, provenEventId, appendAuditEvent) 
   return db.transaction(() => {
     if (!isEarlierVersionBlock(db)) return false
     const event = readNewestOversizedUnlock(db)
-    if (event === null || event.id !== provenEventId || !matchesRestoredAttachments(db, event)) return false
+    if (event === null || event.id !== provenEventId || !provesCompletedRestore(db, event)) return false
     const { details } = event
     // Proven against the ordinary live-storage check, with the block set aside
     // inside this transaction. A failed proof puts it back unchanged.
     db.prepare('DELETE FROM metadata WHERE key = ?').run(RECOVERY_KEY)
     const finished = db.prepare("SELECT id FROM missions WHERE status = 'finished'").all()
     if (!finished.some(({ id }) => id === event.missionId)
-      || !finished.every(({ id }) => readMissionLiveReviewStorageState(db, id) === 'live')) {
+      || !finished.every(({ id }) => isProvenLive(db, id))) {
       db.prepare('INSERT INTO metadata (key, value) VALUES (?, ?)').run(RECOVERY_KEY, COMMIT_UNVERIFIED)
       return false
     }
@@ -117,32 +115,32 @@ function readNewestOversizedUnlock(db) {
   if (newest === null) return null
   const row = db.prepare('SELECT details_json FROM mission_events WHERE rowid = ?').get(newest.event_rowid)
   const details = parseBoundedMissionEventDetails('mission_unlocked', row?.details_json, newest.mission_id)
-  return details === null ? null : { id: newest.id, missionId: newest.mission_id, details }
+  return details === null ? null : {
+    id: newest.id, eventRowid: Number(newest.event_rowid), missionId: newest.mission_id, details,
+  }
 }
 
 /**
- * Requires the unlock's relocation list to name exactly the photo references now in
- * the restored mission, each with the path it now holds. Relative paths must be present
- * exactly where the restore records them: on photo events with version 2 custody.
- * The parser has already required the listed paths to agree with each other.
+ * Requires the unlock to follow a completed cleanup of the archive it restored, and its
+ * relocation list to be exactly the photo references the restore left in the mission.
+ * The ordinary live-storage check alone would accept a mission whose cleanup journal is
+ * gone, because it then looks like one that was never cleaned up.
  */
-function matchesRestoredAttachments(db, { id, missionId, details }) {
-  if (id !== deriveArchiveLifecycleEventId(details.restored_from_archive_id, 'mission-unlocked')) return false
-  const restoredPaths = new Map()
-  for (const record of readArchiveAttachmentReferenceLedger({ db, missionId, restored: true })) {
-    for (const { referenceKind, referenceId } of record.references) {
-      restoredPaths.set(`${referenceKind}\0${referenceId}`, record.sourcePath)
-    }
-  }
-  const readEvent = db.prepare('SELECT details_json FROM mission_events WHERE id = ? AND mission_id = ?')
-  const relocations = details.attachment_reference_relocations
-  return relocations.length === restoredPaths.size
-    && relocations.every(({ referenceKind, referenceId, previous, replacement }) => {
-      if (restoredPaths.get(`${referenceKind}\0${referenceId}`) !== replacement.attachment_path) return false
-      const recordsRelativePath = referenceKind.startsWith('marker_') && referenceKind !== 'marker_version'
-        && JSON.parse(readEvent.get(referenceId, missionId).details_json).custody_version === 2
-      return [previous, replacement].every((side) => (side.relative_path !== undefined) === recordsRelativePath)
-    })
+function provesCompletedRestore(db, { id, eventRowid, missionId, details }) {
+  return id === deriveArchiveLifecycleEventId(details.restored_from_archive_id, 'mission-unlocked')
+    && db.prepare(`SELECT 1 FROM mission_cleanup_journal
+      WHERE mission_id = ? AND archive_id = ? AND state = 'completed'`)
+      .get(missionId, details.restored_from_archive_id) !== undefined
+    && matchesRestoredReferences(db, missionId, eventRowid, details.attachment_reference_relocations)
+}
+
+/** Reports whether a mission is live and still has the journal of any cleanup it completed. */
+function isProvenLive(db, missionId) {
+  return readMissionLiveReviewStorageState(db, missionId) === 'live'
+    && db.prepare(`SELECT 1 FROM mission_events
+      WHERE mission_id = @missionId AND event_type = 'mission_cleanup_completed'
+        AND NOT EXISTS (SELECT 1 FROM mission_cleanup_journal WHERE mission_id = @missionId)
+      LIMIT 1`).get({ missionId }) === undefined
 }
 
 /** Persists a commit-unverified block together with the correction it refers to. */
