@@ -1390,7 +1390,7 @@ async function importGpxFixtures(page, missionId, outingId, fixture) {
       throw new Error('C28 GPX import did not settle two successful files.')
     }
     for (const entry of imported.imports) {
-      await store.assignGpxImportToOuting({ import_id: entry.id, outing_id: input.outingId, assigned_by: 'C28 probe' })
+      await store.assignGpxImportToOuting({ import_id: entry.id, expected_source_path: entry.source_path, expected_revision_sequence: entry.revision_sequence, outing_id: input.outingId, assigned_by: 'C28 probe' })
     }
     const importPage = await store.listGpxImportPage({ missionId: input.missionId, limit: 100 })
     if (!Array.isArray(importPage?.entries) || importPage.nextCursor !== null) {

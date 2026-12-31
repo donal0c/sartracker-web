@@ -354,12 +354,12 @@ describe('Mission Replay query IPC ownership [DON-278]', () => {
       Readonly<Record<string, unknown>>,
     ][] = [
       [missionStore.assignGpxImportToOuting, {
-        import_id: 'gpx-1', outing_id: 'outing-1', assigned_by: 'Coordinator', expected_source_path: '/watch/a.gpx',
+        import_id: 'gpx-1', outing_id: 'outing-1', assigned_by: 'Coordinator', expected_source_path: '/watch/a.gpx', expected_revision_sequence: 7,
       }],
       [missionStore.listGpxImportIssues, { missionId: 'mission-1', limit: 25 }],
       [missionStore.listGpxImportRevisionPage, { importId: 'gpx-1', limit: 25 }],
       [missionStore.updateGpxImportPresentation, {
-        id: 'gpx-1', mission_id: 'mission-1', display_name: 'Team track', expected_source_path: '/watch/a.gpx',
+        id: 'gpx-1', mission_id: 'mission-1', display_name: 'Team track', expected_source_path: '/watch/a.gpx', expected_revision_sequence: 7,
       }],
       [missionStore.upsertSearchArea, {
         mission_id: 'mission-1', name: 'Area Alpha', status: 'active',
@@ -375,10 +375,9 @@ describe('Mission Replay query IPC ownership [DON-278]', () => {
       expect(invoke.mock.calls.at(-1)?.[1]).not.toHaveProperty('rendererControlledBlob')
       expect(invoke.mock.calls.at(-1)?.[1]).toEqual(input)
     }
-    await missionStore.deleteGpxImport('gpx-1', '/watch/a.gpx')
-    expect(invoke).toHaveBeenLastCalledWith('sartracker:mission-store:delete-gpx-import', 'gpx-1', '/watch/a.gpx')
-    await missionStore.deleteGpxImport('gpx-1')
-    expect(invoke).toHaveBeenLastCalledWith('sartracker:mission-store:delete-gpx-import', 'gpx-1')
+    await missionStore.deleteGpxImport('gpx-1', '/watch/a.gpx', 7)
+    expect(invoke).toHaveBeenLastCalledWith('sartracker:mission-store:delete-gpx-import', 'gpx-1', '/watch/a.gpx', 7)
+    await expect(missionStore.deleteGpxImport('gpx-1', '/watch/a.gpx', '7')).rejects.toThrow(/invalid/i)
     await expect(missionStore.deleteGpxImport('gpx-1', oversizedUnknown)).rejects.toThrow(/invalid/i)
     const listGpxDirectoryPaths = exposedBridge?.listGpxDirectoryPaths as (path: string) => Promise<unknown>
     expect(() => listGpxDirectoryPaths('/field/' + 'x'.repeat(5_000)))

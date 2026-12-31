@@ -106,7 +106,7 @@ describe('GPX operator action results [DON-274]', () => {
       file_name: `${name}.gpx`, display_name: name, geometry_json: '{"type":"MultiLineString","coordinates":[]}',
       metadata_json: null, imported_at: '2026-11-21T10:00:00.000Z', updated_at: '2026-11-21T10:00:00.000Z' })
     const refuse = new Map<string, (error: Error) => void>()
-    const deleteImport = vi.fn((id: string) => id === 'track-3' ? Promise.resolve(true)
+    const deleteImport = vi.fn(({ id }: { id: string }) => id === 'track-3' ? Promise.resolve(true)
       : new Promise<boolean>((_resolve, reject) => { refuse.set(id, reject) }))
     const updateImportColor = vi.fn().mockResolvedValue(undefined)
     useGpxStore.setState({ imports: [track('track-1', 'Current'), track('track-2', 'Team1'), track('track-3', 'Team2')],
@@ -145,7 +145,7 @@ describe('GPX operator action results [DON-274]', () => {
   })
 
   it('keeps a refusal with its own mission, through the real runtime [audit B5]', async () => {
-    const track = (missionId: string, id: string) => ({ id, mission_id: missionId, source_path: `/${missionId}/${id}.gpx`,
+    const track = (missionId: string, id: string) => ({ id, revision_sequence: 1, mission_id: missionId, source_path: `/${missionId}/${id}.gpx`,
       file_name: `${id}.gpx`, display_name: id, geometry_json: '{"type":"MultiLineString","coordinates":[]}',
       metadata_json: null, imported_at: '2026-11-21T10:00:00.000Z', updated_at: '2026-11-21T10:00:00.000Z' })
     const stored = [track('mission-a', 'Current'), track('mission-a', 'Team1'), track('mission-b', 'Team9')]

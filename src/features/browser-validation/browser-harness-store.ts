@@ -9,6 +9,7 @@ import type {
   FinalizeMissionResult,
   GpxMapProjectionPage,
   GpxTrackImport,
+  MissionStore,
   RetiredGpxStore,
   Helicopter,
   Marker,
@@ -427,16 +428,11 @@ export type BrowserHarnessStore = {
     readonly cursor?: string
   }) => Promise<GpxMapProjectionPage>
   readonly upsertGpxImport: (input: UpsertGpxTrackImportInput) => Promise<GpxTrackImport>
-  readonly updateGpxImportPresentation: (input: {
-    readonly id: string
-    readonly mission_id: string
-    readonly display_name?: string
-    readonly metadata_json?: string | null
-  }) => Promise<GpxTrackImport>
+  readonly updateGpxImportPresentation: NonNullable<MissionStore['updateGpxImportPresentation']>
   readonly listRetiredGpxPage: RetiredGpxStore['listRetiredGpxPage']
   readonly restoreGpxImport: RetiredGpxStore['restoreGpxImport']
-  readonly deleteGpxImport: (importId: string) => Promise<boolean>
-  readonly assignGpxImportToOuting: (input: { readonly import_id: string; readonly outing_id: string; readonly assigned_by?: string | null }) => Promise<GpxTrackImport>
+  readonly deleteGpxImport: MissionStore['deleteGpxImport']
+  readonly assignGpxImportToOuting: NonNullable<MissionStore['assignGpxImportToOuting']>
   readonly readMissionReplay: (input: MissionReplayReadInput, requestId?: string) => Promise<MissionReplayReadResult>
   readonly readMissionReplayTrackChunk: (input: MissionReplayReadInput, requestId?: string) => Promise<MissionReplayTrackChunkResult>
   readonly readMissionReplayObjectChunk: (input: MissionReplayReadInput, requestId?: string) => Promise<MissionReplayObjectChunkResult>
@@ -459,6 +455,13 @@ export type BrowserHarnessStore = {
   }) => Promise<SearchOperationPage>
   readonly upsertSearchAssignment: (input: Readonly<Record<string, unknown>>) => Promise<SearchAssignment>
   readonly upsertSearchPass: (input: Readonly<Record<string, unknown>>) => Promise<SearchPass>
+}
+
+/** Match the operator's selection before changing the current browser record. */
+function assertGpxSelection(track: GpxTrackImport, path: string, revision: number): void {
+  if (track.source_path !== path || !Number.isSafeInteger(revision) || revision < 1 || track.revision_sequence !== revision) {
+    throw new Error('Nothing was changed. The GPX track changed. Check the latest track on the map and in the list, then choose again.')
+  }
 }
 
 let browserHarnessStore: BrowserHarnessStore | null = null
@@ -2698,6 +2701,7 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
         || existing.retired_at != null) {
         throw new Error('Active GPX evidence was not found in the requested mission.')
       }
+      assertGpxSelection(existing, input.expected_source_path, input.expected_revision_sequence)
       const timestamp = new Date().toISOString()
       const updated = {
         ...existing,
@@ -2749,12 +2753,13 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
       }
       save()
     },
-    deleteGpxImport: async (importId) => {
+    deleteGpxImport: async (importId, path, revision) => {
       const gpxImport = state.gpxImports.find((candidate) => candidate.id === importId)
-      if (gpxImport === undefined) {
+      if (gpxImport === undefined || gpxImport.retired_at != null) {
         return false
       }
 
+      assertGpxSelection(gpxImport, path, revision)
       ensureMissionMutable(gpxImport.mission_id, state.missions)
       state = {
         ...state,
@@ -2783,6 +2788,7 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
       ensureMissionMutable(existing.mission_id, state.missions)
       const outing = state.outings.find((entry) => entry.id === input.outing_id)
       if (outing?.mission_id !== existing.mission_id) throw new Error('GPX evidence outing is not in the same mission.')
+      assertGpxSelection(existing, input.expected_source_path, input.expected_revision_sequence)
       const nextSequence = (existing.revision_sequence ?? 1) + 1
       const recordedAt = new Date().toISOString()
       const updated: GpxTrackImport = {

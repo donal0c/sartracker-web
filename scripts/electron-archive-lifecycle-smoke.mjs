@@ -771,6 +771,8 @@ async function seedReplayContinuationEvidence(input) {
       for (let index = 0; index < imports.length; index += 1) {
         const assigned = await store.assignGpxImportToOuting({
           import_id: imports[index].id,
+          expected_source_path: imports[index].source_path,
+          expected_revision_sequence: imports[index].revision_sequence,
           outing_id: outings[index].id,
           assigned_by: 'packaged-smoke',
         })

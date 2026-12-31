@@ -242,6 +242,7 @@ export function GpxImportPanel() {
             id: entry.id,
             primary: entry.display_name,
             secondary: entry.source_path,
+            revision: entry.revision_sequence,
             color: getGpxImportColor(entry.metadata_json),
             onColorChange: (color) => void handleColorChange(entry, color),
             outingId: entry.outing_id ?? '',
@@ -400,14 +401,15 @@ export function GpxImportPanel() {
     }
   }
 
-  async function handleDeleteImport({ id: importId, mission_id: missionId, display_name: displayName }: GpxTrackImport): Promise<void> {
+  async function handleDeleteImport(selected: GpxTrackImport): Promise<void> {
+    const { id: importId, mission_id: missionId, display_name: displayName } = selected
     if (controller === null) {
       return
     }
 
     const request = ++statusRequest.current
     try {
-      const didDelete = await controller.deleteImport(importId)
+      const didDelete = await controller.deleteImport(selected)
       clearRefusedGpxChange(`retire:${importId}`)
       setStatusForRequest(request,
         didDelete
@@ -419,21 +421,23 @@ export function GpxImportPanel() {
     }
   }
 
-  async function handleColorChange({ id: importId, mission_id: missionId, display_name: displayName }: GpxTrackImport, color: string): Promise<void> {
+  async function handleColorChange(selected: GpxTrackImport, color: string): Promise<void> {
+    const { id: importId, mission_id: missionId, display_name: displayName } = selected
     if (controller === null) return
     try {
-      const updated = await controller.updateImportColor(importId, color)
+      const updated = await controller.updateImportColor(selected, color)
       if (updated !== null) clearRefusedGpxChange(`colour:${importId}`)
     } catch (error) {
       recordRefusedGpxChange({ key: `colour:${importId}`, missionId, message: `The colour of ${displayName} was not changed. ${toErrorMessage(error)}` })
     }
   }
 
-  async function handleAssignOuting({ id: importId, mission_id: missionId, display_name: displayName }: GpxTrackImport, outingId: string): Promise<void> {
+  async function handleAssignOuting(selected: GpxTrackImport, outingId: string): Promise<void> {
+    const { id: importId, mission_id: missionId, display_name: displayName } = selected
     if (controller === null || outingId === '' || assignmentActor.trim() === '') return
     const request = ++statusRequest.current
     try {
-      const updated = await controller.assignImportToOuting(importId, outingId, assignmentActor)
+      const updated = await controller.assignImportToOuting(selected, outingId, assignmentActor)
       if (updated !== null) clearRefusedGpxChange(`outing:${importId}`)
       setStatusForRequest(request, updated === null
         ? 'GPX outing assignment was unavailable.'
@@ -533,6 +537,7 @@ function PanelList(props: {
     readonly id: string
     readonly primary: string
     readonly secondary: string
+    readonly revision?: number | undefined
     readonly color?: string
     readonly onColorChange?: (color: string) => void
     readonly outingId?: string
@@ -560,8 +565,8 @@ function PanelList(props: {
           props.items.map((item) => (
             <div
               className="flex flex-col gap-3 rounded-lg border border-stone-700 bg-stone-950/40 px-3 py-2"
-              // A track that passes to another file is a new row, so an open outing list closes with the old one.
-              key={`${item.id}\n${item.secondary}`}
+              // Close open controls when a scan changes the file or its contents.
+              key={`${item.id}\n${item.secondary}\n${item.revision ?? ''}`}
             >
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
