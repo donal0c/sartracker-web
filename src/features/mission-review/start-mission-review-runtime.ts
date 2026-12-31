@@ -13,7 +13,7 @@ import type {
   Outing,
 } from '../../infrastructure/mission-store/tauri-mission-store'
 import { rankGovernanceCandidates } from '../mission/start-mission-governance-runtime'
-import { archiveRecoveryGuidance } from '../mission/mission-archive-error'
+import { PHOTO_RECORDS_CONFLICT_GUIDANCE, archiveRecoveryGuidance } from '../mission/mission-archive-error'
 import type { LayerCatalogStore } from '../../infrastructure/layer-catalog-store/tauri-layer-catalog-store'
 import type { ArchiveReviewPublicSession } from '../../infrastructure/archive-review/archive-review-types'
 import type { ArchiveReviewAttachmentPage } from '../../infrastructure/archive-review/electron-archive-review-source'
@@ -1135,6 +1135,9 @@ function liveReviewUnavailableMessage(mission: Mission): string | null {
   }
   if (mission.storage_state === 'archived') {
     return 'This mission is stored in its verified archive. Open it from Saved Mission Archives for read-only Review.'
+  }
+  if (mission.storage_state === 'photo_records_conflict') {
+    return `Live Review is unavailable. ${PHOTO_RECORDS_CONFLICT_GUIDANCE}`
   }
   return 'This mission has a blocked cleanup state. Open Review Archive Cleanup and resolve its checked state before opening ordinary live Review.'
 }

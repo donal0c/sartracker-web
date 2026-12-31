@@ -202,6 +202,23 @@ describe('MissionControlPanel collapse behavior', () => {
     }
   })
 
+  it.each(['finished', 'finalized'] as const)(
+    'explains contradictory photo records of a %s mission and offers no archive action [DON-468]', async (status) => {
+      const { MissionControlPanel } = await import('../../src/components/mission-control-panel')
+      missionControlMock.model = createModel({
+        phase: 'idle',
+        currentMission: null,
+        governanceMission: createMission({ status, storage_state: 'photo_records_conflict' }),
+      })
+      render(React.createElement(MissionControlPanel))
+      const text = query('[data-testid="mission-photo-records-conflict"]')?.textContent
+      expect(text).toMatch(/photo or marker records do not match.*nothing was changed.*contact support/iu)
+      expect(text).not.toMatch(/cleanup/iu)
+      for (const control of ['finalize', 'unlock', 'cleanup']) {
+        expect(query(`[data-testid="mission-${control}-btn"]`)).toBeNull()
+      }
+    })
+
   it('shows explicit live/archived storage truth and withholds cleanup and unlock after cleanup', async () => {
     const { MissionControlPanel } = await import('../../src/components/mission-control-panel')
     const setShowCleanupDialog = vi.fn()

@@ -22,7 +22,10 @@ const {
 const { computeArchiveGpxContentProof } = require('../../electron/archive-gpx-proof.cjs') as {
   readonly computeArchiveGpxContentProof: (database: unknown, missionId: string) => Row
 }
-const { assertMissionLiveReviewAvailable } = require('../../electron/mission-live-review-access.cjs') as {
+const {
+  assertMissionLiveReviewAvailable, readMissionLiveReviewStorageState,
+} = require('../../electron/mission-live-review-access.cjs') as {
+  readonly readMissionLiveReviewStorageState: (database: unknown, missionId: string) => string
   readonly assertMissionLiveReviewAvailable: (database: unknown, missionId: string) => void
 }
 const { proveCorrectionRestore, releaseReverifiedCorrectionCommit } = require('../../electron/archive-correction-reverification.cjs') as {
@@ -85,6 +88,8 @@ interface Relocation {
 }
 
 const PHOTO_COUNT = 60
+/** Few enough that the unlock record stays below 64 KiB. */
+const FEW_PHOTOS = 5
 const REFERENCE_LEDGER_LIMIT_BYTES = 4 * 1024 * 1024
 const MANIFEST_LIMIT_BYTES = 4 * 1024 * 1024
 const OLD_READER_LIMIT_BYTES = 64 * 1024
@@ -206,6 +211,17 @@ async function archiveMissionWithManyPhotos(
   photoCount = PHOTO_COUNT,
 ) {
   const { mission, attachments, photos } = await createMissionWithManyPhotos(userDataPath, store, photoCount)
+  return { attachments, ...await archivePreparedMission(userDataPath, store, mission, photos, editSnapshot) }
+}
+
+/** Archives and cleans up one prepared mission, returning its restore request. */
+async function archivePreparedMission(
+  userDataPath: string,
+  store: MissionStore,
+  mission: { readonly id: string },
+  photos: readonly { readonly name: string; readonly bytes: Buffer; readonly livePath: string }[],
+  editSnapshot: (database: InstanceType<typeof Database>, mappings: readonly AttachmentMapping[]) => void = () => undefined,
+) {
   const staged = path.join(userDataPath, 'stage', mission.id, 'attachments')
   mkdirSync(staged, { recursive: true })
   const mappings = photos.map((photo) => ({
@@ -245,7 +261,7 @@ async function archiveMissionWithManyPhotos(
     reason: 'Correct a mission with many photos.',
   }
   return {
-    missionId: mission.id, archiveId, attachments, request,
+    missionId: mission.id, archiveId, request,
     referenceCount: mappings.flatMap((entry) => entry.references).length,
   }
 }
@@ -273,12 +289,14 @@ function fillReferenceLedger(database: InstanceType<typeof Database>, mappings: 
       const id = `filler-${index}-`.padEnd(200, 'x')
       const target = index < 9_000 ? mapping : mappings.find((candidate) => candidate !== mapping)
       // Each belongs to the marker that holds the photo, as every version the app writes does.
-      const marker = database.prepare('SELECT id, attachment_path FROM markers WHERE id = ?')
+      const marker = database.prepare('SELECT id, attachment_path, lat, lon FROM markers WHERE id = ?')
         .get(target?.references.find(({ referenceKind }) => referenceKind === 'marker')?.referenceId)
       const created = target?.references.find(({ referenceKind }) => referenceKind === 'marker_created')?.referenceId
       insert.run({
         ...template, id, object_id: marker.id, audit_event_id: created, version_sequence: 1_000 + index,
-        state_json: JSON.stringify({ ...JSON.parse(template.state_json), attachment_path: marker.attachment_path }),
+        state_json: JSON.stringify({
+          ...JSON.parse(template.state_json), attachment_path: marker.attachment_path, lat: marker.lat, lon: marker.lon,
+        }),
       })
       target?.references.push({ referenceId: id, referenceKind: 'marker_version' })
     }
@@ -762,7 +780,7 @@ describe('archive correction for a mission with many photos [audit B8]', () => {
       const { missionId, attachments, request } = await archiveMissionWithManyPhotos(
         userDataPath, store, undefined, photoCount)
       const attachmentId = alterAttachmentId(userDataPath, () => randomUUID())
-      await expect(store.unlockFinalizedMission(request)).rejects.toMatchObject({ code: 'ARCHIVE_REHYDRATE_ATTACHMENT_INVALID' })
+      await expect(store.unlockFinalizedMission(request)).rejects.toMatchObject({ code: 'ARCHIVE_PHOTO_RECORDS_CONFLICT' })
       await expect(store.getMission(missionId)).resolves.toMatchObject({ status: 'finalized', storage_state: 'archived' })
       expect(readdirSync(attachments).filter((name) => name.startsWith('correction-'))).toEqual([])
       alterAttachmentId(userDataPath, () => attachmentId)
@@ -787,7 +805,7 @@ describe('archive correction for a mission with many photos [audit B8]', () => {
         database.prepare(`UPDATE mission_events
           SET details_json = json_remove(details_json, '$.custody_version') WHERE id = ?`).run(id)
       })
-      await expect(store.unlockFinalizedMission(request)).rejects.toMatchObject({ code: 'ARCHIVE_REHYDRATE_ATTACHMENT_INVALID' })
+      await expect(store.unlockFinalizedMission(request)).rejects.toMatchObject({ code: 'ARCHIVE_PHOTO_RECORDS_CONFLICT' })
       await expect(store.getMission(missionId)).resolves.toMatchObject({ status: 'finalized', storage_state: 'archived' })
       expect(readdirSync(attachments).filter((name) => name.startsWith('correction-'))).toEqual([])
       withDatabase(userDataPath, (database) => {
@@ -1177,7 +1195,7 @@ describe('archive correction for a mission with many photos [audit B8]', () => {
       ]
       for (const damaged of damage) {
         editRelocations(userDataPath, () => damaged)
-        await expect(store.getMission(missionId)).resolves.toMatchObject({ storage_state: 'cleanup_in_progress' })
+        await expect(store.getMission(missionId)).resolves.toMatchObject({ storage_state: 'photo_records_conflict' })
         await expect(store.readMissionReview({ missionId, includeTelemetry: false, auditLimit: 500 })).rejects.toThrow()
       }
       // Stored evidence and the list damaged together, so that the two still agree.
@@ -1220,7 +1238,7 @@ describe('archive correction for a mission with many photos [audit B8]', () => {
           .prepare(`UPDATE ${table} SET ${column} = ? WHERE id = ?`).run(json, referenceId))
         write(damageRecord(stored))
         editRelocations(userDataPath, () => list)
-        expect((await store.getMission(missionId)).storage_state, label).toBe('cleanup_in_progress')
+        expect((await store.getMission(missionId)).storage_state, label).toBe('photo_records_conflict')
         await expect(store.readMissionReview({ missionId, includeTelemetry: false, auditLimit: 500 }), label)
           .rejects.toThrow()
         await expect(store.readMissionReplay({
@@ -1244,7 +1262,7 @@ describe('archive correction for a mission with many photos [audit B8]', () => {
       // An edited marker must still have been listed.
       editRelocations(userDataPath, () => original.filter(({ referenceKind, referenceId }) =>
         referenceKind !== 'marker' || referenceId !== markers[2]?.id))
-      await expect(store.getMission(missionId)).resolves.toMatchObject({ storage_state: 'cleanup_in_progress' })
+      await expect(store.getMission(missionId)).resolves.toMatchObject({ storage_state: 'photo_records_conflict' })
     } finally {
       await closeStore(store)
     }
@@ -1346,7 +1364,7 @@ describe('archive correction for a mission with many photos [audit B8]', () => {
         editRelocations(userDataPath, (relocations) => relocations.filter(({ referenceKind, referenceId }) =>
           referenceKind !== 'marker_version' || stored.has(referenceId)))
       }
-      await expect(store.getMission(missionId)).resolves.toMatchObject({ storage_state: 'cleanup_in_progress' })
+      await expect(store.getMission(missionId)).resolves.toMatchObject({ storage_state: 'photo_records_conflict' })
       await expect(store.readMissionReview({ missionId, includeTelemetry: false, auditLimit: 500 })).rejects.toThrow()
       await expect(store.readMissionReplay({
         missionId, selectedTime: new Date().toISOString(), trackLimit: 1_000,
@@ -1382,7 +1400,7 @@ describe('archive correction for a mission with many photos [audit B8]', () => {
       const marker = withDatabase(userDataPath, (database) => database
         .prepare('SELECT id FROM markers WHERE mission_id = ? ORDER BY display_order LIMIT 1').get(missionId))
       removeMarker(userDataPath, marker.id, withVersions)
-      await expect(store.getMission(missionId)).resolves.toMatchObject({ storage_state: 'cleanup_in_progress' })
+      await expect(store.getMission(missionId)).resolves.toMatchObject({ storage_state: 'photo_records_conflict' })
       await expect(store.readMissionReview({ missionId, includeTelemetry: false, auditLimit: 500 })).rejects.toThrow()
     } finally {
       await closeStore(store)
@@ -1450,7 +1468,7 @@ describe('archive correction for a mission with many photos [audit B8]', () => {
             WHERE ${VERSIONS_OF} AND version_sequence = 2`).run(other?.attachment_path, marker?.id)
         }
       })
-      await expect(store.getMission(missionId)).resolves.toMatchObject({ storage_state: 'cleanup_in_progress' })
+      await expect(store.getMission(missionId)).resolves.toMatchObject({ storage_state: 'photo_records_conflict' })
     } finally {
       await closeStore(store)
     }
@@ -1473,7 +1491,7 @@ describe('archive correction for a mission with many photos [audit B8]', () => {
             .run(marker?.id).changes).toBe(1)
         }
       })
-      await expect(store.getMission(missionId)).resolves.toMatchObject({ storage_state: 'cleanup_in_progress' })
+      await expect(store.getMission(missionId)).resolves.toMatchObject({ storage_state: 'photo_records_conflict' })
     } finally {
       await closeStore(store)
     }
@@ -1512,7 +1530,7 @@ describe('archive correction for a mission with many photos [audit B8]', () => {
         damage(database, marker)
         database.prepare('UPDATE markers SET attachment_path = ? WHERE id = ?').run(photos.get(shown), marker.id)
       })
-      await expect(store.getMission(missionId)).resolves.toMatchObject({ storage_state: 'cleanup_in_progress' })
+      await expect(store.getMission(missionId)).resolves.toMatchObject({ storage_state: 'photo_records_conflict' })
       await expect(store.readMissionReview({ missionId, includeTelemetry: false, auditLimit: 500 })).rejects.toThrow()
     } finally {
       await closeStore(store)
@@ -1539,7 +1557,7 @@ describe('archive correction for a mission with many photos [audit B8]', () => {
         return editFirst(relocations, ({ referenceKind, referenceId }) => referenceKind === 'marker' && referenceId === marker?.id,
           (entry) => ({ ...entry, previous: source?.previous, replacement: source?.replacement }))
       })
-      await expect(store.getMission(missionId)).resolves.toMatchObject({ storage_state: 'cleanup_in_progress' })
+      await expect(store.getMission(missionId)).resolves.toMatchObject({ storage_state: 'photo_records_conflict' })
     } finally {
       await closeStore(store)
     }
@@ -1576,7 +1594,7 @@ describe('archive correction for a mission with many photos [audit B8]', () => {
       await expect(store.getMission(missionId)).resolves.toMatchObject({ storage_state: 'live' })
       withDatabase(userDataPath, (database) => database.prepare('UPDATE markers SET attachment_path = ? WHERE id = ?')
         .run(second?.attachment_path, first?.id))
-      await expect(store.getMission(missionId)).resolves.toMatchObject({ storage_state: 'cleanup_in_progress' })
+      await expect(store.getMission(missionId)).resolves.toMatchObject({ storage_state: 'photo_records_conflict' })
     } finally {
       await closeStore(store)
     }
@@ -1621,11 +1639,11 @@ describe('archive correction for a mission with many photos [audit B8]', () => {
   }, 120_000)
 
   it.each([
-    ['a correction whose list holds arbitrary text', { }],
-    ['an ordinary unlock', {
+    ['a correction whose list holds arbitrary text', 'photo_records_conflict', { }],
+    ['an ordinary unlock', 'cleanup_in_progress', {
       archive_correction_operation_id: undefined, restored_from_archive_id: undefined, storage_state: undefined,
     }],
-  ])('does not treat a mission as live from %s above 64 KiB', async (_label, overrides) => {
+  ])('does not treat a mission as live from %s above 64 KiB', async (_label, expected, overrides) => {
     const userDataPath = createUserDataPath()
     const store = openStore(userDataPath)
     try {
@@ -1637,7 +1655,191 @@ describe('archive correction for a mission with many photos [audit B8]', () => {
           ...JSON.parse(json), ...overrides, attachment_reference_relocations: ['x'.repeat(OLD_READER_LIMIT_BYTES)],
         }), id)
       })
-      await expect(store.getMission(missionId)).resolves.toMatchObject({ storage_state: 'cleanup_in_progress' })
+      await expect(store.getMission(missionId)).resolves.toMatchObject({ storage_state: expected })
+    } finally {
+      await closeStore(store)
+    }
+  }, 120_000)
+
+  /** Archives, cleans up and restores a mission whose unlock record stays below 64 KiB. */
+  async function restoreMissionWithFewPhotos(userDataPath: string, store: MissionStore) {
+    const archived = await archiveMissionWithManyPhotos(userDataPath, store, undefined, FEW_PHOTOS)
+    const restored = await store.unlockFinalizedMission(archived.request)
+    expect(restored).toMatchObject({ status: 'finished', storage_state: 'live' })
+    withDatabase(userDataPath, (database) => expect(Number(database.prepare(`SELECT
+      length(CAST(details_json AS BLOB)) AS size FROM mission_events WHERE event_type = 'mission_unlocked'`).get().size))
+      .toBeLessThan(OLD_READER_LIMIT_BYTES))
+    return archived
+  }
+
+  /** Removes the custody version from one version 2 photo record. */
+  function removeCustodyVersion(database: InstanceType<typeof Database>): void {
+    expect(database.prepare(`UPDATE mission_events SET details_json = json_remove(details_json, '$.custody_version')
+      WHERE id = (SELECT id FROM mission_events WHERE event_type = 'marker_attachment_ingested'
+        AND json_extract(details_json, '$.custody_version') = 2 ORDER BY rowid LIMIT 1)`).run().changes).toBe(1)
+  }
+
+  /** Edits the relocation list of a small unlock record in place. */
+  function editSmallList(database: InstanceType<typeof Database>, sql: string): void {
+    expect(database.prepare(`UPDATE mission_events SET details_json = ${sql}
+      WHERE event_type = 'mission_unlocked'`).run().changes).toBe(1)
+  }
+
+  const FIRST_MARKER = '(SELECT id FROM markers ORDER BY display_order LIMIT 1)'
+
+  it.each<readonly [string, (database: InstanceType<typeof Database>) => void]>([
+    ['its list names a photo record that does not exist', (database) => editSmallList(database,
+      "json_set(details_json, '$.attachment_reference_relocations[0].referenceId', 'invented')")],
+    ['its list is not a list', (database) => editSmallList(database,
+      "json_set(details_json, '$.attachment_reference_relocations', 'damaged')")],
+    ['its list holds an empty entry', (database) => editSmallList(database,
+      "json_set(details_json, '$.attachment_reference_relocations[0]', json('null'))")],
+    ['its list is missing', (database) => editSmallList(database,
+      "json_remove(details_json, '$.attachment_reference_relocations')")],
+    ['two markers hold each other\'s photos', (database) => {
+      const [first, second] = database.prepare('SELECT id, attachment_path FROM markers ORDER BY display_order LIMIT 2').all()
+      const update = database.prepare('UPDATE markers SET attachment_path = ? WHERE id = ?')
+      update.run(second.attachment_path, first.id)
+      update.run(first.attachment_path, second.id)
+    }],
+    ['a marker has moved', (database) => {
+      database.prepare(`UPDATE markers SET lat = lat + 0.01 WHERE id = ${FIRST_MARKER}`).run()
+    }],
+    ['a marker is marked as removed', (database) => {
+      database.prepare(`UPDATE markers SET retired_at = '2026-12-31T00:00:00.000Z' WHERE id = ${FIRST_MARKER}`).run()
+    }],
+    ['a photo record has lost its custody version', removeCustodyVersion],
+  ])('does not open a small restore as normal when %s, and says what is wrong [DON-470]', async (_label, damage) => {
+    const userDataPath = createUserDataPath()
+    const store = openStore(userDataPath)
+    try {
+      const { missionId } = await restoreMissionWithFewPhotos(userDataPath, store)
+      withDatabase(userDataPath, damage)
+      await expect(store.getMission(missionId)).resolves.toMatchObject({ storage_state: 'photo_records_conflict' })
+      const refusal = withDatabase(userDataPath, (database) => {
+        try { assertMissionLiveReviewAvailable(database, missionId) } catch (error) { return error as Error }
+        return null
+      })
+      expect(refusal).toMatchObject({ code: 'MISSION_REVIEW_PHOTO_RECORDS_CONFLICT' })
+      expect(refusal?.message).toMatch(/photo or marker records do not match.*nothing was changed.*contact support/iu)
+      expect(refusal?.message).not.toMatch(/cleanup/iu)
+      await expect(store.readMissionReview({ missionId, includeTelemetry: false, auditLimit: 500 })).rejects.toThrow()
+      await expect(store.finalizeMission(missionId, CUSTODY)).rejects.toMatchObject({ code: 'ARCHIVE_PHOTO_RECORDS_CONFLICT' })
+    } finally {
+      await closeStore(store)
+    }
+  }, 120_000)
+
+  it('still opens a small restore of an older mission whose records legitimately lack later fields [DON-470]', async () => {
+    const userDataPath = createUserDataPath()
+    const store = openStore(userDataPath)
+    try {
+      // Odd photos already hold only a path, as records did before version 2 custody.
+      const { missionId } = await restoreMissionWithFewPhotos(userDataPath, store)
+      const markers = withDatabase(userDataPath, (database) => {
+        const all = database.prepare('SELECT * FROM markers WHERE mission_id = ? ORDER BY display_order').all(missionId) as Row[]
+        makeLegacyBaselines(database, all)
+        // The oldest baselines were saved before these fields existed.
+        database.prepare(`UPDATE mission_object_versions
+          SET state_json = json_remove(state_json, '$.retired_at', '$.lat', '$.lon') WHERE object_id = ?`).run(all[2]?.id)
+        return all
+      })
+      await expect(store.getMission(missionId)).resolves.toMatchObject({ storage_state: 'live' })
+      await store.upsertMarker({ ...markers[0], lat: 52.5, attachment_path: null })
+      await store.deleteMarker(String(markers[1]?.id))
+      await expect(store.getMission(missionId)).resolves.toMatchObject({ storage_state: 'live' })
+      await expect(store.readMissionReview({ missionId, includeTelemetry: false, auditLimit: 500 })).resolves.toBeDefined()
+      await store.finalizeMission(missionId, CUSTODY)
+      await expect(store.getMission(missionId)).resolves.toMatchObject({ status: 'finalized', storage_state: 'live' })
+      // Damage found after the mission is archived again gives the same reason, not cleanup.
+      withDatabase(userDataPath, (database) => database.prepare('UPDATE markers SET lat = 10 WHERE id = ?').run(markers[3]?.id))
+      await expect(store.getMission(missionId)).resolves
+        .toMatchObject({ status: 'finalized', storage_state: 'photo_records_conflict' })
+      await expect(store.unlockFinalizedMission({ mission_id: missionId, admin_name: 'Duty Admin', reason: 'Correct one marker.' }))
+        .rejects.toMatchObject({ code: 'ARCHIVE_PHOTO_RECORDS_CONFLICT' })
+    } finally {
+      await closeStore(store)
+    }
+  }, 120_000)
+
+  it('opens a restored mission that never had photos, with or without an empty photo list [DON-470]', async () => {
+    const userDataPath = createUserDataPath()
+    const store = openStore(userDataPath)
+    try {
+      const mission = await store.createMission({ name: 'No photos' })
+      await store.upsertMarker({
+        mission_id: mission.id, id: randomUUID(), type: 'clue', name: 'No photo', lat: 52.1, lon: -9.1,
+        irish_grid_e: 480_000, irish_grid_n: 580_000, display_order: 0,
+      })
+      const { request } = await archivePreparedMission(userDataPath, store, mission, [])
+      await expect(store.unlockFinalizedMission(request)).resolves.toMatchObject({ status: 'finished', storage_state: 'live' })
+      withDatabase(userDataPath, (database) => editSmallList(database,
+        "json_remove(details_json, '$.attachment_reference_relocations')"))
+      await expect(store.getMission(mission.id)).resolves.toMatchObject({ storage_state: 'live' })
+    } finally {
+      await closeStore(store)
+    }
+  }, 120_000)
+
+  it('refuses a small restore before commit when the photo records contradict each other, changing nothing [DON-468]', async () => {
+    const userDataPath = createUserDataPath()
+    const store = openStore(userDataPath)
+    try {
+      const { missionId, attachments, request } = await archiveMissionWithManyPhotos(userDataPath, store, undefined, FEW_PHOTOS)
+      withDatabase(userDataPath, removeCustodyVersion)
+      await expect(store.unlockFinalizedMission(request)).rejects.toMatchObject({ code: 'ARCHIVE_PHOTO_RECORDS_CONFLICT' })
+      await expect(store.getMission(missionId)).resolves.toMatchObject({ status: 'finalized', storage_state: 'archived' })
+      expect(readdirSync(attachments).filter((name) => name.includes('correction-'))).toEqual([])
+      withDatabase(userDataPath, (database) => {
+        expect(database.prepare("SELECT key FROM metadata WHERE key LIKE 'archive_correction%'").all()).toEqual([])
+      })
+    } finally {
+      await closeStore(store)
+    }
+  }, 120_000)
+
+  it('refuses Archive & Lock when a photo record has lost its custody version [DON-470]', async () => {
+    const userDataPath = createUserDataPath()
+    const store = openStore(userDataPath)
+    try {
+      const { mission } = await createMissionWithManyPhotos(userDataPath, store, FEW_PHOTOS)
+      withDatabase(userDataPath, removeCustodyVersion)
+      await store.finishMission(mission.id)
+      await expect(store.finalizeMission(mission.id, CUSTODY)).rejects.toMatchObject({ code: 'ARCHIVE_ATTACHMENT_INVALID' })
+      await expect(store.getMission(mission.id)).resolves.toMatchObject({ status: 'finished' })
+    } finally {
+      await closeStore(store)
+    }
+  }, 120_000)
+
+  it('compares the photo records once while nothing is written, and again after any change [DON-470]', async () => {
+    const userDataPath = createUserDataPath()
+    const store = openStore(userDataPath)
+    try {
+      const { missionId } = await restoreMissionWithFewPhotos(userDataPath, store)
+      withDatabase(userDataPath, (database) => {
+        const prepare = database.prepare.bind(database)
+        let comparisons = 0
+        database.prepare = (sql: string) => {
+          if (sql.includes('FROM markers WHERE mission_id')) comparisons += 1
+          return prepare(sql)
+        }
+        const read = () => readMissionLiveReviewStorageState(database, missionId)
+        for (let index = 0; index < 20; index += 1) expect(read()).toBe('live')
+        database.transaction(() => { for (let index = 0; index < 20; index += 1) expect(read()).toBe('live') })()
+        expect(comparisons).toBe(1)
+        // A result read inside a transaction that is undone must not outlive it.
+        expect(() => database.transaction(() => {
+          prepare(`UPDATE markers SET lat = lat + 0.01 WHERE id = ${FIRST_MARKER}`).run()
+          expect(read()).toBe('photo_records_conflict')
+          throw new Error('undo')
+        })()).toThrow('undo')
+        expect(read()).toBe('live')
+        // Another connection's change is noticed too.
+        withDatabase(userDataPath, (other) => other.prepare(
+          `UPDATE markers SET lat = lat + 0.01 WHERE id = ${FIRST_MARKER}`).run())
+        expect(read()).toBe('photo_records_conflict')
+      })
     } finally {
       await closeStore(store)
     }

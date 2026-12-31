@@ -7,9 +7,9 @@ const {
   readCurrentCompletedArchiveCleanupProof,
 } = require('./archive-cleanup.cjs')
 const {
-  isOversizedMissionEvent,
-  matchesRestoredReferences,
-  parseBoundedMissionEventDetails,
+  correctionPhotoRecordsMatch,
+  hasValidRelocationLedger,
+  parseBoundedEventAuthority,
 } = require('./archive-correction-unlock-event.cjs')
 const {
   deriveArchiveLifecycleEventId,
@@ -31,14 +31,15 @@ function projectMissionEvent(row, missionId, expectedEventType) {
     || row.timestamp.length < 1 || row.timestamp.length > 100
     || Number.isNaN(Date.parse(row.timestamp))
     || new Date(row.timestamp).toISOString() !== row.timestamp) return null
-  const details = parseBoundedMissionEventDetails(expectedEventType, row.details_json, missionId)
-  if (details === null) return null
+  const parsed = parseBoundedEventAuthority(expectedEventType, row.details_json)
+  if (parsed === null) return null
+  const { details } = parsed
   return Object.freeze({
     eventRowid,
     id: row.id,
     timestamp: row.timestamp,
     details: Object.freeze(details),
-    oversized: isOversizedMissionEvent(row.details_json),
+    oversized: parsed.oversized,
   })
 }
 
@@ -138,23 +139,51 @@ function readCompletedArchiveCorrectionRestore(
     || details.storage_state !== 'live'
     || authorization === null
     || typeof operationId !== 'string'
-    || !/^[A-Za-z0-9_-]{1,200}$/u.test(operationId)
-    // Review shows only a count for a list this large, so it must not hide wrong or missing references.
-    || (event.oversized && !matchesRestoredReferences(
-      database, missionId, event.eventRowid, details.attachment_reference_relocations))) return null
+    || !/^[A-Za-z0-9_-]{1,200}$/u.test(operationId)) return null
   return Object.freeze({
     ...authorization,
     eventId: event.id,
     eventRowid: event.eventRowid,
     timestamp: event.timestamp,
     operationId,
+    details,
   })
+}
+
+/** The last photo comparisons of each database, dropped as soon as anything is written to it. */
+const photoComparisons = new WeakMap()
+
+/** Identifies the database content one connection sees, including its own uncommitted changes. */
+function readContentVersion(database) {
+  return `${prepareCached(database, 'PRAGMA data_version').get().data_version}:${
+    prepareCached(database, 'SELECT total_changes() AS total').get().total}`
+}
+
+/**
+ * Projects one proven restore as live, or as a conflict when its photo and marker records
+ * contradict the mission history. The comparison reads every marker record of the mission,
+ * so its result is reused until this or another connection writes. A result read inside a
+ * transaction is never kept, because the transaction may still be undone.
+ */
+function projectRestoredStorageState(database, missionId, correction) {
+  const version = readContentVersion(database)
+  let known = photoComparisons.get(database)
+  if (known?.version !== version) known = { version, matches: new Map() }
+  let matches = known.matches.get(correction.eventRowid)
+  if (matches === undefined) {
+    matches = correctionPhotoRecordsMatch(database, missionId, correction.eventRowid, correction.details)
+    if (database.inTransaction !== true && readContentVersion(database) === version) {
+      known.matches.set(correction.eventRowid, matches)
+      photoComparisons.set(database, known)
+    }
+  }
+  return matches ? 'live' : 'photo_records_conflict'
 }
 
 /** Validates one ordinary post-finalization unlock within an exact epoch interval. */
 function projectOrdinaryMissionUnlock(event, afterEventRowid, beforeEventRowid = null) {
   const authorization = readUnlockAuthority(event)
-  if (event === null || authorization === null
+  if (event === null || authorization === null || event.oversized
     || !Number.isSafeInteger(afterEventRowid) || event.eventRowid <= afterEventRowid
     || (beforeEventRowid !== null && (
       !Number.isSafeInteger(beforeEventRowid) || event.eventRowid >= beforeEventRowid
@@ -417,7 +446,7 @@ function readTerminalArchiveSupplementSequence(database, missionId, terminal, te
   if (typeof revisionArchive.previous_archive_id !== 'string'
     || revisionArchive.previous_archive_id.length < 1
     || revisionArchive.previous_archive_id.length > 200) return null
-  return readArchiveSupplementProof(
+  const supplement = readArchiveSupplementProof(
     database,
     missionId,
     revisionArchiveId,
@@ -425,11 +454,17 @@ function readTerminalArchiveSupplementSequence(database, missionId, terminal, te
     revisionArchive.created_at,
     Number(revisionArchive.request_event_rowid),
     boundary.eventRowid,
-  )?.sequence ?? null
+  )
+  // Nothing after this compares the photos of that earlier restore, so its list must be sound.
+  return supplement === null || (supplement.unlockEvent.oversized
+    && !hasValidRelocationLedger(supplement.unlockEvent.details, missionId)) ? null : supplement.sequence
 }
 
-/** Validates the complete correction archive chain and its per-epoch unlock transitions. */
-function hasRefinalizedCorrectionUnlockLineage(
+/**
+ * Validates the complete correction archive chain and its per-epoch unlock transitions.
+ * Returns the restore that began the chain, or null when the chain is not proven.
+ */
+function readRefinalizedCorrectionRestore(
   database,
   missionId,
   terminal,
@@ -438,10 +473,10 @@ function hasRefinalizedCorrectionUnlockLineage(
   try {
     const currentBoundary = readCurrentMissionFinalizationBoundary(database, { missionId })
     if (currentBoundary === null || currentBoundary.eventRowid <= terminal.finalizationEpoch) {
-      return false
+      return null
     }
     const headBoundary = readCorrectionLineageHeadBoundary(database, missionId, currentBoundary)
-    if (headBoundary === null || headBoundary.eventRowid !== currentBoundary.eventRowid) return false
+    if (headBoundary === null || headBoundary.eventRowid !== currentBoundary.eventRowid) return null
     if (requireCurrentUnlock
       && readOrdinaryMissionUnlock(
         database,
@@ -449,7 +484,7 @@ function hasRefinalizedCorrectionUnlockLineage(
         currentBoundary.archiveId,
         currentBoundary.eventRowid,
       ) === null) {
-      return false
+      return null
     }
 
     const visitedArchiveIds = new Set()
@@ -458,7 +493,7 @@ function hasRefinalizedCorrectionUnlockLineage(
     let requiresActiveStatus = true
     for (let depth = 0; depth < MAX_ARCHIVE_CORRECTION_LINEAGE_DEPTH; depth += 1) {
       const archiveId = boundary.finalizationArchiveId ?? boundary.archiveId
-      if (visitedArchiveIds.has(archiveId)) return false
+      if (visitedArchiveIds.has(archiveId)) return null
       visitedArchiveIds.add(archiveId)
       const link = readArchiveCorrectionLineageLink(
         database,
@@ -467,7 +502,7 @@ function hasRefinalizedCorrectionUnlockLineage(
         requiresActiveStatus,
       )
       if (link === null
-        || (newerSequence !== null && link.sequence !== newerSequence - 1)) return false
+        || (newerSequence !== null && link.sequence !== newerSequence - 1)) return null
       if (link.predecessor.id === terminal.archiveId) {
         const correction = readCompletedArchiveCorrectionRestore(
           database,
@@ -481,15 +516,15 @@ function hasRefinalizedCorrectionUnlockLineage(
           terminal,
           link.predecessor,
         )
-        return terminalSequence !== null && link.sequence === terminalSequence + 1
-          && correction !== null
+        return correction !== null
+          && terminalSequence !== null && link.sequence === terminalSequence + 1
           && link.unlockEvent.id === correction.eventId
           && link.unlockEvent.eventRowid === correction.eventRowid
           && link.unlockEvent.timestamp === correction.timestamp
           && link.authority === correction.authority
-          && link.reason === correction.reason
+          && link.reason === correction.reason ? correction : null
       }
-      if (visitedArchiveIds.has(link.predecessor.id)) return false
+      if (visitedArchiveIds.has(link.predecessor.id)) return null
       const predecessorBoundary = readArchivePredecessorBoundary(
         database,
         missionId,
@@ -497,28 +532,34 @@ function hasRefinalizedCorrectionUnlockLineage(
       )
       if (predecessorBoundary === null
         || predecessorBoundary.eventRowid <= terminal.finalizationEpoch
-        || predecessorBoundary.eventRowid >= boundary.eventRowid) return false
+        || predecessorBoundary.eventRowid >= boundary.eventRowid) return null
       const ordinaryUnlock = projectOrdinaryMissionUnlock(
         link.unlockEvent,
         predecessorBoundary.eventRowid,
         link.requestEventRowid,
       )
       if (ordinaryUnlock === null || ordinaryUnlock.authority !== link.authority
-        || ordinaryUnlock.reason !== link.reason) return false
+        || ordinaryUnlock.reason !== link.reason) return null
       newerSequence = link.sequence
       boundary = predecessorBoundary
       // A recovery registry row is superseded by the next supplement, while the
       // finalized archive whose epoch it protects remains sealed or verified.
       requiresActiveStatus = link.predecessor.archive_kind === 'finalized_recovery'
     }
-    return false
+    return null
   } catch {
-    return false
+    return null
   }
 }
 
-/** Reads the conservative live/archive source state from one SQLite snapshot. */
-function readMissionLiveReviewStorageState(database, missionId) {
+/**
+ * Reads the conservative live/archive source state from one SQLite snapshot. A caller that
+ * runs on every write and asks only about custody recovery skips the photo comparison.
+ */
+function readMissionLiveReviewStorageState(database, missionId, { comparePhotoRecords = true } = {}) {
+  const projectRestored = (correction) => (comparePhotoRecords
+    ? projectRestoredStorageState(database, missionId, correction)
+    : 'live')
   if (typeof missionId !== 'string' || missionId.trim() === '' || missionId.length > 200) {
     throw createAccessError(
       'MISSION_REVIEW_ID_INVALID',
@@ -583,11 +624,11 @@ function readMissionLiveReviewStorageState(database, missionId) {
       }
       const directRestore = currentBoundary?.archiveId === terminal.archiveId
         && currentBoundary.eventRowid === terminal.finalizationEpoch
-        && readCompletedArchiveCorrectionRestore(database, missionId, terminal) !== null
-      return (directRestore
-        || hasRefinalizedCorrectionUnlockLineage(database, missionId, terminal, true))
-        ? 'live'
-        : 'cleanup_in_progress'
+        ? readCompletedArchiveCorrectionRestore(database, missionId, terminal)
+        : null
+      const correction = directRestore
+        ?? readRefinalizedCorrectionRestore(database, missionId, terminal, true)
+      return correction === null ? 'cleanup_in_progress' : projectRestored(correction)
     }
     try {
       const schemaVersion = Number(database.prepare(`SELECT value FROM metadata
@@ -599,12 +640,13 @@ function readMissionLiveReviewStorageState(database, missionId) {
       })
       return 'archived'
     } catch {
-      return hasRefinalizedCorrectionUnlockLineage(
+      const correction = readRefinalizedCorrectionRestore(
         database,
         missionId,
         terminal,
         false,
-      ) ? 'live' : 'cleanup_in_progress'
+      )
+      return correction === null ? 'cleanup_in_progress' : projectRestored(correction)
     }
   }
   throw createAccessError(
@@ -631,6 +673,9 @@ function assertMissionLiveReviewAvailable(database, missionId) {
         : 'Wait for archive custody recovery before opening Review. If still blocked, restart SAR Tracker when safe. If the warning persists, export a support bundle and contact support.',
     )
   }
+  if (storageState === 'photo_records_conflict') {
+    throw createAccessError('MISSION_REVIEW_PHOTO_RECORDS_CONFLICT', PHOTO_RECORDS_CONFLICT_GUIDANCE)
+  }
   throw createAccessError(
     'MISSION_REVIEW_CLEANUP_IN_PROGRESS',
     'Mission live-store cleanup state blocks ordinary Review. Open Review Archive Cleanup and resolve its checked state before opening ordinary Review.',
@@ -647,6 +692,9 @@ function createAccessError(code, message) {
 const CORRECTION_UNVERIFIED_GUIDANCE =
   'SAR Tracker cannot confirm whether an archive correction was saved. Leave the mission files untouched. Export a support bundle and contact support.'
 
+const PHOTO_RECORDS_CONFLICT_GUIDANCE =
+  'This mission\'s photo or marker records do not match its history, so a photo or marker could be shown in the wrong place. Nothing was changed. Leave the mission files untouched. Export a support bundle and contact support.'
+
 /** Distinguishes uncertain commit evidence from a retryable attachment check. */
 function isCorrectionCommitUnverified(database) {
   return prepareCached(database, `SELECT value FROM metadata
@@ -655,6 +703,7 @@ function isCorrectionCommitUnverified(database) {
 
 module.exports = {
   CORRECTION_UNVERIFIED_GUIDANCE,
+  PHOTO_RECORDS_CONFLICT_GUIDANCE,
   isCorrectionCommitUnverified,
   assertMissionLiveReviewAvailable,
   readMissionLiveReviewStorageState,

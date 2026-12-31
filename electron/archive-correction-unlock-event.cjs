@@ -13,6 +13,8 @@ const {
   readCorrectionAttachmentNameDigest,
 } = require('./archive-correction-custody.cjs')
 
+/** The stable reason given whenever photo or marker records contradict the mission history. */
+const PHOTO_RECORDS_CONFLICT = 'ARCHIVE_PHOTO_RECORDS_CONFLICT'
 const MAX_MISSION_EVENT_BYTES = 64 * 1024
 // The relocation ledger repeats full previous and replacement paths, so it is
 // several times larger than the 4 MiB reference ledger it was built from. The
@@ -32,6 +34,21 @@ const EVENT_TYPE_OF_OPERATION = Object.freeze({
 
 /** Parses one bounded event object, allowing extra size only for a valid correction relocation ledger. */
 function parseBoundedMissionEventDetails(eventType, detailsJson, missionId) {
+  const parsed = parseBoundedEventAuthority(eventType, detailsJson)
+  if (parsed === null) return null
+  return parsed.oversized && !hasValidRelocationLedger(parsed.details, missionId) ? null : parsed.details
+}
+
+/** Reports whether an unlock record holds a complete, consistent relocation list of its own restore. */
+function hasValidRelocationLedger({ attachment_reference_relocations: relocations, ...authority }, missionId) {
+  return isCorrectionRelocationLedger(authority, relocations, missionId)
+}
+
+/**
+ * Parses one bounded event object without judging a correction's photo list, so that a
+ * reader can tell damaged photo records from a missing or damaged restore record.
+ */
+function parseBoundedEventAuthority(eventType, detailsJson) {
   if (typeof detailsJson !== 'string') return null
   const oversized = isOversizedMissionEvent(detailsJson)
   if (oversized && (eventType !== 'mission_unlocked'
@@ -40,12 +57,11 @@ function parseBoundedMissionEventDetails(eventType, detailsJson, missionId) {
   try { details = JSON.parse(detailsJson) } catch { return null }
   if (details === null || typeof details !== 'object' || Array.isArray(details)) return null
   if (oversized) {
-    const { attachment_reference_relocations: relocations, ...authority } = details
-    if (!isCorrectionRelocationLedger(authority, relocations, missionId)) return null
+    const { attachment_reference_relocations: _relocations, ...authority } = details
     // Extra fields nested too deeply to serialize are malformed, not a reader failure.
     try { if (isOversizedMissionEvent(JSON.stringify(authority))) return null } catch { return null }
   }
-  return details
+  return { details, oversized }
 }
 
 /** Reports whether event details are above the limit for every event except a correction unlock. */
@@ -145,6 +161,17 @@ function matchesRestoredReferences(database, missionId, unlockEventRowid, reloca
 }
 
 /**
+ * Reports whether the photo and marker records that a restore left behind agree with its
+ * unlock record, whatever the record's size. A mission without photos has an empty list.
+ */
+function correctionPhotoRecordsMatch(database, missionId, unlockEventRowid, details) {
+  const { attachment_reference_relocations: relocations = [] } = details
+  return Array.isArray(relocations)
+    && (relocations.length === 0 || hasValidRelocationLedger(details, missionId))
+    && matchesRestoredReferences(database, missionId, unlockEventRowid, relocations)
+}
+
+/**
  * Requires each version 2 custody record to hold the attachment ID that begins the name its
  * photo was first saved under. A photo whose first name cannot be traced is refused.
  */
@@ -191,6 +218,7 @@ function readSavedPhotoNames(database, missionId, unlockEventRowid, names) {
  * Throws ArchiveAttachmentError for a record that the archive reader would refuse, and
  * for a marker whose current photo, saved versions and audit events disagree or are not
  * linked: the app writes all three together, so a gap could put a photo at the wrong location.
+ * The marker's position and removed state must also be those of its latest saved version.
  * A recorded marker that no longer exists is refused too, because it would be missing from the map.
  * Events keep the order they were written in, because cleanup and restore leave them in place.
  */
@@ -245,6 +273,7 @@ function readRestoredReferences(database, missionId, unlockEventRowid) {
   // A marker edited after the restore keeps its restored photo in the version before the edit.
   const restoredPhotos = new Map()
   const latestPhotos = new Map()
+  const latestStates = new Map()
   const latestPositions = new Map()
   const editedMarkers = new Set()
   for (const version of database.prepare(`SELECT id, object_id AS marker_id, operation, completeness, audit_event_id, state_json
@@ -276,6 +305,7 @@ function readRestoredReferences(database, missionId, unlockEventRowid) {
     const isSummary = isBaseline && state.legacy_state_omitted === true && photo === undefined
     if (!isSummary) requireSameValue(expected, photo)
     latestPhotos.set(version.marker_id, expected)
+    latestStates.set(version.marker_id, { lat: state.lat, lon: state.lon, retired_at: state.retired_at })
     if (event?.follows === true) {
       editedMarkers.add(version.marker_id)
     } else {
@@ -283,7 +313,8 @@ function readRestoredReferences(database, missionId, unlockEventRowid) {
       add('marker_version', version.id, photo, null)
     }
   }
-  for (const marker of database.prepare('SELECT id, attachment_path AS photo FROM markers WHERE mission_id = ?')
+  for (const marker of database.prepare(`SELECT id, attachment_path AS photo, lat, lon, retired_at
+    FROM markers WHERE mission_id = ?`)
     .iterate(missionId)) {
     missingMarkers.delete(marker.id)
     // Every marker has a saved version before its mission can be archived.
@@ -291,6 +322,7 @@ function readRestoredReferences(database, missionId, unlockEventRowid) {
     const latest = latestPhotos.get(marker.id)
     // Undefined means a summarised baseline with no earlier event, so nothing recorded its photo.
     if (latest !== undefined) requireSameValue(latest, marker.photo)
+    requireSavedPlacement(latestStates.get(marker.id), marker)
     add('marker', marker.id, editedMarkers.has(marker.id) ? restoredPhotos.get(marker.id) : marker.photo, null)
   }
   // The app retires a marker with saved versions and keeps its row, so a missing row is damage.
@@ -301,6 +333,18 @@ function readRestoredReferences(database, missionId, unlockEventRowid) {
 /** Requires two records of one marker to hold the same value, treating every form of none as equal. */
 function requireSameValue(left, right) {
   if ((left || null) !== (right || null)) throw contradictoryMarkerError()
+}
+
+/**
+ * Requires a marker to be where its latest saved version puts it, and removed only if that
+ * version says so. A field which an older version never recorded proves nothing either way.
+ */
+function requireSavedPlacement(saved, marker) {
+  if ((saved.lat !== undefined && saved.lat !== marker.lat)
+    || (saved.lon !== undefined && saved.lon !== marker.lon)
+    || (saved.retired_at !== undefined && (saved.retired_at === null) !== (marker.retired_at === null))) {
+    throw contradictoryMarkerError()
+  }
 }
 
 /** Builds the refusal for a marker whose photo records are incomplete or disagree. */
@@ -358,15 +402,16 @@ function serializeCorrectionUnlockDetails(details, missionId) {
 }
 
 /**
- * Refuses, before commit, an unlock of any size that would release a wrongly identified photo,
- * and an oversized one whose stored photo records its readers would later reject.
+ * Refuses, before commit, an unlock of any size whose stored photo records its readers would
+ * later reject. Both use one check, so a restore can never commit and then not open.
  */
 function assertCorrectionUnlockReadable(database, missionId, unlockEventRowid) {
   const { details_json: detailsJson } = database.prepare('SELECT details_json FROM mission_events WHERE rowid = ?')
     .get(unlockEventRowid)
-  const matches = isOversizedMissionEvent(detailsJson) ? matchesRestoredReferences : matchesSavedAttachmentIds
-  if (!matches(database, missionId, unlockEventRowid, JSON.parse(detailsJson).attachment_reference_relocations)) {
-    throw correctionReferencesError('Archived photo records are incomplete or do not match the restored photos.')
+  if (!correctionPhotoRecordsMatch(database, missionId, unlockEventRowid, JSON.parse(detailsJson))) {
+    const error = new Error('Archived photo or marker records are incomplete or do not match the mission history.')
+    error.code = PHOTO_RECORDS_CONFLICT
+    throw error
   }
 }
 
@@ -381,8 +426,11 @@ module.exports = {
   assertCorrectionUnlockReadable,
   MAX_CORRECTION_UNLOCK_EVENT_BYTES,
   MAX_MISSION_EVENT_BYTES,
-  isOversizedMissionEvent,
+  PHOTO_RECORDS_CONFLICT,
+  correctionPhotoRecordsMatch,
+  hasValidRelocationLedger,
   matchesRestoredReferences,
+  parseBoundedEventAuthority,
   parseBoundedMissionEventDetails,
   serializeCorrectionUnlockDetails,
   summarizeOversizedCorrectionUnlock,

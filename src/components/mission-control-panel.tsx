@@ -4,7 +4,7 @@ import { ResumeMissionChoice } from './workspace/resume-mission-choice'
 
 import { useMissionControlViewModel, type HistoryRetryState } from '../features/mission/use-mission-control-view-model'
 import { formatMissionDuration } from '../features/mission/mission-timers'
-import { archiveRecoveryGuidance } from '../features/mission/mission-archive-error'
+import { PHOTO_RECORDS_CONFLICT_GUIDANCE, archiveRecoveryGuidance } from '../features/mission/mission-archive-error'
 import { selectMissionPhasePresentation } from '../features/mission/mission-phase-presentation'
 import {
   OpenOutingFinishOffer,
@@ -147,7 +147,8 @@ export function MissionControlPanel({
   const participantSection = useParticipantSectionSummary()
   const outingSection = useOutingSectionSummary()
   const outingNeedsAttention = outingSection.attention.length > 0
-  const archiveNeedsRecovery = phase === 'idle' && governanceMission?.storage_state === 'recovery_required'
+  const archiveNeedsRecovery = phase === 'idle'
+    && (governanceMission?.storage_state === 'recovery_required' || governanceMission?.storage_state === 'photo_records_conflict')
   // Participant warnings count only during a mission: on the new-mission screen
   // the card is already open, and an empty roster must not badge anything.
   // Normal progress ("history still loading", and "no participants selected"
@@ -607,6 +608,13 @@ export function MissionControlPanel({
                   data-testid="mission-correction-recovery-required"
                 >
                   Archive controls are locked. {archiveRecoveryGuidance(governanceMission.archive_recovery_code)}
+                </p>
+              ) : governanceMission.storage_state === 'photo_records_conflict' ? (
+                <p
+                  className="max-w-xs text-right text-[12px] leading-relaxed text-amber-200"
+                  data-testid="mission-photo-records-conflict"
+                >
+                  Archive controls are locked. {PHOTO_RECORDS_CONFLICT_GUIDANCE}
                 </p>
               ) : null}
             </div>

@@ -128,6 +128,7 @@ const {
 const {
   assertMissionLiveReviewAvailable: assertMissionLiveReviewSnapshotAvailable,
   CORRECTION_UNVERIFIED_GUIDANCE,
+  PHOTO_RECORDS_CONFLICT_GUIDANCE,
   isCorrectionCommitUnverified,
   readMissionLiveReviewStorageState,
 } = require('./mission-live-review-access.cjs')
@@ -159,6 +160,7 @@ const {
 } = require('./participant-store.cjs')
 const { createResponsiveMissionWriter } = require('./responsive-mission-writer.cjs')
 const { readCustodyV2, readRecordedAttachmentCustody } = require('./archive-attachments.cjs')
+const { PHOTO_RECORDS_CONFLICT } = require('./archive-correction-unlock-event.cjs')
 const { runOutingFixSummaryInWorker } = require('./outing-fix-summary-runner.cjs')
 const { runCoverageQueryInWorker } = require('./coverage-query-runner.cjs')
 const {
@@ -7228,9 +7230,18 @@ function withPinnedArchiveSupplementPredecessor(supplement, archiveDirectory, ca
   }, callback)
 }
 
+/** Refuses archive work on a restored mission whose photo or marker records contradict its history. */
+function assertPhotoRecordsAgree(mission) {
+  if (mission.storage_state !== 'photo_records_conflict') return
+  const error = new Error(PHOTO_RECORDS_CONFLICT_GUIDANCE)
+  error.code = PHOTO_RECORDS_CONFLICT
+  throw error
+}
+
 /** Blocks finalization until the finished mission is wholly represented by live rows. */
 function assertMissionFinalizationStorageLive(mission) {
   if (mission.storage_state === 'live') return
+  assertPhotoRecordsAgree(mission)
   const error = new Error(
     'Archive & Lock is unavailable while live-store cleanup or archive recovery is unresolved. Open Review Archive Cleanup, resolve the blocked state, and retry.',
   )
@@ -8704,6 +8715,7 @@ async function unlockFinalizedMission(
       'Mission live-store archival is in progress. Wait for its durable cleanup to finish or recover before unlocking.',
     )
   }
+  assertPhotoRecordsAgree(mission)
   if (mission.storage_state === 'recovery_required') {
     const error = correctionRecoveryBlocker(db)
     error.code = mission.archive_recovery_code ?? ARCHIVE_CORRECTION_ATTACHMENT_RECOVERY_REQUIRED
@@ -13655,7 +13667,7 @@ function assertArchiveCorrectionWriterIdleForDatabase(db, missionId) {
 /** Fences every mission mutation while correction attachment custody is unresolved. */
 function assertMissionArchiveCorrectionWritable(db, missionId) {
   assertArchiveCorrectionWriterIdleForDatabase(db, missionId)
-  if (readMissionLiveReviewStorageState(db, missionId) !== 'recovery_required') return
+  if (readMissionLiveReviewStorageState(db, missionId, { comparePhotoRecords: false }) !== 'recovery_required') return
   throw correctionRecoveryBlocker(db)
 }
 

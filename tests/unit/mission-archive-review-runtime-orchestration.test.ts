@@ -777,6 +777,24 @@ describe('mission archive review runtime orchestration [DON-253 / BCP-16]', () =
     })
   })
 
+  it.each([
+    ['ARCHIVE_PHOTO_RECORDS_CONFLICT', /photo or marker records do not match.*nothing was changed.*contact support/iu],
+    ['ARCHIVE_REHYDRATE_ATTACHMENT_INVALID', /photos or their records could not be confirmed.*nothing was changed.*contact support/iu],
+  ])('says what is wrong and what to do when a restore is refused with %s [DON-468]', async (code, expected) => {
+    const harness = createHarness({
+      restoreMissionForCorrection: vi.fn().mockRejectedValue(new Error(`private detail (${code}).`)),
+    })
+    const controller = await startMissionArchiveReviewRuntime(harness.dependencies)
+    await controller.openArchive({
+      archiveId: VERIFIED_V2_ID, containerVersion: 2, slotType: 'passphrase', secret: SECRET,
+    })
+    await expect(controller.restoreForCorrection({
+      admin_name: 'Duty Admin', reason: 'Correct one marker.',
+    })).rejects.toThrow(expected)
+    expect(harness.latestState().error).toMatch(expected)
+    expect(harness.latestState().error).not.toMatch(/private detail/iu)
+  })
+
   it('explains an interrupted restore without claiming a correction was committed', async () => {
     const harness = createHarness({
       restoreMissionForCorrection: vi.fn().mockRejectedValue(
