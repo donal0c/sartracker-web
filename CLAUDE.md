@@ -60,16 +60,17 @@ Everything else in this file is guidance for feature work, not a release gate.
   Keep recorded geometry, values and labels through descriptive edits and replay.
 
 **State and identity**
-- Capture the operator's selection before the first `await`. After every `await`,
-  show results, errors or loading only if this exact request is still current; a
-  matching mission id is not proof (A to B to A). A superseded request still
-  releases what it holds and reports a failed save by mission (86e6cba6).
-- Pick a mission's record or draft by its own id plus mission id, never by list
-  position, "latest", name or matching bytes alone (DON-294). Lock the resource
-  actually shared; a cache key covers every input that changes the result.
-- Change a safety rule on every path that applies it, e.g. MapLibre/Leaflet,
-  live/Replay, restart, archive, IPC, browser harness. Callbacks that report a
-  failure, rejection or lost evidence are required, never optional (PR #199).
+- A superseded request never changes current state; a matching mission id does
+  not prove it current (A to B to A). Fix its target before the first `await`.
+  It still releases what it holds and reports any failed save, failed cleanup or
+  lost evidence against its own mission (86e6cba6).
+- Act only on the item meant: a record by its id and mission, an unsaved draft
+  by its dialog session, a default by a domain rule, never list order (DON-294).
+- A lock covers exactly the resource shared (PR #213). A cached result is never
+  shown as current once any input that affects it has changed.
+- A safety rule holds on every path it applies to (e.g. MapLibre/Leaflet, live/
+  Replay, restart, archive, IPC, browser harness). Leaving out a callback that
+  reports failure, rejection or lost evidence is never silent (PR #199).
 
 **Persistence**
 - SQLite in WAL mode behind the Electron mission store; the renderer never
@@ -78,39 +79,42 @@ Everything else in this file is guidance for feature work, not a release gate.
   event for every state-changing operation.
 - Never invent data to fill a gap (for example backfilling provenance columns
   that were never observed). Record the gap truthfully.
-- Advance a checkpoint, clear a buffer or report "saved" or "cancelled" only once
-  that is confirmed and every rejected row is durably recorded (PR #199).
-- Share field, file-name and size limits across save, Finish, Archive, Review and
-  restore; test the longest and accented values through archive (PR #198).
-- An edit keeps every field the operator did not touch, except coupled ones (a
-  moved marker drops its typed grid reference), and never silently overwrites a
-  newer stored change; defaults are for new records only (PR #196). Unreadable
-  typed input blocks the save and names the field, never blank or 0 (PR #202).
-- Cleanup and recovery delete, move or replace an operator or evidence file only
-  after matching its recorded identity, not just name or path (PR #203). Replace
-  the last good backup only once the new copy passes `integrity_check` (DON-363).
-- The laptop clock can jump: order saved changes by write sequence (GPS by fix
-  time). Audit events carry the save time, never a typed time (PR #202).
-- Archive, backfill and Replay always leave live saves queue, pool and buffer
-  room. Live ingest durably sets a bad device or row aside and saves the rest;
-  archive, restore and completeness checks fail closed instead (ce8d97af).
+- Never report "saved" or "cancelled", advance a checkpoint or empty a buffer
+  until confirmed, with every rejected or lost row durably recorded (c80deb28).
+- No later step, through to restore, refuses valid saved data for its size, name
+  or characters. Compare limits in one unit (bytes or characters, not both) and
+  test the longest accented values through archive and Review (PR #198).
+- An edit never silently loses what the operator entered or a newer stored
+  change. Changing type and back keeps the draft; saving drops only what the
+  final values make invalid. Defaults never replace entered values (PR #196).
+- Never remove, move or overwrite an operator's file or original evidence on its
+  name or path alone; prove it is the recorded one. Replace the last good backup
+  only with a copy that passed `integrity_check` (DON-363).
+- A laptop clock jump must not hide people or reorder history. Time intervals
+  within a run on a monotonic clock; pick the newer saved change by write order
+  (GPS: fix time). Audit events carry the save time, not a typed one (DON-435).
+- One bad record or slow job never stops other live positions being saved.
+  Record the bad one and leave live saves room. Where completeness is the
+  promise (archive, restore, checkpoints), fail closed instead (ce8d97af).
+- Routine polls and redraws batch costly work and skip unchanged data (PR #211).
 
 **Fail visible**
-- No silent failures: log errors, and tell the operator in words a volunteer can
-  act on what did not happen, outside the panel if the work can outlive it. No
-  `void` call, empty `.catch` or ignored `error` event may hide it (DON-357).
-- Never turn a failed or partial read, or an unknown value, into 0 or `[]`.
-  Show "live", "healthy" or "saved" only where that exact fact was checked; one
+- No silent failures: log and surface errors in words a volunteer can act on.
+  A `void` call, empty `.catch`, ignored `error` event or closed panel must not
+  hide a failed save, a stale display or lost evidence (DON-357).
+- Never show or store a failed or partial read, or unknown fact, as 0, `[]` or
+  blank. Unreadable typed input blocks the save and names the field (PR #202).
+- Say "live", "healthy" or "saved" only when that exact fact was checked. One
   missing answer does not prove someone left (DON-300).
-- Key each failure by operation and target, so no other replaces it. Only that
-  operation's success clears an ongoing safety failure; Dismiss never hides one.
-  Missing-data warnings survive restart (DON-352).
-- Anything that stops tracking or blocks Finish, Archive or close has a tested
-  way out after cancel, error and restart. A timeout means "outcome unknown";
-  only verified saved state for that mission clears a block (PR #203).
-- Put alerts in `RuntimeSafetyBanner`, `TrackingAlarm` or the existing map alert
-  list, never a new overlay on the map. Test that double-clicking Dismiss cannot
-  reach the map or dismiss the next alert (PR #204).
+- An ongoing failure stays visible until evidence shows its own cause is gone; a
+  reload, Dismiss, newer failure or unrelated success is not evidence. One-off
+  refusals may be dismissed. Missing-data warnings survive restart (DON-352).
+- Whatever stops tracking or blocks Finish, Archive or close has a tested way
+  out after cancel, error and restart. Clear the block only on evidence its own
+  cause is gone or the operator's recorded decision, never a timeout (PR #203).
+- An alert never adds a new map overlay, hides another alert or lets a click
+  through; test clicking it and double-clicking Dismiss. Field errors stay by
+  the field; lasting failures use an existing banner, alarm or list (4305a283).
 - If a safety-critical path fails, stop visibly rather than fall back quietly.
 - TypeScript strict mode, no `any`. JSDoc on functions.
 
@@ -120,7 +124,7 @@ Everything else in this file is guidance for feature work, not a release gate.
   For a feature, write the expected visible behaviour and its failing tests
   first. Test the real persistence, IPC, cancellation or error boundary, not
   only a mocked happy path. Expected values come from outside the code under
-  test; record that a bug's test fails without the fix (DON-339).
+  test. Note in the PR or issue that a bug's test failed first (DON-339).
 - **Choose checks by risk** using [docs/testing-and-review-cadence.md](docs/testing-and-review-cadence.md):
   documentation-only changes need no runtime reruns; renderer changes need the
   affected Playwright flows; SQLite, IPC, workers, credentials, restart or
@@ -128,10 +132,10 @@ Everything else in this file is guidance for feature work, not a release gate.
 - **Browser verification** for operator-facing changes: look at the rendered
   surface, not only DOM assertions. Visual review tooling is described in the
   cadence doc.
-  For alert or layout changes, attach a screenshot at 1180×760, the minimum.
-- **Checks in `scripts/`:** every claim starts NOT TESTED and passes only on
-  something observed in that run, never a hard-coded observation (still wrong:
-  `networkContactAttempted: false` in `scripts/qualification/startup-probe.mjs`).
+  For alert or layout changes, link a minimum-window (1180×760) screenshot.
+- **Checks in `scripts/`:** anything not observed in that run is NOT TESTED, not
+  PASS; "it did not happen" needs something watching for it (b4292f07).
+- **Repairs:** fix the promise, not the example; prefer fewer steps (92f7b31a).
 - **Ambiguity:** do not code through an unclear safety rule, state transition
   or persistence decision. Record the question on the Linear issue.
 - **Team answers:** what the SAR team said lives in
