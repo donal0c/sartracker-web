@@ -1378,6 +1378,19 @@ describe('Electron main startup', () => {
       code: 'ARCHIVE_REVIEW_PLAINTEXT_CLEANUP_FAILED',
     })
 
+    /** Checks the warnings shown, without blocking, for a cleanup that failed while a quit was under way. */
+    const expectCleanupWarnings = (app: Awaited<ReturnType<typeof startMain>>, count: number) => {
+      const messages = app.electronMock.dialog.showMessageBox.mock.calls
+        .map(([options]: unknown[]) => (options as { message: string }).message)
+        .filter((message) => /decrypted archive-review working copy/u.test(message))
+      expect(messages).toHaveLength(count)
+      for (const message of messages) {
+        expect(message).toMatch(/^TRACKING HAS STOPPED/u)
+        expect(message).toMatch(/is still closing/u)
+        expect(message).not.toMatch(/Close SAR Tracker again|kept the current process open/u)
+      }
+    }
+
     /** Starts main with a controllable review manager; the coordinator is real unless one is given. */
     async function startMain(options: {
       readonly sessionManager: ReturnType<typeof archiveReviewSessionManagerStub>
@@ -1978,7 +1991,9 @@ describe('Electron main startup', () => {
           },
         })
         const notices = () => app.electronMock.dialog.showMessageBox.mock.calls
-          .map(([options]: unknown[]) => (options as { title: string }).title)
+          .map(([options]: unknown[]) => options as { title: string; message: string })
+          .filter(({ message }) => !/working copy/u.test(message))
+          .map(({ title }) => title)
         if (trigger !== 'crash') {
           app[trigger]()
           await eventually(() => expect(app.teardownRequests()).toHaveLength(1))
@@ -1997,8 +2012,9 @@ describe('Electron main startup', () => {
         failCleanup?.(cleanupFailure())
         await eventually(() => expect(readFileSync(path.join(testUserDataPath, 'logs', 'runtime.log'), 'utf8'))
           .toContain('renderer_teardown_blocked'))
-        // The quit repeats the cleanup itself, so a close it took over from adds no dialog of its own.
+        // The backup may never finish, so the operator is told now, without blocking the backup.
         expect(app.errorMessages()).toHaveLength(trigger === 'crash' ? 1 : 0)
+        expectCleanupWarnings(app, trigger === 'crash' ? 0 : 1)
 
         // Quitting or launching again still says why the app is open, not nothing at all.
         app.quit()
@@ -2057,7 +2073,7 @@ describe('Electron main startup', () => {
       await app.acknowledge(1)
       await eventually(() => expect(failReview).toBeDefined())
       failCleanup?.(cleanupFailure())
-      await new Promise((resolve) => setTimeout(resolve, 20))
+      await eventually(() => expectCleanupWarnings(app, 1))
       expect(app.errorMessages()).toHaveLength(0)
 
       failReview?.(cleanupFailure())
@@ -2069,7 +2085,7 @@ describe('Electron main startup', () => {
     })
 
     it.each(['close', 'reload', 'navigate'] as const)(
-      'names a cleanup a %s left to a quit when mission storage fails before the quit can repeat it',
+      'warns at once when a %s a quit took over from fails before the quit misses its deadline',
       async (trigger) => {
         const sessionManager = archiveReviewSessionManagerStub()
         let failCleanup: ((error: Error) => void) | undefined
@@ -2077,14 +2093,15 @@ describe('Electron main startup', () => {
           .mockResolvedValueOnce(undefined)
           .mockResolvedValueOnce(undefined)
           .mockImplementationOnce(() => new Promise<undefined>((_, reject) => { failCleanup = reject }))
-        let failStore: ((error: Error) => void) | undefined
+        let missDeadline: (() => void) | undefined
         const app = await startMain({
           sessionManager,
           adjustStore: (store) => {
-            store.prepareClose = vi.fn()
-              .mockImplementationOnce(() => new Promise((_, reject) => { failStore = reject }))
-              .mockRejectedValueOnce(new Error('active store task failed again'))
-              .mockResolvedValue(undefined)
+            store.prepareClose = () => new Promise((_, reject) => {
+              missDeadline = () => reject(Object.assign(new Error('deadline'), { code: 'SHUTDOWN_DEADLINE_EXCEEDED', backupInProgress: true }))
+            })
+            // The backup never finishes.
+            store.whenShutdownSettled = () => new Promise<void>(() => {})
           },
         })
         app[trigger]()
@@ -2094,44 +2111,34 @@ describe('Electron main startup', () => {
         await app.acknowledge(1)
         await eventually(() => {
           expect(failCleanup).toBeDefined()
-          expect(failStore).toBeDefined()
+          expect(missDeadline).toBeDefined()
         })
         failCleanup?.(cleanupFailure())
-        await eventually(() => expect(readFileSync(path.join(testUserDataPath, 'logs', 'runtime.log'), 'utf8'))
-          .toContain('renderer_teardown_blocked'))
+        await eventually(() => expectCleanupWarnings(app, 1))
+        missDeadline?.()
+        await eventually(() => expect(app.electronMock.dialog.showMessageBox).toHaveBeenCalledWith(
+          expect.objectContaining({ title: 'SAR Tracker is finishing a backup' }),
+        ))
+        expectCleanupWarnings(app, 1)
         expect(app.errorMessages()).toHaveLength(0)
-
-        failStore?.(new Error('active store task failed'))
-        await eventually(() => expect(app.errorMessages()).toHaveLength(1))
-        // The copy is still unswept if the retry fails at the same step.
-        app.quit()
-        await eventually(() => expect(app.errorMessages()).toHaveLength(2))
-        for (const message of app.errorMessages()) {
-          expect(message).toMatch(/^TRACKING HAS STOPPED/u)
-          expect(message).toMatch(/Mission storage did not shut down cleanly/u)
-          expect(message).toMatch(/decrypted archive-review working copy/u)
-        }
         expect(app.electronMock.app.exit).not.toHaveBeenCalled()
-
-        app.quit()
-        await eventually(() => expect(app.electronMock.app.exit).toHaveBeenCalledWith(0))
-        expect(sessionManager.prepareClose).toHaveBeenCalledOnce()
       },
     )
 
-    it('does not repeat a cleanup warning once a quit has finished that cleanup', async () => {
+    it('warns about a cleanup a quit took over even when mission storage then fails', async () => {
       const sessionManager = archiveReviewSessionManagerStub()
       let failCleanup: ((error: Error) => void) | undefined
       sessionManager.closeForSender
         .mockResolvedValueOnce(undefined)
         .mockResolvedValueOnce(undefined)
         .mockImplementationOnce(() => new Promise<undefined>((_, reject) => { failCleanup = reject }))
-      let finishStore: (() => void) | undefined
+      let failStore: ((error: Error) => void) | undefined
       const app = await startMain({
         sessionManager,
         adjustStore: (store) => {
-          store.prepareClose = () => new Promise<void>((resolve) => { finishStore = resolve })
-          store.close = vi.fn().mockImplementationOnce(() => { throw new Error('database close failed') })
+          store.prepareClose = vi.fn()
+            .mockImplementationOnce(() => new Promise((_, reject) => { failStore = reject }))
+            .mockResolvedValue(undefined)
         },
       })
       app.close()
@@ -2141,15 +2148,17 @@ describe('Electron main startup', () => {
       await app.acknowledge(1)
       await eventually(() => {
         expect(failCleanup).toBeDefined()
-        expect(finishStore).toBeDefined()
+        expect(failStore).toBeDefined()
       })
       failCleanup?.(cleanupFailure())
-      await eventually(() => expect(readFileSync(path.join(testUserDataPath, 'logs', 'runtime.log'), 'utf8'))
-        .toContain('renderer_teardown_blocked'))
-      finishStore?.()
+      await eventually(() => expectCleanupWarnings(app, 1))
+      failStore?.(new Error('active store task failed'))
       await eventually(() => expect(app.errorMessages()).toHaveLength(1))
       expect(app.errorMessages()[0]).toMatch(/Mission storage did not shut down cleanly/u)
-      expect(app.errorMessages()[0]).not.toMatch(/decrypted/u)
+      // The retry repeats the cleanup before the app can exit.
+      app.quit()
+      await eventually(() => expect(app.electronMock.app.exit).toHaveBeenCalledWith(0))
+      expect(sessionManager.prepareClose).toHaveBeenCalledOnce()
     })
 
     it.each([
@@ -2176,7 +2185,7 @@ describe('Electron main startup', () => {
       }
     })
 
-    it('leaves a reload that fails during a quit to that quit, which can still finish', async () => {
+    it('does not say the app was kept open when a reload fails during a quit that finishes', async () => {
       const app = await startMain({ sessionManager: archiveReviewSessionManagerStub() })
       app.reload()
       await app.acknowledge(1)
@@ -2186,6 +2195,9 @@ describe('Electron main startup', () => {
       await app.acknowledge(2)
       await eventually(() => expect(app.electronMock.app.exit).toHaveBeenCalledWith(0))
       expect(app.errorMessages()).toHaveLength(0)
+      const [[warning]] = app.electronMock.dialog.showMessageBox.mock.calls as unknown as [[{ message: string }]]
+      expect(warning.message).toMatch(/could not be reloaded.*is still closing/u)
+      expect(warning.message).not.toMatch(/kept the current process open/u)
     })
 
     it.each([true, false])('says tracking has stopped while a shutdown past its deadline finishes (backup: %s)', async (backupInProgress) => {

@@ -1025,8 +1025,10 @@ async function awaitPageReplacement(webContents) {
  * Keeps the current window alive and tells the operator when fail-closed
  * teardown fails, always saying whether tracking has stopped [audit B1].
  *
- * Only a quit's own failure holds the session for another quit: anything else
- * failing while a quit waits must not replace what that quit told the operator.
+ * Only a quit's own failure holds the session for another quit. A close or
+ * reload that fails after a quit took over is shown at once without blocking,
+ * because the quit may be waiting for a backup that needs the main event loop
+ * and may never finish.
  *
  * @param reporter `quit`, `crash`, or `window` for a close or reload, which a
  *   quit can take over
@@ -1038,7 +1040,6 @@ function reportUnsafeRendererTeardown(error, runtimeLog, { reporter }) {
   const trackingStopped = windowLost || missionServicesClosed
     || windows.some((window) => trackingStoppedRenderers.has(window.webContents))
   const quitFailedAfterClosing = reporter === 'quit' && missionServicesClosed
-  // One notice covers both: that quit repeats the cleanup, or names it if it fails first.
   const leftToQuit = reporter === 'window' && cleanExitInProgress
   const code = typeof error?.code === 'string' ? error.code : ''
   // These come after the decrypted copy was swept: only the record is missing.
@@ -1082,28 +1083,19 @@ function reportUnsafeRendererTeardown(error, runtimeLog, { reporter }) {
       : storeShutdownFailed
         ? 'Mission storage did not shut down cleanly.'
         : 'Pending tracking evidence could not be drained or marked safely.'
-  const topic = archiveReviewPlaintextMayRemain || archiveRecordFailed
-    ? 'archive'
-    : pageLoadFailed ? 'page_load' : storeShutdownFailed ? 'store' : 'evidence'
   if (leftToQuit) {
-    failuresLeftToQuit.set(topic, cause)
+    showNonBlockingWarning({
+      title: 'SAR Tracker found a problem while closing',
+      message: `${trackingStopped ? TRACKING_STOPPED_MESSAGE : 'Tracking stops as SAR Tracker closes.'} ${cause} SAR Tracker is still closing. If you have to restart the computer or force it closed before it finishes, preserve the profile and contact support about this problem.`,
+    })
     return
-  }
-  const causes = [cause]
-  if (reporter === 'quit') {
-    // The quit's own attempt at the same work is the newer answer.
-    for (const [leftTopic, leftCause] of failuresLeftToQuit) {
-      if (leftTopic !== topic) causes.push(leftCause)
-    }
-    // A held quit names them again if its retry fails before repeating the work.
-    if (!quitFailedAfterClosing) failuresLeftToQuit.clear()
   }
   const held = trackingStopped && !windowLost
     ? 'SAR Tracker has kept the current process open. If it still will not close, preserve the profile and contact support before forcing it closed.'
     : 'SAR Tracker has kept the current process open. Preserve the profile and contact support before forcing it closed.'
   const notice = {
     title: 'SAR Tracker could not close safely',
-    message: `${lead} ${causes.join(' ')} ${held}`,
+    message: `${lead} ${cause} ${held}`,
   }
   // Closed services cannot be reopened, so hold the session but let the
   // operator retry the quit; no window, reload or restart may reuse it.
@@ -1180,15 +1172,19 @@ function reportQuitEvidenceWriterStopFailure(runtimeLog) {
   showTerminalFaultNotice()
 }
 
+/** Warns the operator while a quit runs: the backup it may wait for needs the main event loop. */
+function showNonBlockingWarning({ title, message }) {
+  void Promise.resolve()
+    .then(() => dialog.showMessageBox({ type: 'warning', title, message, buttons: ['OK'] }))
+    .catch(() => undefined)
+}
+
 /** Shows the current terminal-fault hold notice to the operator, if any. */
 function showTerminalFaultNotice() {
   const notice = terminalFaultState.notice
   if (notice === null) return
   if (terminalFaultState.phase === 'shutdown-refused') {
-    // Non-blocking: the backup this hold waits for needs the main event loop.
-    void Promise.resolve()
-      .then(() => dialog.showMessageBox({ type: 'warning', title: notice.title, message: notice.message, buttons: ['OK'] }))
-      .catch(() => undefined)
+    showNonBlockingWarning(notice)
     return
   }
   try {
@@ -2767,9 +2763,6 @@ const trackingRefusedRenderers = new WeakSet()
 const TRACKING_STOPPED_REASON = 'tracking_stopped'
 // Set once a quit starts closing the mission store, which cannot be reopened.
 let missionServicesClosed = false
-// Why a close or reload failed after a quit took it over, by topic, until that
-// quit has finished the same work or reported it.
-const failuresLeftToQuit = new Map()
 let missionStoreClosed = false
 // Renderer crash recovery state [M-45].
 let rendererFaultThisSession = false
@@ -2815,7 +2808,6 @@ async function markCleanExitAndQuit(
         await stopRendererTracking(window, 'app_quit', rendererTeardownCoordinator)
       }
       await rendererTeardownCoordinator.ensureUnexpectedRendererLossFenced()
-      failuresLeftToQuit.delete('evidence')
       // Viewing cannot be re-enabled, so cancel it only once this quit can no
       // longer hand back a session that a reload would restore. Its files wait
       // for the flush.
@@ -2835,7 +2827,6 @@ async function markCleanExitAndQuit(
       // source bytes mid-read. The review's last records need the open database.
       try {
         await archiveReviewSessionManager.prepareClose()
-        failuresLeftToQuit.delete('archive')
       } catch (error) {
         throw asArchiveReviewCloseFailure(error)
       }
