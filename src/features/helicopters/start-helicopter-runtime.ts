@@ -120,7 +120,7 @@ export async function startHelicopterRuntime(
         return null
       }
       const token = refreshToken
-      const note = failureNote('save', missionId, input.slot_key, input.call_sign)
+      const note = failureNote('save', missionId, input.slot_key, input.call_sign, input)
 
       state = {
         ...state,
@@ -180,7 +180,7 @@ export async function startHelicopterRuntime(
 
       try {
         const didDelete = await dependencies.helicopterStore.deleteHelicopter(helicopter.id)
-        if (!didDelete) note.report('it was not found in the saved mission')
+        if (!didDelete) note.reportNotCleared()
         if (token !== refreshToken) return false
         if (didDelete) note.clear()
         state = {
@@ -212,24 +212,33 @@ export async function startHelicopterRuntime(
 
   /**
    * The failure note for one save or clear, with its mission's name fixed when the request
-   * is made. Keyed by aircraft as well as slot, so another aircraft saved in the same slot
-   * never removes the warning that this one was not.
+   * is made. A save is keyed by everything it recorded, so saving another aircraft or another
+   * position never removes the warning about this one. `report` is for a request that failed:
+   * the store may have saved it before the failure, so the note never says nothing changed.
    */
-  function failureNote(action: 'save' | 'clear', missionId: string, slotKey: HelicopterSlotKey, callSign: string): {
+  function failureNote(
+    action: 'save' | 'clear', missionId: string, slotKey: HelicopterSlotKey, callSign: string,
+    saved?: Omit<UpsertHelicopterInput, 'mission_id'>,
+  ): {
     readonly report: (reason: string) => void
+    readonly reportNotCleared: () => void
     readonly clear: () => void
   } {
-    const key = `helicopter-${action}:${missionId}:${slotKey}:${callSign}`
+    const key = JSON.stringify(['helicopter', action, missionId, slotKey, callSign, ...(saved === undefined ? [] : savedDetails(saved))])
     const missionName = dependencies.missionName(missionId)
-    const headline = action === 'save' ? 'Not saved' : 'Not cleared'
+    const add = (headline: string, detail: string) => dependencies.reportFailure({
+      key, kind: 'helicopter', missionId, missionName, headline, subject: callSign, detail,
+      message: `${headline}: "${callSign}". ${detail}`,
+    })
+    const change = saved === undefined
+      ? 'Clearing this helicopter'
+      : `Saving it at latitude ${saved.lat}, longitude ${saved.lon}`
     return {
-      report: (reason) => {
-        const detail = `The helicopter could not be ${action === 'save' ? 'saved' : 'cleared'} (${reason}). Nothing was changed.`
-        dependencies.reportFailure({
-          key, kind: 'helicopter', missionId, missionName, headline, subject: callSign, detail,
-          message: `${headline}: "${callSign}". ${detail}`,
-        })
-      },
+      report: (reason) => add(
+        action === 'save' ? 'Save not confirmed' : 'Clear not confirmed',
+        `${change} failed (${reason}). It may or may not have been recorded. Open Review to check.`,
+      ),
+      reportNotCleared: () => add('Not cleared', 'The helicopter was not found in the saved mission. Nothing was changed.'),
       clear: () => dependencies.clearFailure(key),
     }
   }
@@ -237,6 +246,14 @@ export async function startHelicopterRuntime(
   function publishRuntime(): void {
     dependencies.applyRuntime(state)
   }
+}
+
+/** What a save records. A sighting time left alone is kept apart from one reset to now (null). */
+function savedDetails(input: Omit<UpsertHelicopterInput, 'mission_id'>): readonly unknown[] {
+  return [
+    input.hex_id, input.lat, input.lon, input.altitude, input.speed, input.heading,
+    input.last_update === undefined ? 'time left alone' : input.last_update,
+  ]
 }
 
 function upsertHelicopter(

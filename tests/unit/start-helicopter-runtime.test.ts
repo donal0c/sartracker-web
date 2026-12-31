@@ -120,7 +120,7 @@ describe('startHelicopterRuntime', () => {
       expect(app.reportFailure).toHaveBeenCalledTimes(1)
       expect(app.reportFailure).toHaveBeenCalledWith(expect.objectContaining({
         kind: 'helicopter', missionId: 'mission-1', missionName: 'Glen Search', subject: 'Rescue 118',
-        headline: action === 'save' ? 'Not saved' : 'Not cleared',
+        headline: action === 'save' ? 'Save not confirmed' : 'Clear not confirmed',
         message: expect.stringContaining('disk full'),
       }))
       if (destination === 'stay') expect(app.state()).toMatchObject({ saving: false, error: 'disk full' })
@@ -147,7 +147,19 @@ describe('startHelicopterRuntime', () => {
       expect(app.reportFailure).toHaveBeenCalledWith(expect.objectContaining({ headline: 'Not cleared', subject: 'Rescue 118' }))
     })
 
-    it('a later success removes only the warning for the same aircraft, slot and action', async () => {
+    it('a save that leaves the sighting time alone and one that resets it are different changes', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      const app = await withHeldWrite()
+      const reset = app.controller.upsertSlot({ ...app.first, last_update: null })
+      app.reject(new Error('disk full'))
+      await reset
+      const untouched = app.controller.upsertSlot({ ...app.first, last_update: undefined })
+      app.resolve(app.first)
+      await untouched
+      expect(app.clearFailure).not.toHaveBeenCalledWith(app.reportFailure.mock.calls[0]![0].key)
+    })
+
+    it('a later success removes only the warning for the same aircraft, slot, action and details', async () => {
       vi.spyOn(console, 'error').mockImplementation(() => undefined)
       const app = await withHeldWrite()
       const failing = app.controller.upsertSlot(app.first)
@@ -158,6 +170,13 @@ describe('startHelicopterRuntime', () => {
       app.resolve({ ...app.first, call_sign: 'Rescue 115' })
       await other
       expect(app.clearFailure).not.toHaveBeenCalledWith(key)
+      // A changed detail, or a deliberately reset sighting time, is a different change.
+      for (const change of [{ lat: 52.9 }, { heading: null }, { speed: 1 }, { hex_id: 'ABC123' }, { last_update: null }, { last_update: undefined }]) {
+        const different = app.controller.upsertSlot({ ...app.first, ...change })
+        app.resolve(app.first)
+        await different
+        expect(app.clearFailure).not.toHaveBeenCalledWith(key)
+      }
       const retry = app.controller.upsertSlot(app.first)
       app.resolve(app.first)
       await retry

@@ -95,6 +95,9 @@ beforeEach(async () => {
 afterEach(async () => {
   act(() => root.unmount())
   useHelicopterStore.setState(useHelicopterStore.getInitialState(), true)
+  useLayerVisibilitySaveStore.setState(useLayerVisibilitySaveStore.getInitialState(), true)
+  useMissionStore.setState({ currentMission: null })
+  vi.restoreAllMocks()
   store.close()
   vi.useRealTimers()
   vi.unstubAllGlobals()
@@ -193,11 +196,88 @@ it('a save the store refuses after the mission was switched is shown on the map,
   act(() => alertRoot.render(createElement(MapDegradedAlert, {
     mapHealth: { status: 'ready', message: 'ready' } as never, offlineReadiness: { tone: 'success', label: 'ready' } as never,
   })))
-  expect(alertHost.textContent).toContain('A helicopter change was not saved.')
-  expect(alertHost.textContent).toContain('Not saved: Rescue 118')
+  expect(alertHost.textContent).toContain('A helicopter change may not have been saved.')
+  expect(alertHost.textContent).toContain('Save not confirmed: Rescue 118')
   expect(alertHost.textContent).toContain('Cannot write data to finished mission')
   expect(alertHost.textContent).toContain('It was for mission "Helicopter Panel", which is no longer open.')
   act(() => alertRoot.unmount())
-  useLayerVisibilitySaveStore.setState(useLayerVisibilitySaveStore.getInitialState(), true)
-  useMissionStore.setState({ currentMission: null })
+})
+
+/** Mount the map alert with this mission open and return what it says, read fresh each time. */
+function mountAlert(openMissionId: string) {
+  useMissionStore.setState({ currentMission: { id: openMissionId, name: 'Open Mission' } as never })
+  const alertHost = document.createElement('div')
+  const alertRoot = createRoot(alertHost)
+  act(() => alertRoot.render(createElement(MapDegradedAlert, {
+    mapHealth: { status: 'ready', message: 'ready' } as never, offlineReadiness: { tone: 'success', label: 'ready' } as never,
+  })))
+  return { text: () => alertHost.textContent ?? '', unmount: () => act(() => alertRoot.unmount()) }
+}
+
+/** Point the panel at the real store with its next save handled by `save`; later saves are ordinary. */
+async function failNextSave(save: MissionStore['upsertHelicopter']) {
+  vi.spyOn(console, 'error').mockImplementation(() => undefined)
+  let next: MissionStore['upsertHelicopter'] | null = save
+  const controller = await startHelicopterRuntime({
+    applyRuntime: applyHelicopterRuntime,
+    helicopterStore: { ...store, upsertHelicopter: (input) => {
+      const run = next ?? store.upsertHelicopter
+      next = null
+      return run(input)
+    } },
+    reportFailure: reportDrawingFailure, clearFailure: clearDrawingFailure, missionName: () => 'Helicopter Panel',
+  })
+  await act(async () => { await controller.refreshMission(missionId) })
+  act(() => useHelicopterStore.setState({ controller }))
+  expand()
+  return controller
+}
+
+/** Open the first slot again: the panel starts afresh, with slots closed, whenever its mission is reopened. */
+function expand() {
+  if (control('save') === null) act(() => control('toggle').click())
+}
+
+it('saving the old position again keeps the warning; saving the failed position removes it [DON-466]', async () => {
+  let fail = () => undefined as void
+  const controller = await failNextSave(() => new Promise((_, reject) => { fail = () => reject(new Error('disk full')) }))
+  edit('lat', '52.2')
+  edit('lon', '-9.3')
+  act(() => control('save').click())
+  // The mission closes before the save fails, then opens again; the typed position is gone by then.
+  await act(async () => { await controller.refreshMission(null) })
+  await act(async () => { fail() })
+  await act(async () => { await controller.refreshMission(missionId) })
+  const alert = mountAlert(missionId)
+  expand()
+  expect(control('lat').value).toBe('52.1')
+
+  await pressSave()
+  expect(await store.listHelicopters(missionId)).toMatchObject([{ lat: 52.1, lon: -9.2 }])
+  expect(alert.text()).toContain('disk full')
+  expect(alert.text()).toContain('latitude 52.2, longitude -9.3')
+
+  edit('lat', '52.2')
+  edit('lon', '-9.3')
+  await pressSave()
+  expect(await store.listHelicopters(missionId)).toMatchObject([{ lat: 52.2, lon: -9.3 }])
+  expect(alert.text()).not.toContain('disk full')
+  alert.unmount()
+})
+
+it('a save that was recorded but whose answer was lost is never described as unchanged [DON-466]', async () => {
+  await failNextSave(async (input) => {
+    await store.upsertHelicopter(input)
+    throw new Error('answer lost')
+  })
+  const events = (await store.listMissionEvents(missionId)).length
+  edit('lat', '52.2')
+  await pressSave()
+  expect(await store.listHelicopters(missionId)).toMatchObject([{ lat: 52.2 }])
+  expect(await store.listMissionEvents(missionId)).toHaveLength(events + 1)
+  const alert = mountAlert(missionId)
+  expect(alert.text()).toContain('answer lost')
+  expect(alert.text()).toContain('may or may not have been recorded')
+  expect(alert.text()).not.toMatch(/Nothing was changed|Not saved|was not saved/)
+  alert.unmount()
 })

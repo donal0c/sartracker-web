@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 
 /**
- * One drawing or helicopter change that could not be saved, kept until that same change
+ * One drawing change that could not be saved, or helicopter change that failed, kept until that same change
  * succeeds or is dismissed. Helicopters share the drawings' notes [DON-466].
  */
 export type DrawingFailure = {
@@ -66,11 +66,15 @@ export function reportDrawingFailure(failure: DrawingFailure): void {
   }))
 }
 
-/** The line above the notes: how many changes were not saved, and of what kind when they are all the same. */
+/**
+ * The line above the notes: how many changes failed, and of what kind when they are all the same.
+ * A failed helicopter change may still have been recorded, so a count with one in it says "may not".
+ */
 export function describeFailureCount(failures: readonly DrawingFailure[]): string {
   const helicopters = failures.filter((failure) => failure.kind === 'helicopter').length
-  const kind = helicopters === 0 ? 'drawing ' : helicopters === failures.length ? 'helicopter ' : ''
-  return failures.length === 1 ? `A ${kind}change was not saved.` : `${failures.length} ${kind}changes were not saved.`
+  const kind = helicopters === failures.length ? 'helicopter ' : ''
+  if (helicopters > 0) return `${failures.length === 1 ? 'A' : failures.length} ${kind}change${failures.length === 1 ? '' : 's'} may not have been saved.`
+  return failures.length === 1 ? 'A drawing change was not saved.' : `${failures.length} drawing changes were not saved.`
 }
 
 /** The words for one drawing failure, saying which mission it was for when that mission is not the open one. */

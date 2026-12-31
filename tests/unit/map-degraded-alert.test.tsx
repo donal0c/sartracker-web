@@ -236,7 +236,7 @@ describe('every new drawing-change failure is announced, even with the same word
 it('counts failed helicopter changes apart from drawings only when they are all of one kind [DON-466]', () => {
   const failure = (key: string, kind?: 'helicopter') => ({ key, missionId: 'm', missionName: null, message: key, ...(kind ? { kind } : {}) })
   expect(describeFailureCount([failure('a')])).toBe('A drawing change was not saved.')
-  expect(describeFailureCount([failure('a', 'helicopter')])).toBe('A helicopter change was not saved.')
-  expect(describeFailureCount([failure('a', 'helicopter'), failure('b', 'helicopter')])).toBe('2 helicopter changes were not saved.')
-  expect(describeFailureCount([failure('a'), failure('b', 'helicopter')])).toBe('2 changes were not saved.')
+  expect(describeFailureCount([failure('a', 'helicopter')])).toBe('A helicopter change may not have been saved.')
+  expect(describeFailureCount([failure('a', 'helicopter'), failure('b', 'helicopter')])).toBe('2 helicopter changes may not have been saved.')
+  expect(describeFailureCount([failure('a'), failure('b', 'helicopter')])).toBe('2 changes may not have been saved.')
 })
