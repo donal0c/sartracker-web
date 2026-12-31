@@ -12,6 +12,8 @@ export type DrawingRuntimeMutableState = {
   loading: boolean
   saving: boolean
   error: string | null
+  /** Why the open mission's saved drawings are missing; stays until they load or the mission changes [DON-493]. */
+  loadError: string | null
   activeTool: DrawingTool
   sketch: DrawingSketchState
   dialog: DrawingDialogState | null
@@ -32,6 +34,7 @@ export function createDrawingRuntimeMutableState(
     loading: false,
     saving: false,
     error: null,
+    loadError: null,
     activeTool: 'select',
     sketch: null,
     dialog: null,
@@ -52,6 +55,7 @@ export function snapshotDrawingRuntimeState(
     loading: state.loading,
     saving: state.saving,
     error: state.error,
+    loadError: state.loadError,
     activeTool: state.activeTool,
     sketch: state.sketch,
     dialog: state.dialog,
