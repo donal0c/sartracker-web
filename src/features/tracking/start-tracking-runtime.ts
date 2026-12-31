@@ -2928,6 +2928,12 @@ export async function startTrackingRuntime(
         'Participant selection is unavailable; tracking history cannot be persisted safely.',
       )
     }
+    // Another mission's selection, or none after leaving, would silently filter
+    // these fixes out; failing records them as possibly missing [DON-462].
+    if (dependencies.readParticipationScopeMissionId !== undefined &&
+        dependencies.readParticipationScopeMissionId() !== input.expectedMissionId) {
+      throw new Error('Participant selection now belongs to another mission; tracking history cannot be persisted safely.')
+    }
     const scope = dependencies.readParticipationScope?.()
     if (scope === undefined) {
       throw new Error(

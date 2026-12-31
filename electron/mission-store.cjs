@@ -196,6 +196,7 @@ const {
   normalizeCoverageInvalidationDrain,
   recordAcceptedCoveragePositions,
 } = require('./coverage-ledger.cjs')
+const { withdrawOpenMissionHistoryClaims } = require('./coverage-history-completeness.cjs')
 const { installLiveOnlyIndexes } = require('./live-only-indexes.cjs')
 
 // 14 added GPX restoration and its replay visibility history [DON-309].
@@ -3204,6 +3205,18 @@ function createElectronMissionStore(options) {
             ? {}
             : { pending_marker_key: markerKeys.get(mission.id) }),
         }))
+    },
+    // Called whenever a renderer is lost without a clean drain [DON-462].
+    withdrawOpenMissionHistoryClaims: async () => {
+      const timestamp = now()
+      const changes = db.transaction(() =>
+        withdrawOpenMissionHistoryClaims(db, timestamp).map(({ missionId, deviceCount }) => {
+          appendEvent(db, missionId, 'tracking_history_recheck_required', {
+            reason: 'renderer_lost', device_count: deviceCount,
+          }, timestamp)
+          return { missionId, changeSeq: bumpCoverageChangeSequence(db, missionId, timestamp) }
+        }))()
+      for (const { missionId, changeSeq } of changes) onCoverageChanged(missionId, changeSeq)
     },
     setRendererEvidencePending: async (input) => {
       const missionId = normalizeBoundedRequiredText(

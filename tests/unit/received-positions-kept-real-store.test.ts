@@ -12,6 +12,8 @@ import {
   type TrackingPollerClient,
 } from '../../src/features/tracking/polling-manager'
 import { createRejectionEvidenceDelivery } from '../../src/features/tracking/rejection-evidence-delivery'
+import { createParticipationScope } from '../../src/features/participants/participation-scope'
+import { resolveParticipantMissionId } from '../../src/features/participants/participant-mission-context'
 import { startTrackingRuntime } from '../../src/features/tracking/start-tracking-runtime'
 import type { NormalizedTrackingPosition, TrackingSnapshot } from '../../src/features/tracking/tracking-types'
 
@@ -31,6 +33,13 @@ type RealStore = {
   readonly createMission: (input: { readonly name: string; readonly start_time: string }) => Promise<{ readonly id: string }>
   readonly upsertDevice: (input: Record<string, unknown>) => Promise<unknown>
   readonly persistTrackingPositionsBulk: (input: BulkInput) => Promise<Record<string, unknown>>
+  readonly withdrawOpenMissionHistoryClaims: () => Promise<void>
+  readonly listTrackingHistoryCheckpoints: (missionId: string) => Promise<readonly {
+    readonly device_id: string
+    readonly history_from: string
+    readonly reconciled_until: string
+  }[]>
+  readonly listMissionEvents: (missionId: string) => Promise<readonly { readonly event_type: string }[]>
   readonly listPositions: (missionId: string) => Promise<readonly {
     readonly source_position_id: string | null
     readonly device_id: string
@@ -48,6 +57,12 @@ const { createElectronMissionStore } = require('../../electron/mission-store.cjs
 }
 const { hasUnreconciledCoverageHistory } = require('../../electron/coverage-history-completeness.cjs') as {
   readonly hasUnreconciledCoverageHistory: (database: SqliteReader, missionId: string, deviceIds: readonly string[]) => boolean
+}
+const { createRendererTeardownCoordinator } = require('../../electron/renderer-teardown-coordinator.cjs') as {
+  readonly createRendererTeardownCoordinator: (dependencies: { readonly ipcMain: unknown; readonly missionStore: RealStore }) => {
+    readonly markRendererUnavailable: () => Promise<unknown>
+    readonly dispose: () => void
+  }
 }
 const Database = require('better-sqlite3') as new (file: string, options: { readonly readonly: boolean }) => SqliteReader
 
@@ -74,6 +89,8 @@ type HistoryRequest = { readonly deviceId: string; readonly from: Date; readonly
 async function startTracking(options: {
   readonly missionHours: number
   readonly recheckMs?: number
+  /** Selects every tracker for the mission and wires the selection as the app does by default. */
+  readonly participants?: boolean
   /** Opens a crashed run's files instead of creating a mission. */
   readonly restart?: { readonly userDataPath: string; readonly missionId: string; readonly historyFrom: Date }
   readonly answer: (request: HistoryRequest, historyFrom: Date) => Promise<readonly NormalizedTrackingPosition[]>
@@ -100,6 +117,16 @@ async function startTracking(options: {
   const custody = createRejectionEvidenceDelivery({ missionStore: store, applyRejections: vi.fn(), applyEvidenceHealth: vi.fn() })
   cleanups.push(() => custody.dispose())
   const recordMissionEvidenceLoss = vi.fn(custody.recordMissionEvidenceLoss)
+  const selected = createParticipationScope({
+    participants: DEVICES.map((id) => ({
+      id, mission_id: missionId, kind: 'device' as const, traccar_device_id: id, mission_team_id: null,
+      traccar_group_id: null, team_name: null, provenance: 'explicit' as const, added_by: 'Synthetic coordinator',
+      effective_from: historyFrom.toISOString(), added_at: historyFrom.toISOString(), removed_at: null, removed_by: null,
+    })),
+    membershipEvents: [],
+  })
+  const nobody = createParticipationScope({ participants: [], membershipEvents: [] })
+  const participantMissionId = () => resolveParticipantMissionId(useMissionStore.getState())
   const saves = { beforeFixes: async (): Promise<void> => undefined }
   const snapshots: TrackingSnapshot[] = []
   const client: TrackingPollerClient = {
@@ -141,6 +168,7 @@ async function startTracking(options: {
     cache: { read: vi.fn().mockResolvedValue(null), write: vi.fn() },
     missionStore: {
       getActiveMission: store.getActiveMission as never,
+      listTrackingHistoryCheckpoints: store.listTrackingHistoryCheckpoints,
       listPositions: vi.fn().mockResolvedValue([]),
       upsertDevice: vi.fn().mockResolvedValue(undefined),
       addPosition: vi.fn().mockRejectedValue(new Error('per-row writer must not be used')),
@@ -154,6 +182,14 @@ async function startTracking(options: {
     recordMissionEvidenceLoss,
     beginMissionEvidenceObservation: custody.beginMissionObservation,
     registerMissionEvidenceSettler: custody.registerMissionObservationSettler,
+    ...(options.participants !== true ? {} : {
+      missionModelEnabled: true,
+      // The app's participant selection follows the open mission and is empty after leaving it.
+      readParticipationScope: () => participantMissionId() === missionId ? selected : nobody,
+      readParticipationScopeMissionId: participantMissionId,
+      readParticipationScopeStatus: () => 'ready' as const,
+      subscribeParticipationScope: () => () => undefined,
+    }),
     writeCache: false,
     logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
   })
@@ -294,6 +330,34 @@ describe('positions already received from the tracking server [DON-462]', () => 
     expect(drawn).not.toContain('late-upload')
   }, 30_000)
 
+  it.each([
+    ['no other mission open', {}],
+    ['a finished mission open for review', { governanceMission: { id: 'other-mission' } }],
+  ])('records a loss, never an empty save, when the mission has been left with %s', async (_name, opened) => {
+    const startedAt = Date.now()
+    let reply: (() => void) | null = null
+    const tracking = await startTracking({
+      missionHours: 1,
+      recheckMs: 1_500,
+      participants: true,
+      answer: async (request) => {
+        if (request.deviceId !== 'tracker-1' || reply !== null || Date.now() < startedAt + 1_500) return []
+        await new Promise<void>((resolve) => { reply = resolve })
+        return [inWindow('late-upload', request)]
+      },
+    })
+    await vi.waitFor(() => { expect(reply).not.toBeNull() }, { timeout: 10_000 })
+    expect(tracking.recordMissionEvidenceLoss).not.toHaveBeenCalled()
+    useMissionStore.setState({ ...useMissionStore.getInitialState(), ...opened } as never)
+    reply!()
+    await vi.waitFor(async () => {
+      await expect(tracking.store.getIngestEvidenceHealth(tracking.missionId)).resolves.toMatchObject({
+        state: 'critical', reason: 'mission_persistence_failed',
+      })
+    }, { timeout: 5_000 })
+    await expect(tracking.savedIds()).resolves.toEqual([])
+  }, 30_000)
+
   it('shows that history may be missing after a crash between a reply and its save', async () => {
     const tracking = await startTracking({
       missionHours: 3,
@@ -317,9 +381,9 @@ describe('positions already received from the tracking server [DON-462]', () => 
     expect(tracking.historyMayBeMissing(crashed)).toBe(true)
   }, 30_000)
 
-  // A re-check covers history already marked complete, so a crash in it leaves
-  // no gap on disk. The next run re-reads the whole mission and saves the fix.
-  it('saves a late upload after a crash between its re-check reply and its save', async () => {
+  // A re-check covers history already marked complete, so the stored request
+  // target alone shows no gap. Main withdraws the claim when it finds the crash.
+  it('shows history may be missing after a crash in a re-check, until the next run saves it', async () => {
     const startedAt = Date.now()
     const tracking = await startTracking({
       missionHours: 1,
@@ -339,6 +403,18 @@ describe('positions already received from the tracking server [DON-462]', () => 
     await tracking.stop()
     expect(tracking.historyMayBeMissing(crashed)).toBe(false)
 
+    // What main runs at start-up after an unclean exit, before any window opens.
+    const reopened = createElectronMissionStore({ userDataPath: crashed })
+    const coordinator = createRendererTeardownCoordinator({ ipcMain: { on: vi.fn(), removeListener: vi.fn() }, missionStore: reopened })
+    await coordinator.markRendererUnavailable()
+    coordinator.dispose()
+    expect(tracking.historyMayBeMissing(crashed)).toBe(true)
+    // One audit event, and nothing more to withdraw if the fence runs again.
+    await reopened.withdrawOpenMissionHistoryClaims()
+    const events = await reopened.listMissionEvents(tracking.missionId)
+    expect(events.filter(({ event_type }) => event_type === 'tracking_history_recheck_required')).toHaveLength(1)
+    reopened.close()
+
     const restarted = await startTracking({
       missionHours: 1,
       recheckMs: 1_500,
@@ -347,5 +423,6 @@ describe('positions already received from the tracking server [DON-462]', () => 
         && request.from.getTime() < startedAt - HOUR_MS / 2 ? [inWindow('late-upload', request)] : [],
     })
     await vi.waitFor(async () => { await expect(restarted.savedIds()).resolves.toEqual(['late-upload']) }, { timeout: 10_000 })
+    await vi.waitFor(() => { expect(restarted.historyMayBeMissing()).toBe(false) }, { timeout: 10_000 })
   }, 30_000)
 })
