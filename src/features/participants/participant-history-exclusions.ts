@@ -103,8 +103,8 @@ export function checkParticipantHistoryLeftOut(
 /** The words that follow "finished loading, but"; null when nothing was left out. */
 export function describeHistoryLeftOut(check: HistoryLeftOutCheck, isGroup = false): string | null {
   if (check.kind === 'none_left_out') return null
-  if (check.kind === 'check_failed') return 'the app could not check whether any were left out'
-  if (check.kind === 'unchecked') return 'the app has not yet checked whether any were left out'
+  if (check.kind === 'check_failed') return 'the app could not check whether any positions were left out'
+  if (check.kind === 'unchecked') return 'the app has not yet checked whether any positions were left out'
   const whose = isGroup ? ` for ${check.deviceCount} ${check.deviceCount === 1 ? 'person' : 'people'}` : ''
   return `some positions were left out${whose} (see the Tracking panel)`
 }
@@ -112,15 +112,21 @@ export function describeHistoryLeftOut(check: HistoryLeftOutCheck, isGroup = fal
 /** Keeps the store's answer for the current mission, for as long as one tracking runtime lives. */
 export type ParticipantHistoryExclusionReader = {
   /**
-   * Reads the store again. Needed at start, when the mission changes and after
-   * each window that left rows out, so the warning never depends on this
-   * process having fetched them. A failed read is shown and tried again; it is
-   * never taken as "nothing is missing".
+   * Reads the store again. Needed at start and when the mission changes, so the
+   * warning never depends on this process having fetched the rows. A failed
+   * read is shown and tried again; it is never taken as "nothing is missing".
    */
   readonly refresh: () => Promise<void>
+  /**
+   * Saves a window that left rows out, then reads the store again. That save can
+   * also finish the device's history, so the earlier answer is not shared from
+   * just before it until the new read returns. The warning keeps what it had.
+   */
+  readonly refreshAfter: <T>(save: () => Promise<T>) => Promise<T>
   /** Forgets the last answer, for a mission change. */
   readonly clear: () => void
   readonly warning: (nowMs: number) => TrackingWarning | null
+  /** Stops reading and sharing. Call it before the runtime stops being active. */
   readonly dispose: () => void
 }
 
@@ -143,11 +149,12 @@ export function createParticipantHistoryExclusionReader(dependencies: {
   let exclusions: ParticipantHistoryExclusions | null = null
   let sequence = 0
   let retryTimer: ReturnType<typeof setTimeout> | null = null
+  let saving = false
 
-  /** Keeps the answer and shares it, unless a newer runtime now owns it. */
+  /** Keeps the answer and shares it, unless a save may outdate it or a newer runtime now owns it. */
   function setAnswer(answer: ParticipantHistoryExclusions | null): void {
     exclusions = answer
-    if (dependencies.isActive()) dependencies.publish(answer)
+    if (dependencies.isActive()) dependencies.publish(saving ? null : answer)
   }
 
   /** Overtakes any read still in flight and any retry still waiting. */
@@ -177,16 +184,32 @@ export function createParticipantHistoryExclusionReader(dependencies: {
     dependencies.onChange()
   }
 
+  async function refreshAfter<T>(save: () => Promise<T>): Promise<T> {
+    saving = true
+    setAnswer(exclusions)
+    try {
+      return await save()
+    } finally {
+      saving = false
+      await refresh()
+    }
+  }
+
   // An earlier runtime's answer may predate rows it left out as it stopped.
   setAnswer(null)
 
   return {
     refresh,
+    refreshAfter,
     clear: () => {
       supersede()
       setAnswer(null)
     },
     warning: (nowMs) => buildParticipantHistoryExclusionWarning(exclusions, dependencies.currentMissionId(), nowMs),
-    dispose: () => { supersede() },
+    dispose: () => {
+      supersede()
+      // A window may still be saved while tracking stops, with nothing left to read it back.
+      if (dependencies.isActive()) dependencies.publish(null)
+    },
   }
 }

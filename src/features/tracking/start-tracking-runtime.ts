@@ -642,9 +642,9 @@ export async function startTrackingRuntime(
 
     return Object.assign(
       async () => {
+        participantHistoryExclusions.dispose()
         acceptingRuntimeUpdates = false
         unsubscribeMission()
-        participantHistoryExclusions.dispose()
         invalidateTrackingRuntimeGeneration(runtimeGeneration)
       },
       { retryParticipantHistoryNow: async () => PARTICIPANT_HISTORY_RETRY_NOT_CONNECTED },
@@ -1565,8 +1565,8 @@ export async function startTrackingRuntime(
     () => {
       clearBreadcrumbTransferStatus()
       if (clearActiveBreadcrumbTransferStatus === clearBreadcrumbTransferStatus) clearActiveBreadcrumbTransferStatus = null
-      acceptingRuntimeUpdates = false
       participantHistoryExclusions.dispose()
+      acceptingRuntimeUpdates = false
       selectedSeedController?.abort()
       settleParticipantHistoryRetry(PARTICIPANT_HISTORY_RETRY_RESTARTING)
       unregisterCatalogueSource()
@@ -2396,7 +2396,10 @@ export async function startTrackingRuntime(
             }
             return acknowledgement
           },
-          updateCheckpoint: dependencies.missionStore.upsertParticipantBackfillCheckpoint!,
+          updateCheckpoint: (input) => {
+            const save = () => dependencies.missionStore.upsertParticipantBackfillCheckpoint!(input)
+            return input.left_out === undefined ? save() : participantHistoryExclusions.refreshAfter(save)
+          },
           signal: participantBackfillAbortController.signal,
           windowMs: state.windowMs,
         })
@@ -2412,7 +2415,6 @@ export async function startTrackingRuntime(
           event: 'participant_history_rows_rejected',
           fields: { rejectedRows: leftOut.rejected_count, usableRows: leftOut.usable_count },
         })
-        await participantHistoryExclusions.refresh()
       }
       if (participantBackfillWrongDevice.delete(key)) refreshTrackingStatus()
       state.failureCount = 0

@@ -293,6 +293,39 @@ describe('participant history containing unusable Traccar rows, through the app 
     await expect(app.finishMission()).resolves.toMatchObject({ status: 'finished' })
   })
 
+  it('never calls history complete between saving left-out rows and reading them back [audit S1]', async () => {
+    let releaseRead = (): void => undefined
+    const heldRead = new Promise<void>((resolve) => { releaseRead = resolve })
+    let sharedAsWindowSettles: unknown = 'not reached'
+    const app = await startAppWithUnfinishedHistory({
+      overrideStore: (store) => ({
+        upsertParticipantBackfillCheckpoint: async (input) => {
+          const saved = await store.upsertParticipantBackfillCheckpoint!(input)
+          sharedAsWindowSettles = useParticipantStore.getState().historyExclusions
+          return saved
+        },
+        listParticipantHistoryExclusions: async (missionId) => {
+          const answer = await store.listParticipantHistoryExclusions!(missionId)
+          if (answer.length > 0) await heldRead
+          return answer
+        },
+      }),
+      // The first check has already answered "nothing left out".
+      beforeBackfill: () => {
+        useParticipantStore.setState({ historyExclusions: { missionId: useMissionStore.getState().currentMission!.id, devices: [] } })
+      },
+    })
+    await vi.waitFor(async () => expect((await app.readCheckpoint()).completed).toBe(1), { timeout: 3_000 })
+
+    // Another participant change reloads the list now, before the read returns.
+    expect(await missionPanelSummary(app)).toBe('1 device · checking earlier positions')
+    expect(sharedAsWindowSettles).toBeNull()
+
+    releaseRead()
+    await vi.waitFor(async () => expect(await missionPanelSummary(app))
+      .toBe('1 device · earlier positions left out'))
+  })
+
   it('still calls history complete when every row was usable [audit S1]', async () => {
     const app = await startAppWithUnfinishedHistory({
       history: (fromMs) => [1, 2, 3].map((id) => sourceRow(id, fromMs + id * 60_000)),
