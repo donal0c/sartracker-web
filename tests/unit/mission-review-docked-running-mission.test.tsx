@@ -494,6 +494,36 @@ describe('docked Review follows the running mission [audit B9]', { timeout: 30_0
       expect(notices()).toEqual([])
     })
 
+    it('adds a separate record for the same entry once its failure notice is dismissed', async () => {
+      aroundWrite = async (write) => { await write(); throw new Error('The answer was lost.') }
+      await record()
+      await waitUntil(() => expect(notices()).toHaveLength(1))
+      await waitForForm()
+      // The coordinator finds the record in Search Passes, so that attempt is settled.
+      clickButton('Dismiss')
+      expect(notices()).toEqual([])
+
+      aroundWrite = (write) => write()
+      await press(button)
+      await waitUntil(() => expect(field('search-operation-feedback')).not.toBeNull())
+      expect((await stored()).map((entry) => entry.version_sequence)).toEqual([1, 1])
+    })
+
+    it('stays locked and says so when the tab is left and reopened during a slow save', async () => {
+      const gate = deferred<void>()
+      aroundWrite = async (write) => { await gate.promise; return await write() }
+      await record()
+      clickButton('Marker Log')
+      await openSearchPasses()
+      expect(field('search-operation-saving')?.textContent).toContain(`Saving the ${kind}`)
+      expect(field(button)?.closest('fieldset')?.disabled).toBe(true)
+
+      await act(async () => gate.resolve())
+      await waitForForm()
+      expect(field('search-operation-saving')).toBeNull()
+      expect(await stored()).toHaveLength(1)
+    })
+
     it('does not overwrite an unconfirmed record when the entry is changed first', async () => {
       aroundWrite = async (write) => { await write(); throw new Error('The answer was lost.') }
       await record()

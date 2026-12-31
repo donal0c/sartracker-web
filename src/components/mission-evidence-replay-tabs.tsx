@@ -1,7 +1,8 @@
-import { memo, useRef, useState } from 'react'
+import { memo, useState } from 'react'
 import { ReplayMapView } from '../features/mission-review/replay-map-view'
 
 import { useReviewFailureStore } from '../features/mission-review/review-failure-store'
+import { useSearchRecordSaveStore } from '../features/mission-review/search-record-save-store'
 import type {
   MissionReplayRuntimeState,
   MissionReviewController,
@@ -218,9 +219,7 @@ export function SearchOperationsTab(props: {
   const [passEndedLocal, setPassEndedLocal] = useState('')
   const [message, setMessage] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [saving, setSaving] = useState<'assignment' | 'pass' | null>(null)
-  /** Set in the same instant as the press: a second click can arrive before the form is redrawn. */
-  const savingRef = useRef(false)
+  const saving = useSearchRecordSaveStore((state) => state.saving[props.mission.id] ?? null)
   const entryDisabled = props.readOnly || props.reviewBusy || props.writeBlocked || saving !== null
   const [areaSearch, setAreaSearch] = useAuthoritativeDraft(
     props.operations.pages.areas.search,
@@ -245,20 +244,15 @@ export function SearchOperationsTab(props: {
   const assignment = eligibleAssignments.find((entry) => entry.id === selectedAssignmentId) ?? null
 
   const { reportFailure, clearFailure } = useReviewFailureStore.getState()
+  const { beginSave, endSave } = useSearchRecordSaveStore.getState()
 
-  /** Claims the form for one save; the matching endSave always runs, so a failure can be retried. */
-  const beginSave = (kind: 'assignment' | 'pass') => {
-    savingRef.current = true
-    setSaving(kind)
-    setMessage(null)
-  }
-  const endSave = () => {
-    savingRef.current = false
-    setSaving(null)
-  }
+  /** The id of an identical entry whose failure is still outstanding, or a new one for a separate record. */
+  const recordIdFor = (failureKey: string): string =>
+    useReviewFailureStore.getState().failures.find((failure) => failure.key === failureKey)?.recordId
+      ?? crypto.randomUUID()
 
   const recordAssignment = async () => {
-    if (savingRef.current || props.readOnly || area === null || outing === null || props.controller === null) return
+    if (props.readOnly || area === null || outing === null || props.controller === null) return
     setError(null)
     const input = {
       searchAreaId: area.id,
@@ -269,9 +263,12 @@ export function SearchOperationsTab(props: {
       coordinatorName,
     }
     const failureKey = JSON.stringify(['assignment', props.mission.id, input])
-    beginSave('assignment')
+    // A second click can arrive before the form is redrawn as disabled, so it is refused here too.
+    if (!beginSave(props.mission.id, 'assignment')) return
+    const recordId = recordIdFor(failureKey)
+    setMessage(null)
     try {
-      await props.controller.recordSearchAssignment(input)
+      await props.controller.recordSearchAssignment({ ...input, id: recordId })
       clearFailure(failureKey)
       setMessage('Assignment recorded as a revision-safe operational record.')
     } catch (nextError) {
@@ -279,6 +276,7 @@ export function SearchOperationsTab(props: {
       setError(reason)
       reportFailure({
         key: failureKey,
+        recordId,
         kind: 'assignment',
         missionName: props.mission.name,
         reason,
@@ -292,11 +290,11 @@ export function SearchOperationsTab(props: {
         ],
       })
     } finally {
-      endSave()
+      endSave(props.mission.id)
     }
   }
   const recordPass = async () => {
-    if (savingRef.current || props.readOnly || area === null || assignment === null || props.controller === null) return
+    if (props.readOnly || area === null || assignment === null || props.controller === null) return
     setError(null)
     let startedAt: string
     let endedAt: string | null
@@ -320,9 +318,11 @@ export function SearchOperationsTab(props: {
       trackEvidenceIds: parseIdList(trackEvidenceIds),
     }
     const failureKey = JSON.stringify(['pass', props.mission.id, input])
-    beginSave('pass')
+    if (!beginSave(props.mission.id, 'pass')) return
+    const recordId = recordIdFor(failureKey)
+    setMessage(null)
     try {
-      await props.controller.recordSearchPass(input)
+      await props.controller.recordSearchPass({ ...input, id: recordId })
       clearFailure(failureKey)
       setMessage(`Coordinator-declared ${outcome} pass recorded. Geometry did not set the outcome.`)
     } catch (nextError) {
@@ -330,6 +330,7 @@ export function SearchOperationsTab(props: {
       setError(reason)
       reportFailure({
         key: failureKey,
+        recordId,
         kind: 'pass',
         missionName: props.mission.name,
         reason,
@@ -348,7 +349,7 @@ export function SearchOperationsTab(props: {
         ],
       })
     } finally {
-      endSave()
+      endSave(props.mission.id)
     }
   }
 

@@ -173,6 +173,7 @@ describe('archive-backed Mission Review runtime [DON-253]', () => {
     await runtime.load(MISSION_ID)
 
     await expect(runtime.recordSearchAssignment({
+      id: 'assignment-1',
       searchAreaId: 'area-1',
       outingId: 'outing-1',
       teamId: 'team-alpha',
@@ -181,6 +182,7 @@ describe('archive-backed Mission Review runtime [DON-253]', () => {
       coordinatorName: 'Coordinator One',
     })).rejects.toThrow(/archive.*read-only|read-only.*archive/iu)
     await expect(runtime.recordSearchPass({
+      id: 'pass-1',
       searchAreaId: 'area-1',
       assignmentId: 'assignment-1',
       startedAt: '2026-08-29T08:15:00.000Z',

@@ -9,6 +9,11 @@ export type ReviewFailure = {
   /** What the coordinator entered or pressed, one line each. */
   readonly details: readonly string[]
   readonly reason: string
+  /**
+   * The id a search record was sent under. The save may have reached the database, so an
+   * identical retry reuses it while this notice stands; once the notice goes, so does the id.
+   */
+  readonly recordId?: string
 }
 
 /** What did not happen, as the first words of every notice. */
@@ -37,7 +42,7 @@ export function reviewFailureAdvice(failure: ReviewFailure): string {
   if (failure.kind === 'file') return fileFailureAdvice(failure.reason)
   return failure.kind === 'mission-panel'
     ? 'The Mission panel may show an old status for this mission. Press Refresh in Review to read it again.'
-    : 'Keep a note of these details. Check Search Passes for that mission before entering them again.'
+    : 'Keep a note of these details. Check Search Passes for that mission before entering them again. If the record is there, dismiss this notice before recording another search with the same details.'
 }
 
 /** Names one failure and the mission it belongs to. */
