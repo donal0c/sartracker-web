@@ -314,7 +314,7 @@ async function hasDigest(file, directory, sha256) {
   try {
     bytes = await readPinnedFile(file, directory)
   } catch (error) {
-    if (error?.code !== undefined && error.code !== 'ENOENT') throw error
+    if (error?.code !== undefined && error.code !== 'ENOENT' && error.code !== 'ATTACHMENT_SIZE_INVALID') throw error
     return false
   }
   return createHash('sha256').update(bytes).digest('hex') === sha256

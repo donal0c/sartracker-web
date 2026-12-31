@@ -619,6 +619,49 @@ describe('Mission Review attachment through Electron IPC [audit B3]', () => {
     await restarted.viewer.close()
   })
 
+  it.each([
+    [0, 'retry'], [0, 'restart'],
+    [25 * 1024 * 1024 + 1, 'retry'], [25 * 1024 * 1024 + 1, 'restart'],
+  ] as const)('counts a retained export of %i bytes on %s without deleting it [DON-460]', async (size, when) => {
+    const { userDataPath, missionId, markerId, source } = await saveMarkerPhoto()
+    const input = { missionId, markerId }
+    const reviewed = { ...input, attachmentPath: source }
+    // The old charge would wrongly block an empty export or allow an oversized one.
+    const options = { stageLimits: { maxEntries: 2, maxBytes: size === 0 ? photo.length : 2 * photo.length } }
+    const first = await reopen(userDataPath)
+    await first.bridge.openSavedMarkerAttachment(input)
+    const copy = fileURLToPath(first.openExternal.mock.calls[0]![0])
+    const root = path.dirname(path.dirname(copy))
+    const beside = `${copy}.xmp`
+    await writeFile(beside, 'editor settings')
+    await first.viewer.close()
+    expect(await readFile(beside, 'utf8')).toBe('editor settings')
+
+    const run = await reopen(userDataPath, options, false)
+    if (when === 'retry') await expect(run.viewer.prepare()).rejects.toThrow(/files left by another app/i)
+    await rm(beside)
+    await chmod(copy, 0o600)
+    await truncate(copy, size)
+    if (when === 'restart') await expect(run.viewer.prepare()).rejects.toThrow(/files left by another app/i)
+
+    if (size === 0) {
+      expect((await run.bridge.openReviewedMarkerAttachment(reviewed)).retainedFolder).toBe(root)
+      expect(await readFile(fileURLToPath(run.openExternal.mock.calls[0]![0]))).toEqual(photo)
+    } else {
+      await expect(run.bridge.openReviewedMarkerAttachment(reviewed)).rejects.toThrow(root)
+      expect(run.openExternal).not.toHaveBeenCalled()
+    }
+    expect((await stat(copy)).size).toBe(size)
+    // Once the operator moves the export away the normal open must work again.
+    const exported = path.join(userDataPath, 'export.png')
+    await rename(copy, exported)
+    expect((await run.bridge.openReviewedMarkerAttachment(reviewed)).retainedFolder).toBeNull()
+    expect(await readFile(fileURLToPath(run.openExternal.mock.calls.at(-1)![0]))).toEqual(photo)
+    await run.viewer.close()
+    expect((await stat(exported)).size).toBe(size)
+    expect(await readFile(source)).toEqual(photo)
+  })
+
   it.each(['same session', 'after restart'])('stops at the storage limit when editors leave files beside edited copies, %s', async (when) => {
     const { userDataPath, missionId, markerId, source } = await saveMarkerPhoto()
     const input = { missionId, markerId, attachmentPath: source }
