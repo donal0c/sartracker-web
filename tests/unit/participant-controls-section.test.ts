@@ -3,7 +3,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { ParticipantControlsSection } from '../../src/components/participant-controls-section'
-import { historyLoaded, historySettled, historyStillLoading, noEarlierHistoryAsked } from '../../scripts/team-smoke/lib/history-status.mjs'
+import { historyLeftOut, historyLoaded, historySettled, historyStillLoading, noEarlierHistoryAsked } from '../../scripts/team-smoke/lib/history-status.mjs'
 import { useMissionStore } from '../../src/features/mission/mission-store'
 import type { ParticipantRuntimeController } from '../../src/features/participants/start-participant-runtime'
 import { useParticipantStore } from '../../src/features/participants/participant-store'
@@ -42,7 +42,7 @@ describe('ParticipantControlsSection [DON-271]', () => {
     expect(document.querySelector('[data-testid="legacy-roster-recovery"]')).toBeNull()
   })
   it('shows explicit zero-member backfill status', () => {
-    useParticipantStore.setState({ participants: [{
+    useParticipantStore.setState({ historyExclusions: { missionId: 'mission', devices: [] }, participants: [{
       id: 'empty-group', mission_id: 'mission', kind: 'group',
       traccar_device_id: null, mission_team_id: 'team', traccar_group_id: '1', team_name: 'Empty team',
       provenance: 'explicit', effective_from: '2026-09-13T08:00:00Z', added_at: '2026-09-13T09:00:00Z',
@@ -269,7 +269,7 @@ describe('ParticipantControlsSection [DON-271]', () => {
     })
 
     it('keeps where a group\'s member list came from on screen, also for a removed group', () => {
-      useParticipantStore.setState({ participants: [
+      useParticipantStore.setState({ historyExclusions: { missionId: 'mission-1', devices: [] }, participants: [
         { ...group, backfill_scope_inferred: true, backfill_completed_count: 6 },
         { ...group, id: 'old', team_name: 'Old Team', removed_at: '2026-11-24T08:00:00.000Z', removed_by: 'Coordinator',
           backfill_scope_attested: true, backfill_completed_count: 2 },
@@ -507,7 +507,7 @@ describe('ParticipantControlsSection [DON-271]', () => {
 
     for (const variant of ['simplified', 'standard'] as const) {
       it(`classifies every ${variant} status line the smoke waits on`, () => {
-        useParticipantStore.setState({ participants: participants as never })
+        useParticipantStore.setState({ participants: participants as never, historyExclusions: { missionId: 'mission-1', devices: [] } })
         render(React.createElement(ParticipantControlsSection, variant === 'simplified'
           ? { phase: 'active', variant: 'simplified', part: 'admin' }
           : { phase: 'active' }))
@@ -523,6 +523,59 @@ describe('ParticipantControlsSection [DON-271]', () => {
         expect(statuses.filter(historySettled)).toEqual([loaded, none, groupLoaded])
       })
     }
+
+    describe('finished history with positions left out [audit S1]', () => {
+      const leftOut = (deviceId: string) => ({
+        traccar_device_id: deviceId, device_name: null, rejected_count: 3, has_period_without_usable_fix: 0,
+        window_from: earlier.effective_from, window_to: earlier.added_at,
+      })
+      const rows = participants.map((participant) => participant.id === 'group-loaded'
+        ? { ...participant, backfill_member_device_ids: ['4', '5'] } : participant)
+
+      /** The status lines for one person and one group whose history finished loading. */
+      function finishedLines(variant: 'simplified' | 'standard', devices: readonly ReturnType<typeof leftOut>[] | null | undefined) {
+        useParticipantStore.setState({
+          participants: rows.filter((row) => row.id === 'loaded' || row.id === 'group-loaded') as never,
+          historyExclusions: devices === undefined ? null : { missionId: 'mission-1', devices },
+        })
+        render(React.createElement(ParticipantControlsSection, variant === 'simplified'
+          ? { phase: 'active', variant, part: 'admin' } : { phase: 'active' }))
+        return [...document.querySelectorAll('[data-testid="participant-backfill-status"]')]
+          .map((element) => element.textContent ?? '')
+      }
+
+      it('says so for the person and the group, in plain words', () => {
+        expect(finishedLines('simplified', [leftOut('1'), leftOut('5')])).toEqual([
+          'Earlier positions: finished loading, but some positions were left out (see the Tracking panel)',
+          'Earlier positions: finished loading for 2 people, but some positions were left out for 1 person (see the Tracking panel)',
+        ])
+      })
+
+      it('marks only whoever is affected', () => {
+        const [person, group] = finishedLines('simplified', [leftOut('4')])
+        expect(person).toBe('Earlier positions: loaded')
+        expect(group).toContain('left out for 1 person')
+      })
+
+      it.each(['simplified', 'standard'] as const)('is settled but never loaded to the release smoke (%s)', (variant) => {
+        const lines = finishedLines(variant, [leftOut('1'), leftOut('4'), leftOut('5')])
+        expect(lines).toHaveLength(2)
+        expect(lines.every((line) => historyLeftOut(line) && historySettled(line))).toBe(true)
+        expect(lines.some((line) => historyLoaded(line) || historyStillLoading(line))).toBe(false)
+      })
+
+      it.each([['has not answered', undefined], ['failed', null]] as const)(
+        'does not say loaded or settled when the left-out check %s', (_name, devices) => {
+          for (const variant of ['simplified', 'standard'] as const) {
+            const lines = finishedLines(variant, devices)
+            expect(lines).toHaveLength(2)
+            expect(lines.some((line) => historyLoaded(line) || historySettled(line))).toBe(false)
+            act(() => root?.unmount())
+            host?.remove()
+            root = null
+          }
+        })
+    })
 
     it('never reads a group that could not load as loaded', () => {
       expect(historyLoaded('Earlier positions: could not be loaded (see the warning above)')).toBe(false)

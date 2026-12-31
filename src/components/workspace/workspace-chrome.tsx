@@ -16,6 +16,8 @@ import { TrackingProblemWords } from './tracking-problem-words'
 import { CONNECT_WORD } from '../../features/workspace/tracking-problem-labels'
 
 const LAST_RECEIVED = 'The last positions received. They may not be where people are now.'
+/** SAR Tracker cannot change a saved start time, so this never sends anyone looking for a way to [audit B4a]. */
+const CLOCK_ADVICE = "Check this laptop's date and time. If they are wrong, put them right. If they are right, keep tracking and write down important positions and times: this warning clears by itself when the clock passes the saved start times. Do not move the clock forward to clear it."
 const TRACKING_ADVICE: Record<TrackingCondition, { readonly happened: string; readonly map: string; readonly todo: string }> = {
   ok: { happened: 'Positions are coming in normally.', map: 'The latest positions received.', todo: 'Nothing. Positions are coming in normally.' },
   waiting: { happened: 'Tracking is connected. Not everyone has a position yet.', map: 'Anyone without a position has no marker.', todo: 'Open People to see who has no position yet.' },
@@ -23,12 +25,13 @@ const TRACKING_ADVICE: Record<TrackingCondition, { readonly happened: string; re
   lost: { happened: 'New positions have stopped arriving.', map: LAST_RECEIVED, todo: "Don't rely on the map until this clears. Check this computer's internet connection, then press Reconnect." },
   map: { happened: 'The map could not draw the latest positions. Positions are still arriving and are listed in People.', map: 'Positions from before the map stopped updating. They may not be where people are now.', todo: "Don't rely on positions drawn on the map until this clears. Use People for when each person was last heard. SAR Tracker redraws with each new position; if this does not clear, open More, then Diagnostics, and send the support bundle." },
   paused: { happened: 'The mission is paused, so positions are not updating.', map: LAST_RECEIVED, todo: 'Positions stopped because the mission is paused. Press Resume mission in the red bar to start them again.' },
+  clock: { happened: "This laptop's clock is earlier than a start time saved in this mission, usually because the clock was ahead and has since been put right.", map: 'The latest positions received.', todo: CLOCK_ADVICE },
   record: { happened: 'Part of the mission record could not be saved.', map: 'Live positions. They are still updating.', todo: 'Keep this app open and carry on tracking. Do not finish the mission yet. Open More, then Diagnostics, and send the support bundle.' },
   recovery: { happened: 'A mission was interrupted and has not been resumed.', map: LAST_RECEIVED, todo: 'Choose Resume in the mission card if this is the same incident.' },
   credentials: { happened: 'Tracking cannot connect: the saved tracking password or token cannot be used on this computer.', map: 'No live positions yet.', todo: 'Open Settings, then Tracking sources. Enter the tracking password or token again, then press Save, Connect & Close. If the mission is paused, press Resume mission afterwards.' },
   settings: { happened: 'Tracking cannot connect: the saved settings file was damaged, so SAR Tracker set it aside and started with default settings.', map: 'No live positions yet.', todo: 'Open Settings, then Tracking sources. Enter the Traccar server, user and password again, check the rosters and maps, then press Save, Connect & Close. If the mission is paused, press Resume mission afterwards.' },
   notConnected: { happened: 'The mission is running, but tracking is not connected, so no new positions are arriving.', map: 'No live positions yet.', todo: "Don't rely on the map until this clears. Open Settings, then Tracking sources. Check the tracking server, user and password, and that Auto-refresh is on, then press Save, Connect & Close. If they are already right, press Reconnect." },
-  reconnecting: { happened: 'Tracking is reconnecting, for example after new tracking settings were saved.', map: 'No live positions yet.', todo: 'Wait a few seconds. If the status turns red, follow what the red strip says.' },
+  reconnecting: { happened: 'Tracking is reconnecting, for example after new tracking settings were saved.', map: 'No live positions yet.', todo: 'Wait a few seconds. If it does not reconnect, follow what the red strip says.' },
   disconnected: { happened: 'Tracking is not connected.', map: 'No live positions yet.', todo: 'Check the tracking server in Settings, then press Reconnect.' },
 }
 
@@ -246,9 +249,10 @@ export function TrackingDetails(props: { readonly headline: TrackingHeadline; re
   const primaryAdvice = connectToo
     ? 'The mission is paused and tracking is not connected. Open Settings, then Tracking sources. Check the tracking server, user and password, and that Auto-refresh is on, then press Save, Connect & Close. Then press Resume mission in the red bar.'
     : advice.todo
-  const todo = headline.trailAdvice === undefined ? primaryAdvice
+  const ownAdvice = headline.clockBehind === true && headline.condition !== 'clock' ? `${primaryAdvice} ${CLOCK_ADVICE}` : primaryAdvice
+  const todo = headline.trailAdvice === undefined ? ownAdvice
     : headline.condition === 'attention' && headline.issues.length === 1
-      ? headline.trailAdvice : `${primaryAdvice} ${headline.trailAdvice}`
+      ? headline.trailAdvice : `${ownAdvice} ${headline.trailAdvice}`
   // Positions received before the password stopped working stay on the map;
   // they must not be described as if none had arrived (DON-353).
   // While the map cannot draw the latest update, it shows fixes from before that (DON-375).

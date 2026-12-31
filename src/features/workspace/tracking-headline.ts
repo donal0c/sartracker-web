@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 
 import { useLayerVisibilityStore } from '../layers/layer-visibility-store'
 import { useMissionStore, type MissionRuntimePhase } from '../mission/mission-store'
+import { formatOperatorLocalTimestamp } from '../tracking/operator-time'
 import type { NormalizedTrackingPosition, TrackingConnectionStatus } from '../tracking/tracking-types'
 import type { TrackingWarningCode } from '../tracking/tracking-warnings'
 import { useCoverageStore } from '../tracking/coverage-store'
@@ -21,6 +22,7 @@ import {
 import { useTrackingStore } from '../tracking/tracking-store'
 import { useTrackingMapUpdateStore } from '../tracking/tracking-map-update-store'
 import { isCriticalTrackingTrustWarning } from '../tracking/tracking-trust-warning'
+import { useMissionClockProblem, type MissionClockProblem } from './mission-clock-problem'
 import { useTrailDisplayProblem, type TrailDisplayProblem } from './trail-display-problem'
 import { CONNECT_WORD, CREDENTIAL_REENTRY_WORD, PROBLEM_RANK, rankTrackingWarning, SETTINGS_REENTRY_WORD, type RankedProblem } from './tracking-problem-labels'
 
@@ -72,7 +74,7 @@ export function useLastConfirmedAt(): string | null {
   return rememberLastConfirmedAt(missionId, reported)
 }
 
-export type TrackingCondition = 'ok' | 'waiting' | 'lost' | 'map' | 'paused' | 'record' | 'recovery' | 'credentials' | 'settings' | 'notConnected' | 'reconnecting' | 'disconnected' | 'attention'
+export type TrackingCondition = 'ok' | 'waiting' | 'lost' | 'map' | 'paused' | 'clock' | 'record' | 'recovery' | 'credentials' | 'settings' | 'notConnected' | 'reconnecting' | 'disconnected' | 'attention'
 
 /** Where a mission whose tracking is not connected is connected [DON-375]. */
 const CONNECT_ADVICE = 'connect in Settings → Tracking sources'
@@ -118,6 +120,45 @@ export type TrackingHeadline = {
    * so the panel uses the map-failure wording for what the map shows [DON-375].
    */
   readonly mapUpdateFailed?: true
+  /** The laptop clock is behind a saved start, whichever condition leads, so its advice is always given [audit B4a]. */
+  readonly clockBehind?: true
+}
+
+/** Plain words for a clock problem: its short word, the alarm, the same as a clause, and the full line. */
+function describeMissionClock(problem: MissionClockProblem) {
+  // The offset stays: when the clocks go back, the same local time happens twice.
+  const until = formatOperatorLocalTimestamp(problem.until).replace(/ \(.*$/u, '')
+  if (problem.affected === 'mission') {
+    const effect = `positions timed before ${until} are not being recorded`
+    return {
+      word: 'Clock behind start', alarm: `LAPTOP CLOCK IS BEHIND THE MISSION START: ${effect}`,
+      clause: `laptop clock is behind the mission start, so ${effect}`,
+      issue: `Laptop clock is earlier than the recorded mission start, so ${effect}, and the app does not add them later. Anyone whose own recorded start is later may not be recorded until that start`,
+    }
+  }
+  // The start chosen for someone can be earlier than when they were added, so only the recorded start is named.
+  const people = `the recorded start of ${problem.count} ${problem.count === 1 ? 'person' : 'people'}`
+  const effect = 'their positions timed before their start are not being recorded, except for any earlier period they were taking part'
+  return {
+    word: 'Clock behind', alarm: `LAPTOP CLOCK IS BEHIND: it is earlier than ${people}, so ${effect}`,
+    clause: `laptop clock is earlier than ${people}, so ${effect}`,
+    issue: `Laptop clock is earlier than ${people} (up to ${until}), so ${effect}. The app does not add the missing positions later`,
+  }
+}
+
+/**
+ * Turns a quieter status into the clock alarm. Only a feed that is not online
+ * gets here, because the clock leads an online one. The status keeps its own
+ * condition, so the panel still says what the map shows and offers Reconnect.
+ */
+function raiseClockAlarm(quiet: TrackingHeadline, clock: ReturnType<typeof describeMissionClock>): TrackingHeadline {
+  /** Adds the clock line unless these words already carry it. */
+  const withIssue = (words: string) => words.includes(clock.issue) ? words : [words, clock.issue].filter(Boolean).join(' · ')
+  return {
+    ...quiet, tone: 'alert', text: withIssue(quiet.text), detail: withIssue(quiet.detail),
+    problems: [clock.word, ...quiet.problems.filter((word) => word !== clock.word)],
+    alarm: `${clock.alarm}; positions are not updating yet`,
+  }
 }
 
 /** What the headline is decided from. */
@@ -136,7 +177,15 @@ type TrackingHeadlineInput = Parameters<typeof decideTrackingHeadline>[0]
  */
 export function describeTrackingHeadline(input: TrackingHeadlineInput): TrackingHeadline {
   const primary = decideTrackingHeadline(input)
-  const headline = input.trailProblem ? { ...primary, trailAdvice: input.trailProblem.advice } : primary
+  const clock = input.missionClock ? describeMissionClock(input.missionClock) : null
+  const headline: TrackingHeadline = {
+    ...(clock === null || primary.tone === 'alert' ? primary : raiseClockAlarm(primary, clock)),
+    ...(input.trailProblem ? { trailAdvice: input.trailProblem.advice } : {}),
+    ...(clock === null ? {} : { clockBehind: true }),
+    // There is one alarm strip, so another alarm that leads carries this one too.
+    ...(clock === null || primary.condition === 'clock' || primary.tone !== 'alert' ? {}
+      : { alarm: `${primary.alarm ?? primary.text}; ${clock.clause}` }),
+  }
   if (!input.mapUpdateFailed || headline.condition === 'map') return headline
   // Which fixes the map still draws is unknown, so "last received" is not claimed.
   return { ...headline, ...(headline.lastReceivedShown === undefined ? {} : { lastReceivedShown: false }), mapUpdateFailed: true }
@@ -162,6 +211,8 @@ function decideTrackingHeadline(input: {
   readonly allLocationsHidden: boolean
   /** The map rejected a tracking update and still draws older positions [DON-357]. */
   readonly mapUpdateFailed: boolean
+  /** The laptop clock against the saved start times of the running mission [audit B4a]. */
+  readonly missionClock?: MissionClockProblem | null
 }): TrackingHeadline {
   const { status, phase, positions, stationaryCount, notedCount, hiddenLocationCount, allLocationsHidden } = input
   const staleCount = positions.filter((position) => position.device_cache_stale).length
@@ -173,6 +224,8 @@ function decideTrackingHeadline(input: {
   const shown = withoutPauseNotice(status, paused)
   const issues: string[] = []
   if (input.mapUpdateFailed) issues.push(MAP_NOT_UPDATING_ISSUE)
+  const clock = input.missionClock ? describeMissionClock(input.missionClock) : null
+  if (clock !== null) issues.push(clock.issue)
   const evidenceFailed = input.evidenceState !== 'healthy' && !input.evidenceLossAcknowledged
   if (evidenceFailed) issues.push('Mission record not fully saved')
   if (input.evidenceState !== 'healthy' && input.evidenceLossAcknowledged) issues.push('Some mission record was lost (acknowledged)')
@@ -208,6 +261,7 @@ function decideTrackingHeadline(input: {
   const ranked: RankedProblem[] = []
   const name = (word: string, rank: number) => { if (!ranked.some((entry) => entry.word === word)) ranked.push({ word, rank }) }
   if (input.mapUpdateFailed) name(MAP_NOT_UPDATING_WORD, PROBLEM_RANK.mapNotUpdating)
+  if (clock !== null) name(clock.word, PROBLEM_RANK.clock)
   if (evidenceFailed) name('Record not saved', PROBLEM_RANK.record)
   for (const entry of rankTrackingWarning(shown.warning, shown.warningCodes)) {
     // The TRACKING LOST lead already says it is offline.
@@ -307,6 +361,11 @@ function decideTrackingHeadline(input: {
     // The map drew these fixes (no map failure here), so "last received" is true of them.
     return { condition: 'record', tone: 'alert', text: summary, problems, detail: summary, alarm, issues, ...feedNotLive, ...(status.mode === 'online' ? {} : { lastReceivedShown }) }
   }
+  // People are on the map, but not being recorded. When the feed is not online
+  // the connection leads instead, with this alarm raised on it [audit B4a].
+  if (clock !== null && status.mode === 'online') {
+    return { condition: 'clock', tone: 'alert', text: summary, problems, detail: summary, alarm: clock.alarm, issues }
+  }
   if (phase === 'recovery') return { condition: 'recovery', tone: 'warning', text: 'Mission needs resuming: tracking not live', problems: ['Mission needs resuming'], detail: 'tracking not live', issues }
   // Before a mission starts amber is enough: nobody relies on the map yet.
   if (reentry !== null) {
@@ -353,6 +412,7 @@ export function useTrackingHeadline(awaitingPositions = false): TrackingHeadline
   const trailProblem = useTrailDisplayProblem(missionId)
   const coverage = selectCoverageStateForMission(useCoverageStore((state) => state.state), missionId)
   const mapUpdateFailed = useTrackingMapUpdateStore((state) => state.failure !== null)
+  const missionClock = useMissionClockProblem()
   const checkOffSinceByDevice = useStationaryAttentionStore((state) => state.checkOffSinceByDevice)
   const checkOffGraceMs = useStationaryAttentionStore((state) => state.checkOffGraceMs)
   const stationaryByDevice = useStationaryAttentionStore((state) => state.byDevice)
@@ -377,9 +437,9 @@ export function useTrackingHeadline(awaitingPositions = false): TrackingHeadline
     awaitingPositions,
     status, phase, positions, ingestRejected: ingest.totalRejected, evidenceState: evidence.state,
     evidenceLossAcknowledged: evidence.acknowledgedLoss !== undefined, conflictCount: evidence.conflictCount,
-    stationaryCount, notedCount, stationaryCheckOff, coverage, trailProblem, hiddenLocationCount, allLocationsHidden, mapUpdateFailed,
+    stationaryCount, notedCount, stationaryCheckOff, coverage, trailProblem, hiddenLocationCount, allLocationsHidden, mapUpdateFailed, missionClock,
   }),
-  [allLocationsHidden, awaitingPositions, mapUpdateFailed, coverage, trailProblem, evidence.acknowledgedLoss, evidence.conflictCount, evidence.state, hiddenLocationCount, ingest.totalRejected, notedCount, phase, positions, stationaryCheckOff, stationaryCount, status])
+  [allLocationsHidden, awaitingPositions, mapUpdateFailed, missionClock, coverage, trailProblem, evidence.acknowledgedLoss, evidence.conflictCount, evidence.state, hiddenLocationCount, ingest.totalRejected, notedCount, phase, positions, stationaryCheckOff, stationaryCount, status])
 }
 
 /**

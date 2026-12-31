@@ -164,6 +164,7 @@ describe('Electron participant store [DON-271]', () => {
       expect.objectContaining({
         kind: 'group',
         backfill_member_count: 2,
+        backfill_member_device_ids: ['11', '12'],
         backfill_completed_count: 0,
       }),
     ])

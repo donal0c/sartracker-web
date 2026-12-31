@@ -102,8 +102,8 @@ describe('docked Review follows the running mission [audit B9]', { timeout: 30_0
     expect(host.textContent).toContain(FIRST_MARKER)
     vi.spyOn(window, 'open').mockReturnValue(null)
     await act(async () => findButton('Open Attachment')!.click())
-    clickButton('Mission Details')
-    expect(host.querySelector('[data-testid="mission-review-path-feedback"]')).not.toBeNull()
+    // No viewing copy is made outside the desktop app, so none may be claimed.
+    expect(field('mission-review-path-feedback')?.textContent).toBe('Opened /field/52.01.jpg')
     await setOpen(false)
     await act(async () => { await missions.finishMission() })
 
@@ -439,9 +439,9 @@ describe('docked Review follows the running mission [audit B9]', { timeout: 30_0
       await openReview()
       await waitForSnapshot(first.id)
       clickButton('Marker Log')
-      const opening = deferred<void>()
+      const opening = deferred<{ readonly retainedFolder: null }>()
       const openPath = vi.fn(() => opening.promise)
-      vi.stubGlobal('sartrackerElectron', { openExternalPath: openPath })
+      vi.stubGlobal('sartrackerElectron', { openReviewedMarkerAttachment: openPath })
       await act(async () => findButton('Open Attachment')!.click())
       vi.unstubAllGlobals()
       expect(openPath).toHaveBeenCalledTimes(1)
@@ -449,11 +449,13 @@ describe('docked Review follows the running mission [audit B9]', { timeout: 30_0
       const second = await startMission(SECOND_NAME, SECOND_MARKER, 53.02)
       await waitForSnapshot(second.id)
       await act(async () => outcome === 'opened'
-        ? opening.resolve()
+        ? opening.resolve({ retainedFolder: null })
         : opening.reject(new Error('Attachment missing.')))
-      clickButton('Mission Details')
-      expect(field('mission-review-path-feedback')).toBeNull()
-      expect(field('mission-review-path-error')).toBeNull()
+      for (const tab of ['Marker Log', 'Mission Details']) {
+        clickButton(tab)
+        expect(field('mission-review-path-feedback')).toBeNull()
+        expect(field('mission-review-path-error')).toBeNull()
+      }
       expect(field('mission-review-workspace')?.textContent).not.toContain('Attachment missing.')
       if (outcome === 'opened') {
         expect(notices()).toEqual([])
@@ -467,13 +469,13 @@ describe('docked Review follows the running mission [audit B9]', { timeout: 30_0
     },
   )
 
-  it('reports a refused attachment on the Marker Log tab, which has no error line, until it opens', async () => {
+  it('reports a refused attachment in a notice and beside its button until it opens', async () => {
     const first = await startMission(FIRST_NAME, FIRST_MARKER, 52.01)
     await openReview()
     await waitForSnapshot(first.id)
     clickButton('Marker Log')
-    const openAttachment = async (openExternalPath: () => Promise<void>) => {
-      vi.stubGlobal('sartrackerElectron', { openExternalPath })
+    const openAttachment = async (openReviewedMarkerAttachment: () => Promise<{ readonly retainedFolder: null }>) => {
+      vi.stubGlobal('sartrackerElectron', { openReviewedMarkerAttachment })
       const click = act(async () => findButton('Open Attachment')!.click())
       vi.unstubAllGlobals()
       await click
@@ -482,8 +484,10 @@ describe('docked Review follows the running mission [audit B9]', { timeout: 30_0
     await openAttachment(refuse)
     await openAttachment(refuse)
     expect(notices()).toEqual([expect.stringContaining('Attachment missing.')])
-    await openAttachment(async () => undefined)
+    expect(field('mission-review-path-error')?.textContent).toBe('Attachment missing.')
+    await openAttachment(async () => ({ retainedFolder: null }))
     expect(notices()).toEqual([])
+    expect(field('mission-review-path-error')).toBeNull()
   })
 
   it('puts the newest failure first with a pinned count, and scrolls back to it', async () => {

@@ -13,7 +13,7 @@ import type {
 import { assessParticipantEnvelope } from './participant-envelope'
 import type { ParticipantCatalogue, ParticipantCatalogueSource } from './participant-catalogue'
 import type { ParticipantRuntimeState } from './participant-store'
-import { createParticipationScopePublisher } from './participation-scope'
+import { createParticipationScopePublisher, type ObservedGroupMember } from './participation-scope'
 import { devicesStoppingOnRemoval, type ParticipantRemovalPreview } from './participant-removal-prompt'
 
 type ParticipantStoreBoundary = {
@@ -962,7 +962,7 @@ export async function startParticipantRuntime(
       participants,
       membershipEvents,
       backfillCheckpoints,
-      observedCurrentDeviceIds: collectObservedCurrentGroupMembers(
+      observedCurrentMembers: collectObservedCurrentGroupMembers(
         participants,
         rosterDevices(),
         now().toISOString(),
@@ -1841,38 +1841,38 @@ function collectMembershipChanges(
   return changes
 }
 
-/** Returns only current positive roster observations for active selected groups. */
+/** Returns only current positive roster observations for active selected groups, each with their own group's start. */
 function collectObservedCurrentGroupMembers(
   participants: readonly MissionParticipant[],
   devices: readonly NormalizedTrackingDevice[],
   observedAt: string,
   rosterObservationReceived: boolean,
   pendingEvents: readonly Omit<GroupMembershipEvent, 'id' | 'sequence' | 'mission_id'>[],
-): readonly string[] {
+): readonly ObservedGroupMember[] {
   if (!rosterObservationReceived) return []
   const selectedGroups = participants.filter((participant) =>
     participant.kind === 'group' &&
-    participant.effective_from <= observedAt &&
-    (participant.removed_at === null || observedAt < participant.removed_at))
-  const selectedGroupIds = new Set(selectedGroups
-    .filter((participant) => participant.traccar_group_id !== null)
-    .map((participant) => participant.traccar_group_id!))
+    // A start later than now means the laptop clock moved back; the group is still selected [audit B4a].
+    (participant.removed_at === null ||
+      (participant.effective_from <= observedAt && observedAt < participant.removed_at)))
+  const openStart = (matches: (group: MissionParticipant) => boolean): string | null => selectedGroups
+    .filter((group) => group.removed_at === null && matches(group))
+    .map((group) => group.effective_from).sort()[0] ?? null
+  const groupStarts = new Map<string, string | null>()
   // A member awaiting its durable write counts only while their group is
   // still selected; removing the group takes them off the map too [DON-374].
-  const selectedTeamIds = new Set(selectedGroups
-    .filter((participant) => participant.mission_team_id !== null)
-    .map((participant) => participant.mission_team_id!))
-  return [...new Set([
-    ...devices
-    .filter((device) =>
-      device.group_id !== null &&
-      device.group_id !== undefined &&
-      selectedGroupIds.has(device.group_id))
-      .map((device) => device.device_id),
-    ...pendingEvents
-      .filter((event) => event.change === 'member' && selectedTeamIds.has(event.mission_team_id))
-      .map((event) => event.traccar_device_id),
-  ])].sort()
+  for (const event of pendingEvents) {
+    const inTeam = (group: MissionParticipant) => group.mission_team_id === event.mission_team_id
+    if (event.change === 'member' && selectedGroups.some(inTeam)) groupStarts.set(event.traccar_device_id, openStart(inTeam))
+  }
+  // The group the server lists them in now wins over one still being saved.
+  for (const device of devices) {
+    if (device.group_id === null || device.group_id === undefined) continue
+    const inGroup = (group: MissionParticipant) => group.traccar_group_id === device.group_id
+    if (selectedGroups.some(inGroup)) groupStarts.set(device.device_id, openStart(inGroup))
+  }
+  return [...groupStarts].map(([deviceId, groupStart]) => ({ deviceId, groupStart }))
+    .sort((left, right) => left.deviceId < right.deviceId ? -1 : 1)
 }
 
 /** Creates the stable fail-closed message used by start and later group selection. */

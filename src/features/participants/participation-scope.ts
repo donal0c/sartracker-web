@@ -15,8 +15,18 @@ export type ParticipationScope = {
   readonly activeDeviceIdsAt: (timestamp: string) => readonly string[]
   /** Devices with any authorized evidence window at or before the timestamp. */
   readonly historicalDeviceIdsThrough: (timestamp: string) => readonly string[]
-  /** Current-map scope, including newly observed selected-group members awaiting durable audit. */
+  /**
+   * Current-map scope, including newly observed selected-group members awaiting
+   * durable audit, and anyone still selected whose saved start is later than a
+   * laptop clock that has moved back [audit B4a].
+   */
   readonly operationalDeviceIdsAt: (timestamp: string) => readonly string[]
+  /**
+   * People on the live map whose current start is later than the laptop clock,
+   * with that start. An earlier period they took part in, which is still
+   * evidence, does not count as their current start [audit B4a].
+   */
+  readonly waitingForClockAt: (timestamp: string) => readonly { readonly deviceId: string; readonly from: string }[]
   readonly filterSnapshot: (
     snapshot: TrackingSnapshot,
     observedAt?: string,
@@ -31,8 +41,15 @@ type ScopeInput = {
   readonly participants: readonly MissionParticipant[]
   readonly membershipEvents: readonly GroupMembershipEvent[]
   readonly backfillCheckpoints?: readonly ParticipantBackfillCheckpoint[]
-  readonly observedCurrentDeviceIds?: readonly string[]
+  readonly observedCurrentMembers?: readonly ObservedGroupMember[]
 }
+
+/**
+ * Someone the server lists in a selected group now, whether or not their joining
+ * is saved yet. `groupStart` is the saved start of that group, not of any other
+ * one, or null when the group is no longer selected [audit B4a].
+ */
+export type ObservedGroupMember = { readonly deviceId: string; readonly groupStart: string | null }
 
 /**
  * Keep notifying even on metadata-only refreshes. The clock may have crossed
@@ -43,12 +60,13 @@ export function createParticipationScopePublisher(): (input: ScopeInput) => Part
   let previous: { input: ScopeInput; scope: ParticipationScope } | undefined
   return (input) => {
     const last = previous?.input
-    const currentIds = input.observedCurrentDeviceIds ?? []
+    const members = input.observedCurrentMembers ?? []
     if (!previous || !last || last.participants !== input.participants ||
         last.membershipEvents !== input.membershipEvents ||
         last.backfillCheckpoints !== input.backfillCheckpoints ||
-        currentIds.length !== (last.observedCurrentDeviceIds?.length ?? 0) ||
-        currentIds.some((id, i) => last.observedCurrentDeviceIds?.[i] !== id)) {
+        members.length !== (last.observedCurrentMembers?.length ?? 0) ||
+        members.some((member, i) => last.observedCurrentMembers?.[i]?.deviceId !== member.deviceId ||
+          last.observedCurrentMembers[i].groupStart !== member.groupStart)) {
       previous = { input, scope: createParticipationScope(input) }
     }
     return { ...previous.scope }
@@ -56,6 +74,9 @@ export function createParticipationScopePublisher(): (input: ScopeInput) => Part
 }
 
 type Trail = TrackingSnapshot['breadcrumbs']
+
+/** Later than any saved time, for looking ahead without a limit. */
+const LATEST_TIMESTAMP = '9999-12-31T23:59:59.999Z'
 
 /** Allocate a filtered trail only after the first exclusion. */
 function filterTrail(trail: Trail, accept: (fix: Trail[number]) => boolean): Trail {
@@ -79,7 +100,8 @@ export function createParticipationScope(input: ScopeInput): ParticipationScope 
   const membershipEventsByDevice = new Map<string, GroupMembershipEvent[]>()
   const backfillCheckpointsByDevice = new Map<string, ParticipantBackfillCheckpoint[]>()
   const candidateDeviceIds = new Set<string>()
-  const observedCurrentDeviceIds = new Set(input.observedCurrentDeviceIds ?? [])
+  const observedGroupStarts = new Map((input.observedCurrentMembers ?? [])
+    .map((member) => [member.deviceId, member.groupStart]))
 
   for (const participant of input.participants) {
     if (participant.kind === 'device' && participant.traccar_device_id !== null) {
@@ -124,6 +146,7 @@ export function createParticipationScope(input: ScopeInput): ParticipationScope 
     return false
   }
 
+  const currentStarts = new Map<string, string | null>()
   const liveTrails = new WeakMap<Trail, { ids: ReadonlySet<string>; result: Trail }>()
   const evidenceTrails = new WeakMap<Trail, Trail>()
 
@@ -157,13 +180,9 @@ export function createParticipationScope(input: ScopeInput): ParticipationScope 
       firstEvidenceTimestampAtOrAfter(deviceId, '', timestamp) !== null).sort()
   }
 
-  function firstEvidenceTimestampAtOrAfter(
-    deviceId: string,
-    from: string,
-    through: string,
-  ): string | null {
-    if (from > through) return null
-    const boundaries = new Set<string>([from])
+  /** Every saved time at which this device can start or stop being evidence, in order. */
+  function evidenceBoundaries(deviceId: string): readonly string[] {
+    const boundaries = new Set<string>()
     for (const participant of directParticipantsByDevice.get(deviceId) ?? []) {
       boundaries.add(participant.effective_from)
       if (participant.removed_at !== null) boundaries.add(participant.removed_at)
@@ -179,17 +198,74 @@ export function createParticipationScope(input: ScopeInput): ParticipationScope 
         if (participant.removed_at !== null) boundaries.add(participant.removed_at)
       }
     }
-    for (const boundary of [...boundaries].sort()) {
+    return [...boundaries].sort()
+  }
+
+  function firstEvidenceTimestampAtOrAfter(
+    deviceId: string,
+    from: string,
+    through: string,
+  ): string | null {
+    if (from > through) return null
+    for (const boundary of [from, ...evidenceBoundaries(deviceId)]) {
       if (boundary < from || boundary > through) continue
       if (includesAt(deviceId, boundary)) return boundary
     }
     return null
   }
 
+  /**
+   * Whether someone is still selected, whatever the clock says. Only a clock
+   * that moved back makes this differ from taking part now. A group member must
+   * be one both by the last change written, because a fast clock's times are not
+   * in order, and by the latest recorded time, because that is what the roster
+   * compares with: it writes no departure for someone it already has as left.
+   */
+  function isStillSelected(deviceId: string): boolean {
+    if (directParticipantsByDevice.get(deviceId)?.some((participant) => participant.removed_at === null) === true) return true
+    const lastWritten = new Map<string, GroupMembershipEvent>()
+    const lastByTime = new Map<string, GroupMembershipEvent>()
+    // Events are held newest recorded time first.
+    for (const event of membershipEventsByDevice.get(deviceId) ?? []) {
+      const teamId = event.mission_team_id
+      if (!lastByTime.has(teamId)) lastByTime.set(teamId, event)
+      const written = lastWritten.get(teamId)
+      if (written === undefined || event.sequence > written.sequence) lastWritten.set(teamId, event)
+    }
+    return [...lastWritten].some(([teamId, event]) => event.change === 'member' &&
+      lastByTime.get(teamId)?.change === 'member' &&
+      groupParticipantsByTeam.get(teamId)?.some((participant) => participant.removed_at === null) === true)
+  }
+
+  /** The start of the period that is still open after every saved change, or null when none is. */
+  function currentStart(deviceId: string): string | null {
+    // The answer does not depend on the clock, and the alarm asks every second.
+    const known = currentStarts.get(deviceId)
+    if (known !== undefined) return known
+    let start: string | null = null
+    for (const boundary of evidenceBoundaries(deviceId)) {
+      start = includesAt(deviceId, boundary) ? start ?? boundary : null
+    }
+    currentStarts.set(deviceId, start)
+    return start
+  }
+
+  function waitingForClockAt(timestamp: string): readonly { readonly deviceId: string; readonly from: string }[] {
+    return operationalDeviceIdsAt(timestamp).flatMap((deviceId) => {
+      // With no open saved period, the group the server lists them in now goes first:
+      // an earlier period can cover this moment and still end before that group starts.
+      const groupStart = observedGroupStarts.get(deviceId) ?? null
+      const from = currentStart(deviceId) ?? (groupStart !== null && groupStart > timestamp ? groupStart
+        : includesAt(deviceId, timestamp) ? null : firstEvidenceTimestampAtOrAfter(deviceId, timestamp, LATEST_TIMESTAMP))
+      return from === null || from <= timestamp ? [] : [{ deviceId, from }]
+    })
+  }
+
   function operationalDeviceIdsAt(timestamp: string): readonly string[] {
     return [...new Set([
       ...activeDeviceIdsAt(timestamp),
-      ...observedCurrentDeviceIds,
+      ...[...candidateDeviceIds].filter(isStillSelected),
+      ...observedGroupStarts.keys(),
     ])].sort()
   }
 
@@ -199,6 +275,7 @@ export function createParticipationScope(input: ScopeInput): ParticipationScope 
     activeDeviceIdsAt,
     historicalDeviceIdsThrough,
     operationalDeviceIdsAt,
+    waitingForClockAt,
     filterSnapshot: (snapshot, observedAt = new Date().toISOString()) => {
       // The live map shows only who is taking part now. Someone removed from
       // the mission leaves the map, People and its warnings at once, even if
@@ -206,7 +283,10 @@ export function createParticipationScope(input: ScopeInput): ParticipationScope 
       // recorded stays in the mission record and Review [DON-374].
       const activeDeviceIds = new Set(operationalDeviceIdsAt(observedAt))
       // Recovered history in a suspect cache is not a new current observation.
-      const ineligible = new Set(snapshot.devices.filter(d => d.suspect_contact && d.last_seen &&
+      // While the clock is behind someone's start every contact looks too early,
+      // so their last known position stays instead of vanishing [audit B4a].
+      const waiting = new Set(waitingForClockAt(observedAt).map((row) => row.deviceId))
+      const ineligible = new Set(snapshot.devices.filter(d => d.suspect_contact && d.last_seen && !waiting.has(d.device_id) &&
         !includesAt(d.device_id, d.last_seen)).map(d => d.device_id))
       return {
         ...snapshot,

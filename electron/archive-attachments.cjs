@@ -244,6 +244,46 @@ function enumerateReferences(db, missionId) {
   return records
 }
 
+/**
+ * Reads the digest recorded when one stored attachment was saved, under the same
+ * rules as sealing. Returns null for evidence saved before digests were recorded,
+ * and throws when a record is damaged or conflicting.
+ */
+function readRecordedAttachmentCustody(db, missionId, attachmentPath) {
+  const events = db.prepare(`SELECT
+    CASE WHEN length(CAST(details_json AS BLOB)) <= ${MAX_REFERENCE_JSON_BYTES} THEN details_json ELSE NULL END AS details_json
+    FROM mission_events WHERE mission_id = ? AND event_type = 'marker_attachment_ingested'`).iterate(missionId)
+  let custody = null
+  for (const event of events) {
+    const details = parseReferenceJson(event.details_json, 'attachment audit evidence')
+    if (typeof details.attachment_path !== 'string') {
+      throw new ArchiveAttachmentError(
+        'ARCHIVE_ATTACHMENT_INVALID',
+        'Mission archive attachment custody event has no path.',
+      )
+    }
+    if (details.attachment_path !== attachmentPath) continue
+    custody = mergeCustody(custody, readCustodyV2(details, missionId, attachmentPath))
+  }
+  return custody
+}
+
+/** Combines repeated custody records for one attachment, which must agree. */
+function mergeCustody(custody, candidate) {
+  if (candidate === undefined) return custody
+  if (custody !== null && (
+    candidate.attachmentId !== custody.attachmentId
+    || candidate.sizeBytes !== custody.sizeBytes
+    || candidate.sha256 !== custody.sha256
+  )) {
+    throw new ArchiveAttachmentError(
+      'ARCHIVE_ATTACHMENT_INVALID',
+      'Mission archive attachment has conflicting custody records.',
+    )
+  }
+  return candidate
+}
+
 /** Reads the exhaustive database-only attachment reference ledger without opening files. */
 function readArchiveAttachmentReferenceLedger(input) {
   if (!input?.db || typeof input.db.prepare !== 'function') {
@@ -262,19 +302,7 @@ function readArchiveAttachmentReferenceLedger(input) {
       ? normalizeRestoredAttachmentPath(record.path, input.missionId)
       : normalizeAttachmentPath(record.path, attachmentRoot)
     let custody = null
-    for (const candidate of record.custody) {
-      if (custody !== null && (
-        candidate.attachmentId !== custody.attachmentId
-        || candidate.sizeBytes !== custody.sizeBytes
-        || candidate.sha256 !== custody.sha256
-      )) {
-        throw new ArchiveAttachmentError(
-          'ARCHIVE_ATTACHMENT_INVALID',
-          'Mission archive attachment has conflicting custody records.',
-        )
-      }
-      custody = candidate
-    }
+    for (const candidate of record.custody) custody = mergeCustody(custody, candidate)
     const references = record.references.slice().sort((left, right) => {
       const leftKey = `${left.referenceKind}\u0000${left.referenceId}`
       const rightKey = `${right.referenceKind}\u0000${right.referenceId}`
@@ -679,6 +707,7 @@ module.exports = {
   projectAttachmentManifest,
   readCustodyV2,
   readEventAttachment,
+  readRecordedAttachmentCustody,
   readVersionState,
   readArchiveAttachmentReferenceLedger,
   streamArchiveAttachment,

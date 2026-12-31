@@ -2,7 +2,7 @@
 // could not use. The mission store records each such period as it settles; the
 // rows themselves are kept in the mission's evidence ledger.
 
-import type { ParticipantHistoryExclusion } from '../../infrastructure/mission-store/tauri-mission-store'
+import type { MissionParticipant, ParticipantHistoryExclusion } from '../../infrastructure/mission-store/tauri-mission-store'
 import { formatOperatorClockRange } from '../tracking/history-gap-warning'
 import type { TrackingWarning } from '../tracking/tracking-warnings'
 
@@ -58,18 +58,75 @@ export function buildParticipantHistoryExclusionWarning(
   }
 }
 
+/** Whether history that has finished loading is known to have left nothing out. */
+export type HistoryLeftOutCheck =
+  | { readonly kind: 'none_left_out' }
+  | { readonly kind: 'left_out', readonly deviceCount: number }
+  | { readonly kind: 'check_failed' }
+  | { readonly kind: 'unchecked' }
+
+/**
+ * Checks what was left out of a mission's history, or of one participant's.
+ * Finished loading does not mean nothing is missing, so only `none_left_out`
+ * may be described as loaded or complete.
+ *
+ * @param exclusions what the store reported, or null before it has answered
+ * @param missionId the mission being described
+ * @param deviceIds the devices to look at; omit for the whole mission, null when they are not known
+ * @returns the check's result; anything the store has not confirmed is `unchecked`
+ */
+export function checkHistoryLeftOut(
+  exclusions: ParticipantHistoryExclusions | null,
+  missionId: string | null,
+  deviceIds?: readonly string[] | null,
+): HistoryLeftOutCheck {
+  if (exclusions === null || exclusions.missionId !== missionId) return { kind: 'unchecked' }
+  if (exclusions.devices === null) return { kind: 'check_failed' }
+  if (exclusions.devices.length === 0) return { kind: 'none_left_out' }
+  if (deviceIds === null) return { kind: 'unchecked' }
+  const deviceCount = exclusions.devices
+    .filter((device) => deviceIds === undefined || deviceIds.includes(device.traccar_device_id)).length
+  return deviceCount === 0 ? { kind: 'none_left_out' } : { kind: 'left_out', deviceCount }
+}
+
+/** Checks one participant row: its own device, or every member whose history the group needed. */
+export function checkParticipantHistoryLeftOut(
+  exclusions: ParticipantHistoryExclusions | null,
+  participant: Pick<MissionParticipant, 'mission_id' | 'kind' | 'traccar_device_id' | 'backfill_member_device_ids'>,
+): HistoryLeftOutCheck {
+  const deviceIds = participant.kind === 'group'
+    ? participant.backfill_member_device_ids ?? null
+    : participant.traccar_device_id === null ? null : [participant.traccar_device_id]
+  return checkHistoryLeftOut(exclusions, participant.mission_id, deviceIds)
+}
+
+/** The words that follow "finished loading, but"; null when nothing was left out. */
+export function describeHistoryLeftOut(check: HistoryLeftOutCheck, isGroup = false): string | null {
+  if (check.kind === 'none_left_out') return null
+  if (check.kind === 'check_failed') return 'the app could not check whether any positions were left out'
+  if (check.kind === 'unchecked') return 'the app has not yet checked whether any positions were left out'
+  const whose = isGroup ? ` for ${check.deviceCount} ${check.deviceCount === 1 ? 'person' : 'people'}` : ''
+  return `some positions were left out${whose} (see the Tracking panel)`
+}
+
 /** Keeps the store's answer for the current mission, for as long as one tracking runtime lives. */
 export type ParticipantHistoryExclusionReader = {
   /**
-   * Reads the store again. Needed at start, when the mission changes and after
-   * each window that left rows out, so the warning never depends on this
-   * process having fetched them. A failed read is shown and tried again; it is
-   * never taken as "nothing is missing".
+   * Reads the store again. Needed at start and when the mission changes, so the
+   * warning never depends on this process having fetched the rows. A failed
+   * read is shown and tried again; it is never taken as "nothing is missing".
    */
   readonly refresh: () => Promise<void>
+  /**
+   * Saves a window that left rows out, then reads the store again. That save can
+   * also finish the device's history, so the earlier answer is not shared from
+   * just before it until the new read returns. The warning keeps what it had.
+   */
+  readonly refreshAfter: <T>(save: () => Promise<T>) => Promise<T>
   /** Forgets the last answer, for a mission change. */
   readonly clear: () => void
   readonly warning: (nowMs: number) => TrackingWarning | null
+  /** Stops reading and sharing. Call it before the runtime stops being active. */
   readonly dispose: () => void
 }
 
@@ -85,11 +142,20 @@ export function createParticipantHistoryExclusionReader(dependencies: {
   readonly currentMissionId: () => string | null
   readonly isActive: () => boolean
   readonly onChange: () => void
+  /** Shares each answer with the Mission panel; null while there is none. */
+  readonly publish: (exclusions: ParticipantHistoryExclusions | null) => void
   readonly logger: { readonly warn: (message: string, error: unknown) => void }
 }): ParticipantHistoryExclusionReader {
   let exclusions: ParticipantHistoryExclusions | null = null
   let sequence = 0
   let retryTimer: ReturnType<typeof setTimeout> | null = null
+  let saving = false
+
+  /** Keeps the answer and shares it, unless a save may outdate it or a newer runtime now owns it. */
+  function setAnswer(answer: ParticipantHistoryExclusions | null): void {
+    exclusions = answer
+    if (dependencies.isActive()) dependencies.publish(saving ? null : answer)
+  }
 
   /** Overtakes any read still in flight and any retry still waiting. */
   function supersede(): number {
@@ -108,23 +174,42 @@ export function createParticipantHistoryExclusionReader(dependencies: {
     try {
       const devices = await read(missionId)
       if (!isCurrent()) return
-      exclusions = { missionId, devices }
+      setAnswer({ missionId, devices })
     } catch (error) {
       if (!isCurrent()) return
       dependencies.logger.warn('Participant history left out of this mission could not be read; it will retry.', error)
-      exclusions = { missionId, devices: null }
+      setAnswer({ missionId, devices: null })
       retryTimer = setTimeout(() => { void refresh() }, READ_RETRY_MS)
     }
     dependencies.onChange()
   }
 
+  async function refreshAfter<T>(save: () => Promise<T>): Promise<T> {
+    saving = true
+    setAnswer(exclusions)
+    try {
+      return await save()
+    } finally {
+      saving = false
+      await refresh()
+    }
+  }
+
+  // An earlier runtime's answer may predate rows it left out as it stopped.
+  setAnswer(null)
+
   return {
     refresh,
+    refreshAfter,
     clear: () => {
       supersede()
-      exclusions = null
+      setAnswer(null)
     },
     warning: (nowMs) => buildParticipantHistoryExclusionWarning(exclusions, dependencies.currentMissionId(), nowMs),
-    dispose: () => { supersede() },
+    dispose: () => {
+      supersede()
+      // A window may still be saved while tracking stops, with nothing left to read it back.
+      if (dependencies.isActive()) dependencies.publish(null)
+    },
   }
 }

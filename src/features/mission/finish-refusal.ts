@@ -7,8 +7,17 @@ import type { ParticipantBackfillCheckpoint } from '../../infrastructure/mission
  */
 const HISTORY_INCOMPLETE_REFUSAL = /participant history backfill checkpoint\(s\) are incomplete/
 
-/** Said once every earlier track has loaded after a refused Finish (DON-376). */
-export const HISTORY_NOW_LOADED_NOTE = 'Earlier tracks have now loaded. Press Confirm Finish again.'
+/**
+ * The note once fetching has finished after a refused Finish (DON-376). Finish is no
+ * longer held up, but tracks with positions left out are not called loaded.
+ *
+ * @param leftOutNote what may be missing, or null when nothing was left out
+ */
+export function describeHistoryNowLoaded(leftOutNote: string | null): string {
+  return leftOutNote === null
+    ? 'Earlier tracks have now loaded. Press Confirm Finish again.'
+    : `Earlier tracks have finished loading, but ${leftOutNote}. Press Confirm Finish again.`
+}
 
 /**
  * The participant list shows no earlier tracks left, but it may be older than
