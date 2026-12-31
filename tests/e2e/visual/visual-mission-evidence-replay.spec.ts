@@ -57,7 +57,7 @@ Report each item and overall PASS or FAIL.`,
       severity: 'critical',
       verificationPrompt: `Verify the SAR Tracker Replay workspace:
 1. It must explicitly say Replay is data known at the selected time, not a historical screen.
-2. It must state that the operational live map/current safety positions remain live.
+2. It must state that Replay does not change the live map, and must not claim live positions are arriving.
 3. A selected local time and Europe/Dublin timezone must be visible.
 4. Exact-evidence progress/counts must be visible.
 5. An evidence limitation must explicitly explain that undated GPX remains static and is excluded from precise replay.

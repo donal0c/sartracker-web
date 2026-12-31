@@ -55,7 +55,7 @@ describe('live Mission Review attachment [audit B3]', () => {
         }),
       }),
       source: 'live',
-      controller: { load: vi.fn().mockResolvedValue(undefined) } as unknown as MissionReviewController,
+      controller: { load: vi.fn().mockResolvedValue(undefined), cancelRunningReplay: vi.fn() } as unknown as MissionReviewController,
     } as never)
     await act(async () => { root.render(createElement(MissionReviewWorkspace)) })
     await click(Array.from(host.querySelectorAll('button')).find((button) => button.textContent === 'Marker Log'))
@@ -127,6 +127,17 @@ describe('live Mission Review attachment [audit B3]', () => {
 
     expect(host.querySelector('[data-testid="mission-review-path-error"]')?.textContent).toMatch(/another attachment is opening/i)
     expect(host.querySelector('[data-testid="mission-review-path-feedback"]')).toBeNull()
+  })
+
+  it.each([
+    ['altered', 'This attachment no longer matches the copy recorded when it was saved, so it has been altered or damaged since. SAR Tracker did not open it.', /do not rely on.*leave it where it is/iu, /open it again/iu],
+    ['missing', 'The saved attachment file is missing from this laptop.', /check that the file is still there, then open it again/iu, /do not rely/iu],
+  ])('gives advice that fits an %s file [DON-481]', async (_name, reason, expected, wrong) => {
+    openReviewedMarkerAttachment.mockRejectedValueOnce(new Error(reason))
+    await click(host.querySelector('[data-testid="mission-review-marker-open-attachment"]'))
+    const advice = host.querySelector('[data-testid="review-failure-advice"]')?.textContent
+    expect(advice).toMatch(expected)
+    expect(advice).not.toMatch(wrong)
   })
 
   it('keeps one marker\'s failure notice when another marker with the same file opens', async () => {

@@ -51,6 +51,7 @@ describe('Mission Review GPX pagination', () => {
       }),
       controller: {
         load: vi.fn().mockResolvedValue(undefined),
+        cancelRunningReplay: vi.fn(),
         loadNextGpxImports,
       } as unknown as MissionReviewController,
     })
@@ -106,6 +107,7 @@ describe('Mission Review GPX pagination', () => {
       }),
       controller: {
         load: vi.fn().mockResolvedValue(undefined),
+        cancelRunningReplay: vi.fn(),
         refreshSelectedMission: vi.fn().mockResolvedValue(undefined),
       } as unknown as MissionReviewController,
     })

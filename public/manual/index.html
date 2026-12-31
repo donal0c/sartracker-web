@@ -1506,6 +1506,8 @@
             <li>Tabs: <strong>Mission Details</strong> (counts, dates, the audit log), <strong>Replay</strong>, <strong>Search Passes</strong>, <strong>Marker Log</strong>, <strong>Layer Console</strong>.</li>
             <li>In <strong>Marker Log</strong>, use <strong>Irish Grid</strong> for the TM65 letter reference. It keeps the entered precision when the reference matches the saved position. Otherwise it uses the saved latitude and longitude. <strong>Outside Ireland</strong> means the position is beyond the supported grid area. <strong>ITM</strong> is the separate pair of recorded metre coordinates.</li>
             <li>In <strong>Marker Log</strong>, <strong>Open Attachment</strong> sends a viewing copy of the marker's photo or file to your default app, for current and finished missions. The original evidence stays unchanged. Changes made in the other app are not saved to the mission, and SAR Tracker deletes its viewing copies when it closes, or the next time it starts if another app still has one open. To keep an edited version, save it to a folder of your own. If another app leaves extra files beside a viewing copy, SAR Tracker deletes nothing in that folder while they are there, and Review shows where it is. Viewing copies kept this way count towards the space allowed for them. If that space runs out, SAR Tracker says so and does not open another attachment until you move anything you need out of that folder and delete the rest. Files left there by beta 13.9 are also kept until you delete them, because SAR Tracker cannot tell its own copies from yours. If the marker's attachment has changed since Review loaded, Review asks you to <strong>Refresh</strong> before opening it. If the saved file no longer matches the copy recorded when it was added, Review does not open it and warns you that it was altered. Do not rely on it as evidence. Files saved before SAR Tracker recorded this check still open, but cannot be checked.</li>
+            <li>In <strong>Marker Log</strong>, <strong>Zoom</strong> moves the live map, so it works only for the mission that is running or paused. For any other mission it is off, and Review says why. The marker search and type filter clear when Review moves to another mission.</li>
+            <li>If an archive attempt failed, the audit log says why, where SAR Tracker recorded a reason, and gives a code to quote to support.</li>
             <li>The audit log hides raw position chatter by default. Tick <strong>Show every position update</strong> to see it.</li>
           </ul>
 
@@ -1521,11 +1523,12 @@
             <li>Where dots overlap, zoom in or hide a category to inspect another point. If you move the map before the details appear, click the dot again.</li>
             <li>If Replay says the map is still updating, click again once the points settle. If details are unavailable, press <strong>Replay data known at this time</strong> again.</li>
             <li>Tick or untick the categories to focus. This only changes the Replay map.</li>
-            <li>If another mission opens while Replay is still loading, that Replay is cancelled. Press <strong>Replay data known at this time</strong> again for the mission now shown.</li>
+            <li>If you close Review, or another mission opens, while Replay is still loading, SAR Tracker asks that Replay to stop. It may still be running for a while and may slow the next one. Press <strong>Replay data known at this time</strong> to run it again for the mission now shown. Changing tab does not cancel it.</li>
             <li>Press <strong>Return to Live / now</strong> to leave.</li>
           </ol>
           <p>
-            Replay is read-only and never touches the live map. It does not replay your old zoom or panels;
+            Replay is read-only and never touches the live map. It does not check whether live positions are
+            arriving: read the tracking status in the top bar for that. It does not replay your old zoom or panels;
             it shows evidence. Future times are refused. A time that does not exist (clocks going forward) is
             refused. In the repeated autumn hour you are asked to choose which one you mean. If something is
             missing or could not be drawn, Replay says so instead of showing a clean map.
@@ -1582,6 +1585,8 @@
           <p>
             If an attachment or other file will not open from Review, a <strong>File not opened</strong> line
             and notice appear in the same two places. They stay until the file opens or you press <strong>Dismiss</strong>.
+            If the notice says the file was altered or damaged, or that its integrity record is damaged, do not
+            rely on it as evidence. Leave it where it is and report it.
           </p>
         </section>
 
@@ -1664,7 +1669,9 @@
           </figure>
           <p>
             <strong>Restore for correction</strong> needs an authorizing admin and a reason. It opens a new live
-            revision; the earlier archive is never changed. If a photo file is removed or changed while the restore
+            revision; the earlier archive is never changed. If Review then says <strong>Mission panel not
+            updated</strong>, the Mission panel may still show the old status. Press <strong>Refresh</strong> in
+            Review until the notice goes. If a photo file is removed or changed while the restore
             runs, or is recorded under the wrong photo ID, the restore stops and the mission stays locked. Do not open, move or edit
             the mission's photo files outside SAR Tracker during a restore: a change in its last moments cannot be detected. <strong>Admin Unlock</strong> on the Governance card
             also needs a named admin and a reason. Use both only when your coordinator tells you to.

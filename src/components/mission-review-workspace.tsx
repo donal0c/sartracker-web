@@ -13,7 +13,7 @@ import {
   type MissionReviewSnapshot,
 } from '../features/mission-review/mission-review-model'
 import { getMissionReviewSelectionClassName } from '../features/mission-review/mission-review-selection-style'
-import { useReviewFailureStore } from '../features/mission-review/review-failure-store'
+import { MISSION_PANEL_FAILURE_KEY, useReviewFailureStore } from '../features/mission-review/review-failure-store'
 import { useMissionReviewStore } from '../features/mission-review/mission-review-store'
 import type { MissionReviewController } from '../features/mission-review/start-mission-review-runtime'
 import { useMissionReviewWorkspaceStore } from '../features/mission-review/mission-review-workspace-store'
@@ -198,12 +198,28 @@ export function MissionReviewWorkspace() {
     }
   }, [controller, missionPhase, open, reviewSource, runningMissionId])
 
+  // Leaving Review stops Replay work nobody is watching. Changing tab does not leave.
+  useEffect(() => {
+    if (!open || controller === null) return
+    return () => controller.cancelRunningReplay()
+  }, [controller, open])
+
   // Open results belong to the mission they were pressed on.
   const shownMissionId = snapshot?.mission.id ?? null
   const shownMissionIdRef = useRef(shownMissionId)
   useLayoutEffect(() => {
     shownMissionIdRef.current = shownMissionId
     setPathStatuses({})
+  }, [shownMissionId])
+
+  // Marker filters belong to the mission they were set for. Left on, they hide the
+  // next mission's markers. Reloading or reopening the same mission keeps them.
+  const filteredMissionIdRef = useRef(shownMissionId)
+  useLayoutEffect(() => {
+    if (shownMissionId === null || shownMissionId === filteredMissionIdRef.current) return
+    filteredMissionIdRef.current = shownMissionId
+    setMarkerQuery('')
+    setMarkerType('all')
   }, [shownMissionId])
 
   useEffect(() => {
@@ -273,6 +289,9 @@ export function MissionReviewWorkspace() {
               void Promise.all([
                 controller.refreshSelectedMission(),
                 archiveReviewController?.refreshTimeline() ?? Promise.resolve(),
+                ...useReviewFailureStore.getState().failures
+                  .filter((failure) => failure.kind === 'mission-panel')
+                  .map((failure) => refreshMissionPanel(failure.missionName)),
               ])
             }}
             type="button"
@@ -300,7 +319,7 @@ export function MissionReviewWorkspace() {
           data-testid="mission-review-docked-readonly-note"
           role="status"
         >
-          Replay is read-only and the operational map stays live. Search Operations records only
+          Replay is read-only and does not change the live map. Search Operations records only
           explicit coordinator evidence — close Review or press Esc to return full width.
         </p>
       ) : null}
@@ -379,11 +398,15 @@ export function MissionReviewWorkspace() {
                   if (archiveReviewController === null) {
                     throw new Error('Archive correction restore is unavailable.')
                   }
+                  const restoredMissionName = archiveTimeline
+                    .find((entry) => entry.mission.id === retainedArchiveSession?.missionId)?.mission.name
+                    ?? 'the archived mission'
                   try {
                     await archiveReviewController.restoreForCorrection(input)
                   } finally {
-                    // Refresh governance even when the correction committed but
+                    // Refresh both even when the correction committed but
                     // leaves a durable custody-recovery blocker visible.
+                    await refreshMissionPanel(restoredMissionName)
                     if (controller !== null) {
                       await controller.refreshSelectedMission().catch(() => undefined)
                     }
@@ -537,8 +560,12 @@ export function MissionReviewWorkspace() {
                       onSelectMarker={setSelectedMarkerId}
                       pathError={pathError}
                       pathFeedback={pathFeedback}
+                      zoomBlockedReason={boundMission === null
+                        ? `Zoom is off. ${snapshot.mission.name} is not the mission running now, and Zoom moves the live map.`
+                        : null}
                       onZoomMarker={() => {
                         if (
+                          boundMission === null ||
                           selectedMarker === null ||
                           !isValidWgs84(selectedMarker.lat, selectedMarker.lon)
                         ) {
@@ -661,6 +688,26 @@ export function MissionReviewWorkspace() {
     ) : null}
     </>
   )
+
+  /**
+   * Re-reads the Mission panel's status after an archive restore. A failure is
+   * reported as its own problem, because the restore itself may have been saved. The
+   * governance runtime clears that report on its next successful read.
+   */
+  async function refreshMissionPanel(missionName: string): Promise<void> {
+    try {
+      if (governanceController === null) throw new Error('Mission controls are unavailable.')
+      await governanceController.refreshGovernanceMission()
+    } catch (error) {
+      useReviewFailureStore.getState().reportFailure({
+        key: MISSION_PANEL_FAILURE_KEY,
+        kind: 'mission-panel',
+        missionName,
+        reason: error instanceof Error ? error.message : 'The mission status could not be read.',
+        details: [],
+      })
+    }
+  }
 
   /** Ties an archived opening to its own evidence reference, whichever marker is selected. */
   function archivedAttachmentView(entry: ArchiveReviewAttachmentReference): string {
@@ -913,6 +960,8 @@ function MarkerLogTab(props: {
   readonly onMarkerTypeChange: (value: 'all' | 'ipp_lkp' | 'clue' | 'hazard' | 'casualty') => void
   readonly onSelectMarker: (markerId: string) => void
   readonly onZoomMarker: () => void
+  /** Why Zoom is off, or null when this is the running mission. */
+  readonly zoomBlockedReason: string | null
   readonly onOpenPath: (path: string | null) => void
   readonly pathFeedback: string | null
   readonly pathError: string | null
@@ -997,14 +1046,21 @@ function MarkerLogTab(props: {
                 </p>
               </div>
               <button
-                className="rounded-lg border border-stone-600 bg-stone-800 px-3 py-2 text-xs font-semibold text-stone-200"
+                aria-describedby={props.zoomBlockedReason === null ? undefined : 'mission-review-zoom-blocked'}
+                className="rounded-lg border border-stone-600 bg-stone-800 px-3 py-2 text-xs font-semibold text-stone-200 disabled:opacity-50"
                 data-testid="mission-review-marker-zoom"
+                disabled={props.zoomBlockedReason !== null}
                 onClick={props.onZoomMarker}
                 type="button"
               >
                 Zoom
               </button>
             </div>
+            {props.zoomBlockedReason === null ? null : (
+              <p className="mt-2 text-xs text-stone-300" data-testid="mission-review-zoom-blocked" id="mission-review-zoom-blocked">
+                {props.zoomBlockedReason}
+              </p>
+            )}
 
             <p className="mt-4 text-sm leading-relaxed text-stone-300">
               {selectedMarker.description}
