@@ -29,7 +29,7 @@ type Store = {
   endOuting(input: Readonly<Record<string, unknown>>): Promise<unknown>
   assignGpxImportToOuting(input: Readonly<Record<string, unknown>>): Promise<{ readonly outing_id: string }>
   readMissionReplay(input: Readonly<Record<string, unknown>>): Promise<{ readonly totalTrackCount: number }>
-  deleteGpxImport(importId: string, expectedSourcePath?: string): Promise<boolean>
+  deleteGpxImport(importId: string, expectedSourcePath?: string, expectedRevision?: number): Promise<boolean>
   upsertGpxImport(input: Readonly<Record<string, unknown>>): Promise<unknown>
   updateGpxImportPresentation(input: Readonly<Record<string, unknown>>): Promise<unknown>
   importGpxEvidencePaths(input: {
@@ -211,6 +211,7 @@ describe('watched GPX files that once held the same bytes [audit B5]', () => {
   it('keeps a name and colour the operator chose with the bytes they were given to', async () => {
     const sharedId = await shareOneTrack(gpxTrack('Team 1', INLINE_POINTS))
     await store.updateGpxImportPresentation({
+      expected_source_path: current, expected_revision_sequence: 1,
       id: sharedId, mission_id: missionId, display_name: 'Ridge party', metadata_json: '{"color":"#F032E6"}',
     })
     await writeFile(current, gpxTrack('Team 2', INLINE_POINTS, 500))
@@ -250,7 +251,7 @@ describe('watched GPX files that once held the same bytes [audit B5]', () => {
 
   it.each([INLINE_POINTS, CHUNKED_POINTS])('never revives the unchanged retired file when its changed copy is imported deliberately (%i points)', async (points) => {
     const sharedId = await shareOneTrack(gpxTrack('Team 1', points))
-    await store.deleteGpxImport(sharedId)
+    await store.deleteGpxImport(sharedId, current, 1)
     await writeFile(current, gpxTrack('Team 2', points, 500))
 
     const watched = await scan()
@@ -282,7 +283,7 @@ describe('watched GPX files that once held the same bytes [audit B5]', () => {
         points: [52, 52.1].map((lat, index) => ({ segment_index: 0, point_index: index, lat, lon: -9.7 })),
       }, 1, null, async () => {
         const staged = db.prepare("SELECT 1 FROM gpx_import_revisions WHERE import_state = 'staging'").get()
-        if (staged !== undefined) await store.deleteGpxImport(sharedId)
+        if (staged !== undefined) await store.deleteGpxImport(sharedId, current, 1)
       })).rejects.toThrow(/was retired while its replacement revision was staged/u)
     } finally {
       db.close()
@@ -333,7 +334,9 @@ describe('watched GPX files that once held the same bytes [audit B5]', () => {
   /** Gives a track an outing, as the operator does from its row. */
   async function assignOuting(importId: string, label: string): Promise<string> {
     const outing = await store.createOuting({ mission_id: missionId, label })
-    await store.assignGpxImportToOuting({ import_id: importId, outing_id: outing.id })
+    const row = (await tracks()).find((entry) => entry.id === importId)!
+    await store.assignGpxImportToOuting({ import_id: importId, outing_id: outing.id,
+      expected_source_path: row.source_path, expected_revision_sequence: row.revision_sequence })
     return outing.id
   }
 
@@ -448,6 +451,43 @@ describe('watched GPX files that once held the same bytes [audit B5]', () => {
     expect(await events('gpx_import_outing_cleared')).toEqual([expect.objectContaining({ gpx_import_id: sharedId, display_name: 'Team1' })])
   }, 60_000)
 
+  it.each([INLINE_POINTS, CHUNKED_POINTS])('requires a fresh choice after replacement in place (%i points) [DON-459]', async (points) => {
+    const original = gpxTrack('First', points)
+    const replacement = gpxTrack('Next', points, 500)
+    await writeFile(current, original)
+    const [selected] = (await scan(current)).imports
+    const outing = await store.createOuting({ mission_id: missionId, label: 'New outing' })
+    await writeFile(current, replacement)
+    expect((await scan(current)).imports).toMatchObject([{ id: selected!.id, revision_sequence: 2 }])
+    const before = await storedRows()
+    const target = { expected_source_path: current, expected_revision_sequence: selected!.revision_sequence }
+    const id = selected!.id
+    const refusal = /Nothing was changed.*choose again/u
+    await expect(store.assignGpxImportToOuting({ import_id: id, outing_id: outing.id, ...target })).rejects.toThrow(refusal)
+    await expect(store.updateGpxImportPresentation({
+      id, mission_id: missionId, metadata_json: '{"color":"#F032E6"}', ...target,
+    })).rejects.toThrow(refusal)
+    await expect(store.deleteGpxImport(id, current, 1)).rejects.toThrow(refusal)
+    await expect(store.deleteGpxImport(id, current)).rejects.toThrow(refusal)
+    await expect(store.assignGpxImportToOuting({
+      import_id: id, outing_id: outing.id, expected_source_path: current,
+    })).rejects.toThrow(refusal)
+    await expect(store.updateGpxImportPresentation({
+      id, mission_id: missionId, display_name: 'Wrong name', ...target, expected_revision_sequence: '2',
+    })).rejects.toThrow(refusal)
+    expect(await storedRows()).toEqual(before)
+
+    await store.assignGpxImportToOuting({ import_id: id, outing_id: outing.id, ...target, expected_revision_sequence: 2 })
+    await writeFile(current, gpxTrack('Next', points + 1, 500))
+    expect((await scan(current)).imports).toMatchObject([{ id, revision_sequence: 4 }])
+    await expect(store.deleteGpxImport(id, current, 3)).rejects.toThrow(refusal)
+    expect(await tracks()).toMatchObject([{ id, outing_id: outing.id, retired_at: null }])
+    await store.updateGpxImportPresentation({ id, mission_id: missionId, ...target, expected_revision_sequence: 4, metadata_json: '{"color":"#F032E6"}' })
+    await expect(store.deleteGpxImport(id, current, 4)).resolves.toBe(true)
+    expect(await read('SELECT source_bytes_base64 FROM gpx_import_revisions WHERE import_id = ? ORDER BY revision_sequence LIMIT 2', id))
+      .toEqual([original, replacement].map((bytes) => ({ source_bytes_base64: Buffer.from(bytes).toString('base64') })))
+  }, 60_000)
+
   it('refuses a change aimed at a file that a running scan has already moved to its own track', async () => {
     const sharedId = await shareOneTrack(gpxTrack('Team 1', INLINE_POINTS))
     const later = path.join(path.dirname(current), 'Later.gpx')
@@ -461,12 +501,12 @@ describe('watched GPX files that once held the same bytes [audit B5]', () => {
       // The operator's row still reads Current.gpx, with the ID that now belongs to Team1.gpx.
       const before = await storedRows()
       const refusal = /Nothing was changed.*this track now shows Team1\.gpx/u
-      await expect(store.deleteGpxImport(sharedId, current)).rejects.toThrow(refusal)
+      await expect(store.deleteGpxImport(sharedId, current, 1)).rejects.toThrow(refusal)
       await expect(store.assignGpxImportToOuting({
-        import_id: sharedId, outing_id: outing.id, expected_source_path: current,
+        import_id: sharedId, outing_id: outing.id, expected_source_path: current, expected_revision_sequence: 1,
       })).rejects.toThrow(refusal)
       await expect(store.updateGpxImportPresentation({
-        id: sharedId, mission_id: missionId, metadata_json: '{"color":"#F032E6"}', expected_source_path: current,
+        id: sharedId, mission_id: missionId, metadata_json: '{"color":"#F032E6"}', expected_source_path: current, expected_revision_sequence: 1,
       })).rejects.toThrow(refusal)
       expect(await storedRows()).toEqual(before)
     } finally {
@@ -476,8 +516,8 @@ describe('watched GPX files that once held the same bytes [audit B5]', () => {
 
     // From the refreshed list the same changes reach the file they name.
     const newId = (await tracks()).find((row) => row.source_path === current)!.id
-    await store.assignGpxImportToOuting({ import_id: newId, outing_id: outing.id, expected_source_path: current })
-    await expect(store.deleteGpxImport(newId, current)).resolves.toBe(true)
+    await store.assignGpxImportToOuting({ import_id: newId, outing_id: outing.id, expected_source_path: current, expected_revision_sequence: 1 })
+    await expect(store.deleteGpxImport(newId, current, 2)).resolves.toBe(true)
     expect((await tracks()).find((row) => row.id === sharedId)).toMatchObject({ source_path: team1, outing_id: null, retired_at: null })
   }, 60_000)
 

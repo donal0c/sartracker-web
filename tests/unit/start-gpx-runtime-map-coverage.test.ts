@@ -111,7 +111,7 @@ describe('GPX runtime map coverage and watched rescans [DON-350]', () => {
     await waiting
 
     // Page one of the held read already holds team-00 with its old presentation.
-    const saving = controller.updateImportColor('team-00', '#2563eb')
+    const saving = controller.updateImportColor(thirty[0]!, '#2563eb')
     await vi.waitFor(() => expect(held.store.updateGpxImportPresentation).toHaveBeenCalledTimes(1))
     held.releaseAll()
     const saved = await saving
@@ -132,7 +132,7 @@ describe('GPX runtime map coverage and watched rescans [DON-350]', () => {
     const refreshing = controller.refreshMission('mission-1')
     await waiting
 
-    const assigning = controller.assignImportToOuting('team-01', 'outing-7')
+    const assigning = controller.assignImportToOuting(thirty[1]!, 'outing-7')
     await vi.waitFor(() => expect(held.store.assignGpxImportToOuting).toHaveBeenCalledTimes(1))
     held.releaseAll()
     await assigning
@@ -153,7 +153,7 @@ describe('GPX runtime map coverage and watched rescans [DON-350]', () => {
     await waiting
 
     const colours = ['#111111', '#222222', '#333333', '#444444', '#555555']
-    const saves = colours.map((colour) => controller.updateImportColor('team-00', colour))
+    const saves = colours.map((colour) => controller.updateImportColor(thirty[0]!, colour))
     await vi.waitFor(() => expect(held.store.updateGpxImportPresentation).toHaveBeenCalledTimes(colours.length))
     // Only the first read is let through; any read the saves started stays held.
     held.releaseOldest()
@@ -405,6 +405,49 @@ describe('GPX runtime map coverage and watched rescans [DON-350]', () => {
     expect(error).toContain('/watch holds more than 1000 GPX files')
   })
 
+  it('does not retarget an old control after a same-path refresh [DON-459]', async () => {
+    const applyRuntime = vi.fn()
+    const old = storedImport('Current')
+    const listed = [old]
+    const change = vi.fn()
+    const store = pagedStore(listed, {
+      deleteGpxImport: change, assignGpxImportToOuting: change, updateGpxImportPresentation: change,
+    })
+    const controller = await startGpxRuntime({ gpxStore: store, applyRuntime })
+    await controller.refreshMission('mission-1')
+    listed[0] = storedImport('Current', 2)
+    await controller.refreshMission('mission-1')
+    await expect(controller.deleteImport(old)).rejects.toThrow(/choose again/)
+    await expect(controller.assignImportToOuting(old, 'outing-1')).rejects.toThrow(/choose again/)
+    await expect(controller.updateImportColor(old, '#F032E6')).rejects.toThrow(/choose again/)
+    expect(change).not.toHaveBeenCalled()
+    expect(store.upsertGpxImport).not.toHaveBeenCalled()
+    expect(lastRuntime(applyRuntime).imports).toEqual(listed)
+  })
+
+  it('does not apply an earlier colour to a newer version returned by an in-flight map read [DON-459]', async () => {
+    const applyRuntime = vi.fn()
+    const old = storedImport('Current')
+    const replacement = storedImport('Current', 2)
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const listGpxMapProjectionPage = vi.fn(async () => {
+      await gate
+      return { entries: [replacement], undrawn: [], totalActive: 1, truncated: false, nextCursor: null }
+    })
+    const store = pagedStore([old], {
+      listGpxMapProjectionPage,
+      updateGpxImportPresentation: vi.fn().mockResolvedValue({ ...old, metadata_json: '{"color":"#F032E6"}' }),
+    })
+    const controller = await startGpxRuntime({ gpxStore: store, applyRuntime })
+    const refresh = controller.refreshMission('mission-1')
+    await vi.waitFor(() => expect(listGpxMapProjectionPage).toHaveBeenCalled())
+    await controller.updateImportColor(old, '#F032E6')
+    release()
+    await refresh
+    expect(lastRuntime(applyRuntime).mapImports).toEqual([replacement])
+  })
+
   it.each(['retire', 'outing', 'colour'] as const)('names the file on the row for a %s change, and re-reads the list when the store refuses it [audit B5]', async (action) => {
     const applyRuntime = vi.fn()
     const listed = [storedImport('Current')]
@@ -417,12 +460,12 @@ describe('GPX runtime map coverage and watched rescans [DON-350]', () => {
     // A scan that is still running gave the row's ID to the other file.
     listed[0] = { ...storedImport('Current'), source_path: '/watch/Team1.gpx', file_name: 'Team1.gpx', display_name: 'Team1' }
 
-    await expect(action === 'retire' ? controller.deleteImport('Current')
-      : action === 'outing' ? controller.assignImportToOuting('Current', 'outing-1')
-        : controller.updateImportColor('Current', '#F032E6')).rejects.toThrow(/^Nothing was changed\.$/u)
+    await expect(action === 'retire' ? controller.deleteImport(storedImport('Current'))
+      : action === 'outing' ? controller.assignImportToOuting(storedImport('Current'), 'outing-1')
+        : controller.updateImportColor(storedImport('Current'), '#F032E6')).rejects.toThrow(/^Nothing was changed\.$/u)
 
-    if (action === 'retire') expect(refused).toHaveBeenCalledWith('Current', '/watch/Current.gpx')
-    else expect(refused).toHaveBeenCalledWith(expect.objectContaining({ expected_source_path: '/watch/Current.gpx' }))
+    if (action === 'retire') expect(refused).toHaveBeenCalledWith('Current', '/watch/Current.gpx', 1)
+    else expect(refused).toHaveBeenCalledWith(expect.objectContaining({ expected_source_path: '/watch/Current.gpx', expected_revision_sequence: 1 }))
     expect(lastRuntime(applyRuntime).imports).toMatchObject([{ id: 'Current', display_name: 'Team1' }])
     expect(lastRuntime(applyRuntime).mapImports).toMatchObject([{ id: 'Current', display_name: 'Team1' }])
   })

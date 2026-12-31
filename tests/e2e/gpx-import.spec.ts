@@ -21,6 +21,45 @@ test.describe('M22 GPX import parity', () => {
     await expect(page.getByTestId('gpx-import-panel')).toBeVisible()
   })
 
+  test('refuses a queued retirement when the same GPX file changes [DON-459]', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 1100 })
+    const id = await page.evaluate(async () => {
+      const harness = window.__SARTRACKER_BROWSER_HARNESS__!
+      const file = {
+        sourcePath: '/tracks/ridge.gpx', fileName: 'ridge.gpx',
+        contents: '<gpx><trk><trkseg><trkpt lat="52" lon="-9"/><trkpt lat="53" lon="-9"/></trkseg></trk></gpx>',
+      }
+      await harness.importGpxFiles([file])
+      const { getBrowserHarnessStore } = await import('/src/features/browser-validation/browser-harness-store.ts')
+      const store = getBrowserHarnessStore()
+      const retire = store.deleteGpxImport
+      // Publish a replacement after the click, just before the store acts.
+      Object.assign(store, {
+        async deleteGpxImport(...args: Parameters<typeof retire>) {
+          Object.assign(store, { deleteGpxImport: retire })
+          await harness.importGpxFiles([{ ...file, contents: file.contents.replace('53', '54') }])
+          return retire(...args)
+        },
+      })
+      return harness.readState().gpxImports[0]!.id
+    })
+    const retire = page.getByTestId('gpx-import-list').getByRole('button', { name: 'Retire' })
+    await retire.click()
+    const warning = page.getByTestId('gpx-refused-change')
+    await expect(warning).toContainText(/ridge was not retired.*choose again/)
+    await expect(retire).toBeVisible()
+    expect(await page.evaluate(() => window.__SARTRACKER_BROWSER_HARNESS__!.readState().gpxImports))
+      .toMatchObject([{ id, revision_sequence: 2, retired_at: null }])
+    await captureElementAndRegister(page, 'gpx-import-panel', {
+      testId: 'gpx-stale-retirement', testName: 'Refused GPX retirement', area: 'layers', severity: 'high',
+      verificationPrompt: 'The warning names ridge, explains how to choose again and leaves the track listed.',
+      playwrightAssertions: ['Retirement refused', 'Replacement remains active'],
+    })
+    await retire.click()
+    await expect(warning).toHaveCount(0)
+    await expect(retire).toHaveCount(0)
+  })
+
   test('restores the chosen retired track without a file, even with repeated names [DON-323]', async ({ page }) => {
     await page.evaluate(() => window.__SARTRACKER_BROWSER_HARNESS__!.importGpxFiles(
       ['north', 'south'].map((folder, index) => ({

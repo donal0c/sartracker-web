@@ -48,7 +48,7 @@ type MissionEvidenceStore = {
   editOutingBoundaries(input: Readonly<Record<string, unknown>>): Promise<Readonly<Record<string, unknown>>>
   renameOuting(input: Readonly<Record<string, unknown>>): Promise<Readonly<Record<string, unknown>>>
   upsertGpxImport(input: Readonly<Record<string, unknown>>): Promise<Readonly<Record<string, unknown>>>
-  deleteGpxImport(importId: string): Promise<boolean>
+  deleteGpxImport(importId: string, path?: string, revision?: number): Promise<boolean>
   listGpxImports(missionId: string): Promise<readonly Readonly<Record<string, unknown>>[]>
   listGpxImportRevisions(importId: string): Promise<readonly Readonly<Record<string, unknown>>[]>
   listGpxImportPage(input: Readonly<Record<string, unknown>>): Promise<{
@@ -2524,7 +2524,7 @@ describe('mission evidence versioning [DON-277]', () => {
     expect(db.prepare(`SELECT import_state FROM gpx_import_revisions
       WHERE import_id = ? AND revision_sequence = 2`).get(imported.id))
       .toMatchObject({ import_state: 'staging' })
-    await expect(store.deleteGpxImport(String(imported.id))).resolves.toBe(true)
+    await expect(store.deleteGpxImport(String(imported.id), String(imported.source_path), 1)).resolves.toBe(true)
 
     await expect(publication).rejects.toThrow(/retired.*staged.*not published/iu)
     await expect(store.listGpxImports(mission.id)).resolves.toEqual([])
@@ -2584,7 +2584,7 @@ describe('mission evidence versioning [DON-277]', () => {
     db.close()
   })
 
-  it('audits the transaction-current GPX revision when publication wins retirement [DON-274 DON-278]', async () => {
+  it('requires a fresh choice and audits only that retirement when publication wins [DON-459] [DON-274 DON-278]', async () => {
     userDataPath = await mkdtemp(path.join(tmpdir(), 'sartracker-pr5-retirement-race-'))
     let publishReplacement = () => undefined
     store = createElectronMissionStore({
@@ -2606,7 +2606,12 @@ describe('mission evidence versioning [DON-277]', () => {
       }))
     }
 
-    await expect(store.deleteGpxImport(String(imported.id))).resolves.toBe(true)
+    await expect(store.deleteGpxImport(String(imported.id), String(imported.source_path), 1)).rejects.toThrow(/choose again/)
+    expect(db.prepare('SELECT retired_at FROM gpx_track_imports WHERE id = ?').get(imported.id)).toEqual({ retired_at: null })
+    expect(db.prepare("SELECT id FROM mission_events WHERE event_type = 'gpx_import_deleted'").all()).toEqual([])
+    publishReplacement = () => undefined
+    const [fresh] = await store.listGpxImports(mission.id)
+    await expect(store.deleteGpxImport(String(fresh!.id), String(fresh!.source_path), Number(fresh!.revision_sequence))).resolves.toBe(true)
 
     expect(db.prepare(`SELECT retired_at, revision_sequence, content_sha256
       FROM gpx_track_imports WHERE id = ?`).get(imported.id)).toMatchObject({
@@ -2748,7 +2753,7 @@ describe('mission evidence versioning [DON-277]', () => {
     store = await createStore()
     const mission = await store.createMission({ name: 'Retired GPX Receipt Mission' })
     const imported = await store.upsertGpxImport(gpxInput(mission.id, {}))
-    await store.deleteGpxImport(String(imported.id))
+    await store.deleteGpxImport(String(imported.id), String(imported.source_path), 1)
     const db = openDatabase(await databasePath())
     startGpxImportBatch(db, {
       batchId: 'retired-evidence-batch',
@@ -3048,6 +3053,7 @@ describe('mission evidence versioning [DON-277]', () => {
     const rendererPage = await store.listGpxImportPage({ missionId: mission.id, limit: 1 })
     const revisionPage = await store.listGpxImportRevisionPage({ importId: first.id, limit: 1 })
     const presentation = await store.updateGpxImportPresentation({
+      expected_source_path: revised.source_path, expected_revision_sequence: revised.revision_sequence,
       id: first.id,
       mission_id: mission.id,
       metadata_json: '{"color":"#F032E6"}',
@@ -3056,7 +3062,7 @@ describe('mission evidence versioning [DON-277]', () => {
       .not.toContain('source_bytes_base64')
     expect(revisionPage.entries[0]).not.toHaveProperty('geometry_json')
 
-    await expect(store.deleteGpxImport(String(first.id))).resolves.toBe(true)
+    await expect(store.deleteGpxImport(String(first.id), String(revised.source_path), 2)).resolves.toBe(true)
     await expect(store.listGpxImports(mission.id)).resolves.toEqual([])
     const db = openDatabase(await databasePath())
     expect(db.prepare('SELECT retired_at FROM gpx_track_imports WHERE id = ?').get(first.id))
@@ -3225,6 +3231,7 @@ describe('mission evidence versioning [DON-277]', () => {
 
     const assigned = await store.assignGpxImportToOuting({
       import_id: imported.id,
+      expected_source_path: imported.source_path, expected_revision_sequence: imported.revision_sequence,
       outing_id: outing.id,
       assigned_by: 'Coordinator One',
     })
@@ -3280,6 +3287,7 @@ describe('mission evidence versioning [DON-277]', () => {
     const startedAt = performance.now()
     await store.assignGpxImportToOuting({
       import_id: imported.id,
+      expected_source_path: imported.source_path, expected_revision_sequence: imported.revision_sequence,
       outing_id: outing.id,
       assigned_by: 'Coordinator One',
     })
@@ -3948,7 +3956,7 @@ describe('mission evidence versioning [DON-277]', () => {
     const first = await store.importGpxEvidencePaths({ missionId: mission.id, paths: [sourcePath] })
     expect(first.failures).toEqual([])
     const retiredId = first.imports[0]!.id
-    await expect(store.deleteGpxImport(retiredId)).resolves.toBe(true)
+    await expect(store.deleteGpxImport(retiredId, sourcePath, 1)).resolves.toBe(true)
 
     const copyPath = path.join(userDataPath!, 'Blasket Jun 14 (copy).gpx')
     await writeFile(copyPath, source)
@@ -3987,7 +3995,7 @@ describe('mission evidence versioning [DON-277]', () => {
       <trkpt lat="52.04" lon="-9.61"><time>2026-06-29T09:01:00Z</time></trkpt>
     </trkseg></trk></gpx>`)
     const first = await store.importGpxEvidencePaths({ missionId: mission.id, paths: [retiredPath] })
-    await expect(store.deleteGpxImport(first.imports[0]!.id)).resolves.toBe(true)
+    await expect(store.deleteGpxImport(first.imports[0]!.id, retiredPath, 1)).resolves.toBe(true)
     const countFailures = async () => {
       const db = openDatabase(await databasePath())
       try {
@@ -4383,7 +4391,7 @@ describe('mission evidence versioning [DON-277]', () => {
       <trkpt lat="52.04" lon="-9.61"><time>2026-06-29T09:01:00Z</time></trkpt>
     </trkseg></trk></gpx>`)
     const first = await store.importGpxEvidencePaths({ missionId: mission.id, paths: [sourcePath] })
-    await store.deleteGpxImport(first.imports[0]!.id)
+    await store.deleteGpxImport(first.imports[0]!.id, sourcePath, 1)
     await writeFile(sourcePath, '<gpx version="1.1"><trk><trkseg></trkseg></trk></gpx>')
     const dirName = path.basename(path.dirname(sourcePath))
     const spelled = `${path.dirname(sourcePath)}/../${dirName}/./${path.basename(sourcePath)}`
