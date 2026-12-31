@@ -17,6 +17,26 @@ const PASSPHRASE_SENTINEL = 'Archive-Passphrase-Sentinel-9!'
 const RECOVERY_CODE_SENTINEL = 'ARCH-RECOVERY-SENTINEL-7Z'
 
 describe('electron diagnostic sanitizer', () => {
+  it('keeps secrets private in mixed text and nested encoded records [DON-458]', () => {
+    const text = [
+      'Cookie: {"id":"Dummy Tail","next":"Second"}; more=Third',
+      'passphrase=[redacted] Tail',
+      'recovery code: "Dummy\nTail"',
+      'Authorization: Basic Dummy Tail',
+      'Authorization: Basic DummyTail==',
+      'payload: ' + JSON.stringify(JSON.stringify({ cookie: 'Dummy Tail' })),
+      'auth: Dummy private=Tail',
+      'password: Dummy private=Tail',
+      'password=Dummy private=Tail',
+      'payload: ' + JSON.stringify({ 'Set-Cookie': ['Dummy Tail'], copy: 'Dummy Tail', count: 7 }),
+      'status: healthy',
+    ].join('\n')
+    const safe = sanitizeDiagnosticText(text)
+    expect(safe).not.toMatch(/Tail|Dummy|Second|Third/)
+    expect(safe).toContain('"count":7')
+    expect(safe).toContain('status: healthy')
+  })
+
   it('redacts archive custody secrets across common free-form key variants [DON-248]', () => {
     const sanitized = sanitizeDiagnosticText(
       [
