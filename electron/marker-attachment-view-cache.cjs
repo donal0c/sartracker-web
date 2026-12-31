@@ -11,8 +11,9 @@ const DEFAULT_LIMITS = { maxEntries: 8, maxBytes: 64 * 1024 * 1024 }
 // app saved there is never mistaken for the copy, even after a restart.
 const STAGE_DIRECTORY_NAME = /^photo(\.[A-Za-z0-9_+-]{0,16})-([a-f0-9]{64})-[a-zA-Z0-9]{6}$/u
 const LEGACY_DIRECTORY_NAME = /^photo-[a-zA-Z0-9]{6}$/u
-// Left in a folder once other files have been seen in it. From then on, even
-// after a restart, only a file with the copy's exact bytes is ever deleted there.
+// Left in a folder once other files have been seen in it. Nothing is deleted while
+// they are there. Afterwards, even after a restart, only a file with the copy's
+// exact bytes is.
 const OTHER_FILES_NOTE = '.sar-tracker-other-files'
 const UNSAFE_DIRECTORY = 'VIEW_DIRECTORY_UNSAFE'
 const UNCHECKED_ROOT = 'VIEW_ROOT_UNCHECKED'
@@ -39,9 +40,11 @@ function createMarkerAttachmentViewCache({ profile, platform, stageLimits = DEFA
 
   /**
    * Unlinks only the app's own copy, without altering its permissions or
-   * following links. A file alone under the copy's name is the copy, edited or
-   * not. Once other files have been beside it, the name proves nothing, so only
-   * unchanged bytes do. Returns false when any other file remains.
+   * following links. Nothing is deleted while any other file is in the folder: an
+   * editor may be saving there, and could replace the copy just before it is
+   * deleted. A file alone under the copy's name is the copy, edited or not, unless
+   * other files have been beside it. Then only unchanged bytes prove it is.
+   * Returns false when any file is kept.
    */
   async function removeStage(directory) {
     try {
@@ -52,12 +55,11 @@ function createMarkerAttachmentViewCache({ profile, platform, stageLimits = DEFA
       let noted = files.includes(OTHER_FILES_NOTE)
       let othersRemain = files.some((file) => file !== copy?.name && file !== OTHER_FILES_NOTE)
       if (copy !== null) {
-        // Noted before the copy goes, so a failure can only keep a file, never lose one.
         if (othersRemain && !noted) {
           await noteOtherFiles(directory)
           noted = true
         }
-        if (files.includes(copy.name)) {
+        if (!othersRemain && files.includes(copy.name)) {
           const file = path.join(directory, copy.name)
           if (!noted || await hasDigest(file, directory, copy.sha256)) await unlinkStageFile(file).catch(ignoreMissing)
           else othersRemain = true
@@ -102,7 +104,7 @@ function createMarkerAttachmentViewCache({ profile, platform, stageLimits = DEFA
   /** Records that a file in a viewing folder may belong to the operator or another app, whatever its name. */
   async function noteOtherFiles(directory) {
     await fs.writeFile(path.join(directory, OTHER_FILES_NOTE),
-      'SAR Tracker deletes only its own unchanged viewing copy from this folder. It will not delete the other files here.\n',
+      'Files from another app have been in this folder. SAR Tracker deletes nothing here while they remain, and afterwards only its own unchanged viewing copy.\n',
       { flag: 'wx', mode: 0o600 }).catch((error) => {
       if (error?.code !== 'EEXIST') throw error
     })
@@ -116,20 +118,22 @@ function createMarkerAttachmentViewCache({ profile, platform, stageLimits = DEFA
     storedBytes -= entry.size
   }
 
-  /** Charges a copy that cannot be removed yet, so repeated opens cannot exceed the limits. */
+  /** Charges a copy that is kept or cannot be removed yet, so repeated opens cannot exceed the limits. */
   async function chargeRetained(directory) {
     const copy = stagedCopy(directory)
     // The previous release's folders cannot increase, and the operator's own
     // files in them must not use up the room for viewing evidence.
     if (copy === null) return
+    release(directory)
     let size
     try {
       size = (await fs.lstat(path.join(directory, copy.name))).size
     } catch (error) {
+      // Only other apps' files are left, which SAR Tracker does not limit.
+      if (error?.code === 'ENOENT') return
       // A copy that cannot be measured is charged as the largest one possible.
-      size = error?.code === 'ENOENT' ? 0 : MAX_ATTACHMENT_BYTES
+      size = MAX_ATTACHMENT_BYTES
     }
-    release(directory)
     entries.set(directory, { key: directory, directory, size })
     storedBytes += size
   }
@@ -153,8 +157,8 @@ function createMarkerAttachmentViewCache({ profile, platform, stageLimits = DEFA
         failure ??= new Error('Files left by another app remain in the viewing directory.')
       } catch (error) {
         failure ??= error
-        await chargeRetained(directory)
       }
+      await chargeRetained(directory)
       retained.add(directory)
     }
     if (failure !== undefined) throw failure
@@ -170,12 +174,16 @@ function createMarkerAttachmentViewCache({ profile, platform, stageLimits = DEFA
     return preparing
   }
 
-  /** Keeps failed or locked removals charged to the cache until actually removed. */
+  /** Keeps copies that were not removed charged to the cache until they are. */
   async function discard(entry) {
     const cleared = await removeStage(entry.directory)
     release(entry.key)
-    if (cleared) retained.delete(entry.directory)
-    else retained.add(entry.directory)
+    if (cleared) {
+      retained.delete(entry.directory)
+      return
+    }
+    retained.add(entry.directory)
+    await chargeRetained(entry.directory)
   }
 
   /** Retries leftovers in case the other app or the operator has since released them. */
@@ -197,9 +205,9 @@ function createMarkerAttachmentViewCache({ profile, platform, stageLimits = DEFA
     }
   }
 
-  /** Makes room before writing, skipping locked copies while another can be evicted. */
+  /** Makes room before writing, skipping kept or locked copies while another can be evicted. */
   async function reserve(size) {
-    for (const entry of entries.values()) {
+    for (const entry of [...entries.values()]) {
       if (entries.size < maxEntries && storedBytes + size <= maxBytes) break
       try {
         await discard(entry)

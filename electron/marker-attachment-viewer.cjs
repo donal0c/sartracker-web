@@ -197,7 +197,7 @@ function createMarkerAttachmentViewer({
       if (error?.code !== 'VIEW_CACHE_FULL') throw new Error(words.stagingFailure)
       const leftovers = stages.retainedFolder()
       throw new Error(leftovers === null ? words.stagingFull
-        : `${words.stagingFull} Files left from earlier viewing are in ${leftovers}.`)
+        : `${words.stagingFull} Files left from earlier viewing are in ${leftovers}. If closing them does not help, move anything you need out of that folder, then delete the rest.`)
     }
 
     try {
