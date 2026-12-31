@@ -7,6 +7,7 @@ export function createObservationClock() {
   // Source ids can be corrected. A changed timestamp is a different observation.
   const suspect = new Map<string, Set<string>>()
   const conflicts = new Map<string, { time: number, baseline: number }>()
+  const aheadAtReceipt = new Map<string, string>()
   let history: { input: readonly Fix[] | null, output: readonly Fix[], sound: Map<string, Map<string, string>> } | undefined
 
   /** Traccar ids and normalized timestamps contain no NUL. */
@@ -26,11 +27,25 @@ export function createObservationClock() {
     if (fix.fix_time_suspect || (!alreadySound && Date.parse(fix.timestamp) - now > FIX_TIME_AHEAD_TOLERANCE_MS)) {
       const entries = suspect.get(fix.device_id) ?? new Set<string>()
       // Only a late receipt for a row actually in the displayed history
-      // invalidates its projection. A skewed server can affect every poll.
+      // invalidates its projection. A new report need not rescan the trail.
       if (history?.sound.get(fix.device_id)?.get(fix.id) === fix.timestamp) history.input = null
       entries.add(key(fix))
       suspect.set(fix.device_id, entries)
     }
+  }
+
+  /** A smaller time after an initially fast report could be a correction
+   * or a delayed transmission. Neither arrival order nor the id proves it. */
+  function conflict(previous: Fix, incoming: Fix, repeated: boolean): void {
+    if ((!repeated && incoming.fix_time_suspect) || aheadAtReceipt.get(previous.device_id) === key(previous)) {
+      conflicts.set(previous.device_id, { time: Date.parse(incoming.timestamp), baseline: Date.parse(previous.timestamp) })
+    }
+  }
+
+  /** Retain only the most recent sound current observation for this purpose. */
+  function remember(fix: Fix, now: number): void {
+    if (Date.parse(fix.timestamp) > now && !fix.fix_time_suspect) aheadAtReceipt.set(fix.device_id, key(fix))
+    else if (aheadAtReceipt.get(fix.device_id) !== key(fix)) aheadAtReceipt.delete(fix.device_id)
   }
 
   /** Project only affected observations and keep ordinary objects shared. */
@@ -54,8 +69,8 @@ export function createObservationClock() {
         const ids = sound.get(fix.device_id) ?? new Map<string, string>()
         ids.set(fix.id, fix.timestamp)
         sound.set(fix.device_id, ids)
-      } else if (!repeated && previous && fix.timestamp > previous.timestamp) {
-        conflicts.set(fix.device_id, { time: Date.parse(fix.timestamp), baseline: Date.parse(previous.timestamp) })
+      } else if (!repeated && (!previous || Date.parse(fix.timestamp) > Date.parse(previous.timestamp))) {
+        conflicts.set(fix.device_id, { time: Date.parse(fix.timestamp), baseline: previous ? Date.parse(previous.timestamp) : -Infinity })
       }
       if (marked !== fix) (output ??= input.slice())[i] = marked
     }
@@ -76,5 +91,6 @@ export function createObservationClock() {
     return { ...fix, device_cache_stale: true, ...(conflict.time - now > FIX_TIME_AHEAD_TOLERANCE_MS
       ? { fix_time_ahead_of_clock: true } : { fix_time_unverified: true }) }
   }
-  return { observe, known, mark, breadcrumbs, warn }
+  return { observe, known, mark, breadcrumbs, warn, conflict, remember,
+    unresolved: (id: string) => conflicts.has(id) }
 }

@@ -7,7 +7,6 @@ import type {
   TrackingTimestampSource,
 } from './tracking-types'
 import { normalizeTrackingIsoTimestamp } from './tracking-timestamp'
-import { FIX_TIME_AHEAD_TOLERANCE_MS } from './tracking-snapshot-health'
 
 type RawTraccarDevice = {
   readonly id?: unknown
@@ -128,8 +127,6 @@ function readPosition(
     accuracy: asOptionalTelemetryNumber(raw.accuracy),
     timestamp: timestampResolution.timestamp,
     timestamp_source: timestampResolution.source,
-    ...(timestampResolution.source === 'fix' && aheadAtServer(timestampResolution.timestamp, raw.serverTime)
-      ? { fix_time_suspect: true } : {}),
     fix_time_unverified: timestampResolution.source !== 'fix',
     source: asOptionalTelemetryString(raw.protocol),
     data_origin: dataOrigin,
@@ -152,17 +149,6 @@ export function normalizeTraccarBreadcrumbPosition(
     throw new Error('Traccar breadcrumb position fixTime is required for exact history evidence.')
   }
   return position
-}
-
-/** A server receipt can establish a clock conflict before local history loads.
- * A missing or malformed optional receipt cannot disprove a valid GPS time. */
-function aheadAtServer(timestamp: string, receipt: unknown): boolean {
-  if (typeof receipt !== 'string') return false
-  try {
-    return Date.parse(timestamp) - Date.parse(asIsoTimestamp(receipt, 'serverTime')) > FIX_TIME_AHEAD_TOLERANCE_MS
-  } catch {
-    return false
-  }
 }
 
 function resolveTimestamp(raw: RawTraccarPosition): {

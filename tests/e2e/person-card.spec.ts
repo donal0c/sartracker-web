@@ -117,9 +117,10 @@ for (const renderer of ['maplibre', 'leaflet']) {
   })
 }
 
-test('clock catch-up cannot refresh a position or undo a correction [DON-523]', async ({ page }, testInfo) => {
+for (const renderer of ['maplibre', 'leaflet']) {
+test(`clock catch-up cannot refresh a position or undo a correction on ${renderer} [DON-523]`, async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1180, height: 760 })
-  await page.goto('/?missionHarness=1&missionModel=1')
+  await page.goto('/?missionHarness=1&missionModel=1' + (renderer === 'leaflet' ? '&mapRenderer=leaflet' : ''))
   await page.getByTestId('app-title').waitFor()
   await page.evaluate(() => window.__SARTRACKER_BROWSER_HARNESS__!.setParticipantDiscovery({
     groups: [], devices: [{ device_id: 'alpha', name: 'Alpha', status: 'online',
@@ -131,9 +132,9 @@ test('clock catch-up cannot refresh a position or undo a correction [DON-523]', 
   await page.getByTestId('mission-start-btn').click()
   await expect(page.getByTestId('mission-control')).toHaveAttribute('data-mission-phase', 'active')
   const start = Date.now()
-  const poll = async (seconds: number) => {
+  const poll = async (seconds: number, historyOnly = false) => {
     await page.clock.setFixedTime(new Date(start + seconds * 1000))
-    await page.evaluate(async ({ start, seconds }) => {
+    await page.evaluate(async ({ start, seconds, historyOnly }) => {
       const future = {
         id: '3', device_id: 'alpha', lat: 51.99817, lon: -9.74406, altitude: null,
         speed: null, battery: null, accuracy: null, timestamp: new Date(start + 600000).toISOString(),
@@ -143,10 +144,12 @@ test('clock catch-up cannot refresh a position or undo a correction [DON-523]', 
       const corrected = { ...future, id: '4', lat: 51.99917, timestamp: new Date(start + 510000).toISOString() }
       await window.__SARTRACKER_BROWSER_HARNESS__!.injectTrackingSnapshot({
         devices: [{ device_id: 'alpha', name: 'Alpha', status: 'online', last_seen: new Date().toISOString(), unique_id: null, category: null }],
-        positions: [seconds < 510 ? future : corrected], breadcrumbs: seconds >= 600 ? [future] : [],
+        positions: historyOnly ? [] : [seconds < 510 ? future : corrected], breadcrumbs: historyOnly || seconds >= 600 ? [future] : [],
       })
-    }, { start, seconds })
+    }, { start, seconds, historyOnly })
   }
+  await poll(0, true)
+  await expect(page.getByTestId('ws-tracking-headline')).toContainText('Check trail time')
   await poll(0)
   await openWorkspacePanel(page, 'people')
   await page.getByRole('button', { name: 'Show position for Alpha' }).click()
@@ -173,6 +176,7 @@ test('clock catch-up cannot refresh a position or undo a correction [DON-523]', 
   await expect(page.getByTestId('ws-tracking-headline')).toContainText('1 position time ahead of laptop clock')
   await page.screenshot({ path: testInfo.outputPath('history-warning.png') })
 })
+}
 
 test('a clock ahead of the laptop gets an amber explanation without an invented age [DON-386]', async ({ page }, testInfo) => {
   await page.goto('/?missionHarness=1')

@@ -69,16 +69,20 @@ export function createOperationalPositionRetention(): OperationalPositionRetenti
       const positions = scoped.positions.map((incoming, index) => {
         const previous = positionsByDevice.get(incoming.device_id)
         const candidate = clock.mark(incoming)
+        const cacheAge = Math.max(0, now - (cacheWrittenAtByDevice.get(incoming.device_id) ?? now))
         // A corrected tracker can send a smaller time. Never use a suspect
         // time as a high-water mark, or let its delayed copy undo recovery.
         if (previous && !clock.known(previous) && !previous.fix_time_suspect && previous.timestamp_source === 'fix' &&
           Date.parse(previous.timestamp) - now <= FIX_TIME_AHEAD_TOLERANCE_MS &&
-          (repeated[index] || (!candidate.fix_time_suspect && candidate.timestamp_source === 'fix' &&
+          cacheAge <= DEFAULT_CACHE_STALE_TTL_MS &&
+          (candidate.fix_time_suspect || (candidate.timestamp_source === 'fix' &&
             Date.parse(candidate.timestamp) < Date.parse(previous.timestamp)))) {
+          clock.conflict(previous, candidate, repeated[index] === true)
           return annotatePositionHealth(previous, newest.get(previous.device_id), observedAt,
-            DEFAULT_DEVICE_STALE_THRESHOLD_MS, now - (cacheWrittenAtByDevice.get(previous.device_id) ?? now),
+            DEFAULT_DEVICE_STALE_THRESHOLD_MS, cacheAge,
             DEFAULT_CACHE_STALE_TTL_MS)
         }
+        if (previous?.id !== candidate.id || previous.timestamp !== candidate.timestamp) clock.remember(candidate, now)
         return candidate.fix_time_suspect || candidate.fix_time_ahead_of_clock ||
           Date.parse(candidate.timestamp) - now > FIX_TIME_AHEAD_TOLERANCE_MS
           ? annotatePositionHealth(candidate, newest.get(candidate.device_id), observedAt,
@@ -136,14 +140,17 @@ export function createOperationalPositionRetention(): OperationalPositionRetenti
         }
       }
       const warned = filtered.positions.map(fix => clock.warn(fix, now))
-      if (retainedPositions.length === 0) return { ...filtered, positions: warned }
+      const missing = [...operationalDeviceIds].some(id => clock.unresolved(id) &&
+        !incomingDeviceIds.has(id) && !positionsByDevice.has(id))
+      const displayed = missing ? { ...filtered, historyClockWarning: true as const } : filtered
+      if (retainedPositions.length === 0) return { ...displayed, positions: warned }
 
       const visibleDeviceIds = new Set([
         ...filtered.devices.map((device) => device.device_id),
         ...retainedPositions.map((position) => position.device_id),
       ])
       return {
-        ...filtered,
+        ...displayed,
         devices: [...new Map([
           ...filtered.devices.map((device) => [device.device_id, device] as const),
           ...[...devicesById.values()]

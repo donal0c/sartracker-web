@@ -76,6 +76,8 @@ export type BreadcrumbSnapshotMetadata = {
 }
 
 export type TrackingSnapshot = {
+  /** An active radio has suspect history but no current grid to carry its warning. */
+  readonly historyClockWarning?: true
   /** Map projection only. Never persist as position evidence. */
   readonly trailBoundaries?: import('../../../shared/trail-path.mjs').TrailBoundaries
   /** Withhold live lines until both mission lists are available. */

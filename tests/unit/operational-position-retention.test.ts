@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { selectNewestKnownFixes } from '../../src/features/tracking/newest-known-fix'
+import { normalizeTraccarPosition } from '../../src/features/tracking/traccar-normalization'
+import { describeTrackingHeadline } from '../../src/features/workspace/tracking-headline'
 
 import { createOperationalPositionRetention } from '../../src/features/participants/operational-position-retention'
 import { createParticipationScope } from '../../src/features/participants/participation-scope'
@@ -90,6 +92,67 @@ const ACTIVE_PARTICIPANT_SCOPE = createParticipationScope({
 })
 
 describe('operational position retention', () => {
+  it('distinguishes a slow server from locally established clock conflicts after restart [DON-523]', () => {
+    const sound = { ...normalizeTraccarPosition({ id: 21, deviceId: 1, latitude: 52, longitude: -9,
+      fixTime: '2026-04-06T10:59:55Z', serverTime: '2026-04-06T10:57:00Z' }, 'live'), device_id: DEVICE.device_id }
+    const poll = (positions: NormalizedTrackingPosition[], breadcrumbs: NormalizedTrackingPosition[]) => {
+      const current = createOperationalPositionRetention().apply({ ...FIRST_SNAPSHOT, positions, breadcrumbs },
+        ACTIVE_PARTICIPANT_SCOPE, new Date('2026-04-06T11:00:00Z'), 'mission-1')
+      return describeTrackingHeadline({
+        ...current, status: { mode: 'online', consecutiveFailures: 0, recovered: false, lastSuccessAt: null, warning: null },
+        phase: 'active', ingestRejected: 0, evidenceState: 'healthy', evidenceLossAcknowledged: false,
+        conflictCount: 0, stationaryCount: 0, notedCount: 0, coverage: { status: 'inactive' },
+        hiddenLocationCount: 0, allLocationsHidden: false, mapUpdateFailed: false,
+      })
+    }
+    expect(poll([sound], [sound]).text).toBe('Tracking OK')
+    const restarted = poll([], [{ ...sound, fix_time_suspect: true }])
+    expect(restarted.problems).toContain('Check trail time')
+    expect(restarted.text).toContain('Confirm the location by radio')
+  })
+
+  it('does not let delayed sound reports clear a later clock contradiction [DON-523]', () => {
+    const future = { ...POSITION, id: 'bad', timestamp: '2026-04-06T11:10:00.000Z' }
+    const older = { ...POSITION, id: 'late', timestamp: '2026-04-06T10:58:00.000Z' }
+    const fresh = { ...POSITION, id: 'recovery', timestamp: '2026-04-06T11:00:20.000Z' }
+    for (const historyFirst of [true, false]) {
+      const retention = createOperationalPositionRetention()
+      const poll = (position: NormalizedTrackingPosition, seconds: number, breadcrumbs: NormalizedTrackingPosition[] = []) =>
+        retention.apply({ ...FIRST_SNAPSHOT, positions: [position], breadcrumbs }, ACTIVE_PARTICIPANT_SCOPE,
+          new Date(Date.parse('2026-04-06T11:00:00Z') + seconds * 1000), 'mission-1').positions[0]
+      poll(POSITION, 0, historyFirst ? [future] : [])
+      expect(poll(future, 5)).toMatchObject({ device_cache_stale: true, fix_time_ahead_of_clock: true })
+      expect(poll(older, 10)).toMatchObject({ id: POSITION.id, device_cache_stale: true, fix_time_ahead_of_clock: true })
+      expect(poll(fresh, 20)).toEqual(fresh)
+    }
+  })
+
+  it('warns when a smaller time could mean either a correction or a delayed report [DON-523]', () => {
+    const retention = createOperationalPositionRetention()
+    const fast = { ...POSITION, timestamp: '2026-04-06T11:01:30.000Z' }
+    const poll = (position: NormalizedTrackingPosition, time: string) =>
+      retention.apply({ ...FIRST_SNAPSHOT, positions: [position], breadcrumbs: [] }, ACTIVE_PARTICIPANT_SCOPE,
+        new Date('2026-04-06T' + time + 'Z'), 'mission-1').positions[0]
+    expect(poll(fast, '11:00:00')).toEqual(fast)
+    const uncertain = { ...POSITION, id: 'changed', lat: 52.003, timestamp: '2026-04-06T11:00:10.000Z' }
+    expect(poll(uncertain, '11:00:10')).toMatchObject({ id: POSITION.id, device_cache_stale: true })
+    const recovery = { ...uncertain, id: 'next', timestamp: '2026-04-06T11:01:31.000Z' }
+    expect(poll(recovery, '11:01:31')).toEqual(recovery)
+  })
+
+  it('clamps a retained cache age and lets a live fix replace an expired cache [DON-523]', () => {
+    const retention = createOperationalPositionRetention()
+    const poll = (position: NormalizedTrackingPosition, time: string) =>
+      retention.apply({ ...FIRST_SNAPSHOT, positions: [position], breadcrumbs: [] }, ACTIVE_PARTICIPANT_SCOPE,
+        new Date('2026-04-06T' + time + 'Z'), 'mission-1').positions[0]
+    const cached = { ...POSITION, data_origin: 'cache' as const, cache_age_seconds: 30 }
+    poll(cached, '11:00:00')
+    const earlier = { ...POSITION, id: 'earlier', timestamp: '2026-04-06T10:58:59.000Z' }
+    expect(poll(earlier, '10:59:00')?.cache_age_seconds).toBe(0)
+    poll({ ...cached, cache_age_seconds: 301 }, '11:00:00')
+    expect(poll(earlier, '11:00:01')?.id).toBe('earlier')
+  })
+
   it('keeps an impossible time suspect across polls and delayed history, without poisoning corrected fixes [DON-523]', () => {
     const retention = createOperationalPositionRetention()
     const future = { ...POSITION, timestamp: '2026-04-06T11:10:00.000Z' }
@@ -144,6 +207,8 @@ describe('operational position retention', () => {
     }
     expect(retention.apply(omitted, ACTIVE_PARTICIPANT_SCOPE,
       new Date('2026-04-06T11:01:00Z'), 'mission-1').positions[0]?.fix_time_ahead_of_clock).toBe(true)
+    expect(retention.apply(omitted, ACTIVE_PARTICIPANT_SCOPE,
+      new Date('2026-04-06T11:05:00Z'), 'mission-1').positions).toEqual([])
     for (let i = 1; i < 10; i++) {
       const skewed = { ...POSITION, id: 'skew-' + i, timestamp: new Date(Date.parse('2026-04-06T11:01:00Z') + i * 1000).toISOString(),
         fix_time_suspect: true as const }
