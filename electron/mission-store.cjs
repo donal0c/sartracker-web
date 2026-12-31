@@ -3206,7 +3206,9 @@ function createElectronMissionStore(options) {
             : { pending_marker_key: markerKeys.get(mission.id) }),
         }))
     },
-    // Called whenever a renderer is lost without a clean drain [DON-462].
+    // Called whenever a renderer is lost without a clean drain [DON-462]. Takes
+    // the write lock first, so a background worker's write is waited for. Not
+    // queued: a failed quit has closed the writer but must still record this.
     withdrawOpenMissionHistoryClaims: async () => {
       const timestamp = now()
       const changes = db.transaction(() =>
@@ -3215,7 +3217,7 @@ function createElectronMissionStore(options) {
             reason: 'renderer_lost', device_count: deviceCount,
           }, timestamp)
           return { missionId, changeSeq: bumpCoverageChangeSequence(db, missionId, timestamp) }
-        }))()
+        })).immediate()
       for (const { missionId, changeSeq } of changes) onCoverageChanged(missionId, changeSeq)
     },
     setRendererEvidencePending: async (input) => {

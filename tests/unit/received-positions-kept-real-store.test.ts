@@ -2,6 +2,7 @@ import { cp, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { createRequire } from 'node:module'
+import { Worker } from 'node:worker_threads'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -26,6 +27,7 @@ type BulkInput = { readonly mission_id: string; readonly positions: readonly unk
 type DeliveryStore = Parameters<typeof createRejectionEvidenceDelivery>[0]['missionStore']
 type RealStore = {
   readonly close: () => void
+  readonly prepareClose: () => Promise<void>
   readonly getActiveMission: () => Promise<{ readonly id: string } | null>
   readonly getIngestEvidenceHealth: (missionId: string) => Promise<{ readonly state: string; readonly reason: string | null }>
   readonly recordIngestRejections: DeliveryStore['recordIngestRejections']
@@ -127,7 +129,11 @@ async function startTracking(options: {
   })
   const nobody = createParticipationScope({ participants: [], membershipEvents: [] })
   const participantMissionId = () => resolveParticipantMissionId(useMissionStore.getState())
-  const saves = { beforeFixes: async (): Promise<void> => undefined }
+  const saves = {
+    beforeFixes: async (): Promise<void> => undefined,
+    /** Runs as a save or request record begins, before it reads the participant selection. */
+    onTurn: (): void => undefined,
+  }
   const snapshots: TrackingSnapshot[] = []
   const client: TrackingPollerClient = {
     authenticate: vi.fn().mockResolvedValue(undefined),
@@ -167,7 +173,7 @@ async function startTracking(options: {
     },
     cache: { read: vi.fn().mockResolvedValue(null), write: vi.fn() },
     missionStore: {
-      getActiveMission: store.getActiveMission as never,
+      getActiveMission: (async () => { saves.onTurn(); return store.getActiveMission() }) as never,
       listTrackingHistoryCheckpoints: store.listTrackingHistoryCheckpoints,
       listPositions: vi.fn().mockResolvedValue([]),
       upsertDevice: vi.fn().mockResolvedValue(undefined),
@@ -358,6 +364,53 @@ describe('positions already received from the tracking server [DON-462]', () => 
     await expect(tracking.savedIds()).resolves.toEqual([])
   }, 30_000)
 
+  it('records no loss when the mission is left while an empty reply waits for another tracker', async () => {
+    let answered = 0
+    let asked = false
+    let reply!: () => void
+    const replied = new Promise<void>((resolve) => { reply = resolve })
+    const tracking = await startTracking({
+      missionHours: 3,
+      participants: true,
+      answer: async (request, historyFrom) => {
+        if (!isFirstCatchUpWindow(request, historyFrom)) return []
+        if (request.deviceId === 'tracker-3') { asked = true; await replied } else answered += 1
+        return []
+      },
+    })
+    await vi.waitFor(() => { expect(asked).toBe(true); expect(answered).toBeGreaterThanOrEqual(2) }, { timeout: 10_000 })
+    await new Promise((resolve) => { setTimeout(resolve, 50) })
+    useMissionStore.setState(useMissionStore.getInitialState())
+    reply()
+    await new Promise((resolve) => { setTimeout(resolve, 200) })
+    await tracking.stop()
+    expect(tracking.recordMissionEvidenceLoss).not.toHaveBeenCalled()
+    await expect(tracking.store.getIngestEvidenceHealth(tracking.missionId)).resolves.toMatchObject({ state: 'healthy' })
+    // Nothing is claimed as read either.
+    expect(tracking.historyMayBeMissing()).toBe(true)
+  }, 30_000)
+
+  it('records no loss when the mission is left as the save of an empty reply begins', async () => {
+    let answered = 0
+    const tracking = await startTracking({
+      missionHours: 1,
+      participants: true,
+      answer: async () => { answered += 1; return [] },
+    })
+    let left = false
+    tracking.saves.onTurn = () => {
+      if (answered < DEVICES.length || left) return
+      left = true
+      useMissionStore.setState(useMissionStore.getInitialState())
+    }
+    await vi.waitFor(() => { expect(left).toBe(true) }, { timeout: 10_000 })
+    await new Promise((resolve) => { setTimeout(resolve, 200) })
+    await tracking.stop()
+    expect(tracking.recordMissionEvidenceLoss).not.toHaveBeenCalled()
+    await expect(tracking.store.getIngestEvidenceHealth(tracking.missionId)).resolves.toMatchObject({ state: 'healthy' })
+    expect(tracking.historyMayBeMissing()).toBe(true)
+  }, 30_000)
+
   it('shows that history may be missing after a crash between a reply and its save', async () => {
     const tracking = await startTracking({
       missionHours: 3,
@@ -424,5 +477,40 @@ describe('positions already received from the tracking server [DON-462]', () => 
     })
     await vi.waitFor(async () => { await expect(restarted.savedIds()).resolves.toEqual(['late-upload']) }, { timeout: 10_000 })
     await vi.waitFor(() => { expect(restarted.historyMayBeMissing()).toBe(false) }, { timeout: 10_000 })
+  }, 30_000)
+
+  it.each([
+    ['while a background worker is writing', false],
+    ['after a failed quit has stopped the store taking writes', true],
+  ])('withdraws the history claim %s', async (_name, closing) => {
+    const userDataPath = await mkdtemp(path.join(tmpdir(), 'sartracker-withdraw-busy-'))
+    cleanups.push(() => rm(userDataPath, { recursive: true, force: true }))
+    const store = createElectronMissionStore({ userDataPath })
+    cleanups.push(() => store.close())
+    const from = new Date(Date.now() - HOUR_MS).toISOString()
+    const until = new Date().toISOString()
+    const { id } = await store.createMission({ name: 'Busy store', start_time: from })
+    await store.upsertDevice({ mission_id: id, device_id: 'tracker-1', name: 'tracker-1', color: '#336699', status: 'online' })
+    await store.persistTrackingPositionsBulk({
+      mission_id: id, positions: [], checkpoints: [{ device_id: 'tracker-1', history_from: from, reconciled_until: until }],
+    } as BulkInput)
+    if (closing) await store.prepareClose()
+    // Another connection on another thread holds the write lock, then commits.
+    const worker = new Worker(`
+      const { parentPort, workerData } = require('node:worker_threads')
+      const db = new (require(workerData.sqlite))(workerData.file)
+      db.exec('BEGIN IMMEDIATE')
+      db.prepare("INSERT INTO metadata (key, value) VALUES ('synthetic-busy', '1')").run()
+      parentPort.postMessage('locked')
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300)
+      db.exec('COMMIT')
+      db.close()
+    `, { eval: true, workerData: { sqlite: require.resolve('better-sqlite3'), file: path.join(userDataPath, 'mission-store.sqlite') } })
+    const exited = new Promise((resolve) => { worker.once('exit', resolve) })
+    cleanups.push(async () => { await exited })
+    await new Promise((resolve, reject) => { worker.once('message', resolve); worker.once('error', reject) })
+    await store.withdrawOpenMissionHistoryClaims()
+    const [checkpoint] = await store.listTrackingHistoryCheckpoints(id)
+    expect(checkpoint).toMatchObject({ history_from: from, reconciled_until: from })
   }, 30_000)
 })

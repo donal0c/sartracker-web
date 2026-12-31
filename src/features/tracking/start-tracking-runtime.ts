@@ -2929,9 +2929,11 @@ export async function startTrackingRuntime(
       )
     }
     // Another mission's selection, or none after leaving, would silently filter
-    // these fixes out; failing records them as possibly missing [DON-462].
+    // these fixes out; failing records them as possibly missing. With no fixes
+    // nothing is lost, and no history is claimed as read [DON-462].
     if (dependencies.readParticipationScopeMissionId !== undefined &&
         dependencies.readParticipationScopeMissionId() !== input.expectedMissionId) {
+      if (canonicalPositions.length === 0) return { input, positions: [], historyFrom: null }
       throw new Error('Participant selection now belongs to another mission; tracking history cannot be persisted safely.')
     }
     const scope = dependencies.readParticipationScope?.()

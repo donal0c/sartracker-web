@@ -972,11 +972,15 @@ export function createBreadcrumbHistoryReconciler(
         chunk: await createInitialChunk(job, drainGeneration, custody),
       })),
     )
+    // Work may stop while other trackers answer or a group save fails. Received
+    // fixes are still saved; an empty reply then has nothing to keep [DON-462].
+    const needsSaving = ({ job, chunk }: { readonly job: DeviceReconciliationJob; readonly chunk: BreadcrumbHistoryChunk }): boolean =>
+      chunk.positions.length > 0 || isCurrentJob(job, drainGeneration)
     const accepted = fetched.filter(
       (entry): entry is {
         readonly job: DeviceReconciliationJob
         readonly chunk: BreadcrumbHistoryChunk
-      } => entry.chunk !== null,
+      } => entry.chunk !== null && needsSaving({ job: entry.job, chunk: entry.chunk }),
     )
     if (accepted.length === 0 || options.onChunks === undefined) {
       return
@@ -985,10 +989,11 @@ export function createBreadcrumbHistoryReconciler(
     try {
       acknowledgement = await options.onChunks(accepted.map((entry) => entry.chunk), custody)
     } catch {
+      const retried = accepted.filter(needsSaving)
       const fallbackResults = await Promise.allSettled(
-        accepted.map((entry) => options.onChunk(entry.chunk, custody)),
+        retried.map((entry) => options.onChunk(entry.chunk, custody)),
       )
-      for (const [index, entry] of accepted.entries()) {
+      for (const [index, entry] of retried.entries()) {
         const result = fallbackResults[index]
         if (result?.status === 'fulfilled') {
           advanceAcknowledgedChunk(entry.job, entry.chunk, drainGeneration)
