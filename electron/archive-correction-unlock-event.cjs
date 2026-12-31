@@ -185,19 +185,24 @@ function readRestoredReferences(database, missionId, unlockEventRowid) {
     const state = readVersionState(version.state_json)
     const photo = state.attachment_path
     const event = markerEvents.get(version.audit_event_id)
+    const isFirst = !latestPhotos.has(version.marker_id)
+    // Only the first record of an older marker has no audit event of its own.
+    const isBaseline = isFirst && version.operation === 'legacy_baseline'
+      && version.completeness === 'legacy_baseline' && version.audit_event_id === null
     let expected
-    if (version.operation === 'legacy_baseline' && version.completeness === 'legacy_baseline'
-      && !latestPhotos.has(version.marker_id)) {
-      // Only the first record of an older marker has no audit event of its own. The baseline of
-      // a marker too large to copy says so, and leaves only its earlier events to compare.
+    if (isBaseline) {
       expected = unversionedPhotos.has(version.marker_id) ? unversionedPhotos.get(version.marker_id) : photo
     } else {
+      // Without a baseline, every audit event of the marker has its own saved version.
+      if (isFirst && unversionedPhotos.has(version.marker_id)) throw contradictoryMarkerError()
       requireSameValue(event?.type, EVENT_TYPE_OF_OPERATION[version.operation] ?? 'none')
       requireSameValue(event.markerId, version.marker_id)
       // Removing a marker keeps its photo, and its audit event names none.
       expected = version.operation === 'retired' ? latestPhotos.get(version.marker_id) : event.photo
     }
-    if (state.legacy_state_omitted !== true) requireSameValue(expected, photo)
+    // The baseline of a marker too large to copy says so and holds no photo of its own.
+    const isSummary = isBaseline && state.legacy_state_omitted === true && photo === undefined
+    if (!isSummary) requireSameValue(expected, photo)
     latestPhotos.set(version.marker_id, expected)
     if (event?.follows === true) {
       editedMarkers.add(version.marker_id)

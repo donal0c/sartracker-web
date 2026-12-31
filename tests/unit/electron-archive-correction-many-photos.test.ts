@@ -1019,6 +1019,14 @@ describe('archive correction for a mission with many photos [audit B8]', () => {
 
   const VERSIONS_OF = "object_type = 'marker' AND object_id = ?"
 
+  /** Adds the flag of a baseline too large to copy, without removing the photo that the version holds. */
+  function markSummarised(database: InstanceType<typeof Database>, markers: readonly Row[]): void {
+    for (const { id } of markers) {
+      expect(database.prepare(`UPDATE mission_object_versions
+        SET state_json = json_set(state_json, '$.legacy_state_omitted', json('true')) WHERE ${VERSIONS_OF}`).run(id).changes).toBe(1)
+    }
+  }
+
   it.each<readonly [string, readonly string[], (database: InstanceType<typeof Database>, markers: readonly Row[]) => void]>([
     ['unlike their saved versions', ['marker'], () => undefined],
     ['unlike their audit events', ['marker', 'marker_version'], () => undefined],
@@ -1034,6 +1042,17 @@ describe('archive correction for a mission with many photos [audit B8]', () => {
       }
     }],
     ['and their legacy baselines are unlike their earlier audit events', ['marker', 'marker_version'], makeLegacyBaselines],
+    ['and their legacy baselines still link to the contradicting audit events', ['marker', 'marker_version'], (database, markers) => {
+      for (const { id } of markers) {
+        expect(database.prepare(`UPDATE mission_object_versions SET operation = 'legacy_baseline',
+          completeness = 'legacy_baseline' WHERE ${VERSIONS_OF} AND audit_event_id IS NOT NULL`).run(id).changes).toBe(1)
+      }
+    }],
+    ['only in saved versions marked as summarised', ['marker_version'], markSummarised],
+    ['only in legacy baselines marked as summarised', ['marker_version'], (database, markers) => {
+      makeLegacyBaselines(database, markers)
+      markSummarised(database, markers)
+    }],
     ['and they have no saved version', ['marker'], (database, markers) => {
       for (const { id } of markers) database.prepare(`DELETE FROM mission_object_versions WHERE ${VERSIONS_OF}`).run(id)
     }],
@@ -1061,6 +1080,9 @@ describe('archive correction for a mission with many photos [audit B8]', () => {
       }
       await expect(store.getMission(missionId)).resolves.toMatchObject({ storage_state: 'cleanup_in_progress' })
       await expect(store.readMissionReview({ missionId, includeTelemetry: false, auditLimit: 500 })).rejects.toThrow()
+      await expect(store.readMissionReplay({
+        missionId, selectedTime: new Date().toISOString(), trackLimit: 1_000,
+      })).rejects.toThrow()
     } finally {
       await closeStore(store)
     }
@@ -1102,6 +1124,29 @@ describe('archive correction for a mission with many photos [audit B8]', () => {
           database.prepare('UPDATE markers SET attachment_path = ? WHERE id = ?').run(other?.attachment_path, marker?.id)
           database.prepare(`UPDATE mission_object_versions SET state_json = json_set(state_json, '$.attachment_path', ?)
             WHERE ${VERSIONS_OF} AND version_sequence = 2`).run(other?.attachment_path, marker?.id)
+        }
+      })
+      await expect(store.getMission(missionId)).resolves.toMatchObject({ storage_state: 'cleanup_in_progress' })
+    } finally {
+      await closeStore(store)
+    }
+  }, 120_000)
+
+  it('refuses two markers returned to their earlier photos when only the audit events still record the exchange', async () => {
+    const userDataPath = createUserDataPath()
+    const store = openStore(userDataPath)
+    try {
+      const { missionId } = await restoreMissionWithManyPhotos(userDataPath, store)
+      const [first, second] = withDatabase(userDataPath, (database) => database
+        .prepare('SELECT * FROM markers WHERE mission_id = ? ORDER BY display_order LIMIT 2').all(missionId)) as Row[]
+      await store.upsertMarker({ ...first, attachment_path: second?.attachment_path })
+      await store.upsertMarker({ ...second, attachment_path: first?.attachment_path })
+      await expect(store.getMission(missionId)).resolves.toMatchObject({ storage_state: 'live' })
+      withDatabase(userDataPath, (database) => {
+        for (const marker of [first, second]) {
+          database.prepare('UPDATE markers SET attachment_path = ? WHERE id = ?').run(marker?.attachment_path, marker?.id)
+          expect(database.prepare(`DELETE FROM mission_object_versions WHERE ${VERSIONS_OF} AND version_sequence = 2`)
+            .run(marker?.id).changes).toBe(1)
         }
       })
       await expect(store.getMission(missionId)).resolves.toMatchObject({ storage_state: 'cleanup_in_progress' })
