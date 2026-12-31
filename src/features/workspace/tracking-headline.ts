@@ -1,3 +1,4 @@
+import type { TrackingFeedTone } from '../tracking/persistent-tracking-health'
 import { useEffect, useMemo, useState } from 'react'
 
 import { useLayerVisibilityStore } from '../layers/layer-visibility-store'
@@ -491,6 +492,26 @@ export function useTrackingHeadline(awaitingPositions = false): TrackingHeadline
     stationaryCount, notedCount, stationaryCheckOff, coverage, trailProblem, hiddenLocationCount, allLocationsHidden, mapUpdateFailed, missionClock,
   }),
   [allLocationsHidden, awaitingPositions, rosterProblem, mapUpdateFailed, missionClock, coverage, trailProblem, evidence.acknowledgedLoss, evidence.conflictCount, evidence.state, hiddenLocationCount, ingest.totalRejected, notedCount, phase, positions, stationaryCheckOff, stationaryCount, status])
+}
+
+/**
+ * Keeps another screen's tracking line in step with the top bar, so it never
+ * says the feed is healthy under an alarm [DON-471]. The alarm leads, and the
+ * feed's own problem stays beside it.
+ *
+ * @param feed the screen's own line about the feed
+ * @param top what the top bar shows
+ * @returns the line and tone to show
+ */
+export function withTopBarAlarm(
+  feed: { readonly headline: string; readonly tone: TrackingFeedTone },
+  top: Pick<TrackingHeadline, 'tone' | 'text' | 'alarm'>,
+): { readonly headline: string; readonly tone: TrackingFeedTone } {
+  if (top.tone === 'alert') {
+    const alarm = top.alarm ?? top.text
+    return { headline: feed.tone === 'success' ? alarm : `${alarm} · ${feed.headline}`, tone: 'alert' }
+  }
+  return feed.tone === 'success' && top.tone === 'warning' ? { headline: top.text, tone: 'warning' } : feed
 }
 
 /**

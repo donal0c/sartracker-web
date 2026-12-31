@@ -39,8 +39,16 @@ export function historyLeftOut(status) {
 
 /**
  * @param {string} status one participant-backfill-status line
- * @returns {boolean} nothing more to wait for: loaded, finished with rows left out, or none asked for
+ * @returns {boolean} loading finished, but the server had no earlier positions for one or more people
+ */
+export function historyServerHadNone(status) {
+  return /the tracking server had none/i.test(status)
+}
+
+/**
+ * @param {string} status one participant-backfill-status line
+ * @returns {boolean} nothing more to wait for: loaded, finished with rows left out or none to send, or none asked for
  */
 export function historySettled(status) {
-  return historyLoaded(status) || historyLeftOut(status) || noEarlierHistoryAsked(status)
+  return historyLoaded(status) || historyLeftOut(status) || historyServerHadNone(status) || noEarlierHistoryAsked(status)
 }

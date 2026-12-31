@@ -404,10 +404,21 @@ function createParticipantStore(options) {
       return transaction()
     },
 
+    /**
+     * Lists history downloads, marking a finished one that left no saved
+     * position in its window. That is one index lookup per finished download,
+     * whatever the size of the mission [DON-472].
+     */
     listParticipantBackfillCheckpoints(missionId) {
       requireMission(db, missionId)
-      return db.prepare(`SELECT * FROM participant_backfill_checkpoints
-        WHERE mission_id = ? ORDER BY traccar_device_id ASC, window_from ASC`).all(missionId)
+      return db.prepare(`SELECT checkpoint.*,
+          (checkpoint.completed = 1 AND checkpoint.window_from < checkpoint.window_to AND NOT EXISTS (
+            SELECT 1 FROM positions WHERE positions.mission_id = checkpoint.mission_id
+              AND positions.device_id = checkpoint.traccar_device_id
+              AND positions.timestamp BETWEEN checkpoint.window_from AND checkpoint.window_to
+          )) AS server_had_none
+        FROM participant_backfill_checkpoints AS checkpoint
+        WHERE checkpoint.mission_id = ? ORDER BY traccar_device_id ASC, window_from ASC`).all(missionId)
     },
 
     /** Sums, per device, the history rows that settled backfill had to leave out. */

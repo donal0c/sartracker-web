@@ -55,7 +55,9 @@ export async function recoverHistoryAdmission(missionId: string, deviceId: strin
 function withHistoryAdmissionBlocker(state: CoverageState, failures: AdmissionFailures): CoverageState {
   if (state.status === 'inactive' || !Object.keys(failures[state.missionId] ?? {}).length) return state
   return { ...state, status: state.status === 'complete' ? 'partial' : state.status,
-    blockers: [...new Set([...(state.blockers ?? []), 'history_reconciliation_incomplete'])] }
+    // More than the end is missing now, so the narrower wording no longer holds [DON-472].
+    blockers: [...new Set([...(state.blockers ?? []).filter((blocker) => blocker !== 'history_gap_before_finish'),
+      'history_reconciliation_incomplete'])] }
 }
 
 /** Publishes the active coverage controller outside React render code. */

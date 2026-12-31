@@ -1,10 +1,12 @@
 import { participantRequestedEarlierHistory } from '../participants/participant-history-start'
 import {
   checkParticipantHistoryLeftOut,
+  listParticipantHistoryDevices,
   type HistoryLeftOutCheck,
   type ParticipantHistoryExclusions,
 } from '../participants/participant-history-exclusions'
-import type { MissionParticipant } from '../../infrastructure/mission-store/tauri-mission-store'
+import { countServerHadNone } from '../participants/participant-history-none'
+import type { MissionParticipant, ParticipantBackfillCheckpoint } from '../../infrastructure/mission-store/tauri-mission-store'
 
 /** One collapsible Mission Control section: its one-line summary and why it must stay open. */
 export type MissionSectionSummary = {
@@ -17,6 +19,8 @@ export type ParticipantSectionInput = {
   readonly participants: readonly MissionParticipant[]
   /** What the store says was left out; null until it has answered. */
   readonly historyExclusions: ParticipantHistoryExclusions | null
+  /** The saved history downloads, which say when the server had nothing [DON-472]. */
+  readonly backfillCheckpoints?: readonly ParticipantBackfillCheckpoint[]
   readonly membershipNotices: readonly string[]
   readonly envelopeWarning: string | null
   readonly rosterError: string | null
@@ -56,7 +60,8 @@ export function describeParticipantSection(input: ParticipantSectionInput): Miss
     ? 'no earlier history requested'
     : requested.some(historyPending) ? 'history loading'
       : describeFinishedHistory(requested.map((participant) =>
-        checkParticipantHistoryLeftOut(input.historyExclusions, participant).kind))
+        checkParticipantHistoryLeftOut(input.historyExclusions, participant).kind),
+      countRequestedWithNone(requested, input.backfillCheckpoints ?? []))
   return {
     summary: active.length === 0 ? 'No participants selected' : `${counts} · ${history}`,
     attention,
@@ -86,11 +91,21 @@ export function describeOutingSection(input: {
   }
 }
 
+/** Counts the devices asked about for which the tracking server had no earlier positions. */
+function countRequestedWithNone(
+  requested: readonly MissionParticipant[],
+  checkpoints: readonly ParticipantBackfillCheckpoint[],
+): number {
+  const deviceIds = requested.flatMap((participant) => listParticipantHistoryDevices(participant) ?? [])
+  return countServerHadNone(checkpoints, requested[0]?.mission_id ?? null, deviceIds)
+}
+
 /** Says "complete" only when the store confirmed nothing was left out for anyone [audit S1]. */
-function describeFinishedHistory(checks: readonly HistoryLeftOutCheck['kind'][]): string {
+function describeFinishedHistory(checks: readonly HistoryLeftOutCheck['kind'][], noneCount: number): string {
   if (checks.includes('left_out')) return 'earlier positions left out'
   if (checks.includes('check_failed')) return 'earlier positions check failed'
   if (checks.includes('unchecked')) return 'checking earlier positions'
+  if (noneCount > 0) return `history finished, server had none for ${noneCount} device${noneCount === 1 ? '' : 's'}`
   return 'history complete'
 }
 

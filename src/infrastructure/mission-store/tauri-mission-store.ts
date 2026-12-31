@@ -250,6 +250,8 @@ export type ParticipantBackfillCheckpoint = {
   readonly reconciled_until: string
   readonly completed: number
   readonly updated_at: string
+  /** 1 when the finished download left no saved position anywhere in its window [DON-472]. */
+  readonly server_had_none?: number
 }
 
 /** Unusable rows in one newly settled period of participant history. */

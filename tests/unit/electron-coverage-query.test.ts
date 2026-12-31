@@ -95,6 +95,10 @@ type PositionRow = {
   readonly lon: number
 }
 
+const { normalizeCoverageWorkerResult } = require('../../electron/coverage-query-result-envelope.cjs') as {
+  readonly normalizeCoverageWorkerResult: (query: object, value: unknown) => { readonly blockers: readonly string[] }
+}
+
 describe('Electron coverage query', () => {
   let database: Database
 
@@ -120,6 +124,24 @@ describe('Electron coverage query', () => {
     })
     database.exec(`UPDATE tracking_history_checkpoints SET reconciled_until='2026-08-24T12:00:00.000Z' WHERE device_id='device-1'`)
     expect(readCoverageClaimSnapshot(database, query).blockers).not.toContain('history_reconciliation_incomplete')
+  })
+
+  it('says so, beside the general gap, when only the stretch before Finish was not read [DON-472]', () => {
+    seedMissionModel(database)
+    database.exec(`
+      UPDATE missions SET finish_time='2026-08-24T12:00:20.000Z';
+      UPDATE tracking_history_checkpoints SET reconciled_until='2026-08-24T12:00:00.000Z';
+    `)
+    const query = { missionId: 'mission-1', selectedKeys: [] }
+    const claim = readCoverageClaimSnapshot(database, query)
+    expect(claim.blockers).toEqual(expect.arrayContaining(['history_reconciliation_incomplete', 'history_gap_before_finish']))
+    // It must also survive the worker's own strict result check.
+    expect(normalizeCoverageWorkerResult({ kind: 'claim', ...query }, claim)).toMatchObject({ blockers: claim.blockers })
+
+    database.exec(`UPDATE tracking_history_checkpoints SET reconciled_until='2026-08-24T10:00:00.000Z' WHERE device_id='device-1'`)
+    const longer = readCoverageClaimSnapshot(database, query).blockers
+    expect(longer).toContain('history_reconciliation_incomplete')
+    expect(longer).not.toContain('history_gap_before_finish')
   })
 
   it('enumerates roster and zero-fix active participants across outings plus Unassigned', () => {

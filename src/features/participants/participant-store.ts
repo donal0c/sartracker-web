@@ -19,6 +19,7 @@ import {
 } from './participation-scope'
 import type { ParticipantCatalogueSource } from './participant-catalogue'
 import type { ParticipantHistoryExclusions } from './participant-history-exclusions'
+import type { ParticipantHistoryFailures } from './participant-history-failures'
 import type { ParticipantRuntimeController } from './start-participant-runtime'
 
 export type ParticipantRuntimeState = {
@@ -71,6 +72,8 @@ type ParticipantStoreState = ParticipantRuntimeState & {
   readonly startWarning: { readonly missionId: string, readonly message: string } | null
   /** Earlier positions the store says were left out; null until it has answered [audit S1]. */
   readonly historyExclusions: ParticipantHistoryExclusions | null
+  /** Why history downloads still being retried last failed; null when none are failing [DON-472]. */
+  readonly historyFailures: ParticipantHistoryFailures | null
   readonly controller: ParticipantRuntimeController | null
   /** The live Traccar catalogue reader, registered by the tracking runtime. */
   readonly catalogueSource: ParticipantCatalogueSource | null
@@ -114,6 +117,7 @@ export const useParticipantStore = create<ParticipantStoreState>((set) => ({
   ...EMPTY_PARTICIPANT_RUNTIME,
   startWarning: null,
   historyExclusions: null,
+  historyFailures: null,
   controller: null,
   catalogueSource: null,
   applyRuntime: (runtime) => set(runtime),
@@ -128,6 +132,11 @@ export function applyParticipantRuntime(runtime: ParticipantRuntimeState): void 
 /** Shares what the mission store says was left out of participant history. */
 export function applyParticipantHistoryExclusions(historyExclusions: ParticipantHistoryExclusions | null): void {
   useParticipantStore.setState({ historyExclusions })
+}
+
+/** Shares why history downloads still being retried last failed. */
+export function applyParticipantHistoryFailures(historyFailures: ParticipantHistoryFailures | null): void {
+  useParticipantStore.setState({ historyFailures })
 }
 
 /** Registers or clears the participant controller and its safety scope. */

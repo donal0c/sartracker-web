@@ -27,6 +27,7 @@ import { CoverageStatusPanel } from './coverage-status-panel'
 import { getAppRuntimeController } from '../features/runtime/app-runtime-controller'
 import { PARTICIPANT_HISTORY_RETRY_NOT_CONNECTED } from '../features/tracking/participant-history-retry'
 import { useMissionStore } from '../features/mission/mission-store'
+import { useTrackingHeadline, withTopBarAlarm } from '../features/workspace/tracking-headline'
 import { selectCoverageStateForMission } from '../features/tracking/mission-coverage-scope'
 import type { NormalizedTrackingPosition } from '../features/tracking/tracking-types'
 import { formatOperatorLocalTimestamp } from '../features/tracking/operator-time'
@@ -84,18 +85,21 @@ function StandardTrackingStatusPanel(props: TrackingStatusPanelProps) {
   // Online with old or unverified positions is not healthy: same rule as the
   // Devices header and the top bar [M-20].
   const freshnessWarning = describeTrackingFreshness(staleDeviceCount, unverifiedFixTimeCount)
-  const feedHealthy = !unlisted.size && status.mode === 'online' && !criticalTrustWarning && status.warning === null && freshnessWarning === null
+  // An alarm in the top bar is never contradicted here [DON-471].
+  const topBar = useTrackingHeadline()
+  const alarmed = topBar.tone === 'alert'
+  const feedHealthy = !alarmed && !unlisted.size && status.mode === 'online' && !criticalTrustWarning && status.warning === null && freshnessWarning === null
   // Connection-aware words for old positions: never "Feed connected" while
   // tracking is offline or not connected [DON-358].
-  const feedMessage = !unlisted.size && freshnessWarning === null && status.warning === null
+  const feedMessage = !alarmed && !unlisted.size && freshnessWarning === null && status.warning === null
     ? null
-    : describeTrackingFeed(status, staleDeviceCount, unverifiedFixTimeCount, '', false, unlisted.size > 0)
+    : withTopBarAlarm(describeTrackingFeed(status, staleDeviceCount, unverifiedFixTimeCount, '', false, unlisted.size > 0), topBar)
   const modeChipClassName =
     feedHealthy
       ? 'sar-status-chip-success'
-      : status.mode === 'online' && !criticalTrustWarning
+      : status.mode === 'online' && !criticalTrustWarning && !alarmed
         ? 'sar-status-chip-warning'
-      : status.mode === 'offline' || criticalTrustWarning
+      : status.mode === 'offline' || criticalTrustWarning || alarmed
         ? 'sar-status-chip-alert'
         : 'sar-status-chip-neutral'
 
@@ -116,9 +120,9 @@ function StandardTrackingStatusPanel(props: TrackingStatusPanelProps) {
             className={`h-2 w-2 rounded-full ${
               feedHealthy
                 ? 'bg-emerald-300'
-                : status.mode === 'online' && !criticalTrustWarning
+                : status.mode === 'online' && !criticalTrustWarning && !alarmed
                   ? 'bg-amber-300'
-                : status.mode === 'offline' || criticalTrustWarning
+                : status.mode === 'offline' || criticalTrustWarning || alarmed
                   ? 'bg-red-200 animate-pulse shadow-[0_0_10px_rgba(248,113,113,0.85)]'
                   : 'bg-stone-300'
             }`}
