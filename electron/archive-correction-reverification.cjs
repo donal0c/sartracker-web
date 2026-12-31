@@ -3,7 +3,7 @@
 const fs = require('node:fs')
 const path = require('node:path')
 
-const { enumerateArchiveAttachments } = require('./archive-attachments.cjs')
+const { enumerateArchiveAttachments, readArchiveAttachmentReferenceLedger } = require('./archive-attachments.cjs')
 const {
   hasCorrectionAttachmentCustody,
   readCorrectionAttachmentNameDigest,
@@ -41,15 +41,19 @@ function isEarlierVersionBlock(db) {
  * Proves the saved correction against both its records and the restored photo files, and
  * that the mission can be archived again, which a restore now proves before it commits.
  * Every file is read in full, so this runs in a worker. Returns the proven unlock
- * event ID, or null when the records do not agree. Missing or changed files and a
- * mission too large to archive again throw.
+ * event ID with the state of each file, or null when the records do not agree. Missing or
+ * changed files and a mission too large to archive again throw.
  */
 function proveCorrectionRestore(db, databasePath) {
   const event = readNewestOversizedUnlock(db)
   if (event === null || !provesCompletedRestore(db, event)) return null
   // Restored paths use the resolved folder, as the correction worker recorded them.
   const resolvedPath = path.join(fs.realpathSync(path.dirname(databasePath)), path.basename(databasePath))
-  const photos = enumerateArchiveAttachments({ db, databasePath: resolvedPath, missionId: event.missionId })
+  const source = { db, databasePath: resolvedPath, missionId: event.missionId }
+  // Taken before any file is read, so a change at any later moment shows at release.
+  const files = readArchiveAttachmentReferenceLedger(source)
+    .map(({ sourcePath }) => ({ sourcePath, state: readFileState(sourcePath) }))
+  const photos = enumerateArchiveAttachments(source)
   // Photos saved before version 2 custody have no stored digest, but every restored
   // name holds the start of the digest that the archive recorded.
   if (!photos.every(({ sourceRelativePath, sha256 }) =>
@@ -60,31 +64,41 @@ function proveCorrectionRestore(db, databasePath) {
       targetName: sourceRelativePath, sha256, sizeBytes,
     })),
   })
-  return event.id
+  return { eventId: event.id, files }
+}
+
+/** Reads what changes when a file is removed, replaced or written, or null when it cannot be read. */
+function readFileState(filePath) {
+  try {
+    const { dev, ino, mode, nlink, size, mtimeNs, ctimeNs } = fs.lstatSync(filePath, { bigint: true })
+    return [dev, ino, mode, nlink, size, mtimeNs, ctimeNs].join(':')
+  } catch { return null }
 }
 
 /**
  * Releases the commit-unverified block that earlier versions stored because they
  * could not read an unlock record above 64 KiB. Any other cause keeps the block.
  * The unlock must be the one whose photo files proveCorrectionRestore has checked;
- * the records are checked again here, in the transaction which releases the block.
+ * the records are checked again here, in the transaction which releases the block, and
+ * every file must still be the one that was read.
  * Earlier versions did not record which mission the block was for. It was always a
  * finished mission, so every finished mission must prove live before release. This
  * version records its subject, and such a block is never released here because its
  * reader already accepts large unlock records. Returns whether the block was released.
  */
-function releaseReverifiedCorrectionCommit(db, provenEventId, appendAuditEvent) {
+function releaseReverifiedCorrectionCommit(db, proof, appendAuditEvent) {
   return db.transaction(() => {
     if (!isEarlierVersionBlock(db)) return false
     const event = readNewestOversizedUnlock(db)
-    if (event === null || event.id !== provenEventId || !provesCompletedRestore(db, event)) return false
+    if (event === null || event.id !== proof.eventId || !provesCompletedRestore(db, event)) return false
     const { details } = event
     // Proven against the ordinary live-storage check, with the block set aside
     // inside this transaction. A failed proof puts it back unchanged.
     db.prepare('DELETE FROM metadata WHERE key = ?').run(RECOVERY_KEY)
     const finished = db.prepare("SELECT id FROM missions WHERE status = 'finished'").all()
     if (!finished.some(({ id }) => id === event.missionId)
-      || !finished.every(({ id }) => isProvenLive(db, id))) {
+      || !finished.every(({ id }) => isProvenLive(db, id))
+      || !proof.files.every(({ sourcePath, state }) => state !== null && readFileState(sourcePath) === state)) {
       db.prepare('INSERT INTO metadata (key, value) VALUES (?, ?)').run(RECOVERY_KEY, COMMIT_UNVERIFIED)
       return false
     }

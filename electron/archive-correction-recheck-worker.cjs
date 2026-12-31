@@ -10,10 +10,10 @@ function runRecheck() {
   let database
   try {
     database = new Database(workerData.databasePath, { readonly: true, fileMustExist: true })
-    parentPort.postMessage({ provenEventId: proveCorrectionRestore(database, workerData.databasePath), code: null })
+    parentPort.postMessage({ proof: proveCorrectionRestore(database, workerData.databasePath), code: null })
   } catch (error) {
     parentPort.postMessage({
-      provenEventId: null,
+      proof: null,
       code: typeof error?.code === 'string' ? error.code : 'ARCHIVE_CORRECTION_RECHECK_FAILED',
     })
   } finally {

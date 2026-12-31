@@ -16,6 +16,12 @@ const {
   readonly serializeCorrectionUnlockDetails: (details: unknown, missionId: string) => string
 }
 
+const { createCorrectionAttachmentCustodyPlan, isAttachmentNameForId } = require(
+  '../../electron/archive-correction-custody.cjs') as {
+  readonly createCorrectionAttachmentCustodyPlan: (input: unknown) => { readonly entries: readonly { readonly targetName: string }[] }
+  readonly isAttachmentNameForId: (name: string, attachmentId: string) => boolean
+}
+
 const OPERATION_ID = 'operation-1'
 const FOLDER = '/missions/mission-1/attachments/'
 const parseBoundedMissionEventDetails = (eventType: string, detailsJson: unknown) =>
@@ -123,6 +129,23 @@ describe('correction unlock event bounds [audit B8]', () => {
     const nested = `${'['.repeat(15_000)}${']'.repeat(15_000)}`
     const document = JSON.stringify(unlockWithLedger(MAX_MISSION_EVENT_BYTES * 2)).replace(/\}$/u, `,"extra":${nested}}`)
     expect(parseBoundedMissionEventDetails('mission_unlocked', document)).toBeNull()
+  })
+
+  it.each(['photo.jpg', '写真.jpg'])('matches a photo saved as %s with its attachment ID through repeated restores', (displayName) => {
+    const id = '0a1b2c3d-1111-4222-8333-444455556666'
+    let name = `${id}-${displayName}`
+    for (let restores = 0; restores <= 4; restores += 1) {
+      expect(isAttachmentNameForId(name, id)).toBe(true)
+      // The whole ID survives one restore and its first 15 characters a second; later names hold none of it.
+      expect(isAttachmentNameForId(name, `${id.slice(0, -1)}7`)).toBe(restores > 1)
+      expect(isAttachmentNameForId(name, `f${id.slice(1)}`)).toBe(restores > 2)
+      const [entry] = createCorrectionAttachmentCustodyPlan({
+        missionId: 'mission-1', archiveId: 'archive-1', operationId: `operation-${restores}`, finalizedEpoch: 1,
+        targetIdentity: { dev: '1', ino: '1' },
+        mappings: [{ entryName: `attachments/${name}`, sourceRelativePath: name, sha256: 'b'.repeat(64), sizeBytes: 1 }],
+      }).entries
+      name = String(entry?.targetName)
+    }
   })
 
   it.each(['', '{', 'null', '[]', '1', undefined, null])('rejects malformed details %s', (value) => {

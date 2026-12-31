@@ -178,6 +178,7 @@ async function runCorrection(request) {
           timestamp,
         )
         assertCorrectionUnlockReadable(database, request.missionId, unlock.lastInsertRowid)
+        assertRestoredPhotosUnchanged(attachmentCustody.checkedPhotos)
         database.prepare(`INSERT INTO mission_replay_generations (mission_id, generation)
           VALUES (?, 1) ON CONFLICT(mission_id) DO UPDATE SET generation = generation + 1`)
           .run(request.missionId)
@@ -273,7 +274,7 @@ async function runCorrection(request) {
 /** Creates operation-owned attachment pairs relative to the pinned cwd. */
 async function restoreAttachmentCustody(database, request, custodyState) {
   if (request.attachmentMappings.length === 0) {
-    return Object.freeze({ references: new Map() })
+    return Object.freeze({ references: new Map(), checkedPhotos: [] })
   }
   const targetIdentity = enterCorrectionAttachmentRoot(request.missionId)
   custodyState.targetRoot = path.join(
@@ -293,6 +294,7 @@ async function restoreAttachmentCustody(database, request, custodyState) {
   writeCorrectionAttachmentCustody(database, plan)
   custodyState.plan = plan
   const references = new Map()
+  const checkedPhotos = []
   for (const [index, mapping] of request.attachmentMappings.entries()) {
     throwIfCancelled()
     const entry = plan.entries[index]
@@ -303,13 +305,9 @@ async function restoreAttachmentCustody(database, request, custodyState) {
     if (path.dirname(sourcePath) !== request.attachmentDirectory) {
       throw invalidAttachmentMappingError()
     }
-    await createCorrectionAttachmentPair({
-      sourcePath,
-      targetName: entry.targetName,
-      peerName: entry.peerName,
-      expected: entry,
-      isCancelled,
-    })
+    const input = { sourcePath, targetName: entry.targetName, peerName: entry.peerName, expected: entry }
+    const { observation } = await createCorrectionAttachmentPair({ ...input, isCancelled })
+    checkedPhotos.push({ input, observation })
     for (const reference of mapping.references) {
       const key = `${reference.referenceKind}\0${reference.referenceId}`
       if (references.has(key)) throw invalidAttachmentMappingError()
@@ -317,9 +315,24 @@ async function restoreAttachmentCustody(database, request, custodyState) {
     }
   }
   throwIfCancelled()
-  return Object.freeze({ references })
+  return Object.freeze({ references, checkedPhotos })
 }
 
+/** Requires each photo to be the same unchanged file that was checked, just before the unlock commits. */
+function assertRestoredPhotosUnchanged(checkedPhotos) {
+  for (const { input, observation } of checkedPhotos) {
+    try {
+      revalidateCorrectionAttachmentResidue(input, observation)
+    } catch (cause) {
+      const failure = correctionError(
+        'ARCHIVE_REHYDRATE_ATTACHMENT_INVALID',
+        'A restored photo was removed or changed before the correction could be saved.',
+      )
+      failure.cause = cause
+      throw failure
+    }
+  }
+}
 
 /** Proves the utility still occupies the exact attachment inode and pathname. */
 function assertBoundAttachmentRoot(custodyState) {

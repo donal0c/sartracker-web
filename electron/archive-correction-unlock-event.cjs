@@ -8,6 +8,7 @@ const {
 } = require('./archive-attachments.cjs')
 const {
   createOperationAttachmentPathCheck,
+  isAttachmentNameForId,
   isCorrectionAttachmentNameFrom,
   readCorrectionAttachmentNameDigest,
 } = require('./archive-correction-custody.cjs')
@@ -124,6 +125,7 @@ function relativeAttachmentPath(missionId, attachmentPath) {
  * events are append-only, so records added by later edits are told apart by their audit
  * event, which follows the unlock. Each stored record is read by the archive reader's own
  * rules, so evidence it would refuse is refused here even when the list omits it too.
+ * A recorded attachment ID must also be the one that begins the photo's name before the restore.
  */
 function matchesRestoredReferences(database, missionId, unlockEventRowid, relocations) {
   let restored
@@ -134,10 +136,12 @@ function matchesRestoredReferences(database, missionId, unlockEventRowid, reloca
     throw error
   }
   return restored.size === relocations.length
-    && relocations.every(({ referenceKind, referenceId, replacement }) => {
+    && relocations.every(({ referenceKind, referenceId, previous, replacement }) => {
       const reference = restored.get(`${referenceKind}\0${referenceId}`)
       return reference !== undefined && reference.photo === replacement.attachment_path
         && reference.relativePath === (replacement.relative_path ?? null)
+        && (reference.attachmentId === undefined
+          || isAttachmentNameForId(fileName(previous.attachment_path), reference.attachmentId))
     })
 }
 
@@ -151,8 +155,10 @@ function matchesRestoredReferences(database, missionId, unlockEventRowid, reloca
  */
 function readRestoredReferences(database, missionId, unlockEventRowid) {
   const references = new Map()
-  const add = (kind, id, photo, relativePath) => {
-    if (photo !== undefined && photo !== null && photo !== '') references.set(`${kind}\0${id}`, { photo, relativePath })
+  const add = (kind, id, photo, relativePath, attachmentId) => {
+    if (photo !== undefined && photo !== null && photo !== '') {
+      references.set(`${kind}\0${id}`, { photo, relativePath, attachmentId })
+    }
   }
   const markerEvents = new Map()
   // Photos named by events that no saved version is linked to: those older than a legacy baseline.
@@ -194,7 +200,8 @@ function readRestoredReferences(database, missionId, unlockEventRowid) {
         'ARCHIVE_ATTACHMENT_INVALID', 'Restored photo custody record contradicts the restored photo name.')
     }
     if (event.follows === 0) {
-      add(event.event_type, event.id, photo, details.custody_version === 2 ? details.relative_path : null)
+      add(event.event_type, event.id, photo, details.custody_version === 2 ? details.relative_path : null,
+        custody?.attachmentId)
     }
   }
   // A marker edited after the restore keeps its restored photo in the version before the edit.

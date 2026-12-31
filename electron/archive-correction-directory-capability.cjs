@@ -144,8 +144,9 @@ async function createCorrectionAttachmentPair(input) {
   }
   await fsp.link(input.peerName, input.targetName)
   await syncCurrentDirectoryAsync()
-  verifyCorrectionAttachmentPair(input)
+  const observation = verifyCorrectionAttachmentPair(input)
   return Object.freeze({
+    observation,
     targetName: input.targetName,
     peerName: input.peerName,
     sizeBytes: input.expected.sizeBytes,
@@ -275,13 +276,7 @@ function verifyCorrectionAttachmentPair(input) {
   if (observation.state !== 'pair') {
     throw new Error('Archive correction attachment retained pair is incomplete.')
   }
-  return Object.freeze({
-    dev: observation.target.dev,
-    ino: observation.target.ino,
-    nlink: Number(observation.target.nlink),
-    sizeBytes: input.expected.sizeBytes,
-    sha256: input.expected.sha256,
-  })
+  return observation
 }
 
 /** Reads and hashes one relative leaf through a no-follow descriptor. */

@@ -6,7 +6,7 @@ const { Worker } = require('./mission-worker.cjs')
 
 /**
  * Starts the recheck of one saved correction outside the main thread, because it reads
- * every restored photo. Resolves with the proven unlock event ID, or null and the reason.
+ * every restored photo. Resolves with the proof of the restore, or null and the reason.
  * The caller owns `cancel` and `workerExited`, as for other archive work.
  */
 function startArchiveCorrectionRecheck({ databasePath }) {

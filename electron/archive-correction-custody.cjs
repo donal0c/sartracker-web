@@ -299,6 +299,21 @@ function readCorrectionAttachmentNameDigest(targetName) {
     : null
 }
 
+/**
+ * Reports whether a photo name agrees with the attachment ID the app put at its start when
+ * it saved the photo. Each restore wraps the name again and cuts it to 48 characters: one
+ * restore keeps the whole ID, a second its first 15 characters, and later ones none, so
+ * a photo restored three times or more cannot be checked here and is accepted.
+ */
+function isAttachmentNameForId(name, attachmentId) {
+  if (!isCorrectionAttachmentTargetName(name)) return name.startsWith(`${attachmentId}-`)
+  const stem = name.replace(/-[0-9a-f]{16}(?:\.[a-z0-9]{1,10})?$/u, '')
+  const kept = stem.replace(/^(?:correction-[0-9a-f]{16}-[0-9a-f]{4}-)+/u, '')
+  const restoredOnce = stem.length - kept.length === 'correction-0123456789abcdef-0000-'.length
+  return restoredOnce ? kept === attachmentId || kept.startsWith(`${attachmentId}-`)
+    : kept.startsWith('correction-') || kept === attachmentId.slice(0, 15)
+}
+
 /** Reports whether a restored photo name is the one built from the given source name. */
 function isCorrectionAttachmentNameFrom(targetName, sourceRelativePath) {
   const digest = readCorrectionAttachmentNameDigest(targetName)
@@ -423,6 +438,7 @@ module.exports = {
   createCorrectionAttachmentCustodyPlan,
   createOperationAttachmentPathCheck,
   hasCorrectionAttachmentCustody,
+  isAttachmentNameForId,
   isCorrectionAttachmentNameFrom,
   isCorrectionAttachmentTargetName,
   prepareCorrectionAttachmentCustodyReconciliation,

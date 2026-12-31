@@ -1629,7 +1629,8 @@
           </figure>
           <p>
             <strong>Restore for correction</strong> needs an authorizing admin and a reason. It opens a new live
-            revision; the earlier archive is never changed. <strong>Admin Unlock</strong> on the Governance card
+            revision; the earlier archive is never changed. If a photo file is removed or changed while the restore
+            runs, the restore stops and the mission stays locked. <strong>Admin Unlock</strong> on the Governance card
             also needs a named admin and a reason. Use both only when your coordinator tells you to.
             Older archives labelled <strong>Legacy unencrypted</strong> open without a passphrase, and are not
             upgraded.
@@ -1828,7 +1829,7 @@
             <thead><tr><th>You see</th><th>What to do</th></tr></thead>
             <tbody>
               <tr><td>Archive recovery after an interrupted correction</td><td>Wait while SAR Tracker checks the attachments. You can start a new mission during this check. If archive work stays blocked, restart SAR Tracker when safe so it can retry recovery. If the warning persists, export a support bundle and contact support. Leave the mission files untouched.</td></tr>
-              <tr><td>SAR Tracker cannot confirm whether an archive correction was saved</td><td>Leave the mission files untouched. Export a support bundle and contact support. Earlier versions could show this after restoring a mission with many photos. SAR Tracker rechecks that case when it starts. It reads every restored photo, so this can take a while and archive work waits. You can start a new mission during this check. Archive work is unlocked only if the saved record and the photos prove the correction and the mission can be archived again. Otherwise restarting cannot verify the correction.</td></tr>
+              <tr><td>SAR Tracker cannot confirm whether an archive correction was saved</td><td>Leave the mission files untouched. Export a support bundle and contact support. Earlier versions could show this after restoring a mission with many photos. SAR Tracker rechecks that case when it starts. It reads every restored photo, so this can take a while and archive work waits. You can start a new mission during this check. Archive work is unlocked only if the saved record and the photos prove the correction and the mission can be archived again. It stays blocked if a photo is missing, was changed during the check, or is recorded under the wrong photo ID. Do not open, move or edit the mission's photo files outside SAR Tracker while it checks. If a file was touched during the check, restarting repeats it. Otherwise restarting cannot verify the correction.</td></tr>
             </tbody>
           </table>
 
