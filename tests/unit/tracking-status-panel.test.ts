@@ -7,6 +7,7 @@ import devicesFixture from '../fixtures/traccar-devices.json'
 import positionsFixture from '../fixtures/traccar-positions.json'
 import breadcrumbsFixture from '../fixtures/traccar-breadcrumbs.json'
 import { TrackingStatusPanel } from '../../src/components/tracking-status-panel'
+import { useParticipantStore } from '../../src/features/participants/participant-store'
 import { useDeviceWorkspaceStore } from '../../src/features/tracking/device-workspace-store'
 import { startMissionTrackingStatusBridge } from '../../src/features/tracking/mission-tracking-status-bridge'
 import {
@@ -31,6 +32,28 @@ let root: Root | null = null
 let host: HTMLDivElement | null = null
 
 describe('TrackingStatusPanel', () => {
+  it('associates one message with Devices while roster and server warnings coexist [DON-522]', () => {
+    const saved = useParticipantStore.getState()
+    try {
+      useMissionStore.setState({ currentMission: mission('m'), phase: 'active' })
+      useParticipantStore.setState({ activeMissionId: 'm', rosterComplete: true, participants: [{
+        id: 'p', mission_id: 'm', kind: 'device', traccar_device_id: '707', mission_team_id: null,
+        provenance: 'explicit', effective_from: '2026-01-01T00:00:00Z', added_at: '2026-01-01T00:00:00Z',
+        added_by: 'Coordinator', removed_at: null, removed_by: null,
+      }] })
+      const status = { mode: 'online' as const, consecutiveFailures: 0, recovered: false, lastSuccessAt: null, warning: 'History incomplete' }
+      useTrackingStore.setState({ status })
+      render(React.createElement(TrackingStatusPanel))
+      expect(host!.querySelectorAll('#tracking-status-message')).toHaveLength(1)
+      expect(host!.querySelectorAll('[data-testid="tracking-warning"]')).toHaveLength(1)
+      expect(getText('#tracking-status-message')).toContain('History incomplete')
+      expect(getText('#tracking-status-message')).toContain('roster')
+      act(() => useTrackingStore.setState({ status: { ...status, warning: null } }))
+      expect(getElement('[data-testid="open-devices-workspace"]').getAttribute('aria-describedby')).toBe('tracking-status-message')
+    } finally {
+      act(() => useParticipantStore.setState(saved))
+    }
+  })
   it.each(['loading', 'complete', 'failed'] as const)('shows distinct %s history state only for its mission', (state) => {
     useMissionStore.setState({ currentMission: mission('mission-2'), phase: 'active' })
     useTrackingStore.setState({ status: { mode: 'online', consecutiveFailures: 0, recovered: false,

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 
 import { useLayerVisibilityStore } from '../layers/layer-visibility-store'
-import { useEnrolledRoster } from '../participants/use-enrolled-roster'
+import { useEnrolledDevices } from '../participants/use-enrolled-roster'
 import { useMissionStore, type MissionRuntimePhase } from '../mission/mission-store'
 import { formatOperatorLocalTimestamp } from '../tracking/operator-time'
 import type { NormalizedTrackingPosition, TrackingConnectionStatus } from '../tracking/tracking-types'
@@ -221,7 +221,7 @@ export function describeTrackingHeadline(input: TrackingHeadlineInput): Tracking
 }
 
 function decideTrackingHeadline(input: {
-  readonly unlistedCount?: number
+  readonly rosterProblem?: string | undefined
   readonly awaitingPositions?: boolean
   readonly status: TrackingConnectionStatus
   readonly phase: MissionRuntimePhase
@@ -294,8 +294,8 @@ function decideTrackingHeadline(input: {
   const lost = status.mode === 'offline' || isCriticalTrackingTrustWarning(status.warning)
   const ranked: RankedProblem[] = []
   const name = (word: string, rank: number) => { if (!ranked.some((entry) => entry.word === word)) ranked.push({ word, rank }) }
-  if (input.unlistedCount) {
-    name(`${input.unlistedCount} unconfirmed`, PROBLEM_RANK.roster)
+  if (input.rosterProblem && phase === 'active' && status.mode === 'online') {
+    name(input.rosterProblem, PROBLEM_RANK.roster)
     issues.push('Check the roster in People')
   }
   if (input.mapUpdateFailed) name(MAP_NOT_UPDATING_WORD, PROBLEM_RANK.mapNotUpdating)
@@ -441,7 +441,8 @@ function decideTrackingHeadline(input: {
  * the tab gone these must surface here, or a safety warning would go quiet.
  */
 export function useTrackingHeadline(awaitingPositions = false): TrackingHeadline {
-  const unlistedCount = useEnrolledRoster().unlisted.size
+  const { unlisted, confirmed } = useEnrolledDevices()
+  const rosterProblem = unlisted.size ? `${unlisted.size} ${confirmed ? 'not listed' : 'roster unconfirmed'}` : undefined
   const status = useTrackingStore((state) => state.status)
   const positions = useTrackingStore((state) => state.snapshot.positions)
   const phase = useMissionStore((state) => state.phase)
@@ -482,12 +483,12 @@ export function useTrackingHeadline(awaitingPositions = false): TrackingHeadline
   [checkOffGateOpen, checkOffGateOpenedAtMs, checkOffGraceMs, checkOffSinceByDevice, nowMs, positions, stationaryShown, status.warningCodes])
 
   return useMemo(() => describeTrackingHeadline({
-    awaitingPositions, unlistedCount,
+    awaitingPositions, rosterProblem,
     status, phase, positions, ingestRejected: ingest.totalRejected, evidenceState: evidence.state,
     evidenceLossAcknowledged: evidence.acknowledgedLoss !== undefined, conflictCount: evidence.conflictCount,
     stationaryCount, notedCount, stationaryCheckOff, coverage, trailProblem, hiddenLocationCount, allLocationsHidden, mapUpdateFailed, missionClock,
   }),
-  [allLocationsHidden, awaitingPositions, unlistedCount, mapUpdateFailed, missionClock, coverage, trailProblem, evidence.acknowledgedLoss, evidence.conflictCount, evidence.state, hiddenLocationCount, ingest.totalRejected, notedCount, phase, positions, stationaryCheckOff, stationaryCount, status])
+  [allLocationsHidden, awaitingPositions, rosterProblem, mapUpdateFailed, missionClock, coverage, trailProblem, evidence.acknowledgedLoss, evidence.conflictCount, evidence.state, hiddenLocationCount, ingest.totalRejected, notedCount, phase, positions, stationaryCheckOff, stationaryCount, status])
 }
 
 /**

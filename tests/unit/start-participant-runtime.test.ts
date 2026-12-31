@@ -84,12 +84,42 @@ describe('startParticipantRuntime [DON-271]', () => {
     await runtime.applyRoster([device('d', null)])
     runtime.applyGroups([])
     await runtime.applyRoster([])
+    store.listMissionParticipants.mockClear()
     await runtime.addParticipant({ kind: 'device', ref: 'd', confirmed_by: 'Operator' })
     await runtime.addParticipant({ kind: 'group', ref: { traccar_group_id: 'g', name: 'Group' }, confirmed_by: 'Operator' })
     expect(store.addMissionParticipant).not.toHaveBeenCalled()
+    expect(store.listMissionParticipants).not.toHaveBeenCalled()
     expect(states.at(-1)).toMatchObject({ changeNotices: [
-      expect.stringContaining('Choose again'), expect.stringContaining('Choose again'),
+      expect.stringMatching(/^Cannot add .*Choose again/), expect.stringMatching(/^Cannot add .*Choose again/),
     ] })
+    const showRefusal = vi.fn()
+    await runtime.addParticipant({ kind: 'device', ref: 'new', confirmed_by: 'Operator' }, showRefusal)
+    expect(showRefusal).toHaveBeenCalledWith(expect.stringMatching(/^Cannot add .*Choose again/))
+    expect(store.listMissionParticipants).not.toHaveBeenCalled()
+    expect(states.at(-1)).toMatchObject({ changeNotices: [
+      expect.stringMatching(/^Cannot add .*Choose again/), expect.stringMatching(/^Cannot add .*Choose again/),
+    ] })
+  })
+
+  it('requires deliberate last-known selection and a current list after reconnect [DON-522]', async () => {
+    const store = createStore()
+    const states: unknown[] = []
+    const runtime = await startParticipantRuntime({ participantStore: store, applyRuntime: state => states.push(state) })
+    await runtime.refreshMission('mission-1')
+    const input = { kind: 'device' as const, ref: 'd', confirmed_by: 'Operator' }
+    const roster = [device('d', null)]
+    await runtime.applyRoster(roster)
+    runtime.supersedeCatalogue()
+    expect(states.at(-1)).toMatchObject({ rosterLastKnown: true, rosterReconnectPending: true })
+    await runtime.addParticipant(input)
+    expect(store.addMissionParticipant).not.toHaveBeenCalled()
+    await runtime.applyRoster(roster)
+    expect(states.at(-1)).toMatchObject({ rosterLastKnown: false, rosterReconnectPending: false })
+    await runtime.applyRoster(roster, undefined, { complete: true, lastKnown: true })
+    await runtime.addParticipant(input)
+    expect(store.addMissionParticipant).not.toHaveBeenCalled()
+    await runtime.addParticipant(input, undefined, true)
+    expect(store.addMissionParticipant).toHaveBeenCalledOnce()
   })
 
   it('distinguishes rejected participant edits from failed or partial boundary reads [DON-400]', async () => {

@@ -5,9 +5,18 @@ import { expect, it } from 'vitest'
 import { useMissionStore } from '../../src/features/mission/mission-store'
 import { useParticipantStore } from '../../src/features/participants/participant-store'
 import { useTrackingStore } from '../../src/features/tracking/tracking-store'
+import { buildDeviceWorkspaceRows, buildDeviceWorkspaceSummary } from '../../src/features/tracking/device-workspace-model'
+import { useEnrolledRoster } from '../../src/features/participants/use-enrolled-roster'
+import { describeTrackingFeed } from '../../src/features/tracking/persistent-tracking-health'
 import { countPeopleWithoutPosition, type PersonRow } from '../../src/features/workspace/people-model'
 import { useTrackingHeadline } from '../../src/features/workspace/tracking-headline'
 import { usePeopleRows } from '../../src/features/workspace/use-people-rows'
+
+it('keeps the roster warning beside a stale position [DON-522]', () => {
+  const { headline } = describeTrackingFeed({ mode: 'online', warning: null }, 1, 0, '', false, true)
+  expect(headline).toContain('1 position not current')
+  expect(headline).toContain('Check the device roster')
+})
 
 it('counts direct enrolment before any fix, through roster loss, return and removal [DON-522]', () => {
   const root = createRoot(document.createElement('div'))
@@ -19,13 +28,19 @@ it('counts direct enrolment before any fix, through roster loss, return and remo
   const snapshot = { devices: [], positions: [], breadcrumbs: [] }
   let people: readonly PersonRow[] = []
   let headline = ''
+  let problems: readonly string[] = []
+  let deviceHeader = ''
   /** Capture the same row and headline data committed by the workspace. */
   function Screen() {
     const rows = usePeopleRows()
-    const statusText = useTrackingHeadline(countPeopleWithoutPosition(rows) > 0).text
+    const health = useTrackingHeadline(countPeopleWithoutPosition(rows) > 0)
+    const roster = useEnrolledRoster()
+    const devices = buildDeviceWorkspaceRows(roster.snapshot, [], undefined, undefined, 'online', roster.unlisted)
     useLayoutEffect(() => {
       people = rows
-      headline = statusText
+      headline = health.text
+      problems = health.problems
+      deviceHeader = buildDeviceWorkspaceSummary(devices, status, 'active').headline
     })
     return null
   }
@@ -44,12 +59,15 @@ it('counts direct enrolment before any fix, through roster loss, return and remo
     })])
     expect(headline).not.toBe('Tracking OK')
     expect(useTrackingStore.getState().snapshot).toEqual(snapshot)
+    expect(problems).toContain('1 not listed')
+    expect(deviceHeader).toBe('Check the device roster')
     act(() => useParticipantStore.setState({ rosterComplete: false }))
+    expect(problems).toContain('1 roster unconfirmed')
     expect(people[0]?.statusText).toContain('Roster unconfirmed')
     expect(people[0]?.statusText).not.toContain('Not listed')
     act(() => useParticipantStore.setState({ rosterComplete: true }))
     const fix = {
-      id: 'fix', device_id: '707', lat: 52, lon: -9, timestamp: new Date().toISOString(), altitude: null,
+      id: 'fix', device_id: '707', lat: 52, lon: -9, timestamp: new Date(Date.now() - 150_000).toISOString(), altitude: null,
       accuracy: null, speed: null, battery: null, source: null, data_origin: 'live' as const,
       cache_age_seconds: null, device_cache_stale: false,
     }
@@ -58,7 +76,14 @@ it('counts direct enrolment before any fix, through roster loss, return and remo
       useTrackingStore.setState({ snapshot: { devices: [device], positions: [fix], breadcrumbs: [] } })
     })
     expect(people).toEqual([expect.objectContaining({ name: 'Bravo', tone: 'ok' })])
+    expect(deviceHeader).toBe('Tracking feed healthy.')
+    expect(people[0]?.cardStatus).toContain('2 min ago')
     expect(headline).toBe('Tracking OK')
+    act(() => useParticipantStore.setState({ rosterLastKnown: true }))
+    expect(problems).toContain('1 roster unconfirmed')
+    expect(people[0]?.statusText).toContain('Roster unconfirmed')
+    expect(people[0]?.cardStatus).toContain('Last known')
+    act(() => useParticipantStore.setState({ rosterLastKnown: false }))
     const enrolled = useParticipantStore.getState().participants
     const other = { ...enrolled[0]!, id: 'other', traccar_device_id: '708' }
     act(() => useParticipantStore.setState({ participants: [...enrolled, other] }))
@@ -75,7 +100,27 @@ it('counts direct enrolment before any fix, through roster loss, return and remo
       deviceId: '707', latitude: 52, longitude: -9, canZoom: true, tone: 'attention',
       cardStatus: expect.stringContaining('Last known'),
     })])
+    expect(deviceHeader).toBe('Check the device roster')
+    expect(people[0]?.cardStatus).toContain('2 min ago')
     expect(headline).not.toBe('Tracking OK')
+    act(() => useTrackingStore.setState({ snapshot: {
+      devices: [device], positions: [{ ...fix, device_cache_stale: true }], breadcrumbs: [],
+    } }))
+    expect(deviceHeader).toContain('1 position not current')
+    expect(deviceHeader).toContain('Check the device roster')
+    act(() => useTrackingStore.setState({ status: { ...status, mode: 'offline' } }))
+    expect(people[0]?.statusText).not.toContain('Not listed by server')
+    expect(problems).not.toContain('1 not listed')
+    act(() => {
+      useMissionStore.setState({ phase: 'paused' })
+      useTrackingStore.setState({ status: { ...status, mode: 'idle' } })
+    })
+    expect(people[0]?.statusText).not.toContain('position not confirmed before the pause')
+    expect(problems).not.toContain('1 roster unconfirmed')
+    act(() => {
+      useMissionStore.setState({ phase: 'active' })
+      useTrackingStore.setState({ status, snapshot: { devices: [device], positions: [fix], breadcrumbs: [] } })
+    })
     act(() => useParticipantStore.setState({ availableDevices: [device] }))
     expect(headline).toBe('Tracking OK')
     act(() => useTrackingStore.setState({ snapshot }))

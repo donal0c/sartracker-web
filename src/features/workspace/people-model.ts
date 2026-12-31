@@ -116,7 +116,7 @@ export function buildPeopleRows(
     const time = describeCardTime(row, nowMs)
     const { statusText, tone, urgency, onlyPaused } = describePerson(row, time, liveness)
     const { age, warning, uncertain } = time
-    const lastKnown = !liveness.live || row.dataOrigin === 'cache' || row.currentUnconfirmed
+    const lastKnown = !liveness.live || row.dataOrigin === 'cache' || row.currentUnconfirmed || row.rosterWarning
     const notes = [
       row.rosterWarning,
       lastKnown ? 'Last known' : row.status === 'offline' ? 'Offline' : row.status === 'unknown' ? 'Not confirmed' : null,

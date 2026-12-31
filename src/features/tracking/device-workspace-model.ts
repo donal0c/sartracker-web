@@ -78,19 +78,20 @@ export function buildDeviceWorkspaceRows(
       (position) => [position.device_id, position] as const,
     ),
   )
-  const unconfirmedCurrentDeviceIds = new Set([...(snapshot.unconfirmedCurrentDeviceIds ?? []), ...unlisted.keys()])
+  const unconfirmedCurrentDeviceIds = new Set(snapshot.unconfirmedCurrentDeviceIds)
 
   return [...snapshot.devices]
     .map((device) => {
       const position = latestPositionByDevice.get(device.device_id) ?? null
       const rejected = ingestHealth.byDevice[device.device_id]
       const attention = attentionByDevice[device.device_id]
+      const rosterWarning = unlisted.get(device.device_id)
+      const confirmed = connectionMode === 'online' && !rosterWarning && !unconfirmedCurrentDeviceIds.has(device.device_id)
       return {
         deviceId: device.device_id,
-        ...(unlisted.has(device.device_id) ? { rosterWarning: unlisted.get(device.device_id)! } : {}),
+        ...(rosterWarning ? { rosterWarning } : {}),
         name: device.name,
-        status: connectionMode === 'online' && !unconfirmedCurrentDeviceIds.has(device.device_id)
-          ? device.status : 'unknown' as const,
+        status: confirmed ? device.status : 'unknown' as const,
         hidden: hiddenDeviceIds.includes(device.device_id),
         hasFix: position !== null,
         latitude: position?.lat ?? null,
@@ -102,7 +103,7 @@ export function buildDeviceWorkspaceRows(
         fixTime: position?.timestamp ?? null,
         sourceDisplay: describeSource(
           position,
-          connectionMode !== 'online' || device.suspect_contact === true || unconfirmedCurrentDeviceIds.has(device.device_id),
+          !confirmed || device.suspect_contact === true,
         ),
         fixTimeUnverified: position?.fix_time_unverified === true,
         ingestWarning: rejected === undefined

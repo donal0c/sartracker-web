@@ -10,33 +10,45 @@ import { useParticipantStore } from './participant-store'
  * unlike the map, excludes retained devices. Only decorate readouts here.
  * Never send placeholder rows to persistence, the map or Add.
  */
-export function useEnrolledRoster() {
+export function useEnrolledDevices() {
   const missionId = useMissionStore(state => state.currentMission?.id)
+  const phase = useMissionStore(state => state.phase)
+  const online = useTrackingStore(state => state.status.mode === 'online')
   const activeId = useParticipantStore(state => state.activeMissionId)
   const participants = useParticipantStore(state => state.participants)
   const available = useParticipantStore(state => state.availableDevices)
-  const confirmed = useParticipantStore(state => state.rosterComplete && !state.rosterLastKnown)
-  const snapshot = useTrackingStore(state => state.snapshot)
+  const lastKnown = useParticipantStore(state => state.rosterLastKnown)
+  const complete = useParticipantStore(state => state.rosterComplete)
+  const confirmed = complete && !lastKnown && online && phase === 'active'
 
   return useMemo(() => {
     const unlisted = new Map<string, string>()
-    if (!missionId || missionId !== activeId) return { snapshot, unlisted }
-    const direct = new Set<string>()
+    const direct = new Map<string, string>()
+    if (!missionId || missionId !== activeId || (phase !== 'active' && phase !== 'paused')) return { direct, unlisted, confirmed }
+    const roster = new Map(available.map(device => [device.device_id, device.name]))
     for (const participant of participants) {
       if (participant.mission_id === missionId && participant.kind === 'device' &&
           participant.removed_at === null && participant.traccar_device_id !== null) {
-        direct.add(participant.traccar_device_id)
+        const id = participant.traccar_device_id
+        direct.set(id, roster.get(id) ?? `Device ${id}`)
+        if (!roster.has(id) || lastKnown) unlisted.set(id, confirmed ? 'Not listed by server' : 'Roster unconfirmed')
       }
     }
+    return { direct, unlisted, confirmed }
+  }, [activeId, available, confirmed, lastKnown, missionId, participants, phase])
+}
+
+/** Supplement the display without changing accepted source data. */
+export function useEnrolledRoster() {
+  const { direct, unlisted } = useEnrolledDevices()
+  const snapshot = useTrackingStore(state => state.snapshot)
+  return useMemo(() => {
     if (!direct.size) return { snapshot, unlisted }
-    const roster = new Map(available.map(device => [device.device_id, device]))
     const shown = new Set(snapshot.devices.map(device => device.device_id))
     const extra: NormalizedTrackingDevice[] = []
-    for (const id of direct) {
-      const listed = roster.get(id)
-      if (!listed) unlisted.set(id, confirmed ? 'Not listed by server' : 'Roster unconfirmed')
+    for (const [id, name] of direct) {
       if (!shown.has(id)) extra.push({
-        device_id: id, name: listed?.name ?? `Device ${id}`, status: 'unknown',
+        device_id: id, name, status: 'unknown',
         last_seen: null, unique_id: null, category: null,
       })
     }
@@ -44,5 +56,5 @@ export function useEnrolledRoster() {
       snapshot: extra.length ? { ...snapshot, devices: [...snapshot.devices, ...extra] } : snapshot,
       unlisted,
     }
-  }, [activeId, available, confirmed, missionId, participants, snapshot])
+  }, [direct, unlisted, snapshot])
 }

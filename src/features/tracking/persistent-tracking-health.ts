@@ -58,18 +58,20 @@ export function describeTrackingFeed(
   awaitingPositions = false,
   unlisted = false,
 ): { readonly headline: string; readonly tone: TrackingFeedTone } {
+  const roster = 'Check the device roster'
+  const withRoster = (text: string) => unlisted ? `${text} · ${roster}` : text
   if (status.warning !== null) {
-    return { headline: status.warning, tone: status.mode === 'offline' || isCriticalTrackingTrustWarning(status.warning) ? 'alert' : 'warning' }
+    return { headline: withRoster(status.warning), tone: status.mode === 'offline' || isCriticalTrackingTrustWarning(status.warning) ? 'alert' : 'warning' }
   }
   const freshness = describeTrackingFreshness(staleCount, unverifiedCount)
-  if (status.mode === 'offline') return { headline: freshness === null ? 'Tracking offline.' : `Tracking offline · ${freshness}`, tone: 'alert' }
+  if (status.mode === 'offline') return { headline: withRoster(freshness === null ? 'Tracking offline.' : `Tracking offline · ${freshness}`), tone: 'alert' }
   if (status.mode !== 'online') {
     return freshness === null
-      ? { headline: 'Tracking not connected.', tone: 'neutral' }
-      : { headline: `Tracking not connected · ${freshness}`, tone: 'warning' }
+      ? { headline: withRoster('Tracking not connected.'), tone: unlisted ? 'warning' : 'neutral' }
+      : { headline: withRoster(`Tracking not connected · ${freshness}`), tone: 'warning' }
   }
-  if (freshness !== null) return { headline: `Feed connected · ${freshness}`, tone: 'warning' }
-  if (unlisted) return { headline: 'Check the device roster', tone: 'warning' }
+  if (freshness !== null) return { headline: withRoster(`Feed connected · ${freshness}`), tone: 'warning' }
+  if (unlisted) return { headline: roster, tone: 'warning' }
   if (awaitingPositions) return { headline: AWAITING_POSITIONS, tone: 'warning' }
   return { headline: healthyText, tone: 'success' }
 }

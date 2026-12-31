@@ -168,20 +168,41 @@ describe('ParticipantControlsSection [DON-271]', () => {
       expect(calls).toEqual([expect.objectContaining({ kind: 'device', ref: '12' })])
     })
 
-    it('invalidates a vanished group even if a device still has its ID [DON-522]', async () => {
+    it.each([true, false])('invalidates a vanished group with matching device ID, connected %s [DON-522]', async (connected) => {
       await renderActiveMission(async () => null)
       const current = useParticipantStore.getState().controller!
       act(() => useParticipantStore.setState({
         availableGroups: [{ group_id: '11', name: 'Team', parent_group_id: null }],
+        groupsObserved: true,
         controller: { ...current, refreshCatalogue: async () => undefined },
       }))
       changeSelect('[data-testid="participant-add-kind"]', 'group')
       changeSelect('[data-testid="participant-add-ref"]', '11')
       click('[data-testid="participant-history-start-now"]')
       expect(addButton().disabled).toBe(false)
-      act(() => useParticipantStore.setState({ availableGroups: [] }))
+      act(() => useParticipantStore.setState({ availableGroups: [], groupsObserved: connected }))
       expect(addButton().disabled).toBe(true)
-      expect(document.querySelector('[data-testid="participant-add-error"]')?.textContent).toContain('Choose again')
+      const notice = document.querySelector('[data-testid="participant-add-error"]')?.textContent
+      expect(notice).toContain('Choose again')
+      expect(notice).toContain(connected ? 'no longer listed' : 'connection')
+    })
+
+    it('requires a new choice when the list becomes last known, and a fresh list on reconnect [DON-522]', async () => {
+      const calls: unknown[] = []
+      await renderActiveMission(async (input, _failure, lastKnown) => { calls.push([input.ref, lastKnown]); return null })
+      click('[data-testid="participant-history-start-now"]')
+      act(() => useParticipantStore.setState({ rosterLastKnown: true }))
+      expect(addButton().disabled).toBe(true)
+      expect(document.body.textContent).toContain('Last known')
+      changeSelect('[data-testid="participant-add-ref"]', '11')
+      await act(async () => addButton().click())
+      expect(calls).toEqual([['11', true]])
+      act(() => useParticipantStore.setState({ rosterLastKnown: false }))
+      act(() => useParticipantStore.setState({ rosterLastKnown: true }))
+      expect(addButton().disabled).toBe(true)
+      act(() => useParticipantStore.setState({ rosterReconnectPending: true }))
+      expect(addButton().disabled).toBe(true)
+      expect(document.querySelector<HTMLSelectElement>('[data-testid="participant-add-ref"]')?.disabled).toBe(true)
     })
 
     it('keeps Add disabled until the coordinator chooses where history starts', async () => {

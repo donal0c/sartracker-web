@@ -158,9 +158,9 @@ export function TrackingStatusPanel(props: TrackingStatusPanelProps = {}) {
   const feedHealthy = !unlisted.size && status.mode === 'online' && !criticalTrustWarning && status.warning === null && freshnessWarning === null
   // Connection-aware words for old positions: never "Feed connected" while
   // tracking is offline or not connected [DON-358].
-  const freshnessMessage = freshnessWarning === null
+  const feedMessage = !unlisted.size && freshnessWarning === null && status.warning === null
     ? null
-    : describeTrackingFeed(status, staleDeviceCount, unverifiedFixTimeCount, '')
+    : describeTrackingFeed(status, staleDeviceCount, unverifiedFixTimeCount, '', false, unlisted.size > 0)
   const modeChipClassName =
     feedHealthy
       ? 'sar-status-chip-success'
@@ -206,7 +206,7 @@ export function TrackingStatusPanel(props: TrackingStatusPanelProps = {}) {
       {simplified ? null : <div className="mb-4 flex">
         <button
           className="sar-button w-full px-3 py-2 text-xs font-bold uppercase tracking-[0.1em]"
-          aria-describedby={status.warning === null && freshnessWarning === null ? undefined : 'tracking-status-message'}
+          aria-describedby={feedMessage === null ? undefined : 'tracking-status-message'}
           data-testid="open-devices-workspace"
           onClick={() => openWorkspace()}
           type="button"
@@ -215,15 +215,9 @@ export function TrackingStatusPanel(props: TrackingStatusPanelProps = {}) {
         </button>
       </div>}
 
-      {unlisted.size > 0 && !simplified && <TrackingStatusMessage tone="warning">Check the roster in Devices.</TrackingStatusMessage>}
-      {status.warning === null || simplified ? null : (
-        <TrackingStatusMessage tone={criticalTrustWarning ? 'critical' : 'warning'}>
-          {status.warning}
-        </TrackingStatusMessage>
-      )}
-      {status.warning !== null || freshnessMessage === null || simplified ? null : (
-        <TrackingStatusMessage tone={freshnessMessage.tone === 'alert' ? 'critical' : 'warning'}>
-          {freshnessMessage.headline}
+      {feedMessage === null || simplified ? null : (
+        <TrackingStatusMessage tone={feedMessage.tone === 'alert' ? 'critical' : 'warning'}>
+          {feedMessage.headline}
         </TrackingStatusMessage>
       )}
 
