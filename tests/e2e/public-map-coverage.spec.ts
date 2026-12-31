@@ -39,7 +39,7 @@ async function openPublicMap(page: Page, varyAccept = false) {
   return { requests, failures, invalid, acceptHeaders }
 }
 
-/** Move to fresh territory and wait until MapLibre settles, including failed requests. */
+/** Move to fresh territory and wait for the map and its tiles to settle. */
 async function move(page: Page, longitude: number, zoom: number) {
   await page.evaluate(async ({longitude, zoom}) => {
     const map = window.__SARTRACKER_MAP__!
@@ -47,6 +47,12 @@ async function move(page: Page, longitude: number, zoom: number) {
     map.jumpTo({ center: [longitude, 53], zoom })
     await idle
   }, {longitude, zoom})
+  // A tile error can cause early idle. A late success can then queue a render
+  // that requests fallback parents even when all current tiles have settled.
+  await page.waitForFunction(() => {
+    const map = window.__SARTRACKER_MAP__!
+    return map.loaded() && map.areTilesLoaded()
+  })
 }
 
 /** Record every cache lookup independently of the worker's own cache reads. */
