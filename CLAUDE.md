@@ -61,9 +61,9 @@ Everything else in this file is guidance for feature work, not a release gate.
 
 **State and identity**
 - A superseded request never publishes stale results or overwrites newer state.
-  It still releases what it owns, restores state it displaced, and reports or
-  blocks on failed saves, cleanup or lost evidence for its own mission. Fix its
-  target before the first `await`; mission id alone misses A to B to A (86e6cba6).
+  It still releases what it owns, restores displaced state unless replaced, and
+  reports or blocks on failed saves, cleanup or lost evidence for its own mission.
+  Fix target before the first `await`; mission id alone misses A to B to A (86e6cba6).
 - Act only on the item meant: a record by its id and mission, an unsaved draft
   by its dialog session, a default by a domain rule, never list order (DON-294).
 - A lock covers exactly the resource shared (PR #213). A cached result is never
@@ -104,8 +104,8 @@ Everything else in this file is guidance for feature work, not a release gate.
   A `void` call, empty `.catch`, ignored `error` event or closed panel must not
   hide a failed save, a stale display or lost evidence (DON-357).
 - No secrets or logins in logs, errors or support bundles, or left in test folders.
-- Never show or store a failed or partial read, or unknown fact, as 0, `[]` or
-  blank. Unreadable typed input blocks the save and names the field (PR #202).
+- Never show/store a failed or partial read as complete or empty, or an unknown as known
+  (heading as north). Optional input may be blank. Unreadable input blocks save; name it (PR #202).
 - Say "live", "healthy" or "saved" only after checking that exact fact, including
   who was saved, not just no error. One missed answer is not a departure (DON-300).
 - An ongoing failure stays visible until evidence shows its own cause is gone; a
@@ -114,7 +114,7 @@ Everything else in this file is guidance for feature work, not a release gate.
 - A recoverable block on tracking, Finish, Archive or close has a tested way out
   after cancel, error and restart. Clear it only on evidence its cause is gone,
   or by an explicitly allowed, recorded override for that failure, never on a
-  timeout. A deliberate fatal stop needs no in-app way out (PR #203).
+  timeout. A deliberate fatal or support-only stop needs no in-app way out (PR #203).
 - An alert never adds a new map overlay, hides another alert or lets a click
   through; test clicking it and double-clicking Dismiss. Field errors stay by
   the field; lasting failures use an existing banner, alarm or list (4305a283).
@@ -134,8 +134,8 @@ Everything else in this file is guidance for feature work, not a release gate.
 - **Browser verification** for operator-facing changes: look at the rendered
   surface, not only DOM assertions. Visual review tooling is described in the
   cadence doc. For alert or layout work, link a minimum-size (1180×760) screenshot.
-- **Verification checks:** anything not observed in that run is NOT TESTED, not
-  PASS; "it did not happen" needs something watching for it (b4292f07).
+- **Verification checks:** PASS needs evidence from this run. Missing evidence is
+  NOT TESTED. Keep observed failures. Claims of absence need observation (b4292f07).
 - **Repairs:** fix the promise, not the example; remove an unnecessary risky step
   rather than layering recovery around it (92f7b31a).
 - **Ambiguity:** do not code through an unclear safety rule, state transition
