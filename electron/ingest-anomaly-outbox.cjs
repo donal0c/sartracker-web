@@ -91,7 +91,11 @@ function createIngestAnomalyOutbox(options) {
   const removalFailureReportedAt = new Map()
   let replayRetryTimer = null
   let replayCursorName = null
+  // The storage error last reported, so a disk that keeps failing is logged once.
+  let reportedReplayFailure = null
   let disposed = false
+  // Set once disposal has settled: the store may close, so nothing more is accepted.
+  let closed = false
   const platform = options.platform ?? process.platform
   const maxPendingFiles = options.maxPendingFiles ??
     INGEST_ANOMALY_OUTBOX_MAX_PENDING_FILES_HYPOTHESIS
@@ -207,7 +211,7 @@ function createIngestAnomalyOutbox(options) {
    */
   function initialize() {
     if (disposed) return Promise.resolve()
-    return runProjection(initializeAndReplay)
+    return runProjection(() => retryAfterFailure(initializeAndReplay))
   }
 
   /** Stops background replay and settles once all admitted work and fences end. */
@@ -217,7 +221,8 @@ function createIngestAnomalyOutbox(options) {
       clearTimeout(replayRetryTimer)
       replayRetryTimer = null
     }
-    // A call that was still staging may request one more replay, so look again.
+    // A call that was still staging may request one more replay, and evidence may
+    // still arrive until everything has settled, so look again.
     let settledProjection
     do {
       settledProjection = projectionTail
@@ -225,7 +230,8 @@ function createIngestAnomalyOutbox(options) {
         operationTail, markerFileTail, projectionTail, globalBarrier,
         ...laneTails.values(), ...activeCalls,
       ])
-    } while (settledProjection !== projectionTail)
+    } while (settledProjection !== projectionTail || activeCalls.size > 0)
+    closed = true
   }
 
   /**
@@ -405,6 +411,11 @@ function createIngestAnomalyOutbox(options) {
    * mission never waits in memory for the database.
    */
   function deliver(envelope) {
+    // Nothing would wait for this row once the store has closed, so an
+    // acknowledgement could be false. The sender keeps the row instead.
+    if (closed) {
+      return Promise.reject(new Error('Rejected-position evidence is no longer accepted: the mission store has closed.'))
+    }
     return trackCall(stage(envelope).then(async () => {
       await waitForProjection(envelope.missionId)
       return { persisted: true }
@@ -746,13 +757,39 @@ function createIngestAnomalyOutbox(options) {
     await replayPending()
   }
 
+  /** Runs one replay pass; a storage error is reported and always leaves a retry scheduled. */
+  function replayPending() {
+    return retryAfterFailure(runReplayPass)
+  }
+
+  /**
+   * Reports a storage error that stopped background work, once per distinct
+   * error until a pass succeeds, and schedules another pass. The staged files
+   * are untouched, so nothing waits for a later delivery to be tried again.
+   */
+  async function retryAfterFailure(run) {
+    try {
+      const result = await run()
+      reportedReplayFailure = null
+      return result
+    } catch (error) {
+      const failure = typeof error?.code === 'string' ? error.code : 'unknown'
+      if (reportedReplayFailure !== failure) {
+        reportedReplayFailure = failure
+        options.onReplayFailure?.(failure)
+      }
+      scheduleReplayRetry(1, 0)
+      throw error
+    }
+  }
+
   /**
    * Replays a bounded batch of staged envelopes, stopping when the database
    * stays locked. A mission whose fence is held is skipped, so no other
    * mission's work can change it. Runs only on the projection queue and takes
    * the file queue just for each file change, so staging never waits for it.
    */
-  async function replayPending() {
+  async function runReplayPass() {
     await runSerialized(recoverFailedRemovals)
     const pendingNames = (await fs.readdir(options.directoryPath))
       .filter((name) => name.endsWith('.json') && !fencedScopes.has(name.slice(0, 16)))
@@ -862,6 +899,7 @@ function createIngestAnomalyOutbox(options) {
     const delayMs = projectedCount > 0 ? 0 : retryDelayMs
     replayRetryTimer = setTimeout(() => {
       replayRetryTimer = null
+      // retryAfterFailure has already reported a failure and scheduled the next try.
       void initialize().catch(() => undefined)
     }, delayMs)
     replayRetryTimer.unref?.()

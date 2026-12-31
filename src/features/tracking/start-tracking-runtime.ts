@@ -1044,18 +1044,10 @@ export async function startTrackingRuntime(
       if (unconfirmedPositionCount > 0) {
         dependencies.notifyDurablePositionChange?.(unconfirmedPositionCount)
       }
-      if (phase === 'incremental') {
-        // Each live chunk of a failed group is saved on its own next, and
-        // that write records any fix truly not saved. A loss recorded here
-        // would claim fixes that are about to be stored [audit P1].
-        logger.warn('Live tracking fixes could not be saved together; saving each tracker separately.', error)
-        throw error
-      }
-      await retainMissionPersistenceFailure(
-        error,
-        inputs[0]?.expectedMissionId ?? null,
-        'Tracking history wave persistence failed.',
-      )
+      // Each chunk of a failed group is saved on its own next, and that write
+      // records any fix truly not saved. A loss recorded here would claim fixes
+      // that are about to be stored [audit P1] [DON-464].
+      logger.warn('Tracking fixes could not be saved together; saving each tracker separately.', error)
       throw error
     }
   }

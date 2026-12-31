@@ -17,6 +17,11 @@ export type StationaryAttentionEvaluation = {
   readonly elapsedMs?: number
   readonly movementThresholdM?: number
   readonly latestFixUnreliable?: boolean
+  /**
+   * The newest position is away from everything before it, confirmed as a move
+   * or not, so no stop is being timed up to it [DON-500].
+   */
+  readonly newestFixAway?: boolean
 }
 
 export const DEFAULT_STATIONARY_ATTENTION_CONFIG: StationaryAttentionConfig = {
@@ -130,6 +135,8 @@ function episodeEvaluation(episode: Episode | null, count: number, config: Stati
   if (episode === null || count < 2) return { state: 'insufficient-data' }
   const terminalOutlier = episode.pendingDeviation !== undefined
   const { anchor, previous: latest } = episode
+  // Unconfirmed, or a confirmed departure that starts a new stop at the newest position itself.
+  const away = terminalOutlier || anchor === latest ? { newestFixAway: true } : {}
   const minimumHeartbeatSpanMs = config.heartbeatWindowMs - config.heartbeatToleranceMs
   const elapsedMs = latest.timeMs - anchor.timeMs
   if (elapsedMs >= minimumHeartbeatSpanMs) {
@@ -137,11 +144,12 @@ function episodeEvaluation(episode: Episode | null, count: number, config: Stati
       state: 'attention', sinceTimestamp: anchor.fix.timestamp, elapsedMs,
       movementThresholdM: movementThreshold(anchor.fix, latest.fix, config),
       ...(terminalOutlier ? { latestFixUnreliable: true } : {}),
+      ...away,
     }
   }
   return terminalOutlier
-    ? { state: 'none', latestFixUnreliable: true }
-    : { state: 'none' }
+    ? { state: 'none', latestFixUnreliable: true, ...away }
+    : { state: 'none', ...away }
 }
 
 /** Measures separation without changing either accepted source fix, and without allocating. */

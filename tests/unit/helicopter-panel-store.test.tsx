@@ -8,6 +8,9 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import { MapDegradedAlert } from '../../src/components/map-degraded-alert'
+import { clearDrawingFailure, reportDrawingFailure, useLayerVisibilitySaveStore } from '../../src/features/layers/layer-visibility-save-store'
+import { useMissionStore } from '../../src/features/mission/mission-store'
 import { HelicopterPanel } from '../../src/components/helicopter-panel'
 import { applyHelicopterRuntime, useHelicopterStore } from '../../src/features/helicopters/helicopter-store'
 import { startHelicopterRuntime } from '../../src/features/helicopters/start-helicopter-runtime'
@@ -77,7 +80,10 @@ beforeEach(async () => {
     lat: 52.1, lon: -9.2, altitude: 900, speed: 80, heading: 45,
   })
   vi.setSystemTime(new Date(TWO))
-  const controller = await startHelicopterRuntime({ applyRuntime: applyHelicopterRuntime, helicopterStore: store })
+  const controller = await startHelicopterRuntime({
+    applyRuntime: applyHelicopterRuntime, helicopterStore: store,
+    reportFailure: reportDrawingFailure, clearFailure: clearDrawingFailure, missionName: () => 'Helicopter Panel',
+  })
   await controller.refreshMission(missionId)
   useHelicopterStore.setState({ controller })
   host = document.createElement('div')
@@ -89,6 +95,9 @@ beforeEach(async () => {
 afterEach(async () => {
   act(() => root.unmount())
   useHelicopterStore.setState(useHelicopterStore.getInitialState(), true)
+  useLayerVisibilitySaveStore.setState(useLayerVisibilitySaveStore.getInitialState(), true)
+  useMissionStore.setState({ currentMission: null })
+  vi.restoreAllMocks()
   store.close()
   vi.useRealTimers()
   vi.unstubAllGlobals()
@@ -156,4 +165,194 @@ it('keeps an impossible historical Last Update and marks it unverified in Review
     timestampDisplay: shown(TWO),
     description: `Helicopter saved as Rescue 116. Last Update recorded as "${recorded}" (unverified: not a full, valid date and time with a time zone).`,
   })
+})
+
+it('a save the store refuses after the mission was switched is shown on the map, naming the aircraft and its mission [DON-466]', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => undefined)
+  let deliver = () => undefined as void
+  const held = new Promise<void>((resolve) => { deliver = resolve })
+  const controller = await startHelicopterRuntime({
+    applyRuntime: applyHelicopterRuntime,
+    // The save reaches the real store only after its mission was finished, so the store refuses it.
+    helicopterStore: { ...store, upsertHelicopter: async (input) => { await held; return store.upsertHelicopter(input) } },
+    reportFailure: reportDrawingFailure,
+    clearFailure: clearDrawingFailure,
+    missionName: () => 'Helicopter Panel',
+  })
+  await controller.refreshMission(missionId)
+  const before = await store.listHelicopters(missionId)
+  const saving = controller.upsertSlot({ slot_key: 'slot_1', call_sign: 'Rescue 118', lat: 52.2, lon: -9.3 })
+  await store.finishMission(missionId)
+  const next = (await store.createMission({ name: 'Next Mission' })).id
+  await controller.refreshMission(next)
+  deliver()
+  expect(await saving).toBeNull()
+
+  expect(useHelicopterStore.getState()).toMatchObject({ activeMissionId: next, helicopters: [], error: null })
+  expect(await store.listHelicopters(missionId)).toEqual(before)
+  useMissionStore.setState({ currentMission: { id: next, name: 'Next Mission' } as never })
+  const alertHost = document.createElement('div')
+  const alertRoot = createRoot(alertHost)
+  act(() => alertRoot.render(createElement(MapDegradedAlert, {
+    mapHealth: { status: 'ready', message: 'ready' } as never, offlineReadiness: { tone: 'success', label: 'ready' } as never,
+  })))
+  expect(alertHost.textContent).toContain('A helicopter change may not have been saved.')
+  expect(alertHost.textContent).toContain('Save not confirmed: Rescue 118')
+  expect(alertHost.textContent).toContain('Cannot write data to finished mission')
+  expect(alertHost.textContent).toContain('It was for mission "Helicopter Panel", which is no longer open.')
+  act(() => alertRoot.unmount())
+})
+
+/** Mount the map alert with this mission open and return what it says, read fresh each time. */
+function mountAlert(openMissionId: string) {
+  useMissionStore.setState({ currentMission: { id: openMissionId, name: 'Open Mission' } as never })
+  const alertHost = document.createElement('div')
+  const alertRoot = createRoot(alertHost)
+  act(() => alertRoot.render(createElement(MapDegradedAlert, {
+    mapHealth: { status: 'ready', message: 'ready' } as never, offlineReadiness: { tone: 'success', label: 'ready' } as never,
+  })))
+  return { text: () => alertHost.textContent ?? '', unmount: () => act(() => alertRoot.unmount()) }
+}
+
+/** Point the panel at the real store with its next save handled by `save`; later saves are ordinary. */
+async function failNextSave(save: MissionStore['upsertHelicopter']) {
+  vi.spyOn(console, 'error').mockImplementation(() => undefined)
+  let next: MissionStore['upsertHelicopter'] | null = save
+  const controller = await startHelicopterRuntime({
+    applyRuntime: applyHelicopterRuntime,
+    helicopterStore: { ...store, upsertHelicopter: (input) => {
+      const run = next ?? store.upsertHelicopter
+      next = null
+      return run(input)
+    } },
+    reportFailure: reportDrawingFailure, clearFailure: clearDrawingFailure, missionName: () => 'Helicopter Panel',
+  })
+  await act(async () => { await controller.refreshMission(missionId) })
+  act(() => useHelicopterStore.setState({ controller }))
+  expand()
+  return controller
+}
+
+/** Open the first slot again: the panel starts afresh, with slots closed, whenever its mission is reopened. */
+function expand() {
+  if (control('save') === null) act(() => control('toggle').click())
+}
+
+it('saving the old position again keeps the warning; saving the failed position removes it [DON-466]', async () => {
+  let fail = () => undefined as void
+  const controller = await failNextSave(() => new Promise((_, reject) => { fail = () => reject(new Error('disk full')) }))
+  edit('lat', '52.2')
+  edit('lon', '-9.3')
+  act(() => control('save').click())
+  // The mission closes before the save fails, then opens again; the typed position is gone by then.
+  await act(async () => { await controller.refreshMission(null) })
+  await act(async () => { fail() })
+  await act(async () => { await controller.refreshMission(missionId) })
+  const alert = mountAlert(missionId)
+  expand()
+  expect(control('lat').value).toBe('52.1')
+
+  await pressSave()
+  expect(await store.listHelicopters(missionId)).toMatchObject([{ lat: 52.1, lon: -9.2 }])
+  expect(alert.text()).toContain('disk full')
+  expect(alert.text()).toContain('latitude 52.2, longitude -9.3')
+
+  edit('lat', '52.2')
+  edit('lon', '-9.3')
+  await pressSave()
+  expect(await store.listHelicopters(missionId)).toMatchObject([{ lat: 52.2, lon: -9.3 }])
+  expect(alert.text()).not.toContain('disk full')
+  alert.unmount()
+})
+
+it('a save that was recorded but whose answer was lost is never described as unchanged [DON-466]', async () => {
+  await failNextSave(async (input) => {
+    await store.upsertHelicopter(input)
+    throw new Error('answer lost')
+  })
+  const events = (await store.listMissionEvents(missionId)).length
+  edit('lat', '52.2')
+  await pressSave()
+  expect(await store.listHelicopters(missionId)).toMatchObject([{ lat: 52.2 }])
+  expect(await store.listMissionEvents(missionId)).toHaveLength(events + 1)
+  const alert = mountAlert(missionId)
+  expect(alert.text()).toContain('answer lost')
+  expect(alert.text()).toContain('may or may not have been recorded')
+  expect(alert.text()).not.toMatch(/Nothing was changed|Not saved|was not saved|Review/)
+
+  // What the note asks for works: saving the current position is confirmed, and the panel matches the store.
+  expect(alert.text()).toContain('With its mission open, save its current position to be sure.')
+  await pressSave()
+  expect(useHelicopterStore.getState().helicopters).toEqual(await store.listHelicopters(missionId))
+  expect(alert.text()).not.toContain('answer lost')
+  alert.unmount()
+})
+
+it.each([
+  ['after opening the mission again', true],
+  ['straight away', false],
+])('retrying a clear whose answer was lost says what the store answered then, and stays true when the aircraft is saved again %s [DON-466]', async (_when, reopenFirst) => {
+  vi.spyOn(console, 'error').mockImplementation(() => undefined)
+  let lose = true
+  const controller = await startHelicopterRuntime({
+    applyRuntime: applyHelicopterRuntime,
+    helicopterStore: { ...store, deleteHelicopter: async (id) => {
+      const deleted = await store.deleteHelicopter(id)
+      if (!lose) return deleted
+      lose = false
+      throw new Error('answer lost')
+    } },
+    reportFailure: reportDrawingFailure, clearFailure: clearDrawingFailure, missionName: () => 'Helicopter Panel',
+  })
+  await act(async () => { await controller.refreshMission(missionId) })
+  act(() => useHelicopterStore.setState({ controller }))
+  expand()
+  const alert = mountAlert(missionId)
+  const pressClear = () => act(async () => {
+    control('clear').click()
+    while (useHelicopterStore.getState().saving) await new Promise((resolve) => setImmediate(resolve))
+  })
+  const deletions = async () => (await store.listMissionEvents(missionId)).filter((event) => event.event_type === 'helicopter_deleted')
+
+  await pressClear()
+  expect(await store.listHelicopters(missionId)).toEqual([])
+  expect(await deletions()).toHaveLength(1)
+  expect(alert.text()).toContain('Clear not confirmed: Rescue 118')
+  expect(alert.text()).toContain('may or may not have been recorded')
+
+  await pressClear()
+  expect(await deletions()).toHaveLength(1)
+  // The aircraft is still drawn, as before this change, so the note says that marker is out of date.
+  expect(useHelicopterStore.getState().helicopters).toHaveLength(1)
+  expect(alert.text()).toContain('Clear not confirmed: Rescue 118')
+  expect(alert.text()).toContain('An earlier clear may already have removed it.')
+  expect(alert.text()).toContain('is out of date')
+  expect(alert.text()).not.toMatch(/Nothing was changed|Not cleared|Review/)
+
+  const reopen = async () => {
+    await act(async () => { await controller.refreshMission(null) })
+    await act(async () => { await controller.refreshMission(missionId) })
+  }
+  if (reopenFirst) {
+    await reopen()
+    expect(useHelicopterStore.getState().helicopters).toEqual([])
+    // Empty slots stay hidden until the operator asks for one.
+    act(() => host.querySelector<HTMLButtonElement>('[data-testid="helicopter-add-slot"]')!.click())
+    expand()
+  }
+
+  // Saved again at a new position: the store and the map's list agree, and the older note must not contradict them.
+  edit('call-sign', 'Rescue 118')
+  edit('lat', '52.4')
+  edit('lon', '-9.5')
+  await pressSave()
+  const saved = await store.listHelicopters(missionId)
+  expect(saved).toMatchObject([{ call_sign: 'Rescue 118', lat: 52.4, lon: -9.5 }])
+  expect(useHelicopterStore.getState().helicopters).toEqual(saved)
+  expect(alert.text()).toContain('At the time of this clear, it was not in the saved mission.')
+  expect(alert.text()).toContain('If it has not been saved again since, a marker still on the map is out of date')
+  expect(alert.text()).not.toContain('It is not in the saved mission')
+  await reopen()
+  expect(useHelicopterStore.getState().helicopters).toEqual(saved)
+  alert.unmount()
 })
