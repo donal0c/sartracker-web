@@ -17,7 +17,7 @@ import { CONNECT_WORD } from '../../features/workspace/tracking-problem-labels'
 
 const LAST_RECEIVED = 'The last positions received. They may not be where people are now.'
 /** SAR Tracker cannot change a saved start time, so this never sends anyone looking for a way to [audit B4a]. */
-const CLOCK_ADVICE = "Check this laptop's date and time. If they are wrong, put them right. If they are right, keep tracking and write down important positions and times: this warning clears by itself when the clock passes the saved start. Do not move the clock forward to clear it."
+const CLOCK_ADVICE = "Check this laptop's date and time. If they are wrong, put them right. If they are right, keep tracking and write down important positions and times: this warning clears by itself when the clock passes the saved start times. Do not move the clock forward to clear it."
 const TRACKING_ADVICE: Record<TrackingCondition, { readonly happened: string; readonly map: string; readonly todo: string }> = {
   ok: { happened: 'Positions are coming in normally.', map: 'The latest positions received.', todo: 'Nothing. Positions are coming in normally.' },
   waiting: { happened: 'Tracking is connected. Not everyone has a position yet.', map: 'Anyone without a position has no marker.', todo: 'Open People to see who has no position yet.' },

@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import positionsFixture from '../fixtures/traccar-positions.json'
 import { useMissionStore } from '../../src/features/mission/mission-store'
+import { createParticipationScope } from '../../src/features/participants/participation-scope'
 import { useParticipantStore } from '../../src/features/participants/participant-store'
 import { applyAppRuntimeController, clearAppRuntimeControllerForTest } from '../../src/features/runtime/app-runtime-controller'
 import { startAppRuntime } from '../../src/features/runtime/start-app-runtime'
@@ -46,11 +47,14 @@ let directory: string
 let store: RealStore
 /** Devices the server lists in the group at this moment. */
 let members: readonly string[]
+/** Devices still reporting to the server, but outside the group. */
+let outside: readonly string[]
 
 beforeEach(async () => {
   vi.useFakeTimers({ toFake: ['Date'] })
   vi.setSystemTime(day('11:00:00'))
   members = ['12', '20']
+  outside = []
   directory = await mkdtemp(path.join(tmpdir(), 'sartracker-clock-app-'))
   store = createElectronMissionStore({ userDataPath: directory })
   const between = (deviceId: string, from: Date, to: Date) => fixesFor(deviceId)
@@ -58,11 +62,11 @@ beforeEach(async () => {
   traccar.client = {
     authenticate: async () => undefined,
     getGroups: async () => [{ id: '101', name: 'Team A' }],
-    getDevices: async () => members.map((id) => ({
+    getDevices: async () => [...members, ...outside].map((id) => ({
       device_id: id, name: `Tracker ${id}`, status: 'online' as const, last_seen: new Date().toISOString(),
-      unique_id: null, category: null, group_id: '101',
+      unique_id: null, category: null, group_id: members.includes(id) ? '101' : null,
     })),
-    getCurrentPositions: async () => members.flatMap((id) =>
+    getCurrentPositions: async () => [...members, ...outside].flatMap((id) =>
       fixesFor(id).filter((fix) => fix.timestamp <= new Date().toISOString()).slice(-1)),
     getBreadcrumbs: async (id: string, from: Date, to: Date) => between(id, from, to),
     getBreadcrumbsWithReport: async (id: string, from: Date, to: Date) => ({ accepted: between(id, from, to), rejected: [] }),
@@ -151,4 +155,62 @@ describe('laptop clock put back after Start, through the running app [audit B4a]
       .filter((row) => row.device_id === '20').map((row) => row.timestamp).sort())
       .toEqual([day('11:00:01'), day('11:10:01'), day('11:20:01')]), wait)
   }, 30_000)
+
+  it('takes someone who left twice off the map once the clock catches up, though the second departure is not written', async () => {
+    vi.setSystemTime(day('10:00:00'))
+    await startApp()
+    const mission = await useMissionStore.getState().controller!.startMission({ name: 'Left twice' })
+    members = ['20']
+    outside = ['12']
+    await store.selectMissionParticipants({
+      mission_id: mission.id, devices: [], selected_by: 'Coordinator',
+      groups: [{ traccar_group_id: '101', name: 'Team A', member_device_ids: members }],
+    })
+    await useParticipantStore.getState().controller!.refreshMission(mission.id)
+    /** Moves the clock to a time and waits until the server's group list shows on the map. */
+    const moveTo = async (time: string, group: readonly string[], shown: readonly string[]) => {
+      members = group
+      outside = ['12', '20'].filter((id) => !group.includes(id))
+      const target = Date.parse(day(time))
+      vi.setSystemTime(target - 60_000)
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      vi.setSystemTime(target)
+      await vi.waitFor(() => expect(shownIds()).toEqual(shown), wait)
+    }
+    await moveTo('11:00:00', ['12', '20'], ['12', '20'])
+    await moveTo('11:10:00', ['20'], ['20'])
+    await moveTo('10:30:00', ['12', '20'], ['12', '20'])
+    // Saved changes still say they are in the group until 11:10, so the existing evidence rule keeps them until then.
+    await moveTo('10:40:00', ['20'], ['12', '20'])
+    await vi.waitFor(() => expect(useParticipantStore.getState().availableDevices
+      .find((device) => device.device_id === '12')?.group_id).toBeNull(), wait)
+    expect((await store.listGroupMembershipEvents(mission.id)).filter((event) => event.change === 'left')).toHaveLength(1)
+    vi.setSystemTime(day('11:20:30'))
+    await vi.waitFor(() => expect(useTrackingStore.getState().snapshot.positions
+      .find((position) => position.device_id === '20')?.timestamp).toBe(day('11:20:01')), wait)
+    expect(shownIds()).toEqual(['20'])
+    expect(problem()).toBeNull()
+  }, 30_000)
+
+  it('warns without a break until the current start of someone removed and added again', async () => {
+    vi.setSystemTime(day('10:00:00'))
+    const mission = await store.createMission({ name: 'Added again' })
+    const add = () => store.addMissionParticipant({
+      mission_id: mission.id, kind: 'device', ref: '12', confirmed_by: 'Coordinator',
+    })
+    const first = await add()
+    vi.setSystemTime(day('10:30:00'))
+    await store.removeMissionParticipant({ mission_id: mission.id, participant_id: first.id, removed_by: 'Coordinator' })
+    vi.setSystemTime(day('11:00:00'))
+    const again = await add()
+    const scope = createParticipationScope({
+      participants: await store.listMissionParticipants(mission.id),
+      membershipEvents: await store.listGroupMembershipEvents(mission.id),
+    })
+    const at = (time: string) => assessMissionClock(mission.start_time, scope, Date.parse(day(time)))
+    for (const time of ['10:15:00', '10:29:59', '10:30:00', '10:59:59']) {
+      expect(at(time)).toEqual({ affected: 'people', count: 1, until: again.effective_from })
+    }
+    expect(at('11:00:00')).toBeNull()
+  })
 })

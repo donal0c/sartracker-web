@@ -132,15 +132,30 @@ function describeMissionClock(problem: MissionClockProblem) {
     return {
       word: 'Clock behind start', alarm: `LAPTOP CLOCK IS BEHIND THE MISSION START: ${effect}`,
       clause: `laptop clock is behind the mission start, so ${effect}`,
-      issue: `Laptop clock is earlier than the recorded mission start. Everyone stays on the map, but ${effect}, and the app does not add them later. Positions from then on are recorded`,
+      issue: `Laptop clock is earlier than the recorded mission start. Everyone stays on the map, but ${effect}, and the app does not add them later. Anyone added after that start is not recorded until the time they were added`,
     }
   }
   const people = `${problem.count} ${problem.count === 1 ? 'person was' : 'people were'} added`
-  const effect = 'their positions from before then are not being recorded'
+  const effect = 'their positions timed before then are not being recorded, except for any earlier period they were taking part'
   return {
     word: 'Clock behind', alarm: `LAPTOP CLOCK IS BEHIND: it is earlier than when ${people}, so ${effect}`,
     clause: `laptop clock is earlier than when ${people}, so ${effect}`,
-    issue: `Laptop clock is earlier than when ${people} (up to ${until}). They stay on the map, but ${effect}, and the app does not add them later. Positions from then on are recorded`,
+    issue: `Laptop clock is earlier than when ${people} (up to ${until}). They stay on the map, but ${effect}. The app does not add the missing positions later`,
+  }
+}
+
+/**
+ * Turns a quieter status into the clock alarm. Only a feed that is not online
+ * gets here, because the clock leads an online one. The status keeps its own
+ * condition, so the panel still says what the map shows and offers Reconnect.
+ */
+function raiseClockAlarm(quiet: TrackingHeadline, clock: ReturnType<typeof describeMissionClock>): TrackingHeadline {
+  /** Adds the clock line unless these words already carry it. */
+  const withIssue = (words: string) => words.includes(clock.issue) ? words : [words, clock.issue].filter(Boolean).join(' · ')
+  return {
+    ...quiet, tone: 'alert', text: withIssue(quiet.text), detail: withIssue(quiet.detail),
+    problems: [clock.word, ...quiet.problems.filter((word) => word !== clock.word)],
+    alarm: `${clock.alarm}; positions are not updating yet`,
   }
 }
 
@@ -162,7 +177,7 @@ export function describeTrackingHeadline(input: TrackingHeadlineInput): Tracking
   const primary = decideTrackingHeadline(input)
   const clock = input.missionClock ? describeMissionClock(input.missionClock) : null
   const headline: TrackingHeadline = {
-    ...primary,
+    ...(clock === null || primary.tone === 'alert' ? primary : raiseClockAlarm(primary, clock)),
     ...(input.trailProblem ? { trailAdvice: input.trailProblem.advice } : {}),
     ...(clock === null ? {} : { clockBehind: true }),
     // There is one alarm strip, so another alarm that leads carries this one too.
@@ -344,12 +359,10 @@ function decideTrackingHeadline(input: {
     // The map drew these fixes (no map failure here), so "last received" is true of them.
     return { condition: 'record', tone: 'alert', text: summary, problems, detail: summary, alarm, issues, ...feedNotLive, ...(status.mode === 'online' ? {} : { lastReceivedShown }) }
   }
-  // Before every quieter status: people are on the map, but not being recorded [audit B4a].
-  if (clock !== null) {
-    return {
-      condition: 'clock', tone: 'alert', text: summary, detail: summary, alarm: clock.alarm, issues,
-      ...(status.mode === 'online' ? { problems } : { problems: [...problems, 'Tracking not connected'], lastReceivedShown }),
-    }
+  // People are on the map, but not being recorded. When the feed is not online
+  // the connection leads instead, with this alarm raised on it [audit B4a].
+  if (clock !== null && status.mode === 'online') {
+    return { condition: 'clock', tone: 'alert', text: summary, problems, detail: summary, alarm: clock.alarm, issues }
   }
   if (phase === 'recovery') return { condition: 'recovery', tone: 'warning', text: 'Mission needs resuming: tracking not live', problems: ['Mission needs resuming'], detail: 'tracking not live', issues }
   // Before a mission starts amber is enough: nobody relies on the map yet.

@@ -70,10 +70,34 @@ describe('laptop clock behind the mission start [audit B4a]', () => {
     }
   })
 
-  it('is not hidden by a quiet grey or amber connection status', () => {
+  it('makes a quiet connection status an alarm, and keeps its own advice and Reconnect', () => {
     const idle = { mode: 'idle' as const, consecutiveFailures: 0, recovered: false, lastSuccessAt: null, warning: null }
-    expect(headline(MISSION_BEHIND, { status: idle })).toMatchObject({
-      condition: 'clock', tone: 'alert', problems: ['Clock behind start', 'Tracking not connected'] })
+    const reconnecting = { ...idle, warning: 'Reconnecting to tracking.', warningCodes: ['tracking_reconnecting' as const] }
+    for (const [condition, status] of [['disconnected', idle], ['reconnecting', reconnecting]] as const) {
+      const result = headline(MISSION_BEHIND, { status })
+      expect(result).toMatchObject({ condition, tone: 'alert' })
+      expect(result.problems[0]).toBe('Clock behind start')
+      expect(result.text).toContain('Laptop clock is earlier')
+      expect(result.alarm).toMatch(/^LAPTOP CLOCK IS BEHIND THE MISSION START: .+; positions are not updating yet$/u)
+      const panel = renderToStaticMarkup(<TrackingDetails headline={result} onClose={() => undefined} />)
+      expect(panel).toContain('No live positions yet.')
+      expect(panel).not.toContain('The latest positions received')
+      expect(panel).toContain('Do not move the clock forward')
+      expect(panel.includes('data-testid="ws-reconnect"')).toBe(condition === 'disconnected')
+    }
+  })
+
+  it('never promises that positions will be saved, and says people added later start later', () => {
+    const paused = { phase: 'paused' as const }
+    const record = { evidenceState: 'degraded' }
+    for (const overrides of [{}, paused, record]) {
+      const mission = headline(MISSION_BEHIND, overrides)
+      expect(mission.issues.join(' ')).not.toMatch(/from then on/u)
+      expect(mission.issues.join(' ')).toContain('Anyone added after that start is not recorded until the time they were added')
+      const people = headline({ affected: 'people', count: 1, until: LATER }, overrides)
+      expect(people.issues.join(' ')).not.toMatch(/from then on/u)
+      expect(people.alarm).toContain('except for any earlier period they were taking part')
+    }
   })
 })
 

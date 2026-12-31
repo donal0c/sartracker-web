@@ -22,8 +22,9 @@ export type ParticipationScope = {
    */
   readonly operationalDeviceIdsAt: (timestamp: string) => readonly string[]
   /**
-   * People on the live map who are not recorded yet because the laptop clock is
-   * behind their saved start, with the time recording begins [audit B4a].
+   * People on the live map whose current start is later than the laptop clock,
+   * with that start. An earlier period they took part in, which is still
+   * evidence, does not count as their current start [audit B4a].
    */
   readonly waitingForClockAt: (timestamp: string) => readonly { readonly deviceId: string; readonly from: string }[]
   readonly filterSnapshot: (
@@ -136,6 +137,7 @@ export function createParticipationScope(input: ScopeInput): ParticipationScope 
     return false
   }
 
+  const currentStarts = new Map<string, string | null>()
   const liveTrails = new WeakMap<Trail, { ids: ReadonlySet<string>; result: Trail }>()
   const evidenceTrails = new WeakMap<Trail, Trail>()
 
@@ -169,13 +171,9 @@ export function createParticipationScope(input: ScopeInput): ParticipationScope 
       firstEvidenceTimestampAtOrAfter(deviceId, '', timestamp) !== null).sort()
   }
 
-  function firstEvidenceTimestampAtOrAfter(
-    deviceId: string,
-    from: string,
-    through: string,
-  ): string | null {
-    if (from > through) return null
-    const boundaries = new Set<string>([from])
+  /** Every saved time at which this device can start or stop being evidence, in order. */
+  function evidenceBoundaries(deviceId: string): readonly string[] {
+    const boundaries = new Set<string>()
     for (const participant of directParticipantsByDevice.get(deviceId) ?? []) {
       boundaries.add(participant.effective_from)
       if (participant.removed_at !== null) boundaries.add(participant.removed_at)
@@ -191,7 +189,16 @@ export function createParticipationScope(input: ScopeInput): ParticipationScope 
         if (participant.removed_at !== null) boundaries.add(participant.removed_at)
       }
     }
-    for (const boundary of [...boundaries].sort()) {
+    return [...boundaries].sort()
+  }
+
+  function firstEvidenceTimestampAtOrAfter(
+    deviceId: string,
+    from: string,
+    through: string,
+  ): string | null {
+    if (from > through) return null
+    for (const boundary of [from, ...evidenceBoundaries(deviceId)]) {
       if (boundary < from || boundary > through) continue
       if (includesAt(deviceId, boundary)) return boundary
     }
@@ -200,25 +207,45 @@ export function createParticipationScope(input: ScopeInput): ParticipationScope 
 
   /**
    * Whether someone is still selected, whatever the clock says. Only a clock
-   * that moved back makes this differ from taking part now. Membership is read
-   * in the order it was written, because a fast clock's times are not in order.
+   * that moved back makes this differ from taking part now. A group member must
+   * be one both by the last change written, because a fast clock's times are not
+   * in order, and by the latest recorded time, because that is what the roster
+   * compares with: it writes no departure for someone it already has as left.
    */
   function isStillSelected(deviceId: string): boolean {
     if (directParticipantsByDevice.get(deviceId)?.some((participant) => participant.removed_at === null) === true) return true
-    const latestByTeam = new Map<string, GroupMembershipEvent>()
+    const lastWritten = new Map<string, GroupMembershipEvent>()
+    const lastByTime = new Map<string, GroupMembershipEvent>()
+    // Events are held newest recorded time first.
     for (const event of membershipEventsByDevice.get(deviceId) ?? []) {
-      const latest = latestByTeam.get(event.mission_team_id)
-      if (latest === undefined || event.sequence > latest.sequence) latestByTeam.set(event.mission_team_id, event)
+      const teamId = event.mission_team_id
+      if (!lastByTime.has(teamId)) lastByTime.set(teamId, event)
+      const written = lastWritten.get(teamId)
+      if (written === undefined || event.sequence > written.sequence) lastWritten.set(teamId, event)
     }
-    return [...latestByTeam].some(([teamId, event]) => event.change === 'member' &&
+    return [...lastWritten].some(([teamId, event]) => event.change === 'member' &&
+      lastByTime.get(teamId)?.change === 'member' &&
       groupParticipantsByTeam.get(teamId)?.some((participant) => participant.removed_at === null) === true)
+  }
+
+  /** The start of the period that is still open after every saved change, or null when none is. */
+  function currentStart(deviceId: string): string | null {
+    // The answer does not depend on the clock, and the alarm asks every second.
+    const known = currentStarts.get(deviceId)
+    if (known !== undefined) return known
+    let start: string | null = null
+    for (const boundary of evidenceBoundaries(deviceId)) {
+      start = includesAt(deviceId, boundary) ? start ?? boundary : null
+    }
+    currentStarts.set(deviceId, start)
+    return start
   }
 
   function waitingForClockAt(timestamp: string): readonly { readonly deviceId: string; readonly from: string }[] {
     return operationalDeviceIdsAt(timestamp).flatMap((deviceId) => {
-      if (includesAt(deviceId, timestamp)) return []
-      const from = firstEvidenceTimestampAtOrAfter(deviceId, timestamp, LATEST_TIMESTAMP)
-      return from === null ? [] : [{ deviceId, from }]
+      const from = currentStart(deviceId) ?? (includesAt(deviceId, timestamp) ? null
+        : firstEvidenceTimestampAtOrAfter(deviceId, timestamp, LATEST_TIMESTAMP))
+      return from === null || from <= timestamp ? [] : [{ deviceId, from }]
     })
   }
 

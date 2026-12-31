@@ -110,6 +110,40 @@ describe('participation scope [DON-271]', () => {
       expect(rejoined.waitingForClockAt(now)).toEqual([{ deviceId: '12', from: start }])
     })
 
+    it('hides someone whose second departure was never written, before and after the clock catches up', () => {
+      // Joined 11:00, left 11:10, clock back, rejoined 10:30, left again 10:40.
+      const input = { participants: [{ ...group, effective_from: '2026-08-20T10:00:00.000Z' }], membershipEvents: [
+        membership({ observed_at: start, sequence: 1 }),
+        membership({ id: 'left', change: 'left', observed_at: '2026-08-20T11:10:00.000Z', sequence: 2 }),
+        membership({ id: 'back', observed_at: '2026-08-20T10:30:00.000Z', sequence: 3 }),
+      ] }
+      expect(createParticipationScope(input).operationalDeviceIdsAt('2026-08-20T11:20:00.000Z')).toEqual([])
+      expect(createParticipationScope({ ...input, observedCurrentDeviceIds: ['12'] })
+        .operationalDeviceIdsAt('2026-08-20T10:35:00.000Z')).toEqual(['12'])
+    })
+
+    it('counts someone added again until their current start, even inside an earlier period', () => {
+      const scope = createParticipationScope({ membershipEvents: [], participants: [
+        participant({ id: 'first', effective_from: '2026-08-20T10:00:00.000Z', removed_at: '2026-08-20T10:30:00.000Z' }),
+        participant({ id: 'again', effective_from: start }),
+      ] })
+      for (const time of ['10:15', '10:35', '10:59']) {
+        expect(scope.waitingForClockAt(`2026-08-20T${time}:00.000Z`)).toEqual([{ deviceId: '11', from: start }])
+      }
+      expect(scope.waitingForClockAt(start)).toEqual([])
+      // What counts as evidence is unchanged.
+      expect(scope.includesAt('11', '2026-08-20T10:15:00.000Z')).toBe(true)
+      expect(scope.includesAt('11', '2026-08-20T10:35:00.000Z')).toBe(false)
+    })
+
+    it('does not count someone already covered without a break when they were added a second way', () => {
+      const scope = createParticipationScope({ membershipEvents: [], participants: [
+        participant({ id: 'first', effective_from: '2026-08-20T10:00:00.000Z' }),
+        participant({ id: 'second', effective_from: start }),
+      ] })
+      expect(scope.waitingForClockAt(now)).toEqual([])
+    })
+
     it('keeps the last known position of someone taking part during an outage', () => {
       const scope = createParticipationScope({ participants: [participant({ effective_from: start })], membershipEvents: [] })
       const prior = { ...position('11', '2026-08-20T10:05:00.000Z'), data_origin: 'cache' as const }
