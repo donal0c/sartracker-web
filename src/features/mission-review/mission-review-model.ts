@@ -476,6 +476,9 @@ function describeMissionEvent(
         + ` between ${from} and ${to}.`
         + `${readCount(details, 'usable_count') === 0 ? ' The server sent no usable position for that period.' : ''}`
     }
+    case 'participant_history_none_received':
+      return `The tracking server had no positions for device ${readString(details, 'traccar_device_id') ?? 'unknown'}`
+        + ` from ${readString(details, 'window_from') ?? 'unknown'} to ${readString(details, 'window_to') ?? 'unknown'}.`
     case 'mission_archived':
     case 'mission_archive_succeeded':
       return archivePath === null ? 'Mission archive created.' : `Archive created at ${archivePath}.`

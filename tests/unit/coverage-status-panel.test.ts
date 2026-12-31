@@ -73,7 +73,7 @@ describe('coverage status panel [DON-275]', () => {
     expect(host.querySelector('[data-testid="coverage-fetch-participant-history"]')).not.toBeNull()
   })
   it.each([
-    ['complete when nothing was left out', [], 'Participant history is complete.'],
+    ['finished when nothing was left out', [], 'Participant history has finished loading.'],
     ['finished with positions left out when some were', [{
       traccar_device_id: '1', device_name: null, rejected_count: 3, has_period_without_usable_fix: 0,
       window_from: '2026-09-01T08:00:00.000Z', window_to: '2026-09-01T09:00:00.000Z',

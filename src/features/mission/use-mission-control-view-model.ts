@@ -21,6 +21,7 @@ import type { MissionTimerState } from './mission-timers'
 import { useMissionTimer } from './use-mission-timer'
 import { useGovernanceAdminRoster, type AdminRosterStatus } from './use-governance-admin-roster'
 import { checkHistoryLeftOut, describeHistoryLeftOut } from '../participants/participant-history-exclusions'
+import { describeServerHadNone } from '../participants/participant-history-none'
 import { useParticipantStore } from '../participants/participant-store'
 import { StartSelectionRefused } from '../participants/start-participant-runtime'
 import { isMissionModelEnabled } from '../runtime/mission-model-flag'
@@ -197,7 +198,8 @@ export function useMissionControlViewModel(): MissionControlViewModel {
     ? actionErrorState
     : historyNowLoaded
       ? describeHistoryNowLoaded(describeHistoryLeftOut(
-        checkHistoryLeftOut(historyExclusions, finishBlock.missionId)))
+        checkHistoryLeftOut(historyExclusions, finishBlock.missionId)), describeServerHadNone(
+        backfillCheckpoints, finishBlock.missionId, undefined, (count) => `${count} ${count === 1 ? 'person' : 'people'}`))
       : historyMayHaveLoaded
         ? `${HISTORY_MAY_HAVE_LOADED_NOTE}${
           finishBlock.retryError === null ? '' : ` Try again did not work: ${finishBlock.retryError}`}`

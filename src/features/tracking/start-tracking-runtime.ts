@@ -391,6 +391,7 @@ export type TrackingRuntimeMissionStore = {
     readonly reconciled_until: string
     readonly completed: boolean
     readonly left_out?: ParticipantHistoryLeftOutRows
+    readonly received_none?: boolean
   }) => Promise<unknown>
   /** What settled participant history had to leave out, per device. */
   readonly listParticipantHistoryExclusions?: (

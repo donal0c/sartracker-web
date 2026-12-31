@@ -11,9 +11,9 @@ import { CoverageStatusPanel } from '../../src/components/coverage-status-panel'
 import { describeParticipantSection } from '../../src/features/mission/mission-section-summary'
 import { runParticipantBackfillPass } from '../../src/features/participants/participant-backfill-runtime'
 import { describeParticipantHistoryFailure } from '../../src/features/participants/participant-history-failures'
-import { countServerHadNone } from '../../src/features/participants/participant-history-none'
+import { describeServerHadNone } from '../../src/features/participants/participant-history-none'
 import { useParticipantStore } from '../../src/features/participants/participant-store'
-import type { CoverageState } from '../../src/features/tracking/coverage-controller'
+import { createCoverageController, type CoverageState } from '../../src/features/tracking/coverage-controller'
 import type { ParticipantHistoryRetryOutcome } from '../../src/features/tracking/participant-history-retry'
 import type { MissionStore } from '../../src/infrastructure/mission-store/tauri-mission-store'
 
@@ -37,8 +37,8 @@ afterEach(async () => {
   useParticipantStore.setState(useParticipantStore.getInitialState())
 })
 
-/** A real mission with one late-added radio per id, each with an hour of earlier history to fetch. */
-async function missionWithHistoryToFetch(deviceIds: readonly string[]) {
+/** A real mission with one late-added radio per id, each with earlier history to fetch. */
+async function missionWithHistoryToFetch(deviceIds: readonly string[], hours = 1) {
   const userDataPath = await mkdtemp(path.join(tmpdir(), 'sartracker-don-472-'))
   cleanups.push(() => rm(userDataPath, { recursive: true, force: true }))
   const open = () => {
@@ -47,7 +47,7 @@ async function missionWithHistoryToFetch(deviceIds: readonly string[]) {
     return store
   }
   const store = open()
-  const mission = await store.createMission({ name: 'Search', start_time: new Date(Date.now() - HOUR_MS).toISOString() })
+  const mission = await store.createMission({ name: 'Search', start_time: new Date(Date.now() - hours * HOUR_MS).toISOString() })
   for (const deviceId of deviceIds) {
     await store.upsertDevice({ mission_id: mission.id, device_id: deviceId, name: `Radio ${deviceId}`, color: '#ff0000', status: 'online' })
   }
@@ -58,48 +58,82 @@ async function missionWithHistoryToFetch(deviceIds: readonly string[]) {
   return { store, mission, open, userDataPath }
 }
 
+/** One good position from the tracking server. */
+function fix(deviceId: string, id: string, timestamp: string, lat = 52) {
+  return {
+    id, source_position_id: id, device_id: deviceId, lat, lon: -9.7, altitude: null, speed: null, battery: null, accuracy: null,
+    source: 'osmand', timestamp, timestamp_source: 'fix' as const, data_origin: 'live' as const, cache_age_seconds: null, device_cache_stale: false,
+  }
+}
+
+/** Runs every history download of a mission to its end against the real store. */
+async function download(store: MissionStore, missionId: string, answer: (deviceId: string, from: string) => readonly unknown[]) {
+  for (;;) {
+    const checkpoint = (await store.listParticipantBackfillCheckpoints!(missionId)).find((row) => row.completed !== 1)
+    if (checkpoint === undefined) return
+    await runParticipantBackfillPass({
+      checkpoint,
+      getBreadcrumbsWithReport: async (deviceId, from) => ({ accepted: answer(deviceId, from.toISOString()), rejected: [] }) as never,
+      persistChunk: (input) => store.persistTrackingPositionsBulk!(input as never),
+      updateCheckpoint: (input) => store.upsertParticipantBackfillCheckpoint!(input),
+    })
+  }
+}
+
 describe('an empty history answer [DON-472]', () => {
   it('is remembered as "server had none", across a restart, and is not called complete', async () => {
     const { store, mission, open } = await missionWithHistoryToFetch(['1', '2'])
-    for (const checkpoint of await store.listParticipantBackfillCheckpoints!(mission.id)) {
-      const accepted = checkpoint.traccar_device_id === '1' ? [] : [{
-        id: '20', device_id: '2', lat: 52, lon: -9.7, altitude: null, speed: null, battery: null, accuracy: null,
-        source: 'osmand', timestamp: new Date(Date.parse(checkpoint.window_from) + 60_000).toISOString(),
-        timestamp_source: 'fix' as const, data_origin: 'live' as const, cache_age_seconds: null, device_cache_stale: false,
-      }]
-      await runParticipantBackfillPass({
-        checkpoint,
-        getBreadcrumbsWithReport: async () => ({ accepted, rejected: [] }) as never,
-        persistChunk: (input) => store.persistTrackingPositionsBulk!(input as never),
-        updateCheckpoint: (input) => store.upsertParticipantBackfillCheckpoint!(input),
-      })
-    }
+    // Radio 1 has a live position in the same period; the server still sent nothing for it.
+    const [window] = await store.listParticipantBackfillCheckpoints!(mission.id)
+    await store.persistTrackingPositionsBulk!({ mission_id: mission.id, positions: [fix('1', '10', window!.window_from)], checkpoints: [] } as never)
+    await download(store, mission.id, (deviceId, from) => deviceId === '1' ? [] : [fix('2', '20', from)])
 
     store.close()
     const reopened = open()
     const checkpoints = await reopened.listParticipantBackfillCheckpoints!(mission.id)
     expect(checkpoints.map((row) => [row.traccar_device_id, row.completed, row.server_had_none ?? 0]))
       .toEqual([['1', 1, 1], ['2', 1, 0]])
-    expect(countServerHadNone(checkpoints, mission.id)).toBe(1)
-    expect(countServerHadNone(checkpoints, mission.id, ['2'])).toBe(0)
-    expect(countServerHadNone(checkpoints, 'another-mission')).toBe(0)
+    expect(describeServerHadNone(checkpoints, mission.id)).toBe('the tracking server had none')
+    expect(describeServerHadNone(checkpoints, mission.id, ['2'])).toBeNull()
+    expect(describeServerHadNone(checkpoints, 'another-mission')).toBeNull()
 
     expect(describeParticipantSection({
       participants: await reopened.listMissionParticipants!(mission.id),
       historyExclusions: { missionId: mission.id, devices: [] }, backfillCheckpoints: checkpoints,
       membershipNotices: [], envelopeWarning: null, rosterError: null, error: null,
-    }).summary).toBe('2 devices · history finished, server had none for 1 device')
+    }).summary).toBe('2 devices · history finished, the tracking server had none for 1 device')
   })
 
-  it('is found with one index lookup per download, never by reading the positions', async () => {
+  it.each([
+    ['nothing at all', [], 1],
+    ['positions only at the start', [0], 0],
+    ['positions only at the end', [2], 0],
+  ] as const)('covers a download made in several requests that returned %s', async (_name, answered, none) => {
+    const { store, mission, open } = await missionWithHistoryToFetch(['1'], 5)
+    let request = 0
+    await download(store, mission.id, (_deviceId, from) => (answered as readonly number[]).includes(request++) ? [fix('1', '10', from)] : [])
+    expect(request).toBe(3)
+    store.close()
+    expect(await open().listParticipantBackfillCheckpoints!(mission.id)).toMatchObject([{ completed: 1, server_had_none: none }])
+  })
+
+  it('is not hidden by an earlier download for the same radio that did return positions', () => {
+    const row = (server_had_none: number, window_from: string) => ({
+      mission_id: 'mission-1', traccar_device_id: '1', window_from, window_to: '', reconciled_until: '', completed: 1, updated_at: '', server_had_none,
+    })
+    expect(describeServerHadNone([row(0, 'a'), row(1, 'b')], 'mission-1', ['1'])).toBe('the tracking server had none for at least part of the time')
+    expect(describeServerHadNone([row(1, 'a'), row(1, 'b')], 'mission-1', ['1'])).toBe('the tracking server had none')
+  })
+
+  it('is found with one key lookup per download, never by reading positions or every event', async () => {
     const source = readFileSync('electron/participant-store.cjs', 'utf8')
     const sql = /`(SELECT checkpoint\.\*[^`]+)`/u.exec(source)?.[1] ?? ''
     const { mission, userDataPath } = await missionWithHistoryToFetch(['1'])
     const database = new DatabaseConstructor(path.join(userDataPath, 'mission-store.sqlite'), { readonly: true })
     try {
       const plan = database.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(mission.id).map((step) => step.detail)
-      expect(plan.filter((detail) => detail.includes('positions'))).toEqual([
-        'SEARCH positions USING COVERING INDEX idx_positions_mission_device_timestamp (mission_id=? AND device_id=? AND timestamp>? AND timestamp<?)',
+      expect(plan.filter((detail) => /positions|events?\b/u.test(detail))).toEqual([
+        expect.stringMatching(/^SEARCH event USING (COVERING )?INDEX sqlite_autoindex_mission_events_1 \(id=\?\)$/u),
       ])
     } finally {
       database.close()
@@ -110,7 +144,7 @@ describe('an empty history answer [DON-472]', () => {
     const { store, mission } = await missionWithHistoryToFetch(['1'])
     const checkpoints = await store.listParticipantBackfillCheckpoints!(mission.id)
     expect(checkpoints[0]!.completed).toBe(0)
-    expect(countServerHadNone(checkpoints, mission.id)).toBe(0)
+    expect(describeServerHadNone(checkpoints, mission.id)).toBeNull()
   })
 })
 
@@ -136,9 +170,44 @@ describe('positions the database refuses during a history download [DON-472]', (
     expect(leftOut).toMatchObject({ rejected_count: 4, usable_count: 697 })
     expect(updateCheckpoint).toHaveBeenCalledWith(expect.objectContaining({ left_out: leftOut }))
   })
+
+  it('include a position whose id the store already holds with other coordinates', async () => {
+    const { store, mission } = await missionWithHistoryToFetch(['1'])
+    const [window] = await store.listParticipantBackfillCheckpoints!(mission.id)
+    const at = window!.window_from
+    await store.persistTrackingPositionsBulk!({ mission_id: mission.id, positions: [fix('1', '10', at)], checkpoints: [] } as never)
+    await download(store, mission.id, () => [fix('1', '10', at, 53)])
+
+    expect(await store.listPositions(mission.id)).toMatchObject([{ source_position_id: '10', lat: 52 }])
+    expect(await store.getIngestEvidenceHealth!(mission.id)).toMatchObject({ conflictCount: 1 })
+    expect(await store.listParticipantHistoryExclusions!(mission.id)).toMatchObject([{ traccar_device_id: '1', rejected_count: 1 }])
+    expect(describeServerHadNone(await store.listParticipantBackfillCheckpoints!(mission.id), mission.id)).toBeNull()
+  })
+
+  it('do not include a repeat of positions already saved without an id, because none is missing', async () => {
+    const { store, mission } = await missionWithHistoryToFetch(['1'])
+    const [window] = await store.listParticipantBackfillCheckpoints!(mission.id)
+    const at = window!.window_from
+    for (let copy = 0; copy < 2; copy += 1) {
+      await store.addPosition({ ...fix('1', '10', at), mission_id: mission.id, source_position_id: null } as never)
+    }
+    const acknowledgements: unknown[] = []
+    await runParticipantBackfillPass({
+      checkpoint: window!, getBreadcrumbsWithReport: async () => ({ accepted: [fix('1', '10', at)], rejected: [] }) as never,
+      persistChunk: async (input) => {
+        const acknowledgement = await store.persistTrackingPositionsBulk!(input as never)
+        acknowledgements.push(acknowledgement)
+        return acknowledgement
+      },
+      updateCheckpoint: (input) => store.upsertParticipantBackfillCheckpoint!(input),
+    })
+    expect(acknowledgements).toMatchObject([{ skippedAmbiguousLegacyAdoptionCount: 1 }])
+    expect(await store.listPositions(mission.id)).toMatchObject([{ lat: 52, timestamp: at }, { lat: 52, timestamp: at }])
+    expect(await store.listParticipantHistoryExclusions!(mission.id)).toEqual([])
+  })
 })
 
-describe('the gap just before Finish [DON-472]', () => {
+describe('the gap before Finish [DON-472]', () => {
   const START = '2026-09-09T08:00:00.000Z'
   const FINISH = '2026-09-09T10:00:00.000Z'
   /** One radio's saved history, read to these times. */
@@ -167,6 +236,33 @@ describe('the gap just before Finish [DON-472]', () => {
 
   it('is not claimed when a radio has no saved history at all', () => {
     expect(findCoverageHistoryGap(database({ until: '2026-09-09T09:59:30.000Z' }), 'mission', ['2'])).toBe('incomplete')
+  })
+})
+
+describe('the coverage controller [DON-472]', () => {
+  it('keeps naming the gap before Finish while the next check runs and when it fails', async () => {
+    const published: CoverageState[] = []
+    const gap = ['history_reconciliation_incomplete', 'history_gap_before_finish']
+    let failing = false
+    const controller = createCoverageController({
+      readManifest: async () => {
+        if (failing) throw new Error('store unavailable')
+        return { changeSeq: 1, enumerated: true, pendingInvalidation: false, backfillIncomplete: false, outings: [], chunks: [] } as never
+      },
+      readChunk: async () => { throw new Error('nothing to read') },
+      readClaim: async () => ({ changeSeq: 1, databaseReady: false, blockers: gap, chunkRevisions: [] }) as never,
+      applyChunk: async () => undefined,
+      publish: (state) => { published.push(state) },
+    })
+    await controller.updateContext({ missionId: 'mission-1', rendererGeneration: 'r1' })
+    expect(controller.getState()).toMatchObject({ status: 'partial', blockers: gap })
+    published.length = 0
+    await controller.refresh()
+    failing = true
+    await controller.refresh()
+    expect(controller.getState()).toMatchObject({ status: 'error' })
+    for (const state of published) expect(state).toMatchObject({ blockers: expect.arrayContaining(gap) })
+    controller.stop()
   })
 })
 
@@ -217,6 +313,32 @@ describe('the coverage panel [DON-472]', () => {
     expect(outcome()).toBeNull()
   })
 
+  it('drops an old fetch result when a new download starts while history stays overdue', async () => {
+    const row = (window_from: string, completed: number) => ({
+      mission_id: 'mission-1', traccar_device_id: '1', window_from, window_to: '', reconciled_until: '', completed, updated_at: '',
+    })
+    // The published list can still show the first download unfinished when tracking answers.
+    useParticipantStore.setState({ historyExclusions: { missionId: 'mission-1', devices: [] }, backfillCheckpoints: [row('a', 0)] })
+    show(coverage(true), complete)
+    await press()
+    expect(outcome()).toBe('Participant history has finished loading.')
+    act(() => useParticipantStore.setState({ backfillCheckpoints: [row('a', 1)] }))
+    expect(outcome()).not.toBeNull()
+    act(() => useParticipantStore.setState({ backfillCheckpoints: [row('a', 1), row('b', 0)] }))
+    expect(outcome()).toBeNull()
+  })
+
+  it('does not say all history is shown when the server had none for someone', () => {
+    useParticipantStore.setState({
+      historyExclusions: { missionId: 'mission-1', devices: [] },
+      backfillCheckpoints: [{ mission_id: 'mission-1', traccar_device_id: '1', window_from: '', window_to: '', reconciled_until: '',
+        completed: 1, updated_at: '', server_had_none: 1 }],
+    })
+    show({ ...coverage(false, 'mission-1', []), status: 'complete' } as CoverageState)
+    expect(host.querySelector('[data-testid="coverage-complete"]')?.textContent)
+      .toContain('Mission history has finished loading; the tracking server had none for 1 device.')
+  })
+
   it('drops a fetch result, and an answer still on its way, when the mission changes', async () => {
     let answer: (outcome: ParticipantHistoryRetryOutcome) => void = () => undefined
     const slow = () => new Promise<ParticipantHistoryRetryOutcome>((resolve) => { answer = resolve })
@@ -242,6 +364,6 @@ describe('the coverage panel [DON-472]', () => {
   it('names the gap before Finish instead of the general warning', () => {
     show(coverage(false, 'mission-1', ['history_reconciliation_incomplete', 'history_gap_before_finish']))
     expect(host.querySelector('[data-testid="coverage-retrieval-warning"]')?.textContent)
-      .toContain('The last part before Finish was not read from the tracking server')
+      .toContain('The last part before Finish was not read from the tracking server, so positions from then until Finish may be missing.')
   })
 })

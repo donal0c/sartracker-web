@@ -5,7 +5,7 @@ import {
   type HistoryLeftOutCheck,
   type ParticipantHistoryExclusions,
 } from '../participants/participant-history-exclusions'
-import { countServerHadNone } from '../participants/participant-history-none'
+import { describeServerHadNone } from '../participants/participant-history-none'
 import type { MissionParticipant, ParticipantBackfillCheckpoint } from '../../infrastructure/mission-store/tauri-mission-store'
 
 /** One collapsible Mission Control section: its one-line summary and why it must stay open. */
@@ -61,7 +61,7 @@ export function describeParticipantSection(input: ParticipantSectionInput): Miss
     : requested.some(historyPending) ? 'history loading'
       : describeFinishedHistory(requested.map((participant) =>
         checkParticipantHistoryLeftOut(input.historyExclusions, participant).kind),
-      countRequestedWithNone(requested, input.backfillCheckpoints ?? []))
+      describeRequestedWithNone(requested, input.backfillCheckpoints ?? []))
   return {
     summary: active.length === 0 ? 'No participants selected' : `${counts} · ${history}`,
     attention,
@@ -91,21 +91,22 @@ export function describeOutingSection(input: {
   }
 }
 
-/** Counts the devices asked about for which the tracking server had no earlier positions. */
-function countRequestedWithNone(
+/** Says when the tracking server had no earlier positions for devices asked about, or null. */
+function describeRequestedWithNone(
   requested: readonly MissionParticipant[],
   checkpoints: readonly ParticipantBackfillCheckpoint[],
-): number {
+): string | null {
   const deviceIds = requested.flatMap((participant) => listParticipantHistoryDevices(participant) ?? [])
-  return countServerHadNone(checkpoints, requested[0]?.mission_id ?? null, deviceIds)
+  return describeServerHadNone(checkpoints, requested[0]?.mission_id ?? null, deviceIds,
+    (count) => `${count} device${count === 1 ? '' : 's'}`)
 }
 
 /** Says "complete" only when the store confirmed nothing was left out for anyone [audit S1]. */
-function describeFinishedHistory(checks: readonly HistoryLeftOutCheck['kind'][], noneCount: number): string {
+function describeFinishedHistory(checks: readonly HistoryLeftOutCheck['kind'][], noneNote: string | null): string {
   if (checks.includes('left_out')) return 'earlier positions left out'
   if (checks.includes('check_failed')) return 'earlier positions check failed'
   if (checks.includes('unchecked')) return 'checking earlier positions'
-  if (noneCount > 0) return `history finished, server had none for ${noneCount} device${noneCount === 1 ? '' : 's'}`
+  if (noneNote !== null) return `history finished, ${noneNote}`
   return 'history complete'
 }
 

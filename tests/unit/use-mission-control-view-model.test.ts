@@ -815,7 +815,7 @@ describe('useMissionControlViewModel', () => {
       )
     })
 
-    it('says the tracks have loaded when tracking finds nothing left to fetch', async () => {
+    it('says the tracks have finished loading when tracking finds nothing left to fetch', async () => {
       setUpRefusedFinish()
       mocks.getAppRuntimeController.mockReturnValue({ retryParticipantHistory: vi.fn().mockResolvedValue({ kind: 'complete' }) })
       act(() => useParticipantStore.setState({ error: 'Participant refresh failed.', backfillCheckpoints: [] }))
@@ -824,7 +824,7 @@ describe('useMissionControlViewModel', () => {
 
       await act(async () => getModel().retryHistoryFetch())
 
-      expect(getModel().actionError).toBe('Earlier tracks have now loaded. Press Confirm Finish again.')
+      expect(getModel().actionError).toBe('Earlier tracks have finished loading. Press Confirm Finish again.')
       expect(getModel().historyRetry).toBeNull()
     })
 
@@ -843,6 +843,20 @@ describe('useMissionControlViewModel', () => {
       expect(getModel().actionError).toBe('Earlier tracks have finished loading, but some positions were left out '
         + '(see the Tracking panel). Press Confirm Finish again.')
       expect(getModel().historyRetry).toBeNull()
+    })
+
+    it('says the server had none, not that the tracks have loaded, when nothing came back [DON-472]', async () => {
+      setUpRefusedFinish()
+      mocks.getAppRuntimeController.mockReturnValue({ retryParticipantHistory: vi.fn().mockResolvedValue({ kind: 'complete' }) })
+      const { getModel } = renderHook()
+      await act(async () => getModel().confirmFinish())
+      act(() => useParticipantStore.setState({
+        backfillCheckpoints: [{ ...historyCheckpoint('1', '2026-05-17T08:00:00.000Z'), completed: 1, server_had_none: 1 }],
+      }))
+      await act(async () => getModel().retryHistoryFetch())
+
+      expect(getModel().actionError).toBe(
+        'Earlier tracks have finished loading; the tracking server had none for 1 person. Press Confirm Finish again.')
     })
 
     it('never reads a failed participant refresh as history that has loaded', async () => {
@@ -1006,7 +1020,7 @@ describe('useMissionControlViewModel', () => {
       expect(getModel().actionError).toBe(PLAIN_TWO)
 
       await act(async () => getModel().retryHistoryFetch())
-      expect(getModel().actionError).toBe('Earlier tracks have now loaded. Press Confirm Finish again.')
+      expect(getModel().actionError).toBe('Earlier tracks have finished loading. Press Confirm Finish again.')
       expect(getModel().historyRetry).toBeNull()
 
       act(() => useParticipantStore.setState({ backfillCheckpoints: [historyCheckpoint('2', '2026-05-17T08:00:00.000Z')] }))

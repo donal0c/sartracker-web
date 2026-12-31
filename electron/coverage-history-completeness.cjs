@@ -5,7 +5,7 @@
  *
  * Returns null when all of it was read; 'before_finish' when every device was
  * read through everything the app asked for or holds, and only the stretch from
- * there to Finish was not; and 'incomplete' for anything else [DON-472].
+ * there to Finish, however long, was not; and 'incomplete' for anything else [DON-472].
  */
 function findCoverageHistoryGap(database, missionId, inventoryDeviceIds) {
   const mission = database.prepare('SELECT start_time, pause_time, finish_time FROM missions WHERE id = ?').get(missionId)

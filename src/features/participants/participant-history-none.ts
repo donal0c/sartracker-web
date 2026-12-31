@@ -2,27 +2,28 @@ import type { ParticipantBackfillCheckpoint } from '../../infrastructure/mission
 import type { ParticipantHistoryFailures } from './participant-history-failures'
 
 /**
- * Counts devices whose earlier history finished downloading with no position
- * saved for any of it, so "loaded" would claim a trail that is not there.
+ * Says for whom a finished history download came back empty, so "loaded" never
+ * claims a trail the server did not send.
  *
  * @param checkpoints the saved history downloads
  * @param missionId the mission being described
  * @param deviceIds the devices to look at; omit for the whole mission, null when not known
- * @returns how many devices the tracking server had nothing for
+ * @param who names that many devices, for example "2 devices"; omit when describing one person
+ * @returns for example 'the tracking server had none for 2 devices', or null when every download returned something
  */
-export function countServerHadNone(
+export function describeServerHadNone(
   checkpoints: readonly ParticipantBackfillCheckpoint[],
   missionId: string | null,
   deviceIds?: readonly string[] | null,
-): number {
-  if (deviceIds === null) return 0
-  const emptyByDevice = new Map<string, boolean>()
-  for (const row of checkpoints) {
-    if (row.mission_id !== missionId || deviceIds?.includes(row.traccar_device_id) === false) continue
-    const empty = row.completed === 1 && row.server_had_none === 1
-    emptyByDevice.set(row.traccar_device_id, empty && emptyByDevice.get(row.traccar_device_id) !== false)
-  }
-  return [...emptyByDevice.values()].filter(Boolean).length
+  who?: (count: number) => string,
+): string | null {
+  if (deviceIds === null) return null
+  const rows = checkpoints.filter((row) => row.mission_id === missionId && deviceIds?.includes(row.traccar_device_id) !== false)
+  const empty = new Set(rows.filter((row) => row.server_had_none === 1).map((row) => row.traccar_device_id))
+  if (empty.size === 0) return null
+  // Someone added twice can have one download with positions and one without.
+  const partly = rows.some((row) => row.server_had_none !== 1 && empty.has(row.traccar_device_id))
+  return `the tracking server had none${partly ? ' for at least part of the time' : ''}${who === undefined ? '' : ` for ${who(empty.size)}`}`
 }
 
 /**

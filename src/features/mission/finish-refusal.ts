@@ -9,14 +9,14 @@ const HISTORY_INCOMPLETE_REFUSAL = /participant history backfill checkpoint\(s\)
 
 /**
  * The note once fetching has finished after a refused Finish (DON-376). Finish is no
- * longer held up, but tracks with positions left out are not called loaded.
+ * longer held up, but finished never claims that every position came [DON-472].
  *
  * @param leftOutNote what may be missing, or null when nothing was left out
+ * @param noneNote says the server had no positions for someone, or null when it is not known to
  */
-export function describeHistoryNowLoaded(leftOutNote: string | null): string {
-  return leftOutNote === null
-    ? 'Earlier tracks have now loaded. Press Confirm Finish again.'
-    : `Earlier tracks have finished loading, but ${leftOutNote}. Press Confirm Finish again.`
+export function describeHistoryNowLoaded(leftOutNote: string | null, noneNote: string | null): string {
+  const note = leftOutNote !== null ? `, but ${leftOutNote}` : noneNote === null ? '' : `; ${noneNote}`
+  return `Earlier tracks have finished loading${note}. Press Confirm Finish again.`
 }
 
 /**

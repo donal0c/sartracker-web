@@ -250,7 +250,7 @@ export type ParticipantBackfillCheckpoint = {
   readonly reconciled_until: string
   readonly completed: number
   readonly updated_at: string
-  /** 1 when the finished download left no saved position anywhere in its window [DON-472]. */
+  /** 1 when the server sent nothing for any of the finished download [DON-472]. */
   readonly server_had_none?: number
 }
 
@@ -1209,6 +1209,8 @@ export type MissionStore = Partial<RetiredGpxStore> & {
       readonly completed: boolean
       /** Saved with the cursor, so a settled gap stays known after a restart. */
       readonly left_out?: ParticipantHistoryLeftOutRows
+      /** True when the server sent nothing for the newly settled period [DON-472]. */
+      readonly received_none?: boolean
     },
   ) => Promise<ParticipantBackfillCheckpoint>
   readonly listParticipantBackfillCheckpoints?: (

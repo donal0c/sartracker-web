@@ -44,6 +44,7 @@ type ParticipantBackfillPassDependencies = {
     readonly reconciled_until: string
     readonly completed: boolean
     readonly left_out?: ParticipantHistoryLeftOutRows
+    readonly received_none?: boolean
   }) => Promise<unknown>
   readonly signal?: AbortSignal
   /** A narrower window after an oversized or slow reply; defaults to two hours. */
@@ -159,15 +160,21 @@ export async function runParticipantBackfillPass(
   await dependencies.updateCheckpoint({
     ...checkpointUpdate(checkpoint, to, to.getTime() === windowTo.getTime()),
     ...(leftOut === null ? {} : { left_out: leftOut }),
+    // Said from the answer itself: positions already saved do not mean the server sent any [DON-472].
+    ...(positions.length + report.rejected.length === 0 ? { received_none: true } : {}),
   })
   return leftOut
 }
 
-/** How many positions the database refused in one saved piece; the good ones are still saved [DON-472]. */
+/**
+ * How many positions the database refused in one saved piece, as unusable or as
+ * a reused id with other contents; the good ones are still saved [DON-472].
+ */
 function readRefusedPositionCount(acknowledgement: unknown): number {
   if (typeof acknowledgement !== 'object' || acknowledgement === null) return 0
-  const count = (acknowledgement as { readonly rejectedPositionCount?: unknown }).rejectedPositionCount
-  return typeof count === 'number' && Number.isSafeInteger(count) && count > 0 ? count : 0
+  const { rejectedPositionCount, sourceIdentityConflictCount } = acknowledgement as Readonly<Record<string, unknown>>
+  return [rejectedPositionCount, sourceIdentityConflictCount].reduce<number>((total, count) =>
+    typeof count === 'number' && Number.isSafeInteger(count) && count > 0 ? total + count : total, 0)
 }
 
 /**
