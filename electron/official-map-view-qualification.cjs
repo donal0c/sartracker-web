@@ -63,8 +63,8 @@ async function qualifyDiscovery(input, options) {
     const range = readViewTileRange({ ...input, zoom })
     const result = { total: tileCount(range), covered: 0, visible: false, uncertain: false, lower: false,
       missing: false, transparent: false }
-    let colouredEdges = 0
-    let detailedArea = 0, flatArea = 0
+    let supportedEdges = 0
+    let detailedArea = 0, edgeArea = 0
     if (!packages.length) return result
     for (let x = range.west; !changed && x <= range.east; x++) {
       for (let y = range.north; !changed && y <= range.south; y++) {
@@ -86,9 +86,9 @@ async function qualifyDiscovery(input, options) {
             result.covered++
             detailedArea += area
           }
-          if (footprint === 'coloured-edge' && row.source.z === zoom) {
-            colouredEdges++
-            flatArea += area
+          if (footprint === 'supported-edge' && row.source.z === zoom) {
+            supportedEdges++
+            edgeArea += area
           }
         } else result.missing = true
         await new Promise(resolve => setImmediate(resolve))
@@ -97,8 +97,8 @@ async function qualifyDiscovery(input, options) {
     }
     // At each level, verified intersections with visible detail must cover
     // at least as much area as all inferred edges combined.
-    if (detailedArea >= flatArea) result.covered += colouredEdges
-    else if (colouredEdges > 0) result.uncertain = true
+    if (detailedArea >= edgeArea) result.covered += supportedEdges
+    else if (supportedEdges > 0) result.uncertain = true
     return result
   }
   try {

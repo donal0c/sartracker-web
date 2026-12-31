@@ -71,6 +71,92 @@ it.each(['two specks', 'thin L border'])('rejects apparent context from %s', asy
   expect(await qualifyOfficialMapView(corner, clipped(image))).toMatchObject({ status: 'partial', usableTiles: 3 })
 })
 
+it.each(['vertical', 'horizontal', 'seam'])('excludes a two-pixel %s border as evidence inside or outside the view', async kind => {
+  for (const visible of [false, true]) {
+    const image = artwork(256, green, 256)
+    for (let i = 1; i <= (kind === 'seam' ? 16 : 254); i++) {
+      for (const edge of visible ? [0, 1] : [254, 255]) {
+        if (kind === 'seam' && (edge === 0 || edge === 255)) continue
+        image.bitmap[(kind === 'horizontal' ? edge * 256 + i : i * 256 + edge) * 4] = 15
+      }
+    }
+    const view = visible ? viewport(0, 0, 120, 120) : corner
+    expect(await qualifyOfficialMapView(view, clipped(image))).toMatchObject({
+      status: 'partial', usableTiles: visible ? 0 : 3,
+    })
+  }
+})
+
+it.each(['horizontal', 'vertical'])('recognises a %s road across a two-colour tile', async direction => {
+  const image = artwork(256, green, 256)
+  for (let i = 0; i < 256; i++) {
+    for (let j = 30; j < 33; j++) image.bitmap[(direction === 'horizontal' ? j * 256 + i : i * 256 + j) * 4] = 15
+  }
+  expect(await qualifyOfficialMapView(input, clipped(image))).toMatchObject({ status: 'complete' })
+})
+
+/** Repeated black lines across white paper, with no broad white gaps. */
+function land(period = 8) {
+  const bitmap = Buffer.alloc(256 * 256 * 4, 255)
+  for (let y = 0; y < 256; y++) {
+    for (let x = 0; x < 256; x++) {
+      const i = (y * 256 + x) * 4
+      if ((x + y) % period === 0) bitmap.fill(0, i, i + 3)
+    }
+  }
+  return { bitmap, width: 256 }
+}
+
+it.each([0.5, 1.5, 2.5])('accepts a varied neutral %f pixel edge only beside substantial detail', async span => {
+  const options = { ...fixture(0), decodeBitmap: () => land() }
+  for (const view of [viewport(span, 0, 120, 120), viewport(0, span, 120, 120)]) {
+    expect(await qualifyOfficialMapView(view, options)).toMatchObject({ status: 'complete', usableTiles: 2 })
+  }
+  expect(await qualifyOfficialMapView(viewport(0, 0, span, 120), options))
+    .toMatchObject({ status: 'partial', usableTiles: 0 })
+})
+
+it('allows a varied 3 by 3 paper corner only with independent detail', async () => {
+  const options = { ...fixture(0), decodeBitmap: () => land(2) }
+  expect(await qualifyOfficialMapView(viewport(120, 120, 2.5, 2.5), options)).toMatchObject({ status: 'complete' })
+  expect(await qualifyOfficialMapView(viewport(0, 0, 2.5, 2.5), options)).toMatchObject({ status: 'partial' })
+})
+
+it('charges the whole neutral strip against the visible detail area at both densities', async () => {
+  for (const width of [256, 512]) {
+    const bitmap = Buffer.alloc(width * width * 4, 255)
+    for (let i = 0; i < width * width; i += 2) bitmap.fill(0, i * 4, i * 4 + 3)
+    const options = { ...fixture(0), decodeBitmap: () => ({ bitmap, width }) }
+    // Thin horizontal strip spans three standard rows. Only two standard
+    // rows below the seam are fully visible beyond the excluded border.
+    const result = await qualifyOfficialMapView(viewport(0, 2.5, 120, 4.25), options)
+    expect(result).toMatchObject({ status: 'partial', usableTiles: 1 })
+    expect(await qualifyOfficialMapView(viewport(0, 2.5, 120, 12), options))
+      .toMatchObject({ status: 'complete', usableTiles: 2 })
+  }
+})
+
+it('rejects a solid neutral strip and an isolated seam on otherwise detailed paper', async () => {
+  const image = land()
+  for (let y = 0; y < 256; y++) image.bitmap.fill(255, y * 256 * 4, (y * 256 + 3) * 4)
+  for (const seam of [false, true]) {
+    if (seam) for (let y = 0; y < 256; y++) image.bitmap.fill(0, y * 256 * 4, y * 256 * 4 + 3)
+    expect(await qualifyOfficialMapView(viewport(120, 0, 2.5, 120), clipped(image)))
+      .toMatchObject({ status: 'partial', usableTiles: 1 })
+  }
+})
+
+it('does not count a perpendicular two-pixel border as linework across a blank strip', async () => {
+  const image = land()
+  for (let y = 0; y < 256; y++) {
+    const start = y * 256 * 4
+    image.bitmap.fill(255, start, start + 12)
+    if (y < 2) for (let i = start; i < start + 12; i += 4) image.bitmap.fill(0, i, i + 3)
+  }
+  expect(await qualifyOfficialMapView(viewport(120, 0, 2.5, 120), clipped(image)))
+    .toMatchObject({ status: 'partial', usableTiles: 1 })
+})
+
 it('cannot use two visible specks as the only detail in a large flat view', async () => {
   const image = artwork(256, green, 256)
   image.bitmap[0] = 15

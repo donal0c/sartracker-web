@@ -36,10 +36,15 @@ function inspect({ bitmap, width }, bounds, tile, requested) {
   // overlap still counts for transparency above and voids below.
   const innerLeft = Math.max(1, Math.ceil(x0)), innerTop = Math.max(1, Math.ceil(y0))
   const innerRight = Math.min(width - 1, Math.floor(x1)), innerBottom = Math.min(width - 1, Math.floor(y1))
-  if (hasDetail(bitmap, width, innerLeft, innerTop, innerRight, innerBottom)) {
+  // Two source pixels at standard density can be a sheet seam. Neither
+  // visible detail nor the surrounding tile may rely on this rim.
+  const rim = 2 * width / 256
+  const startX = Math.max(rim, innerLeft), endX = Math.min(width - rim, innerRight)
+  const startY = Math.max(rim, innerTop), endY = Math.min(width - rim, innerBottom)
+  if (hasDetail(bitmap, width, startX, startY, endX, endY)) {
     if (overlapsFlatPatch(bitmap, width, left, top, right, bottom)) return { status: 'uncertain' }
     // Measure fractions of a tile so mixed 256/512 imagery has equal weight.
-    return { status: 'complete', area: (innerRight - innerLeft) * (innerBottom - innerTop) / (width * width) }
+    return { status: 'complete', area: (endX - startX) * (endY - startY) / (width * width) }
   }
   // A corner of water or woodland may have no lines in the visible pixels.
   // Never infer coverage from a solid tile, a neutral fill or a fallback crop.
@@ -55,13 +60,42 @@ function inspect({ bitmap, width }, bounds, tile, requested) {
       if (x >= innerLeft && x < innerRight && y >= innerTop && y < innerBottom) interior += vote
     }
   }
-  if (balance <= 0 || (innerRight > innerLeft && innerBottom > innerTop && interior <= 0)) return { status: 'uncertain' }
+  const coloured = balance > 0 && (innerRight <= innerLeft || innerBottom <= innerTop || interior > 0)
+  if (!coloured && !hasNarrowLinework(bitmap, width, left, top, right, bottom, rim)) return { status: 'uncertain' }
   for (let i = 3; i < bitmap.length; i += 4) {
     if (bitmap[i] !== 255) return { status: 'uncertain' }
   }
-  // Exclude the outermost border as evidence of coloured artwork.
-  return hasDetail(bitmap, width, 1, 1, width - 1, width - 1) &&
-    !overlapsFlatPatch(bitmap, width, 0, 0, width, width) ? { status: 'coloured-edge', area } : { status: 'uncertain' }
+  return hasDetail(bitmap, width, rim, rim, width - rim, width - rim) &&
+    !overlapsFlatPatch(bitmap, width, 0, 0, width, width) ? { status: 'supported-edge', area } : { status: 'uncertain' }
+}
+
+/** For tiny paper clips require three separate contrasting neutral pairs
+ * along the strip. A straight seam across its width cannot supply them.
+ * This can only support an edge, never establish detail for the view. */
+function hasNarrowLinework(bitmap, width, left, top, right, bottom, rim) {
+  const vertical = bottom - top >= right - left
+  const length = Math.max(right - left, bottom - top)
+  const thickness = Math.min(right - left, bottom - top)
+  if (thickness > rim + 2) return false
+  let pairs = 0, firstPosition = 0, repeated = false
+  for (let line = 0; line < thickness; line++) {
+    let previous = -1, lastPair = -1
+    for (let n = 0; n < length; n++) {
+      const x = left + (vertical ? line : n), y = top + (vertical ? n : line)
+      const i = (y * width + x) * 4
+      if (!isNeutral(bitmap, i)) { previous = -1; continue }
+      const tone = (bitmap[i] + bitmap[i + 1] + bitmap[i + 2]) / 3
+      if (previous >= 0 && Math.abs(tone - previous) > NEUTRAL_DRIFT) {
+        // A single perpendicular border repeats at the same offset on every line.
+        firstPosition ||= n
+        repeated ||= n !== firstPosition
+        if (n - lastPair > 1) { pairs++; lastPair = n }
+        if (pairs >= 3 && repeated) return true
+      }
+      previous = tone
+    }
+  }
+  return false
 }
 
 // Reserve roughly 5% of the 8-bit channel range for drift in neutral fills.
