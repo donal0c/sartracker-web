@@ -722,13 +722,13 @@ function createElectronMissionStore(options) {
       correctionCommitRechecks.add(db)
       archiveCorrectionAttachmentRecoveryPromise = (async () => {
         try {
-          const { provenEventId, code } = await operation
+          const { proof, code } = await operation
           if (archiveCorrectionAttachmentRecoveryShutdownRequested) return
-          if (provenEventId !== null && releaseReverifiedCorrectionCommit(db, provenEventId,
+          if (proof !== null && releaseReverifiedCorrectionCommit(db, proof,
             (missionId, eventType, details) => appendEvent(db, missionId, eventType, details))) {
             archiveCorrectionAttachmentRecoveryFailure = null
           } else {
-            console.error(`Archive correction recheck did not prove the saved correction (${code ?? 'records differ'}); archive work stays blocked.`)
+            console.error(`Archive correction recheck did not prove the saved correction (${code ?? 'records or photos differ'}); archive work stays blocked.`)
           }
         } catch (error) {
           if (archiveCorrectionAttachmentRecoveryShutdownRequested) return

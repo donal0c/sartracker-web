@@ -16,6 +16,8 @@ type AcceptedFixHistory = {
   readonly fixes: readonly NormalizedTrackingPosition[]
   readonly identityKeys: ReadonlySet<string>
   readonly fixesByIdentity: ReadonlyMap<string, NormalizedTrackingPosition>
+  /** Time of the newest kept position, or null when none has a usable time. */
+  readonly newestFixMs: number | null
 }
 
 type CachedDeviceEvaluation = {
@@ -33,6 +35,8 @@ export type StationaryAttentionProjector = {
   ) => ReadonlyMap<string, StationaryAttentionEvaluation>
   /** Distinct trail positions kept for a person in the last projected snapshot [DON-384]. */
   readonly keptFixCount: (deviceId: string) => number
+  /** Time of a person's newest kept trail position in the last projected snapshot [DON-500]. */
+  readonly newestKeptFixMs: (deviceId: string) => number | null
   readonly reset: () => void
 }
 
@@ -40,6 +44,7 @@ const EMPTY_HISTORY: AcceptedFixHistory = {
   fixes: [],
   identityKeys: new Set(),
   fixesByIdentity: new Map(),
+  newestFixMs: null,
 }
 
 /**
@@ -199,7 +204,12 @@ export function createStationaryAttentionProjector(
     return cachedHistoryByDevice.get(deviceId)?.identityKeys.size ?? 0
   }
 
-  return { project, keptFixCount, reset }
+  /** Reads the newest kept time from the history grouped by the last projection. */
+  function newestKeptFixMs(deviceId: string): number | null {
+    return cachedHistoryByDevice.get(deviceId)?.newestFixMs ?? null
+  }
+
+  return { project, keptFixCount, newestKeptFixMs, reset }
 }
 
 /** Builds the initial immutable per-device histories. */
@@ -222,10 +232,16 @@ function buildHistories(
 function createAcceptedFixHistory(
   fixes: ReadonlyMap<string, NormalizedTrackingPosition>,
 ): AcceptedFixHistory {
+  let newestFixMs: number | null = null
+  for (const fix of fixes.values()) {
+    const fixMs = Date.parse(fix.timestamp)
+    if (Number.isFinite(fixMs) && (newestFixMs === null || fixMs > newestFixMs)) newestFixMs = fixMs
+  }
   return {
     fixes: [...fixes.values()],
     identityKeys: new Set(fixes.keys()),
     fixesByIdentity: new Map(fixes),
+    newestFixMs,
   }
 }
 

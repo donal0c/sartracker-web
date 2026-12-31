@@ -12,7 +12,7 @@ import {
   ensureLayer,
   loadSvgIcon,
 } from '../map/map-overlay-primitives'
-import { createHelicopterFeatureCollection } from './helicopter-geojson'
+import { createHelicopterFeatureCollection, helicopterIconId, SLOT_COLORS } from './helicopter-geojson'
 
 export const HELICOPTER_SOURCE_ID = 'mission-helicopters'
 export const HELICOPTER_SYMBOL_LAYER_ID = 'mission-helicopters-symbol'
@@ -39,7 +39,8 @@ export async function syncHelicopterOverlay(
     layout: {
       'icon-image': ['get', 'iconId'],
       'icon-size': 1,
-      'icon-rotate': ['get', 'heading'],
+      // An unknown heading has a round marker, so the 0 here turns nothing visible [DON-466].
+      'icon-rotate': ['coalesce', ['get', 'heading'], 0],
       'icon-rotation-alignment': 'map',
       'icon-allow-overlap': true,
       'icon-ignore-placement': true,
@@ -51,7 +52,7 @@ export async function syncHelicopterOverlay(
     type: 'symbol',
     source: HELICOPTER_SOURCE_ID,
     layout: {
-      'text-field': ['get', 'callSign'],
+      'text-field': ['get', 'label'],
       'text-size': 11,
       'text-font': ['Open Sans Semibold', 'Arial Unicode MS Bold'],
       'text-offset': [0, 1.2],
@@ -72,16 +73,13 @@ export async function syncHelicopterOverlay(
 }
 
 async function ensureHelicopterImages(map: maplibregl.Map, signal: AbortSignal): Promise<void> {
-  const icons: Record<HelicopterSlotKey, string> = {
-    slot_1: svgForColor('#f43f5e'),
-    slot_2: svgForColor('#34d399'),
-    slot_3: svgForColor('#38bdf8'),
-    slot_4: svgForColor('#d946ef'),
-  }
+  const icons = (Object.entries(SLOT_COLORS) as [HelicopterSlotKey, string][]).flatMap(([slotKey, color]) => [
+    [helicopterIconId(slotKey, true), svgForColor(color)],
+    [helicopterIconId(slotKey, false), headingUnknownSvgForColor(color)],
+  ] as const)
 
-  for (const [slotKey, svg] of Object.entries(icons) as [HelicopterSlotKey, string][]) {
+  for (const [imageId, svg] of icons) {
     signal.throwIfAborted()
-    const imageId = `helicopter-${slotKey}`
     if (map.hasImage(imageId)) {
       continue
     }
@@ -97,6 +95,16 @@ function svgForColor(color: string): string {
     <svg xmlns="http://www.w3.org/2000/svg" width="44" height="44" viewBox="0 0 44 44">
       <path d="M22 4 L36 34 L22 28 L8 34 Z" fill="${color}" stroke="#FFFFFF" stroke-width="2.5" />
       <circle cx="22" cy="18" r="3" fill="#FFFFFF" />
+    </svg>
+  `
+}
+
+/** A round marker with no pointer, so it cannot be read as a direction. */
+function headingUnknownSvgForColor(color: string): string {
+  return `
+    <svg xmlns="http://www.w3.org/2000/svg" width="44" height="44" viewBox="0 0 44 44">
+      <circle cx="22" cy="22" r="13" fill="${color}" stroke="#FFFFFF" stroke-width="2.5" />
+      <circle cx="22" cy="22" r="3" fill="#FFFFFF" />
     </svg>
   `
 }
