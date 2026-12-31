@@ -92,6 +92,17 @@ const ACTIVE_PARTICIPANT_SCOPE = createParticipationScope({
 })
 
 describe('operational position retention', () => {
+  it('keeps a new trail warning when the same poll has an older current fix [DON-523]', () => {
+    const retention = createOperationalPositionRetention()
+    const current = { ...POSITION, id: 'good', timestamp: '2026-04-06T11:00:00.000Z' }
+    const future = { ...POSITION, id: 'future', timestamp: '2026-04-06T11:10:00.000Z' }
+    retention.apply({ ...FIRST_SNAPSHOT, positions: [current] }, ACTIVE_PARTICIPANT_SCOPE,
+      new Date(current.timestamp), 'mission-1')
+    const result = retention.apply({ ...FIRST_SNAPSHOT, breadcrumbs: [future] }, ACTIVE_PARTICIPANT_SCOPE,
+      new Date('2026-04-06T11:00:05Z'), 'mission-1')
+    expect(result.positions[0]).toMatchObject({ id: current.id, device_cache_stale: true, fix_time_ahead_of_clock: true })
+  })
+
   it('does not use a suspect time as a recovery threshold even with multiple bad reports [DON-523]', () => {
     const retention = createOperationalPositionRetention()
     const first = { ...POSITION, timestamp: '2026-04-06T12:00:00.000Z' }

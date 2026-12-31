@@ -156,6 +156,7 @@ test(`clock catch-up cannot refresh a position or undo a correction on ${rendere
   const card = page.getByTestId('person-card')
   await expect(card).toContainText('ahead of laptop clock')
   await poll(485)
+  await expect(page.getByTestId('ws-tracking-headline')).toHaveAttribute('title', /1 position time not verified/)
   await expect(card).toContainText('age unknown')
   await expect(page.getByTestId('ws-person-status-alpha')).toContainText('age unknown')
   await expect(page.getByTestId('ws-tracking-headline')).toHaveClass(/ws-health-warning/)

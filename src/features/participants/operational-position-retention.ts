@@ -60,23 +60,30 @@ export function createOperationalPositionRetention(): OperationalPositionRetenti
       // bad current report must still warn if history contains the same row.
       const repeated = scoped.positions.map(clock.known)
       const current = new Map(positionsByDevice)
-      for (const fix of scoped.positions) {
-        clock.observe(fix, now, positionsByDevice.get(fix.device_id))
-        if (!clock.known(fix)) current.set(fix.device_id, fix)
-      }
-      const breadcrumbs = clock.breadcrumbs(scoped.breadcrumbs, now, current)
-      const newest = getNewestBreadcrumbMsByDevice(breadcrumbs)
-      const positions = scoped.positions.map((incoming, index) => {
+      // Resolve the baseline before assessing history. A rejected older
+      // position must not make the retained grid look like a new correction.
+      const retained = scoped.positions.map((incoming) => {
         const previous = positionsByDevice.get(incoming.device_id)
-        const candidate = clock.mark(incoming)
+        clock.observe(incoming, now, previous)
+        const suspect = clock.known(incoming)
         const cacheAge = Math.max(0, now - (cacheWrittenAtByDevice.get(incoming.device_id) ?? now))
         // A corrected tracker can send a smaller time. Never use a suspect
         // time as a high-water mark, or let its delayed copy undo recovery.
         if (previous && !clock.known(previous) && !previous.fix_time_suspect && previous.timestamp_source === 'fix' &&
           Date.parse(previous.timestamp) - now <= FIX_TIME_AHEAD_TOLERANCE_MS &&
           cacheAge <= DEFAULT_CACHE_STALE_TTL_MS &&
-          (candidate.fix_time_suspect || (candidate.timestamp_source === 'fix' &&
-            Date.parse(candidate.timestamp) < Date.parse(previous.timestamp)))) {
+          (suspect || (incoming.timestamp_source === 'fix' &&
+            Date.parse(incoming.timestamp) < Date.parse(previous.timestamp)))) return cacheAge
+        if (!suspect) current.set(incoming.device_id, incoming)
+        return undefined
+      })
+      const breadcrumbs = clock.breadcrumbs(scoped.breadcrumbs, now, current)
+      const newest = getNewestBreadcrumbMsByDevice(breadcrumbs)
+      const positions = scoped.positions.map((incoming, index) => {
+        const previous = positionsByDevice.get(incoming.device_id)
+        const candidate = clock.mark(incoming)
+        const cacheAge = retained[index]
+        if (previous && cacheAge !== undefined) {
           clock.conflict(previous, candidate, repeated[index] === true)
           return annotatePositionHealth(previous, newest.get(previous.device_id), observedAt,
             DEFAULT_DEVICE_STALE_THRESHOLD_MS, cacheAge,

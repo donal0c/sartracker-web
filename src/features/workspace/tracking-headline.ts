@@ -246,7 +246,8 @@ function decideTrackingHeadline(input: {
 }): TrackingHeadline {
   const { status, phase, positions, stationaryCount, notedCount, hiddenLocationCount, allLocationsHidden } = input
   const staleCount = positions.filter((position) => position.device_cache_stale).length
-  const unverifiedCount = positions.filter((position) => position.fix_time_unverified === true).length
+  const unverifiedCount = positions.filter(position => position.fix_time_unverified ||
+    (position.fix_time_suspect && !position.fix_time_ahead_of_clock)).length
   const health = describeTrackingHealth(status, phase, staleCount, unverifiedCount)
 
   const paused = phase === 'paused'
@@ -272,7 +273,8 @@ function decideTrackingHeadline(input: {
   if (checkOffLine !== null) issues.push(checkOffLine)
   // Keep the full safety count. A timestamp ahead of the laptop cannot establish an old fix.
   const aheadCount = positions.filter(position => position.device_cache_stale && position.fix_time_ahead_of_clock).length
-  const oldCount = staleCount - aheadCount
+  const oldCount = positions.filter(position => position.device_cache_stale && !position.fix_time_ahead_of_clock &&
+    !position.fix_time_suspect && !(position.timestamp_source === 'fix' && position.fix_time_unverified)).length
   if (status.historyClockWarning) issues.push('A trail has a suspect position time and no current position. Confirm the location by radio')
   if (oldCount > 0) issues.push(`${oldCount} ${oldCount === 1 ? 'position' : 'positions'} out of date`)
   if (aheadCount > 0) issues.push(`${aheadCount} position ${aheadCount === 1 ? 'time' : 'times'} ahead of laptop clock`)
