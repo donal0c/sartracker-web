@@ -290,6 +290,59 @@ describe('copies left by cancelled archives [DON-477]', () => {
     }
   }, 60_000)
 
+  it.each([
+    ['a file', 'replace-staging-before-removal', 'unrelated file', 'changed'],
+    ['an empty file', 'empty-staging-before-removal', '', 'not_regular'],
+  ])('keeps %s that replaces a cancelled copy after its last check', async (_kind, fault, contents, outcome) => {
+    const left = await leaveCopy('ARCHIVE_CANCELLED')
+    vi.stubEnv('SARTRACKER_TEST_CUSTODY_FAULT', fault)
+    const { store } = await restart(left.userDataPath, startWithFaultWorker)
+    try {
+      expect(readFileSync(left.copy, 'utf8')).toBe(contents)
+      expect(readEvents(left.userDataPath, 'mission_archive_leftover_kept')).toMatchObject([{ custody_outcome: outcome }])
+      expect(readEvents(left.userDataPath, 'mission_archive_leftover_removed')).toEqual([])
+    } finally {
+      vi.unstubAllEnvs()
+      await closeStore(store)
+    }
+  }, 60_000)
+
+  it('deletes only the proven copy when a new file takes its path just before the delete', async () => {
+    const left = await leaveCopy('ARCHIVE_CANCELLED')
+    vi.stubEnv('SARTRACKER_TEST_CUSTODY_FAULT', 'recreate-staging-before-unlink')
+    const { store } = await restart(left.userDataPath, startWithFaultWorker)
+    try {
+      expect(readFileSync(left.copy, 'utf8')).toBe('unrelated file')
+      expect(readEvents(left.userDataPath, 'mission_archive_leftover_removed')).toMatchObject([{ custody_outcome: 'removed' }])
+    } finally {
+      vi.unstubAllEnvs()
+      await closeStore(store)
+    }
+  }, 60_000)
+
+  it.each(['folder', 'inspection', 'open', 'recheck'])(
+    'clears an unchanged copy at the next start after one failed drive read (%s)', async (step) => {
+      const left = await leaveCopy('ARCHIVE_CANCELLED')
+      const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      vi.stubEnv('SARTRACKER_TEST_CUSTODY_FAULT', `fail-one-staging-${step}`)
+      let { store } = await restart(left.userDataPath, startWithFaultWorker)
+      try {
+        vi.unstubAllEnvs()
+        expect(existsSync(left.copy)).toBe(true)
+        // A drive that could not be read says nothing about the copy, so no mismatch is claimed.
+        expect(readEvents(left.userDataPath, 'mission_archive_leftover_kept')).toEqual([])
+        expect(readEvents(left.userDataPath, 'mission_archive_leftover_failed')).toHaveLength(1)
+        await closeStore(store)
+        ;({ store } = await restart(left.userDataPath))
+        expect(existsSync(path.dirname(left.copy))).toBe(false)
+        expect(readEvents(left.userDataPath, 'mission_archive_leftover_removed')).toMatchObject([{ custody_outcome: 'removed' }])
+      } finally {
+        vi.unstubAllEnvs()
+        logged.mockRestore()
+        await closeStore(store)
+      }
+    }, 60_000)
+
   it('records a copy that cannot be cleared once, and still clears the others', async () => {
     const left = await leaveCopy('ARCHIVE_CANCELLED', true, 2)
     const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined)
@@ -491,6 +544,25 @@ describe('copies left by cancelled archives [DON-477]', () => {
       expect(actions).toEqual(['leftover_cleanup'])
       expect(existsSync(left.copy)).toBe(false)
     } finally {
+      await closeStore(store)
+    }
+  }, 60_000)
+
+  it('clears the copy at the next start when the removal stops just before the delete', async () => {
+    const left = await leaveCopy('ARCHIVE_CANCELLED')
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    vi.stubEnv('SARTRACKER_TEST_CUSTODY_FAULT', 'die-before-unlink')
+    let { store } = await restart(left.userDataPath, startWithFaultWorker)
+    try {
+      vi.unstubAllEnvs()
+      expect(readEvents(left.userDataPath, 'mission_archive_leftover_removed')).toEqual([])
+      await closeStore(store)
+      ;({ store } = await restart(left.userDataPath))
+      expect(readdirSync(path.dirname(path.dirname(left.copy)))).toEqual([])
+      expect(readEvents(left.userDataPath, 'mission_archive_leftover_removed')).toMatchObject([{ custody_outcome: 'removed' }])
+    } finally {
+      vi.unstubAllEnvs()
+      logged.mockRestore()
       await closeStore(store)
     }
   }, 60_000)

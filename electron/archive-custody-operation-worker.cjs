@@ -11,12 +11,14 @@ const {
 
 const HASH_CHUNK_BYTES = 1024 * 1024
 const PROGRESS_REPORT_BYTES = 8 * 1024 * 1024
+/** Marks the folder of a cancelled copy that is being deleted. */
+const CLAIMED_FOLDER_SUFFIX = '.removing'
 
 /** Signals one safe closed filesystem outcome rather than a worker fault. */
 class CustodyOutcomeError extends Error {
-  /** Creates an outcome-bearing internal control-flow error. */
-  constructor(outcome) {
-    super(`Archive custody operation stopped safely (${outcome}).`)
+  /** Creates an outcome-bearing internal control-flow error, with any filesystem error behind it. */
+  constructor(outcome, cause) {
+    super(`Archive custody operation stopped safely (${outcome}).`, { cause })
     this.name = 'CustodyOutcomeError'
     this.outcome = outcome
   }
@@ -102,7 +104,7 @@ function inspectParent(root, relativePath) {
       if (error?.code === 'ENOENT') {
         return Object.freeze({ state: 'missing', parent, path: path.join(root, ...segments) })
       }
-      return Object.freeze({ state: 'unsafe', parent, path: path.join(root, ...segments) })
+      return Object.freeze({ state: 'unsafe', parent, path: path.join(root, ...segments), error })
     }
     if (!stat.isDirectory() || stat.isSymbolicLink()) {
       return Object.freeze({ state: 'unsafe', parent, path: path.join(root, ...segments) })
@@ -154,7 +156,7 @@ function inspectNode(root, relativePath) {
     return Object.freeze({ ...resolved, state: 'present', stat })
   } catch (error) {
     if (error?.code === 'ENOENT') return Object.freeze({ ...resolved, state: 'absent' })
-    return Object.freeze({ ...resolved, state: 'unsafe' })
+    return Object.freeze({ ...resolved, state: 'unsafe', error })
   }
 }
 
@@ -165,7 +167,7 @@ function assertPublishOperationDirectory(ticket, sourceExpected) {
   if (operationDirectory.state === 'absent' && !sourceExpected) return null
   if (operationDirectory.state !== 'present' || !operationDirectory.stat.isDirectory()
     || operationDirectory.stat.isSymbolicLink()) {
-    throw new CustodyOutcomeError('not_regular')
+    throw new CustodyOutcomeError('not_regular', operationDirectory.error)
   }
   fs.chmodSync(operationDirectory.path, 0o700)
   const before = fs.lstatSync(operationDirectory.path, { bigint: true })
@@ -207,7 +209,7 @@ function removeEmptyPublishOperationDirectory(ticket) {
 function requireRegularIdentity(node, allowedLinkCounts) {
   if (node.state !== 'present' || !node.stat.isFile() || node.stat.isSymbolicLink()
     || (node.stat.mode & 0o777n) !== 0o600n) {
-    throw new CustodyOutcomeError('not_regular')
+    throw new CustodyOutcomeError('not_regular', node.error)
   }
   const identity = projectFileIdentity(node.stat)
   if (!allowedLinkCounts.includes(identity.linkCount)) {
@@ -240,7 +242,7 @@ function openPinnedCandidate(node, allowedLinkCounts) {
       try { fs.closeSync(descriptor) } catch {}
     }
     if (error instanceof CustodyOutcomeError) throw error
-    throw new CustodyOutcomeError('changed')
+    throw new CustodyOutcomeError('changed', error)
   }
 }
 
@@ -251,8 +253,8 @@ function assertPinnedCurrent(pinned, allowedLinkCounts) {
   try {
     descriptorStat = fs.fstatSync(pinned.descriptor, { bigint: true })
     pathStat = fs.lstatSync(pinned.node.path, { bigint: true })
-  } catch {
-    throw new CustodyOutcomeError('changed')
+  } catch (error) {
+    throw new CustodyOutcomeError('changed', error)
   }
   if (!descriptorStat.isFile() || !pathStat.isFile() || pathStat.isSymbolicLink()) {
     throw new CustodyOutcomeError('changed')
@@ -809,23 +811,61 @@ function cleanupStaging(ticket, cancellationFlag, emit) {
 }
 
 /**
+ * Puts a copy's folder back under its own name after a removal was refused or stopped part-way.
+ *
+ * Nothing is moved when the folder's own name is in use.
+ */
+function returnClaimedFolder(ticket) {
+  const folder = path.posix.dirname(ticket.stagingRelativePath)
+  const claimed = inspectNode(ticket.archiveDirectory, folder + CLAIMED_FOLDER_SUFFIX)
+  if (claimed.error !== undefined) throw claimed.error
+  if (claimed.state !== 'present' || !claimed.stat.isDirectory()) return
+  const original = inspectNode(ticket.archiveDirectory, folder)
+  if (original.state === 'absent') fs.renameSync(claimed.path, original.path)
+}
+
+/**
+ * Deletes one proven copy without ever deleting a file that took its place.
+ *
+ * Its folder is first renamed, so nothing written to the copy's own path can be deleted. The file is
+ * then checked once more and deleted under the new name.
+ */
+function deleteClaimedCopy(ticket, node, checkedIdentity) {
+  const claimedFolder = path.dirname(node.path) + CLAIMED_FOLDER_SUFFIX
+  const claimedPath = path.join(claimedFolder, path.basename(node.path))
+  fs.renameSync(path.dirname(node.path), claimedFolder)
+  try {
+    const stat = fs.lstatSync(claimedPath, { bigint: true })
+    if (!stat.isFile() || !sameExactIdentity(checkedIdentity, projectFileIdentity(stat))) {
+      throw new CustodyOutcomeError('changed')
+    }
+    fs.unlinkSync(claimedPath)
+  } finally {
+    returnClaimedFolder(ticket)
+    syncFileAndDirectories(null, custodyAncestorDirectories(ticket.archiveDirectory, ticket.stagingRelativePath))
+  }
+}
+
+/**
  * Removes one copy only while it is still the exact unpublished file the journal recorded.
  *
  * The copy must be alone in its own folder, have no other name and match its full SHA-256. Anything
- * else is reported and left exactly where it is.
+ * else is reported and left where it is. A filesystem error proves nothing about the copy, so it
+ * fails this attempt instead of being reported as a mismatch.
  */
 function removeProvenLeftover(ticket, cancellationFlag, emit) {
   /** Requires that nothing holds the published name of this archive. */
   const requireFinalAbsent = () => {
     const final = inspectNode(ticket.archiveDirectory, ticket.finalRelativePath)
     if (final.state !== 'absent') {
-      throw new CustodyOutcomeError(final.state === 'present' ? 'unexpected_final' : 'not_regular')
+      throw new CustodyOutcomeError(final.state === 'present' ? 'unexpected_final' : 'not_regular', final.error)
     }
   }
   const directories = custodyAncestorDirectories(ticket.archiveDirectory, ticket.stagingRelativePath)
   emit('inspect', 'files', 1, 1)
   let pinned = null
   try {
+    returnClaimedFolder(ticket)
     requireFinalAbsent()
     const node = inspectNode(ticket.archiveDirectory, ticket.stagingRelativePath)
     if (node.state === 'absent') {
@@ -852,7 +892,10 @@ function removeProvenLeftover(ticket, cancellationFlag, emit) {
     if (!sameExactIdentity(checkedIdentity, assertPinnedCurrent(pinned, [1]))) {
       throw new CustodyOutcomeError('changed')
     }
-    fs.unlinkSync(node.path)
+    // Some systems refuse to rename a folder while a file in it is open.
+    fs.closeSync(pinned.descriptor)
+    pinned = null
+    deleteClaimedCopy(ticket, node, checkedIdentity)
     try {
       removeEmptyPublishOperationDirectory(ticket)
     } catch (error) {
@@ -865,6 +908,7 @@ function removeProvenLeftover(ticket, cancellationFlag, emit) {
     return createResult(ticket, 'removed')
   } catch (error) {
     if (!(error instanceof CustodyOutcomeError)) throw error
+    if (error.cause !== undefined) throw error.cause
     return createConflictResult(ticket, error, emit)
   } finally {
     if (pinned !== null) fs.closeSync(pinned.descriptor)

@@ -117,6 +117,40 @@ function restoreStagingDuringAbsenceChecks(origin) {
   })
 }
 
+/** Fails one read of the staging file or its folder, as a drive that drops out for a moment would. */
+function failOneStagingRead(step) {
+  const stagingPath = path.join(workerData.ticket.archiveDirectory, workerData.ticket.stagingRelativePath)
+  const failedPath = step === 'folder' ? path.dirname(stagingPath) : stagingPath
+  let armed = step !== 'recheck'
+  if (step === 'recheck') onceAfter('readSync', () => true, () => { armed = true })
+  wrap(step === 'open' ? 'openSync' : 'lstatSync', (real, candidate, ...args) => {
+    if (armed && candidate === failedPath) {
+      armed = false
+      throw Object.assign(new Error('input/output error'), { code: 'EIO' })
+    }
+    return real(candidate, ...args)
+  })
+}
+
+/** Swaps the staging file for an unrelated one after its last check, at the first step that changes a name. */
+function replaceStagingBeforeRemoval(contents) {
+  const { archiveDirectory, stagingRelativePath } = workerData.ticket
+  const stagingPath = path.join(archiveDirectory, stagingRelativePath)
+  const realRename = fs.renameSync.bind(fs)
+  let armed = true
+  for (const name of ['renameSync', 'unlinkSync']) {
+    wrap(name, (real, ...args) => {
+      if (armed) {
+        armed = false
+        realRename(stagingPath, path.join(archiveDirectory, 'moved-aside'))
+        fs.writeFileSync(stagingPath, contents, { mode: 0o600 })
+      }
+      return real(...args)
+    })
+  }
+}
+
+const failedStagingRead = /^fail-one-staging-(folder|inspection|open|recheck)$/u.exec(fault)
 const isDirectoryDescriptor = (descriptor) => fs.fstatSync(descriptor).isDirectory()
 
 if (fault === 'hold-mid-hash') {
@@ -136,6 +170,21 @@ if (fault === 'hold-mid-hash') {
     const { archiveDirectory, finalRelativePath } = workerData.ticket
     fs.writeFileSync(path.join(archiveDirectory, finalRelativePath), 'unrelated file', { mode: 0o600 })
   })
+} else if (failedStagingRead !== null) {
+  failOneStagingRead(failedStagingRead[1])
+} else if (fault === 'replace-staging-before-removal') {
+  replaceStagingBeforeRemoval('unrelated file')
+} else if (fault === 'empty-staging-before-removal') {
+  replaceStagingBeforeRemoval('')
+} else if (fault === 'recreate-staging-before-unlink') {
+  wrap('unlinkSync', (real, ...args) => {
+    const stagingPath = path.join(workerData.ticket.archiveDirectory, workerData.ticket.stagingRelativePath)
+    fs.mkdirSync(path.dirname(stagingPath), { recursive: true, mode: 0o700 })
+    fs.writeFileSync(stagingPath, 'unrelated file', { mode: 0o600 })
+    return real(...args)
+  })
+} else if (fault === 'die-before-unlink') {
+  wrap('unlinkSync', die)
 } else if (fault === 'refuse-links') {
   refuseLinks()
 } else if (damageDuringSync !== null) {
