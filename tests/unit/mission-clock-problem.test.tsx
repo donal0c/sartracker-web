@@ -131,8 +131,9 @@ describe('live positions timed before the recorded start [audit S3]', () => {
     const assess = (...positions: NormalizedTrackingPosition[]) =>
       assessMissionClock(START, SCOPE, now, findEarlyReports(SCOPE, answer(positions), NOW, firstSeen))
     // The last known positions, however often they are repeated or however old they are.
-    for (let poll = 0; poll < 3; poll += 1) expect(assess(livePosition('11', '10:58:00'), livePosition('12', '09:00:00', old))).toEqual({ affected: 'unconfirmed', count: 1 })
-    expect(assess(livePosition('11', '10:59:59', old), livePosition('12', '09:00:00', old))).toEqual({ affected: 'positions', count: 1, until: START })
+    for (let poll = 0; poll < 3; poll += 1) expect(assess(livePosition('11', '10:58:00'), livePosition('12', '09:00:00', old))).toEqual({ affected: 'unconfirmed', count: 2 })
+    // One is known to be new. The other is not recorded either, so both are counted.
+    expect(assess(livePosition('11', '10:59:59', old), livePosition('12', '09:00:00', old))).toEqual({ affected: 'positions', count: 2, until: LATER })
     expect(assess(livePosition('11', '10:59:59'), livePosition('12', '11:04:58'))).toEqual({ affected: 'positions', count: 2, until: LATER })
     // One person is recorded again; the other's alarm stays, old or not, until theirs is too.
     expect(assess(livePosition('11', '11:00:00'), livePosition('12', '11:04:59', old))).toEqual({ affected: 'positions', count: 1, until: LATER })

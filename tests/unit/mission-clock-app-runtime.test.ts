@@ -65,6 +65,8 @@ let currentLagMs: number
 let fixOffsetMs: number
 /** Radios that have never reported before this moment. */
 let silentUntil: Readonly<Record<string, string>>
+/** The server answers nothing until this settles. */
+let answering: Promise<void>
 const realNow = () => new Date(Date.now() - laptopFastMs).toISOString()
 
 beforeEach(async () => {
@@ -78,6 +80,7 @@ beforeEach(async () => {
   reportEveryMs = 600_000
   currentLagMs = 0
   silentUntil = {}
+  answering = Promise.resolve()
   fixOffsetMs = 0
   directory = await mkdtemp(path.join(tmpdir(), 'sartracker-clock-app-'))
   store = createElectronMissionStore({ userDataPath: directory })
@@ -86,10 +89,13 @@ beforeEach(async () => {
   traccar.client = {
     authenticate: async () => undefined,
     getGroups: async () => [{ id: '101', name: 'Team A' }, { id: '102', name: 'Team B' }],
-    getDevices: async () => [...members, ...outside, ...secondTeam].map((id) => ({
-      device_id: id, name: `Tracker ${id}`, status: 'online' as const, last_seen: realNow(),
-      unique_id: null, category: null, group_id: members.includes(id) ? '101' : secondTeam.includes(id) ? '102' : null,
-    })),
+    getDevices: async () => {
+      await answering
+      return [...members, ...outside, ...secondTeam].map((id) => ({
+        device_id: id, name: `Tracker ${id}`, status: 'online' as const, last_seen: realNow(),
+        unique_id: null, category: null, group_id: members.includes(id) ? '101' : secondTeam.includes(id) ? '102' : null,
+      }))
+    },
     getCurrentPositions: async () => [...members, ...outside, ...secondTeam].flatMap((id) =>
       fixesFor(id).filter((fix) => Date.parse(fix.timestamp) <= Date.parse(realNow()) - currentLagMs).slice(-1)),
     getBreadcrumbs: async (id: string, from: Date, to: Date) => between(id, from, to),
@@ -417,7 +423,7 @@ describe('live positions timed before the recorded start, through the running ap
 
   it.each([
     ['4 minutes', 4, /^attention\/warning\/Latest positions of 2 people were taken before their recorded start/u, '11:05:30', '11:05:01'],
-    ['8 minutes, so every position also looks out of date', 8, /^attention\/warning\/$/u, '11:09:30', '11:09:01'],
+    ['8 minutes, so every position also looks out of date', 8, /^attention\/warning\/Latest positions of 2 people were taken before their recorded start/u, '11:09:30', '11:09:01'],
   ])('with the clock fast by %s, alarms on the first new report until positions are saved', async (_name, minutes, before, later, laterFix) => {
     laptopFastMs = minutes * 60_000
     realTime('11:00:30')
@@ -459,6 +465,30 @@ describe('live positions timed before the recorded start, through the running ap
     // No headline drawn with the position on the map was anything but the alarm.
     expect(withPosition.length).toBeGreaterThan(0)
     expect(withPosition.filter((text) => !ALARM.test(text))).toEqual([])
+  }, 30_000)
+
+  it('says a first position already in the first answer is not recorded, and keeps saying so once it looks out of date', async () => {
+    laptopFastMs = 4 * 60_000
+    reportEveryMs = 600_000
+    silentUntil = { 12: day('11:00:11') }
+    fixOffsetMs = 10_000
+    let answer = () => {}
+    answering = new Promise((resolve) => { answer = resolve })
+    realTime('11:00:01')
+    const mission = await start(['12'])
+    realTime('11:00:21')
+    answer()
+    for (const time of ['11:00:21', '11:01:01', '11:01:51']) {
+      realTime(time)
+      await polled('11:00:11', ['12'])
+      expect(latest()).toMatch(NOT_YET)
+      expect(await saved(mission.id)).toEqual([])
+    }
+    // By the laptop clock the position is now over five minutes old.
+    await vi.waitFor(() => expect(useTrackingStore.getState().snapshot.positions[0]?.device_cache_stale).toBe(true), wait)
+    expect(latest()).toContain("check this laptop's clock")
+    expect(withPosition.length).toBeGreaterThan(0)
+    expect(withPosition.filter((text) => !NOT_YET.test(text))).toEqual([])
   }, 30_000)
 
   it('says not recorded yet, and never alarms, at a normal start, when the last known positions are older than the start', async () => {

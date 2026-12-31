@@ -20,7 +20,7 @@ export type MissionClockProblem =
   | { readonly affected: 'mission'; readonly until: string }
   /** The mission start has passed, but not the recorded start of these people. `until` is the last of them. */
   | { readonly affected: 'people'; readonly count: number; readonly until: string }
-  /** The clock has passed every start, but new positions from these people are still timed before theirs. `until` is the last of those starts. */
+  /** The clock has passed every start, but the newest positions of these people are timed before theirs, and at least one is known to be new. `until` is the last of those starts. */
   | { readonly affected: 'positions'; readonly count: number; readonly until: string }
   /** The newest positions of these people are timed before their start, but may only be their last ones from before it. Not an alarm, but never "Tracking OK". */
   | { readonly affected: 'unconfirmed'; readonly count: number }
@@ -74,9 +74,8 @@ export function findEarlyReports(
     const from = scope.waitingForClockAt(position.timestamp).find((row) => row.deviceId === position.device_id)?.from
     if (from === undefined) return []
     const first = remember(position.device_id, from, position.timestamp)
-    if (first !== undefined && position.timestamp > first) return [{ from, confirmed: true }]
-    // One already called out of date has its own warning.
-    return position.device_cache_stale ? [] : [{ from, confirmed: false }]
+    // Out of date or not: a fast clock makes a new position look old, and it is not recorded either way.
+    return [{ from, confirmed: first !== undefined && position.timestamp > first }]
   })
 }
 
@@ -100,10 +99,11 @@ export function assessMissionClock(
   const waiting = scope?.waitingForClockAt(new Date(nowMs).toISOString()) ?? []
   const until = waiting.map((row) => row.from).sort().at(-1)
   if (until !== undefined) return { affected: 'people', count: waiting.length, until }
-  const confirmed = early.filter((row) => row.confirmed)
-  const lastStart = confirmed.map((row) => row.from).sort().at(-1)
-  if (lastStart !== undefined) return { affected: 'positions', count: confirmed.length, until: lastStart }
-  return early.length === 0 ? null : { affected: 'unconfirmed', count: early.length }
+  const lastStart = early.map((row) => row.from).sort().at(-1)
+  if (lastStart === undefined) return null
+  // One known to be new is enough for the alarm, which then counts everyone not being recorded.
+  return early.some((row) => row.confirmed) ? { affected: 'positions', count: early.length, until: lastStart }
+    : { affected: 'unconfirmed', count: early.length }
 }
 
 /** What must outlast one check, for one mission: the last list of people read, and the first positions seen. */
