@@ -323,9 +323,11 @@ async function hasDigest(file, directory, sha256) {
 /** Reads a pinned regular file without following its leaf or exceeding the evidence size limit. */
 async function readPinnedFile(file, directory, { singleLink = false, signal } = {}) {
   const expected = await fs.lstat(file)
-  if (!expected.isFile() || path.dirname(await fs.realpath(file)) !== directory
-    || expected.size < 1 || expected.size > MAX_ATTACHMENT_BYTES) {
-    throw new Error('The photo is outside the expected path or size.')
+  if (!expected.isFile() || path.dirname(await fs.realpath(file)) !== directory) {
+    throw new Error('The photo is outside the expected path.')
+  }
+  if (expected.size < 1 || expected.size > MAX_ATTACHMENT_BYTES) {
+    throw Object.assign(new Error('Invalid attachment size.'), { code: 'ATTACHMENT_SIZE_INVALID' })
   }
   signal?.throwIfAborted()
   const handle = await fs.open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)

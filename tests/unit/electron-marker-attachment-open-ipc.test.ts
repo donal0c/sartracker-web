@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { readFileSync, realpathSync } from 'node:fs'
-import { chmod, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, symlink, truncate, unlink, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -13,7 +13,10 @@ import type { MissionStore } from '../../src/infrastructure/mission-store/tauri-
 
 const require = createRequire(import.meta.url)
 const { createElectronMissionStore } = require('../../electron/mission-store.cjs') as {
-  createElectronMissionStore: (options: { userDataPath: string }) => MissionStore & { close: () => void }
+  createElectronMissionStore: (options: { userDataPath: string }) => MissionStore & {
+    close: () => void
+    getLiveReviewMarker: (input: OpenInput) => Promise<unknown>
+  }
 }
 const { createElectronFileSystem } = require('../../electron/file-system.cjs') as {
   createElectronFileSystem: (options: { userDataPath: string }) => {
@@ -172,7 +175,7 @@ describe('saved marker photo through Electron IPC [DON-394]', () => {
     const run = await reopen(userDataPath)
     await expect(run.bridge.openSavedMarkerAttachment({ missionId, markerId: 'absent' }))
       .rejects.toThrow(/^This marker is no longer saved/)
-    const readMarker = vi.spyOn(run.missionStore, 'getMarker')
+    const readMarker = vi.spyOn(run.missionStore, 'getLiveReviewMarker')
       .mockRejectedValueOnce(new Error('private database details'))
     await expect(run.bridge.openSavedMarkerAttachment({ missionId, markerId }))
       .rejects.toThrow(/^SAR Tracker could not read the saved marker/)
@@ -211,9 +214,10 @@ describe('saved marker photo through Electron IPC [DON-394]', () => {
   })
 
   it('rejects a replaced symbolic link and non-photo content before desktop handoff', async () => {
-    const { userDataPath, missionId, markerId, source } = await saveMarkerPhoto()
+    const { userDataPath, missionId, markerId, source } = await saveMarkerPhoto(
+      'document.png', Buffer.from('Synthetic document with a photo suffix'),
+    )
     const run = await reopen(userDataPath)
-    await writeFile(source, 'Synthetic document with a photo suffix')
     await expect(run.bridge.openSavedMarkerAttachment({ missionId, markerId }))
       .rejects.toThrow(/supported photo/i)
     if (process.platform !== 'win32') {
@@ -333,19 +337,24 @@ describe('saved marker photo through Electron IPC [DON-394]', () => {
     expect(run.openExternal).not.toHaveBeenCalled()
     if (process.platform !== 'win32') expect((await stat(copy)).mode & 0o777).toBe(0o600)
     const replacement = Buffer.concat([photo, Buffer.from([1])])
-    await writeFile(source, replacement)
+    const replacementPath = await createElectronFileSystem({ userDataPath }).ingestMarkerAttachment({
+      missionId, fileName: 'replacement.png', bytesBase64: replacement.toString('base64'),
+    }, run.missionStore)
+    await run.missionStore.upsertMarker({
+      ...await run.missionStore.getMarker(markerId), attachment_path: replacementPath,
+    })
     await expect(run.bridge.openSavedMarkerAttachment({ missionId, markerId }))
       .rejects.toThrow(/close.*photo viewer/i)
     expect(run.openPath).toHaveBeenCalledOnce()
     expect(await readFile(copy)).toEqual(photo)
-    expect(await readFile(source)).toEqual(replacement)
+    expect(await readFile(source)).toEqual(photo)
 
     lockedPath = undefined
     await run.bridge.openSavedMarkerAttachment({ missionId, markerId })
     await expect(stat(copy)).rejects.toMatchObject({ code: 'ENOENT' })
     expect(removeStageFile).toHaveBeenCalledWith(copy)
     await run.viewer.close()
-    expect(await readFile(source)).toEqual(replacement)
+    expect(await readFile(replacementPath)).toEqual(replacement)
   })
 
   it('cancels a pending handoff during close and observes a later launcher rejection', async () => {
@@ -947,6 +956,8 @@ describe('Mission Review attachment through Electron IPC [audit B3]', () => {
 
     await expect(run.bridge.openReviewedMarkerAttachment(input))
       .rejects.toThrow(/no longer matches.*recorded.*do not rely on it/i)
+    await expect(run.bridge.openSavedMarkerAttachment({ missionId, markerId }))
+      .rejects.toThrow(/no longer matches.*recorded.*do not rely on it/i)
     expect(run.openExternal).not.toHaveBeenCalled()
     expect(await readFile(source)).toEqual(altered)
     expect(() => proveSealable(userDataPath, missionId)).toThrow(/custody digest/i)
@@ -957,7 +968,45 @@ describe('Mission Review attachment through Electron IPC [audit B3]', () => {
     await run.viewer.close()
   })
 
+  it.each(['marker', 'Review'])('stops %s if the saved identity changes during staging', async (entry) => {
+    const { userDataPath, missionId, markerId, source } = await saveMarkerPhoto()
+    const run = await reopen(userDataPath)
+    const read = run.missionStore.getLiveReviewMarker
+    vi.spyOn(run.missionStore, 'getLiveReviewMarker').mockImplementationOnce(async (input) => {
+      const saved = await read(input)
+      const db = new Database(path.join(userDataPath, 'mission-store.sqlite'), {})
+      try {
+        db.prepare(`UPDATE mission_events SET details_json = json_set(details_json, '$.sha256', ?)
+          WHERE event_type = 'marker_attachment_ingested'`).run('0'.repeat(64))
+      } finally {
+        db.close()
+      }
+      return saved
+    })
+    const opened = entry === 'marker'
+      ? run.bridge.openSavedMarkerAttachment({ missionId, markerId })
+      : run.bridge.openReviewedMarkerAttachment({ missionId, markerId, attachmentPath: source })
+    await expect(opened).rejects.toThrow(/changed/i)
+    expect(run.openExternal).not.toHaveBeenCalled()
+    await run.viewer.close()
+    expect(await readFile(source)).toEqual(photo)
+  })
+
+  it.each([0, 25 * 1024 * 1024 + 1])('warns both viewers about possible damage at %i bytes', async (size) => {
+    const { userDataPath, missionId, markerId, source } = await saveMarkerPhoto()
+    await truncate(source, size)
+    const run = await reopen(userDataPath)
+    await expect(run.bridge.openReviewedMarkerAttachment({ missionId, markerId, attachmentPath: source }))
+      .rejects.toThrow(/altered or damaged/i)
+    await expect(run.bridge.openSavedMarkerAttachment({ missionId, markerId }))
+      .rejects.toThrow(/altered or damaged/i)
+    expect(run.openExternal).not.toHaveBeenCalled()
+    await run.viewer.close()
+    expect((await stat(source)).size).toBe(size)
+  })
+
   it.each([
+    ['opens a historical path-only record', `json_object('attachment_path', json_extract(details_json, '$.attachment_path'))`, null],
     ['opens evidence saved before digests were recorded', `json_remove(details_json, '$.custody_version', '$.sha256')`, null],
     ['refuses evidence whose recorded digest is damaged', `json_set(details_json, '$.sha256', 'damaged')`, /could not confirm/i],
   ])('%s', async (_name, details, message) => {
@@ -972,8 +1021,13 @@ describe('Mission Review attachment through Electron IPC [audit B3]', () => {
     const opened = run.bridge.openReviewedMarkerAttachment({ missionId, markerId, attachmentPath: source })
     if (message === null) await opened
     else await expect(opened).rejects.toThrow(message)
-    expect(run.openExternal).toHaveBeenCalledTimes(message === null ? 1 : 0)
+    const markerOpen = run.bridge.openSavedMarkerAttachment({ missionId, markerId })
+    if (message === null) await markerOpen
+    else await expect(markerOpen).rejects.toThrow(message)
+    expect(run.openExternal).toHaveBeenCalledTimes(message === null ? 2 : 0)
     await run.viewer.close()
+    expect(await readFile(source)).toEqual(photo)
+    if (message === null) expect(proveSealable(userDataPath, missionId)).toMatchObject([{ custodyClass: 'legacy_path_only' }])
   })
 
   it('refuses a marker deleted after Review loaded', async () => {

@@ -115,8 +115,9 @@ function createMarkerAttachmentViewer({
     }
   }
 
-  /** Reads the marker under the same storage gate and deleted-marker rule as the rest of live Review. */
-  async function readReviewedReference({ missionId, markerId, displayedPath, words }) {
+  /** Reads the marker and its recorded identity together for both entry points. */
+  async function readReference({ missionId, markerId, displayedPath, words, review }) {
+    if (!review) await requireCurrentMission(missionId)
     signal.throwIfAborted()
     let saved
     try {
@@ -131,37 +132,16 @@ function createMarkerAttachmentViewer({
     if (saved === null) throw new Error(words.markerGone)
     const { marker, custody } = saved
     // Never show evidence other than the attachment the operator is looking at.
-    if (marker.attachment_path !== displayedPath) throw new Error(words.changedReference)
-    return { source: marker.attachment_path, custody }
-  }
-
-  /** Resolves the latest saved reference for a marker in the current mission. */
-  async function readSavedReference({ missionId, markerId, words }) {
-    await requireCurrentMission(missionId)
-    signal.throwIfAborted()
-    let marker
-    try {
-      marker = await missionStore.getMarker(markerId)
-    } catch (error) {
-      signal.throwIfAborted()
-      if (error?.message !== `Marker not found: ${markerId}`) {
-        throw new Error(words.markerReadFailure)
-      }
-    }
-    signal.throwIfAborted()
-    if (marker?.mission_id !== missionId) {
-      throw new Error(words.markerGone)
-    }
+    if (review && marker.attachment_path !== displayedPath) throw new Error(words.changedReference)
     if (typeof marker.attachment_path !== 'string' || marker.attachment_path === '') {
       throw new Error('This marker has no saved attachment.')
     }
-    return { source: marker.attachment_path, custody: null }
+    return { source: marker.attachment_path, custody }
   }
 
   /** Stages one bounded disposable copy and hands it to the platform viewer. */
   async function openSavedAttachment(request) {
     const { missionId, review, words } = request
-    const readReference = review ? readReviewedReference : readSavedReference
     const { source, custody } = await readReference(request)
     const directory = path.join(profile, 'missions', missionId, 'attachments')
     const storedDirectory = path.dirname(source)
@@ -176,6 +156,9 @@ function createMarkerAttachmentViewer({
       bytes = await readPinnedFile(source, directory, { signal })
     } catch (error) {
       signal.throwIfAborted()
+      if (error?.code === 'ATTACHMENT_SIZE_INVALID') {
+        throw new Error('This attachment is empty or larger than 25 MB. It may have been altered or damaged. SAR Tracker did not open it. Leave it in place and tell the mission lead.')
+      }
       throw new Error(error?.code === 'ENOENT' ? MISSING_ATTACHMENT : UNSAFE_ATTACHMENT)
     }
     // Evidence saved before digests were recorded has nothing to compare with.
@@ -203,8 +186,9 @@ function createMarkerAttachmentViewer({
     try {
       // The database and selected mission can change while disk IO is pending.
       // Recheck the saved reference immediately before handing off any bytes.
-      const { source: currentSource } = await readReference(request)
-      if (currentSource !== source) {
+      const current = await readReference(request)
+      if (current.source !== source || current.custody?.attachmentId !== custody?.attachmentId
+        || current.custody?.sizeBytes !== custody?.sizeBytes || current.custody?.sha256 !== custody?.sha256) {
         throw new Error(words.changedReference)
       }
       await handoffAttachment(handoff, copy.entry.file, signal, handoffDeadlineMs, words)
