@@ -60,10 +60,10 @@ Everything else in this file is guidance for feature work, not a release gate.
   Keep recorded geometry, values and labels through descriptive edits and replay.
 
 **State and identity**
-- A superseded request never changes current state; a matching mission id does
-  not prove it current (A to B to A). Fix its target before the first `await`.
-  It still releases what it holds and reports any failed save, failed cleanup or
-  lost evidence against its own mission (86e6cba6).
+- A superseded request never changes current state, except to hold a block for
+  its failed cleanup. A matching mission id does not prove it current (A to B to
+  A); fix its target before the first `await`. It still releases what it holds and
+  reports failed saves, cleanup or lost evidence for its own mission (86e6cba6).
 - Act only on the item meant: a record by its id and mission, an unsaved draft
   by its dialog session, a default by a domain rule, never list order (DON-294).
 - A lock covers exactly the resource shared (PR #213). A cached result is never
@@ -79,11 +79,12 @@ Everything else in this file is guidance for feature work, not a release gate.
   event for every state-changing operation.
 - Never invent data to fill a gap (for example backfilling provenance columns
   that were never observed). Record the gap truthfully.
-- Never report "saved" or "cancelled", advance a checkpoint or empty a buffer
-  until confirmed, with every rejected or lost row durably recorded (c80deb28).
-- No later step, through to restore, refuses valid saved data for its size, name
-  or characters. Compare limits in one unit (bytes or characters, not both) and
-  test the longest accented values through archive and Review (PR #198).
+- Never report "saved" or "cancelled" or discard buffered work until confirmed.
+  Record unavoidable loss durably; one loss marker is enough. A checkpoint never
+  advances past a row not accounted for, marker or not (c80deb28).
+- What input validation accepts, or is already saved, passes every later limit
+  on a record's size, name or characters, through archive, Review and restore.
+  Compare such limits in one unit; test the longest accented values (PR #198).
 - An edit never silently loses what the operator entered or a newer stored
   change. Changing type and back keeps the draft; saving drops only what the
   final values make invalid. Defaults never replace entered values (PR #196).
@@ -102,6 +103,7 @@ Everything else in this file is guidance for feature work, not a release gate.
 - No silent failures: log and surface errors in words a volunteer can act on.
   A `void` call, empty `.catch`, ignored `error` event or closed panel must not
   hide a failed save, a stale display or lost evidence (DON-357).
+- No secrets or logins in logs, errors, support bundles or test-run folders.
 - Never show or store a failed or partial read, or unknown fact, as 0, `[]` or
   blank. Unreadable typed input blocks the save and names the field (PR #202).
 - Say "live", "healthy" or "saved" only when that exact fact was checked. One
@@ -109,9 +111,10 @@ Everything else in this file is guidance for feature work, not a release gate.
 - An ongoing failure stays visible until evidence shows its own cause is gone; a
   reload, Dismiss, newer failure or unrelated success is not evidence. One-off
   refusals may be dismissed. Missing-data warnings survive restart (DON-352).
-- Whatever stops tracking or blocks Finish, Archive or close has a tested way
-  out after cancel, error and restart. Clear the block only on evidence its own
-  cause is gone or the operator's recorded decision, never a timeout (PR #203).
+- A recoverable block on tracking, Finish, Archive or close has a tested way out
+  after cancel, error and restart. Clear it only on evidence its cause is gone,
+  or by an explicitly allowed, recorded override for that failure, never on a
+  timeout. A deliberate fatal stop needs no in-app way out (PR #203).
 - An alert never adds a new map overlay, hides another alert or lets a click
   through; test clicking it and double-clicking Dismiss. Field errors stay by
   the field; lasting failures use an existing banner, alarm or list (4305a283).
@@ -131,11 +134,10 @@ Everything else in this file is guidance for feature work, not a release gate.
   native changes also need the packaged smoke for that boundary.
 - **Browser verification** for operator-facing changes: look at the rendered
   surface, not only DOM assertions. Visual review tooling is described in the
-  cadence doc.
-  For alert or layout changes, link a minimum-window (1180×760) screenshot.
+  cadence doc. For alert or layout work, link a minimum-size (1180×760) screenshot.
 - **Checks in `scripts/`:** anything not observed in that run is NOT TESTED, not
   PASS; "it did not happen" needs something watching for it (b4292f07).
-- **Repairs:** fix the promise, not the example; prefer fewer steps (92f7b31a).
+- **Repairs:** fix the promise, not the example; drop the risky step (92f7b31a).
 - **Ambiguity:** do not code through an unclear safety rule, state transition
   or persistence decision. Record the question on the Linear issue.
 - **Team answers:** what the SAR team said lives in
