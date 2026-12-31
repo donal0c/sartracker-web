@@ -164,7 +164,7 @@ afterEach(() => {
 })
 
 /** Creates a small v13 source store and one real production-created archive. */
-async function createArchiveFixture() {
+async function createArchiveFixture(seed?: (database: InstanceType<typeof Database>) => void) {
   const userDataPath = mkdtempSync(path.join(tmpdir(), 'sartracker-semantic-attack-'))
   temporaryDirectories.add(userDataPath)
   const store = createElectronMissionStore({ userDataPath })
@@ -178,6 +178,7 @@ async function createArchiveFixture() {
     '2026-08-29T10:00:00.000Z',
     '2026-08-29T12:00:00.000Z',
   )
+  seed?.(db)
   const cleanupMembershipGeneration = readArchiveCleanupMembershipGeneration(db, 'mission-a')
   db.prepare(`INSERT INTO mission_events (
     rowid, id, mission_id, event_type, timestamp, details_json,
@@ -401,7 +402,89 @@ async function expectRejectedWithoutPlaintext(
   ))).toBe(false)
 }
 
+/** Saves a marker on a fast clock, then moves it after the clock was corrected backwards. */
+function seedClockCorrectedMarker(database: InstanceType<typeof Database>): void {
+  const insert = database.prepare(`INSERT INTO mission_object_versions (
+    id, mission_id, object_type, object_id, version_sequence, operation,
+    effective_at, recorded_at, completeness, state_json
+  ) VALUES (?, 'mission-a', 'marker', 'marker-a', ?, ?, ?, ?, 'complete', ?)`)
+  for (const [sequence, operation, savedAt, lat] of [
+    [1, 'created', '2026-08-29T11:50:00.000Z', 52.1],
+    [2, 'updated', '2026-08-29T11:40:00.000Z', 52.2],
+  ] as const) {
+    insert.run(
+      `version-${sequence}`, sequence, operation, savedAt, savedAt,
+      JSON.stringify({ id: 'marker-a', type: 'clue', lat, lon: -9.7 }),
+    )
+  }
+}
+
+/**
+ * Sample digests written by the released code before DON-489 for the
+ * clock-corrected marker above, in sample order. Real old output: never
+ * regenerate these from current code.
+ */
+const SEALED_BEFORE_SAVE_ORDER_RANKING: readonly string[] = [
+  '40ea2e4b53551e8b864c13840df9d7a1ea6c34b163a1e051a0792d3a2383be02',
+  '5ea27121edf678ca40d1500bbeaa53ff12b3edfd83629ff0eae83ce95c49a419',
+  '87da95494bb8062b36a42682fe43a7079892a79673767f3f3e79184680e7dcd0',
+  '8b51ed53d27fea09b525ddfe6350ef9047793ff694810625051fd17cafb30e49',
+  '9c570cfbd4b8a82e082ef8e8078302c5ae0ece930fb3c23376341002e6022d9b',
+]
+
+/** Reseals the fixture with its Replay sample digests replaced, as an older app would have written them. */
+async function resealWithReplayDigests(
+  fixture: Awaited<ReturnType<typeof createArchiveFixture>>,
+  digests: readonly string[],
+) {
+  const { entries, header } = await readFixtureEntries(fixture)
+  let currentDigests: readonly string[] = []
+  const resealed = await writeReencryptedAttack(fixture, header, 'older-replay-proof', entries.map((entry) => {
+    if (entry.name !== 'manifest.json') return entry
+    const manifest = parseCanonicalJson(entry.bytes, 'test manifest') as ArchiveManifest & {
+      readonly replay_semantic_proof: { readonly samples: readonly { readonly semantic_sha256: string }[] }
+    }
+    const proof = manifest.replay_semantic_proof
+    currentDigests = proof.samples.map((sample) => sample.semantic_sha256)
+    expect(currentDigests).toHaveLength(digests.length)
+    return { ...entry, bytes: Buffer.from(canonicalJson({
+      ...manifest,
+      replay_semantic_proof: {
+        ...proof,
+        samples: proof.samples.map((sample, index) => ({ ...sample, semantic_sha256: digests[index] })),
+      },
+    }), 'utf8') }
+  }))
+  return { resealed, currentDigests }
+}
+
 describe('mission archive semantic substitution attacks', () => {
+  it('still verifies an archive sealed before Replay used save order, after a clock correction [DON-489]', async () => {
+    const fixture = await createArchiveFixture(seedClockCorrectedMarker)
+    const { resealed, currentDigests } = await resealWithReplayDigests(fixture, SEALED_BEFORE_SAVE_ORDER_RANKING)
+    expect(currentDigests).not.toEqual(SEALED_BEFORE_SAVE_ORDER_RANKING)
+
+    await expect(verifyMissionArchiveFile({
+      request: verifyRequest(fixture, 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', resealed),
+      passphraseBytes: Buffer.from(passphrase, 'utf8'),
+      recoveryCodeBytes: Buffer.from(recoveryCode, 'utf8'),
+      cancellationFlag: new Int32Array(new SharedArrayBuffer(4)),
+    })).resolves.toMatchObject({
+      replaySemantic: {
+        samples: SEALED_BEFORE_SAVE_ORDER_RANKING.map((semanticSha256) => ({ semanticSha256 })),
+      },
+    })
+  }, 90_000)
+
+  it('rejects a Replay proof that matches neither the current nor the earlier version order [DON-489]', async () => {
+    const fixture = await createArchiveFixture(seedClockCorrectedMarker)
+    const altered = [...SEALED_BEFORE_SAVE_ORDER_RANKING.slice(0, -1), 'a'.repeat(64)]
+    const { resealed } = await resealWithReplayDigests(fixture, altered)
+    await expectRejectedWithoutPlaintext(
+      fixture, 'ffffffff-ffff-4fff-8fff-ffffffffffff', resealed, 'ARCHIVE_VERIFY_REPLAY_MISMATCH',
+    )
+  }, 90_000)
+
   it('rejects when the pinned live database replay diverges from the authenticated restored baseline', async () => {
     const fixture = await createArchiveFixture()
     const { entries, header } = await readFixtureEntries(fixture)
