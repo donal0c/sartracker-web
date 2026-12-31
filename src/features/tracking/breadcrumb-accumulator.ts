@@ -828,6 +828,7 @@ function retainDeviceTrailAcrossWindow(
     chronological.map(({ position, timestampMs }) => ({
       lat: position.lat, lon: position.lon, ms: timestampMs,
       accuracy: position.accuracy, trail_jump_before: position.trail_jump_before,
+      timestamp_source: position.timestamp_source, fix_time_unverified: position.fix_time_unverified,
     })),
     maxPositions,
     MAX_THINNED_SPACING_MS,

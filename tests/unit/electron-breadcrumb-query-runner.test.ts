@@ -271,6 +271,7 @@ describe('breadcrumb restart-query worker boundary [DON-260]', () => {
         source_position_id TEXT,
         lat REAL NOT NULL,
         lon REAL NOT NULL,
+        accuracy REAL,
         timestamp TEXT NOT NULL,
         data_origin TEXT NOT NULL,
         timestamp_source TEXT DEFAULT 'fix'
@@ -349,6 +350,7 @@ describe('breadcrumb restart-query worker boundary [DON-260]', () => {
         source_position_id TEXT,
         lat REAL NOT NULL,
         lon REAL NOT NULL,
+        accuracy REAL,
         timestamp TEXT NOT NULL,
         data_origin TEXT NOT NULL,
         timestamp_source TEXT DEFAULT 'fix'
@@ -423,20 +425,25 @@ describe('breadcrumb restart-query worker boundary [DON-260]', () => {
     expect(selection.rowIds).toEqual([2, 4])
   })
 
-  it('carries a hidden GPS jump across a reduced restart projection without editing stored fixes [DON-524]', () => {
-    const database = new Database(':memory:')
+  it.each([8, 800])('reads %i m accuracy when a restart hides the middle fix [DON-524]', async accuracy => {
+    tempDirectory = await mkdtemp(path.join(tmpdir(), 'sartracker-gps-restart-'))
+    const databasePath = path.join(tempDirectory, 'mission-store.sqlite')
+    const database = new Database(databasePath)
     try {
-      database.exec(`CREATE TABLE positions(mission_id, device_id, source_position_id, timestamp, lat, lon, timestamp_source);
-        INSERT INTO positions VALUES
-          ('m', '1', 'a', '2026-01-01T00:00:00Z', 52, -9, 'fix'),
-          ('m', '1', 'b', '2026-01-01T00:00:01Z', 52.01, -9, 'fix'),
-          ('m', '1', 'c', '2026-01-01T00:00:02Z', 52.00001, -9, 'fix');`)
-      const reduced = listBreadcrumbPositions(database, 'm', 2)
-      expect(reduced.positions).toHaveLength(2)
-      expect(reduced.positions[1]).toMatchObject({ source_position_id: 'c', trail_jump_before: 'endpoint' })
-      expect(listBreadcrumbPositions(database, 'm', 3).positions).toHaveLength(3)
-      expect(database.prepare('SELECT * FROM positions').all().some((row: object) => 'trail_jump_before' in row)).toBe(false)
+      database.exec('CREATE TABLE positions(mission_id, device_id, source_position_id, timestamp, lat, lon, timestamp_source, accuracy)')
+      const insert = database.prepare("INSERT INTO positions VALUES ('m', '1', ?, ?, ?, -9, 'fix', ?)")
+      insert.run('a', '2026-01-01T00:00:00Z', 52, accuracy)
+      insert.run('b', '2026-01-01T00:00:01Z', 52.01, accuracy)
+      insert.run('c', '2026-01-01T00:00:02Z', 52.00001, accuracy)
     } finally { database.close() }
+    const reduced = await readBreadcrumbQuerySession({ databasePath, missionId: 'm', perDeviceLimit: 2 })
+    expect(reduced.positions).toHaveLength(2)
+    expect(reduced.positions[1]).toMatchObject({ source_position_id: 'c', accuracy })
+    if (accuracy === 8) expect(reduced.positions[1]).toHaveProperty('trail_jump_before', 'endpoint')
+    else expect(reduced.positions[1]).not.toHaveProperty('trail_jump_before')
+    const full = await readBreadcrumbQuerySession({ databasePath, missionId: 'm', perDeviceLimit: 3 })
+    expect(full.positions).toHaveLength(3)
+    for (const row of full.positions) expect(row).not.toHaveProperty('trail_jump_before')
   })
 
   it('preserves duplicate legacy, invalid-row, endpoint, and tie-selection semantics', () => {
@@ -514,6 +521,7 @@ describe('breadcrumb restart-query worker boundary [DON-260]', () => {
         source_position_id TEXT,
         lat REAL NOT NULL,
         lon REAL NOT NULL,
+        accuracy REAL,
         timestamp TEXT NOT NULL,
         data_origin TEXT NOT NULL,
         timestamp_source TEXT DEFAULT 'fix'
@@ -583,6 +591,7 @@ describe('breadcrumb restart-query worker boundary [DON-260]', () => {
         source_position_id TEXT,
         lat REAL NOT NULL,
         lon REAL NOT NULL,
+        accuracy REAL,
         timestamp TEXT NOT NULL,
         data_origin TEXT NOT NULL,
         timestamp_source TEXT DEFAULT 'fix'
@@ -678,6 +687,7 @@ describe('breadcrumb restart-query worker boundary [DON-260]', () => {
         source_position_id TEXT,
         lat REAL NOT NULL,
         lon REAL NOT NULL,
+        accuracy REAL,
         timestamp TEXT NOT NULL,
         data_origin TEXT NOT NULL,
         timestamp_source TEXT DEFAULT 'fix'
@@ -717,6 +727,7 @@ describe('breadcrumb restart-query worker boundary [DON-260]', () => {
         source_position_id TEXT,
         lat REAL NOT NULL,
         lon REAL NOT NULL,
+        accuracy REAL,
         timestamp TEXT NOT NULL,
         data_origin TEXT NOT NULL,
         timestamp_source TEXT DEFAULT 'fix'

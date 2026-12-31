@@ -32,6 +32,22 @@ let root: Root | null = null
 let host: HTMLDivElement | null = null
 
 describe('TrackingStatusPanel', () => {
+  it('keeps a GPS jump warning beside a separate feed warning [DON-524]', () => {
+    const breadcrumbs = [52, 52.01].map((latitude, i) => normalizeTraccarPosition({
+      id: i + 1, deviceId: 1, latitude, longitude: -9.7, accuracy: 8,
+      fixTime: new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString(),
+    }, 'live'))
+    useTrackingStore.setState({
+      status: { mode: 'online', consecutiveFailures: 0, recovered: false, lastSuccessAt: null, warning: null },
+      snapshot: { devices: [normalizeTraccarDevice({ id: 1 })], positions: [breadcrumbs[1]!], breadcrumbs },
+    })
+    render(React.createElement(TrackingStatusPanel))
+    expect(getText('#tracking-status-message')).toContain('GPS jump')
+    act(() => useTrackingStore.setState(({ status }) => ({ status: { ...status, warning: 'History incomplete' } })))
+    expect(getText('#tracking-status-message')).toContain('History incomplete')
+    expect(getText('#tracking-status-message')).toContain('GPS jump')
+  })
+
   it('keeps the workspace warning without standard controls in both simplified entry points [DON-522]', () => {
     useIngestHealthStore.getState().applyRejections([
       { deviceId: 'device-1', reason: 'invalid_coordinates', rowIndex: 1 },

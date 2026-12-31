@@ -1,3 +1,4 @@
+import { createRequire } from 'node:module'
 import { describe, expect, it } from 'vitest'
 import { createTrailPath } from '../../shared/trail-path.mjs'
 import { buildDeviceWorkspaceRows } from '../../src/features/tracking/device-workspace-model'
@@ -7,6 +8,8 @@ import { buildPeopleRows, countPeopleNeedingAttention } from '../../src/features
 import { thinDeviceTrailToBudget } from '../../src/features/tracking/breadcrumb-accumulator'
 import { createCachedTrackingSnapshot, limitTrackingCacheBreadcrumbs, parseTrackingCachePayload, serializeTrackingCachePayload } from '../../src/features/tracking/tracking-cache-payload'
 import { applyTrackingSnapshot, useTrackingStore } from '../../src/features/tracking/tracking-store'
+import { gpsJumpDevices } from '../../src/features/tracking/gps-jump'
+import { selectNewestKnownFixes } from '../../src/features/tracking/newest-known-fix'
 
 const start = Date.parse('2026-12-29T12:00:00Z')
 const devices = [normalizeTraccarDevice({ id: 1, name: 'Alpha', status: 'online' })]
@@ -18,7 +21,43 @@ function fix(id: number, ms: number, latitude = 52, accuracy = 8) {
 const first = fix(1, 0)
 const far = fix(2, 1000, 52.01)
 
+const require = createRequire(import.meta.url)
+const Database = require('better-sqlite3')
+const { listBreadcrumbPositions } = require('../../electron/breadcrumb-query.cjs') as {
+  listBreadcrumbPositions(database: unknown, mission: string, limit: number): {
+    positions: (typeof first & { source_position_id: string })[]
+  }
+}
+
 describe('Gross GPS jumps [DON-524]', () => {
+  it('still warns without accuracy and reuses the result on a status-only change', () => {
+    const breadcrumbs = [first, far].map(f => ({ ...f, accuracy: null }))
+    const snapshot = { devices, positions: [breadcrumbs[1]!], breadcrumbs }
+    const jumps = gpsJumpDevices(snapshot)
+    expect(jumps.has('1')).toBe(true)
+    expect(gpsJumpDevices(snapshot)).toBe(jumps)
+    expect(createTrailPath(breadcrumbs)).toHaveLength(2)
+  })
+
+  it.each([8, 800])('agrees on %i m accuracy live and after full or thinned SQLite reload', accuracy => {
+    const history = [fix(1, 0), fix(2, 60000, 52.001, accuracy), fix(3, 61000, 52.011, accuracy)]
+    const db = new Database(':memory:')
+    try {
+      db.exec('CREATE TABLE positions(mission_id, device_id, source_position_id, timestamp, lat, lon, timestamp_source, accuracy)')
+      const insert = db.prepare("INSERT INTO positions VALUES ('m', '1', ?, ?, ?, ?, 'fix', ?)")
+      for (const p of history) insert.run(p.id, p.timestamp, p.lat, p.lon, p.accuracy)
+      const reload = (limit: number) => listBreadcrumbPositions(db, 'm', limit).positions
+        .map(row => ({ ...history[Number(row.source_position_id) - 1]!, ...row }))
+      const reduced = reload(2)
+      expect(reduced).toHaveLength(2)
+      expect(reduced.at(-1)?.trail_jump_before).toBe(accuracy === 8 ? 'endpoint' : undefined)
+      for (const breadcrumbs of [history, thinDeviceTrailToBudget(history, 2).positions, reload(3), reduced]) {
+        expect(createTrailPath(breadcrumbs)).toHaveLength(accuracy === 8 ? 2 : 1)
+        const rows = buildDeviceWorkspaceRows({ devices, positions: [history[2]!], breadcrumbs }, [])
+        expect(Boolean(rows[0]?.gpsJump)).toBe(accuracy === 8)
+      }
+    } finally { db.close() }
+  })
   it('remembers a live-only conflict across repeat polls, without carrying it into another mission', () => {
     const show = (position: typeof first, mission = 'm') => {
       applyTrackingSnapshot({ devices, positions: [position], breadcrumbs: [] }, mission)
@@ -45,6 +84,32 @@ describe('Gross GPS jumps [DON-524]', () => {
     const contact = { ...far, fix_time_unverified: true, timestamp_source: 'server' as const }
     const rows = buildDeviceWorkspaceRows({ devices, positions: [contact], breadcrumbs: [first] }, [])
     expect(rows[0]?.gpsJump).toBeUndefined()
+  })
+
+  it.each(['server', 'device'] as const)('keeps %s clock provenance when thinning a trail', timestamp_source => {
+    const contact = { ...fix(2, 60000, 52.001), timestamp_source, fix_time_unverified: true }
+    const last = fix(3, 61000, 52.011)
+    const breadcrumbs = thinDeviceTrailToBudget([first, contact, last], 2).positions
+    expect(breadcrumbs[1]?.trail_jump_before).toBeUndefined()
+    expect(createTrailPath(breadcrumbs)).toHaveLength(1)
+    expect(gpsJumpDevices({ devices, positions: [last], breadcrumbs }).size).toBe(0)
+  })
+
+  it('keeps history without a current report separate from a restored current marker', () => {
+    const history = { devices, positions: [], breadcrumbs: [first, far] }
+    expect(selectNewestKnownFixes(history.positions, history.breadcrumbs)).toEqual([])
+    expect(gpsJumpDevices(history, { ...history, positions: [far], gpsJumpDeviceIds: ['1'] }).size).toBe(0)
+    expect(createTrailPath(history.breadcrumbs)).toHaveLength(2)
+    expect(createDeviceFeatureCollection(history).features).toHaveLength(0)
+    const rows = buildPeopleRows(buildDeviceWorkspaceRows(history, []), start + 1000)
+    expect(rows[0]).toMatchObject({ canZoom: false, statusText: 'No position yet', tone: 'attention' })
+    const restored = createCachedTrackingSnapshot(parseTrackingCachePayload(serializeTrackingCachePayload({
+      ...history, positions: [far], cached_at: far.timestamp,
+    })))
+    expect(gpsJumpDevices(restored).has('1')).toBe(true)
+    expect(selectNewestKnownFixes(restored.positions, restored.breadcrumbs).map(p => p.id)).toEqual([far.id])
+    expect(createDeviceFeatureCollection(restored).features[0]?.properties?.name).toContain('GPS jump')
+    expect(buildDeviceWorkspaceRows(restored, [])[0]?.gpsJump).toBe(true)
   })
 
   it.each([0, 500, 1000])('breaks a 1.11 km crossing after %i ms and warns on the selected fix', ms => {

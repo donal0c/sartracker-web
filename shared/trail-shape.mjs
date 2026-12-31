@@ -24,7 +24,7 @@ export function selectTrailShape(points, limit, gapMs) {
   const shape = selectIndices(points, limit, gapMs)
   // An omitted spike must not become a solid crossing between its distant
   // neighbours. Keep the existing drawing budget, marking only the affected
-  // spans. Compact SQLite rows lack accuracy, so err towards leaving a break.
+  // spans. Use the same reported accuracy as the full live and stored lines.
   const cuts = new Map()
   for (let j = 1; j < shape.indices.length; j++) {
     const end = shape.indices[j]

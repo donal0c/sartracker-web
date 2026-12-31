@@ -6,6 +6,7 @@ export const GPS_JUMP_WARNING = 'GPS jump · verify position by radio'
 
 type Tail = { latest: Fix; previous?: Fix; ties?: Fix[] }
 const tails = new WeakMap<readonly Fix[], ReadonlyMap<string, Tail>>()
+const displayed = new WeakMap<TrackingSnapshot, ReadonlySet<string>>()
 
 /** Only source GPS times can establish how long someone had to travel. */
 function trustedTime(fix: Fix) {
@@ -38,13 +39,28 @@ function historyTails(history: readonly Fix[]) {
 
 /** Compare the actual marker to history and current, regardless of which response arrived first. */
 export function gpsJumpDevices(snapshot: TrackingSnapshot, previous?: TrackingSnapshot, selected?: readonly Fix[]): ReadonlySet<string> {
+  // Status changes reuse the immutable snapshot. A new poll with a previous
+  // observation must still compare the two, even when history is unchanged.
+  if (!previous) {
+    const cached = displayed.get(snapshot)
+    if (cached) return cached
+  }
   const jumps = new Set(snapshot.gpsJumpDeviceIds)
-  if (!snapshot.positions.length || (!previous && !snapshot.breadcrumbs.length)) return jumps
+  if (!previous && snapshot.gpsJumpDeviceIds) {
+    displayed.set(snapshot, jumps)
+    return jumps
+  }
+  // Only warn about destinations actually shown. History-only devices have
+  // no current marker, but their trail still breaks independently.
+  if ((!snapshot.positions.length && !snapshot.breadcrumbs.length) ||
+      (!previous && !snapshot.breadcrumbs.length)) return jumps
+  const markers = selected ?? selectNewestKnownFixes(snapshot.positions, snapshot.breadcrumbs)
+  if (!markers.length) return jumps
   const history = historyTails(snapshot.breadcrumbs)
   const prior = new Map(previous && selectNewestKnownFixes(previous.positions, previous.breadcrumbs)
     .map(fix => [fix.device_id, fix]))
   const current = new Map(snapshot.positions.map(fix => [fix.device_id, fix]))
-  for (const shown of selected ?? selectNewestKnownFixes(snapshot.positions, snapshot.breadcrumbs)) {
+  for (const shown of markers) {
     const id = shown.device_id
     const tail = history.get(id)
     const last = prior.get(id)
@@ -66,5 +82,6 @@ export function gpsJumpDevices(snapshot: TrackingSnapshot, previous?: TrackingSn
     if (before && isGpsJump(before, shown, 0) &&
         isGpsJump(before, shown, Date.parse(shown.timestamp) - Date.parse(before.timestamp))) jumps.add(id)
   }
+  if (!previous) displayed.set(snapshot, jumps)
   return jumps
 }

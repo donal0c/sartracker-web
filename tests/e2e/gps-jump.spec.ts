@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test'
 import { openMissionPanel, openWorkspacePanel } from './helpers/workspace-panels'
 import { expectMapTargetAt } from './helpers/map-target'
 
-test('a fresh GPS jump warns before map inspection and a consistent report clears it [DON-524]', async ({ page }) => {
+test('a fresh GPS jump warns before map inspection and a consistent report clears it [DON-524]', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1180, height: 760 })
   await page.goto('/?missionHarness=1')
   await expect(page.getByTestId('app-title')).toContainText('SAR Tracker')
@@ -28,7 +28,8 @@ test('a fresh GPS jump warns before map inspection and a consistent report clear
     const headline = page.getByTestId('ws-tracking-headline')
     const card = page.getByTestId('person-card')
     if (!recovered) {
-      await expect(headline).toContainText('GPS jump')
+      await expect(headline).toContainText('1 GPS jump')
+      await expect(headline).toContainText('Verify the GPS jump by radio · open People')
       await page.evaluate(() => { window.__SARTRACKER_MAP__!.jumpTo({ center: [-9.7, 52.005], zoom: 14 }) })
       await expect.poll(() => page.evaluate(() => {
         const map = window.__SARTRACKER_MAP__!
@@ -42,13 +43,13 @@ test('a fresh GPS jump warns before map inspection and a consistent report clear
           line: features.some(f => f.layer.id === 'tracking-breadcrumbs-line'),
         }
       })).toEqual({ warning: true, latitudes: ['52.000', '52.010'], line: false })
-      await page.screenshot({ path: 'output/don-524/map.png' })
+      await page.screenshot({ path: testInfo.outputPath('map.png') })
       await openWorkspacePanel(page, 'people')
       await expect(page.getByTestId('ws-person-status-alpha')).toContainText('GPS jump')
       await page.getByTestId('ws-person-show-alpha').click()
       await expect(card).toContainText('verify position by radio')
       await expect(card.getByRole('button', { name: 'Inspect unconfirmed position' })).toBeVisible()
-      await page.screenshot({ path: 'output/don-524/jump.png' })
+      await page.screenshot({ path: testInfo.outputPath('jump.png') })
       await card.getByRole('button', { name: 'Inspect unconfirmed position' }).click()
       await expectMapTargetAt(page, [-9.7, 52.01])
       await expect(headline).toContainText('GPS jump')
