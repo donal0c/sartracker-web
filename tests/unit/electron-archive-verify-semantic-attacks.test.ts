@@ -402,21 +402,30 @@ async function expectRejectedWithoutPlaintext(
   ))).toBe(false)
 }
 
-/** Saves a marker on a fast clock, then moves it after the clock was corrected backwards. */
-function seedClockCorrectedMarker(database: InstanceType<typeof Database>): void {
+/** Saves a marker at the first time, then its moved position at the second time. */
+function seedMovedMarker(
+  database: InstanceType<typeof Database>,
+  firstSavedAt: string,
+  secondSavedAt: string,
+): void {
   const insert = database.prepare(`INSERT INTO mission_object_versions (
     id, mission_id, object_type, object_id, version_sequence, operation,
     effective_at, recorded_at, completeness, state_json
   ) VALUES (?, 'mission-a', 'marker', 'marker-a', ?, ?, ?, ?, 'complete', ?)`)
   for (const [sequence, operation, savedAt, lat] of [
-    [1, 'created', '2026-08-29T11:50:00.000Z', 52.1],
-    [2, 'updated', '2026-08-29T11:40:00.000Z', 52.2],
+    [1, 'created', firstSavedAt, 52.1],
+    [2, 'updated', secondSavedAt, 52.2],
   ] as const) {
     insert.run(
       `version-${sequence}`, sequence, operation, savedAt, savedAt,
       JSON.stringify({ id: 'marker-a', type: 'clue', lat, lon: -9.7 }),
     )
   }
+}
+
+/** Saves a marker on a fast clock, then moves it after the clock was corrected backwards. */
+function seedClockCorrectedMarker(database: InstanceType<typeof Database>): void {
+  seedMovedMarker(database, '2026-08-29T11:50:00.000Z', '2026-08-29T11:40:00.000Z')
 }
 
 /**
@@ -490,6 +499,26 @@ describe('mission archive semantic substitution attacks', () => {
     }
     await expectRejectedWithoutPlaintext(
       fixture, 'dddddddd-dddd-4ddd-8ddd-eeeeeeeeeeee', resealed, 'ARCHIVE_VERIFY_REPLAY_MISMATCH',
+    )
+  }, 90_000)
+
+  it('rejects a normally ordered archive when a live recorded time changes which version the earlier order picks [DON-489]', async () => {
+    const fixture = await createArchiveFixture((database) => {
+      seedMovedMarker(database, '2026-08-29T11:40:00.000Z', '2026-08-29T11:50:00.000Z')
+    })
+    const { entries, header } = await readFixtureEntries(fixture)
+    const resealed = await writeReencryptedAttack(fixture, header, 'normal-order', entries)
+    // Save order still picks the second save on both sides, so only a
+    // comparison under the earlier recorded-time order can see this change.
+    const liveDatabase = new Database(fixture.databasePath)
+    try {
+      expect(liveDatabase.prepare(`UPDATE mission_object_versions
+        SET recorded_at = '2026-08-29T11:55:00.000Z' WHERE id = 'version-1'`).run().changes).toBe(1)
+    } finally {
+      liveDatabase.close()
+    }
+    await expectRejectedWithoutPlaintext(
+      fixture, 'cccccccc-cccc-4ccc-8ccc-eeeeeeeeeeee', resealed, 'ARCHIVE_VERIFY_REPLAY_MISMATCH',
     )
   }, 90_000)
 

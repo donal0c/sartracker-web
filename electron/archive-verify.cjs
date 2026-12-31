@@ -1285,21 +1285,17 @@ function verifyRestoredEvidence(input) {
         onProgress: forwardReplayRows(detail),
         versionOrder,
       })
-    // The current order comes first: it is what Replay shows, so the live and
-    // restored records must always agree under it.
-    const versionOrders = [undefined]
-    const restoredReplays = [computeRestoredReplay('restored-semantic-pages')]
-    if (canonicalJson(restoredReplays[0]) !== sealedReplayJson) {
-      // Archives sealed before DON-489 ranked versions by recorded time first,
-      // which differs after a backwards clock correction. The restored tables
-      // already match the sealed manifest, so accept only that exact proof.
-      versionOrders.push(EARLIER_RECORDED_TIME_ORDER)
-      restoredReplays.push(
-        computeRestoredReplay('restored-earlier-order-semantic-pages', EARLIER_RECORDED_TIME_ORDER),
-      )
-    }
-    const sealedReplay = restoredReplays[restoredReplays.length - 1]
-    if (canonicalJson(sealedReplay) !== sealedReplayJson) {
+    // Undefined is the order Replay shows now. Archives sealed before DON-489
+    // used recorded time first, and a sealed proof does not say which order made
+    // it. So the seal may match either order, but live and restored records must
+    // agree under both: each order can hide a change that the other one reveals.
+    const versionOrders = [undefined, EARLIER_RECORDED_TIME_ORDER]
+    const restoredReplays = [
+      computeRestoredReplay('restored-semantic-pages', undefined),
+      computeRestoredReplay('restored-earlier-order-semantic-pages', EARLIER_RECORDED_TIME_ORDER),
+    ]
+    const sealedReplay = restoredReplays.find((replay) => canonicalJson(replay) === sealedReplayJson)
+    if (sealedReplay === undefined) {
       throw new ArchiveVerifyError(
         'ARCHIVE_VERIFY_REPLAY_MISMATCH',
         'Mission archive restored replay semantics differ from the archived source proof.',
