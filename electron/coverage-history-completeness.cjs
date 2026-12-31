@@ -31,4 +31,25 @@ function hasUnreconciledCoverageHistory(database, missionId, inventoryDeviceIds)
   return false
 }
 
-module.exports = { hasUnreconciledCoverageHistory }
+/**
+ * Withdraws the claim that open missions' saved history is complete, after a
+ * window or app was lost. A reply it had received but not saved may be missing
+ * from a range already marked complete, and nothing on disk says which. Each
+ * device's history reads as unreconciled until tracking has read it again from
+ * its start, which also saves anything lost [DON-462]. Must run in a transaction.
+ * Returns the number of devices affected, per mission.
+ */
+function withdrawOpenMissionHistoryClaims(database, updatedAt) {
+  const affected = database.prepare(`SELECT checkpoint.mission_id, COUNT(*) AS device_count
+    FROM tracking_history_checkpoints AS checkpoint
+    JOIN missions ON missions.id = checkpoint.mission_id
+    WHERE missions.status IN ('active', 'paused') AND checkpoint.reconciled_until > checkpoint.history_from
+    GROUP BY checkpoint.mission_id`).all()
+  const withdraw = database.prepare(`UPDATE tracking_history_checkpoints
+    SET reconciled_until = history_from, updated_at = ?
+    WHERE mission_id = ? AND reconciled_until > history_from`)
+  for (const { mission_id: missionId } of affected) withdraw.run(updatedAt, missionId)
+  return affected.map((row) => ({ missionId: row.mission_id, deviceCount: row.device_count }))
+}
+
+module.exports = { hasUnreconciledCoverageHistory, withdrawOpenMissionHistoryClaims }

@@ -59,6 +59,8 @@ describe('docked Review follows the running mission [audit B9]', { timeout: 30_0
   let upsertSearchAssignment: MissionStore['upsertSearchAssignment']
   let readMissionReview: MissionStore['readMissionReview']
   let readMissionReplay: MissionStore['readMissionReplay']
+  let readMissionReplayTrackChunk: MissionStore['readMissionReplayTrackChunk']
+  let readMissionReplayFilterPage: MissionStore['readMissionReplayFilterPage']
   let cancelMissionReplay: ReturnType<typeof vi.fn>
 
   beforeEach(async () => {
@@ -70,6 +72,8 @@ describe('docked Review follows the running mission [audit B9]', { timeout: 30_0
     upsertSearchAssignment = store.upsertSearchAssignment
     readMissionReview = store.readMissionReview
     readMissionReplay = store.readMissionReplay
+    readMissionReplayTrackChunk = store.readMissionReplayTrackChunk
+    readMissionReplayFilterPage = store.readMissionReplayFilterPage
     cancelMissionReplay = vi.fn(async (requestId: string) => await store.cancelMissionReplay!(requestId))
     missions = await startMissionRuntime({ missionStore: store, applyRuntime: applyMissionRuntime })
     await startLiveReview()
@@ -576,6 +580,152 @@ describe('docked Review follows the running mission [audit B9]', { timeout: 30_0
     expect(host.textContent).not.toContain(FIRST_MARKER)
   })
 
+  it('refuses to Zoom from a mission that is not running, says why, and leaves the live map alone [DON-475]', async () => {
+    const first = await startMission(FIRST_NAME, FIRST_MARKER, 52.01)
+    await act(async () => { await missions.finishMission() })
+    await openReview()
+    await waitForSnapshot(first.id)
+    clickButton('Marker Log')
+    expect(findButton('Zoom')?.disabled).toBe(true)
+    expect(field('mission-review-zoom-blocked')?.textContent).toContain(`${FIRST_NAME} is not the mission running now`)
+    act(() => findButton('Zoom')!.click())
+    expect(useMapTargetStore.getState().activeTarget).toBeNull()
+
+    const second = await startMission(SECOND_NAME, SECOND_MARKER, 53.02)
+    await waitForSnapshot(second.id)
+    await clickRefresh()
+    await waitUntil(() => expect(findButton('Zoom')?.disabled).toBe(false))
+    expect(field('mission-review-zoom-blocked')).toBeNull()
+    // Paused is still the running mission.
+    await act(async () => { await missions.pauseMission() })
+    expect(findButton('Zoom')?.disabled).toBe(false)
+  })
+
+  it('clears marker filters for another mission and keeps them for the same one [DON-474]', async () => {
+    const first = await startMission(FIRST_NAME, FIRST_MARKER, 52.01)
+    await openReview()
+    await waitForSnapshot(first.id)
+    clickButton('Marker Log')
+    fill('mission-review-marker-search', 'First')
+    fill('mission-review-marker-type-filter', 'clue')
+    await clickRefresh()
+    await waitUntil(() => expect(useMissionReviewStore.getState().refreshing).toBe(false))
+    await setOpen(false)
+    await openReview()
+    await waitForSnapshot(first.id)
+    expect(field('mission-review-marker-search')?.value).toBe('First')
+    expect(field('mission-review-marker-type-filter')?.value).toBe('clue')
+
+    await act(async () => { await missions.finishMission() })
+    const second = await startMission(SECOND_NAME, SECOND_MARKER, 53.02)
+    await waitForSnapshot(second.id)
+    expect(field('mission-review-marker-search')?.value).toBe('')
+    expect(field('mission-review-marker-type-filter')?.value).toBe('all')
+    await clickRefresh()
+    await waitUntil(() => expect(field('mission-review-marker-log')?.textContent).toContain(SECOND_MARKER))
+  })
+
+  it('cancels a running Replay when Review closes and says so on reopening [DON-474]', async () => {
+    const first = await startMission(FIRST_NAME, FIRST_MARKER, 52.01)
+    await openReview()
+    await waitForSnapshot(first.id)
+    clickButton('Replay')
+    const gate = deferred<void>()
+    readMissionReplay = async (...input) => {
+      const result = await store.readMissionReplay!(...input)
+      await gate.promise
+      return result
+    }
+    await seekReplayNow()
+    // Changing tab is not leaving Review.
+    clickButton('Marker Log')
+    clickButton('Replay')
+    expect(cancelMissionReplay).not.toHaveBeenCalled()
+
+    await setOpen(false)
+    expect(cancelMissionReplay).toHaveBeenCalledTimes(1)
+    expect(useMissionReviewStore.getState().replay).toMatchObject({ loading: false, result: null })
+    await act(async () => gate.resolve())
+    expect(useMissionReviewStore.getState().replay.result).toBeNull()
+
+    await openReview()
+    await waitForSnapshot(first.id)
+    expect(field('mission-replay-error')?.textContent).toMatch(/left unfinished because Review closed/u)
+    readMissionReplay = store.readMissionReplay
+    await seekReplayNow()
+    await waitUntil(() => expect(useMissionReviewStore.getState().replay.result?.missionId).toBe(first.id))
+    expect(field('mission-replay-error')).toBeNull()
+
+    // A finished Replay is evidence already read, so closing keeps it.
+    await waitUntil(() => expect(useMissionReviewStore.getState().replay.mapEvidence?.status).not.toBe('loading'))
+    const { replay } = useMissionReviewStore.getState()
+    await setOpen(false)
+    expect(useMissionReviewStore.getState().replay).toBe(replay)
+  })
+
+  it('says on reopening that a Replay may still be running when it could not be cancelled [DON-474]', async () => {
+    const first = await startMission(FIRST_NAME, FIRST_MARKER, 52.01)
+    await openReview()
+    await waitForSnapshot(first.id)
+    clickButton('Replay')
+    const gate = deferred<void>()
+    readMissionReplay = async (...input) => {
+      const result = await store.readMissionReplay!(...input)
+      await gate.promise
+      return result
+    }
+    await seekReplayNow()
+    cancelMissionReplay.mockRejectedValueOnce(new Error('cancel channel failed'))
+    await setOpen(false)
+    await openReview()
+    await waitForSnapshot(first.id)
+    expect(field('mission-replay-error')?.textContent).toMatch(/left unfinished.*may still be running/u)
+    await act(async () => gate.resolve())
+    expect(useMissionReviewStore.getState().replay).toMatchObject({ loading: false, result: null })
+  })
+
+  it('keeps the reason an outing search failed when Review closes after it replaced a track page [DON-474]', async () => {
+    const first = await startMission(FIRST_NAME, FIRST_MARKER, 52.01)
+    await openReview()
+    await waitForSnapshot(first.id)
+    clickButton('Replay')
+    readMissionReplay = async (...input) => ({ ...await store.readMissionReplay!(...input), nextCursor: 'next-page' })
+    const trackPage = deferred<never>()
+    // The map reads the same pages with its own larger limit; only the page button is held.
+    readMissionReplayTrackChunk = async (input) => {
+      if (input.trackLimit === 1_000) throw new Error('map page unavailable')
+      return await trackPage.promise
+    }
+    readMissionReplayFilterPage = async () => { throw new Error('outing search failed on disk') }
+    await seekReplayNow()
+    await waitUntil(() => expect(useMissionReviewStore.getState().replay.mapEvidence?.status).toBe('error'))
+    await press('mission-replay-load-more')
+    expect(field('mission-replay-load-more')?.disabled).toBe(true)
+    await press('mission-replay-outing-filter-search-apply')
+    await waitUntil(() => expect(field('mission-replay-error')?.textContent).toContain('outing search failed on disk'))
+
+    await setOpen(false)
+    await openReview()
+    await waitForSnapshot(first.id)
+    expect(field('mission-replay-error')?.textContent).toContain('outing search failed on disk')
+    expect(field('mission-replay-error')?.textContent).not.toContain('left unfinished')
+    expect(field('mission-replay-load-more')?.disabled).toBe(false)
+    expect(field('mission-replay-outing-filter-search-apply')?.disabled).toBe(false)
+    await act(async () => trackPage.reject(new Error('late track failure')))
+    expect(field('mission-replay-error')?.textContent).toContain('outing search failed on disk')
+  })
+
+  it('never says live positions are working from Review, which does not check them [DON-475]', async () => {
+    const first = await startMission(FIRST_NAME, FIRST_MARKER, 52.01)
+    await openReview()
+    await waitForSnapshot(first.id)
+    clickButton('Replay')
+    await waitUntil(() => expect(field('mission-replay-workspace')).not.toBeNull())
+    expect(host.textContent).not.toMatch(/(?:stays|remain) live/iu)
+    expect(field('mission-review-docked-readonly-note')?.textContent).toMatch(/does not change the live map/u)
+    expect(field('mission-replay-workspace')?.textContent).toMatch(/does not check.*tracking status in the top bar/u)
+  })
+
   it('leaves an explicit archive Review on its archived mission during a running mission', async () => {
     const first = await startMission(FIRST_NAME, FIRST_MARKER, 52.01)
     await act(async () => { await missions.finishMission() })
@@ -615,6 +765,8 @@ describe('docked Review follows the running mission [audit B9]', { timeout: 30_0
     await waitForSnapshot(first.id)
     clickButton('Marker Log')
     expect(host.textContent).toContain(FIRST_MARKER)
+    expect(findButton('Zoom')?.disabled).toBe(true)
+    expect(field('mission-review-zoom-blocked')?.textContent).toContain(`${FIRST_NAME} is not the mission running now`)
 
     // Opening one of two files with the same name leaves the other's refusal in place.
     await waitUntil(() => expect(field('mission-review-archived-attachment-marker-1')).not.toBeNull())
@@ -645,6 +797,8 @@ describe('docked Review follows the running mission [audit B9]', { timeout: 30_0
         upsertSearchAssignment: (input) => upsertSearchAssignment!(input),
         readMissionReview: (...input) => readMissionReview(...input),
         readMissionReplay: (...input) => readMissionReplay!(...input),
+        readMissionReplayTrackChunk: (...input) => readMissionReplayTrackChunk!(...input),
+        readMissionReplayFilterPage: (...input) => readMissionReplayFilterPage!(...input),
         cancelMissionReplay: (requestId) => cancelMissionReplay(requestId),
       },
       layerCatalogStore: { listMetadata: async () => [] },

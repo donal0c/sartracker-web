@@ -11,7 +11,7 @@ import { formatOperatorLocalTimestamp } from '../../features/tracking/operator-t
 import { APP_VERSION } from '../../lib/app-version'
 import { getAppRuntimeController } from '../../features/runtime/app-runtime-controller'
 import { ThemeToggle } from '../theme-toggle'
-import { TrackingStatusPanel } from '../tracking-status-panel'
+import { SimplifiedTrackingStatusPanel } from '../tracking-status-panel'
 import { TrackingProblemWords } from './tracking-problem-words'
 import { CONNECT_WORD } from '../../features/workspace/tracking-problem-labels'
 
@@ -305,7 +305,7 @@ export function TrackingDetails(props: { readonly headline: TrackingHeadline; re
           Open Settings: Tracking sources
         </button> : null}
         {reconnectError === null ? null : <p className="sar-inline-alert p-2 text-sm" role="alert">{reconnectError}</p>}
-        <TrackingStatusPanel variant="simplified" />
+        <SimplifiedTrackingStatusPanel />
       </div>
     </section>
   )

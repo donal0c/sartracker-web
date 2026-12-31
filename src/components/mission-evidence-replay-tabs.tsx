@@ -72,7 +72,7 @@ export function MissionReplayTab(props: {
           <p className="text-[11px] font-bold uppercase tracking-wider text-sky-200">
             {props.replay.mode === 'live' ? 'Live map context' : 'Replay — data known at selected time'}
           </p>
-          <p className="mt-2 text-sm text-stone-200">Replay is read-only and never replaces the operational live map. Current safety positions remain live beside this review.</p>
+          <p className="mt-2 text-sm text-stone-200">Replay is read-only and does not change the live map. It does not check whether live positions are arriving: read the tracking status in the top bar for that.</p>
         </div>
         {props.replay.mode === 'replay' ? <button className="rounded-lg border border-sky-300/50 px-3 py-2 text-xs font-semibold text-sky-100" data-testid="mission-replay-return-live" onClick={() => {
           setLiveDefaultTime(props.missionEndTime)

@@ -440,7 +440,7 @@ describe('archive-backed Mission Review workspace safety [DON-253 / BCP-16]', ()
 
   it('shows retained search evidence but no mutation controls for an archive read source', () => {
     act(() => root.render(createElement(SearchOperationsTab, {
-      controller: { load: vi.fn() } as unknown as MissionReviewController,
+      controller: { load: vi.fn(), cancelRunningReplay: vi.fn() } as unknown as MissionReviewController,
       mission: ACTIVE_LOOKING_ARCHIVED_MISSION,
       hideMutationControls: true,
       operations: archiveSearchOperations(),
@@ -692,6 +692,7 @@ describe('archive-backed Mission Review workspace safety [DON-253 / BCP-16]', ()
       archiveSession: ARCHIVE_SESSION,
       controller: {
         load: vi.fn().mockResolvedValue(undefined),
+        cancelRunningReplay: vi.fn(),
         listArchiveAttachmentPage: vi.fn().mockResolvedValue({
           entries: [{
             attachmentPath: 'retired-clue.jpg',

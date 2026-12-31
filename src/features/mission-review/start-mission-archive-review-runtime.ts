@@ -875,6 +875,8 @@ export async function startMissionArchiveReviewRuntime(
           const code = readMissionArchiveErrorCode(error)
           if (code === 'ARCHIVE_REHYDRATE_CLEANUP_REQUIRED') {
             restoreFailure = `Archive correction was interrupted. ${ARCHIVE_RECOVERY_GUIDANCE}`
+          } else if (code === 'ARCHIVE_REHYDRATE_ATTACHMENT_INVALID') {
+            restoreFailure = 'Archive correction restore failed safely. The archived photos or their records could not be confirmed. Nothing was changed and the mission is still locked. Leave the mission files untouched. Export a support bundle and contact support.'
           } else if (isCorrectionRecoveryBlocked(code)) {
             restoreFailure = archiveRecoveryGuidance(code)
           }

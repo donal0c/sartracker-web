@@ -128,6 +128,7 @@ const {
 const {
   assertMissionLiveReviewAvailable: assertMissionLiveReviewSnapshotAvailable,
   CORRECTION_UNVERIFIED_GUIDANCE,
+  PHOTO_RECORDS_CONFLICT_GUIDANCE,
   isCorrectionCommitUnverified,
   readMissionLiveReviewStorageState,
 } = require('./mission-live-review-access.cjs')
@@ -159,6 +160,7 @@ const {
 } = require('./participant-store.cjs')
 const { createResponsiveMissionWriter } = require('./responsive-mission-writer.cjs')
 const { readCustodyV2, readRecordedAttachmentCustody } = require('./archive-attachments.cjs')
+const { PHOTO_RECORDS_CONFLICT } = require('./archive-correction-unlock-event.cjs')
 const { runOutingFixSummaryInWorker } = require('./outing-fix-summary-runner.cjs')
 const { runCoverageQueryInWorker } = require('./coverage-query-runner.cjs')
 const {
@@ -196,6 +198,7 @@ const {
   normalizeCoverageInvalidationDrain,
   recordAcceptedCoveragePositions,
 } = require('./coverage-ledger.cjs')
+const { withdrawOpenMissionHistoryClaims } = require('./coverage-history-completeness.cjs')
 const { installLiveOnlyIndexes } = require('./live-only-indexes.cjs')
 
 // 14 added GPX restoration and its replay visibility history [DON-309].
@@ -816,10 +819,14 @@ function createElectronMissionStore(options) {
   }
 
   /** Runs one synchronous Review facet in the same snapshot as its storage-source gate. */
-  const readLiveMissionReviewFacet = (missionId, read) => db.transaction(() => {
-    assertStoreLiveMissionReviewAvailable(missionId)
-    return read()
-  })()
+  const readLiveMissionReviewFacet = (missionId, read) => {
+    // A photo comparison made inside a transaction is not kept, so make it once here for every facet.
+    readMissionLiveReviewStorageState(db, missionId)
+    return db.transaction(() => {
+      assertStoreLiveMissionReviewAvailable(missionId)
+      return read()
+    })()
+  }
 
   /** Tracks one worker-backed Review read so cleanup cannot start between check and use. */
   const trackLiveMissionReviewRead = (missionId, start) => {
@@ -3209,6 +3216,26 @@ function createElectronMissionStore(options) {
             ? {}
             : { pending_marker_key: markerKeys.get(mission.id) }),
         }))
+    },
+    // Called whenever a renderer is lost without a clean drain [DON-462]. Queued
+    // behind saves already admitted, which could otherwise restore the claim. A
+    // failed quit has closed the writer but must still record this, so the
+    // withdrawal then follows the drained queue directly.
+    withdrawOpenMissionHistoryClaims: async () => {
+      const timestamp = now()
+      const withdraw = () =>
+        withdrawOpenMissionHistoryClaims(db, timestamp).map(({ missionId, deviceCount }) => {
+          appendEvent(db, missionId, 'tracking_history_recheck_required', {
+            reason: 'renderer_lost', device_count: deviceCount,
+          }, timestamp)
+          return { missionId, changeSeq: bumpCoverageChangeSequence(db, missionId, timestamp) }
+        })
+      const changes = await responsiveWriter.run(withdraw).catch(async (error) => {
+        if (error?.name !== 'AbortError') throw error
+        await responsiveWriter.close()
+        return db.transaction(withdraw).immediate()
+      })
+      for (const { missionId, changeSeq } of changes) onCoverageChanged(missionId, changeSeq)
     },
     setRendererEvidencePending: async (input) => {
       const missionId = normalizeBoundedRequiredText(
@@ -5845,7 +5872,7 @@ async function recordIngestEvidenceLoss(db, outbox, input) {
   ].includes(input?.reason)) {
     throw new Error('Ingest evidence-loss reason is invalid.')
   }
-  const mission = getMission(db, missionId)
+  const mission = readStoredMission(db, missionId)
   assertMissionArchiveCorrectionWritable(db, missionId)
   if (
     input?.scope_reason !== undefined &&
@@ -5864,7 +5891,7 @@ async function updateRendererEvidenceUncertainty(db, outbox, input, operation) {
   if (missionId === '' || incidentId === '') {
     throw new Error('Renderer evidence uncertainty requires mission and incident identities.')
   }
-  const mission = getMission(db, missionId)
+  const mission = readStoredMission(db, missionId)
   assertMissionArchiveCorrectionWritable(db, missionId)
   const expectedScopeReason = rendererEvidenceScopeReason(mission.status)
   if (expectedScopeReason === null) {
@@ -5901,7 +5928,7 @@ async function stageRendererEvidenceIncident(db, outbox, input) {
     if (missionId === '') {
       throw new Error('Renderer evidence incident mission scope is invalid.')
     }
-    const mission = getMission(db, missionId)
+    const mission = readStoredMission(db, missionId)
     assertMissionArchiveCorrectionWritable(db, missionId)
     const expectedScopeReason = rendererEvidenceScopeReason(mission.status)
     if (expectedScopeReason === null || scope.scope_reason !== expectedScopeReason) {
@@ -6513,11 +6540,19 @@ function createMission(db, input) {
 }
 
 function getMission(db, missionId) {
+  return projectMissionStorageState(db, readStoredMission(db, missionId))
+}
+
+/**
+ * Reads one mission without its storage state, for checks made on every write. The storage
+ * state of a restored mission compares all its marker records, which a write must not wait for.
+ */
+function readStoredMission(db, missionId) {
   const mission = db.prepare('SELECT * FROM missions WHERE id = ?').get(missionId)
   if (mission === undefined) {
     throw new Error(`Mission not found: ${missionId}`)
   }
-  return projectMissionStorageState(db, mission)
+  return mission
 }
 
 /** Only the live map needs the pause history. Leave stored and archived rows untouched. */
@@ -7232,9 +7267,18 @@ function withPinnedArchiveSupplementPredecessor(supplement, archiveDirectory, ca
   }, callback)
 }
 
+/** Refuses archive work on a restored mission whose photo or marker records contradict its history. */
+function assertPhotoRecordsAgree(mission) {
+  if (mission.storage_state !== 'photo_records_conflict') return
+  const error = new Error(PHOTO_RECORDS_CONFLICT_GUIDANCE)
+  error.code = PHOTO_RECORDS_CONFLICT
+  throw error
+}
+
 /** Blocks finalization until the finished mission is wholly represented by live rows. */
 function assertMissionFinalizationStorageLive(mission) {
   if (mission.storage_state === 'live') return
+  assertPhotoRecordsAgree(mission)
   const error = new Error(
     'Archive & Lock is unavailable while live-store cleanup or archive recovery is unresolved. Open Review Archive Cleanup, resolve the blocked state, and retry.',
   )
@@ -8708,6 +8752,7 @@ async function unlockFinalizedMission(
       'Mission live-store archival is in progress. Wait for its durable cleanup to finish or recover before unlocking.',
     )
   }
+  assertPhotoRecordsAgree(mission)
   if (mission.storage_state === 'recovery_required') {
     const error = correctionRecoveryBlocker(db)
     error.code = mission.archive_recovery_code ?? ARCHIVE_CORRECTION_ATTACHMENT_RECOVERY_REQUIRED
@@ -10693,7 +10738,7 @@ function upsertSearchPass(db, versionStore, input) {
   const normalizedInput = normalizeSearchPassMutation(input)
   const missionId = normalizedInput.mission_id
   ensureWritableMission(db, missionId)
-  const mission = getMission(db, missionId)
+  const mission = readStoredMission(db, missionId)
   const areaId = normalizedInput.search_area_id
   const assignmentId = normalizedInput.assignment_id
   const area = db.prepare('SELECT * FROM search_areas WHERE id = ?').get(areaId)
@@ -13638,7 +13683,7 @@ function all(db, sql, ...params) {
 
 function ensureWritableMission(db, missionId) {
   assertArchiveCorrectionWriterIdleForDatabase(db, missionId)
-  const mission = getMission(db, missionId)
+  const mission = readStoredMission(db, missionId)
   assertMissionArchiveCorrectionWritable(db, missionId)
   if (mission.status === 'finalized'
     || (mission.status === 'finished'
@@ -13659,7 +13704,7 @@ function assertArchiveCorrectionWriterIdleForDatabase(db, missionId) {
 /** Fences every mission mutation while correction attachment custody is unresolved. */
 function assertMissionArchiveCorrectionWritable(db, missionId) {
   assertArchiveCorrectionWriterIdleForDatabase(db, missionId)
-  if (readMissionLiveReviewStorageState(db, missionId) !== 'recovery_required') return
+  if (readMissionLiveReviewStorageState(db, missionId, { comparePhotoRecords: false }) !== 'recovery_required') return
   throw correctionRecoveryBlocker(db)
 }
 
@@ -13851,7 +13896,7 @@ function recoverInterruptedDirectArchiveFences(db, migrationTime) {
 
 /** Revalidates a finished-only write after any asynchronous prerequisite settles. */
 function assertFinishedMissionBookkeepingAllowed(db, missionId) {
-  const mission = getMission(db, missionId)
+  const mission = readStoredMission(db, missionId)
   assertMissionArchiveCorrectionWritable(db, missionId)
   if (mission.status !== 'finished') {
     throw new Error('Finished-mission bookkeeping is unavailable after finalization.')

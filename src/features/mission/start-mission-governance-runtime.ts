@@ -14,6 +14,7 @@ import type {
 } from '../../infrastructure/mission-store/tauri-mission-store'
 import type { AcknowledgeIngestEvidenceLossInput } from '../../domain/tracking-ingest-evidence'
 import { EMPTY_INGEST_EVIDENCE_HEALTH } from '../../domain/tracking-ingest-evidence'
+import { MISSION_PANEL_FAILURE_KEY, useReviewFailureStore } from '../mission-review/review-failure-store'
 import type { AutosaveSyncReason } from '../persistence/autosave-status-store'
 
 type MissionGovernanceStoreBoundary = Pick<
@@ -183,6 +184,7 @@ export async function startMissionGovernanceRuntime(
       ?? null
     governanceEvidenceHealth = await readGovernanceEvidenceHealth(governanceMission)
     publishRuntime()
+    useReviewFailureStore.getState().clearFailure(MISSION_PANEL_FAILURE_KEY)
     scheduleRecoveryRefresh()
   }
 
