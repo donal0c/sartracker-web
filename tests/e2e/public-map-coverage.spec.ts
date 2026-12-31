@@ -39,7 +39,7 @@ async function openPublicMap(page: Page, varyAccept = false) {
   return { requests, failures, invalid, acceptHeaders }
 }
 
-/** Move to fresh territory and wait until MapLibre settles, including failed requests. */
+/** Move to fresh territory and wait for MapLibre's first idle event. */
 async function move(page: Page, longitude: number, zoom: number) {
   await page.evaluate(async ({longitude, zoom}) => {
     const map = window.__SARTRACKER_MAP__!
@@ -97,6 +97,9 @@ test('public Check View excludes both login pages and broken image data without 
   requests.clear()
   invalid.push('text/html', 'image/png')
   await move(page, -7.91, 12)
+  // After a decode error MapLibre can fire idle with requests still queued.
+  // Wait for every tile to load or fail before taking the network snapshot.
+  await page.waitForFunction(() => window.__SARTRACKER_MAP__!.style.tileManagers.opentopomap!.areTilesLoaded())
   // Failed images also trigger fallback requests. Parent tiles cannot prove the requested detail.
   const expected = [...requests].filter(url => new URL(url).pathname.startsWith('/13/')).sort()
   expect(expected.length).toBeGreaterThan(2)
