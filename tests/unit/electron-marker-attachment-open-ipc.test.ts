@@ -1,5 +1,6 @@
+import { createHash } from 'node:crypto'
 import { readFileSync, realpathSync } from 'node:fs'
-import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -40,6 +41,9 @@ const photo = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP8z8DAwMDAxMDAwMDAAAANHQEDasKb6QAAAABJRU5ErkJggg==',
   'base64',
 )
+/** Names a viewing folder of the photo, as a previous run would have left it. */
+const leftoverFolder = (suffix: string) =>
+  `photo.png-${createHash('sha256').update(photo).digest('hex')}-${suffix}`
 const profiles: string[] = []
 const stores: Array<() => void> = []
 
@@ -542,26 +546,77 @@ describe('Mission Review attachment through Electron IPC [audit B3]', () => {
     await expect(stat(viewRoot)).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
+  it.each([
+    ['closing and restarting', 'original.png'],
+    ['eviction', 'original.png'],
+    ['closing and restarting', 'notes.txt'],
+  ])('keeps an export saved under the copy\'s own name beside another file, through %s with %s', async (trigger, other) => {
+    const { userDataPath, missionId, markerId, source } = await saveMarkerPhoto()
+    const input = { missionId, markerId, attachmentPath: source }
+    const options = { stageLimits: { maxEntries: 1, maxBytes: 1000 } }
+    const run = await reopen(userDataPath, options)
+    await run.bridge.openReviewedMarkerAttachment(input)
+    const copy = fileURLToPath(run.openExternal.mock.calls[0]![0])
+    const viewRoot = path.dirname(path.dirname(copy))
+    const beside = path.join(path.dirname(copy), other)
+    await rename(copy, beside)
+    await writeFile(copy, 'edited export by the operator')
+
+    if (trigger === 'eviction') await run.bridge.openSavedMarkerAttachment({ missionId, markerId })
+    await run.viewer.close()
+    const restarted = await reopen(userDataPath, options, false)
+    await expect(restarted.viewer.prepare()).rejects.toThrow(/left/i)
+    expect(await readFile(copy, 'utf8')).toBe('edited export by the operator')
+    expect(await readFile(beside)).toEqual(photo)
+
+    // Still protected once it is the only file left, and evidence can be viewed.
+    await rm(beside)
+    expect((await restarted.bridge.openReviewedMarkerAttachment(input)).retainedFolder).toBe(viewRoot)
+    expect(await readFile(copy, 'utf8')).toBe('edited export by the operator')
+    await restarted.viewer.close()
+    expect(await readFile(copy, 'utf8')).toBe('edited export by the operator')
+  })
+
+  it('still clears its own copy after cleanup beside an operator file was interrupted', async () => {
+    const { userDataPath, missionId, markerId, source } = await saveMarkerPhoto()
+    // The app stops at the moment of deletion, after any note has been written.
+    const interrupted = await reopen(userDataPath, {
+      cleanupDeadlineMs: 50, unlinkStageFile: () => new Promise<void>(() => undefined),
+    })
+    await interrupted.bridge.openReviewedMarkerAttachment({ missionId, markerId, attachmentPath: source })
+    const copy = fileURLToPath(interrupted.openExternal.mock.calls[0]![0])
+    const exported = path.join(path.dirname(copy), 'attachment.jpg')
+    await writeFile(exported, 'saved by the operator')
+    await interrupted.viewer.close()
+    expect(await readdir(path.dirname(copy))).toContain('.sar-tracker-other-files')
+    expect(await readFile(copy)).toEqual(photo)
+
+    const restarted = await reopen(userDataPath, {}, false)
+    await expect(restarted.viewer.prepare()).rejects.toThrow(/left/i)
+    await expect(stat(copy)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await readFile(exported, 'utf8')).toBe('saved by the operator')
+    await restarted.viewer.close()
+  })
+
   it.each(['same session', 'after restart'])('never deletes an operator file that takes the name of a copy already removed, %s', async (when) => {
     const { userDataPath, missionId, markerId, source } = await saveMarkerPhoto()
     const input = { missionId, markerId, attachmentPath: source }
-    let run = await reopen(userDataPath)
+    const options = { stageLimits: { maxEntries: 1, maxBytes: 1000 } }
+    let run = await reopen(userDataPath, options)
     await run.bridge.openReviewedMarkerAttachment(input)
     const copy = fileURLToPath(run.openExternal.mock.calls[0]![0])
     const viewRoot = path.dirname(path.dirname(copy))
     const exported = path.join(path.dirname(copy), 'attachment.jpg')
     await writeFile(exported, 'saved by the operator')
-    /** Makes SAR Tracker clear what it owns, by restarting or by replacing a changed copy. */
+    /** Makes SAR Tracker clear what it owns, by restarting or by making room for another copy. */
     const cleanUp = async () => {
       if (when === 'after restart') {
         await run.viewer.close()
-        run = await reopen(userDataPath, {}, false)
+        run = await reopen(userDataPath, options, false)
+      } else {
+        await run.bridge.openSavedMarkerAttachment({ missionId, markerId })
       }
       return run.bridge.openReviewedMarkerAttachment(input)
-    }
-    if (when === 'same session') {
-      await chmod(copy, 0o600)
-      await writeFile(copy, 'edited')
     }
     expect((await cleanUp()).retainedFolder).toBe(viewRoot)
     await expect(stat(copy)).rejects.toMatchObject({ code: 'ENOENT' })
@@ -721,7 +776,7 @@ describe('Mission Review attachment through Electron IPC [audit B3]', () => {
   ])('counts the stored size of a leftover copy whose folder %s', async (_name, mode) => {
     const { userDataPath, missionId, markerId, source } = await saveMarkerPhoto()
     const viewRoot = path.join(realpathSync(userDataPath), '.marker-attachment-views')
-    const leftover = path.join(viewRoot, 'photo.png-aaaaaa')
+    const leftover = path.join(viewRoot, leftoverFolder('aaaaaa'))
     await mkdir(leftover, { recursive: true, mode: 0o700 })
     await writeFile(path.join(leftover, 'attachment.png'), photo)
     await chmod(viewRoot, 0o700)
@@ -743,7 +798,7 @@ describe('Mission Review attachment through Electron IPC [audit B3]', () => {
   it('waits for the startup sweep to count every locked copy before opening another', async () => {
     const { userDataPath, missionId, markerId, source } = await saveMarkerPhoto()
     const viewRoot = path.join(realpathSync(userDataPath), '.marker-attachment-views')
-    for (const directory of ['photo.png-aaaaaa', 'photo.png-bbbbbb']) {
+    for (const directory of [leftoverFolder('aaaaaa'), leftoverFolder('bbbbbb')]) {
       await mkdir(path.join(viewRoot, directory), { recursive: true, mode: 0o700 })
       await writeFile(path.join(viewRoot, directory, 'attachment.png'), photo)
     }
@@ -784,7 +839,8 @@ describe('Mission Review attachment through Electron IPC [audit B3]', () => {
 
     expect(await readFile(fileURLToPath(run.openExternal.mock.calls[1]![0]))).toEqual(photo)
     expect(retainedFolder).toBe(path.dirname(path.dirname(first)))
-    await expect(stat(first)).rejects.toMatchObject({ code: 'ENOENT' })
+    // With another file beside it, the changed file could be the operator's own.
+    expect(await readFile(first, 'utf8')).toBe('edited')
     expect(await readFile(sidecar, 'utf8')).toBe('editor lock')
     await run.viewer.close()
   })

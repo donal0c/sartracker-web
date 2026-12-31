@@ -7,13 +7,13 @@ const path = require('node:path')
 const { MAX_ATTACHMENT_BYTES } = require('./archive-attachments.cjs')
 
 const DEFAULT_LIMITS = { maxEntries: 8, maxBytes: 64 * 1024 * 1024 }
-// The directory name records its copy's file type, so a file another app saved
-// beside the copy is never mistaken for it, even after a restart.
-const STAGE_DIRECTORY_NAME = /^photo(\.[A-Za-z0-9_+-]{0,16})-[a-zA-Z0-9]{6}$/u
+// The directory name records its copy's file type and SHA-256, so a file another
+// app saved there is never mistaken for the copy, even after a restart.
+const STAGE_DIRECTORY_NAME = /^photo(\.[A-Za-z0-9_+-]{0,16})-([a-f0-9]{64})-[a-zA-Z0-9]{6}$/u
 const LEGACY_DIRECTORY_NAME = /^photo-[a-zA-Z0-9]{6}$/u
-// Left in a folder whose copy has been removed, so a file later saved under the
-// copy's old name is kept, even after a restart.
-const COPY_REMOVED_NOTE = '.sar-tracker-copy-removed'
+// Left in a folder once other files have been seen in it. From then on, even
+// after a restart, only a file with the copy's exact bytes is ever deleted there.
+const OTHER_FILES_NOTE = '.sar-tracker-other-files'
 const UNSAFE_DIRECTORY = 'VIEW_DIRECTORY_UNSAFE'
 const UNCHECKED_ROOT = 'VIEW_ROOT_UNCHECKED'
 
@@ -39,28 +39,32 @@ function createMarkerAttachmentViewCache({ profile, platform, stageLimits = DEFA
 
   /**
    * Unlinks only the app's own copy, without altering its permissions or
-   * following links. Returns false when files from another app remain beside it.
+   * following links. A file alone under the copy's name is the copy, edited or
+   * not. Once other files have been beside it, the name proves nothing, so only
+   * unchanged bytes do. Returns false when any other file remains.
    */
   async function removeStage(directory) {
     try {
       await checkDirectory(root)
       await checkDirectory(directory)
       const files = await fs.readdir(directory)
-      const copyRemoved = files.includes(COPY_REMOVED_NOTE)
-      const copyName = copyRemoved ? null : stagedCopyName(directory)
-      const othersRemain = files.some((file) => file !== copyName && file !== COPY_REMOVED_NOTE)
-      // Noted before the copy goes, so a failure can only keep a file, never lose one.
-      if (othersRemain && copyName !== null) await noteCopyRemoved(directory)
-      if (copyName !== null && files.includes(copyName)) {
-        try {
-          await unlinkStageFile(path.join(directory, copyName)).catch(ignoreMissing)
-        } catch (error) {
-          await fs.rm(path.join(directory, COPY_REMOVED_NOTE), { force: true })
-          throw error
+      const copy = stagedCopy(directory)
+      let noted = files.includes(OTHER_FILES_NOTE)
+      let othersRemain = files.some((file) => file !== copy?.name && file !== OTHER_FILES_NOTE)
+      if (copy !== null) {
+        // Noted before the copy goes, so a failure can only keep a file, never lose one.
+        if (othersRemain && !noted) {
+          await noteOtherFiles(directory)
+          noted = true
+        }
+        if (files.includes(copy.name)) {
+          const file = path.join(directory, copy.name)
+          if (!noted || await hasDigest(file, directory, copy.sha256)) await unlinkStageFile(file).catch(ignoreMissing)
+          else othersRemain = true
         }
       }
       if (othersRemain) return false
-      return await removeEmptiedStage(directory, copyRemoved)
+      return await removeEmptiedStage(directory, noted)
     } catch (error) {
       ignoreMissing(error)
     }
@@ -79,13 +83,13 @@ function createMarkerAttachmentViewCache({ profile, platform, stageLimits = DEFA
       removing = path.join(root, path.basename(directory).replace(/^photo\..*-/u, 'photo-'))
       await fs.rename(directory, removing)
       retained.add(removing)
-      await fs.unlink(path.join(removing, COPY_REMOVED_NOTE)).catch(ignoreMissing)
+      await fs.unlink(path.join(removing, OTHER_FILES_NOTE)).catch(ignoreMissing)
     }
     try {
       await fs.rmdir(removing)
     } catch (error) {
       if (error?.code !== 'ENOENT') {
-        if (stagedCopyName(removing) !== null) await noteCopyRemoved(removing)
+        if (stagedCopy(removing) !== null) await noteOtherFiles(removing)
         // Another app saved a file here after the folder was listed.
         if (error?.code === 'ENOTEMPTY' || error?.code === 'EEXIST') return false
         throw error
@@ -95,10 +99,10 @@ function createMarkerAttachmentViewCache({ profile, platform, stageLimits = DEFA
     return true
   }
 
-  /** Records that every file left in a viewing folder belongs to the operator or another app. */
-  async function noteCopyRemoved(directory) {
-    await fs.writeFile(path.join(directory, COPY_REMOVED_NOTE),
-      'SAR Tracker removed its viewing copy from this folder. It will not delete the other files here.\n',
+  /** Records that a file in a viewing folder may belong to the operator or another app, whatever its name. */
+  async function noteOtherFiles(directory) {
+    await fs.writeFile(path.join(directory, OTHER_FILES_NOTE),
+      'SAR Tracker deletes only its own unchanged viewing copy from this folder. It will not delete the other files here.\n',
       { flag: 'wx', mode: 0o600 }).catch((error) => {
       if (error?.code !== 'EEXIST') throw error
     })
@@ -114,13 +118,13 @@ function createMarkerAttachmentViewCache({ profile, platform, stageLimits = DEFA
 
   /** Charges a copy that cannot be removed yet, so repeated opens cannot exceed the limits. */
   async function chargeRetained(directory) {
-    const copy = stagedCopyName(directory)
+    const copy = stagedCopy(directory)
     // The previous release's folders cannot increase, and the operator's own
     // files in them must not use up the room for viewing evidence.
     if (copy === null) return
     let size
     try {
-      size = (await fs.lstat(path.join(directory, copy))).size
+      size = (await fs.lstat(path.join(directory, copy.name))).size
     } catch (error) {
       // A copy that cannot be measured is charged as the largest one possible.
       size = error?.code === 'ENOENT' ? 0 : MAX_ATTACHMENT_BYTES
@@ -231,7 +235,8 @@ function createMarkerAttachmentViewCache({ profile, platform, stageLimits = DEFA
         if (error?.code !== 'EEXIST') throw error
       })
       await checkDirectory(root)
-      const key = evidencePath ?? createHash('sha256').update(bytes).digest('hex')
+      const sha256 = createHash('sha256').update(bytes).digest('hex')
+      const key = evidencePath ?? sha256
       const existing = entries.get(key)
       if (existing !== undefined) {
         let verified = false
@@ -250,7 +255,7 @@ function createMarkerAttachmentViewCache({ profile, platform, stageLimits = DEFA
       }
       await reserve(bytes.length)
       signal.throwIfAborted()
-      const directory = await fs.mkdtemp(path.join(root, `photo${extension === '' ? '.' : extension}-`))
+      const directory = await fs.mkdtemp(path.join(root, `photo${extension === '' ? '.' : extension}-${sha256}-`))
       const file = path.join(directory, `attachment${extension}`)
       const entry = { key, directory, file, size: bytes.length }
       entries.set(key, entry)
@@ -279,14 +284,32 @@ function createMarkerAttachmentViewCache({ profile, platform, stageLimits = DEFA
 }
 
 /**
- * Names the app's own copy from its directory name. Returns null for the
- * previous release's directories, which do not record it: any file there could
- * be the operator's own export, so only an empty one is ever removed.
+ * Reads the app's own copy's name and SHA-256 from its directory name. Returns
+ * null for the previous release's directories, which do not record them: any
+ * file there could be the operator's own export, so only an empty one is ever
+ * removed.
  */
-function stagedCopyName(directory) {
-  const extension = STAGE_DIRECTORY_NAME.exec(path.basename(directory))?.[1]
-  if (extension === undefined) return null
-  return extension === '.' ? 'attachment' : `attachment${extension}`
+function stagedCopy(directory) {
+  const match = STAGE_DIRECTORY_NAME.exec(path.basename(directory))
+  if (match === null) return null
+  const [, extension, sha256] = match
+  return { name: extension === '.' ? 'attachment' : `attachment${extension}`, sha256 }
+}
+
+/**
+ * Checks whether a file still has the bytes the app wrote. A link, a missing
+ * file or one of an impossible size does not. A file that cannot be read
+ * rejects, so its copy stays counted and is retried.
+ */
+async function hasDigest(file, directory, sha256) {
+  let bytes
+  try {
+    bytes = await readPinnedFile(file, directory)
+  } catch (error) {
+    if (error?.code !== undefined && error.code !== 'ENOENT') throw error
+    return false
+  }
+  return createHash('sha256').update(bytes).digest('hex') === sha256
 }
 
 /** Reads a pinned regular file without following its leaf or exceeding the evidence size limit. */
