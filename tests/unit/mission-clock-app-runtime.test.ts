@@ -17,6 +17,7 @@ import type { TrackingPollerClient } from '../../src/features/tracking/polling-m
 import { useTrackingStore } from '../../src/features/tracking/tracking-store'
 import { normalizeTraccarPosition } from '../../src/features/tracking/traccar-normalization'
 import { assessMissionClock, useMissionClockProblem } from '../../src/features/workspace/mission-clock-problem'
+import { useTrackingHeadline } from '../../src/features/workspace/tracking-headline'
 import type { MissionStore } from '../../src/infrastructure/mission-store/tauri-mission-store'
 
 // Audit B4a through the production wiring: real app, participant, tracking and
@@ -55,6 +56,9 @@ let outside: readonly string[]
 let secondTeam: readonly string[]
 /** Whether the app's reads of the participant list, or its saves of group changes, fail at this moment. */
 let failing: { read: boolean; save: boolean }
+/** How far the laptop clock is ahead of the server and radios. */
+let laptopFastMs: number
+const realNow = () => new Date(Date.now() - laptopFastMs).toISOString()
 
 beforeEach(async () => {
   vi.useFakeTimers({ toFake: ['Date'] })
@@ -63,19 +67,20 @@ beforeEach(async () => {
   outside = []
   secondTeam = []
   failing = { read: false, save: false }
+  laptopFastMs = 0
   directory = await mkdtemp(path.join(tmpdir(), 'sartracker-clock-app-'))
   store = createElectronMissionStore({ userDataPath: directory })
   const between = (deviceId: string, from: Date, to: Date) => fixesFor(deviceId)
-    .filter((fix) => fix.timestamp >= from.toISOString() && fix.timestamp <= to.toISOString())
+    .filter((fix) => fix.timestamp >= from.toISOString() && fix.timestamp <= to.toISOString() && fix.timestamp <= realNow())
   traccar.client = {
     authenticate: async () => undefined,
     getGroups: async () => [{ id: '101', name: 'Team A' }, { id: '102', name: 'Team B' }],
     getDevices: async () => [...members, ...outside, ...secondTeam].map((id) => ({
-      device_id: id, name: `Tracker ${id}`, status: 'online' as const, last_seen: new Date().toISOString(),
+      device_id: id, name: `Tracker ${id}`, status: 'online' as const, last_seen: realNow(),
       unique_id: null, category: null, group_id: members.includes(id) ? '101' : secondTeam.includes(id) ? '102' : null,
     })),
     getCurrentPositions: async () => [...members, ...outside, ...secondTeam].flatMap((id) =>
-      fixesFor(id).filter((fix) => fix.timestamp <= new Date().toISOString()).slice(-1)),
+      fixesFor(id).filter((fix) => fix.timestamp <= realNow()).slice(-1)),
     getBreadcrumbs: async (id: string, from: Date, to: Date) => between(id, from, to),
     getBreadcrumbsWithReport: async (id: string, from: Date, to: Date) => ({ accepted: between(id, from, to), rejected: [] }),
   } as unknown as TrackingPollerClient
@@ -344,4 +349,40 @@ describe('laptop clock put back after Start, through the running app [audit B4a]
     expect(waitingFor()).toEqual([{ deviceId: '20', from: second.effective_from }])
     expect(problem()).toEqual({ affected: 'people', count: 1, until: second.effective_from })
   }, 30_000)
+})
+
+describe('laptop clock fast at Start and never put right, through the running app [audit S3]', () => {
+  it.each([['4 minutes', '11:04:30'], ['8 minutes, so every position also looks out of date', '11:08:30']])(
+    'alarms from the first poll until positions are saved: %s', async (_name, start) => {
+      vi.setSystemTime(day(start))
+      laptopFastMs = Date.parse(day(start)) - Date.parse(day('11:00:30'))
+      await startApp()
+      const mission = await useMissionStore.getState().controller!.startMission({ name: 'Clock stays fast' })
+      await store.selectMissionParticipants({
+        mission_id: mission.id, devices: [], selected_by: 'Coordinator',
+        groups: [{ traccar_group_id: '101', name: 'Team A', member_device_ids: members }],
+      })
+      await useParticipantStore.getState().controller!.refreshMission(mission.id)
+      const container = document.createElement('div')
+      const root = createRoot(container)
+      /** Shows the headline the operator reads. */
+      const Probe = () => {
+        const { condition, tone, alarm } = useTrackingHeadline()
+        return createElement('p', null, `${condition}/${tone}/${alarm ?? ''}`)
+      }
+      root.render(createElement(Probe))
+      try {
+        await vi.waitFor(() => expect(shownIds()).toEqual(['12', '20']), wait)
+        await vi.waitFor(() => expect(container.textContent).toMatch(/^notRecorded\/alert\/POSITIONS ARE NOT BEING RECORDED: .*2 people/u), wait)
+        expect(await store.listPositions(mission.id)).toEqual([])
+
+        // The next report is timed after the recorded start, though the clock is still fast.
+        vi.setSystemTime(Date.parse(day('11:10:30')) + laptopFastMs)
+        await vi.waitFor(async () => expect((await store.listPositions(mission.id)).map((row) => row.timestamp))
+          .toEqual([day('11:10:01'), day('11:10:01')]), wait)
+        await vi.waitFor(() => expect(container.textContent).not.toMatch(/notRecorded|NOT BEING RECORDED/u), wait)
+      } finally {
+        root.unmount()
+      }
+    }, 30_000)
 })

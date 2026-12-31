@@ -7,7 +7,7 @@ import { TrackingDetails } from '../../src/components/workspace/workspace-chrome
 import { useMissionStore } from '../../src/features/mission/mission-store'
 import { createParticipationScope } from '../../src/features/participants/participation-scope'
 import { useParticipantStore } from '../../src/features/participants/participant-store'
-import type { TrackingConnectionStatus } from '../../src/features/tracking/tracking-types'
+import type { NormalizedTrackingPosition, TrackingConnectionStatus } from '../../src/features/tracking/tracking-types'
 import { assessMissionClock, useMissionClockProblem, type MissionClockProblem } from '../../src/features/workspace/mission-clock-problem'
 import { describeTrackingHeadline } from '../../src/features/workspace/tracking-headline'
 import type { Mission, MissionParticipant } from '../../src/infrastructure/mission-store/tauri-mission-store'
@@ -108,6 +108,51 @@ describe('laptop clock behind the mission start [audit B4a]', () => {
       for (const words of [mission, people].flatMap((result) => [result.alarm, ...result.issues])) {
         expect(words).not.toMatch(/added|on the map/u)
       }
+    }
+  })
+})
+
+describe('live positions timed before the recorded start [audit S3]', () => {
+  const now = at('11:10:00')
+  /** A live position; anything else about it does not matter here. */
+  const position = (deviceId: string, time: string, extra: Partial<NormalizedTrackingPosition> = {}) => ({
+    device_id: deviceId, timestamp: `2026-08-20T${time}.000Z`, data_origin: 'live', device_cache_stale: false, ...extra,
+  }) as NormalizedTrackingPosition
+  const old = { device_cache_stale: true }
+
+  it('counts each person whose latest position is before their own start, and clears once it is not', () => {
+    const assess = (...positions: NormalizedTrackingPosition[]) => assessMissionClock(START, SCOPE, now, positions)
+    expect(assess(position('11', '10:59:59'), position('12', '11:04:59'))).toEqual({ affected: 'positions', count: 2, until: LATER })
+    expect(assess(position('11', '11:00:00'), position('12', '11:04:59'))).toEqual({ affected: 'positions', count: 1, until: LATER })
+    expect(assess(position('11', '11:00:00'), position('12', '11:05:00'))).toBeNull()
+    expect(assess()).toBeNull()
+    // Not taking part, saved earlier, or without a trustworthy time: each has its own handling.
+    expect(assess(position('99', '10:00:00'), position('11', '10:59:59', { data_origin: 'cache' }),
+      position('12', '10:59:59', { fix_time_unverified: true }))).toBeNull()
+  })
+
+  it('does not alarm for one radio that is off, but does when a very fast clock makes every position look old', () => {
+    expect(assessMissionClock(START, SCOPE, now, [position('11', '11:09:00'), position('12', '09:00:00', old)])).toBeNull()
+    expect(assessMissionClock(START, SCOPE, now, [position('11', '10:52:00', old), position('12', '10:52:00', old)]))
+      .toEqual({ affected: 'positions', count: 2, until: LATER })
+  })
+
+  it('leaves the clock-behind alarm in charge when both are true', () => {
+    expect(assessMissionClock(START, SCOPE, at('10:10:00'), [position('11', '10:09:00')])).toEqual(MISSION_BEHIND)
+  })
+
+  it('says what is not recorded and to check the clock, whichever alarm leads, without claiming the clock is wrong', () => {
+    const problem: MissionClockProblem = { affected: 'positions', count: 2, until: LATER }
+    const result = headline(problem)
+    expect(result).toMatchObject({ condition: 'notRecorded', tone: 'alert', problems: ['Not being recorded'] })
+    expect(result.alarm).toBe("POSITIONS ARE NOT BEING RECORDED: the latest live positions of 2 people are timed before their recorded start; check this laptop's clock")
+    expect(result.text).toMatch(/GMT[+-]\d{2}:\d{2}/u)
+    for (const shown of [result, headline(problem, { mapUpdateFailed: true }), headline(problem, { evidenceState: 'degraded' })]) {
+      expect(shown.alarm).toContain("check this laptop's clock")
+      const panel = document.createElement('div')
+      panel.innerHTML = renderToStaticMarkup(<TrackingDetails headline={shown} onClose={() => undefined} />)
+      expect(panel.textContent!.split('against a phone')).toHaveLength(2)
+      expect(panel.textContent).not.toContain('clock is earlier')
     }
   })
 })

@@ -74,7 +74,7 @@ export function useLastConfirmedAt(): string | null {
   return rememberLastConfirmedAt(missionId, reported)
 }
 
-export type TrackingCondition = 'ok' | 'waiting' | 'lost' | 'map' | 'paused' | 'clock' | 'record' | 'recovery' | 'credentials' | 'settings' | 'notConnected' | 'reconnecting' | 'disconnected' | 'attention'
+export type TrackingCondition = 'ok' | 'waiting' | 'lost' | 'map' | 'paused' | 'clock' | 'notRecorded' | 'record' | 'recovery' | 'credentials' | 'settings' | 'notConnected' | 'reconnecting' | 'disconnected' | 'attention'
 
 /** Where a mission whose tracking is not connected is connected [DON-375]. */
 const CONNECT_ADVICE = 'connect in Settings → Tracking sources'
@@ -120,8 +120,12 @@ export type TrackingHeadline = {
    * so the panel uses the map-failure wording for what the map shows [DON-375].
    */
   readonly mapUpdateFailed?: true
-  /** The laptop clock is behind a saved start, whichever condition leads, so its advice is always given [audit B4a]. */
-  readonly clockBehind?: true
+  /**
+   * Positions are timed before a saved start, whichever condition leads, so the
+   * matching advice is always given: the laptop clock is behind that start
+   * [audit B4a], or only the positions are [audit S3].
+   */
+  readonly clockProblem?: 'clock' | 'notRecorded'
 }
 
 /** Plain words for a clock problem: its short word, the alarm, the same as a clause, and the full line. */
@@ -136,6 +140,16 @@ function describeMissionClock(problem: MissionClockProblem) {
       issue: `Laptop clock is earlier than the recorded mission start, so ${effect}, and the app does not add them later. Anyone whose own recorded start is later may not be recorded until that start`,
     }
   }
+  if (problem.affected === 'positions') {
+    // The clock may be right: a radio's last report before Start looks the same until it reports again.
+    const whose = `the latest live ${problem.count === 1 ? 'position of 1 person is' : `positions of ${problem.count} people are`} timed before their recorded start`
+    const effect = `${problem.count === 1 ? 'it is' : 'they are'} not being recorded`
+    return {
+      word: 'Not being recorded', alarm: `POSITIONS ARE NOT BEING RECORDED: ${whose}; check this laptop's clock`,
+      clause: `${whose}, so ${effect}; check this laptop's clock`,
+      issue: `${whose.replace(/^t/u, 'T')} (up to ${until}), so ${effect}, and the app does not add positions timed before that start later. This laptop's clock may have been ahead when the start was saved`,
+    }
+  }
   // The start chosen for someone can be earlier than when they were added, so only the recorded start is named.
   const people = `the recorded start of ${problem.count} ${problem.count === 1 ? 'person' : 'people'}`
   const effect = 'their positions timed before their start are not being recorded, except for any earlier period they were taking part'
@@ -144,6 +158,11 @@ function describeMissionClock(problem: MissionClockProblem) {
     clause: `laptop clock is earlier than ${people}, so ${effect}`,
     issue: `Laptop clock is earlier than ${people} (up to ${until}), so ${effect}. The app does not add the missing positions later`,
   }
+}
+
+/** Which advice a clock problem needs. */
+function clockConditionOf(problem: MissionClockProblem): 'clock' | 'notRecorded' {
+  return problem.affected === 'positions' ? 'notRecorded' : 'clock'
 }
 
 /**
@@ -181,9 +200,9 @@ export function describeTrackingHeadline(input: TrackingHeadlineInput): Tracking
   const headline: TrackingHeadline = {
     ...(clock === null || primary.tone === 'alert' ? primary : raiseClockAlarm(primary, clock)),
     ...(input.trailProblem ? { trailAdvice: input.trailProblem.advice } : {}),
-    ...(clock === null ? {} : { clockBehind: true }),
+    ...(input.missionClock ? { clockProblem: clockConditionOf(input.missionClock) } : {}),
     // There is one alarm strip, so another alarm that leads carries this one too.
-    ...(clock === null || primary.condition === 'clock' || primary.tone !== 'alert' ? {}
+    ...(clock === null || primary.condition === 'clock' || primary.condition === 'notRecorded' || primary.tone !== 'alert' ? {}
       : { alarm: `${primary.alarm ?? primary.text}; ${clock.clause}` }),
   }
   if (!input.mapUpdateFailed || headline.condition === 'map') return headline
@@ -363,8 +382,8 @@ function decideTrackingHeadline(input: {
   }
   // People are on the map, but not being recorded. When the feed is not online
   // the connection leads instead, with this alarm raised on it [audit B4a].
-  if (clock !== null && status.mode === 'online') {
-    return { condition: 'clock', tone: 'alert', text: summary, problems, detail: summary, alarm: clock.alarm, issues }
+  if (input.missionClock && clock !== null && status.mode === 'online') {
+    return { condition: clockConditionOf(input.missionClock), tone: 'alert', text: summary, problems, detail: summary, alarm: clock.alarm, issues }
   }
   if (phase === 'recovery') return { condition: 'recovery', tone: 'warning', text: 'Mission needs resuming: tracking not live', problems: ['Mission needs resuming'], detail: 'tracking not live', issues }
   // Before a mission starts amber is enough: nobody relies on the map yet.
