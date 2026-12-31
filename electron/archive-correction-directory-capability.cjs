@@ -144,8 +144,9 @@ async function createCorrectionAttachmentPair(input) {
   }
   await fsp.link(input.peerName, input.targetName)
   await syncCurrentDirectoryAsync()
-  verifyCorrectionAttachmentPair(input)
+  const observation = verifyCorrectionAttachmentPair(input)
   return Object.freeze({
+    observation,
     targetName: input.targetName,
     peerName: input.peerName,
     sizeBytes: input.expected.sizeBytes,
@@ -158,7 +159,10 @@ function inspectCorrectionAttachmentResidue(input) {
   return proveCorrectionAttachmentResidue(input).state
 }
 
-/** Computes the full digest and topology proof used by two-phase reconciliation. */
+/**
+ * Computes the full digest and topology proof used by two-phase reconciliation. A hidden copy
+ * with the wrong size is an interrupted copy only while `copiesChecked` is not set.
+ */
 function proveCorrectionAttachmentResidue(input) {
   validatePairInput(input)
   const target = safeLeafStat(input.targetName)
@@ -168,7 +172,7 @@ function proveCorrectionAttachmentResidue(input) {
   }
   if (target === null && peer !== null) {
     requireSafeInertPeer(peer)
-    if (peer.size === BigInt(input.expected.sizeBytes)) {
+    if (input.copiesChecked === true || peer.size === BigInt(input.expected.sizeBytes)) {
       requireExpectedProof(digestRelativeAttachment(input.peerName, peer.size), input.expected)
     }
     const peerAfter = safeLeafStat(input.peerName)
@@ -275,13 +279,7 @@ function verifyCorrectionAttachmentPair(input) {
   if (observation.state !== 'pair') {
     throw new Error('Archive correction attachment retained pair is incomplete.')
   }
-  return Object.freeze({
-    dev: observation.target.dev,
-    ino: observation.target.ino,
-    nlink: Number(observation.target.nlink),
-    sizeBytes: input.expected.sizeBytes,
-    sha256: input.expected.sha256,
-  })
+  return observation
 }
 
 /** Reads and hashes one relative leaf through a no-follow descriptor. */
@@ -451,7 +449,19 @@ async function syncCurrentDirectoryAsync() {
   try { await handle.sync() } finally { await handle.close() }
 }
 
+/**
+ * Reads what changes when a file is removed, replaced or written, or when a folder gains or
+ * loses an entry. Returns null when it cannot be read.
+ */
+function readPathState(target) {
+  try {
+    const { dev, ino, mode, nlink, size, mtimeNs, ctimeNs } = fs.lstatSync(target, { bigint: true })
+    return [dev, ino, mode, nlink, size, mtimeNs, ctimeNs].join(':')
+  } catch { return null }
+}
+
 module.exports = {
+  readPathState,
   removeUncommittedCorrectionAttachment,
   assertCorrectionDirectoryIdentity,
   captureCorrectionDirectoryIdentity,

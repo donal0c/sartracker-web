@@ -28,6 +28,7 @@ const {
     readonly maxPendingBytes?: number
     readonly replayBatchSize?: number
     readonly retryDelayMs?: number
+    readonly onReplayFailure?: (code: string) => void
   }) => {
     readonly initialize: () => Promise<void>
     readonly dispose: () => Promise<void>
@@ -102,6 +103,68 @@ describe('durable ingest anomaly outbox [DON-268]', () => {
     if (directoryPath !== null) {
       await rm(directoryPath, { recursive: true, force: true })
     }
+  })
+
+  it('tries again by itself, and reports once, when a saved file cannot be removed [DON-464]', async () => {
+    directoryPath = await mkdtemp(path.join(tmpdir(), 'sartracker-ingest-outbox-'))
+    const onReplayFailure = vi.fn()
+    const outbox = createIngestAnomalyOutbox({
+      directoryPath, retryDelayMs: 10, projectEnvelope: () => undefined, onReplayFailure,
+    })
+    const unlinkSpy = vi.spyOn(fsPromises, 'unlink')
+      .mockRejectedValue(Object.assign(new Error('unlink failed'), { code: 'EIO' }))
+    try {
+      await expect(outbox.deliver(createEnvelope('delivery-a'))).rejects.toThrow('unlink failed')
+      // Nothing else is delivered or read: only the scheduled retry can try again.
+      await vi.waitFor(() => expect(unlinkSpy.mock.calls.length).toBeGreaterThanOrEqual(3))
+      expect(onReplayFailure.mock.calls).toEqual([['EIO']])
+      unlinkSpy.mockRestore()
+      await vi.waitFor(async () => expect((await readdir(directoryPath!))
+        .filter((name) => name.endsWith('.json'))).toEqual([]))
+    } finally {
+      unlinkSpy.mockRestore()
+      await outbox.dispose()
+    }
+  })
+
+  it('reports a failed start and then replays the waiting evidence by itself [DON-464]', async () => {
+    directoryPath = await mkdtemp(path.join(tmpdir(), 'sartracker-ingest-outbox-'))
+    await writeFile(path.join(directoryPath, 'waiting.json'), JSON.stringify(createEnvelope('waiting')), 'utf8')
+    const onReplayFailure = vi.fn()
+    const projected: string[] = []
+    const mkdirSpy = vi.spyOn(fsPromises, 'mkdir')
+      .mockRejectedValueOnce(Object.assign(new Error('disk refused'), { code: 'EACCES' }))
+    const outbox = createIngestAnomalyOutbox({
+      directoryPath, retryDelayMs: 10, onReplayFailure,
+      projectEnvelope: ({ deliveryId }) => { projected.push(deliveryId) },
+    })
+    try {
+      await expect(outbox.initialize()).rejects.toThrow('disk refused')
+      expect(onReplayFailure.mock.calls).toEqual([['EACCES']])
+      await vi.waitFor(() => expect(projected).toEqual(['waiting']))
+    } finally {
+      mkdirSpy.mockRestore()
+      await outbox.dispose()
+    }
+  })
+
+  it('saves evidence that arrives while closing, then refuses it once closed [DON-464]', async () => {
+    directoryPath = await mkdtemp(path.join(tmpdir(), 'sartracker-ingest-outbox-'))
+    const projected: string[] = []
+    const outbox = createIngestAnomalyOutbox({
+      directoryPath, projectEnvelope: ({ deliveryId }) => { projected.push(deliveryId) },
+    })
+    const closing = outbox.dispose()
+    let saved = false
+    const arriving = outbox.deliver(createEnvelope('arriving')).then(() => { saved = true })
+    await closing
+    // Closing waited for the row that arrived after it began.
+    expect(saved).toBe(true)
+    await arriving
+    expect(projected).toEqual(['arriving'])
+
+    await expect(outbox.deliver(createEnvelope('late'))).rejects.toThrow('mission store has closed')
+    expect((await readdir(directoryPath)).filter((name) => name.endsWith('.json'))).toEqual([])
   })
 
   it('stages before projection and replays after restart when projection fails', async () => {
