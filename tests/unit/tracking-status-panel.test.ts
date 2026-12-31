@@ -43,6 +43,11 @@ describe('TrackingStatusPanel', () => {
     })
     render(React.createElement(TrackingStatusPanel))
     expect(getText('#tracking-status-message')).toContain('GPS jump')
+    act(() => useTrackingStore.setState(({ snapshot }) => ({
+      snapshot: { ...snapshot, positions: [{ ...breadcrumbs[1]!, device_cache_stale: true }] },
+    })))
+    expect(getText('#tracking-status-message')).toContain('1 position not current')
+    expect(getText('#tracking-status-message')).toContain('GPS jump')
     act(() => useTrackingStore.setState(({ status }) => ({ status: { ...status, warning: 'History incomplete' } })))
     expect(getText('#tracking-status-message')).toContain('History incomplete')
     expect(getText('#tracking-status-message')).toContain('GPS jump')
