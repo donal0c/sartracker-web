@@ -169,7 +169,14 @@ function readRestoredReferences(database, missionId, unlockEventRowid) {
     WHERE mission_id = ? AND rowid < ? AND event_type IN (
       'marker_attachment_ingested', 'marker_created', 'marker_updated', 'marker_deleted')`)
     .iterate(missionId, unlockEventRowid)) {
-    const { details } = readEventAttachment(event.event_type, event.details_json, missionId)
+    const { details, custody } = readEventAttachment(event.event_type, event.details_json, missionId)
+    // Before version 2 custody the app recorded only the path, so any other field here is
+    // what remains of a damaged version 2 record, not a photo saved without custody.
+    if (event.event_type === 'marker_attachment_ingested' && custody === undefined
+      && !hasExactKeys(details, 'attachment_path')) {
+      throw new ArchiveAttachmentError(
+        'ARCHIVE_ATTACHMENT_INVALID', 'Restored photo custody record is incomplete.')
+    }
     add(event.event_type, event.id, details.attachment_path,
       details.custody_version === 2 ? details.relative_path : null)
   }
@@ -219,14 +226,30 @@ function summarizeOversizedCorrectionUnlock(event, missionId) {
 function serializeCorrectionUnlockDetails(details, missionId) {
   const document = JSON.stringify(details)
   if (parseBoundedMissionEventDetails('mission_unlocked', document, missionId) === null) {
-    const error = new Error('Archive correction attachment references are too many or inconsistent to restore safely.')
-    error.code = 'ARCHIVE_REHYDRATE_ATTACHMENT_INVALID'
-    throw error
+    throw correctionReferencesError('Archive correction attachment references are too many or inconsistent to restore safely.')
   }
   return document
 }
 
+/** Refuses, before commit, an oversized unlock whose stored photo records its readers would later reject. */
+function assertCorrectionUnlockReadable(database, missionId, unlockEventRowid) {
+  const { details_json: detailsJson } = database.prepare('SELECT details_json FROM mission_events WHERE rowid = ?')
+    .get(unlockEventRowid)
+  if (isOversizedMissionEvent(detailsJson) && !matchesRestoredReferences(
+    database, missionId, unlockEventRowid, JSON.parse(detailsJson).attachment_reference_relocations)) {
+    throw correctionReferencesError('Archived photo records are incomplete or do not match the restored photos.')
+  }
+}
+
+/** Builds the refusal that makes the correction worker remove its photo copies. */
+function correctionReferencesError(message) {
+  const error = new Error(message)
+  error.code = 'ARCHIVE_REHYDRATE_ATTACHMENT_INVALID'
+  return error
+}
+
 module.exports = {
+  assertCorrectionUnlockReadable,
   MAX_CORRECTION_UNLOCK_EVENT_BYTES,
   MAX_MISSION_EVENT_BYTES,
   isOversizedMissionEvent,

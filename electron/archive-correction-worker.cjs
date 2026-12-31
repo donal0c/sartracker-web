@@ -6,7 +6,7 @@ const Database = require('better-sqlite3')
 const { rehydrateMissionFromSnapshot } = require('./archive-rehydrate.cjs')
 const { rewriteAttachmentReferences } = require('./archive-correction-attachment-references.cjs')
 const { assertCorrectionCanBeArchivedAgain } = require('./archive-correction-rearchive-limit.cjs')
-const { serializeCorrectionUnlockDetails } = require('./archive-correction-unlock-event.cjs')
+const { assertCorrectionUnlockReadable, serializeCorrectionUnlockDetails } = require('./archive-correction-unlock-event.cjs')
 const {
   deriveArchiveLifecycleEventId,
   readCurrentMissionFinalizationBoundary,
@@ -160,7 +160,7 @@ async function runCorrection(request) {
         const timestamp = new Date().toISOString()
         database.prepare('UPDATE missions SET status = ? WHERE id = ?')
           .run('finished', request.missionId)
-        database.prepare(`INSERT INTO mission_events (
+        const unlock = database.prepare(`INSERT INTO mission_events (
           id, mission_id, event_type, timestamp, details_json, recorded_at, recording_completeness
         ) VALUES (?, ?, 'mission_unlocked', ?, ?, ?, 'complete')`).run(
           deriveArchiveLifecycleEventId(request.archiveId, 'mission-unlocked'),
@@ -177,6 +177,7 @@ async function runCorrection(request) {
           }, request.missionId),
           timestamp,
         )
+        assertCorrectionUnlockReadable(database, request.missionId, unlock.lastInsertRowid)
         database.prepare(`INSERT INTO mission_replay_generations (mission_id, generation)
           VALUES (?, 1) ON CONFLICT(mission_id) DO UPDATE SET generation = generation + 1`)
           .run(request.missionId)

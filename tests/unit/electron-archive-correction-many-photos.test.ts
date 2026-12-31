@@ -169,10 +169,11 @@ async function createMissionWithManyPhotos(userDataPath: string, store: MissionS
       id: `${markerPrefix}-0000-4000-8000-${String(index).padStart(12, '0')}`,
       type: 'clue',
       name: `Photo ${index}`,
-      lat: 52.1,
-      lon: -9.1,
-      irish_grid_e: 480000,
-      irish_grid_n: 580000,
+      // Every marker has its own position, so that exchanged locations would be noticed.
+      lat: 52.1 + index / 1_000,
+      lon: -9.1 - index / 1_000,
+      irish_grid_e: 480_000 + index,
+      irish_grid_n: 580_000 + index,
       display_order: index,
       attachment_path: photo.livePath,
     })
@@ -674,6 +675,49 @@ describe('archive correction for a mission with many photos [audit B8]', () => {
     }
   }, 120_000)
 
+  it('keeps an earlier block when version 2 photo custody has lost its version', async () => {
+    const userDataPath = createUserDataPath()
+    const store = openStore(userDataPath)
+    const { missionId } = await restoreMissionWithManyPhotos(userDataPath, store).finally(() => closeStore(store))
+    storeEarlierVersionBlock(userDataPath)
+    let eventId = ''
+    // The list agrees with the damaged record, as if the photo predated version 2 custody.
+    editRelocations(userDataPath, (relocations) => editFirst(relocations,
+      ({ replacement }) => replacement.relative_path !== undefined, ({ previous, replacement, ...entry }) => {
+        eventId = entry.referenceId
+        return {
+          ...entry, previous: { attachment_path: previous.attachment_path },
+          replacement: { attachment_path: replacement.attachment_path },
+        }
+      }))
+    withDatabase(userDataPath, (database) => database.prepare(`UPDATE mission_events
+      SET details_json = json_remove(details_json, '$.custody_version') WHERE id = ?`).run(eventId))
+    await expectBlockKept(userDataPath, missionId)
+  }, 120_000)
+
+  it('refuses, before commit, to restore a large archive whose photo custody has lost its version', async () => {
+    const userDataPath = createUserDataPath()
+    const store = openStore(userDataPath)
+    try {
+      const { missionId, attachments, request } = await archiveMissionWithManyPhotos(userDataPath, store)
+      // Audit events stay in the live store through cleanup, so the restore meets the record there.
+      withDatabase(userDataPath, (database) => {
+        const { id } = database.prepare(`SELECT id FROM mission_events
+          WHERE event_type = 'marker_attachment_ingested' AND json_extract(details_json, '$.custody_version') = 2 LIMIT 1`).get()
+        database.prepare(`UPDATE mission_events
+          SET details_json = json_remove(details_json, '$.custody_version') WHERE id = ?`).run(id)
+      })
+      await expect(store.unlockFinalizedMission(request)).rejects.toMatchObject({ code: 'ARCHIVE_REHYDRATE_ATTACHMENT_INVALID' })
+      await expect(store.getMission(missionId)).resolves.toMatchObject({ status: 'finalized', storage_state: 'archived' })
+      expect(readdirSync(attachments).filter((name) => name.startsWith('correction-'))).toEqual([])
+      withDatabase(userDataPath, (database) => {
+        expect(database.prepare("SELECT key FROM metadata WHERE key LIKE 'archive_correction%'").all()).toEqual([])
+      })
+    } finally {
+      await closeStore(store)
+    }
+  }, 120_000)
+
   it('keeps an earlier block while a restored photo is missing or changed', async () => {
     const userDataPath = createUserDataPath()
     const store = openStore(userDataPath)
@@ -892,6 +936,7 @@ describe('archive correction for a mission with many photos [audit B8]', () => {
       const combined: readonly (readonly [string, Relocation, (json: string) => string, unknown[]])[] = [
         ['version 2 custody without its relative path', custodyEntry, removeField('relative_path'), withoutRelativePaths],
         ['version 2 custody without its digest', custodyEntry, removeField('sha256'), original],
+        ['version 2 custody without its version', custodyEntry, removeField('custody_version'), withoutRelativePaths],
         ['an ingestion event without its photo', legacyEntry, removeField('attachment_path'), without(legacyEntry)],
         ['a corrupt event', createdEntry, () => '{', without(createdEntry)],
         ['a corrupt marker version', versionEntry, () => '{', without(versionEntry)],
