@@ -1444,8 +1444,22 @@
             sign and a valid latitude and longitude before it saves. Slots in use always stay visible.
             <strong>Save slot</strong> and <strong>Clear</strong> affect only that aircraft.
             While a slot clears, you can still type in the other slots.
+            If a save or clear fails, a yellow note at the bottom right of the map says <em>Save not confirmed</em> or
+            <em>Clear not confirmed</em> with the call sign and the reason; a save also gives its latitude and longitude.
+            The change may or may not have been recorded, and until the mission is opened again or the app restarts, the map
+            may still show the aircraft as it was before. With that mission open, save the aircraft's current position to be sure,
+            or clear it again if it still shows and should be gone. If the note says the aircraft was not in the saved mission
+            at the time of the clear, an earlier clear may already have removed it; the note stays as a record even if you save
+            that aircraft again. The line above the notes then says changes
+            <em>may not have been saved</em>. A note appears even if you have closed the panel or
+            changed mission, and then names the mission it was for. It stays until exactly the same change
+            succeeds or you press <strong>Dismiss</strong>; saving a different position, or a different aircraft, never removes it.
             Save each aircraft separately before leaving the panel or changing missions.
             <strong>Hide empty slots</strong> tidies the panel. Show or hide helicopters on the map in Layers.
+          </p>
+          <p>
+            On the map, a helicopter with a heading is a pointer turned to that heading. If you leave
+            <strong>Heading</strong> blank, it is a round marker labelled <em>Heading unknown</em>. A heading of 0 is north.
           </p>
           <p>
             <strong>Last Update</strong> is when the aircraft was seen at that position. If you change the

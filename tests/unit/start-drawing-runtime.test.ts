@@ -37,6 +37,88 @@ describe('startDrawingRuntime', () => {
     })
   })
 
+  describe('an out-of-date drawing answer never replaces the open mission\'s drawings [DON-465]', () => {
+    /** A runtime whose drawing lists are answered by the test, in whatever order it chooses. */
+    async function withHeldLists() {
+      const answers: Array<{ readonly resolve: (drawings: Drawing[]) => void; readonly reject: (error: Error) => void }> = []
+      const applyRuntime = vi.fn()
+      const runtime = await startDrawingRuntime({
+        drawingStore: {
+          listDrawings: vi.fn(() => new Promise<Drawing[]>((resolve, reject) => { answers.push({ resolve, reject }) })),
+          upsertDrawing: vi.fn(),
+          deleteDrawing: vi.fn(),
+        },
+        applyRuntime,
+      })
+      return { runtime, answers, state: () => applyRuntime.mock.lastCall?.[0] }
+    }
+    const drawingA = { ...createDrawing(), id: 'drawing-a', mission_id: 'mission-1' }
+    const drawingB = { ...createDrawing(), id: 'drawing-b', mission_id: 'mission-2' }
+
+    it.each(['answer', 'failure'] as const)('ignores the previous mission\'s late %s, before or after the open mission has loaded', async (late) => {
+      for (const order of ['late first', 'late last'] as const) {
+        const { runtime, answers, state } = await withHeldLists()
+        const first = runtime.refreshMission('mission-1')
+        const second = runtime.refreshMission('mission-2')
+        const answerLate = () => {
+          if (late === 'answer') answers[0].resolve([drawingA])
+          else answers[0].reject(new Error('Old mission error'))
+          return first
+        }
+        if (order === 'late first') {
+          await answerLate()
+          expect(state()).toMatchObject({ activeMissionId: 'mission-2', drawings: [], loading: true, error: null })
+        }
+        answers[1].resolve([drawingB])
+        await second
+        if (order === 'late last') await answerLate()
+        expect(state()).toMatchObject({ activeMissionId: 'mission-2', drawings: [drawingB], loading: false, error: null })
+      }
+    })
+
+    it('keeps the newest list after leaving and returning to the same mission', async () => {
+      const { runtime, answers, state } = await withHeldLists()
+      const first = runtime.refreshMission('mission-1')
+      const between = runtime.refreshMission('mission-2')
+      const returned = runtime.refreshMission('mission-1')
+      const newer = { ...drawingA, name: 'Newer' }
+      answers[2].resolve([newer])
+      await returned
+      answers[1].resolve([drawingB])
+      answers[0].resolve([drawingA])
+      await Promise.all([first, between])
+      expect(state()).toMatchObject({ activeMissionId: 'mission-1', drawings: [newer], loading: false })
+    })
+
+    it('ignores an answer that arrives after the mission was closed', async () => {
+      const { runtime, answers, state } = await withHeldLists()
+      const first = runtime.refreshMission('mission-1')
+      await runtime.refreshMission(null)
+      answers[0].resolve([drawingA])
+      await first
+      expect(state()).toMatchObject({ activeMissionId: null, drawings: [], loading: false })
+    })
+
+    it('takes the previous mission\'s drawings off at once, but keeps them while the same mission reloads', async () => {
+      const { runtime, answers, state } = await withHeldLists()
+      const first = runtime.refreshMission('mission-1')
+      answers[0].resolve([drawingA])
+      await first
+      void runtime.refreshMission('mission-1')
+      expect(state()).toMatchObject({ drawings: [drawingA], loading: true })
+      void runtime.refreshMission('mission-2')
+      expect(state()).toMatchObject({ activeMissionId: 'mission-2', drawings: [], loading: true })
+    })
+
+    it('still shows and throws the open mission\'s own load failure', async () => {
+      const { runtime, answers, state } = await withHeldLists()
+      const loading = runtime.refreshMission('mission-1')
+      answers[0].reject(new Error('Load failed'))
+      await expect(loading).rejects.toThrow('Load failed')
+      expect(state()).toMatchObject({ drawings: [], loading: false, error: 'Load failed' })
+    })
+  })
+
   it('clears drawings when the mission becomes null', async () => {
     const applyRuntime = vi.fn()
     const runtime = await startDrawingRuntime({

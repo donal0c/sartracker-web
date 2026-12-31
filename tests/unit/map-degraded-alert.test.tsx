@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest'
 
 import { MapDegradedAlert } from '../../src/components/map-degraded-alert'
 import { useDrawingStore } from '../../src/features/drawings/drawing-store'
-import { reportDrawingFailure, useLayerVisibilitySaveStore } from '../../src/features/layers/layer-visibility-save-store'
+import { describeFailureCount, reportDrawingFailure, useLayerVisibilitySaveStore } from '../../src/features/layers/layer-visibility-save-store'
 import { useMissionStore } from '../../src/features/mission/mission-store'
 import { createMapOverlaySyncWarning, type MapHealth } from '../../src/lib/map-health'
 import type { OfflineMapReadiness } from '../../src/features/map/offline-map-readiness'
@@ -233,3 +233,10 @@ describe('every new drawing-change failure is announced, even with the same word
   })
 })
 
+it('counts failed helicopter changes apart from drawings only when they are all of one kind [DON-466]', () => {
+  const failure = (key: string, kind?: 'helicopter') => ({ key, missionId: 'm', missionName: null, message: key, ...(kind ? { kind } : {}) })
+  expect(describeFailureCount([failure('a')])).toBe('A drawing change was not saved.')
+  expect(describeFailureCount([failure('a', 'helicopter')])).toBe('A helicopter change may not have been saved.')
+  expect(describeFailureCount([failure('a', 'helicopter'), failure('b', 'helicopter')])).toBe('2 helicopter changes may not have been saved.')
+  expect(describeFailureCount([failure('a'), failure('b', 'helicopter')])).toBe('2 changes may not have been saved.')
+})

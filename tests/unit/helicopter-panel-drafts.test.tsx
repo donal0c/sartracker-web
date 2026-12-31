@@ -37,6 +37,7 @@ beforeEach(async () => {
   root = createRoot(host)
   const controller = await startHelicopterRuntime({
     applyRuntime: applyHelicopterRuntime,
+    reportFailure: () => undefined, clearFailure: () => undefined, missionName: () => null,
     helicopterStore: {
       listHelicopters: async (id) => [{ ...assigned, mission_id: id, call_sign: id }],
       upsertHelicopter: save,
