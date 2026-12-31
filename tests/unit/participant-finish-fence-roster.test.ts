@@ -1,6 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { Worker } from 'node:worker_threads'
 import { createRequire } from 'node:module'
 
 import { afterEach, expect, it, vi } from 'vitest'
@@ -582,4 +583,41 @@ it('discards a join kept for an earlier mission once another mission is open [DO
   await runtime.refreshMission(next.id)
   await expect(runtime.runWithMembershipFinishFence(next.id, async () => 'checked')).resolves.toBe('checked')
   expect(await joins(next.id)).toEqual([])
+})
+
+it.each([
+  { recovery: 'succeeds', readError: null },
+  { recovery: 'fails again', readError: 'still busy' },
+])('Finish stays responsive while a poll re-reads the people list, and settles when the read $recovery [DON-497]', async ({ readError }) => {
+  const { db, runtime, mission, withThree, write, joins, readState, expected } = await prepareQueuedJoin()
+  const readPeople = db.listMissionParticipants.bind(db)
+  const read = vi.spyOn(db, 'listMissionParticipants')
+  read.mockRejectedValueOnce(new Error('read busy'))
+  await runtime.refreshMission(mission.id)
+  write.mockRestore()
+
+  // A freeze would also stop this thread's test timeout, so another thread ends the process.
+  const watchdog = new Worker('setTimeout(() => process.kill(process.pid, "SIGKILL"), 10_000)', { eval: true })
+  try {
+    const started = Promise.withResolvers<void>()
+    // The reply needs a later event-loop turn, as a real bridge reply does.
+    read.mockImplementationOnce(async (missionId) => {
+      started.resolve()
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      if (readError !== null) throw new Error(readError)
+      return readPeople(missionId)
+    })
+    const poll = runtime.applyRoster(withThree, '2026-12-02T10:05:00.000Z')
+    await started.promise
+    const finish = runtime.runWithMembershipFinishFence(mission.id, async () => 'checked')
+    if (readError === null) await expect(finish).resolves.toBe('checked')
+    else await expect(finish).rejects.toThrow(/still busy/u)
+    await poll
+  } finally {
+    await watchdog.terminate()
+  }
+
+  if (readError !== null) await runtime.retryParticipantRead()
+  expect(readState()).toMatchObject({ error: null, rosterError: null, loading: false })
+  expect(await joins()).toEqual(expected)
 })

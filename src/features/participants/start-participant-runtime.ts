@@ -1342,7 +1342,10 @@ export async function startParticipantRuntime(
     ) {
       await new Promise<void>((resolve) => {
         rosterReconciliationWaiters.push(resolve)
+        // While unread, the queue stops at once and wakes this wait: looping on
+        // it would freeze the app before the outstanding read could reply.
         if (
+          membershipRead &&
           pendingRosterObservations.length > 0 &&
           !rosterReconciliationRunning
         ) void drainRosterReconciliation()
