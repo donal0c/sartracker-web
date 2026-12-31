@@ -88,7 +88,7 @@ describe('app runtime startup', () => {
       readonly missionId: string | null
       readonly observedAt: string
       readonly suppressOperationalPublication?: boolean
-    }) => void) | undefined
+    }) => void | Promise<void>) | undefined
     let breadcrumbRejectionHook: typeof rejectionHook
     const createPollingManager = vi.fn().mockImplementation((_client, options) => {
       rejectionHook = options.onCurrentPositionRejections
@@ -177,6 +177,14 @@ describe('app runtime startup', () => {
         receivedAt: retiringContext.observedAt,
       })],
     }))
+    // A history reply larger than the renderer buffer is saved, not counted as lost [DON-464].
+    await breadcrumbRejectionHook?.(Array.from({ length: 4_500 }, (_unused, rowIndex) => ({
+      deviceId: 'device-1', reason: 'invalid_coordinates', rowIndex,
+      anomalyKey: `source:burst-${rowIndex}`, canonicalEvidence: { id: `burst-${rowIndex}` },
+    })), { missionId: 'mission-1', observedAt: '2026-08-22T10:00:04.000Z' })
+    await vi.waitFor(() => expect(recordIngestRejections.mock.calls
+      .reduce((total, [input]) => total + input.rejections.length, 0)).toBe(4 + 4_500))
+    expect(recordIngestEvidenceLoss).not.toHaveBeenCalled()
     expect(missionStore.getIngestEvidenceHealth).toHaveBeenCalledWith('mission-1')
     await startTrackingRuntime.mock.calls[0]?.[0].recordMissionEvidenceLoss?.(
       'mission-1',

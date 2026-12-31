@@ -8,17 +8,26 @@ import { createRequire } from 'node:module'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
+  attributeRejectionsToRequest,
   createRejectedPositionAnomalyKey,
   createRejectedPositionDeliveryId,
   createRejectedPositionEvidence,
 } from '../../src/features/tracking/rejected-position-evidence'
 
 const require = createRequire(import.meta.url)
+const Database = require('better-sqlite3') as typeof import('better-sqlite3')
+const { readSuspectFixes } = require('../../electron/trail-boundaries.cjs') as {
+  readonly readSuspectFixes: (
+    database: import('better-sqlite3').Database,
+    missionId: string,
+  ) => readonly { readonly deviceId: string; readonly time: number }[]
+}
 
 type Health = { readonly state: string; readonly reason: string | null }
 type Store = {
   readonly createMission: (input: { readonly name: string }) => Promise<{ readonly id: string }>
   readonly finishMission: (missionId: string) => Promise<unknown>
+  readonly pauseMission: (missionId: string) => Promise<unknown>
   readonly finalizeMission: (missionId: string) => Promise<unknown>
   readonly setRendererEvidencePending: (input: { readonly mission_id: string; readonly pending: boolean }) => Promise<void>
   readonly establishRendererEvidenceProtocol: () => Promise<void>
@@ -242,6 +251,49 @@ describe('renderer pending-evidence marker at the real persistence boundary [DON
     await expect(missionStore.getIngestEvidenceHealth(mission.id)).resolves.toMatchObject({
       state: 'critical', reason: 'renderer_pending_evidence_lost',
     })
+  })
+
+  it('keeps a wrong-tracker 0,0 answer without cutting the named tracker trail, even across a pause [DON-464]', async () => {
+    const row = {
+      id: 9_100, deviceId: 2, latitude: 0, longitude: 0,
+      fixTime: '2026-10-01T03:00:00.000Z', serverTime: '2026-10-01T03:00:05.000Z', valid: true,
+    }
+    const evidence = createRejectedPositionEvidence(row)
+    const rejection = {
+      deviceId: '2', reason: 'suspect_zero_pair' as const, rowIndex: 0,
+      anomalyKey: createRejectedPositionAnomalyKey(evidence, 'suspect_zero_pair'),
+      sourcePositionId: evidence.sourcePositionId, canonicalEvidence: evidence.canonicalEvidence,
+    }
+    const missionStore = await openStore()
+    const mission = await missionStore.createMission({ name: 'Wrong tracker' })
+    /** Saves the rows of one reply to a request about one tracker. */
+    const saveReply = (requestedDeviceId: string) => missionStore.recordIngestRejections({
+      mission_id: mission.id,
+      rejections: attributeRejectionsToRequest([rejection], requestedDeviceId).map((entry) => ({
+        deliveryId: createRejectedPositionDeliveryId(mission.id, entry.anomalyKey!),
+        anomalyKey: entry.anomalyKey, deviceId: entry.deviceId, sourcePositionId: entry.sourcePositionId,
+        reasonClass: entry.reason, receivedAt: '2026-10-01T03:00:06.000Z', canonicalEvidence: entry.canonicalEvidence,
+      })),
+    })
+    /** Reads the trail cuts exactly as the map worker does. */
+    const readCuts = () => {
+      const database = new Database(path.join(userDataPath!, 'mission-store.sqlite'), { readonly: true })
+      try { return readSuspectFixes(database, mission.id) } finally { database.close() }
+    }
+
+    // Pause goes ahead of evidence still being saved; the row keeps its own time and mission.
+    const [saved] = await Promise.all([saveReply('1'), missionStore.pauseMission(mission.id)])
+    expect(saved.acknowledgedDeliveryIds).toHaveLength(1)
+    await saveReply('1')
+    await expect(missionStore.listIngestAnomalies(mission.id)).resolves.toEqual([
+      expect.objectContaining({ device_id: '1', reason_class: 'wrong_device' }),
+    ])
+    expect(readCuts()).toEqual([])
+
+    // The same row in tracker 2's own reply is real evidence about tracker 2.
+    await saveReply('2')
+    await expect(missionStore.listIngestAnomalies(mission.id)).resolves.toHaveLength(2)
+    expect(readCuts()).toEqual([{ deviceId: '2', time: Date.parse(row.fixTime) }])
   })
 
   it('re-derives a rejection lost in the accepted crash window as one ledger entry', async () => {

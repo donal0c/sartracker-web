@@ -75,6 +75,10 @@ export type RejectionEvidenceDelivery = {
     rejections: readonly CurrentPositionRejection[],
     context: RejectionEvidenceObservationContext,
   ) => void
+  readonly recordHistoryEvidence: (
+    rejections: readonly CurrentPositionRejection[],
+    context: RejectionEvidenceObservationContext,
+  ) => Promise<void>
   readonly recordEvidenceAndFlush: (
     rejections: readonly CurrentPositionRejection[],
     context: RejectionEvidenceObservationContext,
@@ -270,6 +274,59 @@ export function createRejectionEvidenceDelivery(
   }
 
   /**
+   * Schedules delivery of one live history reply's unusable rows. It waits only
+   * when the buffer cannot hold the next piece, so a burst larger than the
+   * buffer is saved in turn instead of being counted as lost. If storage takes
+   * nothing, it rejects: the caller then leaves that history window open and
+   * asks for the same rows again [DON-464].
+   */
+  async function recordHistoryEvidence(
+    rejections: readonly CurrentPositionRejection[],
+    context: RejectionEvidenceObservationContext,
+  ): Promise<void> {
+    const { missionId } = context
+    if (missionId === null) {
+      recordEvidence(rejections, context)
+      return
+    }
+    for (let start = 0; start < rejections.length; start += REJECTION_EVIDENCE_DELIVERY_BATCH_HYPOTHESIS) {
+      const batch = rejections.slice(start, start + REJECTION_EVIDENCE_DELIVERY_BATCH_HYPOTHESIS)
+      // No await may separate this check from staging: another caller could take the room.
+      while (accepting && !hasPollingRoom(missionId, batch)) await makePollingRoom(missionId)
+      if (!accepting) throw new Error('Rejected-position evidence is no longer accepted.')
+      stageEvidence(batch, context, false)
+    }
+  }
+
+  /** Whether the buffer polling uses fits the rows of a batch not already held or saved. */
+  function hasPollingRoom(missionId: string, batch: readonly CurrentPositionRejection[]): boolean {
+    const held = pendingByMissionAndAnomaly.size - awaitedMissionByPendingKey.size
+    return held + countNewRows(missionId, batch) <= REJECTION_EVIDENCE_PENDING_MEMORY_CAP_HYPOTHESIS
+  }
+
+  /** Saves one held batch, this mission's own first, or rejects when storage takes nothing. */
+  async function makePollingRoom(missionId: string): Promise<void> {
+    if (flushInFlight !== null) {
+      // This may be another mission's batch, so its failure decides nothing here.
+      await flushInFlight
+      return
+    }
+    if (!await runTrackedFlush(hasPendingMission(missionId) ? missionId : undefined)) {
+      throw new Error('Rejected-position evidence could not be saved, so this history reply will be requested again.')
+    }
+  }
+
+  /** Counts the distinct rows of a batch that are neither held nor already saved. */
+  function countNewRows(missionId: string, batch: readonly CurrentPositionRejection[]): number {
+    return new Set(batch.flatMap(({ anomalyKey }) => {
+      if (anomalyKey === undefined) return []
+      const pendingKey = createPendingKey(missionId, anomalyKey)
+      return pendingByMissionAndAnomaly.has(pendingKey) || acknowledgedMissionAnomalies.has(pendingKey)
+        ? [] : [pendingKey]
+    })).size
+  }
+
+  /**
    * Stages one response and waits until every row is durable. At most one
    * delivery batch per mission is held at a time, outside the room polling
    * uses, so neither can push out the other's rows. It rejects when storage
@@ -301,12 +358,7 @@ export function createRejectionEvidenceDelivery(
   function hasAwaitedRoom(missionId: string, batch: readonly CurrentPositionRejection[]): boolean {
     const held = [...awaitedMissionByPendingKey.values()].filter((owner) => owner === missionId).length
     if (held === 0) return true
-    const added = batch.filter(({ anomalyKey }) => {
-      if (anomalyKey === undefined) return false
-      const pendingKey = createPendingKey(missionId, anomalyKey)
-      return !pendingByMissionAndAnomaly.has(pendingKey) && !acknowledgedMissionAnomalies.has(pendingKey)
-    }).length
-    return held + added <= REJECTION_EVIDENCE_DELIVERY_BATCH_HYPOTHESIS
+    return held + countNewRows(missionId, batch) <= REJECTION_EVIDENCE_DELIVERY_BATCH_HYPOTHESIS
   }
 
   /** Prevents a superseded runtime from publishing later health. */
@@ -887,6 +939,7 @@ export function createRejectionEvidenceDelivery(
     record,
     recordEvidence,
     recordEvidenceAndFlush,
+    recordHistoryEvidence,
     recordMissionEvidenceLoss,
     registerMissionObservationSettler,
     reopenMissionEvidenceAfterUnlock,

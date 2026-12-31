@@ -1565,6 +1565,39 @@ describe('polling manager', () => {
     poller.stop()
   })
 
+  it('records a 0,0 row naming another tracker against the tracker asked about [DON-464]', async () => {
+    const wrongAnswer = {
+      deviceId: '2', reason: 'suspect_zero_pair' as const, rowIndex: 0, anomalyKey: 'source:77',
+      sourcePositionId: '77', canonicalEvidence: { device_id: '2', latitude: 0, longitude: 0 },
+    }
+    const unnamed = { ...wrongAnswer, deviceId: null, anomalyKey: 'source:78', sourcePositionId: '78' }
+    const own = { ...wrongAnswer, deviceId: '1', anomalyKey: 'source:79', sourcePositionId: '79' }
+    const onBreadcrumbRejections = vi.fn()
+    const poller = createPollingManager(createClient({
+      getBreadcrumbsWithReport: vi.fn().mockResolvedValue({
+        accepted: NORMALIZED_BREADCRUMBS, rejected: [wrongAnswer, unnamed, own],
+      }),
+    }), {
+      intervalMs: 5_000,
+      staleThresholdMs: 60 * 60 * 1000,
+      getHistoryResetKey: () => 'mission-a',
+      onSnapshot: vi.fn(),
+      onStatusChange: vi.fn(),
+      onBreadcrumbRejections,
+      now: () => new Date('2026-08-27T07:00:00.000Z'),
+    })
+
+    poller.start()
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(onBreadcrumbRejections.mock.calls[0]?.[0]).toEqual([
+      { ...wrongAnswer, deviceId: '1', reason: 'wrong_device', anomalyKey: 'wrong_device:requested:1:source:77' },
+      unnamed,
+      own,
+    ])
+    poller.stop()
+  })
+
   it('does not let older history completion overwrite a newer current-position failure [DON-267]', async () => {
     const unresolvedHistory = createDeferred<readonly NormalizedTrackingPosition[]>()
     const client = createClient({

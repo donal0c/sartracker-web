@@ -901,6 +901,61 @@ describe('rejection evidence delivery [DON-268]', () => {
     }))
   })
 
+  it('saves a history burst larger than the buffer in turn, with none counted as lost [DON-464]', async () => {
+    const recorded = new Set<string>()
+    const recordIngestEvidenceLoss = vi.fn().mockResolvedValue(capacityFailure())
+    const recordIngestRejections = vi.fn(async (input: {
+      readonly rejections: readonly { readonly deliveryId: string; readonly anomalyKey: string }[]
+    }) => {
+      for (const entry of input.rejections) recorded.add(entry.anomalyKey)
+      return { acknowledgedDeliveryIds: input.rejections.map((entry) => entry.deliveryId), health: healthy() }
+    })
+    const delivery = createRejectionEvidenceDelivery({
+      missionStore: { recordIngestRejections, recordIngestEvidenceLoss },
+      applyRejections: vi.fn(), applyEvidenceHealth: vi.fn(),
+    })
+    const count = REJECTION_EVIDENCE_PENDING_MEMORY_CAP_HYPOTHESIS + 1_000
+    const burst = Array.from({ length: count }, (_unused, index) => createRejection(`burst:${index}`))
+
+    await delivery.recordHistoryEvidence(burst, observation('mission-1'))
+    await vi.waitFor(() => expect(recorded.size).toBe(count))
+
+    expect(recordIngestEvidenceLoss).not.toHaveBeenCalled()
+    // One write per 256 rows: waiting for room adds no extra writes.
+    expect(recordIngestRejections).toHaveBeenCalledTimes(
+      Math.ceil(count / REJECTION_EVIDENCE_DELIVERY_BATCH_HYPOTHESIS),
+    )
+    await delivery.dispose()
+  })
+
+  it('rejects a history burst it cannot save, records no loss, and saves it when asked again [DON-464]', async () => {
+    let storageWorks = false
+    const recorded = new Set<string>()
+    const recordIngestEvidenceLoss = vi.fn().mockResolvedValue(capacityFailure())
+    const delivery = createRejectionEvidenceDelivery({
+      missionStore: {
+        recordIngestRejections: async (input) => {
+          if (!storageWorks) throw new Error('evidence storage unavailable')
+          for (const entry of input.rejections) recorded.add(entry.anomalyKey)
+          return { acknowledgedDeliveryIds: input.rejections.map((entry) => entry.deliveryId), health: healthy() }
+        },
+        recordIngestEvidenceLoss,
+      },
+      applyRejections: vi.fn(), applyEvidenceHealth: vi.fn(),
+    })
+    const burst = Array.from({ length: REJECTION_EVIDENCE_PENDING_MEMORY_CAP_HYPOTHESIS + 1 },
+      (_unused, index) => createRejection(`burst:${index}`))
+
+    await expect(delivery.recordHistoryEvidence(burst, observation('mission-1')))
+      .rejects.toThrow('will be requested again')
+    expect(recordIngestEvidenceLoss).not.toHaveBeenCalled()
+    storageWorks = true
+    await delivery.recordHistoryEvidence(burst, observation('mission-1'))
+    await vi.waitFor(() => expect(recorded.size).toBe(burst.length))
+    expect(recordIngestEvidenceLoss).not.toHaveBeenCalled()
+    await delivery.dispose()
+  })
+
   it('makes room in a nearly full buffer instead of losing awaited evidence [audit B13]', async () => {
     let storageWorks = false
     const recorded = new Set<string>()

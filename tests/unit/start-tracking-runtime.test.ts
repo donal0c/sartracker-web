@@ -11,10 +11,12 @@ import {
   createIncomingPositionCacheKeys,
   startTrackingRuntime,
 } from '../../src/features/tracking/start-tracking-runtime'
+import { persistHistoryChunkGroups } from '../../src/features/tracking/persist-history-chunk-groups'
 import type {
   TrackingHistoryChunkPersistenceInput,
   TrackingHistoryChunkPersistenceResult,
   TrackingHistoryRequestInput,
+  TrackingHistoryStoreAnswer,
   TrackingMissionEvidenceTransfer,
   TrackingSnapshotContext,
 } from '../../src/features/tracking/polling-manager'
@@ -5549,18 +5551,29 @@ describe('startTrackingRuntime', () => {
     }
   })
 
-  it('does not release a failed initial-history wave before its durable loss marker settles', async () => {
+  it.each([true, false])('records loss for a failed initial-history group only if its retry fails too: retry works %s [DON-464]', async (retryWorks) => {
     let pollerHooks:
       | {
-          persistHistoryChunks?: (
+          persistHistoryChunk: (
+            input: TrackingHistoryChunkPersistenceInput,
+          ) => Promise<TrackingHistoryChunkPersistenceResult>
+          persistHistoryChunks: (
             inputs: readonly TrackingHistoryChunkPersistenceInput[],
-          ) => Promise<void>
+          ) => Promise<TrackingHistoryStoreAnswer>
         }
       | undefined
     const marker = createDeferred<void>()
     const recordMissionEvidenceLoss = vi.fn().mockReturnValue(marker.promise)
-    const persistenceFailure = new Error('history wave write failed')
-
+    const failure = new Error('history write failed')
+    const persistTrackingPositionsBulk = vi.fn().mockRejectedValueOnce(failure)
+    if (retryWorks) {
+      persistTrackingPositionsBulk.mockResolvedValue({
+        changedPositionCount: 1, insertedPositionCount: 1,
+        skippedAmbiguousLegacyAdoptionCount: 0, refusedSourceIdentityConflicts: [],
+      })
+    } else {
+      persistTrackingPositionsBulk.mockRejectedValue(failure)
+    }
     await startTrackingRuntime({
       config: { baseUrl: 'http://test:8082' },
       createClient: vi.fn().mockReturnValue({}),
@@ -5571,7 +5584,7 @@ describe('startTrackingRuntime', () => {
       cache: { read: vi.fn().mockResolvedValue(null), write: vi.fn() },
       missionStore: createMissionStoreStub({
         getActiveMission: vi.fn().mockResolvedValue({ id: 'mission-1' }),
-        persistTrackingPositionsBulk: vi.fn().mockRejectedValue(persistenceFailure),
+        persistTrackingPositionsBulk,
       }),
       applySnapshot: vi.fn(),
       applyStatus: vi.fn(),
@@ -5579,32 +5592,35 @@ describe('startTrackingRuntime', () => {
     })
 
     const position = SNAPSHOT.breadcrumbs[0]!
-    let settled = false
-    const persistence = pollerHooks?.persistHistoryChunks?.([{
-      phase: 'initial',
+    const inputs = ['device-a', 'device-b'].map((deviceId) => ({
+      phase: 'initial' as const,
       expectedMissionId: 'mission-1',
-      deviceId: position.device_id,
+      deviceId,
       historyFrom: '2026-04-06T00:00:00.000Z',
       reconciledUntil: '2026-04-06T02:00:00.000Z',
-      positions: [position],
-    }]).then(
-      () => {
-        settled = true
-        return null
-      },
-      (error: unknown) => {
-        settled = true
-        return error
-      },
-    )
+      positions: [{ ...position, id: deviceId, device_id: deviceId }],
+    }))
+    let settled = false
+    const saving = persistHistoryChunkGroups({
+      inputs,
+      persistGroup: pollerHooks!.persistHistoryChunks,
+      persistChunk: pollerHooks!.persistHistoryChunk,
+      onAcknowledged: vi.fn(),
+      yieldBetweenGroups: () => Promise.resolve(),
+    }).finally(() => { settled = true })
 
-    await vi.waitFor(() => expect(recordMissionEvidenceLoss).toHaveBeenCalledWith(
-      'mission-1',
-      'mission_persistence_failed',
-    ))
-    expect(settled).toBe(false)
-    marker.resolve()
-    await expect(persistence).resolves.toBe(persistenceFailure)
+    if (!retryWorks) {
+      await vi.waitFor(() => expect(recordMissionEvidenceLoss).toHaveBeenCalledWith(
+        'mission-1', 'mission_persistence_failed',
+      ))
+      // The failed save is not released before its loss is durably recorded.
+      expect(settled).toBe(false)
+      marker.resolve()
+    }
+    expect((await saving).map(({ status }) => status))
+      .toEqual(Array(2).fill(retryWorks ? 'fulfilled' : 'rejected'))
+    expect(persistTrackingPositionsBulk).toHaveBeenCalledTimes(3)
+    expect(recordMissionEvidenceLoss).toHaveBeenCalledTimes(retryWorks ? 0 : 2)
   })
 
   it.each(['initial', 'anti_entropy'] as const)(
