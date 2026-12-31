@@ -132,15 +132,16 @@ function describeMissionClock(problem: MissionClockProblem) {
     return {
       word: 'Clock behind start', alarm: `LAPTOP CLOCK IS BEHIND THE MISSION START: ${effect}`,
       clause: `laptop clock is behind the mission start, so ${effect}`,
-      issue: `Laptop clock is earlier than the recorded mission start. Everyone stays on the map, but ${effect}, and the app does not add them later. Anyone added after that start is not recorded until the time they were added`,
+      issue: `Laptop clock is earlier than the recorded mission start, so ${effect}, and the app does not add them later. Anyone whose own recorded start is later may not be recorded until that start`,
     }
   }
-  const people = `${problem.count} ${problem.count === 1 ? 'person was' : 'people were'} added`
-  const effect = 'their positions timed before then are not being recorded, except for any earlier period they were taking part'
+  // The start chosen for someone can be earlier than when they were added, so only the recorded start is named.
+  const people = `the recorded start of ${problem.count} ${problem.count === 1 ? 'person' : 'people'}`
+  const effect = 'their positions timed before their start are not being recorded, except for any earlier period they were taking part'
   return {
-    word: 'Clock behind', alarm: `LAPTOP CLOCK IS BEHIND: it is earlier than when ${people}, so ${effect}`,
-    clause: `laptop clock is earlier than when ${people}, so ${effect}`,
-    issue: `Laptop clock is earlier than when ${people} (up to ${until}). They stay on the map, but ${effect}. The app does not add the missing positions later`,
+    word: 'Clock behind', alarm: `LAPTOP CLOCK IS BEHIND: it is earlier than ${people}, so ${effect}`,
+    clause: `laptop clock is earlier than ${people}, so ${effect}`,
+    issue: `Laptop clock is earlier than ${people} (up to ${until}), so ${effect}. The app does not add the missing positions later`,
   }
 }
 

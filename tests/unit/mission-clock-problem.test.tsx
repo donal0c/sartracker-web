@@ -87,16 +87,21 @@ describe('laptop clock behind the mission start [audit B4a]', () => {
     }
   })
 
-  it('never promises that positions will be saved, and says people added later start later', () => {
+  it('never promises saving, and goes by the recorded start, not when someone was added or whether the map shows them', () => {
     const paused = { phase: 'paused' as const }
     const record = { evidenceState: 'degraded' }
     for (const overrides of [{}, paused, record]) {
       const mission = headline(MISSION_BEHIND, overrides)
       expect(mission.issues.join(' ')).not.toMatch(/from then on/u)
-      expect(mission.issues.join(' ')).toContain('Anyone added after that start is not recorded until the time they were added')
+      expect(mission.issues.join(' ')).toContain('Anyone whose own recorded start is later may not be recorded until that start')
       const people = headline({ affected: 'people', count: 1, until: LATER }, overrides)
       expect(people.issues.join(' ')).not.toMatch(/from then on/u)
+      expect(people.alarm).toContain('is earlier than the recorded start of 1 person')
       expect(people.alarm).toContain('except for any earlier period they were taking part')
+      // History can be chosen from before the time someone was added, and locations can be hidden.
+      for (const words of [mission, people].flatMap((result) => [result.alarm, ...result.issues])) {
+        expect(words).not.toMatch(/added|on the map/u)
+      }
     }
   })
 })

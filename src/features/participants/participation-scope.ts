@@ -137,6 +137,11 @@ export function createParticipationScope(input: ScopeInput): ParticipationScope 
     return false
   }
 
+  /** The latest start of a group still selected, for a member shown before their joining is saved. */
+  const openGroupStart = [...groupParticipantsByTeam.values()].flat()
+    .filter((participant) => participant.removed_at === null)
+    .map((participant) => participant.effective_from).sort().at(-1) ?? null
+
   const currentStarts = new Map<string, string | null>()
   const liveTrails = new WeakMap<Trail, { ids: ReadonlySet<string>; result: Trail }>()
   const evidenceTrails = new WeakMap<Trail, Trail>()
@@ -244,7 +249,7 @@ export function createParticipationScope(input: ScopeInput): ParticipationScope 
   function waitingForClockAt(timestamp: string): readonly { readonly deviceId: string; readonly from: string }[] {
     return operationalDeviceIdsAt(timestamp).flatMap((deviceId) => {
       const from = currentStart(deviceId) ?? (includesAt(deviceId, timestamp) ? null
-        : firstEvidenceTimestampAtOrAfter(deviceId, timestamp, LATEST_TIMESTAMP))
+        : firstEvidenceTimestampAtOrAfter(deviceId, timestamp, LATEST_TIMESTAMP) ?? openGroupStart)
       return from === null || from <= timestamp ? [] : [{ deviceId, from }]
     })
   }

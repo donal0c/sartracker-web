@@ -87,6 +87,26 @@ describe('participation scope [DON-271]', () => {
       expect(scope.activeDeviceIdsAt(start)).toEqual(['11', '12'])
     })
 
+    it('goes by the start chosen for someone, not by when they were added', () => {
+      const scope = createParticipationScope({
+        participants: [participant({ effective_from: start, added_at: '2026-08-20T11:20:00.000Z' })], membershipEvents: [],
+      })
+      const between = position('11', '2026-08-20T11:10:00.000Z')
+      const snapshot = { devices: [], positions: [between], breadcrumbs: [] }
+      expect(scope.filterEvidenceSnapshot(snapshot, now).positions).toEqual([between])
+      expect(scope.waitingForClockAt(now)).toEqual([{ deviceId: '11', from: start }])
+      expect(scope.waitingForClockAt(start)).toEqual([])
+    })
+
+    it('counts a group member who is shown before their joining is saved', () => {
+      const scope = createParticipationScope({
+        participants: [{ ...group, effective_from: start }], membershipEvents: [], observedCurrentDeviceIds: ['12'],
+      })
+      expect(scope.operationalDeviceIdsAt(now)).toEqual(['12'])
+      expect(scope.waitingForClockAt(now)).toEqual([{ deviceId: '12', from: start }])
+      expect(scope.waitingForClockAt(start)).toEqual([])
+    })
+
     it('covers people added on the fast clock when the mission start is right', () => {
       const scope = createParticipationScope({
         participants: [participant({ traccar_device_id: '10' }),

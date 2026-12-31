@@ -13,7 +13,7 @@ const CLOCK_CHECK_INTERVAL_MS = 1_000
  */
 export type MissionClockProblem =
   | { readonly affected: 'mission'; readonly until: string }
-  /** The mission start has passed, but not the time these people were added. `until` is the last of them. */
+  /** The mission start has passed, but not the recorded start of these people. `until` is the last of them. */
   | { readonly affected: 'people'; readonly count: number; readonly until: string }
 
 /**
