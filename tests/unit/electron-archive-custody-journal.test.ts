@@ -518,6 +518,36 @@ describe('archive custody metadata journal', () => {
     }
   })
 
+  it('settles a retained staging file only with its identity [audit B7]', async () => {
+    const db = createDatabase()
+    try {
+      let sourceIdentity: Record<string, unknown> | null = null
+      const journal = createArchiveCustodyJournal({
+        db,
+        archiveDirectory,
+        now: () => timestamp,
+        randomUuid: vi.fn().mockReturnValueOnce(quarantineId).mockReturnValue(maintenanceOperationId),
+        runCustodyOperation: async (ticket) => ({ ...resultFor(ticket, 'staging_retained'), sourceIdentity }),
+      })
+      journal.planBuildingWithinTransaction(buildingInput())
+      const receipt = creationReceipt()
+      journal.recordPublishPrepared({ operationId, expectedRevision: 1, receipt, observedAt: timestamp })
+
+      await expect(journal.reconcileActive()).rejects.toMatchObject({
+        code: 'ARCHIVE_CUSTODY_JOURNAL_RESULT_SUBSTITUTED',
+      })
+      expect(journal.readActive()).toMatchObject({ state: 'quarantine_planned' })
+      // An interrupted publish leaves the same file at its staging and final names.
+      sourceIdentity = { ...receipt.temporaryFileIdentity, linkCount: 2 }
+      await expect(journal.reconcileActive()).resolves.toMatchObject({
+        state: 'staging_retained', lastErrorCode: 'publish_not_completed',
+      })
+      expect(journal.readActive()).toBeNull()
+    } finally {
+      db.close()
+    }
+  })
+
   it('rechecks the registry witness inside the terminal settlement transaction', async () => {
     const db = createDatabase()
     let invalidateAtAdmission = false
