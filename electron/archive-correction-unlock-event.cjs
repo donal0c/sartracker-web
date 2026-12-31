@@ -1,6 +1,11 @@
 'use strict'
 
-const { normalizeRestoredAttachmentPath } = require('./archive-attachments.cjs')
+const {
+  ArchiveAttachmentError,
+  normalizeRestoredAttachmentPath,
+  readEventAttachment,
+  readVersionAttachment,
+} = require('./archive-attachments.cjs')
 const {
   createOperationAttachmentPathCheck,
   isCorrectionAttachmentNameFrom,
@@ -112,10 +117,17 @@ function relativeAttachmentPath(missionId, attachmentPath) {
  * Requires the relocation list to be exactly the photo references the mission held when
  * the restore committed: none missing, invented or naming another photo. Versions and
  * events are append-only, so records added by later edits are told apart by their audit
- * event, which follows the unlock.
+ * event, which follows the unlock. Each stored record is read by the archive reader's own
+ * rules, so evidence it would refuse is refused here even when the list omits it too.
  */
 function matchesRestoredReferences(database, missionId, unlockEventRowid, relocations) {
-  const restored = readRestoredReferences(database, missionId, unlockEventRowid)
+  let restored
+  try {
+    restored = readRestoredReferences(database, missionId, unlockEventRowid)
+  } catch (error) {
+    if (error instanceof ArchiveAttachmentError) return false
+    throw error
+  }
   return restored.size === relocations.length
     && relocations.every(({ referenceKind, referenceId, replacement }) => {
       const reference = restored.get(`${referenceKind}\0${referenceId}`)
@@ -124,18 +136,19 @@ function matchesRestoredReferences(database, missionId, unlockEventRowid, reloca
     })
 }
 
-/** Reads each photo reference as the restore left it, keyed by its kind and record ID. */
+/**
+ * Reads each photo reference as the restore left it, keyed by its kind and record ID.
+ * A record that the archive reader would refuse throws ArchiveAttachmentError.
+ */
 function readRestoredReferences(database, missionId, unlockEventRowid) {
   const references = new Map()
-  const add = (kind, id, photo, relativePath = null) => {
-    if (photo !== null && photo !== '') references.set(`${kind}\0${id}`, { photo, relativePath })
+  const add = (kind, id, photo, relativePath) => {
+    if (photo !== undefined && photo !== null && photo !== '') references.set(`${kind}\0${id}`, { photo, relativePath })
   }
   // A marker edited after the restore keeps its restored photo in the version before the edit.
   const restoredPhotos = new Map()
   const editedMarkers = new Set()
-  // Damaged JSON leaves its reference out, which is a mismatch rather than a reader failure.
-  for (const version of database.prepare(`SELECT id, object_id,
-      CASE WHEN json_valid(state_json) THEN json_extract(state_json, '$.attachment_path') END AS photo,
+  for (const version of database.prepare(`SELECT id, object_id, state_json,
       EXISTS (SELECT 1 FROM mission_events AS event
         WHERE event.id = mission_object_versions.audit_event_id AND event.rowid > ?) AS follows
     FROM mission_object_versions WHERE mission_id = ? AND object_type = 'marker'
@@ -143,22 +156,22 @@ function readRestoredReferences(database, missionId, unlockEventRowid) {
     if (version.follows === 1) {
       editedMarkers.add(version.object_id)
     } else {
-      restoredPhotos.set(version.object_id, version.photo)
-      add('marker_version', version.id, version.photo)
+      const photo = readVersionAttachment(version.state_json)
+      restoredPhotos.set(version.object_id, photo)
+      add('marker_version', version.id, photo, null)
     }
   }
   for (const marker of database.prepare('SELECT id, attachment_path AS photo FROM markers WHERE mission_id = ?')
     .iterate(missionId)) {
-    add('marker', marker.id, editedMarkers.has(marker.id) ? restoredPhotos.get(marker.id) ?? null : marker.photo)
+    add('marker', marker.id, editedMarkers.has(marker.id) ? restoredPhotos.get(marker.id) : marker.photo, null)
   }
-  for (const event of database.prepare(`SELECT id, event_type,
-      CASE WHEN json_valid(details_json) THEN json_extract(details_json, '$.attachment_path') END AS photo,
-      CASE WHEN json_valid(details_json) AND json_extract(details_json, '$.custody_version') = 2
-        THEN json_extract(details_json, '$.relative_path') END AS relative_path
-    FROM mission_events WHERE mission_id = ? AND rowid < ? AND event_type IN (
+  for (const event of database.prepare(`SELECT id, event_type, details_json FROM mission_events
+    WHERE mission_id = ? AND rowid < ? AND event_type IN (
       'marker_attachment_ingested', 'marker_created', 'marker_updated', 'marker_deleted')`)
     .iterate(missionId, unlockEventRowid)) {
-    add(event.event_type, event.id, event.photo, event.relative_path)
+    const { details } = readEventAttachment(event.event_type, event.details_json, missionId)
+    add(event.event_type, event.id, details.attachment_path,
+      details.custody_version === 2 ? details.relative_path : null)
   }
   return references
 }

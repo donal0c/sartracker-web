@@ -184,6 +184,24 @@ function readCustodyV2(details, missionId, attachmentPath) {
   })
 }
 
+/** Reads the photo path held by one stored marker version, rejecting a corrupt record. */
+function readVersionAttachment(stateJson) {
+  return parseReferenceJson(stateJson, 'marker-version evidence').attachment_path
+}
+
+/** Reads the photo path and custody held by one stored audit event, rejecting an incomplete record. */
+function readEventAttachment(eventType, detailsJson, missionId) {
+  const details = parseReferenceJson(detailsJson, 'attachment audit evidence')
+  if (eventType !== 'marker_attachment_ingested') return { details, custody: undefined }
+  if (typeof details.attachment_path !== 'string') {
+    throw new ArchiveAttachmentError(
+      'ARCHIVE_ATTACHMENT_INVALID',
+      'Mission archive attachment custody event has no path.',
+    )
+  }
+  return { details, custody: readCustodyV2(details, missionId, details.attachment_path) }
+}
+
 /** Enumerates every current, immutable-version and audit attachment reference. */
 function enumerateReferences(db, missionId) {
   const records = new Map()
@@ -204,9 +222,8 @@ function enumerateReferences(db, missionId) {
     WHERE mission_id = ? AND object_type = 'marker'
     ORDER BY object_id, version_sequence, id`).iterate(missionId)
   for (const version of versions) {
-    const state = parseReferenceJson(version.state_json, 'marker-version evidence')
     addReference(records, {
-      path: state.attachment_path,
+      path: readVersionAttachment(version.state_json),
       referenceKind: 'marker_version',
       referenceId: version.id,
     }, budget)
@@ -216,18 +233,7 @@ function enumerateReferences(db, missionId) {
     WHERE mission_id = ? AND event_type IN (?, ?, ?, ?)
     ORDER BY timestamp, rowid`).iterate(missionId, ...ATTACHMENT_EVENT_TYPES)
   for (const event of events) {
-    const details = parseReferenceJson(event.details_json, 'attachment audit evidence')
-    if (event.event_type === 'marker_attachment_ingested'
-      && typeof details.attachment_path !== 'string') {
-      throw new ArchiveAttachmentError(
-        'ARCHIVE_ATTACHMENT_INVALID',
-        'Mission archive attachment custody event has no path.',
-      )
-    }
-    const custody = event.event_type === 'marker_attachment_ingested'
-      && typeof details.attachment_path === 'string'
-      ? readCustodyV2(details, missionId, details.attachment_path)
-      : undefined
+    const { details, custody } = readEventAttachment(event.event_type, event.details_json, missionId)
     addReference(records, {
       path: details.attachment_path,
       referenceKind: event.event_type,
@@ -672,6 +678,8 @@ module.exports = {
   projectAttachmentEntryProofs,
   projectAttachmentManifest,
   readCustodyV2,
+  readEventAttachment,
+  readVersionAttachment,
   readArchiveAttachmentReferenceLedger,
   streamArchiveAttachment,
   verifyArchiveAttachmentEntryProofs,

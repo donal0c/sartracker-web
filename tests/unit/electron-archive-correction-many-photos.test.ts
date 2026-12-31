@@ -873,6 +873,46 @@ describe('archive correction for a mission with many photos [audit B8]', () => {
         await expect(store.getMission(missionId)).resolves.toMatchObject({ storage_state: 'cleanup_in_progress' })
         await expect(store.readMissionReview({ missionId, includeTelemetry: false, auditLimit: 500 })).rejects.toThrow()
       }
+      // Stored evidence and the list damaged together, so that the two still agree.
+      const custodyEntry = original.find(({ replacement }) => replacement.relative_path !== undefined) as Relocation
+      const legacyEntry = original.find((entry) => isKind('marker_attachment_ingested')(entry)
+        && entry.replacement.relative_path === undefined) as Relocation
+      const createdEntry = original.find(isKind('marker_created')) as Relocation
+      const versionEntry = original.find(isKind('marker_version')) as Relocation
+      const without = (removed: Relocation) => original.filter((entry) => entry !== removed)
+      const withoutRelativePaths = original.map((entry) => (entry !== custodyEntry ? entry : {
+        ...entry, previous: { attachment_path: entry.previous.attachment_path },
+        replacement: { attachment_path: entry.replacement.attachment_path },
+      }))
+      const removeField = (field: string) => (json: string) => {
+        const { [field]: removed, ...rest } = JSON.parse(json) as Row
+        expect(removed).toBeDefined()
+        return JSON.stringify(rest)
+      }
+      const combined: readonly (readonly [string, Relocation, (json: string) => string, unknown[]])[] = [
+        ['version 2 custody without its relative path', custodyEntry, removeField('relative_path'), withoutRelativePaths],
+        ['version 2 custody without its digest', custodyEntry, removeField('sha256'), original],
+        ['an ingestion event without its photo', legacyEntry, removeField('attachment_path'), without(legacyEntry)],
+        ['a corrupt event', createdEntry, () => '{', without(createdEntry)],
+        ['a corrupt marker version', versionEntry, () => '{', without(versionEntry)],
+      ]
+      for (const [label, { referenceKind, referenceId }, damageRecord, list] of combined) {
+        const [table, column] = referenceKind === 'marker_version'
+          ? ['mission_object_versions', 'state_json'] : ['mission_events', 'details_json']
+        const stored = withDatabase(userDataPath, (database) => String(database
+          .prepare(`SELECT ${column} AS json FROM ${table} WHERE id = ?`).get(referenceId).json))
+        const write = (json: string) => withDatabase(userDataPath, (database) => database
+          .prepare(`UPDATE ${table} SET ${column} = ? WHERE id = ?`).run(json, referenceId))
+        write(damageRecord(stored))
+        editRelocations(userDataPath, () => list)
+        expect((await store.getMission(missionId)).storage_state, label).toBe('cleanup_in_progress')
+        await expect(store.readMissionReview({ missionId, includeTelemetry: false, auditLimit: 500 }), label)
+          .rejects.toThrow()
+        await expect(store.readMissionReplay({
+          missionId, selectedTime: new Date().toISOString(), trackLimit: 1_000,
+        }), label).rejects.toThrow()
+        write(stored)
+      }
       editRelocations(userDataPath, () => original)
       const markers = withDatabase(userDataPath, (database) => database
         .prepare('SELECT * FROM markers WHERE mission_id = ? ORDER BY display_order LIMIT 3').all(missionId)) as Row[]
