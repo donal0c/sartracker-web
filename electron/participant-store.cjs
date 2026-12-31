@@ -246,6 +246,9 @@ function createParticipantStore(options) {
       }
       const removedBy = normalizeActor(input?.removed_by, 'Participant remover')
       const removedAt = readNow()
+      if (removedAt < participant.added_at) {
+        throw new Error("This laptop's clock is earlier than when this person or team was added, so they cannot be removed until the clock passes that time.")
+      }
       const transaction = db.transaction(() => {
         db.prepare(`UPDATE mission_participants
           SET removed_at = ?, removed_by = ? WHERE id = ?`)

@@ -50,7 +50,8 @@ describe('participation scope [DON-271]', () => {
     const scope = createParticipationScope({
       participants: [
         participant({ removed_at: change }),
-        participant({ id: 'participant-12', traccar_device_id: '12', effective_from: change }),
+        participant({ id: 'participant-12', traccar_device_id: '12', effective_from: change,
+          removed_at: '2026-08-20T12:00:00.000Z' }),
       ],
       membershipEvents: [],
     })
@@ -60,6 +61,137 @@ describe('participation scope [DON-271]', () => {
     expect(scope.filterSnapshot(snapshot, before.timestamp).breadcrumbs).toEqual([before])
     expect(scope.filterSnapshot(snapshot, change).breadcrumbs).toEqual([after])
     expect(scope.filterEvidenceSnapshot(snapshot, change).breadcrumbs).toEqual([before, after])
+  })
+
+  describe('while the laptop clock is behind saved start times [audit B4a]', () => {
+    const start = '2026-08-20T11:00:00.000Z'
+    const now = '2026-08-20T10:10:00.000Z'
+    const group = participant({ id: 'group', kind: 'group', traccar_device_id: null, mission_team_id: 'team-101' })
+
+    it('shows people who are taking part, without recording anything earlier than their start', () => {
+      const scope = createParticipationScope({
+        participants: [participant({ effective_from: start }), { ...group, effective_from: start }],
+        membershipEvents: [membership({ observed_at: start })],
+      })
+      const positions = [position('11', now), position('12', now), position('99', now)]
+      const snapshot = { devices: [], positions, breadcrumbs: positions }
+      expect(scope.filterSnapshot(snapshot, now).positions).toEqual(positions.slice(0, 2))
+      expect(scope.filterEvidenceSnapshot(snapshot, now)).toMatchObject({ positions: [], breadcrumbs: [] })
+      // If it is the laptop that is slow, a fix timed after the start is still evidence.
+      const later = position('11', '2026-08-20T11:10:00.000Z')
+      expect(scope.filterEvidenceSnapshot({ ...snapshot, positions: [later] }, now).positions).toEqual([later])
+      expect(scope.waitingForClockAt(now)).toEqual([
+        { deviceId: '11', from: start }, { deviceId: '12', from: start }])
+      expect(scope.waitingForClockAt('2026-08-20T10:59:59.999Z')).toHaveLength(2)
+      expect(scope.waitingForClockAt(start)).toEqual([])
+      expect(scope.activeDeviceIdsAt(start)).toEqual(['11', '12'])
+    })
+
+    it('goes by the start chosen for someone, not by when they were added', () => {
+      const scope = createParticipationScope({
+        participants: [participant({ effective_from: start, added_at: '2026-08-20T11:20:00.000Z' })], membershipEvents: [],
+      })
+      const between = position('11', '2026-08-20T11:10:00.000Z')
+      const snapshot = { devices: [], positions: [between], breadcrumbs: [] }
+      expect(scope.filterEvidenceSnapshot(snapshot, now).positions).toEqual([between])
+      expect(scope.waitingForClockAt(now)).toEqual([{ deviceId: '11', from: start }])
+      expect(scope.waitingForClockAt(start)).toEqual([])
+    })
+
+    it('counts a group member who is shown before their joining is saved', () => {
+      const scope = createParticipationScope({
+        participants: [{ ...group, effective_from: start }], membershipEvents: [], observedCurrentMembers: [{ deviceId: '12', groupStart: start }],
+      })
+      expect(scope.operationalDeviceIdsAt(now)).toEqual(['12'])
+      expect(scope.waitingForClockAt(now)).toEqual([{ deviceId: '12', from: start }])
+      expect(scope.waitingForClockAt(start)).toEqual([])
+    })
+
+    it('covers people added on the fast clock when the mission start is right', () => {
+      const scope = createParticipationScope({
+        participants: [participant({ traccar_device_id: '10' }),
+          participant({ id: 'late', effective_from: start }), group],
+        membershipEvents: [membership({ observed_at: start })],
+      })
+      expect(scope.operationalDeviceIdsAt(now)).toEqual(['10', '11', '12'])
+      expect(scope.waitingForClockAt(now).map((row) => row.deviceId)).toEqual(['11', '12'])
+    })
+
+    it('hides someone who left while it was behind, and shows them again once the roster lists them', () => {
+      const input = {
+        participants: [group, participant({ id: 'gone', effective_from: start, removed_at: '2026-08-20T11:05:00.000Z' })],
+        membershipEvents: [membership({ observed_at: start, sequence: 1 }),
+          membership({ id: 'left', change: 'left', observed_at: '2026-08-20T10:05:00.000Z', sequence: 2 })],
+      }
+      expect(createParticipationScope(input).operationalDeviceIdsAt(now)).toEqual([])
+      const rejoined = createParticipationScope({ ...input, observedCurrentMembers: [{ deviceId: '12', groupStart: group.effective_from }] })
+      expect(rejoined.operationalDeviceIdsAt(now)).toEqual(['12'])
+      // Shown, but still not recorded, so the alarm has to count them.
+      expect(rejoined.waitingForClockAt(now)).toEqual([{ deviceId: '12', from: start }])
+    })
+
+    it('hides someone whose second departure was never written, before and after the clock catches up', () => {
+      // Joined 11:00, left 11:10, clock back, rejoined 10:30, left again 10:40.
+      const input = { participants: [{ ...group, effective_from: '2026-08-20T10:00:00.000Z' }], membershipEvents: [
+        membership({ observed_at: start, sequence: 1 }),
+        membership({ id: 'left', change: 'left', observed_at: '2026-08-20T11:10:00.000Z', sequence: 2 }),
+        membership({ id: 'back', observed_at: '2026-08-20T10:30:00.000Z', sequence: 3 }),
+      ] }
+      expect(createParticipationScope(input).operationalDeviceIdsAt('2026-08-20T11:20:00.000Z')).toEqual([])
+      expect(createParticipationScope({ ...input, observedCurrentMembers: [{ deviceId: '12', groupStart: group.effective_from }] })
+        .operationalDeviceIdsAt('2026-08-20T10:35:00.000Z')).toEqual(['12'])
+    })
+
+    it('counts someone added again until their current start, even inside an earlier period', () => {
+      const scope = createParticipationScope({ membershipEvents: [], participants: [
+        participant({ id: 'first', effective_from: '2026-08-20T10:00:00.000Z', removed_at: '2026-08-20T10:30:00.000Z' }),
+        participant({ id: 'again', effective_from: start }),
+      ] })
+      for (const time of ['10:15', '10:35', '10:59']) {
+        expect(scope.waitingForClockAt(`2026-08-20T${time}:00.000Z`)).toEqual([{ deviceId: '11', from: start }])
+      }
+      expect(scope.waitingForClockAt(start)).toEqual([])
+      // What counts as evidence is unchanged.
+      expect(scope.includesAt('11', '2026-08-20T10:15:00.000Z')).toBe(true)
+      expect(scope.includesAt('11', '2026-08-20T10:35:00.000Z')).toBe(false)
+    })
+
+    it("counts someone back in a group until that group's start, even inside an earlier individual period", () => {
+      const scope = createParticipationScope({
+        participants: [
+          participant({ traccar_device_id: '12', effective_from: '2026-08-20T10:00:00.000Z', removed_at: '2026-08-20T10:30:00.000Z' }),
+          { ...group, effective_from: start },
+        ],
+        membershipEvents: [membership({ observed_at: start, sequence: 1 }),
+          membership({ id: 'left', change: 'left', observed_at: '2026-08-20T11:10:00.000Z', sequence: 2 }),
+          membership({ id: 'back', observed_at: '2026-08-20T10:15:00.000Z', sequence: 3 })],
+        observedCurrentMembers: [{ deviceId: '12', groupStart: start }],
+      })
+      for (const time of ['10:15:00', '10:29:59', '10:30:00', '10:59:59']) {
+        expect(scope.waitingForClockAt(`2026-08-20T${time}.000Z`)).toEqual([{ deviceId: '12', from: start }])
+      }
+      expect(scope.waitingForClockAt(start)).toEqual([])
+      // What counts as evidence is unchanged.
+      expect(scope.includesAt('12', '2026-08-20T10:15:00.000Z')).toBe(true)
+      expect(scope.includesAt('12', '2026-08-20T10:30:00.000Z')).toBe(false)
+    })
+
+    it('does not count someone already covered without a break when they were added a second way', () => {
+      const scope = createParticipationScope({ membershipEvents: [], participants: [
+        participant({ id: 'first', effective_from: '2026-08-20T10:00:00.000Z' }),
+        participant({ id: 'second', effective_from: start }),
+      ] })
+      expect(scope.waitingForClockAt(now)).toEqual([])
+    })
+
+    it('keeps the last known position of someone taking part during an outage', () => {
+      const scope = createParticipationScope({ participants: [participant({ effective_from: start })], membershipEvents: [] })
+      const prior = { ...position('11', '2026-08-20T10:05:00.000Z'), data_origin: 'cache' as const }
+      const device = { device_id: '11', name: 'Radio', unique_id: null, category: null,
+        status: 'unknown' as const, last_seen: prior.timestamp, suspect_contact: true as const }
+      expect(scope.filterSnapshot({ devices: [device], positions: [prior], breadcrumbs: [] }, now))
+        .toMatchObject({ devices: [{ last_seen: prior.timestamp }], positions: [prior] })
+    })
   })
 
   it('evaluates direct participant windows at each fix timestamp', () => {

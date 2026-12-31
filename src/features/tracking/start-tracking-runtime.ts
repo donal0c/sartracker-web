@@ -1847,9 +1847,10 @@ export async function startTrackingRuntime(
       // Some contacts exist only in the cache (including unverified clocks).
       // Keep the original cache age and never submit them as mission evidence.
       const scope = trustedOperationalScope?.scope
+      const waiting = new Set(scope?.waitingForClockAt(now().toISOString()).map((row) => row.deviceId))
       const age = Math.floor(calculateCacheAgeMs(startupCachedAt, now()) / 1000)
       const prior = startupContacts.filter(p => !currentContacts.has(p.device_id) &&
-        (dependencies.missionModelEnabled !== true || scope?.includesAt(p.device_id, p.timestamp)))
+        (dependencies.missionModelEnabled !== true || waiting.has(p.device_id) || scope?.includesAt(p.device_id, p.timestamp)))
         .map(p => ({ ...p, cache_age_seconds: age }))
       const restored = restoreSuspectContacts({ ...snapshot, breadcrumbs: prior }, now())
       snapshot = { ...snapshot, devices: restored.devices, positions: restored.positions }

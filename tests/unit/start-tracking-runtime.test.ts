@@ -98,6 +98,36 @@ describe('startTrackingRuntime', () => {
       expect(addPosition).not.toHaveBeenCalled()
     } finally { await stop() }
   })
+  it('keeps a cache-only contact while the laptop clock is behind their start [audit B4a]', async () => {
+    setActiveMission()
+    const deviceId = SNAPSHOT.devices[0]!.device_id
+    const start = '2026-04-06T11:30:00.000Z'
+    const scope = createParticipationScope({ membershipEvents: [], participants: [{
+      id: 'person', mission_id: 'mission-1', kind: 'device', traccar_device_id: deviceId, mission_team_id: null,
+      provenance: 'explicit', effective_from: start, added_at: start, added_by: 'Coordinator',
+      removed_at: null, removed_by: null, traccar_group_id: null, team_name: null,
+    }] })
+    const applySnapshot = vi.fn()
+    let hooks!: Parameters<Parameters<typeof startTrackingRuntime>[0]['createPoller']>[1]
+    const stop = await startTrackingRuntime({
+      config: { baseUrl: 'http://synthetic.invalid' }, createClient: () => ({}),
+      createPoller: (_client, input) => { hooks = input; return { start: vi.fn(), stop: vi.fn() } },
+      cache: { read: vi.fn().mockResolvedValue(JSON.stringify({ ...CACHED_SNAPSHOT,
+        mission_id: 'mission-1', cached_at: '2026-04-06T10:31:00.000Z' })), write: vi.fn() },
+      missionStore: createMissionStoreStub({ getActiveMission: async () => ({ id: 'mission-1' }) }),
+      missionModelEnabled: true, readParticipationScope: () => scope,
+      readParticipationScopeMissionId: () => 'mission-1', readParticipationScopeStatus: () => 'ready',
+      applySnapshot, applyStatus: vi.fn(), now: () => new Date('2026-04-06T10:40:00Z'),
+    })
+    try {
+      await hooks.onSnapshot({ devices: [{ ...SNAPSHOT.devices[0]!, suspect_contact: true as const, last_seen: null,
+        status: 'unknown' as const }], positions: [], breadcrumbs: [] },
+      { historyResetKey: 'mission-1', missionEvidenceId: 'mission-1' })
+      expect(applySnapshot.mock.calls.at(-1)![0]).toMatchObject({
+        positions: [{ timestamp: CACHED_SNAPSHOT.positions[0]!.timestamp, data_origin: 'cache', device_cache_stale: true }],
+      })
+    } finally { await stop() }
+  })
   it('retains request diagnostics on replacement client configuration [A-R21]', async () => {
     const recordDiagnostic = vi.fn()
     const createClient = vi.fn().mockReturnValue({})
