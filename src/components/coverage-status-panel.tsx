@@ -1,4 +1,6 @@
 import { useState } from 'react'
+import { checkHistoryLeftOut, describeHistoryLeftOut } from '../features/participants/participant-history-exclusions'
+import { useParticipantStore } from '../features/participants/participant-store'
 import type { CoverageState } from '../features/tracking/coverage-controller'
 import type { ParticipantHistoryRetryOutcome } from '../features/tracking/participant-history-retry'
 import type { CoverageErrorClass } from '../features/tracking/coverage-diagnostics'
@@ -26,9 +28,12 @@ type CoverageStatusPanelProps = {
 
 /** Renders calm, database-backed mission-history progress and recovery controls. */
 export function CoverageStatusPanel(props: CoverageStatusPanelProps) {
-  const [fetchOutcome, setFetchOutcome] = useState<string | null>(null)
+  const [fetchOutcome, setFetchOutcome] = useState<ParticipantHistoryRetryOutcome | null>(null)
+  const historyExclusions = useParticipantStore((store) => store.historyExclusions)
   if (props.state.status === 'inactive') return null
 
+  /** Why finished history may not be called complete, or null when nothing was left out [audit S1]. */
+  const leftOutNote = describeHistoryLeftOut(checkHistoryLeftOut(historyExclusions, props.state.missionId))
   const summary = summarizeCoverageStatus(props.state)
   const freshness = describeCurrentPositionsFreshness(props.trackingLive !== false)
   const blockers = new Set(props.state.blockers ?? [])
@@ -129,6 +134,7 @@ export function CoverageStatusPanel(props: CoverageStatusPanelProps) {
             </p>
           ) : attentionShown || (props.dotsOnly && props.state.status === 'complete') ? null : props.state.status === 'complete' ? (
             <CompleteSummary
+              leftOutNote={leftOutNote}
               omittedDeviceCount={props.omittedDeviceCount}
               omittedOutingCount={props.omittedOutingCount}
               unassignedOmitted={props.unassignedOmitted}
@@ -203,8 +209,10 @@ export function CoverageStatusPanel(props: CoverageStatusPanelProps) {
             onClick={() => {
               setFetchOutcome(null)
               void fetchParticipantHistory().then(
-                (outcome) => setFetchOutcome(describeFetchOutcome(outcome)),
-                (error: unknown) => setFetchOutcome(error instanceof Error ? error.message : String(error)),
+                setFetchOutcome,
+                (error: unknown) => setFetchOutcome({
+                  kind: 'unavailable', reason: error instanceof Error ? error.message : String(error),
+                }),
               )
             }}
             type="button"
@@ -213,7 +221,7 @@ export function CoverageStatusPanel(props: CoverageStatusPanelProps) {
           </button>
         ) : null}
         {offerFetch && fetchOutcome !== null ? (
-          <p data-testid="coverage-fetch-outcome">{fetchOutcome}</p>
+          <p data-testid="coverage-fetch-outcome">{describeFetchOutcome(fetchOutcome, leftOutNote)}</p>
         ) : null}
         {showRetry ? (
           <button
@@ -267,6 +275,8 @@ export function CoverageStatusPanel(props: CoverageStatusPanelProps) {
 }
 
 function CompleteSummary(props: {
+  /** What may be missing from finished history; null when nothing was left out. */
+  readonly leftOutNote: string | null
   readonly omittedDeviceCount: number
   readonly omittedOutingCount: number
   readonly unassignedOmitted: boolean
@@ -278,7 +288,9 @@ function CompleteSummary(props: {
     props.unassignedOmitted
   return (
     <div className="mt-1" data-testid="coverage-complete">
-      <p>{omitted ? 'All selected history shown' : 'All mission history shown'}</p>
+      <p>{props.leftOutNote === null
+        ? omitted ? 'All selected history shown' : 'All mission history shown'
+        : `${omitted ? 'Selected' : 'Mission'} history has finished loading, but ${props.leftOutNote}.`}</p>
       {omitted ? (
         <p data-testid="coverage-omission-summary">
           {formatOmissionSummary(props)} {props.freshness}
@@ -386,9 +398,14 @@ function describeOverdue(blockers: readonly string[]): OverdueReason | null {
 }
 
 /** Words for what asking tracking to fetch participant history achieved. */
-function describeFetchOutcome(outcome: ParticipantHistoryRetryOutcome): string {
+function describeFetchOutcome(outcome: ParticipantHistoryRetryOutcome, leftOutNote: string | null): string {
   if (outcome.kind === 'unavailable') return outcome.reason
-  if (outcome.kind === 'complete') return 'Participant history is complete.'
+  if (outcome.kind === 'complete') {
+    // Nothing left to fetch is not the same as nothing missing [audit S1].
+    return leftOutNote === null
+      ? 'Participant history is complete.'
+      : `Participant history has finished loading, but ${leftOutNote}.`
+  }
   const unfetchable = outcome.unfetchableDeviceCount
   return `Fetching participant history.${unfetchable > 0 ? ` ${unfetchable} device(s) cannot be fetched.` : ''}`
 }

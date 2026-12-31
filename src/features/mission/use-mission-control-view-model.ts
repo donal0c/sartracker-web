@@ -20,6 +20,7 @@ import { useMissionStore, type MissionRuntimePhase } from './mission-store'
 import type { MissionTimerState } from './mission-timers'
 import { useMissionTimer } from './use-mission-timer'
 import { useGovernanceAdminRoster, type AdminRosterStatus } from './use-governance-admin-roster'
+import { checkHistoryLeftOut, describeHistoryLeftOut } from '../participants/participant-history-exclusions'
 import { useParticipantStore } from '../participants/participant-store'
 import { StartSelectionRefused } from '../participants/start-participant-runtime'
 import { isMissionModelEnabled } from '../runtime/mission-model-flag'
@@ -28,10 +29,10 @@ import type { ParticipantHistoryRetryOutcome } from '../tracking/participant-his
 import type { ParticipantBackfillCheckpoint } from '../../infrastructure/mission-store/tauri-mission-store'
 import {
   HISTORY_MAY_HAVE_LOADED_NOTE,
-  HISTORY_NOW_LOADED_NOTE,
   HISTORY_START_FRESH_REFUSAL,
   countPeopleStillFetchingHistoryIfKnown,
   describeHistoryIncompleteFinishRefusal,
+  describeHistoryNowLoaded,
   describeHistoryRetryStarted,
   isHistoryIncompleteFinishRefusal,
 } from './finish-refusal'
@@ -163,6 +164,7 @@ export function useMissionControlViewModel(): MissionControlViewModel {
   // supersedes a Try again result still on its way.
   const messageGeneration = useRef(0)
   const participantMissionId = useParticipantStore((state) => state.activeMissionId)
+  const historyExclusions = useParticipantStore((state) => state.historyExclusions)
   const participantError = useParticipantStore((state) => state.error)
   const backfillCheckpoints = useParticipantStore((state) => state.backfillCheckpoints)
   /** Shows a mission action failure; any history refusal it replaces goes. */
@@ -189,7 +191,8 @@ export function useMissionControlViewModel(): MissionControlViewModel {
   const actionError = !finishBlockActive
     ? actionErrorState
     : historyNowLoaded
-      ? HISTORY_NOW_LOADED_NOTE
+      ? describeHistoryNowLoaded(describeHistoryLeftOut(
+        checkHistoryLeftOut(historyExclusions, finishBlock.missionId)))
       : historyMayHaveLoaded
         ? `${HISTORY_MAY_HAVE_LOADED_NOTE}${
           finishBlock.retryError === null ? '' : ` Try again did not work: ${finishBlock.retryError}`}`

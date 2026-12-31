@@ -6,6 +6,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { CoverageStatusPanel } from '../../src/components/coverage-status-panel'
+import { useParticipantStore } from '../../src/features/participants/participant-store'
 import type { CoverageState } from '../../src/features/tracking/coverage-controller'
 import type { ParticipantHistoryRetryOutcome } from '../../src/features/tracking/participant-history-retry'
 
@@ -16,11 +17,13 @@ beforeEach(() => {
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
+  useParticipantStore.setState({ historyExclusions: { missionId: 'mission-1', devices: [] } })
 })
 
 afterEach(() => {
   act(() => root.unmount())
   host.remove()
+  useParticipantStore.setState(useParticipantStore.getInitialState())
 })
 
 describe('coverage status panel [DON-275]', () => {
@@ -68,6 +71,24 @@ describe('coverage status panel [DON-275]', () => {
     }, { onFetchParticipantHistory: async () => ({ kind: 'complete' }) })
     expect(host.querySelector('[data-testid="coverage-stalled"]')).not.toBeNull()
     expect(host.querySelector('[data-testid="coverage-fetch-participant-history"]')).not.toBeNull()
+  })
+  it.each([
+    ['complete when nothing was left out', [], 'Participant history is complete.'],
+    ['finished with positions left out when some were', [{
+      traccar_device_id: '1', device_name: null, rejected_count: 3, has_period_without_usable_fix: 0,
+      window_from: '2026-09-01T08:00:00.000Z', window_to: '2026-09-01T09:00:00.000Z',
+    }], 'Participant history has finished loading, but some positions were left out (see the Tracking panel).'],
+  ] as const)('calls fetched participant history %s [audit S1]', async (_name, devices, words) => {
+    useParticipantStore.setState({ historyExclusions: { missionId: 'mission-1', devices } })
+    render({
+      ...state('partial', { backfillIncomplete: true, updating: true, drawnFixCount: 100, totalFixCount: 100 }),
+      overdue: true, overdueBlockers: ['backfill_incomplete'],
+    }, { onFetchParticipantHistory: async () => ({ kind: 'complete' }) })
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="coverage-fetch-participant-history"]')!.click())
+    expect(host.querySelector('[data-testid="coverage-fetch-outcome"]')?.textContent).toBe(words)
+    // The line follows the check rather than keeping the words from the press.
+    act(() => useParticipantStore.setState({ historyExclusions: null }))
+    expect(host.querySelector('[data-testid="coverage-fetch-outcome"]')?.textContent).toContain('has not yet checked')
   })
   it('gives storage guidance, not rebuild advice, when saving evidence is what is overdue [DON-389]', () => {
     render({
@@ -144,6 +165,30 @@ describe('coverage status panel [DON-275]', () => {
     expect(host.textContent).toContain('All selected history shown')
     expect(host.textContent).toContain('2 devices, 1 outing omitted')
     expect(host.textContent).not.toContain('All mission history shown')
+  })
+
+  it.each([
+    ['left out', [{
+      traccar_device_id: '1', device_name: null, rejected_count: 3, has_period_without_usable_fix: 0,
+      window_from: '2026-09-01T08:00:00.000Z', window_to: '2026-09-01T09:00:00.000Z',
+    }], 'some positions were left out (see the Tracking panel)'],
+    ['that could not be checked', null, 'the app could not check whether any positions were left out'],
+  ] as const)('never says all history is shown with positions %s [audit S1]', (_name, devices, words) => {
+    useParticipantStore.setState({ historyExclusions: { missionId: 'mission-1', devices } })
+    render(state('complete'))
+    expect(host.querySelector('[data-testid="coverage-complete"]')?.textContent)
+      .toContain(`Mission history has finished loading, but ${words}.`)
+    render(state('complete'), { omittedDeviceCount: 1 })
+    expect(host.querySelector('[data-testid="coverage-complete"]')?.textContent)
+      .toContain(`Selected history has finished loading, but ${words}.`)
+    expect(host.textContent).not.toMatch(/All (mission|selected) history shown/u)
+  })
+
+  it('does not say all history is shown before what was left out has been checked [audit S1]', () => {
+    useParticipantStore.setState({ historyExclusions: null })
+    render(state('complete'))
+    expect(host.textContent).not.toContain('All mission history shown')
+    expect(host.textContent).toContain('the app has not yet checked whether any positions were left out')
   })
 
   it('never describes the Outside outings period as an outing', () => {

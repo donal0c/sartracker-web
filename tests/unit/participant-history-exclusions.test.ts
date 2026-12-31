@@ -1,7 +1,8 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import {
   buildParticipantHistoryExclusionWarning,
+  createParticipantHistoryExclusionReader,
   type ParticipantHistoryExclusions,
 } from '../../src/features/participants/participant-history-exclusions'
 import type { ParticipantHistoryExclusion } from '../../src/infrastructure/mission-store/tauri-mission-store'
@@ -48,5 +49,35 @@ describe('participant history exclusions [audit B13]', () => {
 
   it('says the trails may be incomplete when the store cannot be read', () => {
     expect(textOf(null)).toContain('EARLIER POSITIONS CHECK FAILED')
+  })
+})
+
+describe('sharing what was left out while a window is being saved [audit S1]', () => {
+  it('withholds the earlier answer, even from a read already under way, and shares it again when the save fails', async () => {
+    const shared: (ParticipantHistoryExclusions | null)[] = []
+    const reader = createParticipantHistoryExclusionReader({
+      read: () => async () => [device()],
+      currentMissionId: () => 'mission-1',
+      isActive: () => true,
+      onChange: () => undefined,
+      publish: (answer) => { shared.push(answer) },
+      logger: { warn: vi.fn() },
+    })
+    await reader.refresh()
+    const answer = { missionId: 'mission-1', devices: [device()] }
+    expect(shared.at(-1)).toEqual(answer)
+
+    await expect(reader.refreshAfter(async () => {
+      expect(shared.at(-1)).toBeNull()
+      await reader.refresh()
+      expect(shared.at(-1)).toBeNull()
+      expect(reader.warning(NOW)?.text).toContain('EARLIER POSITIONS LEFT OUT')
+      throw new Error('disk full')
+    })).rejects.toThrow('disk full')
+    expect(shared.at(-1)).toEqual(answer)
+
+    // A stopping runtime may still save a window it will not read back.
+    reader.dispose()
+    expect(shared.at(-1)).toBeNull()
   })
 })

@@ -219,6 +219,8 @@ export type MissionParticipant = {
   readonly backfill_reconciled_until?: string | null
   readonly backfill_completed?: number | null
   readonly backfill_member_count?: number | null
+  /** The devices whose history this group needs; null when that is unknown. */
+  readonly backfill_member_device_ids?: readonly string[] | null
   readonly backfill_completed_count?: number | null
   /** True when a legacy group window's starting roster was conservatively reconstructed. */
   readonly backfill_scope_inferred?: boolean | null
