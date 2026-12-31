@@ -2,6 +2,7 @@ import type {
   GpxImportIssue,
   GpxMapProjectionPage,
   GpxTrackImport,
+  MissionStore,
   GpxRestoreTarget,
   RetiredGpxPage,
   RetiredGpxStore,
@@ -31,13 +32,7 @@ type GpxStoreBoundary = Partial<RetiredGpxStore> & {
     readonly cursor?: string
   }) => Promise<GpxMapProjectionPage>
   readonly upsertGpxImport: (input: UpsertGpxTrackImportInput) => Promise<GpxTrackImport>
-  readonly updateGpxImportPresentation?: (input: {
-    readonly id: string
-    readonly mission_id: string
-    readonly display_name?: string
-    readonly metadata_json?: string | null
-    readonly expected_source_path?: string
-  }) => Promise<GpxTrackImport>
+  readonly updateGpxImportPresentation?: NonNullable<MissionStore['updateGpxImportPresentation']>
   readonly listGpxImportIssues?: (input: {
     readonly missionId: string
     readonly cursor?: string
@@ -47,9 +42,9 @@ type GpxStoreBoundary = Partial<RetiredGpxStore> & {
     readonly nextCursor: string | null
   }>
   /** The store refuses a change to a track that no longer shows the expected file [audit B5]. */
-  readonly deleteGpxImport: (importId: string, expectedSourcePath?: string) => Promise<boolean>
+  readonly deleteGpxImport: MissionStore['deleteGpxImport']
   readonly listOutings?: (missionId: string) => Promise<readonly Outing[]>
-  readonly assignGpxImportToOuting?: (input: { readonly import_id: string; readonly outing_id: string; readonly assigned_by?: string | null; readonly expected_source_path?: string }) => Promise<GpxTrackImport>
+  readonly assignGpxImportToOuting?: NonNullable<MissionStore['assignGpxImportToOuting']>
   readonly importGpxEvidencePaths?: (input: {
     readonly missionId: string
     readonly paths: readonly string[]
@@ -186,15 +181,15 @@ export type GpxRuntimeController = {
   readonly returnToFirstImports: () => Promise<void>
   readonly importFiles: (files: readonly GpxImportFileInput[]) => Promise<GpxImportOperationResult>
   readonly importPaths: (paths: readonly string[]) => Promise<GpxImportOperationResult>
-  readonly updateImportColor: (importId: string, color: string) => Promise<GpxTrackImport | null>
+  readonly updateImportColor: (selected: GpxTrackImport, color: string) => Promise<GpxTrackImport | null>
   readonly addWatchedDirectory: (directoryPath: string) => Promise<GpxImportOperationResult>
   readonly removeWatchedDirectory: (directoryPath: string) => void
   /** Reports each folder's import result before the next folder is scanned. */
   readonly rescanWatchedDirectories: (onFolderImported?: (result: GpxImportOperationResult) => void) => Promise<GpxImportOperationResult>
   /** Scans watches restored after a restart once, so new files import straight away [DON-337]. */
   readonly resumeWatchedDirectories: () => Promise<GpxImportOperationResult>
-  readonly deleteImport: (importId: string) => Promise<boolean>
-  readonly assignImportToOuting: (importId: string, outingId: string, assignedBy?: string | null) => Promise<GpxTrackImport | null>
+  readonly deleteImport: (selected: GpxTrackImport) => Promise<boolean>
+  readonly assignImportToOuting: (selected: GpxTrackImport, outingId: string, assignedBy?: string | null) => Promise<GpxTrackImport | null>
 }
 
 const GPX_RENDERER_PAGE_LIMIT = 25
@@ -395,33 +390,23 @@ export async function startGpxRuntime(
       return await importFilesIntoRuntime(files)
     },
     importPaths: async (paths) => await importPathsIntoRuntime(paths),
-    updateImportColor: async (importId: string, color: string) => {
-      const existingImport = state.imports.find((entry) => entry.id === importId)
-      if (existingImport === undefined) {
-        return null
-      }
-
-      const missionId = existingImport.mission_id
+    updateImportColor: async (selected, color) => {
+      const missionId = selected.mission_id
       const missionToken = missionGeneration
-      const metadataJson = writeGpxImportColorMetadata(existingImport.metadata_json, color)
-      const updatedImport = await changeListedTrack(missionId, missionToken, () =>
-        dependencies.gpxStore.updateGpxImportPresentation === undefined
-          ? dependencies.gpxStore.upsertGpxImport({
-              id: existingImport.id,
-              mission_id: existingImport.mission_id,
-              source_path: existingImport.source_path,
-              file_name: existingImport.file_name,
-              display_name: existingImport.display_name,
-              geometry_json: existingImport.geometry_json,
-              metadata_json: metadataJson,
-            })
-          : dependencies.gpxStore.updateGpxImportPresentation({
-              id: existingImport.id,
-              mission_id: existingImport.mission_id,
-              metadata_json: metadataJson,
-              expected_source_path: existingImport.source_path,
-            }))
-
+      const updatedImport = await changeListedTrack(missionId, missionToken, async () => {
+        const existing = selectedTrack(selected)
+        if (dependencies.gpxStore.updateGpxImportPresentation === undefined) {
+          throw new Error('This runtime cannot safely change GPX colours.')
+        }
+        return dependencies.gpxStore.updateGpxImportPresentation({
+          id: existing.id,
+          mission_id: missionId,
+          metadata_json: writeGpxImportColorMetadata(existing.metadata_json, color),
+          expected_source_path: selected.source_path,
+          expected_revision_sequence: existing.revision_sequence,
+        })
+      })
+      if (missionToken !== missionGeneration || !state.imports.some((entry) => matchesSelection(entry, selected))) return updatedImport
       state = {
         ...state,
         imports: state.imports.map((entry) =>
@@ -429,12 +414,12 @@ export async function startGpxRuntime(
         ),
         // The map keeps its thinned geometry; only the presentation changes.
         mapImports: state.mapImports.map((entry) =>
-          entry.id === updatedImport.id ? { ...entry, metadata_json: updatedImport.metadata_json } : entry,
+          matchesSelection(entry, selected) ? { ...entry, metadata_json: updatedImport.metadata_json } : entry,
         ),
         error: null,
       }
       publishRuntime()
-      recordSavedPresentation(missionId, missionToken, updatedImport.id, { metadata_json: updatedImport.metadata_json })
+      recordSavedPresentation(missionId, missionToken, selected, updatedImport)
       return updatedImport
     },
     addWatchedDirectory: async (directoryPath: string) => {
@@ -585,13 +570,11 @@ export async function startGpxRuntime(
         failures,
       )
     },
-    deleteImport: async (importId: string) => {
-      const missionId = state.activeMissionId
+    deleteImport: async (selected) => {
+      const { id: importId, mission_id: missionId } = selected
       const missionToken = missionGeneration
-      const ownedImport = state.imports.find((entry) => entry.id === importId)
-      if (missionId === null || ownedImport?.mission_id !== missionId) return false
       const didDelete = await changeListedTrack(missionId, missionToken, () =>
-        dependencies.gpxStore.deleteGpxImport(importId, ownedImport.source_path))
+        dependencies.gpxStore.deleteGpxImport(importId, selected.source_path, selectedTrack(selected).revision_sequence))
       if (!didDelete) {
         return false
       }
@@ -609,28 +592,28 @@ export async function startGpxRuntime(
       await refreshMap(missionId, () => missionToken === missionGeneration && state.activeMissionId === missionId)
       return true
     },
-    assignImportToOuting: async (importId, outingId, assignedBy) => {
-      const missionId = state.activeMissionId
+    assignImportToOuting: async (selected, outingId, assignedBy) => {
+      const missionId = selected.mission_id
       const token = refreshToken
       const missionToken = missionGeneration
-      const existing = state.imports.find((entry) => entry.id === importId)
-      if (missionId === null || existing?.mission_id !== missionId
-        || dependencies.gpxStore.assignGpxImportToOuting === undefined) return null
       const assignOuting = dependencies.gpxStore.assignGpxImportToOuting
+      if (assignOuting === undefined) return null
       const updated = await changeListedTrack(missionId, missionToken, () => assignOuting({
-        import_id: importId,
+        import_id: selected.id,
         outing_id: outingId,
-        expected_source_path: existing.source_path,
+        expected_source_path: selected.source_path,
+        expected_revision_sequence: selectedTrack(selected).revision_sequence,
         ...(assignedBy === undefined ? {} : { assigned_by: assignedBy }),
       }))
-      recordSavedPresentation(missionId, missionToken, updated.id, updated.outing_id === undefined ? {} : { outing_id: updated.outing_id })
+      if (!state.imports.some((entry) => matchesSelection(entry, selected))) return updated
+      recordSavedPresentation(missionId, missionToken, selected, updated)
       if (token !== refreshToken || state.activeMissionId !== missionId) return updated
       state = {
         ...state,
         imports: state.imports.map((entry) => entry.id === updated.id ? updated : entry),
         mapImports: state.mapImports.map((entry) =>
-          entry.id === updated.id
-            ? { ...entry, ...(updated.outing_id === undefined ? {} : { outing_id: updated.outing_id }) }
+          matchesSelection(entry, selected)
+            ? { ...entry, ...presentationOf(updated) }
             : entry),
         error: null,
       }
@@ -639,6 +622,15 @@ export async function startGpxRuntime(
     },
   }
   return controller
+
+  /** Never substitute a newer row for the one that supplied the operator's controls. */
+  function selectedTrack(selected: GpxTrackImport) {
+    const current = state.imports.find((entry) => matchesSelection(entry, selected))
+    if (state.activeMissionId !== selected.mission_id || current?.revision_sequence === undefined) {
+      throw new Error('Nothing was changed. Check the latest GPX track on the map and in the list, then choose again.')
+    }
+    return { ...current, revision_sequence: current.revision_sequence }
+  }
 
   /**
    * Restores the watches saved for a mission when it opens. Never throws: a
@@ -1111,12 +1103,18 @@ export async function startGpxRuntime(
   function recordSavedPresentation(
     missionId: string,
     missionToken: number,
-    importId: string,
-    patch: SavedPresentationPatch,
+    selected: GpxTrackImport,
+    updated: GpxTrackImport,
   ): void {
     if (missionToken !== missionGeneration || state.activeMissionId !== missionId) return
-    const earlier = savedPresentations.get(importId)
-    savedPresentations.set(importId, { sequence: ++presentationSequence, patch: { ...earlier?.patch, ...patch } })
+    const earlier = savedPresentations.get(selected.id)
+    // An outing assignment advances the revision without changing the route.
+    // Chain only consecutive operator saves, never a scan's intervening revision.
+    const first = earlier?.path === selected.source_path && earlier.patch.revision_sequence === selected.revision_sequence
+      ? earlier.first : selected.revision_sequence
+    savedPresentations.set(selected.id, {
+      sequence: ++presentationSequence, path: selected.source_path, first, patch: presentationOf(updated),
+    })
   }
 
   /** Applies saves newer than a read's start to its entries, and forgets saves the read already holds. */
@@ -1127,7 +1125,10 @@ export async function startGpxRuntime(
     if (savedPresentations.size === 0) return entries
     return entries.map((entry) => {
       const saved = savedPresentations.get(entry.id)
-      return saved === undefined ? entry : { ...entry, ...saved.patch }
+      if (saved === undefined || saved.path !== entry.source_path || entry.revision_sequence === undefined
+        || saved.first === undefined || entry.revision_sequence < saved.first
+        || saved.patch.revision_sequence === undefined || entry.revision_sequence > saved.patch.revision_sequence) return entry
+      return { ...entry, ...saved.patch }
     })
   }
 
@@ -1318,9 +1319,27 @@ function describeOperationFailures(failures: readonly GpxImportOperationFailure[
   return `${failures.length} GPX file${failures.length === 1 ? '' : 's'} could not be imported during this rescan: ${details.join('; ')}.${suffix}`
 }
 
-/** Says, in words, that a watched folder holds more files than are watched; null when none are left out. */
-type SavedPresentationPatch = { readonly metadata_json?: string | null; readonly outing_id?: string | null }
-type SavedPresentation = { readonly sequence: number; readonly patch: SavedPresentationPatch }
+/** Compare the displayed file and revision, including when a track changes in place. */
+function matchesSelection(entry: GpxTrackImport, selected: GpxTrackImport): boolean {
+  return entry.id === selected.id && entry.mission_id === selected.mission_id
+    && entry.source_path === selected.source_path && entry.revision_sequence === selected.revision_sequence
+}
+
+/** Keep the map's simplified geometry while applying the saved presentation. */
+function presentationOf(updated: GpxTrackImport) {
+  return {
+    metadata_json: updated.metadata_json,
+    ...(updated.outing_id === undefined ? {} : { outing_id: updated.outing_id }),
+    ...(updated.revision_sequence === undefined ? {} : { revision_sequence: updated.revision_sequence }),
+  }
+}
+
+type SavedPresentation = {
+  readonly sequence: number
+  readonly path: string
+  readonly first: number | undefined
+  readonly patch: ReturnType<typeof presentationOf>
+}
 
 type StoppedChunkProgress = {
   readonly total: number

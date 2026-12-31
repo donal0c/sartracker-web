@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 
+import { sanitizeReportText } from '../../../shared/diagnostic-sanitizer.mjs'
 import { isElectronRuntimeAvailable } from '../../lib/desktop-runtime'
 import { isTauriRuntimeAvailable } from '../../lib/tauri-runtime'
 import type {
@@ -25,7 +26,7 @@ export async function exportDiagnosticsReport(
     return invoke<string>('export_diagnostics_report', {
       input: {
         file_name: fileName,
-        contents,
+        contents: sanitizeReportText(contents),
       },
     })
   }
@@ -52,7 +53,7 @@ export async function exportDiagnosticsReport(
       {
         fileName: normalizedFileName,
         path: exportedPath,
-        contents,
+        contents: sanitizeReportText(contents),
       },
     ]),
   )

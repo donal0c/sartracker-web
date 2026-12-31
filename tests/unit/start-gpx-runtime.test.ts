@@ -468,6 +468,7 @@ describe('startGpxRuntime', () => {
     const imports: readonly GpxTrackImport[] = [
       {
         id: 'gpx-1',
+        revision_sequence: 3,
         mission_id: 'mission-1',
         source_path: '/tracks/alpha.gpx',
         file_name: 'alpha.gpx',
@@ -507,11 +508,7 @@ describe('startGpxRuntime', () => {
     })
 
     await controller.refreshMission('mission-1')
-    const colourController = controller as typeof controller & {
-      updateImportColor?: (importId: string, color: string) => Promise<GpxTrackImport | null>
-    }
-    expect(colourController.updateImportColor).toBeTypeOf('function')
-    await colourController.updateImportColor?.('gpx-1', '#F032E6')
+    await controller.updateImportColor(imports[0]!, '#F032E6')
 
     expect(updateGpxImportPresentation).toHaveBeenCalledWith(
       {
@@ -519,6 +516,7 @@ describe('startGpxRuntime', () => {
         mission_id: 'mission-1',
         metadata_json: JSON.stringify({ trackCount: 1, pointCount: 2, color: '#F032E6' }),
         expected_source_path: imports[0]!.source_path,
+        expected_revision_sequence: 3,
       },
     )
     expect(JSON.stringify(updateGpxImportPresentation.mock.calls)).not.toContain('coordinates')
@@ -790,7 +788,7 @@ describe('startGpxRuntime', () => {
 
     const page = controller.loadNextImports()
     await vi.waitFor(() => expect(resolvePage).toBeDefined())
-    await expect(controller.deleteImport(existing.id)).resolves.toBe(true)
+    await expect(controller.deleteImport(existing)).resolves.toBe(true)
     resolvePage?.({ entries: [existing], nextCursor: null })
     await page
 
@@ -812,7 +810,7 @@ describe('startGpxRuntime', () => {
 
     const refresh = controller.refreshMission('mission-a')
     await vi.waitFor(() => expect(resolveRefresh).toBeDefined())
-    await expect(controller.deleteImport(existing.id)).resolves.toBe(true)
+    await expect(controller.deleteImport(existing)).resolves.toBe(true)
     resolveRefresh?.({ entries: [existing], nextCursor: null })
     await refresh
 
@@ -1054,6 +1052,7 @@ describe('startGpxRuntime', () => {
 
 function createStoredImport(id: string, missionId: string): GpxTrackImport {
   return {
+    revision_sequence: 1,
     id,
     mission_id: missionId,
     source_path: `/tracks/${id}.gpx`,

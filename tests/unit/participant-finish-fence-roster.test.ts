@@ -1,6 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { Worker } from 'node:worker_threads'
 import { createRequire } from 'node:module'
 
 import { afterEach, expect, it, vi } from 'vitest'
@@ -495,4 +496,128 @@ it('a refused Finish replays a cached roster whole, so it never looks current or
   await runtime.selectInitialParticipants(next.id, 'Mission coordinator', snapshot).catch(() => undefined)
   const checkpoints = await realStore.listParticipantBackfillCheckpoints(next.id)
   expect(checkpoints.map((checkpoint) => checkpoint.traccar_device_id)).not.toContain('old')
+})
+
+/** A running mission with two joins seen: 'two' could not be saved, so 'three' waits behind it. */
+async function prepareQueuedJoin() {
+  let state!: ParticipantRuntimeState
+  const { db, runtime, mission, hill, draft } = await prepareStart(undefined, (value) => { state = value })
+  await runtime.selectInitialParticipants(mission.id, 'Coordinator', draft)
+  const twoSeen = '2026-12-02T10:01:00.000Z'
+  const threeSeen = '2026-12-02T10:02:00.000Z'
+  const withTwo = [radio('one', hill.group_id), radio('two', hill.group_id), radio('solo', null)]
+  const withThree = [...withTwo, radio('three', hill.group_id)]
+  const write = vi.spyOn(db, 'recordGroupMembershipEvents').mockRejectedValue(new Error('disk busy'))
+  await runtime.applyRoster(withTwo, twoSeen)
+  await runtime.applyRoster(withThree, threeSeen)
+  expect(state.rosterError).toMatch(/could not be recorded/iu)
+  /** Every saved join after Start, in the order it was recorded. */
+  const joins = async (missionId = mission.id) => (await db.listGroupMembershipEvents(missionId))
+    .filter((row) => ['two', 'three'].includes(row.traccar_device_id))
+    .map((row) => [row.traccar_device_id, row.change, row.observed_at])
+  return {
+    db, runtime, mission, withThree, write, joins, readState: () => state,
+    expected: [['two', 'member', twoSeen], ['three', 'member', threeSeen]],
+  }
+}
+
+it.each(['manual', 'poll'])('a refused Finish keeps a queued join and its time while the people list is unread, until %s recovery [DON-497]', async (recovery) => {
+  const { db, runtime, mission, withThree, write, joins, readState, expected } = await prepareQueuedJoin()
+  vi.spyOn(db, 'listMissionParticipants').mockRejectedValueOnce(new Error('read busy'))
+  await runtime.refreshMission(mission.id)
+  expect(readState().error).toBe('read busy')
+  // Saving works again, but the people list has still not been read.
+  write.mockRestore()
+
+  const finish = vi.fn()
+  await expect(runtime.runWithMembershipFinishFence(mission.id, finish)).rejects.toThrow(/read busy/u)
+  expect(finish).not.toHaveBeenCalled()
+  // Let any queue work the refused Finish started run to its end.
+  await new Promise((resolve) => setTimeout(resolve, 20))
+
+  if (recovery === 'manual') await runtime.retryParticipantRead()
+  else await runtime.applyRoster(withThree, '2026-12-02T10:05:00.000Z')
+  await runtime.applyRoster(withThree, '2026-12-02T10:06:00.000Z')
+  expect(readState()).toMatchObject({ error: null, rosterError: null, loading: false })
+  expect(await joins()).toEqual(expected)
+  expect(readState().scope.includesAt('three', '2026-12-02T10:02:00.000Z')).toBe(true)
+  await expect(runtime.runWithMembershipFinishFence(mission.id, async () => 'checked')).resolves.toBe('checked')
+})
+
+it('keeps the next queued join when the people list fails to reload during a save [DON-497]', async () => {
+  const { db, runtime, mission, withThree, write, joins, readState, expected } = await prepareQueuedJoin()
+  write.mockRestore()
+  const record = db.recordGroupMembershipEvents.bind(db)
+  const saving = Promise.withResolvers<void>()
+  const reply = Promise.withResolvers<void>()
+  vi.spyOn(db, 'recordGroupMembershipEvents').mockImplementationOnce(async (input) => {
+    saving.resolve()
+    await reply.promise
+    return record(input)
+  })
+  const poll = runtime.applyRoster(withThree, '2026-12-02T10:03:00.000Z')
+  await saving.promise
+  // The reload retries the same save, then fails; the first save lands afterwards.
+  vi.spyOn(db, 'listMissionParticipants').mockRejectedValueOnce(new Error('read busy'))
+  await runtime.refreshMission(mission.id)
+  reply.resolve()
+  await poll
+  await expect(runtime.runWithMembershipFinishFence(mission.id, async () => 'checked')).rejects.toThrow(/read busy/u)
+
+  // No save error is left to prompt the queue: the good read alone must work through it.
+  await runtime.retryParticipantRead()
+  expect(readState()).toMatchObject({ error: null, rosterError: null })
+  expect(await joins()).toEqual(expected)
+})
+
+it('discards a join kept for an earlier mission once another mission is open [DON-497]', async () => {
+  const { db, runtime, mission, write, joins } = await prepareQueuedJoin()
+  vi.spyOn(db, 'listMissionParticipants').mockRejectedValueOnce(new Error('read busy'))
+  await runtime.refreshMission(mission.id)
+  write.mockRestore()
+  for (const row of await db.listParticipantBackfillCheckpoints(mission.id)) {
+    await db.upsertParticipantBackfillCheckpoint({ ...row, reconciled_until: row.window_to, completed: true })
+  }
+  await db.finishMission(mission.id)
+  const next = await db.createMission({ name: 'Next mission', start_time: '2026-12-02T11:00:00.000Z' })
+  await runtime.refreshMission(next.id)
+  await expect(runtime.runWithMembershipFinishFence(next.id, async () => 'checked')).resolves.toBe('checked')
+  expect(await joins(next.id)).toEqual([])
+})
+
+it.each([
+  { recovery: 'succeeds', readError: null },
+  { recovery: 'fails again', readError: 'still busy' },
+])('Finish stays responsive while a poll re-reads the people list, and settles when the read $recovery [DON-497]', async ({ readError }) => {
+  const { db, runtime, mission, withThree, write, joins, readState, expected } = await prepareQueuedJoin()
+  const readPeople = db.listMissionParticipants.bind(db)
+  const read = vi.spyOn(db, 'listMissionParticipants')
+  read.mockRejectedValueOnce(new Error('read busy'))
+  await runtime.refreshMission(mission.id)
+  write.mockRestore()
+
+  // A freeze would also stop this thread's test timeout, so another thread ends the process.
+  const watchdog = new Worker('setTimeout(() => process.kill(process.pid, "SIGKILL"), 10_000)', { eval: true })
+  try {
+    const started = Promise.withResolvers<void>()
+    // The reply needs a later event-loop turn, as a real bridge reply does.
+    read.mockImplementationOnce(async (missionId) => {
+      started.resolve()
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      if (readError !== null) throw new Error(readError)
+      return readPeople(missionId)
+    })
+    const poll = runtime.applyRoster(withThree, '2026-12-02T10:05:00.000Z')
+    await started.promise
+    const finish = runtime.runWithMembershipFinishFence(mission.id, async () => 'checked')
+    if (readError === null) await expect(finish).resolves.toBe('checked')
+    else await expect(finish).rejects.toThrow(/still busy/u)
+    await poll
+  } finally {
+    await watchdog.terminate()
+  }
+
+  if (readError !== null) await runtime.retryParticipantRead()
+  expect(readState()).toMatchObject({ error: null, rosterError: null, loading: false })
+  expect(await joins()).toEqual(expected)
 })

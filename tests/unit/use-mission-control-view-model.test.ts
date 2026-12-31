@@ -363,12 +363,15 @@ describe('useMissionControlViewModel', () => {
     expect(governanceController.selectGovernanceMission).toHaveBeenCalledWith('mission-just-finished')
   })
 
-  it('keeps mission-start input visible when initial participant persistence fails', async () => {
-    const controller = createController({ startMission: vi.fn(async () => {
-      const currentMission = createMission()
-      useMissionStore.setState({ phase: 'active', currentMission })
-      return currentMission
-    }) })
+  it('clears the Start form but keeps the warning when adding people fails after the mission was created [DON-496]', async () => {
+    const controller = createController({
+      hasMissionNameConflict: vi.fn(async (name: string) => name === 'Recoverable Selection Mission'),
+      startMission: vi.fn(async () => {
+        const currentMission = createMission()
+        useMissionStore.setState({ phase: 'active', currentMission })
+        return currentMission
+      }),
+    })
     const selectInitialParticipants = vi.fn().mockRejectedValue(
       new Error('Participant selection could not be saved.'),
     )
@@ -383,6 +386,8 @@ describe('useMissionControlViewModel', () => {
     })
 
     await act(async () => getModel().startMission())
+    expect(getModel().duplicateWarning).not.toBeNull()
+    await act(async () => getModel().startMission())
 
     expect(getModel().startError).toMatch(/participant selection could not be saved/i)
     expect(getModel().startError).toMatch(/mission started.*Hill Team.*People.*Mission start/iu)
@@ -392,7 +397,30 @@ describe('useMissionControlViewModel', () => {
     expect(getModel().startError).toContain('Hill Team')
     act(() => getModel().acknowledgeStartWarning())
     expect(getModel().startError).toBeNull()
-    expect(getModel().missionName).toBe('Recoverable Selection Mission')
+    expect(getModel().missionName).toBe('')
+    expect(getModel().startOffsetHours).toBe('0')
+    expect(getModel().duplicateWarning).toBeNull()
+
+    // The next mission, with the roll back field untouched, starts now.
+    act(() => useMissionStore.setState({ phase: 'idle', currentMission: null }))
+    act(() => getModel().setMissionName('Next Mission'))
+    await act(async () => getModel().startMission())
+    expect(controller.startMission).toHaveBeenLastCalledWith({ name: 'Next Mission' })
+  })
+
+  it('keeps what the operator typed when the mission itself could not be created [DON-496]', async () => {
+    const controller = createController({ startMission: vi.fn().mockRejectedValue(new Error('Disk is full.')) })
+    useMissionStore.setState({ controller, phase: 'idle' })
+    const { getModel } = renderHook()
+    act(() => {
+      getModel().setMissionName('Not created')
+      getModel().setStartOffsetHours('2')
+    })
+
+    await act(async () => getModel().startMission())
+
+    expect(getModel().startError).toBe('Disk is full.')
+    expect(getModel().missionName).toBe('Not created')
     expect(getModel().startOffsetHours).toBe('2')
   })
 

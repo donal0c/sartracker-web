@@ -57,10 +57,24 @@ node scripts/team-smoke/run.mjs \
 - Use a new `--out` directory for every run. Each check uses an isolated profile;
   lifecycle checks deliberately reopen it. Real profiles are never touched.
   Cleanup signals only successfully spawned, owned process groups.
-- Output: `results.md` (paste into the release note), `results.json` (tool
+- Output: `results.md` (review before sharing), `results.json` (tool
   commit, artifact hashes, timings), and per-check logs and screenshots.
 
-A full run takes about 25 minutes. Rows not automated here (live Traccar, large
+**Keep earlier live runs and all copies private pending authorised review.**
+That includes profiles, logs, images and summaries. Do not upload the output
+directory or open old private files to check this fix.
+
+The optional `live-traccar` check still needs separate approval and private
+inputs. Use an empty results directory and private temporary storage outside it.
+The check skips screenshots and keeps its profile and logs in an owner-only
+`sartracker-private-live-*` temporary directory. Only a fixed verdict and
+aggregate counts go into the live row. The runner removes its temporary files
+after success, failure, timeout or a handled interruption. If cleanup fails or
+the machine loses power, keep any remaining directory restricted and ask the
+authorised owner to check for running processes and handle retention before retrying.
+Other checks can still produce sensitive files. Review each item before sharing.
+
+A full run takes about 25 minutes. Rows not automated here (large
 mission, soak, strict responsiveness, CI run) show as NOT TESTED
 and are filled in by hand from the sources the checklist names.
 Mixed rows (lifecycle, GPX, basemaps/layers, offline map rendering and installer custody) also remain

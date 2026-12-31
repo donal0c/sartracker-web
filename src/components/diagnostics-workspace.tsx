@@ -1,3 +1,4 @@
+import { sanitizeReportText } from '../../shared/diagnostic-sanitizer.mjs'
 import { useEffect, useMemo, useState } from 'react'
 
 import { useDiagnosticsStore } from '../features/diagnostics/diagnostics-store'
@@ -275,7 +276,7 @@ export function DiagnosticsWorkspace() {
       return
     }
 
-    await navigator.clipboard.writeText(report)
+    await navigator.clipboard.writeText(sanitizeReportText(report))
     setLocalFeedback('Diagnostics report copied to clipboard.')
     controller?.clearFeedback()
   }
