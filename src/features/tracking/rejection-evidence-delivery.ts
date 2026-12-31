@@ -160,6 +160,9 @@ export function createRejectionEvidenceDelivery(
   const pendingMarkerDurableByMission = new Map<string, boolean>()
   const pendingMarkerSyncByMission = new Map<string, Promise<void>>()
   const pendingMarkerFailedMissionIds = new Set<string>()
+  // History replies whose later rows are not in the buffer yet. They are held
+  // here all the same, so their mission stays marked until they are placed.
+  const unplacedHistoryReplies = new Set<{ readonly missionId: string }>()
   const healthRefreshByMission = new Map<string, ReturnType<typeof globalThis.setTimeout>>()
 
   /** Tracks one current-position observation until its mission evidence is staged. */
@@ -281,6 +284,8 @@ export function createRejectionEvidenceDelivery(
    * for storage, so a large burst is saved in turn. If storage takes nothing,
    * the rest is held as far as the buffer allows and any row that does not fit
    * is recorded as lost, so no received row goes unaccounted for [DON-464].
+   * Before the first wait, main is told this mission has unsaved rows, so a
+   * crash while they wait is still reported as lost evidence.
    */
   async function recordHistoryEvidence(
     rejections: readonly CurrentPositionRejection[],
@@ -292,17 +297,31 @@ export function createRejectionEvidenceDelivery(
       return
     }
     if (accepting) interruptRejectedTrails(missionId, rejections)
-    for (let start = 0; start < rejections.length; start += REJECTION_EVIDENCE_DELIVERY_BATCH_HYPOTHESIS) {
-      const batch = rejections.slice(start, start + REJECTION_EVIDENCE_DELIVERY_BATCH_HYPOTHESIS)
-      // No await may separate this check from staging: another caller could take the room.
-      while (accepting && !hasHistoryRoom(missionId, batch)) {
-        if (!await makeHistoryRoom(missionId) && accepting) {
-          recordEvidence(rejections.slice(start), context)
-          return
+    const reply = { missionId }
+    let waited = false
+    unplacedHistoryReplies.add(reply)
+    try {
+      for (let start = 0; start < rejections.length; start += REJECTION_EVIDENCE_DELIVERY_BATCH_HYPOTHESIS) {
+        const batch = rejections.slice(start, start + REJECTION_EVIDENCE_DELIVERY_BATCH_HYPOTHESIS)
+        // No await may separate this check from staging: another caller could take the room.
+        while (accepting && !hasHistoryRoom(missionId, batch)) {
+          if (!waited) {
+            waited = true
+            syncPendingMarker(missionId)
+            await pendingMarkerSyncByMission.get(missionId)
+            continue
+          }
+          if (!await makeHistoryRoom(missionId) && accepting) {
+            recordEvidence(rejections.slice(start), context)
+            return
+          }
         }
+        if (!accepting) throw new Error('Rejected-position evidence is no longer accepted.')
+        stageEvidence(batch, context, false)
       }
-      if (!accepting) throw new Error('Rejected-position evidence is no longer accepted.')
-      stageEvidence(batch, context, false)
+    } finally {
+      unplacedHistoryReplies.delete(reply)
+      if (waited) syncPendingMarker(missionId)
     }
   }
 
@@ -906,7 +925,8 @@ export function createRejectionEvidenceDelivery(
     if (setPending === undefined) return
     const previous = pendingMarkerSyncByMission.get(missionId) ?? Promise.resolve()
     const sync = previous.then(async () => {
-      const pending = hasPendingMission(missionId)
+      const pending = hasPendingMission(missionId) ||
+        [...unplacedHistoryReplies].some((reply) => reply.missionId === missionId)
       const durable = pendingMarkerDurableByMission.get(missionId)
       if (durable === pending || (durable === undefined && !pending)) {
         // Nothing to write: any earlier marker failure no longer matters.

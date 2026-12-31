@@ -7,6 +7,7 @@ import { createRequire } from 'node:module'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { createRejectionEvidenceDelivery } from '../../src/features/tracking/rejection-evidence-delivery'
 import {
   attributeRejectionsToRequest,
   createRejectedPositionAnomalyKey,
@@ -295,6 +296,50 @@ describe('renderer pending-evidence marker at the real persistence boundary [DON
     await expect(missionStore.listIngestAnomalies(mission.id)).resolves.toHaveLength(2)
     expect(readCuts()).toEqual([{ deviceId: '2', time: Date.parse(row.fixTime) }])
   })
+
+  it('warns of lost evidence when the renderer dies just after a burst sends its first batch [DON-464]', async () => {
+    const missionStore = await openStore()
+    const mission = await missionStore.createMission({ name: 'Burst then crash' })
+    // Electron hands main the renderer's messages in the order they were sent.
+    const sent: string[] = []
+    let rendererAlive = true
+    /** Passes one renderer message to main, or loses it once the renderer has died. */
+    const send = <Result>(name: string, call: () => Promise<Result>): Promise<Result> => {
+      if (!rendererAlive) return new Promise(() => undefined)
+      sent.push(name)
+      if (name === 'delivery') rendererAlive = false
+      return call()
+    }
+    const delivery = createRejectionEvidenceDelivery({
+      missionStore: {
+        recordIngestRejections: (input) => send('delivery', () => missionStore.recordIngestRejections(
+          input as unknown as Parameters<Store['recordIngestRejections']>[0],
+        )) as never,
+        setRendererEvidencePending: (input) => send('marker', () => missionStore.setRendererEvidencePending(input)),
+      },
+      applyRejections: vi.fn(), applyEvidenceHealth: vi.fn(),
+    })
+    const burst = Array.from({ length: 4_500 }, (_unused, index) => {
+      const evidence = createRejectedPositionEvidence({ id: 10_000 + index, deviceId: 1, latitude: 999, longitude: 0 })
+      return {
+        deviceId: '1', reason: 'invalid_coordinates' as const, rowIndex: index,
+        anomalyKey: createRejectedPositionAnomalyKey(evidence, 'invalid_coordinates'),
+        sourcePositionId: evidence.sourcePositionId, canonicalEvidence: evidence.canonicalEvidence,
+      }
+    })
+
+    void delivery.recordHistoryEvidence(burst, {
+      missionId: mission.id, observedAt: '2026-10-01T03:00:06.000Z',
+    })
+    await vi.waitFor(() => expect(rendererAlive).toBe(false))
+    await failRenderer(missionStore)
+
+    expect(sent).toEqual(['marker', 'delivery'])
+    await expect(missionStore.getIngestEvidenceHealth(mission.id)).resolves.toMatchObject({
+      state: 'critical', reason: 'renderer_pending_evidence_lost',
+    })
+    // The first batch is 256 real, durably written evidence files.
+  }, 30_000)
 
   it('re-derives a rejection lost in the accepted crash window as one ledger entry', async () => {
     // The same malformed Traccar row, read before a crash and again by the

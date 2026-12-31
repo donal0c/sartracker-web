@@ -1062,6 +1062,42 @@ describe('rejection evidence delivery [DON-268]', () => {
     expect(recorded.size).toBe(burst.length + currentCount)
   })
 
+  it('marks a waiting history burst as pending until its last row is saved, behind another mission [DON-464]', async () => {
+    const answers: (() => void)[] = []
+    const events: string[] = []
+    let savedForSecond = 0
+    const delivery = createRejectionEvidenceDelivery({
+      missionStore: {
+        recordIngestRejections: async (input) => {
+          await new Promise<void>((resolve) => { answers.push(resolve) })
+          if (input.mission_id === 'mission-2') savedForSecond += input.rejections.length
+          return { acknowledgedDeliveryIds: input.rejections.map((entry) => entry.deliveryId), health: healthy() }
+        },
+        recordIngestEvidenceLoss: vi.fn().mockResolvedValue(capacityFailure()),
+        setRendererEvidencePending: async ({ mission_id, pending }) => {
+          if (mission_id === 'mission-2') events.push(`${String(pending)} after ${savedForSecond}`)
+        },
+      },
+      applyRejections: vi.fn(), applyEvidenceHealth: vi.fn(),
+    })
+    // The first mission leaves no room for a whole batch of the second.
+    delivery.recordEvidence(Array.from({ length: 1_900 },
+      (_unused, index) => createRejection(`first:${index}`)), observation('mission-1'))
+    const saving = delivery.recordHistoryEvidence(Array.from({ length: 4_500 },
+      (_unused, index) => createRejection(`second:${index}`)), observation('mission-2'))
+    await vi.waitFor(() => expect(answers).toHaveLength(1))
+    expect(events).toEqual(['true after 0'])
+
+    const answering = setInterval(() => answers.shift()?.(), 0)
+    try {
+      await saving
+      await delivery.dispose()
+    } finally {
+      clearInterval(answering)
+    }
+    expect(events).toEqual(['true after 0', 'false after 4500'])
+  })
+
   it('makes room in a nearly full buffer instead of losing awaited evidence [audit B13]', async () => {
     let storageWorks = false
     const recorded = new Set<string>()
