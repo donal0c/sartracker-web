@@ -30,7 +30,7 @@ function readRequestFailure(db, terminal) {
  * Lists copies proven to belong to a cancelled archive that was never registered.
  *
  * Damaged history, other causes and copies already dealt with are left out, so nothing uncertain
- * is ever offered for removal.
+ * is ever offered for clearing.
  */
 function listCancelledArchiveLeftovers(db) {
   const rows = db.prepare(`SELECT key, value FROM metadata WHERE key GLOB ?
@@ -73,7 +73,7 @@ function isArchiveRegistered(db, terminal) {
  *
  * @param {object} input
  * @param {object} input.db main mission database connection.
- * @param {object} input.archiveCustodyJournal owner of the custody checks and removal.
+ * @param {object} input.archiveCustodyJournal owner of the custody checks and clearing.
  * @param {(callback: () => unknown) => Promise<unknown>} input.runWrite runs one short transaction
  *   without blocking the app while another connection is writing.
  * @param {(eventId: string, missionId: string, eventType: string, details: object) => void} input.insertEvent
@@ -87,7 +87,7 @@ function createCancelledArchiveLeftoverCleanup({ db, archiveCustodyJournal, runW
     const details = { archive_id: terminal.archiveId, operation_id: terminal.operationId }
     let outcome
     try {
-      outcome = await archiveCustodyJournal.removeRetainedStaging({ terminal, signal })
+      outcome = await archiveCustodyJournal.emptyRetainedStaging({ terminal, signal })
     } catch (error) {
       if (signal.aborted) return
       const code = readFailureCode(error)
@@ -102,8 +102,8 @@ function createCancelledArchiveLeftoverCleanup({ db, archiveCustodyJournal, runW
     await runWrite(() => insertEvent(
       deriveLeftoverEventId(terminal.archiveId),
       terminal.missionId,
-      outcome === 'removed' || outcome === 'source_absent'
-        ? 'mission_archive_leftover_removed' : 'mission_archive_leftover_kept',
+      outcome === 'emptied' || outcome === 'source_absent'
+        ? 'mission_archive_leftover_cleared' : 'mission_archive_leftover_kept',
       { ...details, custody_outcome: outcome },
     ))
   }

@@ -150,7 +150,7 @@ function enlargeMission(userDataPath: string, missionId: string) {
 /** Requires one settled failure, no lock left behind, and the exact encrypted copy where it was recorded. */
 function expectSettledFailure(
   userDataPath: string, missionId: string, auditedCode: string, outcome: 'staging_retained' | 'quarantined',
-  copyRemoved = false,
+  copyCleared = false,
 ) {
   const db = openDatabase(userDataPath, { readonly: true })
   try {
@@ -167,8 +167,8 @@ function expectSettledFailure(
       .find(({ state }: { state: string }) => state === outcome)
     const copyPath = path.join(userDataPath, 'archives', outcome === 'quarantined'
       ? settled.quarantine.relativePath : settled.temporaryRelativePath)
-    if (copyRemoved) {
-      expect(existsSync(copyPath)).toBe(false)
+    if (copyCleared) {
+      expect(readFileSync(copyPath)).toHaveLength(0)
       return
     }
     const kept = readFileSync(copyPath)

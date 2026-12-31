@@ -11,8 +11,6 @@ const {
 
 const HASH_CHUNK_BYTES = 1024 * 1024
 const PROGRESS_REPORT_BYTES = 8 * 1024 * 1024
-/** Marks the folder of a cancelled copy that is being deleted. */
-const CLAIMED_FOLDER_SUFFIX = '.removing'
 
 /** Signals one safe closed filesystem outcome rather than a worker fault. */
 class CustodyOutcomeError extends Error {
@@ -810,50 +808,25 @@ function cleanupStaging(ticket, cancellationFlag, emit) {
   return createResult(ticket, 'removed')
 }
 
-/**
- * Puts a copy's folder back under its own name after a removal was refused or stopped part-way.
- *
- * Nothing is moved when the folder's own name is in use.
- */
-function returnClaimedFolder(ticket) {
-  const folder = path.posix.dirname(ticket.stagingRelativePath)
-  const claimed = inspectNode(ticket.archiveDirectory, folder + CLAIMED_FOLDER_SUFFIX)
-  if (claimed.error !== undefined) throw claimed.error
-  if (claimed.state !== 'present' || !claimed.stat.isDirectory()) return
-  const original = inspectNode(ticket.archiveDirectory, folder)
-  if (original.state === 'absent') fs.renameSync(claimed.path, original.path)
+/** Returns whether an earlier attempt already emptied the exact file the journal recorded. */
+function isEmptiedLeftover(ticket, node) {
+  return node.state === 'present' && node.stat.isFile() && node.stat.size === 0n
+    && node.stat.dev.toString() === ticket.expectedFileIdentity.device
+    && node.stat.ino.toString() === ticket.expectedFileIdentity.inode
 }
 
 /**
- * Deletes one proven copy without ever deleting a file that took its place.
- *
- * Its folder is first renamed, so nothing written to the copy's own path can be deleted. The file is
- * then checked once more and deleted under the new name.
- */
-function deleteClaimedCopy(ticket, node, checkedIdentity) {
-  const claimedFolder = path.dirname(node.path) + CLAIMED_FOLDER_SUFFIX
-  const claimedPath = path.join(claimedFolder, path.basename(node.path))
-  fs.renameSync(path.dirname(node.path), claimedFolder)
-  try {
-    const stat = fs.lstatSync(claimedPath, { bigint: true })
-    if (!stat.isFile() || !sameExactIdentity(checkedIdentity, projectFileIdentity(stat))) {
-      throw new CustodyOutcomeError('changed')
-    }
-    fs.unlinkSync(claimedPath)
-  } finally {
-    returnClaimedFolder(ticket)
-    syncFileAndDirectories(null, custodyAncestorDirectories(ticket.archiveDirectory, ticket.stagingRelativePath))
-  }
-}
-
-/**
- * Removes one copy only while it is still the exact unpublished file the journal recorded.
+ * Empties one copy only while it is still the exact unpublished file the journal recorded.
  *
  * The copy must be alone in its own folder, have no other name and match its full SHA-256. Anything
  * else is reported and left where it is. A filesystem error proves nothing about the copy, so it
  * fails this attempt instead of being reported as a mismatch.
+ *
+ * The bytes go through the checked open file, never by name, because no system call can check and
+ * delete a name in one step. A file that takes the copy's name is therefore never touched. Nothing is
+ * renamed or deleted, so an interrupted attempt leaves the copy either whole or empty in its own place.
  */
-function removeProvenLeftover(ticket, cancellationFlag, emit) {
+function emptyProvenLeftover(ticket, cancellationFlag, emit) {
   /** Requires that nothing holds the published name of this archive. */
   const requireFinalAbsent = () => {
     const final = inspectNode(ticket.archiveDirectory, ticket.finalRelativePath)
@@ -864,53 +837,53 @@ function removeProvenLeftover(ticket, cancellationFlag, emit) {
   const directories = custodyAncestorDirectories(ticket.archiveDirectory, ticket.stagingRelativePath)
   emit('inspect', 'files', 1, 1)
   let pinned = null
+  let writable = null
   try {
-    returnClaimedFolder(ticket)
     requireFinalAbsent()
     const node = inspectNode(ticket.archiveDirectory, ticket.stagingRelativePath)
     if (node.state === 'absent') {
-      // An earlier removal can stop after the file went and before its empty folder did.
-      removeEmptyPublishOperationDirectory(ticket)
+      // A renamed copy still in the folder is not gone.
+      assertPublishOperationDirectory(ticket, false)
       syncFileAndDirectories(null, directories)
       emit('sync', 'directories', 1, 1)
       return createResult(ticket, 'source_absent')
     }
-    assertPublishOperationDirectory(ticket, true)
-    // Taken before the hash, so a change made while the copy is read is noticed.
-    const checkedIdentity = requireRegularIdentity(node, [1])
-    pinned = verifyCandidate({
-      node,
-      ticket,
-      cancellationFlag,
-      identityMode: 'transfer',
-      allowedLinkCounts: [1],
-      emitHashProgress: (completed, total) => emit('hash', 'bytes', completed, total),
-    })
-    assertNotCancelled(cancellationFlag)
-    requireFinalAbsent()
-    assertPublishOperationDirectory(ticket, true)
-    if (!sameExactIdentity(checkedIdentity, assertPinnedCurrent(pinned, [1]))) {
-      throw new CustodyOutcomeError('changed')
+    const alreadyEmptied = isEmptiedLeftover(ticket, node)
+    let checkedIdentity = null
+    if (!alreadyEmptied) {
+      assertPublishOperationDirectory(ticket, true)
+      // Taken before the hash, so a change made while the copy is read is noticed.
+      checkedIdentity = requireRegularIdentity(node, [1])
+      pinned = verifyCandidate({
+        node,
+        ticket,
+        cancellationFlag,
+        identityMode: 'transfer',
+        allowedLinkCounts: [1],
+        emitHashProgress: (completed, total) => emit('hash', 'bytes', completed, total),
+      })
+      assertNotCancelled(cancellationFlag)
+      requireFinalAbsent()
+      assertPublishOperationDirectory(ticket, true)
     }
-    // Some systems refuse to rename a folder while a file in it is open.
-    fs.closeSync(pinned.descriptor)
-    pinned = null
-    deleteClaimedCopy(ticket, node, checkedIdentity)
-    try {
-      removeEmptyPublishOperationDirectory(ticket)
-    } catch (error) {
-      // The copy itself is gone. A file that appeared beside it stays untouched.
-      if (!(error instanceof CustodyOutcomeError)) throw error
+    writable = fs.openSync(node.path, fs.constants.O_RDWR | (fs.constants.O_NOFOLLOW ?? 0))
+    if (!alreadyEmptied) {
+      if (!sameExactIdentity(checkedIdentity, assertPinnedCurrent(pinned, [1]))
+        || !sameExactIdentity(checkedIdentity, projectFileIdentity(fs.fstatSync(writable, { bigint: true })))) {
+        throw new CustodyOutcomeError('changed')
+      }
+      fs.ftruncateSync(writable, 0)
     }
     emit('cleanup', 'files', 1, 1)
-    syncFileAndDirectories(null, directories)
+    syncFileAndDirectories(writable, directories)
     emit('sync', 'directories', 1, 1)
-    return createResult(ticket, 'removed')
+    return createResult(ticket, 'emptied')
   } catch (error) {
     if (!(error instanceof CustodyOutcomeError)) throw error
     if (error.cause !== undefined) throw error.cause
     return createConflictResult(ticket, error, emit)
   } finally {
+    if (writable !== null) fs.closeSync(writable)
     if (pinned !== null) fs.closeSync(pinned.descriptor)
   }
 }
@@ -947,7 +920,7 @@ function runArchiveCustodyOperation(ticket, cancellationFlag, onProgress) {
   }
   // Proving an old lock's copy may never move it, unlike a quarantine.
   if (ticket.action === 'prove_unpublished') return retainUnpublishedArchive(ticket, cancellationFlag, emit)
-  if (ticket.action === 'leftover_cleanup') return removeProvenLeftover(ticket, cancellationFlag, emit)
+  if (ticket.action === 'leftover_cleanup') return emptyProvenLeftover(ticket, cancellationFlag, emit)
   if (ticket.action === 'quarantine') return quarantineArchive(ticket, cancellationFlag, emit)
   return transferArchive(ticket, cancellationFlag, emit)
 }

@@ -1,4 +1,4 @@
-import { existsSync, linkSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -131,6 +131,12 @@ function startWithFaultWorker(input: CustodyInput) {
   })
 }
 
+/** Reads the contents of every file below the archive folder, wherever a copy may have been moved. */
+function readArchiveFiles(archives: string) {
+  return readdirSync(archives, { recursive: true }).map((name) => path.join(archives, String(name)))
+    .filter((candidate) => statSync(candidate).isFile()).map((file) => readFileSync(file, 'utf8'))
+}
+
 /** Lists the audit events of one kind with their details. */
 function readEvents(userDataPath: string, eventType: string) {
   return withDatabase(userDataPath, (database) => database.prepare(
@@ -225,21 +231,21 @@ describe('archive locks left by earlier versions [DON-477]', () => {
 type Left = Awaited<ReturnType<typeof leaveCopy>>
 
 describe('copies left by cancelled archives [DON-477]', () => {
-  it('removes a proven cancelled copy once, with an audit event', async () => {
+  it('clears a proven cancelled copy once, with an audit event', async () => {
     const { userDataPath, missionId, record, copy } = await leaveCopy('ARCHIVE_CANCELLED')
     let { store, actions } = await restart(userDataPath)
     try {
-      expect(existsSync(path.dirname(copy))).toBe(false)
+      expect(statSync(copy).size).toBe(0)
       expect(actions).toEqual(['leftover_cleanup'])
-      expect(readEvents(userDataPath, 'mission_archive_leftover_removed')).toEqual([{
-        mission_id: missionId, archive_id: record.archiveId, operation_id: record.operationId, custody_outcome: 'removed',
+      expect(readEvents(userDataPath, 'mission_archive_leftover_cleared')).toEqual([{
+        mission_id: missionId, archive_id: record.archiveId, operation_id: record.operationId, custody_outcome: 'emptied',
       }])
       await expect(store.finalizeMission(missionId, custody)).resolves.toMatchObject({ archive: { status: 'verified' } })
       await closeStore(store)
       // Each copy is read in full at most once, so later starts do no custody work for it.
       ;({ store, actions } = await restart(userDataPath))
       expect(actions).toEqual([])
-      expect(readEvents(userDataPath, 'mission_archive_leftover_removed')).toHaveLength(1)
+      expect(readEvents(userDataPath, 'mission_archive_leftover_cleared')).toHaveLength(1)
     } finally {
       await closeStore(store)
     }
@@ -266,7 +272,7 @@ describe('copies left by cancelled archives [DON-477]', () => {
     try {
       expect(readFileSync(left.copy).equals(before)).toBe(true)
       expect(readEvents(left.userDataPath, 'mission_archive_leftover_kept')).toMatchObject([{ custody_outcome: outcome }])
-      expect(readEvents(left.userDataPath, 'mission_archive_leftover_removed')).toEqual([])
+      expect(readEvents(left.userDataPath, 'mission_archive_leftover_cleared')).toEqual([])
       expect(readLock(left.userDataPath)).toEqual({ locked: false, fenced: false })
       await closeStore(store)
       ;({ store, actions } = await restart(left.userDataPath))
@@ -281,9 +287,9 @@ describe('copies left by cancelled archives [DON-477]', () => {
     vi.stubEnv('SARTRACKER_TEST_CUSTODY_FAULT', 'rewrite-same-size-during-hash')
     const { store } = await restart(left.userDataPath, startWithFaultWorker)
     try {
-      expect(existsSync(left.copy)).toBe(true)
+      expect(statSync(left.copy).size).toBeGreaterThan(0)
       expect(readEvents(left.userDataPath, 'mission_archive_leftover_kept')).toMatchObject([{ custody_outcome: 'changed' }])
-      expect(readEvents(left.userDataPath, 'mission_archive_leftover_removed')).toEqual([])
+      expect(readEvents(left.userDataPath, 'mission_archive_leftover_cleared')).toEqual([])
     } finally {
       vi.unstubAllEnvs()
       await closeStore(store)
@@ -291,29 +297,30 @@ describe('copies left by cancelled archives [DON-477]', () => {
   }, 60_000)
 
   it.each([
-    ['a file', 'replace-staging-before-removal', 'unrelated file', 'changed'],
-    ['an empty file', 'empty-staging-before-removal', '', 'not_regular'],
-  ])('keeps %s that replaces a cancelled copy after its last check', async (_kind, fault, contents, outcome) => {
+    ['a file', 'replace-staging-after-last-hash', 'unrelated file', 'changed'],
+    ['an empty file', 'empty-staging-after-last-hash', '', 'not_regular'],
+  ])('keeps %s that replaces a cancelled copy after it was read', async (_kind, fault, contents, outcome) => {
     const left = await leaveCopy('ARCHIVE_CANCELLED')
     vi.stubEnv('SARTRACKER_TEST_CUSTODY_FAULT', fault)
     const { store } = await restart(left.userDataPath, startWithFaultWorker)
     try {
       expect(readFileSync(left.copy, 'utf8')).toBe(contents)
       expect(readEvents(left.userDataPath, 'mission_archive_leftover_kept')).toMatchObject([{ custody_outcome: outcome }])
-      expect(readEvents(left.userDataPath, 'mission_archive_leftover_removed')).toEqual([])
+      expect(readEvents(left.userDataPath, 'mission_archive_leftover_cleared')).toEqual([])
     } finally {
       vi.unstubAllEnvs()
       await closeStore(store)
     }
   }, 60_000)
 
-  it('deletes only the proven copy when a new file takes its path just before the delete', async () => {
+  it('never destroys a file that takes the place of the copy at the last instant', async () => {
     const left = await leaveCopy('ARCHIVE_CANCELLED')
-    vi.stubEnv('SARTRACKER_TEST_CUSTODY_FAULT', 'recreate-staging-before-unlink')
+    vi.stubEnv('SARTRACKER_TEST_CUSTODY_FAULT', 'replace-staging-at-destruction')
     const { store } = await restart(left.userDataPath, startWithFaultWorker)
     try {
+      // Only the proven copy's own bytes are gone, wherever that file was moved.
+      expect(readArchiveFiles(left.archives).sort()).toEqual(['', 'unrelated file'])
       expect(readFileSync(left.copy, 'utf8')).toBe('unrelated file')
-      expect(readEvents(left.userDataPath, 'mission_archive_leftover_removed')).toMatchObject([{ custody_outcome: 'removed' }])
     } finally {
       vi.unstubAllEnvs()
       await closeStore(store)
@@ -328,14 +335,14 @@ describe('copies left by cancelled archives [DON-477]', () => {
       let { store } = await restart(left.userDataPath, startWithFaultWorker)
       try {
         vi.unstubAllEnvs()
-        expect(existsSync(left.copy)).toBe(true)
+        expect(statSync(left.copy).size).toBeGreaterThan(0)
         // A drive that could not be read says nothing about the copy, so no mismatch is claimed.
         expect(readEvents(left.userDataPath, 'mission_archive_leftover_kept')).toEqual([])
         expect(readEvents(left.userDataPath, 'mission_archive_leftover_failed')).toHaveLength(1)
         await closeStore(store)
         ;({ store } = await restart(left.userDataPath))
-        expect(existsSync(path.dirname(left.copy))).toBe(false)
-        expect(readEvents(left.userDataPath, 'mission_archive_leftover_removed')).toMatchObject([{ custody_outcome: 'removed' }])
+        expect(statSync(left.copy).size).toBe(0)
+        expect(readEvents(left.userDataPath, 'mission_archive_leftover_cleared')).toMatchObject([{ custody_outcome: 'emptied' }])
       } finally {
         vi.unstubAllEnvs()
         logged.mockRestore()
@@ -355,15 +362,15 @@ describe('copies left by cancelled archives [DON-477]', () => {
     try {
       await closeStore(store)
       ;({ store } = await restart(left.userDataPath, start))
-      expect(left.copies.filter((copy) => existsSync(copy))).toEqual([path.join(left.archives, failing as string)])
-      expect(readEvents(left.userDataPath, 'mission_archive_leftover_removed')).toHaveLength(1)
+      expect(left.copies.filter((copy) => statSync(copy).size > 0)).toEqual([path.join(left.archives, failing as string)])
+      expect(readEvents(left.userDataPath, 'mission_archive_leftover_cleared')).toHaveLength(1)
       expect(readEvents(left.userDataPath, 'mission_archive_leftover_failed')).toMatchObject([{
         mission_id: left.missionId, error_code: 'ARCHIVE_CUSTODY_OPERATION_FAILED',
       }])
       await closeStore(store)
       ;({ store } = await restart(left.userDataPath))
-      expect(left.copies.filter((copy) => existsSync(copy))).toEqual([])
-      expect(readEvents(left.userDataPath, 'mission_archive_leftover_removed')).toHaveLength(2)
+      expect(left.copies.filter((copy) => statSync(copy).size > 0)).toEqual([])
+      expect(readEvents(left.userDataPath, 'mission_archive_leftover_cleared')).toHaveLength(2)
     } finally {
       logged.mockRestore()
       await closeStore(store)
@@ -392,7 +399,7 @@ describe('copies left by cancelled archives [DON-477]', () => {
     })
     try {
       expect(actions).toEqual(['leftover_cleanup'])
-      expect(left.copies.every((copy) => existsSync(copy))).toBe(true)
+      expect(left.copies.every((copy) => statSync(copy).size > 0)).toBe(true)
       expect(readEvents(left.userDataPath, 'mission_archive_leftover_failed')).toEqual([])
     } finally {
       await closeStore(store)
@@ -417,7 +424,7 @@ describe('copies left by cancelled archives [DON-477]', () => {
     const { store } = await restart(left.userDataPath, start)
     clearInterval(heartbeat)
     try {
-      expect(readEvents(left.userDataPath, 'mission_archive_leftover_removed')).toHaveLength(1)
+      expect(readEvents(left.userDataPath, 'mission_archive_leftover_cleared')).toHaveLength(1)
       expect(longestGap).toBeLessThan(2_000)
     } finally {
       other.close()
@@ -425,13 +432,27 @@ describe('copies left by cancelled archives [DON-477]', () => {
     }
   }, 60_000)
 
-  it('records a cancelled copy that was already gone without claiming to have removed it', async () => {
+  it('records a cancelled copy that was already gone without claiming to have cleared it', async () => {
     const left = await leaveCopy('ARCHIVE_CANCELLED')
     rmSync(path.dirname(left.copy), { recursive: true })
     const { store } = await restart(left.userDataPath)
     try {
-      expect(readEvents(left.userDataPath, 'mission_archive_leftover_removed'))
+      expect(readEvents(left.userDataPath, 'mission_archive_leftover_cleared'))
         .toMatchObject([{ custody_outcome: 'source_absent' }])
+    } finally {
+      await closeStore(store)
+    }
+  }, 60_000)
+
+  it('does not report a copy that was renamed inside its folder as gone', async () => {
+    const left = await leaveCopy('ARCHIVE_CANCELLED')
+    const renamed = path.join(path.dirname(left.copy), 'renamed')
+    renameSync(left.copy, renamed)
+    const { store } = await restart(left.userDataPath)
+    try {
+      expect(statSync(renamed).size).toBeGreaterThan(0)
+      expect(readEvents(left.userDataPath, 'mission_archive_leftover_kept')).toMatchObject([{ custody_outcome: 'changed' }])
+      expect(readEvents(left.userDataPath, 'mission_archive_leftover_cleared')).toEqual([])
     } finally {
       await closeStore(store)
     }
@@ -459,7 +480,7 @@ describe('copies left by cancelled archives [DON-477]', () => {
       expect(registered.archive).toMatchObject([{ id: archive.id, status: 'verified' }])
       await closeStore(store)
       ;({ store } = await restart(left.userDataPath))
-      expect(existsSync(left.copy)).toBe(false)
+      expect(statSync(left.copy).size).toBe(0)
       expect(readFileSync(sealed).equals(bytes)).toBe(true)
       expect(readArchive()).toEqual(registered)
     } finally {
@@ -500,7 +521,7 @@ describe('copies left by cancelled archives [DON-477]', () => {
     const { store, actions } = await restart(left.userDataPath)
     try {
       expect(actions).toEqual([])
-      expect(existsSync(left.copy)).toBe(true)
+      expect(statSync(left.copy).size).toBeGreaterThan(0)
     } finally {
       await closeStore(store)
     }
@@ -523,7 +544,7 @@ describe('copies left by cancelled archives [DON-477]', () => {
     const { store, actions } = await restart(left.userDataPath)
     try {
       expect(actions).not.toContain('leftover_cleanup')
-      expect(existsSync(left.copy)).toBe(true)
+      expect(statSync(left.copy).size).toBeGreaterThan(0)
     } finally {
       await closeStore(store)
     }
@@ -537,29 +558,31 @@ describe('copies left by cancelled archives [DON-477]', () => {
     let { store, actions } = await restart(left.userDataPath)
     try {
       expect(actions).toEqual([])
-      expect(existsSync(left.copy)).toBe(true)
+      expect(statSync(left.copy).size).toBeGreaterThan(0)
       await store.finishMission(running.id)
       await closeStore(store)
       ;({ store, actions } = await restart(left.userDataPath))
       expect(actions).toEqual(['leftover_cleanup'])
-      expect(existsSync(left.copy)).toBe(false)
+      expect(statSync(left.copy).size).toBe(0)
     } finally {
       await closeStore(store)
     }
   }, 60_000)
 
-  it('clears the copy at the next start when the removal stops just before the delete', async () => {
+  it('never reports a surviving copy as cleared after a stop and a recreated folder', async () => {
     const left = await leaveCopy('ARCHIVE_CANCELLED')
     const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined)
-    vi.stubEnv('SARTRACKER_TEST_CUSTODY_FAULT', 'die-before-unlink')
+    vi.stubEnv('SARTRACKER_TEST_CUSTODY_FAULT', 'die-before-destruction')
     let { store } = await restart(left.userDataPath, startWithFaultWorker)
     try {
       vi.unstubAllEnvs()
-      expect(readEvents(left.userDataPath, 'mission_archive_leftover_removed')).toEqual([])
+      expect(readEvents(left.userDataPath, 'mission_archive_leftover_cleared')).toEqual([])
       await closeStore(store)
+      // Another program puts back the original folder, if it is missing, before the next start.
+      mkdirSync(path.dirname(left.copy), { recursive: true, mode: 0o700 })
       ;({ store } = await restart(left.userDataPath))
-      expect(readdirSync(path.dirname(path.dirname(left.copy)))).toEqual([])
-      expect(readEvents(left.userDataPath, 'mission_archive_leftover_removed')).toMatchObject([{ custody_outcome: 'removed' }])
+      expect(readArchiveFiles(left.archives).join('')).toBe('')
+      expect(readEvents(left.userDataPath, 'mission_archive_leftover_cleared')).toHaveLength(1)
     } finally {
       vi.unstubAllEnvs()
       logged.mockRestore()
@@ -567,23 +590,42 @@ describe('copies left by cancelled archives [DON-477]', () => {
     }
   }, 60_000)
 
-  it('finishes at the next start, without blocking archiving, when the removal stops part-way', async () => {
+  it('clears the copy at the next start when clearing stops just before the copy is emptied', async () => {
     const left = await leaveCopy('ARCHIVE_CANCELLED')
     const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined)
-    vi.stubEnv('SARTRACKER_TEST_CUSTODY_FAULT', 'die-before-directory-cleanup')
+    vi.stubEnv('SARTRACKER_TEST_CUSTODY_FAULT', 'die-before-destruction')
     let { store } = await restart(left.userDataPath, startWithFaultWorker)
     try {
       vi.unstubAllEnvs()
-      expect(existsSync(left.copy)).toBe(false)
-      expect(readEvents(left.userDataPath, 'mission_archive_leftover_removed')).toEqual([])
+      expect(readEvents(left.userDataPath, 'mission_archive_leftover_cleared')).toEqual([])
+      await closeStore(store)
+      ;({ store } = await restart(left.userDataPath))
+      expect(statSync(left.copy).size).toBe(0)
+      expect(readEvents(left.userDataPath, 'mission_archive_leftover_cleared')).toMatchObject([{ custody_outcome: 'emptied' }])
+    } finally {
+      vi.unstubAllEnvs()
+      logged.mockRestore()
+      await closeStore(store)
+    }
+  }, 60_000)
+
+  it('finishes at the next start, without blocking archiving, when clearing stops before it is recorded', async () => {
+    const left = await leaveCopy('ARCHIVE_CANCELLED')
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    vi.stubEnv('SARTRACKER_TEST_CUSTODY_FAULT', 'die-after-emptying')
+    let { store } = await restart(left.userDataPath, startWithFaultWorker)
+    try {
+      vi.unstubAllEnvs()
+      expect(statSync(left.copy).size).toBe(0)
+      expect(readEvents(left.userDataPath, 'mission_archive_leftover_cleared')).toEqual([])
       expect(logged).toHaveBeenCalledWith(expect.stringContaining('cancelled archive'))
       expect(readEvents(left.userDataPath, 'mission_archive_leftover_failed')).toHaveLength(1)
       expect(readLock(left.userDataPath)).toEqual({ locked: false, fenced: false })
       await closeStore(store)
       ;({ store } = await restart(left.userDataPath))
-      expect(existsSync(path.dirname(left.copy))).toBe(false)
-      expect(readEvents(left.userDataPath, 'mission_archive_leftover_removed'))
-        .toMatchObject([{ custody_outcome: 'source_absent' }])
+      expect(statSync(left.copy).size).toBe(0)
+      expect(readEvents(left.userDataPath, 'mission_archive_leftover_cleared'))
+        .toMatchObject([{ custody_outcome: 'emptied' }])
     } finally {
       vi.unstubAllEnvs()
       logged.mockRestore()

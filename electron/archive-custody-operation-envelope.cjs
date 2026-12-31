@@ -72,7 +72,7 @@ const OUTCOMES = Object.freeze({
   ]),
   prove_unpublished: new Set(['staging_retained', 'not_regular', 'changed']),
   leftover_cleanup: new Set([
-    'removed', 'source_absent', 'unexpected_final', 'not_regular', 'changed',
+    'emptied', 'source_absent', 'unexpected_final', 'not_regular', 'changed',
   ]),
 })
 

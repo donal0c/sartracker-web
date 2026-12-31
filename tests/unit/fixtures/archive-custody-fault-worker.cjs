@@ -132,22 +132,41 @@ function failOneStagingRead(step) {
   })
 }
 
-/** Swaps the staging file for an unrelated one after its last check, at the first step that changes a name. */
-function replaceStagingBeforeRemoval(contents) {
+/** Swaps the staging file for an unrelated one after its hash, just before it is opened for writing. */
+function replaceStagingAfterHash(contents) {
   const { archiveDirectory, stagingRelativePath } = workerData.ticket
   const stagingPath = path.join(archiveDirectory, stagingRelativePath)
-  const realRename = fs.renameSync.bind(fs)
   let armed = true
-  for (const name of ['renameSync', 'unlinkSync']) {
+  wrap('openSync', (real, candidate, flags, ...args) => {
+    if (armed && candidate === stagingPath && (flags & fs.constants.O_RDWR) !== 0) {
+      armed = false
+      fs.renameSync(stagingPath, path.join(archiveDirectory, 'moved-aside'))
+      fs.writeFileSync(stagingPath, contents, { mode: 0o600 })
+    }
+    return real(candidate, flags, ...args)
+  })
+}
+
+/** Runs one action just before the copy's bytes are destroyed, whichever call destroys them. */
+function beforeDestruction(action) {
+  let armed = true
+  for (const name of ['ftruncateSync', 'unlinkSync']) {
     wrap(name, (real, ...args) => {
       if (armed) {
         armed = false
-        realRename(stagingPath, path.join(archiveDirectory, 'moved-aside'))
-        fs.writeFileSync(stagingPath, contents, { mode: 0o600 })
+        action(...args)
       }
       return real(...args)
     })
   }
+}
+
+/** Swaps the copy, wherever it is then, for an unrelated file at the last instant before it is destroyed. */
+function replaceStagingAtDestruction(target) {
+  const { archiveDirectory, stagingRelativePath } = workerData.ticket
+  const currentPath = typeof target === 'string' ? target : path.join(archiveDirectory, stagingRelativePath)
+  fs.renameSync(currentPath, path.join(archiveDirectory, 'moved-aside'))
+  fs.writeFileSync(currentPath, 'unrelated file', { mode: 0o600 })
 }
 
 const failedStagingRead = /^fail-one-staging-(folder|inspection|open|recheck)$/u.exec(fault)
@@ -172,19 +191,16 @@ if (fault === 'hold-mid-hash') {
   })
 } else if (failedStagingRead !== null) {
   failOneStagingRead(failedStagingRead[1])
-} else if (fault === 'replace-staging-before-removal') {
-  replaceStagingBeforeRemoval('unrelated file')
-} else if (fault === 'empty-staging-before-removal') {
-  replaceStagingBeforeRemoval('')
-} else if (fault === 'recreate-staging-before-unlink') {
-  wrap('unlinkSync', (real, ...args) => {
-    const stagingPath = path.join(workerData.ticket.archiveDirectory, workerData.ticket.stagingRelativePath)
-    fs.mkdirSync(path.dirname(stagingPath), { recursive: true, mode: 0o700 })
-    fs.writeFileSync(stagingPath, 'unrelated file', { mode: 0o600 })
-    return real(...args)
-  })
-} else if (fault === 'die-before-unlink') {
-  wrap('unlinkSync', die)
+} else if (fault === 'replace-staging-after-last-hash') {
+  replaceStagingAfterHash('unrelated file')
+} else if (fault === 'empty-staging-after-last-hash') {
+  replaceStagingAfterHash('')
+} else if (fault === 'replace-staging-at-destruction') {
+  beforeDestruction(replaceStagingAtDestruction)
+} else if (fault === 'die-after-emptying') {
+  onceAfter('ftruncateSync', () => true, die)
+} else if (fault === 'die-before-destruction') {
+  beforeDestruction(die)
 } else if (fault === 'refuse-links') {
   refuseLinks()
 } else if (damageDuringSync !== null) {

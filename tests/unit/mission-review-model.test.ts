@@ -144,8 +144,8 @@ describe('mission review model', () => {
 
   it.each([
     ['mission_archive_lock_released', {}, 'Archive Lock Released', /checked and kept, and archiving can continue/],
-    ['mission_archive_leftover_removed', { custody_outcome: 'removed' }, 'Cancelled Archive Cleared', /was removed/],
-    ['mission_archive_leftover_removed', { custody_outcome: 'source_absent' }, 'Cancelled Archive Cleared', /was already gone/],
+    ['mission_archive_leftover_cleared', { custody_outcome: 'emptied' }, 'Cancelled Archive Cleared', /was cleared.*empty file stays/],
+    ['mission_archive_leftover_cleared', { custody_outcome: 'source_absent' }, 'Cancelled Archive Cleared', /was already gone/],
     ['mission_archive_leftover_kept', { custody_outcome: 'changed' }, 'Cancelled Archive Copy Kept', /left in place/],
     ['mission_archive_leftover_failed', { error_code: 'ARCHIVE_CUSTODY_OPERATION_FAILED' }, 'Cancelled Archive Copy Not Cleared', /could not be cleared.*next time it starts/],
   ])('explains %s %j in plain words [DON-477]', (eventType, details, title, description) => {

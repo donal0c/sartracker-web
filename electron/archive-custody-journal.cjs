@@ -627,7 +627,7 @@ function normalizeMaintenanceResult(input, ticket) {
       : ticket.action === 'prove_unpublished'
         ? new Set(['staging_retained', 'not_regular', 'changed'])
         : ticket.action === 'leftover_cleanup'
-          ? new Set(['removed', 'source_absent', 'unexpected_final', 'not_regular', 'changed'])
+          ? new Set(['emptied', 'source_absent', 'unexpected_final', 'not_regular', 'changed'])
           : new Set(['removed', 'source_absent', 'unexpected_final', 'not_regular'])
   if (!allowedOutcomes.has(input.outcome)) {
     throw new ArchiveCustodyJournalError(
@@ -1134,8 +1134,8 @@ function createArchiveCustodyJournal({
       }).immediate()
     },
 
-    /** Removes one settled, unregistered staging copy and returns the proven outcome. */
-    async removeRetainedStaging({ terminal, signal }) {
+    /** Empties one settled, unregistered staging copy and returns the proven outcome. */
+    async emptyRetainedStaging({ terminal, signal }) {
       if (terminal.state !== 'staging_retained' || registryArchiveExists(db, terminal.archiveId)) {
         throw new ArchiveCustodyJournalError(
           'ARCHIVE_CUSTODY_JOURNAL_INVALID_STATE',
