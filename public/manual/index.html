@@ -617,6 +617,7 @@
             created, check the selection and try again. Wait until Start finishes before changing tracking settings.
             If the mission starts with an enrolment warning, check People and add anyone missing with history
             from Mission start. Select <strong>I’ve checked People</strong> to dismiss the warning.
+            The mission is already running, so its name and roll back time are cleared from the Start form.
             Before you press Start, a ticked radio that disappears from the server's device list is
             unticked with a message naming it. If the group list was read more recently than the device
             list, groups cannot be ticked until a newer device list arrives, and the Start step says so.
@@ -792,7 +793,7 @@
             <figcaption>Finish asks you to confirm. Data remains saved.</figcaption>
           </figure>
           <ol>
-            <li>Press <strong>Finish</strong>, then <strong>Confirm Finish</strong> (or <strong>Cancel</strong>).</li>
+            <li>Press <strong>Finish</strong>, then <strong>Confirm Finish</strong> (or <strong>Cancel</strong>). While it says <strong>Finishing…</strong> it can no longer be cancelled, so <strong>Cancel</strong> and Escape do nothing. If Finish is refused, the reason shows and you can cancel or try again.</li>
             <li>While the Finish question is showing, Settings, Diagnostics and All devices do not open over it; the question says so. Answer it first. If Review is open beside the map, it stays open and fills the screen once Finish is done.</li>
             <li>If an outing is still open, the dialog says so and offers <strong>End outing now</strong>. Finishing does not invent an end time for it.</li>
             <li>The mission returns to <strong>IDLE</strong> and a <a href="#archive"><strong>Mission Governance</strong></a> card appears so you can archive and lock it.</li>
@@ -1646,6 +1647,9 @@
             archive. You must type the archive's credential again and the mission name. It frees space for
             reuse; it is not secure erasure. <strong>Keep the archive file and its passphrase or recovery
             code</strong>: recovering those rows depends on them. Do not run cleanup during operations.
+            If cleanup says it <em>could not confirm that the archive file is present and unchanged</em>, do not
+            rely on that archive: look for another copy, then close and reopen <strong>Review Archive Cleanup</strong>
+            to check again.
           </p>
 
           <h3>If the app says evidence was lost</h3>
