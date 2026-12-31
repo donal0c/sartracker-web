@@ -16,6 +16,20 @@ export function isCorrectionRecoveryBlocked(code: string | null): code is Archiv
     || code === 'ARCHIVE_REHYDRATE_COMMIT_UNVERIFIED'
 }
 
+/** Cleanup stops with these when the archive file is missing, damaged or not the registered one. */
+const ARCHIVE_UNCONFIRMED_CODES: ReadonlySet<string> = new Set([
+  'ARCHIVE_REGISTRY_REVIEW_UNAVAILABLE',
+  'ARCHIVE_CLEANUP_CUSTODY_MISMATCH',
+  'ARCHIVE_CLEANUP_IDENTITY_MISMATCH',
+  'ARCHIVE_CLEANUP_IDENTITY_CHANGED',
+  'ARCHIVE_CUSTODY_IDENTITY_CHANGED',
+])
+
+/** True when the archive check itself failed, so nothing may call the archive safe [DON-495]. */
+export function isArchiveUnconfirmed(code: string | null): boolean {
+  return code !== null && ARCHIVE_UNCONFIRMED_CODES.has(code)
+}
+
 /** Reads only a stable archive error code from direct or Electron-serialized failures. */
 export function readMissionArchiveErrorCode(error: unknown): string | null {
   if (error === null || typeof error !== 'object') return null
