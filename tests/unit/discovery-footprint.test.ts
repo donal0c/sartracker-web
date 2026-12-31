@@ -86,6 +86,66 @@ it('cannot use a visible tile border as the only detail', async () => {
   expect(await qualifyOfficialMapView({ ...corner, bounds }, clipped(image))).toMatchObject({ status: 'partial' })
 })
 
+it.each([[255,255,254], [0,0,1], [128,128,127], [252,251,248], [233,231,224]])(
+  'withholds neutral fills including tinted paper (%i,%i,%i)', async (r, g, b) => {
+    expect(await qualifyOfficialMapView(corner, clipped(artwork(256, [r,g,b,255]))))
+      .toMatchObject({ status: 'partial', usableTiles: 3 })
+  })
+
+it('cannot infer the colour of a neutral clip from one coloured pixel', async () => {
+  const image = artwork(256, [240,240,240,255])
+  image.bitmap[0] = 50
+  image.bitmap[257 * 4] = 50
+  expect(await qualifyOfficialMapView(corner, clipped(image))).toMatchObject({ status: 'partial', usableTiles: 3 })
+})
+
+it('checks the whole half-pixel fringe even if its first sample is coloured', async () => {
+  const image = artwork()
+  for (let y = 0; y < 32; y++) image.bitmap.set(y === 1 ? green : [252,251,248,255], (y * 256 + 255) * 4)
+  const options = { ...clipped(image), readTile: async (_pack: unknown, tile: {x: number}) =>
+    ({ status: 'hit', bytes: tile.x === 1 ? image : pixels(0) }) }
+  expect(await qualifyOfficialMapView(viewport(0.5, 0, 50, 32), options))
+    .toMatchObject({ status: 'partial', usableTiles: 1 })
+})
+
+it('does not count slight near-neutral noise as visible detail', async () => {
+  const image = artwork(256, [252,251,248,255])
+  for (let y = 0; y < 12; y++) {
+    for (let x = 0; x < 12; x += 2) image.bitmap[(y * 256 + x) * 4]++
+  }
+  expect(await qualifyOfficialMapView(corner, clipped(image))).toMatchObject({ status: 'partial', usableTiles: 3 })
+})
+
+/** Synthetic z2 view across the origin, with a precise south-east intersection in source pixels. */
+function viewport(west: number, north: number, east: number, south: number) {
+  const latitude = (pixels: number) => Math.atan(Math.sinh(pixels * Math.PI / 512)) * 180 / Math.PI
+  return { ...input, bounds: { west: -west * 90 / 256, east: east * 90 / 256,
+    north: latitude(north), south: -latitude(south) } }
+}
+
+it('cannot certify nearly a whole flat tile even with stripes beyond the clip and detailed neighbours', async () => {
+  expect(await qualifyOfficialMapView(viewport(200, 200, 249.5, 249.5), clipped(artwork(256, green, 250))))
+    .toMatchObject({ status: 'partial', usableTiles: 3 })
+})
+
+it('does not promote a large flat corner from narrow strips of visible detail', async () => {
+  expect(await qualifyOfficialMapView(viewport(6, 6, 149.5, 149.5), clipped(artwork(256, green, 150))))
+    .toMatchObject({ status: 'partial', usableTiles: 3 })
+})
+
+it('keeps a 177 by 149 blue corner with repeated two-colour linework and substantial visible neighbours', async () => {
+  const image = artwork(256, [120,175,215,255], 256)
+  for (let i = 150; i < 255; i++) image.bitmap[(i * 256 + i) * 4] = 90
+  expect(await qualifyOfficialMapView(viewport(180, 180, 176.5, 148.5), clipped(image)))
+    .toMatchObject({ status: 'complete', usableTiles: 4 })
+})
+
+it('withholds a coloured edge supported by only three isolated specks', async () => {
+  const image = artwork(256, green, 256)
+  for (const i of [60, 125, 190]) image.bitmap[(i * 256 + i) * 4] = 61
+  expect(await qualifyOfficialMapView(corner, clipped(image))).toMatchObject({ status: 'partial', usableTiles: 3 })
+})
+
 it('keeps wholly flat views uncertain even with artwork beyond every edge', async () => {
   const east = artwork()
   const west = artwork()
@@ -226,7 +286,9 @@ it('checks the finest underlying detail even where an opaque overview masks a ga
   const options = fixture(0)
   options.readTile.mockImplementation(async () => ({ status: 'miss', bytes: Buffer.alloc(0) }))
     .mockResolvedValueOnce({ status: 'hit', bytes: Buffer.of(1) })
-  expect(await qualifyOfficialMapView({ ...input, zoom: 1 }, options)).toMatchObject({ status: 'partial', usableTiles: 1, message: expect.stringContaining('0/1') })
+  const result = await qualifyOfficialMapView({ ...input, zoom: 1 }, options)
+  expect(result).toMatchObject({ status: 'partial', usableTiles: 1, message: expect.stringContaining('0/1') })
+  expect(result.message).toContain('Local map detail is missing in places.')
 })
 
 it('keeps the requested zoom and checks the corresponding native pixels when enlarged', async () => {

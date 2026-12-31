@@ -64,6 +64,7 @@ async function qualifyDiscovery(input, options) {
     const result = { total: tileCount(range), covered: 0, visible: false, uncertain: false, lower: false,
       missing: false, transparent: false }
     let colouredEdges = 0
+    let detailedArea = 0, flatArea = 0
     if (!packages.length) return result
     for (let x = range.west; !changed && x <= range.east; x++) {
       for (let y = range.north; !changed && y <= range.south; y++) {
@@ -74,23 +75,29 @@ async function qualifyDiscovery(input, options) {
         if (row.status === 'package_error') throw new Error('Cannot read the Discovery package. Check it in Settings.')
         if (row.status === 'hit') {
           // Clip to this requested region even for a lower-level fallback shared by neighbouring tiles.
-          const footprint = await reader.check(row.bytes, input.bounds, row.source, tile)
+          const { status: footprint, area } = await reader.check(row.bytes, input.bounds, row.source, tile)
           options.signal?.throwIfAborted()
           result.visible ||= footprint !== 'missing'
           result.missing ||= footprint === 'missing'
           result.transparent ||= footprint === 'partial'
           result.uncertain ||= footprint === 'uncertain'
           result.lower ||= row.source.z < zoom
-          if (footprint === 'complete' && row.source.z === zoom) result.covered++
-          if (footprint === 'coloured-edge' && row.source.z === zoom) colouredEdges++
+          if (footprint === 'complete' && row.source.z === zoom) {
+            result.covered++
+            detailedArea += area
+          }
+          if (footprint === 'coloured-edge' && row.source.z === zoom) {
+            colouredEdges++
+            flatArea += area
+          }
         } else result.missing = true
         await new Promise(resolve => setImmediate(resolve))
         changed ||= !current()
       }
     }
-    // At each level require variation inside the actual view. Off-screen
-    // artwork alone must never qualify a blank viewport, even across seams.
-    if (result.covered > 0) result.covered += colouredEdges
+    // At each level, verified intersections with visible detail must cover
+    // at least as much area as all inferred edges combined.
+    if (detailedArea >= flatArea) result.covered += colouredEdges
     else if (colouredEdges > 0) result.uncertain = true
     return result
   }

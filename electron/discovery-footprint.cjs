@@ -30,47 +30,62 @@ function inspect({ bitmap, width }, bounds, tile, requested) {
       visible ||= bitmap[i + 3] > 0
     }
   }
-  if (!visible) return 'missing'
-  if (!opaque) return 'partial'
+  if (!visible) return { status: 'missing' }
+  if (!opaque) return { status: 'partial' }
   // Only fully visible pixels can establish detail. Even a fractional
   // overlap still counts for transparency above and voids below.
   const innerLeft = Math.max(1, Math.ceil(x0)), innerTop = Math.max(1, Math.ceil(y0))
   const innerRight = Math.min(width - 1, Math.floor(x1)), innerBottom = Math.min(width - 1, Math.floor(y1))
   if (hasDetail(bitmap, width, innerLeft, innerTop, innerRight, innerBottom)) {
-    return overlapsFlatPatch(bitmap, width, left, top, right, bottom) ? 'uncertain' : 'complete'
+    if (overlapsFlatPatch(bitmap, width, left, top, right, bottom)) return { status: 'uncertain' }
+    // Measure fractions of a tile so mixed 256/512 imagery has equal weight.
+    return { status: 'complete', area: (innerRight - innerLeft) * (innerBottom - innerTop) / (width * width) }
   }
   // A corner of water or woodland may have no lines in the visible pixels.
   // Never infer coverage from a solid tile, a neutral fill or a fallback crop.
-  const first = (Math.min(innerTop, bottom - 1) * width + Math.min(innerLeft, right - 1)) * 4
-  if (scale !== 1 || (right - left === width && bottom - top === width) ||
-      isNeutral(bitmap, first)) return 'uncertain'
+  const area = (right - left) * (bottom - top) / (width * width)
+  // Keep the exception to at most half a tile. Check every touched pixel:
+  // a coloured speck or partially visible fringe cannot vouch for a neutral fill.
+  if (scale !== 1 || area > 0.5) return { status: 'uncertain' }
+  for (let y = top; y < bottom; y++) {
+    for (let x = left; x < right; x++) {
+      if (isNeutral(bitmap, (y * width + x) * 4)) return { status: 'uncertain' }
+    }
+  }
   for (let i = 3; i < bitmap.length; i += 4) {
-    if (bitmap[i] !== 255) return 'uncertain'
+    if (bitmap[i] !== 255) return { status: 'uncertain' }
   }
   // Exclude the outermost border as evidence of coloured artwork.
   return hasDetail(bitmap, width, 1, 1, width - 1, width - 1, true) &&
-    !overlapsFlatPatch(bitmap, width, 0, 0, width, width) ? 'coloured-edge' : 'uncertain'
+    !overlapsFlatPatch(bitmap, width, 0, 0, width, width) ? { status: 'coloured-edge', area } : { status: 'uncertain' }
 }
 
-/** Grey, black and white cannot qualify as coloured artwork. */
+// Reserve roughly 5% of the 8-bit channel range for drift in neutral fills.
+const NEUTRAL_DRIFT = 12
+
+/** Treat paper tints and near-black fills as neutral regardless of hue. */
 function isNeutral(bitmap, i) {
-  return bitmap[i] === bitmap[i + 1] && bitmap[i] === bitmap[i + 2]
+  const a = bitmap[i], b = bitmap[i + 1], c = bitmap[i + 2]
+  return Math.max(a, b, c) - Math.min(a, b, c) <= NEUTRAL_DRIFT
 }
 
-/** Three disjoint pairs of different pixels rule out two stray pixels, even at the start of the scan. */
+/** Require 16 disjoint pairs, scaling down for tiny clips where that many may not fit. */
 function hasDetail(bitmap, width, left, top, right, bottom, coloursOnly = false) {
   if (right - left < 2 || bottom - top < 2) return false
+  const pixels = (right - left) * (bottom - top)
+  // For small clips ask half the pixels to participate, never fewer than three pairs.
+  const required = Math.max(3, Math.min(16, Math.floor(pixels / 4)))
   let first = -1, pairs = 0
   for (let y = top; y < bottom; y++) {
     for (let x = left; x < right; x++) {
       const i = (y * width + x) * 4
       if (coloursOnly && isNeutral(bitmap, i)) continue
-      const colour = (bitmap[i] << 16) | (bitmap[i + 1] << 8) | bitmap[i + 2]
-      if (first === -1) first = colour
-      else if (colour !== first) {
-        if (++pairs === 3) return true
-        first = -1
-      }
+      if (first === -1) { first = i; continue }
+      const difference = Math.max(Math.abs(bitmap[i] - bitmap[first]),
+        Math.abs(bitmap[i + 1] - bitmap[first + 1]), Math.abs(bitmap[i + 2] - bitmap[first + 2]))
+      if (!difference || (difference <= NEUTRAL_DRIFT && isNeutral(bitmap, i) && isNeutral(bitmap, first))) continue
+      if (++pairs === required) return true
+      first = -1
     }
   }
   return false

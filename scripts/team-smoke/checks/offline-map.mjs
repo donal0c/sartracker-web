@@ -16,7 +16,7 @@ import { pipeline } from 'node:stream/promises'
 
 import { delay, launchApp } from '../lib/app.mjs'
 import { bodyText, closeWorkspace, openSettingsSection, startMission, waitForBasemapLabel } from '../lib/operator.mjs'
-import { NotTested, expectProduct } from '../lib/results.mjs'
+import { NotTested, expectProduct, keepFindings } from '../lib/results.mjs'
 
 const VERIFY_TIMEOUT_MS = 15 * 60_000
 
@@ -60,15 +60,7 @@ export default [
       if (!aligned) throw new NotTested('Could not position the synthetic 12 × 12 corner.')
       await t('basemap-menu-toggle').click()
       await t('check-offline-map-coverage').click()
-      const coverage = t('basemap-offline-coverage')
-      await coverage.getByText(/Current view tiles verified|Official offline coverage incomplete|Coverage check unavailable/u)
-        .waitFor({ timeout: 30000 })
-      await app.shot('corner')
-      const text = await coverage.innerText()
-      expectProduct(text.includes('Current view tiles verified') && /\b4\/4 local tiles at tile z12\b/u.test(text),
-        'Check View did not verify all four tiles around a solid blue corner (DON-451).')
-      await page.evaluate(() => window.__SARTRACKER_MAP__.panBy([20, 0], { duration: 0 }))
-      await coverage.getByText('Current view not checked').waitFor()
+      await verifyDiscoveryView(app)
       await app.stop()
       return 'Discovery withheld verification for a flat corner alone, verified all four tiles with visible stripes and reset after panning (DON-451).'
     },
@@ -144,6 +136,40 @@ export default [
     },
   },
 ]
+
+/** Check the operator result and withdraw it on movement. */
+export async function verifyDiscoveryView(app) {
+  const { page } = app
+  const coverage = page.getByTestId('basemap-offline-coverage')
+  const settled = /Current view tiles verified|Official offline coverage incomplete|Coverage check unavailable|View checked · Not field ready/u
+  await requireVerdict(coverage.getByText(settled), app, 'corner', 'Discovery Check View did not finish.')
+  const text = await coverage.innerText()
+  const verified = text.includes('Current view tiles verified') && /\b4\/4 local tiles at tile z12\b/u.test(text)
+  await captureVerdict(app, 'corner', verified, 'Check View did not verify all four tiles around a solid blue corner (DON-451).')
+  await page.evaluate(() => window.__SARTRACKER_MAP__.panBy([20, 0], { duration: 0 }))
+  await requireVerdict(coverage.getByText('Current view not checked'), app, 'after-pan',
+    'Discovery did not clear the checked result after panning.')
+}
+
+/** A missing verdict after a completed action is a product failure. Propagate browser faults separately. */
+async function requireVerdict(locator, app, screenshot, message) {
+  try {
+    await locator.waitFor({ timeout: 30000 })
+  } catch (error) {
+    if (error.name !== 'TimeoutError') throw error
+    await captureVerdict(app, screenshot, false, message)
+  }
+}
+
+/** Preserve an observed regression even when its screenshot cannot be saved. */
+async function captureVerdict(app, screenshot, passed, message) {
+  try {
+    await app.shot(screenshot)
+  } catch (error) {
+    throw keepFindings(passed ? [] : [message], error)
+  }
+  expectProduct(passed, message)
+}
 
 /** Choosing verifies a separate copy. Save & Close publishes it. */
 async function importDiscovery(app) {
