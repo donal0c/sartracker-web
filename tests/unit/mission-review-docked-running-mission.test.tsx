@@ -90,6 +90,8 @@ describe('docked Review follows the running mission [audit B9]', { timeout: 30_0
     useMapTargetStore.setState({ activeTarget: null })
     useReviewFailureStore.setState({ failures: [] })
     vi.restoreAllMocks()
+    // A Replay map worker exits after its answer arrives, so join it as an app quit does.
+    await store.prepareClose()
     store.close()
     await rm(userDataPath, { recursive: true, force: true })
   })
