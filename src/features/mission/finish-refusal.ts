@@ -1,4 +1,5 @@
 import type { ParticipantBackfillCheckpoint } from '../../infrastructure/mission-store/tauri-mission-store'
+import { joinHistoryNotes } from '../participants/participant-history-none'
 
 /**
  * The part of the mission store's Finish refusal that means participant
@@ -12,11 +13,10 @@ const HISTORY_INCOMPLETE_REFUSAL = /participant history backfill checkpoint\(s\)
  * longer held up, but finished never claims that every position came [DON-472].
  *
  * @param leftOutNote what may be missing, or null when nothing was left out
- * @param noneNote says the server had no positions for someone, or null when it is not known to
+ * @param noneNote says the server had no positions for someone, or that this is not confirmed; null when it had some for everyone
  */
 export function describeHistoryNowLoaded(leftOutNote: string | null, noneNote: string | null): string {
-  const note = leftOutNote !== null ? `, but ${leftOutNote}` : noneNote === null ? '' : `; ${noneNote}`
-  return `Earlier tracks have finished loading${note}. Press Confirm Finish again.`
+  return `Earlier tracks have finished loading${joinHistoryNotes(leftOutNote, noneNote)}. Press Confirm Finish again.`
 }
 
 /**

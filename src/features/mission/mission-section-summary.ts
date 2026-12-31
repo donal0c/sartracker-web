@@ -103,11 +103,11 @@ function describeRequestedWithNone(
 
 /** Says "complete" only when the store confirmed nothing was left out for anyone [audit S1]. */
 function describeFinishedHistory(checks: readonly HistoryLeftOutCheck['kind'][], noneNote: string | null): string {
-  if (checks.includes('left_out')) return 'earlier positions left out'
-  if (checks.includes('check_failed')) return 'earlier positions check failed'
-  if (checks.includes('unchecked')) return 'checking earlier positions'
-  if (noneNote !== null) return `history finished, ${noneNote}`
-  return 'history complete'
+  const finished = checks.includes('left_out') ? 'earlier positions left out'
+    : checks.includes('check_failed') ? 'earlier positions check failed'
+      : checks.includes('unchecked') ? 'checking earlier positions'
+        : noneNote === null ? 'history complete' : 'history finished'
+  return noneNote === null ? finished : `${finished}, ${noneNote}`
 }
 
 function requestedHistory(participant: MissionParticipant): boolean {

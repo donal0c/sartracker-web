@@ -12,7 +12,8 @@ import { describeParticipantSection } from '../../src/features/mission/mission-s
 import { runParticipantBackfillPass } from '../../src/features/participants/participant-backfill-runtime'
 import { describeParticipantHistoryFailure } from '../../src/features/participants/participant-history-failures'
 import { describeServerHadNone } from '../../src/features/participants/participant-history-none'
-import { useParticipantStore } from '../../src/features/participants/participant-store'
+import { applyParticipantRuntime, useParticipantStore } from '../../src/features/participants/participant-store'
+import { startParticipantRuntime } from '../../src/features/participants/start-participant-runtime'
 import { createCoverageController, type CoverageState } from '../../src/features/tracking/coverage-controller'
 import type { ParticipantHistoryRetryOutcome } from '../../src/features/tracking/participant-history-retry'
 import type { MissionStore } from '../../src/infrastructure/mission-store/tauri-mission-store'
@@ -313,30 +314,103 @@ describe('the coverage panel [DON-472]', () => {
     expect(outcome()).toBeNull()
   })
 
-  it('drops an old fetch result when a new download starts while history stays overdue', async () => {
-    const row = (window_from: string, completed: number) => ({
-      mission_id: 'mission-1', traccar_device_id: '1', window_from, window_to: '', reconciled_until: '', completed, updated_at: '',
-    })
+  /** One saved download in the participant list. */
+  const row = (window_from: string, completed: number, server_had_none = 0, traccar_device_id = '1') => ({
+    mission_id: 'mission-1', traccar_device_id, window_from, window_to: '', reconciled_until: '', completed, updated_at: '', server_had_none,
+  })
+  /** Publishes a participant list that was read for mission-1. */
+  const publish = (backfillCheckpoints: readonly ReturnType<typeof row>[], state = {}) => act(() => useParticipantStore.setState({
+    activeMissionId: 'mission-1', boundariesLoaded: true, historyExclusions: { missionId: 'mission-1', devices: [] }, backfillCheckpoints, ...state,
+  }))
+  const FINISHED = 'Participant history has finished loading.'
+  const CHECKING = 'SAR Tracker is still checking whether participant history has finished loading.'
+
+  it('does not let an old fetch result describe a new download while history stays overdue', async () => {
     // The published list can still show the first download unfinished when tracking answers.
-    useParticipantStore.setState({ historyExclusions: { missionId: 'mission-1', devices: [] }, backfillCheckpoints: [row('a', 0)] })
+    publish([row('a', 0)])
     show(coverage(true), complete)
     await press()
-    expect(outcome()).toBe('Participant history has finished loading.')
-    act(() => useParticipantStore.setState({ backfillCheckpoints: [row('a', 1)] }))
-    expect(outcome()).not.toBeNull()
-    act(() => useParticipantStore.setState({ backfillCheckpoints: [row('a', 1), row('b', 0)] }))
-    expect(outcome()).toBeNull()
+    expect(outcome()).toBe(CHECKING)
+    publish([row('a', 1)])
+    expect(outcome()).toBe(FINISHED)
+    publish([row('a', 1), row('b', 0)])
+    expect(outcome()).toBe(CHECKING)
+  })
+
+  it('does not call history finished when a new download starts before the earlier answer arrives', async () => {
+    let answer: (outcome: ParticipantHistoryRetryOutcome) => void = () => undefined
+    publish([row('a', 1)])
+    show(coverage(true), () => new Promise((resolve) => { answer = resolve }))
+    await press()
+    publish([row('a', 1), row('b', 0)])
+    await act(async () => answer({ kind: 'complete' }))
+    expect(outcome()).toBe(CHECKING)
+  })
+
+  const completeText = () => host.querySelector('[data-testid="coverage-complete"]')?.textContent ?? ''
+  const finished = () => ({ ...coverage(false, 'mission-1', []), status: 'complete' }) as CoverageState
+
+  it.each([
+    ['has not been read', [], { boundariesLoaded: false }],
+    ['could not be refreshed', [row('a', 1)], { boundariesLoaded: false, error: 'database is locked' }],
+    ['is for another mission', [], { activeMissionId: 'mission-2' }],
+    ['is behind the store', [row('a', 0)], {}],
+  ])('withholds the all-clear while the participant list %s', (_name, rows, state) => {
+    publish(rows, state)
+    show(finished())
+    expect(completeText()).toContain(
+      'Mission history has finished loading; the app has not yet confirmed that the tracking server had positions for everyone.')
+    publish([row('a', 1)], { activeMissionId: 'mission-1', error: null })
+    expect(completeText()).toContain('All mission history shown')
+  })
+
+  it('withholds the all-clear when the real list cannot be refreshed after an empty download', async () => {
+    const { store, mission } = await missionWithHistoryToFetch(['1'])
+    let failing = false
+    const runtime = await startParticipantRuntime({
+      participantStore: {
+        ...store,
+        listParticipantBackfillCheckpoints: async (missionId: string) => {
+          if (failing) throw new Error('database is locked')
+          return store.listParticipantBackfillCheckpoints!(missionId)
+        },
+      } as never,
+      applyRuntime: applyParticipantRuntime,
+    } as never)
+    await act(() => runtime.refreshMission(mission.id))
+    act(() => useParticipantStore.setState({ historyExclusions: { missionId: mission.id, devices: [] } }))
+    await download(store, mission.id, () => [])
+    show({ ...finished(), missionId: mission.id } as CoverageState)
+    expect(completeText()).toContain('the app has not yet confirmed')
+    failing = true
+    await act(() => runtime.refreshBackfillCheckpoints(mission.id).catch(() => undefined))
+    expect(completeText()).toContain('the app has not yet confirmed')
+    failing = false
+    await act(() => runtime.refreshBackfillCheckpoints(mission.id))
+    expect(completeText()).toContain('Mission history has finished loading; the tracking server had none for 1 device.')
+  })
+
+  it('says both when one radio had positions left out and the server had none for another', () => {
+    const leftOut = { traccar_device_id: '1', device_name: null, rejected_count: 1, has_period_without_usable_fix: 0 as const, window_from: '', window_to: '' }
+    const historyExclusions = { missionId: 'mission-1', devices: [leftOut] }
+    publish([row('a', 1), row('a', 1, 1, '2')], { historyExclusions })
+    show(finished())
+    expect(completeText()).toContain('Mission history has finished loading, but some positions were left out (see the Tracking panel); '
+      + 'the tracking server had none for 1 device.')
+    const person = (id: string) => ({
+      id, mission_id: 'mission-1', kind: 'device', traccar_device_id: id, removed_at: null, backfill_completed: 1,
+      effective_from: '2026-08-23T01:00:00.000Z', added_at: '2026-08-23T03:00:00.000Z',
+    })
+    expect(describeParticipantSection({
+      participants: [person('1'), person('2')] as never, historyExclusions, backfillCheckpoints: useParticipantStore.getState().backfillCheckpoints,
+      membershipNotices: [], envelopeWarning: null, rosterError: null, error: null,
+    }).summary).toBe('2 devices · earlier positions left out, the tracking server had none for 1 device')
   })
 
   it('does not say all history is shown when the server had none for someone', () => {
-    useParticipantStore.setState({
-      historyExclusions: { missionId: 'mission-1', devices: [] },
-      backfillCheckpoints: [{ mission_id: 'mission-1', traccar_device_id: '1', window_from: '', window_to: '', reconciled_until: '',
-        completed: 1, updated_at: '', server_had_none: 1 }],
-    })
-    show({ ...coverage(false, 'mission-1', []), status: 'complete' } as CoverageState)
-    expect(host.querySelector('[data-testid="coverage-complete"]')?.textContent)
-      .toContain('Mission history has finished loading; the tracking server had none for 1 device.')
+    publish([row('a', 1, 1)])
+    show(finished())
+    expect(completeText()).toContain('Mission history has finished loading; the tracking server had none for 1 device.')
   })
 
   it('drops a fetch result, and an answer still on its way, when the mission changes', async () => {

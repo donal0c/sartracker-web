@@ -4,7 +4,7 @@ import { LazyScreenBoundary } from './lazy-screen-boundary'
 import { isMissionModelEnabled } from '../features/runtime/mission-model-flag'
 import { participantRequestedEarlierHistory } from '../features/participants/participant-history-start'
 import { checkParticipantHistoryLeftOut, describeHistoryLeftOut, listParticipantHistoryDevices } from '../features/participants/participant-history-exclusions'
-import { describeLastHistoryFailure, describeServerHadNone } from '../features/participants/participant-history-none'
+import { describeLastHistoryFailure, describeServerHadNone, joinHistoryNotes } from '../features/participants/participant-history-none'
 import { useGroupListGap } from '../features/participants/use-group-list-gap'
 import { useParticipantStore } from '../features/participants/participant-store'
 import { useTrackingStore } from '../features/tracking/tracking-store'
@@ -517,11 +517,10 @@ type HistoryNotes = {
 /** One person's history line; "loaded" or "complete" only when positions came and none were left out. */
 function formatDeviceHistoryStatus(finished: boolean, { leftOutNote, noneNote, failure }: HistoryNotes, simplified: boolean): string {
   if (!finished) return withFailure(simplified ? 'Earlier positions: still loading' : 'History backfill: pending / retrying', failure)
-  if (leftOutNote !== null) {
-    return simplified ? `Earlier positions: finished loading, but ${leftOutNote}` : `History backfill: finished, but ${leftOutNote}`
-  }
-  if (noneNote !== null) return `${simplified ? 'Earlier positions: ' : 'History backfill: finished; '}${noneNote}`
-  return simplified ? 'Earlier positions: loaded' : 'History backfill: complete'
+  const notes = joinHistoryNotes(leftOutNote, noneNote)
+  if (notes === '') return simplified ? 'Earlier positions: loaded' : 'History backfill: complete'
+  if (!simplified) return `History backfill: finished${notes}`
+  return `Earlier positions: ${leftOutNote === null ? noneNote : `finished loading${notes}`}`
 }
 
 /** Adds why the last try failed to a line about history still loading. */
@@ -548,12 +547,9 @@ function formatGroupBackfillStatus(participant: {
     : participant.backfill_scope_inferred === true
     ? 'reconstructed group members'
     : 'required group members'
+  const notes = joinHistoryNotes(leftOutNote, noneNote)
   return completed === total
-    ? leftOutNote === null
-      ? noneNote !== null
-        ? `finished for ${total}/${total} ${memberLabel}; ${noneNote}`
-        : `complete for ${total}/${total} ${memberLabel}`
-      : `finished for ${total}/${total} ${memberLabel}, but ${leftOutNote}`
+    ? `${notes === '' ? 'complete' : 'finished'} for ${total}/${total} ${memberLabel}${notes}`
     : withFailure(`pending / retrying for ${total - completed}/${total} ${memberLabel}`, failure)
 }
 
@@ -585,12 +581,9 @@ function formatGroupEarlierPositionsPlain(
     ? ' (members worked out from saved records)'
     : ''
   const people = `${total} ${total === 1 ? 'person' : 'people'}${source}`
+  const notes = joinHistoryNotes(leftOutNote, noneNote)
   return completed === total
-    ? leftOutNote === null
-      ? noneNote !== null
-        ? `Earlier positions: finished loading for ${people}; ${noneNote}`
-        : `Earlier positions: loaded for ${people}`
-      : `Earlier positions: finished loading for ${people}, but ${leftOutNote}`
+    ? `Earlier positions: ${notes === '' ? 'loaded' : 'finished loading'} for ${people}${notes}`
     : withFailure(`Earlier positions: loading for ${total - completed} of ${total} people${source}`, failure)
 }
 

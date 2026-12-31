@@ -50,9 +50,10 @@ export async function seedCoverageMission(page: Page, includeLine = false): Prom
 /** Completes the worker-owned participant-history prerequisite for coverage-only scenarios. */
 async function completeParticipantBackfill(page: Page): Promise<void> {
   await page.evaluate(async () => {
-    const [{ getBrowserHarnessStore }, { useCoverageStore }] = await Promise.all([
+    const [{ getBrowserHarnessStore }, { useCoverageStore }, { useParticipantStore }] = await Promise.all([
       import('/src/features/browser-validation/browser-harness-store.ts'),
       import('/src/features/tracking/coverage-store.ts'),
+      import('/src/features/participants/participant-store.ts'),
     ])
     const store = getBrowserHarnessStore()
     const missionId = window.__SARTRACKER_BROWSER_HARNESS__?.readState().currentMissionId ?? null
@@ -67,6 +68,8 @@ async function completeParticipantBackfill(page: Page): Promise<void> {
         reconciled_until: checkpoint.window_to,
         completed: true,
       })))
+    // The app refreshes its list after each download; this writes past that.
+    await useParticipantStore.getState().controller?.refreshBackfillCheckpoints(missionId)
     await useCoverageStore.getState().controller?.refresh()
   })
 }

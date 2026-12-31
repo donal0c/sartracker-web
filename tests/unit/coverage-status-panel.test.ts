@@ -17,7 +17,7 @@ beforeEach(() => {
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
-  useParticipantStore.setState({ historyExclusions: { missionId: 'mission-1', devices: [] } })
+  useParticipantStore.setState({ activeMissionId: 'mission-1', boundariesLoaded: true, historyExclusions: { missionId: 'mission-1', devices: [] } })
 })
 
 afterEach(() => {

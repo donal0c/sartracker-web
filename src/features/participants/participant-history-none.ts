@@ -1,5 +1,9 @@
 import type { ParticipantBackfillCheckpoint } from '../../infrastructure/mission-store/tauri-mission-store'
 import type { ParticipantHistoryFailures } from './participant-history-failures'
+import type { ParticipantRuntimeState } from './participant-store'
+
+/** The part of the participant store that says which history downloads are saved. */
+type SavedDownloads = Pick<ParticipantRuntimeState, 'activeMissionId' | 'boundariesLoaded' | 'backfillCheckpoints'>
 
 /**
  * Says for whom a finished history download came back empty, so "loaded" never
@@ -24,6 +28,45 @@ export function describeServerHadNone(
   // Someone added twice can have one download with positions and one without.
   const partly = rows.some((row) => row.server_had_none !== 1 && empty.has(row.traccar_device_id))
   return `the tracking server had none${partly ? ' for at least part of the time' : ''}${who === undefined ? '' : ` for ${who(empty.size)}`}`
+}
+
+/**
+ * Whether the saved list was read for this mission and shows every download
+ * finished. A list that is unread, failed or behind cannot support an all-clear.
+ *
+ * @param saved the participant store
+ * @param missionId the mission being described
+ */
+export function isHistoryListFinished(saved: SavedDownloads, missionId: string | null): boolean {
+  return saved.activeMissionId === missionId && saved.boundariesLoaded &&
+    !saved.backfillCheckpoints.some((row) => row.mission_id === missionId && row.completed !== 1)
+}
+
+/**
+ * For a whole mission whose history has finished loading: who the server had
+ * nothing for, or that the app cannot tell yet.
+ *
+ * @param saved the participant store
+ * @param missionId the mission being described
+ * @param who names that many devices, for example "2 devices"
+ * @returns the note, or null only when a finished list shows every download returned something
+ */
+export function describeMissionHadNone(
+  saved: SavedDownloads, missionId: string | null, who: (count: number) => string,
+): string | null {
+  return describeServerHadNone(saved.backfillCheckpoints, missionId, undefined, who) ??
+    (isHistoryListFinished(saved, missionId) ? null
+      : 'the app has not yet confirmed that the tracking server had positions for everyone')
+}
+
+/**
+ * Joins what must follow "finished loading". Neither fact hides the other: they
+ * can be about different people.
+ *
+ * @returns for example ', but some positions were left out; the tracking server had none for 1 device', or ''
+ */
+export function joinHistoryNotes(leftOutNote: string | null, noneNote: string | null): string {
+  return `${leftOutNote === null ? '' : `, but ${leftOutNote}`}${noneNote === null ? '' : `; ${noneNote}`}`
 }
 
 /**
