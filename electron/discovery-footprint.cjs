@@ -33,7 +33,32 @@ function inspect({ bitmap, width }, bounds, tile, requested) {
   }
   if (!visible) return 'missing'
   if (!opaque) return 'partial'
-  return varied && !overlapsFlatPatch(bitmap, width, left, top, right, bottom) ? 'complete' : 'uncertain'
+  if (varied) return overlapsFlatPatch(bitmap, width, left, top, right, bottom) ? 'uncertain' : 'complete'
+  // A corner of water or woodland may have no lines in the visible pixels.
+  // Never infer coverage from a solid tile, a neutral fill or a fallback crop.
+  if (scale !== 1 || (right - left === width && bottom - top === width) ||
+      isNeutral(bitmap, first)) return 'uncertain'
+  return hasColourContext(bitmap, width, first) ? 'coloured-edge' : 'uncertain'
+}
+
+/** Grey, black and white cannot qualify as coloured artwork. */
+function isNeutral(bitmap, i) {
+  return bitmap[i] === bitmap[i + 1] && bitmap[i] === bitmap[i + 2]
+}
+
+/** Require opaque artwork beyond the clip. Ignore isolated specks and one-pixel borders. */
+function hasColourContext(bitmap, width, first) {
+  let other = -1
+  let across = false, down = false
+  for (let i = 0; i < bitmap.length; i += 4) {
+    if (bitmap[i + 3] !== 255) return false
+    if ((across && down) || isNeutral(bitmap, i)) continue
+    if (bitmap[i] === bitmap[first] && bitmap[i + 1] === bitmap[first + 1] && bitmap[i + 2] === bitmap[first + 2]) continue
+    if (other < 0) other = i
+    across ||= i % (width * 4) !== other % (width * 4)
+    down ||= Math.floor(i / (width * 4)) !== Math.floor(other / (width * 4))
+  }
+  return across && down && !overlapsFlatPatch(bitmap, width, 0, 0, width, width)
 }
 
 /**

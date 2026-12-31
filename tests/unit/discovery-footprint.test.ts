@@ -9,6 +9,100 @@ const pack = { id: 'one', mapId, status: 'ready', minZoom: 0, maxZoom: 2,
 const bounds = { west: 5, east: 25, north: -5, south: -20 }
 const input = { mapId, zoom: 2, bounds }
 
+// At z2 the south-east tile contributes only its top-left 12 × 12 pixels.
+const corner = { ...input, bounds: { west: -20, north: 20, east: 4, south: -4 } }
+const green = [60, 170, 80, 255]
+
+/** Leave synthetic stripes outside the clip unless testing a blank tile. */
+function artwork(width = 256, colour = green, side = 12 * width / 256) {
+  const image = pixels(0, 255, width)
+  for (let y = 0; y < side; y++) image.bitmap.fill(Buffer.from(colour), y * width * 4, (y * width + side) * 4)
+  return image
+}
+
+/** Only the south-east tile at the specified level gets the supplied artwork. */
+function clipped(image: ReturnType<typeof artwork>, level = 2) {
+  const stripes = pixels(0)
+  return { ...fixture(0),
+    readTile: async (_pack: unknown, tile: {x: number; y: number; z: number}) => ({
+      status: 'hit', bytes: tile.z === level && tile.x === tile.y && tile.x === 2 ** (level - 1) ? image : stripes,
+    }),
+    decodeBitmap: (bytes: typeof image) => bytes }
+}
+
+it.each([256, 512])('accepts a coloured corner of varied %i artwork at either checked level', async width => {
+  for (const level of [1, 2]) {
+    const result = await qualifyOfficialMapView({ ...corner, zoom: 1 }, clipped(artwork(width), level))
+    expect(result).toMatchObject({ status: 'complete', usableTiles: 4, message: expect.stringContaining('4/4') })
+  }
+})
+
+it('accepts a blue edge with repeated two-colour linework elsewhere on the tile', async () => {
+  const image = artwork(256, [35, 155, 209, 255], 256)
+  for (let i = 12; i < 256; i++) image.bitmap[(i * 256 + i) * 4] = 100
+  expect(await qualifyOfficialMapView(corner, clipped(image))).toMatchObject({ status: 'complete' })
+})
+
+it('keeps wholly flat views uncertain even with artwork beyond every edge', async () => {
+  const east = artwork()
+  const west = artwork()
+  for (let y = 0; y < 12; y++) west.bitmap.fill(Buffer.from(green), (y * 256 + 244) * 4, (y + 1) * 256 * 4)
+  const options = { ...clipped(east),
+    readTile: async (_pack: unknown, tile: {x: number}) => ({ status: 'hit', bytes: tile.x === 2 ? east : west }) }
+  for (const longitude of [0, -4]) {
+    const result = await qualifyOfficialMapView({ ...corner, bounds: { ...corner.bounds, west: longitude, north: 0 } }, options)
+    expect(result).toMatchObject({ status: 'partial', usableTiles: 0 })
+  }
+})
+
+it('rejects flat tiles, isolated specks, neutral clips and variation due only to transparency', async () => {
+  const speck = artwork(256, green, 256)
+  speck.bitmap[200] = 45
+  const transparent = artwork(256, green, 256)
+  transparent.bitmap.fill(0, 12 * 256 * 4)
+  for (const image of [artwork(256, green, 256), speck, transparent,
+    ...[0, 128, 255].map(value => artwork(256, [value, value, value, 255]))]) {
+    expect(await qualifyOfficialMapView(corner, clipped(image))).toMatchObject({
+      status: 'partial', usableTiles: 3, message: expect.stringContaining('Solid areas'),
+    })
+  }
+})
+
+it.each([0, 254])('keeps even one intersecting pixel at alpha %i unverified', async alpha => {
+  const image = artwork()
+  image.bitmap[(11 * 256 + 11) * 4 + 3] = alpha
+  expect(await qualifyOfficialMapView(corner, clipped(image))).toMatchObject({
+    status: 'partial', usableTiles: 3, message: expect.stringContaining('transparent'),
+  })
+})
+
+it('cannot use a varied overview to verify a flat detail view', async () => {
+  const options = clipped(artwork())
+  const area = { ...corner.bounds, west: 0, north: 0 }
+  const result = await qualifyOfficialMapView({ ...corner, bounds: area, zoom: 1 }, options)
+  expect(result).toMatchObject({ status: 'partial', usableTiles: 1, message: expect.stringContaining('0/1') })
+})
+
+it('does not count a coloured corner supplied only by a lower resolution package', async () => {
+  const options = clipped(artwork(), 1)
+  options.packages.push({ ...pack, id: 'alternate', maxZoom: 1 })
+  const readTile = async (source: unknown, tile: {x: number; y: number; z: number}) =>
+    tile.z === 2 && tile.x === 2 && tile.y === 2 ? { status: 'miss' } : options.readTile(source, tile)
+  expect(await qualifyOfficialMapView(corner, { ...options, readTile })).toMatchObject({
+    status: 'partial', usableTiles: 3, message: expect.stringContaining('lower resolution'),
+  })
+})
+
+it('cannot publish a clipped result after cancellation during the last decode', async () => {
+  const image = artwork()
+  const controller = new AbortController()
+  const options = { ...clipped(image), signal: controller.signal, decodeBitmap: (bytes: typeof image) => {
+    if (bytes.bitmap === image.bitmap) controller.abort(new Error('View changed'))
+    return bytes
+  } }
+  await expect(qualifyOfficialMapView(corner, options)).rejects.toThrow('View changed')
+})
+
 it('checks the highest displayable level of a higher resolution pack', async () => {
   const options = { ...fixture(0), packages: [{ ...pack, maxZoom: 20 }] }
   const area = { west: 0.00001, east: 0.0005, north: -0.00001, south: -0.0005 }
@@ -103,6 +197,22 @@ it('bounds work on a national overview and withholds certification', async () =>
   expect(await qualifyOfficialMapView(input, options)).toMatchObject({ status: 'partial', usableTiles: 1, message: expect.stringContaining('Too wide') })
   expect(options.readTile).toHaveBeenCalledTimes(1)
 })
+
+it('checks all 4096 detail tiles at the limit and none beyond it', async () => {
+  const image = pixels(0)
+  const options = { ...fixture(0), packages: [{ ...pack, maxZoom: 7 }], decodeBitmap: () => image }
+  const area = { west: 0, east: 179, north: 0, south: -85 }
+  const overview = { ...input, zoom: 1, bounds: area }
+  expect(await qualifyOfficialMapView(overview, options)).toMatchObject({
+    status: 'complete', message: expect.stringContaining('4096/4096'),
+  })
+  expect(options.readTile).toHaveBeenCalledTimes(4097)
+  options.readTile.mockClear()
+  expect(await qualifyOfficialMapView({ ...overview, bounds: { ...area, west: -1 } }, options)).toMatchObject({
+    status: 'partial', message: expect.stringContaining('Too wide'),
+  })
+  expect(options.readTile).toHaveBeenCalledTimes(2)
+}, 30000)
 
 it('does not count a lower-resolution fallback toward complete detail', async () => {
   const options = fixture(0)

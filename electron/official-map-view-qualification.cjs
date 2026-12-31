@@ -61,7 +61,9 @@ async function qualifyDiscovery(input, options) {
   /** Count fully covered tile intersections, keeping ambiguous pixels separate from absent pixels. */
   async function checkLevel(zoom) {
     const range = readViewTileRange({ ...input, zoom })
-    const result = { total: tileCount(range), covered: 0, visible: false, uncertain: false, lower: false }
+    const result = { total: tileCount(range), covered: 0, visible: false, uncertain: false, lower: false,
+      missing: false, transparent: false }
+    let colouredEdges = 0
     if (!packages.length) return result
     for (let x = range.west; !changed && x <= range.east; x++) {
       for (let y = range.north; !changed && y <= range.south; y++) {
@@ -73,15 +75,23 @@ async function qualifyDiscovery(input, options) {
         if (row.status === 'hit') {
           // Clip to this requested region even for a lower-level fallback shared by neighbouring tiles.
           const footprint = await reader.check(row.bytes, input.bounds, row.source, tile)
+          options.signal?.throwIfAborted()
           result.visible ||= footprint !== 'missing'
+          result.missing ||= footprint === 'missing'
+          result.transparent ||= footprint === 'partial'
           result.uncertain ||= footprint === 'uncertain'
           result.lower ||= row.source.z < zoom
           if (footprint === 'complete' && row.source.z === zoom) result.covered++
-        }
+          if (footprint === 'coloured-edge' && row.source.z === zoom) colouredEdges++
+        } else result.missing = true
         await new Promise(resolve => setImmediate(resolve))
         changed ||= !current()
       }
     }
+    // At each level require variation inside the actual view. Off-screen
+    // artwork alone must never qualify a blank viewport, even across seams.
+    if (result.covered > 0) result.covered += colouredEdges
+    else if (colouredEdges > 0) result.uncertain = true
     return result
   }
   try {
@@ -101,6 +111,8 @@ async function qualifyDiscovery(input, options) {
       if (tooWide) notes.push(`Too wide to check z${finest}. Zoom in and check again.`)
       if (detail) notes.push(`${detail.covered}/${detail.total} local tiles verified at z${finest}.`)
       if (view.lower || detail?.lower) notes.push('Some areas have only lower resolution maps.')
+      if (status === 'partial' && (view.missing || detail?.missing)) notes.push('Local map detail is missing in places.')
+      if (view.transparent || detail?.transparent) notes.push('Some map areas are partly transparent.')
       if (view.uncertain || detail?.uncertain) notes.push('Solid areas cannot be verified.')
       if (status === 'complete') notes.push('Local images cover this view. Check paths and labels by eye.')
       else if (status === 'partial') notes.push('Offline coverage is incomplete or uncertain. Keep an alternative map available.')
