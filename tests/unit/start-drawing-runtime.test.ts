@@ -30,6 +30,7 @@ describe('startDrawingRuntime', () => {
       loading: false,
       saving: false,
       error: null,
+      loadError: null,
       activeTool: 'select',
       sketch: null,
       dialog: null,
@@ -115,7 +116,7 @@ describe('startDrawingRuntime', () => {
       const loading = runtime.refreshMission('mission-1')
       answers[0].reject(new Error('Load failed'))
       await expect(loading).rejects.toThrow('Load failed')
-      expect(state()).toMatchObject({ drawings: [], loading: false, error: 'Load failed' })
+      expect(state()).toMatchObject({ drawings: [], loading: false, error: null, loadError: 'Load failed' })
     })
   })
 
@@ -138,6 +139,7 @@ describe('startDrawingRuntime', () => {
       loading: false,
       saving: false,
       error: null,
+      loadError: null,
       activeTool: 'select',
       sketch: null,
       dialog: null,
