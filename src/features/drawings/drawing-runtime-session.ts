@@ -14,6 +14,8 @@ export function beginDrawingMissionRefresh(
   state: DrawingRuntimeMutableState,
   missionId: string | null,
 ): void {
+  // Another mission's drawings leave the map at once; a reload of the same mission keeps them until it answers [DON-465].
+  if (missionId !== state.activeMissionId) state.drawings = []
   state.activeMissionId = missionId
   state.error = null
   // A save still in flight belongs to the mission being left, not this one [DON-406].

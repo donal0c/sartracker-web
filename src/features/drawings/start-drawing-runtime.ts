@@ -99,6 +99,8 @@ export async function startDrawingRuntime(
   // that reply may release it. Closing the dialog or opening another starts a
   // new session, which no earlier reply owns.
   let lastRequestId = 0
+  /** The newest list request. Only its answer or failure may change what is shown [DON-465]. */
+  let refreshToken = 0
   let dialogSession = 0
   let owner: number | null = null
   /** The failure the open dialog is showing beside Save; closing that dialog clears it, as the operator has seen it. */
@@ -111,6 +113,7 @@ export async function startDrawingRuntime(
 
   return {
     refreshMission: async (missionId) => {
+      const token = ++refreshToken
       endDialogSession()
       beginDrawingMissionRefresh(state, missionId)
       publishRuntime()
@@ -120,12 +123,12 @@ export async function startDrawingRuntime(
       }
 
       try {
-        applyDrawingMissionRefreshSuccess(
-          state,
-          await dependencies.drawingStore.listDrawings(missionId),
-        )
+        const drawings = await dependencies.drawingStore.listDrawings(missionId)
+        if (token !== refreshToken) return
+        applyDrawingMissionRefreshSuccess(state, drawings)
         publishRuntime()
       } catch (runtimeError) {
+        if (token !== refreshToken) return
         applyDrawingMissionRefreshFailure(state, toErrorMessage(runtimeError))
         publishRuntime()
         throw runtimeError
