@@ -377,9 +377,14 @@ function closeArchiveFailure(error, fallbackCode) {
   } catch {
     diagnosticSuffix = ''
   }
+  // Set only when recovery failed too, so the operator still sees what went wrong first [DON-477].
+  const firstFailureCode = error?.firstFailureCode
+  const firstFailureSuffix = typeof firstFailureCode === 'string' && ARCHIVE_ERROR_CODE.test(firstFailureCode)
+    ? ` (first failure ${firstFailureCode})`
+    : ''
   return archiveIpcError(
     code,
-    `Mission archive operation failed safely${diagnosticSuffix} (${code}).`,
+    `Mission archive operation failed safely${diagnosticSuffix}${firstFailureSuffix} (${code}).`,
   )
 }
 

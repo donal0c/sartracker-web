@@ -808,6 +808,67 @@ function cleanupStaging(ticket, cancellationFlag, emit) {
   return createResult(ticket, 'removed')
 }
 
+/**
+ * Removes one copy only while it is still the exact unpublished file the journal recorded.
+ *
+ * The copy must be alone in its own folder, have no other name and match its full SHA-256. Anything
+ * else is reported and left exactly where it is.
+ */
+function removeProvenLeftover(ticket, cancellationFlag, emit) {
+  /** Requires that nothing holds the published name of this archive. */
+  const requireFinalAbsent = () => {
+    const final = inspectNode(ticket.archiveDirectory, ticket.finalRelativePath)
+    if (final.state !== 'absent') {
+      throw new CustodyOutcomeError(final.state === 'present' ? 'unexpected_final' : 'not_regular')
+    }
+  }
+  const directories = custodyAncestorDirectories(ticket.archiveDirectory, ticket.stagingRelativePath)
+  emit('inspect', 'files', 1, 1)
+  let pinned = null
+  try {
+    requireFinalAbsent()
+    const node = inspectNode(ticket.archiveDirectory, ticket.stagingRelativePath)
+    if (node.state === 'absent') {
+      // An earlier removal can stop after the file went and before its empty folder did.
+      removeEmptyPublishOperationDirectory(ticket)
+      syncFileAndDirectories(null, directories)
+      emit('sync', 'directories', 1, 1)
+      return createResult(ticket, 'source_absent')
+    }
+    assertPublishOperationDirectory(ticket, true)
+    pinned = verifyCandidate({
+      node,
+      ticket,
+      cancellationFlag,
+      identityMode: 'transfer',
+      allowedLinkCounts: [1],
+      emitHashProgress: (completed, total) => emit('hash', 'bytes', completed, total),
+    })
+    assertNotCancelled(cancellationFlag)
+    requireFinalAbsent()
+    assertPublishOperationDirectory(ticket, true)
+    if (!sameExactIdentity(pinned.identity, assertPinnedCurrent(pinned, [1]))) {
+      throw new CustodyOutcomeError('changed')
+    }
+    fs.unlinkSync(node.path)
+    try {
+      removeEmptyPublishOperationDirectory(ticket)
+    } catch (error) {
+      // The copy itself is gone. A file that appeared beside it stays untouched.
+      if (!(error instanceof CustodyOutcomeError)) throw error
+    }
+    emit('cleanup', 'files', 1, 1)
+    syncFileAndDirectories(null, directories)
+    emit('sync', 'directories', 1, 1)
+    return createResult(ticket, 'removed')
+  } catch (error) {
+    if (!(error instanceof CustodyOutcomeError)) throw error
+    return createConflictResult(ticket, error, emit)
+  } finally {
+    if (pinned !== null) fs.closeSync(pinned.descriptor)
+  }
+}
+
 /** Runs one normalized custody operation and emits bounded closed progress. */
 function runArchiveCustodyOperation(ticket, cancellationFlag, onProgress) {
   let sequence = 0
@@ -838,6 +899,9 @@ function runArchiveCustodyOperation(ticket, cancellationFlag, onProgress) {
   if (ticket.action === 'staging_cleanup') {
     return cleanupStaging(ticket, cancellationFlag, emit)
   }
+  // Proving an old lock's copy may never move it, unlike a quarantine.
+  if (ticket.action === 'prove_unpublished') return retainUnpublishedArchive(ticket, cancellationFlag, emit)
+  if (ticket.action === 'leftover_cleanup') return removeProvenLeftover(ticket, cancellationFlag, emit)
   if (ticket.action === 'quarantine') return quarantineArchive(ticket, cancellationFlag, emit)
   return transferArchive(ticket, cancellationFlag, emit)
 }

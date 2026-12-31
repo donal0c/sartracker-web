@@ -486,6 +486,10 @@ function describeMissionEvent(
       if (error !== null) return `Archive failed: ${error}`
       return errorCode === null ? 'Archive failed. No reason was recorded.' : archiveFailureDescription(errorCode)
     }
+    case 'mission_archive_leftover_removed':
+      return readString(details, 'custody_outcome') === 'source_absent'
+        ? 'The unfinished copy from a cancelled archive was already gone. No finished archive was changed.'
+        : 'The unfinished copy from a cancelled archive was removed. No finished archive was changed.'
     case 'mission_unlock_requested':
     case 'mission_unlock_denied':
     case 'mission_unlocked':
@@ -578,6 +582,9 @@ const EVENT_TITLES: Record<
   mission_finalize_requested: { title: 'Finalize Requested', description: 'Mission finalization requested.' },
   mission_archive_succeeded: { title: 'Archive Succeeded', description: null },
   mission_archive_failed: { title: 'Archive Failed', description: null },
+  mission_archive_lock_released: { title: 'Archive Lock Released', description: 'An earlier version had stopped all archiving after an unfinished archive. The unfinished copy was checked and kept, and archiving can continue.' },
+  mission_archive_leftover_removed: { title: 'Cancelled Archive Cleared', description: null },
+  mission_archive_leftover_kept: { title: 'Cancelled Archive Copy Kept', description: 'An unfinished copy from a cancelled archive did not match its record, so it was left in place. Archiving is not affected. Leave the file untouched and contact support.' },
   mission_finalized: { title: 'Mission Finalized', description: 'Mission locked for review.' },
   mission_unlock_requested: { title: 'Unlock Requested', description: 'Unlock requested.' },
   mission_unlock_denied: { title: 'Unlock Denied', description: 'Unlock denied.' },

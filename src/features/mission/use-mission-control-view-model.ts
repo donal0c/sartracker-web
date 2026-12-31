@@ -12,8 +12,8 @@ import type {
   ResumeMissionCleanupInput,
   StartMissionCleanupInput,
 } from '../../infrastructure/mission-store/tauri-mission-store'
-import { creationGuidance, finalizationStage, verificationGuidance, verificationReason } from './archive-failure-guidance'
-import { archiveRecoveryGuidance, isCorrectionRecoveryBlocked, readMissionArchiveErrorCode } from './mission-archive-error'
+import { creationGuidance, finalizationStage, firstFailureNote, verificationGuidance, verificationReason } from './archive-failure-guidance'
+import { archiveRecoveryGuidance, isCorrectionRecoveryBlocked, readFirstArchiveFailureCode, readMissionArchiveErrorCode } from './mission-archive-error'
 import { useFocusModeStore } from '../focus-mode/focus-mode-store'
 import { useMissionReviewWorkspaceStore } from '../mission-review/mission-review-workspace-store'
 import { useMissionStore, type MissionRuntimePhase } from './mission-store'
@@ -549,7 +549,7 @@ export function useMissionControlViewModel(): MissionControlViewModel {
           setActionError(`Archive sealed but not verified. ${verificationGuidance(verificationReason(code))}`)
         } else if (code === null && currentGovernanceHealth?.state === 'critical') {
           setActionError('Degraded evidence health blocks finalization. Review the mission evidence warning.')
-        } else setActionError(creationGuidance(code))
+        } else setActionError(`${creationGuidance(code)}${firstFailureNote(readFirstArchiveFailureCode(error))}`)
       }
       throw error
     } finally {

@@ -798,7 +798,7 @@ describe('mission archive review runtime orchestration [DON-253 / BCP-16]', () =
   it('explains an interrupted restore without claiming a correction was committed', async () => {
     const harness = createHarness({
       restoreMissionForCorrection: vi.fn().mockRejectedValue(
-        new Error('private detail (ARCHIVE_REHYDRATE_CLEANUP_REQUIRED).'),
+        new Error('private detail (first failure ARCHIVE_REHYDRATE_ATTACHMENT_INVALID) (ARCHIVE_REHYDRATE_CLEANUP_REQUIRED).'),
       ),
     })
     const controller = await startMissionArchiveReviewRuntime(harness.dependencies)
@@ -810,6 +810,7 @@ describe('mission archive review runtime orchestration [DON-253 / BCP-16]', () =
     })).rejects.toThrow(/interrupted/iu)
     const { error } = harness.latestState()
     expect(error).toMatch(/wait.*if still blocked.*restart SAR Tracker.*support bundle/iu)
+    expect(error).toMatch(/first problem.*photo.*code ARCHIVE_REHYDRATE_ATTACHMENT_INVALID/iu)
     expect(error).not.toMatch(/committed|private detail/iu)
   })
 

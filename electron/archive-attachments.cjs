@@ -76,8 +76,25 @@ function trustedAttachmentRoot(databasePath, missionId) {
   return path.join(path.dirname(databasePath), 'missions', missionId, 'attachments')
 }
 
-/** Validates one app-owned direct-child path before it is opened. */
-function normalizeAttachmentPath(value, attachmentRoot) {
+/**
+ * Returns the same mission folder written through the resolved data folder, or null when it
+ * cannot be resolved. Earlier versions saved restored photos under this spelling when the
+ * application data sits behind a linked folder [DON-477].
+ */
+function resolvedAttachmentRoot(databasePath, missionId) {
+  try {
+    const dataDirectory = fs.realpathSync(path.dirname(databasePath))
+    return trustedAttachmentRoot(path.join(dataDirectory, path.basename(databasePath)), missionId)
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Validates one app-owned direct-child path before it is opened, and returns it under the
+ * trusted folder. Only the two spellings of that one folder are accepted.
+ */
+function normalizeAttachmentPath(value, attachmentRoot, resolvedRoot) {
   if (
     typeof value !== 'string'
     || value.length < 1
@@ -85,14 +102,14 @@ function normalizeAttachmentPath(value, attachmentRoot) {
     || CONTROL_CHARACTERS.test(value)
     || !path.isAbsolute(value)
     || path.resolve(value) !== value
-    || path.dirname(value) !== attachmentRoot
+    || ![attachmentRoot, resolvedRoot].includes(path.dirname(value))
   ) {
     throw new ArchiveAttachmentError(
       'ARCHIVE_ATTACHMENT_INVALID',
       'Mission archive attachment is outside its app-owned mission directory.',
     )
   }
-  return value
+  return path.join(attachmentRoot, path.basename(value))
 }
 
 /** Returns one filename from an archived native path without touching its original host. */
@@ -311,12 +328,13 @@ function readArchiveAttachmentReferenceLedger(input) {
   const attachmentRoot = input.restored === true
     ? null
     : trustedAttachmentRoot(input.databasePath, input.missionId)
+  const resolvedRoot = attachmentRoot === null ? null : resolvedAttachmentRoot(input.databasePath, input.missionId)
   const records = enumerateReferences(input.db, input.missionId, input.restored === true)
   const ledger = []
   for (const record of records.values()) {
     const attachmentPath = input.restored === true
       ? normalizeRestoredAttachmentPath(record.path, input.missionId)
-      : normalizeAttachmentPath(record.path, attachmentRoot)
+      : normalizeAttachmentPath(record.path, attachmentRoot, resolvedRoot)
     let custody = null
     for (const candidate of record.custody) custody = mergeCustody(custody, candidate)
     const references = record.references.slice().sort((left, right) => {

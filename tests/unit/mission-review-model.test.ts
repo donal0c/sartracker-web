@@ -142,6 +142,21 @@ describe('mission review model', () => {
     expect(row?.description).toBe(description)
   })
 
+  it.each([
+    ['mission_archive_lock_released', {}, 'Archive Lock Released', /checked and kept, and archiving can continue/],
+    ['mission_archive_leftover_removed', { custody_outcome: 'removed' }, 'Cancelled Archive Cleared', /was removed/],
+    ['mission_archive_leftover_removed', { custody_outcome: 'source_absent' }, 'Cancelled Archive Cleared', /was already gone/],
+    ['mission_archive_leftover_kept', { custody_outcome: 'changed' }, 'Cancelled Archive Copy Kept', /left in place/],
+  ])('explains %s %j in plain words [DON-477]', (eventType, details, title, description) => {
+    const [row] = buildMissionReviewSnapshot({
+      mission: createMission(), info: createStoreInfo(), markers: [], devices: [],
+      breadcrumbCount: 0, drawings: [], helicopters: [], gpxImports: [], layerMetadata: [],
+      events: [createEvent(eventType, details)],
+    }).eventRows
+    expect(row?.title).toBe(title)
+    expect(row?.description).toMatch(description)
+  })
+
   it('builds a valid snapshot with zero data', () => {
     const snapshot = buildMissionReviewSnapshot({
       mission: createMission(),

@@ -82,6 +82,7 @@ const {
   hasOtherArchiveCustodyClaim,
   createArchiveCustodyJournal,
 } = require('./archive-custody-journal.cjs')
+const { createCancelledArchiveLeftoverCleanup } = require('./archive-cancelled-leftovers.cjs')
 const {
   hasCorrectionAttachmentCustody,
 } = require('./archive-correction-custody.cjs')
@@ -790,6 +791,18 @@ function createElectronMissionStore(options) {
     archiveDirectory,
     runCustodyOperation: (ticket, signal) => archiveCustodyOperationRunner({ ticket, signal }),
   })
+  const archiveLeftoverCleanup = createCancelledArchiveLeftoverCleanup({
+    db,
+    archiveCustodyJournal,
+    recordOutcome: ({ eventId, terminal, outcome, removed }) => insertEventWithId(
+      db, eventId, terminal.missionId,
+      removed ? 'mission_archive_leftover_removed' : 'mission_archive_leftover_kept', now(), {
+        archive_id: terminal.archiveId,
+        operation_id: terminal.operationId,
+        custody_outcome: outcome,
+      },
+    ),
+  })
   const archiveCleanupCredentialRunner = options.startArchiveCleanupCredentialCheck
     ?? startArchiveCleanupCredentialCheck
   const archiveCleanupWorkerRunner = options.startArchiveCleanupWorker
@@ -1239,7 +1252,7 @@ function createElectronMissionStore(options) {
         settleArchiveCustodyRecovery()
         return
       }
-      if (archiveCustodyJournal.hasBlockingConflict()
+      if ((archiveCustodyJournal.hasBlockingConflict() && !archiveCustodyJournal.hasEarlierVersionLock())
         || activeJournalRequestIntegrityIsInvalid(db)) {
         archiveCustodyRecoveryFailure = 'ARCHIVE_CUSTODY_RECOVERY_REQUIRED'
         db.prepare(`INSERT INTO metadata (key, value) VALUES (
@@ -1250,14 +1263,17 @@ function createElectronMissionStore(options) {
         return
       }
       archiveCustodyRecoveryController = new AbortController()
-      archiveCustodyRecoveryActive = recoverInterruptedArchiveCustody({
+      const { signal } = archiveCustodyRecoveryController
+      archiveCustodyRecoveryActive = archiveCustodyJournal.releaseEarlierVersionLock({ signal }, (terminal) => {
+        recordArchiveLockReleaseWithinTransaction(db, terminal)
+      }).then(() => recoverInterruptedArchiveCustody({
         db,
         archiveDirectory,
         archiveRegistry,
         archiveCustodyJournal,
         archiveLegacyPredecessorHashRunner,
-        signal: archiveCustodyRecoveryController.signal,
-      }).then(() => {
+        signal,
+      })).then(() => {
         if (archiveCustodyJournal.hasBlockingConflict()
           || hasUnsettledJournalArchiveFence(db)) {
           archiveCustodyRecoveryFailure = 'ARCHIVE_CUSTODY_RECOVERY_REQUIRED'
@@ -1295,6 +1311,14 @@ function createElectronMissionStore(options) {
   scheduleLegacyArchiveRegistryBackfill()
   scheduleArchiveRegistryReconciliation()
   scheduleArchiveCustodyRecovery()
+  // Leftover copies never hold up archive work: this pass starts only after recovery has settled.
+  let archiveLeftoverCleanupStopped = false
+  void archiveCustodyRecoverySettled.then(() => new Promise((resolve) => {
+    setTimeout(resolve, LEGACY_ARCHIVE_REGISTRY_BACKFILL_DELAY_MS)
+  })).then(async () => {
+    if (storeClosed || archiveLeftoverCleanupStopped || archiveCustodyRecoveryFailure !== null) return
+    await archiveLeftoverCleanup.start()
+  }).finally(() => options.onArchiveLeftoverCleanupSettled?.())
   const evidenceVersionStore = createMissionEvidenceVersionStore({
     db,
     faultInjection: options.evidenceVersionFaultInjection ?? {},
@@ -2180,6 +2204,8 @@ function createElectronMissionStore(options) {
         archiveCustodyRecoveryController?.abort()
         shutdownTasks.push(archiveCustodyRecoveryActive)
       }
+      archiveLeftoverCleanupStopped = true
+      if (archiveLeftoverCleanup.isActive()) shutdownTasks.push(archiveLeftoverCleanup.stop())
       if (archiveRegistryReconciliationActive !== null) {
         archiveRegistryReconciliationController?.abort()
         shutdownTasks.push(archiveRegistryReconciliationActive)
@@ -2255,7 +2281,7 @@ function createElectronMissionStore(options) {
       if (activeArchiveLifecycles.size > 0 || activeArchiveWorkerOperations.size > 0) {
         throw new Error('Cannot close the mission store while archive custody work is active; call prepareClose first.')
       }
-      if (archiveCustodyRecoveryActive !== null) {
+      if (archiveCustodyRecoveryActive !== null || archiveLeftoverCleanup.isActive()) {
         throw new Error('Cannot close the mission store while archive custody recovery is active; call prepareClose first.')
       }
       storeClosed = true
@@ -7761,7 +7787,8 @@ async function finalizeMissionWithEncryptedArchive(input) {
         'Mission archive creation stopped and custody recovery requires review before retrying.',
       )
       failure.code = 'ARCHIVE_CUSTODY_RECOVERY_REQUIRED'
-      failure.cause = settlementError
+      failure.firstFailureCode = stableArchiveFailureCode(error, 'ARCHIVE_CREATE_FAILED')
+      failure.cause = new AggregateError([error, settlementError], 'Archive creation and its recovery both failed.')
       throw failure
     }
     if (settlement?.state === 'conflict') {
@@ -7769,6 +7796,7 @@ async function finalizeMissionWithEncryptedArchive(input) {
         'Mission archive custody conflict requires explicit review before retrying.',
       )
       failure.code = 'ARCHIVE_CUSTODY_RECOVERY_REQUIRED'
+      failure.firstFailureCode = stableArchiveFailureCode(error, 'ARCHIVE_CREATE_FAILED')
       failure.cause = error
       throw failure
     }
@@ -7910,6 +7938,18 @@ async function recoverInterruptedArchiveCustody(input) {
     throw error
   }
   return settlement
+}
+
+/** Records why one earlier version's lock could go, and settles the request it was holding. */
+function recordArchiveLockReleaseWithinTransaction(db, terminal) {
+  // The old lock never recorded why its archive stopped, so no cancellation is claimed.
+  recordArchiveFailureWithinTransaction(db, terminal, 'ARCHIVE_CREATE_INTERRUPTED')
+  appendEvent(db, terminal.missionId, 'mission_archive_lock_released', {
+    archive_id: terminal.archiveId,
+    operation_id: terminal.operationId,
+    released_error_code: terminal.lastErrorCode,
+    custody_outcome: terminal.state,
+  })
 }
 
 /** Older stores could commit a terminal failure while leaving its exact fence behind. */

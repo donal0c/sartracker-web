@@ -94,11 +94,13 @@ function isCorrectionRelocationLedger(authority, relocations, missionId) {
 /**
  * Requires each restored photo to have one original, each original to have one restored
  * photo carrying its name, and each side to use one attachment folder of this mission,
- * written as the archive reader itself requires.
+ * written as the archive reader itself requires. Behind a linked folder, earlier versions
+ * restored photos under the resolved folder while new photos used the configured one, so
+ * photos from an earlier restore and photos the app saved may each have their own [DON-477].
  */
 function hasConsistentPaths(missionId, relocations) {
   const sources = new Map()
-  const previousFolders = new Set()
+  const previousFolders = { restored: new Set(), saved: new Set() }
   const replacementFolders = new Set()
   for (const { previous, replacement } of relocations) {
     const source = previous.attachment_path
@@ -107,12 +109,12 @@ function hasConsistentPaths(missionId, relocations) {
     if (known !== undefined) continue
     if (![source, replacement.attachment_path].every((value) => isArchivedPath(value, missionId))) return false
     sources.set(replacement.attachment_path, source)
-    previousFolders.add(folderOf(source))
+    previousFolders[isCorrectionAttachmentTargetName(fileName(source)) ? 'restored' : 'saved'].add(folderOf(source))
     replacementFolders.add(folderOf(replacement.attachment_path))
     if (!isCorrectionAttachmentNameFrom(fileName(replacement.attachment_path), fileName(source))) return false
   }
   return new Set(sources.values()).size === sources.size
-    && previousFolders.size === 1 && replacementFolders.size === 1
+    && Object.values(previousFolders).every((folders) => folders.size <= 1) && replacementFolders.size === 1
 }
 
 /** Applies the archive reader's own rule for a photo path recorded on any platform. */
