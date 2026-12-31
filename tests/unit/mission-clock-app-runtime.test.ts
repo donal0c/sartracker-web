@@ -3,7 +3,7 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
-import { createElement } from 'react'
+import { createElement, useLayoutEffect } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -39,10 +39,10 @@ const { createElectronMissionStore } = createRequire(import.meta.url)('../../ele
 
 const TEMPLATE = normalizeTraccarPosition(positionsFixture[0]!, 'live')
 const day = (time: string) => `2026-08-20T${time}.000Z`
-/** One fix every ten minutes of real time from 10:00:01, for each radio. */
-const fixesFor = (deviceId: string) => Array.from({ length: 9 }, (_, index) => ({
+/** One fix every ten minutes of real time from 10:00:01, for each radio, unless a test sets another interval. */
+const fixesFor = (deviceId: string) => Array.from({ length: 5_400_000 / reportEveryMs }, (_, index) => ({
   ...TEMPLATE, id: `fix-${deviceId}-${index}`, device_id: deviceId, lat: 52 + index / 1_000, lon: -9.7,
-  timestamp: new Date(Date.parse(day('10:00:01')) + index * 600_000).toISOString(), timestamp_source: 'fix' as const,
+  timestamp: new Date(Date.parse(day('10:00:01')) + index * reportEveryMs).toISOString(), timestamp_source: 'fix' as const,
 }))
 const wait = { timeout: 8_000 }
 
@@ -58,6 +58,9 @@ let secondTeam: readonly string[]
 let failing: { read: boolean; save: boolean }
 /** How far the laptop clock is ahead of the server and radios. */
 let laptopFastMs: number
+let reportEveryMs: number
+/** How far the server's current-position answer is behind its history answer. */
+let currentLagMs: number
 const realNow = () => new Date(Date.now() - laptopFastMs).toISOString()
 
 beforeEach(async () => {
@@ -68,6 +71,8 @@ beforeEach(async () => {
   secondTeam = []
   failing = { read: false, save: false }
   laptopFastMs = 0
+  reportEveryMs = 600_000
+  currentLagMs = 0
   directory = await mkdtemp(path.join(tmpdir(), 'sartracker-clock-app-'))
   store = createElectronMissionStore({ userDataPath: directory })
   const between = (deviceId: string, from: Date, to: Date) => fixesFor(deviceId)
@@ -80,7 +85,7 @@ beforeEach(async () => {
       unique_id: null, category: null, group_id: members.includes(id) ? '101' : secondTeam.includes(id) ? '102' : null,
     })),
     getCurrentPositions: async () => [...members, ...outside, ...secondTeam].flatMap((id) =>
-      fixesFor(id).filter((fix) => fix.timestamp <= realNow()).slice(-1)),
+      fixesFor(id).filter((fix) => Date.parse(fix.timestamp) <= Date.parse(realNow()) - currentLagMs).slice(-1)),
     getBreadcrumbs: async (id: string, from: Date, to: Date) => between(id, from, to),
     getBreadcrumbsWithReport: async (id: string, from: Date, to: Date) => ({ accepted: between(id, from, to), rejected: [] }),
   } as unknown as TrackingPollerClient
@@ -351,38 +356,123 @@ describe('laptop clock put back after Start, through the running app [audit B4a]
   }, 30_000)
 })
 
-describe('laptop clock fast at Start and never put right, through the running app [audit S3]', () => {
-  it.each([['4 minutes', '11:04:30'], ['8 minutes, so every position also looks out of date', '11:08:30']])(
-    'alarms from the first poll until positions are saved: %s', async (_name, start) => {
-      vi.setSystemTime(day(start))
-      laptopFastMs = Date.parse(day(start)) - Date.parse(day('11:00:30'))
-      await startApp()
-      const mission = await useMissionStore.getState().controller!.startMission({ name: 'Clock stays fast' })
-      await store.selectMissionParticipants({
-        mission_id: mission.id, devices: [], selected_by: 'Coordinator',
-        groups: [{ traccar_group_id: '101', name: 'Team A', member_device_ids: members }],
-      })
-      await useParticipantStore.getState().controller!.refreshMission(mission.id)
-      const container = document.createElement('div')
-      const root = createRoot(container)
-      /** Shows the headline the operator reads. */
-      const Probe = () => {
-        const { condition, tone, alarm } = useTrackingHeadline()
-        return createElement('p', null, `${condition}/${tone}/${alarm ?? ''}`)
-      }
-      root.render(createElement(Probe))
-      try {
-        await vi.waitFor(() => expect(shownIds()).toEqual(['12', '20']), wait)
-        await vi.waitFor(() => expect(container.textContent).toMatch(/^notRecorded\/alert\/POSITIONS ARE NOT BEING RECORDED: .*2 people/u), wait)
-        expect(await store.listPositions(mission.id)).toEqual([])
+describe('live positions timed before the recorded start, through the running app [audit S3]', () => {
+  let root: ReturnType<typeof createRoot>
+  /** Every headline the operator was shown, in order. */
+  let shown: string[]
+  const latest = () => shown.at(-1)
+  const ALARM = /notRecorded|NOT BEING RECORDED/u
 
-        // The next report is timed after the recorded start, though the clock is still fast.
-        vi.setSystemTime(Date.parse(day('11:10:30')) + laptopFastMs)
-        await vi.waitFor(async () => expect((await store.listPositions(mission.id)).map((row) => row.timestamp))
-          .toEqual([day('11:10:01'), day('11:10:01')]), wait)
-        await vi.waitFor(() => expect(container.textContent).not.toMatch(/notRecorded|NOT BEING RECORDED/u), wait)
-      } finally {
-        root.unmount()
-      }
-    }, 30_000)
+  beforeEach(() => {
+    reportEveryMs = 60_000
+    shown = []
+    /** Records each headline once it is on screen. */
+    const Probe = () => {
+      const { condition, tone, alarm } = useTrackingHeadline()
+      const text = `${condition}/${tone}/${alarm ?? ''}`
+      useLayoutEffect(() => { shown.push(text) }, [text])
+      return null
+    }
+    root = createRoot(document.createElement('div'))
+    root.render(createElement(Probe))
+  })
+  afterEach(() => root.unmount())
+
+  /** Sets real time; the laptop shows it plus however fast it is. */
+  const realTime = (time: string) => vi.setSystemTime(Date.parse(day(time)) + laptopFastMs)
+  /** Waits until a poll made after this call has been shown, with these newest fixes from the current response. */
+  const polled = async (time: string, ids: readonly string[]) => {
+    const asked = new Date().toISOString()
+    await vi.waitFor(() => {
+      const { snapshot, status } = useTrackingStore.getState()
+      expect(snapshot.positions.map((row) => [row.device_id, row.timestamp]).sort()).toEqual(ids.map((id) => [id, day(time)]))
+      expect(status.mode).toBe('online')
+      expect(status.lastSuccessAt! > asked).toBe(true)
+    }, wait)
+    // Several more polls of the same answer.
+    await new Promise((resolve) => setTimeout(resolve, 300))
+  }
+  const start = async (ids: readonly string[]) => {
+    await startApp()
+    const mission = await useMissionStore.getState().controller!.startMission({ name: 'Early positions' })
+    await useParticipantStore.getState().controller!.refreshMission(mission.id)
+    for (const id of ids) await add(id)
+    return mission
+  }
+  const add = (id: string) => useParticipantStore.getState().controller!.addParticipant({ kind: 'device', ref: id, confirmed_by: 'Coordinator' })
+  const saved = async (missionId: string) => (await store.listPositions(missionId)).map((row) => `${row.device_id} ${row.timestamp}`).sort()
+
+  it.each([
+    ['4 minutes', 4, 'ok/ok/', '11:05:30', '11:05:01'],
+    ['8 minutes, so every position also looks out of date', 8, 'attention/warning/', '11:09:30', '11:09:01'],
+  ])('with the clock fast by %s, alarms on the first new report until positions are saved', async (_name, minutes, before, later, laterFix) => {
+    laptopFastMs = minutes * 60_000
+    realTime('11:00:30')
+    const mission = await start(['12', '20'])
+    await polled('11:00:01', ['12', '20'])
+    expect(latest()).toBe(before)
+
+    realTime('11:01:30')
+    await polled('11:01:01', ['12', '20'])
+    expect(latest()).toMatch(/^notRecorded\/alert\/POSITIONS ARE NOT BEING RECORDED: .*2 people/u)
+    expect(await saved(mission.id)).toEqual([])
+
+    realTime(later)
+    await polled(laterFix, ['12', '20'])
+    await vi.waitFor(async () => expect(await saved(mission.id)).toEqual([`12 ${day(laterFix)}`, `20 ${day(laterFix)}`]), wait)
+    expect(latest()).not.toMatch(ALARM)
+  }, 30_000)
+
+  it('never alarms at a normal start, when the last known positions are older than the start', async () => {
+    realTime('11:00:30')
+    const mission = await start(['12', '20'])
+    await polled('11:00:01', ['12', '20'])
+    expect(latest()).toBe('ok/ok/')
+    realTime('11:01:30')
+    await polled('11:01:01', ['12', '20'])
+    await vi.waitFor(async () => expect(await saved(mission.id)).toHaveLength(2), wait)
+    expect(shown.filter((text) => ALARM.test(text))).toEqual([])
+  }, 30_000)
+
+  it("keeps the alarm for one person while another person's positions are being saved", async () => {
+    laptopFastMs = 8 * 60_000
+    realTime('11:00:30')
+    const mission = await start(['12'])
+    realTime('11:04:30')
+    await add('20')
+    await polled('11:04:01', ['12', '20'])
+    realTime('11:05:30')
+    await polled('11:05:01', ['12', '20'])
+    expect(latest()).toMatch(/2 people/u)
+    // 12 was added at 11:08:30 by the laptop, 20 at 11:12:30.
+    for (const [time, fix] of [['11:09:30', '11:09:01'], ['11:11:30', '11:11:01']] as const) {
+      realTime(time)
+      await polled(fix, ['12', '20'])
+      await vi.waitFor(async () => expect(await saved(mission.id)).toContain(`12 ${day(fix)}`), wait)
+      expect(latest()).toMatch(/^notRecorded\/alert\/.*1 person/u)
+      expect((await saved(mission.id)).filter((row) => row.startsWith('20'))).toEqual([])
+    }
+    realTime('11:13:30')
+    await polled('11:13:01', ['12', '20'])
+    await vi.waitFor(async () => expect(await saved(mission.id)).toContain(`20 ${day('11:13:01')}`), wait)
+    expect(latest()).not.toMatch(ALARM)
+  }, 30_000)
+
+  it('does not alarm when the history answer already has a newer position that is saved', async () => {
+    laptopFastMs = 4 * 60_000
+    currentLagMs = 3 * 60_000
+    realTime('11:00:30')
+    const mission = await start(['12'])
+    await polled('10:57:01', ['12'])
+    realTime('11:05:30')
+    await polled('11:02:01', ['12'])
+    await vi.waitFor(async () => expect(await saved(mission.id)).toContain(`12 ${day('11:05:01')}`), wait)
+    await vi.waitFor(() => expect(latest()).not.toMatch(ALARM), wait)
+    const settled = shown.length
+    // The current answer moves on, still before the start, and history stays ahead of it.
+    realTime('11:06:30')
+    await polled('11:03:01', ['12'])
+    expect(shown.slice(settled).filter((text) => ALARM.test(text))).toEqual([])
+    expect(latest()).not.toMatch(ALARM)
+  }, 30_000)
 })

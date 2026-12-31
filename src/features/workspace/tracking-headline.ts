@@ -141,7 +141,7 @@ function describeMissionClock(problem: MissionClockProblem) {
     }
   }
   if (problem.affected === 'positions') {
-    // The clock may be right: a radio's last report before Start looks the same until it reports again.
+    // The clock may be right: a position taken just before the start can arrive after it.
     const whose = `the latest live ${problem.count === 1 ? 'position of 1 person is' : `positions of ${problem.count} people are`} timed before their recorded start`
     const effect = `${problem.count === 1 ? 'it is' : 'they are'} not being recorded`
     return {

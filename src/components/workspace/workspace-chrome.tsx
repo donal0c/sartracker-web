@@ -18,8 +18,8 @@ import { CONNECT_WORD } from '../../features/workspace/tracking-problem-labels'
 const LAST_RECEIVED = 'The last positions received. They may not be where people are now.'
 /** SAR Tracker cannot change a saved start time, so this never sends anyone looking for a way to [audit B4a]. */
 const CLOCK_ADVICE = "Check this laptop's date and time. If they are wrong, put them right. If they are right, keep tracking and write down important positions and times: this warning clears by itself when the clock passes the saved start times. Do not move the clock forward to clear it."
-/** Positions timed before the start look the same with a fast clock and with radios that have not reported since Start [audit S3]. */
-const NOT_RECORDED_ADVICE = "Check this laptop's date and time against a phone. If they are wrong, put them right. Until this clears, write down important positions and times. If the laptop is right, the radios have not reported since the start: this clears when they do. Do not move the clock forward to clear it."
+/** A new position timed before the start usually means a fast clock, but one sent just before the start can arrive late [audit S3]. */
+const NOT_RECORDED_ADVICE = "Check this laptop's date and time against a phone. If they are wrong, put them right. Until this clears, write down important positions and times. If the laptop is right, the positions were taken before the start and arrived late: this clears when those radios next report. Do not move the clock forward to clear it."
 const CLOCK_PROBLEM_ADVICE = { clock: CLOCK_ADVICE, notRecorded: NOT_RECORDED_ADVICE } as const
 const TRACKING_ADVICE: Record<TrackingCondition, { readonly happened: string; readonly map: string; readonly todo: string }> = {
   ok: { happened: 'Positions are coming in normally.', map: 'The latest positions received.', todo: 'Nothing. Positions are coming in normally.' },

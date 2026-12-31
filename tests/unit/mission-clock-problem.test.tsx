@@ -1,4 +1,4 @@
-import { act } from 'react'
+import { act, useLayoutEffect } from 'react'
 import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -8,8 +8,9 @@ import { useMissionStore } from '../../src/features/mission/mission-store'
 import { createParticipationScope } from '../../src/features/participants/participation-scope'
 import { useParticipantStore } from '../../src/features/participants/participant-store'
 import type { NormalizedTrackingPosition, TrackingConnectionStatus } from '../../src/features/tracking/tracking-types'
-import { assessMissionClock, useMissionClockProblem, type MissionClockProblem } from '../../src/features/workspace/mission-clock-problem'
-import { describeTrackingHeadline } from '../../src/features/workspace/tracking-headline'
+import { assessMissionClock, findEarlyReports, useMissionClockProblem, type MissionClockProblem } from '../../src/features/workspace/mission-clock-problem'
+import { useTrackingStore } from '../../src/features/tracking/tracking-store'
+import { describeTrackingHeadline, useTrackingHeadline } from '../../src/features/workspace/tracking-headline'
 import type { Mission, MissionParticipant } from '../../src/infrastructure/mission-store/tauri-mission-store'
 
 const START = '2026-08-20T11:00:00.000Z'
@@ -21,6 +22,10 @@ const person = (deviceId: string, effectiveFrom: string): MissionParticipant => 
   removed_at: null, removed_by: null, traccar_group_id: null, team_name: null,
 })
 const SCOPE = createParticipationScope({ participants: [person('11', START), person('12', LATER)], membershipEvents: [] })
+/** A live position; anything else about it does not matter here. */
+const livePosition = (deviceId: string, time: string, extra: Partial<NormalizedTrackingPosition> = {}) => ({
+  device_id: deviceId, timestamp: `2026-08-20T${time}.000Z`, lat: 52, lon: -9.7, data_origin: 'live', device_cache_stale: false, ...extra,
+}) as NormalizedTrackingPosition
 const MISSION_BEHIND: MissionClockProblem = { affected: 'mission', until: START }
 
 /** Describes the headline of a running, healthy mission with one clock problem. */
@@ -114,31 +119,41 @@ describe('laptop clock behind the mission start [audit B4a]', () => {
 
 describe('live positions timed before the recorded start [audit S3]', () => {
   const now = at('11:10:00')
-  /** A live position; anything else about it does not matter here. */
-  const position = (deviceId: string, time: string, extra: Partial<NormalizedTrackingPosition> = {}) => ({
-    device_id: deviceId, timestamp: `2026-08-20T${time}.000Z`, data_origin: 'live', device_cache_stale: false, ...extra,
-  }) as NormalizedTrackingPosition
+  const NOW = new Date(now).toISOString()
   const old = { device_cache_stale: true }
 
-  it('counts each person whose latest position is before their own start, and clears once it is not', () => {
-    const assess = (...positions: NormalizedTrackingPosition[]) => assessMissionClock(START, SCOPE, now, positions)
-    expect(assess(position('11', '10:59:59'), position('12', '11:04:59'))).toEqual({ affected: 'positions', count: 2, until: LATER })
-    expect(assess(position('11', '11:00:00'), position('12', '11:04:59'))).toEqual({ affected: 'positions', count: 1, until: LATER })
-    expect(assess(position('11', '11:00:00'), position('12', '11:05:00'))).toBeNull()
-    expect(assess()).toBeNull()
-    // Not taking part, saved earlier, or without a trustworthy time: each has its own handling.
-    expect(assess(position('99', '10:00:00'), position('11', '10:59:59', { data_origin: 'cache' }),
-      position('12', '10:59:59', { fix_time_unverified: true }))).toBeNull()
+  it('alarms for each person whose position moves on but is still before their own start', () => {
+    const firstSeen = new Map<string, string>()
+    const assess = (...positions: NormalizedTrackingPosition[]) =>
+      assessMissionClock(START, SCOPE, now, findEarlyReports(SCOPE, positions, NOW, firstSeen))
+    // The last known positions, however often they are repeated or however old they are.
+    for (let poll = 0; poll < 3; poll += 1) expect(assess(livePosition('11', '10:58:00'), livePosition('12', '09:00:00', old))).toBeNull()
+    expect(assess(livePosition('11', '10:59:59', old), livePosition('12', '09:00:00', old))).toEqual({ affected: 'positions', count: 1, until: START })
+    expect(assess(livePosition('11', '10:59:59'), livePosition('12', '11:04:58'))).toEqual({ affected: 'positions', count: 2, until: LATER })
+    // One person is recorded again; the other's alarm stays, old or not, until theirs is too.
+    expect(assess(livePosition('11', '11:00:00'), livePosition('12', '11:04:59', old))).toEqual({ affected: 'positions', count: 1, until: LATER })
+    expect(assess(livePosition('11', '11:00:00'), livePosition('12', '11:05:00'))).toBeNull()
   })
 
-  it('does not alarm for one radio that is off, but does when a very fast clock makes every position look old', () => {
-    expect(assessMissionClock(START, SCOPE, now, [position('11', '11:09:00'), position('12', '09:00:00', old)])).toBeNull()
-    expect(assessMissionClock(START, SCOPE, now, [position('11', '10:52:00', old), position('12', '10:52:00', old)]))
-      .toEqual({ affected: 'positions', count: 2, until: LATER })
+  it('ignores positions that are saved earlier, without a trustworthy time, or from someone not taking part', () => {
+    const firstSeen = new Map<string, string>()
+    for (const time of ['10:58:00', '10:59:00']) {
+      expect(findEarlyReports(SCOPE, [livePosition('99', time), livePosition('11', time, { data_origin: 'cache' }),
+        livePosition('12', time, { fix_time_unverified: true })], NOW, firstSeen)).toEqual([])
+    }
+  })
+
+  it('does not take an answer from before the start as what was known at the start', () => {
+    const firstSeen = new Map<string, string>()
+    const find = (time: string, confirmedAt: string | null) => findEarlyReports(SCOPE, [livePosition('11', time)], confirmedAt, firstSeen)
+    expect(find('10:57:00', null)).toEqual([])
+    expect(find('10:58:00', '2026-08-20T10:59:59.999Z')).toEqual([])
+    expect(find('10:59:00', START)).toEqual([])
+    expect(find('10:59:30', START)).toEqual([{ from: START }])
   })
 
   it('leaves the clock-behind alarm in charge when both are true', () => {
-    expect(assessMissionClock(START, SCOPE, at('10:10:00'), [position('11', '10:09:00')])).toEqual(MISSION_BEHIND)
+    expect(assessMissionClock(START, SCOPE, at('10:10:00'), [{ from: START }])).toEqual(MISSION_BEHIND)
   })
 
   it('says what is not recorded and to check the clock, whichever alarm leads, without claiming the clock is wrong', () => {
@@ -167,6 +182,7 @@ describe('watching the laptop clock [audit B4a]', () => {
     vi.unstubAllGlobals()
     useMissionStore.setState(useMissionStore.getInitialState())
     useParticipantStore.setState(useParticipantStore.getInitialState())
+    useTrackingStore.setState(useTrackingStore.getInitialState())
   })
 
   it('raises and clears by itself with no tracking update', async () => {
@@ -189,6 +205,36 @@ describe('watching the laptop clock [audit B4a]', () => {
     vi.setSystemTime(LATER)
     await act(async () => vi.advanceTimersByTime(1_000))
     expect(shown()).toBeNull()
+    await act(async () => root.unmount())
+  })
+
+  it('never shows a new position with a green headline when it is timed before the start [audit S3]', async () => {
+    vi.setSystemTime('2026-08-20T11:10:00.000Z')
+    const status = (lastSuccessAt: string): TrackingConnectionStatus => ({
+      mode: 'online', consecutiveFailures: 0, recovered: false, lastSuccessAt, warning: null,
+    })
+    const receive = (time: string) => useTrackingStore.setState({
+      snapshot: { devices: [], breadcrumbs: [], positions: [livePosition('11', time)] },
+    })
+    useMissionStore.setState({ phase: 'active', currentMission: { id: 'mission-2', start_time: START } as Mission })
+    useParticipantStore.setState({ activeMissionId: 'mission-2', boundariesLoaded: true, scope: SCOPE })
+    useTrackingStore.setState({ status: status('2026-08-20T11:10:00.000Z') })
+    receive('10:58:00')
+    const committed: string[] = []
+    /** Records what each finished draw shows. */
+    function Probe() {
+      const time = useTrackingStore((state) => state.snapshot.positions[0]?.timestamp)
+      const { condition } = useTrackingHeadline()
+      useLayoutEffect(() => { committed.push(`${time} ${condition}`) })
+      return null
+    }
+    const root = createRoot(document.createElement('div'))
+    await act(async () => root.render(<Probe />))
+    expect(committed.at(-1)).toBe('2026-08-20T10:58:00.000Z ok')
+    await act(async () => receive('10:59:00'))
+    const withNewPosition = committed.filter((text) => text.startsWith('2026-08-20T10:59'))
+    expect(withNewPosition.length).toBeGreaterThan(0)
+    expect(withNewPosition.filter((text) => !text.endsWith(' notRecorded'))).toEqual([])
     await act(async () => root.unmount())
   })
 })
