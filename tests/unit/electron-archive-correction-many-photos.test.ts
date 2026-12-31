@@ -1948,4 +1948,40 @@ describe('archive correction for a mission with many photos [audit B8]', () => {
       await closeStore(store)
     }
   }, 120_000)
+  it('does not keep a result for a restore record that another connection changed while it was being checked [DON-470]', async () => {
+    const userDataPath = createUserDataPath()
+    const store = openStore(userDataPath)
+    const { prototype } = Database as { prototype: { prepare: (sql: string) => { get: (...values: unknown[]) => Row } } }
+    const { prepare } = prototype
+    try {
+      const { missionId } = await restoreMissionWithFewPhotos(userDataPath, store)
+      let changed = false
+      // Changes the photo list just after the store has read the unlock record that holds it.
+      vi.spyOn(prototype, 'prepare').mockImplementation(function (this: unknown, sql: string) {
+        const statement = prepare.call(this, sql)
+        if (changed || !sql.includes('FROM mission_events WHERE id = ?')) return statement
+        return {
+          get: (...values: unknown[]) => {
+            const row = statement.get(...values)
+            if (!changed && row?.event_type === 'mission_unlocked') {
+              changed = true
+              withDatabase(userDataPath, (other) => editSmallList(other,
+                "json_set(details_json, '$.attachment_reference_relocations[0].referenceId', 'invented')"))
+            }
+            return row
+          },
+        }
+      })
+      await store.listMissions()
+      expect(changed).toBe(true)
+      for (let index = 0; index < 3; index += 1) {
+        const missions = await store.listMissions()
+        expect(missions.find(({ id }) => id === missionId)).toMatchObject({ storage_state: 'photo_records_conflict' })
+        await expect(store.listMarkers(missionId)).rejects.toMatchObject({ code: 'MISSION_REVIEW_PHOTO_RECORDS_CONFLICT' })
+      }
+    } finally {
+      vi.restoreAllMocks()
+      await closeStore(store)
+    }
+  }, 120_000)
 })

@@ -163,11 +163,12 @@ function readContentVersion(database) {
 /**
  * Projects one proven restore as live, or as a conflict when its photo and marker records
  * contradict the mission history. The comparison reads every marker record of the mission,
- * so its result is reused until this or another connection writes. A result read inside a
- * transaction is never kept, because the transaction may still be undone.
+ * so its result is reused until this or another connection writes. The caller must read
+ * `version` before it reads the restore record: a change made in between then stops the
+ * result from being kept. A result read inside a transaction is never kept, because the
+ * transaction may still be undone.
  */
-function projectRestoredStorageState(database, missionId, correction) {
-  const version = readContentVersion(database)
+function projectRestoredStorageState(database, missionId, correction, version) {
   let known = photoComparisons.get(database)
   if (known?.version !== version) known = { version, matches: new Map() }
   let matches = known.matches.get(correction.eventRowid)
@@ -558,9 +559,6 @@ function readRefinalizedCorrectionRestore(
  * runs on every write and asks only about custody recovery skips the photo comparison.
  */
 function readMissionLiveReviewStorageState(database, missionId, { comparePhotoRecords = true } = {}) {
-  const projectRestored = (correction) => (comparePhotoRecords
-    ? projectRestoredStorageState(database, missionId, correction)
-    : 'live')
   if (typeof missionId !== 'string' || missionId.trim() === '' || missionId.length > 200) {
     throw createAccessError(
       'MISSION_REVIEW_ID_INVALID',
@@ -607,6 +605,11 @@ function readMissionLiveReviewStorageState(database, missionId, { comparePhotoRe
   // archive-backed correction restore. The mission is live again while the
   // retained journal still records the prior cleanup epoch.
   if (journal.state === 'completed') {
+    // Taken before any restore record is read, so a kept comparison is never of older content.
+    const version = comparePhotoRecords ? readContentVersion(database) : null
+    const projectRestored = (correction) => (comparePhotoRecords
+      ? projectRestoredStorageState(database, missionId, correction, version)
+      : 'live')
     let terminal
     try {
       terminal = readCompletedArchiveCleanupJournalProof(database, {
