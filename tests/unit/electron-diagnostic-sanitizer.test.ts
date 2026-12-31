@@ -1,4 +1,5 @@
 import { createRequire } from 'node:module'
+import { sanitizeReportText } from '../../shared/diagnostic-sanitizer.mjs'
 
 import { describe, expect, it } from 'vitest'
 
@@ -17,6 +18,41 @@ const PASSPHRASE_SENTINEL = 'Archive-Passphrase-Sentinel-9!'
 const RECOVERY_CODE_SENTINEL = 'ARCH-RECOVERY-SENTINEL-7Z'
 
 describe('electron diagnostic sanitizer', () => {
+  it.each([
+    'Authorization: Bearer\r\n  SyntheticTail',
+    'Cookie: test=First;\n  second=SyntheticTail\n\tthird=Private',
+    'passphrase: word1\n  SyntheticTail',
+    'layer error: {"type": "cut off',
+    'warning: ["broken\n  SyntheticTail',
+    "token: 'First\n  SyntheticTail",
+    'payload: {"password":\n"SyntheticTail"',
+    'payload: {"password":} SyntheticTail\n  SyntheticTail',
+    'payload: {"password":"First",}\n\tSyntheticTail',
+    'payload: {"auth":\n{"private":"SyntheticTail"}',
+    'payload: {"auth": {\n  "nested": "SyntheticTail"',
+    'payload: {"auth": {\nname: SyntheticTail\n}',
+    'auth: {\nname: SyntheticTail\n}',
+    'secret: {"nested":"SyntheticTail"',
+    'token:',
+  ])('recovers safe records after a broken or folded field %j [DON-458]', fragment => {
+    const report = [
+      fragment, 'status: healthy', '[tracking]', '{"event":"poll_ok"}',
+      JSON.stringify({ retries: 3, cookie: { nested: ['Private'] } }, null, 2),
+      '[warnings]', 'no warnings',
+    ].join('\n')
+    const safe = sanitizeReportText(report)
+    expect(safe).not.toMatch(/SyntheticTail|First|Private|word1/)
+    expect(safe).toContain('status: healthy\n[tracking]\n{"event":"poll_ok"}')
+    expect(safe).toContain('"retries":3')
+    expect(safe).toContain('[warnings]\nno warnings')
+    expect(sanitizeReportText(safe)).toBe(safe)
+  })
+
+  it('resumes at an independent event and retains valid multiline arrays [DON-458]', () => {
+    const report = 'token: "First\n{"event":"ok"}\npayload: {"valid":\n[true]\n}'
+    expect(sanitizeReportText(report)).toBe('token: [redacted]\n{"event":"ok"}\npayload: {"valid":[true]}')
+  })
+
   it('keeps secrets private in mixed text and nested encoded records [DON-458]', () => {
     const text = [
       'Cookie: {"id":"Dummy Tail","next":"Second"}; more=Third',

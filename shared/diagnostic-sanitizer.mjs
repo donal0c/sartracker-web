@@ -7,7 +7,7 @@ const STRUCTURED_DIAGNOSTIC_LIMIT_MARKER = '[redacted-structured-value-too-large
 const UNSUPPORTED_DIAGNOSTIC_VALUE_MARKER = '[redacted-unsupported-value]'
 const SECRET_KEY_PATTERN = new RegExp(SECRET_KEY_SOURCE, 'i')
 const COORDINATE_KEY_PATTERN = /^(?:lat|lon|lng|latitude|longitude|coordinate|coordinates|bounds)$/i
-const TEXT_FIELD_PATTERN = /"(?=[{[]\s*\\")|\{\s*"|\[\s*["{[]|\b([a-z0-9_.-]+(?:[ \t]+(?:phrase|key|code))?)\\?["']?\s*([:=])\s*/gi
+const TEXT_FIELD_PATTERN = /"(?=[{[]\s*\\")|\{\s*"|\[\s*["{[]|\b([a-z0-9_.-]+(?:[ \t]+(?:phrase|key|code))?)\\?["']?\s*([:=])[ \t]*/gi
 const AUTH_HEADER_PATTERN = /\b(Authorization\s*:\s*)(?:Bearer|Basic)\s+\S+/gi
 const AUTH_TOKEN_PATTERN = /\b(?:Bearer|Basic)[ \t]+[A-Za-z0-9._~+/=-]+/gi
 const URL_CREDENTIALS_PATTERN = /\b(https?:\/\/)[^/\s@]+@/gi
@@ -389,21 +389,94 @@ function redactSensitiveValueOccurrences(input, value) {
   return result
 }
 
-/** Find the end of a quoted string or JSON container, including embedded newlines. */
+/** Resume at a section or known diagnostic label. Arbitrary labels such as
+ * "name:" may still belong to a broken private object, even without indentation. */
+function startsRecord(text, start) {
+  const rest = text.slice(start)
+  return /^\[(?!(?:true|false|null)\])[a-z][\w-]*\][ \t\r]*(?:$|\n)/i.test(rest)
+    || /^(?:status|health|app status|tracking mode|layer catalog state|event count|last success|poll count):/i.test(rest)
+}
+
+/** Include all folded lines, even when they look like separate assignments. */
+function fieldEnd(text, start) {
+  let end = text.indexOf('\n', start)
+  while (end !== -1 && /[ \t]/.test(text[end + 1] ?? '')) {
+    end = text.indexOf('\n', end + 1)
+  }
+  return end === -1 ? text.length : end
+}
+
+/** Keep ambiguous JSON remnants private until an independent record begins. */
+function brokenEnd(text, start) {
+  let end = fieldEnd(text, start)
+  while (end < text.length && !startsRecord(text, end + 1)) {
+    const next = text[end + 1]
+    if ((next === '{' || next === '[') && !expectsNestedValue(text, end)) break
+    end = fieldEnd(text, end + 1)
+  }
+  return end
+}
+
+/** A new container following a colon, comma or opening array can be private. */
+function expectsNestedValue(text, offset) {
+  let i = offset - 1
+  while (i >= 0 && /\s/.test(text[i])) i--
+  return text[i] === ':' || text[i] === ',' || text[i] === '['
+}
+
+/** Return -1 for an unterminated value instead of consuming unrelated sections. */
 function valueEnd(text, start) {
   let quote = ''
   let depth = 0
   for (let i = start; i < text.length; i++) {
     const ch = text[i]
+    if (ch === '\n') {
+      if (startsRecord(text, i + 1)) return -1
+      // JSON strings cannot contain a literal newline. A later event's
+      // opening quote must never close a broken plain-text field either.
+      if (quote && (depth > 0 || text[i + 1] === '{' || text[i + 1] === '[')) return -1
+    }
     if (quote) {
       if (ch === '\\') i++
       else if (ch === quote) quote = ''
     } else if (ch === '"' || ch === "'") quote = ch
-    else if (ch === '{' || ch === '[') depth++
+    else if (ch === '{' || ch === '[') {
+      // Avoid rescanning the entire report for every consecutive truncated event.
+      if (depth && !expectsNestedValue(text, i)) return -1
+      depth++
+    }
     else if (ch === '}' || ch === ']') depth--
     if (!quote && depth === 0) return i + 1
   }
-  return text.length
+  return -1
+}
+
+/** Consume a private field before interpreting any of its contents as log fields. */
+function privateFieldEnd(text, match, offset) {
+  let start = offset
+  const newline = text.startsWith('\r\n', start) ? start + 1 : start
+  if (text[newline] === '\n' && !startsRecord(text, newline + 1)) {
+    start = newline + 1
+    while (text[start] === ' ' || text[start] === '\t') start++
+  }
+  const afterContainer = ['"', "'", '{', '['].includes(text[start]) ? valueEnd(text, start) : start
+  if (afterContainer === -1) return brokenEnd(text, start)
+  const end = fieldEnd(text, afterContainer)
+  const firstBreak = text.indexOf('\n', offset)
+  if (firstBreak !== -1 && firstBreak < end) return end
+
+  // Only resume at adjacent fields in single-line logs or URL parameters.
+  if (/[?&]/.test(text[match.index - 1] ?? '')) {
+    const nextParam = text.indexOf('&', start)
+    if (nextParam >= 0 && nextParam < end) return nextParam
+  } else if (match[2] === '=' && !/cookie|auth/i.test(match[1])) {
+    const prefix = text.slice(text.lastIndexOf('\n', match.index) + 1, match.index)
+    if (afterContainer > start || /\b[\w.-]+=\S+\s+$/.test(prefix)) {
+      const adjacent = text.slice(afterContainer, end).search(/\s+[\w.-]+=/)
+      if (adjacent >= 0) return afterContainer + adjacent
+    }
+  }
+  return end
 }
 
 /**
@@ -420,6 +493,12 @@ function redactTextFields(text, sensitiveValues, depth) {
     const key = match[1]
     if (key === undefined) {
       const end = valueEnd(text, match.index)
+      if (end === -1) {
+        result += text.slice(cursor, match.index) + '[redacted-invalid-json]'
+        cursor = brokenEnd(text, match.index)
+        pattern.lastIndex = cursor
+        continue
+      }
       const raw = text.slice(match.index, end)
       let data
       try {
@@ -434,27 +513,11 @@ function redactTextFields(text, sensitiveValues, depth) {
         const known = collectSensitiveValues(data, '', new Set(sensitiveValues))
         result += JSON.stringify(sanitizeDiagnosticValue(data, '', known, createDiagnosticTraversalBudget(), depth))
       }
-      cursor = end
+      cursor = data === null ? fieldEnd(text, end) : end
     } else {
       if (!SECRET_KEY_PATTERN.test(key)) continue
-      const start = pattern.lastIndex
-      result += text.slice(cursor, start)
-      const afterContainer = ['"', "'", '{', '['].includes(text[start]) ? valueEnd(text, start) : start
-      const newline = text.indexOf('\n', afterContainer)
-      cursor = newline < 0 ? text.length : newline
-      // Headers may contain attributes and padded tokens. Only resume at
-      // adjacent fields in key=value logs or at the next URL parameter.
-      if (/[?&]/.test(text[match.index - 1] ?? '')) {
-        const nextParam = text.indexOf('&', start)
-        if (nextParam >= 0 && nextParam < cursor) cursor = nextParam
-      } else if (match[2] === '=' && !/cookie|auth/i.test(key)) {
-        const prefix = text.slice(text.lastIndexOf('\n', match.index) + 1, match.index)
-        if (afterContainer > start || /\b[\w.-]+=\S+\s+$/.test(prefix)) {
-          const adjacent = text.slice(afterContainer, cursor).search(/\s+[\w.-]+=/)
-          if (adjacent >= 0) cursor = afterContainer + adjacent
-        }
-      }
-      result += '[redacted]'
+      result += text.slice(cursor, pattern.lastIndex) + '[redacted]'
+      cursor = privateFieldEnd(text, match, pattern.lastIndex)
     }
     pattern.lastIndex = cursor
   }

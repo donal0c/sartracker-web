@@ -40,6 +40,7 @@ it('filters raw report values at the clipboard boundary [DON-458]', async () => 
       summaryRows: [], storageRows: [], trackingRows: [], configurationRows: [], missionOptions: [],
       repair: {}, warnings: [], supportReport: [
         'pass phrase=Dummy Tail', 'RecoveryCode: Dummy Tail', 'Cookie: sid=Dummy Tail; extra=Second',
+        'Authorization: Bearer\r\n  SyntheticTail', "token: 'Dummy", '[configuration]',
         'auth: Dummy Tail', JSON.stringify({ cookie: { nested: ['Dummy Tail'] }, echo: 'Dummy Tail', retry: 3 }),
         'status: healthy',
       ].join('\n'),
@@ -50,6 +51,7 @@ it('filters raw report values at the clipboard boundary [DON-458]', async () => 
     const copied = writeText.mock.calls[0]![0]
     expect(copied).not.toMatch(/Dummy|Tail|Second/)
     expect(copied).toContain('"retry":3')
+    expect(copied).toContain('[configuration]')
     expect(copied).toContain('status: healthy')
   } finally {
     vi.unstubAllGlobals()

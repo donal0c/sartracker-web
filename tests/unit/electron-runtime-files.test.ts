@@ -100,6 +100,8 @@ describe('electron runtime files', () => {
     const contents = [
       'Diagnostics Report', 'passphrase: Dummy Tail', 'recovery code=Dummy Tail', 'auth: Dummy Tail',
       'Cookie: id=Dummy Tail; sid=Second', 'Set-Cookie: Dummy Tail', 'api key: Dummy Tail',
+      'Cookie: test=Dummy;\n  second=SyntheticTail', 'layer failure: {"type":"broken',
+      '[configuration]', 'status: healthy',
       'event: ' + JSON.stringify({ auth: { nested: ['Dummy Tail'] }, retry: 3, echo: 'Dummy Tail' }, null, 2),
       JSON.stringify({ payload: JSON.stringify({ cookie: ['Dummy Tail'] }) }),
       'status: healthy',
@@ -112,7 +114,7 @@ describe('electron runtime files', () => {
     ]) {
       const report = await readFile(file, 'utf8')
       expect(report).not.toMatch(/Dummy|Tail|Second/)
-      expect(report).toContain('status: healthy')
+      expect(report).toContain('[configuration]\nstatus: healthy')
       expect(report).toContain('"retry":3')
       if (!file.endsWith('report.txt')) expect(report).toContain('poll_failed')
     }
