@@ -1090,7 +1090,10 @@ function reportUnsafeRendererTeardown(error, runtimeLog, { reporter }) {
     })
     return
   }
-  const held = trackingStopped && !windowLost
+  const held = pageLoadFailed
+    // A close waiting for this load may still finish, so do not say the app stays open.
+    ? 'If SAR Tracker will not close, preserve the profile and contact support before forcing it closed.'
+    : trackingStopped && !windowLost
     ? 'SAR Tracker has kept the current process open. If it still will not close, preserve the profile and contact support before forcing it closed.'
     : 'SAR Tracker has kept the current process open. Preserve the profile and contact support before forcing it closed.'
   const notice = {

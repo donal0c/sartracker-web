@@ -2185,6 +2185,20 @@ describe('Electron main startup', () => {
       }
     })
 
+    it('does not say the app was kept open when a reload fails while a window close waits for it', async () => {
+      const app = await startMain({ sessionManager: archiveReviewSessionManagerStub() })
+      app.reload()
+      await app.acknowledge(1)
+      await eventually(() => expect(app.window.webContents.reload).toHaveBeenCalledOnce())
+      app.close()
+      app.failLoad()
+      await app.acknowledge(2)
+      await eventually(() => expect(app.window.close).toHaveBeenCalledOnce())
+      expect(app.errorMessages()).toHaveLength(1)
+      expect(app.errorMessages()[0]).toMatch(/^TRACKING HAS STOPPED.*could not be reloaded/u)
+      expect(app.errorMessages()[0]).not.toMatch(/kept the current process open/u)
+    })
+
     it('does not say the app was kept open when a reload fails during a quit that finishes', async () => {
       const app = await startMain({ sessionManager: archiveReviewSessionManagerStub() })
       app.reload()

@@ -6,7 +6,6 @@ import type {
 } from './tracking-types'
 import { applyStationaryAttentionSnapshot } from './stationary-attention-store'
 import {
-  INITIAL_STOPPED_REPORT,
   ageStoppedSnapshot,
   hasFreshPosition,
   mergeStoppedReport,
@@ -66,7 +65,7 @@ export function applyTrackingStatus(status: TrackingConnectionStatus): void {
     if (state.stoppedReport === null) return { status }
     // A poll that settles during shutdown must not bring "Tracking OK" back,
     // but a problem it reports, such as a failed save, must still be shown.
-    const stoppedReport = mergeStoppedReport(state.stoppedReport, status, 'latest')
+    const stoppedReport = mergeStoppedReport(state.stoppedReport, status)
     return { stoppedReport, status: toStoppedStatus(stoppedReport, status.lastSuccessAt ?? state.status.lastSuccessAt) }
   })
 }
@@ -89,7 +88,7 @@ export function isTrackingStopped(): boolean {
 export function markTrackingStopped(): void {
   if (isTrackingStopped()) return
   useTrackingStore.setState(({ status, snapshot }) => {
-    const stoppedReport = mergeStoppedReport(INITIAL_STOPPED_REPORT, status, 'before')
+    const stoppedReport = mergeStoppedReport([], status)
     return {
       stoppedReport,
       status: toStoppedStatus(stoppedReport, status.lastSuccessAt),

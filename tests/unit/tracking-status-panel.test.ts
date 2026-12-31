@@ -3,6 +3,9 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import devicesFixture from '../fixtures/traccar-devices.json'
+import positionsFixture from '../fixtures/traccar-positions.json'
+import breadcrumbsFixture from '../fixtures/traccar-breadcrumbs.json'
 import { TrackingStatusPanel } from '../../src/components/tracking-status-panel'
 import { useDeviceWorkspaceStore } from '../../src/features/tracking/device-workspace-store'
 import { startMissionTrackingStatusBridge } from '../../src/features/tracking/mission-tracking-status-bridge'
@@ -13,6 +16,9 @@ import {
   useTrackingStore,
 } from '../../src/features/tracking/tracking-store'
 import { appendTrackingWarnings } from '../../src/features/tracking/tracking-warnings'
+import { createPollingManager } from '../../src/features/tracking/polling-manager'
+import { normalizeTraccarDevice, normalizeTraccarPosition } from '../../src/features/tracking/traccar-normalization'
+import { installAppRuntimeTeardown } from '../../src/features/runtime/install-app-runtime-teardown'
 import { useTrackingStyleStore } from '../../src/features/tracking/tracking-style-store'
 import { useIngestHealthStore } from '../../src/features/tracking/ingest-health-store'
 import { useStationaryAttentionStore } from '../../src/features/tracking/stationary-attention-store'
@@ -74,7 +80,7 @@ describe('TrackingStatusPanel', () => {
     expect(status.mode).toBe('offline')
     expect(status.warningCodes).toEqual(otherProblem ? ['tracking_stopped', 'history_rows_rejected'] : ['tracking_stopped'])
     expect(status.warning).toBe('Tracking has stopped because SAR Tracker was asked to close or reload.'
-      + (otherProblem ? ` Also reported: ${history}` : ''))
+      + (otherProblem ? ' Also reported: Some trail history was left out or could not be checked. Do not assume the trails are complete.' : ''))
     render(React.createElement(TrackingStatusPanel))
     expect(host!.querySelector('[data-testid="tracking-mode-chip"]')?.textContent).toMatch(/offline/iu)
     expect(host!.textContent).not.toMatch(/live refresh suspended|resume mission/iu)
@@ -88,7 +94,51 @@ describe('TrackingStatusPanel', () => {
     markTrackingStopped()
     render(React.createElement(TrackingStatusPanel))
     expect(host!.querySelector('[data-testid="tracking-mode-chip"]')?.textContent).toMatch(/offline/iu)
-    expect(host!.textContent).toContain('new positions are not being saved')
+    expect(host!.textContent).toContain('New positions were not being saved')
+  })
+
+  it('keeps a real history failure on a stopped window without calling positions live or promising a retry [audit B1]', async () => {
+    const positions = positionsFixture.map((position) => normalizeTraccarPosition(position, 'live'))
+    const breadcrumbs = breadcrumbsFixture.map((position) => normalizeTraccarPosition(position, 'live'))
+    const poller = createPollingManager({
+      authenticate: async () => undefined,
+      getDevices: async () => devicesFixture.map((device) => normalizeTraccarDevice(device)),
+      getCurrentPositions: async () => positions,
+      getBreadcrumbs: async () => breadcrumbs,
+    }, {
+      intervalMs: 30 * 60_000,
+      staleThresholdMs: 60 * 60_000,
+      getHistoryResetKey: () => 'mission-1',
+      getPollingMode: () => 'active',
+      getInitialBreadcrumbFrom: () => new Date('2026-04-04T10:00:00.000Z'),
+      // Saved history cannot be loaded while current positions keep arriving.
+      getInitialBreadcrumbs: async () => { throw new Error('mission storage read failed') },
+      onSnapshot: applyTrackingSnapshot,
+      onStatusChange: applyTrackingStatus,
+      now: () => new Date('2026-04-06T10:35:00.000Z'),
+    })
+    let requestTeardown: ((input: { requestId: string; reason: string }) => void) | undefined
+    const acknowledge = vi.fn()
+    installAppRuntimeTeardown({
+      bridge: {
+        onAppRuntimeTeardownRequested: (listener) => { requestTeardown = listener; return () => undefined },
+        acknowledgeAppRuntimeTeardown: acknowledge,
+      },
+      bootstrapPromise: Promise.resolve(),
+      disposeAppRuntime: () => poller.stop(),
+    })
+    poller.start()
+    await vi.waitFor(() => expect(useTrackingStore.getState().status).toMatchObject({
+      mode: 'online', warning: expect.stringContaining('could not be loaded from mission storage; current fixes remain live'),
+    }))
+
+    requestTeardown?.({ requestId: 'request-1', reason: 'app_quit' })
+    await vi.waitFor(() => expect(acknowledge).toHaveBeenCalledWith({ requestId: 'request-1', ok: true }))
+
+    render(React.createElement(TrackingStatusPanel))
+    expect(host!.textContent).toContain('Saved trail history could not be loaded from the mission record.')
+    expect(host!.textContent).toContain('Tracking has stopped')
+    expect(host!.textContent).not.toMatch(/remain live|retry/iu)
   })
 
   it('does not call the stream healthy in green while every position is stale [M-20]', () => {

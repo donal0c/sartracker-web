@@ -14,8 +14,8 @@ import type { TrackingConnectionStatus, TrackingSnapshot } from '../../src/featu
 // tracking runtime gone. What it shows must stay true without any more polls.
 
 const NOW = new Date('2026-08-22T10:00:00.000Z')
-const HISTORY = 'Some history rows were rejected for Alpha.'
-const STORAGE = 'MISSION STORAGE FAILED: 3 positions were not saved.'
+const HISTORY = 'Some trail history was left out or could not be checked.'
+const STORAGE = 'MISSION STORAGE FAILED'
 
 function status(overrides: Partial<TrackingConnectionStatus> = {}): TrackingConnectionStatus {
   return {
@@ -72,6 +72,24 @@ describe('stopped tracking [audit B1]', () => {
     applyTrackingStatus(status({ warning: `${HISTORY} ${STORAGE}`, warningCodes: ['history_rows_rejected', 'mission_storage_failed'] }))
     expect(published().status.warning?.split(HISTORY)).toHaveLength(2)
     expect(published().status.warningCodes).toContain('unclassified')
+  })
+
+  it.each([
+    ['history_refresh_failed', 'BREADCRUMB HISTORY REFRESH FAILED — current fixes remain live; exact history will retry.', 'BREADCRUMB HISTORY REFRESH FAILED'],
+    ['history_storage_failed', 'Breadcrumb history could not be loaded from mission storage; current fixes remain live.', 'Saved trail history could not be loaded'],
+    ['history_incomplete', 'Breadcrumb history incomplete for Alpha; retrying while current fixes remain live.', 'Some trail history is missing'],
+    ['cache_update_failed', 'TRACKING FALLBACK CACHE UPDATE FAILED — live fixes remain visible.', 'could not be updated'],
+  ] as const)('keeps %s without its promise of live positions or a retry', (code, text, kept) => {
+    // Whether it was reported before tracking stopped, or by the last poll while stopping.
+    for (const late of [false, true]) {
+      useTrackingStore.setState(useTrackingStore.getInitialState(), true)
+      if (late) markTrackingStopped()
+      applyTrackingStatus(status({ warning: `Breadcrumb history is reconciling for Bravo; current fixes remain live. ${text}`, warningCodes: ['history_reconciling', code] }))
+      markTrackingStopped()
+      expect(published().status.warningCodes).toEqual(['tracking_stopped', code])
+      expect(published().status.warning).toContain(kept)
+      expect(published().status.warning).not.toMatch(/\blive\b|retry|remain visible|reconciling/iu)
+    }
   })
 
   it('leaves out connection notices, which no longer apply', () => {
