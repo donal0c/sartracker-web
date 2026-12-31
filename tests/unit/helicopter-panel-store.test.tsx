@@ -288,7 +288,10 @@ it('a save that was recorded but whose answer was lost is never described as unc
   alert.unmount()
 })
 
-it('retrying a clear that was recorded but whose answer was lost never says nothing changed [DON-466]', async () => {
+it.each([
+  ['after opening the mission again', true],
+  ['straight away', false],
+])('retrying a clear whose answer was lost says what the store answered then, and stays true when the aircraft is saved again %s [DON-466]', async (_when, reopenFirst) => {
   vi.spyOn(console, 'error').mockImplementation(() => undefined)
   let lose = true
   const controller = await startHelicopterRuntime({
@@ -323,11 +326,33 @@ it('retrying a clear that was recorded but whose answer was lost never says noth
   expect(useHelicopterStore.getState().helicopters).toHaveLength(1)
   expect(alert.text()).toContain('Clear not confirmed: Rescue 118')
   expect(alert.text()).toContain('An earlier clear may already have removed it.')
-  expect(alert.text()).toContain('it is out of date')
+  expect(alert.text()).toContain('is out of date')
   expect(alert.text()).not.toMatch(/Nothing was changed|Not cleared|Review/)
 
-  await act(async () => { await controller.refreshMission(null) })
-  await act(async () => { await controller.refreshMission(missionId) })
-  expect(useHelicopterStore.getState().helicopters).toEqual([])
+  const reopen = async () => {
+    await act(async () => { await controller.refreshMission(null) })
+    await act(async () => { await controller.refreshMission(missionId) })
+  }
+  if (reopenFirst) {
+    await reopen()
+    expect(useHelicopterStore.getState().helicopters).toEqual([])
+    // Empty slots stay hidden until the operator asks for one.
+    act(() => host.querySelector<HTMLButtonElement>('[data-testid="helicopter-add-slot"]')!.click())
+    expand()
+  }
+
+  // Saved again at a new position: the store and the map's list agree, and the older note must not contradict them.
+  edit('call-sign', 'Rescue 118')
+  edit('lat', '52.4')
+  edit('lon', '-9.5')
+  await pressSave()
+  const saved = await store.listHelicopters(missionId)
+  expect(saved).toMatchObject([{ call_sign: 'Rescue 118', lat: 52.4, lon: -9.5 }])
+  expect(useHelicopterStore.getState().helicopters).toEqual(saved)
+  expect(alert.text()).toContain('At the time of this clear, it was not in the saved mission.')
+  expect(alert.text()).toContain('If it has not been saved again since, a marker still on the map is out of date')
+  expect(alert.text()).not.toContain('It is not in the saved mission')
+  await reopen()
+  expect(useHelicopterStore.getState().helicopters).toEqual(saved)
   alert.unmount()
 })

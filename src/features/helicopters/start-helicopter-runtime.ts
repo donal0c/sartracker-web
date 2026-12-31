@@ -216,7 +216,8 @@ export async function startHelicopterRuntime(
    * position never removes the warning about this one. `report` is for a request that failed:
    * the store may have saved it before the failure, so the note never says nothing changed.
    * `reportNotFound` is for a clear of an aircraft the store no longer holds, as when an earlier
-   * clear was recorded and its answer lost.
+   * clear was recorded and its answer lost. The note outlives that moment and the aircraft can be
+   * saved again, so it says what the store answered then, never what the mission holds now.
    */
   function failureNote(
     action: 'save' | 'clear', missionId: string, slotKey: HelicopterSlotKey, callSign: string,
@@ -243,7 +244,7 @@ export async function startHelicopterRuntime(
       ),
       reportNotFound: () => add(
         'Clear not confirmed',
-        'It is not in the saved mission. An earlier clear may already have removed it. If the map still shows it, it is out of date until the mission is opened again or the app restarts.',
+        'At the time of this clear, it was not in the saved mission. An earlier clear may already have removed it. If it has not been saved again since, a marker still on the map is out of date until the mission is opened again or the app restarts.',
       ),
       clear: () => dependencies.clearFailure(key),
     }
