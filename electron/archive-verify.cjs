@@ -28,6 +28,7 @@ const {
 } = require('./archive-attachments.cjs')
 const { computeArchiveGpxContentProof } = require('./archive-gpx-proof.cjs')
 const { computeMissionReplaySemanticProof } = require('./archive-replay-proof.cjs')
+const { EARLIER_RECORDED_TIME_ORDER } = require('./mission-replay-query.cjs')
 const {
   readCurrentMissionFinalizationBoundary,
   readMissionFinalizationBoundaryByEpoch,
@@ -1107,8 +1108,8 @@ function assertReplayRequestIdentity(db, request, finalizationScope) {
   }
 }
 
-/** Computes Replay semantics from one independently opened pinned live-store snapshot. */
-function computePinnedLiveReplayProof(input) {
+/** Computes one Replay proof per version order, all from one independently opened pinned live-store snapshot. */
+function computePinnedLiveReplayProofs(input) {
   let live
   try {
     live = new Database(input.request.databasePath, { readonly: true, fileMustExist: true })
@@ -1124,14 +1125,15 @@ function computePinnedLiveReplayProof(input) {
     const calculate = live.transaction(() => {
       assertNotCancelled(input.cancellationFlag)
       assertReplayRequestIdentity(live, input.request, 'live-current')
-      return computeMissionReplaySemanticProof(live, {
+      return input.versionOrders.map((versionOrder) => computeMissionReplaySemanticProof(live, {
         missionId: input.request.missionId,
         requestEventId: input.request.requestEventId,
         archiveKind: input.request.archiveKind,
         isCancelled: () => Atomics.load(input.cancellationFlag, 0) !== 0,
         onSample: input.onSample,
-        onProgress: input.onProgress,
-      })
+        onProgress: input.createProgressForwarder(),
+        versionOrder,
+      }))
     })
     return calculate()
   } catch (error) {
@@ -1270,24 +1272,36 @@ function verifyRestoredEvidence(input) {
     let replaySampleCount = 0
     const forwardReplayRows = createVerifyRowProgressForwarder(input, 'replay')
     input.emitProgress('replay', 'rows', 0, null, 'restored-semantic-pages')
-    const restoredReplay = computeMissionReplaySemanticProof(restored, {
-      missionId: input.request.missionId,
-      requestEventId: input.request.requestEventId,
-      archiveKind: input.request.archiveKind,
-      isCancelled: () => Atomics.load(input.cancellationFlag, 0) !== 0,
-      onSample: ({ completed, total }) => {
-        void completed
-        replaySampleCount = total
-      },
-      onProgress: forwardReplayRows('restored-semantic-pages'),
-    })
-    if (canonicalJson(restoredReplay) !== canonicalJson(input.manifest.replay_semantic_proof)) {
+    const sealedReplayJson = canonicalJson(input.manifest.replay_semantic_proof)
+    const computeRestoredReplay = (detail, versionOrder) =>
+      computeMissionReplaySemanticProof(restored, {
+        missionId: input.request.missionId,
+        requestEventId: input.request.requestEventId,
+        archiveKind: input.request.archiveKind,
+        isCancelled: () => Atomics.load(input.cancellationFlag, 0) !== 0,
+        onSample: ({ total }) => {
+          replaySampleCount = total
+        },
+        onProgress: forwardReplayRows(detail),
+        versionOrder,
+      })
+    // Undefined is the order Replay shows now. Archives sealed before DON-489
+    // used recorded time first, and a sealed proof does not say which order made
+    // it. So the seal may match either order, but live and restored records must
+    // agree under both: each order can hide a change that the other one reveals.
+    const versionOrders = [undefined, EARLIER_RECORDED_TIME_ORDER]
+    const restoredReplays = [
+      computeRestoredReplay('restored-semantic-pages', undefined),
+      computeRestoredReplay('restored-earlier-order-semantic-pages', EARLIER_RECORDED_TIME_ORDER),
+    ]
+    const sealedReplay = restoredReplays.find((replay) => canonicalJson(replay) === sealedReplayJson)
+    if (sealedReplay === undefined) {
       throw new ArchiveVerifyError(
         'ARCHIVE_VERIFY_REPLAY_MISMATCH',
         'Mission archive restored replay semantics differ from the archived source proof.',
       )
     }
-    const liveReplay = computePinnedLiveReplayProof({
+    const liveReplays = computePinnedLiveReplayProofs({
       request: input.request,
       cancellationFlag: input.cancellationFlag,
       onSample: ({ completed, total }) => {
@@ -1299,9 +1313,10 @@ function verifyRestoredEvidence(input) {
           )
         }
       },
-      onProgress: forwardReplayRows('live-semantic-pages'),
+      createProgressForwarder: () => forwardReplayRows('live-semantic-pages'),
+      versionOrders,
     })
-    if (canonicalJson(liveReplay) !== canonicalJson(restoredReplay)) {
+    if (canonicalJson(liveReplays) !== canonicalJson(restoredReplays)) {
       throw new ArchiveVerifyError(
         'ARCHIVE_VERIFY_REPLAY_MISMATCH',
         'Mission archive live Replay semantics differ from the restored archive proof.',
@@ -1315,7 +1330,7 @@ function verifyRestoredEvidence(input) {
       legacyPathOnlyAttachmentCount: input.manifest.attachments.filter(
         (attachment) => attachment.custody_class === 'legacy_path_only',
       ).length,
-      replayProof: restoredReplay,
+      replayProof: sealedReplay,
     }
   } finally {
     restored.close()
