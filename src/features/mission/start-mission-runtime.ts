@@ -6,6 +6,8 @@ import type {
 import type { AutosaveSyncReason } from '../persistence/autosave-status-store'
 import type { MissionRuntimeState } from './mission-store'
 import { hasTrackingServerMismatch, SERVER_MISMATCH_MESSAGE, useSettingsApplyStore } from '../settings/settings-apply-store'
+import { TRACKING_STOPPED_MISSION_MESSAGE } from '../tracking/stopped-tracking'
+import { isTrackingStopped } from '../tracking/tracking-store'
 import { isMissionNameWithinBound, MAX_MISSION_NAME_BYTES } from '../../lib/mission-name'
 
 type StartMissionRuntimeDependencies = {
@@ -66,6 +68,7 @@ export async function startMissionRuntime(
 
   return {
     startMission: async (input) => {
+      assertTrackingRunning()
       assertMissionName(input.name)
       if (currentMission !== null || currentRecoverableMission !== null) {
         throw new Error('Resolve the current mission before starting a new one.')
@@ -102,6 +105,7 @@ export async function startMissionRuntime(
       return mission
     },
     resumeMission: async () => {
+      assertTrackingRunning()
       if (currentMission === null) {
         return null
       }
@@ -125,6 +129,7 @@ export async function startMissionRuntime(
       return mission
     },
     resumeRecoverableMission: async () => {
+      assertTrackingRunning()
       if (currentRecoverableMission === null) {
         return null
       }
@@ -139,6 +144,7 @@ export async function startMissionRuntime(
       return mission
     },
     startFresh: async () => {
+      assertTrackingRunning()
       if (currentRecoverableMission === null) {
         currentMission = null
         currentRecoverableMission = null
@@ -228,6 +234,14 @@ function toRuntimeState(
     currentMission,
     recoverableMission: null,
   }
+}
+
+/**
+ * Refuses to start or resume a search in a window whose tracking has stopped
+ * for good: its clock would run with nobody being tracked [audit B1].
+ */
+function assertTrackingRunning(): void {
+  if (isTrackingStopped()) throw new Error(TRACKING_STOPPED_MISSION_MESSAGE)
 }
 
 function assertMissionName(name: string): void {

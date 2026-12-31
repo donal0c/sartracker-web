@@ -1,3 +1,4 @@
+import { markTrackingStopped } from '../tracking/tracking-store'
 import { disposeAppRuntimeController } from './app-runtime-controller'
 
 type AppRuntimeTeardownRequest = {
@@ -39,6 +40,9 @@ export function installAppRuntimeTeardown(
   }
   const disposeAppRuntime = dependencies.disposeAppRuntime ?? disposeAppRuntimeController
   return teardownBridge.onAppRuntimeTeardownRequested((input) => {
+    // Disposal cannot be undone and the close may still fail or stall, so say
+    // tracking has stopped before it starts, not after [audit B1].
+    markTrackingStopped()
     void acknowledgeAfterCleanup({
       bridge: teardownBridge,
       input,

@@ -4,7 +4,7 @@ import { useLayerVisibilityStore } from '../layers/layer-visibility-store'
 import { useMissionStore, type MissionRuntimePhase } from '../mission/mission-store'
 import { formatOperatorLocalTimestamp } from '../tracking/operator-time'
 import type { NormalizedTrackingPosition, TrackingConnectionStatus } from '../tracking/tracking-types'
-import type { TrackingWarningCode } from '../tracking/tracking-warnings'
+import { MISSION_PAUSED_WARNING, type TrackingWarningCode } from '../tracking/tracking-warnings'
 import { useCoverageStore } from '../tracking/coverage-store'
 import type { CoverageState } from '../tracking/coverage-controller'
 import { summarizeCoverageStatus } from '../tracking/coverage-progress'
@@ -30,7 +30,7 @@ const MAP_NOT_UPDATING_ISSUE = 'Map is not showing the latest positions'
 const MAP_NOT_UPDATING_WORD = 'Map not updating'
 
 /** The routine notice the poller and mission bridge publish while a mission is paused. */
-const PAUSE_NOTICE = 'Live refresh suspended while mission is paused.'
+const PAUSE_NOTICE = MISSION_PAUSED_WARNING.text
 
 /**
  * Takes the routine pause notice out of a paused status, keeping every other
@@ -74,7 +74,7 @@ export function useLastConfirmedAt(): string | null {
   return rememberLastConfirmedAt(missionId, reported)
 }
 
-export type TrackingCondition = 'ok' | 'waiting' | 'lost' | 'map' | 'paused' | 'clock' | 'notRecorded' | 'record' | 'recovery' | 'credentials' | 'settings' | 'notConnected' | 'reconnecting' | 'disconnected' | 'attention'
+export type TrackingCondition = 'ok' | 'waiting' | 'stopped' | 'lost' | 'map' | 'paused' | 'clock' | 'notRecorded' | 'record' | 'recovery' | 'credentials' | 'settings' | 'notConnected' | 'reconnecting' | 'disconnected' | 'attention'
 
 /** Where a mission whose tracking is not connected is connected [DON-375]. */
 const CONNECT_ADVICE = 'connect in Settings → Tracking sources'
@@ -329,6 +329,14 @@ function decideTrackingHeadline(input: {
         ? { condition: 'credentials' as const, remedy: CREDENTIAL_REENTRY_WORD, advice: 're-enter the tracking password or token in Settings', cause: 'the saved tracking password or token cannot be used' }
         : null
   const lastReceivedShown = positions.length > 0
+  // Nothing in this window can restart tracking, so it leads even a pause:
+  // Resume and Reconnect would both do nothing [audit B1].
+  if (status.warningCodes?.includes('tracking_stopped') === true) {
+    return {
+      condition: 'stopped', tone: 'alert', text: prefixed('TRACKING STOPPED'), problems: ['TRACKING STOPPED', ...problems], detail: conditions,
+      alarm: 'TRACKING STOPPED: new positions are not being received or recorded; close SAR Tracker and start it again', issues,
+    }
+  }
   if (reentry !== null && (phase === 'active' || paused)) {
     const lead = paused ? 'MISSION PAUSED' : 'TRACKING LOST'
     const advice = `${lead}: ${reentry.advice}`

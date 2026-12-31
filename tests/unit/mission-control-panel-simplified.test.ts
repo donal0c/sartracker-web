@@ -60,6 +60,18 @@ describe('MissionControlPanel in the simplified workspace', () => {
     return onAttentionChange
   }
 
+  it('turns off both choices for an unfinished mission once tracking has stopped [audit B1]', async () => {
+    mocks.model = createModel({
+      phase: 'recovery', currentMission: null, trackingStoppedNote: 'Tracking has stopped.',
+      recoverableMission: createMission({ status: 'paused', name: 'Exercise Bravo' }),
+    })
+    await renderPanel()
+    for (const id of ['start-screen-resume-btn', 'start-screen-start-new-instead']) {
+      expect(document.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)?.disabled, id).toBe(true)
+    }
+    expect(document.querySelector('[data-testid="mission-tracking-stopped-note"]')?.textContent).toBe('Tracking has stopped.')
+  })
+
   it('asks for attention when recording participants at Start failed', async () => {
     mocks.model = createModel({ phase: 'active', startError: 'Mission started, but the participants could not be saved.' })
     const onAttentionChange = await renderPanel()

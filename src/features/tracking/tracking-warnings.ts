@@ -27,6 +27,8 @@ export type TrackingWarningCode =
   | 'tracking_credentials_unreadable'
   /** settings.json was damaged and set aside; the Traccar settings must be entered again (M-47). */
   | 'tracking_settings_unreadable'
+  /** This window's tracking runtime has shut down for a close, reload or quit; only a restart resumes it. */
+  | 'tracking_stopped'
   | 'tracking_reconnecting'
   | 'tracking_reconnect_failed'
   | 'evidence_custody_unsettled'
@@ -49,6 +51,17 @@ export type TrackingWarningCode =
 export type TrackingWarning = {
   readonly code: TrackingWarningCode
   readonly text: string
+}
+
+/** What tracking says while the mission is not running, in the words every reader of it matches. */
+export const MISSION_PAUSED_WARNING: TrackingWarning = {
+  code: 'mission_paused', text: 'Live refresh suspended while mission is paused.',
+}
+export const MISSION_RECOVERY_WARNING: TrackingWarning = {
+  code: 'mission_recovery', text: 'Resume mission to reconnect.',
+}
+export const MISSION_WAITING_WARNING: TrackingWarning = {
+  code: 'mission_waiting', text: 'Waiting for an active mission.',
 }
 
 /** The status fields a set of warnings produces. */

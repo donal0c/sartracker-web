@@ -91,7 +91,7 @@ type PendingCorrectionRecovery = {
 
 const SAFE_OPEN_FAILURE = 'Archive Review failed safely before opening.'
 const SAFE_CLOSE_FAILURE = 'Archive review plaintext cleanup failed safely.'
-const SAFE_AUDIT_RETRY_FAILURE = 'Archive Review plaintext was removed; mutation-denial audit completion is pending.'
+const SAFE_AUDIT_RETRY_FAILURE = 'Archive Review plaintext was removed; audit record completion is pending.'
 const SAFE_LIVE_RESUME_FAILURE = 'Live mission review failed to resume after archive cleanup.'
 const SAFE_CUSTODY_RECOVERY_FAILURE = `Archive correction committed. Attachment custody recovery is required. ${ARCHIVE_RECOVERY_GUIDANCE}`
 const SAFE_EVIDENCE_RECOVERY_FAILURE = 'Archive correction committed; renderer evidence recovery is required.'
@@ -109,12 +109,14 @@ function containsControlCharacters(value: string): boolean {
   })
 }
 
-/** Recognizes only the main process's stable non-reflective mutation-audit failure. */
-function isMutationAuditRetryFailure(error: unknown): boolean {
+/** Audit records main writes only after the plaintext is gone, so only the record needs a retry. */
+const AUDIT_RETRY_CODES = ['ARCHIVE_REVIEW_MUTATION_AUDIT_FAILED', 'ARCHIVE_REVIEW_CLOSE_AUDIT_FAILED'] as const
+
+/** Recognizes only the main process's stable non-reflective audit-record failures. */
+function isAuditRetryFailure(error: unknown): boolean {
   if (error === null || typeof error !== 'object') return false
-  if ('code' in error && error.code === 'ARCHIVE_REVIEW_MUTATION_AUDIT_FAILED') return true
-  return error instanceof Error
-    && error.message.includes('(ARCHIVE_REVIEW_MUTATION_AUDIT_FAILED)')
+  return AUDIT_RETRY_CODES.some((code) => ('code' in error && error.code === code)
+    || (error instanceof Error && error.message.includes(`(${code})`)))
 }
 
 /** Recognizes only the main process's stable plaintext-cleanup failure. */
@@ -516,7 +518,7 @@ export async function startMissionArchiveReviewRuntime(
         } catch (error) {
           apply({
             phase: 'error', activeSession: null, recoveryRequired: 'audit_retry',
-            error: isMutationAuditRetryFailure(error)
+            error: isAuditRetryFailure(error)
               ? SAFE_AUDIT_RETRY_FAILURE
               : SAFE_CLOSE_FAILURE,
           })
@@ -628,7 +630,7 @@ export async function startMissionArchiveReviewRuntime(
         const closed = await dependencies.archiveReview.close({ sessionId: session.sessionId })
         if (closed !== true) throw new Error(SAFE_CLOSE_FAILURE)
       } catch (error) {
-        if (isMutationAuditRetryFailure(error)) {
+        if (isAuditRetryFailure(error)) {
           pendingAuditSessionId = session.sessionId
           apply({
             phase: 'error', activeSession: null,

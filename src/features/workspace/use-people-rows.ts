@@ -14,6 +14,8 @@ import { useLastConfirmedAt } from './tracking-headline'
 export function usePeopleRows(): readonly PersonRow[] {
   const snapshot = useTrackingStore((state) => state.snapshot)
   const mode = useTrackingStore((state) => state.status.mode)
+  // A pause explains everyone's old position only while Resume could end it.
+  const stopped = useTrackingStore((state) => state.stoppedReport !== null)
   const hiddenDeviceIds = useLayerVisibilityStore((state) => state.hiddenDeviceIds)
   const ingestHealth = useIngestHealthStore((state) => state.summary)
   const attentionByDevice = useStationaryAttentionStore((state) => state.byDevice)
@@ -40,6 +42,6 @@ export function usePeopleRows(): readonly PersonRow[] {
   return useMemo(() => buildPeopleRows(
     buildDeviceWorkspaceRows(snapshot, hiddenDeviceIds, ingestHealth, attentionByDevice, mode),
     nowMs,
-    { live: mode === 'online' && phase === 'active', lastConfirmedAt, paused: phase === 'paused' },
-  ), [attentionByDevice, hiddenDeviceIds, ingestHealth, lastConfirmedAt, mode, nowMs, phase, snapshot])
+    { live: mode === 'online' && phase === 'active', lastConfirmedAt, paused: phase === 'paused' && !stopped },
+  ), [attentionByDevice, hiddenDeviceIds, ingestHealth, lastConfirmedAt, mode, nowMs, phase, snapshot, stopped])
 }

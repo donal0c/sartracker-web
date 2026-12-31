@@ -13,6 +13,7 @@ import { useMissionReviewWorkspaceStore } from '../../src/features/mission-revie
 import { useParticipantStore } from '../../src/features/participants/participant-store'
 import { useSettingsWorkspaceStore } from '../../src/features/settings/settings-workspace-store'
 import { useIngestHealthStore } from '../../src/features/tracking/ingest-health-store'
+import { markTrackingStopped, useTrackingStore } from '../../src/features/tracking/tracking-store'
 
 const mocks = vi.hoisted(() => ({
   loadAppSettings: vi.fn(),
@@ -246,6 +247,27 @@ describe('useMissionControlViewModel', () => {
     expect(getModel().missionName).toBe('')
     expect(getModel().startOffsetHours).toBe('0')
     expect(getModel().duplicateWarning).toBeNull()
+  })
+
+  it('turns off Start and Resume, but not Pause or Finish, once tracking has stopped [audit B1]', () => {
+    useMissionStore.setState({ controller: createController() })
+    const { getModel } = renderHook()
+    expect(getModel().canStart).toBe(true)
+    expect(getModel().trackingStoppedNote).toBeNull()
+
+    act(() => markTrackingStopped())
+    expect(getModel().canStart).toBe(false)
+    expect(getModel().trackingStoppedNote).toMatch(/cannot be started or resumed in this window/u)
+
+    act(() => useMissionStore.setState({ phase: 'active', currentMission: createMission() }))
+    expect(getModel().canPauseOrResume).toBe(true)
+    expect(getModel().canFinish).toBe(true)
+    expect(getModel().trackingStoppedNote).toBeNull()
+
+    act(() => useMissionStore.setState({ phase: 'paused', currentMission: createMission({ status: 'paused' }) }))
+    expect(getModel().canPauseOrResume).toBe(false)
+    expect(getModel().canFinish).toBe(true)
+    expect(getModel().trackingStoppedNote).toMatch(/start it again/u)
   })
 
   it('keeps lifecycle control enablement tied to mission phase', () => {
@@ -1023,6 +1045,7 @@ function ModelProbe(props: { readonly onModel: (model: MissionControlViewModel) 
 }
 
 function resetStores(): void {
+  useTrackingStore.setState(useTrackingStore.getInitialState(), true)
   useMissionStore.setState({
     phase: 'idle',
     currentMission: null,

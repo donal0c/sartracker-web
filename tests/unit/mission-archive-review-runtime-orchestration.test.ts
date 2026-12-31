@@ -1055,15 +1055,15 @@ describe('mission archive review runtime orchestration [DON-253 / BCP-16]', () =
     })
   })
 
-  it('reopens committed correction evidence only after a later mutation-audit retry completes', async () => {
-    const mutationAuditFailure = Object.assign(
-      new Error('Archive review operation failed safely (ARCHIVE_REVIEW_MUTATION_AUDIT_FAILED).'),
-      { code: 'ARCHIVE_REVIEW_MUTATION_AUDIT_FAILED' },
+  it.each(['ARCHIVE_REVIEW_MUTATION_AUDIT_FAILED', 'ARCHIVE_REVIEW_CLOSE_AUDIT_FAILED'])('reopens committed correction evidence only after a later %s retry completes', async (code) => {
+    const auditFailure = Object.assign(
+      new Error(`Archive review operation failed safely (${code}).`),
+      { code },
     )
     const reopenMissionEvidenceAfterUnlock = vi.fn()
     const close = vi.fn()
       .mockRejectedValueOnce(new Error('plaintext cleanup unavailable'))
-      .mockRejectedValueOnce(mutationAuditFailure)
+      .mockRejectedValueOnce(auditFailure)
       .mockResolvedValueOnce(true)
     const harness = createHarness({
       close,
