@@ -732,6 +732,7 @@ export function MissionControlPanel({
           describedBy={MISSION_FINISH_DESCRIPTION_ID}
           className="mt-4 border border-rose-500/30 bg-rose-950/50 p-4 shadow-xl"
           data-testid="mission-finish-dialog"
+          busy={finishBusy}
           labelledBy={MISSION_FINISH_TITLE_ID}
           onCancel={() => setShowFinishDialog(false)}
         >
@@ -749,6 +750,11 @@ export function MissionControlPanel({
           </p>
           <OpenOutingFinishOffer />
           {actionError !== null ? <MissionActionError historyRetry={historyRetry} message={actionError} onRetryHistory={retryHistoryFetch} /> : null}
+          {finishBusy ? (
+            <p className="mt-3 text-[13px] font-semibold text-amber-300" role="status">
+              Saving the end of the mission. This can’t be cancelled now.
+            </p>
+          ) : null}
           <div className="mt-4 flex gap-2">
             <button
               className="flex-1 bg-rose-600 px-3 py-2 text-[12px] font-semibold text-white hover:bg-rose-700 disabled:cursor-not-allowed disabled:opacity-50"
@@ -756,10 +762,11 @@ export function MissionControlPanel({
               onClick={() => void confirmFinish()}
               type="button"
             >
-              Confirm Finish
+              {finishBusy ? 'Finishing…' : 'Confirm Finish'}
             </button>
             <button
-              className="flex-1 bg-stone-800 px-3 py-2 text-[12px] font-semibold text-stone-200 hover:bg-stone-700"
+              className="flex-1 bg-stone-800 px-3 py-2 text-[12px] font-semibold text-stone-200 hover:bg-stone-700 disabled:cursor-not-allowed disabled:opacity-50"
+              disabled={finishBusy}
               onClick={() => setShowFinishDialog(false)}
               type="button"
             >

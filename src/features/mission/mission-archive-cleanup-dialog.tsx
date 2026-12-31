@@ -12,7 +12,7 @@ import type {
   ResumeMissionCleanupInput,
   StartMissionCleanupInput,
 } from '../../infrastructure/mission-store/tauri-mission-store'
-import { archiveRecoveryGuidance, isCorrectionRecoveryBlocked, readMissionArchiveErrorCode } from './mission-archive-error'
+import { archiveRecoveryGuidance, isArchiveUnconfirmed, isCorrectionRecoveryBlocked, readMissionArchiveErrorCode } from './mission-archive-error'
 import { MAX_MISSION_NAME_BYTES } from '../../lib/mission-name'
 
 const CLEANUP_TITLE_ID = 'mission-archive-cleanup-title'
@@ -23,6 +23,7 @@ const RESOLVED_DURING_START = new Set<MissionCleanupBlocker>([
   'fresh_non_machine_unlock_required',
 ])
 const CLEANUP_SCOPE_WARNING = 'Cleanup deletes eligible live database rows after re-verifying their encrypted archive. The mission remains listed and reviewable from that archive. Keep the archive file and its passphrase or recovery code: recovery of these rows depends on them.'
+const ARCHIVE_UNCONFIRMED_MESSAGE = 'Cleanup stopped. SAR Tracker could not confirm that the archive file is present and unchanged. Do not rely on this archive until it has been checked, and look for another copy of the file. The safety checklist shown was read before this failure; close and reopen Review Archive Cleanup to check again.'
 const MAX_RENDERER_INPUT_CODE_UNITS = MAX_MISSION_NAME_BYTES
 
 type CleanupDialogState =
@@ -250,7 +251,7 @@ export function MissionArchiveCleanupDialog({
       if (!mountedRef.current) return
       operationIdRef.current = null
       const code = readMissionArchiveErrorCode(error)
-      const cancelled = cancellationRequestedRef.current
+      const cancelled = (cancellationRequestedRef.current && !isArchiveUnconfirmed(code))
         || code === 'ARCHIVE_CLEANUP_CANCELLED'
         || code === 'ARCHIVE_CANCELLED'
       cancellationRequestedRef.current = false
@@ -335,14 +336,15 @@ export function MissionArchiveCleanupDialog({
       if (!mountedRef.current) return
       operationIdRef.current = null
       const code = readMissionArchiveErrorCode(error)
-      const cancelled = cancellationRequestedRef.current
+      const cancelled = (cancellationRequestedRef.current && !isArchiveUnconfirmed(code))
         || code === 'ARCHIVE_CLEANUP_CANCELLED'
         || code === 'ARCHIVE_CANCELLED'
       cancellationRequestedRef.current = false
       if (isCorrectionRecoveryBlocked(code)) setResumeAvailable(false)
       setFailureMessage(isCorrectionRecoveryBlocked(code) ? archiveRecoveryGuidance(code) : cancelled
         ? 'Cleanup recovery was cancelled safely at its durable restart point. The mission remains blocked.'
-        : 'Cleanup recovery failed at its durable cursor. The verified archive remains intact; retry Resume cleanup after checking the safety checklist.')
+        : isArchiveUnconfirmed(code) ? ARCHIVE_UNCONFIRMED_MESSAGE
+          : 'Cleanup recovery stopped at its last safe restart point. This does not confirm the state of the archive file. Close and reopen Review Archive Cleanup to check the safety checklist before resuming.')
       setDialogState('failure')
     }
   }
@@ -644,11 +646,13 @@ function cleanupChecklist(eligibility: MissionCleanupEligibility): readonly Clea
 
 /** Produces stable non-reflective failure text from a closed main-process code. */
 function cleanupFailureMessage(code: string | null): string {
+  if (isArchiveUnconfirmed(code)) return ARCHIVE_UNCONFIRMED_MESSAGE
   if (code === 'ARCHIVE_CLEANUP_NOT_ELIGIBLE') {
-    return 'Cleanup is no longer eligible. The live mission and archive remain unchanged; refresh the safety checklist before retrying.'
+    return 'Cleanup is no longer eligible. This does not confirm the state of the archive file. Close and reopen Review Archive Cleanup to refresh the safety checklist before retrying.'
   }
   if (code === 'ARCHIVE_CLEANUP_WRONG_KEY') {
+    // Sent only after every archive byte matched its registered checksum.
     return 'The archive credential was not accepted. The live mission and archive remain unchanged. Close and reopen cleanup to try the passphrase or recovery code again.'
   }
-  return 'Cleanup stopped at its durable cursor. The verified archive remains intact; some live rows may already have moved. Close and reopen Review Archive Cleanup to determine whether recovery is resumable.'
+  return 'Cleanup stopped at its durable cursor. Some live rows may already have moved. This does not confirm the state of the archive file. Close and reopen Review Archive Cleanup to determine whether recovery is resumable.'
 }

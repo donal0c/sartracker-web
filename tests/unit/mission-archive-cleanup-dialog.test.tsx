@@ -364,6 +364,64 @@ describe('MissionArchiveCleanupDialog [DON-253]', () => {
   })
 
   it.each([
+    ['ARCHIVE_REGISTRY_REVIEW_UNAVAILABLE', true],
+    ['ARCHIVE_CLEANUP_CUSTODY_MISMATCH', true],
+    ['ARCHIVE_CLEANUP_IDENTITY_MISMATCH', true],
+    ['ARCHIVE_CLEANUP_IDENTITY_CHANGED', true],
+    ['ARCHIVE_CUSTODY_IDENTITY_CHANGED', true],
+    ['ARCHIVE_CLEANUP_PRECONDITION_CHANGED', false],
+    ['ARCHIVE_CLEANUP_NOT_ELIGIBLE', false],
+    ['ARCHIVE_CLEANUP_FAILED', false],
+  ])('never says the archive is intact after %s from start or resume [DON-495]', async (code, archiveUnconfirmed) => {
+    const failure = () => Promise.reject(new Error(`/private/path detail (${code}).`))
+    const interrupted = vi.fn().mockResolvedValue({
+      archive: archive(),
+      eligibility: {
+        eligible: false, startableWithCredential: false,
+        blockers: ['cleanup_in_progress'], storageState: 'cleanup_in_progress',
+      },
+    })
+    for (const mode of ['start', 'resume'] as const) {
+      render(createProps(mode === 'start'
+        ? { startCleanup: failure }
+        : { loadState: interrupted, resumeCleanup: failure }))
+      await flush()
+      if (mode === 'start') {
+        setInput('archive-cleanup-secret', PASSPHRASE)
+        setInput('archive-cleanup-confirmation', MISSION_NAME)
+      }
+      await click(`archive-cleanup-${mode}`)
+      await flush()
+
+      const shown = document.querySelector('[role="alert"]')?.textContent ?? ''
+      expect(state(), mode).toBe('failure')
+      expect(shown, mode).not.toMatch(/intact|archive remains? unchanged/iu)
+      expect(shown, mode).toMatch(archiveUnconfirmed
+        ? /could not confirm that the archive file is present and unchanged.*another copy/iu
+        : /does not confirm the state of the archive file/iu)
+      expect(shown, mode).toMatch(/close and reopen Review Archive Cleanup/iu)
+      expect(readText(), mode).not.toContain('/private/path')
+      await act(async () => root?.unmount())
+      host?.remove()
+    }
+    root = null
+  })
+
+  it('reports an unconfirmed archive even when the operator had asked to cancel [DON-495]', async () => {
+    const completion = deferred<MissionCleanupResult>()
+    render(createProps({ startCleanup: () => completion.promise }))
+    await flush()
+    setInput('archive-cleanup-secret', PASSPHRASE)
+    setInput('archive-cleanup-confirmation', MISSION_NAME)
+    await click('archive-cleanup-start')
+    await click('archive-cleanup-cancel')
+    completion.reject(new Error('failed safely (ARCHIVE_CLEANUP_CUSTODY_MISMATCH).'))
+    await flush()
+    expect(readText()).toMatch(/could not confirm that the archive file/iu)
+    expect(readText()).not.toMatch(/No archive bytes changed/iu)
+  })
+
+  it.each([
     {
       blocker: 'cleanup_journal_invalid',
       expected: 'cleanup recovery journal integrity is invalid',

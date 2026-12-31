@@ -90,7 +90,7 @@ describe('a failed quit across the real main, store, preload and renderer runtim
   })
 
   /** Starts main with one coverage worker that fails, rather than stopping cleanly, when told to stop. */
-  async function start() {
+  async function start(options: { readonly failArchiveCloseOnCall?: number } = {}) {
     const window = createWindow()
     const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>()
     const ipcMain = Object.assign(new EventEmitter(), {
@@ -123,6 +123,23 @@ describe('a failed quit across the real main, store, preload and renderer runtim
     Module._load = ((request: string, parent: NodeJS.Module | null, isMain: boolean) => {
       if (request === 'electron') return electron
       const loaded = originalLoad(request, parent, isMain)
+      if (request === './archive-review-sessions.cjs') {
+        return {
+          ...loaded,
+          createArchiveReviewSessionManager: (input: object) => {
+            const manager = loaded.createArchiveReviewSessionManager(input)
+            let calls = 0
+            return {
+              ...manager,
+              closeForSender: async (...args: unknown[]) => {
+                calls += 1
+                if (calls === options.failArchiveCloseOnCall) throw new Error('review files could not be cleared')
+                return manager.closeForSender(...args)
+              },
+            }
+          },
+        }
+      }
       if (request !== './mission-store.cjs') return loaded
       return {
         ...loaded,
@@ -285,6 +302,40 @@ describe('a failed quit across the real main, store, preload and renderer runtim
     ])
     expect(events.find((event) => event.event_type.endsWith('denied'))?.details_json).toContain('upsertMarker')
   }, 60_000)
+
+  it('keeps the backup matching the main record after a close that failed once tracking had stopped [DON-463]', async () => {
+    // The second Archive Review sweep runs after the page has drained.
+    const { app, bridge, showErrorBox, window } = await start({ failArchiveCloseOnCall: 2 })
+    const bootstrapPromise = bootstrapAppRuntime()
+    const uninstall = installAppRuntimeTeardown({ bootstrapPromise })
+    await bootstrapPromise
+    const controller = useMissionStore.getState().controller!
+    const mission = await controller.startMission({ name: 'Failed close' })
+    await useParticipantStore.getState().controller!.refreshMission(mission.id)
+    const statusIn = (file: string) => {
+      const database = new Database(path.join(userDataPath, file), { readonly: true })
+      try {
+        return (database.prepare('SELECT status FROM missions WHERE id = ?').get(mission.id) as { status: string }).status
+      } finally {
+        database.close()
+      }
+    }
+    expect(statusIn('mission-store.backup.sqlite')).toBe('active')
+
+    window.emit('close', { preventDefault: vi.fn() })
+    await vi.waitFor(() => expect(showErrorBox).toHaveBeenCalledOnce(), SLOW)
+    expect(showErrorBox.mock.calls[0]![1]).toMatch(/^TRACKING HAS STOPPED/u)
+
+    await controller.pauseMission()
+    expect(statusIn('mission-store.backup.sqlite')).toBe('paused')
+    await controller.finishMission()
+    await expect(bridge.missionStore.getMission(mission.id)).resolves.toMatchObject({ status: 'finished' })
+    expect(statusIn('mission-store.backup.sqlite')).toBe('finished')
+
+    app.emit('before-quit', { preventDefault: vi.fn() })
+    await vi.waitFor(() => expect(app.exit).toHaveBeenCalledWith(0), SLOW)
+    uninstall()
+  }, 40_000)
 
   /** One application window whose page never really loads. */
   function createWindow() {

@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import {
   createFixtureDatabase,
   createRealCoverageTileRunner,
+  digestFixes,
   generateWanderingFixes,
   lonLatToTile,
   MISSION_ID,
@@ -48,6 +49,18 @@ const { createChunkKey, createPeriodKey } = require('../../electron/coverage-til
   createChunkKey: (key: ChunkKey) => string
   createPeriodKey: (key: ChunkKey) => string
 }
+
+const { VectorTile } = require('@mapbox/vector-tile') as {
+  VectorTile: new (pbf: unknown) => {
+    layers: Record<string, { length: number; feature: (index: number) => {
+      type: number
+      properties: Record<string, unknown>
+      loadGeometry: () => { x: number; y: number }[][]
+    } } | undefined>
+  }
+}
+const pbfModule = require('pbf') as { default?: unknown }
+const Pbf = (pbfModule.default ?? pbfModule) as new (bytes: Uint8Array) => unknown
 
 type LegacyRow = { id: string; source_position_id: string | null; timestamp: string; lat: number; lon: number }
 type LegacyFeature = {
@@ -565,5 +578,78 @@ describe('short lines stay visible below the closest zoom [DON-338 COV-5]', () =
     })
     expect(Buffer.from(closestActual!).equals(referenceTileBytes(index, features, closest))).toBe(true)
     expect(fixes).toHaveLength(52)
+  }, 60_000)
+})
+
+describe('a parked tracker stays visible at every zoom [DON-488]', () => {
+  const POINT = 1
+  const LINE = 2
+
+  /** Publishes one device and reads what its tile over a coordinate would draw. */
+  async function publishDevice(fixes: readonly FixtureFix[]) {
+    await seed(fixes)
+    const key = unassigned(fixes[0]!.deviceId)
+    fixture!.setChunkRevision(key, 1)
+    runner = createRealCoverageTileRunner({ databasePath: fixture!.databasePath, cacheDirectory: fixture!.cacheDirectory })
+    const catalog = await publishCatalog(runner, [{ key, contentRev: 1 }])
+    const period = catalog.periods[0]!
+    const read = async (lat: number, lon: number, z: number) => {
+      const bytes = await runner!.readTile({
+        missionId: MISSION_ID, periodKey: period.periodKey, revisionDigest: period.revisionDigest,
+        ...lonLatToTile(lon, lat, z),
+      })
+      const layer = new VectorTile(new Pbf(bytes!)).layers.coverage
+      return Array.from({ length: layer?.length ?? 0 }, (_, index) => {
+        const feature = layer!.feature(index)
+        return { type: feature.type, gap: feature.properties.trail_gap === true, geometry: feature.loadGeometry() }
+      })
+    }
+    return { build: catalog.builds[0]!, read }
+  }
+
+  it('draws identical positions as one dot at every zoom, without changing the recorded evidence', async () => {
+    const fixes = [0, 1, 2].map((minute) => fix('parked', minute, minute * MINUTE, 52.1, -9.7))
+    const { build, read } = await publishDevice(fixes)
+
+    // MapLibre draws nothing for a line with no length, so zoom 16 (also used
+    // for every closer zoom) must hold a point, exactly once like wider zooms.
+    for (let z = 0; z <= 16; z += 1) {
+      const drawn = await read(52.1, -9.7, z)
+      expect(drawn.map(({ type }) => type), `zoom ${z}`).toEqual([POINT])
+      const scale = 2 ** z
+      const radians = 52.1 * Math.PI / 180
+      const tile = lonLatToTile(-9.7, 52.1, z)
+      expect(drawn[0]!.geometry[0]![0]!.x, `zoom ${z}`)
+        .toBe(Math.round(4096 * ((-9.7 + 180) / 360 * scale - tile.x)))
+      expect(drawn[0]!.geometry[0]![0]!.y, `zoom ${z}`)
+        .toBe(Math.round(4096 * ((1 - Math.asinh(Math.tan(radians)) / Math.PI) / 2 * scale - tile.y)))
+    }
+    expect(build).toMatchObject({
+      fixCount: 3, fixDigest: digestFixes(fixes), minTs: iso(0), maxTs: iso(2 * MINUTE),
+    })
+  }, 60_000)
+
+  it('keeps parked stretches apart at a trail gap and leaves the gap line alone', async () => {
+    const { build, read } = await publishDevice([
+      fix('parked', 0, 0, 52.1, -9.7),
+      fix('parked', 1, MINUTE, 52.1, -9.7),
+      fix('parked', 2, 41 * MINUTE, 52.1005, -9.7),
+      fix('parked', 3, 42 * MINUTE, 52.1005, -9.7),
+    ])
+    const drawn = await read(52.1, -9.7, 16)
+    expect(drawn.map(({ type, gap }) => ({ type, gap }))).toEqual([
+      { type: POINT, gap: false }, { type: LINE, gap: true }, { type: POINT, gap: false },
+    ])
+    expect(build.fixCount).toBe(4)
+  }, 60_000)
+
+  it('draws a moving stretch once, as a line, even when it pauses or returns to its start', async () => {
+    const { read } = await publishDevice([
+      fix('walker', 0, 0, 52.1, -9.7),
+      fix('walker', 1, MINUTE, 52.1, -9.7),
+      fix('walker', 2, 2 * MINUTE, 52.1005, -9.7),
+      fix('walker', 3, 3 * MINUTE, 52.1, -9.7),
+    ])
+    expect((await read(52.1, -9.7, 16)).map(({ type }) => type)).toEqual([LINE])
   }, 60_000)
 })
