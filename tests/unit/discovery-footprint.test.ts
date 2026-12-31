@@ -140,6 +140,41 @@ it('keeps a 177 by 149 blue corner with repeated two-colour linework and substan
     .toMatchObject({ status: 'complete', usableTiles: 4 })
 })
 
+it.each([0, 5])('accepts a blue corner with %i visible pixels of repeated dark neutral linework', async visible => {
+  const image = artwork(256, [120,175,215,255], 256)
+  const ink = [40,40,40,255]
+  for (let i = 150; i < 255; i++) image.bitmap.set(ink, (i * 256 + i) * 4)
+  for (let i = 1; i <= visible; i++) image.bitmap.set(ink, (i * 256 + i) * 4)
+  expect(await qualifyOfficialMapView(viewport(180, 180, 176.5, 148.5), clipped(image)))
+    .toMatchObject({ status: 'complete', usableTiles: 4 })
+})
+
+it('allows a narrow coloured edge crossed by a neutral line beside substantial visible detail', async () => {
+  const image = artwork()
+  for (let y = 0; y < 32; y++) image.bitmap.set(y === 1 ? [40,40,40,255] : green, (y * 256 + 255) * 4)
+  const options = { ...clipped(image), readTile: async (_pack: unknown, tile: {x: number}) =>
+    ({ status: 'hit', bytes: tile.x === 1 ? image : pixels(0) }) }
+  expect(await qualifyOfficialMapView(viewport(0.5, 0, 50, 32), options))
+    .toMatchObject({ status: 'complete', usableTiles: 2 })
+})
+
+it.each([[4, 6], [6, 4], [24, 1], [1, 24]])(
+  'counts a continuous %i by %i interior marking regardless of scan direction', async (across, down) => {
+    const image = artwork(256, green, 256)
+    for (let y = 100; y < 100 + down; y++) {
+      for (let x = 100; x < 100 + across; x++) image.bitmap.set([40,40,40,255], (y * 256 + x) * 4)
+    }
+    expect(await qualifyOfficialMapView(corner, clipped(image))).toMatchObject({ status: 'complete' })
+  })
+
+it('does not let a coloured border and fractional fringe outvote a neutral interior', async () => {
+  const image = artwork()
+  // Of the 3 × 3 touched pixels, only the centre is fully visible and off the tile border.
+  image.bitmap.set([248,248,248,255], (256 + 1) * 4)
+  expect(await qualifyOfficialMapView(viewport(64, 64, 2.5, 2.5), clipped(image)))
+    .toMatchObject({ status: 'partial', usableTiles: 3 })
+})
+
 it('withholds a coloured edge supported by only three isolated specks', async () => {
   const image = artwork(256, green, 256)
   for (const i of [60, 125, 190]) image.bitmap[(i * 256 + i) * 4] = 61

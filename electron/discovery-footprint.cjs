@@ -44,19 +44,23 @@ function inspect({ bitmap, width }, bounds, tile, requested) {
   // A corner of water or woodland may have no lines in the visible pixels.
   // Never infer coverage from a solid tile, a neutral fill or a fallback crop.
   const area = (right - left) * (bottom - top) / (width * width)
-  // Keep the exception to at most half a tile. Check every touched pixel:
-  // a coloured speck or partially visible fringe cannot vouch for a neutral fill.
+  // Allow neutral linework on a coloured background, never a neutral
+  // background with a coloured fringe. Count every touched pixel.
   if (scale !== 1 || area > 0.5) return { status: 'uncertain' }
+  let balance = 0, interior = 0
   for (let y = top; y < bottom; y++) {
     for (let x = left; x < right; x++) {
-      if (isNeutral(bitmap, (y * width + x) * 4)) return { status: 'uncertain' }
+      const vote = isNeutral(bitmap, (y * width + x) * 4) ? -1 : 1
+      balance += vote
+      if (x >= innerLeft && x < innerRight && y >= innerTop && y < innerBottom) interior += vote
     }
   }
+  if (balance <= 0 || (innerRight > innerLeft && innerBottom > innerTop && interior <= 0)) return { status: 'uncertain' }
   for (let i = 3; i < bitmap.length; i += 4) {
     if (bitmap[i] !== 255) return { status: 'uncertain' }
   }
   // Exclude the outermost border as evidence of coloured artwork.
-  return hasDetail(bitmap, width, 1, 1, width - 1, width - 1, true) &&
+  return hasDetail(bitmap, width, 1, 1, width - 1, width - 1) &&
     !overlapsFlatPatch(bitmap, width, 0, 0, width, width) ? { status: 'coloured-edge', area } : { status: 'uncertain' }
 }
 
@@ -70,22 +74,24 @@ function isNeutral(bitmap, i) {
 }
 
 /** Require 16 disjoint pairs, scaling down for tiny clips where that many may not fit. */
-function hasDetail(bitmap, width, left, top, right, bottom, coloursOnly = false) {
+function hasDetail(bitmap, width, left, top, right, bottom) {
   if (right - left < 2 || bottom - top < 2) return false
   const pixels = (right - left) * (bottom - top)
   // For small clips ask half the pixels to participate, never fewer than three pairs.
   const required = Math.max(3, Math.min(16, Math.floor(pixels / 4)))
-  let first = -1, pairs = 0
+  // Keep identical unmatched pixels available for separate pairs. Otherwise
+  // a horizontal stroke counts once while a vertical stroke counts per row.
+  let first = 0, unmatched = 0, pairs = 0
   for (let y = top; y < bottom; y++) {
     for (let x = left; x < right; x++) {
       const i = (y * width + x) * 4
-      if (coloursOnly && isNeutral(bitmap, i)) continue
-      if (first === -1) { first = i; continue }
+      if (!unmatched) { first = i; unmatched = 1; continue }
       const difference = Math.max(Math.abs(bitmap[i] - bitmap[first]),
         Math.abs(bitmap[i + 1] - bitmap[first + 1]), Math.abs(bitmap[i + 2] - bitmap[first + 2]))
-      if (!difference || (difference <= NEUTRAL_DRIFT && isNeutral(bitmap, i) && isNeutral(bitmap, first))) continue
+      if (!difference) { unmatched++; continue }
+      if (difference <= NEUTRAL_DRIFT && isNeutral(bitmap, i) && isNeutral(bitmap, first)) continue
       if (++pairs === required) return true
-      first = -1
+      unmatched--
     }
   }
   return false
