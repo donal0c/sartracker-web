@@ -93,10 +93,10 @@ Everything else in this file is guidance for feature work, not a release gate.
   only with a copy that passed `integrity_check` (DON-363).
 - A laptop clock jump must not hide people or reorder history. Time intervals
   within a run on a monotonic clock; pick the newer saved change by write order
-  (GPS: fix time). Audit events carry the save time, not a typed one (DON-435).
-- One bad record or slow job never stops other live positions being saved.
-  Record the bad one and leave live saves room. Where completeness is the
-  promise (archive, restore, checkpoints), fail closed instead (ce8d97af).
+  (GPS: fix time). Keep audit save time distinct from typed observed/effective times (DON-435).
+- One bad record or slow job never stops or crowds out other live position saves;
+  record the bad one. Archive, restore and checkpoints never report complete past
+  an unaccounted row: record or quarantine it durably, or fail closed (ce8d97af).
 - Routine polls and redraws batch costly work and skip it for unchanged data (PR #211).
 
 **Fail visible**
@@ -105,7 +105,7 @@ Everything else in this file is guidance for feature work, not a release gate.
   hide a failed save, a stale display or lost evidence (DON-357).
 - No secrets or logins in logs, errors or support bundles, or left in test folders.
 - Never show/store a failed or partial read as complete or empty, or an unknown as known
-  (heading as north). Optional input may be blank. Unreadable input blocks save; name it (PR #202).
+  (heading as north). Optional input may be blank. Unreadable entered input blocks save; name it (PR #202).
 - Say "live", "healthy" or "saved" only after checking that exact fact, including
   who was saved, not just no error. One missed answer is not a departure (DON-300).
 - An ongoing failure stays visible until evidence shows its own cause is gone; a
@@ -126,7 +126,7 @@ Everything else in this file is guidance for feature work, not a release gate.
 - **Tests first.** Reproduce a bug with a failing regression before fixing it.
   For a feature, write the expected visible behaviour and its failing tests first.
   Test the real persistence, IPC, cancellation or error boundary, not only mocks.
-  Expected values come from outside the tested code. PR/issue: note the test failed first.
+  Expected values need an independent basis, not copied logic. PR/issue: note the test failed first.
 - **Choose checks by risk** using [docs/testing-and-review-cadence.md](docs/testing-and-review-cadence.md):
   documentation-only changes need no runtime reruns; renderer changes need the
   affected Playwright flows; SQLite, IPC, workers, credentials, restart or
