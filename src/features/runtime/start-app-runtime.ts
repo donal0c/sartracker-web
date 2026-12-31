@@ -262,20 +262,17 @@ export async function startAppRuntime(
   // keeps a connection the coordinator already has: auto-connect decides only
   // the connection at startup [DON-352, audit M-67].
   let trackingConnectionApplied = false
-  let stopOwnedServices = async (): Promise<void> => undefined
   let trackingCustodyStopped = false
   const cleanup = createRuntimeCleanup([
     async () => {
       disposed = true
       reloadGeneration += 1
       await reloadTail.catch(() => undefined)
-      const previousServices = activeServices
-      activeServices = createNoopRuntimeServiceHandles()
-      stopOwnedServices = createRuntimeCleanup([
-        previousServices.stopAutosave, previousServices.stopTracking,
-      ])
     },
-    () => stopOwnedServices(),
+    // Autosave is left running on purpose. The close can still fail and leave
+    // this window open, where Pause, Finish and edits are still saved, so every
+    // save must keep reaching the backup until the page itself is gone [DON-463].
+    () => activeServices.stopTracking(),
     async () => { await stopTrackingSession(); trackingCustodyStopped = true },
     async () => {
       if (!trackingCustodyStopped) throw new Error('Rejection evidence admission remains open until tracking settles.')

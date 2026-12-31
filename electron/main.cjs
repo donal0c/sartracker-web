@@ -2834,6 +2834,14 @@ async function markCleanExitAndQuit(
         throw asArchiveReviewCloseFailure(error)
       }
     }
+    officialMapProxy.close?.()
+    if (!missionStoreClosed) {
+      missionStore.close()
+      missionStoreClosed = true
+    }
+    // Only a store that has closed is a clean exit. The marker comes straight
+    // after it, so little can stop it being written; if the app does die in
+    // between, the next launch runs its checks, which is the safe side [DON-480].
     // A fatal response that withheld relaunch left this session unclean; the
     // next launch must still run its unclean-shutdown mission checks.
     // A renderer crash this session also keeps it unclean, so the next launch
@@ -2841,18 +2849,15 @@ async function markCleanExitAndQuit(
     if (terminalFaultState.allowsCleanExitMarker() && !rendererFaultThisSession) {
       await markCleanExitFailSafe(crashLog, runtimeLog)
     }
-    officialMapProxy.close?.()
-    if (!missionStoreClosed) {
-      missionStore.close()
-      missionStoreClosed = true
-    }
+    // Before the log writer stops, so a failure to clear the photo viewing
+    // copies is recorded [DON-480]. It is bounded and never rejects.
+    await markerAttachmentViewer.close()
     try {
       await startupEvidenceService?.close()
     } catch {
       reportQuitEvidenceWriterStopFailure(runtimeLog)
       return
     }
-    await markerAttachmentViewer.close()
     await electronRuntimeContext.reporting?.beforeExit()
     app.exit(0)
   } catch (error) {

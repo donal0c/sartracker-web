@@ -1240,18 +1240,19 @@ describe('app runtime startup', () => {
     expect(runtime!.isTrackingConnected()).toBe(false)
   })
 
-  it('disposes the active runtime services explicitly', async () => {
+  it('stops tracking on disposal but keeps backing up while the window stays open [DON-463]', async () => {
     const store: MissionStore & AutosaveStore = createMissionStoreStub()
-    const activeAutosaveStop = vi.fn()
+    const autosave = createAutosaveController()
     const activeTrackingStop = vi.fn()
+    const startMissionRuntimeStub = vi.fn().mockResolvedValue({})
 
     const runtime = await startAppRuntime({
       registerServiceWorker: vi.fn().mockResolvedValue(undefined),
       isTauriRuntimeAvailable: vi.fn().mockReturnValue(true),
       createMissionStore: vi.fn().mockReturnValue(store),
       readRuntimeBootstrapSettings: vi.fn().mockResolvedValue(createBootstrapSettings()),
-      startMissionAutosave: vi.fn().mockReturnValue(createAutosaveController(activeAutosaveStop)),
-      startMissionRuntime: vi.fn().mockResolvedValue({}),
+      startMissionAutosave: vi.fn().mockReturnValue(autosave),
+      startMissionRuntime: startMissionRuntimeStub,
       startMissionGovernanceRuntime: vi.fn().mockResolvedValue({}),
       startMarkerRuntime: vi.fn().mockResolvedValue({}),
       startDrawingRuntime: vi.fn().mockResolvedValue({}),
@@ -1261,8 +1262,10 @@ describe('app runtime startup', () => {
 
     await runtime?.dispose()
 
-    expect(activeAutosaveStop).toHaveBeenCalledTimes(1)
     expect(activeTrackingStop).toHaveBeenCalledTimes(1)
+    expect(autosave.stop).not.toHaveBeenCalled()
+    await startMissionRuntimeStub.mock.calls[0]![0].requestAutosaveSync('mission-finish')
+    expect(autosave.requestSync).toHaveBeenCalledWith('mission-finish')
   })
 
   it('cleans every runtime despite a failed tracking stop and retries only unsettled cleanup [A-R11]', async () => {
@@ -1290,7 +1293,7 @@ describe('app runtime startup', () => {
     expect(stopDots).toHaveBeenCalledOnce()
     await runtime!.dispose()
     expect(stopTracking).toHaveBeenCalledTimes(2)
-    expect(stopAutosave).toHaveBeenCalledOnce()
+    expect(stopAutosave).not.toHaveBeenCalled()
     expect(coreDispose).toHaveBeenCalledOnce()
   })
 
@@ -1392,7 +1395,8 @@ describe('app runtime startup', () => {
     await reload
     await disposal
     expect(tracking).toHaveBeenCalledOnce()
-    expect(oldAutosave.stop).toHaveBeenCalledOnce()
+    // The replacement never took over, so the running backup stays in service.
+    expect(oldAutosave.stop).not.toHaveBeenCalled()
     expect(newAutosave.stop).toHaveBeenCalledOnce()
     expect(coreDispose).toHaveBeenCalledOnce()
   })
@@ -1528,7 +1532,7 @@ describe('app runtime startup', () => {
     await runtime?.dispose()
     await runtime?.dispose()
 
-    expect(activeAutosaveStop).toHaveBeenCalledTimes(1)
+    expect(activeAutosaveStop).not.toHaveBeenCalled()
     expect(activeTrackingStop).toHaveBeenCalledTimes(1)
     await expect(runtime?.reloadSettings()).rejects.toThrow('already been disposed')
   })
