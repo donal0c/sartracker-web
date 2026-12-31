@@ -11,13 +11,14 @@ import {
 /** Reads the participant store into the collapsed Participants summary. */
 export function useParticipantSectionSummary(): MissionSectionSummary {
   const participants = useParticipantStore((state) => state.participants)
+  const historyExclusions = useParticipantStore((state) => state.historyExclusions)
   const membershipNotices = useParticipantStore((state) => state.membershipNotices)
   const envelopeWarning = useParticipantStore((state) => state.envelope.warning)
   const rosterError = useParticipantStore((state) => state.rosterError)
   const error = useParticipantStore((state) => state.error ?? state.changeNotices[0] ?? null)
   return useMemo(() => describeParticipantSection({
-    participants, membershipNotices, envelopeWarning, rosterError, error,
-  }), [participants, membershipNotices, envelopeWarning, rosterError, error])
+    participants, historyExclusions, membershipNotices, envelopeWarning, rosterError, error,
+  }), [participants, historyExclusions, membershipNotices, envelopeWarning, rosterError, error])
 }
 
 /** Reads the outing view model into the collapsed Outings summary. */

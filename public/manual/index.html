@@ -721,7 +721,11 @@
             Unusable rows in the server's history (marked invalid, at 0,0, or with no time) do not hold this up.
             The app leaves them out of the trail, keeps them as evidence and saves the good fixes. The Tracking
             panel then shows <strong>EARLIER POSITIONS LEFT OUT</strong> with the device's name and times, and
-            shows it again when you resume the mission after a restart. If it cannot
+            shows it again when you resume the mission after a restart. The Mission panel then says
+            <em>earlier positions left out</em> instead of <em>history complete</em>, and that person's or
+            group's line says loading has finished but some positions were left out. It says
+            <em>checking earlier positions</em> until the app has checked, or <em>earlier positions check
+            failed</em> if it cannot. None of this stops you finishing. If it cannot
             save that evidence, <strong>EVIDENCE HEALTH</strong> turns red and Finish stays refused until it can.
           </p>
           <p>
@@ -809,7 +813,8 @@
             people</em> rather than guess a number.
             <strong>Try again</strong> never finishes the mission. Press <strong>Confirm Finish</strong>
             again when the message changes to <em>Earlier tracks have now loaded</em> or <em>Earlier
-            tracks may have finished loading</em>; if Finish is still refused, press
+            tracks may have finished loading</em>, or says they have finished loading but some positions
+            were left out; if Finish is still refused, press
             <strong>Try again</strong> once more. Finish stays refused until every earlier track is saved. After a restart,
             <strong>Finish it, start new</strong> is refused for the same reason: resume the unfinished
             mission so its earlier tracks can load, then finish it. For other

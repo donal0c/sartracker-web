@@ -1,4 +1,7 @@
 import { useState } from 'react'
+import { useMissionStore } from '../features/mission/mission-store'
+import { checkHistoryLeftOut, describeHistoryLeftOut } from '../features/participants/participant-history-exclusions'
+import { useParticipantStore } from '../features/participants/participant-store'
 import type { CoverageState } from '../features/tracking/coverage-controller'
 import type { ParticipantHistoryRetryOutcome } from '../features/tracking/participant-history-retry'
 import type { CoverageErrorClass } from '../features/tracking/coverage-diagnostics'
@@ -388,7 +391,14 @@ function describeOverdue(blockers: readonly string[]): OverdueReason | null {
 /** Words for what asking tracking to fetch participant history achieved. */
 function describeFetchOutcome(outcome: ParticipantHistoryRetryOutcome): string {
   if (outcome.kind === 'unavailable') return outcome.reason
-  if (outcome.kind === 'complete') return 'Participant history is complete.'
+  if (outcome.kind === 'complete') {
+    // Nothing left to fetch is not the same as nothing missing [audit S1].
+    const leftOutNote = describeHistoryLeftOut(checkHistoryLeftOut(
+      useParticipantStore.getState().historyExclusions, useMissionStore.getState().currentMission?.id ?? null))
+    return leftOutNote === null
+      ? 'Participant history is complete.'
+      : `Participant history has finished loading, but ${leftOutNote}.`
+  }
   const unfetchable = outcome.unfetchableDeviceCount
   return `Fetching participant history.${unfetchable > 0 ? ` ${unfetchable} device(s) cannot be fetched.` : ''}`
 }

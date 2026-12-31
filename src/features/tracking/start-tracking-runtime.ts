@@ -68,6 +68,7 @@ import {
   runParticipantBackfillPass,
 } from '../participants/participant-backfill-runtime'
 import { createParticipantHistoryExclusionReader } from '../participants/participant-history-exclusions'
+import { applyParticipantHistoryExclusions } from '../participants/participant-store'
 import {
   PARTICIPANT_HISTORY_RETRY_NOT_CONNECTED,
   type ParticipantHistoryRetryOutcome,
@@ -614,6 +615,7 @@ export async function startTrackingRuntime(
     currentMissionId: () => useMissionStore.getState().currentMission?.id ?? null,
     isActive: () => acceptingRuntimeUpdates && runtimeGeneration === activeTrackingRuntimeGeneration,
     onChange: () => { refreshTrackingStatus() },
+    publish: applyParticipantHistoryExclusions,
     logger,
   })
 

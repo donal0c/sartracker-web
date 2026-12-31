@@ -6,6 +6,7 @@ import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { AutosaveStore } from '../../src/features/persistence/mission-autosave'
+import { describeParticipantSection } from '../../src/features/mission/mission-section-summary'
 import { useMissionStore } from '../../src/features/mission/mission-store'
 import { useParticipantStore } from '../../src/features/participants/participant-store'
 import { startAppRuntime } from '../../src/features/runtime/start-app-runtime'
@@ -265,6 +266,39 @@ describe('participant history containing unusable Traccar rows, through the app 
     expect(useIngestHealthStore.getState().evidenceHealth.state).toBe('healthy')
     expect(useTrackingStore.getState().status.warning).toMatch(
       /EARLIER POSITIONS LEFT OUT.*Hill Team: 3 rows between .*no usable position/u)
+  })
+
+  /** The Mission panel's one-line summary, from the real store and what tracking shared. */
+  async function missionPanelSummary(app: Awaited<ReturnType<typeof startAppWithUnfinishedHistory>>) {
+    return describeParticipantSection({
+      participants: await app.realStore.listMissionParticipants!(app.missionId),
+      historyExclusions: useParticipantStore.getState().historyExclusions,
+      membershipNotices: [], envelopeWarning: null, rosterError: null, error: null,
+    }).summary
+  }
+
+  it('does not call history complete in the Mission panel when rows were left out, also after pause and restart [audit S1]', async () => {
+    const app = await startAppWithUnfinishedHistory()
+    await vi.waitFor(async () => expect(await missionPanelSummary(app))
+      .toBe('1 device · earlier positions left out'), { timeout: 3_000 })
+    expect((await app.readCheckpoint()).completed).toBe(1)
+
+    useMissionStore.setState({ phase: 'paused' })
+    expect(await missionPanelSummary(app)).toBe('1 device · earlier positions left out')
+    useMissionStore.setState({ phase: 'active' })
+
+    await app.restart()
+    await vi.waitFor(async () => expect(await missionPanelSummary(app))
+      .toBe('1 device · earlier positions left out'))
+    await expect(app.finishMission()).resolves.toMatchObject({ status: 'finished' })
+  })
+
+  it('still calls history complete when every row was usable [audit S1]', async () => {
+    const app = await startAppWithUnfinishedHistory({
+      history: (fromMs) => [1, 2, 3].map((id) => sourceRow(id, fromMs + id * 60_000)),
+    })
+    await vi.waitFor(async () => expect(await missionPanelSummary(app))
+      .toBe('1 device · history complete'), { timeout: 3_000 })
   })
 
   it('still names the participant and period after a restart, without asking the server again', async () => {

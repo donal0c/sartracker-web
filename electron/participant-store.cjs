@@ -678,6 +678,7 @@ function listMissionParticipants(db, missionId) {
       backfill_member_count: evaluation.scope === 'unknown'
         ? null
         : evaluation.memberDeviceIds.length,
+      backfill_member_device_ids: evaluation.scope === 'unknown' ? null : evaluation.memberDeviceIds,
       backfill_completed_count: evaluation.scope === 'unknown'
         ? null
         : evaluation.completedMemberDeviceIds.length,
