@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url'
 import { hashCandidateFile } from './candidate-artifacts.mjs'
 import { validateMarkerAttachmentReceipt } from './marker-attachment-receipts.mjs'
 import { closeMarkerAttachmentApplication } from './marker-attachment-close.mjs'
+import { confirmResumedMission, resumeRecoveredMission } from '../mission-recovery.mjs'
 
 const require = createRequire(import.meta.url)
 const { readArchiveContainer, readArchivePreamble } = require('../../electron/archive-container.cjs')
@@ -52,8 +53,11 @@ export async function runMarkerAttachmentProbe(input, { developmentTestHarness =
 
   const runtimeIdentity = await readPackagedRuntimeIdentity(app, { developmentTestHarness })
 
-  let seededPromiseError
-  const seededPromise = page.evaluate(async ({ markerKinds, original, replacement, fileName }) => {
+  const sourceTree = process.env.EXPECTED_SOURCE_TREE
+  if (!SHA1.test(options.expectedHead) || !SHA1.test(sourceTree ?? '')) {
+    throw new Error('C12 marker probe requires exact expected source head and tree bindings.')
+  }
+  const seed = await waitForMarkersReady(page.evaluate(async ({ markerKinds, original, replacement, fileName }) => {
     const bridge = window.sartrackerElectron
     if (bridge?.missionStore === undefined || typeof bridge.ingestMarkerAttachment !== 'function') {
       throw new Error('Marker and attachment preload APIs are unavailable.')
@@ -110,8 +114,25 @@ export async function runMarkerAttachmentProbe(input, { developmentTestHarness =
         updatedIdMatches: updated.id === created.id,
       })
     }
-    window.__C12_MARKERS_READY__ = true
-    await new Promise((resolve) => { window.__C12_MARKERS_RELEASE__ = resolve })
+    return { mission: { id: mission.id }, markerRows, attachmentOne, attachmentTwo, fileName }
+  }, {
+    markerKinds: MARKER_KINDS,
+    original: ORIGINAL_ATTACHMENT.toString('base64'),
+    replacement: REPLACEMENT_ATTACHMENT.toString('base64'),
+    fileName: ATTACHMENT_FILE_NAME,
+  }))
+
+  // Direct bridge writes bypass the live marker store. Load the persisted
+  // mission through the same recovery path as C14 before checking Layers.
+  await page.reload()
+  await page.getByTestId('app-shell').waitFor({ timeout: 60_000 })
+  await resumeRecoveredMission(page)
+  await confirmResumedMission(page, seed.mission.id)
+  await captureMarkerLayers(page, options)
+
+  let seededPromiseError
+  const seededPromise = page.evaluate(async ({ mission, markerRows, attachmentOne, attachmentTwo, fileName }) => {
+    const bridge = window.sartrackerElectron
     for (const markerRow of markerRows) {
       const retired = await bridge.missionStore.deleteMarker(markerRow.markerId)
       markerRow.activeAfterRetire = retired === true
@@ -272,57 +293,11 @@ export async function runMarkerAttachmentProbe(input, { developmentTestHarness =
       archivePath: archive.archive_path,
       openedAttachment,
     }
-  }, {
-    markerKinds: MARKER_KINDS,
-    original: ORIGINAL_ATTACHMENT.toString('base64'),
-    replacement: REPLACEMENT_ATTACHMENT.toString('base64'),
-    fileName: ATTACHMENT_FILE_NAME,
-  }).catch((error) => {
+  }, seed).catch((error) => {
     seededPromiseError = error
     return null
   })
 
-  const sourceTree = process.env.EXPECTED_SOURCE_TREE
-  if (!SHA1.test(options.expectedHead) || !SHA1.test(sourceTree ?? '')) {
-    throw new Error('C12 marker probe requires exact expected source head and tree bindings.')
-  }
-  await waitForMarkersReady(page)
-  // The new layout (DON-341) has no sidebar tabs: Map tools sits on the map.
-  await page.getByTestId('drawing-toolbar-expand').click()
-  await page.getByTestId('drawing-tool-marker_at_grid').click({ force: true })
-  await page.getByTestId('marker-at-grid-panel').waitFor({ state: 'visible' })
-  await page.getByTestId('marker-at-grid-reference-input').fill('Q 99842 04015')
-  await page.getByTestId('marker-at-grid-create-btn').click()
-  await page.getByTestId('marker-dialog').waitFor({ state: 'visible' })
-  await page.getByTestId('marker-dialog').getByRole('button', { name: 'Cancel' }).click()
-  // Layers opens from the top bar; its tree updates on its own and lists the
-  // Map tools groups open, so each marker is found by name (DON-341).
-  const layerTree = page.getByTestId('layer-tree')
-  if (!await layerTree.isVisible()) await page.getByTestId('ws-toggle-layers').click()
-  await layerTree.waitFor({ state: 'visible' })
-  const layerSearch = page.getByTestId('layer-tree-search')
-  for (const markerKind of MARKER_KINDS) {
-    await layerSearch.fill(`C12 ${markerKind} edited`)
-    const markerRow = layerTree.getByText(`C12 ${markerKind} edited`, { exact: true })
-    await markerRow.waitFor({ timeout: 60_000 })
-    await markerRow.scrollIntoViewIfNeeded()
-    await markerRow.screenshot({ path: path.join(options.evidence, `marker-attachment-${markerKind}.png`) })
-  }
-  await layerSearch.fill('')
-  // Search opens the branches it matches, so also prove the ordinary tree:
-  // with the search empty, open any folded heading as an operator would and
-  // find each edited marker by name, once.
-  await expandFoldedLayerHeadings(layerTree)
-  for (const markerKind of MARKER_KINDS) {
-    const markerRow = layerTree.getByText(`C12 ${markerKind} edited`, { exact: true })
-    await markerRow.waitFor({ state: 'visible', timeout: 30_000 })
-    const count = await markerRow.count()
-    if (count !== 1) throw new Error(`C12 unfiltered layer tree shows "C12 ${markerKind} edited" ${count} times; expected once.`)
-  }
-  await layerTree.evaluate((element) => { element.scrollTop = element.scrollHeight })
-  await layerTree.screenshot({ path: path.join(options.evidence, 'marker-attachment-layer-tree.png') })
-  await page.screenshot({ path: path.join(options.evidence, 'marker-attachment-markers.png'), fullPage: true })
-  await page.evaluate(() => { window.__C12_MARKERS_RELEASE__?.() })
   const ready = await waitForArchiveReviewReady(page, () => seededPromiseError)
   assertInsideProfile(ready.archivePath, profile)
   for (const storedPath of ready.storedPaths) assertInsideProfile(storedPath, profile)
@@ -487,14 +462,55 @@ export function createArchiveReviewReadinessTimeoutError(operationState, now = D
   return error
 }
 
-/** Wait for the public mission UI refresh boundary before retaining marker-state evidence. */
-async function waitForMarkersReady(page) {
-  const deadline = Date.now() + 60_000
-  while (Date.now() < deadline) {
-    if (await page.evaluate(() => window.__C12_MARKERS_READY__ === true)) return
-    await new Promise((resolve) => setTimeout(resolve, 100))
+/** Bound the bridge writes while preserving their original failure. */
+async function waitForMarkersReady(seed) {
+  let timer
+  try {
+    return await Promise.race([seed, new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('C12 marker lifecycle did not reach its UI screenshot boundary.')), 60_000)
+    })])
+  } finally {
+    clearTimeout(timer)
   }
-  throw new Error('C12 marker lifecycle did not reach its UI screenshot boundary.')
+}
+
+/** Exercise grid creation and cancellation, then verify every edited marker in Layers. */
+async function captureMarkerLayers(page, options) {
+  // The new layout (DON-341) has no sidebar tabs: Map tools sits on the map.
+  await page.getByTestId('drawing-toolbar-expand').click()
+  await page.getByTestId('drawing-tool-marker_at_grid').click({ force: true })
+  await page.getByTestId('marker-at-grid-panel').waitFor({ state: 'visible' })
+  await page.getByTestId('marker-at-grid-reference-input').fill('Q 99842 04015')
+  await page.getByTestId('marker-at-grid-create-btn').click()
+  await page.getByTestId('marker-dialog').waitFor({ state: 'visible' })
+  await page.getByTestId('marker-dialog').getByRole('button', { name: 'Cancel' }).click()
+  // Layers opens from the top bar; its tree updates on its own and lists the
+  // Map tools groups open, so each marker is found by name (DON-341).
+  const layerTree = page.getByTestId('layer-tree')
+  if (!await layerTree.isVisible()) await page.getByTestId('ws-toggle-layers').click()
+  await layerTree.waitFor({ state: 'visible' })
+  const layerSearch = page.getByTestId('layer-tree-search')
+  for (const markerKind of MARKER_KINDS) {
+    await layerSearch.fill(`C12 ${markerKind} edited`)
+    const markerRow = layerTree.getByText(`C12 ${markerKind} edited`, { exact: true })
+    await markerRow.waitFor({ timeout: 60_000 })
+    await markerRow.scrollIntoViewIfNeeded()
+    await markerRow.screenshot({ path: path.join(options.evidence, `marker-attachment-${markerKind}.png`) })
+  }
+  await layerSearch.fill('')
+  // Search opens the branches it matches, so also prove the ordinary tree:
+  // with the search empty, open any folded heading as an operator would and
+  // find each edited marker by name, once.
+  await expandFoldedLayerHeadings(layerTree)
+  for (const markerKind of MARKER_KINDS) {
+    const markerRow = layerTree.getByText(`C12 ${markerKind} edited`, { exact: true })
+    await markerRow.waitFor({ state: 'visible', timeout: 30_000 })
+    const count = await markerRow.count()
+    if (count !== 1) throw new Error(`C12 unfiltered layer tree shows "C12 ${markerKind} edited" ${count} times; expected once.`)
+  }
+  await layerTree.evaluate((element) => { element.scrollTop = element.scrollHeight })
+  await layerTree.screenshot({ path: path.join(options.evidence, 'marker-attachment-layer-tree.png') })
+  await page.screenshot({ path: path.join(options.evidence, 'marker-attachment-markers.png'), fullPage: true })
 }
 
 /** Re-hash each restored attachment from the owned archive-review session directory. */

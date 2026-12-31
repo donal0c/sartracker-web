@@ -19,14 +19,23 @@ type MarkerAtGridPanelProps = {
 /**
  * Opens the normal marker form from an operator-entered TM65 grid reference.
  */
-export function MarkerAtGridPanel({ className = '' }: MarkerAtGridPanelProps = {}) {
+export function MarkerAtGridPanel(props: MarkerAtGridPanelProps = {}) {
+  const missionId = useMissionStore((state) =>
+    state.phase === 'recovery' ? null : state.currentMission?.id ?? null,
+  )
+  return <GridEntry key={missionId} missionId={missionId} {...props} />
+}
+
+/** Scope the entered grid, type and validation to one editable mission. */
+function GridEntry({ className = '', missionId }: MarkerAtGridPanelProps & { missionId: string | null }) {
   const markerController = useMarkerStore((state) => state.controller)
-  const missionId = useMissionStore((state) => state.currentMission?.id ?? null)
-  const missionPhase = useMissionStore((state) => state.phase)
+  const waiting = useMarkerStore((state) => state.loading || state.activeMissionId !== missionId)
+  const failed = useMarkerStore((state) => state.loadError !== null)
+  const busy = useMarkerStore((state) => state.saving || state.dialog !== null)
   const [markerType, setMarkerType] = useState<MarkerType>('ipp_lkp')
   const [gridReference, setGridReference] = useState('')
   const [error, setError] = useState<string | null>(null)
-  const disabled = markerController === null || missionId === null || missionPhase === 'recovery'
+  const disabled = markerController === null || missionId === null
 
   return (
     <section className={`sar-module p-4 ${className}`} data-testid="marker-at-grid-panel">
@@ -85,23 +94,33 @@ export function MarkerAtGridPanel({ className = '' }: MarkerAtGridPanelProps = {
           </p>
         ) : null}
 
+        {!disabled && (waiting || failed) ? (
+          <p role="status" className="text-sm text-amber-300">
+            {waiting ? 'Loading mission markers…' : 'Mission markers failed to load. Press Retry above, then check the grid.'}
+          </p>
+        ) : null}
         <button
           className="sar-button px-3 py-2 text-xs font-bold uppercase tracking-[0.12em] disabled:cursor-not-allowed disabled:opacity-50"
           data-testid="marker-at-grid-create-btn"
-          disabled={disabled}
+          disabled={disabled || waiting || failed || busy}
           onClick={() => {
+            // The stores can change before React disables this button.
+            const mission = useMissionStore.getState()
+            const markers = useMarkerStore.getState()
+            if (
+              missionId === null || mission.phase === 'recovery' || mission.currentMission?.id !== missionId ||
+              markerController === null || markers.controller !== markerController ||
+              markers.activeMissionId !== missionId || markers.loading || markers.loadError !== null ||
+              markers.saving || markers.dialog !== null
+            ) {
+              return
+            }
             try {
+              // The mission bridge owns loading. A second read here could outlive
+              // a correction or the entire pane and replace a newer dialog.
               const draft = createMarkerDraftFromIrishGridReference(gridReference, markerType)
-              void markerController?.refreshMission(missionId).then(() => {
-                markerController.beginCreateFromDraft(draft)
-                setError(null)
-              }).catch((runtimeError: unknown) => {
-                setError(
-                  runtimeError instanceof Error
-                    ? runtimeError.message
-                    : 'Marker mission refresh failed.',
-                )
-              })
+              markerController.beginCreateFromDraft(draft)
+              setError(null)
             } catch (runtimeError) {
               setError(runtimeError instanceof Error ? runtimeError.message : 'Invalid grid reference.')
             }

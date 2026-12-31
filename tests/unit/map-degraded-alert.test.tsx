@@ -1,7 +1,7 @@
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import { MapDegradedAlert } from '../../src/components/map-degraded-alert'
 import { useDrawingStore } from '../../src/features/drawings/drawing-store'
@@ -81,6 +81,57 @@ describe('drawing errors in the map alerts [DON-381]', () => {
       act(() => root.unmount())
       host.remove()
       useDrawingStore.setState({ error: null })
+    }
+  })
+})
+
+describe('saved drawings that did not load [DON-493]', () => {
+  it('says so beside any tool error, offers Retry, and holds Retry while it is loading', async () => {
+    const ready = { status: 'ready', message: 'OpenTopoMap basemap ready', overlayWarnings: [] } as unknown as MapHealth
+    const offline = { tone: 'success', label: 'Offline map ready' } as OfflineMapReadiness
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    // The real runtime rejects when a Retry fails again; the alert already shows why, so the click must not leak it.
+    // A plain function: vi.fn handles the promises it returns, which would hide the leak.
+    let retries = 0
+    const retryLoad = (): Promise<void> => {
+      retries += 1
+      return Promise.reject(new Error('still failing'))
+    }
+    const unhandled = vi.fn()
+    process.on('unhandledRejection', unhandled)
+    try {
+      act(() => useDrawingStore.setState({ loadError: 'disk read failed', controller: { retryLoad } as never }))
+      act(() => root.render(<MapDegradedAlert mapHealth={ready} offlineReadiness={offline} />))
+      const note = () => host.querySelector('[data-testid="drawing-load-error"]')
+      expect(note()?.getAttribute('role')).toBe('alert')
+      expect(note()?.textContent).toContain('Saved drawings did not load')
+      expect(note()?.textContent).toContain('disk read failed')
+      // The note itself can scroll away under a later failure; the pinned line says so whatever is scrolled.
+      // Its place on screen is measured in tests/e2e/devices-workspace.spec.ts.
+      const pinned = () => [...host.querySelectorAll('.sticky')].map((element) => element.textContent)
+      expect(pinned()).toEqual(['Saved drawings missing. '])
+      act(() => useDrawingStore.setState({ error: 'Search areas require at least three points.' }))
+      expect(host.querySelector('[data-testid="drawing-error"]')).not.toBeNull()
+      expect(pinned()).toEqual(['Saved drawings missing. Map Tools error: Search areas require at least three points.'])
+      act(() => useDrawingStore.setState({ error: null }))
+      expect(note()).not.toBeNull()
+      expect(pinned()).toEqual(['Saved drawings missing. '])
+      const retry = () => host.querySelector<HTMLButtonElement>('[data-testid="drawing-load-retry"]')!
+      act(() => retry().click())
+      expect(retries).toBe(1)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(unhandled).not.toHaveBeenCalled()
+      act(() => useDrawingStore.setState({ loading: true }))
+      expect(retry().disabled).toBe(true)
+      act(() => useDrawingStore.setState({ loading: false, loadError: null }))
+      expect(host.querySelector('[data-testid="map-degraded-alert"]')).toBeNull()
+    } finally {
+      process.off('unhandledRejection', unhandled)
+      act(() => root.unmount())
+      host.remove()
+      useDrawingStore.setState(useDrawingStore.getInitialState())
     }
   })
 })

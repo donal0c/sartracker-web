@@ -2191,6 +2191,76 @@ test.describe('Review and People docked at 1180x640, the smallest alert pane [DO
     await alerts.evaluate((pane) => { pane.scrollTop = pane.scrollHeight })
     await page.screenshot({ path: 'tmp/don406-1180x640-alerts-bottom.png' })
   })
+
+  // Review of the DON-493 fix: a refused change scrolled the list to its own note, and the only warning
+  // that saved drawings were missing went out of view with them still missing.
+  test('keeps saying saved drawings are missing in view when a move is then refused and tools are used', async ({ page }) => {
+    await raiseShortMapAlerts(page, true)
+    await page.getByTestId('drawing-toolbar-expand').click()
+    await page.evaluate(async () => {
+      const [{ getBrowserHarnessStore }, { useDrawingStore }] = await Promise.all([
+        import('/src/features/browser-validation/browser-harness-store.ts'),
+        import('/src/features/drawings/drawing-store.ts'),
+      ])
+      const { controller, activeMissionId } = useDrawingStore.getState()
+      if (controller === null || activeMissionId === null) throw new Error('Drawing runtime controller was not ready.')
+      const store = getBrowserHarnessStore() as { upsertDrawing: (input: never) => Promise<unknown>; listDrawings: (missionId: string) => Promise<unknown> }
+      await store.upsertDrawing({
+        id: 'label-1', mission_id: activeMissionId, type: 'text_label', name: 'Command Post', color: '#FFCC00', display_order: 1,
+        geometry_json: JSON.stringify({ type: 'Point', coordinates: [-9.6, 52.0] }),
+        metadata_json: JSON.stringify({ kind: 'text_label', text: 'Command Post', fontSize: 14, color: '#FFCC00', rotation: 0, point: [-9.6, 52.0] }),
+      } as never)
+      await controller.refreshMission(activeMissionId)
+      // The next read of the saved drawings fails, then the store refuses a move.
+      const list = store.listDrawings
+      store.listDrawings = () => { store.listDrawings = list; return Promise.reject(new Error('disk read failed')) }
+      await controller.refreshMission(activeMissionId).catch(() => undefined)
+      const save = store.upsertDrawing
+      store.upsertDrawing = () => { store.upsertDrawing = save; return Promise.reject(new Error('disk unavailable')) }
+      await controller.moveTextLabel('label-1', -9.59, 52.01).catch(() => undefined)
+    })
+    const alerts = page.getByTestId('map-degraded-alert')
+    await expect(alerts.getByTestId('drawing-load-error')).toContainText('disk read failed')
+    await expect(alerts.getByTestId('map-tools-drawing-failure-headline')).toHaveText('Not moved: Command Post')
+    const missing = alerts.getByTestId('drawings-missing')
+    const missingInView = () => missing.evaluate((element) => {
+      const paneBox = element.closest('[data-testid="map-degraded-alert"]')!.getBoundingClientRect()
+      const box = element.getClientRects()[0]!
+      if (box.top < paneBox.top - 1 || box.bottom > paneBox.bottom + 1) return `out of view: ${Math.round(box.top)}-${Math.round(box.bottom)}`
+      const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+      return hit !== null && element.contains(hit) ? 'in view' : 'covered'
+    })
+    // The list has moved to the refused move by itself; nothing here scrolls it back.
+    expect(await alerts.evaluate((pane) => pane.scrollTop)).toBeGreaterThan(0)
+    await expect.poll(missingInView).toBe('in view')
+    await page.screenshot({ path: 'tmp/don493-1180x640-missing-after-refused-move.png' })
+
+    // A tool error shares the pinned part without crowding the other alerts out of the pane.
+    await page.evaluate(async () => {
+      const { useDrawingStore } = await import('/src/features/drawings/drawing-store.ts')
+      const controller = useDrawingStore.getState().controller!
+      controller.setActiveTool('search_area')
+      controller.appendSketchPoint(-9.6, 52.0)
+      controller.appendSketchPoint(-9.59, 52.0)
+      controller.completeSketch()
+    })
+    await expect(alerts.getByTestId('drawing-error')).toContainText('Search areas require at least three points.')
+    await expect.poll(() => unreadableMapAlertLines(alerts), { timeout: 10_000 }).toEqual([])
+    await alerts.evaluate((pane) => { pane.scrollTop = pane.scrollHeight })
+    expect(await missingInView()).toBe('in view')
+    await page.screenshot({ path: 'tmp/don493-1180x640-missing-with-tool-error.png' })
+
+    // Changing tool clears the tool error, never the line about the drawings; Retry clears that.
+    await page.evaluate(async () => {
+      const { useDrawingStore } = await import('/src/features/drawings/drawing-store.ts')
+      useDrawingStore.getState().controller!.setActiveTool('line')
+    })
+    await expect(alerts.getByTestId('drawing-error')).toHaveCount(0)
+    expect(await missingInView()).toBe('in view')
+    await alerts.getByTestId('drawing-load-retry').click()
+    await expect(missing).toHaveCount(0)
+    await expect(alerts.getByTestId('drawing-load-error')).toHaveCount(0)
+  })
 })
 
 test.describe('People docked on a short map wider than 820 px, warnings filled [DON-381]', () => {
@@ -2563,7 +2633,7 @@ function unreadableMapAlerts(alerts: import('@playwright/test').Locator): Promis
     if (pinned !== null && pinned.getBoundingClientRect().height > paneBox().height / 2) {
       problems.push(`pinned part is ${Math.round(pinned.getBoundingClientRect().height)} px of a ${Math.round(paneBox().height)} px pane`)
     }
-    const items = [...pane.querySelectorAll('[data-testid="drawing-error"], [data-testid="map-tools-drawing-failure"], [data-testid="map-tools-drawing-failures-summary"], [data-testid^="map-overlay-warning-"], [data-testid="map-tools-drawing-failure-dismiss"], [data-testid="map-tools-drawing-failures-dismiss-all"]')]
+    const items = [...pane.querySelectorAll('[data-testid="drawing-error"], [data-testid="drawing-load-error"], [data-testid="drawing-load-retry"], [data-testid="map-tools-drawing-failure"], [data-testid="map-tools-drawing-failures-summary"], [data-testid^="map-overlay-warning-"], [data-testid="map-tools-drawing-failure-dismiss"], [data-testid="map-tools-drawing-failures-dismiss-all"]')]
     for (const [index, item] of items.entries()) {
       const name = `${item.getAttribute('data-testid')} #${index}`
       if (pinned === null || !pinned.contains(item)) {
@@ -2601,7 +2671,7 @@ function unreadableMapAlertLines(alerts: import('@playwright/test').Locator): Pr
     const pinnedHeight = pinned?.getBoundingClientRect().height ?? 0
     if (pinnedHeight > paneBox().height / 2) problems.push(`pinned part is ${Math.round(pinnedHeight)} px of a ${Math.round(paneBox().height)} px pane`)
     if (paneBox().height - pinnedHeight < 48) problems.push(`only ${Math.round(paneBox().height - pinnedHeight)} px clear under the pinned part`)
-    const items = [...pane.querySelectorAll('[data-testid="drawing-error"], [data-testid="map-tools-drawing-failure"], [data-testid="map-tools-drawing-failures-summary"], [data-testid^="map-overlay-warning-"], [data-testid="map-tools-drawing-failure-dismiss"], [data-testid="map-tools-drawing-failures-dismiss-all"]')]
+    const items = [...pane.querySelectorAll('[data-testid="drawing-error"], [data-testid="drawing-load-error"], [data-testid="drawing-load-retry"], [data-testid="map-tools-drawing-failure"], [data-testid="map-tools-drawing-failures-summary"], [data-testid^="map-overlay-warning-"], [data-testid="map-tools-drawing-failure-dismiss"], [data-testid="map-tools-drawing-failures-dismiss-all"]')]
     for (const [index, item] of items.entries()) {
       const name = `${item.getAttribute('data-testid')} #${index}`
       const inPinned = pinned !== null && pinned.contains(item)

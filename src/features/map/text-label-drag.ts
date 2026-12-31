@@ -150,18 +150,25 @@ type TextLabelDragState = {
   readonly drawingId: string
   readonly recordMove: (point: ScreenPoint) => void
   readonly hasMoved: () => boolean
+  /** Where the label's centre belongs on screen with the pointer here. */
+  readonly centreAt: (point: ScreenPoint) => ScreenPoint
 }
 
 /**
  * Creates a small drag state machine tracking whether the pointer has moved far
- * enough from its grab origin to count as a drag.
+ * enough from its grab origin to count as a drag. `centre` is the label's
+ * centre on screen when it was grabbed: its distance from the pointer is kept
+ * in pixels, as the text itself is drawn, so the grabbed letter stays under the
+ * pointer even if the map pans, zooms or tilts before release [DON-494].
  */
 export function createTextLabelDragState(
   drawingId: string,
   origin: ScreenPoint,
+  centre: ScreenPoint,
   thresholdPx = TEXT_LABEL_DRAG_THRESHOLD_PX,
 ): TextLabelDragState {
   let moved = false
+  const grabOffset = { x: centre.x - origin.x, y: centre.y - origin.y }
 
   return {
     drawingId,
@@ -176,7 +183,14 @@ export function createTextLabelDragState(
       }
     },
     hasMoved: () => moved,
+    centreAt: (point) => ({ x: point.x + grabOffset.x, y: point.y + grabOffset.y }),
   }
+}
+
+/** Returns where a text label's centre is on screen, or null when its saved position cannot be read. */
+export function projectTextLabelCentre(drawing: Drawing, project: ProjectCoordinate): ScreenPoint | null {
+  const anchor = readAnchor(drawing.geometry_json)
+  return anchor === null ? null : project({ lng: anchor[0], lat: anchor[1] })
 }
 
 function readAnchor(geometryJson: string): readonly [number, number] | null {

@@ -15,7 +15,11 @@ export function beginDrawingMissionRefresh(
   missionId: string | null,
 ): void {
   // Another mission's drawings leave the map at once; a reload of the same mission keeps them until it answers [DON-465].
-  if (missionId !== state.activeMissionId) state.drawings = []
+  // Its load failure goes with them; one for this mission stands until its drawings load [DON-493].
+  if (missionId !== state.activeMissionId) {
+    state.drawings = []
+    state.loadError = null
+  }
   state.activeMissionId = missionId
   state.error = null
   // A save still in flight belongs to the mission being left, not this one [DON-406].
@@ -42,19 +46,21 @@ export function applyDrawingMissionRefreshSuccess(
 ): void {
   state.drawings = drawings
   state.loading = false
-  state.error = null
+  state.loadError = null
 }
 
 /**
- * Applies a mission refresh failure and clears stale drawing state.
+ * Records that the open mission's saved drawings did not load, apart from tool
+ * errors so that using a tool never clears it [DON-493]. Anything listed
+ * already belongs to this mission (another mission's drawings went when it was
+ * opened), such as one drawn since, so it stays on the map.
  */
 export function applyDrawingMissionRefreshFailure(
   state: DrawingRuntimeMutableState,
   error: string,
 ): void {
-  state.drawings = []
   state.loading = false
-  state.error = error
+  state.loadError = error
 }
 
 /**
