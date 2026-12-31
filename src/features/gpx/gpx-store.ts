@@ -12,7 +12,27 @@ export type RefusedGpxChange = {
   readonly message: string
 }
 
+/** One GPX action, and the mission it was started in. */
+export type GpxActionRequest = {
+  readonly id: number
+  readonly missionId: string | null
+  readonly missionName: string | null
+}
+
+/** What an action says when it ends: done, or a problem to act on. */
+export type GpxActionOutcome = { readonly tone: 'done' | 'problem'; readonly message: string }
+
+/** The newest action result of one mission [DON-473]. */
+export type GpxActionResult = GpxActionOutcome & {
+  readonly missionId: string | null
+  readonly missionName: string | null
+  /** A problem that arrived after another mission was opened, and that nobody has dismissed there. */
+  readonly late: boolean
+}
+
 type GpxStoreState = GpxRuntimeState & {
+  /** One per mission. Kept here, not in the panel, because changing mission closes the panel [DON-473]. */
+  readonly actionResults: readonly GpxActionResult[]
   /** Kept here, not in the panel, so a refusal that arrives after the panel closes is still shown [audit B5]. */
   readonly refusedChanges: readonly RefusedGpxChange[]
   readonly controller: GpxRuntimeController | null
@@ -43,6 +63,7 @@ const EMPTY_GPX_RUNTIME: GpxRuntimeState = {
 export const useGpxStore = create<GpxStoreState>((set) => ({
   ...EMPTY_GPX_RUNTIME,
   controller: null,
+  actionResults: [],
   refusedChanges: [],
   applyRuntime: (runtime) => set(runtime),
   applyController: (controller) => set({ controller }),
@@ -54,6 +75,38 @@ export function applyGpxRuntime(runtime: GpxRuntimeState): void {
 
 export function applyGpxController(controller: GpxRuntimeController): void {
   useGpxStore.setState({ controller })
+}
+
+let lastActionId = 0
+const latestActionByMission = new Map<string | null, number>()
+
+/** Starts one action; only the newest in each mission may set that mission's result. */
+export function beginGpxAction(missionId: string | null, missionName: string | null): GpxActionRequest {
+  const id = ++lastActionId
+  latestActionByMission.set(missionId, id)
+  return { id, missionId, missionName }
+}
+
+/** Records a result for the mission it was for, never in another mission's place [DON-473]. */
+export function recordGpxActionResult(request: GpxActionRequest, outcome: GpxActionOutcome): void {
+  const { id, missionId, missionName } = request
+  if (id !== latestActionByMission.get(missionId)) return
+  useGpxStore.setState((state) => ({
+    actionResults: [...state.actionResults.filter((entry) => entry.missionId !== missionId),
+      { ...outcome, missionId, missionName, late: outcome.tone === 'problem' && state.activeMissionId !== missionId }],
+  }))
+}
+
+/** Removes one mission's result. */
+export function clearGpxActionResult(missionId: string | null): void {
+  useGpxStore.setState((state) => ({ actionResults: state.actionResults.filter((entry) => entry.missionId !== missionId) }))
+}
+
+/** Hides another mission's late problem here; that mission still shows it when opened. */
+export function dismissLateGpxProblem(missionId: string | null): void {
+  useGpxStore.setState((state) => ({
+    actionResults: state.actionResults.map((entry) => entry.missionId === missionId ? { ...entry, late: false } : entry),
+  }))
 }
 
 /** Shows a refused change in its own mission until the same change succeeds or the operator dismisses it. */

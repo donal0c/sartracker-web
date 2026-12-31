@@ -27,7 +27,7 @@ export const BUNDLE_BUDGETS = [
     // "positions are not being recorded" alarm [audit S3] adds 2.7 KB of
     // first-paint warning code and words (622.7 KB); the bound moves to 625 KB.
     // GPX result tones and saved-text limits [audit DON-473, DON-478] took main
-    // from 623.9 KB to 625.3 KB; the bound moves to 626 KB.
+    // from 623.9 KB to 625.6 KB; the bound moves to 626 KB.
     pattern: /^index-.*\.js$/,
     maxBytes: 626_000,
     reason: 'Main chunk holds first-paint JS, including Review loaded at startup (PR 76).',

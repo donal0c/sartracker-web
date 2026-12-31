@@ -738,7 +738,7 @@ function TextAreaField(props: {
   readonly onChange: (value: string) => void
   readonly testId: string
   readonly maxLength?: number | undefined
-  /** The save step's limit for this text; the field says so when it is passed [DON-478]. */
+  /** The save step's limit. Not a typing cap: that would cut pasted text without a word [DON-478]. */
   readonly savedLimit?: number
 }) {
   const tooLong = describeFieldOverLimit(props)
@@ -749,7 +749,7 @@ function TextAreaField(props: {
         aria-invalid={tooLong !== null || undefined}
         className="mt-2 min-h-28 w-full rounded-lg border border-stone-700 bg-stone-950 px-3 py-2 text-sm text-stone-100"
         data-testid={props.testId}
-        maxLength={props.savedLimit ?? props.maxLength}
+        maxLength={props.maxLength}
         onChange={(event) => props.onChange(event.target.value)}
         value={props.value}
       />

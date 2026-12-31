@@ -242,11 +242,11 @@ export function SearchOperationsTab(props: {
   const assignment = eligibleAssignments.find((entry) => entry.id === selectedAssignmentId) ?? null
 
   const { reportFailure, clearFailure } = useReviewFailureStore.getState()
-  // The save step measures these as typed, in stored bytes [DON-478].
+  // Measured as they are sent: names as typed, notes trimmed, in stored bytes [DON-478].
   const coordinatorTooLong = describeSavedTextOverLimit('Coordinator name', coordinatorName, SAVED_NAME_LIMIT)
   const teamTooLong = describeSavedTextOverLimit('Team / group', teamId, SAVED_NAME_LIMIT)
-  const assignmentNotesTooLong = describeSavedTextOverLimit('Assignment notes', assignmentNotes, SAVED_NOTES_LIMIT)
-  const passNotesTooLong = describeSavedTextOverLimit('Pass notes', passNotes, SAVED_NOTES_LIMIT)
+  const assignmentNotesTooLong = describeSavedTextOverLimit('Assignment notes', assignmentNotes.trim(), SAVED_NOTES_LIMIT)
+  const passNotesTooLong = describeSavedTextOverLimit('Pass notes', passNotes.trim(), SAVED_NOTES_LIMIT)
 
   const recordAssignment = async () => {
     if (props.readOnly || area === null || outing === null || props.controller === null) return

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { readFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -20,6 +21,7 @@ import { useDrawingStore } from '../../src/features/drawings/drawing-store'
 import type { SearchAreaDrawingDraft, TextLabelDrawingDraft } from '../../src/features/drawings/drawing-types'
 import { buildMarkerSaveInput, createMarkerDraftAtCoordinate } from '../../src/features/markers/marker-draft'
 import { useMarkerStore } from '../../src/features/markers/marker-store'
+import { describeSavedTextOverLimit, SAVED_NAME_LIMIT, SAVED_NOTES_LIMIT } from '../../src/lib/saved-text-limit'
 import type { Drawing } from '../../src/infrastructure/mission-store/tauri-mission-store'
 
 const FADA_AT_LIMIT = 'á'.repeat(60)
@@ -30,12 +32,20 @@ type Bridge = Readonly<Record<string, (input: unknown) => Promise<unknown>>>
 type Store = {
   readonly prepareClose: () => Promise<void>
   readonly close: () => void
-  readonly createMission: (input: { readonly name: string }) => Promise<{ readonly id: string }>
+  readonly createMission: (input: { readonly name: string; readonly start_time?: string }) => Promise<{ readonly id: string }>
   readonly upsertDrawing: (input: unknown) => Promise<Drawing>
   readonly upsertMarker: (input: unknown) => Promise<{ readonly name: string }>
-}
+} & Readonly<Record<
+  'createOuting' | 'upsertSearchArea' | 'upsertSearchAssignment' | 'upsertSearchPass' | 'upsertGpxImport' | 'assignGpxImportToOuting',
+  (input: unknown) => Promise<Readonly<Record<string, unknown>>>
+>>
 
 const nodeRequire = createRequire(import.meta.url)
+
+/** A time some minutes ago. */
+function at(minutesAgo: number): string {
+  return new Date(Date.now() - minutesAgo * 60_000).toISOString()
+}
 
 /** Runs the real preload with its IPC calls answered by the given real store methods. */
 function createBridge(store: Store): Bridge {
@@ -43,6 +53,9 @@ function createBridge(store: Store): Bridge {
   const invoke = vi.fn(async (channel: string, input: unknown) => {
     if (channel.endsWith(':upsert-drawing')) return await store.upsertDrawing(input)
     if (channel.endsWith(':upsert-marker')) return await store.upsertMarker(input)
+    if (channel.endsWith(':upsert-search-assignment')) return await store.upsertSearchAssignment(input)
+    if (channel.endsWith(':upsert-search-pass')) return await store.upsertSearchPass(input)
+    if (channel.endsWith(':assign-gpx-import-to-outing')) return await store.assignGpxImportToOuting(input)
     return undefined
   })
   runInNewContext(readFileSync('electron/preload.cjs', 'utf8'), {
@@ -80,7 +93,7 @@ describe('form text limits agree with the save step [DON-478]', () => {
     store = (nodeRequire('../../electron/mission-store.cjs') as {
       readonly createElectronMissionStore: (options: { readonly userDataPath: string }) => Store
     }).createElectronMissionStore({ userDataPath })
-    missionId = (await store.createMission({ name: 'Synthetic text limits' })).id
+    missionId = (await store.createMission({ name: 'Synthetic text limits', start_time: at(120) })).id
     bridge = createBridge(store)
   })
 
@@ -129,6 +142,54 @@ describe('form text limits agree with the save step [DON-478]', () => {
       missionId, displayOrder: 1, draft: { ...draft, type: 'hazard', foundBy: FADA_OVER_LIMIT },
     })).not.toThrow()
   })
+
+  it('agrees with the save step for search assignments, passes and GPX outings', async () => {
+    const outing = await store.createOuting({ mission_id: missionId, label: 'Outing', started_at: at(90) })
+    const area = await store.upsertSearchArea({
+      mission_id: missionId, name: 'Area', status: 'active', geometry_json: '{"type":"Polygon","coordinates":[]}', updated_by: 'Coordinator',
+    })
+    const notes = 'é'.repeat(1_000)
+    const over = 'é'.repeat(1_001)
+    expect(describeSavedTextOverLimit('Name', FADA_AT_LIMIT, SAVED_NAME_LIMIT)).toBeNull()
+    expect(describeSavedTextOverLimit('Name', FADA_OVER_LIMIT, SAVED_NAME_LIMIT)).toMatch(TOO_LONG)
+    expect(describeSavedTextOverLimit('Notes', notes, SAVED_NOTES_LIMIT)).toBeNull()
+    expect(describeSavedTextOverLimit('Notes', over, SAVED_NOTES_LIMIT)).toMatch(/2,002 of 2,000/)
+
+    const assignment = {
+      mission_id: missionId, search_area_id: area.id, outing_id: outing.id,
+      team_id: FADA_AT_LIMIT, notes, updated_by: FADA_AT_LIMIT, participant_ids: [],
+    }
+    const savedAssignment = await bridge.upsertSearchAssignment!(assignment) as Readonly<Record<string, unknown>>
+    expect(savedAssignment).toMatchObject({ team_id: FADA_AT_LIMIT, notes, updated_by: FADA_AT_LIMIT })
+    for (const change of [{ team_id: FADA_OVER_LIMIT }, { updated_by: FADA_OVER_LIMIT }, { notes: over }]) {
+      await expect(bridge.upsertSearchAssignment!({ ...assignment, ...change })).rejects.toThrow('is invalid')
+    }
+
+    const pass = {
+      mission_id: missionId, search_area_id: area.id, assignment_id: savedAssignment.id, started_at: at(60), ended_at: at(30),
+      outcome: 'partial', notes, coordinator_name: FADA_AT_LIMIT, participant_ids: [], clue_ids: [], track_evidence_ids: [],
+    }
+    expect(await bridge.upsertSearchPass!(pass)).toMatchObject({ notes, coordinator_name: FADA_AT_LIMIT })
+    for (const change of [{ coordinator_name: FADA_OVER_LIMIT }, { notes: over }]) {
+      await expect(bridge.upsertSearchPass!({ ...pass, ...change })).rejects.toThrow('is invalid')
+    }
+
+    const bytes = Buffer.from('<gpx>synthetic</gpx>')
+    const imported = await store.upsertGpxImport({
+      mission_id: missionId, source_path: '/field/route.gpx', file_name: 'route.gpx', display_name: 'Route',
+      geometry_json: '{"type":"MultiLineString","coordinates":[[[-9.7,52],[-9.71,52.01]]]}', metadata_json: '{}',
+      content_sha256: createHash('sha256').update(bytes).digest('hex'), source_bytes_base64: bytes.toString('base64'),
+      timing_class: 'undated', rejections: [], points: [[52, -9.7], [52.01, -9.71]].map(([lat, lon], index) => ({
+        segment_index: 0, point_index: index, track_name: 'Route', lat, lon, elevation: null, timestamp: null,
+      })),
+    })
+    const assign = {
+      import_id: imported.id, outing_id: outing.id, expected_source_path: imported.source_path,
+      expected_revision_sequence: imported.revision_sequence,
+    }
+    await expect(bridge.assignGpxImportToOuting!({ ...assign, assigned_by: FADA_OVER_LIMIT })).rejects.toThrow('is invalid')
+    expect(await bridge.assignGpxImportToOuting!({ ...assign, assigned_by: FADA_AT_LIMIT })).toMatchObject({ outing_id: outing.id })
+  })
 })
 
 describe('forms show the limit while typing [DON-478]', () => {
@@ -149,13 +210,14 @@ describe('forms show the limit while typing [DON-478]', () => {
     useMarkerStore.setState({ dialog: null, controller: null })
   })
 
-  it('shows it beside a map label and allows no more than 120 characters', () => {
+  it('shows it beside a map label and never cuts pasted text to fit', () => {
     useDrawingStore.setState({
       controller: { updateDraft: vi.fn() } as never, dialog: { mode: 'create', draft: textLabel(FADA_OVER_LIMIT) }, saving: false, error: null,
     })
     act(() => root.render(createElement(DrawingDialog)))
     const input = find<HTMLTextAreaElement>('drawing-text-label-text-input')
-    expect(input.maxLength).toBe(120)
+    // A typing cap makes the browser drop the end of a long paste without a word.
+    expect(input.hasAttribute('maxlength')).toBe(false)
     expect(input.getAttribute('aria-invalid')).toBe('true')
     expect(input.closest('label')?.textContent).toMatch(TOO_LONG)
   })
@@ -173,14 +235,15 @@ describe('forms show the limit while typing [DON-478]', () => {
 
   it('names the search-operation field that is too long and sends nothing', async () => {
     const recordSearchAssignment = vi.fn().mockResolvedValue(undefined)
+    const recordSearchPass = vi.fn().mockResolvedValue(undefined)
     const page = { visibleCount: 1, totalCount: 1, pageNumber: 1, hasMore: false, loading: false, error: null, search: '' }
     act(() => root.render(createElement(SearchOperationsTab, {
-      controller: { recordSearchAssignment }, mission: { id: 'mission-1', name: 'Mission One' },
+      controller: { recordSearchAssignment, recordSearchPass }, mission: { id: 'mission-1', name: 'Mission One' },
       readOnly: false, hideMutationControls: false, reviewBusy: false, writeBlocked: false,
       operations: {
         areas: [{ id: 'area-1', name: 'Area Alpha', version_sequence: 1 }],
         outings: [{ id: 'outing-1', label: 'Outing 1', started_at: '2026-08-27T08:00:00.000Z' }],
-        assignments: [], passes: [], pages: { areas: page, outings: page, assignments: page, passes: page },
+        assignments: [{ id: 'assignment-1', search_area_id: 'area-1', outing_id: 'outing-1', team_id: 'Team 1' }], passes: [], pages: { areas: page, outings: page, assignments: page, passes: page },
       },
     } as never)))
     enter('search-operation-area', 'area-1')
@@ -195,6 +258,18 @@ describe('forms show the limit while typing [DON-478]', () => {
     enter('search-assignment-team', FADA_AT_LIMIT)
     await act(async () => { find('search-assignment-record').click() })
     expect(recordSearchAssignment).toHaveBeenCalledWith(expect.objectContaining({ teamId: FADA_AT_LIMIT }))
+
+    enter('search-pass-assignment', 'assignment-1')
+    enter('search-pass-start', '2026-08-27T10:00')
+    enter('search-pass-end', '2026-08-27T11:00')
+    enter('search-pass-notes', 'é'.repeat(1_001))
+    await act(async () => { find('search-pass-record').click() })
+    expect(recordSearchPass).not.toHaveBeenCalled()
+    expect(find('search-operation-error').textContent).toMatch(/Pass notes is too long to save.*2,002 of 2,000/)
+    // Notes are trimmed before they are sent, so a trailing space does not count.
+    enter('search-pass-notes', `${'é'.repeat(1_000)} `)
+    await act(async () => { find('search-pass-record').click() })
+    expect(recordSearchPass).toHaveBeenCalledWith(expect.objectContaining({ notes: 'é'.repeat(1_000) }))
   })
 
   function find<T extends HTMLElement = HTMLElement>(testId: string): T {
