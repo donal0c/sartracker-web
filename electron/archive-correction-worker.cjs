@@ -24,6 +24,7 @@ const {
   createCorrectionAttachmentPair,
   enterCorrectionAttachmentRoot,
   proveCorrectionAttachmentResidue,
+  readPathState,
   removeUncommittedCorrectionAttachment,
   revalidateCorrectionAttachmentResidue,
 } = require('./archive-correction-directory-capability.cjs')
@@ -178,7 +179,7 @@ async function runCorrection(request) {
           timestamp,
         )
         assertCorrectionUnlockReadable(database, request.missionId, unlock.lastInsertRowid)
-        assertRestoredPhotosUnchanged(attachmentCustody.checkedPhotos)
+        assertRestoredPhotosUnchanged(attachmentCustody.checkedPhotos, custodyState.targetRoot)
         database.prepare(`INSERT INTO mission_replay_generations (mission_id, generation)
           VALUES (?, 1) ON CONFLICT(mission_id) DO UPDATE SET generation = generation + 1`)
           .run(request.missionId)
@@ -318,8 +319,14 @@ async function restoreAttachmentCustody(database, request, custodyState) {
   return Object.freeze({ references, checkedPhotos })
 }
 
-/** Requires each photo to be the same unchanged file that was checked, just before the unlock commits. */
-function assertRestoredPhotosUnchanged(checkedPhotos) {
+/**
+ * Requires each photo to be the same unchanged file that was checked, just before the unlock
+ * commits. The folder is compared last, by its full path, so a photo removed after its own
+ * comparison is noticed and so is a folder moved away with its photos.
+ */
+function assertRestoredPhotosUnchanged(checkedPhotos, targetRoot) {
+  if (checkedPhotos.length === 0) return
+  const folderState = readPathState('.')
   for (const { input, observation } of checkedPhotos) {
     try {
       revalidateCorrectionAttachmentResidue(input, observation)
@@ -331,6 +338,12 @@ function assertRestoredPhotosUnchanged(checkedPhotos) {
       failure.cause = cause
       throw failure
     }
+  }
+  if (folderState === null || readPathState(targetRoot) !== folderState) {
+    throw correctionError(
+      'ARCHIVE_REHYDRATE_ATTACHMENT_INVALID',
+      'The restored photo folder changed before the correction could be saved.',
+    )
   }
 }
 

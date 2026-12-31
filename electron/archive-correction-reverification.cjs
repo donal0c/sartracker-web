@@ -8,6 +8,7 @@ const {
   hasCorrectionAttachmentCustody,
   readCorrectionAttachmentNameDigest,
 } = require('./archive-correction-custody.cjs')
+const { readPathState } = require('./archive-correction-directory-capability.cjs')
 const { assertCorrectionCanBeArchivedAgain } = require('./archive-correction-rearchive-limit.cjs')
 const {
   MAX_CORRECTION_UNLOCK_EVENT_BYTES,
@@ -41,8 +42,8 @@ function isEarlierVersionBlock(db) {
  * Proves the saved correction against both its records and the restored photo files, and
  * that the mission can be archived again, which a restore now proves before it commits.
  * Every file is read in full, so this runs in a worker. Returns the proven unlock
- * event ID with the state of each file, or null when the records do not agree. Missing or
- * changed files and a mission too large to archive again throw.
+ * event ID with the state of each file and their folder, or null when the records do not
+ * agree. Missing or changed files and a mission too large to archive again throw.
  */
 function proveCorrectionRestore(db, databasePath) {
   const event = readNewestOversizedUnlock(db)
@@ -51,8 +52,11 @@ function proveCorrectionRestore(db, databasePath) {
   const resolvedPath = path.join(fs.realpathSync(path.dirname(databasePath)), path.basename(databasePath))
   const source = { db, databasePath: resolvedPath, missionId: event.missionId }
   // Taken before any file is read, so a change at any later moment shows at release.
-  const files = readArchiveAttachmentReferenceLedger(source)
-    .map(({ sourcePath }) => ({ sourcePath, state: readFileState(sourcePath) }))
+  // The folder comes last: a photo removed after its own comparison still changes the folder.
+  const files = [
+    ...readArchiveAttachmentReferenceLedger(source).map(({ sourcePath }) => sourcePath),
+    path.join(path.dirname(resolvedPath), 'missions', event.missionId, 'attachments'),
+  ].map((sourcePath) => ({ sourcePath, state: readPathState(sourcePath) }))
   const photos = enumerateArchiveAttachments(source)
   // Photos saved before version 2 custody have no stored digest, but every restored
   // name holds the start of the digest that the archive recorded.
@@ -67,20 +71,12 @@ function proveCorrectionRestore(db, databasePath) {
   return { eventId: event.id, files }
 }
 
-/** Reads what changes when a file is removed, replaced or written, or null when it cannot be read. */
-function readFileState(filePath) {
-  try {
-    const { dev, ino, mode, nlink, size, mtimeNs, ctimeNs } = fs.lstatSync(filePath, { bigint: true })
-    return [dev, ino, mode, nlink, size, mtimeNs, ctimeNs].join(':')
-  } catch { return null }
-}
-
 /**
  * Releases the commit-unverified block that earlier versions stored because they
  * could not read an unlock record above 64 KiB. Any other cause keeps the block.
  * The unlock must be the one whose photo files proveCorrectionRestore has checked;
  * the records are checked again here, in the transaction which releases the block, and
- * every file must still be the one that was read.
+ * every file must still be the one that was read, in a folder that has not changed.
  * Earlier versions did not record which mission the block was for. It was always a
  * finished mission, so every finished mission must prove live before release. This
  * version records its subject, and such a block is never released here because its
@@ -98,7 +94,7 @@ function releaseReverifiedCorrectionCommit(db, proof, appendAuditEvent) {
     const finished = db.prepare("SELECT id FROM missions WHERE status = 'finished'").all()
     if (!finished.some(({ id }) => id === event.missionId)
       || !finished.every(({ id }) => isProvenLive(db, id))
-      || !proof.files.every(({ sourcePath, state }) => state !== null && readFileState(sourcePath) === state)) {
+      || !proof.files.every(({ sourcePath, state }) => state !== null && readPathState(sourcePath) === state)) {
       db.prepare('INSERT INTO metadata (key, value) VALUES (?, ?)').run(RECOVERY_KEY, COMMIT_UNVERIFIED)
       return false
     }

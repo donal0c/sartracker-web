@@ -446,7 +446,19 @@ async function syncCurrentDirectoryAsync() {
   try { await handle.sync() } finally { await handle.close() }
 }
 
+/**
+ * Reads what changes when a file is removed, replaced or written, or when a folder gains or
+ * loses an entry. Returns null when it cannot be read.
+ */
+function readPathState(target) {
+  try {
+    const { dev, ino, mode, nlink, size, mtimeNs, ctimeNs } = fs.lstatSync(target, { bigint: true })
+    return [dev, ino, mode, nlink, size, mtimeNs, ctimeNs].join(':')
+  } catch { return null }
+}
+
 module.exports = {
+  readPathState,
   removeUncommittedCorrectionAttachment,
   assertCorrectionDirectoryIdentity,
   captureCorrectionDirectoryIdentity,
