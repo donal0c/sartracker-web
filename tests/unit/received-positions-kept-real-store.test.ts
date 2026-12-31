@@ -101,6 +101,8 @@ async function startTracking(options: {
   readonly participants?: boolean
   /** Opens a crashed run's files instead of creating a mission. */
   readonly restart?: { readonly userDataPath: string; readonly missionId: string; readonly historyFrom: Date }
+  /** Fixes already saved and drawn when tracking starts, as after a restart. */
+  readonly savedEarlier?: readonly NormalizedTrackingPosition[]
   readonly answer: (request: HistoryRequest, historyFrom: Date) => Promise<readonly NormalizedTrackingPosition[]>
 }) {
   const userDataPath = options.restart?.userDataPath
@@ -112,6 +114,13 @@ async function startTracking(options: {
   const missionId = options.restart?.missionId ?? (await store.createMission({ name: 'Received positions', start_time: historyFrom.toISOString() })).id
   for (const id of DEVICES) {
     await store.upsertDevice({ mission_id: missionId, device_id: id, name: id, color: '#336699', status: 'online' })
+  }
+  const savedEarlier = options.savedEarlier ?? []
+  if (savedEarlier.length > 0) {
+    await store.persistTrackingPositionsBulk({
+      mission_id: missionId,
+      positions: savedEarlier.map(({ id, ...row }) => ({ ...row, source_position_id: id })),
+    })
   }
   /** Sets the mission's phase as the mission panel does. */
   const setPhase = (phase: 'active' | 'paused') => useMissionStore.setState({
@@ -141,6 +150,8 @@ async function startTracking(options: {
     onTurn: (): void => undefined,
   }
   const snapshots: TrackingSnapshot[] = []
+  const statusModes: string[] = []
+  let trailReloads = 0
   const client: TrackingPollerClient = {
     authenticate: vi.fn().mockResolvedValue(undefined),
     getDevices: vi.fn(async () => DEVICES.map((id) => ({
@@ -166,8 +177,9 @@ async function startTracking(options: {
         getPollingMode: () => useMissionStore.getState().phase === 'paused' ? 'paused' : 'active',
         beginMissionEvidenceObservation: custody.beginMissionObservation,
         getInitialBreadcrumbFrom: () => historyFrom,
-        getInitialBreadcrumbs: async () => [],
+        getInitialBreadcrumbs: async () => savedEarlier,
         getCanonicalBreadcrumbs: async (id) => {
+          trailReloads += 1
           const saved = await store.listPositions(id)
           return {
             positions: saved.map((row) => fix(row.source_position_id!, row.device_id, row.timestamp)),
@@ -190,7 +202,7 @@ async function startTracking(options: {
       }) as never,
     },
     applySnapshot: vi.fn(),
-    applyStatus: vi.fn(),
+    applyStatus: (status) => { statusModes.push(status.mode) },
     recordMissionEvidenceLoss,
     beginMissionEvidenceObservation: custody.beginMissionObservation,
     registerMissionEvidenceSettler: custody.registerMissionObservationSettler,
@@ -218,6 +230,9 @@ async function startTracking(options: {
   }
   return {
     missionId, historyFrom, store, stop, setPhase, saves, recordMissionEvidenceLoss, snapshots, userDataPath, historyMayBeMissing,
+    statusModes,
+    trailReloads: () => trailReloads,
+    drawnIds: () => (snapshots.at(-1)?.breadcrumbs ?? []).map(({ id }) => id).sort(),
     pollNow: () => poller.requestPollNow(),
     savedIds: async (from: RealStore = store) =>
       (await from.listPositions(missionId)).map(({ source_position_id }) => source_position_id).sort(),
@@ -550,5 +565,82 @@ describe('positions already received from the tracking server [DON-462]', () => 
     } finally {
       reader.close()
     }
+  }, 30_000)
+})
+
+describe('the live trail after Pause and Resume', () => {
+  it('draws fixes a faster tracker saved before a pause cut the refresh short [DON-499]', async () => {
+    const startedAt = Date.now()
+    const minutesAgo = (minutes: number) => new Date(startedAt - minutes * 60_000).toISOString()
+    // Trackers 1 and 2 upload what they buffered; the gap is older than the five-minute overlap.
+    const buffered = [
+      fix('t1-buffered', 'tracker-1', minutesAgo(20)), fix('t1-newest', 'tracker-1', minutesAgo(1)),
+      fix('t2-buffered', 'tracker-2', minutesAgo(18)), fix('t2-newest', 'tracker-2', minutesAgo(1)),
+    ]
+    let uploaded = false
+    let slowAsked = false
+    let releaseSlow!: () => void
+    const slowAnswered = new Promise<void>((resolve) => { releaseSlow = resolve })
+    const tracking = await startTracking({
+      missionHours: 1,
+      savedEarlier: DEVICES.map((id) => fix(`${id}-first`, id, minutesAgo(25))),
+      answer: async ({ deviceId, from, to }) => {
+        if (!uploaded) return []
+        if (deviceId === 'tracker-3' && !slowAsked) { slowAsked = true; await slowAnswered }
+        return buffered.filter((row) => row.device_id === deviceId
+          && Date.parse(row.timestamp) >= from.getTime() && Date.parse(row.timestamp) <= to.getTime())
+      },
+    })
+    // The first catch-up finishes with nothing new and reloads the trail once.
+    await vi.waitFor(() => { expect(tracking.trailReloads()).toBeGreaterThan(0) }, { timeout: 10_000 })
+    await new Promise((resolve) => { setTimeout(resolve, 200) })
+    const reloadsBefore = tracking.trailReloads()
+
+    uploaded = true
+    tracking.pollNow()
+    const everySavedId = [...DEVICES.map((id) => `${id}-first`), ...buffered.map(({ id }) => id)].sort()
+    await vi.waitFor(async () => {
+      expect(slowAsked).toBe(true)
+      await expect(tracking.savedIds()).resolves.toEqual(everySavedId)
+    }, { timeout: 10_000 })
+    tracking.setPhase('paused')
+    await vi.waitFor(() => { expect(tracking.statusModes.at(-1)).toBe('idle') }, { timeout: 2_000 })
+    const statusesBeforeAnswer = tracking.statusModes.length
+    releaseSlow()
+    await new Promise((resolve) => { setTimeout(resolve, 200) })
+    expect(tracking.drawnIds()).not.toContain('t1-buffered')
+    expect(tracking.statusModes.slice(statusesBeforeAnswer)).not.toContain('online')
+
+    tracking.setPhase('active')
+    // The drawn trail holds exactly what the store holds, without a restart.
+    await vi.waitFor(() => { expect(tracking.drawnIds()).toEqual(everySavedId) }, { timeout: 2_000 })
+    // One store read pays for it; later polls read nothing more.
+    for (let poll = 0; poll < 3; poll += 1) {
+      tracking.pollNow()
+      await new Promise((resolve) => { setTimeout(resolve, 100) })
+    }
+    expect(tracking.trailReloads()).toBe(reloadsBefore + 1)
+  }, 30_000)
+
+  it('draws a late upload whose save was still being written when the mission paused [DON-498]', async () => {
+    const startedAt = Date.now()
+    const tracking = await startTracking({
+      missionHours: 1,
+      recheckMs: 1_500,
+      answer: async (request) => request.deviceId === 'tracker-1' && Date.now() > startedAt + 1_500
+        && request.from.getTime() < startedAt - HOUR_MS / 2 ? [inWindow('late-upload', request)] : [],
+    })
+    let release!: () => void
+    const released = new Promise<void>((resolve) => { release = resolve })
+    let saving = false
+    tracking.saves.beforeFixes = () => { saving = true; return released }
+    await vi.waitFor(() => { expect(saving).toBe(true) }, { timeout: 10_000 })
+    tracking.setPhase('paused')
+    release()
+    await vi.waitFor(async () => { await expect(tracking.savedIds()).resolves.toEqual(['late-upload']) }, { timeout: 5_000 })
+    expect(tracking.drawnIds()).toEqual([])
+    tracking.setPhase('active')
+    // Well before the next re-check, which would find nothing new to draw.
+    await vi.waitFor(() => { expect(tracking.drawnIds()).toEqual(['late-upload']) }, { timeout: 1_000 })
   }, 30_000)
 })
