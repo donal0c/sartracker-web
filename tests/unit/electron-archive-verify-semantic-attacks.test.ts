@@ -476,6 +476,23 @@ describe('mission archive semantic substitution attacks', () => {
     })
   }, 90_000)
 
+  it('rejects an older archive when the position Replay now shows differs in the live store [DON-489]', async () => {
+    const fixture = await createArchiveFixture(seedClockCorrectedMarker)
+    const { resealed } = await resealWithReplayDigests(fixture, SEALED_BEFORE_SAVE_ORDER_RANKING)
+    // The earlier order shows the unchanged first save on both sides, so only
+    // a comparison under the current order can see this difference.
+    const liveDatabase = new Database(fixture.databasePath)
+    try {
+      expect(liveDatabase.prepare(`UPDATE mission_object_versions
+        SET state_json = json_set(state_json, '$.lat', 52.3) WHERE id = 'version-2'`).run().changes).toBe(1)
+    } finally {
+      liveDatabase.close()
+    }
+    await expectRejectedWithoutPlaintext(
+      fixture, 'dddddddd-dddd-4ddd-8ddd-eeeeeeeeeeee', resealed, 'ARCHIVE_VERIFY_REPLAY_MISMATCH',
+    )
+  }, 90_000)
+
   it('rejects a Replay proof that matches neither the current nor the earlier version order [DON-489]', async () => {
     const fixture = await createArchiveFixture(seedClockCorrectedMarker)
     const altered = [...SEALED_BEFORE_SAVE_ORDER_RANKING.slice(0, -1), 'a'.repeat(64)]

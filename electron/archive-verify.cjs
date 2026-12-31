@@ -1108,8 +1108,8 @@ function assertReplayRequestIdentity(db, request, finalizationScope) {
   }
 }
 
-/** Computes Replay semantics from one independently opened pinned live-store snapshot. */
-function computePinnedLiveReplayProof(input) {
+/** Computes one Replay proof per version order, all from one independently opened pinned live-store snapshot. */
+function computePinnedLiveReplayProofs(input) {
   let live
   try {
     live = new Database(input.request.databasePath, { readonly: true, fileMustExist: true })
@@ -1125,15 +1125,15 @@ function computePinnedLiveReplayProof(input) {
     const calculate = live.transaction(() => {
       assertNotCancelled(input.cancellationFlag)
       assertReplayRequestIdentity(live, input.request, 'live-current')
-      return computeMissionReplaySemanticProof(live, {
+      return input.versionOrders.map((versionOrder) => computeMissionReplaySemanticProof(live, {
         missionId: input.request.missionId,
         requestEventId: input.request.requestEventId,
         archiveKind: input.request.archiveKind,
         isCancelled: () => Atomics.load(input.cancellationFlag, 0) !== 0,
         onSample: input.onSample,
-        onProgress: input.onProgress,
-        versionOrder: input.versionOrder,
-      })
+        onProgress: input.createProgressForwarder(),
+        versionOrder,
+      }))
     })
     return calculate()
   } catch (error) {
@@ -1285,22 +1285,27 @@ function verifyRestoredEvidence(input) {
         onProgress: forwardReplayRows(detail),
         versionOrder,
       })
-    let versionOrder
-    let restoredReplay = computeRestoredReplay('restored-semantic-pages')
-    if (canonicalJson(restoredReplay) !== sealedReplayJson) {
+    // The current order comes first: it is what Replay shows, so the live and
+    // restored records must always agree under it.
+    const versionOrders = [undefined]
+    const restoredReplays = [computeRestoredReplay('restored-semantic-pages')]
+    if (canonicalJson(restoredReplays[0]) !== sealedReplayJson) {
       // Archives sealed before DON-489 ranked versions by recorded time first,
       // which differs after a backwards clock correction. The restored tables
       // already match the sealed manifest, so accept only that exact proof.
-      versionOrder = EARLIER_RECORDED_TIME_ORDER
-      restoredReplay = computeRestoredReplay('restored-earlier-order-semantic-pages', versionOrder)
+      versionOrders.push(EARLIER_RECORDED_TIME_ORDER)
+      restoredReplays.push(
+        computeRestoredReplay('restored-earlier-order-semantic-pages', EARLIER_RECORDED_TIME_ORDER),
+      )
     }
-    if (canonicalJson(restoredReplay) !== sealedReplayJson) {
+    const sealedReplay = restoredReplays[restoredReplays.length - 1]
+    if (canonicalJson(sealedReplay) !== sealedReplayJson) {
       throw new ArchiveVerifyError(
         'ARCHIVE_VERIFY_REPLAY_MISMATCH',
         'Mission archive restored replay semantics differ from the archived source proof.',
       )
     }
-    const liveReplay = computePinnedLiveReplayProof({
+    const liveReplays = computePinnedLiveReplayProofs({
       request: input.request,
       cancellationFlag: input.cancellationFlag,
       onSample: ({ completed, total }) => {
@@ -1312,10 +1317,10 @@ function verifyRestoredEvidence(input) {
           )
         }
       },
-      onProgress: forwardReplayRows('live-semantic-pages'),
-      versionOrder,
+      createProgressForwarder: () => forwardReplayRows('live-semantic-pages'),
+      versionOrders,
     })
-    if (canonicalJson(liveReplay) !== canonicalJson(restoredReplay)) {
+    if (canonicalJson(liveReplays) !== canonicalJson(restoredReplays)) {
       throw new ArchiveVerifyError(
         'ARCHIVE_VERIFY_REPLAY_MISMATCH',
         'Mission archive live Replay semantics differ from the restored archive proof.',
@@ -1329,7 +1334,7 @@ function verifyRestoredEvidence(input) {
       legacyPathOnlyAttachmentCount: input.manifest.attachments.filter(
         (attachment) => attachment.custody_class === 'legacy_path_only',
       ).length,
-      replayProof: restoredReplay,
+      replayProof: sealedReplay,
     }
   } finally {
     restored.close()
