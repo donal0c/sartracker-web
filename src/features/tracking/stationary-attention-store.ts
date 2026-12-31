@@ -11,7 +11,9 @@ import {
   STATIONARY_CHECK_OFF_GRACE_MS,
   checkOffClockNow,
   stationaryCheckOffGraceMs,
+  trackStalledTrails,
   trackStationaryCheckOffSince,
+  type StalledTrail,
 } from './stationary-check-off'
 import type { TrackingSnapshot } from './tracking-types'
 
@@ -24,9 +26,12 @@ export type StationaryAttentionStore = {
   readonly byDevice: Readonly<Record<string, DeviceStationaryAttention>>
   /**
    * When each person with a live position was first seen with fewer than two
-   * kept trail positions, on the monotonic check-off clock [DON-384].
+   * kept trail positions [DON-384], or with a trail that had stopped growing
+   * behind them [DON-500], on the monotonic check-off clock.
    */
   readonly checkOffSinceByDevice: Readonly<Record<string, number>>
+  /** People whose kept trail has stopped growing, including any seen away only once so far. */
+  readonly stalledTrailByDevice: Readonly<Record<string, StalledTrail>>
   /** How long a trail may stay short before the tracking line says so. */
   readonly checkOffGraceMs: number
   /** When the mission last became running with tracking connected, or null while it is not. */
@@ -51,6 +56,7 @@ export const useStationaryAttentionStore = create<StationaryAttentionStore>((set
   missionId: null,
   byDevice: {},
   checkOffSinceByDevice: {},
+  stalledTrailByDevice: {},
   checkOffGraceMs: STATIONARY_CHECK_OFF_GRACE_MS,
   checkOffGateOpenedAtMs: null,
   config: DEFAULT_STATIONARY_ATTENTION_CONFIG,
@@ -92,14 +98,30 @@ export const useStationaryAttentionStore = create<StationaryAttentionStore>((set
     }
     const keptFixCountByDevice = new Map(Object.keys(byDevice).map((deviceId) =>
       [deviceId, stationaryAttentionProjector.keptFixCount(deviceId)]))
+    const nowMs = checkOffClockNow()
+    const unconfirmed = new Set(snapshot.unconfirmedCurrentDeviceIds ?? [])
     const checkOffSinceByDevice = trackStationaryCheckOffSince(
       sameMission ? current.checkOffSinceByDevice : {},
       keptFixCountByDevice,
       snapshot.positions,
-      checkOffClockNow(),
-      new Set(snapshot.unconfirmedCurrentDeviceIds ?? []),
+      nowMs,
+      unconfirmed,
     )
-    set({ missionId, byDevice, checkOffSinceByDevice })
+    const stalledTrailByDevice = trackStalledTrails(
+      sameMission ? current.stalledTrailByDevice : {},
+      new Map(Object.entries(byDevice).map(([deviceId, evaluation]) => [deviceId, {
+        keptCount: stationaryAttentionProjector.keptFixCount(deviceId),
+        newestKeptMs: stationaryAttentionProjector.newestKeptFixMs(deviceId),
+        moveUnconfirmed: evaluation.latestFixUnreliable === true,
+      }])),
+      snapshot.positions,
+      nowMs,
+      unconfirmed,
+    )
+    for (const [deviceId, stalled] of Object.entries(stalledTrailByDevice)) {
+      if (stalled.sustained) checkOffSinceByDevice[deviceId] = stalled.sinceMs
+    }
+    set({ missionId, byDevice, checkOffSinceByDevice, stalledTrailByDevice })
   },
   acknowledge: (deviceId) => set((state) => {
     const current = state.byDevice[deviceId]

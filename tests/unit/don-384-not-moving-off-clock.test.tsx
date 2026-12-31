@@ -125,6 +125,101 @@ describe('the not-moving-off line, driven through the stores [DON-384]', () => {
     expect(result.current.issues).toContain(LINE)
   })
 
+  // DON-500: the trail had two or more kept positions, then stopped growing
+  // while live positions carried on.
+  describe('when an established trail stops being recorded [DON-500]', () => {
+    const kept = [fix('a', -1), fix('b', 0)]
+    /** A live position well away from the last kept one. */
+    const away = (id: string, minutes: number) => ({ ...fix(id, minutes), lat: 52.002 })
+
+    it('says the check is off once someone has moved away and stopped elsewhere', () => {
+      const result = renderHeadline()
+      publish(kept, fix('b', 0))
+      for (let minute = 1; minute <= 2; minute++) {
+        publish(kept, away(`live-${minute}`, minute))
+        advance(60_000)
+      }
+      expect(result.current.issues).not.toContain(LINE)
+      publish(kept, away('live-3', 3))
+      advance(1_000)
+      expect(result.current.issues).toContain(LINE)
+      // The gap being reported is real: half an hour still in one place raises no warning.
+      for (let minute = 4; minute <= 34; minute++) {
+        publish(kept, away(`live-${minute}`, minute))
+        advance(60_000)
+      }
+      expect(useStationaryAttentionStore.getState().byDevice.one?.state).toBe('none')
+      expect(result.current.issues).toContain(LINE)
+    })
+
+    it('names failed saving as the possible cause', () => {
+      const result = renderHeadline()
+      act(() => { useTrackingStore.setState({ status: { ...online, warning: 'MISSION STORAGE FAILED', warningCodes: ['mission_storage_failed'] } }) })
+      for (let minute = 1; minute <= 4; minute++) {
+        publish(kept, away(`live-${minute}`, minute))
+        advance(60_000)
+      }
+      expect(result.current.issues).toContain(`${LINE} (possible cause: trail positions are not being saved)`)
+    })
+
+    it('stays quiet for a tracker that has not moved, whose warning still fires', () => {
+      const result = renderHeadline()
+      for (let minute = 1; minute <= 20; minute++) {
+        publish(kept, fix(`live-${minute}`, minute))
+        advance(60_000)
+        expect(result.current.issues).not.toContain(LINE)
+      }
+      expect(useStationaryAttentionStore.getState().byDevice.one?.state).toBe('attention')
+    })
+
+    it('stays quiet for one stray position, whether it is followed by a return or by silence', () => {
+      const result = renderHeadline()
+      publish(kept, away('stray', 1))
+      advance(10 * 60_000)
+      // The same unsaved position answered again is still only one position.
+      publish(kept, { ...away('stray', 1) })
+      advance(10 * 60_000)
+      expect(result.current.issues).not.toContain(LINE)
+      publish(kept, fix('back', 21))
+      publish(kept, away('stray-2', 22))
+      advance(10 * 60_000)
+      expect(result.current.issues).not.toContain(LINE)
+    })
+
+    it('stays quiet while the trail keeps growing one refresh behind someone walking', () => {
+      const result = renderHeadline()
+      const walk = Array.from({ length: 12 }, (_, minute) => ({ ...fix(`walk-${minute}`, minute), lat: 52 + minute * 0.002 }))
+      for (let minute = 2; minute < walk.length; minute++) {
+        publish(walk.slice(0, minute), walk[minute]!)
+        advance(60_000)
+        expect(result.current.issues).not.toContain(LINE)
+      }
+    })
+
+    it('clears when the trail is recorded again', () => {
+      const result = renderHeadline()
+      for (let minute = 1; minute <= 4; minute++) {
+        publish(kept, away(`live-${minute}`, minute))
+        advance(60_000)
+      }
+      expect(result.current.issues).toContain(LINE)
+      publish([...kept, away('live-4', 4)], away('live-4', 4))
+      expect(result.current.issues).not.toContain(LINE)
+    })
+
+    it('waits two refreshes when tracking refreshes every ten minutes', () => {
+      useStationaryAttentionStore.getState().setPollInterval(10 * 60_000)
+      const result = renderHeadline()
+      publish(kept, away('live-1', 1))
+      advance(10 * 60_000)
+      publish(kept, away('live-2', 11))
+      advance(9 * 60_000)
+      expect(result.current.issues).not.toContain(LINE)
+      advance(61_000)
+      expect(result.current.issues).toContain(LINE)
+    })
+  })
+
   it('says nothing before a mission is running', () => {
     act(() => { useMissionStore.setState({ phase: 'idle' }) })
     const result = renderHeadline()

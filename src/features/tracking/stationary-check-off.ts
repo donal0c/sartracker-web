@@ -95,9 +95,64 @@ export function trackStationaryCheckOffSince(
   return next
 }
 
+/** What the not-moving check knows about one person's kept trail. */
+export type KeptTrail = {
+  readonly keptCount: number
+  readonly newestKeptMs: number | null
+  /** The newest position is away from where the kept trail ends, and nothing kept confirms the move. */
+  readonly moveUnconfirmed: boolean
+}
+
+/** A person whose live positions have moved on while their kept trail has not grown [DON-500]. */
+export type StalledTrail = {
+  readonly newestKeptMs: number
+  readonly firstLiveMs: number
+  readonly sinceMs: number
+  /** A second, later live position is also away, so this is not one stray position. */
+  readonly sustained: boolean
+}
+
 /**
- * Counts the people whose trail has stayed short of two kept positions for the
- * grace period while the mission is running and tracking is connected, and names
+ * Updates whose kept trail has stopped growing behind their live positions
+ * [DON-500]. The check then compares every new position with an old place, so
+ * it can never see them stop somewhere else. Someone who stays near their last
+ * kept position is not included, because their warning can still fire. Any newer
+ * kept position restarts the wait, so a trail that is only running late is not
+ * reported.
+ *
+ * @param previous the result of the last update
+ * @param trailByDevice the kept trail of each person checked
+ * @param positions the current positions
+ * @param nowMs the monotonic time of this update
+ * @param excluded people whose position the current connection has not confirmed
+ * @returns each person affected, including those seen away only once so far
+ */
+export function trackStalledTrails(
+  previous: Readonly<Record<string, StalledTrail>>,
+  trailByDevice: ReadonlyMap<string, KeptTrail>,
+  positions: readonly NormalizedTrackingPosition[],
+  nowMs: number,
+  excluded: ReadonlySet<string> = new Set(),
+): Record<string, StalledTrail> {
+  const next: Record<string, StalledTrail> = {}
+  for (const position of positions) {
+    const deviceId = position.device_id
+    const trail = trailByDevice.get(deviceId)
+    if (trail === undefined || trail.keptCount < 2 || trail.newestKeptMs === null || !trail.moveUnconfirmed) continue
+    if (position.data_origin !== 'live' || excluded.has(deviceId)) continue
+    const liveMs = Date.parse(position.timestamp)
+    if (!(liveMs > trail.newestKeptMs)) continue
+    const before = previous[deviceId]
+    next[deviceId] = before?.newestKeptMs === trail.newestKeptMs
+      ? { ...before, sustained: before.sustained || liveMs > before.firstLiveMs }
+      : { newestKeptMs: trail.newestKeptMs, firstLiveMs: liveMs, sinceMs: nowMs, sustained: false }
+  }
+  return next
+}
+
+/**
+ * Counts the people whose trail has stayed short of two kept positions, or has
+ * stopped growing behind them, for the grace period while the mission is running and tracking is connected, and names
  * the possible causes the app can see.
  *
  * @param input when each person was first seen short, the current positions, the
