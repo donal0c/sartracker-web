@@ -486,7 +486,7 @@ async function createWindow(
       const archiveCleanup = archiveCleanupPromise.catch((error) => { throw asArchiveReviewCloseFailure(error) })
       void Promise.all([archiveCleanup, evidenceFence]).catch((error) => {
         // The crash itself ended tracking, whatever the cleanup managed [audit B1].
-        reportUnsafeRendererTeardown(error, runtimeLog, { trackingStopped: true, windowLost: true })
+        reportUnsafeRendererTeardown(error, runtimeLog, { reporter: 'crash' })
       })
       void recoverOperationalWindowAfterCrash(details?.reason, runtimeLog)
     })
@@ -807,9 +807,7 @@ function installWindowTeardownGuards(
       window.close()
     }).catch((error) => {
       closeInProgress = false
-      reportUnsafeRendererTeardown(error, runtimeLog, {
-        trackingStopped: trackingStoppedRenderers.has(window.webContents), reporter: 'window',
-      })
+      reportUnsafeRendererTeardown(error, runtimeLog, { reporter: 'window' })
     })
   })
 
@@ -852,9 +850,7 @@ function installWindowTeardownGuards(
     }).catch((error) => {
       allowNextUnload = false
       reloadInProgress = false
-      reportUnsafeRendererTeardown(error, runtimeLog, {
-        trackingStopped: trackingStoppedRenderers.has(window.webContents), reporter: 'window',
-      })
+      reportUnsafeRendererTeardown(error, runtimeLog, { reporter: 'window' })
     })
   })
 
@@ -901,9 +897,7 @@ function installWindowTeardownGuards(
     }).catch((error) => {
       allowNextUnload = false
       reloadInProgress = false
-      reportUnsafeRendererTeardown(error, runtimeLog, {
-        trackingStopped: trackingStoppedRenderers.has(window.webContents), reporter: 'window',
-      })
+      reportUnsafeRendererTeardown(error, runtimeLog, { reporter: 'window' })
     })
   })
 }
@@ -953,7 +947,7 @@ function trackPageReplacement(window, load, runtimeLog, revokeUnload) {
     reportUnsafeRendererTeardown(
       Object.assign(new Error('The map window could not be reloaded.', { cause: error }), { code: PAGE_LOAD_FAILED_CODE }),
       runtimeLog,
-      { trackingStopped: true },
+      { reporter: 'window' },
     )
     return false
   })
@@ -1034,12 +1028,17 @@ async function awaitPageReplacement(webContents) {
  * Only a quit's own failure holds the session for another quit: anything else
  * failing while a quit waits must not replace what that quit told the operator.
  *
- * @param state whether tracking stopped, whether its window has gone, and who
- *   reports: `quit`, or `window` for a close or reload, which a quit can take over
+ * @param reporter `quit`, `crash`, or `window` for a close or reload, which a
+ *   quit can take over
  */
-function reportUnsafeRendererTeardown(error, runtimeLog, { trackingStopped, windowLost = false, reporter = null }) {
+function reportUnsafeRendererTeardown(error, runtimeLog, { reporter }) {
+  const windows = applicationWindows()
+  // A window that crashed while anything here waited took its tracking with it.
+  const windowLost = reporter === 'crash' || windows.length === 0
+  const trackingStopped = windowLost || missionServicesClosed
+    || windows.some((window) => trackingStoppedRenderers.has(window.webContents))
   const quitFailedAfterClosing = reporter === 'quit' && missionServicesClosed
-  // That quit repeats the same cleanup and reports it if it still fails.
+  // One notice covers both: that quit repeats the cleanup, or names it if it fails first.
   const leftToQuit = reporter === 'window' && cleanExitInProgress
   const code = typeof error?.code === 'string' ? error.code : ''
   // These come after the decrypted copy was swept: only the record is missing.
@@ -1070,7 +1069,6 @@ function reportUnsafeRendererTeardown(error, runtimeLog, { trackingStopped, wind
       ...(leftToQuit ? { leftToQuit } : {}),
     },
   })
-  if (leftToQuit) return
   // A crashed window cannot be closed again; its recovery says what comes next.
   const lead = !trackingStopped
     ? TRACKING_UNAFFECTED_MESSAGE
@@ -1084,19 +1082,35 @@ function reportUnsafeRendererTeardown(error, runtimeLog, { trackingStopped, wind
       : storeShutdownFailed
         ? 'Mission storage did not shut down cleanly.'
         : 'Pending tracking evidence could not be drained or marked safely.'
+  const topic = archiveReviewPlaintextMayRemain || archiveRecordFailed
+    ? 'archive'
+    : pageLoadFailed ? 'page_load' : storeShutdownFailed ? 'store' : 'evidence'
+  if (leftToQuit) {
+    failuresLeftToQuit.set(topic, cause)
+    return
+  }
+  const causes = [cause]
+  if (reporter === 'quit') {
+    // The quit's own attempt at the same work is the newer answer.
+    for (const [leftTopic, leftCause] of failuresLeftToQuit) {
+      if (leftTopic !== topic) causes.push(leftCause)
+    }
+    // A held quit names them again if its retry fails before repeating the work.
+    if (!quitFailedAfterClosing) failuresLeftToQuit.clear()
+  }
   const held = trackingStopped && !windowLost
     ? 'SAR Tracker has kept the current process open. If it still will not close, preserve the profile and contact support before forcing it closed.'
     : 'SAR Tracker has kept the current process open. Preserve the profile and contact support before forcing it closed.'
   const notice = {
     title: 'SAR Tracker could not close safely',
-    message: `${lead} ${cause} ${held}`,
+    message: `${lead} ${causes.join(' ')} ${held}`,
   }
   // Closed services cannot be reopened, so hold the session but let the
   // operator retry the quit; no window, reload or restart may reuse it.
   if (quitFailedAfterClosing) terminalFaultState.holdForFailedShutdown(notice)
   if (trackingStopped) {
     // A page that never received the drain request would still say Tracking OK.
-    for (const window of applicationWindows()) {
+    for (const window of windows) {
       if (trackingStoppedRenderers.has(window.webContents)) announceTrackingStopped(window.webContents)
     }
   }
@@ -2753,6 +2767,9 @@ const trackingRefusedRenderers = new WeakSet()
 const TRACKING_STOPPED_REASON = 'tracking_stopped'
 // Set once a quit starts closing the mission store, which cannot be reopened.
 let missionServicesClosed = false
+// Why a close or reload failed after a quit took it over, by topic, until that
+// quit has finished the same work or reported it.
+const failuresLeftToQuit = new Map()
 let missionStoreClosed = false
 // Renderer crash recovery state [M-45].
 let rendererFaultThisSession = false
@@ -2798,6 +2815,7 @@ async function markCleanExitAndQuit(
         await stopRendererTracking(window, 'app_quit', rendererTeardownCoordinator)
       }
       await rendererTeardownCoordinator.ensureUnexpectedRendererLossFenced()
+      failuresLeftToQuit.delete('evidence')
       // Viewing cannot be re-enabled, so cancel it only once this quit can no
       // longer hand back a session that a reload would restore. Its files wait
       // for the flush.
@@ -2817,6 +2835,7 @@ async function markCleanExitAndQuit(
       // source bytes mid-read. The review's last records need the open database.
       try {
         await archiveReviewSessionManager.prepareClose()
+        failuresLeftToQuit.delete('archive')
       } catch (error) {
         throw asArchiveReviewCloseFailure(error)
       }
@@ -2846,18 +2865,7 @@ async function markCleanExitAndQuit(
     // Once services have closed, the report below holds the session: it is
     // never reopened for use, but the operator can retry the quit.
     cleanExitInProgress = false
-    // A window that crashed while this quit waited took its tracking with it.
-    const windowLost = applicationWindows().length === 0
-    reportUnsafeRendererTeardown(
-      error,
-      runtimeLog,
-      {
-        reporter: 'quit',
-        windowLost,
-        trackingStopped: windowLost || missionServicesClosed
-          || applicationWindows().some((window) => trackingStoppedRenderers.has(window.webContents)),
-      },
-    )
+    reportUnsafeRendererTeardown(error, runtimeLog, { reporter: 'quit' })
     // A failed quit can return control to the operator. Restore the latest
     // cancelled or suppressed notice, including a writer lost during teardown.
     if (deferredDiagnosticStatus !== null) {
