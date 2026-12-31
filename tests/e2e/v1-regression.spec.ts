@@ -365,23 +365,24 @@ test.describe('Tracking line never reads as a positions/stale ratio (sartracker-
     // Two healthy positions, one stale-cached. Pre-fix this rendered as the
     // visually impossible "ONLINE 3/1" ratio in the mast.
     await page.evaluate(async () => {
+      const at = (minutesAgo: number): string => new Date(Date.now() - minutesAgo * 60_000).toISOString()
       const [{ applyTrackingSnapshot, applyTrackingStatus }] = await Promise.all([
         import('/src/features/tracking/tracking-store.ts'),
       ])
       applyTrackingSnapshot({
         devices: [
-          { device_id: 'd1', name: 'Team 1', status: 'online', last_seen: '2026-04-09T16:00:00.000Z', unique_id: null, category: null },
-          { device_id: 'd2', name: 'Team 2', status: 'online', last_seen: '2026-04-09T15:50:00.000Z', unique_id: null, category: null },
-          { device_id: 'd3', name: 'Team 3', status: 'offline', last_seen: '2026-04-09T15:00:00.000Z', unique_id: null, category: null },
+          { device_id: 'd1', name: 'Team 1', status: 'online', last_seen: at(0), unique_id: null, category: null },
+          { device_id: 'd2', name: 'Team 2', status: 'online', last_seen: at(2), unique_id: null, category: null },
+          { device_id: 'd3', name: 'Team 3', status: 'offline', last_seen: at(60), unique_id: null, category: null },
         ],
         positions: [
-          { id: 'p1', device_id: 'd1', lat: 51.95, lon: -9.85, altitude: null, speed: null, battery: null, accuracy: null, timestamp: '2026-04-09T16:00:00.000Z', source: null, data_origin: 'live' as const, cache_age_seconds: null, device_cache_stale: false },
-          { id: 'p2', device_id: 'd2', lat: 51.96, lon: -9.84, altitude: null, speed: null, battery: null, accuracy: null, timestamp: '2026-04-09T15:50:00.000Z', source: null, data_origin: 'live' as const, cache_age_seconds: null, device_cache_stale: false },
-          { id: 'p3', device_id: 'd3', lat: 51.97, lon: -9.83, altitude: null, speed: null, battery: null, accuracy: null, timestamp: '2026-04-09T15:00:00.000Z', source: null, data_origin: 'cache' as const, cache_age_seconds: 600, device_cache_stale: true },
+          { id: 'p1', device_id: 'd1', lat: 51.95, lon: -9.85, altitude: null, speed: null, battery: null, accuracy: null, timestamp: at(0), source: null, data_origin: 'live' as const, cache_age_seconds: null, device_cache_stale: false },
+          { id: 'p2', device_id: 'd2', lat: 51.96, lon: -9.84, altitude: null, speed: null, battery: null, accuracy: null, timestamp: at(2), source: null, data_origin: 'live' as const, cache_age_seconds: null, device_cache_stale: false },
+          { id: 'p3', device_id: 'd3', lat: 51.97, lon: -9.83, altitude: null, speed: null, battery: null, accuracy: null, timestamp: at(60), source: null, data_origin: 'cache' as const, cache_age_seconds: 600, device_cache_stale: true },
         ],
         breadcrumbs: [],
       })
-      applyTrackingStatus({ mode: 'online', consecutiveFailures: 0, recovered: false, lastSuccessAt: '2026-04-09T16:00:01.000Z', warning: null })
+      applyTrackingStatus({ mode: 'online', consecutiveFailures: 0, recovered: false, lastSuccessAt: at(0), warning: null })
     })
 
     const cell = page.getByTestId('ws-tracking-headline')
