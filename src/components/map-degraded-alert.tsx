@@ -125,7 +125,8 @@ export function MapDegradedAlert({ mapHealth, offlineReadiness, discoveryDetail,
             className="sar-button mt-1.5 px-2 py-1 text-[11px] font-semibold"
             data-testid="drawing-load-retry"
             disabled={drawingsLoading}
-            onClick={() => void drawingController?.retryLoad()}
+            // A Retry that fails again is shown as the reason above, so its rejection ends here.
+            onClick={() => void drawingController?.retryLoad().catch(() => undefined)}
             type="button"
           >
             {drawingsLoading ? 'Loading drawings...' : 'Retry'}

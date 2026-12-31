@@ -86,13 +86,21 @@ describe('drawing errors in the map alerts [DON-381]', () => {
 })
 
 describe('saved drawings that did not load [DON-493]', () => {
-  it('says so beside any tool error, offers Retry, and holds Retry while it is loading', () => {
+  it('says so beside any tool error, offers Retry, and holds Retry while it is loading', async () => {
     const ready = { status: 'ready', message: 'OpenTopoMap basemap ready', overlayWarnings: [] } as unknown as MapHealth
     const offline = { tone: 'success', label: 'Offline map ready' } as OfflineMapReadiness
     const host = document.createElement('div')
     document.body.append(host)
     const root = createRoot(host)
-    const retryLoad = vi.fn()
+    // The real runtime rejects when a Retry fails again; the alert already shows why, so the click must not leak it.
+    // A plain function: vi.fn handles the promises it returns, which would hide the leak.
+    let retries = 0
+    const retryLoad = (): Promise<void> => {
+      retries += 1
+      return Promise.reject(new Error('still failing'))
+    }
+    const unhandled = vi.fn()
+    process.on('unhandledRejection', unhandled)
     try {
       act(() => useDrawingStore.setState({ loadError: 'disk read failed', controller: { retryLoad } as never }))
       act(() => root.render(<MapDegradedAlert mapHealth={ready} offlineReadiness={offline} />))
@@ -106,12 +114,15 @@ describe('saved drawings that did not load [DON-493]', () => {
       expect(note()).not.toBeNull()
       const retry = () => host.querySelector<HTMLButtonElement>('[data-testid="drawing-load-retry"]')!
       act(() => retry().click())
-      expect(retryLoad).toHaveBeenCalledTimes(1)
+      expect(retries).toBe(1)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(unhandled).not.toHaveBeenCalled()
       act(() => useDrawingStore.setState({ loading: true }))
       expect(retry().disabled).toBe(true)
       act(() => useDrawingStore.setState({ loading: false, loadError: null }))
       expect(host.querySelector('[data-testid="map-degraded-alert"]')).toBeNull()
     } finally {
+      process.off('unhandledRejection', unhandled)
       act(() => root.unmount())
       host.remove()
       useDrawingStore.setState(useDrawingStore.getInitialState())
