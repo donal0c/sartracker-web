@@ -60,16 +60,38 @@ function createMarkerAttachmentViewCache({ profile, platform, stageLimits = DEFA
         }
       }
       if (othersRemain) return false
-      if (copyRemoved) await fs.unlink(path.join(directory, COPY_REMOVED_NOTE)).catch(ignoreMissing)
-      await fs.rmdir(directory)
+      return await removeEmptiedStage(directory, copyRemoved)
     } catch (error) {
-      if (error?.code === 'ENOTEMPTY' || error?.code === 'EEXIST') {
-        // Another app saved a file here after the folder was listed.
-        if (stagedCopyName(directory) !== null) await noteCopyRemoved(directory)
-        return false
-      }
       ignoreMissing(error)
     }
+    return true
+  }
+
+  /**
+   * Removes a folder left empty, or holding only the note. If that fails, the
+   * folder stays noted or under a name that records no copy, so a file saved
+   * into it later is never taken for the app's own.
+   */
+  async function removeEmptiedStage(directory, noted) {
+    let removing = directory
+    if (noted) {
+      // Files under a name that records no copy are never deleted, so the note can go.
+      removing = path.join(root, path.basename(directory).replace(/^photo\..*-/u, 'photo-'))
+      await fs.rename(directory, removing)
+      retained.add(removing)
+      await fs.unlink(path.join(removing, COPY_REMOVED_NOTE)).catch(ignoreMissing)
+    }
+    try {
+      await fs.rmdir(removing)
+    } catch (error) {
+      if (error?.code !== 'ENOENT') {
+        if (stagedCopyName(removing) !== null) await noteCopyRemoved(removing)
+        // Another app saved a file here after the folder was listed.
+        if (error?.code === 'ENOTEMPTY' || error?.code === 'EEXIST') return false
+        throw error
+      }
+    }
+    retained.delete(removing)
     return true
   }
 

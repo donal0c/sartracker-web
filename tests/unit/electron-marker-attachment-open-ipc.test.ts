@@ -583,6 +583,42 @@ describe('Mission Review attachment through Electron IPC [audit B3]', () => {
     await expect(stat(viewRoot)).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
+  it.skipIf(process.platform === 'win32').each([
+    ['after the operator moved their export out', true],
+    ['with nothing else in it', false],
+  ])('keeps a file saved under the old copy name when removing the folder failed, %s', async (_name, hasExport) => {
+    const { userDataPath, missionId, markerId, source } = await saveMarkerPhoto()
+    const first = await reopen(userDataPath)
+    await first.bridge.openReviewedMarkerAttachment({ missionId, markerId, attachmentPath: source })
+    const copy = fileURLToPath(first.openExternal.mock.calls[0]![0])
+    const viewRoot = path.dirname(path.dirname(copy))
+    const exported = path.join(path.dirname(copy), 'attachment.jpg')
+    if (hasExport) {
+      await writeFile(exported, 'saved by the operator')
+      await first.viewer.close()
+      await rm(exported)
+    }
+
+    // Files inside the folder can be deleted, but not the folder itself.
+    await chmod(viewRoot, 0o500)
+    try {
+      const locked = await reopen(userDataPath, {}, false)
+      await expect(locked.viewer.prepare()).rejects.toMatchObject({ code: 'EACCES' })
+    } finally {
+      await chmod(viewRoot, 0o700)
+    }
+    await expect(stat(copy)).rejects.toMatchObject({ code: 'ENOENT' })
+
+    await writeFile(copy, 'new export by the operator')
+    const restarted = await reopen(userDataPath, {}, false)
+    await expect(restarted.viewer.prepare()).rejects.toThrow(/left/i)
+    expect(await readFile(copy, 'utf8')).toBe('new export by the operator')
+
+    await rm(copy)
+    await restarted.viewer.prepare()
+    await expect(stat(viewRoot)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
   it('still clears a locked copy with an operator file beside it once the lock is released', async () => {
     const { userDataPath, missionId, markerId, source } = await saveMarkerPhoto()
     const input = { missionId, markerId, attachmentPath: source }
