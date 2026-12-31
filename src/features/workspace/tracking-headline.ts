@@ -21,6 +21,7 @@ import {
   type StationaryCheckOffSummary,
 } from '../tracking/stationary-check-off'
 import { useTrackingStore } from '../tracking/tracking-store'
+import { gpsJumpDevices } from '../tracking/gps-jump'
 import { useTrackingMapUpdateStore } from '../tracking/tracking-map-update-store'
 import { isCriticalTrackingTrustWarning } from '../tracking/tracking-trust-warning'
 import { useMissionClockProblem, type MissionClockProblem } from './mission-clock-problem'
@@ -222,6 +223,7 @@ export function describeTrackingHeadline(input: TrackingHeadlineInput): Tracking
 
 function decideTrackingHeadline(input: {
   readonly rosterProblem?: string | undefined
+  readonly jumpCount?: number
   readonly awaitingPositions?: boolean
   readonly status: TrackingConnectionStatus
   readonly phase: MissionRuntimePhase
@@ -253,6 +255,7 @@ function decideTrackingHeadline(input: {
   // The pause leads the headline, so its own notice is dropped; anything sent with it stays.
   const shown = withoutPauseNotice(status, paused)
   const issues: string[] = []
+  if (input.jumpCount) issues.push('Verify the GPS jump by radio · open People')
   if (input.mapUpdateFailed) issues.push(MAP_NOT_UPDATING_ISSUE)
   const clockAlarm = clockAlarmOf(input.missionClock)
   const clock = clockAlarm === null ? null : describeMissionClock(clockAlarm)
@@ -299,6 +302,7 @@ function decideTrackingHeadline(input: {
     issues.push('Check the roster in People')
   }
   if (input.mapUpdateFailed) name(MAP_NOT_UPDATING_WORD, PROBLEM_RANK.mapNotUpdating)
+  if (input.jumpCount) name(`${input.jumpCount} GPS jump${input.jumpCount === 1 ? '' : 's'}`, PROBLEM_RANK.conflicting)
   if (clock !== null) name(clock.word, PROBLEM_RANK.clock)
   if (notYet > 0) name(`${notYet} not recorded yet`, PROBLEM_RANK.notRecordedYet)
   if (evidenceFailed) name('Record not saved', PROBLEM_RANK.record)
@@ -445,6 +449,7 @@ export function useTrackingHeadline(awaitingPositions = false): TrackingHeadline
   const rosterProblem = unlisted.size ? `${unlisted.size} ${confirmed ? 'not listed' : 'roster unconfirmed'}` : undefined
   const status = useTrackingStore((state) => state.status)
   const positions = useTrackingStore((state) => state.snapshot.positions)
+  const jumpCount = useTrackingStore(state => gpsJumpDevices(state.snapshot).size)
   const phase = useMissionStore((state) => state.phase)
   const missionId = useMissionStore((state) => state.currentMission?.id ?? null)
   const ingest = useIngestHealthStore((state) => state.summary)
@@ -485,12 +490,12 @@ export function useTrackingHeadline(awaitingPositions = false): TrackingHeadline
   [checkOffGateOpen, checkOffGateOpenedAtMs, checkOffGraceMs, checkOffSinceByDevice, nowMs, positions, stationaryShown, status.warningCodes])
 
   return useMemo(() => describeTrackingHeadline({
-    awaitingPositions, rosterProblem,
+    awaitingPositions, rosterProblem, jumpCount,
     status, phase, positions, ingestRejected: ingest.totalRejected, evidenceState: evidence.state,
     evidenceLossAcknowledged: evidence.acknowledgedLoss !== undefined, conflictCount: evidence.conflictCount,
     stationaryCount, notedCount, stationaryCheckOff, coverage, trailProblem, hiddenLocationCount, allLocationsHidden, mapUpdateFailed, missionClock,
   }),
-  [allLocationsHidden, awaitingPositions, rosterProblem, mapUpdateFailed, missionClock, coverage, trailProblem, evidence.acknowledgedLoss, evidence.conflictCount, evidence.state, hiddenLocationCount, ingest.totalRejected, notedCount, phase, positions, stationaryCheckOff, stationaryCount, status])
+  [allLocationsHidden, awaitingPositions, rosterProblem, jumpCount, mapUpdateFailed, missionClock, coverage, trailProblem, evidence.acknowledgedLoss, evidence.conflictCount, evidence.state, hiddenLocationCount, ingest.totalRejected, notedCount, phase, positions, stationaryCheckOff, stationaryCount, status])
 }
 
 /**

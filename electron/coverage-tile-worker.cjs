@@ -348,7 +348,7 @@ function readChunkSnapshot(missionId, descriptor, readCuts) {
       error.code = 'chunk-stale'
       throw error
     }
-    const query = createCoverageRowsQuery(database, missionId, descriptor.key)
+    const query = createCoverageRowsQuery(database, missionId, descriptor.key, null, null, true)
     return materializeChunk(
       descriptor.key,
       descriptor.contentRev,

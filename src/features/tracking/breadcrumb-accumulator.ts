@@ -435,6 +435,10 @@ function mergePosition(
     if (changedGeometry) deviceState.baselineGeometryErrorBoundMetres = null
   }
   if (existingEntry !== undefined) {
+    // Re-fetching a representative alone cannot corroborate an omitted leg.
+    if (existingEntry.position.trail_jump_before && !entry.position.trail_jump_before) {
+      entry = { ...entry, position: { ...entry.position, trail_jump_before: existingEntry.position.trail_jump_before } }
+    }
     if (positionsEqual(existingEntry.position, entry.position)) {
       return false
     }
@@ -538,6 +542,7 @@ export const COMPARED_POSITION_KEYS = [
   'cache_age_seconds',
   'device_cache_stale',
   'trail_spacing_unverified',
+  'trail_jump_before',
 ] as const satisfies readonly (keyof NormalizedTrackingPosition)[]
 
 // Compile-time exhaustiveness: if a field is added to NormalizedTrackingPosition without being
@@ -751,6 +756,7 @@ function retainDeviceTrailAcrossWindow(
     readonly spatialBucketWidthDegrees: number
   },
   preserveShape = false,
+  replacements?: Map<NormalizedTrackingPosition, NormalizedTrackingPosition>,
 ): {
   readonly positions: readonly TimestampedPosition[]
   readonly geometryErrorBoundMetres: number | null
@@ -821,12 +827,20 @@ function retainDeviceTrailAcrossWindow(
   const shape = selectTrailShape(
     chronological.map(({ position, timestampMs }) => ({
       lat: position.lat, lon: position.lon, ms: timestampMs,
+      accuracy: position.accuracy, trail_jump_before: position.trail_jump_before,
     })),
     maxPositions,
     MAX_THINNED_SPACING_MS,
   )
   return {
-    positions: shape.indices.map(i => chronological[i]!),
+    positions: shape.indices.map(i => {
+      const entry = chronological[i]!
+      const cut = shape.cuts.get(i)
+      if (!cut || entry.position.trail_jump_before) return entry
+      const position = { ...entry.position, trail_jump_before: cut }
+      replacements?.set(entry.position, position)
+      return { ...entry, position }
+    }),
     geometryErrorBoundMetres: shape.geometryErrorBoundMetres,
     timeBucketWidthMs: null,
     spatialBucketWidthDegrees: null,
@@ -851,6 +865,7 @@ export type ThinnedDeviceTrail = {
 export function thinDeviceTrailToBudget(
   positions: readonly NormalizedTrackingPosition[],
   maxPositions: number,
+  replacements?: Map<NormalizedTrackingPosition, NormalizedTrackingPosition>,
 ): ThinnedDeviceTrail {
   const chronological = positions.map(decorateWithTimestamp)
     .sort(compareTimestampedPositions)
@@ -858,6 +873,7 @@ export function thinDeviceTrailToBudget(
   const retention = retainDeviceTrailAcrossWindow(
     chronological,
     Math.max(2, Math.floor(maxPositions)),
+    undefined, false, replacements,
   )
   return {
     positions: retention.positions.map((entry) => entry.position),
@@ -912,6 +928,7 @@ function selectSpatiotemporalRunBoundaries(
     )
     if (
       runLast === null ||
+      entry.position.trail_jump_before ||
       timeBucket !== runTimeBucket ||
       latitudeBucket !== runLatitudeBucket ||
       longitudeBucket !== runLongitudeBucket

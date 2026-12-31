@@ -2,6 +2,7 @@ import type { Feature, FeatureCollection, Geometry, LineString, Point } from 'ge
 
 import { BREADCRUMB_LINE_GAP_THRESHOLD_MS } from './breadcrumb-accumulator'
 import { selectNewestKnownFixes } from './newest-known-fix'
+import { gpsJumpDevices } from './gps-jump'
 import { createTrailPath } from '../../../shared/trail-path.mjs'
 import { createDeviceColor } from './tracking-color'
 import {
@@ -130,6 +131,7 @@ export function createTrackingFeatureCollectionDataKey(
     getObjectIdentityToken(snapshot.devices),
     getObjectIdentityToken(snapshot.positions),
     getObjectIdentityToken(snapshot.breadcrumbs),
+    JSON.stringify(snapshot.gpsJumpDeviceIds),
     snapshot.trailBoundaries?.key,
     !!snapshot.trailBoundariesPending,
     gapThresholdMs,
@@ -151,10 +153,9 @@ export function createDeviceFeatureCollection(
     snapshot.devices.map((device) => [device.device_id, device.name] as const),
   )
 
-  const features: GeoJsonPointFeature[] = selectNewestKnownFixes(
-    snapshot.positions,
-    snapshot.breadcrumbs,
-  ).map((position) => ({
+  const selected = selectNewestKnownFixes(snapshot.positions, snapshot.breadcrumbs)
+  const jumps = gpsJumpDevices(snapshot, undefined, selected)
+  const features: GeoJsonPointFeature[] = selected.map((position) => ({
     type: 'Feature',
     id: `device:${position.device_id}`,
     geometry: {
@@ -164,14 +165,14 @@ export function createDeviceFeatureCollection(
     properties: {
       deviceId: position.device_id,
       featureKind: 'device',
-      name: deviceNameById.get(position.device_id) ?? position.device_id,
+      name: (jumps.has(position.device_id) ? 'GPS jump · ' : '') + (deviceNameById.get(position.device_id) ?? position.device_id),
       color: getStyledDeviceColor(position.device_id, style.deviceColors),
       stale: position.device_cache_stale,
       dataOrigin: position.data_origin,
       sourcePositionId: position.id,
       timestamp: position.timestamp,
-      attention: attentionByDevice[position.device_id]?.state === 'attention',
-      attentionAcknowledged: attentionByDevice[position.device_id]?.acknowledged === true,
+      attention: jumps.has(position.device_id) || attentionByDevice[position.device_id]?.state === 'attention',
+      attentionAcknowledged: !jumps.has(position.device_id) && attentionByDevice[position.device_id]?.acknowledged === true,
     },
   }))
 

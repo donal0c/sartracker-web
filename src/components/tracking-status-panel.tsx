@@ -3,6 +3,7 @@ import type { TrackingConnectionStatus, TrackingSnapshot } from '../features/tra
 import { describeCurrentPositionsFreshness } from '../features/tracking/current-positions-freshness'
 import { POSITION_CONFLICT_GUIDANCE } from '../features/tracking/store-write-outcome'
 import { useTrackingStore } from '../features/tracking/tracking-store'
+import { gpsJumpDevices } from '../features/tracking/gps-jump'
 import { resolveMissionHistoryOmissions } from '../features/layers/breadcrumb-coverage-visibility'
 import { isCriticalTrackingTrustWarning } from '../features/tracking/tracking-trust-warning'
 import { describeTrackingFeed, describeTrackingFreshness } from '../features/tracking/persistent-tracking-health'
@@ -84,12 +85,13 @@ function StandardTrackingStatusPanel(props: TrackingStatusPanelProps) {
   // Online with old or unverified positions is not healthy: same rule as the
   // Devices header and the top bar [M-20].
   const freshnessWarning = describeTrackingFreshness(staleDeviceCount, unverifiedFixTimeCount)
-  const feedHealthy = !unlisted.size && status.mode === 'online' && !criticalTrustWarning && status.warning === null && freshnessWarning === null
+  const jump = gpsJumpDevices(snapshot).size > 0
+  const feedHealthy = !jump && !unlisted.size && status.mode === 'online' && !criticalTrustWarning && status.warning === null && freshnessWarning === null
   // Connection-aware words for old positions: never "Feed connected" while
   // tracking is offline or not connected [DON-358].
-  const feedMessage = !unlisted.size && freshnessWarning === null && status.warning === null
+  const feedMessage = !jump && !unlisted.size && freshnessWarning === null && status.warning === null
     ? null
-    : describeTrackingFeed(status, staleDeviceCount, unverifiedFixTimeCount, '', false, unlisted.size > 0)
+    : describeTrackingFeed(status, staleDeviceCount, unverifiedFixTimeCount, '', false, unlisted.size > 0, jump)
   const modeChipClassName =
     feedHealthy
       ? 'sar-status-chip-success'

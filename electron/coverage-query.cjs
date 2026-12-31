@@ -463,7 +463,9 @@ function readCoverageRows(database, input) {
 }
 
 /** Builds the indexed outing or Unassigned logical-chunk statement. */
-function createCoverageRowsQuery(database, missionId, key, cursor = null, limit = null) {
+function createCoverageRowsQuery(database, missionId, key, cursor = null, limit = null, forTrail = false) {
+  // Only tile drawing needs accuracy. Keep the existing paged evidence contract.
+  const accuracy = forTrail ? ', position.accuracy' : ''
   const cursorSql = cursor === null
     ? ''
     : ' AND (position.timestamp > ? OR (position.timestamp = ? AND position.id > ?))'
@@ -481,7 +483,7 @@ function createCoverageRowsQuery(database, missionId, key, cursor = null, limit 
     const endParams = outing.ended_at === null ? [] : [outing.ended_at]
     return {
       statement: database.prepare(`SELECT position.id, position.source_position_id,
-          position.device_id, position.timestamp, position.lat, position.lon, position.data_origin
+          position.device_id, position.timestamp, position.lat, position.lon, position.data_origin${accuracy}
         FROM positions AS position
         WHERE position.mission_id = ? AND position.device_id = ?
           AND position.timestamp_source = 'fix' AND (position.lat <> 0 OR position.lon <> 0)
@@ -502,7 +504,7 @@ function createCoverageRowsQuery(database, missionId, key, cursor = null, limit 
   }
   return {
     statement: database.prepare(`SELECT position.id, position.source_position_id,
-        position.device_id, position.timestamp, position.lat, position.lon, position.data_origin
+        position.device_id, position.timestamp, position.lat, position.lon, position.data_origin${accuracy}
       FROM positions AS position
       WHERE position.mission_id = ? AND position.device_id = ?
         AND position.timestamp_source = 'fix' AND (position.lat <> 0 OR position.lon <> 0)${cursorSql}

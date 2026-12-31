@@ -55,7 +55,7 @@ export function PersonCard({ people }: { readonly people: readonly PersonRow[] }
           if (!canGo || latitude === null || longitude === null) return
           useMapTargetStore.getState().queueTarget(latitude, longitude, person.name)
           closePerson()
-        }}>Go to</button>
+        }}>{person.gpsJump ? 'Inspect unconfirmed position' : 'Go to'}</button>
     </section>
   )
 }

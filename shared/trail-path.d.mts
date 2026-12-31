@@ -22,6 +22,7 @@ export function createTrailBoundaries(
   suspectFixes?: readonly SuspectFix[],
 ): TrailBoundaries
 type Fix = { readonly timestamp: string, readonly lat: number, readonly lon: number }
+export function isGpsJump(a: Fix, b: Fix, elapsedMs: number): boolean
 export function createTrailPath(
   rows: Iterable<Fix>,
   boundaries?: readonly number[],

@@ -423,6 +423,22 @@ describe('breadcrumb restart-query worker boundary [DON-260]', () => {
     expect(selection.rowIds).toEqual([2, 4])
   })
 
+  it('carries a hidden GPS jump across a reduced restart projection without editing stored fixes [DON-524]', () => {
+    const database = new Database(':memory:')
+    try {
+      database.exec(`CREATE TABLE positions(mission_id, device_id, source_position_id, timestamp, lat, lon, timestamp_source);
+        INSERT INTO positions VALUES
+          ('m', '1', 'a', '2026-01-01T00:00:00Z', 52, -9, 'fix'),
+          ('m', '1', 'b', '2026-01-01T00:00:01Z', 52.01, -9, 'fix'),
+          ('m', '1', 'c', '2026-01-01T00:00:02Z', 52.00001, -9, 'fix');`)
+      const reduced = listBreadcrumbPositions(database, 'm', 2)
+      expect(reduced.positions).toHaveLength(2)
+      expect(reduced.positions[1]).toMatchObject({ source_position_id: 'c', trail_jump_before: 'endpoint' })
+      expect(listBreadcrumbPositions(database, 'm', 3).positions).toHaveLength(3)
+      expect(database.prepare('SELECT * FROM positions').all().some((row: object) => 'trail_jump_before' in row)).toBe(false)
+    } finally { database.close() }
+  })
+
   it('preserves duplicate legacy, invalid-row, endpoint, and tie-selection semantics', () => {
     const database = new Database(':memory:')
     database.exec(`

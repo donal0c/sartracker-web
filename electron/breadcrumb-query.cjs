@@ -90,8 +90,9 @@ function listBreadcrumbPositionsFromReadSnapshot(db, missionId, perDeviceLimit) 
       : fetchPositionRowsByRowId(db, missionId, selection.rowIds)
     // A loop, not push(...rows): every mandatory point is kept, so the
     // selection can exceed the engine's argument limit [DON-338].
-    for (const row of selectedRows) {
-      if (row) positions.push(row)
+    for (const [index, row] of selectedRows.entries()) {
+      const cut = selection.cuts?.get(index)
+      if (row) positions.push(cut ? { ...row, trail_jump_before: cut } : row)
     }
     deviceSelections.push({
       device_id: total.device_id,
@@ -223,6 +224,7 @@ function retainCompactPositionRowsAcrossWindow(
   )
   return {
     rowIds: shape.indices.map(i => unique[i][ROW_ID_INDEX]),
+    cuts: new Map(shape.indices.flatMap((i, index) => shape.cuts.has(i) ? [[index, shape.cuts.get(i)]] : [])),
     geometryErrorBoundMetres: shape.geometryErrorBoundMetres,
     timeBucketWidthMs: null,
     spatialBucketWidthDegrees: null,

@@ -5,6 +5,7 @@ import type {
   TrackingSnapshot,
 } from './tracking-types'
 import { ageTrackingSnapshot, nextAgeingCheckMs } from './position-ageing'
+import { gpsJumpDevices } from './gps-jump'
 import { applyStationaryAttentionSnapshot } from './stationary-attention-store'
 import {
   mergeStoppedReport,
@@ -53,7 +54,11 @@ export function applyTrackingSnapshot(
   missionId?: string | null,
   activeDeviceIds?: readonly string[],
 ): void {
-  useTrackingStore.setState({ snapshot: ageTrackingSnapshot(snapshot, new Date()) })
+  const previous = useTrackingStore.getState().snapshot
+  const jumps = gpsJumpDevices(snapshot, missionId && previousMission === missionId ? previous : undefined)
+  previousMission = missionId
+  const display = jumps.size ? { ...snapshot, gpsJumpDeviceIds: [...jumps] } : snapshot
+  useTrackingStore.setState({ snapshot: ageTrackingSnapshot(display, new Date()) })
   scheduleAgeingCheck()
   applyStationaryAttentionSnapshot(snapshot, missionId, activeDeviceIds)
 }
@@ -72,6 +77,7 @@ export function applyTrackingStatus(status: TrackingConnectionStatus): void {
 }
 
 let ageingTimer: ReturnType<typeof setInterval> | null = null
+let previousMission: string | null | undefined
 
 /**
  * Checks the shown positions again when the next one is due to go out of date.

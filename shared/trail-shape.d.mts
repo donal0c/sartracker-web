@@ -3,4 +3,4 @@ export function selectTrailShape(
   points: readonly { readonly ms: number, readonly lat: number, readonly lon: number }[],
   limit: number,
   gapMs: number,
-): { indices: number[], geometryErrorBoundMetres: number | null }
+): { indices: number[], cuts: ReadonlyMap<number, 'endpoint' | 'span'>, geometryErrorBoundMetres: number | null }

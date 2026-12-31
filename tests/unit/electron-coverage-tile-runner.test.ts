@@ -912,7 +912,7 @@ async function createDatabase(): Promise<string> {
     CREATE TABLE positions (
       id TEXT PRIMARY KEY, mission_id TEXT, device_id TEXT,
       source_position_id TEXT, timestamp TEXT, lat REAL, lon REAL,
-      timestamp_source TEXT NOT NULL DEFAULT 'fix', data_origin TEXT NOT NULL DEFAULT 'live'
+      timestamp_source TEXT NOT NULL DEFAULT 'fix', data_origin TEXT NOT NULL DEFAULT 'live', accuracy REAL
     );
     CREATE INDEX idx_positions_mission_device_timestamp
       ON positions(mission_id, device_id, timestamp);

@@ -1,3 +1,5 @@
+import { isGpsJump } from './trail-path.mjs'
+
 // Upper bound for either WGS84 degree axis. Longitude is scaled locally
 // for ranking only, never for the conservative disclosure.
 const METRES_PER_DEGREE = 111_700
@@ -19,6 +21,29 @@ function importance(x, y, u, v, t, weight) {
  * Input is one validated, chronologically ordered device. Never move a fix.
  */
 export function selectTrailShape(points, limit, gapMs) {
+  const shape = selectIndices(points, limit, gapMs)
+  // An omitted spike must not become a solid crossing between its distant
+  // neighbours. Keep the existing drawing budget, marking only the affected
+  // spans. Compact SQLite rows lack accuracy, so err towards leaving a break.
+  const cuts = new Map()
+  for (let j = 1; j < shape.indices.length; j++) {
+    const end = shape.indices[j]
+    const start = shape.indices[j - 1]
+    if (end === start + 1) continue
+    // A warning on the latest position is warranted only when it is itself
+    // the end of the suspect leg, not after a consistent recovery.
+    for (let i = end; i > start; i--) {
+      if (points[i].trail_jump_before || isGpsJump(points[i - 1], points[i], points[i].ms - points[i - 1].ms)) {
+        cuts.set(end, i === end && points[i].trail_jump_before !== 'span' ? 'endpoint' : 'span')
+        break
+      }
+    }
+  }
+  return { ...shape, cuts }
+}
+
+/** Choose the same bounded shape for live, cached and stored trails. */
+function selectIndices(points, limit, gapMs) {
   const excess = points.length - limit
   if (excess > 0 && excess <= 32) {
     const trimmed = trimSmallPoll(points, excess, gapMs)

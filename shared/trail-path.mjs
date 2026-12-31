@@ -79,13 +79,35 @@ export function suspectTime(evidence) {
   return Number.isFinite(time) ? time : null
 }
 
-/** Great-circle distance between validated WGS84 fixes. Only needed at a silence. */
-function movedBeyondReportingDistance(a, b) {
+/** Compare validated WGS84 fixes without rounding distance or elapsed time. */
+function fartherThan(a, b, metres) {
+  // The axis sum bounds the shortest route, even across the date line.
+  if ((Math.abs(b.lat - a.lat) + Math.abs(b.lon - a.lon)) * 111700 <= metres) return false
+  if (metres >= Math.PI * 6_371_008.8) return false
   const radians = Math.PI / 180
   const h = Math.sin((b.lat - a.lat) * radians / 2) ** 2 +
     Math.cos(a.lat * radians) * Math.cos(b.lat * radians) *
     Math.sin((b.lon - a.lon) * radians / 2) ** 2
-  return h > Math.sin(25 / (2 * 6_371_008.8)) ** 2
+  return h > Math.sin(metres / (2 * 6_371_008.8)) ** 2
+}
+
+/** Missing or invalid accuracy cannot establish that two reports overlap. */
+function radius(fix) {
+  return Number.isFinite(fix.accuracy) && fix.accuracy > 0 ? fix.accuracy : 0
+}
+
+/**
+ * Presentation guard, never a rejection or an inferred travel mode [DON-524].
+ * Only flag gross excursions (the existing 500 m outlier scale) that would
+ * exceed even roughly sonic travel after allowing both reported radii.
+ * The floor also protects aircraft and GPS scatter at tied/rounded seconds.
+ * Never infer a speed from a server contact or device clock.
+ */
+export function isGpsJump(a, b, elapsedMs) {
+  if (!(elapsedMs >= 0) || a.fix_time_unverified || b.fix_time_unverified ||
+      (a.timestamp_source && a.timestamp_source !== 'fix') ||
+      (b.timestamp_source && b.timestamp_source !== 'fix')) return false
+  return fartherThan(a, b, Math.max(500, 340 * (elapsedMs / 1000) + radius(a) + radius(b)))
 }
 
 /**
@@ -114,8 +136,9 @@ export function createTrailPath(rows, boundaries = [], longSilenceMs = LONG_SILE
       while (boundary < boundaries.length && boundaries[boundary] <= previousTime) boundary++
     }
     const interrupted = invalidBoundaries || !ordered || boundaries[boundary] <= time ||
+      row.trail_jump_before || isGpsJump(previous, row, elapsed) ||
       (elapsed >= CHECK_IN_MS && (row.trail_spacing_unverified || previous.trail_spacing_unverified))
-    const gap = !interrupted && elapsed >= CHECK_IN_MS && movedBeyondReportingDistance(previous, row)
+    const gap = !interrupted && elapsed >= CHECK_IN_MS && fartherThan(previous, row, 25)
     const point = [row.lon, row.lat]
     if (interrupted || gap || elapsed > longSilenceMs) {
       if (gap) parts.push({ coordinates: [coordinates.at(-1), point], gap: true })
