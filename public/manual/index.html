@@ -675,6 +675,16 @@
             first line. Folding never discards what you were typing.
           </p>
           <p>
+            A radio added individually stays in <strong>People</strong> even when it disappears
+            from the tracking server’s list. Look for <strong>Not listed by server</strong>
+            and check with the team. <strong>Roster unconfirmed</strong> means the current list
+            could not be verified. A last known position may still be shown. If a choice
+            disappears before you press <strong>Add</strong>, check the connection and choose again.
+            <strong>Cannot add</strong> means nothing was added by that request.
+            During an outage, you can still choose an individual from the <strong>Last known list</strong>.
+            Check the radio ID with the team first. After reconnecting, wait for the refreshed list.
+          </p>
+          <p>
             If a change cannot be confirmed, check the saved list before trying again. The warning
             stays until you press <strong>I’ve checked the list</strong>. This clears the warning only.
             If the list cannot be read, press <strong>Reload saved list</strong>. Positions may still
@@ -834,6 +844,7 @@
             <li><strong>Start a new mission instead</strong> asks first: <em>Finish it, start new</em> finishes the unfinished mission (its record is kept and can still be reviewed) and opens the new-mission screen. <em>Go back</em> changes nothing. Use it only if the unfinished mission is <em>not</em> the current incident.</li>
             <li>Keep <strong>one</strong> mission open across a multi-day search, even if the app or computer is closed overnight. Finish only at stand-down. Do not start a new mission each day to save space.</li>
             <li>If only the map window crashes (for example it runs out of memory), SAR Tracker reopens it by itself and shows <strong>SAR Tracker map window reopened</strong>. Press OK, resume the mission if asked, and check that tracking is live and team positions are updating. If the window crashes again and again, SAR Tracker says <strong>map window keeps crashing</strong> and closes; start it again and resume.</li>
+            <li>After any crash, SAR Tracker reads the unfinished mission's position history from the tracking server again, because a position could have arrived without being saved. Until that finishes, the history status says saved history <strong>has not been reconciled</strong>. Keep tracking connected until it clears; if you finish the mission first, the warning stays.</li>
             <li>After a serious fault SAR Tracker says <strong>the app will relaunch</strong>. If it has not reopened within a minute, start it again yourself and resume.</li>
             <li>If closing takes a long time, SAR Tracker asks <strong>SAR Tracker is not responding</strong>. <em>Wait</em> gives the map window more time to save the latest track points. <em>Close now</em> closes anyway (during a reload the button reads <em>Reload now</em>); any track points not yet saved for the active mission are shown as possibly missing. If even that question cannot be shown, SAR Tracker shows an error and keeps waiting; force quit only if it stays stuck.</li>
           </ul>
@@ -927,7 +938,7 @@
             <tbody>
               <tr><td><strong>MISSION BREADCRUMB STORAGE FAILED</strong></td><td>Positions may still be live, but saved history might not survive a restart. Export a support bundle before restarting if it is safe to.</td></tr>
               <tr><td><strong>TRACKING FALLBACK CACHE UPDATE FAILED</strong></td><td>The saved mission is still correct, but the last-known view after a restart may be out of date.</td></tr>
-              <tr><td><strong>BREADCRUMB EVIDENCE WARNING</strong></td><td>Some rows in a history reply were rejected. Valid fixes carry on; the rejected rows are kept out of the trail.</td></tr>
+              <tr><td><strong>BREADCRUMB EVIDENCE WARNING</strong></td><td>Some rows in a history reply were rejected. Valid fixes carry on; the rejected rows are kept out of the trail. A rejected row that names a different tracker is recorded against the tracker the app asked about, and does not break the other tracker's trail.</td></tr>
               <tr><td><strong>EARLIER POSITIONS LEFT OUT</strong></td><td>The server's earlier history for the named device had rows the app could not use, so they are missing from the trail for the times shown. <strong>No usable position</strong> means that for some or all of that time the server sent nothing the app could use. Do not read that stretch as "nobody was there"; check with the team. The rows are kept as evidence. The warning stays until the mission is finished, and comes back when you resume the mission after a restart, even if tracking is not connected.</td></tr>
               <tr><td><strong>PARTICIPANT HISTORY REFUSED</strong></td><td>The app asked for the earlier history of the device shown (by its Traccar number) and the server sent positions for a different device. They are kept off the trail, the history is still missing and Finish stays blocked. The app keeps trying. If it does not clear, tell your technical lead.</td></tr>
               <tr><td><strong>EARLIER POSITIONS CHECK FAILED</strong></td><td>The app could not read whether earlier positions were left out of this mission. Do not assume the trails are complete. It keeps trying; restart the app if this does not clear.</td></tr>
@@ -1503,6 +1514,8 @@
             <li>Tabs: <strong>Mission Details</strong> (counts, dates, the audit log), <strong>Replay</strong>, <strong>Search Passes</strong>, <strong>Marker Log</strong>, <strong>Layer Console</strong>.</li>
             <li>In <strong>Marker Log</strong>, use <strong>Irish Grid</strong> for the TM65 letter reference. It keeps the entered precision when the reference matches the saved position. Otherwise it uses the saved latitude and longitude. <strong>Outside Ireland</strong> means the position is beyond the supported grid area. <strong>ITM</strong> is the separate pair of recorded metre coordinates.</li>
             <li>In <strong>Marker Log</strong>, <strong>Open Attachment</strong> sends a viewing copy of the marker's photo or file to your default app, for current and finished missions. The original evidence stays unchanged. Changes made in the other app are not saved to the mission, and SAR Tracker deletes its viewing copies when it closes, or the next time it starts if another app still has one open. To keep an edited version, save it to a folder of your own. If another app leaves extra files beside a viewing copy, SAR Tracker deletes nothing in that folder while they are there, and Review shows where it is. Viewing copies kept this way count towards the space allowed for them. If that space runs out, SAR Tracker says so and does not open another attachment until you move anything you need out of that folder and delete the rest. Files left there by beta 13.9 are also kept until you delete them, because SAR Tracker cannot tell its own copies from yours. If the marker's attachment has changed since Review loaded, Review asks you to <strong>Refresh</strong> before opening it. If the saved file no longer matches the copy recorded when it was added, Review does not open it and warns you that it was altered. Do not rely on it as evidence. Files saved before SAR Tracker recorded this check still open, but cannot be checked.</li>
+            <li>In <strong>Marker Log</strong>, <strong>Zoom</strong> moves the live map, so it works only for the mission that is running or paused. For any other mission it is off, and Review says why. The marker search and type filter clear when Review moves to another mission.</li>
+            <li>If an archive attempt failed, the audit log says why, where SAR Tracker recorded a reason, and gives a code to quote to support.</li>
             <li>The audit log hides raw position chatter by default. Tick <strong>Show every position update</strong> to see it.</li>
           </ul>
 
@@ -1518,11 +1531,12 @@
             <li>Where dots overlap, zoom in or hide a category to inspect another point. If you move the map before the details appear, click the dot again.</li>
             <li>If Replay says the map is still updating, click again once the points settle. If details are unavailable, press <strong>Replay data known at this time</strong> again.</li>
             <li>Tick or untick the categories to focus. This only changes the Replay map.</li>
-            <li>If another mission opens while Replay is still loading, that Replay is cancelled. Press <strong>Replay data known at this time</strong> again for the mission now shown.</li>
+            <li>If you close Review, or another mission opens, while Replay is still loading, SAR Tracker asks that Replay to stop. It may still be running for a while and may slow the next one. Press <strong>Replay data known at this time</strong> to run it again for the mission now shown. Changing tab does not cancel it.</li>
             <li>Press <strong>Return to Live / now</strong> to leave.</li>
           </ol>
           <p>
-            Replay is read-only and never touches the live map. It does not replay your old zoom or panels;
+            Replay is read-only and never touches the live map. It does not check whether live positions are
+            arriving: read the tracking status in the top bar for that. It does not replay your old zoom or panels;
             it shows evidence. Future times are refused. A time that does not exist (clocks going forward) is
             refused. In the repeated autumn hour you are asked to choose which one you mean. If something is
             missing or could not be drawn, Replay says so instead of showing a clean map.
@@ -1579,6 +1593,8 @@
           <p>
             If an attachment or other file will not open from Review, a <strong>File not opened</strong> line
             and notice appear in the same two places. They stay until the file opens or you press <strong>Dismiss</strong>.
+            If the notice says the file was altered or damaged, or that its integrity record is damaged, do not
+            rely on it as evidence. Leave it where it is and report it.
           </p>
         </section>
 
@@ -1661,10 +1677,15 @@
           </figure>
           <p>
             <strong>Restore for correction</strong> needs an authorizing admin and a reason. It opens a new live
-            revision; the earlier archive is never changed. If a photo file is removed or changed while the restore
+            revision; the earlier archive is never changed. If Review then says <strong>Mission panel not
+            updated</strong>, the Mission panel may still show the old status. Press <strong>Refresh</strong> in
+            Review until the notice goes. If a photo file is removed or changed while the restore
             runs, or is recorded under the wrong photo ID, the restore stops and the mission stays locked. Do not open, move or edit
             the mission's photo files outside SAR Tracker during a restore: a change in its last moments cannot be detected. <strong>Admin Unlock</strong> on the Governance card
             also needs a named admin and a reason. Use both only when your coordinator tells you to.
+            If SAR Tracker says the <strong>photo or marker records do not match the mission's history</strong>, the restore
+            stops, or the restored mission will not open or archive, because a photo or marker could be shown in the wrong
+            place. Nothing was changed. Archive Cleanup cannot fix this. Leave the mission files untouched, export a support bundle and contact support.
             Older archives labelled <strong>Legacy unencrypted</strong> open without a passphrase, and are not
             upgraded.
           </p>

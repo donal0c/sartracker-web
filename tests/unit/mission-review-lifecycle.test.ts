@@ -51,6 +51,7 @@ describe('Mission Review lifecycle', () => {
     root = createRoot(container)
     controller = {
       load: vi.fn().mockResolvedValue(undefined),
+      cancelRunningReplay: vi.fn(),
       selectMission: vi.fn().mockResolvedValue(undefined),
       refreshSelectedMission: vi.fn().mockResolvedValue(undefined),
       setIncludeTelemetry: vi.fn().mockResolvedValue(undefined),

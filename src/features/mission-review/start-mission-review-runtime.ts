@@ -13,7 +13,7 @@ import type {
   Outing,
 } from '../../infrastructure/mission-store/tauri-mission-store'
 import { rankGovernanceCandidates } from '../mission/start-mission-governance-runtime'
-import { archiveRecoveryGuidance } from '../mission/mission-archive-error'
+import { PHOTO_RECORDS_CONFLICT_GUIDANCE, archiveRecoveryGuidance } from '../mission/mission-archive-error'
 import type { LayerCatalogStore } from '../../infrastructure/layer-catalog-store/tauri-layer-catalog-store'
 import type { ArchiveReviewPublicSession } from '../../infrastructure/archive-review/archive-review-types'
 import type { ArchiveReviewAttachmentPage } from '../../infrastructure/archive-review/electron-archive-review-source'
@@ -226,6 +226,8 @@ export type MissionReviewController = {
   readonly loadNextReplayObjects: () => Promise<void>
   readonly loadPreviousReplayObjects: () => Promise<void>
   readonly returnToLive: () => void
+  /** Stops Replay work still running when the operator leaves it. Evidence already read stays. */
+  readonly cancelRunningReplay: () => void
   readonly searchSearchOperations: (
     kind: SearchOperationPageKind,
     search: string,
@@ -304,6 +306,9 @@ const EMPTY_RUNTIME: MissionReviewRuntimeState = {
     },
   },
 }
+
+/** Holds whether or not the cancellation succeeds, so it never claims that the read ended. */
+const REPLAY_UNFINISHED_MESSAGE = 'Replay was left unfinished because Review closed or another mission was opened. It may still be running and may slow the next one. Press Replay data known at this time to run it again'
 
 export async function startMissionReviewRuntime(
   dependencies: StartMissionReviewRuntimeDependencies,
@@ -386,6 +391,9 @@ export async function startMissionReviewRuntime(
       invalidateReplay()
       state = { ...state, replay: { ...EMPTY_RUNTIME.replay } }
       publishRuntime()
+    },
+    cancelRunningReplay: () => {
+      if (stopRunningReplay()) publishRuntime()
     },
     searchSearchOperations: async (kind, search) => {
       await loadSearchOperationPage(kind, search, undefined, 1)
@@ -506,6 +514,7 @@ export async function startMissionReviewRuntime(
     let startedReviewRequestId: string | null = null
     cancelActiveReviewRead()
     if (targetMissionId !== null && targetMissionId !== state.selectedMissionId) {
+      stopRunningReplay()
       replayToken += 1
       cancelActiveReplayRead()
     }
@@ -531,6 +540,9 @@ export async function startMissionReviewRuntime(
       if (!targetOnly) requestedMissionId = selectedMission?.id ?? null
 
       if (selectedMission?.id !== state.selectedMissionId) {
+        // Replay may have started while the list was loading. If the next mission
+        // then fails to load, this one stays on screen and must not keep a spinner.
+        if (stopRunningReplay()) publishRuntime()
         invalidateReplay()
       }
 
@@ -1081,6 +1093,37 @@ export async function startMissionReviewRuntime(
     resetReplayObjectPagination()
   }
 
+  /**
+   * Cancels Replay work in flight, fences its late results and says that it was
+   * left unfinished, so no spinner outlives its request. Returns whether anything
+   * was still shown as loading. A failed cancellation is logged.
+   */
+  function stopRunningReplay(): boolean {
+    const { replay } = state
+    const mapLoading = replay.mapEvidence?.status === 'loading'
+    const reading = replay.loading || replay.loadingMore || replay.outingFilters.loading
+    if (!mapLoading && !reading) return false
+    // A read replaced by another leaves its loading flag set. If that other read has
+    // settled, nothing is running, and the reason it failed must stay on screen.
+    const requestRunning = activeReplayRequestId !== null
+    replayToken += 1
+    cancelActiveReplayRead()
+    state = {
+      ...state,
+      replay: {
+        ...replay,
+        loading: false,
+        loadingMore: false,
+        outingFilters: { ...replay.outingFilters, loading: false },
+        error: requestRunning ? REPLAY_UNFINISHED_MESSAGE : replay.error,
+        ...(replay.mapEvidence === undefined || !mapLoading ? {} : {
+          mapEvidence: { ...replay.mapEvidence, status: 'error', message: `${REPLAY_UNFINISHED_MESSAGE}.` },
+        }),
+      },
+    }
+    return true
+  }
+
   function resetReplayObjectPagination(): void {
     replayObjectPageCursors = [null]
     replayObjectPageIndex = 0
@@ -1135,6 +1178,9 @@ function liveReviewUnavailableMessage(mission: Mission): string | null {
   }
   if (mission.storage_state === 'archived') {
     return 'This mission is stored in its verified archive. Open it from Saved Mission Archives for read-only Review.'
+  }
+  if (mission.storage_state === 'photo_records_conflict') {
+    return `Live Review is unavailable. ${PHOTO_RECORDS_CONFLICT_GUIDANCE}`
   }
   return 'This mission has a blocked cleanup state. Open Review Archive Cleanup and resolve its checked state before opening ordinary live Review.'
 }

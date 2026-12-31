@@ -75,11 +75,59 @@ describe('startParticipantRuntime [DON-271]', () => {
     expect(states.at(-1)).toMatchObject({ activeMissionId: 'mission-1', boundariesLoaded: false })
   })
 
+  it('refuses a stale Add before the picker has rendered a new catalogue [DON-522]', async () => {
+    const store = createStore()
+    const states: unknown[] = []
+    const runtime = await startParticipantRuntime({ participantStore: store, applyRuntime: state => states.push(state) })
+    await runtime.refreshMission('mission-1')
+    runtime.applyGroups([{ group_id: 'g', name: 'Group', parent_group_id: null }])
+    await runtime.applyRoster([device('d', null)])
+    runtime.applyGroups([])
+    await runtime.applyRoster([])
+    store.listMissionParticipants.mockClear()
+    await runtime.addParticipant({ kind: 'device', ref: 'd', confirmed_by: 'Operator' })
+    await runtime.addParticipant({ kind: 'group', ref: { traccar_group_id: 'g', name: 'Group' }, confirmed_by: 'Operator' })
+    expect(store.addMissionParticipant).not.toHaveBeenCalled()
+    expect(store.listMissionParticipants).not.toHaveBeenCalled()
+    expect(states.at(-1)).toMatchObject({ changeNotices: [
+      expect.stringMatching(/^Cannot add .*Choose again/), expect.stringMatching(/^Cannot add .*Choose again/),
+    ] })
+    const showRefusal = vi.fn()
+    await runtime.addParticipant({ kind: 'device', ref: 'new', confirmed_by: 'Operator' }, showRefusal)
+    expect(showRefusal).toHaveBeenCalledWith(expect.stringMatching(/^Cannot add .*Choose again/))
+    expect(store.listMissionParticipants).not.toHaveBeenCalled()
+    expect(states.at(-1)).toMatchObject({ changeNotices: [
+      expect.stringMatching(/^Cannot add .*Choose again/), expect.stringMatching(/^Cannot add .*Choose again/),
+    ] })
+  })
+
+  it('requires deliberate last-known selection and a current list after reconnect [DON-522]', async () => {
+    const store = createStore()
+    const states: unknown[] = []
+    const runtime = await startParticipantRuntime({ participantStore: store, applyRuntime: state => states.push(state) })
+    await runtime.refreshMission('mission-1')
+    const input = { kind: 'device' as const, ref: 'd', confirmed_by: 'Operator' }
+    const roster = [device('d', null)]
+    await runtime.applyRoster(roster)
+    runtime.supersedeCatalogue()
+    expect(states.at(-1)).toMatchObject({ rosterLastKnown: true, rosterReconnectPending: true })
+    await runtime.addParticipant(input)
+    expect(store.addMissionParticipant).not.toHaveBeenCalled()
+    await runtime.applyRoster(roster)
+    expect(states.at(-1)).toMatchObject({ rosterLastKnown: false, rosterReconnectPending: false })
+    await runtime.applyRoster(roster, undefined, { complete: true, lastKnown: true })
+    await runtime.addParticipant(input)
+    expect(store.addMissionParticipant).not.toHaveBeenCalled()
+    await runtime.addParticipant(input, undefined, true)
+    expect(store.addMissionParticipant).toHaveBeenCalledOnce()
+  })
+
   it('distinguishes rejected participant edits from failed or partial boundary reads [DON-400]', async () => {
     const store = createStore()
     const states: unknown[] = []
     const runtime = await startParticipantRuntime({ participantStore: store, applyRuntime: state => states.push(state) })
     await runtime.refreshMission('mission-1')
+    await runtime.applyRoster([device('device-1', null)])
     store.addMissionParticipant.mockRejectedValueOnce(new Error('Already active'))
     await runtime.addParticipant({ kind: 'device', ref: 'device-1', confirmed_by: 'Operator',
       effective_from: GROUP_PARTICIPANT.effective_from })
@@ -179,6 +227,7 @@ describe('startParticipantRuntime [DON-271]', () => {
     const first = device('device-1', 'group-1')
     const second = device('device-2', 'group-1')
     await runtime.refreshMission('mission-1')
+    runtime.applyGroups([{ group_id: 'group-1', name: 'Hill Team', parent_group_id: null }])
     await runtime.applyRoster([first])
     const reply = createDeferred<MissionParticipant>()
     store.addMissionParticipant.mockReturnValueOnce(reply.promise)
@@ -1200,6 +1249,7 @@ describe('startParticipantRuntime [DON-271]', () => {
       applyRuntime: vi.fn(),
     })
     await runtime.refreshMission('mission-1')
+    runtime.applyGroups([{ group_id: 'group-1', name: 'Hill Team', parent_group_id: null }])
     await runtime.applyRoster([device('device-1', 'group-1')])
 
     const result = await runtime.addParticipant({
@@ -1292,6 +1342,7 @@ describe('startParticipantRuntime [DON-271]', () => {
       applyRuntime: (state) => states.push(state),
     })
     await runtime.refreshMission('mission-a')
+    await runtime.applyRoster([device('device-a', null)])
     const pending = runtime.addParticipant({
       kind: 'device', ref: 'device-a', confirmed_by: 'Coordinator',
     })
@@ -1385,10 +1436,12 @@ describe('startParticipantRuntime [DON-271]', () => {
       applyRuntime: (state) => states.push(state),
     })
     await runtime.refreshMission('mission-a')
+    await runtime.applyRoster([device('device-a', null)])
     const pendingA = runtime.addParticipant({
       kind: 'device', ref: 'device-a', confirmed_by: 'Coordinator',
     })
     await runtime.refreshMission('mission-b')
+    await runtime.applyRoster([device('device-b', null), device('device-c', null)])
     const pendingB = runtime.addParticipant({
       kind: 'device', ref: 'device-b', confirmed_by: 'Coordinator',
     })

@@ -65,10 +65,11 @@ export function describeCardTime(row: Pick<DeviceWorkspaceRow, 'fixTime' | 'fixT
 }
 
 function describePerson(row: DeviceWorkspaceRow, time: ReturnType<typeof describeCardTime>, { live, lastConfirmedAt, paused = false }: PeopleLiveness): { readonly statusText: string; readonly tone: PersonTone; readonly urgency: number; readonly onlyPaused: boolean } {
-  if (!row.hasFix) return { statusText: 'No position yet', tone: 'attention', urgency: 1, onlyPaused: false }
+  if (!row.hasFix) return { statusText: [row.rosterWarning, 'No position yet'].filter(Boolean).join(' · '), tone: 'attention', urgency: 1, onlyPaused: false }
   // The age of the position being drawn, never of the last contact with the device.
   const { age, uncertain } = time
   const notes: string[] = []
+  if (row.rosterWarning) notes.push(row.rosterWarning)
   // SAR-QA-016: a stationary warning stays visible until movement clears it.
   if (row.stationaryAttention) {
     const elapsed = row.attentionElapsedDisplay.replace(' without meaningful movement', '')
@@ -95,7 +96,7 @@ function describePerson(row: DeviceWorkspaceRow, time: ReturnType<typeof describ
   if (pausedOwnProblem !== null) notes.push(pausedOwnProblem)
   if (row.ingestWarning !== null) notes.push('bad position report rejected')
   if (notes.length > 0) {
-    const ownProblem = quietBeforeStop || pausedOwnProblem !== null || uncertain || row.ingestWarning !== null || (live && sourceProvenance(row) !== 'Last known')
+    const ownProblem = row.rosterWarning || quietBeforeStop || pausedOwnProblem !== null || uncertain || row.ingestWarning !== null || (live && sourceProvenance(row) !== 'Last known')
     const urgency = row.stationaryAttention ? (row.attentionAcknowledged ? 1 : 0) : ownProblem ? 2 : SHARED_OUTAGE_URGENCY
     return { statusText: notes.join(' · '), tone: 'attention', urgency, onlyPaused: paused && !live && urgency === SHARED_OUTAGE_URGENCY }
   }
@@ -115,8 +116,9 @@ export function buildPeopleRows(
     const time = describeCardTime(row, nowMs)
     const { statusText, tone, urgency, onlyPaused } = describePerson(row, time, liveness)
     const { age, warning, uncertain } = time
-    const lastKnown = !liveness.live || row.dataOrigin === 'cache' || row.currentUnconfirmed
+    const lastKnown = !liveness.live || row.dataOrigin === 'cache' || row.currentUnconfirmed || row.rosterWarning
     const notes = [
+      row.rosterWarning,
       lastKnown ? 'Last known' : row.status === 'offline' ? 'Offline' : row.status === 'unknown' ? 'Not confirmed' : null,
       time.staleReport ? 'Out of date report' : warning && !uncertain ? 'Out of date' : null,
       row.ingestWarning !== null ? 'Bad position report rejected' : null,

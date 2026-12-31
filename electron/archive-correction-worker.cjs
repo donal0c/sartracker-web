@@ -6,7 +6,7 @@ const Database = require('better-sqlite3')
 const { rehydrateMissionFromSnapshot } = require('./archive-rehydrate.cjs')
 const { rewriteAttachmentReferences } = require('./archive-correction-attachment-references.cjs')
 const { assertCorrectionCanBeArchivedAgain } = require('./archive-correction-rearchive-limit.cjs')
-const { assertCorrectionUnlockReadable, serializeCorrectionUnlockDetails } = require('./archive-correction-unlock-event.cjs')
+const { PHOTO_RECORDS_CONFLICT, assertCorrectionUnlockReadable, serializeCorrectionUnlockDetails } = require('./archive-correction-unlock-event.cjs')
 const {
   deriveArchiveLifecycleEventId,
   readCurrentMissionFinalizationBoundary,
@@ -211,7 +211,7 @@ async function runCorrection(request) {
         assertBoundAttachmentRoot(custodyState)
         // Refused photo references roll back completely here, so the caller sees the
         // reason. Other failures keep their copies for the recovery process.
-        const removesCopies = error?.code === 'ARCHIVE_REHYDRATE_ATTACHMENT_INVALID'
+        const removesCopies = ['ARCHIVE_REHYDRATE_ATTACHMENT_INVALID', PHOTO_RECORDS_CONFLICT].includes(error?.code)
         const inspection = prepareCorrectionAttachmentCustodyReconciliation({
           db: database,
           plan: custodyState.plan,

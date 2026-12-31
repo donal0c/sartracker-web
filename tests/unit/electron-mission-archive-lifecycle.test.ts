@@ -17,7 +17,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { isArchiveUnconfirmed, readMissionArchiveErrorCode } from '../../src/features/mission/mission-archive-error'
 import { archiveVerificationRetryAvailability } from '../../src/features/mission-review/start-mission-archive-review-runtime'
-import type { MissionArchiveInfo } from '../../src/infrastructure/mission-store/tauri-mission-store'
+import { buildMissionReviewSnapshot } from '../../src/features/mission-review/mission-review-model'
+import type {
+  Mission,
+  MissionArchiveInfo,
+  MissionEvent,
+} from '../../src/infrastructure/mission-store/tauri-mission-store'
 
 const require = createRequire(import.meta.url)
 const Database = require('better-sqlite3')
@@ -390,6 +395,13 @@ describe('encrypted mission archive lifecycle integration', () => {
       expect(JSON.parse(String(failures[0]?.details_json))).toMatchObject({
         error_code: 'ARCHIVE_REPLAY_CLOCK_CONFLICT',
       })
+      // Review reads this same saved record, so it must say why, not only that it failed [DON-476].
+      const reviewed = await store.getMission(mission.id) as unknown as Mission
+      expect(buildMissionReviewSnapshot({
+        mission: reviewed, info: { schema_version: 13, database_path: '', backup_path: '' },
+        events: failures as unknown as readonly MissionEvent[], markers: [], devices: [], breadcrumbCount: 0,
+        drawings: [], helicopters: [], gpxImports: [], layerMetadata: [],
+      }).eventRows[0]?.description).toMatch(/^Archive failed\. Check the computer clock/u)
       await store.finalizeMission(mission.id, custody)
       expect(times()).toEqual(recorded)
       expect(await store.listMissionArchives(mission.id)).toEqual([

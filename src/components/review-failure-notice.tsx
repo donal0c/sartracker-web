@@ -1,13 +1,15 @@
 import { useLayoutEffect, useRef } from 'react'
 
-import { describeReviewFailure, useReviewFailureStore } from '../features/mission-review/review-failure-store'
+import { describeReviewFailure, reviewFailureAdvice, useReviewFailureStore } from '../features/mission-review/review-failure-store'
 
 /**
  * Lists, inside Review and above its tabs, each search assignment or pass that
  * could not be recorded and each file that could not be opened. Each stays until
- * dismissed or until that same entry succeeds. The newest is first and scrolled
- * into view, under a count that never scrolls away. While any is outstanding, the
- * strip under the top bar says so whether or not Review is open.
+ * dismissed or until that same entry succeeds. An out-of-date Mission panel stays
+ * until it is re-read, because dismissing would hide a panel that is still
+ * wrong. The newest is first and scrolled into view, under a count that never
+ * scrolls away. While any is outstanding, the strip under the top bar says so
+ * whether or not Review is open.
  */
 export function ReviewFailureNotice() {
   const failures = useReviewFailureStore((state) => state.failures)
@@ -36,12 +38,10 @@ export function ReviewFailureNotice() {
             <ul className="mt-2 text-xs leading-relaxed">
               {failure.details.map((detail) => <li className="break-words" key={detail}>{detail}</li>)}
             </ul>
-            <p className="mt-2 text-xs leading-relaxed">
-              {failure.kind === 'file'
-                ? 'Check that the file is still there, then open it again from that mission in Review.'
-                : 'Keep a note of these details. Check Search Passes for that mission before entering them again.'}
+            <p className="mt-2 text-xs leading-relaxed" data-testid="review-failure-advice">
+              {reviewFailureAdvice(failure)}
             </p>
-            <button
+            {failure.kind === 'mission-panel' ? null : <button
               className="sar-button mt-3 px-3 py-1.5 text-[11px] font-bold uppercase tracking-wider"
               data-testid="review-failure-dismiss"
               onClick={(event) => {
@@ -51,7 +51,7 @@ export function ReviewFailureNotice() {
               type="button"
             >
               Dismiss
-            </button>
+            </button>}
           </section>
         ))}
       </div>

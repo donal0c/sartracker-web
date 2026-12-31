@@ -122,6 +122,7 @@ function createRendererTeardownCoordinator(dependencies) {
             await persistEvidenceLossForScopes(currentScopes.filter(
               (scope) => !provisionalMissionIds.has(scope.mission_id),
             ))
+            await withdrawHistoryClaims()
             await consumeRendererEvidencePending(lossScopes)
           }
           state = 'settled'
@@ -213,6 +214,15 @@ function createRendererTeardownCoordinator(dependencies) {
     return result?.resolved_scopes ?? []
   }
 
+  /**
+   * A lost renderer may have held received positions it had not saved, so open
+   * missions' history must be read again before it counts as complete [DON-462].
+   */
+  async function withdrawHistoryClaims() {
+    if (typeof missionStore.withdrawOpenMissionHistoryClaims !== 'function') return
+    await missionStore.withdrawOpenMissionHistoryClaims()
+  }
+
   /** Writes sticky blockers for every named mission after confirmed renderer loss. */
   async function persistUnfinalizedMissionEvidenceLoss() {
     const incidentScopes = await resolveRendererEvidenceIncidents('lost')
@@ -222,6 +232,7 @@ function createRendererTeardownCoordinator(dependencies) {
       (scope) => !incidentMissionIds.has(scope.mission_id),
     ))
     const lossScopes = mergeRendererEvidenceScopes(incidentScopes, currentScopes)
+    await withdrawHistoryClaims()
     await consumeRendererEvidencePending(lossScopes)
     return lossScopes
   }

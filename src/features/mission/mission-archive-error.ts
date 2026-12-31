@@ -1,10 +1,14 @@
 const ARCHIVE_ERROR_CODE = /^ARCHIVE_[A-Z0-9_]{1,80}$/u
 const ARCHIVE_ERROR_MESSAGE_SUFFIX = /\((ARCHIVE_[A-Z0-9_]{1,80})\)\.?$/u
 export const ARCHIVE_RECOVERY_GUIDANCE = 'Wait for archive recovery. If still blocked, restart SAR Tracker when safe. If the warning persists, export a support bundle and contact support.'
+/** Shown wherever photo or marker records contradict the mission history [DON-468]. */
+export const PHOTO_RECORDS_CONFLICT_GUIDANCE = 'This mission\'s photo or marker records do not match its history, so a photo or marker could be shown in the wrong place. Nothing was changed. Leave the mission files untouched. Export a support bundle and contact support.'
 export type ArchiveRecoveryCode = 'ARCHIVE_CORRECTION_ATTACHMENT_RECOVERY_REQUIRED' | 'ARCHIVE_REHYDRATE_COMMIT_UNVERIFIED'
+  | 'ARCHIVE_PHOTO_RECORDS_CONFLICT'
 
-/** A restart can retry attachment checks but cannot prove an uncertain correction. */
+/** A restart can retry attachment checks but cannot prove an uncertain correction or mend damaged records. */
 export function archiveRecoveryGuidance(code?: ArchiveRecoveryCode): string {
+  if (code === 'ARCHIVE_PHOTO_RECORDS_CONFLICT') return PHOTO_RECORDS_CONFLICT_GUIDANCE
   return code === 'ARCHIVE_REHYDRATE_COMMIT_UNVERIFIED'
     ? 'SAR Tracker cannot confirm whether an archive correction was saved. Leave the mission files untouched. Export a support bundle and contact support.'
     : ARCHIVE_RECOVERY_GUIDANCE
@@ -14,6 +18,7 @@ export function archiveRecoveryGuidance(code?: ArchiveRecoveryCode): string {
 export function isCorrectionRecoveryBlocked(code: string | null): code is ArchiveRecoveryCode {
   return code === 'ARCHIVE_CORRECTION_ATTACHMENT_RECOVERY_REQUIRED'
     || code === 'ARCHIVE_REHYDRATE_COMMIT_UNVERIFIED'
+    || code === 'ARCHIVE_PHOTO_RECORDS_CONFLICT'
 }
 
 /** Cleanup stops with these when the archive file is missing, damaged or not the registered one. */

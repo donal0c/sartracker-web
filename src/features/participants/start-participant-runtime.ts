@@ -195,7 +195,7 @@ export type ParticipantRuntimeController = {
   readonly addParticipant: (input: Omit<AddMissionParticipantInput, 'mission_id' | 'ref' | 'kind'> & (
     | { readonly kind: 'device'; readonly ref: string }
     | { readonly kind: 'group'; readonly ref: { readonly traccar_group_id: string; readonly name: string } }
-  )) => Promise<MissionParticipant | null>
+  ), onRefusal?: (message: string) => void, choseLastKnown?: boolean) => Promise<MissionParticipant | null>
   readonly resolveLegacyRoster: (input: Omit<LegacyRosterAttestationInput, 'mission_id'>) => Promise<MissionParticipant | null>
   readonly removeParticipant: (
     participantId: string,
@@ -482,6 +482,7 @@ export async function startParticipantRuntime(
     },
     applyRoster: async (devices, observedAt = now().toISOString(), options = { complete: true }) => {
       const roster: RosterValue = {
+        connection: options.lastKnown ? acceptedRoster?.connection ?? connection : connection,
         devices: [...devices],
         complete: options.complete,
         readStartedAt: options.readStartedAt ?? null,
@@ -535,7 +536,11 @@ export async function startParticipantRuntime(
       publishRuntime()
     },
     clearCatalogue: () => {
+      const previous = connection
       invalidateConnection()
+      // During an outage an individual can still be selected deliberately
+      // from this server's last known list. Never bless a pre-reconnect list.
+      if (acceptedRoster?.connection === previous) acceptedRoster = { ...acceptedRoster, connection, lastKnown: true }
       // With no group list, the next reply is a first reply anyway.
       catalogueFromEarlierConnection = false
       // A second clear in the same outage keeps what the first one saw [DON-402].
@@ -771,7 +776,7 @@ export async function startParticipantRuntime(
         }
       }
     },
-    addParticipant: async (input) => mutate(input.kind === 'device'
+    addParticipant: async (input, onRefusal, choseLastKnown) => mutate(input.kind === 'device'
       ? `add ${deviceLabel(input.ref)}`
       : `add group ${input.ref.name} (${input.ref.traccar_group_id})`, async (missionId) => {
       const participantRef = input.ref
@@ -790,11 +795,21 @@ export async function startParticipantRuntime(
         mission_id: missionId,
         ...observedInput,
       })
-    }, input.kind === 'group' && (groupsNeedRefresh || !canSelectGroups()) ? groupSelectionBlockedMessage() : null),
+    }, () => {
+      if (rosterReconnectPending()) return 'Wait for the new tracking connection to refresh the list. Choose again.'
+      if (acceptedRoster?.lastKnown && (input.kind === 'group' || !choseLastKnown)) {
+        return 'Only the last known list is available. Choose again or wait for tracking to reconnect.'
+      }
+      if (input.kind === 'group' && (groupsNeedRefresh || !canSelectGroups())) return groupSelectionBlockedMessage()
+      const listed = input.kind === 'device'
+        ? rosterDevices().some(device => device.device_id === input.ref)
+        : availableGroups.some(group => group.group_id === input.ref.traccar_group_id)
+      return listed ? null : 'Check the tracking connection and list. Choose again.'
+    }, onRefusal),
     resolveLegacyRoster: async (input) => mutate(
       `confirm the earlier roster for ${participantLabel(input.participant_id)}`,
       missionId => dependencies.participantStore.resolveLegacyParticipantRoster!({ ...input, mission_id: missionId }),
-      dependencies.participantStore.resolveLegacyParticipantRoster ? null : 'Legacy roster recovery is unavailable in this runtime.',
+      () => dependencies.participantStore.resolveLegacyParticipantRoster ? null : 'Legacy roster recovery is unavailable in this runtime.',
     ),
     removeParticipant: async (participantId, removedBy, reason) => mutate(`remove ${participantLabel(participantId)}`, async (missionId) =>
       dependencies.participantStore.removeMissionParticipant({
@@ -920,13 +935,20 @@ export async function startParticipantRuntime(
   async function mutate(
     action: string,
     operation: (missionId: string) => Promise<MissionParticipant>,
-    unavailable: string | null = null,
+    unavailable?: () => string | null,
+    onRefusal?: (message: string) => void,
   ): Promise<MissionParticipant | null> {
     const missionId = activeMissionId
     if (missionId === null || saving || starting || loading || error !== null || !membershipLoaded || !checkpointsLoaded || membershipFinishFence) return null
-    if (unavailable !== null) {
-      const notice = `Cannot ${action}. ${unavailable}`
-      if (!changeNotices.includes(notice)) changeNotices = [...changeNotices, notice]
+    /** Refusal precedes any store call. Only a rejected write has an uncertain outcome. */
+    function refused(reason = unavailable?.()): boolean {
+      if (!reason) return false
+      const notice = `Cannot ${action}. ${reason}`
+      if (onRefusal) onRefusal(notice)
+      else if (!changeNotices.includes(notice)) changeNotices = [...changeNotices, notice]
+      return true
+    }
+    if (refused()) {
       publishRuntime()
       return null
     }
@@ -940,7 +962,12 @@ export async function startParticipantRuntime(
       if (rosterReconciliationRunning || inFlightRosterApplicationCount > 0) {
         await waitForRosterReconciliation()
         if (activeMissionId !== missionId || missionGeneration !== operationMissionGeneration) return null
-        if (connection !== operationConnection) throw new Error('Tracking connection changed. Check the list again.')
+        // Check the accepted catalogue again. Polls held behind this change
+        // still need the normal hydration below before they can be replayed.
+        if (refused(connection !== operationConnection ? 'Tracking connection changed. Check the list again.' : undefined)) {
+          await hydrateMission(missionId)
+          return null
+        }
       }
       const result = await operation(missionId)
       if (
@@ -1004,7 +1031,8 @@ export async function startParticipantRuntime(
       defaultGroupMissing: isDefaultGroupMissing(),
       defaultGroupMissingMessage: defaultGroupMessage(),
       draftNotice,
-      rosterLastKnown: acceptedRoster?.lastKnown ?? false,
+      rosterLastKnown: rosterReconnectPending() || acceptedRoster?.lastKnown === true,
+      rosterReconnectPending: rosterReconnectPending(),
       membershipNotices,
       scope,
       envelope: assessParticipantEnvelope(scope.operationalDeviceIdsAt(now().toISOString())),
@@ -1471,6 +1499,11 @@ export async function startParticipantRuntime(
     return rosterDevices().filter((device) => device.group_id === groupId).map((device) => device.device_id)
   }
 
+  /** A group refresh alone cannot confirm devices from a previous connection. */
+  function rosterReconnectPending(): boolean {
+    return acceptedRoster !== null && acceptedRoster.connection !== connection
+  }
+
   /** The accepted roster's devices, or none before the first is accepted. */
   function rosterDevices(): readonly NormalizedTrackingDevice[] {
     return acceptedRoster?.devices ?? []
@@ -1500,7 +1533,7 @@ export async function startParticipantRuntime(
     // A semantically unchanged roster publishes nothing new.
     const unchanged = previous !== null && areRostersEquivalent(previous.devices, roster.devices) &&
       previous.complete === roster.complete && previous.readStartedAt === roster.readStartedAt &&
-      previous.lastKnown === roster.lastKnown
+      previous.lastKnown === roster.lastKnown && previous.connection === roster.connection
     if (!unchanged || readErrorCleared || devicesBefore !== draftDeviceIds || couldSelect !== canSelectGroups()) {
       publishRuntime()
     }
@@ -1532,7 +1565,7 @@ export async function startParticipantRuntime(
       groupsNeedRefresh = true
       if ((activeMissionId === null || forStart) && catalogue.rosterComplete) {
         acceptRosterValue({
-          devices: catalogue.devices, complete: true, readStartedAt: catalogue.readStartedAt ?? null, lastKnown: false,
+          connection, devices: catalogue.devices, complete: true, readStartedAt: catalogue.readStartedAt ?? null, lastKnown: false,
         })
       }
       return `Traccar groups could not be refreshed. The group list may be out of date. Retry to check the groups. (${catalogue.groupReadError})`
@@ -1560,7 +1593,7 @@ export async function startParticipantRuntime(
     } else if (forStart) {
       // No mission is running (a finished one may be open): the list is only
       // for the next Start, so no membership of the open mission is reconciled.
-      acceptRosterValue({ devices: catalogue.devices, complete: catalogue.rosterComplete, readStartedAt, lastKnown: false })
+      acceptRosterValue({ connection, devices: catalogue.devices, complete: catalogue.rosterComplete, readStartedAt, lastKnown: false })
     }
     publishRuntime()
     return null
@@ -1776,6 +1809,7 @@ type FencedRosterObservation = {
  * tracker's previous roster. Always stored and replaced whole [DON-402].
  */
 type RosterValue = {
+  readonly connection: symbol
   readonly devices: readonly NormalizedTrackingDevice[]
   readonly complete: boolean
   readonly readStartedAt: number | null

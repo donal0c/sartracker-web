@@ -40,6 +40,7 @@ const {
         readonly mission_ids: readonly string[]
       }) => Promise<unknown>
       readonly establishRendererEvidenceProtocol?: () => Promise<unknown>
+      readonly withdrawOpenMissionHistoryClaims?: () => Promise<unknown>
     }
     readonly createRequestId: () => string
     readonly setTimeout: (listener: () => void, delayMs: number) => unknown
@@ -776,6 +777,35 @@ describe('renderer teardown coordinator', () => {
     await vi.waitFor(() => expect(missionStore.establishRendererEvidenceProtocol).toHaveBeenCalledOnce())
     expect(missionStore.recordIngestEvidenceLoss.mock.invocationCallOrder[0])
       .toBeLessThan(missionStore.establishRendererEvidenceProtocol.mock.invocationCallOrder[0]!)
+  })
+
+  it.each([
+    ['a clean drain', 0, 'drained'],
+    ['a failed drain', 1, 'failed'],
+    ['a crash', 1, 'crashed'],
+  ])('withdraws open missions\' history claims after %s: %i time(s) [DON-462]', async (_name, times, outcome) => {
+    const listeners = new Map<string, (event: unknown, input: unknown) => void>()
+    const withdrawOpenMissionHistoryClaims = vi.fn().mockResolvedValue(undefined)
+    const webContents = createWebContents()
+    const coordinator = createRendererTeardownCoordinator({
+      ipcMain: createIpcMain(listeners),
+      missionStore: { ...createMissionStore(), withdrawOpenMissionHistoryClaims },
+      createRequestId: () => 'request-1',
+      setTimeout: vi.fn(() => 1),
+      clearTimeout: vi.fn(),
+      timeoutMs: 5_000,
+    })
+    if (outcome === 'crashed') await coordinator.markRendererUnavailable()
+    else {
+      const preparation = coordinator.prepare({ webContents }, 'app_quit')
+      await vi.waitFor(() => expect(webContents.send).toHaveBeenCalledOnce())
+      listeners.get(RENDERER_TEARDOWN_READY_CHANNEL)?.(
+        { sender: webContents },
+        { requestId: 'request-1', ok: outcome === 'drained' },
+      )
+      await preparation
+    }
+    expect(withdrawOpenMissionHistoryClaims).toHaveBeenCalledTimes(times)
   })
 
   it('ignores forged acknowledgements from another renderer', async () => {

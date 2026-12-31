@@ -11,6 +11,7 @@ import { formatOperatorLocalTimestamp } from './operator-time'
 import { describeTrackingFeed, type TrackingFeedTone } from './persistent-tracking-health'
 
 export type DeviceWorkspaceRow = {
+  readonly rosterWarning?: string
   readonly deviceId: string
   readonly name: string
   readonly status: 'online' | 'offline' | 'unknown'
@@ -69,6 +70,7 @@ export function buildDeviceWorkspaceRows(
   ingestHealth: CurrentPositionIngestHealthSummary = EMPTY_CURRENT_POSITION_INGEST_HEALTH,
   attentionByDevice: Readonly<Record<string, Pick<DeviceStationaryAttention, 'state' | 'acknowledged' | 'elapsedMs' | 'latestFixUnreliable'>>> = {},
   connectionMode: TrackingConnectionStatus['mode'] = 'online',
+  unlisted: ReadonlyMap<string, string> = new Map(),
 ): readonly DeviceWorkspaceRow[] {
   const latestPositionByDevice = new Map(
     // Same newest-known-fix choice as the map marker, so list and marker never disagree.
@@ -83,11 +85,13 @@ export function buildDeviceWorkspaceRows(
       const position = latestPositionByDevice.get(device.device_id) ?? null
       const rejected = ingestHealth.byDevice[device.device_id]
       const attention = attentionByDevice[device.device_id]
+      const rosterWarning = unlisted.get(device.device_id)
+      const confirmed = connectionMode === 'online' && !rosterWarning && !unconfirmedCurrentDeviceIds.has(device.device_id)
       return {
         deviceId: device.device_id,
+        ...(rosterWarning ? { rosterWarning } : {}),
         name: device.name,
-        status: connectionMode === 'online' && !unconfirmedCurrentDeviceIds.has(device.device_id)
-          ? device.status : 'unknown' as const,
+        status: confirmed ? device.status : 'unknown' as const,
         hidden: hiddenDeviceIds.includes(device.device_id),
         hasFix: position !== null,
         latitude: position?.lat ?? null,
@@ -99,7 +103,7 @@ export function buildDeviceWorkspaceRows(
         fixTime: position?.timestamp ?? null,
         sourceDisplay: describeSource(
           position,
-          connectionMode !== 'online' || device.suspect_contact === true || unconfirmedCurrentDeviceIds.has(device.device_id),
+          !confirmed || device.suspect_contact === true,
         ),
         fixTimeUnverified: position?.fix_time_unverified === true,
         ingestWarning: rejected === undefined
@@ -234,6 +238,7 @@ export function buildDeviceWorkspaceSummary(
       rows.filter((row) => row.fixTimeUnverified).length,
       'Tracking feed healthy.',
       (phase === 'active' || phase === 'paused') && rows.some((row) => !row.hasFix),
+      rows.some(row => row.rosterWarning),
     ),
   }
 }

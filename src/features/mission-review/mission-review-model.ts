@@ -8,6 +8,7 @@ import type {
   MissionEvent,
   MissionStoreInfo,
 } from '../../infrastructure/mission-store/tauri-mission-store'
+import { archiveFailureDescription } from '../mission/archive-failure-guidance'
 import { buildLayerCatalogTree } from '../layers/layer-catalog-builder'
 import { parseHelicopterLastUpdate } from '../helicopters/helicopter-observation-time'
 import { readMarkerGridReference } from '../markers/marker-draft'
@@ -478,8 +479,13 @@ function describeMissionEvent(
     case 'mission_archived':
     case 'mission_archive_succeeded':
       return archivePath === null ? 'Mission archive created.' : `Archive created at ${archivePath}.`
-    case 'mission_archive_failed':
-      return `Archive failed${readString(details, 'error') ? `: ${readString(details, 'error')}` : '.'}`
+    case 'mission_archive_failed': {
+      // Encrypted archives save a code; older ZIP archives saved the error text.
+      const error = readString(details, 'error')
+      const errorCode = readString(details, 'error_code')
+      if (error !== null) return `Archive failed: ${error}`
+      return errorCode === null ? 'Archive failed. No reason was recorded.' : archiveFailureDescription(errorCode)
+    }
     case 'mission_unlock_requested':
     case 'mission_unlock_denied':
     case 'mission_unlocked':

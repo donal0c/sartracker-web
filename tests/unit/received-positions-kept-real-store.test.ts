@@ -1,0 +1,554 @@
+import { cp, mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { createRequire } from 'node:module'
+import { Worker } from 'node:worker_threads'
+
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import { useMissionStore } from '../../src/features/mission/mission-store'
+import {
+  createPollingManager,
+  type PollingManager,
+  type TrackingPollerClient,
+} from '../../src/features/tracking/polling-manager'
+import { createRejectionEvidenceDelivery } from '../../src/features/tracking/rejection-evidence-delivery'
+import { createParticipationScope } from '../../src/features/participants/participation-scope'
+import { resolveParticipantMissionId } from '../../src/features/participants/participant-mission-context'
+import { startTrackingRuntime } from '../../src/features/tracking/start-tracking-runtime'
+import type { NormalizedTrackingPosition, TrackingSnapshot } from '../../src/features/tracking/tracking-types'
+
+// DON-462: history Traccar has already answered is saved to the mission that
+// asked for it, even when tracking stops or pauses first. The real poller,
+// tracking runtime, evidence custody and SQLite store run together; only the
+// Traccar client is scripted.
+
+type BulkInput = { readonly mission_id: string; readonly positions: readonly unknown[] }
+type DeliveryStore = Parameters<typeof createRejectionEvidenceDelivery>[0]['missionStore']
+type RealStore = {
+  readonly close: () => void
+  readonly prepareClose: () => Promise<void>
+  readonly getActiveMission: () => Promise<{ readonly id: string } | null>
+  readonly getIngestEvidenceHealth: (missionId: string) => Promise<{ readonly state: string; readonly reason: string | null }>
+  readonly recordIngestRejections: DeliveryStore['recordIngestRejections']
+  readonly recordIngestEvidenceLoss: NonNullable<DeliveryStore['recordIngestEvidenceLoss']>
+  readonly createMission: (input: { readonly name: string; readonly start_time: string }) => Promise<{ readonly id: string }>
+  readonly upsertDevice: (input: Record<string, unknown>) => Promise<unknown>
+  readonly persistTrackingPositionsBulk: (input: BulkInput) => Promise<Record<string, unknown>>
+  readonly withdrawOpenMissionHistoryClaims: () => Promise<void>
+  readonly listTrackingHistoryCheckpoints: (missionId: string) => Promise<readonly {
+    readonly device_id: string
+    readonly history_from: string
+    readonly reconciled_until: string
+  }[]>
+  readonly listMissionEvents: (missionId: string) => Promise<readonly { readonly event_type: string }[]>
+  readonly listPositions: (missionId: string) => Promise<readonly {
+    readonly source_position_id: string | null
+    readonly device_id: string
+    readonly timestamp: string
+  }[]>
+}
+type SqliteReader = {
+  readonly prepare: (sql: string) => { readonly get: (...values: unknown[]) => unknown; readonly all: (...values: unknown[]) => unknown[] }
+  readonly close: () => void
+}
+
+const require = createRequire(import.meta.url)
+const { createElectronMissionStore } = require('../../electron/mission-store.cjs') as {
+  readonly createElectronMissionStore: (options: { readonly userDataPath: string }) => RealStore
+}
+const { hasUnreconciledCoverageHistory } = require('../../electron/coverage-history-completeness.cjs') as {
+  readonly hasUnreconciledCoverageHistory: (database: SqliteReader, missionId: string, deviceIds: readonly string[]) => boolean
+}
+const { createRendererTeardownCoordinator } = require('../../electron/renderer-teardown-coordinator.cjs') as {
+  readonly createRendererTeardownCoordinator: (dependencies: { readonly ipcMain: unknown; readonly missionStore: RealStore }) => {
+    readonly markRendererUnavailable: () => Promise<unknown>
+    readonly dispose: () => void
+  }
+}
+const Database = require('better-sqlite3') as new (file: string, options: { readonly readonly: boolean }) => SqliteReader
+
+const DEVICES = ['tracker-1', 'tracker-2', 'tracker-3']
+const HOUR_MS = 60 * 60 * 1000
+const cleanups: (() => Promise<void> | void)[] = []
+
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
+  useMissionStore.setState(useMissionStore.getInitialState())
+})
+
+/** Drains background start-up work before closing, as the app does on quit. */
+async function closeStore(store: RealStore): Promise<void> {
+  await store.prepareClose()
+  store.close()
+}
+
+function fix(id: string, device_id: string, timestamp: string): NormalizedTrackingPosition {
+  return {
+    id, device_id, lat: 52.1, lon: -9.7, altitude: null, speed: null, battery: null, accuracy: null,
+    timestamp, timestamp_source: 'fix', fix_time_unverified: false, source: 'traccar',
+    data_origin: 'live', cache_age_seconds: null, device_cache_stale: false,
+  }
+}
+
+type HistoryRequest = { readonly deviceId: string; readonly from: Date; readonly to: Date; readonly signal: AbortSignal | undefined }
+
+/** Runs the real tracking stack over a mission that began `missionHours` ago. */
+async function startTracking(options: {
+  readonly missionHours: number
+  readonly recheckMs?: number
+  /** Selects every tracker for the mission and wires the selection as the app does by default. */
+  readonly participants?: boolean
+  /** Opens a crashed run's files instead of creating a mission. */
+  readonly restart?: { readonly userDataPath: string; readonly missionId: string; readonly historyFrom: Date }
+  readonly answer: (request: HistoryRequest, historyFrom: Date) => Promise<readonly NormalizedTrackingPosition[]>
+}) {
+  const userDataPath = options.restart?.userDataPath
+    ?? await mkdtemp(path.join(tmpdir(), 'sartracker-received-positions-'))
+  cleanups.push(() => rm(userDataPath, { recursive: true, force: true }))
+  const store = createElectronMissionStore({ userDataPath })
+  cleanups.push(() => closeStore(store))
+  const historyFrom = options.restart?.historyFrom ?? new Date(Date.now() - options.missionHours * HOUR_MS)
+  const missionId = options.restart?.missionId ?? (await store.createMission({ name: 'Received positions', start_time: historyFrom.toISOString() })).id
+  for (const id of DEVICES) {
+    await store.upsertDevice({ mission_id: missionId, device_id: id, name: id, color: '#336699', status: 'online' })
+  }
+  /** Sets the mission's phase as the mission panel does. */
+  const setPhase = (phase: 'active' | 'paused') => useMissionStore.setState({
+    phase,
+    currentMission: {
+      id: missionId, name: 'Received positions', status: phase, start_time: historyFrom.toISOString(),
+      pause_time: null, finish_time: null, paused_seconds: 0, notes: null, schema_version: 1,
+    },
+  })
+  setPhase('active')
+  const custody = createRejectionEvidenceDelivery({ missionStore: store, applyRejections: vi.fn(), applyEvidenceHealth: vi.fn() })
+  cleanups.push(() => custody.dispose())
+  const recordMissionEvidenceLoss = vi.fn(custody.recordMissionEvidenceLoss)
+  const selected = createParticipationScope({
+    participants: DEVICES.map((id) => ({
+      id, mission_id: missionId, kind: 'device' as const, traccar_device_id: id, mission_team_id: null,
+      traccar_group_id: null, team_name: null, provenance: 'explicit' as const, added_by: 'Synthetic coordinator',
+      effective_from: historyFrom.toISOString(), added_at: historyFrom.toISOString(), removed_at: null, removed_by: null,
+    })),
+    membershipEvents: [],
+  })
+  const nobody = createParticipationScope({ participants: [], membershipEvents: [] })
+  const participantMissionId = () => resolveParticipantMissionId(useMissionStore.getState())
+  const saves = {
+    beforeFixes: async (): Promise<void> => undefined,
+    /** Runs as a save or request record begins, before it reads the participant selection. */
+    onTurn: (): void => undefined,
+  }
+  const snapshots: TrackingSnapshot[] = []
+  const client: TrackingPollerClient = {
+    authenticate: vi.fn().mockResolvedValue(undefined),
+    getDevices: vi.fn(async () => DEVICES.map((id) => ({
+      device_id: id, name: id, status: 'online' as const, last_seen: new Date().toISOString(), unique_id: id, category: null,
+    }))),
+    getCurrentPositions: vi.fn().mockResolvedValue([]),
+    getBreadcrumbs: vi.fn((deviceId: string, from: Date, to: Date, signal?: AbortSignal) =>
+      options.answer({ deviceId, from, to, signal }, historyFrom)),
+  }
+  let poller!: PollingManager
+  const stop = await startTrackingRuntime({
+    config: { baseUrl: 'http://synthetic.invalid' },
+    createClient: vi.fn().mockReturnValue(client),
+    createPoller: (_client, hooks) => {
+      poller = createPollingManager(client, {
+        ...hooks,
+        onSnapshot: (snapshot, context) => { snapshots.push(snapshot); return hooks.onSnapshot(snapshot, context) },
+        intervalMs: 3_600_000,
+        historyAntiEntropyIntervalMs: options.recheckMs ?? 3_600_000,
+        staleThresholdMs: 3_600_000,
+        logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+        getHistoryResetKey: () => useMissionStore.getState().currentMission?.id ?? null,
+        getPollingMode: () => useMissionStore.getState().phase === 'paused' ? 'paused' : 'active',
+        beginMissionEvidenceObservation: custody.beginMissionObservation,
+        getInitialBreadcrumbFrom: () => historyFrom,
+        getInitialBreadcrumbs: async () => [],
+        getCanonicalBreadcrumbs: async (id) => {
+          const saved = await store.listPositions(id)
+          return {
+            positions: saved.map((row) => fix(row.source_position_id!, row.device_id, row.timestamp)),
+            totalObservedByDevice: {}, selectionMetadataByDevice: {},
+          }
+        },
+      } as Parameters<typeof createPollingManager>[1])
+      return poller
+    },
+    cache: { read: vi.fn().mockResolvedValue(null), write: vi.fn() },
+    missionStore: {
+      getActiveMission: (async () => { saves.onTurn(); return store.getActiveMission() }) as never,
+      listTrackingHistoryCheckpoints: store.listTrackingHistoryCheckpoints,
+      listPositions: vi.fn().mockResolvedValue([]),
+      upsertDevice: vi.fn().mockResolvedValue(undefined),
+      addPosition: vi.fn().mockRejectedValue(new Error('per-row writer must not be used')),
+      persistTrackingPositionsBulk: (async (input: BulkInput) => {
+        if (input.positions.length > 0) await saves.beforeFixes()
+        return store.persistTrackingPositionsBulk(input)
+      }) as never,
+    },
+    applySnapshot: vi.fn(),
+    applyStatus: vi.fn(),
+    recordMissionEvidenceLoss,
+    beginMissionEvidenceObservation: custody.beginMissionObservation,
+    registerMissionEvidenceSettler: custody.registerMissionObservationSettler,
+    ...(options.participants !== true ? {} : {
+      missionModelEnabled: true,
+      // The app's participant selection follows the open mission and is empty after leaving it.
+      readParticipationScope: () => participantMissionId() === missionId ? selected : nobody,
+      readParticipationScopeMissionId: participantMissionId,
+      readParticipationScopeStatus: () => 'ready' as const,
+      subscribeParticipationScope: () => () => undefined,
+    }),
+    writeCache: false,
+    logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+  })
+  cleanups.push(() => stop())
+  poller.start()
+  /** Opens what is on disk in `folder`, as a restarted app would, and asks whether history may be missing. */
+  const historyMayBeMissing = (folder = userDataPath): boolean => {
+    const reader = new Database(path.join(folder, 'mission-store.sqlite'), { readonly: true })
+    try {
+      return hasUnreconciledCoverageHistory(reader, missionId, DEVICES)
+    } finally {
+      reader.close()
+    }
+  }
+  return {
+    missionId, historyFrom, store, stop, setPhase, saves, recordMissionEvidenceLoss, snapshots, userDataPath, historyMayBeMissing,
+    pollNow: () => poller.requestPollNow(),
+    savedIds: async (from: RealStore = store) =>
+      (await from.listPositions(missionId)).map(({ source_position_id }) => source_position_id).sort(),
+  }
+}
+
+/** A request that ends only when the poller cancels it. */
+const unanswered = (signal: AbortSignal | undefined): Promise<never> => new Promise((_resolve, reject) => {
+  signal?.addEventListener('abort', () => reject(signal.reason as Error), { once: true })
+})
+
+/** True for the first catch-up window, which starts at the mission start. */
+const isFirstCatchUpWindow = ({ from }: HistoryRequest, historyFrom: Date): boolean => from.getTime() === historyFrom.getTime()
+
+const inWindow = (id: string, { deviceId, from }: HistoryRequest) =>
+  fix(id, deviceId, new Date(from.getTime() + 60_000).toISOString())
+
+describe('positions already received from the tracking server [DON-462]', () => {
+  /** Two trackers' catch-up replies arrive; the third tracker never answers. */
+  async function receiveTwoOfThree() {
+    let received = 0
+    const tracking = await startTracking({
+      missionHours: 3,
+      answer: async (request, historyFrom) => {
+        if (!isFirstCatchUpWindow(request, historyFrom)) return []
+        if (request.deviceId === 'tracker-3') return unanswered(request.signal)
+        received += 1
+        return [inWindow(`${request.deviceId}-early`, request)]
+      },
+    })
+    await vi.waitFor(() => { expect(received).toBe(2) }, { timeout: 10_000 })
+    await new Promise((resolve) => { setTimeout(resolve, 50) })
+    return tracking
+  }
+
+  it('saves them when tracking stops while another tracker is still unanswered', async () => {
+    const tracking = await receiveTwoOfThree()
+    await tracking.stop()
+    // Saved by the time stop resolves, so an app that then closes loses nothing.
+    await expect(tracking.savedIds()).resolves.toEqual(['tracker-1-early', 'tracker-2-early'])
+    expect(tracking.recordMissionEvidenceLoss).not.toHaveBeenCalled()
+    // The tracker that never answered still shows as possibly missing history.
+    expect(tracking.historyMayBeMissing()).toBe(true)
+  }, 30_000)
+
+  it('records a durable loss when they cannot be saved at stop', async () => {
+    const tracking = await receiveTwoOfThree()
+    expect(tracking.recordMissionEvidenceLoss).not.toHaveBeenCalled()
+    tracking.saves.beforeFixes = async () => { throw new Error('disk full') }
+    await tracking.stop()
+    await expect(tracking.savedIds()).resolves.toEqual([])
+    expect(tracking.recordMissionEvidenceLoss).toHaveBeenCalledWith(tracking.missionId, 'mission_persistence_failed')
+    await expect(tracking.store.getIngestEvidenceHealth(tracking.missionId)).resolves.toMatchObject({
+      state: 'critical', reason: 'mission_persistence_failed',
+    })
+  }, 30_000)
+
+  it('saves a late upload whose re-check reply lands as tracking stops', async () => {
+    const startedAt = Date.now()
+    let rechecking = false
+    const tracking = await startTracking({
+      missionHours: 1,
+      recheckMs: 1_500,
+      answer: async (request) => {
+        if (request.deviceId !== 'tracker-1' || rechecking || Date.now() < startedAt + 1_500) return []
+        rechecking = true
+        await unanswered(request.signal).catch(() => undefined)
+        return [inWindow('late-upload', request)]
+      },
+    })
+    await vi.waitFor(() => { expect(rechecking).toBe(true) }, { timeout: 10_000 })
+    await tracking.stop()
+    await expect(tracking.savedIds()).resolves.toEqual(['late-upload'])
+  }, 30_000)
+
+  it('saves a late upload received during a pause, and draws it after the mission resumes', async () => {
+    const startedAt = Date.now()
+    let reply: (() => void) | null = null
+    const tracking = await startTracking({
+      missionHours: 1,
+      recheckMs: 1_500,
+      answer: async (request) => {
+        if (request.deviceId !== 'tracker-1' || Date.now() < startedAt + 1_500) return []
+        if (reply === null) await new Promise<void>((resolve) => { reply = resolve })
+        return request.from.getTime() < startedAt - HOUR_MS / 2 ? [inWindow('late-upload', request)] : []
+      },
+    })
+    await vi.waitFor(() => { expect(reply).not.toBeNull() }, { timeout: 10_000 })
+    tracking.setPhase('paused')
+    reply!()
+    await vi.waitFor(async () => { await expect(tracking.savedIds()).resolves.toEqual(['late-upload']) }, { timeout: 5_000 })
+    const drawn = () => (tracking.snapshots.at(-1)?.breadcrumbs ?? []).some(({ id }) => id === 'late-upload')
+    expect(drawn()).toBe(false)
+    tracking.setPhase('active')
+    // Well before the next re-check, which would find nothing new to draw.
+    await vi.waitFor(() => { expect(drawn()).toBe(true) }, { timeout: 1_000 })
+  }, 30_000)
+
+  it('saves a reply to the mission that asked for it after the app has left that mission', async () => {
+    const startedAt = Date.now()
+    let reply: (() => void) | null = null
+    const tracking = await startTracking({
+      // Longer than one window, so the held re-check starts after the mission did.
+      missionHours: 3,
+      recheckMs: 1_500,
+      answer: async (request, historyFrom) => {
+        if (request.deviceId !== 'tracker-1' || reply !== null || Date.now() < startedAt + 1_500) return []
+        expect(request.from.getTime()).toBeGreaterThan(historyFrom.getTime())
+        await new Promise<void>((resolve) => { reply = resolve })
+        return [inWindow('late-upload', request)]
+      },
+    })
+    await vi.waitFor(() => { expect(reply).not.toBeNull() }, { timeout: 10_000 })
+    useMissionStore.setState(useMissionStore.getInitialState())
+    tracking.pollNow()
+    // Lets the poller drop its history work for the mission first.
+    await new Promise((resolve) => { setTimeout(resolve, 200) })
+    reply!()
+    await vi.waitFor(async () => { await expect(tracking.savedIds()).resolves.toEqual(['late-upload']) }, { timeout: 5_000 })
+    expect(tracking.recordMissionEvidenceLoss).not.toHaveBeenCalledWith(tracking.missionId, expect.anything())
+    const drawn = tracking.snapshots.flatMap(({ breadcrumbs }) => breadcrumbs).map(({ id }) => id)
+    expect(drawn).not.toContain('late-upload')
+  }, 30_000)
+
+  it.each([
+    ['no other mission open', {}],
+    ['a finished mission open for review', { governanceMission: { id: 'other-mission' } }],
+  ])('records a loss, never an empty save, when the mission has been left with %s', async (_name, opened) => {
+    const startedAt = Date.now()
+    let reply: (() => void) | null = null
+    const tracking = await startTracking({
+      missionHours: 1,
+      recheckMs: 1_500,
+      participants: true,
+      answer: async (request) => {
+        if (request.deviceId !== 'tracker-1' || reply !== null || Date.now() < startedAt + 1_500) return []
+        await new Promise<void>((resolve) => { reply = resolve })
+        return [inWindow('late-upload', request)]
+      },
+    })
+    await vi.waitFor(() => { expect(reply).not.toBeNull() }, { timeout: 10_000 })
+    expect(tracking.recordMissionEvidenceLoss).not.toHaveBeenCalled()
+    useMissionStore.setState({ ...useMissionStore.getInitialState(), ...opened } as never)
+    reply!()
+    await vi.waitFor(async () => {
+      await expect(tracking.store.getIngestEvidenceHealth(tracking.missionId)).resolves.toMatchObject({
+        state: 'critical', reason: 'mission_persistence_failed',
+      })
+    }, { timeout: 5_000 })
+    await expect(tracking.savedIds()).resolves.toEqual([])
+  }, 30_000)
+
+  it('records no loss when the mission is left while an empty reply waits for another tracker', async () => {
+    let answered = 0
+    let asked = false
+    let reply!: () => void
+    const replied = new Promise<void>((resolve) => { reply = resolve })
+    const tracking = await startTracking({
+      missionHours: 3,
+      participants: true,
+      answer: async (request, historyFrom) => {
+        if (!isFirstCatchUpWindow(request, historyFrom)) return []
+        if (request.deviceId === 'tracker-3') { asked = true; await replied } else answered += 1
+        return []
+      },
+    })
+    await vi.waitFor(() => { expect(asked).toBe(true); expect(answered).toBeGreaterThanOrEqual(2) }, { timeout: 10_000 })
+    await new Promise((resolve) => { setTimeout(resolve, 50) })
+    useMissionStore.setState(useMissionStore.getInitialState())
+    reply()
+    await new Promise((resolve) => { setTimeout(resolve, 200) })
+    await tracking.stop()
+    expect(tracking.recordMissionEvidenceLoss).not.toHaveBeenCalled()
+    await expect(tracking.store.getIngestEvidenceHealth(tracking.missionId)).resolves.toMatchObject({ state: 'healthy' })
+    // Nothing is claimed as read either.
+    expect(tracking.historyMayBeMissing()).toBe(true)
+  }, 30_000)
+
+  it('records no loss when the mission is left as the save of an empty reply begins', async () => {
+    let answered = 0
+    const tracking = await startTracking({
+      missionHours: 1,
+      participants: true,
+      answer: async () => { answered += 1; return [] },
+    })
+    let left = false
+    tracking.saves.onTurn = () => {
+      if (answered < DEVICES.length || left) return
+      left = true
+      useMissionStore.setState(useMissionStore.getInitialState())
+    }
+    await vi.waitFor(() => { expect(left).toBe(true) }, { timeout: 10_000 })
+    await new Promise((resolve) => { setTimeout(resolve, 200) })
+    await tracking.stop()
+    expect(tracking.recordMissionEvidenceLoss).not.toHaveBeenCalled()
+    await expect(tracking.store.getIngestEvidenceHealth(tracking.missionId)).resolves.toMatchObject({ state: 'healthy' })
+    expect(tracking.historyMayBeMissing()).toBe(true)
+  }, 30_000)
+
+  it('shows that history may be missing after a crash between a reply and its save', async () => {
+    const tracking = await startTracking({
+      missionHours: 3,
+      answer: async (request, historyFrom) => isFirstCatchUpWindow(request, historyFrom)
+        ? [inWindow(`${request.deviceId}-early`, request)] : [],
+    })
+    let release!: () => void
+    const released = new Promise<void>((resolve) => { release = resolve })
+    let saving = false
+    tracking.saves.beforeFixes = () => { saving = true; return released }
+    await vi.waitFor(() => { expect(saving).toBe(true) }, { timeout: 10_000 })
+    // The disk exactly as a crash would leave it: answered, not yet saved.
+    const crashed = await mkdtemp(path.join(tmpdir(), 'sartracker-received-crash-'))
+    cleanups.push(() => rm(crashed, { recursive: true, force: true }))
+    await cp(tracking.userDataPath, crashed, { recursive: true })
+    release()
+
+    const restarted = createElectronMissionStore({ userDataPath: crashed })
+    cleanups.push(() => closeStore(restarted))
+    await expect(tracking.savedIds(restarted)).resolves.toEqual([])
+    expect(tracking.historyMayBeMissing(crashed)).toBe(true)
+  }, 30_000)
+
+  // A re-check covers history already marked complete, so the stored request
+  // target alone shows no gap. Main withdraws the claim when it finds the crash.
+  it('shows history may be missing after a crash in a re-check, until the next run saves it', async () => {
+    const startedAt = Date.now()
+    const tracking = await startTracking({
+      missionHours: 1,
+      recheckMs: 1_500,
+      answer: async (request) => request.deviceId === 'tracker-1' && Date.now() > startedAt + 1_500
+        && request.from.getTime() < startedAt - HOUR_MS / 2 ? [inWindow('late-upload', request)] : [],
+    })
+    let release!: () => void
+    const released = new Promise<void>((resolve) => { release = resolve })
+    let saving = false
+    tracking.saves.beforeFixes = () => { saving = true; return released }
+    await vi.waitFor(() => { expect(saving).toBe(true) }, { timeout: 10_000 })
+    const crashed = await mkdtemp(path.join(tmpdir(), 'sartracker-received-crash-'))
+    cleanups.push(() => rm(crashed, { recursive: true, force: true }))
+    await cp(tracking.userDataPath, crashed, { recursive: true })
+    release()
+    await tracking.stop()
+    expect(tracking.historyMayBeMissing(crashed)).toBe(false)
+
+    // What main runs at start-up after an unclean exit, before any window opens.
+    const reopened = createElectronMissionStore({ userDataPath: crashed })
+    const coordinator = createRendererTeardownCoordinator({ ipcMain: { on: vi.fn(), removeListener: vi.fn() }, missionStore: reopened })
+    await coordinator.markRendererUnavailable()
+    coordinator.dispose()
+    expect(tracking.historyMayBeMissing(crashed)).toBe(true)
+    // One audit event, and nothing more to withdraw if the fence runs again.
+    await reopened.withdrawOpenMissionHistoryClaims()
+    const events = await reopened.listMissionEvents(tracking.missionId)
+    expect(events.filter(({ event_type }) => event_type === 'tracking_history_recheck_required')).toHaveLength(1)
+    await closeStore(reopened)
+
+    const restarted = await startTracking({
+      missionHours: 1,
+      recheckMs: 1_500,
+      restart: { userDataPath: crashed, missionId: tracking.missionId, historyFrom: tracking.historyFrom },
+      answer: async (request) => request.deviceId === 'tracker-1'
+        && request.from.getTime() < startedAt - HOUR_MS / 2 ? [inWindow('late-upload', request)] : [],
+    })
+    await vi.waitFor(async () => { await expect(restarted.savedIds()).resolves.toEqual(['late-upload']) }, { timeout: 10_000 })
+    await vi.waitFor(() => { expect(restarted.historyMayBeMissing()).toBe(false) }, { timeout: 10_000 })
+  }, 30_000)
+
+  it.each([
+    ['while a background worker is writing', false],
+    ['after a failed quit has stopped the store taking writes', true],
+  ])('withdraws the history claim %s', async (_name, closing) => {
+    const userDataPath = await mkdtemp(path.join(tmpdir(), 'sartracker-withdraw-busy-'))
+    cleanups.push(() => rm(userDataPath, { recursive: true, force: true }))
+    const store = createElectronMissionStore({ userDataPath })
+    cleanups.push(() => closeStore(store))
+    const from = new Date(Date.now() - HOUR_MS).toISOString()
+    const until = new Date().toISOString()
+    const { id } = await store.createMission({ name: 'Busy store', start_time: from })
+    await store.upsertDevice({ mission_id: id, device_id: 'tracker-1', name: 'tracker-1', color: '#336699', status: 'online' })
+    await store.persistTrackingPositionsBulk({
+      mission_id: id, positions: [], checkpoints: [{ device_id: 'tracker-1', history_from: from, reconciled_until: until }],
+    } as BulkInput)
+    if (closing) await store.prepareClose()
+    // Another connection on another thread holds the write lock, then commits.
+    const worker = new Worker(`
+      const { parentPort, workerData } = require('node:worker_threads')
+      const db = new (require(workerData.sqlite))(workerData.file)
+      db.exec('BEGIN IMMEDIATE')
+      db.prepare("INSERT INTO metadata (key, value) VALUES ('synthetic-busy', '1')").run()
+      parentPort.postMessage('locked')
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300)
+      db.exec('COMMIT')
+      db.close()
+    `, { eval: true, workerData: { sqlite: require.resolve('better-sqlite3'), file: path.join(userDataPath, 'mission-store.sqlite') } })
+    const exited = new Promise((resolve) => { worker.once('exit', resolve) })
+    cleanups.push(async () => { await exited })
+    await new Promise((resolve, reject) => { worker.once('message', resolve); worker.once('error', reject) })
+    await store.withdrawOpenMissionHistoryClaims()
+    const [checkpoint] = await store.listTrackingHistoryCheckpoints(id)
+    expect(checkpoint).toMatchObject({ history_from: from, reconciled_until: from })
+  }, 30_000)
+
+  it.each([
+    ['while the store is open', false],
+    ['while a quit is draining the store', true],
+  ])('withdraws the history claim after a save queued before it, %s', async (_name, closing) => {
+    const userDataPath = await mkdtemp(path.join(tmpdir(), 'sartracker-withdraw-queued-'))
+    cleanups.push(() => rm(userDataPath, { recursive: true, force: true }))
+    const store = createElectronMissionStore({ userDataPath })
+    cleanups.push(() => closeStore(store))
+    const from = new Date(Date.now() - HOUR_MS).toISOString()
+    const until = new Date().toISOString()
+    const { id } = await store.createMission({ name: 'Queued save', start_time: from })
+    await store.upsertDevice({ mission_id: id, device_id: 'tracker-1', name: 'tracker-1', color: '#336699', status: 'online' })
+    // Starts at the history start, so it joins even a checkpoint that was withdrawn.
+    const save = () => store.persistTrackingPositionsBulk({
+      mission_id: id, positions: [],
+      checkpoints: [{ device_id: 'tracker-1', history_from: from, reconciled_until: until, reconciled_from: from }],
+    } as BulkInput)
+    await save()
+    const queued = [save(), save()]
+    const closed = closing ? store.prepareClose() : Promise.resolve()
+    await store.withdrawOpenMissionHistoryClaims()
+    await Promise.all([...queued, closed])
+    const [checkpoint] = await store.listTrackingHistoryCheckpoints(id)
+    expect(checkpoint).toMatchObject({ history_from: from, reconciled_until: from })
+    const reader = new Database(path.join(userDataPath, 'mission-store.sqlite'), { readonly: true })
+    try {
+      expect(hasUnreconciledCoverageHistory(reader, id, ['tracker-1'])).toBe(true)
+    } finally {
+      reader.close()
+    }
+  }, 30_000)
+})

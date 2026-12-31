@@ -1044,18 +1044,10 @@ export async function startTrackingRuntime(
       if (unconfirmedPositionCount > 0) {
         dependencies.notifyDurablePositionChange?.(unconfirmedPositionCount)
       }
-      if (phase === 'incremental') {
-        // Each live chunk of a failed group is saved on its own next, and
-        // that write records any fix truly not saved. A loss recorded here
-        // would claim fixes that are about to be stored [audit P1].
-        logger.warn('Live tracking fixes could not be saved together; saving each tracker separately.', error)
-        throw error
-      }
-      await retainMissionPersistenceFailure(
-        error,
-        inputs[0]?.expectedMissionId ?? null,
-        'Tracking history wave persistence failed.',
-      )
+      // Each chunk of a failed group is saved on its own next, and that write
+      // records any fix truly not saved. A loss recorded here would claim fixes
+      // that are about to be stored [audit P1] [DON-464].
+      logger.warn('Tracking fixes could not be saved together; saving each tracker separately.', error)
       throw error
     }
   }
@@ -2927,6 +2919,14 @@ export async function startTrackingRuntime(
       throw new Error(
         'Participant selection is unavailable; tracking history cannot be persisted safely.',
       )
+    }
+    // Another mission's selection, or none after leaving, would silently filter
+    // these fixes out; failing records them as possibly missing. With no fixes
+    // nothing is lost, and no history is claimed as read [DON-462].
+    if (dependencies.readParticipationScopeMissionId !== undefined &&
+        dependencies.readParticipationScopeMissionId() !== input.expectedMissionId) {
+      if (canonicalPositions.length === 0) return { input, positions: [], historyFrom: null }
+      throw new Error('Participant selection now belongs to another mission; tracking history cannot be persisted safely.')
     }
     const scope = dependencies.readParticipationScope?.()
     if (scope === undefined) {
