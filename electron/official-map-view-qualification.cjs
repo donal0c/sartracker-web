@@ -61,7 +61,10 @@ async function qualifyDiscovery(input, options) {
   /** Count fully covered tile intersections, keeping ambiguous pixels separate from absent pixels. */
   async function checkLevel(zoom) {
     const range = readViewTileRange({ ...input, zoom })
-    const result = { total: tileCount(range), covered: 0, visible: false, uncertain: false, lower: false }
+    const result = { total: tileCount(range), covered: 0, visible: false, uncertain: false, lower: false,
+      missing: false, transparent: false }
+    let supportedEdges = 0
+    let detailedArea = 0, edgeArea = 0
     if (!packages.length) return result
     for (let x = range.west; !changed && x <= range.east; x++) {
       for (let y = range.north; !changed && y <= range.south; y++) {
@@ -72,16 +75,30 @@ async function qualifyDiscovery(input, options) {
         if (row.status === 'package_error') throw new Error('Cannot read the Discovery package. Check it in Settings.')
         if (row.status === 'hit') {
           // Clip to this requested region even for a lower-level fallback shared by neighbouring tiles.
-          const footprint = await reader.check(row.bytes, input.bounds, row.source, tile)
+          const { status: footprint, area } = await reader.check(row.bytes, input.bounds, row.source, tile)
+          options.signal?.throwIfAborted()
           result.visible ||= footprint !== 'missing'
+          result.missing ||= footprint === 'missing'
+          result.transparent ||= footprint === 'partial'
           result.uncertain ||= footprint === 'uncertain'
           result.lower ||= row.source.z < zoom
-          if (footprint === 'complete' && row.source.z === zoom) result.covered++
-        }
+          if (footprint === 'complete' && row.source.z === zoom) {
+            result.covered++
+            detailedArea += area
+          }
+          if (footprint === 'supported-edge' && row.source.z === zoom) {
+            supportedEdges++
+            edgeArea += area
+          }
+        } else result.missing = true
         await new Promise(resolve => setImmediate(resolve))
         changed ||= !current()
       }
     }
+    // At each level, verified intersections with visible detail must cover
+    // at least as much area as all inferred edges combined.
+    if (detailedArea >= edgeArea) result.covered += supportedEdges
+    else if (supportedEdges > 0) result.uncertain = true
     return result
   }
   try {
@@ -101,6 +118,8 @@ async function qualifyDiscovery(input, options) {
       if (tooWide) notes.push(`Too wide to check z${finest}. Zoom in and check again.`)
       if (detail) notes.push(`${detail.covered}/${detail.total} local tiles verified at z${finest}.`)
       if (view.lower || detail?.lower) notes.push('Some areas have only lower resolution maps.')
+      if (status === 'partial' && (view.missing || detail?.missing)) notes.push('Local map detail is missing in places.')
+      if (view.transparent || detail?.transparent) notes.push('Some map areas are partly transparent.')
       if (view.uncertain || detail?.uncertain) notes.push('Solid areas cannot be verified.')
       if (status === 'complete') notes.push('Local images cover this view. Check paths and labels by eye.')
       else if (status === 'partial') notes.push('Offline coverage is incomplete or uncertain. Keep an alternative map available.')
