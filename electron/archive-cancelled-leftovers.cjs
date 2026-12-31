@@ -7,6 +7,7 @@ const {
 const { deriveArchiveLifecycleEventId } = require('./mission-finalization-boundary.cjs')
 
 const LEFTOVER_EVENT_KIND = 'cancelled-leftover'
+const LEFTOVER_FAILURE_EVENT_KIND = 'cancelled-leftover-failed'
 
 /** Returns the one audit identity that records what happened to a cancelled archive's copy. */
 function deriveLeftoverEventId(archiveId) {
@@ -66,24 +67,58 @@ function isArchiveRegistered(db, terminal) {
 /**
  * Creates the one background pass that clears cancelled archive copies after startup.
  *
- * Each copy is read in full at most once: its outcome is recorded and it is then skipped. A pass
- * never starts while a mission is running, and a stopped pass resumes at the next start.
+ * A copy whose check ends is recorded and then skipped. A copy that cannot be cleared is recorded
+ * once, does not hold up the others and is tried again at the next start. A pass never starts while
+ * a mission is running, and a stopped pass resumes at the next start.
+ *
+ * @param {object} input
+ * @param {object} input.db main mission database connection.
+ * @param {object} input.archiveCustodyJournal owner of the custody checks and removal.
+ * @param {(callback: () => unknown) => Promise<unknown>} input.runWrite runs one short transaction
+ *   without blocking the app while another connection is writing.
+ * @param {(eventId: string, missionId: string, eventType: string, details: object) => void} input.insertEvent
  */
-function createCancelledArchiveLeftoverCleanup({ db, archiveCustodyJournal, recordOutcome }) {
+function createCancelledArchiveLeftoverCleanup({ db, archiveCustodyJournal, runWrite, insertEvent }) {
   let active = null
   let controller = null
 
-  /** Checks and clears each copy in turn. */
+  /** Checks and clears one copy, then records what happened to it. */
+  async function clear(terminal, signal) {
+    const details = { archive_id: terminal.archiveId, operation_id: terminal.operationId }
+    let outcome
+    try {
+      outcome = await archiveCustodyJournal.removeRetainedStaging({ terminal, signal })
+    } catch (error) {
+      if (signal.aborted) return
+      const code = readFailureCode(error)
+      reportFailure(code)
+      const eventId = deriveArchiveLifecycleEventId(terminal.archiveId, LEFTOVER_FAILURE_EVENT_KIND)
+      await runWrite(() => {
+        if (db.prepare('SELECT 1 FROM mission_events WHERE id = ?').get(eventId) !== undefined) return
+        insertEvent(eventId, terminal.missionId, 'mission_archive_leftover_failed', { ...details, error_code: code })
+      })
+      return
+    }
+    await runWrite(() => insertEvent(
+      deriveLeftoverEventId(terminal.archiveId),
+      terminal.missionId,
+      outcome === 'removed' || outcome === 'source_absent'
+        ? 'mission_archive_leftover_removed' : 'mission_archive_leftover_kept',
+      { ...details, custody_outcome: outcome },
+    ))
+  }
+
+  /** Clears each copy in turn until none is left or the pass is stopped. */
   async function run(signal) {
     if (db.prepare("SELECT 1 FROM missions WHERE status IN ('active', 'paused') LIMIT 1").get() !== undefined) return
     for (const terminal of listCancelledArchiveLeftovers(db)) {
-      const outcome = await archiveCustodyJournal.removeRetainedStaging({ terminal, signal })
-      db.transaction(() => recordOutcome({
-        eventId: deriveLeftoverEventId(terminal.archiveId),
-        terminal,
-        outcome,
-        removed: outcome === 'removed' || outcome === 'source_absent',
-      })).immediate()
+      if (signal.aborted) return
+      try {
+        await clear(terminal, signal)
+      } catch (error) {
+        // The record could not be written. The next start finds the copy, or its absence, again.
+        if (!signal.aborted) reportFailure(readFailureCode(error))
+      }
     }
   }
 
@@ -94,9 +129,7 @@ function createCancelledArchiveLeftoverCleanup({ db, archiveCustodyJournal, reco
       controller = new AbortController()
       const { signal } = controller
       active = run(signal).catch((error) => {
-        if (signal.aborted) return
-        const code = typeof error?.code === 'string' ? error.code : 'ARCHIVE_CUSTODY_OPERATION_FAILED'
-        console.error(`A copy left by a cancelled archive could not be cleared (${code}). It will be tried again at the next start.`)
+        if (!signal.aborted) reportFailure(readFailureCode(error))
       }).finally(() => {
         active = null
         controller = null
@@ -111,6 +144,17 @@ function createCancelledArchiveLeftoverCleanup({ db, archiveCustodyJournal, reco
     /** Returns whether the pass still owns custody work. */
     isActive: () => active !== null,
   })
+}
+
+/** Returns a stable code for one failure, without file paths or other system details. */
+function readFailureCode(error) {
+  return typeof error?.code === 'string' && /^(?:ARCHIVE|SQLITE)_[A-Z0-9_]{1,100}$/u.test(error.code)
+    ? error.code : 'ARCHIVE_CUSTODY_OPERATION_FAILED'
+}
+
+/** Logs one failure for support. */
+function reportFailure(code) {
+  console.error(`A copy left by a cancelled archive could not be cleared or recorded (${code}). It will be tried again at the next start.`)
 }
 
 module.exports = { createCancelledArchiveLeftoverCleanup, listCancelledArchiveLeftovers }

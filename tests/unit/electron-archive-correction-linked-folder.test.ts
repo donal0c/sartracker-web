@@ -13,6 +13,13 @@ const { createElectronMissionStore } = require('../../electron/mission-store.cjs
   readonly createElectronMissionStore: (input: Readonly<Record<string, unknown>>) => MissionStore
 }
 
+const { correctionPhotoRecordsMatch } = require('../../electron/archive-correction-unlock-event.cjs') as {
+  readonly correctionPhotoRecordsMatch: (
+    database: InstanceType<typeof Database>, missionId: string, unlockEventRowid: number,
+    unlock: { readonly details: unknown; readonly oversized: boolean },
+  ) => boolean
+}
+
 type Row = Readonly<Record<string, unknown>>
 interface MissionStore {
   readonly createMission: (input: Row) => Promise<{ readonly id: string }>
@@ -163,6 +170,20 @@ function storeResolvedPhotoPaths(userDataPath: string, linked: string, real: str
   })())
 }
 
+/** Checks the newest restore record after moving some of its previous photo paths to another folder. */
+function checkMovedPreviousPaths(userDataPath: string, missionId: string, isMoved: (name: string) => boolean): boolean {
+  return withDatabase(userDataPath, (database) => {
+    const row = database.prepare(`SELECT rowid AS position, details_json FROM mission_events
+      WHERE mission_id = ? AND event_type = 'mission_unlocked' ORDER BY rowid DESC LIMIT 1`).get(missionId)
+    const details = JSON.parse(row.details_json)
+    for (const { previous } of details.attachment_reference_relocations) {
+      const name = path.basename(previous.attachment_path)
+      if (isMoved(name)) previous.attachment_path = path.join('/unrelated/missions', missionId, 'attachments', name)
+    }
+    return correctionPhotoRecordsMatch(database, missionId, row.position, { details, oversized: false })
+  })
+}
+
 describe('archiving a restored mission again behind a linked folder [DON-477]', () => {
   it('saves restored photos under the folder the app uses and archives the mission again', async () => {
     const { linked } = createLinkedProfile()
@@ -201,6 +222,10 @@ describe('archiving a restored mission again behind a linked folder [DON-477]', 
       await expect(archiveAndRestore(store, linked, id)).resolves.toMatchObject({ status: 'finished' })
       expect(readPhotos(linked, id).map(({ bytes }: { bytes: string }) => bytes))
         .toEqual(['photo bytes 0', 'photo bytes 1'])
+      // Two previous folders are accepted only as this mission's own history recorded them.
+      expect(checkMovedPreviousPaths(linked, id, () => false)).toBe(true)
+      expect(checkMovedPreviousPaths(linked, id, (name) => name.startsWith('correction-'))).toBe(false)
+      expect(checkMovedPreviousPaths(linked, id, (name) => !name.startsWith('correction-'))).toBe(false)
       await expect(store.finalizeMission(id, CUSTODY)).resolves.toMatchObject({ archive: { status: 'verified' } })
     } finally {
       await closeStore(store)

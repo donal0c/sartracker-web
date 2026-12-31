@@ -836,6 +836,8 @@ function removeProvenLeftover(ticket, cancellationFlag, emit) {
       return createResult(ticket, 'source_absent')
     }
     assertPublishOperationDirectory(ticket, true)
+    // Taken before the hash, so a change made while the copy is read is noticed.
+    const checkedIdentity = requireRegularIdentity(node, [1])
     pinned = verifyCandidate({
       node,
       ticket,
@@ -847,7 +849,7 @@ function removeProvenLeftover(ticket, cancellationFlag, emit) {
     assertNotCancelled(cancellationFlag)
     requireFinalAbsent()
     assertPublishOperationDirectory(ticket, true)
-    if (!sameExactIdentity(pinned.identity, assertPinnedCurrent(pinned, [1]))) {
+    if (!sameExactIdentity(checkedIdentity, assertPinnedCurrent(pinned, [1]))) {
       throw new CustodyOutcomeError('changed')
     }
     fs.unlinkSync(node.path)

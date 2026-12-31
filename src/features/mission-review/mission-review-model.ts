@@ -585,6 +585,7 @@ const EVENT_TITLES: Record<
   mission_archive_lock_released: { title: 'Archive Lock Released', description: 'An earlier version had stopped all archiving after an unfinished archive. The unfinished copy was checked and kept, and archiving can continue.' },
   mission_archive_leftover_removed: { title: 'Cancelled Archive Cleared', description: null },
   mission_archive_leftover_kept: { title: 'Cancelled Archive Copy Kept', description: 'An unfinished copy from a cancelled archive did not match its record, so it was left in place. Archiving is not affected. Leave the file untouched and contact support.' },
+  mission_archive_leftover_failed: { title: 'Cancelled Archive Copy Not Cleared', description: 'An unfinished copy from a cancelled archive could not be cleared. Archiving is not affected. SAR Tracker tries again the next time it starts with no mission running. If no later entry says it was cleared or kept, contact support.' },
   mission_finalized: { title: 'Mission Finalized', description: 'Mission locked for review.' },
   mission_unlock_requested: { title: 'Unlock Requested', description: 'Unlock requested.' },
   mission_unlock_denied: { title: 'Unlock Denied', description: 'Unlock denied.' },

@@ -1085,9 +1085,11 @@ function createArchiveCustodyJournal({
   function readEarlierVersionLock() {
     const token = db.prepare('SELECT value FROM metadata WHERE key = ?')
       .get(ARCHIVE_CUSTODY_BLOCKING_CONFLICT_KEY)?.value
-    if (token === undefined || readActiveWithToken() !== null) return null
+    if (token === undefined) return null
     let terminal
     try {
+      // An unreadable active record is unresolved too, so the lock stays.
+      if (readActiveWithToken() !== null) return null
       terminal = api.readTerminal(JSON.parse(token).operationId)
     } catch {
       return null

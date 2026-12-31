@@ -794,14 +794,9 @@ function createElectronMissionStore(options) {
   const archiveLeftoverCleanup = createCancelledArchiveLeftoverCleanup({
     db,
     archiveCustodyJournal,
-    recordOutcome: ({ eventId, terminal, outcome, removed }) => insertEventWithId(
-      db, eventId, terminal.missionId,
-      removed ? 'mission_archive_leftover_removed' : 'mission_archive_leftover_kept', now(), {
-        archive_id: terminal.archiveId,
-        operation_id: terminal.operationId,
-        custody_outcome: outcome,
-      },
-    ),
+    runWrite: (execute) => responsiveWriter.run(execute),
+    insertEvent: (eventId, missionId, eventType, details) =>
+      insertEventWithId(db, eventId, missionId, eventType, now(), details),
   })
   const archiveCleanupCredentialRunner = options.startArchiveCleanupCredentialCheck
     ?? startArchiveCleanupCredentialCheck
@@ -2381,6 +2376,8 @@ function createElectronMissionStore(options) {
     },
     createMission: async (input) => {
       await preemptArchiveCorrectionForOperationalStart()
+      // A callout comes first: any copy not yet cleared waits for the next start.
+      void archiveLeftoverCleanup.stop()
       const mission = createMission(db, input)
       await safeStorageDiagnostic(() =>
         storageDiagnostics?.startMission(missionCounterContext(mission)),

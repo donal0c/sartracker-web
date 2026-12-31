@@ -14,7 +14,11 @@ const { createElectronMissionStore } = require('../../electron/mission-store.cjs
   readonly createElectronMissionStore: (options: Readonly<Record<string, unknown>>) => MissionStore
 }
 
-type CustodyInput = { readonly ticket: { readonly action: string }; readonly workerPath?: string }
+type CustodyInput = {
+  readonly ticket: { readonly action: string; readonly stagingRelativePath: string }
+  readonly signal?: AbortSignal
+  readonly workerPath?: string
+}
 interface MissionStore {
   readonly createMission: (input: Readonly<Record<string, unknown>>) => Promise<{ readonly id: string }>
   readonly finishMission: (missionId: string) => Promise<unknown>
@@ -56,8 +60,8 @@ function refuse(code?: string) {
   })
 }
 
-/** Leaves one real encrypted copy in staging after its archive stopped before publishing. */
-async function leaveCopy(code: string | undefined, settle = true) {
+/** Leaves real encrypted copies in staging after their archives stopped before publishing. */
+async function leaveCopy(code: string | undefined, settle = true, count = 1) {
   const userDataPath = mkdtempSync(path.join(tmpdir(), 'sartracker-leftover-'))
   temporaryDirectories.add(userDataPath)
   const store = createElectronMissionStore({
@@ -67,15 +71,17 @@ async function leaveCopy(code: string | undefined, settle = true) {
   })
   const { id } = await store.createMission({ name: 'Stopped archive' })
   await store.finishMission(id)
-  await expect(store.finalizeMission(id, custody)).rejects.toThrow()
+  for (let index = 0; index < count; index += 1) {
+    await expect(store.finalizeMission(id, custody)).rejects.toThrow()
+  }
   await closeStore(store)
-  const [record] = withDatabase(userDataPath, (database) => database.prepare(
+  const records = withDatabase(userDataPath, (database) => database.prepare(
     "SELECT value FROM metadata WHERE key = ? OR key GLOB 'archive_custody_operation:*'").all(ACTIVE_KEY))
     .map(({ value }: { value: string }) => JSON.parse(value))
   const archives = path.join(userDataPath, 'archives')
-  const copy = path.join(archives, record.temporaryRelativePath)
-  expect(existsSync(copy)).toBe(true)
-  return { userDataPath, missionId: id, record, archives, copy }
+  const copies = records.map((record: { temporaryRelativePath: string }) => path.join(archives, record.temporaryRelativePath))
+  expect(copies.map((copy: string) => existsSync(copy))).toEqual(Array(count).fill(true))
+  return { userDataPath, missionId: id, record: records[0], archives, copy: copies[0] as string, copies: copies as string[] }
 }
 
 /** Stores the exact lock that versions before the cancel fix wrote for an unpublished archive. */
@@ -97,7 +103,11 @@ async function lockAsEarlierVersion(lastErrorCode = 'quarantine_staging_only') {
 }
 
 /** Opens the store, waits for startup recovery and leftover cleanup to end, and reports the custody steps it ran. */
-async function restart(userDataPath: string, start = startArchiveCustodyOperation) {
+async function restart(
+  userDataPath: string,
+  start = startArchiveCustodyOperation,
+  during: (store: MissionStore) => Promise<unknown> = async () => undefined,
+) {
   const actions: string[] = []
   let settled = () => {}
   const leftoversSettled = new Promise<void>((resolve) => { settled = resolve })
@@ -109,8 +119,16 @@ async function restart(userDataPath: string, start = startArchiveCustodyOperatio
     },
     onArchiveLeftoverCleanupSettled: () => settled(),
   })
+  await during(store)
   await leftoversSettled
   return { store, actions }
+}
+
+/** Runs one custody step in the real worker with the fault chosen through the environment. */
+function startWithFaultWorker(input: CustodyInput) {
+  return startArchiveCustodyOperation({
+    ...input, workerPath: path.join(__dirname, 'fixtures/archive-custody-fault-worker.cjs'),
+  })
 }
 
 /** Lists the audit events of one kind with their details. */
@@ -186,6 +204,22 @@ describe('archive locks left by earlier versions [DON-477]', () => {
       await closeStore(store)
     }
   }, 60_000)
+
+  it('stays locked, and still answers, when the active archive record beside the lock is unreadable', async () => {
+    const left = await lockAsEarlierVersion()
+    withDatabase(left.userDataPath, (database) => database.prepare('INSERT INTO metadata (key, value) VALUES (?, ?)')
+      .run(ACTIVE_KEY, '{not json'))
+    const { store, actions } = await restart(left.userDataPath)
+    try {
+      expect(actions).toEqual([])
+      expect(readLock(left.userDataPath)).toEqual({ locked: true, fenced: true })
+      await expect(store.finalizeMission(left.missionId, custody)).rejects.toMatchObject({
+        code: 'ARCHIVE_CUSTODY_RECOVERY_REQUIRED',
+      })
+    } finally {
+      await closeStore(store)
+    }
+  }, 60_000)
 })
 
 type Left = Awaited<ReturnType<typeof leaveCopy>>
@@ -238,6 +272,102 @@ describe('copies left by cancelled archives [DON-477]', () => {
       ;({ store, actions } = await restart(left.userDataPath))
       expect(actions).toEqual([])
     } finally {
+      await closeStore(store)
+    }
+  }, 60_000)
+
+  it('keeps a cancelled copy that is rewritten while it is being checked', async () => {
+    const left = await leaveCopy('ARCHIVE_CANCELLED')
+    vi.stubEnv('SARTRACKER_TEST_CUSTODY_FAULT', 'rewrite-same-size-during-hash')
+    const { store } = await restart(left.userDataPath, startWithFaultWorker)
+    try {
+      expect(existsSync(left.copy)).toBe(true)
+      expect(readEvents(left.userDataPath, 'mission_archive_leftover_kept')).toMatchObject([{ custody_outcome: 'changed' }])
+      expect(readEvents(left.userDataPath, 'mission_archive_leftover_removed')).toEqual([])
+    } finally {
+      vi.unstubAllEnvs()
+      await closeStore(store)
+    }
+  }, 60_000)
+
+  it('records a copy that cannot be cleared once, and still clears the others', async () => {
+    const left = await leaveCopy('ARCHIVE_CANCELLED', true, 2)
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    let failing: string | undefined
+    const start = (input: CustodyInput) => {
+      failing ??= input.ticket.stagingRelativePath
+      return input.ticket.stagingRelativePath === failing ? refuse('EIO') : startArchiveCustodyOperation(input)
+    }
+    let { store } = await restart(left.userDataPath, start)
+    try {
+      await closeStore(store)
+      ;({ store } = await restart(left.userDataPath, start))
+      expect(left.copies.filter((copy) => existsSync(copy))).toEqual([path.join(left.archives, failing as string)])
+      expect(readEvents(left.userDataPath, 'mission_archive_leftover_removed')).toHaveLength(1)
+      expect(readEvents(left.userDataPath, 'mission_archive_leftover_failed')).toMatchObject([{
+        mission_id: left.missionId, error_code: 'ARCHIVE_CUSTODY_OPERATION_FAILED',
+      }])
+      await closeStore(store)
+      ;({ store } = await restart(left.userDataPath))
+      expect(left.copies.filter((copy) => existsSync(copy))).toEqual([])
+      expect(readEvents(left.userDataPath, 'mission_archive_leftover_removed')).toHaveLength(2)
+    } finally {
+      logged.mockRestore()
+      await closeStore(store)
+    }
+  }, 60_000)
+
+  it('stops when a mission starts and leaves the remaining copies for the next start', async () => {
+    const left = await leaveCopy('ARCHIVE_CANCELLED', true, 2)
+    let checking = () => {}
+    const checkStarted = new Promise<void>((resolve) => { checking = resolve })
+    let missionStarted = () => {}
+    const running = new Promise<void>((resolve) => { missionStarted = resolve })
+    /** Holds each check until the mission runs, then finishes it unless it was cancelled. */
+    const start = (input: CustodyInput) => {
+      checking()
+      const checked = running.then(() => {
+        if (input.signal?.aborted) throw Object.assign(new Error('cancelled'), { code: 'ARCHIVE_CANCELLED' })
+        return startArchiveCustodyOperation(input)
+      })
+      return Object.assign(checked, { workerExited: checked.then(() => undefined, () => undefined), cancel: () => undefined })
+    }
+    const { store, actions } = await restart(left.userDataPath, start, async (opened) => {
+      await checkStarted
+      await opened.createMission({ name: 'Live callout' })
+      missionStarted()
+    })
+    try {
+      expect(actions).toEqual(['leftover_cleanup'])
+      expect(left.copies.every((copy) => existsSync(copy))).toBe(true)
+      expect(readEvents(left.userDataPath, 'mission_archive_leftover_failed')).toEqual([])
+    } finally {
+      await closeStore(store)
+    }
+  }, 60_000)
+
+  it('waits for another database writer without freezing the app', async () => {
+    const left = await leaveCopy('ARCHIVE_CANCELLED')
+    const other = new Database(path.join(left.userDataPath, 'mission-store.sqlite'))
+    let longestGap = 0
+    let last = performance.now()
+    const heartbeat = setInterval(() => {
+      longestGap = Math.max(longestGap, performance.now() - last)
+      last = performance.now()
+    }, 10)
+    const start = (input: CustodyInput) => {
+      const operation = startArchiveCustodyOperation(input)
+      other.exec('BEGIN IMMEDIATE')
+      void operation.workerExited.then(() => setTimeout(() => other.exec('ROLLBACK'), 300))
+      return operation
+    }
+    const { store } = await restart(left.userDataPath, start)
+    clearInterval(heartbeat)
+    try {
+      expect(readEvents(left.userDataPath, 'mission_archive_leftover_removed')).toHaveLength(1)
+      expect(longestGap).toBeLessThan(2_000)
+    } finally {
+      other.close()
       await closeStore(store)
     }
   }, 60_000)
@@ -369,14 +499,13 @@ describe('copies left by cancelled archives [DON-477]', () => {
     const left = await leaveCopy('ARCHIVE_CANCELLED')
     const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined)
     vi.stubEnv('SARTRACKER_TEST_CUSTODY_FAULT', 'die-before-directory-cleanup')
-    let { store } = await restart(left.userDataPath, (input: CustodyInput) => startArchiveCustodyOperation({
-      ...input, workerPath: path.join(__dirname, 'fixtures/archive-custody-fault-worker.cjs'),
-    }))
+    let { store } = await restart(left.userDataPath, startWithFaultWorker)
     try {
       vi.unstubAllEnvs()
       expect(existsSync(left.copy)).toBe(false)
       expect(readEvents(left.userDataPath, 'mission_archive_leftover_removed')).toEqual([])
       expect(logged).toHaveBeenCalledWith(expect.stringContaining('cancelled archive'))
+      expect(readEvents(left.userDataPath, 'mission_archive_leftover_failed')).toHaveLength(1)
       expect(readLock(left.userDataPath)).toEqual({ locked: false, fenced: false })
       await closeStore(store)
       ;({ store } = await restart(left.userDataPath))
