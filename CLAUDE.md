@@ -59,6 +59,19 @@ Everything else in this file is guidance for feature work, not a release gate.
   When magnetic conversion is unavailable, explain why and allow true input.
   Keep recorded geometry, values and labels through descriptive edits and replay.
 
+**State and identity**
+- A superseded request never publishes stale results or overwrites newer state.
+  It still releases what it owns, restores displaced state unless replaced, and
+  reports or blocks on failed saves, cleanup or lost evidence for its own mission.
+  Capture target before the first `await`; mission id alone misses A to B to A (86e6cba6).
+- Act only on the item meant: a record by its id and mission, an unsaved draft
+  by its dialog session, a default by a domain rule, never list order (DON-294).
+- A lock covers exactly the resource shared (PR #213). A cached result is never
+  shown as current once any input that affects it has changed.
+- A safety rule holds on every path it applies to (e.g. MapLibre/Leaflet, live/
+  Replay, restart, archive, IPC, browser harness). Leaving out a callback that
+  reports failure, rejection or lost evidence is never silent (PR #199).
+
 **Persistence**
 - SQLite in WAL mode behind the Electron mission store; the renderer never
   touches the database directly.
@@ -66,25 +79,68 @@ Everything else in this file is guidance for feature work, not a release gate.
   event for every state-changing operation.
 - Never invent data to fill a gap (for example backfilling provenance columns
   that were never observed). Record the gap truthfully.
+- Never report "saved" or "cancelled" or discard buffered work until confirmed.
+  Record each unavoidable loss incident durably, if not every row. A checkpoint
+  never advances past a row not accounted for, even after recording a loss
+  incident (c80deb28).
+- What input validation accepts, now or when it was saved, passes every later limit
+  on a record's size, name or characters, through archive, Review and restore,
+  unless explicitly quarantined. Use one unit; test longest accented values (PR #198).
+- An edit never silently loses what the operator entered or a newer stored
+  change. Changing type and back keeps the draft; saving drops only what the
+  final values make invalid. Defaults never replace entered values (PR #196).
+- Never remove, move or overwrite an operator's file or original evidence on its
+  name or path alone; prove it is the recorded one. Replace the last good backup
+  only with a copy that passed `integrity_check` (DON-363).
+- A laptop clock jump must not hide people or reorder history. Time intervals
+  within a run on a monotonic clock; pick the newer saved change by write order
+  (GPS: fix time). Audit event timestamps are save time (except mission start);
+  typed observed/effective times stay in their own fields (DON-435).
+- One bad record or slow job never stops or crowds out other live position saves;
+  record the bad one. Archive and restore fail closed on a bad or unaccounted row.
+  A checkpoint advances past a bad source row only once it is durably recorded
+  or quarantined (ce8d97af).
+- Routine polls and redraws batch costly work and skip it for unchanged inputs, time included where it matters (PR #211).
 
 **Fail visible**
 - No silent failures: log and surface errors in words a volunteer can act on.
+  A `void` call, empty `.catch`, ignored `error` event or closed panel must not
+  hide a failed save, a stale display or lost evidence (DON-357).
+- No secrets or logins in logs, errors or support bundles, or left in test folders.
+- Never show/store a failed or partial read as complete or empty, or an unknown as known
+  (heading as north). Optional input may be blank. Unreadable entered input blocks save; name it (PR #202).
+- Say "live", "healthy" or "saved" only after checking that exact fact, including
+  who was saved, not just no error. One missed answer is not a departure (DON-300).
+- An ongoing failure stays visible until evidence shows its own cause is gone; a
+  reload, Dismiss, newer failure or unrelated success is not evidence. One-off
+  refusals may be dismissed. Missing-data warnings survive restart (DON-352).
+- A recoverable block on tracking, Finish, Archive or close has a tested way out
+  after cancel, error and restart. Clear it only on evidence its cause is gone,
+  or by an explicitly allowed, recorded override for that failure, never on a
+  timeout. A deliberate fatal or support-only stop needs no in-app way out (PR #203).
+- An alert never adds a new map overlay, hides another alert or lets a click
+  through; test clicking it and double-clicking Dismiss when present. Field errors stay by
+  the field; lasting failures use an existing banner, alarm or list (4305a283).
 - If a safety-critical path fails, stop visibly rather than fall back quietly.
 - TypeScript strict mode, no `any`. JSDoc on functions.
 
 ## Feature work (guidance, not release gates)
 
 - **Tests first.** Reproduce a bug with a failing regression before fixing it.
-  For a feature, write the expected visible behaviour and its failing tests
-  first. Test the real persistence, IPC, cancellation or error boundary, not
-  only a mocked happy path.
+  For a feature, write the expected visible behaviour and its failing tests first.
+  Test the real persistence, IPC, cancellation or error boundary, not only mocks.
+  Expected values need an independent basis, not copied logic. PR/issue: note the test failed first.
 - **Choose checks by risk** using [docs/testing-and-review-cadence.md](docs/testing-and-review-cadence.md):
   documentation-only changes need no runtime reruns; renderer changes need the
   affected Playwright flows; SQLite, IPC, workers, credentials, restart or
   native changes also need the packaged smoke for that boundary.
 - **Browser verification** for operator-facing changes: look at the rendered
   surface, not only DOM assertions. Visual review tooling is described in the
-  cadence doc.
+  cadence doc. For alert or layout work, link a screenshot at the affected window's minimum size (main: 1180×760).
+- **Verification checks:** PASS needs evidence from this run. Missing evidence is
+  NOT TESTED. Keep observed failures. Claims of absence need observation (b4292f07).
+- **Repairs:** fix the promise, not the example; remove an unnecessary risky step
+  rather than layering recovery around it (92f7b31a).
 - **Ambiguity:** do not code through an unclear safety rule, state transition
   or persistence decision. Record the question on the Linear issue.
 - **Team answers:** what the SAR team said lives in
