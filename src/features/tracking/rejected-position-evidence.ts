@@ -1,3 +1,5 @@
+import type { CurrentPositionRejection } from './ingest-health'
+
 export const REJECTED_POSITION_EVIDENCE_MAX_BYTES_HYPOTHESIS = 8 * 1024
 
 const MAX_RETAINED_TEXT_CHARACTERS_HYPOTHESIS = 512
@@ -76,6 +78,31 @@ export function createRejectedPositionAnomalyKey(
 ): string {
   const contentFingerprint = evidence.canonicalEvidence.content_fingerprint
   return `${evidence.anomalyKey}:reason:${reasonClass}:content:${contentFingerprint}`
+}
+
+/**
+ * Rewrites the unusable rows of one tracker's history reply that name another
+ * tracker as wrong answers to that request. They are kept against the tracker
+ * asked about and are never evidence about the tracker they name, so a 0,0 row
+ * among them cannot cut that tracker's trail. The retained row still says which
+ * tracker it named. A row naming no tracker is unchanged [DON-464].
+ */
+export function attributeRejectionsToRequest(
+  rejections: readonly CurrentPositionRejection[],
+  requestedDeviceId: string,
+): readonly CurrentPositionRejection[] {
+  return rejections.map((rejection) =>
+    rejection.deviceId === null || rejection.deviceId === requestedDeviceId
+      ? rejection
+      : {
+          ...rejection,
+          deviceId: requestedDeviceId,
+          reason: 'wrong_device',
+          // The same row in the named tracker's own reply is separate evidence.
+          ...(rejection.anomalyKey === undefined
+            ? {}
+            : { anomalyKey: `wrong_device:requested:${requestedDeviceId}:${rejection.anomalyKey}` }),
+        })
 }
 
 /** Creates a filesystem-safe transport identity scoped to one observing mission. */

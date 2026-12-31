@@ -482,7 +482,7 @@ export async function startAppRuntime(
           },
           ...(rejectionEvidenceDelivery === null
             ? {}
-            : { onBreadcrumbRejections: rejectionEvidenceDelivery.recordEvidence }),
+            : { onBreadcrumbRejections: rejectionEvidenceDelivery.recordHistoryEvidence }),
           onPollDiagnostic: hooks.onPollDiagnostic,
           // The storage warning stays up until the live line agrees with the
           // store after an unconfirmed trail write [DON-338 round 11].

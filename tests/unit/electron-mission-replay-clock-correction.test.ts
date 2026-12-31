@@ -267,14 +267,15 @@ describe('Replay after the laptop clock is corrected [DON-489]', () => {
     })
     const track = gpxImport('team.gpx', 52.1, 3)
     const { id: importId } = await store.upsertGpxImport({ mission_id: missionId, ...track })
-    const assign = (outingId: string) => store.assignGpxImportToOuting({
+    const assign = (outingId: string, revision: number) => store.assignGpxImportToOuting({
       import_id: importId, outing_id: outingId, assigned_by: 'Coordinator One',
-      expected_source_path: track.source_path,
+      expected_source_path: track.source_path, expected_revision_sequence: revision,
     })
     vi.setSystemTime(FAST_CLOCK)
-    await assign(firstOuting.id)
+    await assign(firstOuting.id, 1)
     vi.setSystemTime(CORRECTED_CLOCK)
-    await assign(secondOuting.id)
+    // The first assignment created revision 2 even though the clock moved back.
+    await assign(secondOuting.id, 2)
 
     vi.setSystemTime(REPLAY_OPENED)
     const replay = await store.readMissionReplay(query)
