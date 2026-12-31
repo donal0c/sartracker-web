@@ -20,6 +20,33 @@ const MAX_REPLAY_SELECTED_TIME_LENGTH = 64
 const REPLAY_TIMEZONE = 'Europe/Dublin'
 
 /**
+ * Selects the version order Replay used before DON-489. Only archive
+ * verification may ask for it, to recompute a proof sealed by an older app. It
+ * is a symbol so no renderer or worker message can carry it.
+ */
+const EARLIER_RECORDED_TIME_ORDER = Symbol('earlier-recorded-time-order')
+
+/**
+ * Orders the GPX revisions eligible at the selected time, last one saved first.
+ * Save order decides because the laptop clock can be corrected backwards, which
+ * gives a later save an earlier recorded time. Recorded time only decides
+ * eligibility. Every GPX read must use this one order or counts, filters and
+ * pages would disagree [DON-489].
+ */
+function orderGpxRevisions(input) {
+  return input.versionOrder === EARLIER_RECORDED_TIME_ORDER
+    ? 'ORDER BY revisions.recorded_at DESC, revisions.revision_sequence DESC'
+    : 'ORDER BY revisions.revision_sequence DESC'
+}
+
+/** Orders eligible marker, drawing and other object versions, last one saved first [DON-489]. */
+function orderObjectVersions(input) {
+  return input.versionOrder === EARLIER_RECORDED_TIME_ORDER
+    ? 'ORDER BY recorded_at DESC, version_sequence DESC, id DESC'
+    : 'ORDER BY version_sequence DESC, id DESC'
+}
+
+/**
  * A GPX track is hidden at the selected time when (a) its latest retire or
  * restore audit event at or before that time is a retirement, (b) the time
  * falls inside a gap a later restore event closed (from the retired_at it
@@ -156,7 +183,7 @@ function readMissionReplayFilterPageWithinSnapshot(database, input) {
   const eligibleCte = `WITH eligible AS (
       SELECT revisions.outing_id,
         ROW_NUMBER() OVER (PARTITION BY revisions.import_id
-          ORDER BY revisions.recorded_at DESC, revisions.revision_sequence DESC) AS replay_rank
+          ${orderGpxRevisions(input)}) AS replay_rank
       FROM gpx_import_revisions AS revisions
       JOIN gpx_track_imports AS imports ON imports.id = revisions.import_id
       WHERE revisions.mission_id = ? AND revisions.import_state = 'complete'
@@ -370,7 +397,7 @@ function readObjectRows(database, input, offset, archiveSessionDirectory) {
   const rows = database.prepare(`WITH ranked AS (
     SELECT *, ROW_NUMBER() OVER (
       PARTITION BY object_type, object_id
-      ORDER BY recorded_at DESC, version_sequence DESC, id DESC
+      ${orderObjectVersions(input)}
     ) AS replay_rank
     FROM mission_object_versions
     WHERE mission_id = ? AND recorded_at <= ? AND effective_at <= ?
@@ -571,7 +598,7 @@ function readInitialGpxTrackRows(database, input, key, direction, candidateLimit
       SELECT revisions.*,
         ROW_NUMBER() OVER (
           PARTITION BY revisions.import_id
-          ORDER BY revisions.recorded_at DESC, revisions.revision_sequence DESC
+          ${orderGpxRevisions(input)}
         ) AS replay_rank
       FROM gpx_import_revisions AS revisions
       JOIN gpx_track_imports AS imports ON imports.id = revisions.import_id
@@ -625,7 +652,7 @@ function countReplayTrackRows(database, input, eligiblePositionCount) {
         revisions.source_revision_sequence, revisions.outing_id,
         ROW_NUMBER() OVER (
           PARTITION BY revisions.import_id
-          ORDER BY revisions.recorded_at DESC, revisions.revision_sequence DESC
+          ${orderGpxRevisions(input)}
         ) AS replay_rank
       FROM gpx_import_revisions AS revisions
       JOIN gpx_track_imports AS imports ON imports.id = revisions.import_id
@@ -749,7 +776,7 @@ function countStaticGpxPoints(database, input) {
       SELECT revisions.*,
         ROW_NUMBER() OVER (
           PARTITION BY revisions.import_id
-          ORDER BY revisions.recorded_at DESC, revisions.revision_sequence DESC
+          ${orderGpxRevisions(input)}
         ) AS replay_rank
       FROM gpx_import_revisions AS revisions
       JOIN gpx_track_imports AS imports ON imports.id = revisions.import_id
@@ -775,7 +802,7 @@ function readStaticGpxEvidence(database, input) {
       SELECT revisions.*,
         ROW_NUMBER() OVER (
           PARTITION BY revisions.import_id
-          ORDER BY revisions.recorded_at DESC, revisions.revision_sequence DESC
+          ${orderGpxRevisions(input)}
         ) AS replay_rank
       FROM gpx_import_revisions AS revisions
       JOIN gpx_track_imports AS imports ON imports.id = revisions.import_id
@@ -1024,6 +1051,9 @@ function normalizeReplayInput(input) {
     deviceIds: normalizeReplayFilterIds(input.deviceIds, 'device'),
     outingIds: normalizeReplayFilterIds(input.outingIds, 'outing'),
     timezone,
+    ...(input.versionOrder === EARLIER_RECORDED_TIME_ORDER
+      ? { versionOrder: EARLIER_RECORDED_TIME_ORDER }
+      : {}),
   }
 }
 
@@ -1141,7 +1171,7 @@ function readReplayObjectDetails(database, input, details, archiveSessionDirecto
   const row = database.prepare(`SELECT object_type, object_id, state_json, version_sequence FROM mission_object_versions
     WHERE mission_id = ? AND object_type = ? AND object_id = ?
       AND recorded_at <= ? AND effective_at <= ?
-    ORDER BY recorded_at DESC, version_sequence DESC, id DESC LIMIT 1`).get(
+    ${orderObjectVersions(input)} LIMIT 1`).get(
     input.missionId, query.objectType, query.objectId, input.selectedTime, input.selectedTime,
   )
   const serialized = row !== undefined && archiveSessionDirectory !== undefined && row.object_type === 'drawing'
@@ -1476,6 +1506,7 @@ function parseState(value, objectType, objectId) {
 }
 
 module.exports = {
+  EARLIER_RECORDED_TIME_ORDER,
   MAX_REPLAY_TRACK_LIMIT,
   MAX_REPLAY_OBJECT_LIMIT,
   missionLifecycleStateFromEventType,

@@ -152,12 +152,13 @@ function updateSemanticDigest(hash, label, value) {
 }
 
 /** Reads and incrementally hashes every bounded production replay page for one selected time. */
-function digestReplaySample(db, missionId, selectedTime, isCancelled, onPage) {
+function digestReplaySample(db, missionId, selectedTime, isCancelled, onPage, versionOrder) {
   const input = {
     missionId,
     selectedTime,
     trackLimit: TRACK_PAGE_LIMIT,
     objectLimit: OBJECT_PAGE_LIMIT,
+    ...(versionOrder === undefined ? {} : { versionOrder }),
   }
   const state = readMissionReplayState(db, input)
   const semanticHash = createHash('sha256')
@@ -358,6 +359,7 @@ function computeMissionReplaySemanticProof(db, input) {
           rowsProcessed += pageRows
           input.onProgress?.(Object.freeze({ rowsProcessed }))
         },
+        input.versionOrder,
       )
       input.onSample?.({ completed: index + 1, total: sampleTimes.length })
       return sample
