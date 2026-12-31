@@ -721,7 +721,11 @@
             Unusable rows in the server's history (marked invalid, at 0,0, or with no time) do not hold this up.
             The app leaves them out of the trail, keeps them as evidence and saves the good fixes. The Tracking
             panel then shows <strong>EARLIER POSITIONS LEFT OUT</strong> with the device's name and times, and
-            shows it again when you resume the mission after a restart. If it cannot
+            shows it again when you resume the mission after a restart. The Mission panel then says
+            <em>earlier positions left out</em> instead of <em>history complete</em>, and that person's or
+            group's line says loading has finished but some positions were left out. It says
+            <em>checking earlier positions</em> until the app has checked, or <em>earlier positions check
+            failed</em> if it cannot. None of this stops you finishing. If it cannot
             save that evidence, <strong>EVIDENCE HEALTH</strong> turns red and Finish stays refused until it can.
           </p>
           <p>
@@ -809,7 +813,8 @@
             people</em> rather than guess a number.
             <strong>Try again</strong> never finishes the mission. Press <strong>Confirm Finish</strong>
             again when the message changes to <em>Earlier tracks have now loaded</em> or <em>Earlier
-            tracks may have finished loading</em>; if Finish is still refused, press
+            tracks may have finished loading</em>, or says they have finished loading but some positions
+            were left out; if Finish is still refused, press
             <strong>Try again</strong> once more. Finish stays refused until every earlier track is saved. After a restart,
             <strong>Finish it, start new</strong> is refused for the same reason: resume the unfinished
             mission so its earlier tracks can load, then finish it. For other
@@ -898,6 +903,7 @@
               <tr><td>Grey <strong>Tracking not connected</strong>, with no mission running</td><td>Tracking is not connected, for example because no tracking server is set up yet. Nobody relies on the map yet. The Tracking panel says why.</td><td>Click it and follow <strong>What to do</strong>: usually open <a href="#settings">Settings</a>, connect Traccar, then <strong>Reconnect</strong>. A mission started without connecting shows the red strip above.</td></tr>
               <tr><td>Amber <strong>Mission needs resuming</strong></td><td>The app restarted in the middle of a mission and tracking is not live.</td><td>Choose <strong>Resume</strong> if this is the same incident.</td></tr>
               <tr><td>Red alarm <strong>MISSION RECORD NOT FULLY SAVED: positions are live, but open this before finishing</strong></td><td>Part of the mission record could not be saved. Positions are still updating. If tracking is not live at the same time (for example while reconnecting), the strip says <strong>positions are not updating yet</strong> instead.</td><td>Keep the app open and carry on. Do not finish the mission yet. Open <strong>More</strong>, then <strong>Diagnostics</strong>, and send the support bundle.</td></tr>
+              <tr><td>Red <strong>Clock behind start</strong>, with a red strip starting <strong>LAPTOP CLOCK IS BEHIND THE MISSION START</strong></td><td>This laptop's clock is earlier than the recorded mission start, usually because the clock was ahead when you pressed Start and has since been put right. The clock does not take anyone off the map or out of People, but positions timed before the recorded start are not saved in the mission. SAR Tracker does not add them later. Someone can have a later recorded start of their own, such as the <strong>Show their positions from</strong> time chosen when they were added, and may not be saved until then. If the mission start has passed but someone's own start has not, the status says <strong>Clock behind</strong> and the strip says how many people. If tracking is also not connected, the strip adds that positions are not updating yet.</td><td>Check the laptop's date and time, and correct them if they are wrong. If they are right, keep tracking and write down important positions and times. Do not move the clock forward to clear the warning. It clears by itself when the clock passes the saved start times. The recorded start time stays as it was. Nobody can be added until the clock passes the mission start, and people added on the fast clock cannot be removed until it passes the time they were added. Tell an admin afterwards which period is missing.</td></tr>
               <tr><td>Amber <strong>1 time unverified</strong></td><td>The tracker sent a position without a trustworthy fix time. It is shown for safety but is not used as exact trail evidence.</td><td>Use the position with care and note the device. Ask an admin to look if it keeps happening.</td></tr>
               <tr><td>Amber <strong>2 stale</strong></td><td>Two devices have not reported for more than five minutes.</td><td>Call the teams. Do not assume the dots are where they are.</td></tr>
               <tr><td>Amber <strong>FIX TIME AHEAD OF THIS LAPTOP</strong>; device shows <strong>Position time ahead of laptop clock</strong></td><td>A fix time is more than two minutes later than this laptop's clock. Either the laptop clock is behind or the tracker sends the wrong time zone. The device counts as stale until its fixes are back in step.</td><td>Check the laptop's date and time. If only one device is affected, call the team and ask an admin to check that tracker's time setting. Do not treat its dot as live.</td></tr>
@@ -1033,6 +1039,7 @@
             <tbody>
               <tr><td><strong>All mission history shown</strong></td><td>Complete for every selected participant and outing.</td></tr>
               <tr><td><strong>All selected history shown</strong></td><td>Complete for what is ticked, but you have left some people or outings out (see Layers below).</td></tr>
+              <tr><td><strong>Mission history has finished loading, but some positions were left out</strong></td><td>The server sent rows the app could not use. See <strong>EARLIER POSITIONS LEFT OUT</strong> in the Tracking panel for who and when. It also says so when the app has not checked, or could not check.</td></tr>
               <tr><td><strong>Participant history is still being added</strong></td><td>Wait. Live positions are unaffected. Finish stays refused until it completes.</td></tr>
               <tr><td><strong>Updating — the newest positions are being added to the history line</strong></td><td>Normal while people are moving. The earlier line is drawn; the count shows how many fixes are drawn so far. Nothing to do.</td></tr>
               <tr><td><strong>History incomplete — showing loaded coverage</strong></td><td>The line is missing fixes and is not catching up on its own (stopped, failed, no update for over 2 minutes, or held up for 3 minutes). What is drawn is real but not the whole record. Press <strong>Retry</strong>. Do not treat it as the full history. If it says it is retrying automatically, it will keep trying.</td></tr>

@@ -9,6 +9,8 @@ import type { TrackingWarningCode } from '../tracking/tracking-warnings'
 export const PROBLEM_RANK = {
   /** The map is not drawing the latest positions, for everyone at once [DON-357]. */
   mapNotUpdating: 5,
+  /** The laptop clock is behind a saved start, so positions are not being recorded [audit B4a]. */
+  clock: 6,
   stale: 10,
   notMoving: 11,
   /** Someone's not-moving warning cannot work: their trail is not being recorded [DON-384]. */

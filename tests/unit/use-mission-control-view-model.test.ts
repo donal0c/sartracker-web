@@ -696,6 +696,7 @@ describe('useMissionControlViewModel', () => {
       useParticipantStore.setState({
         activeMissionId: 'mission-1',
         error: null,
+        historyExclusions: { missionId: 'mission-1', devices: [] },
         controller: { refreshMission } as never,
         backfillCheckpoints: [
           historyCheckpoint('1', '2026-05-17T08:00:00.000Z'),
@@ -796,6 +797,23 @@ describe('useMissionControlViewModel', () => {
       await act(async () => getModel().retryHistoryFetch())
 
       expect(getModel().actionError).toBe('Earlier tracks have now loaded. Press Confirm Finish again.')
+      expect(getModel().historyRetry).toBeNull()
+    })
+
+    it('says positions were left out, not that the tracks have loaded, when they were [audit S1]', async () => {
+      setUpRefusedFinish()
+      useParticipantStore.setState({ historyExclusions: { missionId: 'mission-1', devices: [{
+        traccar_device_id: '1', device_name: null, rejected_count: 3, has_period_without_usable_fix: 0,
+        window_from: '2026-05-17T08:00:00.000Z', window_to: '2026-05-17T09:00:00.000Z',
+      }] } })
+      mocks.getAppRuntimeController.mockReturnValue({ retryParticipantHistory: vi.fn().mockResolvedValue({ kind: 'complete' }) })
+      const { getModel } = renderHook()
+      await act(async () => getModel().confirmFinish())
+
+      await act(async () => getModel().retryHistoryFetch())
+
+      expect(getModel().actionError).toBe('Earlier tracks have finished loading, but some positions were left out '
+        + '(see the Tracking panel). Press Confirm Finish again.')
       expect(getModel().historyRetry).toBeNull()
     })
 

@@ -18,6 +18,7 @@ import {
   type ParticipationScope,
 } from './participation-scope'
 import type { ParticipantCatalogueSource } from './participant-catalogue'
+import type { ParticipantHistoryExclusions } from './participant-history-exclusions'
 import type { ParticipantRuntimeController } from './start-participant-runtime'
 
 export type ParticipantRuntimeState = {
@@ -66,6 +67,8 @@ export type ParticipantRuntimeState = {
 type ParticipantStoreState = ParticipantRuntimeState & {
   /** Survives panel changes and participant reloads for this mission only. */
   readonly startWarning: { readonly missionId: string, readonly message: string } | null
+  /** Earlier positions the store says were left out; null until it has answered [audit S1]. */
+  readonly historyExclusions: ParticipantHistoryExclusions | null
   readonly controller: ParticipantRuntimeController | null
   /** The live Traccar catalogue reader, registered by the tracking runtime. */
   readonly catalogueSource: ParticipantCatalogueSource | null
@@ -107,6 +110,7 @@ const EMPTY_PARTICIPANT_RUNTIME: ParticipantRuntimeState = {
 export const useParticipantStore = create<ParticipantStoreState>((set) => ({
   ...EMPTY_PARTICIPANT_RUNTIME,
   startWarning: null,
+  historyExclusions: null,
   controller: null,
   catalogueSource: null,
   applyRuntime: (runtime) => set(runtime),
@@ -116,6 +120,11 @@ export const useParticipantStore = create<ParticipantStoreState>((set) => ({
 /** Applies participant runtime state outside React render code. */
 export function applyParticipantRuntime(runtime: ParticipantRuntimeState): void {
   useParticipantStore.setState(runtime)
+}
+
+/** Shares what the mission store says was left out of participant history. */
+export function applyParticipantHistoryExclusions(historyExclusions: ParticipantHistoryExclusions | null): void {
+  useParticipantStore.setState({ historyExclusions })
 }
 
 /** Registers or clears the participant controller and its safety scope. */

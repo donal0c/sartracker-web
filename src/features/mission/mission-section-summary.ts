@@ -1,4 +1,9 @@
 import { participantRequestedEarlierHistory } from '../participants/participant-history-start'
+import {
+  checkParticipantHistoryLeftOut,
+  type HistoryLeftOutCheck,
+  type ParticipantHistoryExclusions,
+} from '../participants/participant-history-exclusions'
 import type { MissionParticipant } from '../../infrastructure/mission-store/tauri-mission-store'
 
 /** One collapsible Mission Control section: its one-line summary and why it must stay open. */
@@ -10,6 +15,8 @@ export type MissionSectionSummary = {
 
 export type ParticipantSectionInput = {
   readonly participants: readonly MissionParticipant[]
+  /** What the store says was left out; null until it has answered. */
+  readonly historyExclusions: ParticipantHistoryExclusions | null
   readonly membershipNotices: readonly string[]
   readonly envelopeWarning: string | null
   readonly rosterError: string | null
@@ -47,7 +54,9 @@ export function describeParticipantSection(input: ParticipantSectionInput): Miss
   ].filter((part): part is string => part !== null).join(', ')
   const history = requested.length === 0
     ? 'no earlier history requested'
-    : requested.some(historyPending) ? 'history loading' : 'history complete'
+    : requested.some(historyPending) ? 'history loading'
+      : describeFinishedHistory(requested.map((participant) =>
+        checkParticipantHistoryLeftOut(input.historyExclusions, participant).kind))
   return {
     summary: active.length === 0 ? 'No participants selected' : `${counts} · ${history}`,
     attention,
@@ -75,6 +84,14 @@ export function describeOutingSection(input: {
       ...(input.summaryError != null ? ['fix counts unavailable'] : []),
     ],
   }
+}
+
+/** Says "complete" only when the store confirmed nothing was left out for anyone [audit S1]. */
+function describeFinishedHistory(checks: readonly HistoryLeftOutCheck['kind'][]): string {
+  if (checks.includes('left_out')) return 'earlier positions left out'
+  if (checks.includes('check_failed')) return 'earlier positions check failed'
+  if (checks.includes('unchecked')) return 'checking earlier positions'
+  return 'history complete'
 }
 
 function requestedHistory(participant: MissionParticipant): boolean {

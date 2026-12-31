@@ -31,8 +31,16 @@ export function noEarlierHistoryAsked(status) {
 
 /**
  * @param {string} status one participant-backfill-status line
- * @returns {boolean} nothing more to wait for: loaded, or none asked for
+ * @returns {boolean} loading finished, but the server sent rows the app had to leave out
+ */
+export function historyLeftOut(status) {
+  return /some positions were left out/i.test(status)
+}
+
+/**
+ * @param {string} status one participant-backfill-status line
+ * @returns {boolean} nothing more to wait for: loaded, finished with rows left out, or none asked for
  */
 export function historySettled(status) {
-  return historyLoaded(status) || noEarlierHistoryAsked(status)
+  return historyLoaded(status) || historyLeftOut(status) || noEarlierHistoryAsked(status)
 }

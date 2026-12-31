@@ -4,7 +4,7 @@ import {
   describeOutingSection,
   describeParticipantSection,
 } from '../../src/features/mission/mission-section-summary'
-import type { MissionParticipant } from '../../src/infrastructure/mission-store/tauri-mission-store'
+import type { MissionParticipant, ParticipantHistoryExclusion } from '../../src/infrastructure/mission-store/tauri-mission-store'
 
 const START = '2026-10-01T08:00:00.000Z'
 const ADDED = '2026-10-01T10:00:00.000Z'
@@ -22,12 +22,20 @@ function group(overrides: Partial<MissionParticipant> = {}): MissionParticipant 
   return device({
     kind: 'group', traccar_device_id: null, mission_team_id: 't', traccar_group_id: 'g',
     team_name: 'KMRT', backfill_completed: undefined, backfill_member_count: 4,
+    backfill_member_device_ids: ['1', '2', '3', '4'],
     backfill_completed_count: 4, starting_member_device_ids_json: '["1","2","3","4"]', ...overrides,
   })
 }
 
+/** What the store reports for one device with unusable history rows. */
+function leftOut(deviceId: string): ParticipantHistoryExclusion {
+  return { traccar_device_id: deviceId, device_name: null, rejected_count: 3, has_period_without_usable_fix: 0,
+    window_from: START, window_to: ADDED }
+}
+
 const calm = {
   participants: [group(), device()],
+  historyExclusions: { missionId: 'm', devices: [] },
   membershipNotices: [] as readonly string[],
   envelopeWarning: null,
   rosterError: null,
@@ -61,6 +69,24 @@ describe('mission section summaries [DON-300]', () => {
     }, 'legacy roster to resolve'],
   ] as const)('keeps Participants open for a %s', (_name, change, reason) => {
     expect(describeParticipantSection({ ...calm, ...change }).attention).toContain(reason)
+  })
+
+  it.each([
+    ['a device', [device()], '7', '1 device · earlier positions left out'],
+    ['a group member', [group()], '3', '1 group · earlier positions left out'],
+    ['a removed device', [group(), device({ removed_at: ADDED })], '7', '1 group · earlier positions left out'],
+    ['a device still loading', [device({ backfill_completed: 0 })], '7', '1 device · history loading'],
+  ] as const)('never calls history complete when rows were left out for %s [audit S1]', (_name, participants, id, summary) => {
+    const historyExclusions = { missionId: 'm', devices: [leftOut(id)] }
+    expect(describeParticipantSection({ ...calm, participants, historyExclusions }).summary).toBe(summary)
+  })
+
+  it.each([
+    ['has not answered', null, 'checking earlier positions'],
+    ['answered for another mission', { missionId: 'other', devices: [] }, 'checking earlier positions'],
+    ['could not be read', { missionId: 'm', devices: null }, 'earlier positions check failed'],
+  ] as const)('does not call history complete when the left-out check %s [audit S1]', (_name, historyExclusions, words) => {
+    expect(describeParticipantSection({ ...calm, historyExclusions }).summary).toBe(`1 group, 1 device · ${words}`)
   })
 
   it('does not treat history a participant never asked for as pending', () => {
