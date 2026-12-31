@@ -25,7 +25,8 @@ const SHELL_TIMEOUT_MS = 90_000
 async function startChild(ctx, { profile, label, port, env = {} }) {
   const log = createWriteStream(path.join(ctx.runDir, `${label}.log`), { flags: 'a' })
   const child = spawn(ctx.app, [`--remote-debugging-port=${port}`, ...ctx.appArgs], {
-    detached: true,
+    // The private worker and its children share one supervisor-owned group.
+    detached: !ctx.privateLive,
     env: { ...process.env, SARTRACKER_ELECTRON_USER_DATA_PATH: profile, ...env },
     stdio: ['ignore', 'pipe', 'pipe'],
   })
@@ -99,7 +100,8 @@ export async function launchApp(ctx, { profile, label, waitForShell = true, env 
     },
     async kill() {
       try {
-        process.kill(-handle.pid, 'SIGKILL')
+        if (ctx.privateLive) child.kill('SIGKILL')
+        else process.kill(-handle.pid, 'SIGKILL')
       } catch {
         // The group has already exited.
       }

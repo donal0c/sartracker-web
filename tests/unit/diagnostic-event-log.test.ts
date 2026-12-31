@@ -242,6 +242,21 @@ describe('diagnostic event log', () => {
     expect(serialized).toContain('[redacted-structured-value-too-large]')
   })
 
+  it('filters multiword fields and repeated values before event storage [DON-458]', async () => {
+    await recordDiagnosticEvent({
+      ts: '2026-09-20T12:02:00.000Z', level: 'warn', category: 'runtime', event: 'poll_failed',
+      fields: {
+        cookie: JSON.stringify({ value: 'Dummy Tail' }), repeated: ['Dummy Tail'],
+        detail: 'recovery code: Example Second', response: 'Cookie: a=Example Second; b=Third',
+        retries: 3,
+      },
+    })
+    const raw = window.sessionStorage.getItem('sartracker:diagnostic-events')
+    expect(raw).toContain('poll_failed')
+    expect(raw).not.toMatch(/Dummy|Tail|Example|Second|Third/)
+    expect(formatDiagnosticEvents(readDiagnosticEvents())).toContain('"retries":3')
+  })
+
   it('redacts free-form credentials before browser fallback copy/report [DON-237]', async () => {
     const passphrase = 'C17-Browser-Passphrase-9!'
     const recoveryCode = 'C17-Browser-Recovery-9!'
