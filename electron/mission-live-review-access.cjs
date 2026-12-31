@@ -147,6 +147,7 @@ function readCompletedArchiveCorrectionRestore(
     timestamp: event.timestamp,
     operationId,
     details,
+    oversized: event.oversized,
   })
 }
 
@@ -171,7 +172,7 @@ function projectRestoredStorageState(database, missionId, correction) {
   if (known?.version !== version) known = { version, matches: new Map() }
   let matches = known.matches.get(correction.eventRowid)
   if (matches === undefined) {
-    matches = correctionPhotoRecordsMatch(database, missionId, correction.eventRowid, correction.details)
+    matches = correctionPhotoRecordsMatch(database, missionId, correction.eventRowid, correction)
     if (database.inTransaction !== true && readContentVersion(database) === version) {
       known.matches.set(correction.eventRowid, matches)
       photoComparisons.set(database, known)

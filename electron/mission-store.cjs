@@ -818,10 +818,14 @@ function createElectronMissionStore(options) {
   }
 
   /** Runs one synchronous Review facet in the same snapshot as its storage-source gate. */
-  const readLiveMissionReviewFacet = (missionId, read) => db.transaction(() => {
-    assertStoreLiveMissionReviewAvailable(missionId)
-    return read()
-  })()
+  const readLiveMissionReviewFacet = (missionId, read) => {
+    // A photo comparison made inside a transaction is not kept, so make it once here for every facet.
+    readMissionLiveReviewStorageState(db, missionId)
+    return db.transaction(() => {
+      assertStoreLiveMissionReviewAvailable(missionId)
+      return read()
+    })()
+  }
 
   /** Tracks one worker-backed Review read so cleanup cannot start between check and use. */
   const trackLiveMissionReviewRead = (missionId, start) => {
@@ -5843,7 +5847,7 @@ async function recordIngestEvidenceLoss(db, outbox, input) {
   ].includes(input?.reason)) {
     throw new Error('Ingest evidence-loss reason is invalid.')
   }
-  const mission = getMission(db, missionId)
+  const mission = readStoredMission(db, missionId)
   assertMissionArchiveCorrectionWritable(db, missionId)
   if (
     input?.scope_reason !== undefined &&
@@ -5862,7 +5866,7 @@ async function updateRendererEvidenceUncertainty(db, outbox, input, operation) {
   if (missionId === '' || incidentId === '') {
     throw new Error('Renderer evidence uncertainty requires mission and incident identities.')
   }
-  const mission = getMission(db, missionId)
+  const mission = readStoredMission(db, missionId)
   assertMissionArchiveCorrectionWritable(db, missionId)
   const expectedScopeReason = rendererEvidenceScopeReason(mission.status)
   if (expectedScopeReason === null) {
@@ -5899,7 +5903,7 @@ async function stageRendererEvidenceIncident(db, outbox, input) {
     if (missionId === '') {
       throw new Error('Renderer evidence incident mission scope is invalid.')
     }
-    const mission = getMission(db, missionId)
+    const mission = readStoredMission(db, missionId)
     assertMissionArchiveCorrectionWritable(db, missionId)
     const expectedScopeReason = rendererEvidenceScopeReason(mission.status)
     if (expectedScopeReason === null || scope.scope_reason !== expectedScopeReason) {
@@ -6511,11 +6515,19 @@ function createMission(db, input) {
 }
 
 function getMission(db, missionId) {
+  return projectMissionStorageState(db, readStoredMission(db, missionId))
+}
+
+/**
+ * Reads one mission without its storage state, for checks made on every write. The storage
+ * state of a restored mission compares all its marker records, which a write must not wait for.
+ */
+function readStoredMission(db, missionId) {
   const mission = db.prepare('SELECT * FROM missions WHERE id = ?').get(missionId)
   if (mission === undefined) {
     throw new Error(`Mission not found: ${missionId}`)
   }
-  return projectMissionStorageState(db, mission)
+  return mission
 }
 
 /** Only the live map needs the pause history. Leave stored and archived rows untouched. */
@@ -10701,7 +10713,7 @@ function upsertSearchPass(db, versionStore, input) {
   const normalizedInput = normalizeSearchPassMutation(input)
   const missionId = normalizedInput.mission_id
   ensureWritableMission(db, missionId)
-  const mission = getMission(db, missionId)
+  const mission = readStoredMission(db, missionId)
   const areaId = normalizedInput.search_area_id
   const assignmentId = normalizedInput.assignment_id
   const area = db.prepare('SELECT * FROM search_areas WHERE id = ?').get(areaId)
@@ -13646,7 +13658,7 @@ function all(db, sql, ...params) {
 
 function ensureWritableMission(db, missionId) {
   assertArchiveCorrectionWriterIdleForDatabase(db, missionId)
-  const mission = getMission(db, missionId)
+  const mission = readStoredMission(db, missionId)
   assertMissionArchiveCorrectionWritable(db, missionId)
   if (mission.status === 'finalized'
     || (mission.status === 'finished'
@@ -13859,7 +13871,7 @@ function recoverInterruptedDirectArchiveFences(db, migrationTime) {
 
 /** Revalidates a finished-only write after any asynchronous prerequisite settles. */
 function assertFinishedMissionBookkeepingAllowed(db, missionId) {
-  const mission = getMission(db, missionId)
+  const mission = readStoredMission(db, missionId)
   assertMissionArchiveCorrectionWritable(db, missionId)
   if (mission.status !== 'finished') {
     throw new Error('Finished-mission bookkeeping is unavailable after finalization.')

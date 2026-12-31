@@ -289,13 +289,14 @@ function fillReferenceLedger(database: InstanceType<typeof Database>, mappings: 
       const id = `filler-${index}-`.padEnd(200, 'x')
       const target = index < 9_000 ? mapping : mappings.find((candidate) => candidate !== mapping)
       // Each belongs to the marker that holds the photo, as every version the app writes does.
-      const marker = database.prepare('SELECT id, attachment_path, lat, lon FROM markers WHERE id = ?')
+      const marker = database.prepare('SELECT * FROM markers WHERE id = ?')
         .get(target?.references.find(({ referenceKind }) => referenceKind === 'marker')?.referenceId)
       const created = target?.references.find(({ referenceKind }) => referenceKind === 'marker_created')?.referenceId
       insert.run({
         ...template, id, object_id: marker.id, audit_event_id: created, version_sequence: 1_000 + index,
         state_json: JSON.stringify({
           ...JSON.parse(template.state_json), attachment_path: marker.attachment_path, lat: marker.lat, lon: marker.lon,
+          irish_grid_e: marker.irish_grid_e, irish_grid_n: marker.irish_grid_n,
         }),
       })
       target?.references.push({ referenceId: id, referenceKind: 'marker_version' })
@@ -1687,6 +1688,13 @@ describe('archive correction for a mission with many photos [audit B8]', () => {
 
   const FIRST_MARKER = '(SELECT id FROM markers ORDER BY display_order LIMIT 1)'
 
+  /** Edits the latest saved version of the first marker. */
+  function editLatestVersion(database: InstanceType<typeof Database>, state: string): void {
+    expect(database.prepare(`UPDATE mission_object_versions SET state_json = ${state} WHERE id = (
+      SELECT id FROM mission_object_versions WHERE object_type = 'marker' AND object_id = ${FIRST_MARKER}
+      ORDER BY version_sequence DESC LIMIT 1)`).run().changes).toBe(1)
+  }
+
   it.each<readonly [string, (database: InstanceType<typeof Database>) => void]>([
     ['its list names a photo record that does not exist', (database) => editSmallList(database,
       "json_set(details_json, '$.attachment_reference_relocations[0].referenceId', 'invented')")],
@@ -1704,6 +1712,20 @@ describe('archive correction for a mission with many photos [audit B8]', () => {
     }],
     ['a marker has moved', (database) => {
       database.prepare(`UPDATE markers SET lat = lat + 0.01 WHERE id = ${FIRST_MARKER}`).run()
+    }],
+    ['only the ITM easting of a marker has changed', (database) => {
+      database.prepare(`UPDATE markers SET irish_grid_e = irish_grid_e + 1000 WHERE id = ${FIRST_MARKER}`).run()
+    }],
+    ['only the ITM northing of a marker has changed', (database) => {
+      database.prepare(`UPDATE markers SET irish_grid_n = irish_grid_n + 1000 WHERE id = ${FIRST_MARKER}`).run()
+    }],
+    ...['lat', 'lon', 'irish_grid_e', 'irish_grid_n'].map((field) => [
+      `a marker has moved and its saved version has lost its ${field}`, (database: InstanceType<typeof Database>) => {
+        editLatestVersion(database, `json_remove(state_json, '$.${field}')`)
+        database.prepare(`UPDATE markers SET ${field} = ${field} + 1 WHERE id = ${FIRST_MARKER}`).run()
+      }] as const),
+    ['the saved version of a marker has lost its removed state', (database) => {
+      editLatestVersion(database, "json_remove(state_json, '$.retired_at')")
     }],
     ['a marker is marked as removed', (database) => {
       database.prepare(`UPDATE markers SET retired_at = '2026-12-31T00:00:00.000Z' WHERE id = ${FIRST_MARKER}`).run()
@@ -1741,7 +1763,7 @@ describe('archive correction for a mission with many photos [audit B8]', () => {
         makeLegacyBaselines(database, all)
         // The oldest baselines were saved before these fields existed.
         database.prepare(`UPDATE mission_object_versions
-          SET state_json = json_remove(state_json, '$.retired_at', '$.lat', '$.lon') WHERE object_id = ?`).run(all[2]?.id)
+          SET state_json = json_remove(state_json, '$.retired_at', '$.lat', '$.lon', '$.irish_grid_e', '$.irish_grid_n') WHERE object_id = ?`).run(all[2]?.id)
         return all
       })
       await expect(store.getMission(missionId)).resolves.toMatchObject({ storage_state: 'live' })
@@ -1776,7 +1798,89 @@ describe('archive correction for a mission with many photos [audit B8]', () => {
       withDatabase(userDataPath, (database) => editSmallList(database,
         "json_remove(details_json, '$.attachment_reference_relocations')"))
       await expect(store.getMission(mission.id)).resolves.toMatchObject({ storage_state: 'live' })
+      // Only a list of photos can make this record large, so one padded past the limit is damaged.
+      for (const list of [undefined, []]) {
+        withDatabase(userDataPath, (database) => {
+          const { id, details_json: json } = database.prepare(
+            "SELECT id, details_json FROM mission_events WHERE event_type = 'mission_unlocked'").get()
+          database.prepare('UPDATE mission_events SET details_json = ? WHERE id = ?').run(JSON.stringify({
+            ...JSON.parse(json), attachment_reference_relocations: list,
+          }) + ' '.repeat(OLD_READER_LIMIT_BYTES), id)
+        })
+        await expect(store.getMission(mission.id)).resolves.toMatchObject({ storage_state: 'photo_records_conflict' })
+      }
     } finally {
+      await closeStore(store)
+    }
+  }, 120_000)
+
+  it('does not show a removed marker again when its saved removal has lost its time [DON-470]', async () => {
+    const userDataPath = createUserDataPath()
+    const store = openStore(userDataPath)
+    try {
+      const { missionId } = await restoreMissionWithFewPhotos(userDataPath, store)
+      await store.deleteMarker(withDatabase(userDataPath, (database) => String(database.prepare(FIRST_MARKER.slice(1, -1)).get().id)))
+      await expect(store.getMission(missionId)).resolves.toMatchObject({ storage_state: 'live' })
+      withDatabase(userDataPath, (database) => {
+        editLatestVersion(database, "json_set(state_json, '$.retired_at', NULL)")
+        database.prepare(`UPDATE markers SET retired_at = NULL WHERE id = ${FIRST_MARKER}`).run()
+      })
+      await expect(store.getMission(missionId)).resolves.toMatchObject({ storage_state: 'photo_records_conflict' })
+    } finally {
+      await closeStore(store)
+    }
+  }, 120_000)
+
+  it('keeps a small restore open when the app refuses to edit a marker that history only summarised [DON-470]', async () => {
+    const userDataPath = createUserDataPath()
+    const store = openStore(userDataPath)
+    try {
+      const { missionId } = await restoreMissionWithFewPhotos(userDataPath, store)
+      const marker = withDatabase(userDataPath, (database) => {
+        const row = database.prepare(`SELECT * FROM markers WHERE id = ${FIRST_MARKER}`).get() as Row
+        const version = database.prepare(`SELECT id, audit_event_id FROM mission_object_versions
+          WHERE object_type = 'marker' AND object_id = ?`).get(row.id)
+        // The form that the legacy baseline stores when a marker is too large to copy.
+        database.prepare(`UPDATE mission_object_versions
+          SET operation = 'legacy_baseline', completeness = 'legacy_baseline', audit_event_id = NULL,
+            state_json = json_object('id', object_id, 'mission_id', mission_id, 'legacy_state_omitted', json('true'))
+          WHERE id = ?`).run(version.id)
+        const index = JSON.parse(database.prepare(`SELECT details_json FROM mission_events
+          WHERE event_type = 'mission_unlocked'`).get().details_json).attachment_reference_relocations
+          .findIndex(({ referenceId }: Relocation) => referenceId === version.id)
+        expect(index).toBeGreaterThanOrEqual(0)
+        editSmallList(database, `json_remove(details_json, '$.attachment_reference_relocations[${index}]')`)
+        return row
+      })
+      await expect(store.getMission(missionId)).resolves.toMatchObject({ storage_state: 'live' })
+      await expect(store.upsertMarker({ ...marker, name: 'Renamed' })).rejects.toThrow('cannot be changed or retired')
+      await expect(store.deleteMarker(String(marker.id))).rejects.toThrow('cannot be changed or retired')
+      await expect(store.getMission(missionId)).resolves.toMatchObject({ storage_state: 'live' })
+    } finally {
+      await closeStore(store)
+    }
+  }, 120_000)
+
+  it('does not compare the photo records on a write, and compares them once for the Review reads after it [DON-470]', async () => {
+    const userDataPath = createUserDataPath()
+    const store = openStore(userDataPath)
+    const prepared = vi.spyOn(Database.prototype as { prepare: (sql: string) => unknown }, 'prepare')
+    try {
+      const { missionId } = await restoreMissionWithFewPhotos(userDataPath, store)
+      const marker = withDatabase(userDataPath, (database) =>
+        database.prepare(`SELECT * FROM markers WHERE id = ${FIRST_MARKER}`).get() as Row)
+      const comparisons = () => prepared.mock.calls
+        .filter(([sql]) => sql.includes('attachment_path AS photo')).length
+      expect(comparisons()).toBeGreaterThan(0)
+      prepared.mockClear()
+      for (let index = 0; index < 10; index += 1) await store.upsertMarker({ ...marker, name: `Renamed ${index}` })
+      expect(comparisons()).toBe(0)
+      await store.listMarkers(missionId)
+      await store.listDrawings(missionId)
+      await store.listLayerCatalogMetadata(missionId)
+      expect(comparisons()).toBe(1)
+    } finally {
+      prepared.mockRestore()
       await closeStore(store)
     }
   }, 120_000)

@@ -162,12 +162,13 @@ function matchesRestoredReferences(database, missionId, unlockEventRowid, reloca
 
 /**
  * Reports whether the photo and marker records that a restore left behind agree with its
- * unlock record, whatever the record's size. A mission without photos has an empty list.
+ * unlock record, whatever the record's size. A mission without photos has an empty list,
+ * so only a sound list of photos can explain an oversized record.
  */
-function correctionPhotoRecordsMatch(database, missionId, unlockEventRowid, details) {
+function correctionPhotoRecordsMatch(database, missionId, unlockEventRowid, { details, oversized }) {
   const { attachment_reference_relocations: relocations = [] } = details
   return Array.isArray(relocations)
-    && (relocations.length === 0 || hasValidRelocationLedger(details, missionId))
+    && ((relocations.length === 0 && !oversized) || hasValidRelocationLedger(details, missionId))
     && matchesRestoredReferences(database, missionId, unlockEventRowid, relocations)
 }
 
@@ -305,7 +306,10 @@ function readRestoredReferences(database, missionId, unlockEventRowid) {
     const isSummary = isBaseline && state.legacy_state_omitted === true && photo === undefined
     if (!isSummary) requireSameValue(expected, photo)
     latestPhotos.set(version.marker_id, expected)
-    latestStates.set(version.marker_id, { lat: state.lat, lon: state.lon, retired_at: state.retired_at })
+    latestStates.set(version.marker_id, {
+      isBaseline, isRetired: version.operation === 'retired', lat: state.lat, lon: state.lon,
+      irish_grid_e: state.irish_grid_e, irish_grid_n: state.irish_grid_n, retired_at: state.retired_at,
+    })
     if (event?.follows === true) {
       editedMarkers.add(version.marker_id)
     } else {
@@ -313,8 +317,8 @@ function readRestoredReferences(database, missionId, unlockEventRowid) {
       add('marker_version', version.id, photo, null)
     }
   }
-  for (const marker of database.prepare(`SELECT id, attachment_path AS photo, lat, lon, retired_at
-    FROM markers WHERE mission_id = ?`)
+  for (const marker of database.prepare(`SELECT id, attachment_path AS photo, lat, lon,
+      irish_grid_e, irish_grid_n, retired_at FROM markers WHERE mission_id = ?`)
     .iterate(missionId)) {
     missingMarkers.delete(marker.id)
     // Every marker has a saved version before its mission can be archived.
@@ -336,15 +340,17 @@ function requireSameValue(left, right) {
 }
 
 /**
- * Requires a marker to be where its latest saved version puts it, and removed only if that
- * version says so. A field which an older version never recorded proves nothing either way.
+ * Requires a marker to be where its latest saved version puts it, in both coordinate systems
+ * that Review shows, and removed only if that version says so. Every version the app saves
+ * holds all these fields. Only the baseline of an older marker may lack one, which then
+ * proves nothing either way.
  */
 function requireSavedPlacement(saved, marker) {
-  if ((saved.lat !== undefined && saved.lat !== marker.lat)
-    || (saved.lon !== undefined && saved.lon !== marker.lon)
-    || (saved.retired_at !== undefined && (saved.retired_at === null) !== (marker.retired_at === null))) {
-    throw contradictoryMarkerError()
+  for (const field of ['lat', 'lon', 'irish_grid_e', 'irish_grid_n', 'retired_at']) {
+    if (saved.isBaseline && saved[field] === undefined) continue
+    if (saved[field] !== marker[field]) throw contradictoryMarkerError()
   }
+  if (!saved.isBaseline && saved.isRetired !== (marker.retired_at !== null)) throw contradictoryMarkerError()
 }
 
 /** Builds the refusal for a marker whose photo records are incomplete or disagree. */
@@ -408,7 +414,8 @@ function serializeCorrectionUnlockDetails(details, missionId) {
 function assertCorrectionUnlockReadable(database, missionId, unlockEventRowid) {
   const { details_json: detailsJson } = database.prepare('SELECT details_json FROM mission_events WHERE rowid = ?')
     .get(unlockEventRowid)
-  if (!correctionPhotoRecordsMatch(database, missionId, unlockEventRowid, JSON.parse(detailsJson))) {
+  const unlock = { details: JSON.parse(detailsJson), oversized: isOversizedMissionEvent(detailsJson) }
+  if (!correctionPhotoRecordsMatch(database, missionId, unlockEventRowid, unlock)) {
     const error = new Error('Archived photo or marker records are incomplete or do not match the mission history.')
     error.code = PHOTO_RECORDS_CONFLICT
     throw error
