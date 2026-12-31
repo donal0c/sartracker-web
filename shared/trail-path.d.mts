@@ -27,3 +27,6 @@ export function createTrailPath(
   boundaries?: readonly number[],
   longSilenceMs?: number,
 ): { coordinates: [number, number][], gap: boolean }[]
+export function toTrailGeometry(coordinates: [number, number][]):
+  | { type: 'Point', coordinates: [number, number] }
+  | { type: 'LineString', coordinates: [number, number][] }

@@ -22,7 +22,7 @@ const {
 const { normalizeCoverageTileAddress } = require('./coverage-tile-address.cjs')
 const { replaceCoverageTileCacheEntry } = require('./coverage-tile-cache-ledger.cjs')
 
-const { createTrailPath } = require('../shared/trail-path.mjs')
+const { createTrailPath, toTrailGeometry } = require('../shared/trail-path.mjs')
 const { readTrailBoundaries } = require('./trail-boundaries.cjs')
 const MAX_CACHE_BYTES = 512 * 1024 * 1024
 const TILE_INDEX_OPTIONS = Object.freeze({
@@ -389,9 +389,7 @@ function materializeChunk(key, contentRev, rows, boundaries) {
   const features = segments.map(({ coordinates, gap }, index) => ({
     type: 'Feature',
     id: `${chunkKey}:${contentRev}:${index}`,
-    geometry: coordinates.length === 1
-      ? { type: 'Point', coordinates: coordinates[0] }
-      : { type: 'LineString', coordinates },
+    geometry: toTrailGeometry(coordinates),
     properties: {
       chunk_key: chunkKey,
       device_id: key.device_id,
