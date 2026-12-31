@@ -27,6 +27,7 @@ import workflows from './checks/workflows.mjs'
 import teamMission from './checks/team-mission.mjs'
 import offlineMap from './checks/offline-map.mjs'
 import teamWorkflow from './checks/team-workflow.mjs'
+import { runPrivateLive } from './lib/private-live.mjs'
 import liveTraccar from './checks/live-traccar.mjs'
 import teamReports from './checks/team-reports.mjs'
 import { completedCheck, NotTested, ProductFailure, renderResultTable } from './lib/results.mjs'
@@ -47,10 +48,17 @@ if (selected.length === 0) throw new Error(`--only matched no checks. Known: ${C
 ensureDisplay()
 
 await mkdir(options.out, { recursive: true })
+const privateRun = selected.includes(liveTraccar[0]) && (options.liveConfig || options.liveSelector)
+if (privateRun && readdirSync(options.out).length > 0) {
+  throw new Error('Use an empty results directory. Keep all earlier live results private.')
+}
+const publicArgs = privateRun
+  ? options.appArgs.map(arg => ['--no-sandbox', '--ignore-gpu-blocklist'].includes(arg) ? arg : '[withheld]')
+  : options.appArgs
 const product = {}
 for (const [key, file] of [['appImage', options.appImage], ['deb', options.deb], ['app', options.app]]) {
   if (file !== undefined && existsSync(file)) {
-    product[key] = { file, sha256: createHash('sha256').update(await readFile(file)).digest('hex') }
+    product[key] = { file: privateRun ? '[withheld]' : file, sha256: createHash('sha256').update(await readFile(file)).digest('hex') }
   }
 }
 const tool = {
@@ -58,7 +66,7 @@ const tool = {
   dirty: git(['status', '--porcelain', '--', 'scripts/team-smoke', 'build/release-checklist.js']) !== '',
 }
 console.log(`team-smoke tool ${tool.commit}${tool.dirty ? ' (uncommitted changes)' : ''}`)
-console.log(`app under test: ${options.app}${product.app ? ` sha256 ${product.app.sha256}` : ''}; launch args: ${options.appArgs.join(' ') || '(none)'}`)
+console.log(`app under test: ${privateRun ? '[withheld]' : options.app}${product.app ? ` sha256 ${product.app.sha256}` : ''}; launch args: ${publicArgs.join(' ') || '(none)'}`)
 
 // A stray async error from a driven app (for example a dialog on a closing
 // window) must not kill the whole run. It fails the current check as a tool
@@ -74,10 +82,29 @@ process.on('uncaughtException', (error) => {
 const results = new Map()
 const records = []
 for (const check of selected) {
+  const started = Date.now()
+  const row = check.id === 'live-traccar'
+    ? await runPrivateLive(options, check.timeoutMs)
+    : await runStandardCheck(check)
+  row.evidence = `${row.evidence} [team-smoke ${check.id}]`
+  const previous = results.get(check.check)
+  // Two tools may feed one row: the worse result wins and both are kept.
+  const rank = { FAIL: 3, 'NOT TESTED': 2, PASS: 1 }
+  if (previous === undefined || rank[row.result] > rank[previous.result]) {
+    results.set(check.check, previous === undefined ? row : { result: row.result, evidence: `${row.evidence}; ${previous.evidence}` })
+  } else {
+    previous.evidence = `${previous.evidence}; ${row.evidence}`
+  }
+  records.push({ id: check.id, check: check.check, ...row, seconds: Math.round((Date.now() - started) / 1000) })
+  console.log(`${row.result.padEnd(10)} ${check.id} (${Math.round((Date.now() - started) / 1000)} s): ${row.evidence}`)
+  if (process.exitCode) break
+}
+
+/** Ordinary checks retain per-check evidence in the requested output. */
+async function runStandardCheck(check) {
   const runDir = path.join(options.out, check.id)
   await mkdir(runDir, { recursive: true })
   const ctx = { app: options.app, appArgs: options.appArgs, runDir, options, running: new Set(), cleanups: [] }
-  const started = Date.now()
   let row
   strayError = null
   try {
@@ -93,24 +120,14 @@ for (const check of selected) {
     for (const app of ctx.running) await app.kill()
     for (const cleanup of ctx.cleanups) await cleanup().catch(() => {})
   }
-  row.evidence = `${row.evidence} [team-smoke ${check.id}]`
-  const previous = results.get(check.check)
-  // Two tools may feed one row: the worse result wins and both are kept.
-  const rank = { FAIL: 3, 'NOT TESTED': 2, PASS: 1 }
-  if (previous === undefined || rank[row.result] > rank[previous.result]) {
-    results.set(check.check, previous === undefined ? row : { result: row.result, evidence: `${row.evidence}; ${previous.evidence}` })
-  } else {
-    previous.evidence = `${previous.evidence}; ${row.evidence}`
-  }
-  records.push({ id: check.id, check: check.check, ...row, seconds: Math.round((Date.now() - started) / 1000) })
-  console.log(`${row.result.padEnd(10)} ${check.id} (${Math.round((Date.now() - started) / 1000)} s): ${row.evidence}`)
+  return row
 }
 
 const checksShown = options.only === undefined ? RELEASE_CHECKS : RELEASE_CHECKS.filter((entry) => results.has(entry.name))
 const table = renderResultTable(checksShown, results)
 await writeFile(path.join(options.out, 'results.md'), `${table}\n`)
-await writeFile(path.join(options.out, 'results.json'), `${JSON.stringify({ tool, product, appArgs: options.appArgs, finishedAt: new Date().toISOString(), records }, null, 2)}\n`)
-console.log(`\n${table}\n\nWritten to ${path.join(options.out, 'results.md')}`)
+await writeFile(path.join(options.out, 'results.json'), `${JSON.stringify({ tool, product, appArgs: publicArgs, finishedAt: new Date().toISOString(), records }, null, 2)}\n`)
+console.log(`\n${table}\n\nWritten to ${privateRun ? 'results.md' : path.join(options.out, 'results.md')}`)
 
 /** Parses the command line. */
 function parseArgs(argv) {

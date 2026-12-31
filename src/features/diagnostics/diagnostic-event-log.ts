@@ -1,3 +1,4 @@
+import { SECRET_KEY_PATTERN, sanitizeDiagnosticText } from '../../../shared/diagnostic-sanitizer.mjs'
 import type { SupportBundleTimeFrame } from '../../types/electron-bridge'
 import { isElectronRuntimeAvailable } from '../../lib/desktop-runtime'
 
@@ -11,25 +12,7 @@ const MAX_STRUCTURED_DIAGNOSTIC_CONTAINER_ELEMENTS = 512
 const MAX_RENDERER_FIELD_BYTES = 240
 const STRUCTURED_DIAGNOSTIC_LIMIT_MARKER = '[redacted-structured-value-too-large]'
 const UNSUPPORTED_DIAGNOSTIC_VALUE_MARKER = '[redacted-unsupported-value]'
-const SECRET_KEY_SOURCE = '(?:auth(?:entication|orization)?|password|secret|token|credential|api[-_]?key|pass[-_]?phrase|recovery[-_]?code)'
-const SECRET_KEY_PATTERN = new RegExp(SECRET_KEY_SOURCE, 'i')
-const QUERY_CREDENTIAL_KEY_SOURCE = `(?:session|${SECRET_KEY_SOURCE})`
 const COORDINATE_KEY_PATTERN = /^(lat|lon|lng|latitude|longitude|coordinate|coordinates|bounds)$/i
-const SECRET_JSON_KEY_PATTERN = new RegExp(
-  `("(?:[^"\\\\]*${SECRET_KEY_SOURCE}[^"\\\\]*)"\\s*:\\s*)"(?:\\\\.|[^"\\\\])*"`,
-  'gi',
-)
-const SECRET_ASSIGNMENT_PATTERN = new RegExp(
-  `\\b([A-Za-z0-9_.-]+\\s*[:=]\\s*)`,
-  'gi',
-)
-const AUTH_HEADER_PATTERN = /\b(Authorization\s*:\s*)(?:Bearer|Basic)\s+\S+/gi
-const AUTH_TOKEN_PATTERN = /\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi
-const URL_CREDENTIALS_PATTERN = /\b(https?:\/\/)[^/\s@]+@/gi
-const URL_QUERY_CREDENTIALS_PATTERN = new RegExp(
-  `([?&][A-Za-z0-9_.-]*${QUERY_CREDENTIAL_KEY_SOURCE}[A-Za-z0-9_.-]*=)[^&#\\s]+`,
-  'gi',
-)
 
 type SensitiveDiagnosticValue = string | number | bigint
 type SensitiveDiagnosticValues = Set<SensitiveDiagnosticValue>
@@ -225,7 +208,7 @@ function sanitizeDiagnosticEvent(input: DiagnosticEventInput): DiagnosticEvent {
     ts: normalizeTimestamp(input.ts),
     level: normalizeLevel(input.level),
     category: normalizeCategory(input.category),
-    event: sanitizeToken(input.event, 'unknown'),
+    event: sanitizeToken(sanitizeDiagnosticText(input.event), 'unknown'),
     fields: sanitizeFields(input.fields),
   }
 }
@@ -412,7 +395,7 @@ function collectStringValues(
     sensitiveValues.add(value)
     const structured = parseStructuredDiagnosticValue(value)
     if (structured !== null) {
-      collectSensitiveValues(structured, '', sensitiveValues, budget, depth + 1)
+      collectStringValues(structured, sensitiveValues, budget, depth + 1)
     }
     return
   }
@@ -549,56 +532,9 @@ function redactSensitiveValueOccurrences(input: string, value: SensitiveDiagnost
   return result
 }
 
-function redactSecretAssignments(input: string): string {
-  return String(input).split('\n').map((line) => {
-    SECRET_ASSIGNMENT_PATTERN.lastIndex = 0
-    let redacted = ''
-    let cursor = 0
-    let match: RegExpExecArray | null
-    while ((match = SECRET_ASSIGNMENT_PATTERN.exec(line)) !== null) {
-      const key = (match[1] ?? '').replace(/\s*[:=]\s*$/u, '')
-      if (SECRET_KEY_PATTERN.test(key)) {
-        const valueStart = match.index + match[0].length
-        const valueEnd = findDiagnosticAssignmentValueEnd(line, valueStart)
-        redacted += line.slice(cursor, valueStart)
-        redacted += '[redacted]'
-        cursor = valueEnd
-        SECRET_ASSIGNMENT_PATTERN.lastIndex = valueEnd
-      }
-    }
-    return redacted + line.slice(cursor)
-  }).join('\n')
-}
-
-function findDiagnosticAssignmentValueEnd(line: string, start: number): number {
-  const quote = line[start]
-  if (quote === '"' || quote === "'") {
-    let escaped = false
-    for (let index = start + 1; index < line.length; index += 1) {
-      const character = line[index]
-      if (escaped) {
-        escaped = false
-      } else if (character === '\\') {
-        escaped = true
-      } else if (character === quote) {
-        return index + 1
-      }
-    }
-    return line.length
-  }
-  const whitespace = line.slice(start).search(/\s/u)
-  return whitespace < 0 ? line.length : start + whitespace
-}
-
 /** Redacts free-form secret, credential, and URL patterns before storage or copy. */
 function sanitizeDiagnosticString(input: string, sensitiveValues: SensitiveDiagnosticValues): string {
-  const sanitized = input
-    .replace(SECRET_JSON_KEY_PATTERN, '$1[redacted]"')
-    .replace(AUTH_HEADER_PATTERN, '$1[redacted]')
-    .replace(AUTH_TOKEN_PATTERN, '[redacted]')
-    .replace(URL_CREDENTIALS_PATTERN, '$1[redacted]@')
-    .replace(URL_QUERY_CREDENTIALS_PATTERN, '$1[redacted]')
-  const redacted = redactSensitiveValues(anonymizePath(redactSecretAssignments(sanitized)), sensitiveValues)
+  const redacted = redactSensitiveValues(anonymizePath(sanitizeDiagnosticText(input)), sensitiveValues)
   return new TextEncoder().encode(redacted).byteLength > MAX_STRUCTURED_DIAGNOSTIC_BYTES
     ? STRUCTURED_DIAGNOSTIC_LIMIT_MARKER
     : redacted

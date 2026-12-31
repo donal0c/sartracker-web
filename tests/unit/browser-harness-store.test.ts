@@ -1521,6 +1521,26 @@ describe('browser harness store', () => {
     })).rejects.toThrow('Browser GPX projection cursor is invalid.')
   })
 
+  it('refuses all three choices from an earlier version of the same GPX file [DON-459]', async () => {
+    const store = getBrowserHarnessStore()
+    const mission = await store.createMission({ name: 'GPX revisions', start_time: '2026-08-20T08:00:00.000Z' })
+    const outing = await store.createOuting({ mission_id: mission.id, label: 'First', started_at: '2026-08-20T09:00:00.000Z' })
+    const input = {
+      mission_id: mission.id, source_path: '/tracks/test.gpx', file_name: 'test.gpx', display_name: 'Test',
+      geometry_json: '{"type":"MultiLineString","coordinates":[[[-9,52],[-9,53]]]}',
+    }
+    const { id } = await store.upsertGpxImport(input)
+    const current = await store.upsertGpxImport({ ...input, id, geometry_json: input.geometry_json.replace('53', '54') })
+    expect(current).toMatchObject({ id, revision_sequence: 2 })
+    const before = readBrowserHarnessState()
+    const stale = { expected_source_path: input.source_path, expected_revision_sequence: 1 }
+    await expect(store.assignGpxImportToOuting({ import_id: id, outing_id: outing.id, ...stale })).rejects.toThrow(/choose again/)
+    await expect(store.updateGpxImportPresentation({ id, mission_id: mission.id, metadata_json: '{}', ...stale })).rejects.toThrow(/choose again/)
+    await expect(store.deleteGpxImport(id, input.source_path, 1)).rejects.toThrow(/choose again/)
+    expect(readBrowserHarnessState()).toEqual(before)
+    await expect(store.deleteGpxImport(id, input.source_path, 2)).resolves.toBe(true)
+  })
+
   it('filters historical GPX evidence by the outing assigned to its eligible revision [DON-278]', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-08-20T10:00:00.000Z'))
@@ -1565,7 +1585,7 @@ describe('browser harness store', () => {
       }],
     })
     vi.setSystemTime(new Date('2026-08-20T11:00:00.000Z'))
-    await store.assignGpxImportToOuting({ import_id: imported.id, outing_id: second.id })
+    await store.assignGpxImportToOuting({ import_id: imported.id, outing_id: second.id, expected_source_path: imported.source_path, expected_revision_sequence: 1 })
 
     const firstOutingReplay = await store.readMissionReplay({
       missionId: mission.id,
@@ -1690,7 +1710,7 @@ describe('browser harness store', () => {
       ],
     })
     vi.setSystemTime(new Date('2026-08-20T11:00:00.000Z'))
-    await store.deleteGpxImport(imported.id)
+    await store.deleteGpxImport(imported.id, imported.source_path, 1)
 
     await expect(store.readMissionReplay({
       missionId: mission.id,

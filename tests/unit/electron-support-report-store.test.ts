@@ -8,6 +8,13 @@ describe('support report store in Electron', () => {
     window.sessionStorage.clear()
   })
 
+  it('filters browser fallback reports before storage [DON-458]', async () => {
+    await exportDiagnosticsReport('example.txt', 'status: healthy\nCookie: Dummy Tail')
+    const stored = window.sessionStorage.getItem('sartracker:diagnostics-reports')
+    expect(stored).toContain('status: healthy')
+    expect(stored).not.toMatch(/Dummy|Tail/)
+  })
+
   it('exports diagnostics through the Electron preload bridge instead of browser session storage', async () => {
     const exportDiagnosticsReportBridge = vi
       .fn()

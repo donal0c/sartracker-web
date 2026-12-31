@@ -488,7 +488,7 @@ type ElectronMissionStore = {
     readonly display_name: string
     readonly geometry_json: string
   }) => Promise<{ readonly id: string }>
-  readonly deleteGpxImport: (importId: string) => Promise<boolean>
+  readonly deleteGpxImport: (importId: string, path: string, revision: number) => Promise<boolean>
   readonly finalizeMission: (
     missionId: string,
   ) => Promise<{ readonly mission: { readonly status: string }; readonly archive: { readonly archive_path: string; readonly created_at: string } }>
@@ -4235,9 +4235,10 @@ describe('electron mission store', () => {
 
     const gpx = await store.upsertGpxImport({ mission_id: mission.id, ...SAMPLE_GPX })
     await store.updateGpxImportPresentation({
+      expected_source_path: SAMPLE_GPX.source_path, expected_revision_sequence: 1,
       id: gpx.id, mission_id: mission.id, display_name: 'Ridge Track edited',
     })
-    await store.deleteGpxImport(gpx.id)
+    await store.deleteGpxImport(gpx.id, SAMPLE_GPX.source_path, 1)
 
     const types = (await store.listMissionEvents(mission.id)).map((event) => event.event_type)
     expect(types).toEqual(
@@ -4396,6 +4397,7 @@ describe('electron mission store', () => {
       name: 'Sector A edited',
     })
     await store.updateGpxImportPresentation({
+      expected_source_path: SAMPLE_GPX.source_path, expected_revision_sequence: 1,
       id: gpx.id,
       mission_id: mission.id,
       display_name: 'Ridge Track edited',
@@ -4468,7 +4470,7 @@ describe('electron mission store', () => {
     await expect(store.deleteMarker(marker.id)).rejects.toThrow(/finished mission/)
     await expect(store.deleteDrawing(drawing.id)).rejects.toThrow(/finished mission/)
     await expect(store.deleteHelicopter(helicopter.id)).rejects.toThrow(/finished mission/)
-    await expect(store.deleteGpxImport(gpx.id)).rejects.toThrow(/finished mission/)
+    await expect(store.deleteGpxImport(gpx.id, SAMPLE_GPX.source_path, 1)).rejects.toThrow(/finished mission/)
 
     // The locked records must survive the refused deletes.
     await expect(store.listMarkers(mission.id)).resolves.toHaveLength(1)

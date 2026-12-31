@@ -495,7 +495,7 @@ export default [
         `GPX import returned no track to retire, so the DON-306/309 restore step cannot run: ${JSON.stringify(imported).slice(0, 200)}`)
       const copyGpx = timedGpx.replace(/\.gpx$/u, ' (copy).gpx')
       await copyFile(timedGpx, copyGpx)
-      const reimport = await app.page.evaluate(async ({ importId, path: sourcePath, copy }) => {
+      const reimport = await app.page.evaluate(async ({ importId, path: sourcePath, copy, revision }) => {
         const store = window.sartrackerElectron.missionStore
         const mission = await store.getActiveMission()
         const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -519,7 +519,7 @@ export default [
         }
         const beforeRetire = Date.now()
         await pause(3000)
-        await store.deleteGpxImport(importId)
+        await store.deleteGpxImport(importId, sourcePath, revision)
         const copied = await store.importGpxEvidencePaths({ missionId: mission.id, paths: [copy] })
         await pause(3000)
         const insideGap = Date.now()
@@ -531,7 +531,7 @@ export default [
           copied, again,
           replay: { beforeRetire: await shows(beforeRetire), insideGap: await shows(insideGap), afterRestore: await shows(afterRestore) },
         }
-      }, { importId: retireTarget, path: timedGpx, copy: copyGpx })
+      }, { importId: retireTarget, path: imported.imports[0].source_path, copy: copyGpx, revision: imported.imports[0].revision_sequence })
       if (reimport.copied?.imports?.length !== 1 || reimport.copied?.failures?.length !== 0
         || reimport.copied?.imports?.[0]?.id === retireTarget) {
         findings.push(`a renamed copy of a retired GPX file did not import as a new track (DON-306): ${JSON.stringify(reimport.copied).slice(0, 200)}`)
@@ -549,10 +549,10 @@ export default [
       // meet the unchanged retired file must add no import issue, and a
       // watched scan never restores it (DON-309). The call is the one the
       // Rescan Watches control makes; adding the folder needs the native picker.
-      const rescans = await app.page.evaluate(async ({ paths, importId }) => {
+      const rescans = await app.page.evaluate(async ({ paths, importId, sourcePath, revision }) => {
         const store = window.sartrackerElectron.missionStore
         const mission = await store.getActiveMission()
-        await store.deleteGpxImport(importId)
+        await store.deleteGpxImport(importId, sourcePath, revision)
         const issueCount = async () =>
           (await store.listGpxImportIssues({ missionId: mission.id, limit: 100 })).entries.length
         const before = await issueCount()
@@ -563,7 +563,8 @@ export default [
           }))
         }
         return { before, after: await issueCount(), results }
-      }, { paths: [timedGpx, untimedGpx, copyGpx], importId: retireTarget })
+      }, { paths: [timedGpx, untimedGpx, copyGpx], importId: retireTarget,
+        sourcePath: reimport.again?.imports?.[0]?.source_path, revision: reimport.again?.imports?.[0]?.revision_sequence })
       if (rescans.after !== rescans.before || rescans.results.some((result) => (result?.failures?.length ?? 0) !== 0)) {
         findings.push(`watched-folder rescans of a retired GPX file added import issues (${rescans.before} → ${rescans.after}; DON-320): ${JSON.stringify(rescans.results).slice(0, 200)}`)
       }

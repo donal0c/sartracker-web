@@ -128,3 +128,15 @@ export function createTrailPath(rows, boundaries = [], longSilenceMs = LONG_SILE
   }
   return parts
 }
+
+/**
+ * Draw a stretch whose positions are all identical as one point. The map draws
+ * nothing for a line with no length, which would hide a parked tracker.
+ * @param {[number, number][]} coordinates one non-empty [lon, lat] stretch
+ */
+export function toTrailGeometry(coordinates) {
+  const [first] = coordinates
+  return coordinates.every(([lon, lat]) => lon === first[0] && lat === first[1])
+    ? { type: 'Point', coordinates: first }
+    : { type: 'LineString', coordinates }
+}

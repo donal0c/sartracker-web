@@ -26,7 +26,7 @@ type Store = {
     readonly paths: readonly string[]
     readonly skipRetiredSources?: boolean
   }) => Promise<ImportResult>
-  readonly deleteGpxImport: (importId: string) => Promise<boolean>
+  readonly deleteGpxImport: (importId: string, path: string, revision: number) => Promise<boolean>
   readonly updateGpxImportPresentation: (input: Readonly<Record<string, unknown>>) => Promise<unknown>
   readonly readMissionReplay: (input: Readonly<Record<string, unknown>>) => Promise<unknown>
   readonly info: () => Promise<{ readonly database_path: string }>
@@ -89,7 +89,7 @@ describe('restore a retired GPX track with truthful replay [DON-309]', () => {
     await writeFile(sourcePath, TRACK)
     const imported = await missionStore.importGpxEvidencePaths({ missionId: mission.id, paths: [sourcePath] })
     const importId = imported.imports[0]!.id
-    await expect(missionStore.deleteGpxImport(importId)).resolves.toBe(true)
+    await expect(missionStore.deleteGpxImport(importId, sourcePath, 1)).resolves.toBe(true)
     return { missionStore, mission, sourcePath, importId }
   }
 
@@ -122,7 +122,7 @@ describe('restore a retired GPX track with truthful replay [DON-309]', () => {
     })
     expect(await replayShows(mission.id, importId, row.retired_at)).toBe(false)
     expect(await replayShows(mission.id, importId, events[0]!.timestamp)).toBe(true)
-    await missionStore.deleteGpxImport(importId)
+    await missionStore.deleteGpxImport(importId, sourcePath, 1)
     await expect(missionStore.restoreGpxImport(row)).rejects.toThrow(/changed/i)
   })
 
@@ -166,7 +166,7 @@ describe('restore a retired GPX track with truthful replay [DON-309]', () => {
     const second = path.join(userDataPath!, 'second.gpx')
     await writeFile(second, TRACK_CHANGED)
     const secondId = (await missionStore.importGpxEvidencePaths({ missionId: mission.id, paths: [second] })).imports[0]!.id
-    await missionStore.deleteGpxImport(secondId)
+    await missionStore.deleteGpxImport(secondId, second, 1)
     const first = await missionStore.listRetiredGpxPage({ missionId: mission.id, limit: 1 })
     const cursor = first.nextCursor!
     await expect(missionStore.listRetiredGpxPage({ missionId: 'other', cursor })).rejects.toThrow()
@@ -265,13 +265,14 @@ describe('restore a retired GPX track with truthful replay [DON-309]', () => {
     const importId = (await missionStore.importGpxEvidencePaths({ missionId: mission.id, paths: [sourcePath] }))
       .imports[0]!.id
     await missionStore.updateGpxImportPresentation({
+      expected_source_path: sourcePath, expected_revision_sequence: 1,
       id: importId, mission_id: mission.id, display_name: 'Purple/Tomies',
       metadata_json: JSON.stringify({ color: '#a855f7' }),
     })
     const before = await withDb((db) => db.prepare(
       'SELECT display_name, metadata_json, outing_id, retired_at FROM gpx_track_imports WHERE id = ?',
     ).get(importId))
-    await missionStore.deleteGpxImport(importId)
+    await missionStore.deleteGpxImport(importId, sourcePath, 1)
 
     await missionStore.importGpxEvidencePaths({ missionId: mission.id, paths: [sourcePath] })
 
@@ -299,7 +300,7 @@ describe('restore a retired GPX track with truthful replay [DON-309]', () => {
     await new Promise((resolve) => setTimeout(resolve, 20))
     await missionStore.importGpxEvidencePaths({ missionId: mission.id, paths: [sourcePath] })
     await new Promise((resolve) => setTimeout(resolve, 20))
-    await missionStore.deleteGpxImport(importId)
+    await missionStore.deleteGpxImport(importId, sourcePath, 1)
     const events = await withDb((db) => db.prepare(`SELECT event_type, timestamp FROM mission_events
       WHERE mission_id = ? AND event_type IN ('gpx_import_deleted', 'gpx_import_restored')
       ORDER BY timestamp, rowid`).all(mission.id) as { readonly event_type: string; readonly timestamp: string }[])
@@ -347,10 +348,11 @@ describe('restore a retired GPX track with truthful replay [DON-309]', () => {
     const importId = (await missionStore.importGpxEvidencePaths({ missionId: mission.id, paths: [sourcePath] }))
       .imports[0]!.id
     await missionStore.updateGpxImportPresentation({
+      expected_source_path: sourcePath, expected_revision_sequence: 1,
       id: importId, mission_id: mission.id, display_name: 'Purple/Tomies',
       metadata_json: JSON.stringify({ color: '#a855f7' }),
     })
-    await missionStore.deleteGpxImport(importId)
+    await missionStore.deleteGpxImport(importId, sourcePath, 1)
     await writeFile(sourcePath, TRACK_CHANGED)
 
     await missionStore.importGpxEvidencePaths({ missionId: mission.id, paths: [sourcePath] })

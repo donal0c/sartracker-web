@@ -109,7 +109,7 @@ export type MissionControlViewModel = {
   readonly historyRetry: HistoryRetryState | null
   /** Asks tracking to fetch the missing earlier tracks now. Never finishes. */
   readonly retryHistoryFetch: () => Promise<void>
-  /** True while a Finish check is running; Confirm Finish is then disabled. */
+  /** True while Finish is running; it cannot be stopped, so its question stays open. */
   readonly finishBusy: boolean
   readonly resumeRecoverable: () => Promise<void>
   readonly startFresh: () => Promise<void>
@@ -300,6 +300,12 @@ export function useMissionControlViewModel(): MissionControlViewModel {
           ? {}
           : { startTime: new Date(Date.now() - parsedOffset * 60 * 60 * 1000).toISOString() }),
       })
+      // The mission exists now, so this form belongs to the next one: a failure
+      // to add people must not carry its roll back time over [DON-496].
+      setMissionNameState('')
+      setStartOffsetHours('0')
+      setDuplicateWarning(null)
+      setDuplicateAcknowledged(false)
       if (participantDraft !== undefined) {
         try {
           await participantController?.selectInitialParticipants(mission.id, 'Mission coordinator', participantDraft)
@@ -313,15 +319,8 @@ export function useMissionControlViewModel(): MissionControlViewModel {
                 : `Mission started. Could not confirm enrolment${names ? ` for ${names}` : ''}. Check People and add anyone missing with history from Mission start. ${toErrorMessage(error)}`,
             },
           })
-          return
         }
       }
-
-      setMissionNameState('')
-      setStartOffsetHours('0')
-      setStartError(null)
-      setDuplicateWarning(null)
-      setDuplicateAcknowledged(false)
     } catch (error) {
       setStartError(toErrorMessage(error))
     } finally {

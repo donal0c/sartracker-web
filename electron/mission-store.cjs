@@ -3068,11 +3068,12 @@ function createElectronMissionStore(options) {
       retired_at: normalizeGpxRendererId(input?.retired_at, 'GPX retirement', 64),
       revision_sequence: input?.revision_sequence,
     }),
-    deleteGpxImport: async (importId, expectedSourcePath) => retireGpxEvidence(
+    deleteGpxImport: async (importId, expectedSourcePath, expectedRevision) => retireGpxEvidence(
       db,
       normalizeGpxRendererId(importId, 'GPX import'),
       gpxRetirementFaultInjection,
       expectedSourcePath,
+      expectedRevision,
     ),
     listGpxImportRevisions: async (importId) => all(
       db,
@@ -12185,10 +12186,14 @@ function clearGpxOutingFromReplacedBytes(db, track, timestamp) {
  * file it was listed under changes, and that can commit while a scan is still
  * running, before the list is read again [audit B5].
  */
-function assertGpxTrackShowsExpectedFile(track, expectedSourcePath) {
-  if (expectedSourcePath === undefined || expectedSourcePath === null
-    || track.source_path === expectedSourcePath) return
-  throw new Error(`Nothing was changed. The file listed on this row changed and now has its own track; this track now shows ${track.file_name}. Check the track list, then choose again.`)
+function assertGpxTrackShowsExpectedFile(track, expectedSourcePath, expectedRevision) {
+  if (typeof expectedSourcePath === 'string' && track.source_path !== expectedSourcePath) {
+    throw new Error(`Nothing was changed. The file listed on this row changed and now has its own track; this track now shows ${track.file_name}. Check the track list, then choose again.`)
+  }
+  if (typeof expectedSourcePath !== 'string' || !Number.isSafeInteger(expectedRevision)
+    || expectedRevision < 1 || track.revision_sequence !== expectedRevision) {
+    throw new Error('Nothing was changed. The GPX track may have changed. Check the latest track on the map and in the list, then choose again.')
+  }
 }
 
 /** Replays which files shared this track, to find a replacement made while more than one did. */
@@ -12826,7 +12831,7 @@ function updateGpxImportPresentation(db, input) {
     assertNoUnsettledLegacyGpxTarget(db, importId, missionId, null)
     ensureWritableMission(db, missionId)
     const existing = db.prepare(`SELECT id, mission_id, import_state, retired_at,
-      source_path, file_name, display_name, metadata_json
+      source_path, file_name, display_name, metadata_json, revision_sequence
       FROM gpx_track_imports WHERE id = ?`).get(importId)
     if (existing === undefined || existing.mission_id !== missionId) {
       throw new Error('Active GPX evidence was not found in the requested mission.')
@@ -12834,7 +12839,7 @@ function updateGpxImportPresentation(db, input) {
     if (existing.import_state !== 'complete' || existing.retired_at !== null) {
       throw new Error('Only active, complete GPX evidence presentation can be updated.')
     }
-    assertGpxTrackShowsExpectedFile(existing, candidate.expected_source_path)
+    assertGpxTrackShowsExpectedFile(existing, candidate.expected_source_path, candidate.expected_revision_sequence)
     db.prepare(`UPDATE gpx_track_imports
       SET display_name = ?, metadata_json = ?, updated_at = ? WHERE id = ?`)
       .run(
@@ -12850,11 +12855,9 @@ function updateGpxImportPresentation(db, input) {
         ...(candidate.metadata_json === undefined ? [] : ['metadata_json']),
       ],
     })
+    return projectGpxImportForRenderer(readGpxImportWithoutRetainedBytes(db, importId))
   })
-  transaction.immediate()
-  return projectGpxImportForRenderer(
-    getById(db, 'gpx_track_imports', importId, 'GPX import'),
-  )
+  return transaction.immediate()
 }
 
 /** Removes exact retained bytes and enforces the single-response renderer budget. */
@@ -12916,8 +12919,8 @@ function assignGpxEvidenceToOuting(db, input) {
     if (outing?.mission_id !== existing.mission_id) {
       throw new Error('GPX evidence outing is not in the same mission.')
     }
-    assertGpxTrackShowsExpectedFile(existing, candidate.expected_source_path)
-    if (existing.outing_id === outingId) return
+    assertGpxTrackShowsExpectedFile(existing, candidate.expected_source_path, candidate.expected_revision_sequence)
+    if (existing.outing_id === outingId) return readGpxImportWithoutRetainedBytes(db, importId)
     const timestamp = now()
     const nextSequence = Number(existing.revision_sequence) + 1
     ensureWritableMission(db, existing.mission_id)
@@ -12928,9 +12931,9 @@ function assignGpxEvidenceToOuting(db, input) {
       revision_sequence: nextSequence,
     })
     insertGpxOutingRevision(db, existing, outingId, nextSequence, timestamp, auditEventId)
+    return readGpxImportWithoutRetainedBytes(db, importId)
   })
-  transaction.immediate()
-  return readGpxImportWithoutRetainedBytes(db, importId)
+  return transaction.immediate()
 }
 
 /** Retires the transaction-current GPX revision without deleting retained evidence. */
@@ -13070,13 +13073,13 @@ const RETIRED_GPX_CHANGED_MESSAGE = 'This GPX file was retired and has since cha
 
 const RETIRED_GPX_REIMPORT_MESSAGE = 'This GPX track was retired from the mission, so the same file cannot be imported again. To bring it back, copy or rename the file and import the copy.'
 
-function retireGpxEvidence(db, importId, faultInjection = {}, expectedSourcePath = undefined) {
+function retireGpxEvidence(db, importId, faultInjection, expectedSourcePath, expectedRevision) {
   let retired = false
   const transaction = db.transaction(() => {
     assertNoUnsettledLegacyGpxTarget(db, importId, null, null)
     const existing = db.prepare('SELECT * FROM gpx_track_imports WHERE id = ?').get(importId)
     if (existing === undefined || existing.retired_at !== null) return
-    assertGpxTrackShowsExpectedFile(existing, expectedSourcePath)
+    assertGpxTrackShowsExpectedFile(existing, expectedSourcePath, expectedRevision)
     ensureWritableMission(db, existing.mission_id)
     const timestamp = now()
     db.prepare('UPDATE gpx_track_imports SET retired_at = ?, updated_at = ? WHERE id = ?')

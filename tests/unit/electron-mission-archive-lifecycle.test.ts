@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import {
   existsSync,
   lstatSync,
@@ -15,6 +15,7 @@ import { createRequire } from 'node:module'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { isArchiveUnconfirmed, readMissionArchiveErrorCode } from '../../src/features/mission/mission-archive-error'
 import { archiveVerificationRetryAvailability } from '../../src/features/mission-review/start-mission-archive-review-runtime'
 import { buildMissionReviewSnapshot } from '../../src/features/mission-review/mission-review-model'
 import type {
@@ -985,9 +986,8 @@ describe('encrypted mission archive lifecycle integration', () => {
     }
   }, 60_000)
 
-  it('resumes an operator-started cleanup from its durable cursor after restart without another secret', async () => {
-    const userDataPath = mkdtempSync(path.join(tmpdir(), 'sartracker-archive-cleanup-resume-'))
-    temporaryDirectories.add(userDataPath)
+  /** Leaves one archived mission's cleanup interrupted after its first saved batch, with the store closed. */
+  async function interruptCleanup(userDataPath: string) {
     const first = createElectronMissionStore({
       userDataPath,
       archiveCleanupFaultInjection: { simulateKillAfterCommittedBatch: 1 },
@@ -1033,6 +1033,13 @@ describe('encrypted mission archive lifecycle integration', () => {
     ])
     await first.prepareClose()
     first.close()
+    return { mission, archiveId, archive: finalized.archive }
+  }
+
+  it('resumes an operator-started cleanup from its durable cursor after restart without another secret', async () => {
+    const userDataPath = mkdtempSync(path.join(tmpdir(), 'sartracker-archive-cleanup-resume-'))
+    temporaryDirectories.add(userDataPath)
+    const { mission, archiveId } = await interruptCleanup(userDataPath)
 
     const recovered = createElectronMissionStore({ userDataPath })
     try {
@@ -1062,6 +1069,39 @@ describe('encrypted mission archive lifecycle integration', () => {
         ])
       } finally {
         db.close()
+      }
+    } finally {
+      await recovered.prepareClose()
+      recovered.close()
+    }
+  }, 60_000)
+
+  it('stops Resume with an unconfirmed-archive code when the archive is removed or damaged [DON-495]', async () => {
+    const userDataPath = mkdtempSync(path.join(tmpdir(), 'sartracker-archive-cleanup-unconfirmed-'))
+    temporaryDirectories.add(userDataPath)
+    const { mission, archiveId, archive } = await interruptCleanup(userDataPath)
+
+    const recovered = createElectronMissionStore({ userDataPath })
+    try {
+      const archivePath = String(archive.archive_path)
+      const archiveMode = lstatSync(archivePath).mode
+      const damagedBytes = readFileSync(archivePath)
+      rmSync(archivePath)
+      damagedBytes[damagedBytes.length - 1]! ^= 0xff
+      for (const replacement of [null, damagedBytes]) {
+        if (replacement !== null) writeFileSync(archivePath, replacement, { mode: archiveMode })
+        const failure = await recovered.resumeMissionCleanup({
+          missionId: mission.id,
+          archiveId,
+        }, {
+          operationId: randomUUID(),
+          reviewActivity: false,
+          onProgress: () => undefined,
+        }).then(() => null, (error: unknown) => error)
+        expect(isArchiveUnconfirmed(readMissionArchiveErrorCode(failure))).toBe(true)
+        await expect(recovered.listInterruptedMissionCleanups()).resolves.toEqual([
+          { missionId: mission.id, archiveId },
+        ])
       }
     } finally {
       await recovered.prepareClose()

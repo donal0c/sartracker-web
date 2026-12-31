@@ -4,6 +4,7 @@ const os = require('node:os')
 
 const {
   sanitizeDiagnosticText,
+  sanitizeReportText,
   sanitizeDiagnosticValue,
 } = require('./diagnostic-sanitizer.cjs')
 const { formatStorageDiagnostics } = require('./storage-diagnostics-format.cjs')
@@ -23,7 +24,6 @@ const DEFAULT_INCIDENT_WINDOW_MINUTES = 30
 // Upper bound for the renderer support report inside one diagnostics file (DON-308).
 const MAX_SUPPORT_REPORT_BYTES = 1_000_000
 const MAX_SUPPORT_REPORT_LINE_BYTES = 32 * 1024
-const SECRET_LINE_KEY_PATTERN = /(password|token|secret|credential|api[-_]?key|authorization)\s*[:=]/i
 const REDACTED_USER_DATA_PATH = '[redacted-user-data-path]'
 
 /**
@@ -119,7 +119,7 @@ function createElectronRuntimeFiles(options) {
     const reportPath = path.join(userDataPath, DIAGNOSTICS_DIR_NAME, safeName)
     await writeTextAtomically(
       reportPath,
-      redactPrivateSystemPaths(redactUserDataPath(contents, userDataPath)),
+      redactPrivateSystemPaths(sanitizeReportText(redactUserDataPath(contents, userDataPath))),
     )
     return reportPath
   }
@@ -413,27 +413,13 @@ function sanitizeReportFileName(input) {
 }
 
 function sanitizeDiagnosticsText(contents, options = {}) {
-  let sanitized = sanitizeDiagnosticText(contents, new Set(), options)
+  let sanitized = options.bounded === false ? sanitizeReportText(contents) : sanitizeDiagnosticText(contents)
 
   for (const segment of FORBIDDEN_DIAGNOSTICS_PATH_SEGMENTS) {
     sanitized = sanitized.replaceAll(segment, '[redacted-path-segment]')
   }
 
   return sanitized
-    .split('\n')
-    .map((line) => {
-      if (line.trimStart().startsWith('{')) {
-        return line
-      }
-      if (SECRET_LINE_KEY_PATTERN.test(line)) {
-        return line.replace(
-          /((?:password|token|secret|credential|api[-_]?key|authorization)\s*[:=]\s*).+$/iu,
-          '$1[redacted]',
-        )
-      }
-      return line
-    })
-    .join('\n')
 }
 
 function safeJsonStringify(value) {
