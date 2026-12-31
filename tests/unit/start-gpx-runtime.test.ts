@@ -533,6 +533,26 @@ describe('startGpxRuntime', () => {
     )
   })
 
+  it('keeps an import error on screen when a colour or outing is saved afterwards [DON-473]', async () => {
+    const entry = { ...createStoredImport('gpx-a', 'mission-a'), revision_sequence: 1 }
+    const applyRuntime = vi.fn()
+    const controller = await startGpxRuntime({
+      gpxStore: { listGpxImports: vi.fn().mockResolvedValue([entry]), upsertGpxImport: vi.fn(), deleteGpxImport: vi.fn(),
+        importGpxEvidencePaths: vi.fn().mockRejectedValue(new Error('Disk full.')),
+        updateGpxImportPresentation: vi.fn(async (input) => ({ ...entry, metadata_json: input.metadata_json ?? null })),
+        assignGpxImportToOuting: vi.fn(async (input) => ({ ...entry, outing_id: input.outing_id })) },
+      applyRuntime,
+    })
+    await controller.refreshMission('mission-a')
+    await expect(controller.importPaths(['/tracks/bad.gpx'])).rejects.toThrow('Disk full.')
+    const lastError = () => (applyRuntime.mock.lastCall?.[0] as { readonly error: string | null }).error
+    expect(lastError()).toContain('Disk full.')
+    await controller.updateImportColor(entry, '#F032E6')
+    expect(lastError()).toContain('Disk full.')
+    await controller.assignImportToOuting(entry, 'outing-1', 'Coordinator')
+    expect(lastError()).toContain('Disk full.')
+  })
+
   it('settles a successful import across a same-mission outing refresh [AUD-05]', async () => {
     let resolveImport: ((value: { imports: readonly { id: string }[]; dispatchDurationMs: number }) => void) | undefined
     const imported = createStoredImport('gpx-a', 'mission-a')

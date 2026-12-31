@@ -3,6 +3,7 @@ import { assertValidWgs84Coordinate, MAX_GEODESIC_DISTANCE_M } from '../drawing-
 import type { DrawingDraft, DrawingMetadata, PersistedDrawing } from '../drawing-types'
 import type { LonLat } from '../drawing-math'
 import { readLineMetadata } from '../drawing-bearings'
+import { describeSavedTextOverLimit, SAVED_NAME_LIMIT } from '../../../lib/saved-text-limit'
 
 const HEX_COLOR_PATTERN = /^#[0-9A-F]{6}$/i
 
@@ -67,12 +68,19 @@ export function editDrawingDescription(drawing: Drawing, draft: { readonly name:
 }
 
 /**
- * Validates that the drawing name is present before persistence.
+ * Validates that the drawing name is present and fits before persistence.
  */
 export function assertValidName(name: string): void {
   if (name.trim() === '') {
     throw new DrawingInputValidationError('Drawing name is required.')
   }
+  assertSavedTextFits('Name', name, SAVED_NAME_LIMIT)
+}
+
+/** Refuses text the save step would refuse, saying how far over it is [DON-478]. */
+export function assertSavedTextFits(label: string, value: string, limit: number): void {
+  const problem = describeSavedTextOverLimit(label, value.trim(), limit)
+  if (problem !== null) throw new DrawingInputValidationError(problem)
 }
 
 /**

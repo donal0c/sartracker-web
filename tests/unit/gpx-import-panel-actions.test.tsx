@@ -194,6 +194,74 @@ describe('GPX operator action results [DON-274]', () => {
     expect(refusals()).toEqual(['The colour of Current was not changed. Moved.'])
   })
 
+  it('shows a failed import as an alert and a clean one as success [DON-473]', async () => {
+    source.chooseFilePaths.mockResolvedValue(['/tracks/a.gpx'])
+    const importPaths = vi.fn()
+      .mockRejectedValueOnce(new Error('Disk full.'))
+      .mockResolvedValueOnce({ outcome: 'failed', imports: [], failures: [{ fileName: 'a.gpx', reason: 'Bad.' }] })
+      .mockResolvedValueOnce({ outcome: 'imported', imports: [], failures: [{ fileName: 'a.gpx', reason: 'Bad.' }] })
+      .mockResolvedValueOnce({ outcome: 'refused', imports: [] })
+      .mockResolvedValueOnce({ outcome: 'imported', imports: [] })
+    useGpxStore.setState({ controller: { importPaths } as unknown as GpxRuntimeController })
+    act(() => root.render(createElement(GpxImportPanel)))
+    for (const text of ['Disk full.', 'could not import 1 GPX file', '1 file failed', 'was deferred']) {
+      await click('gpx-import-files')
+      expect(status()).toContain(text)
+      expect(statusLine()?.getAttribute('role')).toBe('alert')
+      expect(statusLine()?.className).toContain('text-rose-300')
+      expect(statusLine()?.className).not.toContain('emerald')
+    }
+    await click('gpx-import-files')
+    expect(statusLine()?.getAttribute('role')).toBe('status')
+    expect(statusLine()?.className).toContain('text-emerald-300')
+  })
+
+  it('keeps a result with the mission it was for [DON-473]', async () => {
+    source.chooseFilePaths.mockResolvedValue(['/tracks/a.gpx'])
+    const importPaths = vi.fn().mockRejectedValueOnce(new Error('Disk full.')).mockResolvedValue({ outcome: 'imported', imports: [] })
+    useGpxStore.setState({ controller: { importPaths } as unknown as GpxRuntimeController })
+    act(() => root.render(createElement(GpxImportPanel)))
+    await click('gpx-import-files')
+    expect(status()).toContain('Disk full.')
+    act(() => useGpxStore.setState({ activeMissionId: 'mission-b' }))
+    expect(statusLine()).toBeNull()
+    await click('gpx-import-files')
+    expect(status()).toContain('Imported 0 GPX files')
+    act(() => useGpxStore.setState({ activeMissionId: 'mission-a' }))
+    expect(status()).toBe('GPX import failed: Disk full.')
+  })
+
+  it('says a late failure belongs to the earlier mission, and never replaces a newer result [DON-473]', async () => {
+    source.chooseFilePaths.mockResolvedValue(['/tracks/a.gpx'])
+    const fail: ((error: Error) => void)[] = []
+    const importPaths = vi.fn(() => new Promise<GpxImportOperationResult>((_resolve, reject) => { fail.push(reject) }))
+    const rescanWatchedDirectories = vi.fn().mockResolvedValue({ outcome: 'empty', imports: [] })
+    useGpxStore.setState({ controller: { importPaths, rescanWatchedDirectories } as unknown as GpxRuntimeController })
+    act(() => root.render(createElement(GpxImportPanel)))
+    await click('gpx-import-files')
+    act(() => useGpxStore.setState({ activeMissionId: 'mission-b' }))
+    await act(async () => { fail[0]!(new Error('Disk full.')) })
+    expect(status()).toBe('For the mission you had open before: GPX import failed: Disk full.')
+
+    await click('gpx-import-files')
+    act(() => useGpxStore.setState({ activeMissionId: 'mission-a' }))
+    await click('gpx-rescan-watches')
+    await act(async () => { fail[1]!(new Error('Drive removed.')) })
+    expect(status()).toBe('Rescan found no new GPX files.')
+    act(() => useGpxStore.setState({ activeMissionId: 'mission-b' }))
+    expect(status()).toBe('GPX import failed: Drive removed.')
+  })
+
+  it('says a coordinator name is too long before an outing is assigned [DON-478]', async () => {
+    act(() => root.render(createElement(GpxImportPanel)))
+    const actor = host.querySelector('[data-testid="gpx-outing-assigned-by"]') as HTMLInputElement
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(actor, 'á'.repeat(61))
+      actor.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(host.textContent).toMatch(/Coordinator name is too long to save.*122 of 120/)
+  })
+
   /** Performs a real DOM click and drains the handler's settled microtasks. */
   async function click(testId: string): Promise<void> {
     await act(async () => { (host.querySelector(`[data-testid="${testId}"]`) as HTMLButtonElement).click() })
@@ -202,6 +270,8 @@ describe('GPX operator action results [DON-274]', () => {
   function refusals(): (string | null)[] {
     return [...host.querySelectorAll('[data-testid="gpx-refused-change"]')].map((entry) => entry.textContent)
   }
+  /** Finds the status line itself, for its tone. */
+  function statusLine(): Element | null { return host.querySelector('[data-testid="gpx-import-status"]') }
   /** Reads the rendered operator status rather than internal component state. */
   function status(): string { return host.querySelector('[data-testid="gpx-import-status"]')?.textContent ?? '' }
 })

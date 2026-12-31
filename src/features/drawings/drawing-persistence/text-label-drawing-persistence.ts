@@ -1,7 +1,9 @@
 import type { Drawing } from '../../../infrastructure/mission-store/tauri-mission-store'
 import type { TextLabelDrawingDraft } from '../drawing-types'
 import { assertValidWgs84Coordinate } from '../drawing-math'
+import { SAVED_NAME_LIMIT } from '../../../lib/saved-text-limit'
 import {
+  assertSavedTextFits,
   parsePersistedDrawing,
   normalizeHexColor,
   parseRequiredBearing,
@@ -21,9 +23,7 @@ export function buildTextLabelDrawingInput(
   if (text === '') {
     throw new Error('Label text is required.')
   }
-  if (text.length > 255) {
-    throw new Error('Label text must be 255 characters or fewer.')
-  }
+  assertSavedTextFits('Label text', text, SAVED_NAME_LIMIT)
 
   assertValidWgs84Coordinate(draft.point[0], draft.point[1], 'label')
 

@@ -28,6 +28,7 @@ import {
 import { ColorPaletteInput } from './color-palette-input'
 import { DialogOverlay } from './dialog-overlay'
 import { formatIrishGridReference, isWithinIreland, wgs84ToTM65 } from '../lib/coordinates'
+import { describeSavedTextOverLimit, SAVED_NAME_LIMIT, SAVED_NOTES_LIMIT } from '../lib/saved-text-limit'
 import type { Drawing } from '../infrastructure/mission-store/tauri-mission-store'
 
 const DRAWING_DIALOG_TITLE_ID = 'drawing-dialog-title'
@@ -109,7 +110,7 @@ function DrawingDialogBody({ dialog, controller }: {
           <section className="grid gap-4 md:grid-cols-2">
             <Field
               label="Name"
-              maxLength={120}
+              savedLimit={SAVED_NAME_LIMIT}
               onChange={(value) =>
                 controller.updateDraft((current) =>
                   current.type === 'text_label' ? current : { ...current, name: value },
@@ -122,7 +123,7 @@ function DrawingDialogBody({ dialog, controller }: {
             />
             <Field
               label="Description"
-              maxLength={2_000}
+              savedLimit={SAVED_NOTES_LIMIT}
               onChange={(value) =>
                 controller.updateDraft((current) =>
                   current.type === 'text_label'
@@ -650,6 +651,7 @@ function TextLabelSection(props: {
     <>
       <TextAreaField
         label="Text"
+        savedLimit={SAVED_NAME_LIMIT}
         onChange={(value) => props.onChange({ ...props.draft, text: value })}
         testId="drawing-text-label-text-input"
         value={props.draft.text}
@@ -681,10 +683,13 @@ function Field(props: {
   readonly min?: number
   readonly max?: number
   readonly maxLength?: number | undefined
+  /** The save step's limit for this text; the field says so when it is passed [DON-478]. */
+  readonly savedLimit?: number
   readonly required?: boolean
   readonly requiredTestId?: string
 }) {
   const required = props.required ?? false
+  const tooLong = describeFieldOverLimit(props)
 
   return (
     <label className="block text-sm text-stone-200">
@@ -705,14 +710,26 @@ function Field(props: {
         }`}
         data-testid={props.testId}
         max={props.max}
-        maxLength={props.maxLength}
+        maxLength={props.savedLimit ?? props.maxLength}
         min={props.min}
         onChange={(event) => props.onChange(event.target.value)}
+        aria-invalid={tooLong !== null || undefined}
         type={props.inputType ?? 'text'}
         value={props.value}
       />
+      {tooLong !== null ? <span className="mt-1 block text-xs text-rose-300" role="alert">{tooLong}</span> : null}
     </label>
   )
+}
+
+/** Says when a field holds more than its save step accepts. */
+function describeFieldOverLimit(props: {
+  readonly label: string
+  readonly value: string
+  readonly savedLimit?: number
+}): string | null {
+  return props.savedLimit === undefined ? null
+    : describeSavedTextOverLimit(props.label, props.value.trim(), props.savedLimit)
 }
 
 function TextAreaField(props: {
@@ -721,17 +738,22 @@ function TextAreaField(props: {
   readonly onChange: (value: string) => void
   readonly testId: string
   readonly maxLength?: number | undefined
+  /** The save step's limit for this text; the field says so when it is passed [DON-478]. */
+  readonly savedLimit?: number
 }) {
+  const tooLong = describeFieldOverLimit(props)
   return (
     <label className="block text-sm text-stone-200">
       <span className="text-xs uppercase tracking-[0.2em] text-stone-300">{props.label}</span>
       <textarea
+        aria-invalid={tooLong !== null || undefined}
         className="mt-2 min-h-28 w-full rounded-lg border border-stone-700 bg-stone-950 px-3 py-2 text-sm text-stone-100"
         data-testid={props.testId}
-        maxLength={props.maxLength}
+        maxLength={props.savedLimit ?? props.maxLength}
         onChange={(event) => props.onChange(event.target.value)}
         value={props.value}
       />
+      {tooLong !== null ? <span className="mt-1 block text-xs text-rose-300" role="alert">{tooLong}</span> : null}
     </label>
   )
 }

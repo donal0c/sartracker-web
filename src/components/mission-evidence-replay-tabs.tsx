@@ -7,6 +7,7 @@ import type {
   MissionReviewController,
   MissionReviewRuntimeState,
 } from '../features/mission-review/start-mission-review-runtime'
+import { describeSavedTextOverLimit, SAVED_NAME_LIMIT, SAVED_NOTES_LIMIT } from '../lib/saved-text-limit'
 import { formatOperatorLocalTimestamp } from '../features/tracking/operator-time'
 import {
   formatDublinDateTimeLocal,
@@ -241,10 +242,17 @@ export function SearchOperationsTab(props: {
   const assignment = eligibleAssignments.find((entry) => entry.id === selectedAssignmentId) ?? null
 
   const { reportFailure, clearFailure } = useReviewFailureStore.getState()
+  // The save step measures these as typed, in stored bytes [DON-478].
+  const coordinatorTooLong = describeSavedTextOverLimit('Coordinator name', coordinatorName, SAVED_NAME_LIMIT)
+  const teamTooLong = describeSavedTextOverLimit('Team / group', teamId, SAVED_NAME_LIMIT)
+  const assignmentNotesTooLong = describeSavedTextOverLimit('Assignment notes', assignmentNotes, SAVED_NOTES_LIMIT)
+  const passNotesTooLong = describeSavedTextOverLimit('Pass notes', passNotes, SAVED_NOTES_LIMIT)
 
   const recordAssignment = async () => {
     if (props.readOnly || area === null || outing === null || props.controller === null) return
-    setError(null)
+    const tooLong = coordinatorTooLong ?? teamTooLong ?? assignmentNotesTooLong
+    setError(tooLong)
+    if (tooLong !== null) return
     const input = {
       searchAreaId: area.id,
       outingId: outing.id,
@@ -279,7 +287,9 @@ export function SearchOperationsTab(props: {
   }
   const recordPass = async () => {
     if (props.readOnly || area === null || assignment === null || props.controller === null) return
-    setError(null)
+    const tooLong = coordinatorTooLong ?? passNotesTooLong
+    setError(tooLong)
+    if (tooLong !== null) return
     let startedAt: string
     let endedAt: string | null
     try {
@@ -352,10 +362,13 @@ export function SearchOperationsTab(props: {
       <div className="grid gap-3 md:grid-cols-2">
         <label className="text-xs text-stone-300">Search area<select className="mt-1 w-full bg-stone-950 p-2" data-testid="search-operation-area" onChange={(event) => { setSelectedAreaId(event.target.value); setSelectedAssignmentId('') }} value={area?.id ?? ''}><option value="">Select search area</option>{props.operations.areas.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}</select></label>
         <label className="text-xs text-stone-300">Outing<select className="mt-1 w-full bg-stone-950 p-2" data-testid="search-operation-outing" onChange={(event) => { setSelectedOutingId(event.target.value); setSelectedAssignmentId('') }} value={outing?.id ?? ''}><option value="">Select outing</option>{props.operations.outings.map((entry) => <option key={entry.id} value={entry.id}>{entry.label}</option>)}</select></label>
-        <input className="rounded-lg border border-stone-700 bg-stone-950 px-3 py-2 text-sm text-stone-100" data-testid="search-operation-coordinator" maxLength={120} onChange={(event) => setCoordinatorName(event.target.value)} placeholder="Coordinator name" value={coordinatorName} />
-        <input className="rounded-lg border border-stone-700 bg-stone-950 px-3 py-2 text-sm text-stone-100" data-testid="search-assignment-team" maxLength={120} onChange={(event) => setTeamId(event.target.value)} placeholder="Team / group identity" value={teamId} />
+        <input className="rounded-lg border border-stone-700 bg-stone-950 px-3 py-2 text-sm text-stone-100" data-testid="search-operation-coordinator" maxLength={SAVED_NAME_LIMIT} onChange={(event) => setCoordinatorName(event.target.value)} placeholder="Coordinator name" value={coordinatorName} />
+        <SavedTextProblem problem={coordinatorTooLong} />
+        <input className="rounded-lg border border-stone-700 bg-stone-950 px-3 py-2 text-sm text-stone-100" data-testid="search-assignment-team" maxLength={SAVED_NAME_LIMIT} onChange={(event) => setTeamId(event.target.value)} placeholder="Team / group identity" value={teamId} />
+        <SavedTextProblem problem={teamTooLong} />
         <input className="rounded-lg border border-stone-700 bg-stone-950 px-3 py-2 text-sm text-stone-100" data-testid="search-assignment-participants" maxLength={40_200} onChange={(event) => setAssignmentParticipantIds(event.target.value)} placeholder="Participant IDs, comma separated" value={assignmentParticipantIds} />
-        <input className="rounded-lg border border-stone-700 bg-stone-950 px-3 py-2 text-sm text-stone-100" data-testid="search-assignment-notes" maxLength={2_000} onChange={(event) => setAssignmentNotes(event.target.value)} placeholder="Assignment notes" value={assignmentNotes} />
+        <input className="rounded-lg border border-stone-700 bg-stone-950 px-3 py-2 text-sm text-stone-100" data-testid="search-assignment-notes" maxLength={SAVED_NOTES_LIMIT} onChange={(event) => setAssignmentNotes(event.target.value)} placeholder="Assignment notes" value={assignmentNotes} />
+        <SavedTextProblem problem={assignmentNotesTooLong} />
       </div>
       <button className="mt-3 disabled:opacity-40" data-testid="search-assignment-record" disabled={props.readOnly || area === null || outing === null || teamId.trim() === '' || coordinatorName.trim() === ''} onClick={() => void recordAssignment()} type="button">Record assignment for selected area and outing</button>
       <div className="mt-5 grid gap-3 md:grid-cols-2">
@@ -366,7 +379,8 @@ export function SearchOperationsTab(props: {
         <input className="bg-stone-950 p-2" data-testid="search-pass-participants" maxLength={40_200} onChange={(event) => setPassParticipantIds(event.target.value)} placeholder="Participant IDs, comma separated" value={passParticipantIds} />
         <input className="bg-stone-950 p-2" data-testid="search-pass-clues" maxLength={40_200} onChange={(event) => setClueIds(event.target.value)} placeholder="Clue IDs, comma separated" value={clueIds} />
         <input className="bg-stone-950 p-2" data-testid="search-pass-tracks" maxLength={40_200} onChange={(event) => setTrackEvidenceIds(event.target.value)} placeholder="Track evidence IDs, comma separated" value={trackEvidenceIds} />
-        <input className="bg-stone-950 p-2" data-testid="search-pass-notes" maxLength={2_000} onChange={(event) => setPassNotes(event.target.value)} placeholder="Pass notes" value={passNotes} />
+        <input className="bg-stone-950 p-2" data-testid="search-pass-notes" maxLength={SAVED_NOTES_LIMIT} onChange={(event) => setPassNotes(event.target.value)} placeholder="Pass notes" value={passNotes} />
+        <SavedTextProblem problem={passNotesTooLong} />
       </div>
       <button className="mt-3 rounded-lg bg-amber-500 px-3 py-2 text-xs font-bold text-[#0c0a09] disabled:opacity-40" data-testid="search-pass-record" disabled={props.readOnly || assignment === null || coordinatorName.trim() === '' || passStartedLocal.trim() === '' || passEndedLocal.trim() === ''} onClick={() => void recordPass()} type="button">Record coordinator-declared completed pass</button>
       </fieldset>
@@ -380,6 +394,11 @@ export function SearchOperationsTab(props: {
       {props.operations.passes.length === 0 ? <p className="mt-3 text-sm text-stone-400">No passes match this page.</p> : props.operations.passes.map((pass) => <div className="mt-3 rounded-xl border border-stone-800 p-3 text-sm" data-testid={`search-pass-${pass.id}`} key={pass.id}><p><strong>Coordinator-declared: {pass.outcome}</strong> · revision {pass.version_sequence}</p><p className="mt-1 text-xs text-stone-400">{formatReplayTime(pass.started_at, 'Europe/Dublin')} → {pass.ended_at === null ? 'active' : formatReplayTime(pass.ended_at, 'Europe/Dublin')}</p><p className="mt-1 font-mono text-[11px] text-stone-500">Area {pass.search_area_id} · assignment {pass.assignment_id}</p><p className="mt-1 text-xs text-stone-500">Links: {pass.participant_count} participants · {pass.clue_count} clues · {pass.track_evidence_count} tracks</p></div>)}
     </section>
   </div>
+}
+
+/** Says beside the form that one field is too long to save. */
+function SavedTextProblem({ problem }: { readonly problem: string | null }) {
+  return problem === null ? null : <p className="text-xs text-rose-300" role="alert">{problem}</p>
 }
 
 /** A pass time exactly as the form holds it, with any fraction of a second, so it can be entered again. */
