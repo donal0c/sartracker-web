@@ -9,9 +9,8 @@
  * during the check but too recently for the sweep to be due is not a PASS:
  * the row is NOT TESTED until a later comparison covers it.
  *
- * Private inputs stay private: the provider address, credentials and device
- * id are read in memory only and never written to results or logs. The
- * provider is only ever read (GET); nothing is sent to it.
+ * Only run inside the private worker. Profile copies and app logs are
+ * temporary and private. Return aggregate counts only.
  */
 
 import { copyFile, lstat, mkdir, readFile } from 'node:fs/promises'
@@ -42,6 +41,7 @@ export default [
     id: 'live-traccar',
     timeoutMs: 30 * 60_000,
     async run(ctx) {
+      if (!ctx.privateLive) throw new NotTested('Private live worker required.')
       const { liveConfig, liveSelector } = ctx.options
       if (liveConfig === undefined || liveSelector === undefined) {
         throw new NotTested('Pass --live-config and --live-selector (private; see the release-environment note).')
@@ -103,7 +103,6 @@ export default [
       const backfill = await waitForBackfill(app.page, 10 * 60_000)
       expectProduct(backfill.seconds !== null, 'Approved device history did not complete within 10 min.')
       await delay(LIVE_WATCH_MS)
-      await app.shot('live')
 
       const missionStart = await app.page.evaluate(async () =>
         (await window.sartrackerElectron.missionStore.getActiveMission())?.start_time)
@@ -142,8 +141,7 @@ export default [
         throw new NotTested(`${provider.length - notYetDue}/${provider.length} provider positions stored exactly; `
           + `${notYetDue} late uploads arrived too recently to be due, so completeness is unproven. Re-run live-traccar.`)
       }
-      return `${provider.length}/${provider.length} provider positions for the approved device stored exactly (${lateNote}) `
-        + `(48 h roll back, device added after Start with "Mission start", ${LIVE_WATCH_MS / 60_000} min live); provider read with GET only.`
+      return { total: provider.length, late: lateUploads }
     },
   },
 ]
