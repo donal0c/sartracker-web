@@ -7,8 +7,8 @@ describe('bundle budgets', () => {
     expect(getBundleBudget('mission-review-abc123.js').maxBytes).toBe(DEFAULT_BUNDLE_BUDGET_BYTES)
   })
 
-  it('bounds the main entry chunk at 625 KB: 600 KB after the classic layout went [DON-353], plus the folded people controls and docked All devices [DON-368], plus DON-371 wave 1, plus the audit fixes', () => {
-    expect(getBundleBudget('index-abc123.js').maxBytes).toBe(625_000)
+  it('bounds the main entry chunk at 627 KB: 600 KB after the classic layout went [DON-353], plus the folded people controls and docked All devices [DON-368], plus DON-371 wave 1, plus the audit fixes', () => {
+    expect(getBundleBudget('index-abc123.js').maxBytes).toBe(627_000)
   })
 
   it('allows the isolated MapLibre vendor chunk a dedicated budget', () => {

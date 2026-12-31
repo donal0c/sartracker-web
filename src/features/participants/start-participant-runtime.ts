@@ -775,6 +775,12 @@ export async function startParticipantRuntime(
       ? `add ${deviceLabel(input.ref)}`
       : `add group ${input.ref.name} (${input.ref.traccar_group_id})`, async (missionId) => {
       const participantRef = input.ref
+      // Recheck after any pending roster reconciliation. The picker may not
+      // have rendered that change yet, and a vanished ID must never be saved.
+      const listed = typeof participantRef === 'string'
+        ? rosterDevices().some(device => device.device_id === participantRef)
+        : availableGroups.some(group => group.group_id === participantRef.traccar_group_id)
+      if (!listed) throw new Error('That choice is no longer listed. Choose again.')
       const observedInput = typeof participantRef !== 'string'
         ? {
             ...input,

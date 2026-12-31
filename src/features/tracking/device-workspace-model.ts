@@ -11,6 +11,7 @@ import { formatOperatorLocalTimestamp } from './operator-time'
 import { describeTrackingFeed, type TrackingFeedTone } from './persistent-tracking-health'
 
 export type DeviceWorkspaceRow = {
+  readonly rosterWarning?: string
   readonly deviceId: string
   readonly name: string
   readonly status: 'online' | 'offline' | 'unknown'
@@ -69,6 +70,7 @@ export function buildDeviceWorkspaceRows(
   ingestHealth: CurrentPositionIngestHealthSummary = EMPTY_CURRENT_POSITION_INGEST_HEALTH,
   attentionByDevice: Readonly<Record<string, Pick<DeviceStationaryAttention, 'state' | 'acknowledged' | 'elapsedMs' | 'latestFixUnreliable'>>> = {},
   connectionMode: TrackingConnectionStatus['mode'] = 'online',
+  unlisted: ReadonlyMap<string, string> = new Map(),
 ): readonly DeviceWorkspaceRow[] {
   const latestPositionByDevice = new Map(
     // Same newest-known-fix choice as the map marker, so list and marker never disagree.
@@ -76,7 +78,7 @@ export function buildDeviceWorkspaceRows(
       (position) => [position.device_id, position] as const,
     ),
   )
-  const unconfirmedCurrentDeviceIds = new Set(snapshot.unconfirmedCurrentDeviceIds)
+  const unconfirmedCurrentDeviceIds = new Set([...(snapshot.unconfirmedCurrentDeviceIds ?? []), ...unlisted.keys()])
 
   return [...snapshot.devices]
     .map((device) => {
@@ -85,6 +87,7 @@ export function buildDeviceWorkspaceRows(
       const attention = attentionByDevice[device.device_id]
       return {
         deviceId: device.device_id,
+        ...(unlisted.has(device.device_id) ? { rosterWarning: unlisted.get(device.device_id)! } : {}),
         name: device.name,
         status: connectionMode === 'online' && !unconfirmedCurrentDeviceIds.has(device.device_id)
           ? device.status : 'unknown' as const,
@@ -234,6 +237,7 @@ export function buildDeviceWorkspaceSummary(
       rows.filter((row) => row.fixTimeUnverified).length,
       'Tracking feed healthy.',
       (phase === 'active' || phase === 'paused') && rows.some((row) => !row.hasFix),
+      rows.some(row => row.rosterWarning),
     ),
   }
 }

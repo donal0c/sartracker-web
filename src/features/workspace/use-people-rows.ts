@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 
 import { useLayerVisibilityStore } from '../layers/layer-visibility-store'
+import { useEnrolledRoster } from '../participants/use-enrolled-roster'
 import { useMissionStore } from '../mission/mission-store'
 import { buildDeviceWorkspaceRows } from '../tracking/device-workspace-model'
 import { useIngestHealthStore } from '../tracking/ingest-health-store'
@@ -12,7 +13,7 @@ import { useLastConfirmedAt } from './tracking-headline'
 
 /** Builds the live people list once, for the panel and for its count on the buttons. */
 export function usePeopleRows(): readonly PersonRow[] {
-  const snapshot = useTrackingStore((state) => state.snapshot)
+  const { snapshot, unlisted } = useEnrolledRoster()
   const mode = useTrackingStore((state) => state.status.mode)
   // A pause explains everyone's old position only while Resume could end it.
   const stopped = useTrackingStore((state) => state.stoppedReport !== null)
@@ -40,8 +41,8 @@ export function usePeopleRows(): readonly PersonRow[] {
   }, [])
 
   return useMemo(() => buildPeopleRows(
-    buildDeviceWorkspaceRows(snapshot, hiddenDeviceIds, ingestHealth, attentionByDevice, mode),
+    buildDeviceWorkspaceRows(snapshot, hiddenDeviceIds, ingestHealth, attentionByDevice, mode, unlisted),
     nowMs,
     { live: mode === 'online' && phase === 'active', lastConfirmedAt, paused: phase === 'paused' && !stopped },
-  ), [attentionByDevice, hiddenDeviceIds, ingestHealth, lastConfirmedAt, mode, nowMs, phase, snapshot, stopped])
+  ), [attentionByDevice, hiddenDeviceIds, ingestHealth, lastConfirmedAt, mode, nowMs, phase, snapshot, stopped, unlisted])
 }

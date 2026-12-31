@@ -56,6 +56,7 @@ export function describeTrackingFeed(
   unverifiedCount: number,
   healthyText: string,
   awaitingPositions = false,
+  unlisted = false,
 ): { readonly headline: string; readonly tone: TrackingFeedTone } {
   if (status.warning !== null) {
     return { headline: status.warning, tone: status.mode === 'offline' || isCriticalTrackingTrustWarning(status.warning) ? 'alert' : 'warning' }
@@ -68,6 +69,7 @@ export function describeTrackingFeed(
       : { headline: `Tracking not connected · ${freshness}`, tone: 'warning' }
   }
   if (freshness !== null) return { headline: `Feed connected · ${freshness}`, tone: 'warning' }
+  if (unlisted) return { headline: 'Check the device roster', tone: 'warning' }
   if (awaitingPositions) return { headline: AWAITING_POSITIONS, tone: 'warning' }
   return { headline: healthyText, tone: 'success' }
 }

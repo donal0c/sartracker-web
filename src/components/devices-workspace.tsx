@@ -21,6 +21,7 @@ import {
 } from '../features/tracking/tracking-style-store'
 import { TRACKING_STOPPED_RECONNECT_MESSAGE } from '../features/tracking/stopped-tracking'
 import { isTrackingStopped, useTrackingStore } from '../features/tracking/tracking-store'
+import { useEnrolledRoster } from '../features/participants/use-enrolled-roster'
 import { useMissionStore } from '../features/mission/mission-store'
 import { formatDevicePositionDisplay } from '../features/tracking/device-position-display'
 import { useIngestHealthStore } from '../features/tracking/ingest-health-store'
@@ -73,7 +74,7 @@ function DevicesWorkspaceContent(props: {
   const undock = useDeviceWorkspaceStore((state) => state.undock)
   const selectedDeviceId = useDeviceWorkspaceStore((state) => state.selectedDeviceId)
   const selectDevice = useDeviceWorkspaceStore((state) => state.selectDevice)
-  const trackingSnapshot = useTrackingStore((state) => state.snapshot)
+  const { snapshot: trackingSnapshot, unlisted } = useEnrolledRoster()
   const trackingStatus = useTrackingStore((state) => state.status)
   const phase = useMissionStore((state) => state.phase)
   const deviceColors = useTrackingStyleStore((state) => state.deviceColors)
@@ -99,9 +100,9 @@ function DevicesWorkspaceContent(props: {
       hiddenDeviceIds,
       ingestHealth,
       attentionByDevice,
-      trackingStatus.mode,
+      trackingStatus.mode, unlisted,
     ),
-    [attentionByDevice, hiddenDeviceIds, ingestHealth, trackingSnapshot, trackingStatus.mode],
+    [attentionByDevice, hiddenDeviceIds, ingestHealth, trackingSnapshot, trackingStatus.mode, unlisted],
   )
   const summary = useMemo(
     () => buildDeviceWorkspaceSummary(rows, trackingStatus, phase),
@@ -593,6 +594,7 @@ function DeviceRow({ zoomRef, ...props }: {
         type="button"
       >
         <p className={`${compact ? 'break-words pr-1' : 'truncate'} font-semibold text-stone-100`}>{props.row.name}</p>
+        {props.row.rosterWarning && <p className="text-amber-300">{props.row.rosterWarning}</p>}
         {compact && (!props.row.hasFix || props.row.sourceDisplay !== 'Live') ? (
           // The narrow list has no Source column, so a position that is not
           // live, or missing, says so in words beside the name, never by colour alone.

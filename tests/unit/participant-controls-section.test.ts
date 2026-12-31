@@ -152,6 +152,38 @@ describe('ParticipantControlsSection [DON-271]', () => {
       changeSelect('[data-testid="participant-add-ref"]', '11')
     }
 
+    it('requires a new choice after the selected device disappears, even if it returns [DON-522]', async () => {
+      const calls: unknown[] = []
+      await renderActiveMission(async (input) => { calls.push(input); return null })
+      click('[data-testid="participant-history-start-now"]')
+      const [original] = useParticipantStore.getState().availableDevices
+      const replacement = { ...original!, device_id: '12' }
+      act(() => useParticipantStore.setState({ availableDevices: [replacement] }))
+      expect(addButton().disabled).toBe(true)
+      expect(document.querySelector('[data-testid="participant-add-error"]')?.textContent).toContain('Choose again')
+      act(() => useParticipantStore.setState({ availableDevices: [original!, replacement] }))
+      expect(addButton().disabled).toBe(true)
+      changeSelect('[data-testid="participant-add-ref"]', '12')
+      await act(async () => addButton().click())
+      expect(calls).toEqual([expect.objectContaining({ kind: 'device', ref: '12' })])
+    })
+
+    it('invalidates a vanished group even if a device still has its ID [DON-522]', async () => {
+      await renderActiveMission(async () => null)
+      const current = useParticipantStore.getState().controller!
+      act(() => useParticipantStore.setState({
+        availableGroups: [{ group_id: '11', name: 'Team', parent_group_id: null }],
+        controller: { ...current, refreshCatalogue: async () => undefined },
+      }))
+      changeSelect('[data-testid="participant-add-kind"]', 'group')
+      changeSelect('[data-testid="participant-add-ref"]', '11')
+      click('[data-testid="participant-history-start-now"]')
+      expect(addButton().disabled).toBe(false)
+      act(() => useParticipantStore.setState({ availableGroups: [] }))
+      expect(addButton().disabled).toBe(true)
+      expect(document.querySelector('[data-testid="participant-add-error"]')?.textContent).toContain('Choose again')
+    })
+
     it('keeps Add disabled until the coordinator chooses where history starts', async () => {
       await renderActiveMission(async () => null)
       expect(addButton().disabled).toBe(true)

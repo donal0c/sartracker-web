@@ -16,6 +16,7 @@ import {
   describeTrailLineNotDrawn,
   summarizeTrailDrawing,
 } from '../features/tracking/trail-line-visibility'
+import { useEnrolledRoster } from '../features/participants/use-enrolled-roster'
 import { useIngestHealthStore } from '../features/tracking/ingest-health-store'
 import { useStationaryAttentionStore } from '../features/tracking/stationary-attention-store'
 import { useCoverageStore } from '../features/tracking/coverage-store'
@@ -43,7 +44,7 @@ type TrackingStatusPanelProps = {
  * Renders the operator-facing tracking status summary.
  */
 export function TrackingStatusPanel(props: TrackingStatusPanelProps = {}) {
-  const snapshot = useTrackingStore((state) => state.snapshot)
+  const { snapshot, unlisted } = useEnrolledRoster()
   const status = useTrackingStore((state) => state.status)
   const openWorkspace = useDeviceWorkspaceStore((state) => state.openWorkspace)
   const breadcrumbTrailMode = useTrackingStyleStore((state) => state.breadcrumbTrailMode)
@@ -154,7 +155,7 @@ export function TrackingStatusPanel(props: TrackingStatusPanelProps = {}) {
   // Online with old or unverified positions is not healthy: same rule as the
   // Devices header and the top bar [M-20].
   const freshnessWarning = describeTrackingFreshness(staleDeviceCount, unverifiedFixTimeCount)
-  const feedHealthy = status.mode === 'online' && !criticalTrustWarning && status.warning === null && freshnessWarning === null
+  const feedHealthy = !unlisted.size && status.mode === 'online' && !criticalTrustWarning && status.warning === null && freshnessWarning === null
   // Connection-aware words for old positions: never "Feed connected" while
   // tracking is offline or not connected [DON-358].
   const freshnessMessage = freshnessWarning === null
@@ -214,6 +215,7 @@ export function TrackingStatusPanel(props: TrackingStatusPanelProps = {}) {
         </button>
       </div>}
 
+      {unlisted.size > 0 && !simplified && <TrackingStatusMessage tone="warning">Check the roster in Devices.</TrackingStatusMessage>}
       {status.warning === null || simplified ? null : (
         <TrackingStatusMessage tone={criticalTrustWarning ? 'critical' : 'warning'}>
           {status.warning}
