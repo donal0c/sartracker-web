@@ -15,30 +15,41 @@ function inspect({ bitmap, width }, bounds, tile, requested) {
   }
   const view = projectBounds(bounds, tile.z)
   const scale = 2 ** (requested.z - tile.z)
-  const left = Math.floor((Math.max(requested.x / scale, view.west) - tile.x) * width)
-  const right = Math.ceil((Math.min((requested.x + 1) / scale, view.east) - tile.x) * width)
-  const top = Math.floor((Math.max(requested.y / scale, view.north) - tile.y) * width)
-  const bottom = Math.ceil((Math.min((requested.y + 1) / scale, view.south) - tile.y) * width)
+  const x0 = (Math.max(requested.x / scale, view.west) - tile.x) * width
+  const x1 = (Math.min((requested.x + 1) / scale, view.east) - tile.x) * width
+  const y0 = (Math.max(requested.y / scale, view.north) - tile.y) * width
+  const y1 = (Math.min((requested.y + 1) / scale, view.south) - tile.y) * width
+  const left = Math.floor(x0), right = Math.ceil(x1)
+  const top = Math.floor(y0), bottom = Math.ceil(y1)
   let opaque = true
   let visible = false
-  let varied = false
-  const first = (top * width + left) * 4
   for (let y = top; y < bottom; y++) {
     for (let x = left; x < right; x++) {
       const i = (y * width + x) * 4
       opaque &&= bitmap[i + 3] === 255
       visible ||= bitmap[i + 3] > 0
-      varied ||= bitmap[i] !== bitmap[first] || bitmap[i + 1] !== bitmap[first + 1] || bitmap[i + 2] !== bitmap[first + 2]
     }
   }
   if (!visible) return 'missing'
   if (!opaque) return 'partial'
-  if (varied) return overlapsFlatPatch(bitmap, width, left, top, right, bottom) ? 'uncertain' : 'complete'
+  // Only fully visible pixels can establish detail. Even a fractional
+  // overlap still counts for transparency above and voids below.
+  const innerLeft = Math.max(1, Math.ceil(x0)), innerTop = Math.max(1, Math.ceil(y0))
+  const innerRight = Math.min(width - 1, Math.floor(x1)), innerBottom = Math.min(width - 1, Math.floor(y1))
+  if (hasDetail(bitmap, width, innerLeft, innerTop, innerRight, innerBottom)) {
+    return overlapsFlatPatch(bitmap, width, left, top, right, bottom) ? 'uncertain' : 'complete'
+  }
   // A corner of water or woodland may have no lines in the visible pixels.
   // Never infer coverage from a solid tile, a neutral fill or a fallback crop.
+  const first = (Math.min(innerTop, bottom - 1) * width + Math.min(innerLeft, right - 1)) * 4
   if (scale !== 1 || (right - left === width && bottom - top === width) ||
       isNeutral(bitmap, first)) return 'uncertain'
-  return hasColourContext(bitmap, width, first) ? 'coloured-edge' : 'uncertain'
+  for (let i = 3; i < bitmap.length; i += 4) {
+    if (bitmap[i] !== 255) return 'uncertain'
+  }
+  // Exclude the outermost border as evidence of coloured artwork.
+  return hasDetail(bitmap, width, 1, 1, width - 1, width - 1, true) &&
+    !overlapsFlatPatch(bitmap, width, 0, 0, width, width) ? 'coloured-edge' : 'uncertain'
 }
 
 /** Grey, black and white cannot qualify as coloured artwork. */
@@ -46,19 +57,23 @@ function isNeutral(bitmap, i) {
   return bitmap[i] === bitmap[i + 1] && bitmap[i] === bitmap[i + 2]
 }
 
-/** Require opaque artwork beyond the clip. Ignore isolated specks and one-pixel borders. */
-function hasColourContext(bitmap, width, first) {
-  let other = -1
-  let across = false, down = false
-  for (let i = 0; i < bitmap.length; i += 4) {
-    if (bitmap[i + 3] !== 255) return false
-    if ((across && down) || isNeutral(bitmap, i)) continue
-    if (bitmap[i] === bitmap[first] && bitmap[i + 1] === bitmap[first + 1] && bitmap[i + 2] === bitmap[first + 2]) continue
-    if (other < 0) other = i
-    across ||= i % (width * 4) !== other % (width * 4)
-    down ||= Math.floor(i / (width * 4)) !== Math.floor(other / (width * 4))
+/** Three disjoint pairs of different pixels rule out two stray pixels, even at the start of the scan. */
+function hasDetail(bitmap, width, left, top, right, bottom, coloursOnly = false) {
+  if (right - left < 2 || bottom - top < 2) return false
+  let first = -1, pairs = 0
+  for (let y = top; y < bottom; y++) {
+    for (let x = left; x < right; x++) {
+      const i = (y * width + x) * 4
+      if (coloursOnly && isNeutral(bitmap, i)) continue
+      const colour = (bitmap[i] << 16) | (bitmap[i + 1] << 8) | bitmap[i + 2]
+      if (first === -1) first = colour
+      else if (colour !== first) {
+        if (++pairs === 3) return true
+        first = -1
+      }
+    }
   }
-  return across && down && !overlapsFlatPatch(bitmap, width, 0, 0, width, width)
+  return false
 }
 
 /**

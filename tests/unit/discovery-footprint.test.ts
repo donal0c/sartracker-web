@@ -43,6 +43,49 @@ it('accepts a blue edge with repeated two-colour linework elsewhere on the tile'
   expect(await qualifyOfficialMapView(corner, clipped(image))).toMatchObject({ status: 'complete' })
 })
 
+it.each([2, 6])('does not let a subpixel neighbour verify a flat view at z%i', async zoom => {
+  const bounds = { west: 0, north: 0.001, east: 4, south: -4 }
+  expect(await qualifyOfficialMapView({ ...corner, bounds, zoom }, clipped(artwork())))
+    .toMatchObject({ status: 'partial', usableTiles: 0 })
+})
+
+it.each([256, 512])('ignores variation solely in the partial right column of a %i tile', async width => {
+  // Exactly half the tile plus a fraction of a column, entirely within one tile.
+  const bounds = { west: 0, north: 0, east: 45.001, south: -30 }
+  const image = artwork(width, green, width / 2)
+  expect(await qualifyOfficialMapView({ ...corner, bounds }, clipped(image)))
+    .toMatchObject({ status: 'partial', usableTiles: 0 })
+})
+
+it.each(['two specks', 'thin L border'])('rejects apparent context from %s', async kind => {
+  const image = artwork(256, green, 256)
+  if (kind === 'two specks') {
+    image.bitmap[(100 * 256 + 200) * 4] = 15
+    image.bitmap[(200 * 256 + 100) * 4] = 15
+  } else {
+    for (let i = 0; i < 256; i++) {
+      image.bitmap[(i * 256 + 255) * 4] = 15
+      image.bitmap[(255 * 256 + i) * 4] = 15
+    }
+  }
+  expect(await qualifyOfficialMapView(corner, clipped(image))).toMatchObject({ status: 'partial', usableTiles: 3 })
+})
+
+it('cannot use two visible specks as the only detail in a large flat view', async () => {
+  const image = artwork(256, green, 256)
+  image.bitmap[0] = 15
+  image.bitmap[(60 * 256 + 70) * 4] = 15
+  const bounds = { west: 0, north: 0, east: 45, south: -30 }
+  expect(await qualifyOfficialMapView({ ...corner, bounds }, clipped(image))).toMatchObject({ status: 'partial' })
+})
+
+it('cannot use a visible tile border as the only detail', async () => {
+  const image = artwork(256, green, 256)
+  for (let i = 0; i < 256; i++) image.bitmap[i * 256 * 4] = 15
+  const bounds = { west: 0, north: 0, east: 45, south: -30 }
+  expect(await qualifyOfficialMapView({ ...corner, bounds }, clipped(image))).toMatchObject({ status: 'partial' })
+})
+
 it('keeps wholly flat views uncertain even with artwork beyond every edge', async () => {
   const east = artwork()
   const west = artwork()

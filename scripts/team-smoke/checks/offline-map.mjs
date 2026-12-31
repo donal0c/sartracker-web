@@ -41,6 +41,14 @@ export default [
       // pixels are a solid blue corner. Put that corner at the top left.
       const { x, y, z } = SYNTHETIC_TARGET_TILE
       const corner = xyzTileBounds(z, x + 244.5 / 256, y + 244.5 / 256)
+      // Check just the flat corner through the packaged reader before
+      // expanding the operator view to include the neighbouring stripes.
+      const end = xyzTileBounds(z, x + 255.5 / 256, y + 255.5 / 256)
+      const flat = await page.evaluate(bounds => window.sartrackerElectron.checkOfficialMapView({
+        mapId: 'official_discovery_topo', zoom: 16, bounds,
+      }), { west: corner.west, north: corner.north, east: end.west, south: end.north })
+      expectProduct(flat.status === 'partial' && flat.usableTiles === 0 && flat.totalTiles === 1,
+        'The solid blue corner alone must remain unverified (DON-451).')
       const aligned = await page.evaluate(({ west, north }) => {
         const map = window.__SARTRACKER_MAP__
         map.jumpTo({ center: [west, north], zoom: 15, pitch: 0, bearing: 0 })
@@ -62,7 +70,7 @@ export default [
       await page.evaluate(() => window.__SARTRACKER_MAP__.panBy([20, 0], { duration: 0 }))
       await coverage.getByText('Current view not checked').waitFor()
       await app.stop()
-      return 'Discovery Check View verified four synthetic tiles including a solid corner and reset after panning (DON-451).'
+      return 'Discovery withheld verification for a flat corner alone, verified all four tiles with visible stripes and reset after panning (DON-451).'
     },
   },
   {
