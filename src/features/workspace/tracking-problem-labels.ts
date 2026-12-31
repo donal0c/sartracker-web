@@ -15,6 +15,8 @@ export const PROBLEM_RANK = {
   notMoving: 11,
   /** Someone's not-moving warning cannot work: their trail is not being recorded [DON-384]. */
   notMovingOff: 11.5,
+  /** Someone's newest position is from before their recorded start, so it is not recorded [audit S3]. */
+  notRecordedYet: 11.7,
   rejected: 12,
   conflicting: 13,
   unverified: 14,

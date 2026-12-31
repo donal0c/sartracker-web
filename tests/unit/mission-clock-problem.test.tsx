@@ -7,7 +7,7 @@ import { TrackingDetails } from '../../src/components/workspace/workspace-chrome
 import { useMissionStore } from '../../src/features/mission/mission-store'
 import { createParticipationScope } from '../../src/features/participants/participation-scope'
 import { useParticipantStore } from '../../src/features/participants/participant-store'
-import type { NormalizedTrackingPosition, TrackingConnectionStatus } from '../../src/features/tracking/tracking-types'
+import type { NormalizedTrackingPosition, TrackingConnectionStatus, TrackingSnapshot } from '../../src/features/tracking/tracking-types'
 import { assessMissionClock, findEarlyReports, useMissionClockProblem, type MissionClockProblem } from '../../src/features/workspace/mission-clock-problem'
 import { useTrackingStore } from '../../src/features/tracking/tracking-store'
 import { describeTrackingHeadline, useTrackingHeadline } from '../../src/features/workspace/tracking-headline'
@@ -26,6 +26,10 @@ const SCOPE = createParticipationScope({ participants: [person('11', START), per
 const livePosition = (deviceId: string, time: string, extra: Partial<NormalizedTrackingPosition> = {}) => ({
   device_id: deviceId, timestamp: `2026-08-20T${time}.000Z`, lat: 52, lon: -9.7, data_origin: 'live', device_cache_stale: false, ...extra,
 }) as NormalizedTrackingPosition
+/** A server answer listing these people, with these positions. */
+const answer = (positions: readonly NormalizedTrackingPosition[], ids = ['11', '12']) => ({
+  devices: ids.map((device_id) => ({ device_id })), positions, breadcrumbs: [],
+}) as unknown as TrackingSnapshot
 const MISSION_BEHIND: MissionClockProblem = { affected: 'mission', until: START }
 
 /** Describes the headline of a running, healthy mission with one clock problem. */
@@ -125,9 +129,9 @@ describe('live positions timed before the recorded start [audit S3]', () => {
   it('alarms for each person whose position moves on but is still before their own start', () => {
     const firstSeen = new Map<string, string>()
     const assess = (...positions: NormalizedTrackingPosition[]) =>
-      assessMissionClock(START, SCOPE, now, findEarlyReports(SCOPE, positions, NOW, firstSeen))
+      assessMissionClock(START, SCOPE, now, findEarlyReports(SCOPE, answer(positions), NOW, firstSeen))
     // The last known positions, however often they are repeated or however old they are.
-    for (let poll = 0; poll < 3; poll += 1) expect(assess(livePosition('11', '10:58:00'), livePosition('12', '09:00:00', old))).toBeNull()
+    for (let poll = 0; poll < 3; poll += 1) expect(assess(livePosition('11', '10:58:00'), livePosition('12', '09:00:00', old))).toEqual({ affected: 'unconfirmed', count: 1 })
     expect(assess(livePosition('11', '10:59:59', old), livePosition('12', '09:00:00', old))).toEqual({ affected: 'positions', count: 1, until: START })
     expect(assess(livePosition('11', '10:59:59'), livePosition('12', '11:04:58'))).toEqual({ affected: 'positions', count: 2, until: LATER })
     // One person is recorded again; the other's alarm stays, old or not, until theirs is too.
@@ -138,22 +142,42 @@ describe('live positions timed before the recorded start [audit S3]', () => {
   it('ignores positions that are saved earlier, without a trustworthy time, or from someone not taking part', () => {
     const firstSeen = new Map<string, string>()
     for (const time of ['10:58:00', '10:59:00']) {
-      expect(findEarlyReports(SCOPE, [livePosition('99', time), livePosition('11', time, { data_origin: 'cache' }),
-        livePosition('12', time, { fix_time_unverified: true })], NOW, firstSeen)).toEqual([])
+      expect(findEarlyReports(SCOPE, answer([livePosition('99', time), livePosition('11', time, { data_origin: 'cache' }),
+        livePosition('12', time, { fix_time_unverified: true })]), NOW, firstSeen)).toEqual([])
     }
   })
 
   it('does not take an answer from before the start as what was known at the start', () => {
     const firstSeen = new Map<string, string>()
-    const find = (time: string, confirmedAt: string | null) => findEarlyReports(SCOPE, [livePosition('11', time)], confirmedAt, firstSeen)
-    expect(find('10:57:00', null)).toEqual([])
-    expect(find('10:58:00', '2026-08-20T10:59:59.999Z')).toEqual([])
-    expect(find('10:59:00', START)).toEqual([])
-    expect(find('10:59:30', START)).toEqual([{ from: START }])
+    const find = (time: string, answeredAt: string | null) => findEarlyReports(SCOPE, answer([livePosition('11', time)]), answeredAt, firstSeen)
+    expect(find('10:57:00', null)).toEqual([{ from: START, confirmed: false }])
+    expect(find('10:58:00', '2026-08-20T10:59:59.999Z')).toEqual([{ from: START, confirmed: false }])
+    expect(find('10:59:00', START)).toEqual([{ from: START, confirmed: false }])
+    expect(find('10:59:30', START)).toEqual([{ from: START, confirmed: true }])
+  })
+
+  it('takes the first position of someone listed without one as new, but not of someone who was not listed', () => {
+    const find = (ids: readonly string[], firstAnswerAt: string) => {
+      const firstSeen = new Map<string, string>()
+      expect(findEarlyReports(SCOPE, answer([], [...ids]), firstAnswerAt, firstSeen)).toEqual([])
+      return findEarlyReports(SCOPE, answer([livePosition('11', '10:58:00')]), NOW, firstSeen)
+    }
+    expect(find(['11'], START)).toEqual([{ from: START, confirmed: true }])
+    expect(find([], START)).toEqual([{ from: START, confirmed: false }])
+    expect(find(['11'], '2026-08-20T10:59:59.999Z')).toEqual([{ from: START, confirmed: false }])
+  })
+
+  it('is amber, not an alarm and never Tracking OK, until a new report shows which it is', () => {
+    const result = headline({ affected: 'unconfirmed', count: 2 })
+    expect(result).toMatchObject({ condition: 'attention', tone: 'warning', problems: ['2 not recorded yet'] })
+    expect(result.alarm).toBeUndefined()
+    expect(result.clockProblem).toBeUndefined()
+    expect(result.text).toContain('taken before their recorded start, so not recorded')
+    expect(result.text).toContain("check this laptop's clock")
   })
 
   it('leaves the clock-behind alarm in charge when both are true', () => {
-    expect(assessMissionClock(START, SCOPE, at('10:10:00'), [{ from: START }])).toEqual(MISSION_BEHIND)
+    expect(assessMissionClock(START, SCOPE, at('10:10:00'), [{ from: START, confirmed: true }])).toEqual(MISSION_BEHIND)
   })
 
   it('says what is not recorded and to check the clock, whichever alarm leads, without claiming the clock is wrong', () => {
@@ -230,7 +254,7 @@ describe('watching the laptop clock [audit B4a]', () => {
     }
     const root = createRoot(document.createElement('div'))
     await act(async () => root.render(<Probe />))
-    expect(committed.at(-1)).toBe('2026-08-20T10:58:00.000Z ok')
+    expect(committed.at(-1)).toBe('2026-08-20T10:58:00.000Z attention')
     await act(async () => receive('10:59:00'))
     const withNewPosition = committed.filter((text) => text.startsWith('2026-08-20T10:59'))
     expect(withNewPosition.length).toBeGreaterThan(0)

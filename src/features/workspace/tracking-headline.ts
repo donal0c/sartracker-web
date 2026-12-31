@@ -128,8 +128,16 @@ export type TrackingHeadline = {
   readonly clockProblem?: 'clock' | 'notRecorded'
 }
 
+/** A clock problem that is known to be stopping positions being recorded. */
+type ClockAlarm = Exclude<MissionClockProblem, { readonly affected: 'unconfirmed' }>
+
+/** The clock problem when it is an alarm; one not confirmed yet is only a line to check. */
+function clockAlarmOf(problem: MissionClockProblem | null | undefined): ClockAlarm | null {
+  return problem == null || problem.affected === 'unconfirmed' ? null : problem
+}
+
 /** Plain words for a clock problem: its short word, the alarm, the same as a clause, and the full line. */
-function describeMissionClock(problem: MissionClockProblem) {
+function describeMissionClock(problem: ClockAlarm) {
   // The offset stays: when the clocks go back, the same local time happens twice.
   const until = formatOperatorLocalTimestamp(problem.until).replace(/ \(.*$/u, '')
   if (problem.affected === 'mission') {
@@ -161,7 +169,7 @@ function describeMissionClock(problem: MissionClockProblem) {
 }
 
 /** Which advice a clock problem needs. */
-function clockConditionOf(problem: MissionClockProblem): 'clock' | 'notRecorded' {
+function clockConditionOf(problem: ClockAlarm): 'clock' | 'notRecorded' {
   return problem.affected === 'positions' ? 'notRecorded' : 'clock'
 }
 
@@ -196,11 +204,12 @@ type TrackingHeadlineInput = Parameters<typeof decideTrackingHeadline>[0]
  */
 export function describeTrackingHeadline(input: TrackingHeadlineInput): TrackingHeadline {
   const primary = decideTrackingHeadline(input)
-  const clock = input.missionClock ? describeMissionClock(input.missionClock) : null
+  const clockAlarm = clockAlarmOf(input.missionClock)
+  const clock = clockAlarm === null ? null : describeMissionClock(clockAlarm)
   const headline: TrackingHeadline = {
     ...(clock === null || primary.tone === 'alert' ? primary : raiseClockAlarm(primary, clock)),
     ...(input.trailProblem ? { trailAdvice: input.trailProblem.advice } : {}),
-    ...(input.missionClock ? { clockProblem: clockConditionOf(input.missionClock) } : {}),
+    ...(clockAlarm === null ? {} : { clockProblem: clockConditionOf(clockAlarm) }),
     // There is one alarm strip, so another alarm that leads carries this one too.
     ...(clock === null || primary.condition === 'clock' || primary.condition === 'notRecorded' || primary.tone !== 'alert' ? {}
       : { alarm: `${primary.alarm ?? primary.text}; ${clock.clause}` }),
@@ -243,8 +252,12 @@ function decideTrackingHeadline(input: {
   const shown = withoutPauseNotice(status, paused)
   const issues: string[] = []
   if (input.mapUpdateFailed) issues.push(MAP_NOT_UPDATING_ISSUE)
-  const clock = input.missionClock ? describeMissionClock(input.missionClock) : null
+  const clockAlarm = clockAlarmOf(input.missionClock)
+  const clock = clockAlarm === null ? null : describeMissionClock(clockAlarm)
   if (clock !== null) issues.push(clock.issue)
+  // Not recorded either way, so never "Tracking OK"; the next report shows whether it is an alarm [audit S3].
+  const notYet = input.missionClock?.affected === 'unconfirmed' ? input.missionClock.count : 0
+  if (notYet > 0) issues.push(`Latest ${notYet === 1 ? 'position of 1 person was' : `positions of ${notYet} people were`} taken before their recorded start, so not recorded. This clears when newer positions are recorded; if it does not, check this laptop's clock`)
   const evidenceFailed = input.evidenceState !== 'healthy' && !input.evidenceLossAcknowledged
   if (evidenceFailed) issues.push('Mission record not fully saved')
   if (input.evidenceState !== 'healthy' && input.evidenceLossAcknowledged) issues.push('Some mission record was lost (acknowledged)')
@@ -281,6 +294,7 @@ function decideTrackingHeadline(input: {
   const name = (word: string, rank: number) => { if (!ranked.some((entry) => entry.word === word)) ranked.push({ word, rank }) }
   if (input.mapUpdateFailed) name(MAP_NOT_UPDATING_WORD, PROBLEM_RANK.mapNotUpdating)
   if (clock !== null) name(clock.word, PROBLEM_RANK.clock)
+  if (notYet > 0) name(`${notYet} not recorded yet`, PROBLEM_RANK.notRecordedYet)
   if (evidenceFailed) name('Record not saved', PROBLEM_RANK.record)
   for (const entry of rankTrackingWarning(shown.warning, shown.warningCodes)) {
     // The TRACKING LOST lead already says it is offline.
@@ -390,8 +404,8 @@ function decideTrackingHeadline(input: {
   }
   // People are on the map, but not being recorded. When the feed is not online
   // the connection leads instead, with this alarm raised on it [audit B4a].
-  if (input.missionClock && clock !== null && status.mode === 'online') {
-    return { condition: clockConditionOf(input.missionClock), tone: 'alert', text: summary, problems, detail: summary, alarm: clock.alarm, issues }
+  if (clockAlarm !== null && clock !== null && status.mode === 'online') {
+    return { condition: clockConditionOf(clockAlarm), tone: 'alert', text: summary, problems, detail: summary, alarm: clock.alarm, issues }
   }
   if (phase === 'recovery') return { condition: 'recovery', tone: 'warning', text: 'Mission needs resuming: tracking not live', problems: ['Mission needs resuming'], detail: 'tracking not live', issues }
   // Before a mission starts amber is enough: nobody relies on the map yet.

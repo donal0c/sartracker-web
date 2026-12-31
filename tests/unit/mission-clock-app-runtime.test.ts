@@ -42,8 +42,8 @@ const day = (time: string) => `2026-08-20T${time}.000Z`
 /** One fix every ten minutes of real time from 10:00:01, for each radio, unless a test sets another interval. */
 const fixesFor = (deviceId: string) => Array.from({ length: 5_400_000 / reportEveryMs }, (_, index) => ({
   ...TEMPLATE, id: `fix-${deviceId}-${index}`, device_id: deviceId, lat: 52 + index / 1_000, lon: -9.7,
-  timestamp: new Date(Date.parse(day('10:00:01')) + index * reportEveryMs).toISOString(), timestamp_source: 'fix' as const,
-}))
+  timestamp: new Date(Date.parse(day('10:00:01')) + index * reportEveryMs + fixOffsetMs).toISOString(), timestamp_source: 'fix' as const,
+})).filter((fix) => fix.timestamp >= (silentUntil[deviceId] ?? ''))
 const wait = { timeout: 8_000 }
 
 let directory: string
@@ -61,6 +61,10 @@ let laptopFastMs: number
 let reportEveryMs: number
 /** How far the server's current-position answer is behind its history answer. */
 let currentLagMs: number
+/** Moves every fix by this much. */
+let fixOffsetMs: number
+/** Radios that have never reported before this moment. */
+let silentUntil: Readonly<Record<string, string>>
 const realNow = () => new Date(Date.now() - laptopFastMs).toISOString()
 
 beforeEach(async () => {
@@ -73,6 +77,8 @@ beforeEach(async () => {
   laptopFastMs = 0
   reportEveryMs = 600_000
   currentLagMs = 0
+  silentUntil = {}
+  fixOffsetMs = 0
   directory = await mkdtemp(path.join(tmpdir(), 'sartracker-clock-app-'))
   store = createElectronMissionStore({ userDataPath: directory })
   const between = (deviceId: string, from: Date, to: Date) => fixesFor(deviceId)
@@ -360,17 +366,24 @@ describe('live positions timed before the recorded start, through the running ap
   let root: ReturnType<typeof createRoot>
   /** Every headline the operator was shown, in order. */
   let shown: string[]
+  /** Those drawn while a position was on the map. */
+  let withPosition: string[]
   const latest = () => shown.at(-1)
   const ALARM = /notRecorded|NOT BEING RECORDED/u
+  /** The amber line while a position from before the start may only be the last one from before it. */
+  const NOT_YET = /taken before their recorded start, so not recorded/u
 
   beforeEach(() => {
     reportEveryMs = 60_000
     shown = []
+    withPosition = []
     /** Records each headline once it is on screen. */
     const Probe = () => {
-      const { condition, tone, alarm } = useTrackingHeadline()
-      const text = `${condition}/${tone}/${alarm ?? ''}`
+      const { condition, tone, alarm, issues } = useTrackingHeadline()
+      const text = `${condition}/${tone}/${alarm ?? issues.find((issue) => NOT_YET.test(issue)) ?? ''}`
+      const placed = useTrackingStore((state) => state.snapshot.positions.length > 0)
       useLayoutEffect(() => { shown.push(text) }, [text])
+      useLayoutEffect(() => { if (placed) withPosition.push(text) })
       return null
     }
     root = createRoot(document.createElement('div'))
@@ -403,14 +416,14 @@ describe('live positions timed before the recorded start, through the running ap
   const saved = async (missionId: string) => (await store.listPositions(missionId)).map((row) => `${row.device_id} ${row.timestamp}`).sort()
 
   it.each([
-    ['4 minutes', 4, 'ok/ok/', '11:05:30', '11:05:01'],
-    ['8 minutes, so every position also looks out of date', 8, 'attention/warning/', '11:09:30', '11:09:01'],
+    ['4 minutes', 4, /^attention\/warning\/Latest positions of 2 people were taken before their recorded start/u, '11:05:30', '11:05:01'],
+    ['8 minutes, so every position also looks out of date', 8, /^attention\/warning\/$/u, '11:09:30', '11:09:01'],
   ])('with the clock fast by %s, alarms on the first new report until positions are saved', async (_name, minutes, before, later, laterFix) => {
     laptopFastMs = minutes * 60_000
     realTime('11:00:30')
     const mission = await start(['12', '20'])
     await polled('11:00:01', ['12', '20'])
-    expect(latest()).toBe(before)
+    expect(latest()).toMatch(before)
 
     realTime('11:01:30')
     await polled('11:01:01', ['12', '20'])
@@ -423,14 +436,41 @@ describe('live positions timed before the recorded start, through the running ap
     expect(latest()).not.toMatch(ALARM)
   }, 30_000)
 
-  it('never alarms at a normal start, when the last known positions are older than the start', async () => {
+  it('alarms on the very first position of a radio that had none, and keeps the alarm if it never reports again', async () => {
+    laptopFastMs = 4 * 60_000
+    reportEveryMs = 600_000
+    silentUntil = { 12: day('11:00:31'), 20: day('12:00:00') }
+    // One fix every ten minutes, moved so that the first comes 30 seconds after the start.
+    fixOffsetMs = 30_000
+    realTime('11:00:01')
+    const mission = await start(['12', '20'])
+    await vi.waitFor(() => {
+      expect(useTrackingStore.getState().snapshot.devices.map((device) => device.device_id).sort()).toEqual(['12', '20'])
+      expect(useTrackingStore.getState().status.lastSuccessAt! > useParticipantStore.getState().participants.map((row) => row.effective_from).sort().at(-1)!).toBe(true)
+    }, wait)
+    expect(shownIds()).toEqual([])
+    shown = []
+    for (const time of ['11:00:31', '11:01:01', '11:01:31']) {
+      realTime(time)
+      await polled('11:00:31', ['12'])
+      expect(latest()).toMatch(/^notRecorded\/alert\/POSITIONS ARE NOT BEING RECORDED: .*1 person/u)
+      expect(await saved(mission.id)).toEqual([])
+    }
+    // No headline drawn with the position on the map was anything but the alarm.
+    expect(withPosition.length).toBeGreaterThan(0)
+    expect(withPosition.filter((text) => !ALARM.test(text))).toEqual([])
+  }, 30_000)
+
+  it('says not recorded yet, and never alarms, at a normal start, when the last known positions are older than the start', async () => {
     realTime('11:00:30')
     const mission = await start(['12', '20'])
     await polled('11:00:01', ['12', '20'])
-    expect(latest()).toBe('ok/ok/')
+    expect(latest()).toMatch(NOT_YET)
     realTime('11:01:30')
     await polled('11:01:01', ['12', '20'])
     await vi.waitFor(async () => expect(await saved(mission.id)).toHaveLength(2), wait)
+    await vi.waitFor(() => expect(latest()).not.toMatch(NOT_YET), wait)
+    expect(shown).toContain('ok/ok/')
     expect(shown.filter((text) => ALARM.test(text))).toEqual([])
   }, 30_000)
 

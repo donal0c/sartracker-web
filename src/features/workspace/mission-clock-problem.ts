@@ -6,7 +6,7 @@ import { useParticipantStore } from '../participants/participant-store'
 import { isMissionModelEnabled } from '../runtime/mission-model-flag'
 import { selectNewestKnownFixes } from '../tracking/newest-known-fix'
 import { useTrackingStore } from '../tracking/tracking-store'
-import type { NormalizedTrackingPosition, TrackingSnapshot } from '../tracking/tracking-types'
+import type { TrackingSnapshot } from '../tracking/tracking-types'
 
 const CLOCK_CHECK_INTERVAL_MS = 1_000
 const NO_REPORTS: readonly EarlyReport[] = []
@@ -22,41 +22,61 @@ export type MissionClockProblem =
   | { readonly affected: 'people'; readonly count: number; readonly until: string }
   /** The clock has passed every start, but new positions from these people are still timed before theirs. `until` is the last of those starts. */
   | { readonly affected: 'positions'; readonly count: number; readonly until: string }
+  /** The newest positions of these people are timed before their start, but may only be their last ones from before it. Not an alarm, but never "Tracking OK". */
+  | { readonly affected: 'unconfirmed'; readonly count: number }
 
-/** Someone whose new position is timed before their recorded start, with that start. */
-type EarlyReport = { readonly from: string }
+/** Someone whose newest position is timed before their recorded start, with that start. */
+type EarlyReport = {
+  readonly from: string
+  /** True when the radio is known to have sent it since that start; false when it may be their last one from before. */
+  readonly confirmed: boolean
+}
+
+/** What was known of someone in the first answer after their start, when it held no position for them. */
+const NO_POSITION = ''
 
 /**
- * People whose radio has reported since their recorded start, but with a
- * position timed before it, so it is not being recorded [audit S3]. A radio's
- * last position from before the start is ordinary until it reports again, so
- * the first one seen after the start is only remembered; a later one is the
- * evidence. Each person is judged alone, and stays until a position of theirs
- * is recorded.
+ * People whose newest position is timed before their recorded start, so it is
+ * not being recorded [audit S3]. A radio's last position from before the start
+ * is ordinary until it reports again, so what the first answer after the start
+ * holds is remembered: anything later, or anything at all from someone who had
+ * no position then, is a new report. Each person is judged alone, and stays
+ * until a position of theirs is recorded.
  *
  * @param scope who is taking part, and from when
- * @param positions each person's newest known position
- * @param confirmedAt when the tracking server last answered, by the laptop clock
- * @param firstSeen the first position time seen after each start; added to here
+ * @param snapshot what the tracking server last answered
+ * @param answeredAt when it last answered, by the laptop clock
+ * @param firstSeen the position time in the first answer after each start; added to here
  */
 export function findEarlyReports(
   scope: Pick<ParticipationScope, 'waitingForClockAt' | 'includesAt'>,
-  positions: readonly NormalizedTrackingPosition[],
-  confirmedAt: string | null,
+  snapshot: Pick<TrackingSnapshot, 'devices' | 'positions' | 'breadcrumbs'>,
+  answeredAt: string | null,
   firstSeen: Map<string, string>,
 ): readonly EarlyReport[] {
-  return positions.flatMap((position) => {
+  /** Remembers the first answer after a start. One from before it cannot show what the radio has sent since. */
+  const remember = (deviceId: string, from: string, time: string) => {
+    const key = `${deviceId} ${from}`
+    if (!firstSeen.has(key) && answeredAt !== null && answeredAt >= from) firstSeen.set(key, time)
+    return firstSeen.get(key)
+  }
+  // Only people listed in the answer: anyone else was not taking part when it was shown, so nothing is known of them.
+  const listed = new Set(snapshot.devices.map((device) => device.device_id))
+  for (const position of snapshot.positions) listed.delete(position.device_id)
+  if (listed.size > 0) {
+    for (const row of scope.waitingForClockAt('')) if (listed.has(row.deviceId)) remember(row.deviceId, row.from, NO_POSITION)
+  }
+  // The same choice as the map and People: history can be ahead of the current answer.
+  return selectNewestKnownFixes(snapshot.positions, snapshot.breadcrumbs).flatMap<EarlyReport>((position) => {
     if (position.data_origin !== 'live' || position.fix_time_unverified === true ||
         scope.includesAt(position.device_id, position.timestamp)) return []
     // Whose start is later than the moment this position was taken.
     const from = scope.waitingForClockAt(position.timestamp).find((row) => row.deviceId === position.device_id)?.from
     if (from === undefined) return []
-    const key = `${position.device_id} ${from}`
-    const first = firstSeen.get(key)
-    if (first !== undefined) return position.timestamp > first ? [{ from }] : []
-    // An answer from before the start cannot show what the radio has sent since.
-    if (confirmedAt !== null && confirmedAt >= from) firstSeen.set(key, position.timestamp)
-    return []
+    const first = remember(position.device_id, from, position.timestamp)
+    if (first !== undefined && position.timestamp > first) return [{ from, confirmed: true }]
+    // One already called out of date has its own warning.
+    return position.device_cache_stale ? [] : [{ from, confirmed: false }]
   })
 }
 
@@ -68,7 +88,7 @@ export function findEarlyReports(
  * @param missionStart the recorded mission start
  * @param scope who is taking part, or null until they are loaded
  * @param nowMs the laptop clock
- * @param early people whose new positions are timed before their start
+ * @param early people whose newest positions are timed before their start
  */
 export function assessMissionClock(
   missionStart: string,
@@ -80,8 +100,10 @@ export function assessMissionClock(
   const waiting = scope?.waitingForClockAt(new Date(nowMs).toISOString()) ?? []
   const until = waiting.map((row) => row.from).sort().at(-1)
   if (until !== undefined) return { affected: 'people', count: waiting.length, until }
-  const lastStart = early.map((row) => row.from).sort().at(-1)
-  return lastStart === undefined ? null : { affected: 'positions', count: early.length, until: lastStart }
+  const confirmed = early.filter((row) => row.confirmed)
+  const lastStart = confirmed.map((row) => row.from).sort().at(-1)
+  if (lastStart !== undefined) return { affected: 'positions', count: confirmed.length, until: lastStart }
+  return early.length === 0 ? null : { affected: 'unconfirmed', count: early.length }
 }
 
 /** What must outlast one check, for one mission: the last list of people read, and the first positions seen. */
@@ -95,16 +117,15 @@ function checkMissionClock(input: {
   readonly loadedScope: ParticipationScope | null
   /** The positions arriving, or null when tracking is not live. */
   readonly snapshot: TrackingSnapshot | null
-  readonly confirmedAt: string | null
+  readonly answeredAt: string | null
 }): MissionClockProblem | null {
   if (memory.missionId !== input.missionId) memory = { missionId: input.missionId, scope: null, firstSeen: new Map() }
   if (input.loadedScope !== null) memory.scope = input.loadedScope
   // Without the mission model, positions are recorded whatever their start time.
   if (input.missionStart === null || !isMissionModelEnabled()) return null
   const { scope, firstSeen } = memory
-  // The same choice as the map and People: history can be ahead of the current answer.
-  const early = scope === null || input.snapshot === null ? NO_REPORTS : findEarlyReports(
-    scope, selectNewestKnownFixes(input.snapshot.positions, input.snapshot.breadcrumbs), input.confirmedAt, firstSeen)
+  const early = scope === null || input.snapshot === null ? NO_REPORTS
+    : findEarlyReports(scope, input.snapshot, input.answeredAt, firstSeen)
   return assessMissionClock(input.missionStart, scope, Date.now(), early)
 }
 
@@ -129,9 +150,9 @@ export function useMissionClockProblem(): MissionClockProblem | null {
   // Only a running mission with tracking connected is receiving positions; any other status has its own warning.
   const running = useMissionStore((state) => state.phase === 'active')
   const snapshot = useTrackingStore((state) => running && state.status.mode === 'online' ? state.snapshot : null)
-  const confirmedAt = useTrackingStore((state) => state.status.lastSuccessAt)
+  const answeredAt = useTrackingStore((state) => state.status.lastSuccessAt)
   // Compared as text, so an unchanged answer does not redraw the workspace every second.
   const encoded = useSyncExternalStore(subscribeToClock, () =>
-    JSON.stringify(checkMissionClock({ missionId, missionStart, loadedScope, snapshot, confirmedAt })))
+    JSON.stringify(checkMissionClock({ missionId, missionStart, loadedScope, snapshot, answeredAt })))
   return useMemo(() => JSON.parse(encoded) as MissionClockProblem | null, [encoded])
 }
