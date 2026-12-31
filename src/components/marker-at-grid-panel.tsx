@@ -104,11 +104,22 @@ function GridEntry({ className = '', missionId }: MarkerAtGridPanelProps & { mis
           data-testid="marker-at-grid-create-btn"
           disabled={disabled || waiting || failed || busy}
           onClick={() => {
+            // The stores can change before React disables this button.
+            const mission = useMissionStore.getState()
+            const markers = useMarkerStore.getState()
+            if (
+              missionId === null || mission.phase === 'recovery' || mission.currentMission?.id !== missionId ||
+              markerController === null || markers.controller !== markerController ||
+              markers.activeMissionId !== missionId || markers.loading || markers.loadError !== null ||
+              markers.saving || markers.dialog !== null
+            ) {
+              return
+            }
             try {
               // The mission bridge owns loading. A second read here could outlive
               // a correction or the entire pane and replace a newer dialog.
               const draft = createMarkerDraftFromIrishGridReference(gridReference, markerType)
-              markerController?.beginCreateFromDraft(draft)
+              markerController.beginCreateFromDraft(draft)
               setError(null)
             } catch (runtimeError) {
               setError(runtimeError instanceof Error ? runtimeError.message : 'Invalid grid reference.')

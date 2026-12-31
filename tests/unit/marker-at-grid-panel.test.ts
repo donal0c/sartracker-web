@@ -80,6 +80,65 @@ describe('MarkerAtGridPanel', () => {
     expect(runtime.upsertMarker).not.toHaveBeenCalled()
   })
 
+  it('preserves edits from a dialog opened before the button can repaint', () => {
+    setInputValue(grid, 'V 80245 84452')
+    act(() => {
+      runtime.controller.beginCreateAt(52.179337, -9.464944)
+      runtime.controller.updateDraft({ name: 'Casualty A' })
+      getButton(create).click()
+    })
+    expect(useMarkerStore.getState().dialog?.draft.name).toBe('Casualty A')
+  })
+
+  it('refuses the old grid when another mission starts loading before repaint', async () => {
+    const pending = Promise.withResolvers<[]>()
+    runtime.listMarkers.mockReturnValueOnce(pending.promise)
+    setInputValue(grid, 'V 80245 84452')
+    act(() => {
+      void runtime.controller.refreshMission('mission-2')
+      getButton(create).click()
+    })
+    expect(useMarkerStore.getState().activeMissionId).toBe('mission-2')
+    expect(useMarkerStore.getState().dialog).toBeNull()
+    await act(async () => pending.resolve([]))
+  })
+
+  it.each([{ loading: true }, { loadError: 'Read failed' }, { saving: true }, { controller: null }])(
+    'refuses a click before the marker state repaints %o',
+    (change) => {
+      setInputValue(grid, 'V 80245 84452')
+      act(() => {
+        useMarkerStore.setState(change)
+        getButton(create).click()
+      })
+      expect(useMarkerStore.getState().dialog).toBeNull()
+    },
+  )
+
+  it('refuses a click during the transition to recovery and clears the entry', () => {
+    setInputValue(grid, 'V 80245 84452')
+    act(() => {
+      useMissionStore.setState({ phase: 'recovery' })
+      getButton(create).click()
+    })
+    expect(useMarkerStore.getState().dialog).toBeNull()
+    expect(host.querySelector<HTMLInputElement>(grid)?.value).toBe('')
+    expect(getButton(create).disabled).toBe(true)
+  })
+
+  it('preserves the correction on a successful retry and waits for Create', async () => {
+    runtime.listMarkers.mockRejectedValueOnce(new Error('Read failed'))
+    await act(async () => runtime.controller.refreshMission('mission-1'))
+    expect(getButton(create).disabled).toBe(true)
+    setInputValue(grid, 'V 90245 84452')
+    await act(async () => getButton('[data-testid="marker-status-retry-btn"]').click())
+    expect(host.querySelector('[role="status"]')).toBeNull()
+    expect(getButton(create).disabled).toBe(false)
+    expect(useMarkerStore.getState().dialog).toBeNull()
+    act(() => getButton(create).click())
+    expect(useMarkerStore.getState().dialog?.draft.coordinates.tm65GridRef).toBe('V 90245 84452')
+  })
+
   it('forgets the old entry across mission changes, failure, retry and pane closure', async () => {
     setInputValue(grid, 'V 80245 84452')
     runtime.listMarkers.mockRejectedValueOnce(new Error('Read failed'))
