@@ -750,6 +750,10 @@ function createArchiveReviewSessionManager(options) {
   }
 
   let activeSession = null
+  // The last session fully closed and recorded. If a failed close, reload or quit
+  // leaves its page open, that page still has its refused changes audited until it
+  // confirms the close or the final shutdown check passes.
+  let lastClosed = null
   let activeOpening = null
   let activeClose = null
   let activeCleanupLease = null
@@ -876,6 +880,26 @@ function createArchiveReviewSessionManager(options) {
         throw failure
       }
     }
+  }
+
+  /** Records any denial still owed by a session that has already closed; throws while it cannot. */
+  function flushClosedSessionDenials() {
+    if (lastClosed !== null) flushPendingMutationDenials(lastClosed)
+  }
+
+  /**
+   * Ends a closed session once nothing is owed for it. Later denials are refused
+   * as an unknown session, so none can be left held only in memory.
+   */
+  function retireClosedSession() {
+    flushClosedSessionDenials()
+    lastClosed = null
+  }
+
+  /** Returns the closed session one page still shows, when no other has replaced it. */
+  function closedSessionOwnedBy(senderId, sessionId) {
+    return activeSession === null && lastClosed?.senderId === senderId
+      && lastClosed.internal.sessionId === sessionId ? lastClosed : null
   }
 
   /** Durably audits one denied mutation without losing any earlier unaudited denial. */
@@ -1010,14 +1034,32 @@ function createArchiveReviewSessionManager(options) {
         pendingCorrectionSnapshot.swept = true
       }
       flushPendingMutationDenials(session)
-      registry.recordReviewClosed({
-        archiveId: session.ticket.archiveId,
-        missionId: session.ticket.missionId,
-        sessionId: session.internal.sessionId,
-        closedAt: closeState.closedAt,
-        reason: closeState.reason,
-        plaintextSweepConfirmed: true,
-      })
+      try {
+        registry.recordReviewClosed({
+          archiveId: session.ticket.archiveId,
+          missionId: session.ticket.missionId,
+          sessionId: session.internal.sessionId,
+          closedAt: closeState.closedAt,
+          reason: closeState.reason,
+          plaintextSweepConfirmed: true,
+        })
+      } catch (error) {
+        // The decrypted copy is already gone, so this must not read as a failed cleanup.
+        const failure = new ArchiveReviewSessionError(
+          'ARCHIVE_REVIEW_CLOSE_AUDIT_FAILED',
+          'Archive review closing audit could not be recorded durably.',
+        )
+        failure.cause = error
+        throw failure
+      }
+      // Keep only what a later audit record needs, not the closed review's contents.
+      lastClosed = {
+        senderId: session.senderId,
+        ticket: { archiveId: session.ticket.archiveId, missionId: session.ticket.missionId },
+        internal: { sessionId: session.internal.sessionId },
+        pendingMutationDenials: session.pendingMutationDenials,
+        mutationDenialCount: session.mutationDenialCount,
+      }
       activeSession = null
       pendingCorrectionSnapshot = null
       cleanupFailure = null
@@ -1063,6 +1105,7 @@ function createArchiveReviewSessionManager(options) {
           'One archive cleanup lease is already active.',
         )
       }
+      flushClosedSessionDenials()
       const lease = { missionId, released: false }
       activeCleanupLease = lease
       return Object.freeze({
@@ -1093,6 +1136,7 @@ function createArchiveReviewSessionManager(options) {
           'Archive Review is not available on this platform.')
       }
       assertOpenAllowed()
+      flushClosedSessionDenials()
       assertArchiveReviewCustodySeparationSync(
         reviewRoot,
         archiveDirectory,
@@ -1217,6 +1261,9 @@ function createArchiveReviewSessionManager(options) {
         }
         opening.cleanupSource = source
         opening.cleanupDatabaseFileHandle = null
+        // The review this one replaces may have been refused a change during the
+        // restore. Nothing below waits, so no other can arrive before it is replaced.
+        flushClosedSessionDenials()
         const openedAt = now()
         try {
           registry.recordReviewOpened({
@@ -1272,9 +1319,17 @@ function createArchiveReviewSessionManager(options) {
       }
     },
 
-    /** Closes one exact owner session and confirms plaintext cleanup. */
+    /**
+     * Closes one exact owner session and confirms plaintext cleanup. A close,
+     * reload or quit may already have closed it and then failed, leaving the page
+     * open on it; its owner is told it is closed, with no second audit [audit B1].
+     */
     async close(input) {
       const senderId = normalizeSenderId(input?.senderId)
+      if (closedSessionOwnedBy(senderId, input?.sessionId) !== null) {
+        retireClosedSession()
+        return
+      }
       if (!UUID_V4.test(input?.sessionId ?? '')
         || activeSession === null
         || activeSession.internal.sessionId !== input.sessionId
@@ -1285,6 +1340,7 @@ function createArchiveReviewSessionManager(options) {
         )
       }
       await closeActiveSession(activeSession, 'explicit_close')
+      retireClosedSession()
     },
 
     /** Reserves and starts one authenticated correction snapshot before any async handoff. */
@@ -1463,6 +1519,7 @@ function createArchiveReviewSessionManager(options) {
       }
       pendingCorrectionSnapshot.consumerLease.handle.release()
       await closeActiveSession(activeSession, 'correction_restore')
+      retireClosedSession()
     },
 
     /** Cancels one sender-owned opening restore. */
@@ -1492,20 +1549,31 @@ function createArchiveReviewSessionManager(options) {
             'Archive review operation does not belong to this sender.',
           )
         }
-        return closeActiveSession(activeSession, 'explicit_close').then(() => true)
+        return closeActiveSession(activeSession, 'explicit_close').then(() => {
+          retireClosedSession()
+          return true
+        })
       }
       return Promise.resolve(false)
     },
 
-    /** Closes or cancels every session owned by one destroyed renderer. */
-    async closeForSender(senderIdInput) {
+    /**
+     * Closes or cancels every session owned by one renderer, recording why it
+     * closed. A quit passes `deferActiveCorrection` to leave a running archive
+     * correction to `prepareClose`, after the mission store has joined its worker.
+     */
+    async closeForSender(senderIdInput, reason = 'renderer_destroyed', options = {}) {
       const senderId = normalizeSenderId(senderIdInput)
+      if (options.deferActiveCorrection === true
+        && pendingCorrectionSnapshot !== null
+        && pendingCorrectionSnapshot.consumerLease?.released !== true) return
       if (activeOpening?.senderId === senderId) {
         await cancelOpening(activeOpening)
       }
       if (activeSession?.senderId === senderId) {
-        await closeActiveSession(activeSession, 'renderer_destroyed')
+        await closeActiveSession(activeSession, reason)
       }
+      flushClosedSessionDenials()
     },
 
     /** Sweeps all stale app-owned review session entries before renderer startup. */
@@ -1642,6 +1710,7 @@ function createArchiveReviewSessionManager(options) {
       if (activeSession !== null) {
         await closeActiveSession(activeSession, 'app_shutdown')
       }
+      retireClosedSession()
     },
 
     /** Dispatches one source method only for its exact sender-owned session. */
@@ -1669,19 +1738,21 @@ function createArchiveReviewSessionManager(options) {
       return activeSession.source[input.method](...(input.args ?? []))
     },
 
-    /** Audits a bounded IPC denial against the active sender-owned session. */
+    /** Audits a bounded IPC denial against the sender's open session, or the one it still shows. */
     recordMutationDenied(input) {
       const senderId = normalizeSenderId(input?.senderId)
-      if (activeSession === null
-        || activeSession.senderId !== senderId
-        || activeSession.internal.sessionId !== input?.sessionId) {
+      const session = activeSession?.senderId === senderId
+        && activeSession.internal.sessionId === input?.sessionId
+        ? activeSession
+        : closedSessionOwnedBy(senderId, input?.sessionId)
+      if (session === null) {
         throw new ArchiveReviewSessionError(
           'ARCHIVE_REVIEW_SESSION_OWNER_MISMATCH',
           'Archive review mutation denial does not belong to this sender or session.',
         )
       }
       auditMutationDenied(
-        activeSession,
+        session,
         senderId,
         input?.attemptedMethod,
         input?.boundary === 'facade' ? 'facade' : 'ipc',

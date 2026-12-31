@@ -415,7 +415,7 @@ describe('renderer pending-evidence marker at the real persistence boundary [DON
       '    if (ownedQueryMethods.has(methodName)) {',
       '      continue',
       '    }',
-      '    ipcMain.handle(channel, (event, ...args) => {',
+      '    missionIpcMain.handle(channel, (event, ...args) => {',
       '      validateIpcSender(event)',
       "      if (methodName === 'resumeMission') electronRuntimeContext.mapInstaller?.interruptGeoTiff()",
       '      return missionStore[methodName](...args)',

@@ -88,7 +88,7 @@ export function MissionArchiveReviewBanner(props: MissionArchiveReviewBannerProp
             {liveResumePending
               ? 'Temporary plaintext was removed. Live Mission Review did not resume; retry the live view.'
               : auditRetryPending
-                ? 'Temporary plaintext was removed. The mutation-denial audit is pending durable completion; retry the audit.'
+                ? 'Temporary plaintext was removed. The audit record is pending durable completion; retry the audit.'
               : props.session === null
                 ? 'Permission-restricted temporary plaintext may remain from the interrupted open. Retry Close Archive Review to remove it.'
                 : 'A permission-restricted temporary plaintext review session exists while this archive is open. Close Archive Review to remove it.'}
@@ -103,7 +103,7 @@ export function MissionArchiveReviewBanner(props: MissionArchiveReviewBannerProp
             </p>
           ) : auditRetryPending ? (
             <p className="mt-2 text-xs font-semibold text-rose-200" role="alert">
-              Archive Review plaintext was removed; mutation-denial audit completion is pending.
+              Archive Review plaintext was removed; audit record completion is pending.
             </p>
           ) : null}
         </div>
@@ -116,7 +116,7 @@ export function MissionArchiveReviewBanner(props: MissionArchiveReviewBannerProp
             setSafeError(null)
             void props.onCloseArchiveReview()
               .catch(() => setSafeError(auditRetryPending
-                ? 'Archive Review mutation-denial audit completion is still pending.'
+                ? 'Archive Review audit record completion is still pending.'
                 : 'Archive Review plaintext cleanup failed safely.'))
               .finally(() => setClosing(false))
           }}

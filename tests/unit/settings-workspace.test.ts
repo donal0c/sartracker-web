@@ -519,6 +519,25 @@ describe('SettingsWorkspace', () => {
     )
   })
 
+  it('says saved settings were not applied when this window has stopped tracking [audit B1]', async () => {
+    const { SettingsWorkspace } = await import('../../src/components/settings-workspace')
+    const { useSettingsApplyStore } = await import('../../src/features/settings/settings-apply-store')
+    const { markTrackingStopped, useTrackingStore } = await import('../../src/features/tracking/tracking-store')
+    arrangeDefaults()
+    markTrackingStopped()
+    render(React.createElement(SettingsWorkspace, { open: true, onClose: vi.fn() }))
+    await waitForEnabledButton('[data-testid="settings-save-connect"]')
+    await act(async () => {
+      getButton('[data-testid="settings-save-connect"]').click()
+    })
+    await flushMicrotasks()
+
+    expect(mocks.saveAppSettings).toHaveBeenCalledOnce()
+    expect(JSON.stringify(useSettingsApplyStore.getState().failure)).toMatch(/saved but not applied\. Tracking has stopped and cannot reconnect/u)
+    useSettingsApplyStore.setState(useSettingsApplyStore.getInitialState(), true)
+    useTrackingStore.setState(useTrackingStore.getInitialState(), true)
+  })
+
   it('keeps the workspace open when save fails', async () => {
     const onClose = vi.fn()
     const { SettingsWorkspace } = await import('../../src/components/settings-workspace')

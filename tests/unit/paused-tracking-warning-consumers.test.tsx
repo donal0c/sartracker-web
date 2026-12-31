@@ -1,8 +1,14 @@
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
-import { TrackingDetails, WorkspaceTopBar } from '../../src/components/workspace/workspace-chrome'
+import { TrackingAlarm, TrackingDetails, WorkspaceTopBar } from '../../src/components/workspace/workspace-chrome'
+import { useMissionStore } from '../../src/features/mission/mission-store'
 import { describeTrackingHeadline } from '../../src/features/workspace/tracking-headline'
+import { countPeopleNeedingAttention } from '../../src/features/workspace/people-model'
+import { usePeopleRows } from '../../src/features/workspace/use-people-rows'
+import { applyTrackingSnapshot, markTrackingStopped, useTrackingStore } from '../../src/features/tracking/tracking-store'
 import type { TrackingConnectionStatus } from '../../src/features/tracking/tracking-types'
 
 // Audit M-34 follow-up: while a mission is paused, the routine pause notice is
@@ -78,5 +84,66 @@ describe('paused mission keeps unrelated tracking warnings visible [M-34]', () =
     expect(headline.issues).toEqual([])
     const happened = happenedSection(renderToStaticMarkup(<TrackingDetails headline={headline} onClose={noop} />))
     expect(happened).not.toContain('<li>')
+  })
+})
+
+describe('stopped tracking offers only what can work [audit B1]', () => {
+  it('counts everyone as needing a look once a paused window has stopped for good', () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const container = document.createElement('div')
+    const root = createRoot(container)
+    const Count = () => <>{countPeopleNeedingAttention(usePeopleRows())}</>
+    const timestamp = new Date().toISOString()
+    useMissionStore.setState({ phase: 'paused' })
+    applyTrackingSnapshot({
+      devices: [{ device_id: 'alpha', name: 'Alpha', status: 'online', last_seen: timestamp, unique_id: null, category: null }],
+      positions: [{
+        id: 'p1', device_id: 'alpha', lat: 52, lon: -9.7, altitude: null, speed: null, battery: null, accuracy: null,
+        timestamp, timestamp_source: 'fix', source: 'osmand', data_origin: 'live', cache_age_seconds: null, device_cache_stale: false,
+      }],
+      breadcrumbs: [],
+    })
+    try {
+      act(() => { root.render(<Count />) })
+      expect(container.textContent).toBe('0')
+      act(() => { markTrackingStopped() })
+      expect(container.textContent).toBe('1')
+    } finally {
+      act(() => { root.unmount() })
+      useMissionStore.setState({ phase: 'idle' })
+      useTrackingStore.setState(useTrackingStore.getInitialState(), true)
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('tells the operator to restart, with no Resume or Reconnect button', () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const container = document.createElement('div')
+    const root = createRoot(container)
+    useMissionStore.setState({ phase: 'paused' })
+    try {
+      const headline = describeTrackingHeadline({
+        ...BASE,
+        phase: 'paused',
+        status: {
+          mode: 'offline', consecutiveFailures: 0, recovered: false, lastSuccessAt: null,
+          warning: 'Tracking has stopped because SAR Tracker was asked to close or reload.', warningCodes: ['tracking_stopped'],
+        },
+      })
+      // The alarm reads the live mission phase, which static markup would not see.
+      const pausedAlarm = pausedHeadline(PAUSE_NOTICE, ['mission_paused'])
+      act(() => { root.render(<TrackingAlarm headline={pausedAlarm} onOpenTracking={noop} />) })
+      expect(container.textContent).toContain('Resume mission')
+      act(() => { root.render(<TrackingAlarm headline={headline} onOpenTracking={noop} />) })
+      expect(container.textContent).toContain('TRACKING STOPPED')
+      expect(container.textContent).not.toContain('Resume mission')
+      const details = renderToStaticMarkup(<TrackingDetails headline={headline} onClose={noop} />)
+      expect(details).toContain('Close SAR Tracker, then start it again to resume tracking.')
+      expect(details).not.toContain('data-testid="ws-reconnect"')
+    } finally {
+      act(() => { root.unmount() })
+      useMissionStore.setState({ phase: 'idle' })
+      vi.unstubAllGlobals()
+    }
   })
 })

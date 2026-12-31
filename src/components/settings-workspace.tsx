@@ -23,6 +23,8 @@ import {
 } from '../features/settings/settings-sections'
 import { describeTrackingStopOnSave } from '../features/settings/settings-save-intent'
 import { hasTrackingServerMismatch, SERVER_MISMATCH_MESSAGE, SETTINGS_RETRY_MESSAGE, useSettingsApplyStore } from '../features/settings/settings-apply-store'
+import { TRACKING_STOPPED_RECONNECT_MESSAGE } from '../features/tracking/stopped-tracking'
+import { isTrackingStopped } from '../features/tracking/tracking-store'
 import {
   loadAppSettings,
   saveAppSettings,
@@ -597,7 +599,11 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
       setShowDiscardConfirmation(false)
       const controller = getAppRuntimeController()
       onClose()
-      if (controller !== null) {
+      if (isTrackingStopped()) {
+        useSettingsApplyStore.getState().reportFailure(
+          `Settings were saved but not applied. ${TRACKING_STOPPED_RECONNECT_MESSAGE}`,
+        )
+      } else if (controller !== null) {
         const releaseSave = endChange
         window.setTimeout(() => {
           controller.reloadSettings({ forceConnect }).then(

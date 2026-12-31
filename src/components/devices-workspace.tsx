@@ -19,7 +19,8 @@ import {
   type BreadcrumbTrailMode,
   useTrackingStyleStore,
 } from '../features/tracking/tracking-style-store'
-import { useTrackingStore } from '../features/tracking/tracking-store'
+import { TRACKING_STOPPED_RECONNECT_MESSAGE } from '../features/tracking/stopped-tracking'
+import { isTrackingStopped, useTrackingStore } from '../features/tracking/tracking-store'
 import { useMissionStore } from '../features/mission/mission-store'
 import { formatDevicePositionDisplay } from '../features/tracking/device-position-display'
 import { useIngestHealthStore } from '../features/tracking/ingest-health-store'
@@ -441,6 +442,10 @@ function DevicesWorkspaceContent(props: {
   )
 
   async function refreshTracking(): Promise<void> {
+    if (isTrackingStopped()) {
+      setError(TRACKING_STOPPED_RECONNECT_MESSAGE)
+      return
+    }
     const controller = getAppRuntimeController()
     if (controller === null) {
       return

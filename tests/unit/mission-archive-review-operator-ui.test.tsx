@@ -543,7 +543,7 @@ describe('Mission archive review operator UI [DON-253 / BCP-16]', () => {
     renderBanner({
       session: null,
       closing: false,
-      error: 'Archive Review plaintext was removed; mutation-denial audit completion is pending.',
+      error: 'Archive Review plaintext was removed; audit record completion is pending.',
       recoveryRequired: 'audit_retry',
       onCloseArchiveReview: close,
     })

@@ -1,13 +1,18 @@
 import { useMissionStore } from '../mission/mission-store'
 import type { TrackingConnectionStatus, TrackingSnapshot } from './tracking-types'
+import {
+  combineTrackingWarnings,
+  MISSION_PAUSED_WARNING,
+  MISSION_RECOVERY_WARNING,
+  MISSION_WAITING_WARNING,
+  type TrackingWarning,
+} from './tracking-warnings'
 
 const EMPTY_TRACKING_SNAPSHOT: TrackingSnapshot = {
   devices: [],
   positions: [],
   breadcrumbs: [],
 }
-
-export const RECOVERY_TRACKING_WARNING = 'Resume mission to reconnect.'
 
 type MissionTrackingStatusBridgeOptions = {
   readonly applySnapshot: (snapshot: TrackingSnapshot) => void
@@ -56,20 +61,20 @@ function synchronizeInactiveMissionTracking(
     consecutiveFailures: 0,
     recovered: false,
     lastSuccessAt: null,
-    warning: getInactiveMissionTrackingWarning(phase),
+    ...combineTrackingWarnings(getInactiveMissionTrackingWarning(phase)),
   })
 }
 
 function getInactiveMissionTrackingWarning(
   phase: ReturnType<typeof useMissionStore.getState>['phase'],
-): string {
+): TrackingWarning {
   if (phase === 'paused') {
-    return 'Live refresh suspended while mission is paused.'
+    return MISSION_PAUSED_WARNING
   }
 
   if (phase === 'recovery') {
-    return RECOVERY_TRACKING_WARNING
+    return MISSION_RECOVERY_WARNING
   }
 
-  return 'Waiting for an active mission.'
+  return MISSION_WAITING_WARNING
 }
