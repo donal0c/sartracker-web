@@ -344,6 +344,19 @@ function readMissionReplayTrackChunkWithinSnapshot(database, input) {
   }
 }
 
+/**
+ * Reports whether evidence moved after a pinned map load. Ordinary position
+ * inserts do not advance the generation, so the eligible total is always compared.
+ */
+function hasMissionReplayEvidenceChanged(database, input) {
+  return database.transaction(() => {
+    if (readMissionReplayGeneration(database, input.missionId) !== input.replayGeneration) return true
+    const normalized = normalizeReplayInput(input)
+    const { eligibleCount } = readPositionReplayStats(database, normalized)
+    return countReplayTrackRows(database, normalized, eligibleCount) !== input.totalTrackCount
+  })()
+}
+
 function readObjectRows(database, input, offset, archiveSessionDirectory) {
   const totals = database.prepare(`SELECT object_type, COUNT(*) AS count FROM (
     SELECT object_type, object_id FROM mission_object_versions
@@ -1016,11 +1029,26 @@ function normalizeReplayInput(input) {
 /** Projects a renderer-originated request into the only fields a Replay worker accepts. */
 function normalizeReplayWorkerQuery(input, kind) {
   const normalized = normalizeReplayInput(input)
-  if (kind === 'state') return normalized
+  if (kind === 'state') {
+    // The seek opens the session, so it has no generation to continue yet.
+    return { ...normalized, ...(hasReplayMapSession(input) ? { mapSession: input.mapSession } : {}) }
+  }
+  if (kind === 'finish') {
+    if (!Number.isSafeInteger(input.totalTrackCount) || input.totalTrackCount < 0) {
+      throw new Error('Mission replay map track total is invalid.')
+    }
+    return {
+      ...normalized,
+      mapSession: requireReplayMapSession(input.mapSession),
+      replayGeneration: normalizeReplaySnapshotGeneration(input.replayGeneration),
+      totalTrackCount: input.totalTrackCount,
+    }
+  }
   if (kind === 'chunk') {
     normalizeReplayTrackCursor(input.cursor)
     return {
       ...normalized,
+      ...normalizeReplayMapSession(input),
       ...(input.cursor === undefined || input.cursor === null || input.cursor === ''
         ? {}
         : { cursor: input.cursor }),
@@ -1033,6 +1061,7 @@ function normalizeReplayWorkerQuery(input, kind) {
     }
     return {
       ...normalized,
+      ...normalizeReplayMapSession(input),
       replayGeneration: input.replayGeneration,
       ...(input.objectDetails === undefined ? {} : { objectDetails: normalizeObjectDetails(input.objectDetails) }),
       ...(input.objectCursor === undefined || input.objectCursor === null || input.objectCursor === ''
@@ -1060,6 +1089,38 @@ function normalizeReplayWorkerQuery(input, kind) {
     }
   }
   throw new Error('Mission replay worker query kind is invalid.')
+}
+
+/** Reports whether a read opts in to its map load's own reader. */
+function hasReplayMapSession(input) {
+  if (input.mapSession === undefined) return false
+  requireReplayMapSession(input.mapSession)
+  return true
+}
+
+/** Validates the identity of one map load, which is the request ID of its seek. */
+function requireReplayMapSession(value) {
+  if (typeof value !== 'string' || !/^[A-Za-z0-9._:-]{1,140}$/u.test(value)) {
+    throw new Error('Mission replay map session is invalid.')
+  }
+  return value
+}
+
+/** Keeps a map load's identity together with the generation its pages must match. */
+function normalizeReplayMapSession(input) {
+  if (!hasReplayMapSession(input)) return {}
+  return {
+    mapSession: input.mapSession,
+    replayGeneration: normalizeReplaySnapshotGeneration(input.replayGeneration),
+  }
+}
+
+/** Validates the generation observed by the seek that a map load continues. */
+function normalizeReplaySnapshotGeneration(value) {
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new Error('Mission replay map snapshot generation is invalid.')
+  }
+  return value
 }
 
 /** Validates the bounded identity and character offset for a retained object read. */
@@ -1421,6 +1482,7 @@ module.exports = {
   normalizeReplayWorkerQuery,
   encodeReplayObjectCursor,
   encodeReplayTrackCursor,
+  hasMissionReplayEvidenceChanged,
   readMissionReplayObjectChunk,
   readMissionReplayFilterPage,
   readMissionReplayState,

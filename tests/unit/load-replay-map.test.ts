@@ -200,6 +200,34 @@ describe('replay map loading [DON-215]', () => {
     } }) }, requestId: () => 'r', isCurrent: () => true, publish, createProjector: recordingProjector().createProjector })
     expect(publish).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'error' }))
   })
+  it('does not show a map whose final evidence check failed [audit P3]', async () => {
+    const first = { ...emptyReplay(), totalTrackCount: 1, nextCursor: 'next' }
+    const publish = vi.fn()
+    const project = recordingProjector()
+    const finishMissionReplayMapLoad = vi.fn().mockRejectedValue(new Error('Mission replay worker timed out.'))
+    await loadReplayMap({ first, store: {
+      readMissionReplayTrackChunk: async () => ({ ...first, tracks: [track('only')], nextCursor: null }),
+      finishMissionReplayMapLoad,
+    }, mapSession: 'seek', requestId: () => 'r', isCurrent: () => true, publish, createProjector: project.createProjector })
+    expect(finishMissionReplayMapLoad).toHaveBeenCalledWith(expect.objectContaining({ totalTrackCount: 1, replayGeneration: 0 }), 'r')
+    expect(project.finish).not.toHaveBeenCalled()
+    expect(publish).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'error', data: null, message: 'Mission replay worker timed out.' }))
+  })
+  it.each([false, true])('does not show a drawn map whose last evidence check failed when the first reported changed=%s [audit P3]', async (evidenceChanged) => {
+    const first = emptyReplay()
+    const publish = vi.fn()
+    const project = recordingProjector()
+    const finishMissionReplayMapLoad = vi.fn()
+      .mockResolvedValueOnce({ missionId: 'm', selectedTime: first.selectedTime, evidenceChanged })
+      .mockRejectedValueOnce(new Error('Mission live-store cleanup is starting; ordinary Review is unavailable.'))
+    await loadReplayMap({ first, store: { finishMissionReplayMapLoad }, mapSession: 'seek', requestId: () => 'r', isCurrent: () => true,
+      publish, createProjector: project.createProjector })
+    expect(project.finish).toHaveBeenCalledOnce()
+    expect(finishMissionReplayMapLoad).toHaveBeenCalledTimes(2)
+    expect(publish).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'error', data: null,
+      message: 'Mission live-store cleanup is starting; ordinary Review is unavailable.' }))
+    expect(publish).not.toHaveBeenCalledWith(expect.objectContaining({ data: expect.anything() }))
+  })
   it('does not claim ready when a page chain omits required evidence', async () => {
     const publish = vi.fn()
     await loadReplayMap({ first: { ...emptyReplay(), totalObjectCount: 1 }, store: {}, requestId: () => 'request', isCurrent: () => true, publish, createProjector: recordingProjector().createProjector })
