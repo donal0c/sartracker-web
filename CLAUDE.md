@@ -60,10 +60,10 @@ Everything else in this file is guidance for feature work, not a release gate.
   Keep recorded geometry, values and labels through descriptive edits and replay.
 
 **State and identity**
-- A superseded request never changes current state, except to hold a block for
-  its failed cleanup. A matching mission id does not prove it current (A to B to
-  A); fix its target before the first `await`. It still releases what it holds and
-  reports failed saves, cleanup or lost evidence for its own mission (86e6cba6).
+- A superseded request never publishes stale results or overwrites newer state.
+  It still releases what it owns, restores state it displaced, and reports or
+  blocks on failed saves, cleanup or lost evidence for its own mission. Fix its
+  target before the first `await`; mission id alone misses A to B to A (86e6cba6).
 - Act only on the item meant: a record by its id and mission, an unsaved draft
   by its dialog session, a default by a domain rule, never list order (DON-294).
 - A lock covers exactly the resource shared (PR #213). A cached result is never
@@ -80,11 +80,11 @@ Everything else in this file is guidance for feature work, not a release gate.
 - Never invent data to fill a gap (for example backfilling provenance columns
   that were never observed). Record the gap truthfully.
 - Never report "saved" or "cancelled" or discard buffered work until confirmed.
-  Record unavoidable loss durably; one loss marker is enough. A checkpoint never
-  advances past a row not accounted for, marker or not (c80deb28).
-- What input validation accepts, or is already saved, passes every later limit
-  on a record's size, name or characters, through archive, Review and restore.
-  Compare such limits in one unit; test the longest accented values (PR #198).
+  Record each unavoidable loss incident durably, if not every row. A checkpoint
+  never advances past a row not accounted for, marker or not (c80deb28).
+- What input validation accepts, now or when it was saved, passes every later limit
+  on a record's size, name or characters, through archive, Review and restore,
+  unless explicitly quarantined. Use one unit; test longest accented values (PR #198).
 - An edit never silently loses what the operator entered or a newer stored
   change. Changing type and back keeps the draft; saving drops only what the
   final values make invalid. Defaults never replace entered values (PR #196).
@@ -97,17 +97,17 @@ Everything else in this file is guidance for feature work, not a release gate.
 - One bad record or slow job never stops other live positions being saved.
   Record the bad one and leave live saves room. Where completeness is the
   promise (archive, restore, checkpoints), fail closed instead (ce8d97af).
-- Routine polls and redraws batch costly work and skip unchanged data (PR #211).
+- Routine polls and redraws batch costly work and skip it for unchanged data (PR #211).
 
 **Fail visible**
 - No silent failures: log and surface errors in words a volunteer can act on.
   A `void` call, empty `.catch`, ignored `error` event or closed panel must not
   hide a failed save, a stale display or lost evidence (DON-357).
-- No secrets or logins in logs, errors, support bundles or test-run folders.
+- No secrets or logins in logs, errors or support bundles, or left in test folders.
 - Never show or store a failed or partial read, or unknown fact, as 0, `[]` or
   blank. Unreadable typed input blocks the save and names the field (PR #202).
-- Say "live", "healthy" or "saved" only when that exact fact was checked. One
-  missing answer does not prove someone left (DON-300).
+- Say "live", "healthy" or "saved" only after checking that exact fact, including
+  who was saved, not just no error. One missed answer is not a departure (DON-300).
 - An ongoing failure stays visible until evidence shows its own cause is gone; a
   reload, Dismiss, newer failure or unrelated success is not evidence. One-off
   refusals may be dismissed. Missing-data warnings survive restart (DON-352).
@@ -124,10 +124,9 @@ Everything else in this file is guidance for feature work, not a release gate.
 ## Feature work (guidance, not release gates)
 
 - **Tests first.** Reproduce a bug with a failing regression before fixing it.
-  For a feature, write the expected visible behaviour and its failing tests
-  first. Test the real persistence, IPC, cancellation or error boundary, not
-  only a mocked happy path. Expected values come from outside the code under
-  test. Note in the PR or issue that a bug's test failed first (DON-339).
+  For a feature, write the expected visible behaviour and its failing tests first.
+  Test the real persistence, IPC, cancellation or error boundary, not only mocks.
+  Expected values come from outside the tested code. PR/issue: note the test failed first.
 - **Choose checks by risk** using [docs/testing-and-review-cadence.md](docs/testing-and-review-cadence.md):
   documentation-only changes need no runtime reruns; renderer changes need the
   affected Playwright flows; SQLite, IPC, workers, credentials, restart or
@@ -135,9 +134,10 @@ Everything else in this file is guidance for feature work, not a release gate.
 - **Browser verification** for operator-facing changes: look at the rendered
   surface, not only DOM assertions. Visual review tooling is described in the
   cadence doc. For alert or layout work, link a minimum-size (1180×760) screenshot.
-- **Checks in `scripts/`:** anything not observed in that run is NOT TESTED, not
+- **Verification checks:** anything not observed in that run is NOT TESTED, not
   PASS; "it did not happen" needs something watching for it (b4292f07).
-- **Repairs:** fix the promise, not the example; drop the risky step (92f7b31a).
+- **Repairs:** fix the promise, not the example; remove an unnecessary risky step
+  rather than layering recovery around it (92f7b31a).
 - **Ambiguity:** do not code through an unclear safety rule, state transition
   or persistence decision. Record the question on the Linear issue.
 - **Team answers:** what the SAR team said lives in
