@@ -62,7 +62,7 @@ export function createOperationalPositionRetention(): OperationalPositionRetenti
       const current = new Map(positionsByDevice)
       for (const fix of scoped.positions) {
         clock.observe(fix, now, positionsByDevice.get(fix.device_id))
-        current.set(fix.device_id, fix)
+        if (!clock.known(fix)) current.set(fix.device_id, fix)
       }
       const breadcrumbs = clock.breadcrumbs(scoped.breadcrumbs, now, current)
       const newest = getNewestBreadcrumbMsByDevice(breadcrumbs)
@@ -126,7 +126,7 @@ export function createOperationalPositionRetention(): OperationalPositionRetenti
       const retainedPositions: NormalizedTrackingPosition[] = []
       for (const position of refreshedPositions) {
         // A fix ahead of the clock is kept and stays labelled [DON-349 M-06].
-        if (isPositionExpired(position) && !incomingDeviceIds.has(position.device_id)) {
+        if (!incomingDeviceIds.has(position.device_id) && isPositionExpired(clock.warn(position, now))) {
           positionsByDevice.delete(position.device_id)
           devicesById.delete(position.device_id)
           cacheWrittenAtByDevice.delete(position.device_id)

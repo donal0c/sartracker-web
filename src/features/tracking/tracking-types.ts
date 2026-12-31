@@ -47,6 +47,8 @@ export type NormalizedTrackingPosition = {
   readonly fix_time_ahead_of_clock?: boolean
   /** This particular observation was already future-dated at receipt. */
   readonly fix_time_suspect?: true
+  /** A saved local receipt can predate an already corrected current report. */
+  readonly clock_conflict_received_at?: string
   readonly source: string | null
   readonly data_origin: TrackingDataOrigin
   readonly cache_age_seconds: number | null

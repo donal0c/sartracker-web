@@ -14,12 +14,14 @@ import {
 
 describe('tracking cache payload', () => {
   it('preserves a suspect observation when reopening a cache written after clock catch-up [DON-523]', () => {
-    const fix = { ...normalizeTraccarPosition(positionsFixture[0], 'live'), fix_time_suspect: true as const }
+    const fix = { ...normalizeTraccarPosition(positionsFixture[0], 'live'), fix_time_suspect: true as const,
+      clock_conflict_received_at: '2026-04-06T09:00:00.000Z' }
     const parsed = parseTrackingCachePayload(serializeTrackingCachePayload({
       cached_at: '2026-04-06T10:30:01.000Z', devices: [], positions: [fix], breadcrumbs: [fix],
     }))
     expect(parsed.positions[0]?.fix_time_suspect).toBe(true)
     expect(parsed.breadcrumbs[0]?.fix_time_suspect).toBe(true)
+    expect(parsed.breadcrumbs[0]?.clock_conflict_received_at).toBe(fix.clock_conflict_received_at)
   })
 
   it.each(['', ' mission-a', 'mission-a '])('rejects invalid mission identity %j before serialization [Claude C3]', (missionId) => {

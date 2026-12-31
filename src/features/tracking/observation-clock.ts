@@ -5,9 +5,11 @@ import type { NormalizedTrackingPosition as Fix } from './tracking-types'
  * The cache is display metadata. Never change the upstream time or its provenance. */
 export function createObservationClock() {
   // Source ids can be corrected. A changed timestamp is a different observation.
-  const suspect = new Map<string, Set<string>>()
+  const suspect = new Map<string, Map<string, string | undefined>>()
+  let batchReceipt: { now: number, iso: string } | undefined
   const conflicts = new Map<string, { time: number, baseline: number }>()
   const aheadAtReceipt = new Map<string, string>()
+  const soundThrough = new Map<string, number>()
   let history: { input: readonly Fix[] | null, output: readonly Fix[], sound: Map<string, Map<string, string>> } | undefined
 
   /** Traccar ids and normalized timestamps contain no NUL. */
@@ -22,15 +24,25 @@ export function createObservationClock() {
 
   /** Remember the earliest proof, even when a later poll arrives without it. */
   function observe(fix: Fix, now: number, previous?: Fix): void {
+    const time = Date.parse(fix.timestamp)
+    const through = soundThrough.get(fix.device_id) ?? -Infinity
+    // After rollback, already superseded history can look ahead solely due
+    // to the laptop. Show the temporary warning without persisting it.
     const alreadySound = (previous?.id === fix.id && previous.timestamp === fix.timestamp) ||
-      history?.sound.get(fix.device_id)?.get(fix.id) === fix.timestamp
-    if (fix.fix_time_suspect || (!alreadySound && Date.parse(fix.timestamp) - now > FIX_TIME_AHEAD_TOLERANCE_MS)) {
-      const entries = suspect.get(fix.device_id) ?? new Set<string>()
+      time <= through || history?.sound.get(fix.device_id)?.get(fix.id) === fix.timestamp
+    if (fix.fix_time_suspect || (!alreadySound && time - now > FIX_TIME_AHEAD_TOLERANCE_MS)) {
+      const entries = suspect.get(fix.device_id) ?? new Map<string, string | undefined>()
       // Only a late receipt for a row actually in the displayed history
       // invalidates its projection. A new report need not rescan the trail.
       if (history?.sound.get(fix.device_id)?.get(fix.id) === fix.timestamp) history.input = null
-      entries.add(key(fix))
+      if (!entries.has(key(fix)) || (!entries.get(key(fix)) && fix.clock_conflict_received_at)) {
+        if (batchReceipt?.now !== now) batchReceipt = { now, iso: new Date(now).toISOString() }
+        // A cache read is not a new local receipt for an already flagged row.
+        entries.set(key(fix), fix.fix_time_suspect ? fix.clock_conflict_received_at : batchReceipt.iso)
+      }
       suspect.set(fix.device_id, entries)
+    } else if (time > through && !known(fix) && fix.timestamp_source === 'fix') {
+      soundThrough.set(fix.device_id, time)
     }
   }
 
@@ -50,8 +62,11 @@ export function createObservationClock() {
 
   /** Project only affected observations and keep ordinary objects shared. */
   function mark(fix: Fix): Fix {
-    return !fix.fix_time_suspect && known(fix)
-      ? { ...fix, fix_time_suspect: true } : fix
+    const entries = suspect.get(fix.device_id)
+    if (!entries?.has(key(fix))) return fix
+    const receipt = entries.get(key(fix))
+    if (fix.fix_time_suspect && receipt === fix.clock_conflict_received_at) return fix
+    return { ...fix, fix_time_suspect: true, ...(receipt ? { clock_conflict_received_at: receipt } : {}) }
   }
 
   /** Reuse unchanged history on routine polls, even when a device is missing. */
@@ -69,8 +84,13 @@ export function createObservationClock() {
         const ids = sound.get(fix.device_id) ?? new Map<string, string>()
         ids.set(fix.id, fix.timestamp)
         sound.set(fix.device_id, ids)
-      } else if (!repeated && (!previous || Date.parse(fix.timestamp) > Date.parse(previous.timestamp))) {
-        conflicts.set(fix.device_id, { time: Date.parse(fix.timestamp), baseline: previous ? Date.parse(previous.timestamp) : -Infinity })
+      } else if (!repeated) {
+        const time = Date.parse(fix.timestamp)
+        const baseline = previous && !known(previous) ? Date.parse(previous.timestamp) : -Infinity
+        const receipt = Date.parse(fix.clock_conflict_received_at ?? '')
+        if (time > baseline && !(receipt < baseline)) {
+          conflicts.set(fix.device_id, { time, baseline })
+        }
       }
       if (marked !== fix) (output ??= input.slice())[i] = marked
     }

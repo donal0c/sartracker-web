@@ -132,7 +132,8 @@ it('recognizes a previously impossible observation from its original SQLite rece
   const future = { ...fix('101', 1), timestamp: new Date(Date.now() + 600_000).toISOString() }
   await (await restart()).save(id, snapshotOf(future))
   const restarted = await restart()
-  expect(await restarted.seed()).toMatchObject([{ id: '101', timestamp: future.timestamp, fix_time_suspect: true }])
+  expect(await restarted.seed()).toMatchObject([{ id: '101', timestamp: future.timestamp, fix_time_suspect: true,
+    clock_conflict_received_at: expect.any(String) }])
 })
 
 it('saves sourced fixes after a restart without reading stored history [audit P7]', async () => {

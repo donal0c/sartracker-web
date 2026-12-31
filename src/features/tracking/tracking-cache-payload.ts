@@ -3,6 +3,7 @@ import {
   readLegacyCachedPosition,
 } from './traccar-normalization'
 import { thinDeviceTrailToBudget } from './breadcrumb-accumulator'
+import { FIX_TIME_AHEAD_TOLERANCE_MS } from './tracking-snapshot-health'
 import { createTrailBoundaries, MAX_THINNED_SPACING_MS } from '../../../shared/trail-path.mjs'
 import {
   createCacheBreadcrumbMetadata,
@@ -377,6 +378,9 @@ function normalizeCachedPosition(
       timestamp,
       ...readTimestampProvenance(entry),
       ...(entry.fix_time_suspect === true ? { fix_time_suspect: true as const } : {}),
+      ...(entry.fix_time_suspect === true && typeof entry.clock_conflict_received_at === 'string' &&
+        Date.parse(timestamp) - Date.parse(entry.clock_conflict_received_at) > FIX_TIME_AHEAD_TOLERANCE_MS
+        ? { clock_conflict_received_at: entry.clock_conflict_received_at } : {}),
       ...(entry.trail_spacing_unverified === true ? { trail_spacing_unverified: true as const } : {}),
       source: readOptionalString(entry.source, 'Cached tracking source'),
       data_origin: 'cache',

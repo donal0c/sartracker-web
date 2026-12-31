@@ -957,6 +957,7 @@ describe('positionsEqual field discrimination [DON-240]', () => {
     fix_time_unverified: false,
     fix_time_ahead_of_clock: false,
     fix_time_suspect: true,
+    clock_conflict_received_at: '2026-04-06T09:00:00.000Z',
     trail_spacing_unverified: true,
     source: 'live',
     data_origin: 'live',

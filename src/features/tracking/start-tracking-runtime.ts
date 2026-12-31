@@ -3896,7 +3896,7 @@ async function getInitialPersistedBreadcrumbs(
         id: position.source_position_id ?? '',
         ...('received_at' in position && typeof position.received_at === 'string' &&
           Date.parse(timestamp) - Date.parse(position.received_at) > FIX_TIME_AHEAD_TOLERANCE_MS
-          ? { fix_time_suspect: true as const } : {}),
+          ? { fix_time_suspect: true as const, clock_conflict_received_at: position.received_at } : {}),
         device_id: position.device_id,
         lat,
         lon,

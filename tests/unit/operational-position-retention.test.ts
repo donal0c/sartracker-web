@@ -92,6 +92,53 @@ const ACTIVE_PARTICIPANT_SCOPE = createParticipationScope({
 })
 
 describe('operational position retention', () => {
+  it('does not use a suspect time as a recovery threshold even with multiple bad reports [DON-523]', () => {
+    const retention = createOperationalPositionRetention()
+    const first = { ...POSITION, timestamp: '2026-04-06T12:00:00.000Z' }
+    const next = { ...first, id: 'later', timestamp: '2026-04-06T12:00:30.000Z' }
+    const good = { ...first, id: 'good', timestamp: '2026-04-06T11:05:00.000Z' }
+    const poll = (time: string, positions: NormalizedTrackingPosition[], breadcrumbs: NormalizedTrackingPosition[]) =>
+      retention.apply({ ...FIRST_SNAPSHOT, positions, breadcrumbs }, ACTIVE_PARTICIPANT_SCOPE,
+        new Date('2026-04-06T' + time + 'Z'), 'mission-1')
+    poll('11:00:00', [first], [])
+    poll('11:00:30', [], [first, next])
+    expect(poll('11:05:00', [good], [first, next]).positions).toEqual([good])
+    const freshConflict = { ...first, id: 'new', timestamp: '2026-04-06T11:55:00.000Z' }
+    expect(poll('11:05:30', [first], [freshConflict]).positions[0]).toMatchObject({
+      id: good.id, device_cache_stale: true, fix_time_ahead_of_clock: true,
+    })
+  })
+
+  it('uses the saved receipt to distinguish an already corrected position on restart [DON-523]', () => {
+    const raw = { ...POSITION, timestamp: '2026-04-06T11:20:00.000Z' }
+    const retention = createOperationalPositionRetention()
+    for (const time of ['11:00:00', '11:20:00']) {
+      retention.apply({ ...FIRST_SNAPSHOT, positions: [raw], breadcrumbs: [raw] }, ACTIVE_PARTICIPANT_SCOPE,
+        new Date('2026-04-06T' + time + 'Z'), 'mission-1')
+    }
+    const saved = retention.markForCache(raw)
+    expect(saved.clock_conflict_received_at).toBe('2026-04-06T11:00:00.000Z')
+    const good = { ...POSITION, id: 'good', timestamp: '2026-04-06T11:05:00.000Z' }
+    const poll = (current: NormalizedTrackingPosition) => createOperationalPositionRetention().apply(
+      { ...FIRST_SNAPSHOT, positions: [current], breadcrumbs: [saved, current] }, ACTIVE_PARTICIPANT_SCOPE,
+      new Date('2026-04-06T11:05:30Z'), 'mission-1')
+    expect(poll(good).positions).toEqual([good])
+    expect(poll(POSITION).positions[0]?.fix_time_ahead_of_clock).toBe(true)
+  })
+
+  it('does not poison superseded current or legacy rows after a clock step and refreshed history [DON-523]', () => {
+    const retention = createOperationalPositionRetention()
+    const latest = { ...POSITION, id: 'later', timestamp: '2026-04-06T11:01:00.000Z' }
+    const legacy = [{ ...POSITION, id: '' }, { ...latest, id: '' }]
+    const poll = (time: string, positions: NormalizedTrackingPosition[], breadcrumbs: NormalizedTrackingPosition[]) =>
+      retention.apply({ ...FIRST_SNAPSHOT, positions, breadcrumbs }, ACTIVE_PARTICIPANT_SCOPE,
+        new Date('2026-04-06T' + time + 'Z'), 'mission-1')
+    poll('11:00:00', [POSITION], legacy)
+    poll('11:01:00', [latest], [])
+    const changed = poll('10:50:00', [latest], [...legacy, POSITION])
+    expect(changed.breadcrumbs.some(row => row.fix_time_suspect)).toBe(false)
+  })
+
   it('distinguishes a slow server from locally established clock conflicts after restart [DON-523]', () => {
     const sound = { ...normalizeTraccarPosition({ id: 21, deviceId: 1, latitude: 52, longitude: -9,
       fixTime: '2026-04-06T10:59:55Z', serverTime: '2026-04-06T10:57:00Z' }, 'live'), device_id: DEVICE.device_id }
@@ -210,7 +257,11 @@ describe('operational position retention', () => {
     expect(retention.apply(omitted, ACTIVE_PARTICIPANT_SCOPE,
       new Date('2026-04-06T11:01:00Z'), 'mission-1').positions[0]?.fix_time_ahead_of_clock).toBe(true)
     expect(retention.apply(omitted, ACTIVE_PARTICIPANT_SCOPE,
-      new Date('2026-04-06T11:05:00Z'), 'mission-1').positions).toEqual([])
+      new Date('2026-04-06T11:05:00Z'), 'mission-1').positions[0]).toMatchObject({
+      id: POSITION.id, device_cache_stale: true, fix_time_ahead_of_clock: true,
+    })
+    expect(retention.apply(omitted, ACTIVE_PARTICIPANT_SCOPE,
+      new Date('2026-04-06T11:10:01Z'), 'mission-1').historyClockWarning).toBe(true)
     for (let i = 1; i < 10; i++) {
       const skewed = { ...POSITION, id: 'skew-' + i, timestamp: new Date(Date.parse('2026-04-06T11:01:00Z') + i * 1000).toISOString(),
         fix_time_suspect: true as const }
