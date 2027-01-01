@@ -2,6 +2,7 @@
 
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { MissionReplayTab } from '../../src/components/mission-evidence-replay-tabs'
@@ -135,6 +136,18 @@ describe('mission replay object-page limitation [DON-278]', () => {
     expect((host.querySelector('[data-testid="mission-replay-time"]') as HTMLInputElement).value)
       .toBe('2026-08-28T12:00')
     await act(async () => root.unmount())
+  })
+
+  it('names every possible state and the exact time the evidence was known by [audit V5]', () => {
+    const replay = replayState([], '0', { selectedTime: '2026-08-27T12:00:00.001Z' })
+    const render = (missionLifecycle: MissionReplayReadResult['missionLifecycle']) => renderToStaticMarkup(createElement(MissionReplayTab, {
+      controller: null, missionEndTime: REPLAY_TIME, replay: { ...replay, result: { ...replay.result!, missionLifecycle } },
+    }))
+    const event = { id: 'e', event_type: 'mission_paused', timestamp: REPLAY_TIME, details_json: null }
+    const uncertain = render({ ...event, state: 'uncertain', possible_states: ['active', 'paused'] })
+    expect(uncertain).toContain('lifecycle uncertain: active or paused')
+    expect(uncertain).toContain('Known by 27/08/2026, 13:00:00.001 GMT+01:00')
+    expect(render({ ...event, state: 'paused' })).toContain('lifecycle paused')
   })
 })
 

@@ -460,6 +460,6 @@ export function ReplayMapView({ evidence }: { readonly evidence: ReplayMapState 
     {[...new Set(Object.values(errors))].map((message) => <p key={message} role="alert" className="text-amber-200">{message}</p>)}
     <div key={retry} ref={container} className={`h-[28rem] w-full rounded-xl border border-stone-600 ${graphics === 'available' ? '' : 'invisible'}`}
       aria-hidden={graphics !== 'available'} aria-label="Read-only selected mission evidence map" data-basemap-id={basemap?.mapId} data-testid="mission-replay-map-canvas" />
-    <p className="text-xs text-stone-300">Historical evidence only. Blue positions are last known at the selected time, not live locations. Purple dots have source GPX timestamps; undated GPX is static outing evidence outside precise replay. Click a point to inspect its identity and time.</p>
+    <p className="text-xs text-stone-300">Historical evidence only. Blue positions are last known at the selected time, not live locations. When a device reported different positions for the same time, every one is marked as conflicting. Purple dots have source GPX timestamps; undated GPX is static outing evidence outside precise replay. Click a point to inspect its identity and time.</p>
   </section>
 }

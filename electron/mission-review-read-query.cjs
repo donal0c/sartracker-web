@@ -29,11 +29,27 @@ function readMissionReviewSummary(database, input) {
         database,
         normalized.missionId,
       ),
+      ...readFinishKnownAt(database, normalized.missionId),
     }
   })
   const result = readSnapshot()
   assertArchiveReviewResultBudget(result)
   return result
+}
+
+/**
+ * Reads when a recorded finish was first both effective and saved. The save can
+ * follow the finish time by a moment, and Replay does not show the mission as
+ * finished until then. A migrated finish has no original save time to offer.
+ */
+function readFinishKnownAt(database, missionId) {
+  const mission = database.prepare('SELECT * FROM missions WHERE id = ?').get(missionId)
+  if (typeof mission?.finish_time !== 'string') return {}
+  const finish = database.prepare(`SELECT * FROM mission_events
+    WHERE mission_id = ? AND timestamp = ? AND event_type = 'mission_finished'
+    ORDER BY rowid DESC LIMIT 1`).get(missionId, mission.finish_time)
+  if (finish?.recording_completeness !== 'complete' || typeof finish.recorded_at !== 'string') return {}
+  return { finishKnownAt: finish.recorded_at > finish.timestamp ? finish.recorded_at : finish.timestamp }
 }
 
 /** Reads the durable correction epoch independently of the bounded audit page. */

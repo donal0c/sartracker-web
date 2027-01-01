@@ -2945,6 +2945,7 @@ function createElectronMissionStore(options) {
           auditEvents: result.auditEvents,
           breadcrumbCount: result.breadcrumbCount,
           correctionAuthorized: result.correctionAuthorized,
+          ...(result.finishKnownAt === undefined ? {} : { finishKnownAt: result.finishKnownAt }),
         }
       } finally {
         if (

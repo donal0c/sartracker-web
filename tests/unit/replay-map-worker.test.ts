@@ -83,3 +83,15 @@ it('reports a malformed transport message as a worker error', async () => {
   subject.send(null)
   expect(subject.replies).toHaveBeenLastCalledWith({ error: expect.any(String) })
 })
+
+it('keeps conflicting newest positions that arrive in separate batches [audit V6]', async () => {
+  const subject = await worker()
+  const fix = { evidence_id: 'a', source_type: 'traccar_fix' as const, track_id: 'alpha', lat: 52, lon: -9, effective_at: '2026-09-09T10:00:00Z' }
+  subject.send({ tracks: [fix] })
+  subject.send({ tracks: [{ ...fix, evidence_id: 'b', lat: 52.01 }] })
+  subject.send({ finish: true })
+  const result = subject.replies.mock.lastCall![0]
+  const { features } = JSON.parse(await result.blob.text()) as GeoJSON.FeatureCollection
+  expect(features.filter((feature) => feature.properties?.category === 'current')).toHaveLength(2)
+  expect(result.limitations).toMatchObject([{ code: 'conflicting_positions' }])
+})

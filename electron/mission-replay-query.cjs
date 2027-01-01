@@ -3,7 +3,9 @@ const { prepareGpxDisplay, displayPredicate, displayWarnings } = require('./gpx-
 const {
   isArchiveBearingDrawing, omitUnreadableBearingMetadata, scrubSessionPaths,
 } = require('./archive-review-result-projection.cjs')
-const { summarizeOversizedCorrectionUnlock } = require('./archive-correction-unlock-event.cjs')
+const {
+  missionLifecycleStateFromEventType, readClockOrderedMissionReplayLifecycle, readMissionReplayLifecycle,
+} = require('./mission-replay-lifecycle.cjs')
 const { isStrictTrackingTimestamp } = require('./tracking-timestamp.cjs')
 const { createReplayPagingChangedError } = require('./mission-replay-paging-diagnostic.cjs')
 const {
@@ -26,6 +28,12 @@ const REPLAY_TIMEZONE = 'Europe/Dublin'
  * is a symbol so no renderer or worker message can carry it.
  */
 const EARLIER_RECORDED_TIME_ORDER = Symbol('earlier-recorded-time-order')
+
+/**
+ * Selects the order used by builds between DON-489 and audit V5: objects by save
+ * order, but mission state by clock time. Only archive verification may ask.
+ */
+const CLOCK_ORDERED_LIFECYCLE = Symbol('clock-ordered-lifecycle')
 
 /**
  * Orders the GPX revisions eligible at the selected time, last one saved first.
@@ -105,6 +113,9 @@ function readMissionReplayStateWithinSnapshot(database, input, archiveSessionDir
     filterKind: 'outing',
     filterLimit: MAX_REPLAY_FILTER_PAGE_LIMIT,
   })
+  const missionState = normalized.versionOrder === undefined
+    ? readMissionReplayLifecycle(database, normalized)
+    : readClockOrderedMissionReplayLifecycle(database, normalized)
   const limitations = readReplayLimitations(
     database,
     normalized,
@@ -126,7 +137,7 @@ function readMissionReplayStateWithinSnapshot(database, input, archiveSessionDir
       : encodeReplayObjectCursor(
           objectResult.nextObjectOffset, normalized, objectResult.totalObjectCount,
         ),
-    missionLifecycle: readMissionLifecycle(database, normalized),
+    missionLifecycle: missionState.lifecycle,
     participants: readMissionParticipants(database, normalized),
     groupMembership: readMissionGroupMembership(database, normalized),
     tracks: trackResult.tracks,
@@ -147,6 +158,7 @@ function readMissionReplayStateWithinSnapshot(database, input, archiveSessionDir
       ? 1
       : trackResult.tracks.length / trackResult.totalTrackCount,
     limitations: [
+      ...missionState.limitations,
       ...limitations,
       ...(outingFilterPage.nextCursor === null ? [] : [{
         code: 'outing_filter_choices_paged',
@@ -233,43 +245,6 @@ function readMissionReplayFilterPageWithinSnapshot(database, input) {
           search,
           lastId,
         }),
-  }
-}
-
-function readMissionLifecycle(database, input) {
-  const event = database.prepare(`SELECT id, event_type, timestamp, details_json, recorded_at,
-      recording_completeness
-    FROM mission_events
-    WHERE mission_id = ?
-      AND event_type IN (
-        'mission_created', 'mission_paused', 'mission_resumed',
-        'mission_finished', 'mission_finalized', 'mission_unlocked'
-      )
-      AND timestamp <= ?
-      AND recorded_at IS NOT NULL
-      AND recorded_at <= ?
-    ORDER BY timestamp DESC, recorded_at DESC, rowid DESC LIMIT 1`)
-    .get(input.missionId, input.selectedTime, input.selectedTime) ?? null
-  return event === null
-    ? null
-    : { ...summarizeOversizedCorrectionUnlock(event, input.missionId), state: missionLifecycleStateFromEventType(event.event_type) }
-}
-
-/** Converts lifecycle transition provenance into the mission state established by that event. */
-function missionLifecycleStateFromEventType(eventType) {
-  switch (eventType) {
-    case 'mission_created':
-    case 'mission_resumed':
-      return 'active'
-    case 'mission_paused':
-      return 'paused'
-    case 'mission_finished':
-    case 'mission_unlocked':
-      return 'finished'
-    case 'mission_finalized':
-      return 'finalized'
-    default:
-      return 'unknown'
   }
 }
 
@@ -1138,8 +1113,8 @@ function normalizeReplayInput(input) {
     deviceIds: normalizeReplayFilterIds(input.deviceIds, 'device'),
     outingIds: normalizeReplayFilterIds(input.outingIds, 'outing'),
     timezone,
-    ...(input.versionOrder === EARLIER_RECORDED_TIME_ORDER
-      ? { versionOrder: EARLIER_RECORDED_TIME_ORDER }
+    ...(input.versionOrder === EARLIER_RECORDED_TIME_ORDER || input.versionOrder === CLOCK_ORDERED_LIFECYCLE
+      ? { versionOrder: input.versionOrder }
       : {}),
   }
 }
@@ -1593,6 +1568,7 @@ function parseState(value, objectType, objectId) {
 }
 
 module.exports = {
+  CLOCK_ORDERED_LIFECYCLE,
   EARLIER_RECORDED_TIME_ORDER,
   MAX_REPLAY_TRACK_LIMIT,
   MAX_REPLAY_OBJECT_LIMIT,

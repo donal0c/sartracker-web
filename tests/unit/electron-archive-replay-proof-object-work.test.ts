@@ -170,6 +170,28 @@ describe('archive replay proof object work [DON-526]', () => {
       ],
     ])
   })
+
+  it('seals an ordinary Pause, Resume and Finish exactly as release 13.9 did [audit V5]', () => {
+    const db = createFixture(0)
+    const insert = db.prepare(`INSERT INTO mission_events (
+      id, mission_id, event_type, timestamp, details_json, recorded_at, recording_completeness
+    ) VALUES (?, 'mission-a', ?, ?, NULL, ?, 'complete')`)
+    for (const [kind, time] of [['created', '10:00'], ['paused', '10:30'], ['resumed', '11:00'], ['finished', '12:00']]) {
+      insert.run(`event-${kind}`, `mission_${kind}`, `2026-08-29T${time}:00.000Z`, `2026-08-29T${time}:00.000Z`)
+    }
+    db.prepare(`UPDATE mission_events SET timestamp = '2026-08-29T18:59:59.000Z', recorded_at = '2026-08-29T18:59:59.000Z'
+      WHERE id = ?`).run(REQUEST_EVENT_ID)
+    // Written by c7c65a7d for the same rows. Never regenerate from current code.
+    for (const { versionOrder } of ORDERS) {
+      expect(prove(db, versionOrder).samples.map((sample) => sample.semantic_sha256)).toEqual([
+        'd8981ed516917b1d5898be559a1cd9d4133f38c7bde47d6fbeabf345f05da9f7',
+        '02a4cddd8ef849f56aaf8875f666adc7a65f2822b5dfe27ec8eadf5a40d46273',
+        '45840be0e8b5460f806fd21854587c717269b3913bee78251ad09ad4ec1fd6fa',
+        '7e323be788973180012eafce3610a5f2eb023b3b06ddd2f5d903bbcc3212153f',
+        '2b1d381fc535f89bc90c8c29f008fd010d57aaca03026a926f389f91c1815396',
+      ])
+    }
+  })
 })
 
 describe('shared Replay object index [DON-526]', () => {

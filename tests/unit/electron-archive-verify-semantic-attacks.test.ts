@@ -441,6 +441,46 @@ const SEALED_BEFORE_SAVE_ORDER_RANKING: readonly string[] = [
   '9c570cfbd4b8a82e082ef8e8078302c5ae0ece930fb3c23376341002e6022d9b',
 ]
 
+/** Saves a Pause on a fast clock, then a Resume after the clock was corrected backwards. */
+function seedClockCorrectedLifecycle(database: InstanceType<typeof Database>): void {
+  const insert = database.prepare(`INSERT INTO mission_events (
+    id, mission_id, event_type, timestamp, details_json, recorded_at, recording_completeness
+  ) VALUES (?, 'mission-a', ?, ?, NULL, ?, 'complete')`)
+  for (const [kind, time] of [['created', '10:00'], ['paused', '11:00'], ['resumed', '10:30'], ['finished', '12:00']]) {
+    const savedAt = `2026-08-29T${time}:00.000Z`
+    insert.run(`event-${kind}`, `mission_${kind}`, savedAt, savedAt)
+  }
+}
+
+/**
+ * Sample digests for the clock-corrected marker and lifecycle above, written by
+ * the real older code: release 13.9 (c7c65a7d), and the builds between DON-489
+ * and the lifecycle fix (fd489d9f), which ranked objects by save order but
+ * mission state by clock time. Never regenerate these from current code.
+ */
+const SEALED_WITH_CLOCK_ORDERED_LIFECYCLE = {
+  'release 13.9': [
+    'd8981ed516917b1d5898be559a1cd9d4133f38c7bde47d6fbeabf345f05da9f7',
+    '9990bb5c13f15304251458c2eb684c617e853c7d5dae5c79f92c91d3185bb883',
+    '0e5a514404de69550dfdb3b40fab2b1b27b32d1e8f411925de596605ef1a7113',
+    '483745545512e551200539f69d331fe8a5df5100d2e3cc988dad919173a6ec8e',
+    '1855f0a170cbd5ac58adc7c8e503444dc56f332eae603041bebd3694805be73e',
+  ],
+  'a build after DON-489': [
+    'd8981ed516917b1d5898be559a1cd9d4133f38c7bde47d6fbeabf345f05da9f7',
+    '9990bb5c13f15304251458c2eb684c617e853c7d5dae5c79f92c91d3185bb883',
+    'd09f1b04cc244bfcf2514083f95f4326c8330e8afd5dc33508df5fdc5d55483d',
+    'f55cc994f1158a2449374c8dabf7246f2e9f90b1df0855a62130de9463d0c3a6',
+    'abe7d7d345e4a68923f91a105fcc4c6dfd14aed8d54d765c70ebd98f7c16fbbe',
+  ],
+} as const
+
+/** Seeds both clock-corrected histories. */
+function seedClockCorrectedMission(database: InstanceType<typeof Database>): void {
+  seedClockCorrectedMarker(database)
+  seedClockCorrectedLifecycle(database)
+}
+
 /** Reseals the fixture with its Replay sample digests replaced, as an older app would have written them. */
 async function resealWithReplayDigests(
   fixture: Awaited<ReturnType<typeof createArchiveFixture>>,
@@ -528,6 +568,50 @@ describe('mission archive semantic substitution attacks', () => {
     const { resealed } = await resealWithReplayDigests(fixture, altered)
     await expectRejectedWithoutPlaintext(
       fixture, 'ffffffff-ffff-4fff-8fff-ffffffffffff', resealed, 'ARCHIVE_VERIFY_REPLAY_MISMATCH',
+    )
+  }, 90_000)
+
+  it.each(Object.entries(SEALED_WITH_CLOCK_ORDERED_LIFECYCLE))(
+    'still verifies an archive sealed by %s after a Pause and Resume clock correction [audit V5]', async (_build, digests) => {
+      const fixture = await createArchiveFixture(seedClockCorrectedMission)
+      const { resealed, currentDigests } = await resealWithReplayDigests(fixture, digests)
+      expect(currentDigests).not.toEqual(digests)
+      await expect(verifyMissionArchiveFile({
+        request: verifyRequest(fixture, 'eeeeeeee-eeee-4eee-8eee-aaaaaaaaaaaa', resealed),
+        passphraseBytes: Buffer.from(passphrase, 'utf8'),
+        recoveryCodeBytes: Buffer.from(recoveryCode, 'utf8'),
+        cancellationFlag: new Int32Array(new SharedArrayBuffer(4)),
+      })).resolves.toMatchObject({
+        replaySemantic: { samples: digests.map((semanticSha256) => ({ semanticSha256 })) },
+      })
+    }, 90_000)
+
+  it.each(Object.entries(SEALED_WITH_CLOCK_ORDERED_LIFECYCLE))(
+    'rejects an archive sealed by %s when the mission state Replay now shows differs in the live store [audit V5]', async (_build, digests) => {
+      const fixture = await createArchiveFixture(seedClockCorrectedMission)
+      const { resealed } = await resealWithReplayDigests(fixture, digests)
+      // Clock order shows the unchanged Pause or Finish at every sample, so only
+      // a comparison under the current order can see this changed Resume.
+      const liveDatabase = new Database(fixture.databasePath)
+      try {
+        expect(liveDatabase.prepare(`UPDATE mission_events SET details_json = '{"reason":"changed"}'
+          WHERE id = 'event-resumed'`).run().changes).toBe(1)
+      } finally {
+        liveDatabase.close()
+      }
+      await expectRejectedWithoutPlaintext(
+        fixture, 'dddddddd-dddd-4ddd-8ddd-aaaaaaaaaaaa', resealed, 'ARCHIVE_VERIFY_REPLAY_MISMATCH',
+      )
+    }, 90_000)
+
+  it('rejects a seal that mixes samples from two older orders [audit V5]', async () => {
+    const fixture = await createArchiveFixture(seedClockCorrectedMission)
+    const { resealed } = await resealWithReplayDigests(fixture, [
+      ...SEALED_WITH_CLOCK_ORDERED_LIFECYCLE['release 13.9'].slice(0, 3),
+      ...SEALED_WITH_CLOCK_ORDERED_LIFECYCLE['a build after DON-489'].slice(3),
+    ])
+    await expectRejectedWithoutPlaintext(
+      fixture, 'ffffffff-ffff-4fff-8fff-aaaaaaaaaaaa', resealed, 'ARCHIVE_VERIFY_REPLAY_MISMATCH',
     )
   }, 90_000)
 

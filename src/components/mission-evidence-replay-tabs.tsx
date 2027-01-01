@@ -8,6 +8,7 @@ import type {
   MissionReviewController,
   MissionReviewRuntimeState,
 } from '../features/mission-review/start-mission-review-runtime'
+import type { MissionReplayReadResult } from '../infrastructure/mission-store/tauri-mission-store'
 import { describeSavedTextOverLimit, SAVED_NAME_LIMIT, SAVED_NOTES_LIMIT } from '../lib/saved-text-limit'
 import { formatOperatorLocalTimestamp } from '../features/tracking/operator-time'
 import {
@@ -155,7 +156,7 @@ export function MissionReplayTab(props: {
       <section className="rounded-2xl border border-stone-800 bg-stone-900/30 p-5" data-testid="mission-replay-reconstructed-state">
         <p className="text-[11px] font-bold uppercase tracking-wider text-stone-400">Reconstructed mission evidence</p>
         <p className="mt-2 text-sm text-stone-200">
-          Known by {formatReplayTime(result.selectedTime, result.timezone)} · {result.participants?.length ?? 0} active participants · lifecycle {formatLifecycle(result.missionLifecycle?.state)}
+          Known by {formatExactReplayTime(result.selectedTime, result.timezone)} · {result.participants?.length ?? 0} active participants · lifecycle {formatLifecycle(result.missionLifecycle)}
         </p>
         {result.objects.length === 0 ? <p className="mt-3 text-sm text-stone-400">{result.limitations.some((item) => item.code === 'browser_harness_version_history_unavailable')
           ? 'Versioned mission-object history is unavailable in browser validation; no absence claim is made.'
@@ -539,8 +540,19 @@ function formatReplayTime(value: string, timezone: string): string {
   return formatOperatorLocalTimestamp(value, { timeZone: timezone })
 }
 
-function formatLifecycle(value: string | undefined): string {
-  return value === undefined ? 'unknown' : humanize(value)
+/** Shows any fraction of a second, because a change can become known partway through one. */
+function formatExactReplayTime(value: string, timezone: string): string {
+  const milliseconds = new Date(value).getUTCMilliseconds()
+  const formatted = formatReplayTime(value, timezone)
+  return milliseconds === 0 ? formatted : formatted.replace(' GMT', `.${String(milliseconds).padStart(3, '0')} GMT`)
+}
+
+/** Names every possible state rather than choosing one the evidence cannot prove. */
+function formatLifecycle(lifecycle: MissionReplayReadResult['missionLifecycle']): string {
+  if (!lifecycle) return 'unknown'
+  return lifecycle.possible_states === undefined
+    ? humanize(lifecycle.state)
+    : `uncertain: ${lifecycle.possible_states.map(humanize).join(' or ')}`
 }
 
 function humanize(value: string): string {

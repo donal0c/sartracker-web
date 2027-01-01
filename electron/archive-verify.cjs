@@ -28,7 +28,7 @@ const {
 } = require('./archive-attachments.cjs')
 const { computeArchiveGpxContentProof } = require('./archive-gpx-proof.cjs')
 const { computeMissionReplaySemanticProof } = require('./archive-replay-proof.cjs')
-const { EARLIER_RECORDED_TIME_ORDER } = require('./mission-replay-query.cjs')
+const { CLOCK_ORDERED_LIFECYCLE, EARLIER_RECORDED_TIME_ORDER } = require('./mission-replay-query.cjs')
 const {
   readCurrentMissionFinalizationBoundary,
   readMissionFinalizationBoundaryByEpoch,
@@ -1294,7 +1294,14 @@ function verifyRestoredEvidence(input) {
       computeRestoredReplay('restored-semantic-pages', undefined),
       computeRestoredReplay('restored-earlier-order-semantic-pages', EARLIER_RECORDED_TIME_ORDER),
     ]
-    const sealedReplay = restoredReplays.find((replay) => canonicalJson(replay) === sealedReplayJson)
+    const findSealedReplay = () => restoredReplays.find((replay) => canonicalJson(replay) === sealedReplayJson)
+    // Builds between DON-489 and audit V5 sealed a third order. It is an extra
+    // comparison, never a replacement, and is read only when a seal needs it.
+    if (findSealedReplay() === undefined) {
+      versionOrders.push(CLOCK_ORDERED_LIFECYCLE)
+      restoredReplays.push(computeRestoredReplay('restored-clock-lifecycle-semantic-pages', CLOCK_ORDERED_LIFECYCLE))
+    }
+    const sealedReplay = findSealedReplay()
     if (sealedReplay === undefined) {
       throw new ArchiveVerifyError(
         'ARCHIVE_VERIFY_REPLAY_MISMATCH',

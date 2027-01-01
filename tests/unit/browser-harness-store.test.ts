@@ -1193,6 +1193,23 @@ describe('browser harness store', () => {
     })
   })
 
+  it('matches the packaged lifecycle when the clock is put back between Pause and Resume [audit V5]', async () => {
+    vi.useFakeTimers()
+    const store = getBrowserHarnessStore()
+    vi.setSystemTime(new Date('2026-08-20T10:00:00.000Z'))
+    const mission = await store.createMission({ name: 'Clock Put Back' })
+    vi.setSystemTime(new Date('2026-08-20T12:00:00.000Z'))
+    await store.pauseMission(mission.id)
+    vi.setSystemTime(new Date('2026-08-20T11:30:00.000Z'))
+    await store.resumeMission(mission.id)
+    vi.setSystemTime(new Date('2026-08-20T13:00:00.000Z'))
+    const replay = await store.readMissionReplay({
+      missionId: mission.id, selectedTime: '2026-08-20T12:15:00.000Z', timezone: 'Europe/Dublin', trackLimit: 100,
+    })
+    expect(replay.missionLifecycle).toMatchObject({ state: 'active', event_type: 'mission_resumed' })
+    expect(replay.limitations).toContainEqual(expect.objectContaining({ code: 'mission_clock_put_back' }))
+  })
+
   it('rejects malformed production replay cursors instead of returning NaN progress [DON-278]', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-08-20T10:00:00.000Z'))

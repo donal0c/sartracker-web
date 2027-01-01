@@ -170,6 +170,19 @@ describe('archive-backed Mission Review workspace safety [DON-253 / BCP-16]', ()
     expect(host.querySelector('[data-testid="mission-review-close-archive"]')).not.toBeNull()
   })
 
+  it.each([
+    ['once the finish is known', '2026-08-29T10:00:00.001Z', '2026-08-29T11:00:00.001'],
+    ['at the finish when no save time was recorded', undefined, '2026-08-29T11:00'],
+  ])('opens Replay of a finished mission %s [audit V6]', async (_name, finishKnownAt, expected) => {
+    installArchiveReviewState()
+    const snapshot = useMissionReviewStore.getState().snapshot!
+    useMissionReviewStore.setState({ snapshot: { ...snapshot, finishKnownAt,
+      mission: { ...snapshot.mission, status: 'finished', finish_time: '2026-08-29T10:00:00.000Z' } } })
+    await act(async () => root.render(createElement(MissionReviewWorkspace)))
+    clickTab('Replay')
+    await vi.waitFor(() => expect(host.querySelector<HTMLInputElement>('[data-testid="mission-replay-time"]')?.value).toBe(expected))
+  })
+
   it('refreshes both live Review and Saved Mission Archives from the visible Refresh action', async () => {
     const refreshSelectedMission = vi.fn().mockResolvedValue(undefined)
     const refreshTimeline = vi.fn().mockResolvedValue(undefined)

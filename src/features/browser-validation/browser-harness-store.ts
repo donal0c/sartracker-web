@@ -1,5 +1,6 @@
 import { validAircraftHeading, verifyAircraftRecord } from '../../../shared/helicopter-record.mjs'
 import { normalizeLegacyRosterAttestation, readLegacyRosterAttestation, type LegacyRosterAttestationInput } from '../../../shared/legacy-roster-attestation.mjs'
+import { REPLAY_LIFECYCLE_EVENT_TYPES, createClockReversalLimitation, reconstructReplayLifecycle } from '../../../shared/replay-lifecycle.mjs'
 import { normalizeMarkerGridReference, retainMarkerGridReference } from '../../../shared/marker-grid-reference.mjs'
 import type {
   AddPositionInput,
@@ -3684,6 +3685,7 @@ export async function buildBrowserReplay(
   const allAvailableOutingIds = readBrowserEligibleReplayOutingIds(
     state, missionId, selectedTime,
   )
+  const missionState = readBrowserReplayLifecycle(state.missionEvents, missionId, selectedTime)
   const availableOutingIds = allAvailableOutingIds.slice(0, MAX_REPLAY_FILTER_PAGE_LIMIT)
   const availableOutingNextCursor = allAvailableOutingIds.length <= availableOutingIds.length
     ? null
@@ -3700,7 +3702,7 @@ export async function buildBrowserReplay(
     objectTypeCounts: {},
     objectCursor: String(objectOffset),
     nextObjectCursor: null,
-    missionLifecycle: readBrowserReplayLifecycle(state.missionEvents, missionId, selectedTime),
+    missionLifecycle: missionState.lifecycle,
     tracks,
     trackCursor: String(offset),
     previousCursor: offset === 0 || pageTracks.length === 0 ? null : encodeBrowserReplayTrackCursor(
@@ -3734,6 +3736,7 @@ export async function buildBrowserReplay(
         code: 'browser_harness_version_history_unavailable',
         message: 'Browser validation cannot claim historical mutable-object versions from operational SQLite.',
       },
+      ...missionState.limitations,
       ...(hasPositionGap ? [{
         code: 'gpx_position_gap',
         message: 'GPX gaps. Points with no fix or invalid coordinates were excluded. Do not assume the ground between positions was searched.',
@@ -3752,50 +3755,27 @@ export async function buildBrowserReplay(
   }
 }
 
-/** Reconstructs the browser-validation lifecycle state while retaining its transition evidence. */
+/** Reconstructs the lifecycle with the packaged rules. Harness events are kept in save order. */
 function readBrowserReplayLifecycle(
   events: readonly MissionEvent[],
   missionId: string,
   selectedTime: string,
-): Exclude<MissionReplayReadResult['missionLifecycle'], undefined> {
-  const lifecycleEvents = new Set([
-    'mission_created',
-    'mission_paused',
-    'mission_resumed',
-    'mission_finished',
-    'mission_finalized',
-    'mission_unlocked',
-  ])
-  const latest = events
-    .map((event, index) => ({ event, index }))
-    .filter(({ event }) => event.mission_id === missionId
-      && lifecycleEvents.has(event.event_type)
-      && event.timestamp <= selectedTime)
-    .sort((left, right) => right.event.timestamp.localeCompare(left.event.timestamp)
-      || right.index - left.index)[0]?.event
-
-  return latest === undefined
-    ? null
-    : { ...latest, state: browserReplayLifecycleStateFromEventType(latest.event_type) }
-}
-
-/** Mirrors the packaged replay transition-to-state contract for browser UI conformance. */
-function browserReplayLifecycleStateFromEventType(
-  eventType: string,
-): NonNullable<MissionReplayReadResult['missionLifecycle']>['state'] {
-  switch (eventType) {
-    case 'mission_created':
-    case 'mission_resumed':
-      return 'active'
-    case 'mission_paused':
-      return 'paused'
-    case 'mission_finished':
-    case 'mission_unlocked':
-      return 'finished'
-    case 'mission_finalized':
-      return 'finalized'
-    default:
-      return 'unknown'
+): {
+  readonly lifecycle: Exclude<MissionReplayReadResult['missionLifecycle'], undefined>
+  readonly limitations: MissionReplayReadResult['limitations']
+} {
+  const lifecycleEvents = events
+    .filter((event) => event.mission_id === missionId && REPLAY_LIFECYCLE_EVENT_TYPES.includes(event.event_type))
+    // The harness keeps no separate save time, so a typed start is never read as a clock.
+    .map((event) => ({ ...event, recorded_at: event.timestamp,
+      recording_completeness: event.event_type === 'mission_created' ? 'legacy_baseline' : 'complete' }))
+  const { event, states, reversals } = reconstructReplayLifecycle(lifecycleEvents, selectedTime)
+  return {
+    limitations: reversals.length === 0 ? [] : [createClockReversalLimitation(lifecycleEvents, reversals)],
+    lifecycle: event === null ? null : {
+      id: event.id, event_type: event.event_type, timestamp: event.timestamp, details_json: event.details_json,
+      ...(states.length === 1 ? { state: states[0]! } : { state: 'uncertain', possible_states: states }),
+    },
   }
 }
 
