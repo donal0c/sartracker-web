@@ -67,7 +67,7 @@ function MapLibreMapView() {
   useEffect(() => {
     if (activeBasemapId === 'official_discovery_topo' && mapRef.current) {
       const stopDetail = watchDiscovery(mapRef.current, setDetail)
-      const stopGrid = watchIrishGrid(mapRef.current, setGridStatus)
+      const stopGrid = watchIrishGrid(mapRef.current, setGridStatus, false)
       return () => { stopDetail(); stopGrid() }
     }
   }, [activeBasemapId, mapRef])

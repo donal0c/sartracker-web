@@ -53,6 +53,20 @@ test.beforeEach(async ({ page }) => {
   await expect(page.getByTestId('irish-grid')).toBeVisible()
 })
 
+test('Discovery moves routine zoom advice into Maps and keeps offline status visible [DON-534]', async ({page}, testInfo) => {
+  await page.setViewportSize({width: 1180, height: 760})
+  await page.getByRole('button', {name: 'Close', exact: true}).click()
+  await page.evaluate(() => (window as GridWindow).__SARTRACKER_MAP__.jumpTo({zoom: 10}))
+  await page.waitForFunction(() => (window as GridWindow).__SARTRACKER_MAP__.loaded())
+  await expect(page.getByTestId('irish-grid')).toHaveCount(0)
+  await expect(page.getByTestId('irish-grid-status')).toHaveCount(0)
+  await expect(page.getByTestId('map-offline-warning')).toContainText('Current view not checked')
+  await page.getByTestId('basemap-menu-toggle').click()
+  await expect(page.getByTestId('basemap-grid-note')).toContainText('zoomed in')
+  await page.getByTestId('check-offline-map-coverage').scrollIntoViewIfNeeded()
+  await page.screenshot({path: testInfo.outputPath('compact-1180.png')})
+})
+
 test('offline Discovery follows the camera and never doubles printed online lines [DON-346]', async ({ page }, testInfo) => {
   const grid = page.getByTestId('irish-grid')
   await page.getByRole('button', {name: 'Close', exact: true}).click()
