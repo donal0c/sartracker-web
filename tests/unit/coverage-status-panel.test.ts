@@ -30,7 +30,9 @@ describe('coverage status panel [DON-275]', () => {
   it('keeps the interruption warning visible beside a stalled map', () => {
     render(state('partial', { blockers: ['history_reconciliation_incomplete', 'history_recheck_required'], stalled: true }))
     expect(host.textContent).toContain('Tracking history may be missing')
+    expect(host.textContent).toContain('retries automatically')
     expect(host.textContent).toContain('Finish')
+    expect(host.textContent).not.toContain('A connection recovery')
   })
   it.each(['complete', 'partial', 'error'] as const)('never claims hidden history is shown in dots mode (%s)', (status) => {
     render(state(status), { dotsOnly: true })
@@ -136,6 +138,7 @@ describe('coverage status panel [DON-275]', () => {
     })))
     expect(host.textContent).not.toContain('All mission history shown')
     expect(host.textContent).toContain('Saved history has not been reconciled through the mission window')
+    expect(host.textContent).toContain('A connection recovery')
   })
   it('shows database-backed loading progress and permits an honest decrease', () => {
     render(state('loading', { deliveredFixCount: 80, totalFixCount: 100 }))

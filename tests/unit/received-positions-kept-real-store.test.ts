@@ -10,7 +10,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { ResumeMissionChoice } from '../../src/components/workspace/resume-mission-choice'
 
 import { useMissionStore } from '../../src/features/mission/mission-store'
-import type { Mission, MissionReplayReadResult, PersistTrackingHistoryBatchInput } from '../../src/infrastructure/mission-store/tauri-mission-store'
+import type { Mission, MissionReplayReadResult, MissionStore, PersistTrackingHistoryBatchInput } from '../../src/infrastructure/mission-store/tauri-mission-store'
 import {
   createPollingManager,
   type PollingManager,
@@ -29,7 +29,8 @@ import type { NormalizedTrackingPosition, TrackingSnapshot } from '../../src/fea
 
 type BulkInput = { readonly mission_id: string; readonly positions: readonly unknown[] }
 type DeliveryStore = Parameters<typeof createRejectionEvidenceDelivery>[0]['missionStore']
-type RealStore = {
+type RealStore = Required<Pick<MissionStore, 'addMissionParticipant' | 'removeMissionParticipant' | 'listMissionParticipants'
+  | 'listParticipantBackfillCheckpoints' | 'upsertParticipantBackfillCheckpoint'>> & {
   readonly getRecoverableMission: () => Promise<Mission | null>
   readonly holdMissionForRecovery: (id: string) => Promise<Mission>
   readonly resumeRecoveredMission: (id: string) => Promise<Mission>
@@ -110,6 +111,8 @@ async function startTracking(options: {
   readonly recheckMs?: number
   /** Selects every tracker for the mission and wires the selection as the app does by default. */
   readonly participants?: boolean
+  readonly useSavedRoster?: boolean
+  readonly providerDevices?: () => readonly string[]
   /** Opens a crashed run's files instead of creating a mission. */
   readonly restart?: { readonly userDataPath: string; readonly missionId: string; readonly historyFrom: Date }
   /** Fixes already saved and drawn when tracking starts, as after a restart. */
@@ -145,7 +148,11 @@ async function startTracking(options: {
   const custody = createRejectionEvidenceDelivery({ missionStore: store, applyRejections: vi.fn(), applyEvidenceHealth: vi.fn() })
   cleanups.push(() => custody.dispose())
   const recordMissionEvidenceLoss = vi.fn(custody.recordMissionEvidenceLoss)
-  const selected = createParticipationScope({
+  const selected = options.useSavedRoster ? createParticipationScope({
+    participants: await store.listMissionParticipants(missionId),
+    membershipEvents: [],
+    backfillCheckpoints: await store.listParticipantBackfillCheckpoints(missionId),
+  }) : createParticipationScope({
     participants: DEVICES.map((id) => ({
       id, mission_id: missionId, kind: 'device' as const, traccar_device_id: id, mission_team_id: null,
       traccar_group_id: null, team_name: null, provenance: 'explicit' as const, added_by: 'Synthetic coordinator',
@@ -165,7 +172,7 @@ async function startTracking(options: {
   let trailReloads = 0
   const client: TrackingPollerClient = {
     authenticate: vi.fn().mockResolvedValue(undefined),
-    getDevices: vi.fn(async () => DEVICES.map((id) => ({
+    getDevices: vi.fn(async () => (options.providerDevices?.() ?? DEVICES).map((id) => ({
       device_id: id, name: id, status: 'online' as const, last_seen: new Date().toISOString(), unique_id: id, category: null,
     }))),
     getCurrentPositions: vi.fn().mockResolvedValue([]),
@@ -188,6 +195,13 @@ async function startTracking(options: {
         getPollingMode: () => useMissionStore.getState().phase === 'paused' ? 'paused' : 'active',
         beginMissionEvidenceObservation: custody.beginMissionObservation,
         getInitialBreadcrumbFrom: () => historyFrom,
+        ...(options.useSavedRoster ? {
+          getParticipantDeviceIds: () => selected.historicalDeviceIdsThrough(new Date().toISOString()),
+          getParticipantHistoryStarts: (ids: readonly string[], from: Date, until: Date) => Object.fromEntries(ids.flatMap(id => {
+            const start = selected.firstEvidenceTimestampAtOrAfter(id, from.toISOString(), until.toISOString())
+            return start === null ? [] : [[id, start]]
+          })),
+        } : {}),
         getInitialBreadcrumbs: async () => savedEarlier,
         getCanonicalBreadcrumbs: async (id) => {
           trailReloads += 1
@@ -217,7 +231,7 @@ async function startTracking(options: {
     recordMissionEvidenceLoss,
     beginMissionEvidenceObservation: custody.beginMissionObservation,
     registerMissionEvidenceSettler: custody.registerMissionObservationSettler,
-    ...(options.participants !== true ? {} : {
+    ...(!options.participants && !options.useSavedRoster ? {} : {
       missionModelEnabled: true,
       // The app's participant selection follows the open mission and is empty after leaving it.
       readParticipationScope: () => participantMissionId() === missionId ? selected : nobody,
@@ -538,6 +552,67 @@ describe('positions already received from the tracking server [DON-462]', () => 
     expect((await replay(restarted.store)).limitations.map(item => item.code)).not.toContain('history_recheck_required')
     await expect(restarted.store.finishMission(id)).resolves.toMatchObject({ status: 'finished' })
   }, 30_000)
+
+  it.each([false, true])('retries a failed reread for a stood-down tracker (restart with radio absent=%s)', async (restart) => {
+    const userDataPath = await mkdtemp(path.join(tmpdir(), 'sartracker-stood-down-'))
+    cleanups.push(() => rm(userDataPath, { recursive: true, force: true }))
+    const store = createElectronMissionStore({ userDataPath })
+    const historyFrom = new Date(Date.now() - HOUR_MS)
+    const start = historyFrom.toISOString()
+    const joined = new Date(+historyFrom + 600_000).toISOString()
+    const { id } = await store.createMission({ name: 'Stood down', start_time: start })
+    const device = DEVICES[0]!
+    await store.upsertDevice({ mission_id: id, device_id: device, name: device, color: '#336699', status: 'online' })
+    const participant = await store.addMissionParticipant({ mission_id: id, kind: 'device', ref: device, effective_from: joined, confirmed_by: 'Exercise' })
+    for (const cp of await store.listParticipantBackfillCheckpoints(id)) {
+      await store.upsertParticipantBackfillCheckpoint({ ...cp, reconciled_until: cp.window_to, completed: true })
+    }
+    await store.persistTrackingHistoryBatch({ mission_id: id, positions: [], checkpoints: [
+      { device_id: device, history_from: joined, reconciled_from: joined, reconciled_until: new Date().toISOString() },
+    ] })
+    const removed = await store.removeMissionParticipant({ mission_id: id, participant_id: participant.id, removed_by: 'Exercise' })
+    await store.withdrawOpenMissionHistoryClaims()
+    await closeStore(store)
+    const before = fix('before-removal', device, new Date(+historyFrom + 900_000).toISOString())
+    const after = fix('after-removal', device, new Date(Date.parse(removed.removed_at!) + 1).toISOString())
+    let failing = true
+    let listed = true
+    let attempts = 0
+    let rosters = 0
+    const open = (folder: string) => startTracking({
+      missionHours: 1, useSavedRoster: true, restart: { userDataPath: folder, missionId: id, historyFrom },
+      providerDevices: () => { rosters++; return listed ? DEVICES : DEVICES.slice(1) },
+      answer: async ({ deviceId, from, to }) => {
+        if (deviceId !== device) return []
+        attempts++
+        if (failing) throw new Error('Synthetic history outage')
+        return [before, after].filter(row => Date.parse(row.timestamp) >= +from && Date.parse(row.timestamp) <= +to)
+      },
+    })
+    let tracking = await open(userDataPath)
+    await vi.waitFor(() => expect(attempts).toBeGreaterThan(0))
+    await expect(tracking.store.finishMission(id)).rejects.toThrow(/tracking history/i)
+    expect(await tracking.savedIds()).toEqual([])
+    const failedRequests = attempts
+    if (restart) {
+      await tracking.stop()
+      const copy = await mkdtemp(path.join(tmpdir(), 'sartracker-still-absent-'))
+      await cp(userDataPath, copy, { recursive: true })
+      listed = false
+      rosters = 0
+      tracking = await open(copy)
+      await vi.waitFor(() => expect(rosters).toBeGreaterThan(0))
+      await expect(tracking.store.finishMission(id)).rejects.toThrow(/tracking history/i)
+      listed = true
+      tracking.pollNow()
+    }
+    failing = false
+    await vi.waitFor(async () => expect(await tracking.savedIds()).toEqual(['before-removal']), { timeout: 8000 })
+    expect(attempts).toBeGreaterThan(failedRequests)
+    expect(await tracking.store.getRecoverableMission()).not.toHaveProperty('history_recheck_required')
+    expect((await tracking.store.listMissionParticipants(id))[0]?.removed_at).toBe(removed.removed_at)
+    await expect(tracking.store.finishMission(id)).resolves.toMatchObject({ status: 'finished' })
+  }, 15_000)
 
   it.each([false, true])('only an interruption requires the original ranges to be reread (loss=%s)', async (loss) => {
     const userDataPath = await mkdtemp(path.join(tmpdir(), 'sartracker-history-resume-'))
