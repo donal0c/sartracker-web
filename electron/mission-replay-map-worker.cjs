@@ -2,6 +2,7 @@ const { parentPort, threadId, workerData } = require('node:worker_threads')
 
 const { assertReplayResultBounded } = require('./mission-replay-message-policy.cjs')
 const { openMissionReplayDatabase } = require('./mission-replay-database.cjs')
+const { enableGpxDisplay } = require('./gpx-replay-display.cjs')
 const { readReplayPagingDiagnostic } = require('./mission-replay-paging-diagnostic.cjs')
 const {
   hasMissionReplayEvidenceChanged,
@@ -41,7 +42,10 @@ function pinSnapshot() {
 
 /** Reads the seek or one bounded map page, or compares the load with current evidence. */
 function readMapRequest(kind, query) {
-  database ??= openMissionReplayDatabase(workerData.databasePath)
+  if (!database) {
+    database = openMissionReplayDatabase(workerData.databasePath)
+    enableGpxDisplay(database, workerData.gpxChecks)
+  }
   if (kind === 'finish') {
     releaseSnapshot()
     return {

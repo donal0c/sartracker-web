@@ -7,6 +7,41 @@ const { emitReplayPagingDiagnostic, REPLAY_PAGING_CHANGED_MESSAGE } = require('.
 
 const DEFAULT_WORKER_PATH = path.join(__dirname, 'mission-replay-worker.cjs')
 
+// Only source identities and excluded ordinals cross between one-shot workers. Never XML or positions.
+let lastDatabase
+const checkedSources = new Map()
+let checkedPoints = 0
+
+/** Reuse the last database's verified ordinals for subsequent pages and the map worker. */
+function replayGpxChecks(databasePath) {
+  if (lastDatabase !== databasePath) {
+    lastDatabase = databasePath
+    checkedSources.clear()
+    checkedPoints = 0
+  }
+  return checkedSources.size ? { gpxChecks: checkedSources } : {}
+}
+
+/** Bound both empty receipts and large sets of rejected points. */
+function rememberGpxChecks(databasePath, checks) {
+  if (lastDatabase !== databasePath || !(checks instanceof Map)) return
+  for (const [key, check] of checks) {
+    const points = check.exclusions?.length ?? 0
+    if (points > 8192) continue
+    if (checkedSources.has(key)) {
+      checkedPoints -= checkedSources.get(key).exclusions?.length ?? 0
+      checkedSources.delete(key)
+    }
+    while (checkedSources.size >= 512 || checkedPoints + points > 8192) {
+      const first = checkedSources.keys().next().value
+      checkedPoints -= checkedSources.get(first).exclusions?.length ?? 0
+      checkedSources.delete(first)
+    }
+    checkedSources.set(key, check)
+    checkedPoints += points
+  }
+}
+
 /** Runs one cancellable replay read and terminates obsolete work promptly. */
 function runMissionReplayInWorker(input) {
   const normalizedQuery = normalizeReplayWorkerQuery(input.query, input.kind)
@@ -19,6 +54,7 @@ function runMissionReplayInWorker(input) {
       const workerOptions = {
         workerData: {
           databasePath: input.databasePath,
+          ...replayGpxChecks(input.databasePath),
           query: normalizedQuery,
           kind: input.kind,
           ...(input.archiveReview === true ? { archiveReview: true } : {}),
@@ -54,6 +90,7 @@ function runMissionReplayInWorker(input) {
       if (settled) return
       const validationError = validateBoundedReplayMessage(message, normalizedQuery.trackLimit)
       if (validationError === null) {
+        rememberGpxChecks(input.databasePath, message.gpxChecks)
         completed = message.result
       } else {
         // Emit from the main process before termination can discard worker output.
@@ -111,6 +148,7 @@ function safeMessage(value) {
 }
 
 module.exports = {
+  replayGpxChecks,
   createAbortError,
   reportPagingFailure,
   runMissionReplayInWorker,

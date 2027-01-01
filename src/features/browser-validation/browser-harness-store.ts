@@ -1,3 +1,4 @@
+import { validAircraftHeading, verifyAircraftRecord } from '../../../shared/helicopter-record.mjs'
 import { normalizeLegacyRosterAttestation, readLegacyRosterAttestation, type LegacyRosterAttestationInput } from '../../../shared/legacy-roster-attestation.mjs'
 import { normalizeMarkerGridReference, retainMarkerGridReference } from '../../../shared/marker-grid-reference.mjs'
 import type {
@@ -94,6 +95,7 @@ import {
 } from '../helicopters/helicopter-observation-time'
 import { evaluateParticipantBackfill, indexSelectionMembership } from '../../../shared/participant-backfill-completeness.mjs'
 import { recordBrowserHistoryReceipts, type BrowserHistoryReceipt } from './browser-history-receipts'
+import { hasGpxPositionGap } from '../gpx/read-gpx-map-projection'
 
 const MAX_SEARCH_OPERATION_ID_LENGTH = 200
 const MAX_SEARCH_OPERATION_LINK_COUNT = 200
@@ -177,6 +179,8 @@ type BrowserHarnessState = {
 type BrowserGpxEvidencePoint = {
   readonly importId: string
   readonly revisionSequence: number
+  /** Stored once on a revision's first retained point, including when copied to another outing. */
+  readonly positionGap?: boolean
   /** Outing assignment captured with this evidence revision, not read from current import state. */
   readonly outingId?: string | null
   readonly segmentIndex: number
@@ -413,7 +417,7 @@ export type BrowserHarnessStore = {
   readonly deleteDrawing: (drawingId: string) => Promise<boolean>
   readonly listHelicopters: (missionId: string) => Promise<readonly Helicopter[]>
   readonly upsertHelicopter: (input: UpsertHelicopterInput) => Promise<Helicopter>
-  readonly deleteHelicopter: (helicopterId: string) => Promise<boolean>
+  readonly deleteHelicopter: (helicopterId: string, expected: Helicopter) => Promise<boolean>
   readonly listGpxImports: (missionId: string) => Promise<readonly GpxTrackImport[]>
   readonly listGpxImportPage: (input: {
     readonly missionId: string
@@ -2479,6 +2483,10 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
           throw new Error(`Helicopter ${field} must be a finite number, or blank if it is not known.`)
         }
       }
+      if (observation.heading !== null && !validAircraftHeading(observation.heading)) {
+        throw new Error('Helicopter heading must be between 0 and 360 degrees, or blank.')
+      }
+      verifyAircraftRecord(existingHelicopter, input.expected, input.id)
       const lastUpdate = input.last_update !== undefined && input.last_update !== null
         ? parseHelicopterLastUpdate(input.last_update)
         : input.last_update === undefined && existingHelicopter !== null
@@ -2518,13 +2526,14 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
       save()
       return helicopter
     },
-    deleteHelicopter: async (helicopterId) => {
+    deleteHelicopter: async (helicopterId, expected) => {
       const helicopter = state.helicopters.find((candidate) => candidate.id === helicopterId)
       if (helicopter === undefined) {
         return false
       }
 
       ensureMissionMutable(helicopter.mission_id, state.missions)
+      verifyAircraftRecord(helicopter, expected, helicopterId)
       state = {
         ...state,
         helicopters: state.helicopters.filter((entry) => entry.id !== helicopterId),
@@ -2664,9 +2673,10 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
         gpxImports: upsertGpxImport(state.gpxImports, gpxImport),
         gpxEvidencePoints: [
           ...state.gpxEvidencePoints,
-          ...(input.points ?? []).map((point) => ({
+          ...(input.points ?? []).map((point, index) => ({
             importId: gpxImport.id,
             revisionSequence,
+            ...(index === 0 ? { positionGap: hasGpxPositionGap(gpxImport) } : {}),
             outingId: gpxImport.outing_id ?? null,
             segmentIndex: point.segment_index,
             pointIndex: point.point_index,
@@ -3606,6 +3616,11 @@ export async function buildBrowserReplay(
   const eligiblePositionCount = positionTracks.length
   const staticGpxPointCount = eligibleGpxPoints.filter((point) =>
     point.timestamp === null && isSelectedGpxImport(point.importId)).length
+  const hasPositionGap = eligibleGpxPoints.some(point => point.positionGap && isSelectedGpxImport(point.importId))
+    // Older harness snapshots stored this information only on the latest import.
+    || state.gpxImports.some(entry => missionImportIds.has(entry.id)
+      && eligibleRevisionByImport.get(entry.id) === entry.revision_sequence
+      && isSelectedGpxImport(entry.id) && hasGpxPositionGap(entry))
   const staticGpxEvidence = state.gpxImports
     .filter((entry) => missionImportIds.has(entry.id)
       && (outingFilterIds === null
@@ -3687,6 +3702,10 @@ export async function buildBrowserReplay(
         code: 'browser_harness_version_history_unavailable',
         message: 'Browser validation cannot claim historical mutable-object versions from operational SQLite.',
       },
+      ...(hasPositionGap ? [{
+        code: 'gpx_position_gap',
+        message: 'GPX gaps. Points with no fix or invalid coordinates were excluded. Do not assume the ground between positions was searched.',
+      }] : []),
       ...(staticGpxPointCount === 0 ? [] : [{
         code: 'undated_gpx_static',
         message: 'Undated GPX points remain static and are excluded from precise replay placement.',

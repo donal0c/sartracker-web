@@ -3,6 +3,7 @@ const { Worker } = require('./mission-worker.cjs')
 const {
   createAbortError,
   reportPagingFailure,
+  replayGpxChecks,
   safeMessage,
   validateBoundedReplayMessage,
 } = require('./mission-replay-runner.cjs')
@@ -102,6 +103,7 @@ function createMissionReplayMapReader(input) {
   const startWorker = () => {
     const options = { workerData: {
       databasePath: input.databasePath,
+      ...replayGpxChecks(input.databasePath),
       snapshotLimitMs: input.snapshotLimitMs ?? SNAPSHOT_LIMIT_MS,
     } }
     worker = input.createWorker?.(options) ?? new Worker(DEFAULT_WORKER_PATH, options)

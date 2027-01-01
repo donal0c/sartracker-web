@@ -26,6 +26,8 @@ describe('a helicopter with an unknown heading is never drawn as facing north [D
     expect(properties(null)).toMatchObject({
       heading: null, iconId: 'helicopter-slot_1-heading-unknown', label: 'Rescue 118\nHeading unknown',
     })
+    expect(properties(999)).toEqual(properties(null))
+    expect(properties(360)).toMatchObject({ heading: 360, iconId: 'helicopter-slot_1' })
     expect(properties(0)).toMatchObject({ heading: 0, iconId: 'helicopter-slot_1', label: 'Rescue 118' })
     expect(properties(180)).toMatchObject({ heading: 180, iconId: 'helicopter-slot_1', label: 'Rescue 118' })
   })

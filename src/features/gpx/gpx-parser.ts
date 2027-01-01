@@ -14,7 +14,7 @@ export type GpxEvidenceRejection = {
   readonly kind: 'point' | 'segment'
   readonly segmentIndex: number
   readonly pointIndex: number | null
-  readonly reason: 'invalid_coordinates' | 'invalid_elevation' | 'invalid_timestamp' | 'insufficient_segment_points'
+  readonly reason: 'invalid_coordinates' | 'no_fix' | 'invalid_elevation' | 'invalid_timestamp' | 'insufficient_segment_points'
   readonly sourceValue: string | null
 }
 
@@ -70,25 +70,33 @@ export function parseGpxFile(input: ParseGpxFileInput): ParsedGpxFile {
     readScalar(track, 'name')
     return directChildren(track, 'trkseg')
   })
+  let positionGapCount = 0
   for (const [segmentIndex, segment] of trackSegments.entries()) {
     const trackName = readTrackName(segment)
-    const geometryPoints: (readonly [number, number])[] = []
+    const segmentStart = points.length
+    let geometryPoints: (readonly [number, number])[] = []
 
     for (const [pointIndex, point] of directChildren(segment, 'trkpt').entries()) {
       const elevationSource = readScalar(point, 'ele')
       const timestampSource = readScalar(point, 'time')
+      const fix = readScalar(point, 'fix')
       const latSource = point.getAttribute('lat')
       const lonSource = point.getAttribute('lon')
       const lat = parseGpxDecimal(latSource)
       const lon = parseGpxDecimal(lonSource)
       if (
-        lat === null || lon === null
+        fix?.toLowerCase() === 'none' || lat === null || lon === null
         || lat < -90 || lat > 90 || lon < -180 || lon > 180
       ) {
-        rejections.push({
+        rejections.push(fix?.toLowerCase() === 'none' ? {
+          kind: 'point', segmentIndex, pointIndex, reason: 'no_fix', sourceValue: fix,
+        } : {
           kind: 'point', segmentIndex, pointIndex, reason: 'invalid_coordinates',
           sourceValue: `lat=${latSource ?? ''};lon=${lonSource ?? ''}`,
         })
+        positionGapCount += 1
+        if (geometryPoints.length >= 2) segments.push(geometryPoints)
+        geometryPoints = []
         continue
       }
 
@@ -108,16 +116,17 @@ export function parseGpxFile(input: ParseGpxFileInput): ParsedGpxFile {
 
     if (geometryPoints.length >= 2) {
       segments.push(geometryPoints)
-    } else {
+    }
+    if (points.length - segmentStart < 2) {
       rejections.push({
         kind: 'segment', segmentIndex, pointIndex: null, reason: 'insufficient_segment_points',
-        sourceValue: String(geometryPoints.length),
+        sourceValue: String(points.length - segmentStart),
       })
     }
   }
 
   if (segments.length === 0) {
-    throw new Error('GPX file does not contain any track segments.')
+    throw new Error('GPX file does not contain any track segments.' + (positionGapCount ? ' No two consecutive positions remain after excluding invalid coordinates or points with no fix.' : ''))
   }
 
   const datedPointCount = points.filter((point) => point.timestamp !== null).length
@@ -137,7 +146,7 @@ export function parseGpxFile(input: ParseGpxFileInput): ParsedGpxFile {
     points,
     rejections,
     metadataJson: JSON.stringify({
-      trackCount: segments.length, pointCount: points.length, rejectionCount: rejections.length,
+      trackCount: segments.length, pointCount: points.length, rejectionCount: rejections.length, positionGapCount,
       timingClass, fileName: input.fileName, sourcePath: input.sourcePath,
     }),
   }

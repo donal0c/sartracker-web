@@ -7,6 +7,7 @@ export type HelicopterRuntimeState = {
   readonly activeMissionId: string | null
   readonly helicopters: readonly Helicopter[]
   readonly loading: boolean
+  readonly loadError: string | null
   readonly saving: boolean
   readonly clearingSlot: HelicopterSlotKey | null
   readonly error: string | null
@@ -22,6 +23,7 @@ const EMPTY_RUNTIME: HelicopterRuntimeState = {
   activeMissionId: null,
   helicopters: [],
   loading: false,
+  loadError: null,
   saving: false,
   clearingSlot: null,
   error: null,

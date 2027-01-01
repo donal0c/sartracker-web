@@ -139,7 +139,8 @@ describe('tauri mission store adapter', () => {
       }),
     ).resolves.toEqual({ id: 'h-1', slot_key: 'slot_1' })
     await expect(store.listHelicopters('m-1')).resolves.toEqual([{ id: 'h-1', slot_key: 'slot_1' }])
-    await expect(store.deleteHelicopter('h-1')).resolves.toBe(true)
+    const original = { id: 'h-1', slot_key: 'slot_1' } as Awaited<ReturnType<typeof store.listHelicopters>>[number]
+    await expect(store.deleteHelicopter('h-1', original!)).resolves.toBe(true)
     await expect(store.listMissionEvents('m-1')).resolves.toEqual([
       { id: 'e-1', event_type: 'mission_created' },
     ])
@@ -240,7 +241,7 @@ describe('tauri mission store adapter', () => {
       },
     })
     expect(invokeMock).toHaveBeenNthCalledWith(20, 'list_helicopters', { missionId: 'm-1' })
-    expect(invokeMock).toHaveBeenNthCalledWith(21, 'delete_helicopter', { helicopterId: 'h-1' })
+    expect(invokeMock).toHaveBeenNthCalledWith(21, 'delete_helicopter', { helicopterId: 'h-1', expected: original })
     expect(invokeMock).toHaveBeenNthCalledWith(22, 'list_mission_events', { missionId: 'm-1' })
     expect(invokeMock).toHaveBeenNthCalledWith(23, 'get_mission', { missionId: 'm-1' })
     expect(invokeMock).toHaveBeenNthCalledWith(24, 'list_missions')

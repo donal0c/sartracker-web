@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 
 import { createDesktopGpxImportSource } from '../infrastructure/gpx-import-source/desktop-gpx-import-source'
 import { getGpxImportColor } from '../features/gpx/gpx-style'
+import { hasGpxPositionGap } from '../features/gpx/read-gpx-map-projection'
 import {
   beginGpxAction,
   clearGpxActionResult,
@@ -288,6 +289,8 @@ export function GpxImportPanel() {
             onAction: () => void handleDeleteImport(entry),
             mapVisibility: describeGpxMapVisibility(entry.id, gpxGroupVisibility, hiddenGpxImportIds),
             notDrawn: notDrawnIds.has(entry.id),
+            positionGap: hasGpxPositionGap(entry) || mapImports.some(track => track.id === entry.id && hasGpxPositionGap(track)),
+            unverified: mapImports.some(track => track.id === entry.id && track.positionUnverified),
             onShowOnMap: () => revealGpxImportOnMap(entry.id, entry.mission_id),
             showOnMapDisabled: visibilitySaving || !catalogAvailable || entry.mission_id !== openMissionId,
           }))}
@@ -524,6 +527,9 @@ function problem(message: string): GpxActionOutcome {
 
 /** Gives an import result its words and tone; anything left out or not run is a problem, never a success. */
 function describeImportResult(result: GpxImportOperationResult, context: string): GpxActionOutcome {
+  if (result.outcome === 'imported' && result.imports.some(hasGpxPositionGap)) {
+    return problem(`${describeImportOutcome(result, context)} GPX gaps. Points with no fix or invalid coordinates were excluded. Check the original tracks.`)
+  }
   const succeeded = result.outcome === 'empty'
     || (result.outcome === 'imported' && (result.failures?.length ?? 0) === 0)
   return (succeeded ? done : problem)(describeImportOutcome(result, context))
@@ -601,6 +607,8 @@ function PanelList(props: {
     readonly mapVisibility?: GpxMapVisibility
     /** The map could not draw this track; the map notice says why [DON-350]. */
     readonly notDrawn?: boolean
+    readonly positionGap?: boolean
+    readonly unverified?: boolean
     readonly onShowOnMap?: () => void
     readonly showOnMapDisabled?: boolean
   }[]
@@ -624,6 +632,8 @@ function PanelList(props: {
                 <div className="min-w-0">
                   <p className="truncate text-sm font-medium text-stone-100">{item.primary}</p>
                   <p className="truncate text-[11px] text-stone-300">{item.secondary}</p>
+                  {item.positionGap && <p className="text-xs font-bold text-amber-200">GPX gaps. No fix or invalid coordinates. Check the original track.</p>}
+                  {item.unverified && <p className="text-xs font-bold text-amber-200">Unverified GPX track. The line may cross gaps. Check the original file.</p>}
                 </div>
                 <button
                   className="rounded-lg border border-stone-500 bg-stone-800 px-2 py-1 text-[11px] font-semibold text-stone-100 hover:border-amber-300"

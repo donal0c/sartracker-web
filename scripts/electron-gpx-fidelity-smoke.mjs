@@ -12,6 +12,7 @@ import { _electron as electron } from 'playwright'
 import { extractFile } from '@electron/asar'
 import { MAX_GPX_SOURCE_BYTES, readBoundedGpxSource } from '../electron/gpx-source-reader.cjs'
 import { openMissionSection } from './mission-sections.mjs'
+import { resumeRecoveredMission } from './mission-recovery.mjs'
 import { openWorkspacePanel } from './workspace-panels.mjs'
 
 const executablePath = path.resolve(process.argv[2] ?? '')
@@ -64,7 +65,7 @@ const report = { developmentTestHarness, developmentKillOnly,
   proofTier: `${developmentTestHarness ? 'development' : expectedSourceSha === null ? 'local' : 'CI'} ${developmentTestHarness ? 'Electron development harness' : 'packaged Electron'}; synthetic profile; network blocked; native chooser automated`,
   sourceHead, sourceTree, sourceDirty, expectedSourceSha, expectedSourceTree,
   sourceFileHashes: Object.fromEntries(await Promise.all([
-    'electron/gpx-evidence-import-worker.cjs', 'electron/gpx-source-reader.cjs', 'src/features/gpx/gpx-parser.ts', 'src/features/gpx/start-gpx-runtime.ts',
+    'electron/gpx-evidence-import-worker.cjs', 'electron/gpx-evidence-parser.cjs', 'electron/gpx-source-reader.cjs', 'src/features/gpx/gpx-parser.ts', 'src/features/gpx/start-gpx-runtime.ts',
   ].map(async (file) => [file, sha256(await readFile(file))]))),
   profile, executablePath, sourceSha256: sha256(cdata), largeSourceSha256: sha256(largeSource),
   malformedSourceSha256: sha256(malformedSource), undatedSourceSha256: sha256(undatedSource),
@@ -98,7 +99,7 @@ try {
   } else {
     assert.ok(archivePath.endsWith('.asar'), 'Must exercise the packaged application archive.')
     report.archiveSha256 = sha256(await readFile(archivePath))
-    const packagedInputs = ['electron/gpx-evidence-import-worker.cjs', 'electron/gpx-source-reader.cjs', 'shared/gpx-source-scalars.mjs', ...await filesUnder('dist')]
+    const packagedInputs = ['electron/gpx-evidence-import-worker.cjs', 'electron/gpx-evidence-parser.cjs', 'electron/gpx-source-reader.cjs', 'shared/gpx-source-scalars.mjs', ...await filesUnder('dist')]
     report.packagedInputHashes = {}
     for (const file of packagedInputs) {
       assert.equal(sha256(extractFile(archivePath, file)), sha256(await readFile(file)), `Packaged source mismatch: ${file}`)
@@ -191,6 +192,27 @@ try {
   await page.getByTestId('app-title').waitFor({ timeout: 30_000 })
   report.afterRestart = await inspect()
   assert.deepEqual(report.afterRestart, report.beforeRestart)
+  // Keep the established fidelity and restart receipt independent of this extra file.
+  await resumeRecoveredMission(page)
+  await openWorkspacePanel(page, 'tools')
+  const gapPath = path.join(profile, 'position-gaps.gpx')
+  const gapSource = '<gpx><trk><trkseg>' + [0, 1, 2, 3, 4, 5, 6, 7].map(index =>
+    `<trkpt lat="${index === 5 ? 100 : 52 + index / 100}" lon="-9"><time>2026-03-01T10:0${index}:00Z</time>`
+    + (index === 2 ? '<fix>none</fix>' : '') + '</trkpt>').join('') + '</trkseg></trk></gpx>'
+  await writeFile(gapPath, gapSource)
+  await importSelected(gapPath)
+  await page.getByTestId('gpx-import-status').filter({ hasText: 'GPX gaps' }).waitFor()
+  await page.getByTestId('gpx-map-coverage-notice').filter({ hasText: 'Do not assume coverage' }).waitFor()
+  report.positionGaps = await page.evaluate(async () => {
+    const store = window.sartrackerElectron.missionStore
+    const mission = await store.getActiveMission()
+    const projection = await store.listGpxMapProjectionPage({ missionId: mission.id })
+    const track = projection.entries.find(entry => entry.file_name === 'position-gaps.gpx')
+    return { lines: JSON.parse(track.geometry_json).coordinates, sourceHash: track.content_sha256 }
+  })
+  assert.deepEqual(report.positionGaps.lines, [[[-9, 52], [-9, 52.01]], [[-9, 52.03], [-9, 52.04]], [[-9, 52.06], [-9, 52.07]]])
+  assert.equal(report.positionGaps.sourceHash, sha256(gapSource))
+  await page.screenshot({ path: path.join(output, 'position-gaps.png') })
   if (!developmentTestHarness) assert.equal(sha256(await readFile(archivePath)), report.archiveSha256)
   report.passed = true
   }

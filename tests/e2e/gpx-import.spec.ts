@@ -21,6 +21,31 @@ test.describe('M22 GPX import parity', () => {
     await expect(page.getByTestId('gpx-import-panel')).toBeVisible()
   })
 
+  test('warns about GPX position gaps in the list, on the map and in Replay [DON-527]', async ({ page }) => {
+    await page.setViewportSize({ width: 1180, height: 760 })
+    await page.evaluate(() => window.__SARTRACKER_BROWSER_HARNESS__!.importGpxFiles([{
+      sourcePath: '/tracks/gaps.gpx', fileName: 'gaps.gpx',
+      contents: '<gpx><trk><trkseg>' + [0, 1, 2, 3, 4, 5, 6, 7].map(index =>
+        `<trkpt lat="${index === 5 ? 100 : 52 + index / 100}" lon="-9"><time>2026-03-01T10:0${index}:00Z</time>`
+        + (index === 2 ? '<fix>none</fix>' : '') + '</trkpt>').join('') + '</trkseg></trk></gpx>',
+    }]))
+    await expect(page.getByTestId('gpx-import-list')).toContainText('GPX gaps')
+    await expect(page.getByTestId('gpx-map-coverage-notice')).toContainText('Do not assume coverage')
+    await page.getByTestId('gpx-import-list').scrollIntoViewIfNeeded()
+    await test.info().attach('GPX map warning', { body: await page.screenshot(), contentType: 'image/png' })
+    await openMissionReview(page)
+    await page.getByRole('button', { name: 'Replay', exact: true }).click()
+    await page.getByTestId('mission-replay-seek').click()
+    await expect(page.getByTestId('mission-replay-workspace')).toContainText('6 / 6 dated points')
+    await expect(page.getByTestId('mission-replay-map')).toContainText('GPX gaps')
+    await page.getByTestId('mission-replay-map').getByRole('status').first().scrollIntoViewIfNeeded()
+    await test.info().attach('GPX Replay map', { body: await page.screenshot(), contentType: 'image/png' })
+    const warning = page.getByTestId('mission-replay-limitation-gpx_position_gap')
+    await expect(warning).toContainText('GPX gaps')
+    await warning.scrollIntoViewIfNeeded()
+    await test.info().attach('GPX Replay warning', { body: await page.screenshot(), contentType: 'image/png' })
+  })
+
   test('refuses a queued retirement when the same GPX file changes [DON-459]', async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 1100 })
     const id = await page.evaluate(async () => {

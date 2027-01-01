@@ -1046,6 +1046,29 @@ describe('browser harness store', () => {
     expect(readBrowserHarnessState().openedPaths).toEqual(['/tmp/review-archive.zip'])
   })
 
+  it('reports the gaps from the selected GPX revision after a replacement [DON-527]', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-09-10T12:00:00Z'))
+    const store = getBrowserHarnessStore()
+    const mission = await store.createMission({ name: 'GPX revision' })
+    const input = {
+      mission_id: mission.id, source_path: '/ridge.gpx', file_name: 'ridge.gpx', display_name: 'Ridge',
+      geometry_json: '{"type":"MultiLineString","coordinates":[[[-9,52],[-9,53]]]}',
+      points: [52, 53].map((lat, index) => ({ segment_index: 0, point_index: index, lat, lon: -9,
+        timestamp: '2026-09-10T10:00:00Z', elevation: null, track_name: null })),
+    }
+    await store.upsertGpxImport({ ...input, content_sha256: 'a'.repeat(64), metadata_json: '{"positionGapCount":1}' })
+    vi.setSystemTime(new Date('2026-09-10T12:05:00Z'))
+    await store.upsertGpxImport({ ...input, content_sha256: 'b'.repeat(64), metadata_json: '{"positionGapCount":0}' })
+    vi.setSystemTime(new Date('2026-09-10T12:10:00Z'))
+    await store.upsertGpxImport({ ...input, content_sha256: 'c'.repeat(64), metadata_json: '{"positionGapCount":1}' })
+    for (const [selectedTime, warning] of [['2026-09-10T12:02:00Z', true], ['2026-09-10T12:06:00Z', false]] as const) {
+      const replay = await store.readMissionReplay({ missionId: mission.id, selectedTime, trackLimit: 100 })
+      expect(replay.tracks).toHaveLength(2)
+      expect(replay.limitations.some(item => item.code === 'gpx_position_gap')).toBe(warning)
+    }
+  })
+
   it('persists GPX imports and audit events for the active mission', async () => {
     const store = getBrowserHarnessStore()
     const mission = await store.createMission({ name: 'GPX Mission' })
@@ -1963,11 +1986,12 @@ describe('browser harness store', () => {
       const input = { mission_id: mission.id, slot_key: 'slot_1', call_sign: 'Rescue 118', lat: 52, lon: -9 } as const
       const saved = await store.upsertHelicopter(input)
       vi.setSystemTime(new Date('2026-07-06T14:00:00.000Z'))
-      expect((await store.upsertHelicopter({ ...input, call_sign: 'Rescue 116' })).last_update).toBe(saved.last_update)
-      expect((await store.upsertHelicopter({ ...input, lat: 52.1 })).last_update).toBe('2026-07-06T14:00:00.000Z')
+      const corrected = await store.upsertHelicopter({ ...input, expected: saved, id: saved.id, call_sign: 'Rescue 116' })
+      expect(corrected.last_update).toBe(saved.last_update)
+      expect((await store.upsertHelicopter({ ...input, expected: corrected, id: saved.id, lat: 52.1 })).last_update).toBe('2026-07-06T14:00:00.000Z')
       const before = await store.listHelicopters(mission.id)
       for (const last_update of ['14:30', 5 as unknown as string]) {
-        await expect(store.upsertHelicopter({ ...input, last_update })).rejects.toThrow(/Last Update must be/)
+        await expect(store.upsertHelicopter({ ...input, expected: before[0], id: saved.id, last_update })).rejects.toThrow(/Last Update must be/)
       }
       await expect(store.upsertHelicopter({ ...input, altitude: Number.NaN }))
         .rejects.toThrow(/Helicopter altitude must be a finite number/)

@@ -41,13 +41,14 @@ export type HelicopterRuntimeController = {
   readonly upsertSlot: (
     input: Omit<UpsertHelicopterInput, 'mission_id'>,
   ) => Promise<Helicopter | null>
-  readonly clearSlot: (slotKey: HelicopterSlotKey) => Promise<boolean>
+  readonly clearSlot: (slotKey: HelicopterSlotKey, expected?: Helicopter) => Promise<boolean>
 }
 
 const EMPTY_RUNTIME: HelicopterRuntimeState = {
   activeMissionId: null,
   helicopters: [],
   loading: false,
+  loadError: null,
   saving: false,
   clearingSlot: null,
   error: null,
@@ -58,10 +59,11 @@ export async function startHelicopterRuntime(
 ): Promise<HelicopterRuntimeController> {
   let state: HelicopterRuntimeState = EMPTY_RUNTIME
   let refreshToken = 0
+  const writing = new Map<string, number>()
 
   publishRuntime()
 
-  return {
+  const controller: HelicopterRuntimeController = {
     refreshMission: async (missionId) => {
       // Do not race a list read against this mission's pending write.
       if (state.saving && missionId === state.activeMissionId) return
@@ -71,6 +73,7 @@ export async function startHelicopterRuntime(
         activeMissionId: missionId,
         helicopters: missionId === state.activeMissionId ? state.helicopters : [],
         loading: missionId !== null,
+        loadError: missionId === state.activeMissionId ? state.loadError : null,
         saving: false,
         clearingSlot: null,
         error: null,
@@ -87,16 +90,24 @@ export async function startHelicopterRuntime(
         return
       }
 
+      // On A → B → A the original write may still be pending. Its completion triggers the read.
+      if (writing.has(missionId)) return
       try {
         const helicopters = await dependencies.helicopterStore.listHelicopters(missionId)
         if (token !== refreshToken || state.activeMissionId !== missionId) {
           return
         }
 
+        const slots = new Set(helicopters.map(row => row.slot_key))
+        if (slots.size !== helicopters.length || new Set(helicopters.map(row => row.id)).size !== helicopters.length ||
+            helicopters.some(row => row.mission_id !== missionId || !row.id || !/^slot_[1-4]$/.test(row.slot_key))) {
+          throw new Error('The saved helicopter list contains conflicting records.')
+        }
         state = {
           ...state,
           helicopters: sortHelicopters(helicopters),
           loading: false,
+          loadError: null,
           error: null,
         }
         publishRuntime()
@@ -105,22 +116,24 @@ export async function startHelicopterRuntime(
           return
         }
 
+        console.error('Helicopter list failed', error)
         state = {
           ...state,
           helicopters: [],
           loading: false,
-          error: toErrorMessage(error),
+          loadError: toErrorMessage(error),
         }
         publishRuntime()
       }
     },
     upsertSlot: async (input) => {
       const missionId = state.activeMissionId
-      if (missionId === null || state.saving || state.loading) {
+      if (missionId === null || state.saving || state.loading || state.loadError !== null) {
         return null
       }
       const token = refreshToken
       const note = failureNote('save', missionId, input.slot_key, input.call_sign, input)
+      writing.set(missionId, token)
 
       state = {
         ...state,
@@ -149,26 +162,25 @@ export async function startHelicopterRuntime(
         console.error('Helicopter save failed', error)
         note.report(toErrorMessage(error))
         if (token !== refreshToken) return null
-        state = {
-          ...state,
-          saving: false,
-          error: toErrorMessage(error),
-        }
-        publishRuntime()
+        await reconcile(missionId, toErrorMessage(error))
         return null
+      } finally {
+        await releaseWrite(missionId, token)
       }
     },
-    clearSlot: async (slotKey) => {
-      if (state.saving || state.loading) {
+    clearSlot: async (slotKey, expected) => {
+      if (state.saving || state.loading || state.loadError !== null) {
         return false
       }
       const token = refreshToken
 
-      const helicopter = state.helicopters.find((entry) => entry.slot_key === slotKey)
-      if (helicopter === undefined) {
+      const helicopter = expected ?? state.helicopters.find((entry) => entry.slot_key === slotKey)
+      if (helicopter === undefined || helicopter.mission_id !== state.activeMissionId || helicopter.slot_key !== slotKey) {
         return false
       }
       const note = failureNote('clear', helicopter.mission_id, slotKey, helicopter.call_sign)
+      const missionId = helicopter.mission_id
+      writing.set(missionId, token)
 
       state = {
         ...state,
@@ -179,18 +191,20 @@ export async function startHelicopterRuntime(
       publishRuntime()
 
       try {
-        const didDelete = await dependencies.helicopterStore.deleteHelicopter(helicopter.id)
+        const didDelete = await dependencies.helicopterStore.deleteHelicopter(helicopter.id, helicopter)
         if (!didDelete) note.reportNotFound()
         if (token !== refreshToken) return false
-        if (didDelete) note.clear()
+        if (!didDelete) {
+          await reconcile(missionId, 'Could not clear this helicopter. Check the slot before trying again.')
+          return false
+        }
+        note.clear()
         state = {
           ...state,
-          helicopters: didDelete
-            ? state.helicopters.filter((entry) => entry.id !== helicopter.id)
-            : state.helicopters,
+          helicopters: state.helicopters.filter((entry) => entry.id !== helicopter.id),
           saving: false,
           clearingSlot: null,
-          error: didDelete ? null : 'Could not clear this helicopter. Check the slot before trying again.',
+          error: null,
         }
         publishRuntime()
         return didDelete
@@ -198,16 +212,31 @@ export async function startHelicopterRuntime(
         console.error('Helicopter clear failed', error)
         note.report(toErrorMessage(error))
         if (token !== refreshToken) return false
-        state = {
-          ...state,
-          saving: false,
-          clearingSlot: null,
-          error: toErrorMessage(error),
-        }
-        publishRuntime()
+        await reconcile(missionId, toErrorMessage(error))
         return false
+      } finally {
+        await releaseWrite(missionId, token)
       }
     },
+  }
+  return controller
+
+  /** A superseded request cannot release a newer writer after reconciliation. */
+  async function releaseWrite(missionId: string, token: number) {
+    if (writing.get(missionId) !== token) return
+    writing.delete(missionId)
+    if (token !== refreshToken && state.activeMissionId === missionId) await controller.refreshMission(missionId)
+  }
+
+  /** A refused write or lost reply can mean the visible roster is stale. Never repeat the write. */
+  async function reconcile(missionId: string, message: string) {
+    writing.delete(missionId)
+    state = { ...state, saving: false, clearingSlot: null }
+    const token = refreshToken + 1
+    await controller.refreshMission(missionId)
+    if (refreshToken !== token) return
+    state = { ...state, error: message }
+    publishRuntime()
   }
 
   /**

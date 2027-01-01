@@ -3,8 +3,10 @@ const fsSync = require('node:fs')
 const path = require('node:path')
 const { createHash, randomUUID } = require('node:crypto')
 const { readBoundedGpxSource } = require('./gpx-source-reader.cjs')
+const { createSavedGpxMapReader } = require('./gpx-saved-map.cjs')
 const { canTrustGpxStatFingerprint } = require('./gpx-watched-fingerprint.cjs')
 const { normalizeMarkerGridReference, retainMarkerGridReference } = require('../shared/marker-grid-reference.mjs')
+const { verifyAircraftRecord, validAircraftHeading } = require('../shared/helicopter-record.mjs')
 
 const Database = require('better-sqlite3')
 const { DATABASE_FILE_NAME, liveStorageFailure } = require('./live-mission-storage.cjs')
@@ -557,6 +559,7 @@ function normalizeCoverageChunkReadInput(value) {
  */
 function createElectronMissionStore(options) {
   const databasePath = path.join(options.userDataPath, DATABASE_FILE_NAME)
+  const verifyGpxMapPage = createSavedGpxMapReader(databasePath)
   const backupPath = path.join(options.userDataPath, BACKUP_FILE_NAME)
   const archiveDirectory = path.join(options.userDataPath, ARCHIVE_DIRECTORY_NAME)
   const ingestAnomalyOutboxDirectory = path.join(
@@ -3081,7 +3084,12 @@ function createElectronMissionStore(options) {
       missionId,
       () => all(db, 'SELECT * FROM helicopters WHERE mission_id = ? ORDER BY slot_key ASC', missionId),
     ),
-    deleteHelicopter: async (helicopterId) => deleteById(db, 'helicopters', helicopterId),
+    deleteHelicopter: async (helicopterId, expected) => db.transaction(() => {
+      const current = db.prepare('SELECT * FROM helicopters WHERE id = ?').get(helicopterId)
+      if (!current) return false
+      verifyAircraftRecord(current, expected, helicopterId)
+      return deleteById(db, 'helicopters', helicopterId)
+    }).immediate(),
     upsertGpxImport: async (input) => projectGpxImportForRenderer(upsertGpxEvidence(db, input)),
     listGpxImports: async (missionId) => readLiveMissionReviewFacet(
       missionId,
@@ -3120,10 +3128,10 @@ function createElectronMissionStore(options) {
       input?.missionId,
       () => listGpxImportProjectionPage(db, input),
     ),
-    listGpxMapProjectionPage: async (input) => readLiveMissionReviewFacet(
-      input?.missionId,
-      () => listGpxMapProjectionPage(db, input),
-    ),
+    listGpxMapProjectionPage: async (input) => {
+      const page = readLiveMissionReviewFacet(input?.missionId, () => listGpxMapProjectionPage(db, input))
+      return trackLiveMissionReviewRead(input.missionId, () => verifyGpxMapPage(page))
+    },
     listGpxImportRevisionPage: async (input) =>
       listGpxImportRevisionProjectionPage(db, input),
     listGpxImportIssues: async (input) => listGpxImportIssues(db, input),
@@ -9965,6 +9973,11 @@ function clampAuditLimit(requestedLimit) {
  * is kept apart from the save time used for the row and its audit event.
  */
 function upsertHelicopter(db, input) {
+  return db.transaction(() => writeHelicopter(db, input)).immediate()
+}
+
+/** The write lock covers the occupancy check, observation, audit and returned row. */
+function writeHelicopter(db, input) {
   ensureWritableMission(db, input.mission_id)
   validateLatLon(input.lat, input.lon, 'Helicopter')
   for (const field of ['altitude', 'speed', 'heading']) {
@@ -9972,28 +9985,29 @@ function upsertHelicopter(db, input) {
       throw new Error(`Helicopter ${field} must be a finite number, or blank if it is not known.`)
     }
   }
-  const existing = db.prepare('SELECT id, lat, lon, altitude, speed, heading, last_update FROM helicopters WHERE mission_id = ? AND slot_key = ?').get(input.mission_id, input.slot_key)
-  const id = input.id ?? existing?.id ?? randomUUID()
+  if (input.heading != null && !validAircraftHeading(input.heading)) {
+    throw new Error('Helicopter heading must be between 0 and 360 degrees, or blank.')
+  }
+  const existing = db.prepare('SELECT * FROM helicopters WHERE mission_id = ? AND slot_key = ?').get(input.mission_id, input.slot_key)
+  verifyAircraftRecord(existing, input.expected, input.id)
+  const id = existing?.id ?? randomUUID()
   const savedAt = now()
   const lastUpdate = resolveHelicopterLastUpdate(input, existing, savedAt)
   const audit = AUDIT_EVENT_TABLES.helicopters
-  const transaction = db.transaction(() => {
-    db.prepare(`INSERT INTO helicopters (id, mission_id, slot_key, call_sign, hex_id, lat, lon, altitude, speed, heading, last_update, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(mission_id, slot_key) DO UPDATE SET
-        call_sign = excluded.call_sign, hex_id = excluded.hex_id, lat = excluded.lat, lon = excluded.lon,
-        altitude = excluded.altitude, speed = excluded.speed, heading = excluded.heading,
-        last_update = excluded.last_update, updated_at = excluded.updated_at`)
-      .run(id, input.mission_id, input.slot_key, input.call_sign, input.hex_id ?? null, input.lat, input.lon, input.altitude ?? null, input.speed ?? null, input.heading ?? null, lastUpdate, savedAt, savedAt)
-    insertEvent(
-      db,
-      input.mission_id,
-      existing === undefined ? audit.created : audit.updated,
-      savedAt,
-      audit.upsertDetails({ id, slot_key: input.slot_key, call_sign: input.call_sign, hex_id: input.hex_id ?? null, last_update: lastUpdate }),
-    )
-  })
-  transaction()
+  db.prepare(`INSERT INTO helicopters (id, mission_id, slot_key, call_sign, hex_id, lat, lon, altitude, speed, heading, last_update, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(mission_id, slot_key) DO UPDATE SET
+      call_sign = excluded.call_sign, hex_id = excluded.hex_id, lat = excluded.lat, lon = excluded.lon,
+      altitude = excluded.altitude, speed = excluded.speed, heading = excluded.heading,
+      last_update = excluded.last_update, updated_at = excluded.updated_at`)
+    .run(id, input.mission_id, input.slot_key, input.call_sign, input.hex_id ?? null, input.lat, input.lon, input.altitude ?? null, input.speed ?? null, input.heading ?? null, lastUpdate, savedAt, savedAt)
+  insertEvent(
+    db,
+    input.mission_id,
+    existing === undefined ? audit.created : audit.updated,
+    savedAt,
+    audit.upsertDetails({ id, slot_key: input.slot_key, call_sign: input.call_sign, hex_id: input.hex_id ?? null, last_update: lastUpdate }),
+  )
   return getById(db, 'helicopters', id, 'Helicopter')
 }
 
