@@ -151,7 +151,9 @@ function createGpxMoves(db, { ready, record, afterLink }) {
       // A file can reappear while a stale panel still offers it for moving.
       // Let the normal scan reconcile it before acting on either pathname.
       const status = await readSources(missionId, false, '')
-      if (status.gpxSources?.[id]?.missingPaths.includes(source) ||
+      const record = status.gpxSources?.[id]
+      if (!record || record.retired || record.unchecked || record.unverifiable || record.pendingPaths?.length ||
+        !record.paths.includes(source) || record.missingPaths.includes(source) ||
         status.unconfirmedGpxFolders?.some(location => location.root === root)) {
         throw new Error('Check the GPX drive and rescan the watched folder before moving this file.')
       }

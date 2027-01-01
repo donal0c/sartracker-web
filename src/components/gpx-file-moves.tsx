@@ -43,10 +43,18 @@ export function GpxFileMoves({ missionId, root, disabled, move, folders }: {
     return () => { invalidate(); stop(); stopMission() }
   }, [missionId, root])
   const prefix = folderPrefix(root)
-  const files = Object.entries(records ?? {}).flatMap(([id, row]) => row.retired ? [] : row.paths
-    .filter(file => file.startsWith(prefix) && !row.missingPaths.includes(file) &&
+  const uncertainRoot = useGpxStore(state => state.unconfirmedGpxFolders?.some(location => location.root === root))
+  let needsScan = !records || uncertainRoot
+  const files = Object.entries(records ?? {}).flatMap(([id, row]) => {
+    if (row.retired || uncertainRoot) return []
+    if (row.unchecked || row.unverifiable || row.pendingPaths?.length) {
+      if (row.paths.some(file => file.startsWith(prefix))) needsScan = true
+      return []
+    }
+    return row.paths.filter(file => file.startsWith(prefix) && !row.missingPaths.includes(file) &&
       file.slice(prefix.length).toLowerCase().includes(query.toLowerCase()))
-    .map(file => ({ id, row, file })))
+      .map(file => ({ id, row, file }))
+  })
   const chosen = files.find(item => item.file === source)
   const options = ['', ...(folders ?? [])].filter(name => source !== folderPrefix(name ? prefix + name : root) + folderName(source))
   const suggestion = suggestedFolder(source, options)
@@ -113,6 +121,7 @@ export function GpxFileMoves({ missionId, root, disabled, move, folders }: {
         <button type="button" className={button} disabled={busy} onClick={() => setDeferring(false)}>Cancel</button>
       </> : <button type="button" className={button} disabled={unavailable} data-testid="gpx-move-defer" onClick={() => setDeferring(true)}>Record for manual recovery</button>}
     </> : <>
+      {needsScan && <p role="status">Unverified files cannot move. Check the drive, rescan watches and review GPX groups and days.</p>}
       <input className={field} disabled={busy} placeholder="Filter files by name or folder" aria-label="Filter GPX files"
         value={query} onChange={event => { setQuery(event.target.value); setSource(''); setFolder('*'); setPreview(null) }} />
       {files.length > 50 && <p>First 50 of {files.length} files. Filter to find the exact path.</p>}
