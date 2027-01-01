@@ -36,6 +36,7 @@ function createGpxWatchedFolderStore(options) {
   const auditPath = path.join(options.userDataPath, WATCHED_FOLDERS_AUDIT_FILE_NAME)
   let queue = Promise.resolve()
   let readingTree = false
+  let watchRevision = 0
 
   /**
    * Runs one operation after every earlier one has settled.
@@ -78,6 +79,7 @@ function createGpxWatchedFolderStore(options) {
   }
 
   return {
+    watchRevision: () => watchRevision,
     /** A write requires this mission's exact saved watch, not a generic readable path. */
     areaFolder: async (action, mission, root, name) => {
       const missionId = readMissionId(mission)
@@ -189,6 +191,7 @@ function createGpxWatchedFolderStore(options) {
       try {
         if (file.status === 'damaged' || (file.status === 'ok' && file.mainDamaged)) await keepDamagedCopy(filePath)
         await writeJsonDurably(filePath, payload)
+        watchRevision++
       } catch (error) {
         await recordOutcome({ event: 'gpx_watched_folders_change_failed', reason: describeError(error) }).catch(() => undefined)
         throw error
@@ -400,6 +403,8 @@ function describeError(error) {
 }
 
 module.exports = {
+  writeJsonDurably,
+  appendLineDurably,
   createGpxWatchedFolderStore,
   WATCHED_FOLDERS_FILE_NAME,
   WATCHED_FOLDERS_BACKUP_FILE_NAME,

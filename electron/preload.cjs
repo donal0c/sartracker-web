@@ -1409,6 +1409,11 @@ contextBridge.exposeInMainWorld('sartrackerElectron', {
       projectPr5ScalarForIpc(missionId, 'Mission id', 200), projectPr5ScalarForIpc(root, 'GPX directory path', 4096),
       projectPr5ScalarForIpc(name, 'Area folder name', 255))
   },
+  readGpxSources(missionId, complete = false, version = '', scope = '') {
+    if (typeof scope !== 'string' || scope.length > 1_300_000) throw new Error('Invalid GPX watch scope.')
+    if (typeof complete !== 'boolean' || typeof version !== 'string' || version.length > 64) throw new Error('Invalid GPX source request.')
+    return ipcRenderer.invoke('sartracker:gpx-sources', projectPr5ScalarForIpc(missionId, 'Mission id', 200), complete, version, scope)
+  },
   loadWatchedGpxFolders(missionId) {
     return ipcRenderer.invoke(
       LOAD_WATCHED_GPX_FOLDERS_CHANNEL,

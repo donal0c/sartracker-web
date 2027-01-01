@@ -98,6 +98,7 @@ export type GpxSavedWatches = {
 }
 
 export type GpxWatchedFolderStoreBoundary = {
+  readonly readGpxSources?: (mission: string, complete: boolean, version: string, scope: string) => Promise<GpxSourceState & { version: string }>
   /** The mission's saved folders; `warning` says when they came from the backup copy. */
   readonly loadWatchedFolders: (missionId: string) => Promise<GpxSavedWatches>
   /** `backupWarning` says when the list saved but its backup copy did not. */
@@ -256,6 +257,10 @@ export async function startGpxRuntime(
   let areaGeneration = 0
   // A change of scope invalidates results but cannot interrupt a drive read.
   let readingArea = false
+  let sourceVersion = ''
+  let sourceRequest = 0
+  let sourceNotice: string | null = null
+  let sourceError = ''
   let pendingArea: { root: string | null; missionToken: number } | null = null
   // Saves wait for the mission's saved watches to be restored, and run one at
   // a time, each writing that mission's list as it stands then, even after the
@@ -306,12 +311,17 @@ export async function startGpxRuntime(
       const previousMissionId = state.activeMissionId
       if (missionId !== previousMissionId) {
         missionGeneration += 1
+        sourceRequest++
+        sourceVersion = ''
+        sourceNotice = null
+        sourceError = ''
         areaGeneration += 1
         savedPresentations.clear()
       }
       state = {
         ...state,
         activeMissionId: missionId,
+        ...(missionId === previousMissionId ? {} : { gpxSources: {}, missingGpxIds: [], returnedRetiredGpxIds: [], gpxSourceWarning: null }),
         imports: missionId === previousMissionId ? state.imports : [],
         outings: missionId === previousMissionId ? state.outings : [],
         watchedDirectories: missionId === previousMissionId ? state.watchedDirectories : [],
@@ -395,6 +405,8 @@ export async function startGpxRuntime(
             : state.error,
         }
         publishRuntime()
+        await refreshSources()
+        if (token !== refreshToken || state.activeMissionId !== missionId) return
         await refreshMap(missionId, () => token === refreshToken && state.activeMissionId === missionId)
         await savedWatches
       } catch (error) {
@@ -462,6 +474,7 @@ export async function startGpxRuntime(
       }
       publishRuntime()
       recordSavedPresentation(missionId, missionToken, selected, updatedImport)
+      await refreshSources()
       return updatedImport
     },
     setAreaRoot: async (root) => {
@@ -492,6 +505,7 @@ export async function startGpxRuntime(
           watchResumePending: root !== null || state.watchResumePending,
           ...(backupWarning ? { watchNotice: { tone: 'problem' as const, message: describeBackupWarning(backupWarning) } } : {}) }
         publishRuntime()
+        await refreshSources()
       }).finally(() => { if (pendingArea === request) pendingArea = null })
       // Reopening waits for the write. A failure goes back to the initiating panel.
       watchSaves = save.catch(() => undefined)
@@ -546,7 +560,12 @@ export async function startGpxRuntime(
           return operationResult('stale')
         }
         try {
-          return await importPathsIntoRuntime(listing.paths, missionId, missionToken, WATCHED_FOLDER_SCAN)
+          const result = await importPathsIntoRuntime(listing.paths, missionId, missionToken, WATCHED_FOLDER_SCAN)
+          if (missionGeneration === missionToken && result.outcome !== 'refused' && result.outcome !== 'stale') {
+            await refreshSources(state.watchedDirectories.length === 1 && listing.omittedCount === 0 &&
+              !result.failures?.length && !result.retiredIssueCount && result.outcome !== 'failed')
+          }
+          return result
         } finally {
           // Files beyond the listing cap were never sent, whatever happened to the ones that were [coordinator 1].
           publishScanNotices([describeOmittedWatchedFiles(normalizedPath, listing.omittedCount)], missionId, missionToken)
@@ -576,7 +595,7 @@ export async function startGpxRuntime(
       const missionId = state.activeMissionId
       if (missionId !== null) {
         watchListByMission.set(missionId, state.watchedDirectories)
-        void saveWatches(missionId, missionGeneration, 'removed')
+        void saveWatches(missionId, missionGeneration, 'removed').then(() => refreshSources())
       }
     },
     resumeWatchedDirectories: async () => {
@@ -610,6 +629,7 @@ export async function startGpxRuntime(
       let areaIncomplete = false
       let hadFailure = false
       const areaToken = areaGeneration
+      const watched = state.watchedDirectories
       // Published after every folder, so a later folder's import cannot clear an earlier warning.
       const omissions: (string | null)[] = []
       // One folder that cannot be listed or imported must not stop the others [DON-350] [M-40].
@@ -677,6 +697,15 @@ export async function startGpxRuntime(
         }
       }
 
+      if (missionToken !== missionGeneration || areaToken !== areaGeneration || watched !== state.watchedDirectories) {
+        return operationResult('stale', imported, failures)
+      }
+      const complete = watched.length > 0 && !areaIncomplete && !hadFailure && !failures.length &&
+        !retiredIssueCount && !omissions.some(Boolean)
+      if (complete || imported.length) {
+        if (!await refreshSources(complete)) areaIncomplete = true
+        if (missionToken !== missionGeneration || areaToken !== areaGeneration) return operationResult('stale', imported, failures)
+      }
       publishScanNotices(
         [
           fileFailuresOf(failures, folderFailures).length > 0
@@ -732,6 +761,7 @@ export async function startGpxRuntime(
       }
       publishRuntime()
       await refreshMap(missionId, () => missionToken === missionGeneration && state.activeMissionId === missionId)
+      if (missionToken === missionGeneration) await refreshSources()
       return true
     },
     assignImportToOuting: async (selected, outingId, assignedBy) => {
@@ -749,6 +779,7 @@ export async function startGpxRuntime(
       }))
       if (!state.imports.some((entry) => matchesSelection(entry, selected))) return updated
       recordSavedPresentation(missionId, missionToken, selected, updated)
+      await refreshSources()
       if (token !== refreshToken || state.activeMissionId !== missionId) return updated
       state = {
         ...state,
@@ -763,6 +794,32 @@ export async function startGpxRuntime(
     },
   }
   return controller
+
+  /** A source check never changes layer preferences, retired evidence, or track geometry. */
+  async function refreshSources(complete = false): Promise<boolean> {
+    const read = dependencies.watchedFolderStore?.readGpxSources
+    const mission = state.activeMissionId
+    if (!mission || !read) return true
+    const token = ++sourceRequest
+    try {
+      const { version, ...next } = await read(mission, complete, sourceVersion,
+        JSON.stringify([state.watchedDirectories, state.areaRoot ?? null]))
+      if (token !== sourceRequest) return false
+      if (version === sourceVersion && (!complete || !sourceError)) return true
+      if (complete) sourceError = ''
+      if (version !== sourceVersion) sourceNotice = next.gpxSourceWarning ?? null
+      sourceVersion = version
+      state = { ...state, ...next, gpxSourceWarning: sourceError ? sourceError + (sourceNotice ?? '') : sourceNotice }
+    } catch (error) {
+      if (token !== sourceRequest) return false
+      sourceError = 'GPX source status uncertain. ' + describeWatchError(error) + ' Rescan watches. '
+      state = { ...state, gpxSourceWarning: sourceError + (sourceNotice ?? '') }
+      publishRuntime()
+      return false
+    }
+    publishRuntime()
+    return true
+  }
 
   /** Never substitute a newer row for the one that supplied the operator's controls. */
   function selectedTrack(selected: GpxTrackImport) {
@@ -1197,6 +1254,7 @@ export async function startGpxRuntime(
       }
       publishRuntime()
       if (projectionChanged) await refreshMap(missionId, isCurrent)
+      if (!source.skipRetiredSources && isCurrent()) await refreshSources()
       return operationResult(
         imports.length > 0 ? 'imported' : nativeFailures.length > 0 ? 'failed' : 'empty',
         imports,

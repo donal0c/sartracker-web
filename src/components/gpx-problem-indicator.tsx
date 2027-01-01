@@ -10,7 +10,7 @@ import { FIRST_SCAN } from '../features/gpx/start-gpx-runtime'
 export function GpxProblemIndicator(props: { readonly onOpenGpx: () => void }) {
   const actionResults = useGpxStore((state) => state.actionResults)
   const activeMissionId = useGpxStore((state) => state.activeMissionId)
-  const areaWarning = useGpxStore(state => state.areaScanWarning)
+  const areaWarning = useGpxStore(state => state.gpxSourceWarning || state.areaScanWarning)
   const problems = actionResults.filter((entry) => entry.unseen)
   const [first] = problems
   if (first === undefined && !areaWarning) return null

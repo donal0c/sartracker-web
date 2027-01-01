@@ -60,6 +60,7 @@ export function GpxImportPanel() {
   const watchedDirectories = useGpxStore((state) => state.watchedDirectories)
   const activeTree = useGpxStore(state => state.areaRoot)
   const scanWarning = useGpxStore(state => state.areaScanWarning)
+  const sourceWarning = useGpxStore(state => state.gpxSourceWarning)
   const [foldersOpen, setFoldersOpen] = useState(false)
   const [chosenRoot, setChosenRoot] = useState<{ mission: string; path: string; group: typeof groupGpxPage } | null>(null)
   const openMissionId = useMissionStore((state) => state.currentMission?.id ?? null)
@@ -196,6 +197,7 @@ export function GpxImportPanel() {
         </p>
       ) : null}
       {scanWarning && <p className="mt-3 text-sm font-semibold text-rose-300" role="alert" data-testid="gpx-area-warning">{scanWarning}</p>}
+      {sourceWarning && <p className="mt-3 text-sm font-semibold text-rose-300 break-words" role="alert" data-testid="gpx-source-warning">{sourceWarning}</p>}
       {watchNotice !== null ? (
         <p
           className={`mt-3 text-sm ${watchNotice.tone === 'problem' ? 'font-semibold text-rose-300' : 'text-emerald-300'}`}

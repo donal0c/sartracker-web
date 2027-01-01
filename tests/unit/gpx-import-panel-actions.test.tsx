@@ -33,6 +33,14 @@ describe('GPX operator action results [DON-274]', () => {
   })
   afterEach(() => { act(() => root.unmount()); host.remove() })
 
+  it('keeps disk-sync warnings separate from the watch and result messages [DON-536]', () => {
+    useGpxStore.setState({ gpxSourceWarning: 'A retired track returned. Choose Restore.', areaScanWarning: 'Check the drive' })
+    act(() => root.render(createElement(GpxImportPanel)))
+    expect(host.textContent).toContain('A retired track returned. Choose Restore.')
+    expect(host.textContent).toContain('Check the drive')
+    act(() => useGpxStore.setState({ gpxSourceWarning: null }))
+  })
+
   it('distinguishes a partial scope from an individual GPX file import failure [DON-536]', async () => {
     const rescanWatchedDirectories = vi.fn().mockResolvedValue({ outcome: 'empty', imports: [], areaIncomplete: true, unchangedCount: 4 })
     useGpxStore.setState({ controller: { rescanWatchedDirectories } as unknown as GpxRuntimeController })
