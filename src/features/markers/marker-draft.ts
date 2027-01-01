@@ -17,6 +17,7 @@ import {
   wgs84ToITM,
   wgs84ToTM65,
 } from '../../lib/coordinates'
+import { describeSavedTextOverLimit, SAVED_NAME_LIMIT, SAVED_NOTES_LIMIT } from '../../lib/saved-text-limit'
 
 export const MAX_CASUALTY_TREATMENT_LOG_BYTES = 512 * 1_024
 
@@ -212,6 +213,20 @@ export function getCasualtyValidationErrors(
   return missing
 }
 
+/** Says which typed marker fields are too long for the save step [DON-478]. A field this type does not save is ignored. */
+export function getMarkerTextLimitErrors(
+  draft: Pick<MarkerDraft, 'type' | 'name' | 'description' | 'foundBy' | 'updatedBy' | 'coordinatorIds'>,
+) {
+  const check = (label: string, value: string, limit: number) => describeSavedTextOverLimit(label, value.trim(), limit)
+  return {
+    name: check('Name', draft.name, SAVED_NAME_LIMIT),
+    description: check('Description', draft.description, SAVED_NOTES_LIMIT),
+    foundBy: draft.type === 'clue' || draft.type === 'casualty' ? check('Found By', draft.foundBy, SAVED_NAME_LIMIT) : null,
+    updatedBy: check('Updated By', draft.updatedBy, SAVED_NAME_LIMIT),
+    coordinatorIds: check('Coordinator IDs', normalizeCoordinatorIds(draft.coordinatorIds), SAVED_NOTES_LIMIT),
+  }
+}
+
 /**
  * Builds the backend persistence payload for a marker draft.
  */
@@ -233,6 +248,10 @@ export function buildMarkerSaveInput({
       throw new Error('Evacuation Priority is required for casualty markers.')
     }
   }
+
+  const tooLong = getMarkerTextLimitErrors(draft)
+  const problem = tooLong.name ?? tooLong.description ?? tooLong.foundBy ?? tooLong.updatedBy ?? tooLong.coordinatorIds
+  if (problem !== null) throw new Error(problem)
 
   return {
     id: draft.id,

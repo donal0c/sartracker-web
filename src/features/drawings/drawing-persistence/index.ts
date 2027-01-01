@@ -8,7 +8,9 @@ import {
   buildTextLabelDrawingInput,
   createTextLabelDraftFromDrawing,
 } from './text-label-drawing-persistence'
+import { SAVED_NOTES_LIMIT } from '../../../lib/saved-text-limit'
 import {
+  assertSavedTextFits,
   DrawingInputValidationError,
   editDrawingDescription,
   sameNumberInput,
@@ -26,6 +28,7 @@ export function buildDrawingInput({
   original,
 }: BuildDrawingInputArgs) {
   try {
+    if (draft.type !== 'text_label') assertSavedTextFits('Description', draft.description, SAVED_NOTES_LIMIT)
     switch (draft.type) {
       case 'line':
         if (original?.type === 'line' && lineHasSameInputs(draft, original)) {
