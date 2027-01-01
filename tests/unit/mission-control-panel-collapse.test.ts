@@ -214,6 +214,9 @@ describe('MissionControlPanel collapse behavior', () => {
       const text = query('[data-testid="mission-photo-records-conflict"]')?.textContent
       expect(text).toMatch(/photo or marker records do not match.*nothing was changed.*contact support/iu)
       expect(text).not.toMatch(/cleanup/iu)
+      const storage = query('[data-testid="mission-storage-state"]')?.textContent
+      expect(storage).toBe('Storage: Photo or marker records do not match')
+      expect(document.body.textContent).not.toContain('photo_records_conflict')
       for (const control of ['finalize', 'unlock', 'cleanup']) {
         expect(query(`[data-testid="mission-${control}-btn"]`)).toBeNull()
       }

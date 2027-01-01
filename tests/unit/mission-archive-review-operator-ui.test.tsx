@@ -203,6 +203,20 @@ describe('Mission archive review operator UI [DON-253 / BCP-16]', () => {
     expect(onRequestCleanup).toHaveBeenCalledWith(MISSION_ONE)
   })
 
+  it('says in plain words that a damaged restore does not match, and what to do [DON-529]', () => {
+    renderControl(createControlProps({
+      timeline: [{ mission: { ...MISSION_ONE, storage_state: 'photo_records_conflict' }, archives: [] }],
+    }))
+    expect(query(`[data-testid="archive-storage-state-${MISSION_ONE.id}"]`)?.textContent)
+      .toBe('Storage: Photo or marker records do not match')
+    expect(text()).not.toContain('photo_records_conflict')
+    expect(query(`[data-testid="archive-photo-records-conflict-${MISSION_ONE.id}"]`)?.textContent)
+      .toMatch(/nothing was changed.*leave the mission files untouched.*support bundle.*contact support/iu)
+
+    renderControl(createControlProps())
+    expect(query(`[data-testid="archive-photo-records-conflict-${MISSION_ONE.id}"]`)).toBeNull()
+  })
+
   it('opens a neutral cleanup review before resumability is known in Saved Mission Archives', () => {
     const interruptedMission: Mission = {
       ...MISSION_ONE,

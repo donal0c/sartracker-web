@@ -4,7 +4,7 @@ import { ResumeMissionChoice } from './workspace/resume-mission-choice'
 
 import { useMissionControlViewModel, type HistoryRetryState } from '../features/mission/use-mission-control-view-model'
 import { formatMissionDuration } from '../features/mission/mission-timers'
-import { PHOTO_RECORDS_CONFLICT_GUIDANCE, archiveRecoveryGuidance } from '../features/mission/mission-archive-error'
+import { PHOTO_RECORDS_CONFLICT_GUIDANCE, archiveRecoveryGuidance, missionStorageLabel } from '../features/mission/mission-archive-error'
 import { selectMissionPhasePresentation } from '../features/mission/mission-phase-presentation'
 import {
   OpenOutingFinishOffer,
@@ -551,7 +551,9 @@ export function MissionControlPanel({
                 >
                   Storage:{' '}
                   <span className="font-mono uppercase">
-                    {governanceMission.storage_state ?? 'unknown - controls unavailable'}
+                    {governanceMission.storage_state === undefined
+                      ? 'unknown - controls unavailable'
+                      : missionStorageLabel(governanceMission.storage_state)}
                   </span>
                 </p>
                 {governanceMission.finish_time ? (

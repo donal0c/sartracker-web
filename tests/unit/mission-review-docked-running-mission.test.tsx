@@ -723,6 +723,22 @@ describe('docked Review follows the running mission [audit B9]', { timeout: 30_0
     expect(notices()).toHaveLength(2)
   })
 
+  it('puts Dismiss and the advice before the long details, so neither needs scrolling [DON-529]', async () => {
+    await openReview()
+    await act(async () => useReviewFailureStore.getState().reportFailure({
+      key: 'one', kind: 'pass', missionName: FIRST_NAME, details: ['Notes: long entry'], reason: 'Disk is full.',
+    }))
+    const text = host.querySelector('[data-testid="review-failure"]')!.textContent!
+    const order = ['not recorded for', 'Dismiss', 'Disk is full.', 'Check Search Passes', 'Notes: long entry']
+      .map((part) => text.indexOf(part))
+    expect(order).not.toContain(-1)
+    expect(order).toEqual([...order].sort((left, right) => left - right))
+    // The full instruction stays, in full.
+    expect(field('review-failure-advice')?.textContent).toBe(
+      'Keep a note of these details. Check Search Passes for that mission before entering them again. If the record is there, dismiss this notice before recording another search with the same details.',
+    )
+  })
+
   it('shows failed pass times exactly as entered, fractions of a second included', async () => {
     const first = await startMission(FIRST_NAME, FIRST_MARKER, 52.01)
     await addSearchArea(first, FIRST_AREA)

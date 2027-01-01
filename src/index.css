@@ -832,6 +832,14 @@ body {
 .ws-menu > button:hover, .ws-menu > a:hover { background: var(--ws-raised); }
 .ws-menu-row { padding: 0.25rem 0; }
 .ws-menu-version { padding: 0.25rem 0.6rem 0; font-size: 11px; color: var(--ws-muted); overflow-wrap: anywhere; }
+/* Docked Review on a small screen: a failure notice takes less height, and the
+   note, tabs and form scroll together so the form always has room (DON-529). */
+@media (max-height: 899px), (max-width: 1279px) {
+  .sar-review-failures { max-height: 32vh; padding-block: 0.5rem; }
+  .sar-review-docked-content { overflow-y: auto; }
+  .sar-review-docked-content > * { flex: none; }
+  .sar-review-docked-content > [data-testid='mission-review-workspace'] { overflow-y: visible; }
+}
 /* At narrow widths the logo, mission name and bar buttons give up room so
    three tracking problems can be read in full, in the wider fonts of the
    team's Linux laptops too (DON-261). The bar's height does not change. */

@@ -319,17 +319,6 @@ export function MissionReviewWorkspace() {
         </Suspense>
       ) : null}
 
-      {docked ? (
-        <p
-          className="border-b border-amber-400/40 bg-amber-400/10 px-6 py-2 text-[12px] font-semibold text-amber-100"
-          data-testid="mission-review-docked-readonly-note"
-          role="status"
-        >
-          Replay is read-only and does not change the live map. Search Operations records only
-          explicit coordinator evidence — close Review or press Esc to return full width.
-        </p>
-      ) : null}
-
       <ReviewFailureNotice />
 
       <div
@@ -343,7 +332,8 @@ export function MissionReviewWorkspace() {
             Refresh are bound to the running mission above. Full-screen modal Review
             (no live mission) keeps the selector for cross-mission audit.
           */}
-          <aside className={`border-r border-stone-800 px-5 py-5 ${docked ? 'hidden' : ''}`}>
+          {/* Scrolls by itself: a grid that hides its overflow cut the archive advice off on a short screen [DON-529]. */}
+          <aside className={`min-h-0 overflow-y-auto border-r border-stone-800 px-5 py-5 ${docked ? 'hidden' : ''}`}>
             <div className="rounded-2xl border border-stone-800 bg-stone-900/30 p-4">
               <p className={reviewHeadingClass}>
                 Mission Selector
@@ -427,7 +417,18 @@ export function MissionReviewWorkspace() {
             </div>
           </aside>
 
-          <section className="flex min-h-0 min-w-0 flex-col px-6 py-5">
+          {/* On a small screen the docked section scrolls as one, so a failure notice cannot squeeze the form out [DON-529]. */}
+          <section className={`flex min-h-0 min-w-0 flex-col px-6 py-5 ${docked ? 'sar-review-docked-content' : ''}`}>
+            {docked ? (
+              <p
+                className="-mx-6 -mt-5 mb-5 shrink-0 border-b border-amber-400/40 bg-amber-400/10 px-6 py-2 text-[12px] font-semibold text-amber-100"
+                data-testid="mission-review-docked-readonly-note"
+                role="status"
+              >
+                Replay is read-only and does not change the live map. Search Operations records only
+                explicit coordinator evidence — close Review or press Esc to return full width.
+              </p>
+            ) : null}
             {/* Wraps, so a docked Review narrowed for the map keeps every tab reachable (DON-368). */}
             <div className="flex flex-wrap items-center gap-2 border-b border-stone-800 pb-3">
               <TabButton
