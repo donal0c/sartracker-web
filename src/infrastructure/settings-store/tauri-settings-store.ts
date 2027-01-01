@@ -1,5 +1,7 @@
 import { invoke } from '@tauri-apps/api/core'
-import { changesTrackingServer, SERVER_LOCK_MESSAGE } from '../../../shared/tracking-server.mjs'
+import {
+  changesTrackingServer, LOGIN_DESTINATION_MESSAGE, reusesLoginElsewhere, SERVER_LOCK_MESSAGE,
+} from '../../../shared/tracking-server.mjs'
 import { useMissionStore } from '../../features/mission/mission-store'
 import { useSettingsApplyStore } from '../../features/settings/settings-apply-store'
 
@@ -55,6 +57,7 @@ export async function saveAppSettings(input: AppSettingsDraft): Promise<AppSetti
         changesTrackingServer(previous.dataSource.baseUrl, input.dataSource.baseUrl)) {
         throw new Error(SERVER_LOCK_MESSAGE)
       }
+      assertLoginDestination(previous, input)
       return notifySettingsUpdated(await invoke<AppSettings>('save_app_settings', { input }))
     })
     tauriSaveTail = save.then(() => undefined, () => undefined)
@@ -71,6 +74,7 @@ export async function saveAppSettings(input: AppSettingsDraft): Promise<AppSetti
     changesTrackingServer(readBrowserSettings().dataSource.baseUrl, input.dataSource.baseUrl)) {
     throw new Error(SERVER_LOCK_MESSAGE)
   }
+  assertLoginDestination(readBrowserSettings(), input)
   const next = toBrowserSettings(input)
   updateBrowserSecret(input)
   window.localStorage.setItem(BROWSER_SETTINGS_STORAGE_KEY, JSON.stringify(withoutBrowserSecretState(next)))
@@ -82,6 +86,7 @@ export async function saveAppSettings(input: AppSettingsDraft): Promise<AppSetti
  */
 export async function testTrackingConnection(input: AppSettingsDraft): Promise<TestConnectionResult> {
   if (isTauriRuntimeAvailable()) {
+    assertLoginDestination(await loadAppSettings(), input)
     return invoke<TestConnectionResult>('test_tracking_connection', { input })
   }
 
@@ -107,6 +112,8 @@ export async function testTrackingConnection(input: AppSettingsDraft): Promise<T
   if (hostedUrlError !== undefined) {
     return { ok: false, message: hostedUrlError }
   }
+
+  if (reusesSavedLogin(readBrowserSettings(), input)) return { ok: false, message: LOGIN_DESTINATION_MESSAGE }
 
   const secret = resolveBrowserSecret(input)
   if (secret === null) {
@@ -316,6 +323,16 @@ function toBrowserSettings(input: AppSettingsDraft): AppSettings {
   }
 }
 
+/** The browser and legacy desktop stores follow the same rule as Electron main [DON-219]. */
+function reusesSavedLogin(saved: AppSettings, input: AppSettingsDraft): boolean {
+  return (saved.dataSource.secretPresent || input.dataSource.secretPresent || Object.keys(browserSecrets).length > 0)
+    && reusesLoginElsewhere(saved.dataSource.baseUrl, input.dataSource)
+}
+
+function assertLoginDestination(saved: AppSettings, input: AppSettingsDraft): void {
+  if (reusesSavedLogin(saved, input)) throw new Error(LOGIN_DESTINATION_MESSAGE)
+}
+
 function updateBrowserSecret(input: AppSettingsDraft): void {
   if (input.dataSource.clearSecret) {
     delete browserSecrets[input.dataSource.authMode]
@@ -363,6 +380,8 @@ async function testBrowserTrackingConnection(
   if (input.dataSource.authMode === 'basic') {
     const sessionResponse = await fetchFn(`${baseUrl}/api/session`, {
       method: 'POST',
+      // A redirected form post would repeat the password at the new address.
+      redirect: 'error',
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded',
       },

@@ -1,13 +1,16 @@
 const fs = require('node:fs/promises')
 const path = require('node:path')
 const { createHash, randomUUID } = require('node:crypto')
-const { changesTrackingServer, includesCredentials, SERVER_LOCK_MESSAGE } = require('../shared/tracking-server.mjs')
+const {
+  changesTrackingServer, includesCredentials, LOGIN_DESTINATION_MESSAGE, reusesLoginElsewhere, SERVER_LOCK_MESSAGE,
+} = require('../shared/tracking-server.mjs')
 
 const { syncDirectoryDurably, writeFileDurably } = require('./durable-file.cjs')
 const { isPackageIdentityCurrent, packageReuseFailure } = require('./official-map-package.cjs')
 const { inspectOfficialMapPackageInWorker } = require('./official-map-package-inspector.cjs')
 const { decodeOfficialMapTile } = require('./official-map-tile-decoder.cjs')
 const { createMapInstaller } = require('./official-map-install.cjs')
+const { fetchFromSameServer } = require('./traccar-fetch.cjs')
 
 const SETTINGS_FILE_NAME = 'settings.json'
 // A damaged settings.json is renamed to settings.json.corrupt-<timestamp> and
@@ -97,7 +100,7 @@ function createElectronSettingsStore(options) {
   const legacySecretsPath = path.join(userDataPath, LEGACY_SECRETS_FILE_NAME)
   const credentialsPath = path.join(userDataPath, CREDENTIALS_FILE_NAME)
   const safeStorage = options.safeStorage
-  const fetchFn = options.fetchFn ?? fetch
+  const fetchFn = (url, init) => fetchFromSameServer(options.fetchFn ?? fetch, url, init)
   const platform = options.platform ?? process.platform
   const now = options.now ?? (() => new Date())
   const decodeTile = options.decodeOfficialMapTile ?? decodeOfficialMapTile
@@ -207,6 +210,10 @@ function createElectronSettingsStore(options) {
       previous.credentialGeneration,
     )
     validateSettingsDraft(input, existingSecretPresent)
+    await assertLoginDestination(previous.dataSource.baseUrl, input.dataSource)
+    if (previous.settingsRecovery !== null && changesOnlyWeather(previous, input)) {
+      return saveWeather(previous, input.weather)
+    }
     const sourceMetadata = await readOfficialMapSourceMetadata(input.officialMaps)
 
     const persist = async () => {
@@ -338,6 +345,39 @@ function createElectronSettingsStore(options) {
     return persist()
   }
 
+  /**
+   * Refuses to reuse the saved login at another address. Any sign-in type
+   * counts, and an unreadable login counts too: either could be picked up by a
+   * later save [DON-219].
+   */
+  async function assertLoginDestination(savedBaseUrl, dataSource) {
+    if (!reusesLoginElsewhere(savedBaseUrl, dataSource)) return
+    const credentials = await readCredentials(credentialsPath)
+    const legacy = await readLegacySecrets()
+    const mayHoldLogin = credentials.readError === true || legacy.readError === true
+      || ['basic', 'bearer'].some((mode) => credentials.traccar?.[mode] === undefined
+        ? legacy[mode]?.encrypted !== undefined
+        : credentials.traccar[mode]?.secret !== null)
+    if (mayHoldLogin) throw new Error(LOGIN_DESTINATION_MESSAGE)
+  }
+
+  /**
+   * Replaces only the weather links, leaving every other saved value exactly as
+   * it is on disk. While damaged settings wait to be re-entered, the new file
+   * keeps naming the one set aside, so the warning survives [DON-219].
+   */
+  async function saveWeather(previous, weather) {
+    const file = await readSettingsFile(settingsPath)
+    if (file.state === 'damaged') throw new Error('Saved settings changed while saving. Close Settings and try again.')
+    const next = {
+      ...(file.state === 'ok' ? file.parsed : {}),
+      weather: normalizeWeather(weather),
+      ...(previous.settingsRecovery === null ? {} : { settingsRecoveryPending: previous.settingsRecovery }),
+    }
+    await writeJsonAtomically(settingsPath, next)
+    return loadAppSettings()
+  }
+
   async function loadRuntimeBootstrapSettings(forceConnect = false) {
     const persisted = await readPersisted()
     const hasUnusedRoots = describeUnusedMissionRoots(persisted.unusedMissionRoots) !== null
@@ -396,6 +436,7 @@ function createElectronSettingsStore(options) {
       persisted.credentialGeneration,
     )
     validateSettingsDraft(input, existingSecretPresent)
+    await assertLoginDestination(persisted.dataSource.baseUrl, input.dataSource)
 
     if (input.dataSource.providerType !== 'traccar_http') {
       return { ok: false, message: 'Select the Traccar HTTP provider first.' }
@@ -645,7 +686,7 @@ function createElectronSettingsStore(options) {
  */
 function normalizePersistedSettings(parsed, settingsRecovery) {
   return {
-    settingsRecovery,
+    settingsRecovery: settingsRecovery ?? readPendingSettingsRecovery(parsed.settingsRecoveryPending),
     settingsRecoveries: readSettingsRecoveries(parsed.settingsRecoveries),
     unusedMissionRoots: readUnusedMissionRoots(parsed.missionDefaults),
     unusedMissionRootRemovals: readUnusedMissionRootRemovals(parsed.unusedMissionRootRemovals),
@@ -756,6 +797,30 @@ async function setAsideDamagedSettings(settingsPath, now) {
   }
   await syncDirectoryDurably(path.dirname(settingsPath))
   return { setAsideFileName: path.basename(setAsidePath) }
+}
+
+/**
+ * Reads the marker left when only weather links were saved after damage: the
+ * other settings are still defaults nobody has confirmed [DON-219].
+ */
+function readPendingSettingsRecovery(value) {
+  if (value === undefined) return null
+  if (typeof value?.setAsideFileName !== 'string' || !value.setAsideFileName.startsWith(`${SETTINGS_FILE_NAME}.corrupt-`)) {
+    throw new Error('The record of damaged settings is invalid. Contact support before saving settings.')
+  }
+  return { setAsideFileName: value.setAsideFileName }
+}
+
+/** True when a draft differs from the loaded settings in its weather links and nothing else. */
+function changesOnlyWeather(previous, input) {
+  const maps = (value) => [value?.sourceType === 'mapgenie_file' ? 'mapgenie_file' : 'none',
+    readOptionalString(value?.sourcePath).trim(), readOfficialMapPackageKeys(value?.packages)]
+  const other = (value) => JSON.stringify([
+    normalizeMissionDefaults(value.missionDefaults), normalizeDataSource(value.dataSource), maps(value.officialMaps),
+  ])
+  return !input.dataSource.clearSecret && readOptionalString(input.dataSource.secretInput).trim() === ''
+    && other(previous) === other(input)
+    && JSON.stringify(normalizeWeather(previous.weather)) !== JSON.stringify(normalizeWeather(input.weather))
 }
 
 /** Finds the newest set-aside settings file while settings.json is missing. */

@@ -2735,6 +2735,19 @@ describe('Electron main startup', () => {
     expect(b.sender.listenerCount('destroyed')).toBe(0)
   })
 
+  it('never follows a tracking redirect to another server with the login [DON-219]', async () => {
+    const handler = await loadConfiguredTraccarProxy()
+    const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, {
+      status: 307, headers: { location: 'https://other.invalid/api/session' },
+    }))
+    await expect(handler(createPackagedSenderEvent(), {
+      url: 'https://traccar.example.test/api/session', method: 'POST', headers: {},
+      body: 'email=training&password=synthetic', timeoutMs: null,
+    })).rejects.toThrow(/redirected to a different address/iu)
+    expect(fetch).toHaveBeenCalledOnce()
+    expect(fetch.mock.calls[0]![1]).toMatchObject({ redirect: 'manual' })
+  })
+
   it('stops reading an unsized Traccar reply as soon as it passes the size limit [DON-338]', async () => {
     let pulledChunks = 0
     const megabyte = new Uint8Array(1024 * 1024).fill(0x20)

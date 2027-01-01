@@ -55,6 +55,7 @@ const { registerCoverageIpcHandlers } = require('./coverage-ipc.cjs')
 const { registerMissionArchiveIpcHandlers } = require('./mission-archive-ipc.cjs')
 const { registerArchiveReviewIpcHandlers } = require('./archive-review-ipc.cjs')
 const { registerWhat3words } = require('./what3words.cjs')
+const { fetchFromSameServer } = require('./traccar-fetch.cjs')
 const {
   openVerifiedRestoredAttachment,
 } = require('./archive-review-attachment-opener.cjs')
@@ -1469,7 +1470,7 @@ function createTraccarHttpRequestHandler(settingsStore, requests) {
           controller.abort()
         }, request.timeoutMs)
       }
-      const response = await fetch(request.url, {
+      const response = await fetchFromSameServer(fetch, request.url, {
         method: request.method,
         headers: request.headers,
         body: request.body,

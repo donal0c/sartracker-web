@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
-import { trackingServerKey } from '../../shared/tracking-server.mjs'
+import { LOGIN_DESTINATION_MESSAGE, reusesLoginElsewhere, trackingServerKey } from '../../shared/tracking-server.mjs'
 
 import { getAppRuntimeController } from '../features/runtime/app-runtime-controller'
 import { WorkspaceOverlay, WorkspaceHeader } from './workspace-overlay'
@@ -92,7 +92,8 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
   // The saved (running) server and account the listed groups come from; a
   // default is saved with it [DON-402]. Never includes a secret.
   const [listedGroupsConnection, setListedGroupsConnection] = useState<TrackingConnectionKey | null>(null)
-  const [hasSavedServer, setHasSavedServer] = useState(false)
+  const [savedBaseUrl, setSavedBaseUrl] = useState('')
+  const hasSavedServer = trackingServerKey(savedBaseUrl) !== null
   const serverMismatch = useSettingsApplyStore(hasTrackingServerMismatch)
   const unfinished = useMissionStore((state) => state.phase !== 'idle')
   const traccarGroupsRefreshing = useParticipantStore((state) => state.catalogueRefreshing)
@@ -158,7 +159,7 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
           setRecoveryNotice(settings.settingsRecoveryNotice ?? null)
           setUnusedRootsNotice(settings.unusedMissionRootsNotice ?? null)
           setListedGroupsConnection(trackingConnectionKeyOf(settings.dataSource))
-          setHasSavedServer(trackingServerKey(settings.dataSource.baseUrl) !== null)
+          setSavedBaseUrl(settings.dataSource.baseUrl)
           setDraft(loadedDraft)
           setCoordinatorRosterText(formatRosterInput(settings.missionDefaults.coordinatorRoster))
           setAdminRosterText(formatRosterInput(settings.missionDefaults.adminRoster))
@@ -184,8 +185,13 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
   }, [open])
 
   const validationErrors = useMemo(
-    () => (draft === null ? {} : validateSettingsDraft(draft, settingsValidationContext)),
-    [draft, settingsValidationContext],
+    () => {
+      if (draft === null) return {}
+      const errors = validateSettingsDraft(draft, settingsValidationContext)
+      return draft.dataSource.secretPresent && reusesLoginElsewhere(savedBaseUrl, draft.dataSource)
+        ? { secretInput: LOGIN_DESTINATION_MESSAGE, ...errors } : errors
+    },
+    [draft, savedBaseUrl, settingsValidationContext],
   )
   const errorCounts = useMemo(() => countValidationErrorsBySection(validationErrors), [validationErrors])
   const blockingSections = SETTINGS_SECTIONS.filter((section) => errorCounts[section.id] > 0)
@@ -589,7 +595,7 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
     try {
       endChange = useParticipantStore.getState().controller?.beginTrackingChange()
       const saved = await saveAppSettings(draft)
-      setHasSavedServer(trackingServerKey(saved.dataSource.baseUrl) !== null)
+      setSavedBaseUrl(saved.dataSource.baseUrl)
       setRecoveryNotice(saved.settingsRecoveryNotice ?? null)
       setUnusedRootsNotice(saved.unusedMissionRootsNotice ?? null)
       persistCoordinateDisplayMode(coordinateDisplayMode)
