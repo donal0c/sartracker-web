@@ -67,6 +67,7 @@ export function GpxImportPanel() {
   const watchedDirectories = useGpxStore((state) => state.watchedDirectories)
   const activeTree = useGpxStore(state => state.areaRoot)
   const scanWarning = useGpxStore(state => state.areaScanWarning)
+  const sourceWarning = useGpxStore(state => state.gpxSourceWarning)
   const [foldersOpen, setFoldersOpen] = useState(false)
   const [groupsOpen, setGroupsOpen] = useState(false)
   const [chosenRoot, setChosenRoot] = useState<{ mission: string; path: string; group: typeof groupGpxPage } | null>(null)
@@ -204,6 +205,7 @@ export function GpxImportPanel() {
         </p>
       ) : null}
       {scanWarning && <p className="mt-3 text-sm font-semibold text-rose-300" role="alert" data-testid="gpx-area-warning">{scanWarning}</p>}
+      {sourceWarning && <p className="mt-3 text-sm font-semibold text-rose-300 break-words" role="alert" data-testid="gpx-source-warning">{sourceWarning}</p>}
       {watchNotice !== null ? (
         <p
           className={`mt-3 text-sm ${watchNotice.tone === 'problem' ? 'font-semibold text-rose-300' : 'text-emerald-300'}`}
@@ -328,7 +330,7 @@ export function GpxImportPanel() {
           </div>
         )}
         {controller?.areaLinks && activeMissionId && activeMissionId === openMissionId && <div>
-          <button type="button" className="sar-button-secondary" aria-expanded={groupsOpen}
+          <button type="button" className="rounded border border-stone-500 px-2 py-1 text-xs font-semibold" aria-expanded={groupsOpen}
             onClick={() => setGroupsOpen(!groupsOpen)}>GPX groups and days</button>
           {groupsOpen && <div className="h-80 overflow-y-auto">
             <Suspense fallback={<p role="status">Opening GPX groups…</p>}>

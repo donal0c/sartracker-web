@@ -51,6 +51,43 @@ async function startRuntime(options: {
 }
 
 describe('watched GPX folders survive a restart [DON-337]', () => {
+  it('only confirms absences after every watched location succeeds and drops late mission results [DON-536]', async () => {
+    const { store } = createSavedWatches({ m: ['/drop', '/other'] })
+    const readGpxSources = vi.fn().mockResolvedValue({ version: 'a', gpxSources: {}, missingGpxIds: [], returnedRetiredGpxIds: [] })
+    const listing = vi.fn().mockResolvedValue({ paths: [], omittedCount: 0 })
+    const runtime = await startRuntime({ watchedFolderStore: Object.assign(store, { readGpxSources }), listWatchedDirectoryPaths: listing })
+    await runtime.controller.refreshMission('m')
+    expect(runtime.state()?.missingGpxIds).toEqual([])
+    listing.mockResolvedValueOnce({ paths: [], omittedCount: 1 })
+    await runtime.controller.resumeWatchedDirectories()
+    listing.mockRejectedValueOnce(new Error('Disconnected'))
+    await runtime.controller.rescanWatchedDirectories()
+    expect(readGpxSources.mock.calls.some(([, complete]) => complete)).toBe(false)
+    readGpxSources.mockResolvedValueOnce({ version: 'b', gpxSources: {}, missingGpxIds: ['one'], returnedRetiredGpxIds: [] })
+    await runtime.controller.rescanWatchedDirectories()
+    expect(readGpxSources.mock.calls.at(-1)?.[1]).toBe(true)
+    expect(runtime.state()?.missingGpxIds).toEqual(['one'])
+    const prior = runtime.state()?.missingGpxIds
+    readGpxSources.mockResolvedValueOnce({ version: 'b' })
+    await runtime.controller.rescanWatchedDirectories()
+    expect(runtime.state()?.missingGpxIds).toBe(prior)
+    readGpxSources.mockRejectedValueOnce(new Error('Drive changed'))
+    await runtime.controller.rescanWatchedDirectories()
+    expect(runtime.state()?.missingGpxIds).toBe(prior)
+    expect(runtime.state()?.gpxSourceWarning).toContain('Drive changed')
+    let finish!: () => void
+    readGpxSources.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ version: 'c', gpxSources: {}, missingGpxIds: ['old'] })
+    }))
+    const held = runtime.controller.rescanWatchedDirectories()
+    await vi.waitFor(() => expect(finish).toBeDefined())
+    await runtime.controller.refreshMission('b')
+    await runtime.controller.refreshMission('m')
+    finish()
+    await held
+    expect(runtime.state()?.missingGpxIds).toEqual([])
+  })
+
   it.each(['switch', 'reenable'])('keeps one tree read across %s and drops stale paths [DON-536]', async action => {
     const { store } = createSavedWatches()
     vi.mocked(store.loadWatchedFolders).mockResolvedValue({ paths: ['/drop'], areaRoot: '/drop', warning: null })

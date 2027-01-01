@@ -39,6 +39,11 @@ it('keeps mission links by area identity across reopen, rejects stale writes and
     const removed = await store.saveGpxAreaLink!({ ...write, drawingId: null, expected: saved[0]!.revision })
     expect(removed[0]?.drawingId).toBeNull()
     await expect(store.saveGpxAreaLink!(write)).rejects.toThrow(/changed/)
+    const restored = await store.saveGpxAreaLink!({ ...write, expected: removed[0]!.revision })
+    await store.finishMission(missionId)
+    await expect(store.saveGpxAreaLink!({ ...write, drawingId: null, expected: restored[0]!.revision })).rejects.toThrow()
+    await expect(store.createMissionArchive!(missionId)).resolves.toMatchObject({ mission_id: missionId })
+    expect(await store.listGpxAreaLinks!(missionId)).toEqual(restored)
   } finally {
     store.close()
     await rm(userDataPath, { recursive: true, force: true })

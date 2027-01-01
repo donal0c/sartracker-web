@@ -2668,6 +2668,7 @@ async function startElectronApp(startupWatchdog) {
     ipcMain: missionIpcMain,
     validateIpcSender,
     watchedFolderStore: createGpxWatchedFolderStore({ userDataPath }),
+    missionStore, userDataPath,
     fileSystem,
     logEvent: (entry) => runtimeLog.append(entry),
   })

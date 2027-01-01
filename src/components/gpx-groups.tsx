@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { GpxAreaLink } from '../infrastructure/mission-store/tauri-mission-store'
 import { useDrawingStore } from '../features/drawings/drawing-store'
 import { areaGroups, boundsForTracks } from '../features/gpx/gpx-area-groups'
 import { useGpxStore, beginGpxAction, recordGpxActionResult } from '../features/gpx/gpx-store'
 import { useLayerVisibilityStore } from '../features/layers/layer-visibility-store'
 import { getEffectiveGpxTracksVisible } from '../features/layers/effective-overlay-visibility'
-import { zoomGpx } from '../features/map/use-map-gpx-overlays'
+import { currentGpxMap, watchGpxMap } from '../features/map/use-map-gpx-overlays'
 import { useMissionStore } from '../features/mission/mission-store'
 
 const button = 'rounded border border-stone-500 px-2 py-1 disabled:opacity-50'
@@ -14,6 +14,7 @@ const field = 'w-full rounded border border-stone-500 bg-stone-950 p-1'
 /** Separate session choices from saved Layers preferences, retired evidence and day exclusions. */
 export default function GpxGroups({ missionId }: { missionId: string }) {
   const gpx = useGpxStore()
+  const mapReady = useSyncExternalStore(watchGpxMap, currentGpxMap)
   const api = gpx.controller?.areaLinks
   const drawings = useDrawingStore(state => state.drawings)
   const selected = useDrawingStore(state => state.selectedDrawingId)
@@ -41,7 +42,7 @@ export default function GpxGroups({ missionId }: { missionId: string }) {
     return () => { active = false }
   }, [api, missionId])
 
-  if (!records || !links || failed || gpx.gpxSourceWarning || gpx.activeMissionId !== missionId) {
+  if (!records || !links || failed || gpx.gpxSourceWarning?.startsWith('GPX source status uncertain.') || gpx.activeMissionId !== missionId) {
     return <p role="status">{problem || gpx.gpxSourceWarning || (failed ? 'Check search area loading.' :
       'Waiting for GPX sources and links. If unavailable, rescan or reopen groups.')}</p>
   }
@@ -109,7 +110,20 @@ export default function GpxGroups({ missionId }: { missionId: string }) {
       if (gpx.mapCountScope !== 'mission' || ids.some(id => !visible.has(id))) {
         throw new Error('Some tracks are hidden or unavailable. Check Layers, days and the GPX map notice.')
       }
-      zoomGpx(boundsForTracks(gpx.mapImports.filter(row => wanted.has(row.id))))
+      const map = currentGpxMap()
+      if (!map) throw new Error('GPX map unavailable. Return to the main map.')
+      const bounds = boundsForTracks(gpx.mapImports.filter(row => wanted.has(row.id)))
+      map.resize()
+      const camera = map.cameraForBounds(bounds, { padding: 88, maxZoom: 16 })
+      if (!camera || camera.zoom === undefined) throw new Error('Cannot fit these tracks. Check the map size.')
+      map.jumpTo({ ...camera, zoom: camera.zoom - 0.25, bearing: 0, pitch: 0 })
+      const { clientWidth, clientHeight } = map.getContainer()
+      for (const point of bounds) {
+        const { x, y } = map.project(point)
+        if (!(x > 12 && y > 12 && x < clientWidth - 12 && y < clientHeight - 12)) {
+          throw new Error('Some track ends are outside this map. Zoom out or check the map limits.')
+        }
+      }
       setProblem('')
     } catch (error) {
       setProblem(error instanceof Error ? error.message : 'Unable to zoom to the selected GPX tracks.')
@@ -149,7 +163,8 @@ export default function GpxGroups({ missionId }: { missionId: string }) {
     <div className="flex flex-wrap gap-1">
       <button className={button} disabled={unavailable || !ids.length} onClick={() => choose(ids, true)}>Show group</button>
       <button className={button} disabled={unavailable || !ids.length} onClick={() => choose(ids, false)}>Hide group</button>
-      <button className={button} disabled={unavailable || !ids.length} onClick={zoom}>Zoom to group</button>
+      <button className={button} disabled={unavailable || !ids.length || !mapReady} onClick={zoom}>Zoom to group</button>
+      {!mapReady && <p>Group zoom needs the main GPX map.</p>}
       <button className={button} disabled={unavailable || !omitted.size} onClick={() => choose([...omitted], true)}>Clear GPX filter</button>
     </div>
     {ids.slice(onPage * 25, onPage * 25 + 25).map(id => {
