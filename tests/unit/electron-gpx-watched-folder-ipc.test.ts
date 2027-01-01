@@ -431,13 +431,20 @@ describe('watched GPX folders through IPC across a restart [DON-337]', () => {
       expect(JSON.stringify(logged)).toContain('gpx_source_presence_failed')
       expect(JSON.stringify(logged)).not.toContain(root)
       const mirror = path.join(profile, (await readdir(profile)).find(name => /^gpx-presence-.*\.json$/u.test(name))!)
-      const healthy = await readFile(mirror)
       await writeFile(mirror, '{')
-      try {
-        expect(await next.readGpxSources(missionId)).toMatchObject({
-          statusUnavailable: true, pendingGpxMove: { token }, gpxSourceWarning: expect.stringMatching(/move incomplete/i),
-        })
-      } finally { await writeFile(mirror, healthy) }
+      const failedStatus = await next.readGpxSources(missionId)
+      expect(failedStatus).toMatchObject({
+        statusUnavailable: true, pendingGpxMove: { token }, gpxSourceWarning: expect.stringMatching(/move incomplete/i),
+        repairToken: expect.stringMatching(/^[a-f0-9]{64}$/),
+      })
+      const scope = JSON.stringify([[root], root])
+      expect(await next.readGpxSources(missionId, true, failedStatus.version, scope)).toEqual({ version: failedStatus.version })
+      const repaired = await next.readGpxSources(missionId, true, failedStatus.version, scope, failedStatus.repairToken!)
+      expect(repaired).toMatchObject({ statusUnavailable: false, repairToken: null, pendingGpxMove: { token },
+        heldGpxIds: [id], gpxSourceWarning: expect.stringMatching(/move incomplete/i) })
+      expect(await next.readGpxSources(missionId, true, repaired.version, scope)).toEqual({ version: repaired.version })
+      expect(await readFile(source, 'utf8')).toBe(bytes)
+      expect(await readFile(target, 'utf8')).toBe(bytes)
       const other = path.join(root, 'NewTeam.gpx')
       await writeFile(other, bytes.replace('52.1', '52.4'))
       const scan = (paths: string[]) => next.missionStore.importGpxEvidencePaths({ missionId, paths, skipRetiredSources: true })
@@ -514,7 +521,9 @@ describe('watched GPX folders through IPC across a restart [DON-337]', () => {
       }
       const state = await next.readGpxSources(missionId)
       expect(state.gpxSourceWarning).toMatch(/GPX files unverified/i)
-      expect((await refresh()).gpxSourceWarning).toBeNull()
+      expect(state.pendingGpxMove).toBeNull()
+      expect(state.heldGpxIds).toEqual([id])
+      expect(await refresh()).toMatchObject({ heldGpxIds: [], pendingGpxMove: null, gpxSourceWarning: null })
       expect(state.gpxSources![id!]!.paths).toEqual([target, alias])
       expect(await readFile(target, 'utf8')).toBe(bytes)
       expect((await native.stat(target)).nlink).toBe(1)

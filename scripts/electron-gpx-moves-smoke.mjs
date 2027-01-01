@@ -2,7 +2,7 @@
 // Run with the packaged validation executable path. No network or operator files.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { _electron as electron } from 'playwright'
@@ -13,7 +13,7 @@ assert.ok(process.argv[2], 'Pass the packaged Electron executable path.')
 const executablePath = path.resolve(process.argv[2])
 const output = path.resolve(process.argv[3] ?? 'tmp/gpx-move-smoke')
 await mkdir(output, { recursive: true })
-for (const mode of ['resume', 'manual']) await exercise(mode)
+for (const mode of ['resume', 'manual', 'repair']) await exercise(mode)
 
 /** Fail before source capture, reopen into recovery, decide, then verify on another restart. */
 async function exercise(mode) {
@@ -103,8 +103,27 @@ async function exercise(mode) {
     }, source)
     await control('gpx-move-confirm').click()
     await control('gpx-move-resume').waitFor()
+    if (mode === 'repair') {
+      await app.close()
+      app = undefined
+      const mirrors = (await readdir(profile)).filter(name => /^gpx-presence-.*\.json(\.backup)?$/u.test(name))
+      assert.equal(mirrors.length, 2)
+      for (const name of mirrors) await writeFile(path.join(profile, name), '{broken')
+    }
     await launch(true)
     await control('gpx-source-warning').filter({ hasText: /incomplete/i }).waitFor()
+    if (mode === 'repair') {
+      await control('gpx-source-warning').filter({ hasText: /damaged/i }).waitFor()
+      await control('gpx-import-summary').filter({ hasText: '2 filtered or missing' }).waitFor()
+      await proof('gpx-source-warning', 'damaged')
+      await page.getByRole('button', { name: 'GPX groups and days', exact: true }).click()
+      await page.getByRole('button', { name: 'Repair GPX file status' }).click()
+      await control('gpx-import-status').filter({ hasText: 'repaired' }).waitFor()
+      await control('gpx-source-warning').filter({ hasText: /move incomplete/i }).waitFor()
+      await control('gpx-import-summary').filter({ hasText: '1 on map, 1 filtered' }).waitFor()
+      assert.equal((await readdir(profile)).filter(name => name.includes('.damaged-')).length, 2)
+      await proof('gpx-source-warning', 'held')
+    }
     await control('gpx-area-open').click()
     await control('gpx-area-root').selectOption({ value: root })
     await proof('gpx-move-resume', 'pending')
