@@ -14,6 +14,8 @@ const {
 
 const ACTIVE_ARCHIVE_CUSTODY_JOURNAL_KEY = 'archive_custody_active_operation'
 const ARCHIVE_CUSTODY_BLOCKING_CONFLICT_KEY = 'archive_custody_blocking_conflict'
+// Written only before unpublished archives settled as retained copies.
+const EARLIER_VERSION_STAGING_ONLY = 'quarantine_staging_only'
 const TERMINAL_ARCHIVE_CUSTODY_JOURNAL_PREFIX = 'archive_custody_operation:'
 const JOURNAL_VERSION = 1
 const PROTOCOL_VERSION = 1
@@ -579,6 +581,18 @@ function serializeJournal(record) {
   return serialized
 }
 
+/** Serializes the exact global lock that belongs to one conflicted operation. */
+function serializeBlocker(terminal) {
+  return canonicalJson({
+    version: 1,
+    operationId: terminal.operationId,
+    archiveId: terminal.archiveId,
+    missionId: terminal.missionId,
+    errorCode: terminal.lastErrorCode,
+    observedAt: terminal.settledAt,
+  })
+}
+
 /** Creates one stable cancellation error. */
 function createAbortError() {
   const error = new Error('Archive custody recovery was cancelled.')
@@ -610,7 +624,11 @@ function normalizeMaintenanceResult(input, ticket) {
         'moved', 'target_only', 'both_present', 'neither_present', 'not_regular', 'changed',
         'staging_retained',
       ])
-      : new Set(['removed', 'source_absent', 'unexpected_final', 'not_regular'])
+      : ticket.action === 'prove_unpublished'
+        ? new Set(['staging_retained', 'not_regular', 'changed'])
+        : ticket.action === 'leftover_cleanup'
+          ? new Set(['emptied', 'source_absent', 'unexpected_final', 'not_regular', 'changed'])
+          : new Set(['removed', 'source_absent', 'unexpected_final', 'not_regular'])
   if (!allowedOutcomes.has(input.outcome)) {
     throw new ArchiveCustodyJournalError(
       'ARCHIVE_CUSTODY_JOURNAL_RESULT_SUBSTITUTED',
@@ -857,6 +875,32 @@ function hasOtherArchiveCustodyClaim(db, requestId, missionId, requestedAt, term
   return false
 }
 
+/** Reads the details of one archive request, or null unless the recorded event matches it in every field. */
+function readExactArchiveRequestDetails(db, input) {
+  const event = db.prepare(`SELECT rowid AS event_rowid, id, mission_id, event_type,
+      timestamp, details_json FROM mission_events WHERE id = ?`).get(input.requestEventId)
+  let details = null
+  try { details = JSON.parse(event?.details_json ?? 'null') } catch {}
+  return event?.id === input.requestEventId
+    && Number(event.event_rowid) === input.requestEventRowid
+    && event.mission_id === input.missionId
+    && event.event_type === (input.archiveKind === 'finalized'
+      ? 'mission_finalize_requested'
+      : 'mission_archive_requested')
+    && event.timestamp === input.requestedAt
+    && details?.archive_id === input.archiveId
+    && details.operation_id === input.operationId
+    && details.archive_kind === input.archiveKind
+    && details.archive_relative_path === `${input.archiveId}.sararch`
+    && Number.isSafeInteger(details.cleanup_membership_generation)
+    && details.cleanup_membership_generation >= 0
+    && details.protected_finalization_epoch === input.protectedFinalizationEpoch
+    && details.previous_archive_id === input.previousArchiveId
+    && details.previous_archive_sha256 === input.previousArchiveSha256
+    ? details
+    : null
+}
+
 /** Creates the metadata-backed single-active-operation custody state machine. */
 function createArchiveCustodyJournal({
   db,
@@ -983,14 +1027,7 @@ function createArchiveCustodyJournal({
       )
     }
     if (state === 'conflict') {
-      const blocker = canonicalJson({
-        version: 1,
-        operationId: terminal.operationId,
-        archiveId: terminal.archiveId,
-        missionId: terminal.missionId,
-        errorCode: terminal.lastErrorCode,
-        observedAt: terminal.settledAt,
-      })
+      const blocker = serializeBlocker(terminal)
       try {
         const blocked = db.prepare('INSERT INTO metadata (key, value) VALUES (?, ?)')
           .run(ARCHIVE_CUSTODY_BLOCKING_CONFLICT_KEY, blocker)
@@ -1065,7 +1102,81 @@ function createArchiveCustodyJournal({
     return normalizeMaintenanceResult(result, ticket)
   }
 
+  /**
+   * Reads the lock only if an earlier version wrote it for an archive that never left staging.
+   *
+   * Those versions locked all archiving in a case that now settles safely. Every other lock,
+   * and any lock that does not match its operation exactly, returns null and stays.
+   */
+  function readEarlierVersionLock() {
+    const token = db.prepare('SELECT value FROM metadata WHERE key = ?')
+      .get(ARCHIVE_CUSTODY_BLOCKING_CONFLICT_KEY)?.value
+    if (token === undefined) return null
+    let terminal
+    try {
+      // An unreadable active record is unresolved too, so the lock stays.
+      if (readActiveWithToken() !== null) return null
+      terminal = api.readTerminal(JSON.parse(token).operationId)
+    } catch {
+      return null
+    }
+    return terminal?.state === 'conflict' && terminal.quarantine !== null
+      && terminal.lastErrorCode === EARLIER_VERSION_STAGING_ONLY
+      && serializeBlocker(terminal) === token
+      && !registryArchiveExists(db, terminal.archiveId)
+      ? Object.freeze({ terminal, token })
+      : null
+  }
+
   const api = {
+    /** Returns whether the current lock can be proven safe to release. */
+    hasEarlierVersionLock() {
+      return readEarlierVersionLock() !== null
+    },
+
+    /** Releases an earlier version's lock only after today's checks prove the unpublished copy. */
+    async releaseEarlierVersionLock({ signal }, onReleaseWithinTransaction) {
+      const lock = readEarlierVersionLock()
+      if (lock === null) return false
+      const ticket = createTicket(
+        { record: lock.terminal },
+        'prove_unpublished',
+        lock.terminal.finalRelativePath,
+        lock.terminal.quarantine.relativePath,
+      )
+      const result = await executeTicket(ticket, signal)
+      if (result.outcome !== 'staging_retained') return false
+      return db.transaction(() => {
+        if (readEarlierVersionLock()?.token !== lock.token
+          || db.prepare('DELETE FROM metadata WHERE key = ? AND value = ?')
+            .run(ARCHIVE_CUSTODY_BLOCKING_CONFLICT_KEY, lock.token).changes !== 1) {
+          throw new ArchiveCustodyJournalError(
+            'ARCHIVE_CUSTODY_RECOVERY_REQUIRED',
+            'Archive custody lock changed before it could be released.',
+          )
+        }
+        onReleaseWithinTransaction(Object.freeze({ ...lock.terminal, state: result.outcome }))
+        return true
+      }).immediate()
+    },
+
+    /** Empties one settled, unregistered staging copy and returns the proven outcome. */
+    async emptyRetainedStaging({ terminal, signal }) {
+      if (terminal.state !== 'staging_retained' || registryArchiveExists(db, terminal.archiveId)) {
+        throw new ArchiveCustodyJournalError(
+          'ARCHIVE_CUSTODY_JOURNAL_INVALID_STATE',
+          'Archive custody copy is not a settled, unregistered leftover.',
+        )
+      }
+      const ticket = createTicket(
+        { record: terminal },
+        'leftover_cleanup',
+        terminal.temporaryRelativePath,
+        null,
+      )
+      return (await executeTicket(ticket, signal)).outcome
+    },
+
     /** Commits the exact staging/final plan before a create worker can touch disk. */
     planBuildingWithinTransaction(input) {
       if (!db.inTransaction) return db.transaction(() => api.planBuildingWithinTransaction(input)).immediate()
@@ -1398,5 +1509,8 @@ module.exports = {
   ARCHIVE_CUSTODY_BLOCKING_CONFLICT_KEY,
   ArchiveCustodyJournalError,
   createArchiveCustodyJournal,
+  TERMINAL_ARCHIVE_CUSTODY_JOURNAL_PREFIX,
   hasOtherArchiveCustodyClaim,
+  parseJournalValue,
+  readExactArchiveRequestDetails,
 }

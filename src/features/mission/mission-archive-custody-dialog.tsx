@@ -13,8 +13,8 @@ import type {
   MissionArchiveProgress,
   MissionArchiveRecoveryIssuance,
 } from '../../infrastructure/mission-store/tauri-mission-store'
-import { creationGuidance, finalizationStage, verificationGuidance, verificationReason } from './archive-failure-guidance'
-import { type ArchiveRecoveryCode, archiveRecoveryGuidance, isCorrectionRecoveryBlocked, readMissionArchiveErrorCode } from './mission-archive-error'
+import { creationGuidance, finalizationStage, firstFailureNote, verificationGuidance, verificationReason } from './archive-failure-guidance'
+import { type ArchiveRecoveryCode, archiveRecoveryGuidance, isCorrectionRecoveryBlocked, readFirstArchiveFailureCode, readMissionArchiveErrorCode } from './mission-archive-error'
 
 const ARCHIVE_CUSTODY_TITLE_ID = 'mission-archive-custody-title'
 const MAX_SECRET_CODE_UNITS = 1024
@@ -285,7 +285,7 @@ export function MissionArchiveCustodyDialog({
         setDialogState('sealed-but-unverified')
         return
       }
-      setGuidance(creationGuidance(errorCode))
+      setGuidance(`${creationGuidance(errorCode)}${firstFailureNote(readFirstArchiveFailureCode(error))}`)
       if (errorCode === 'ARCHIVE_CUSTODY_RECOVERY_REQUIRED') setFailureKind('custody-recovery')
       else setFailureKind(isCorrectionRecoveryBlocked(errorCode) ? errorCode : cancelled ? 'cancelled' : 'operation')
       setDialogState('failure')

@@ -150,6 +150,7 @@ function enlargeMission(userDataPath: string, missionId: string) {
 /** Requires one settled failure, no lock left behind, and the exact encrypted copy where it was recorded. */
 function expectSettledFailure(
   userDataPath: string, missionId: string, auditedCode: string, outcome: 'staging_retained' | 'quarantined',
+  copyCleared = false,
 ) {
   const db = openDatabase(userDataPath, { readonly: true })
   try {
@@ -164,8 +165,13 @@ function expectSettledFailure(
       WHERE key GLOB 'archive_custody_operation:*'`).all()
       .map(({ value }: { value: string }) => JSON.parse(value))
       .find(({ state }: { state: string }) => state === outcome)
-    const kept = readFileSync(path.join(userDataPath, 'archives', outcome === 'quarantined'
-      ? settled.quarantine.relativePath : settled.temporaryRelativePath))
+    const copyPath = path.join(userDataPath, 'archives', outcome === 'quarantined'
+      ? settled.quarantine.relativePath : settled.temporaryRelativePath)
+    if (copyCleared) {
+      expect(readFileSync(copyPath)).toHaveLength(0)
+      return
+    }
+    const kept = readFileSync(copyPath)
     expect(createHash('sha256').update(kept).digest('hex')).toBe(settled.receipt.ciphertextSha256)
   } finally {
     db.close()
@@ -385,7 +391,10 @@ describe('archive custody lifecycle attacks', () => {
             mission: { id, status: 'finalized' }, archive: { status: 'verified' },
           })
         }
-        expectSettledFailure(userDataPath, affected.id, 'ARCHIVE_CANCELLED', 'staging_retained')
+        // The cancelled copy is cleared after a restart; its failure record stays [DON-477].
+        await vi.waitFor(() => {
+          expectSettledFailure(userDataPath, affected.id, 'ARCHIVE_CANCELLED', 'staging_retained', true)
+        }, { timeout: 20_000 })
       } finally {
         await closeStore(store)
       }
@@ -425,7 +434,8 @@ describe('archive custody lifecycle attacks', () => {
 
       await expect(store.finalizeMission(affected.id, custody)).rejects.toMatchObject(
         quarantineFault !== null
-          ? { code: 'ARCHIVE_CUSTODY_RECOVERY_REQUIRED' }
+          // The recovery failure keeps the reason that archiving first stopped [DON-477].
+          ? { code: 'ARCHIVE_CUSTODY_RECOVERY_REQUIRED', firstFailureCode: 'ARCHIVE_CREATE_FAILED' }
           : { message: expect.stringMatching(/simulated link failure|without valid completion/u) },
       )
       armed = false

@@ -98,7 +98,7 @@ async function runCorrection(request) {
   validateCorrectionRequest(request)
   throwIfCancelled()
   let database
-  const custodyState = { plan: null, targetRoot: null }
+  const custodyState = { plan: null, targetRoot: null, recordedRoot: null }
   let transactionCommitted = false
   try {
     assertCorrectionDirectoryIdentity(readyIdentity)
@@ -194,7 +194,7 @@ async function runCorrection(request) {
           clearCorrectionAttachmentCustody(database, request.operationId)
         }
         // Last, so that only the commit itself follows the check.
-        assertRestoredPhotosUnchanged(attachmentCustody.checkedPhotos, custodyState.targetRoot)
+        assertRestoredPhotosUnchanged(attachmentCustody.checkedPhotos, custodyState)
       },
     })
     transactionCommitted = true
@@ -267,6 +267,8 @@ async function runCorrection(request) {
           'Archive correction attachment custody requires startup reconciliation.',
         )
         failure.cause = recoveryError
+        // The operator needs the problem that stopped the restore, not only its recovery [DON-477].
+        if (error?.code !== failure.code) failure.firstFailureCode = readFailureCode(error)
         throw failure
       }
     }
@@ -288,6 +290,9 @@ async function restoreAttachmentCustody(database, request, custodyState) {
     request.missionId,
     'attachments',
   )
+  // Photos are recorded under the folder the app itself uses, which differs from the resolved
+  // one behind a linked folder. The archive reader requires one agreed form [DON-477].
+  custodyState.recordedRoot = path.join(request.databaseDirectory, 'missions', request.missionId, 'attachments')
   const plan = createCorrectionAttachmentCustodyPlan({
     missionId: request.missionId,
     archiveId: request.archiveId,
@@ -316,7 +321,7 @@ async function restoreAttachmentCustody(database, request, custodyState) {
     for (const reference of mapping.references) {
       const key = `${reference.referenceKind}\0${reference.referenceId}`
       if (references.has(key)) throw invalidAttachmentMappingError()
-      references.set(key, path.join(custodyState.targetRoot, entry.targetName))
+      references.set(key, path.join(custodyState.recordedRoot, entry.targetName))
     }
   }
   throwIfCancelled()
@@ -327,9 +332,10 @@ async function restoreAttachmentCustody(database, request, custodyState) {
 /**
  * Requires each photo to be the same unchanged file that was checked, just before the unlock
  * commits. The folder is compared last, by its full path, so a photo removed after its own
- * comparison is noticed and so is a folder moved away with its photos.
+ * comparison is noticed and so is a folder moved away with its photos. The path saved in the
+ * records must lead to that same folder.
  */
-function assertRestoredPhotosUnchanged(checkedPhotos, targetRoot) {
+function assertRestoredPhotosUnchanged(checkedPhotos, { targetRoot, recordedRoot }) {
   if (checkedPhotos.length === 0) return
   const folderState = readPathState('.')
   for (const { input, observation } of checkedPhotos) {
@@ -344,7 +350,7 @@ function assertRestoredPhotosUnchanged(checkedPhotos, targetRoot) {
       throw failure
     }
   }
-  if (folderState === null || readPathState(targetRoot) !== folderState) {
+  if (folderState === null || ![targetRoot, recordedRoot].every((root) => readPathState(root) === folderState)) {
     throw correctionError(
       'ARCHIVE_REHYDRATE_ATTACHMENT_INVALID',
       'The restored photo folder changed before the correction could be saved.',
@@ -393,7 +399,7 @@ function validateStartEnvelope(message) {
 /** Validates all archive-provided mapping data before creating any directory or bytes. */
 function validateCorrectionRequest(request) {
   const keys = [
-    'adminName', 'archiveId', 'attachmentDirectory', 'attachmentMappings', 'databaseName',
+    'adminName', 'archiveId', 'attachmentDirectory', 'attachmentMappings', 'databaseDirectory', 'databaseName',
     'expectedIdentity', 'expectedSha256', 'faultInjection', 'finalizedEpoch', 'missionId',
     'operationId', 'reason', 'snapshotPath',
   ]
@@ -402,6 +408,8 @@ function validateCorrectionRequest(request) {
     || typeof request.databaseName !== 'string'
     || path.basename(request.databaseName) !== request.databaseName
     || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/u.test(request.databaseName)
+    || typeof request.databaseDirectory !== 'string' || !path.isAbsolute(request.databaseDirectory)
+    || path.resolve(request.databaseDirectory) !== request.databaseDirectory
     || !path.isAbsolute(request.snapshotPath)
     || path.resolve(request.snapshotPath) !== request.snapshotPath
     || !path.isAbsolute(request.attachmentDirectory)
@@ -486,12 +494,19 @@ function correctionError(code, message) {
   return error
 }
 
+/** Names one failure for the closed error envelope, telling a full disk apart from other faults. */
+function readFailureCode(error) {
+  if (['SQLITE_FULL', 'ENOSPC'].includes(error?.code)) return 'ARCHIVE_DISK_FULL'
+  return typeof error?.code === 'string' ? error.code : 'ARCHIVE_REHYDRATE_FAILED'
+}
+
 /** Reports a closed error envelope and releases all utility-process listeners. */
 function finishWithError(error) {
   try {
     parentPort.postMessage({
       type: 'error',
       code: typeof error?.code === 'string' ? error.code : 'ARCHIVE_REHYDRATE_FAILED',
+      ...(error?.firstFailureCode === undefined ? {} : { firstFailureCode: error.firstFailureCode }),
     })
   } finally {
     finish(1)
