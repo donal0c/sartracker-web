@@ -1821,6 +1821,30 @@
             A section with a mistake that stops saving shows a red number in the menu, and the bottom bar says
             <strong>Fix before saving</strong> with the section's name. Open that section to see the message under the field.
           </p>
+          <h3 id="settings-protection">Protect Settings with a team passphrase</h3>
+          <p>
+            <strong>Desktop app only.</strong> At the top of Settings the app says whether protection is
+            <strong>not set up</strong>, <strong>locked</strong> or <strong>unlocked</strong>. Until it is set up, anyone using this
+            computer can change every setting. After installing or updating, the team lead should set it up once on each computer:
+          </p>
+          <ol>
+            <li>Press <strong>Set up protection</strong> and enter a passphrase of at least 12 characters, twice.</li>
+            <li>Write down the <strong>recovery code</strong>. It is shown once. Keep it away from this computer.</li>
+            <li>Type the code back and press <strong>Confirm and finish</strong>. Nothing changes until you do.</li>
+          </ol>
+          <ul>
+            <li><strong>Needs the passphrase:</strong> Mission defaults (including the rosters), Tracking sources, adding or removing official maps, saving or removing the what3words key, and Advanced except error reporting.</li>
+            <li><strong>Never needs it:</strong> starting, running, finishing and reviewing a search, live tracking, weather links, coordinate display, map checks, and a what3words key used until quit.</li>
+            <li><strong>It locks again</strong> when you close Settings, after 10 minutes without use, or when the computer sleeps or its screen locks. Edits you have not saved are kept while Settings stays open.</li>
+            <li><strong>While locked, Test Connection</strong> tests the saved connection only.</li>
+            <li><strong>Forgotten passphrase:</strong> press that button, enter the recovery code and choose a new passphrase. The old code stops working and you get a new one to write down.</li>
+            <li><strong>Protection files missing or damaged:</strong> protected settings stay locked. Searches and tracking still work. Contact SAR Tracker support, and do not delete files from the data folder.</li>
+          </ul>
+          <p>
+            This protects one computer with a shared passphrase. It is not a personal login, does not show who made a change, and does
+            not stop someone who can edit the app's files. If both the passphrase and the recovery code are lost, protected settings
+            stay locked: contact SAR Tracker support.
+          </p>
           <h3>Tracking sources: team default group and Traccar</h3>
           <p><strong>Desktop setup only.</strong> Never enter your team’s tracking address, password or token in the public demo.</p>
           <figure class="screenshot narrow">
@@ -1840,7 +1864,8 @@
           <p>
             The password or token is kept in the app's own local credential file (not the operating system's
             keyring) and is cleared from the form after saving. If tracking says no credential is available,
-            enter it again here.
+            enter it again here. The saved password or token is only ever sent to the server it was saved for. If you change
+            the address, enter the password or token again before testing or saving.
           </p>
           <ul>
             <li><strong>Auto-connect on startup</strong> only decides whether tracking starts when the app opens. Saving Settings later keeps tracking that is already live.</li>
@@ -1864,7 +1889,7 @@
             <figcaption>Mission defaults.</figcaption>
           </figure>
           <ul>
-            <li><strong>Coordinator roster</strong> and <strong>Admin roster</strong>: names, one per line (commas also work). Coordinators are the people named in your records. Admins can record evidence gaps and unlock missions. These are lists of names for the record; they are not passwords, so treat Settings as trusted-computer access.</li>
+            <li><strong>Coordinator roster</strong> and <strong>Admin roster</strong>: names, one per line (commas also work). Coordinators are the people named in your records. Admins can record evidence gaps and unlock missions. These are lists of names for the record; they are not passwords. Once <a href="#settings-protection">settings protection</a> is set up, changing them needs the team passphrase.</li>
             <li><strong>Stationary attention window</strong> (minutes) and <strong>movement floor</strong> (metres): defaults 20 and 15. Change them only on purpose.</li>
           </ul>
           <h3>Mapping</h3>
@@ -2052,7 +2077,7 @@
           </ul>
           <h3>Limits of this beta</h3>
           <ul>
-            <li>Coordinator and admin rosters are lists of names for the record. They are not logins, so anyone who can open Settings can change them. Treat Settings as trusted-computer access.</li>
+            <li>Coordinator and admin rosters are lists of names for the record. They are not logins. Until <a href="#settings-protection">settings protection</a> is set up, anyone who can open Settings can change them. Anyone using this computer can still pick a listed admin's name to unlock a finished mission.</li>
             <li>Replay reconstructs what was <em>known</em> at a time. It does not reproduce your old screen layout or zoom.</li>
             <li>Archive encryption protects the archive file, not the live database, and archive steps use temporary readable copies (see <a href="#archive">Archive and lock</a>).</li>
             <li>Only Linux desktop betas are produced by the release pipeline. Windows and macOS builds are supplied separately, and signing and notarizing are still open work.</li>

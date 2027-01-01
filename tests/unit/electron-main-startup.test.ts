@@ -2735,6 +2735,115 @@ describe('Electron main startup', () => {
     expect(b.sender.listenerCount('destroyed')).toBe(0)
   })
 
+  describe('protected settings at the desktop boundary [DON-219]', () => {
+    const passphrase = 'synthetic passphrase one'
+
+    /** Starts the real main process with stubbed map import and returns its request channels. */
+    async function startProtected() {
+      const importPackage = vi.fn(async () => ({ packagePath: 'synthetic' }))
+      const electronMock = createElectronMock(vi.fn(), undefined, true)
+      Module._load = ((request: string, parent: NodeJS.Module | null, isMain: boolean) => {
+        if (request === 'electron') return electronMock
+        if (request === './file-system.cjs') return { createElectronFileSystem: () => ({ importOfficialMapPackage: importPackage }) }
+        return originalLoad(request, parent, isMain)
+      }) as typeof Module._load
+      require('../../electron/main.cjs')
+      const handler = (channel: string) => electronMock.ipcMain.handle.mock.calls.find(([name]) => name === channel)?.[1]
+      await vi.waitFor(() => expect(handler('sartracker:load-app-settings')).toEqual(expect.any(Function)))
+      const event = { ...createPackagedSenderEvent(), sender: Object.assign(new EventEmitter(), { id: 7, isDestroyed: () => false }) }
+      const invoke = async (channel: string, ...args: unknown[]) => handler(`sartracker:${channel}`)(event, ...args)
+      return { importPackage, invoke, event, handler }
+    }
+    type App = Awaited<ReturnType<typeof startProtected>>
+    const login = { ...DEFAULT_APP_SETTINGS.dataSource, providerType: 'traccar_http', baseUrl: 'https://team.invalid',
+      email: 'training', secretInput: 'synthetic-saved', clearSecret: false }
+    async function protect(app: App) {
+      await app.invoke('save-app-settings', { ...DEFAULT_APP_SETTINGS, dataSource: login })
+      const begun = await app.invoke('settings-access', { action: 'beginSetup', passphrase })
+      await app.invoke('settings-access', { action: 'confirm', ticket: begun.ticket, recoveryCode: begun.recoveryCode })
+      await app.invoke('settings-access', { action: 'lock' })
+    }
+    const text = (name: string) => readFileSync(path.join(testUserDataPath, name), 'utf8')
+
+    it('refuses every protected change from a direct request while locked, and leaves files untouched', async () => {
+      const app = await startProtected()
+      await protect(app)
+      const before = [text('settings.json'), text('credentials.json')]
+      const saved = await app.invoke('load-app-settings')
+      const draft = { ...saved, dataSource: { ...saved.dataSource, secretInput: '', clearSecret: false } }
+      for (const change of [
+        { missionDefaults: { ...draft.missionDefaults, adminRoster: ['Synthetic Intruder'] } },
+        { dataSource: { ...draft.dataSource, baseUrl: 'https://other.invalid', secretInput: 'x' } },
+        { dataSource: { ...draft.dataSource, clearSecret: true } },
+        {},
+      ]) await expect(app.invoke('save-app-settings', { ...draft, ...change })).rejects.toThrow(/settings are locked/iu)
+      for (const input of [{ sourcePath: 'synthetic' }, { sourcePath: 'synthetic.tif', preview: true }]) {
+        await expect(app.invoke('import-official-map-package', input)).rejects.toThrow(/settings are locked/iu)
+      }
+      expect(app.importPackage).not.toHaveBeenCalled()
+      for (const input of [{ action: 'save', key: 'synthetic-key' }, { action: 'remove' }]) {
+        expect(await app.invoke('what3words', input)).toEqual({ code: 'locked' })
+      }
+      expect([text('settings.json'), text('credentials.json')]).toEqual(before)
+    })
+
+    it('keeps ordinary work available while locked', async () => {
+      const app = await startProtected()
+      await protect(app)
+      const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('[]'))
+      const before = JSON.parse(text('settings.json'))
+      const weather = { links: [{ name: 'Forecast', url: 'https://weather.invalid' }] }
+      // Only the weather part is taken, whatever else the request carries.
+      await app.invoke('save-ordinary-settings', { weather, missionDefaults: { adminRoster: ['Synthetic Intruder'] } })
+      expect(JSON.parse(text('settings.json'))).toEqual({ ...before, weather })
+      expect(await app.invoke('load-runtime-bootstrap-settings', true)).toMatchObject({ trackingConfig: { baseUrl: 'https://team.invalid' } })
+      // A connection test uses the saved connection, never what the form holds.
+      expect(await app.invoke('test-tracking-connection', { ...DEFAULT_APP_SETTINGS,
+        dataSource: { ...login, baseUrl: 'https://other.invalid', secretInput: 'typed' } })).toMatchObject({ ok: true, message: expect.stringMatching(/^Tested the saved connection/u) })
+      expect(fetch.mock.calls.map(([url]) => String(url))).toEqual(['https://team.invalid/api/session', 'https://team.invalid/api/devices'])
+      expect(JSON.stringify(fetch.mock.calls)).not.toContain('typed')
+      expect(await app.invoke('what3words', { action: 'session', key: 'synthetic-key' })).toEqual({ code: 'session' })
+      expect(await app.invoke('what3words', { action: 'clearSession' })).toEqual({ code: 'cleared' })
+      await expect(app.invoke('mission-store:create-mission', { name: 'Synthetic search' })).resolves.toMatchObject({ status: 'active' })
+    })
+
+    it('records an unlocked change without names, addresses or secrets in the log', async () => {
+      const app = await startProtected()
+      await protect(app)
+      expect(await app.invoke('settings-access', { action: 'unlock', passphrase })).toMatchObject({ code: 'done' })
+      const saved = await app.invoke('load-app-settings')
+      await app.invoke('save-app-settings', { ...saved, missionDefaults: { ...saved.missionDefaults, adminRoster: ['Synthetic Admin'] },
+        dataSource: { ...saved.dataSource, secretInput: 'synthetic-new', clearSecret: false } })
+      expect(JSON.parse(text('settings.json')).protectedChanges).toEqual([
+        { recordedAt: expect.any(String), authority: 'local_settings_passphrase', changed: ['rosters', 'tracking_login'] },
+      ])
+      await app.invoke('import-official-map-package', { sourcePath: 'synthetic' })
+      await vi.waitFor(() => expect(text('logs/runtime.log')).toContain('protected_map_import'))
+      for (const secret of [passphrase, 'synthetic-new', 'synthetic-saved', 'Synthetic Admin', 'team.invalid']) {
+        expect(text('logs/runtime.log')).not.toContain(secret)
+      }
+    })
+
+    it('checks again just before writing, after slow preparation', async () => {
+      const app = await startProtected()
+      await protect(app)
+      await app.invoke('settings-access', { action: 'unlock', passphrase })
+      const saved = await app.invoke('load-app-settings')
+      const before = text('settings.json')
+      const files = require('node:fs/promises') as typeof import('node:fs/promises')
+      // Setup already spies on this, so wrap what it does rather than the spy itself.
+      const read = vi.mocked(files.readFile).getMockImplementation() as typeof files.readFile
+      vi.spyOn(files, 'readFile').mockImplementation((async (...input: Parameters<typeof read>) => {
+        // The page reloads while Save is still reading.
+        if (String(input[0]).endsWith('settings.json')) app.event.sender.emit('did-start-navigation', { isMainFrame: true })
+        return read(...input)
+      }) as typeof read)
+      await expect(app.invoke('save-app-settings', { ...saved, missionDefaults: { ...saved.missionDefaults, adminRoster: ['Late'] } }))
+        .rejects.toThrow(/settings are locked/iu)
+      expect(text('settings.json')).toBe(before)
+    })
+  })
+
   it('never follows a tracking redirect to another server with the login [DON-219]', async () => {
     const handler = await loadConfiguredTraccarProxy()
     const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, {

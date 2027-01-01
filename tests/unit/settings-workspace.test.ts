@@ -1075,4 +1075,8 @@ async function openSection(section: string): Promise<void> {
     await act(async () => vi.dynamicImportSettled())
     await waitForElement('[data-testid="official-map-package-status"]')
   }
+  if (section === 'advanced') {
+    await act(async () => vi.dynamicImportSettled())
+    await waitForElement('[data-testid="settings-storage-location"]')
+  }
 }

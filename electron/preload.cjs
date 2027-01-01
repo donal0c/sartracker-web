@@ -1331,6 +1331,15 @@ contextBridge.exposeInMainWorld('sartrackerElectron', {
   loadAppSettings() {
     return ipcRenderer.invoke(LOAD_SETTINGS_CHANNEL)
   },
+  loadSettingsAccess() {
+    return ipcRenderer.invoke('sartracker:load-settings-access')
+  },
+  settingsAccess(input) {
+    return ipcRenderer.invoke('sartracker:settings-access', input)
+  },
+  saveOrdinarySettings(input) {
+    return ipcRenderer.invoke('sartracker:save-ordinary-settings', input)
+  },
   saveAppSettings(input) {
     return ipcRenderer.invoke(SAVE_SETTINGS_CHANNEL, input)
   },

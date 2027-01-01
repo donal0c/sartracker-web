@@ -24,6 +24,8 @@ import {
 
 type MappingSectionProps = {
   readonly busy: boolean
+  /** True while map changes need the passphrase. Checks and viewing stay open. */
+  readonly locked: boolean
   readonly beginImport: () => AbortSignal | null
   readonly onProgress: (progress: OfficialMapImportProgress | null) => void
   readonly draft: AppSettingsDraft
@@ -94,76 +96,78 @@ export function MappingSection(props: MappingSectionProps) {
           </div>
         ) : null}
 
-        <div className="space-y-2">
-          <p className="sar-section-label">Online source (optional)</p>
-          <div className="flex gap-3">
-            <ChoiceButton
-              active={draft.officialMaps.sourceType === 'none'}
-              label="None"
-              onClick={() =>
-                updateDraft(setDraft, (current) => ({
-                  ...current,
-                  officialMaps: { ...current.officialMaps, sourceType: 'none', sourcePath: '' },
-                }))
-              }
-            />
-            <ChoiceButton
-              active={draft.officialMaps.sourceType === 'mapgenie_file'}
-              label="MapGenie file"
-              onClick={() =>
-                updateDraft(setDraft, (current) => ({
-                  ...current,
-                  officialMaps: { ...current.officialMaps, sourceType: 'mapgenie_file' },
-                }))
-              }
-            />
+        <fieldset className="space-y-4" disabled={props.locked}>
+          <div className="space-y-2">
+            <p className="sar-section-label">Online source (optional)</p>
+            <div className="flex gap-3">
+              <ChoiceButton
+                active={draft.officialMaps.sourceType === 'none'}
+                label="None"
+                onClick={() =>
+                  updateDraft(setDraft, (current) => ({
+                    ...current,
+                    officialMaps: { ...current.officialMaps, sourceType: 'none', sourcePath: '' },
+                  }))
+                }
+              />
+              <ChoiceButton
+                active={draft.officialMaps.sourceType === 'mapgenie_file'}
+                label="MapGenie file"
+                onClick={() =>
+                  updateDraft(setDraft, (current) => ({
+                    ...current,
+                    officialMaps: { ...current.officialMaps, sourceType: 'mapgenie_file' },
+                  }))
+                }
+              />
+            </div>
           </div>
-        </div>
 
-        <TextField
-          label="MapGenie source file"
-          testId="official-map-source-path"
-          value={draft.officialMaps.sourcePath}
-          error={undefined}
-          onChange={(value) =>
-            updateDraft(setDraft, (current) => ({
-              ...current,
-              officialMaps: {
-                ...current.officialMaps,
-                sourceType: value.trim() === '' ? current.officialMaps.sourceType : 'mapgenie_file',
-                sourcePath: value,
-              },
-            }))
-          }
-        />
+          <TextField
+            label="MapGenie source file"
+            testId="official-map-source-path"
+            value={draft.officialMaps.sourcePath}
+            error={undefined}
+            onChange={(value) =>
+              updateDraft(setDraft, (current) => ({
+                ...current,
+                officialMaps: {
+                  ...current.officialMaps,
+                  sourceType: value.trim() === '' ? current.officialMaps.sourceType : 'mapgenie_file',
+                  sourcePath: value,
+                },
+              }))
+            }
+          />
 
-        {isElectronRuntimeAvailable() ? (
-          <div className="grid gap-3 md:grid-cols-2">
-            <button
-              className="sar-button px-4 py-3 text-[11px] font-bold uppercase tracking-wider disabled:opacity-40"
-              data-testid="choose-official-map-source-file"
-              disabled={choosingSource}
-              onClick={() => {
-                void handleChooseSourceFile()
-              }}
-              type="button"
-            >
-              {choosingSource ? 'Choosing…' : 'Choose MapGenie File'}
-            </button>
-            <button
-              className="sar-button px-4 py-3 text-[11px] font-bold uppercase tracking-wider disabled:opacity-40"
-              data-testid="choose-official-map-package"
-              aria-describedby={blocked || mapError ? 'map-setup-notice' : undefined}
-              disabled={blocked || props.busy || pending !== undefined}
-              onClick={() => {
-                void handleChoosePackage()
-              }}
-              type="button"
-            >
-              Add Discovery map
-            </button>
-          </div>
-        ) : null}
+          {isElectronRuntimeAvailable() ? (
+            <div className="grid gap-3 md:grid-cols-2">
+              <button
+                className="sar-button px-4 py-3 text-[11px] font-bold uppercase tracking-wider disabled:opacity-40"
+                data-testid="choose-official-map-source-file"
+                disabled={choosingSource}
+                onClick={() => {
+                  void handleChooseSourceFile()
+                }}
+                type="button"
+              >
+                {choosingSource ? 'Choosing…' : 'Choose MapGenie File'}
+              </button>
+              <button
+                className="sar-button px-4 py-3 text-[11px] font-bold uppercase tracking-wider disabled:opacity-40"
+                data-testid="choose-official-map-package"
+                aria-describedby={blocked || mapError ? 'map-setup-notice' : undefined}
+                disabled={blocked || props.busy || pending !== undefined}
+                onClick={() => {
+                  void handleChoosePackage()
+                }}
+                type="button"
+              >
+                Add Discovery map
+              </button>
+            </div>
+          ) : null}
+        </fieldset>
 
         {isElectronRuntimeAvailable() && (blocked || mapError) && (
           <div id="map-setup-notice" ref={notice} role={blocked ? 'status' : 'alert'}
@@ -175,13 +179,14 @@ export function MappingSection(props: MappingSectionProps) {
               blocked ? 'Install Discovery maps between missions. Wait until the mission is finished. Pausing it won’t enable installation.' : mapError}
           </div>
         )}
-        {review && !blocked && !props.busy && (
+        {review && !blocked && !props.busy && !props.locked && (
           <DiscoveryReview preview={review.preview}
             dismiss={() => setReview(null)} prepare={() => void handleChoosePackage(review)} />
         )}
         <fieldset disabled={props.busy}>
           <OfficialMapPackageStatus
             draft={draft}
+            locked={props.locked}
             onRemove={async (packageId) => {
               if (pending?.id === packageId) {
                 try {
@@ -223,7 +228,7 @@ export function MappingSection(props: MappingSectionProps) {
           />
         </div>
       </SettingsGroup>
-      <What3wordsSettings />
+      <What3wordsSettings locked={props.locked} />
     </>
   )
 

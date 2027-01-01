@@ -85,6 +85,11 @@ export type SarTrackerElectronBridge = {
   readonly onOfficialMapPackagesChanged?: (listener: () => void) => () => void
   readonly errorReporting?: (choice?: boolean) => Promise<boolean | null>
   readonly loadAppSettings: () => Promise<AppSettings>
+  readonly saveOrdinarySettings?: (input: Pick<AppSettingsDraft, 'weather'>) => Promise<AppSettings>
+  readonly loadSettingsAccess?: () => Promise<import('../features/settings/settings-access-types').SettingsAccessStatus>
+  readonly settingsAccess?: (
+    input: import('../features/settings/settings-access-types').SettingsAccessAction,
+  ) => Promise<import('../features/settings/settings-access-types').SettingsAccessReply>
   readonly saveAppSettings: (input: AppSettingsDraft) => Promise<AppSettings>
   readonly testTrackingConnection?: (input: AppSettingsDraft) => Promise<{
     readonly ok: boolean

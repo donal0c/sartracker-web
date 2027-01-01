@@ -55,6 +55,7 @@ const { registerCoverageIpcHandlers } = require('./coverage-ipc.cjs')
 const { registerMissionArchiveIpcHandlers } = require('./mission-archive-ipc.cjs')
 const { registerArchiveReviewIpcHandlers } = require('./archive-review-ipc.cjs')
 const { registerWhat3words } = require('./what3words.cjs')
+const { createSettingsAccess } = require('./settings-access.cjs')
 const { fetchFromSameServer } = require('./traccar-fetch.cjs')
 const {
   openVerifiedRestoredAttachment,
@@ -107,6 +108,9 @@ const TRACCAR_CANCEL_CHANNEL = 'sartracker:traccar-http-cancel'
 const { createTraccarRequests } = require('./traccar-requests.cjs')
 const LOAD_SETTINGS_CHANNEL = 'sartracker:load-app-settings'
 const SAVE_SETTINGS_CHANNEL = 'sartracker:save-app-settings'
+const SAVE_ORDINARY_SETTINGS_CHANNEL = 'sartracker:save-ordinary-settings'
+const LOAD_SETTINGS_ACCESS_CHANNEL = 'sartracker:load-settings-access'
+const SETTINGS_ACCESS_CHANNEL = 'sartracker:settings-access'
 const TEST_TRACKING_CONNECTION_CHANNEL = 'sartracker:test-tracking-connection'
 const LOAD_RUNTIME_BOOTSTRAP_CHANNEL = 'sartracker:load-runtime-bootstrap-settings'
 const READ_TRACKING_CACHE_CHANNEL = 'sartracker:read-tracking-cache'
@@ -1561,21 +1565,41 @@ function registerIpcHandlers(
   runtimeLog,
   archiveReviewSessionManager,
   previousSessionEndedUncleanly,
+  settingsAccess,
 ) {
+  /** Refuses a protected change while locked, and notes one that was allowed. */
+  const authorizeChange = async (sender, event) => {
+    const access = await settingsAccess.assertAllowed(sender)
+    if (access === 'unlocked') appendRuntimeEvent(runtimeLog, { level: 'info', event, fields: {} })
+  }
   const requests = createTraccarRequests()
   ipcMain.handle(TRACCAR_REQUEST_CHANNEL, createTraccarHttpRequestHandler(settingsStore, requests))
   ipcMain.handle(TRACCAR_CANCEL_CHANNEL, async (event, id) => {
     validateIpcSender(event)
     return requests.cancel(event.sender, id)
   })
-  registerWhat3words({ ipcMain, validateIpcSender, userDataPath: app.getPath('userData'), safeStorage })
+  registerWhat3words({ ipcMain, validateIpcSender, userDataPath: app.getPath('userData'), safeStorage, authorizeChange })
+  ipcMain.handle(LOAD_SETTINGS_ACCESS_CHANNEL, (event) => {
+    validateIpcSender(event)
+    return settingsAccess.status(event.sender)
+  })
+  missionIpcMain.handle(SETTINGS_ACCESS_CHANNEL, (event, input) => {
+    validateIpcSender(event)
+    return settingsAccess.request(event.sender, input)
+  })
+  missionIpcMain.handle(SAVE_ORDINARY_SETTINGS_CHANNEL, (event, input) => {
+    validateIpcSender(event)
+    return settingsStore.saveOrdinarySettings(input)
+  })
   ipcMain.handle(LOAD_SETTINGS_CHANNEL, (event) => {
     validateIpcSender(event)
     return settingsStore.loadAppSettings()
   })
   missionIpcMain.handle(SAVE_SETTINGS_CHANNEL, async (event, input) => {
     validateIpcSender(event)
+    await settingsAccess.assertAllowed(event.sender)
     const saved = await settingsStore.saveAppSettings(input, {
+      authorizeChange: () => settingsAccess.assertAllowed(event.sender),
       getActiveMission: () => missionStore.getActiveMission(),
       withOfficialMapMutation: (operation) => officialMapProxy.withPackageMutation(operation),
     })
@@ -1586,9 +1610,10 @@ function registerIpcHandlers(
     }
     return saved
   })
-  ipcMain.handle(TEST_TRACKING_CONNECTION_CHANNEL, (event, input) => {
+  ipcMain.handle(TEST_TRACKING_CONNECTION_CHANNEL, async (event, input) => {
     validateIpcSender(event)
-    return settingsStore.testTrackingConnection(input)
+    const { state } = await settingsAccess.status(event.sender)
+    return settingsStore.testTrackingConnection(input, { savedOnly: state !== 'unconfigured' && state !== 'unlocked' })
   })
   ipcMain.handle(LOAD_RUNTIME_BOOTSTRAP_CHANNEL, (event, forceConnect) => {
     validateIpcSender(event)
@@ -1661,11 +1686,12 @@ function registerIpcHandlers(
     validateIpcSender(event)
     return fileSystem.chooseOfficialMapPackagePath()
   })
-  missionIpcMain.handle(IMPORT_OFFICIAL_MAP_PACKAGE_CHANNEL, (event, input) => {
+  missionIpcMain.handle(IMPORT_OFFICIAL_MAP_PACKAGE_CHANNEL, async (event, input) => {
     validateIpcSender(event)
     if (typeof input !== 'object' || input === null) {
       throw new Error('Official map package import payload is invalid.')
     }
+    await authorizeChange(event.sender, input.preview === true ? 'protected_map_preview' : 'protected_map_import')
     // The active reader only needs fencing when Save publishes the new file.
     return fileSystem.importOfficialMapPackage(input, (progress) => {
       try {
@@ -2463,6 +2489,10 @@ async function startElectronApp(startupWatchdog) {
     safeStorage,
     runtimeLog,
   })
+  const settingsAccess = createSettingsAccess({
+    userDataPath, log: (entry) => appendRuntimeEvent(runtimeLog, entry),
+  })
+  for (const event of ['suspend', 'lock-screen']) powerMonitor?.on?.(event, settingsAccess.revokeAll)
   electronRuntimeContext.mapInstaller = settingsStore.mapInstaller
   void settingsStore.mapInstaller?.recover().catch(() => {
     appendRuntimeEvent(runtimeLog, { level: 'warn', event: 'map_import_cleanup_failed', fields: {} })
@@ -2663,6 +2693,7 @@ async function startElectronApp(startupWatchdog) {
     runtimeLog,
     archiveReviewSessionManager,
     previousSessionEndedUncleanly,
+    settingsAccess,
   )
   // Watched GPX folders survive a restart per mission [DON-337].
   registerGpxWatchedFolderHandlers({

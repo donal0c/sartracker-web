@@ -82,6 +82,16 @@ export async function saveAppSettings(input: AppSettingsDraft): Promise<AppSetti
 }
 
 /**
+ * Saves weather links only. This never needs the settings passphrase, and the
+ * desktop app reads nothing else from it [DON-219].
+ */
+export async function saveOrdinarySettings({ weather }: Pick<AppSettingsDraft, 'weather'>): Promise<AppSettings> {
+  const save = window.sartrackerElectron?.saveOrdinarySettings
+  if (save === undefined) throw new Error('Weather links can only be saved separately in the desktop app.')
+  return notifySettingsUpdated(await save({ weather }))
+}
+
+/**
  * Tests the current provider settings without requiring a save first.
  */
 export async function testTrackingConnection(input: AppSettingsDraft): Promise<TestConnectionResult> {

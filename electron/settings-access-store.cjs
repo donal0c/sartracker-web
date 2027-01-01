@@ -1,0 +1,157 @@
+'use strict'
+
+const { createHash, randomUUID } = require('node:crypto')
+const fs = require('node:fs/promises')
+const path = require('node:path')
+
+const { syncDirectoryDurably, writeFileDurably } = require('./durable-file.cjs')
+
+const COPY_NAMES = Object.freeze(['settings-access.json', 'settings-access.backup.json'])
+// Written last. It outlives the loss of both copies, so lost protection is
+// never mistaken for protection that was never set up, and it names the newest
+// generation, so an older copy cannot bring back a spent recovery code.
+const ENROLLED_NAME = 'settings-access.enrolled.json'
+const RECORD_VERSION = 1
+
+/**
+ * Keeps the local settings-protection record in two private copies. Only
+ * salted hashes are stored, never a passphrase or recovery code [DON-219].
+ *
+ * @param {{ userDataPath: string, now?: () => Date }} options
+ */
+function createSettingsAccessStore({ userDataPath, now = () => new Date() }) {
+  const copies = COPY_NAMES.map((name) => path.join(userDataPath, name))
+  const enrolled = path.join(userDataPath, ENROLLED_NAME)
+  let tail = Promise.resolve()
+
+  /** Reads and writes take turns, so a repair can never undo a newer change. */
+  function exclusive(task) {
+    const operation = tail.then(task)
+    tail = operation.catch(() => undefined)
+    return operation
+  }
+
+  /**
+   * Decides what the files prove. Anything short of one intact, newest copy is
+   * `damaged`; only the complete absence of all three files is `unconfigured`.
+   */
+  async function inspect() {
+    const [first, second, marker] = await Promise.all([...copies, enrolled].map(readSealed))
+    if ([first, second, marker].every((entry) => entry.state === 'missing')) return { state: 'unconfigured' }
+    const intact = [first, second].filter((entry) => entry.state === 'ok' && isAccessRecord(entry.record))
+    intact.sort((a, b) => b.record.generation - a.record.generation)
+    const [best, other] = intact
+    const conflicting = best !== undefined && other !== undefined && (
+      best.record.enrollmentId !== other.record.enrollmentId
+      || (best.record.generation === other.record.generation && best.seal !== other.seal))
+    const superseded = marker.state === 'ok' && best !== undefined && (
+      marker.record?.enrollmentId !== best.record.enrollmentId
+      || !(marker.record.generation <= best.record.generation))
+    if (best === undefined || conflicting || superseded) return { state: 'damaged' }
+    const healthy = intact.length === 2 && best.seal === other.seal
+      && marker.state === 'ok' && marker.record.generation === best.record.generation
+    return { state: 'configured', record: best.record, healthy, entries: [first, second, marker] }
+  }
+
+  /** Reads the record and repairs a missing, older or damaged copy from the newest one. */
+  function load() {
+    return exclusive(async () => {
+      const found = await inspect()
+      if (found.state !== 'configured' || found.healthy) return found
+      const healthy = await publishCopies(found.record, found.entries)
+      return { ...found, healthy }
+    })
+  }
+
+  /**
+   * Publishes a new record if the stored one is still `expectedGeneration`
+   * (0 when nothing is set up). The first copy is the commit point: once it is
+   * in place the change has happened, and later copies only add redundancy.
+   *
+   * @returns {Promise<{ committed: boolean, healthy: boolean }>}
+   */
+  function replace(expectedGeneration, record) {
+    return exclusive(async () => {
+      const found = await inspect()
+      const current = found.state === 'unconfigured' ? 0 : found.record?.generation
+      if (current !== expectedGeneration) return { committed: false, healthy: false }
+      const contents = seal(record)
+      try {
+        await writeFileDurably(copies[0], contents)
+      } catch (error) {
+        // The rename can succeed and only its confirmation fail.
+        const written = await readSealed(copies[0])
+        if (written.state !== 'ok' || written.seal !== sealOf(record)) throw error
+        return { committed: true, healthy: false }
+      }
+      return { committed: true, healthy: await publishCopies(record, [{ state: 'ok', seal: sealOf(record) }]) }
+    })
+  }
+
+  /** Writes whatever is not already current. Returns false if a copy could not be written. */
+  async function publishCopies(record, entries) {
+    const marker = { enrollmentId: record.enrollmentId, generation: record.generation }
+    try {
+      for (const [index, filePath] of copies.entries()) {
+        if (entries[index]?.seal === sealOf(record)) continue
+        await keepDamaged(filePath, entries[index])
+        await writeFileDurably(filePath, seal(record))
+      }
+      if (entries[2]?.seal !== sealOf(marker)) {
+        await keepDamaged(enrolled, entries[2])
+        await writeFileDurably(enrolled, seal(marker))
+      }
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  /** Never writes over a file that could not be understood: it is kept beside the repair. */
+  async function keepDamaged(filePath, entry) {
+    if (entry?.state !== 'damaged') return
+    const stamp = now().toISOString().replace(/[:.]/gu, '-')
+    await fs.rename(filePath, `${filePath}.damaged-${stamp}-${randomUUID().slice(0, 8)}`)
+    await syncDirectoryDurably(userDataPath)
+  }
+
+  return { load, replace }
+}
+
+/** Adds a checksum so a truncated or altered file is noticed rather than trusted. */
+function seal(record) {
+  return `${JSON.stringify({ version: RECORD_VERSION, seal: sealOf(record), record }, null, 2)}\n`
+}
+
+function sealOf(record) {
+  return createHash('sha256').update(JSON.stringify(record)).digest('hex')
+}
+
+/** Reads one file as missing, unreadable, damaged, or intact. */
+async function readSealed(filePath) {
+  let text
+  try {
+    text = await fs.readFile(filePath, 'utf8')
+  } catch (error) {
+    return { state: error?.code === 'ENOENT' ? 'missing' : 'unreadable' }
+  }
+  try {
+    const parsed = JSON.parse(text)
+    if (parsed.version === RECORD_VERSION && parsed.seal === sealOf(parsed.record)) {
+      return { state: 'ok', seal: parsed.seal, record: parsed.record }
+    }
+  } catch {
+    // Reported as damaged below.
+  }
+  return { state: 'damaged' }
+}
+
+/** Accepts only the exact stored shape; anything else is damage, not a default. */
+function isAccessRecord(record) {
+  const verifier = (value) => /^[0-9a-f]{64}$/u.test(value?.salt) && /^[0-9a-f]{64}$/u.test(value?.hash)
+  return typeof record?.enrollmentId === 'string' && record.enrollmentId !== ''
+    && Number.isSafeInteger(record.generation) && record.generation >= 1
+    && verifier(record.passphrase) && verifier(record.recovery) && Array.isArray(record.history)
+}
+
+module.exports = { createSettingsAccessStore }

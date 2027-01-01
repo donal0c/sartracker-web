@@ -21,6 +21,7 @@ import {
   initialSettingsSection,
   type SettingsSectionId,
 } from '../features/settings/settings-sections'
+import { useSettingsAccess } from '../features/settings/use-settings-access'
 import { describeTrackingStopOnSave } from '../features/settings/settings-save-intent'
 import { hasTrackingServerMismatch, SERVER_MISMATCH_MESSAGE, SETTINGS_RETRY_MESSAGE, useSettingsApplyStore } from '../features/settings/settings-apply-store'
 import { TRACKING_STOPPED_RECONNECT_MESSAGE } from '../features/tracking/stopped-tracking'
@@ -28,6 +29,7 @@ import { isTrackingStopped } from '../features/tracking/tracking-store'
 import {
   loadAppSettings,
   saveAppSettings,
+  saveOrdinarySettings,
   testTrackingConnection,
 } from '../infrastructure/settings-store/tauri-settings-store'
 import {
@@ -40,7 +42,6 @@ import { trackingConnectionKeyOf, type TrackingConnectionKey } from '../features
 import { useMissionStore } from '../features/mission/mission-store'
 import { useParticipantStore } from '../features/participants/participant-store'
 import { catalogueOptionsForMissionPhase } from '../features/participants/start-participant-runtime'
-import { AdvancedSection } from './settings/advanced-section'
 import { LazyScreenBoundary } from './lazy-screen-boundary'
 import { MapImportProgress, type MapSetupProgress } from './settings/map-import-progress'
 import { MissionDefaultsSection } from './settings/mission-defaults-section'
@@ -49,9 +50,18 @@ import { SettingsSectionNav } from './settings/settings-section-nav'
 import { TrackingSourcesSection } from './settings/tracking-sources-section'
 import { WeatherLinksSection } from './settings/weather-links-section'
 
-// Keep the package manager and its certificate tooling out of first paint.
+// Keep the package manager, its certificate tooling and rarely opened screens
+// out of first paint.
 const MappingSection = lazy(async () => ({
   default: (await import('./settings/mapping-section')).MappingSection,
+}))
+
+const AdvancedSection = lazy(async () => ({
+  default: (await import('./settings/advanced-section')).AdvancedSection,
+}))
+
+const SettingsAccessPanel = lazy(async () => ({
+  default: (await import('./settings/settings-access-panel')).SettingsAccessPanel,
 }))
 
 type SettingsWorkspaceProps = {
@@ -81,6 +91,7 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
   const [mapProgress, setMapProgress] = useState<MapSetupProgress | null>(null)
   const mapRequest = useRef<AbortController | null>(null)
   const importing = mapProgress !== null
+  const access = useSettingsAccess(open || saving)
   const [testing, setTesting] = useState(false)
   const [feedback, setFeedback] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -101,6 +112,7 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
   const [coordinatorRosterText, setCoordinatorRosterText] = useState('')
   const [adminRosterText, setAdminRosterText] = useState('')
   const [baselineCloseSnapshot, setBaselineCloseSnapshot] = useState<string | null>(null)
+  const [protectedBaseline, setProtectedBaseline] = useState('')
   const [showDiscardConfirmation, setShowDiscardConfirmation] = useState(false)
   const [pendingTrackingStop, setPendingTrackingStop] = useState<PendingTrackingStop | null>(null)
   const [activeSection, setActiveSection] = useState<SettingsSectionId>(() => initialSettingsSection(focusTarget))
@@ -119,14 +131,14 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
   }, [open, focusTarget])
 
   useEffect(() => {
-    if (!settingsLoaded || focusTarget !== 'admin-roster') {
+    if (!settingsLoaded || access.locked || focusTarget !== 'admin-roster') {
       return
     }
 
     const field = adminRosterFieldRef.current
     field?.scrollIntoView({ block: 'center' })
     field?.focus()
-  }, [settingsLoaded, focusTarget])
+  }, [settingsLoaded, access.locked, focusTarget])
 
   // Re-read the Traccar groups each time Settings opens, so access granted on
   // the server since the last read shows here without a restart [DON-402].
@@ -165,6 +177,7 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
           setAdminRosterText(formatRosterInput(settings.missionDefaults.adminRoster))
           setCoordinateDisplayMode(loadedCoordinateDisplayMode)
           setBaselineCloseSnapshot(createSettingsCloseSnapshot(loadedDraft, loadedCoordinateDisplayMode))
+          setProtectedBaseline(protectedSnapshot(loadedDraft))
           setShowDiscardConfirmation(false)
         }
       })
@@ -194,8 +207,14 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
     [draft, savedBaseUrl, settingsValidationContext],
   )
   const errorCounts = useMemo(() => countValidationErrorsBySection(validationErrors), [validationErrors])
-  const blockingSections = SETTINGS_SECTIONS.filter((section) => errorCounts[section.id] > 0)
-  const hasValidationErrors = Object.keys(validationErrors).length > 0
+  const protectedEdited = draft !== null && protectedSnapshot(draft) !== protectedBaseline
+  // Weather links and coordinate display never need the passphrase, and saving
+  // only them must not accept default settings after damage [DON-219].
+  const ordinaryOnly = !protectedEdited && (access.locked ||
+    (access.status !== null && recoveryNotice !== null && hasUnsavedSettingsDraft()))
+  const blockingSections = SETTINGS_SECTIONS.filter((section) =>
+    errorCounts[section.id] > 0 && (!ordinaryOnly || section.id === 'weather-links'))
+  const hasValidationErrors = blockingSections.length > 0
   const pendingMap = draft?.officialMaps.packages.find((entry) => entry.status === 'pending')
   const mapSaveBlocked = Boolean(pendingMap && unfinished)
   const separateLogin = Boolean(pendingMap && (draft?.dataSource.secretInput.trim() || draft?.dataSource.clearSecret))
@@ -249,6 +268,11 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
                   >
                     {unusedRootsNotice}
                   </div>
+                )}
+                {access.status === null ? null : (
+                  <LazyScreenBoundary screen="Settings protection">
+                    <SettingsAccessPanel request={access.request} status={access.status} />
+                  </LazyScreenBoundary>
                 )}
                 <SectionHeading section={activeSection} />
                 {renderActiveSection(draft)}
@@ -421,31 +445,35 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
     switch (activeSection) {
       case 'mission-defaults':
         return (
-          <MissionDefaultsSection
-            adminRosterFieldRef={adminRosterFieldRef}
-            adminRosterText={adminRosterText}
-            coordinatorRosterText={coordinatorRosterText}
-            draft={currentDraft}
-            onAdminRosterTextChange={setAdminRosterText}
-            onCoordinatorRosterTextChange={setCoordinatorRosterText}
-            setDraft={setDraft}
-            validationErrors={validationErrors}
-          />
+          <fieldset className="space-y-6" disabled={access.locked}>
+            <MissionDefaultsSection
+              adminRosterFieldRef={adminRosterFieldRef}
+              adminRosterText={adminRosterText}
+              coordinatorRosterText={coordinatorRosterText}
+              draft={currentDraft}
+              onAdminRosterTextChange={setAdminRosterText}
+              onCoordinatorRosterTextChange={setCoordinatorRosterText}
+              setDraft={setDraft}
+              validationErrors={validationErrors}
+            />
+          </fieldset>
         )
       case 'tracking-sources':
         return (
-          <TrackingSourcesSection
-            serverLocked={unfinished && hasSavedServer}
-            availableTraccarGroups={serverMismatch ? [] : availableTraccarGroups}
-            draft={currentDraft}
-            traccarGroupListGap={traccarGroupListGap}
-            traccarGroupsConnection={listedGroupsConnection}
-            traccarGroupsRefreshError={serverMismatch ? SERVER_MISMATCH_MESSAGE : traccarGroupsRefreshError}
-            traccarGroupsRefreshing={traccarGroupsRefreshing}
-            setDraft={setDraft}
-            validationContext={settingsValidationContext}
-            validationErrors={validationErrors}
-          />
+          <fieldset className="space-y-6" disabled={access.locked}>
+            <TrackingSourcesSection
+              serverLocked={unfinished && hasSavedServer}
+              availableTraccarGroups={serverMismatch ? [] : availableTraccarGroups}
+              draft={currentDraft}
+              traccarGroupListGap={traccarGroupListGap}
+              traccarGroupsConnection={listedGroupsConnection}
+              traccarGroupsRefreshError={serverMismatch ? SERVER_MISMATCH_MESSAGE : traccarGroupsRefreshError}
+              traccarGroupsRefreshing={traccarGroupsRefreshing}
+              setDraft={setDraft}
+              validationContext={settingsValidationContext}
+              validationErrors={validationErrors}
+            />
+          </fieldset>
         )
       case 'mapping':
         return (
@@ -453,6 +481,7 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
             <Suspense fallback={<p>Loading mapping settings…</p>}>
               <MappingSection
                 busy={saving || importing}
+                locked={access.locked}
                 beginImport={() => {
                   if (mapRequest.current || useMissionStore.getState().phase !== 'idle') return null
                   const request = new AbortController()
@@ -487,11 +516,16 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
         )
       case 'advanced':
         return (
-          <AdvancedSection
-            draft={currentDraft}
-            setDraft={setDraft}
-            validationErrors={validationErrors}
-          />
+          <LazyScreenBoundary screen="Advanced settings">
+            <Suspense fallback={<p>Loading advanced settings…</p>}>
+              <AdvancedSection
+                locked={access.locked}
+                draft={currentDraft}
+                setDraft={setDraft}
+                validationErrors={validationErrors}
+              />
+            </Suspense>
+          </LazyScreenBoundary>
         )
     }
   }
@@ -567,6 +601,11 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
     if (draft === null) {
       return
     }
+    if (access.locked && protectedEdited) {
+      setFeedback(null)
+      setError('Enter the settings passphrase above to save these changes. Your edits are kept.')
+      return
+    }
     const controller = getAppRuntimeController()
     const stopReason = controller?.isTrackingConnected() === true ? describeTrackingStopOnSave(draft) : null
     if (stopReason !== null) {
@@ -594,7 +633,7 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
     let endChange: (() => void) | undefined
     try {
       endChange = useParticipantStore.getState().controller?.beginTrackingChange()
-      const saved = await saveAppSettings(draft)
+      const saved = await (ordinaryOnly ? saveOrdinarySettings(draft) : saveAppSettings(draft))
       setSavedBaseUrl(saved.dataSource.baseUrl)
       setRecoveryNotice(saved.settingsRecoveryNotice ?? null)
       setUnusedRootsNotice(saved.unusedMissionRootsNotice ?? null)
@@ -602,6 +641,7 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
       const savedDraft = createSettingsDraft(saved)
       setDraft(savedDraft)
       setBaselineCloseSnapshot(createSettingsCloseSnapshot(savedDraft, coordinateDisplayMode))
+      setProtectedBaseline(protectedSnapshot(savedDraft))
       setShowDiscardConfirmation(false)
       const controller = getAppRuntimeController()
       onClose()
@@ -626,6 +666,8 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
       }
     } catch (saveError) {
       setError(toErrorMessage(saveError))
+      // Access may have ended while this was saving.
+      if (access.status !== null) void access.request()
     } finally {
       endChange?.()
       setSaving(false)
@@ -661,6 +703,11 @@ function createSettingsCloseSnapshot(
   })
 }
 
+/** Everything in the draft that needs the settings passphrase once it is set up. */
+function protectedSnapshot(draft: AppSettingsDraft): string {
+  return JSON.stringify({ ...draft, weather: null })
+}
+
 function createSettingsValidationContext(): SettingsValidationContext | undefined {
   if (typeof window === 'undefined' || isTauriRuntimeAvailable()) {
     return undefined
@@ -677,5 +724,7 @@ function createSettingsValidationContext(): SettingsValidationContext | undefine
 }
 
 function toErrorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : 'Something went wrong.'
+  return error instanceof Error
+    ? error.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/u, '')
+    : 'Something went wrong.'
 }

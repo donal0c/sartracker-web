@@ -41,6 +41,7 @@ const DEFAULT_GROUP_URL_ERROR =
   "The team default group's server address is not a valid http or https URL. Choose the team default again in Settings."
 const PROVIDER_URL_CREDENTIALS_ERROR =
   'Provider URL must not include embedded credentials. Enter credentials in the authentication fields.'
+const MAX_PROTECTED_CHANGES = 1_000
 const DEFAULT_INTERVAL_SECONDS = 30
 const MIN_INTERVAL_SECONDS = 5
 const MAX_INTERVAL_SECONDS = 3600
@@ -120,6 +121,7 @@ function createElectronSettingsStore(options) {
     mapInstaller,
     loadAppSettings,
     saveAppSettings,
+    saveOrdinarySettings,
     loadRuntimeBootstrapSettings,
     testTrackingConnection,
   }
@@ -199,6 +201,16 @@ function createElectronSettingsStore(options) {
   /** Serializes atomic settings replacements so roster history cannot be lost by concurrent saves. */
   function saveAppSettings(input, options = {}) {
     return runExclusive(() => persistAppSettings(input, options))
+  }
+
+  /**
+   * Saves the one part of settings that never needs the passphrase. Nothing
+   * else in the request is read, so an old form cannot carry a protected value
+   * in with it [DON-219].
+   */
+  function saveOrdinarySettings(input) {
+    if (!Array.isArray(input?.weather?.links)) return Promise.reject(new Error('Weather links are invalid.'))
+    return runExclusive(async () => saveWeather(await readPersisted(true), input.weather))
   }
 
   /** Persists a settings revision and its local roster provenance in the same atomic file. */
@@ -290,6 +302,15 @@ function createElectronSettingsStore(options) {
         }
         if (mission !== null) throw new Error(SERVER_LOCK_MESSAGE)
       }
+      // Access can end while maps or the mission are being checked, so ask
+      // again here, before either file changes [DON-219].
+      const access = await options.authorizeChange?.()
+      const changed = access === 'unlocked' ? describeProtectedChanges(previous, next, input.dataSource) : []
+      const protectedChanges = [
+        ...previous.protectedChanges,
+        ...(changed.length === 0 ? [] : [{ recordedAt: now().toISOString(), authority: 'local_settings_passphrase', changed }]),
+      ].slice(-MAX_PROTECTED_CHANGES)
+      if (protectedChanges.length > 0) next.protectedChanges = protectedChanges
       const credentialGeneration = await updateSecrets(
         input.dataSource,
         previous.credentialGeneration,
@@ -429,8 +450,12 @@ function createElectronSettingsStore(options) {
     }
   }
 
-  async function testTrackingConnection(input) {
+  /** Tests the form, or with `savedOnly` the saved connection whatever the form holds. */
+  async function testTrackingConnection(draft, { savedOnly = false } = {}) {
     const persisted = await readPersisted()
+    const input = savedOnly
+      ? { ...draft, missionDefaults: persisted.missionDefaults, dataSource: { ...persisted.dataSource, secretInput: '', clearSecret: false } }
+      : draft
     const existingSecretPresent = await hasSecret(
       input.dataSource.authMode,
       persisted.credentialGeneration,
@@ -447,7 +472,8 @@ function createElectronSettingsStore(options) {
       return { ok: false, message: 'A provider secret is required before testing the connection.' }
     }
 
-    return testTraccarConnection(input.dataSource, secret)
+    const result = await testTraccarConnection(input.dataSource, secret)
+    return savedOnly ? { ...result, message: `Tested the saved connection, not unsaved changes. ${result.message}` } : result
   }
 
   async function resolveDraftSecret(dataSource) {
@@ -688,6 +714,7 @@ function normalizePersistedSettings(parsed, settingsRecovery) {
   return {
     settingsRecovery: settingsRecovery ?? readPendingSettingsRecovery(parsed.settingsRecoveryPending),
     settingsRecoveries: readSettingsRecoveries(parsed.settingsRecoveries),
+    protectedChanges: Array.isArray(parsed.protectedChanges) ? parsed.protectedChanges : [],
     unusedMissionRoots: readUnusedMissionRoots(parsed.missionDefaults),
     unusedMissionRootRemovals: readUnusedMissionRootRemovals(parsed.unusedMissionRootRemovals),
     credentialGeneration: readCredentialGeneration(parsed.credentialGeneration),
@@ -809,6 +836,24 @@ function readPendingSettingsRecovery(value) {
     throw new Error('The record of damaged settings is invalid. Contact support before saving settings.')
   }
   return { setAsideFileName: value.setAsideFileName }
+}
+
+/**
+ * Names the kinds of protected setting a save changed, never their values. The
+ * shared passphrase cannot show who made the change [DON-219].
+ */
+function describeProtectedChanges(previous, next, dataSource) {
+  const { coordinatorRoster, adminRoster, ...defaults } = previous.missionDefaults
+  const { coordinatorRoster: nextCoordinators, adminRoster: nextAdmins, ...nextDefaults } = next.missionDefaults
+  const maps = (value) => [value.sourceType, value.sourcePath, readOfficialMapPackageKeys(value.packages)]
+  const differs = (a, b) => JSON.stringify(a) !== JSON.stringify(b)
+  return [
+    ['rosters', differs([coordinatorRoster, adminRoster], [nextCoordinators, nextAdmins])],
+    ['mission_defaults', differs(defaults, nextDefaults)],
+    ['tracking_connection', differs(previous.dataSource, next.dataSource)],
+    ['tracking_login', Boolean(dataSource.clearSecret) || readOptionalString(dataSource.secretInput).trim() !== ''],
+    ['maps', differs(maps(previous.officialMaps), maps(next.officialMaps))],
+  ].filter(([, isChanged]) => isChanged).map(([name]) => name)
 }
 
 /** True when a draft differs from the loaded settings in its weather links and nothing else. */

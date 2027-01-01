@@ -26,6 +26,7 @@ export default defineConfig({
       'tests/unit/main-event-loop-probe.test.ts',
       'tests/unit/stationary-attention-projection.test.ts',
       'tests/unit/release-responsiveness.test.ts',
+      'tests/unit/settings-access-responsiveness.test.ts',
     ],
   },
 })
