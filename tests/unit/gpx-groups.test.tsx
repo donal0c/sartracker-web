@@ -4,9 +4,45 @@ import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
 import GpxGroups from '../../src/components/gpx-groups'
 import { useGpxStore } from '../../src/features/gpx/gpx-store'
+import { useDrawingStore } from '../../src/features/drawings/drawing-store'
 import { useMissionStore } from '../../src/features/mission/mission-store'
 import type { GpxRuntimeController } from '../../src/features/gpx/start-gpx-runtime'
 import type { Mission } from '../../src/infrastructure/mission-store/tauri-mission-store'
+
+it.each(['/files/SA1', 'area:ridge'])('requires a new choice when %s disappears and allows All tracks immediately', async key => {
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+  const host = document.createElement('div')
+  const root = createRoot(host)
+  const before = useGpxStore.getState()
+  const drawings = useDrawingStore.getState()
+  const source = { displayName: 'Sample', canonicalPath: '/files/SA1/a', paths: ['/files/SA1/a'], missingPaths: [],
+    revision: 1, outingId: null, retired: false }
+  const controller = { areaLinks: { listGpxAreaLinks: async () => [
+    { folder: '/files/SA1', revision: 'r1', drawingId: 'ridge' },
+  ] } } as unknown as GpxRuntimeController
+  try {
+    useDrawingStore.setState({ drawings: [{ type: 'search_area', mission_id: 'm', name: 'Ridge', id: 'ridge' } as never] })
+    useGpxStore.setState({ activeMissionId: 'm', controller, watchedDirectories: ['/files'], areaRoot: '/files',
+      gpxSources: { a: source, b: { ...source, paths: ['/files/b'] } } })
+    await act(async () => root.render(<GpxGroups missionId="m"/>))
+    const select = host.querySelector('select')!
+    const choose = (value: string) => act(() => { select.value = value; select.dispatchEvent(new Event('change', { bubbles: true })) })
+    choose(key)
+    expect(host.textContent).toContain('1 selected')
+    act(() => {
+      if (key.startsWith('area:')) useDrawingStore.setState({ drawings: [] })
+      else useGpxStore.setState({ watchedDirectories: [] })
+    })
+    expect(select.selectedOptions[0]?.textContent).toContain('unavailable')
+    expect(host.textContent).toContain('0 selected')
+    choose('*')
+    expect(host.textContent).toContain('2 selected')
+  } finally {
+    act(() => root.unmount())
+    useGpxStore.setState(before, true)
+    useDrawingStore.setState(drawings, true)
+  }
+})
 
 it('keeps unallocated, duplicate and missing records available and refuses group zoom without the main map', async () => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true

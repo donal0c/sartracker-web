@@ -77,7 +77,8 @@ export function GpxImportPanel() {
     && watchedDirectories.includes(chosenRoot.path) ? chosenRoot.path : null
   const groupedImports = useMemo(() => areaRoot && chosenRoot ? chosenRoot.group(imports, areaRoot)
     : imports.map(entry => ({ entry, heading: undefined })), [imports, areaRoot, chosenRoot])
-  const retryMapOnly = watchedDirectories.length === 0 && mapCountScope === 'stale'
+  const retryMapOnly = watchedDirectories.length === 0 &&
+    (mapCountScope === 'stale' || sourceWarning?.startsWith('GPX source status uncertain.'))
   const watchNotice = useGpxStore((state) => state.watchNotice)
   const gpxGroupVisibility = useLayerVisibilityStore((state) => state.groupVisibility)
   const hiddenGpxImportIds = useLayerVisibilityStore((state) => state.hiddenGpxImportIds)
@@ -356,8 +357,9 @@ export function GpxImportPanel() {
             actionLabel: 'Retire',
             onAction: () => void handleDeleteImport(entry),
             mapVisibility: describeGpxMapVisibility(entry.id, gpxGroupVisibility, hiddenGpxImportIds),
-            mapWarning: missing?.includes(entry.id) ? copies?.includes(entry.id)
-              ? 'Saved copy enabled. Original files missing. Check GPX groups.' : 'Files missing. Hidden until verified or a saved copy is selected.'
+            savedCopy: !!copies?.includes(entry.id),
+            mapWarning: missing?.includes(entry.id) && !copies?.includes(entry.id)
+              ? 'Files missing. Hidden until verified or a saved copy is selected.'
               : entry.outing_id && days?.includes(entry.outing_id) ? 'Day hidden in Layers.'
                 : omitted?.includes(entry.id) ? 'Filtered in GPX groups.'
                   : gpxProjectionWarning(entry, mapById.get(entry.id), mapCountScope),
@@ -640,22 +642,7 @@ async function describeImportResult(result: GpxImportOperationResult, context: s
   // Only deliberate import actions need detailed receipts. Never describe a completed write as failed.
   const receipt = await import('../features/gpx/describe-import-outcome').catch(() => null)
   if (!receipt) return problem('GPX result unavailable. Check tracks and import issues before retrying.')
-  const skipped = [
-    result.unchangedCount && `${result.unchangedCount} unchanged`,
-    result.retiredCount && `${result.retiredCount} retired`,
-  ].filter(Boolean)
-  const detail = result.areaIncomplete && !result.imports.length && !result.failures?.length
-    ? '' : receipt.describeImportOutcome(result, context)
-  const message = (result.areaIncomplete ? 'Area scan incomplete. ' : '') + detail + (skipped.length ? ` Skipped ${skipped.join(', ')}.` : '')
-    + (result.retiredIssueCount
-      ? ` ${result.retiredIssueCount} retired file${result.retiredIssueCount === 1 ? ' is' : 's are'} still changed or unreadable. Check retained import issues.`
-      : '')
-  if (result.outcome === 'imported' && result.imports.some(hasGpxPositionGap)) {
-    return problem(`${message} GPX gaps. Points with no fix or invalid coordinates were excluded. Check the original tracks.`)
-  }
-  const succeeded = !result.areaIncomplete && !result.retiredIssueCount && (result.outcome === 'empty'
-    || (result.outcome === 'imported' && (result.failures?.length ?? 0) === 0))
-  return (succeeded ? done : problem)(message)
+  return receipt.describeImportResult(result, context)
 }
 
 /** Converts an import failure into safe text for the status line. */
@@ -703,6 +690,7 @@ function PanelList(props: {
     readonly onAction: () => void
     readonly mapVisibility?: GpxMapVisibility
     readonly mapWarning?: string | null
+    readonly savedCopy?: boolean
     readonly positionGap?: boolean
     readonly unverified?: boolean
     readonly onShowOnMap?: () => void
@@ -742,7 +730,8 @@ function PanelList(props: {
                 </button>
               </div>
               {item.mapVisibility !== undefined ? (
-                <div className="flex items-center justify-between gap-3 text-[11px]" data-testid={`gpx-map-visibility-${item.id}`}>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]" data-testid={`gpx-map-visibility-${item.id}`}>
+                  {item.savedCopy && <span className="font-semibold text-amber-200">Saved copy enabled. Files missing.</span>}
                   {item.mapWarning ? (
                     <span className="font-semibold text-amber-200">{item.mapWarning}</span>
                   ) : item.mapVisibility === 'on_map' ? (

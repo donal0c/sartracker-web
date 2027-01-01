@@ -53,8 +53,11 @@ export default function GpxGroups({ missionId }: { missionId: string }) {
   const selectedArea = selected && byArea.has(selected) ? selected : null
   const linked = (id: string) => links.filter(link => link.drawingId === id).flatMap(link => groups.get(link.folder) ?? [])
   const current = byFolder.get(folder)
-  const group = folder === '*' ? all : folder.startsWith('area:') ? linked(folder.slice(5)) : groups.get(folder) ?? []
-  const ids = group.filter(id => day === '*' || (records[id]?.outingId ?? '') === day)
+  const isArea = folder.startsWith('area:')
+  const lostGroup = folder !== '*' && !(isArea ? byArea.has(folder.slice(5)) : groups.has(folder))
+  const lostDay = day !== '*' && day !== '' && !gpx.outings.some(item => item.id === day)
+  const group = folder === '*' ? all : isArea ? linked(folder.slice(5)) : groups.get(folder) ?? []
+  const ids = lostGroup || lostDay ? [] : group.filter(id => day === '*' || (records[id]?.outingId ?? '') === day)
   const omitted = new Set(gpx.omittedTracks)
   const hiddenRows = new Set(hidden)
   const visible = new Set(gpx.mapImports.filter(row => getEffectiveGpxTracksVisible(layers) && !hiddenRows.has(row.id)).map(row => row.id))
@@ -167,6 +170,7 @@ export default function GpxGroups({ missionId }: { missionId: string }) {
     <select aria-label="GPX folder or area" className={field} value={folder}
       onChange={event => { setFolder(event.target.value); setArea(''); setPage(0) }}>
       <option value="*">All tracks ({all.length})</option>
+      {lostGroup && <option value={folder} disabled>Group unavailable. Choose again.</option>}
       {[...groups].map(([key, values]) => <option key={key} value={key}>
         {key === 'shared' ? 'Shared copies' : key || 'Unallocated'} ({values.length})</option>)}
       {areas.map(item => <option key={item.id} value={'area:' + item.id}>Area · {item.name} · {item.id} ({linked(item.id).length})</option>)}
@@ -185,6 +189,7 @@ export default function GpxGroups({ missionId }: { missionId: string }) {
       <button className={button} disabled={!canEdit} onClick={() => void save(link.folder, null)}>Unlink</button></p>)}
     <select className={field} aria-label="Choose GPX day" value={day} onChange={event => { setDay(event.target.value); setPage(0) }}>
       <option value="*">All days</option><option value="">No day assigned</option>
+      {lostDay && <option value={day} disabled>Day unavailable. Choose again.</option>}
       {gpx.outings.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
     </select>
     <p>{ids.length} selected · {reliable ? ids.filter(id => visible.has(id)).length + ' on map' : 'Map counts unconfirmed'}</p>

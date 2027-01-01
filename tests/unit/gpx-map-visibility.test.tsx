@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { GpxImportPanel } from '../../src/components/gpx-import-panel'
+import { GpxMapCoverageNotice } from '../../src/components/gpx-map-coverage-notice'
 import { describeGpxMapVisibility } from '../../src/features/gpx/gpx-map-visibility'
 import { useGpxStore } from '../../src/features/gpx/gpx-store'
 import { startGpxRuntime, type GpxImportOperationResult, type GpxRuntimeController } from '../../src/features/gpx/start-gpx-runtime'
@@ -84,6 +85,7 @@ describe('GPX panel shows when tracks are hidden on the map [DON-319]', () => {
   let catalog: Awaited<ReturnType<typeof startCatalog>>
 
   beforeEach(async () => {
+    useGpxStore.setState(useGpxStore.getInitialState(), true)
     vi.clearAllMocks()
     globalThis.IS_REACT_ACT_ENVIRONMENT = true
     host = document.createElement('div')
@@ -108,6 +110,35 @@ describe('GPX panel shows when tracks are hidden on the map [DON-319]', () => {
   const text = (testId: string) => host.querySelector(`[data-testid="${testId}"]`)?.textContent ?? ''
   const button = (testId: string) => host.querySelector<HTMLButtonElement>(`[data-testid="${testId}"]`)!
   const layersGroup = () => findCatalogNode(useLayerCatalogStore.getState().root, GPX_TRACKS_GROUP_NODE_ID)?.isVisible
+
+  it('keeps saved copy status alongside actual visibility and map read failures', async () => {
+    const saved = { ...track('a'), outing_id: 'Monday' }
+    useGpxStore.setState({ missingGpxIds: ['a'], savedCopies: ['a'], imports: [saved],
+      mapImports: [], mapCountScope: 'stale' })
+    act(() => root.render(createElement(GpxImportPanel)))
+    const status = () => text('gpx-map-visibility-a')
+    expect(status()).toContain('Saved copy enabled')
+    expect(status()).toContain('Not drawn on map. The map did not refresh.')
+    act(() => useGpxStore.setState({ mapCountScope: 'mission' }))
+    expect(status()).toContain('Not drawn')
+    act(() => useGpxStore.setState({ omittedDays: ['Monday'] }))
+    expect(status()).toContain('Day hidden')
+    act(() => useGpxStore.setState({ omittedDays: [], omittedTracks: ['a'] }))
+    expect(status()).toContain('Filtered')
+    act(() => useGpxStore.setState({ omittedTracks: [], mapImports: [saved] }))
+    expect(status()).toContain('Hidden on map')
+    await act(async () => { await catalog.setNodeVisibility(GPX_TRACKS_GROUP_NODE_ID, true) })
+    expect(status()).toContain('On map')
+    expect(status()).toContain('Saved copy enabled')
+  })
+
+  it('shows unverified location and saved copy warnings together', () => {
+    useGpxStore.setState({ savedCopies: ['a'], unverifiedGpxCount: 1,
+      unconfirmedGpxFolders: [{ root: '/drop', identity: 'other' }] })
+    act(() => root.render(createElement(GpxMapCoverageNotice)))
+    expect(text('gpx-map-coverage-notice')).toContain('GPX files unverified')
+    expect(text('gpx-map-coverage-notice')).toContain('Saved GPX copies enabled')
+  })
 
   it('does not claim a new or revised track is drawn while the map read waits or fails [DON-533]', async () => {
     await catalog.setNodeVisibility(GPX_TRACKS_GROUP_NODE_ID, true)
