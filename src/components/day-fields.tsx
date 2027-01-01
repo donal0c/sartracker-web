@@ -56,8 +56,8 @@ export default function DayFields({ type, id, value, entered, change, disabled, 
           </label>)}
         </div>
       </>}
-    <p className="text-xs">{clue ? entered ? 'Entered ' + formatOperatorLocalTimestamp(entered) + '. Changing the day keeps this time.'
-      : 'The entry time is recorded when you save.' : 'Leave all blank for unassigned. One area can appear on several days.'}</p>
+    {(clue || !unresolved) && <p className="text-xs">{clue ? entered ? 'Entered ' + formatOperatorLocalTimestamp(entered) + '. Changing the day keeps this time.'
+      : 'The entry time is recorded when you save.' : 'Leave all blank for unassigned. One area can appear on several days.'}</p>}
     {hidden && <p className="sar-inline-alert p-2" role="status">This item will be hidden by day filters. Reveal it in Layers → Search days.</p>}
     {layerHidden && <p className="sar-inline-alert p-2" role="status">Also check its hidden layer in Layers → Map Tools.</p>}
   </fieldset>

@@ -117,6 +117,7 @@ it('keeps malformed historical areas visible and warns without crashing their ed
     expect(host.querySelector('[role=alert]')?.textContent).toContain('Cannot verify')
     expect(host.querySelector('[role=alert]')?.textContent).toContain('invalid')
     expect(host.querySelector('[role=alert]')?.textContent).not.toContain('will be retained')
+    expect(host.textContent).not.toContain('Leave all blank')
   } finally { act(() => root.unmount()) }
 })
 

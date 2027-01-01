@@ -567,8 +567,9 @@ describe('startDrawingRuntime', () => {
       runtime.beginEdit(drawingB.id)
       const first = runtime.saveDialog().catch(() => undefined)
       runtime.closeDialog()
-      answers[0].reject(new Error('disk unavailable'))
+      answers[0].reject(new Error("Error invoking remote method 'sartracker:mission-store:upsert-drawing': Error: disk unavailable"))
       await first
+      expect(reportFailure.mock.calls[0][0].detail).toContain('(disk unavailable)')
       const failedKey = reportFailure.mock.calls[0][0].key
       clearFailure.mockClear()
 

@@ -351,7 +351,7 @@ export async function startMarkerRuntime(
       } catch (runtimeError) {
         saving = false
         persisting = false
-        error = toErrorMessage(runtimeError)
+        error = toErrorMessage(runtimeError).replace(/^Error invoking remote method '[^']+': (?:[A-Za-z]*Error: )?/u, '')
         publishRuntime()
         throw runtimeError
       }

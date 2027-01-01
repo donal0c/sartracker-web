@@ -324,12 +324,12 @@ describe('startMarkerRuntime mission switch during a dialog [DON-348]', () => {
     runtime.updateDraft({ name: 'Steep ground', hazardType: 'Terrain' })
     const save = runtime.saveDraft()
     await runtime.refreshMission('mission-2')
-    rejectUpsert(new Error('database busy'))
+    rejectUpsert(new Error("Error invoking remote method 'sartracker:mission-store:upsert-marker': Error: database busy"))
 
     await expect(save).rejects.toThrow('database busy')
     const last = applyRuntime.mock.lastCall?.[0]
     expect(last).toMatchObject({ activeMissionId: 'mission-2', markers: [], saving: false, dialog: null })
-    expect(last.error).toMatch(/database busy/)
+    expect(last.error).toBe('database busy')
     expect(last.error).not.toMatch(/Cannot read properties/)
   })
 

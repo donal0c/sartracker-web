@@ -190,7 +190,7 @@ export async function startDrawingRuntime(
         return drawing
       } catch (runtimeError) {
         const expected = isExpectedDrawingValidationError(runtimeError)
-        const reason = toErrorMessage(runtimeError)
+        const reason = toErrorMessage(runtimeError).replace(/^Error invoking remote method '[^']+': (?:[A-Za-z]*Error: )?/u, '')
         // Reported whatever has happened since, even a change of mission: a
         // refused save is never silent.
         if (!expected) {
