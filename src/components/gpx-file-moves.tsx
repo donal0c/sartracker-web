@@ -19,6 +19,8 @@ export function GpxFileMoves({ missionId, root, disabled, move, folders }: {
   missionId: string; root: string; disabled: boolean; move: GpxFileMove; folders: readonly string[] | undefined
 }) {
   const records = useGpxStore(state => state.gpxSources)
+  const held = new Set(useGpxStore(state => state.heldGpxIds))
+  const statusUnavailable = useGpxStore(state => state.statusUnavailable)
   const pending = useGpxStore(state => state.pendingGpxMove)
   const tree = useGpxStore(state => state.areaRoot)
   const controller = useGpxStore(state => state.controller)
@@ -35,6 +37,7 @@ export function GpxFileMoves({ missionId, root, disabled, move, folders }: {
     const invalidate = () => { session.current++; setPreview(null) }
     const stop = useGpxStore.subscribe((next, prev) => {
       if (next.controller !== prev.controller || next.gpxSources !== prev.gpxSources ||
+        next.heldGpxIds !== prev.heldGpxIds || next.statusUnavailable !== prev.statusUnavailable ||
         next.areaRoot !== prev.areaRoot || next.activeMissionId !== missionId) invalidate()
     })
     const stopMission = useMissionStore.subscribe((next, prev) => {
@@ -44,10 +47,10 @@ export function GpxFileMoves({ missionId, root, disabled, move, folders }: {
   }, [missionId, root])
   const prefix = folderPrefix(root)
   const uncertainRoot = useGpxStore(state => state.unconfirmedGpxFolders?.some(location => location.root === root))
-  let needsScan = !records || uncertainRoot
+  let needsScan = !records || uncertainRoot || statusUnavailable
   const files = Object.entries(records ?? {}).flatMap(([id, row]) => {
-    if (row.retired || uncertainRoot) return []
-    if (row.unchecked || row.unverifiable || row.pendingPaths?.length) {
+    if (row.retired || uncertainRoot || statusUnavailable) return []
+    if (held.has(id) || row.unchecked || row.unverifiable || row.pendingPaths?.length) {
       if (row.paths.some(file => file.startsWith(prefix))) needsScan = true
       return []
     }

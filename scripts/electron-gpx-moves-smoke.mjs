@@ -13,7 +13,7 @@ assert.ok(process.argv[2], 'Pass the packaged Electron executable path.')
 const executablePath = path.resolve(process.argv[2])
 const output = path.resolve(process.argv[3] ?? 'tmp/gpx-move-smoke')
 await mkdir(output, { recursive: true })
-for (const mode of ['resume', 'manual', 'repair']) await exercise(mode)
+for (const mode of ['resume', 'manual', 'repair', 'repair-defer']) await exercise(mode)
 
 /** Fail before source capture, reopen into recovery, decide, then verify on another restart. */
 async function exercise(mode) {
@@ -103,7 +103,7 @@ async function exercise(mode) {
     }, source)
     await control('gpx-move-confirm').click()
     await control('gpx-move-resume').waitFor()
-    if (mode === 'repair') {
+    if (mode.startsWith('repair')) {
       await app.close()
       app = undefined
       const mirrors = (await readdir(profile)).filter(name => /^gpx-presence-.*\.json(\.backup)?$/u.test(name))
@@ -112,7 +112,7 @@ async function exercise(mode) {
     }
     await launch(true)
     await control('gpx-source-warning').filter({ hasText: /incomplete/i }).waitFor()
-    if (mode === 'repair') {
+    if (mode.startsWith('repair')) {
       await control('gpx-source-warning').filter({ hasText: /damaged/i }).waitFor()
       await control('gpx-import-summary').filter({ hasText: '2 filtered or missing' }).waitFor()
       await proof('gpx-source-warning', 'damaged')
@@ -129,10 +129,23 @@ async function exercise(mode) {
     await proof('gpx-move-resume', 'pending')
     assert.equal(await readFile(source, 'utf8'), data(1))
     assert.equal(await readFile(target, 'utf8'), data(1))
-    if (mode === 'manual') {
+    if (mode === 'manual' || mode === 'repair-defer') {
       await control('gpx-move-defer').click()
       await control('gpx-move-defer-confirm').click()
       await control('gpx-source-warning').filter({ hasText: /manual recovery/i }).waitFor()
+      if (mode === 'repair-defer') {
+        // Simulate external removal of the temporary duplicate link only.
+        assert.equal(await readFile(source, 'utf8'), data(1))
+        assert.equal(await readFile(target, 'utf8'), data(1))
+        await unlink(target)
+        await control('gpx-area-list').click()
+        const option = control('gpx-move-source').locator('option').filter({ hasText: 'SA1-Team.gpx' })
+        await proof('gpx-move-source', 'held-after-defer')
+        assert.equal(await option.count(), 0)
+        await control('gpx-rescan-watches').click()
+        await option.waitFor({ state: 'attached' })
+        await control('gpx-import-summary').filter({ hasText: '2 on map' }).waitFor()
+      }
       await launch(true)
       await control('gpx-source-warning').filter({ hasText: /manual recovery/i }).waitFor()
       await proof('gpx-source-warning', 'recorded')
@@ -154,7 +167,8 @@ async function exercise(mode) {
       await control('gpx-source-warning').waitFor({ state: 'hidden' })
       await assert.rejects(readFile(source), { code: 'ENOENT' })
     }
-    assert.equal(await readFile(target, 'utf8'), data(1))
+    if (mode === 'repair-defer') await assert.rejects(readFile(target), { code: 'ENOENT' })
+    else assert.equal(await readFile(target, 'utf8'), data(1))
     console.log(mode, 'PASS cancellation, collision, interruption, recovery and second restart')
   } catch (error) {
     await page?.screenshot({ path: path.join(output, mode + '-failed.png') }).catch(() => undefined)

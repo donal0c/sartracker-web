@@ -125,7 +125,7 @@ describe('watched GPX folders through IPC across a restart [DON-337]', () => {
     const db = createElectronMissionStore({ userDataPath: profile })
     try {
       const { id: missionId } = await db.createMission({ name: 'Alias move' })
-      const { bridge } = startAppRun(profile, root, [], db)
+      const { bridge, fileSystem } = startAppRun(profile, root, [], db)
       const original = path.join(root, 'first.gpx')
       const source = path.join(root, 'SA1-Fána.gpx')
       const target = path.join(root, 'SA1', path.basename(source))
@@ -155,7 +155,20 @@ describe('watched GPX folders through IPC across a restart [DON-337]', () => {
       expect((await refresh()).gpxSources![id!]!.missingPaths).toEqual([source])
       await rename(source + '.away', source)
       await expect(preview()).rejects.toThrow(/rescan/i)
-      await refresh()
+      const clean = await refresh()
+      // Exercise defence in depth with inconsistent summary/row signals.
+      // Real IPC sets unchecked for every held ID, as the repair test verifies.
+      const nativeMoves = (db as unknown as { gpxMoves: { run(...args: unknown[]): Promise<{ token: string }> } }).gpxMoves
+      const watches = createGpxWatchedFolderStore({ userDataPath: profile })
+      const sender = {}
+      const run = (action: string, status: object, token?: string) =>
+        nativeMoves.run({ ...input, action, token }, watches, sender, fileSystem, async () => ({ ...clean, ...status }))
+      for (const flags of [{ heldGpxIds: [id] }, { statusUnavailable: true }]) {
+        await expect(run('preview', flags)).rejects.toThrow(/rescan/i)
+        const accepted = await run('preview', {})
+        await expect(run('confirm', flags, accepted.token)).rejects.toThrow(/rescan/i)
+        await expect(readFile(target)).rejects.toMatchObject({ code: 'ENOENT' })
+      }
       const first = await preview()
       expect(first.target).toBe(target)
       expect(changes.generation()).toBe(before)
@@ -365,7 +378,23 @@ describe('watched GPX folders through IPC across a restart [DON-337]', () => {
       db = createElectronMissionStore({ userDataPath: profile, gpxMoveAfterLink: async () => during() })
       const reopen = startAppRun(profile, null, [], db).bridge
       await reopen.loadWatchedGpxFolders(missionId)
+      const mirrors = (await readdir(profile)).filter(name => /^gpx-presence-.*\.json(\.backup)?$/u.test(name))
+      expect(mirrors).toHaveLength(2)
+      for (const name of mirrors) await writeFile(path.join(profile, name), '{broken')
+      const damaged = await reopen.readGpxSources(missionId)
+      const scope = JSON.stringify([[root], root])
+      const repaired = await reopen.readGpxSources(missionId, true, '', scope, damaged.repairToken!)
+      expect(repaired.heldGpxIds).toEqual([id])
       await reopen.moveGpxFile({ missionId, action: 'defer', token })
+      await rm(path.join(root, 'SA1', 'A.gpx'))
+      const afterDecision = await reopen.readGpxSources(missionId)
+      expect(afterDecision.heldGpxIds).toEqual([id])
+      expect(afterDecision.gpxSources![id!]!.unchecked).toBe(true)
+      const preview = () => reopen.moveGpxFile({ missionId, root, source, folder: 'SA1', id, revision: 1, action: 'preview' })
+      await expect(preview()).rejects.toThrow(/rescan/i)
+      await expect(readFile(path.join(root, 'SA1', 'A.gpx'))).rejects.toMatchObject({ code: 'ENOENT' })
+      expect((await reopen.readGpxSources(missionId, true, '', scope)).heldGpxIds).toEqual([])
+      await expect(preview()).resolves.toMatchObject({ target: path.join(root, 'SA1', 'A.gpx') })
       const second = path.join(root, 'B.gpx')
       await writeFile(second, (await readFile(source, 'utf8')).replace('52.1', '52.4'))
       await reopen.missionStore.importGpxEvidencePaths({ missionId, paths: [second] })
@@ -662,6 +691,28 @@ describe('watched GPX folders through IPC across a restart [DON-337]', () => {
     expect(result.gpxSources?.one).toMatchObject({ missingPaths: [file], uncheckedPaths: [manual] })
     expect(result.missingGpxIds).toEqual([])
     expect(result.unverifiedGpxCount).toBe(1)
+  })
+
+  it('keeps a verified watched copy distinct from a held unwatched alias after repair [DON-536]', async () => {
+    const profile = await mkdtemp(path.join(tmpdir(), 'gpx-copy-'))
+    const root = await mkdtemp(path.join(tmpdir(), 'gpx-watched-'))
+    directories.push(profile, root)
+    const file = path.join(root, 'watched.gpx')
+    const alias = path.join(profile, 'unchecked.gpx')
+    const { bridge } = startAppRun(profile, root, [], {
+      gpxMoves: { unfinished: () => null, manualRecovery: () => [] },
+      readGpxSourceRows: () => [{ id: 'one', source_path: file, display_name: 'Saved',
+        content_sha256: createHash('sha256').update('fixture').digest('hex'), alias, retired_at: null,
+        revision_sequence: 1, outing_id: null }],
+    })
+    await bridge.chooseGpxDirectoryPath()
+    await bridge.saveWatchedGpxFolders({ missionId: 'old', paths: [root] })
+    await writeFile(file, 'fixture')
+    await writeFile(path.join(profile, 'gpx-presence-' + createHash('sha256').update('old').digest('hex') + '.json'), '{broken')
+    const damaged = await bridge.readGpxSources('old')
+    const repaired = await bridge.readGpxSources('old', true, '', JSON.stringify([[root], null]), damaged.repairToken!)
+    expect(repaired.gpxSources?.one?.uncheckedPaths).toEqual([alias])
+    expect(repaired.heldGpxIds).toEqual([])
   })
 
   it('retains the saved catalogue as unverified and never rewrites an unsupported status file', async () => {

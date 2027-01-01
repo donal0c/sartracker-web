@@ -69,7 +69,12 @@ describe('GPX operator action results [DON-274]', () => {
       expect(select.options.length).toBe(1)
       expect(host.textContent).toMatch(/rescan/i)
     }
-    act(() => useGpxStore.setState({ gpxSources: { a: track } }))
+    act(() => useGpxStore.setState({ gpxSources: { a: track }, heldGpxIds: ['a'] }))
+    expect(select.options.length).toBe(1)
+    expect(host.textContent).toMatch(/rescan/i)
+    act(() => useGpxStore.setState({ heldGpxIds: [], statusUnavailable: true }))
+    expect(select.options.length).toBe(1)
+    act(() => useGpxStore.setState({ statusUnavailable: false }))
     await act(async () => { select.value = '/tracks/SA1-Team.gpx'; select.dispatchEvent(new Event('change', { bubbles: true })) })
     expect(host.textContent).toContain('Suggest SA1')
     expect(host.textContent).not.toContain('Suggest SA10')

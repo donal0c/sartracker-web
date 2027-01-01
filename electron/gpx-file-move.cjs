@@ -153,7 +153,8 @@ function createGpxMoves(db, { ready, record, afterLink }) {
       // Let the normal scan reconcile it before acting on either pathname.
       const status = await readSources(missionId, false, '')
       const record = status.gpxSources?.[id]
-      if (!record || record.retired || record.unchecked || record.unverifiable || record.pendingPaths?.length ||
+      if (status.statusUnavailable || status.heldGpxIds?.includes(id) ||
+        !record || record.retired || record.unchecked || record.unverifiable || record.pendingPaths?.length ||
         !record.paths.includes(source) || record.missingPaths.includes(source) ||
         status.unconfirmedGpxFolders?.some(location => location.root === root)) {
         throw new Error('Check the GPX drive and rescan the watched folder before moving this file.')
