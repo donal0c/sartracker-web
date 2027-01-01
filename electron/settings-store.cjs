@@ -4,7 +4,7 @@ const { createHash, randomUUID } = require('node:crypto')
 const { changesTrackingServer, includesCredentials, SERVER_LOCK_MESSAGE } = require('../shared/tracking-server.mjs')
 
 const { syncDirectoryDurably, writeFileDurably } = require('./durable-file.cjs')
-const { isPackageIdentityCurrent } = require('./official-map-package.cjs')
+const { isPackageIdentityCurrent, packageReuseFailure } = require('./official-map-package.cjs')
 const { inspectOfficialMapPackageInWorker } = require('./official-map-package-inspector.cjs')
 const { decodeOfficialMapTile } = require('./official-map-tile-decoder.cjs')
 const { createMapInstaller } = require('./official-map-install.cjs')
@@ -1398,9 +1398,9 @@ function readOfficialMapAttestation(input) {
 /** A persisted ready label is withdrawn as soon as its filesystem identity no longer matches. */
 function revalidateOfficialMapPackage(mapPackage) {
   if (mapPackage.status !== 'ready') return mapPackage
-  if (isPackageIdentityCurrent(mapPackage.packagePath, mapPackage.attestation)) return mapPackage
-  return {...mapPackage, status: 'invalid', verifiedAt: '', attestation: undefined,
-    message: 'Offline package is missing, changed or unverified. Save Settings to validate it again.'}
+  const message = packageReuseFailure(mapPackage.packagePath, mapPackage.attestation)
+  if (!message) return mapPackage
+  return {...mapPackage, status: 'invalid', verifiedAt: '', attestation: undefined, message}
 }
 
 function readOfficialMapBounds(input) {

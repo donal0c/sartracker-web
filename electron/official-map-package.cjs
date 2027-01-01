@@ -10,6 +10,9 @@ const MAX_FALLBACK_ADDRESS_TRACKING = 1_000_000
 const MAX_METADATA_ROWS = 128
 const MAX_METADATA_NAME_BYTES = 256
 const MAX_METADATA_VALUE_BYTES = 64 * 1024
+const GRID_ERROR = 'Official map package grid is unsupported. Use Web Mercator (EPSG 3857) with TMS rows.'
+const UNVERIFIED = 'Offline package is missing, changed or unverified. Save Settings to validate it again.'
+const gridChecks = new Map()
 const MAX_ZOOM = 30
 const ATTESTATION_VERSION = 1
 const SCHEMA_VERSION = 1
@@ -98,8 +101,13 @@ function readPackageIdentity(packagePath) {
   return readPackageSnapshot(packagePath).identity
 }
 
-/** Returns true only when a well-formed attestation still names this exact file. */
+/** All consumers, including the tile proxy and recovery, require the same grid check. */
 function isPackageIdentityCurrent(packagePath, attestation) {
+  return packageReuseFailure(packagePath, attestation) === null
+}
+
+/** Recheck old attestations, which covered the file bytes but not the output grid. */
+function packageReuseFailure(packagePath, attestation) {
   if (
     attestation === null
     || typeof attestation !== 'object'
@@ -110,12 +118,29 @@ function isPackageIdentityCurrent(packagePath, attestation) {
     || typeof attestation.identity !== 'string'
     || !/^[a-f0-9]{64}$/u.test(String(attestation.sha256 ?? ''))
   ) {
-    return false
+    return UNVERIFIED
   }
   try {
-    return readPackageIdentity(packagePath) === attestation.identity
+    const identity = readPackageIdentity(packagePath)
+    if (identity !== attestation.identity) return UNVERIFIED
+    const cached = gridChecks.get(packagePath)
+    if (cached?.identity === identity && cached.sha256 === attestation.sha256) return cached.failure
+
+    // Only the bounded metadata table, once per immutable file. No tile scan or hash on load.
+    assertNoSqliteWal(packagePath)
+    const database = new Database(packagePath, { fileMustExist: true, readonly: true, timeout: 0 })
+    let failure
+    try {
+      failure = supportsOutputGrid(readMetadata(database)) ? null : GRID_ERROR
+    } finally {
+      database.close()
+    }
+    if (readPackageIdentity(packagePath) !== identity) return UNVERIFIED
+    if (gridChecks.size >= 128) gridChecks.delete(gridChecks.keys().next().value)
+    gridChecks.set(packagePath, { identity, sha256: attestation.sha256, failure })
+    return failure
   } catch {
-    return false
+    return UNVERIFIED
   }
 }
 
@@ -146,6 +171,40 @@ function readAndValidateSchema(database) {
   assertColumns(database, 'metadata', ['name', 'value'])
   assertColumns(database, 'tiles', ['zoom_level', 'tile_column', 'tile_row', 'tile_data'])
 
+  const metadata = readMetadata(database)
+  if (!supportsOutputGrid(metadata)) throw packageFailure(GRID_ERROR)
+  const bounds = parseBounds(metadata.get('bounds'))
+  const minZoom = parseZoom(metadata.get('minzoom'))
+  const maxZoom = parseZoom(metadata.get('maxzoom'))
+  const tileFormat = parseTileFormat(metadata.get('format'))
+  if (bounds === null || minZoom === null || maxZoom === null || tileFormat === null || minZoom > maxZoom) {
+    throw packageFailure('Official map package metadata is invalid.')
+  }
+
+  return { bounds, minZoom, maxZoom, tileFormat }
+}
+
+/** Match complete identifiers only. "Mercator" by itself could also mean World Mercator. */
+function isWebMercator(value) {
+  return /^(?:epsg\s*:\s*)?(?:3857|900913)$/iu.test(value)
+    || /^urn:ogc:def:crs:epsg::3857$/iu.test(value)
+    || /^esri:(?:102100|102113)$/iu.test(value)
+    || /^(?:wgs[ _-]?84\s*\/\s*)?(?:web|pseudo|spherical)[ _-]?mercator$/iu.test(value)
+}
+
+/** MBTiles defaults to Web Mercator and bottom-up rows. Discovery source_crs describes the input only. */
+function supportsOutputGrid(metadata) {
+  for (const [name, value] of metadata) {
+    const key = name.replace(/[-_ ]/gu, '')
+    if (/^(?:output|tile)?(?:crs|srs|projection|epsg|srid)$/u.test(key) && !isWebMercator(value)) return false
+    if (/^(?:output|tile|row|tilerow)?scheme$/u.test(key) && value.toLowerCase() !== 'tms') return false
+    if (key === 'tilematrixset' && !/^(?:WebMercatorQuad|GoogleMapsCompatible)$/iu.test(value) && !isWebMercator(value)) return false
+  }
+  return true
+}
+
+/** Bound metadata reads consistently during inspection and reuse. */
+function readMetadata(database) {
   const metadata = new Map()
   let metadataRowCount = 0
   const metadataRows = database.prepare(`
@@ -176,15 +235,7 @@ function readAndValidateSchema(database) {
     metadata.set(key, row.value.trim())
   }
 
-  const bounds = parseBounds(metadata.get('bounds'))
-  const minZoom = parseZoom(metadata.get('minzoom'))
-  const maxZoom = parseZoom(metadata.get('maxzoom'))
-  const tileFormat = parseTileFormat(metadata.get('format'))
-  if (bounds === null || minZoom === null || maxZoom === null || tileFormat === null || minZoom > maxZoom) {
-    throw packageFailure('Official map package metadata is invalid.')
-  }
-
-  return { bounds, minZoom, maxZoom, tileFormat }
+  return metadata
 }
 
 /** Executes SQLite's integrity check without materializing an unbounded result. */
@@ -476,6 +527,7 @@ function packageFailure(message) {
 module.exports = {
   inspectOfficialMapPackage,
   isPackageIdentityCurrent,
+  packageReuseFailure,
   readPackageIdentity,
   verifyPackageAttestation,
 }

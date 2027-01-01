@@ -135,6 +135,43 @@ describe('official map package attestation', () => {
     expect(isPackageIdentityCurrent(packagePath, result.attestation)).toBe(true)
   })
 
+  it.each([
+    { crs: 'EPSG:3395', scheme: 'tms' },
+    { crs: 'EPSG:3857', ' Scheme ': ' XYZ ' },
+    { projection: 'EPSG:4326', crs: 'EPSG:3857' },
+    { srs: 'ITM' },
+    { output_crs: 'EPSG:2157' },
+    { tile_scheme: 'xyz' },
+    { row_scheme: 'xyz' },
+    { 'tile_matrix_set': 'WorldCRS84Quad' },
+    { crs: 'EPSG:3857 plus private text' },
+  ])('refuses unsupported output grids before decoding tiles %j [DON-532]', async metadata => {
+    const packagePath = await createPackage({ metadata })
+    const decodeTile = vi.fn().mockReturnValue(true)
+    await expect(inspectOfficialMapPackage(packagePath, { decodeTile }))
+      .rejects.toThrow('Official map package grid is unsupported. Use Web Mercator (EPSG 3857) with TMS rows.')
+    expect(decodeTile).not.toHaveBeenCalled()
+  })
+
+  it.each(['3857', 'EPSG:900913', 'urn:ogc:def:crs:EPSG::3857', 'ESRI:102100', 'WGS 84 / Pseudo-Mercator'])(
+    'allows compatible output identifier %s [DON-532]', async crs => {
+      const packagePath = await createPackage({ metadata: { crs, tile_matrix_set: 'WebMercatorQuad' } })
+      await expect(inspectOfficialMapPackage(packagePath, { decodeTile: () => true })).resolves.toMatchObject({ tileCount: 1 })
+    },
+  )
+
+  it('accepts Web Mercator output independently of source CRS and checks it once on reuse [DON-532]', async () => {
+    const packagePath = await createPackage({ metadata: {
+      ' CRS ': ' epsg:3857 ', projection: 'Web Mercator', scheme: ' TmS ', source_crs: 'EPSG:2157',
+    } })
+    const { attestation } = await inspectOfficialMapPackage(packagePath, { decodeTile: () => true })
+    observedMetadataPayloadBytes.length = 0
+    expect(isPackageIdentityCurrent(packagePath, attestation)).toBe(true)
+    expect(observedMetadataPayloadBytes).toHaveLength(8)
+    expect(isPackageIdentityCurrent(packagePath, attestation)).toBe(true)
+    expect(observedMetadataPayloadBytes).toHaveLength(8)
+  })
+
   it('fails closed when a decoder is absent or rejects a tile', async () => {
     const packagePath = await createPackage({ format: 'jpeg', tileBytes: Buffer.from('tile') })
 
@@ -252,6 +289,7 @@ async function createPackage(options: {
   readonly tileBytes?: Uint8Array
   readonly duplicate?: boolean
   readonly metadataValue?: string
+  readonly metadata?: Readonly<Record<string, string>>
   readonly declaredZoom?: readonly [number, number]
   readonly tileZooms?: readonly number[]
 } = {}): Promise<string> {
@@ -275,6 +313,7 @@ async function createPackage(options: {
     insertMetadata.run('minzoom', String(options.declaredZoom?.[0] ?? 12))
     insertMetadata.run('maxzoom', String(options.declaredZoom?.[1] ?? 12))
     if (options.metadataValue !== undefined) insertMetadata.run('description', options.metadataValue)
+    for (const [key, value] of Object.entries(options.metadata ?? {})) insertMetadata.run(key, value)
     const insertTile = database.prepare(
       'INSERT INTO tiles (zoom_level, tile_column, tile_row, tile_data) VALUES (?, ?, ?, ?)',
     )
