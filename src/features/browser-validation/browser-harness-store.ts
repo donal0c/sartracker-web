@@ -5,6 +5,7 @@ import type {
   AddPositionInput,
   CreateOutingInput,
   CreateMissionInput,
+  StartSearchDay,
   Device,
   Drawing,
   FinalizeMissionResult,
@@ -305,7 +306,7 @@ export type BrowserHarnessStore = {
   readonly cancelMissionReviewRead: (requestId: string) => Promise<boolean>
   readonly openExternalPath: (path: string) => Promise<void>
   readonly pauseMission: (missionId: string) => Promise<Mission>
-  readonly resumeMission: (missionId: string) => Promise<Mission>
+  readonly resumeMission: (missionId: string, day?: StartSearchDay) => Promise<Mission>
   readonly holdMissionForRecovery: (missionId: string) => Promise<Mission>
   readonly resumeRecoveredMission: (missionId: string) => Promise<Mission>
   readonly finishMission: (missionId: string) => Promise<Mission>
@@ -526,7 +527,7 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
         storage_state: 'live',
       } satisfies Mission
 
-      state = {
+      const created = {
         ...state,
         missions: [...state.missions, mission],
         missionEvents: appendEvent(state.missionEvents, missionId, 'mission_created', startTime, {
@@ -537,7 +538,9 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
         currentMissionId: mission.id,
         recoverableMissionId: null,
       }
-      save()
+      const before = state
+      state = input.first_day === undefined ? created : startHarnessDay(created, mission, input.first_day, startTime)
+      try { save() } catch (error) { state = before; throw error }
 
       return mission
     },
@@ -1255,6 +1258,7 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
     pauseMission: async (missionId) => {
       const mission = requireMission(missionId, state.missions)
       const timestamp = new Date().toISOString()
+      const eventId = createId('event')
       const pausedMission = {
         ...mission,
         status: 'paused' as const,
@@ -1270,14 +1274,18 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
           'mission_paused',
           pausedMission.pause_time ?? new Date().toISOString(),
           { status: 'paused' },
+          eventId,
         ),
       }
       save()
-      return pausedMission
+      return { ...pausedMission, pause_event_id: eventId }
     },
-    resumeMission: async (missionId) => {
+    resumeMission: async (missionId, day) => {
       const mission = requireMission(missionId, state.missions)
       const timestamp = new Date().toISOString()
+      if (mission.status !== 'paused') throw new Error('The mission is no longer paused.')
+      const before = state
+      if (day !== undefined) state = resumeHarnessDay(state, mission, day, timestamp)
       const resumedMission = {
         ...mission,
         trail_pauses: [...(mission.trail_pauses ?? []), timestamp],
@@ -1296,7 +1304,7 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
           { status: 'active' },
         ),
       }
-      save()
+      try { save() } catch (error) { state = before; throw error }
       return resumedMission
     },
     holdMissionForRecovery: async (missionId) => {
@@ -1331,7 +1339,8 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
       if (!isOnRecoveryHold(mission, state.missionEvents)) {
         state = replaceMission(state, mission, missionId, null)
         save()
-        return mission
+        const event = harnessPauseEvent(state, mission)
+        return event ? { ...mission, pause_event_id: event.id } : mission
       }
       const resumedMission = {
         ...mission,
@@ -5677,6 +5686,40 @@ function upsertByStableId<T extends { readonly id: string }>(
 const RECOVERY_HOLD_REASON = 'recovery_hold'
 
 /** Reports whether the pause in force is a startup recovery hold (DON-283). */
+/** Preserve pause identity even if the laptop clock repeats an instant. */
+function harnessPauseEvent(state: BrowserHarnessState, mission: Mission) {
+  return state.missionEvents.findLast(e => e.mission_id === mission.id && e.event_type === 'mission_paused'
+    && e.timestamp === mission.pause_time)
+}
+
+/** Stage a new outing and its receipt before the single browser-session save. */
+function startHarnessDay(state: BrowserHarnessState, mission: Mission, label: string, start: string): BrowserHarnessState {
+  const timestamp = new Date().toISOString()
+  const outing: Outing = { id: createId('outing'), mission_id: mission.id, label: normalizeHarnessOutingLabel(label),
+    started_at: start, ended_at: null, created_at: timestamp, updated_at: timestamp }
+  assertHarnessOutingWindow(mission, outing, state.outings.filter(o => o.mission_id === mission.id))
+  return { ...state, outings: [...state.outings, outing],
+    missionEvents: appendEvent(state.missionEvents, mission.id, 'outing_started', timestamp,
+      { outing_id: outing.id, label: outing.label, started_at: outing.started_at }) }
+}
+
+/** Validate both boundaries and any search passes without exposing an intermediate mission. */
+function resumeHarnessDay(state: BrowserHarnessState, mission: Mission, day: StartSearchDay, stamp: string): BrowserHarnessState {
+  const active = state.outings.find(o => o.mission_id === mission.id && o.ended_at === null)
+  if (!mission.pause_time || !day.pauseEventId || harnessPauseEvent(state, mission)?.id !== day.pauseEventId
+    || isOnRecoveryHold(mission, state.missionEvents) || (active
+      ? (Object.keys(active) as (keyof Outing)[]).some(k => active[k] !== day.previous?.[k])
+      : day.previous !== null)) throw new Error('The pause or outing changed. Check Mission and try again.')
+  if (stamp < mission.pause_time) throw new Error('Check the clock before starting a new day.')
+  if (!active) return startHarnessDay(state, mission, day.label, stamp)
+  const ended = { ...active, ended_at: mission.pause_time, updated_at: stamp }
+  assertHarnessOutingWindow(mission, ended, state.outings.filter(o => o.mission_id === mission.id))
+  assertHarnessRecordedSearchPassesFitOuting(ended, state.searchAssignments, state.searchPasses)
+  return startHarnessDay({ ...state, outings: state.outings.map(o => o === active ? ended : o),
+    missionEvents: appendEvent(state.missionEvents, mission.id, 'outing_ended', stamp,
+      { outing_id: active.id, ended_at: ended.ended_at }) }, mission, day.label, stamp)
+}
+
 function isOnRecoveryHold(mission: Mission, events: readonly MissionEvent[]): boolean {
   const pauseEvent = [...events].reverse().find((event) =>
     event.mission_id === mission.id

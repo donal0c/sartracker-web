@@ -2,6 +2,7 @@ import type {
   CreateMissionInput,
   Mission,
   MissionStore,
+  StartSearchDay,
 } from '../../infrastructure/mission-store/tauri-mission-store'
 import type { AutosaveSyncReason } from '../persistence/autosave-status-store'
 import type { MissionRuntimeState } from './mission-store'
@@ -9,6 +10,8 @@ import { hasTrackingServerMismatch, SERVER_MISMATCH_MESSAGE, useSettingsApplySto
 import { TRACKING_STOPPED_MISSION_MESSAGE } from '../tracking/stopped-tracking'
 import { isTrackingStopped } from '../tracking/tracking-store'
 import { isMissionNameWithinBound, MAX_MISSION_NAME_BYTES } from '../../lib/mission-name'
+import { useOutingStore } from '../outings/outing-store'
+import { useCoverageFilterStore } from '../tracking/coverage-filter-store'
 
 type StartMissionRuntimeDependencies = {
   readonly missionStore: Pick<
@@ -32,6 +35,7 @@ type StartMissionRuntimeDependencies = {
 }
 
 type StartMissionInput = {
+  readonly firstDay?: string
   readonly name: string
   readonly startTime?: string
 }
@@ -43,7 +47,7 @@ export type MissionRuntimeController = {
   readonly startMission: (input: StartMissionInput) => Promise<Mission>
   readonly hasMissionNameConflict: (name: string) => Promise<boolean>
   readonly pauseMission: () => Promise<Mission | null>
-  readonly resumeMission: () => Promise<Mission | null>
+  readonly resumeMission: (day?: StartSearchDay) => Promise<Mission | null>
   readonly finishMission: () => Promise<Mission | null>
   readonly resumeRecoverableMission: () => Promise<Mission | null>
   readonly startFresh: () => Promise<Mission | null>
@@ -75,9 +79,10 @@ export async function startMissionRuntime(
       }
 
       if (hasTrackingServerMismatch(useSettingsApplyStore.getState())) throw new Error(SERVER_MISMATCH_MESSAGE)
-      const mission = await dependencies.missionStore.createMission(
-        buildCreateMissionInput(input, dependencies.now?.()),
-      )
+      const mission = await dependencies.missionStore.createMission({
+        ...buildCreateMissionInput(input, dependencies.now?.()),
+        ...(input.firstDay === undefined ? {} : { first_day: input.firstDay }),
+      })
       currentMission = mission
       currentRecoverableMission = null
       publishRuntime()
@@ -104,13 +109,27 @@ export async function startMissionRuntime(
       await requestAutosaveSync('mission-pause')
       return mission
     },
-    resumeMission: async () => {
+    resumeMission: async (day) => {
       assertTrackingRunning()
       if (currentMission === null) {
         return null
       }
 
-      const mission = await dependencies.missionStore.resumeMission(currentMission.id)
+      const paused = currentMission
+      const before = day && useOutingStore.getState()
+      if (day && day.pauseEventId !== paused.pause_event_id) throw new Error('The pause changed. Check Mission.')
+      const mission = day === undefined ? await dependencies.missionStore.resumeMission(paused.id)
+        : await dependencies.missionStore.resumeMission(paused.id, day)
+      if (currentMission !== paused) throw new Error('The mission changed while resuming. Check Mission.')
+      if (day !== undefined) {
+        const outings = useOutingStore.getState()
+        if (outings.activeMissionId === mission.id && before?.activeMissionId === mission.id && before.controller === outings.controller) {
+          // Invalidate old boundaries synchronously, before any new fixes can be drawn.
+          const earlier = before.outings.map(o => ({ id: o.id, devices: null }))
+          void outings.controller?.refreshMission(mission.id)
+          useCoverageFilterStore.getState().setDayOmissions(mission.id, earlier)
+        }
+      }
       currentMission = mission
       publishRuntime()
       await requestAutosaveSync('mission-resume')

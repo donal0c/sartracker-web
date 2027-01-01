@@ -1,6 +1,9 @@
 import { lazy, Suspense, useLayoutEffect, useState, type ReactNode } from 'react'
 
 import { ResumeMissionChoice } from './workspace/resume-mission-choice'
+import { useMissionStore } from '../features/mission/mission-store'
+import { isMissionModelEnabled } from '../features/runtime/mission-model-flag'
+import { LazyScreenBoundary } from './lazy-screen-boundary'
 
 import { useMissionControlViewModel, type HistoryRetryState } from '../features/mission/use-mission-control-view-model'
 import { formatMissionDuration } from '../features/mission/mission-timers'
@@ -24,6 +27,7 @@ const MISSION_OFFSET_INPUT_ID = 'mission-offset-input'
 const MISSION_FINISH_TITLE_ID = 'mission-finish-dialog-title'
 const MISSION_FINISH_DESCRIPTION_ID = 'mission-finish-dialog-description'
 const MAX_START_OFFSET_HOURS = 48
+const NewSearchDay = lazy(() => import('./new-search-day'))
 const MissionUnlockDialog = lazy(async () => {
   const module = await import('./mission-unlock-dialog')
   return { default: module.MissionUnlockDialog }
@@ -82,6 +86,8 @@ export function MissionControlPanel({
     missionName,
     setMissionName,
     startOffsetHours,
+    firstDay,
+    setFirstDay,
     setStartOffsetHours,
     startError,
     acknowledgeStartWarning,
@@ -136,7 +142,10 @@ export function MissionControlPanel({
     confirmUnlock,
   } = useMissionControlViewModel()
 
-  const decisionOpen = showFinishDialog || showFinalizeDialog || showUnlockDialog || showCleanupDialog || showEvidenceLossDialog || governanceBusy
+  const newDayPause = useMissionStore(s => s.newDayPause)
+  const choosingDay = !!newDayPause && currentMission?.pause_event_id === newDayPause
+  const cancelDay = () => useMissionStore.setState({ newDayPause: null })
+  const decisionOpen = choosingDay || showFinishDialog || showFinalizeDialog || showUnlockDialog || showCleanupDialog || showEvidenceLossDialog || governanceBusy
   useLayoutEffect(() => { onActionErrorChange?.(actionError) }, [actionError, onActionErrorChange])
   useLayoutEffect(() => { onDecisionOpenChange?.(decisionOpen) }, [decisionOpen, onDecisionOpenChange])
 
@@ -274,7 +283,7 @@ export function MissionControlPanel({
           <button
             className="sar-action-resume-paused flex-shrink-0 px-4 py-2 text-[13px] font-black uppercase tracking-[0.1em] transition-all disabled:cursor-not-allowed disabled:opacity-40"
             data-testid="mission-paused-banner-resume-btn"
-            disabled={!canPauseOrResume}
+            disabled={!canPauseOrResume || choosingDay}
             onClick={() => void pauseOrResume()}
             type="button"
           >
@@ -283,7 +292,16 @@ export function MissionControlPanel({
         </div>
       ) : null}
 
-      <div className={simplified ? 'flex flex-col gap-2' : sectionsCollapsible ? 'space-y-2' : 'space-y-4'}>
+      {choosingDay && currentMission ? <LazyScreenBoundary screen="Search days" onRetry={cancelDay}>
+        <Suspense fallback={<button type="button" className="sar-button p-2" onClick={cancelDay}>Loading search days… Cancel</button>}>
+          <NewSearchDay mission={currentMission} cancel={cancelDay} />
+        </Suspense>
+      </LazyScreenBoundary> : phase === 'paused' && isMissionModelEnabled() && currentMission?.pause_event_id ? (
+        <button type="button" className="sar-button mb-3 w-full p-2" data-testid="mission-new-day"
+          disabled={!canPauseOrResume || decisionOpen}
+          onClick={() => useMissionStore.setState({ newDayPause: currentMission.pause_event_id! })}>Start a new day instead…</button>
+      ) : null}
+      <div inert={choosingDay} className={simplified ? 'flex flex-col gap-2' : sectionsCollapsible ? 'space-y-2' : 'space-y-4'}>
         {/* Primary Telemetry; compact during a mission (also shown in the mast) [DON-300] */}
         {resumeChoice && recoverableMission !== null ? (
           <ResumeMissionChoice
@@ -354,6 +372,11 @@ export function MissionControlPanel({
                 value={startOffsetHours}
               />
             </div>
+            {isMissionModelEnabled() && <label className="block text-[13px] font-semibold">
+              First search day (optional, from mission start)
+              <input className="sar-input mt-1 w-full" data-testid="mission-first-day" value={firstDay}
+                maxLength={120} disabled={!canStart} onChange={event => setFirstDay(event.target.value)} />
+            </label>}
             <ParticipantControlsSection lookbackRequested={Number(startOffsetHours) > 0} phase={phase} variant={variant} />
           </div>
         ) : focusModeActive ? (

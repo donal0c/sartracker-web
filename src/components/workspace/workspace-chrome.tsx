@@ -4,6 +4,7 @@ import { useDiagnosticsWorkspaceStore } from '../../features/diagnostics/diagnos
 import { useLastConfirmedAt, type TrackingCondition, type TrackingHeadline } from '../../features/workspace/tracking-headline'
 import { useMissionReviewWorkspaceStore } from '../../features/mission-review/mission-review-workspace-store'
 import { useMissionStore } from '../../features/mission/mission-store'
+import { isMissionModelEnabled } from '../../features/runtime/mission-model-flag'
 import { formatMissionDuration } from '../../features/mission/mission-timers'
 import { useMissionTimer } from '../../features/mission/use-mission-timer'
 import { useSettingsWorkspaceStore } from '../../features/settings/settings-workspace-store'
@@ -189,7 +190,9 @@ export function WorkspaceTopBar(props: {
 }
 
 /** Flashing alarm across the top of the map when it cannot be trusted; it cannot be scrolled or closed away. */
-export function TrackingAlarm(props: { readonly headline: TrackingHeadline; readonly onOpenTracking: () => void }) {
+export function TrackingAlarm(props: { readonly headline: TrackingHeadline; readonly onOpenTracking: () => void; readonly decisionOpen?: boolean }) {
+  const pause = useMissionStore(s => s.currentMission?.pause_event_id)
+  const choosing = useMissionStore(s => !!pause && s.newDayPause === pause)
   const phase = useMissionStore((state) => state.phase)
   const controller = useMissionStore((state) => state.controller)
   const [resumeError, setResumeError] = useState<string | null>(null)
@@ -199,8 +202,10 @@ export function TrackingAlarm(props: { readonly headline: TrackingHeadline; read
       <strong>{props.headline.alarm ?? props.headline.text}</strong>
       {resumeError === null ? null : <span>{resumeError}</span>}
       {phase === 'paused' && props.headline.condition !== 'stopped' ? (
+        <>
         <button
           data-testid="ws-alarm-resume"
+          disabled={choosing}
           onClick={() => {
             setResumeError(null)
             controller?.resumeMission().catch((error: unknown) => {
@@ -211,6 +216,10 @@ export function TrackingAlarm(props: { readonly headline: TrackingHeadline; read
         >
           Resume mission
         </button>
+        {pause && isMissionModelEnabled() && <button type="button" data-testid="ws-alarm-new-day"
+          disabled={choosing || props.decisionOpen}
+          onClick={() => useMissionStore.setState({ newDayPause: pause })}>Start new day…</button>}
+        </>
       ) : (
         <button data-testid="ws-alarm-details" onClick={props.onOpenTracking} type="button">What to do</button>
       )}

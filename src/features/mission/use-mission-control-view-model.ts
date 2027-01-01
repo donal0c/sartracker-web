@@ -63,6 +63,8 @@ export type MissionControlViewModel = {
   readonly missionName: string
   readonly setMissionName: (name: string) => void
   readonly startOffsetHours: string
+  readonly firstDay: string
+  readonly setFirstDay: (name: string) => void
   readonly setStartOffsetHours: (hours: string) => void
   readonly startError: string | null
   readonly acknowledgeStartWarning: () => void
@@ -155,6 +157,7 @@ export function useMissionControlViewModel(): MissionControlViewModel {
   const timerState = useMissionTimer(currentMission)
   const [missionName, setMissionNameState] = useState('')
   const [startOffsetHours, setStartOffsetHours] = useState('0')
+  const [firstDay, setFirstDay] = useState('')
   const [startError, setStartError] = useState<string | null>(null)
   const [actionErrorState, setActionErrorState] = useState<string | null>(null)
   // Finish refused while earlier tracks load (DON-376). Its words are derived
@@ -299,6 +302,7 @@ export function useMissionControlViewModel(): MissionControlViewModel {
       }
       const mission = await controller.startMission({
         name: normalizedName,
+        ...(firstDay.trim() ? { firstDay: firstDay.trim() } : {}),
         ...(parsedOffset === 0
           ? {}
           : { startTime: new Date(Date.now() - parsedOffset * 60 * 60 * 1000).toISOString() }),
@@ -306,6 +310,7 @@ export function useMissionControlViewModel(): MissionControlViewModel {
       // The mission exists now, so this form belongs to the next one: a failure
       // to add people must not carry its roll back time over [DON-496].
       setMissionNameState('')
+      setFirstDay('')
       setStartOffsetHours('0')
       setDuplicateWarning(null)
       setDuplicateAcknowledged(false)
@@ -667,6 +672,8 @@ export function useMissionControlViewModel(): MissionControlViewModel {
     missionName,
     setMissionName,
     startOffsetHours,
+    firstDay,
+    setFirstDay,
     setStartOffsetHours,
     startError: startWarning && startWarning.missionId === currentMission?.id ? startWarning.message : startError,
     acknowledgeStartWarning: () => useParticipantStore.setState({ startWarning: null }),

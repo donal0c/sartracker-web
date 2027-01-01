@@ -2079,6 +2079,7 @@ describe('mission archive IPC containment [DON-248]', () => {
     })).not.toThrow()
     const missionStore = exposedBridge?.missionStore as {
       readonly createMission: (input: unknown) => Promise<unknown>
+      readonly resumeMission: (id: string, day: unknown) => Promise<unknown>
       readonly createMissionArchive?: unknown
       readonly issueMissionArchiveRecoveryCode: (missionId: unknown) => Promise<unknown>
       readonly finalizeMission: (missionId: unknown, custody: unknown) => Promise<unknown>
@@ -2091,6 +2092,10 @@ describe('mission archive IPC containment [DON-248]', () => {
     }
     expect(missionStore).not.toHaveProperty('createMissionArchive')
     const huge = 'x'.repeat(64 * 1024 * 1024)
+    expect(() => missionStore.createMission({ name: 'Training', first_day: huge })).toThrow(/search day/iu)
+    expect(() => missionStore.resumeMission('training', {
+      label: 'Tuesday', pauseEventId: 'pause', previous: { label: huge },
+    })).toThrow(/search day/iu)
     const invalidCalls = [
       () => missionStore.createMission({ name: 'é'.repeat(513) }),
       () => missionStore.issueMissionArchiveRecoveryCode(huge),
