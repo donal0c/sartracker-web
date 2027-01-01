@@ -9,6 +9,7 @@ import { describeGpxMapCoverage } from '../../src/features/gpx/read-gpx-map-proj
 
 const require = createRequire(import.meta.url)
 const { createElectronMissionStore } = require('../../electron/mission-store.cjs')
+const { createSavedGpxMapReader } = require('../../electron/gpx-saved-map.cjs')
 const { runMissionReplayInWorker } = require('../../electron/mission-replay-runner.cjs')
 const { createMissionReplayMapReader } = require('../../electron/mission-replay-map-reader.cjs')
 const { readMissionReplayState } = require('../../electron/mission-replay-query.cjs')
@@ -24,6 +25,50 @@ function source(middle: string): string {
 }
 
 const legs = [[[-9, 52], [-9, 52.01]], [[-9, 52.03], [-9, 52.04]]]
+
+it.each(['interrupted worker', 'page byte limit'])('rechecks only unfinished old tracks (%s) [DON-527]', async cause => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'gpx-map-retry-'))
+  const databasePath = path.join(directory, 'saved.sqlite')
+  const readPage = createSavedGpxMapReader(databasePath)
+  const original = source('<fix>none</fix>')
+  const last = {
+    id: 'later', revision_sequence: 1, metadata_json: null, display_name: 'Later',
+    content_sha256: createHash('sha256').update(original).digest('hex'),
+    geometry_json: JSON.stringify({ type: 'MultiLineString', coordinates: [legs.flat()] }),
+  }
+  const page = { entries: [last], undrawn: [], totalActive: 1, truncated: false }
+  try {
+    if (cause === 'interrupted worker') {
+      // The worker cannot open the source database yet. It becomes readable on the next refresh.
+      expect(describeGpxMapCoverage(await readPage(page))).toContain('Unverified GPX')
+    }
+    const db = new Database(databasePath)
+    try {
+      db.exec(`CREATE TABLE gpx_import_revisions(import_id TEXT PRIMARY KEY, revision_sequence INTEGER,
+        source_revision_sequence INTEGER, content_sha256 TEXT, source_bytes_base64 TEXT)`)
+      const insert = db.prepare('INSERT INTO gpx_import_revisions VALUES (?,1,1,?,?)')
+      insert.run(last.id, last.content_sha256, Buffer.from(original).toString('base64'))
+      if (cause === 'page byte limit') {
+        const padded = source('').padEnd(8 * 1024 * 1024)
+        const hash = createHash('sha256').update(padded).digest('hex')
+        for (const id of ['first', 'second']) {
+          insert.run(id, hash, Buffer.from(padded).toString('base64'))
+          page.entries.unshift({ ...last, id, content_sha256: hash })
+        }
+        page.totalActive = page.entries.length
+        const partial = await readPage(page)
+        expect(describeGpxMapCoverage(partial)).toContain('Unverified GPX')
+        expect(partial.entries.at(-1).positionUnverified).toBe(true)
+      }
+    } finally { db.close() }
+    const recovered = await readPage(page)
+    expect(describeGpxMapCoverage(recovered)).toContain('GPX gaps')
+    expect(describeGpxMapCoverage(recovered)).not.toContain('unverified')
+    expect(JSON.parse(recovered.entries.at(-1).geometry_json).coordinates).toEqual(legs)
+    await rm(databasePath)
+    expect(await readPage(page)).toEqual(recovered)
+  } finally { await rm(directory, { recursive: true, force: true }) }
+})
 const cases = [
   ['<fix> <![CDATA[none]]> </fix>', 'no_fix'],
   ['invalid', 'invalid_coordinates'],

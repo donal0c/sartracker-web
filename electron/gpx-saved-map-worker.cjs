@@ -13,7 +13,7 @@ try {
     }
     const { geometry, exclusions, unverified, bytes } = checkSavedGpx(database, id, revision, hash, true)
     bytesLeft -= bytes
-    parentPort.postMessage({ id, geometry, positionGapCount: exclusions?.length, unverified })
+    parentPort.postMessage({ id, checked: true, geometry, positionGapCount: exclusions?.length, unverified })
   }
 } finally {
   database.close()

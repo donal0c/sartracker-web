@@ -30,7 +30,8 @@ function createSavedGpxMapReader(databasePath) {
       }
       for (const { id, key } of sources) {
         const result = results.get(id)
-        if (!result || cache.has(key)) continue
+        // A budget skip or interrupted read says nothing about the file. Retry on the next map read.
+        if (!result?.checked || cache.has(key)) continue
         bytes += result.geometry?.length ?? 0
         cache.set(key, result)
         while (bytes > 8 * 1024 * 1024 || cache.size > 512) {

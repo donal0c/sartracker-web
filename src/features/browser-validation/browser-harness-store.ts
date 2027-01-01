@@ -178,6 +178,8 @@ type BrowserHarnessState = {
 type BrowserGpxEvidencePoint = {
   readonly importId: string
   readonly revisionSequence: number
+  /** Stored once on a revision's first retained point, including when copied to another outing. */
+  readonly positionGap?: boolean
   /** Outing assignment captured with this evidence revision, not read from current import state. */
   readonly outingId?: string | null
   readonly segmentIndex: number
@@ -2665,9 +2667,10 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
         gpxImports: upsertGpxImport(state.gpxImports, gpxImport),
         gpxEvidencePoints: [
           ...state.gpxEvidencePoints,
-          ...(input.points ?? []).map((point) => ({
+          ...(input.points ?? []).map((point, index) => ({
             importId: gpxImport.id,
             revisionSequence,
+            ...(index === 0 ? { positionGap: hasGpxPositionGap(gpxImport) } : {}),
             outingId: gpxImport.outing_id ?? null,
             segmentIndex: point.segment_index,
             pointIndex: point.point_index,
@@ -3607,9 +3610,11 @@ export async function buildBrowserReplay(
   const eligiblePositionCount = positionTracks.length
   const staticGpxPointCount = eligibleGpxPoints.filter((point) =>
     point.timestamp === null && isSelectedGpxImport(point.importId)).length
-  const hasPositionGap = state.gpxImports.some((entry) => missionImportIds.has(entry.id)
-    && eligibleRevisionByImport.get(entry.id) === entry.revision_sequence
-    && isSelectedGpxImport(entry.id) && hasGpxPositionGap(entry))
+  const hasPositionGap = eligibleGpxPoints.some(point => point.positionGap && isSelectedGpxImport(point.importId))
+    // Older harness snapshots stored this information only on the latest import.
+    || state.gpxImports.some(entry => missionImportIds.has(entry.id)
+      && eligibleRevisionByImport.get(entry.id) === entry.revision_sequence
+      && isSelectedGpxImport(entry.id) && hasGpxPositionGap(entry))
   const staticGpxEvidence = state.gpxImports
     .filter((entry) => missionImportIds.has(entry.id)
       && (outingFilterIds === null
