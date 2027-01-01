@@ -1,3 +1,4 @@
+import { pruneDayExclusions } from '../outings/day-items'
 import type { Drawing, MissionStore, UpsertDrawingInput } from '../../infrastructure/mission-store/tauri-mission-store'
 import { buildDrawingInput, createDraftFromDrawing } from './drawing-builders'
 import { buildMovedTextLabelDrawingInput } from './drawing-persistence/text-label-drawing-persistence'
@@ -184,6 +185,7 @@ export async function startDrawingRuntime(
         if (state.activeMissionId !== missionId || session !== missionSession) return null
 
         applyDrawingSaveSuccess(state, drawing, release(requestId))
+        pruneDayExclusions(missionId, 'search_area', drawing.id, drawing)
         publishRuntime()
         return drawing
       } catch (runtimeError) {
@@ -294,6 +296,7 @@ export async function startDrawingRuntime(
         }
 
         applyDrawingDeleteSuccess(state, drawingId, release(requestId))
+        pruneDayExclusions(missionId, 'search_area', drawingId)
         publishRuntime()
         return true
       } catch (runtimeError) {

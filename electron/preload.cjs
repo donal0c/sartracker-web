@@ -295,13 +295,14 @@ const MARKER_IPC_STRING_KEYS = Object.freeze([
   'entered_irish_grid_ref', 'received_day_id', 'expected_day',
 ])
 const MARKER_IPC_NUMBER_KEYS = Object.freeze([
+  'expected_day_revision',
   'lat', 'lon', 'irish_grid_e', 'irish_grid_n', 'display_order', 'confidence', 'label_size',
 ])
 const DRAWING_IPC_STRING_KEYS = Object.freeze([
   'id', 'mission_id', 'type', 'name', 'description', 'color', 'label',
   'geometry_json', 'metadata_json', 'search_day_ids_json', 'expected_day',
 ])
-const DRAWING_IPC_NUMBER_KEYS = Object.freeze(['width', 'distance_m', 'display_order'])
+const DRAWING_IPC_NUMBER_KEYS = Object.freeze(['width', 'distance_m', 'display_order', 'expected_day_revision'])
 const PR5_IPC_STRING_LIMITS = Object.freeze({
   id: 1_000,
   missionId: 1_000,

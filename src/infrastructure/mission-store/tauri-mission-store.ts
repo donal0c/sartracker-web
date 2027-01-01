@@ -378,6 +378,7 @@ export type MarkerType = 'ipp_lkp' | 'clue' | 'hazard' | 'casualty'
 
 export type Marker = {
   readonly received_day_id?: string | null
+  readonly day_revision?: number
   readonly id: string
   readonly mission_id: string
   readonly type: MarkerType
@@ -416,6 +417,7 @@ export type DrawingType =
 
 export type Drawing = {
   readonly search_day_ids_json?: string | null
+  readonly day_revision?: number
   readonly id: string
   readonly mission_id: string
   readonly type: DrawingType
@@ -1115,6 +1117,7 @@ export type TrackingPositionsPersistenceAck = {
 export type UpsertMarkerInput = {
   readonly received_day_id?: string | null
   readonly expected_day?: string | null
+  readonly expected_day_revision?: number
   readonly id?: string | null
   readonly mission_id: string
   readonly type: MarkerType
@@ -1144,6 +1147,7 @@ export type UpsertMarkerInput = {
 export type UpsertDrawingInput = {
   readonly search_day_ids_json?: string | null
   readonly expected_day?: string | null
+  readonly expected_day_revision?: number
   readonly id?: string | null
   readonly mission_id: string
   readonly type: DrawingType

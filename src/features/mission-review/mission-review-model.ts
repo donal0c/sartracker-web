@@ -414,9 +414,10 @@ function describeMissionEvent(
       return name === null ? 'Marker retired; history retained.' : `${markerType ?? 'marker'} ${name} retired; history retained.`
     case 'drawing_created':
     case 'drawing_updated':
-      return name === null
-        ? 'Drawing saved.'
-        : `${drawingType ?? 'drawing'} saved as ${name}.`
+      return (name === null ? 'Drawing saved.' : `${drawingType ?? 'drawing'} saved as ${name}.`) +
+        (Array.isArray(details?.search_day_labels) && details.search_day_labels.every(label => typeof label === 'string')
+          ? details.search_day_labels.length ? ` Search days at save: ${details.search_day_labels.join(', ')}.` : ' Search days cleared.'
+          : '')
     case 'drawing_deleted':
       return name === null ? 'Drawing retired; history retained.' : `${drawingType ?? 'drawing'} ${name} retired; history retained.`
     case 'helicopter_created':

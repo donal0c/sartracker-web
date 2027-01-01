@@ -1,4 +1,5 @@
-import { lazy, useLayoutEffect, useRef, useState, type HTMLAttributes } from 'react'
+import { lazy, Suspense, useLayoutEffect, useRef, useState, type HTMLAttributes } from 'react'
+import { useOutingStore } from '../features/outings/outing-store'
 import { LazyScreenBoundary } from './lazy-screen-boundary'
 
 import { isMarkerDialogDirty, useMarkerStore, type MarkerDialogState } from '../features/markers/marker-store'
@@ -85,6 +86,9 @@ function MarkerDialogBody({ dialog, controller }: {
     closeButtonRef.current?.focus()
   }
   const draft = dialog.draft
+  const [dayReady, setDayReady] = useState(false)
+  const named = useOutingStore(s => !!s.trailOutings?.length)
+  const showDay = draft.type === 'clue' && (named || !!draft.receivedDay)
   const openSavedAttachment = controller.openSavedAttachment
   const canOpenAttachment = openSavedAttachment !== undefined && dialog.mode === 'edit'
     && draft.attachmentPath !== null && draft.attachmentPath === dialog.baselineDraft.attachmentPath
@@ -262,10 +266,14 @@ function MarkerDialogBody({ dialog, controller }: {
 
           {draft.type === 'clue' ? (
             <div className="grid gap-4 md:grid-cols-2">
-              <LazyScreenBoundary screen="Day received">
-                <DayFields type="clue" id={draft.id} value={draft.receivedDay} entered={draft.enteredAt}
-                  disabled={saving} change={receivedDay => controller.updateDraft({ receivedDay })} />
-              </LazyScreenBoundary>
+              {showDay && <div className="col-span-full min-h-24">
+                <LazyScreenBoundary screen="Day received">
+                  <Suspense fallback={<p role="status">Loading day choices…</p>}>
+                    <DayFields type="clue" id={draft.id} value={draft.receivedDay} entered={draft.enteredAt}
+                      disabled={saving} onReady={setDayReady} change={receivedDay => controller.updateDraft({ receivedDay })} />
+                  </Suspense>
+                </LazyScreenBoundary>
+              </div>}
               <SelectField
                 label="Clue Type"
                 disabled={saving}
@@ -579,7 +587,7 @@ function MarkerDialogBody({ dialog, controller }: {
               <button
                 className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-4 py-2 text-sm text-emerald-100 disabled:opacity-50"
                 data-testid="marker-save-btn"
-                disabled={saving || hasCasualtyErrors || treatmentLogSizeError !== null}
+                disabled={saving || (showDay && !dayReady) || hasCasualtyErrors || treatmentLogSizeError !== null}
                 onClick={() => void controller.saveDraft().catch(() => {
                   // The runtime keeps the draft and displays the save error above.
                 })}

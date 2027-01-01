@@ -30,15 +30,18 @@ export function MissionSearchDays({ missionId }: { readonly missionId: string })
     for (const { key } of manifest?.chunks ?? []) if (!names.has(key.device_id)) names.set(key.device_id, key.device_id)
     return [...names].map(([id, label]) => ({ id, label })).sort((a, b) => a.label.localeCompare(b.label))
   }, [roster, manifest])
+  const choices = useMemo(() => {
+    if (!days) return []
+    const labels = new Set(days.map(day => day.label))
+    return labels.size === days.length ? days : days.map(day => ({
+      id: day.id, label: `${day.label} · ${day.started_at}`,
+    }))
+  }, [days])
   if (!ready) return null
   if (!days?.length) return filtered ? <div className="sar-inline-alert p-2" role="alert">
     Search days unavailable. Check Mission → Outings before relying on filtered trails.
     <button className="sar-button p-1" type="button" onClick={() => showAll(missionId)}>Show all days</button>
   </div> : null
-  const labels = new Set(days.map(day => day.label))
-  const choices = labels.size === days.length ? days : days.map(day => ({
-    id: day.id, label: `${day.label} · ${day.started_at}`,
-  }))
   return <SearchDayControls key={missionId} missionId={missionId} days={choices} devices={devices} />
 }
 
@@ -81,15 +84,18 @@ export function SearchDayControls({ missionId, days, devices }: {
   const setItems = useCoverageFilterStore(s => s.setHiddenDayItems)
   const markers = useMarkerStore(s => s.markers)
   const drawings = useDrawingStore(s => s.drawings)
-  const layers = useLayerVisibilityStore()
+  const clues = useLayerVisibilityStore(s => s.groupVisibility.mapTools && s.markerTypeVisibility.clue)
+  const areas = useLayerVisibilityStore(s => s.groupVisibility.mapTools && s.drawingTypeVisibility.search_area)
+  const hiddenMarkers = useLayerVisibilityStore(s => s.hiddenMarkerIds)
+  const hiddenDrawings = useLayerVisibilityStore(s => s.hiddenDrawingIds)
   const { groups, linked, unresolved, identify } = useMemo(() => groupItems([...markers, ...drawings], missionId, days),
     [markers, drawings, missionId, days])
   const blocked = daySelection({ missionId, dayOmissions: hidden, hiddenDayItems: excludedItems })
   const concealed = linked.filter(row => blocked(row.item, row.ids))
   const keys = new Set(excludedItems)
-  const otherLayer = (item: Marker | Drawing) => !layers.groupVisibility.mapTools || (item.type === 'clue'
-    ? !layers.markerTypeVisibility.clue || layers.hiddenMarkerIds.includes(item.id)
-    : !layers.drawingTypeVisibility.search_area || layers.hiddenDrawingIds.includes(item.id))
+  const otherLayer = (item: Marker | Drawing) => item.type === 'clue'
+    ? !clues || hiddenMarkers.includes(item.id)
+    : !areas || hiddenDrawings.includes(item.id)
   const [expanded, expand] = useState<string | null>(null)
   const change = (id: string, devices: DayOmission['devices']) => {
     const other = hidden.filter(d => d.id !== id)

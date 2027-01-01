@@ -1,3 +1,4 @@
+import { useLayoutEffect } from 'react'
 import { areaDays } from '../../shared/day-items.mjs'
 import { useMissionStore } from '../features/mission/mission-store'
 import { useOutingStore } from '../features/outings/outing-store'
@@ -7,7 +8,8 @@ import { useLayerVisibilityStore } from '../features/layers/layer-visibility-sto
 import { dayItemKey } from '../features/outings/day-items'
 
 /** Explicit coordinator choice only. A late report never changes the time of entry. */
-export default function DayFields({ type, id, value, entered, change, disabled }: {
+export default function DayFields({ type, id, value, entered, change, disabled, onReady }: {
+  onReady?: (ready: boolean) => void
   type: 'clue' | 'search_area'; id: string | null; value?: string | null | undefined
   entered?: string | undefined; change: (value: string | null) => void; disabled?: boolean
 }) {
@@ -19,9 +21,15 @@ export default function DayFields({ type, id, value, entered, change, disabled }
     ? !s.markerTypeVisibility.clue || !!id && s.hiddenMarkerIds.includes(id)
     : !!id && (!s.drawingTypeVisibility.search_area || s.hiddenDrawingIds.includes(id))))
   const clue = type === 'clue'
+  useLayoutEffect(() => {
+    onReady?.(true)
+    return () => onReady?.(false)
+  }, [onReady])
   if (!days?.length && !value) return null
-  const selected = clue ? value ? [value] : [] : areaDays(value)
-  const unresolved = selected.some(day => !days?.some(d => d.id === day))
+  let selected: readonly string[] = []
+  let malformed = false
+  try { selected = clue ? value ? [value] : [] : areaDays(value) } catch { malformed = true }
+  const unresolved = malformed || selected.some(day => !days?.some(d => d.id === day))
   const hidden = selected.length > 0 && selected.every(day => off.some(d => d.id === day && d.devices === null)
     || !!id && excluded.includes(dayItemKey(day, { id, type })))
   const labels = new Set(days?.map(d => d.label))

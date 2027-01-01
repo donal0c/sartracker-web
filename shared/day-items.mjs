@@ -27,7 +27,8 @@ export function dayAssociation(input, existing, belongs) {
     return null
   }
   const value = input[field] === undefined ? prior : input[field]
-  if (existing && value !== prior && input.expected_day !== prior) {
+  if (existing && value !== prior && (input.expected_day !== prior ||
+    input.expected_day_revision !== existing.day_revision)) {
     throw new Error('Search day changed. Reopen this item before correcting it.')
   }
   if (value === null) return null

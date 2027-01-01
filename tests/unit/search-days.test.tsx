@@ -1,7 +1,8 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
-import { SearchDayControls } from '../../src/components/search-day-controls'
+import { MissionSearchDays, SearchDayControls } from '../../src/components/search-day-controls'
+import { useTrackingStore } from '../../src/features/tracking/tracking-store'
 import { useCoverageFilterStore, selectCoverageChunkKeys } from '../../src/features/tracking/coverage-filter-store'
 import { createDayFilter, projectDayDots } from '../../src/features/outings/search-day-filter'
 import { createBreadcrumbFeatureCollection, createTrackingFeatureCollection } from '../../src/features/tracking/tracking-geojson'
@@ -15,7 +16,8 @@ import { OutingRuntimeBridge } from '../../src/features/outings/outing-runtime-b
 import { useExactBreadcrumbDotStore } from '../../src/features/tracking/exact-breadcrumb-dot-store'
 import { useMarkerStore } from '../../src/features/markers/marker-store'
 import { useDrawingStore } from '../../src/features/drawings/drawing-store'
-import { visibleDayItems } from '../../src/features/outings/day-items'
+import { dayItemKey, pruneDayExclusions, visibleDayItems } from '../../src/features/outings/day-items'
+import DayFields from '../../src/components/day-fields'
 
 const start = '2026-03-16T08:00:00.000Z'
 const end = '2026-03-16T18:00:00.000Z'
@@ -78,6 +80,59 @@ it('retains the day filter on unchanged mission and summary refreshes, withholdi
     useOutingStore.setState(outings)
     useExactBreadcrumbDotStore.setState(dots)
   }
+})
+
+it('does not reparse shared areas on a tracker refresh when outing labels collide', () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  filters.resetMission('one')
+  const drawings = useDrawingStore.getState()
+  const outings = useOutingStore.getState()
+  const tracking = useTrackingStore.getState()
+  const read = vi.fn(() => '["m","t"]')
+  const area = { id: 'a', type: 'search_area', mission_id: 'one', name: 'Ridge', get search_day_ids_json() { return read() } }
+  useDrawingStore.setState({ drawings: [area] as never })
+  useOutingStore.setState({ activeMissionId: 'one', trailOutings: days.map(day => ({ ...day, label: 'Day' })) as never })
+  const root = createRoot(document.createElement('div'))
+  try {
+    act(() => root.render(<MissionSearchDays missionId="one" />))
+    expect(read).toHaveBeenCalledOnce()
+    act(() => useTrackingStore.setState({ snapshot: { ...tracking.snapshot, devices: [] } }))
+    expect(read).toHaveBeenCalledOnce()
+    act(() => useDrawingStore.setState({ drawings: [area] as never }))
+    expect(read).toHaveBeenCalledTimes(2)
+  } finally {
+    act(() => root.unmount())
+    useDrawingStore.setState(drawings)
+    useOutingStore.setState(outings)
+    useTrackingStore.setState(tracking)
+  }
+})
+
+it('keeps malformed historical areas visible and warns without crashing their editor', () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const host = document.createElement('div')
+  const root = createRoot(host)
+  try {
+    act(() => root.render(<DayFields type="search_area" id="a" value="bad" change={vi.fn()} />))
+    expect(host.querySelector('[role=alert]')?.textContent).toContain('Cannot verify')
+  } finally { act(() => root.unmount()) }
+})
+
+it('drops only removed item links and does not silently re-hide a later correction', () => {
+  filters.resetMission('one')
+  const area = { type: 'search_area', id: 'a' } as const
+  const clue = { type: 'clue', id: 'a' } as const
+  const keys = [dayItemKey('m', area), dayItemKey('t', area), dayItemKey('m', clue)]
+  filters.setHiddenDayItems('one', keys)
+  pruneDayExclusions('two', 'clue', 'a')
+  expect(useCoverageFilterStore.getState().hiddenDayItems).toEqual(keys)
+  pruneDayExclusions('one', 'search_area', 'a', { ...area, search_day_ids_json: '["t"]' } as never)
+  expect(useCoverageFilterStore.getState().hiddenDayItems).toEqual(keys.slice(1))
+  pruneDayExclusions('one', 'clue', 'a', { ...clue, received_day_id: 't' } as never)
+  pruneDayExclusions('one', 'search_area', 'a')
+  expect(useCoverageFilterStore.getState().hiddenDayItems).toEqual([])
+  const returned = [{ ...clue, mission_id: 'one', received_day_id: 'm' }]
+  expect(visibleDayItems(returned as never)).toBe(returned)
 })
 
 it('distinguishes duplicate names and never suppresses unassigned or safety markers', () => {

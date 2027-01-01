@@ -24,7 +24,7 @@ it('keeps Tuesday entry, corrects the received day, validates associations and r
     const clue = await store.upsertMarker({ ...input, received_day_id: m.id })
     expect(clue).toMatchObject({ received_day_id: m.id, created_at: entered })
     vi.setSystemTime(new Date('2026-03-17T08:30:00Z'))
-    await expect(store.upsertMarker({ ...input, id: clue.id, received_day_id: t.id, expected_day: m.id }))
+    await expect(store.upsertMarker({ ...input, id: clue.id, received_day_id: t.id, expected_day: m.id, expected_day_revision: clue.day_revision! }))
       .resolves.toMatchObject({ created_at: entered, received_day_id: t.id })
     await expect(store.upsertMarker({ ...input, id: clue.id, received_day_id: null, expected_day: m.id }))
       .rejects.toThrow(/changed/i)
@@ -38,11 +38,22 @@ it('keeps Tuesday entry, corrects the received day, validates associations and r
     await expect(store.upsertDrawing({ ...area, id: drawing.id, name: 'North ridge' })).resolves.toMatchObject({ search_day_ids_json: ids })
     await expect(store.upsertDrawing({ ...area, search_day_ids_json: '["other"]' })).rejects.toThrow(/mission/i)
     expect(await store.listDrawings(mission_id)).toHaveLength(1)
+    const [opened] = await store.listDrawings(mission_id)
+    const monday = JSON.stringify([m.id])
+    const correction = { ...area, id: drawing.id, expected_day: ids, expected_day_revision: opened!.day_revision!, search_day_ids_json: monday }
+    const changed = await store.upsertDrawing(correction)
+    expect(changed).toMatchObject({ id: drawing.id, created_at: drawing.created_at, search_day_ids_json: monday })
+    await expect(store.upsertDrawing({ ...correction, search_day_ids_json: null })).rejects.toThrow(/changed/i)
+    const restored = await store.upsertDrawing({ ...correction, expected_day: monday, expected_day_revision: changed.day_revision!, search_day_ids_json: ids })
+    expect(restored).toMatchObject({ search_day_ids_json: ids, updated_at: changed.updated_at })
+    await expect(store.upsertDrawing(correction)).rejects.toThrow(/changed/i)
+    expect(await store.listDrawings(mission_id)).toEqual([restored])
     const db = new Database(join(userDataPath, 'mission-store.sqlite'), { readonly: true })
     try {
       const versions = db.prepare("SELECT json_extract(state_json,'$.received_day_id') AS day, recorded_at FROM mission_object_versions WHERE object_type='marker' ORDER BY version_sequence").all()
       expect(versions).toEqual([{ day: m.id, recorded_at: entered }, ...Array(2).fill({ day: t.id, recorded_at: '2026-03-17T08:30:00.000Z' })])
       expect(db.prepare('SELECT id FROM search_areas').all()).toEqual([{ id: drawing.id }])
+      expect(db.prepare("SELECT json_extract(details_json,'$.search_day_labels') FROM mission_events WHERE event_type IN ('drawing_created','drawing_updated') ORDER BY rowid").pluck().all()).toEqual(['["Monday","Tuesday"]','["Monday","Tuesday"]','["Monday"]','["Monday","Tuesday"]'])
       expect(db.prepare("SELECT json_extract(details_json,'$.received_day_label') FROM mission_events WHERE event_type IN ('marker_created','marker_updated') ORDER BY rowid").pluck().all()).toEqual(['Monday','Tuesday','Tuesday'])
     } finally { db.close() }
   } finally {

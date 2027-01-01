@@ -34,6 +34,7 @@ export type MarkerDraftCoordinates = {
 export type MarkerDraft = {
   readonly receivedDay?: string | null
   readonly originalDay?: string | null
+  readonly dayRevision?: number
   readonly enteredAt?: string
   readonly id: string | null
   readonly type: MarkerType
@@ -122,6 +123,7 @@ export function createMarkerDraftFromMarker(marker: Marker): MarkerDraft {
     id: marker.id,
     receivedDay: marker.received_day_id ?? null,
     originalDay: marker.received_day_id ?? null,
+    ...(marker.day_revision === undefined ? {} : { dayRevision: marker.day_revision }),
     enteredAt: marker.created_at,
     type: marker.type,
     name: marker.name,
@@ -274,6 +276,7 @@ export function buildMarkerSaveInput({
     subject_category: draft.type === 'ipp_lkp' ? normalizeOptionalText(draft.subjectCategory) : null,
     clue_type: draft.type === 'clue' ? normalizeOptionalText(draft.clueType) : null,
     ...(draft.type === 'clue' ? { received_day_id: draft.receivedDay ?? null, expected_day: draft.originalDay ?? null } : {}),
+    ...(draft.dayRevision === undefined ? {} : { expected_day_revision: draft.dayRevision }),
     confidence: draft.type === 'clue' ? normalizeConfidence(draft.confidence) : null,
     found_by:
       draft.type === 'clue' || draft.type === 'casualty'

@@ -1,3 +1,4 @@
+import { pruneDayExclusions } from '../outings/day-items'
 import type {
   Marker,
   MarkerType,
@@ -327,6 +328,7 @@ export async function startMarkerRuntime(
         const sameMission = activeMissionId === missionId && missionSession === session
         if (sameMission) {
           markers = upsertMarker(markers, marker)
+          pruneDayExclusions(missionId, 'clue', marker.id, marker)
         }
         void dependencies.recordDiagnosticEvent?.({
           level: 'info',
@@ -378,6 +380,7 @@ export async function startMarkerRuntime(
 
         if (activeMissionId === missionId) {
           markers = markers.filter((marker) => marker.id !== markerId)
+          pruneDayExclusions(missionId, 'clue', markerId)
         }
         if (dialog?.sessionId === sessionId) {
           dialog = null

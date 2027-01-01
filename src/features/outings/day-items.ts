@@ -18,6 +18,18 @@ export function itemDays(item: Item): readonly string[] | null {
   try { return areaDays(item.search_day_ids_json) } catch { return null }
 }
 
+/** Remove only obsolete exclusions after a confirmed write, never during a partial refresh. */
+export function pruneDayExclusions(mission: string | null, type: 'clue' | 'search_area', id: string, saved?: Item) {
+  const { missionId, hiddenDayItems, setHiddenDayItems } = useCoverageFilterStore.getState()
+  if (!mission || mission !== missionId || !hiddenDayItems.length) return
+  const days = saved ? itemDays(saved) ?? [] : []
+  const remaining = hiddenDayItems.filter(key => {
+    const [day, kind, object] = JSON.parse(key)
+    return kind !== type || object !== id || days.includes(day)
+  })
+  if (remaining.length !== hiddenDayItems.length) setHiddenDayItems(mission, remaining)
+}
+
 /** A reused area remains one feature whenever at least one of its days permits it. */
 export function daySelection(filter: Filter) {
   const off = new Set(filter.dayOmissions.filter(day => day.devices === null).map(day => day.id))

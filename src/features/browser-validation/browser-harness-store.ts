@@ -73,7 +73,7 @@ import type {
   IngestEvidenceHealth,
   IngestEvidenceLossReason,
 } from '../../domain/tracking-ingest-evidence'
-import { dayAssociation } from '../../../shared/day-items.mjs'
+import { areaDays, dayAssociation } from '../../../shared/day-items.mjs'
 import {
   acknowledgeBrowserEvidenceLoss,
   hasUnacknowledgedBrowserEvidenceLoss,
@@ -2234,6 +2234,7 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
       const now = new Date().toISOString()
       const marker = {
         id: existingMarker?.id ?? normalizedInput.id ?? createId('marker'),
+        ...(input.type === 'clue' ? { day_revision: (existingMarker?.day_revision ?? 0) + 1 } : {}),
         received_day_id: dayAssociation(input, existingMarker, id =>
           state.outings.some(day => day.id === id && day.mission_id === normalizedInput.mission_id)),
         mission_id: normalizedInput.mission_id,
@@ -2348,6 +2349,7 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
       const now = new Date().toISOString()
       const drawing = {
         id: existingDrawing?.id ?? normalizedInput.id ?? createId('drawing'),
+        ...(input.type === 'search_area' ? { day_revision: (existingDrawing?.day_revision ?? 0) + 1 } : {}),
         search_day_ids_json: dayAssociation(input, existingDrawing, id =>
           state.outings.some(day => day.id === id && day.mission_id === normalizedInput.mission_id)),
         mission_id: normalizedInput.mission_id,
@@ -2407,6 +2409,9 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
           {
             drawing_id: drawing.id,
             drawing_type: drawing.type,
+            ...(drawing.search_day_ids_json || existingDrawing?.search_day_ids_json ? {
+              search_day_labels: areaDays(drawing.search_day_ids_json).map(id => state.outings.find(day => day.id === id)?.label),
+            } : {}),
             name: drawing.name,
             display_order: drawing.display_order,
           },

@@ -59,6 +59,8 @@ export function buildSearchAreaDrawingInput(
   original?: Drawing,
 ) {
   assertValidName(draft.name)
+  const expected = { expected_day: draft.originalDays ?? null,
+    ...(draft.dayRevision === undefined ? {} : { expected_day_revision: draft.dayRevision }) }
   // The form describes the outer ring only. A day correction must retain every
   // original ring, decimal, and any metadata unknown to this version.
   if (original?.type === 'search_area' && original.mission_id === missionId && original.id === draft.id) {
@@ -67,7 +69,7 @@ export function buildSearchAreaDrawingInput(
       .every(key => key === 'dayLinks' || (key === 'points'
         ? JSON.stringify(draft.points) === JSON.stringify(saved.points) : draft[key] === saved[key]))) {
       return { ...editDrawingDescription(original, draft), search_day_ids_json: draft.dayLinks ?? null,
-        expected_day: draft.originalDays ?? null }
+        ...expected }
     }
   }
   const ring = closeRing(draft.points)
@@ -79,7 +81,7 @@ export function buildSearchAreaDrawingInput(
     id: draft.id,
     mission_id: missionId,
     search_day_ids_json: draft.dayLinks ?? null,
-    ...(draft.id === null ? {} : { expected_day: draft.originalDays ?? null }),
+    ...(draft.id === null ? {} : expected),
     type: 'search_area' as const,
     name: draft.name.trim(),
     description: normalizeOptionalText(draft.description),
@@ -120,6 +122,7 @@ export function createSearchAreaDraftFromDrawing(
     id: parsed.id,
     dayLinks: drawing.search_day_ids_json ?? null,
     originalDays: drawing.search_day_ids_json ?? null,
+    ...(drawing.day_revision === undefined ? {} : { dayRevision: drawing.day_revision }),
     type: 'search_area',
     name: parsed.name,
     description: parsed.description ?? '',
