@@ -396,13 +396,14 @@ function hasMissionReplayEvidenceChanged(database, input) {
  * Creates an empty index of the winning object versions for one Replay request.
  * The first read fills it and later pages reuse it, so paging N objects ranks
  * their history once instead of once per page. It holds row identities only;
- * each page still reads its own evidence from the store [DON-526].
+ * each page still reads its own evidence from the store. Create one per
+ * transaction: a later transaction on the same connection is not detected [DON-526].
  */
 function createReplayObjectIndex() {
   return { contents: null }
 }
 
-/** Refuses a shared index unless the caller's own transaction pins one snapshot across every page. */
+/** Refuses a shared index when the caller has no transaction open to pin one snapshot across its pages. */
 function assertReplayObjectIndexPinned(database, objectIndex) {
   if (objectIndex !== undefined && !database.inTransaction) {
     throw new Error('Mission replay object index needs one pinned database snapshot.')
@@ -447,7 +448,7 @@ function readReplayObjectIndex(database, input, objectIndex) {
       totals: readObjectTotals(database, input),
       rowIds: database.prepare(`${rankedObjectVersionsCte(input, 'rowid AS version_rowid, object_type, object_id')}
         SELECT version_rowid FROM ranked WHERE replay_rank = 1
-        ORDER BY object_type ASC, object_id ASC`).pluck()
+        ORDER BY object_type ASC, object_id ASC`).pluck().safeIntegers(true)
         .all(input.missionId, input.selectedTime, input.selectedTime),
     }
   }
@@ -461,14 +462,18 @@ function readReplayObjectIndex(database, input, objectIndex) {
   return contents
 }
 
-/** Reads one page of indexed versions in index order, failing if any indexed row is missing. */
+/**
+ * Reads one page of indexed versions in index order, failing if any indexed row is missing.
+ * Row identities stay exact 64-bit values: two can collide as JavaScript numbers and
+ * silently select a version Replay does not show.
+ */
 function readIndexedObjectRows(database, rowIds) {
   if (rowIds.length === 0) return []
-  const rowsById = new Map(database.prepare(`SELECT rowid AS version_rowid, * FROM mission_object_versions
+  const rowsById = new Map(database.prepare(`SELECT CAST(rowid AS TEXT) AS version_rowid, * FROM mission_object_versions
     WHERE rowid IN (${rowIds.map(() => '?').join(', ')})`).all(...rowIds)
     .map((row) => [row.version_rowid, row]))
   return rowIds.map((rowId) => {
-    const row = rowsById.get(rowId)
+    const row = rowsById.get(String(rowId))
     if (row === undefined) throw new Error('Mission replay object evidence changed while paging.')
     return row
   })

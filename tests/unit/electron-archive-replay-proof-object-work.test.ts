@@ -184,7 +184,30 @@ describe('shared Replay object index [DON-526]', () => {
     expect(shared.flatMap((page) => page.objects).every((object) => object.version_sequence === winner)).toBe(true)
   })
 
-  it('refuses an index outside one pinned snapshot, where a later save could be missed', () => {
+  it.each(ORDERS)('keeps exact row identities too large for a JavaScript number in $name', ({ versionOrder }) => {
+    const db = createFixture(1)
+    const winner = versionOrder === undefined ? 3 : 2
+    const loser = versionOrder === undefined ? 2 : 3
+    const setRowId = db.prepare('UPDATE mission_object_versions SET rowid = ? WHERE version_sequence = ?')
+    // Both identities become 9007199254740992 if read as JavaScript numbers, which is the losing save.
+    setRowId.run(9007199254740992n, loser)
+    setRowId.run(9007199254740993n, winner)
+    const setMarker = db.prepare('UPDATE mission_object_versions SET state_json = ? WHERE version_sequence = ?')
+    const marker = (lat: number) => JSON.stringify({ id: 'object-0', type: 'clue', lat, lon: -9.7 })
+    setMarker.run(marker(52.1), loser)
+    setMarker.run(marker(52.2), winner)
+
+    const shared = db.transaction(() => readAllObjects(db, versionOrder, createReplayObjectIndex()))()
+    expect(shared).toEqual(readAllObjects(db, versionOrder))
+    expect(shared.flatMap((page) => page.objects).map((object) => object.version_sequence)).toEqual([winner])
+
+    const lastDigest = () => prove(db, versionOrder).samples.at(-1)!.semantic_sha256
+    const before = lastDigest()
+    setMarker.run(marker(52.3), winner)
+    expect(lastDigest()).not.toBe(before)
+  })
+
+  it('refuses an index when no transaction pins a snapshot, where a later save could be missed', () => {
     const db = createFixture(40)
     expect(() => readAllObjects(db, undefined, createReplayObjectIndex())).toThrow(/pinned/u)
   })
