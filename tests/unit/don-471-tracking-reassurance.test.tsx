@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { act } from 'react'
+import { act, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -10,6 +10,7 @@ import { useDeviceWorkspaceStore } from '../../src/features/tracking/device-work
 import { useIngestHealthStore } from '../../src/features/tracking/ingest-health-store'
 import { useTrackingMapUpdateStore } from '../../src/features/tracking/tracking-map-update-store'
 import { useTrackingStore } from '../../src/features/tracking/tracking-store'
+import { useTrackingHeadline } from '../../src/features/workspace/tracking-headline'
 import type { Mission } from '../../src/infrastructure/mission-store/tauri-mission-store'
 
 // DON-471: All devices said "Tracking feed healthy." in green while the top bar
@@ -98,6 +99,59 @@ describe('All devices agrees with the top bar [DON-471]', () => {
     expect(host.textContent).not.toContain('Telemetry stream healthy')
     expect(host.textContent).toContain('LAPTOP CLOCK IS BEHIND THE MISSION START')
     expect(document.querySelector('[data-testid="tracking-mode-chip"]')!.className).toContain('sar-status-chip-alert')
+  })
+})
+
+describe('All devices and the top bar on screen together [DON-471]', () => {
+  /** Stands in for the top bar: the same hook, drawn by its own component. A click redraws only it. */
+  function TopBar() {
+    const [, setDraws] = useState(0)
+    return <p data-testid="top-bar" onClick={() => setDraws((draws) => draws + 1)}>{useTrackingHeadline().condition}</p>
+  }
+  /** What each shows: whether it has the clock alarm. */
+  const alarms = () => [
+    document.querySelector('[data-testid="top-bar"]')!.textContent === 'clock',
+    deviceLine().textContent!.includes('LAPTOP CLOCK IS BEHIND'),
+  ]
+  /** Opens All devices this long after the top bar, with a healthy clock. */
+  const openBoth = (apartMs: number) => {
+    runMission(-60)
+    act(() => root.render(<><TopBar /></>))
+    act(() => vi.advanceTimersByTime(apartMs))
+    act(() => root.render(<><TopBar /><DevicesWorkspace /></>))
+    expect(alarms()).toEqual([false, false])
+  }
+
+  it.each([100, 500, 900])('raises and clears the clock alarm on both at once when they opened %i ms apart', (apartMs) => {
+    openBoth(apartMs)
+    for (const [clock, alarm] of [[NOW - 2 * 3_600_000, true], [NOW, false]] as const) {
+      // No tracking update arrives: only the laptop clock changes.
+      vi.setSystemTime(clock)
+      for (let waited = 0; waited < 1_000; waited += 50) {
+        act(() => vi.advanceTimersByTime(50))
+        const [topBar, devices] = alarms()
+        expect(devices, `${waited + 50} ms after the clock changed`).toBe(topBar)
+      }
+      expect(alarms()).toEqual([alarm, alarm])
+    }
+  })
+
+  it('does not let one of them find the alarm early by being redrawn on its own', () => {
+    openBoth(500)
+    vi.setSystemTime(NOW - 2 * 3_600_000)
+    act(() => document.querySelector<HTMLElement>('[data-testid="top-bar"]')!.click())
+    const [topBar, devices] = alarms()
+    expect(devices).toBe(topBar)
+    act(() => vi.advanceTimersByTime(1_000))
+    expect(alarms()).toEqual([true, true])
+  })
+
+  it('checks the clock afresh when they are opened again', () => {
+    openBoth(500)
+    act(() => root.render(<></>))
+    vi.setSystemTime(NOW - 2 * 3_600_000)
+    act(() => root.render(<><TopBar /><DevicesWorkspace /></>))
+    expect(alarms()).toEqual([true, true])
   })
 })
 

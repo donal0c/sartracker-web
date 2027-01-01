@@ -105,15 +105,18 @@ export function assessMissionClock(
 type ClockMemory = { readonly missionId: string | null; scope: ParticipationScope | null; readonly firstSeen: Map<string, string> }
 let memory: ClockMemory = { missionId: null, scope: null, firstSeen: new Map() }
 
-/** Checks the running mission now. */
-function checkMissionClock(input: {
+/** What one check goes by, besides the clock. */
+type ClockCheckInput = {
   readonly missionId: string | null
   readonly missionStart: string | null
   readonly loadedScope: ParticipationScope | null
   /** The positions arriving, or null when tracking is not live. */
   readonly snapshot: TrackingSnapshot | null
   readonly answeredAt: string | null
-}): MissionClockProblem | null {
+}
+
+/** Checks the running mission now. */
+function checkMissionClock(input: ClockCheckInput): MissionClockProblem | null {
   if (memory.missionId !== input.missionId) memory = { missionId: input.missionId, scope: null, firstSeen: new Map() }
   if (input.loadedScope !== null) memory.scope = input.loadedScope
   // Without the mission model, positions are recorded whatever their start time.
@@ -125,10 +128,37 @@ function checkMissionClock(input: {
   return assessMissionClock(input.missionStart, scope, Date.now(), early)
 }
 
-/** Asks for another check every second. */
+/** The answer every screen shows until the next check, as text, and what it went by. */
+let published: { readonly input: ClockCheckInput; readonly encoded: string } | null = null
+const screens = new Set<() => void>()
+let timer: ReturnType<typeof setInterval> | undefined
+
+/**
+ * Gives every screen the same answer, so one never says healthy while another
+ * shows the alarm [DON-471]. Only the shared timer, or something newly saved or
+ * received, makes a new one; a screen opening or redrawing by itself does not.
+ */
+function readPublishedCheck(input: ClockCheckInput): string {
+  // With no screen watching there is no timer, so an earlier answer may be old.
+  if (published === null || screens.size === 0 || (Object.keys(input) as (keyof ClockCheckInput)[]).some((key) => input[key] !== published?.input[key])) {
+    published = { input, encoded: JSON.stringify(checkMissionClock(input)) }
+  }
+  return published.encoded
+}
+
+/** Asks for another check every second, by one timer for all screens. */
 function subscribeToClock(check: () => void): () => void {
-  const timer = setInterval(check, CLOCK_CHECK_INTERVAL_MS)
-  return () => clearInterval(timer)
+  screens.add(check)
+  timer ??= setInterval(() => {
+    published = null
+    for (const screen of screens) screen()
+  }, CLOCK_CHECK_INTERVAL_MS)
+  return () => {
+    screens.delete(check)
+    if (screens.size > 0) return
+    clearInterval(timer)
+    timer = undefined
+  }
 }
 
 /**
@@ -149,6 +179,6 @@ export function useMissionClockProblem(): MissionClockProblem | null {
   const answeredAt = useTrackingStore((state) => state.status.lastSuccessAt)
   // Compared as text, so an unchanged answer does not redraw the workspace every second.
   const encoded = useSyncExternalStore(subscribeToClock, () =>
-    JSON.stringify(checkMissionClock({ missionId, missionStart, loadedScope, snapshot, answeredAt })))
+    readPublishedCheck({ missionId, missionStart, loadedScope, snapshot, answeredAt }))
   return useMemo(() => JSON.parse(encoded) as MissionClockProblem | null, [encoded])
 }
