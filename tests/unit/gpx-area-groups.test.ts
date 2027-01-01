@@ -27,6 +27,15 @@ it('keeps linked folder keys when the parent watch is replaced by direct child w
   expect(areaGroups(records, ['/mission/SA1']).get('')).toEqual(['b'])
 })
 
+it('keeps a watched loss in its area when the other copy was never checked', () => {
+  const lost = '/root/SA1/a'
+  const manual = '/Downloads/a'
+  const imported = { ...row(lost, manual), missingPaths: [lost], uncheckedPaths: [manual] }
+  const groups = areaGroups({ imported }, ['/root'], '/root')
+  expect(groups.get('/root/SA1')).toEqual(['imported'])
+  expect(groups.get('')).toEqual([])
+})
+
 it('fits every visible segment and refuses invalid or partial bounds', () => {
   const track = { geometry_json: '{"type":"MultiLineString","coordinates":[[[-9,52],[-8,51]],[[-7,53],[-8,51]]]}' }
   expect(boundsForTracks([track])).toEqual([[-9,51],[-7,53]])

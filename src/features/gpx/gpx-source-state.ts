@@ -4,6 +4,7 @@ export type GpxSourceRecord = {
   readonly paths: readonly string[]
   readonly missingPaths: readonly string[]
   readonly pendingPaths?: readonly string[]
+  readonly uncheckedPaths?: readonly string[]
   readonly unverifiable?: boolean
   readonly unchecked?: boolean
   readonly retired: boolean
@@ -14,6 +15,7 @@ export type GpxSourceRecord = {
 
 /** Machine-local observations never replace the evidence or operator visibility settings. */
 export type GpxSourceState = {
+  readonly statusUnavailable?: boolean
   readonly unconfirmedGpxFolders?: readonly { root: string; identity: string }[]
   readonly savedCopies?: readonly string[]
   readonly gpxSources?: Readonly<Record<string, GpxSourceRecord>> | undefined

@@ -3,6 +3,29 @@ import type { GpxImportFileInput, GpxImportOperationFailure, GpxImportResult } f
 import { digestGpxSource, parseGpxFile } from './gpx-parser'
 import { getGpxImportColor, writeGpxImportColorMetadata } from './gpx-style'
 
+/** Replaces revised projections and appends only genuinely new GPX identities. */
+export function mergeGpxImportsByIdentity(
+  existing: readonly GpxTrackImport[],
+  imported: readonly GpxTrackImport[],
+): readonly GpxTrackImport[] {
+  const byId = new Map(existing.map((entry) => [entry.id, entry]))
+  for (const entry of imported) byId.set(entry.id, entry)
+  return [...byId.values()].sort((left, right) =>
+    left.display_name.localeCompare(right.display_name))
+}
+
+/** Summarizes renderer-only failures without claiming native durable evidence retention. */
+export function describeRendererImportFailures(
+  failures: readonly GpxImportOperationFailure[],
+): string | null {
+  if (failures.length === 0) return null
+  const names = failures.slice(0, 3).map((failure) => `${failure.fileName}: ${failure.reason}`)
+  const suffix = failures.length > names.length
+    ? ` ${failures.length - names.length} additional renderer file failure${failures.length - names.length === 1 ? '' : 's'} were not shown.`
+    : ''
+  return `Could not import ${failures.length} GPX file${failures.length === 1 ? '' : 's'}. Failed-source evidence was not saved by this import path: ${names.join('; ')}.${suffix}`
+}
+
 /** Only the renderer fallback parses XML. Keep its file preparation with the on-demand parser. */
 export async function importRendererFiles(
   store: Pick<MissionStore, 'upsertGpxImport'>, missionId: string, entries: readonly GpxTrackImport[],

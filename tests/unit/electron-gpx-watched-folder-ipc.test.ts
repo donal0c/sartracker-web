@@ -117,6 +117,91 @@ function startAppRun(userDataPath: string, chosenDirectory: string | null, logge
 }
 
 describe('watched GPX folders through IPC across a restart [DON-337]', () => {
+  it.each(['already', 'during'])('keeps a track retired %s the first scan out of pending warnings', async when => {
+    const profile = await mkdtemp(path.join(tmpdir(), 'gpx-retired-'))
+    directories.push(profile)
+    let first = when === 'during'
+    const { bridge } = startAppRun(profile, profile, [], {
+      readGpxSourceRows: () => {
+        const retired = first ? null : 'retired'
+        first = false
+        return [{ id: 'one', source_path: path.join(profile, 'bad.gpx'), display_name: 'Saved',
+          content_sha256: 'a'.repeat(64), alias: null, retired_at: retired, revision_sequence: 1, outing_id: null }]
+      },
+    })
+    await bridge.chooseGpxDirectoryPath()
+    await bridge.saveWatchedGpxFolders({ missionId: 'm', paths: [profile] })
+    const result = await bridge.readGpxSources('m', true, '', JSON.stringify([[profile], null]))
+    expect(result).toMatchObject({ unconfirmedGpxFolders: [], unverifiedGpxCount: 0,
+      gpxSourceWarning: null, gpxSources: { one: { retired: true } } })
+    expect((await bridge.readGpxSources('m')).gpxSourceWarning).toBeNull()
+  })
+
+  it('reads one consistent snapshot when reopening between durable presence and backup writes', async () => {
+    const profile = await mkdtemp(path.join(tmpdir(), 'gpx-mirror-'))
+    directories.push(profile)
+    const { bridge } = startAppRun(profile, null, [], {
+      readGpxSourceRows: () => [{ id: 'one', source_path: '/saved/a.gpx', display_name: 'Saved',
+        content_sha256: 'a'.repeat(64), alias: null, retired_at: null, revision_sequence: 1, outing_id: null }],
+    })
+    const native = require('node:fs/promises') as typeof import('node:fs/promises')
+    const move = native.rename
+    let release!: () => void
+    const hook = vi.spyOn(native, 'rename').mockImplementation(async (from, to) => {
+      if (String(to).endsWith('.json.backup')) await new Promise<void>(resolve => { release = resolve })
+      await move(from, to)
+    })
+    try {
+      const scan = bridge.readGpxSources('m', true, '', JSON.stringify([[], null]))
+      await vi.waitFor(() => expect(release).toBeDefined())
+      const reopening = bridge.readGpxSources('m').catch(() => null)
+      await new Promise(resolve => setTimeout(resolve, 25))
+      release()
+      expect(await reopening).toEqual(await scan)
+    } finally { release?.(); hook.mockRestore() }
+  })
+
+  it('marks a manual alias as unchecked when the only watched path disappears', async () => {
+    const profile = await mkdtemp(path.join(tmpdir(), 'gpx-copy-'))
+    const root = await mkdtemp(path.join(tmpdir(), 'gpx-watched-'))
+    directories.push(profile, root)
+    const file = path.join(root, 'gone.gpx')
+    const manual = path.join(profile, 'unchecked.gpx')
+    const { bridge } = startAppRun(profile, root, [], {
+      readGpxSourceRows: () => [{ id: 'one', source_path: file, display_name: 'Saved',
+        content_sha256: 'a'.repeat(64), alias: manual, retired_at: null, revision_sequence: 1, outing_id: null }],
+    })
+    await bridge.chooseGpxDirectoryPath()
+    await bridge.saveWatchedGpxFolders({ missionId: 'old', paths: [root] })
+    const scan = () => bridge.readGpxSources('old', true, '', JSON.stringify([[root], null]))
+    await writeFile(file, 'fixture')
+    await scan()
+    await rm(file)
+    const result = await scan()
+    expect(result.gpxSources?.one).toMatchObject({ missingPaths: [file], uncheckedPaths: [manual] })
+    expect(result.missingGpxIds).toEqual([])
+    expect(result.unverifiedGpxCount).toBe(1)
+  })
+
+  it('retains the saved catalogue as unverified and never rewrites an unsupported status file', async () => {
+    const profile = await mkdtemp(path.join(tmpdir(), 'gpx-newer-'))
+    directories.push(profile)
+    const { bridge } = startAppRun(profile, null, [], {
+      readGpxSourceRows: () => [{ id: 'one', source_path: '/saved/a.gpx', display_name: 'Saved',
+        content_sha256: 'a'.repeat(64), alias: null, retired_at: null, revision_sequence: 1, outing_id: null }],
+    })
+    const file = path.join(profile, 'gpx-presence-' + createHash('sha256').update('m').digest('hex') + '.json')
+    await writeFile(file, '{"version":2}')
+    for (const complete of [false, true]) {
+      const state = await bridge.readGpxSources('m', complete, '', JSON.stringify([[], null]))
+      expect(state).toMatchObject({ statusUnavailable: true, unverifiedGpxCount: 1,
+        gpxSources: { one: { unchecked: true } }, missingGpxIds: [] })
+      expect(state.gpxSourceWarning).toContain('newer release')
+      expect(await readFile(file, 'utf8')).toBe('{"version":2}')
+      expect(await readdir(profile)).not.toContain(path.basename(file) + '.backup')
+    }
+  })
+
   it('warns for legacy tracks without fingerprints and allows presentation-only revisions during a scan', async () => {
     const profile = await mkdtemp(path.join(tmpdir(), 'gpx-legacy-'))
     const root = await mkdtemp(path.join(tmpdir(), 'gpx-empty-'))
@@ -247,15 +332,19 @@ describe('watched GPX folders through IPC across a restart [DON-337]', () => {
         watchedFolderStore: createElectronGpxWatchedFolderStore(),
       })
       await runtime.refreshMission(id)
-      expect(applyRuntime.mock.lastCall?.[0]).toMatchObject({ watchedDirectories: [], mapCountScope: 'stale' })
-      expect(listGpxMapProjectionPage).not.toHaveBeenCalled()
+      expect(applyRuntime.mock.lastCall?.[0]).toMatchObject({ watchedDirectories: [], statusUnavailable: true })
+      expect(JSON.parse(listGpxMapProjectionPage.mock.lastCall?.[0].selection)).toEqual({ only: true, ids: [], days: [] })
+      listGpxMapProjectionPage.mockClear()
       await expect(runtime.rescanWatchedDirectories(undefined, 'manual')).resolves.toMatchObject({ mapRetry: 'refreshed' })
       expect(listGpxMapProjectionPage).toHaveBeenCalledOnce()
       expect(applyRuntime.mock.lastCall?.[0]).toMatchObject({ gpxSourceWarning: null, mapCountScope: 'mission' })
       await expect(bridge.readGpxSources(id)).resolves.toMatchObject({ missingGpxIds: [] })
       await writeFile(file, '{"version":2}')
-      await expect(scan()).rejects.toThrow(/newer release/)
+      await expect(scan()).resolves.toMatchObject({ statusUnavailable: true, gpxSourceWarning: expect.stringMatching(/newer release/) })
       expect(await readFile(file, 'utf8')).toBe('{"version":2}')
+      await writeFile(file, '{"version":"unknown"}')
+      await expect(scan()).resolves.toMatchObject({ statusUnavailable: true, gpxSourceWarning: expect.stringMatching(/unsupported/i) })
+      expect(await readFile(file, 'utf8')).toBe('{"version":"unknown"}')
     } finally {
       await db.prepareClose()
       db.close()
@@ -293,7 +382,9 @@ describe('watched GPX folders through IPC across a restart [DON-337]', () => {
       expect((await read()).missingGpxIds?.slice().sort()).toEqual([original, changed].sort())
       const status = (await readdir(profile)).find(name => /^gpx-presence-.*\.json$/u.test(name))!
       await writeFile(path.join(profile, status), '{')
-      await expect(bridge.readGpxSources(missionId)).rejects.toThrow(/damaged/)
+      await expect(bridge.readGpxSources(missionId)).resolves.toMatchObject({
+        statusUnavailable: true, gpxSourceWarning: expect.stringMatching(/damaged/),
+      })
       expect((await read()).missingGpxIds?.slice().sort()).toEqual([original, changed].sort())
       expect((await readdir(profile)).some(name => name.startsWith(status + '.damaged-'))).toBe(true)
       await save([])

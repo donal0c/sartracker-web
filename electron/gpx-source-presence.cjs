@@ -50,7 +50,7 @@ function coveringWatch(source, watches) {
 }
 
 /** Never infer absence on the first observation or trust a return on its name alone. */
-async function observe(entry, previous, volume, unconfirmed, confirm) {
+async function observe(entry, previous, volume, confirm) {
   const { source, root, hash, retired } = entry
   let stat
   try {
@@ -61,8 +61,7 @@ async function observe(entry, previous, volume, unconfirmed, confirm) {
     // for this exact location. Newly absent files require their own review.
     const confirmed = confirm === volume.id && previous?.pending === confirm
     if (volume.id !== previous?.volume && !confirmed) {
-      if (previous?.missing) return previous
-      unconfirmed.set(root, { root, identity: volume.id })
+      if (retired || previous?.missing) return previous
       return { ...previous, pending: volume.id }
     }
     await verifyAbsence(source, root, volume)
@@ -89,6 +88,9 @@ async function readCopy(file) {
     throw new Error('GPX source status is damaged. Check the profile and rescan.')
   }
   if (value?.version > 1) throw Object.assign(new Error('GPX source status requires a newer release.'), { code: 'NEWER' })
+  if (value?.version !== undefined && value.version !== 1) {
+    throw Object.assign(new Error('Unsupported GPX source status.'), { code: 'UNSUPPORTED' })
+  }
   if (value?.version !== 1 || !value.entries || value.check !== digest(JSON.stringify(value.entries))) {
     throw new Error('GPX source status could not be verified. Check the profile and rescan.')
   }
@@ -96,8 +98,15 @@ async function readCopy(file) {
 }
 
 /** One snapshot per mission. Never hold the watch-settings queue across disk I/O. */
-function createGpxSourceReader({ userDataPath, missionStore, watchedFolderStore, fileSystem }) {
+function createGpxSourceReader({ userDataPath, missionStore, watchedFolderStore, fileSystem, logEvent }) {
   const active = new Set()
+  const snapshots = new Map()
+  // Serialize only the local mirror pair. Never queue a reader behind the drive scan.
+  async function snapshot(id, work) {
+    const request = (snapshots.get(id) ?? Promise.resolve()).then(work, work)
+    snapshots.set(id, request)
+    try { return await request } finally { if (snapshots.get(id) === request) snapshots.delete(id) }
+  }
   return async (missionId, complete, version, scope, confirm) => {
     if (confirm !== undefined && (!complete || !/^[a-f0-9]{64}$/u.test(confirm))) throw new Error('Invalid GPX location confirmation.')
     if (typeof missionId !== 'string' || !missionId.trim() || missionId.length > 200 ||
@@ -134,11 +143,30 @@ function createGpxSourceReader({ userDataPath, missionStore, watchedFolderStore,
             key: digest(JSON.stringify([row.id, source, row.content_sha256])) })
         }
       }
-      const [mainRead, backupRead] = await Promise.allSettled([readCopy(file), readCopy(file + '.backup')])
+      const [mainRead, backupRead] = await snapshot(missionId, () => Promise.allSettled([readCopy(file), readCopy(file + '.backup')]))
       const copy = mainRead.status === 'fulfilled' ? mainRead.value : null
       const backup = backupRead.status === 'fulfilled' ? backupRead.value : null
-      if (mainRead.status === 'rejected' && (mainRead.reason.code || !complete || !backup)) throw mainRead.reason
-      if (backupRead.status === 'rejected' && (backupRead.reason.code || !complete || !copy)) throw backupRead.reason
+      const failed = [mainRead, backupRead].filter(result => result.status === 'rejected')
+      const newer = failed.some(result => result.reason.code === 'NEWER')
+      if (failed.some(result => result.reason.code) || (failed.length && !copy && !backup) ||
+        (!complete && (failed.length || copy?.check !== backup?.check))) {
+        // A read-only catalogue is safe even if no presence facts can be trusted.
+        // The renderer must explicitly opt in to each saved copy for this session.
+        const reason = newer ? 'GPX source status requires a newer release.'
+          : failed.some(result => result.reason.code === 'UNSUPPORTED') ? 'Unsupported GPX source status. Use a compatible release.'
+          : 'GPX source status damaged or unreadable. ' + (watches.paths.length ? 'Rescan watches.' : 'Retry GPX map.')
+        const rows = Object.values(sources)
+        for (const row of rows) row.unchecked = true
+        const result = { statusUnavailable: true, gpxSources: sources, missingGpxIds: [], returnedRetiredGpxIds: [],
+          unconfirmedGpxFolders: [], unverifiedGpxCount: rows.filter(row => !row.retired).length,
+          gpxSourceWarning: reason + ' Unverified tracks are off by default. Review saved copies in GPX groups and days.' }
+        const current = digest(JSON.stringify(result))
+        if (current === version) return { version }
+        try {
+          await logEvent?.({ level: 'warn', event: 'gpx_source_presence_failed', fields: { code: newer ? 'NEWER' : 'UNVERIFIED' } })
+        } catch { /* The operator still receives the read-only status warning. */ }
+        return { version: current, ...result }
+      }
       const previous = copy?.entries ?? backup?.entries ?? {}
       const entries = Object.create(null)
       const observations = [...inputs.values()]
@@ -164,7 +192,7 @@ function createGpxSourceReader({ userDataPath, missionStore, watchedFolderStore,
         for (let i = 0; i < observations.length; i += 8) {
           await Promise.all(observations.slice(i, i + 8).map(async entry => {
             const result = entry.root
-              ? await observe(entry, previous[entry.key], volumes.get(entry.root), unconfirmed, confirm)
+              ? await observe(entry, previous[entry.key], volumes.get(entry.root), confirm)
               : previous[entry.key]
             if (result) entries[entry.key] = result
           }))
@@ -179,11 +207,11 @@ function createGpxSourceReader({ userDataPath, missionStore, watchedFolderStore,
         if (revision !== watchedFolderStore.watchRevision() || rows.length !== latestRows.length ||
           rows.some((row, i) => row.id !== latestRows[i].id || row.source_path !== latestRows[i].source_path ||
             row.alias !== latestRows[i].alias || row.content_sha256 !== latestRows[i].content_sha256 ||
-            row.retired_at !== latestRows[i].retired_at)) {
+            (row.retired_at !== null && row.retired_at !== latestRows[i].retired_at))) {
           throw new Error('GPX watches or saved tracks changed. Rescan to verify sources.')
         }
         for (const row of latestRows) Object.assign(sources[row.id], { revision: row.revision_sequence,
-          outingId: row.outing_id, displayName: row.display_name })
+          outingId: row.outing_id, displayName: row.display_name, retired: row.retired_at !== null })
         // An empty catalogue is no evidence that earlier observations should be forgotten.
         const ordered = observations.length
           ? Object.fromEntries(observations.filter(e => entries[e.key]).map(e => [e.key, entries[e.key]]))
@@ -191,42 +219,48 @@ function createGpxSourceReader({ userDataPath, missionStore, watchedFolderStore,
         const check = digest(JSON.stringify(ordered))
         const payload = { version: 1, check, entries: ordered }
         const persist = observations.length || copy || backup
-        if (persist && check !== copy?.check) {
-          await appendLineDurably(file + '.audit', { at: new Date().toISOString(), event: 'source_status_requested', check,
-            previous: copy?.check, confirmedLocation: confirm, missing: observations.filter(e => entries[e.key]?.missing).map(e => e.key) })
-          if (mainRead.status === 'rejected') await fs.rename(file, file + '.damaged-' + require('node:crypto').randomUUID())
-          await writeJsonDurably(file, payload)
-          await appendLineDurably(file + '.audit', { at: new Date().toISOString(), event: 'source_status_saved', check })
-        }
-        if (persist && check !== backup?.check) {
-          if (backupRead.status === 'rejected') await fs.rename(file + '.backup', file + '.backup.damaged-' + require('node:crypto').randomUUID())
-          await writeJsonDurably(file + '.backup', payload)
-        }
-      } else if (copy?.check !== backup?.check) {
-        throw new Error('GPX source status backup is out of date. Rescan the watches.')
+        if (persist && (check !== copy?.check || check !== backup?.check)) await snapshot(missionId, async () => {
+          if (check !== copy?.check) {
+            await appendLineDurably(file + '.audit', { at: new Date().toISOString(), event: 'source_status_requested', check,
+              previous: copy?.check, confirmedLocation: confirm, missing: observations.filter(e => entries[e.key]?.missing).map(e => e.key) })
+            if (mainRead.status === 'rejected') await fs.rename(file, file + '.damaged-' + require('node:crypto').randomUUID())
+            await writeJsonDurably(file, payload)
+            await appendLineDurably(file + '.audit', { at: new Date().toISOString(), event: 'source_status_saved', check })
+          }
+          if (check !== backup?.check) {
+            if (backupRead.status === 'rejected') await fs.rename(file + '.backup', file + '.backup.damaged-' + require('node:crypto').randomUUID())
+            await writeJsonDurably(file + '.backup', payload)
+          }
+        })
       }
       const returned = new Set()
       for (const { key, source, id, retired, root } of observations) {
         const entry = (complete ? entries : previous)[key]
-        if (root && !entry && !retired) sources[id].unchecked = true
-        if (entry?.pending) (sources[id].pendingPaths ??= []).push(source)
-        if (root && entry?.pending) unconfirmed.set(root, { root, identity: entry.pending })
-        if (entry?.missing) sources[id].missingPaths.push(source)
+        if (!sources[id].retired) {
+          if (root && !entry) sources[id].unchecked = true
+          if (entry?.pending) (sources[id].pendingPaths ??= []).push(source)
+          if (root && entry?.pending) unconfirmed.set(root, { root, identity: entry.pending })
+          if (entry?.missing) sources[id].missingPaths.push(source)
+          else if (!root || !entry || entry.pending) (sources[id].uncheckedPaths ??= []).push(source)
+        }
         if (retired && entry?.retired === retired && entry.returned) returned.add(id)
       }
       const missing = Object.keys(sources).filter(id => !sources[id].retired && sources[id].paths.length === sources[id].missingPaths.length)
-      const unverified = Object.values(sources).filter(row => row.unverifiable || row.pendingPaths || row.unchecked).length
+      for (const row of Object.values(sources)) {
+        if (row.missingPaths.length && row.uncheckedPaths?.length) row.unchecked = true
+      }
+      const unverified = Object.values(sources).filter(row => !row.retired && (row.unverifiable || row.pendingPaths || row.unchecked)).length
       const notice = [
         unverified ? 'GPX files unverified for ' + unverified + (unverified === 1 ? ' track.' : ' tracks.') +
           ' Saved tracks may still appear on the map. Check GPX groups and days.' : '',
         unconfirmed.size ? 'GPX folder changed or files were already absent. Verify the location before confirming.' : '',
-        Object.values(sources).some(row => row.unchecked) ? 'Waiting for a complete watch scan.' : '',
+        Object.values(sources).some(row => !row.retired && row.unchecked) ? 'Check all recorded paths, including copies outside watches.' : '',
         Object.values(sources).some(row => row.unverifiable) ? 'Older tracks lack file fingerprints. Check the original files manually.' : '',
         missing.length ? missing.length + (missing.length === 1 ? ' GPX track' : ' GPX tracks') + ' missing. Saved tracks stay off the map by default. Check watches and rescan, or review saved copies in GPX groups and days.' : '',
         returned.size ? 'Retired GPX files returned. Check Retired tracks and choose Restore if needed. ' +
           [...returned].slice(0, 3).map(id => sources[id].displayName).join(', ') : '',
       ].filter(Boolean).join(' ')
-      const result = { gpxSources: sources, missingGpxIds: missing, returnedRetiredGpxIds: [...returned], gpxSourceWarning: notice || null,
+      const result = { statusUnavailable: false, gpxSources: sources, missingGpxIds: missing, returnedRetiredGpxIds: [...returned], gpxSourceWarning: notice || null,
         unconfirmedGpxFolders: [...unconfirmed.values()], unverifiedGpxCount: unverified }
       const current = digest(JSON.stringify(result))
       return current === version ? { version } : { version: current, ...result }

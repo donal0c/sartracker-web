@@ -10,10 +10,12 @@ export function areaGroups(records: Readonly<Record<string, GpxSourceRecord>>, r
     if (record.retired) continue
     const folders = new Set<string>()
     const missing = new Set(record.missingPaths)
+    const unchecked = new Set(record.uncheckedPaths)
+    const noSurvivor = missing.size > 0 && missing.size + unchecked.size >= record.paths.length
     for (const path of record.paths) {
       // Prefer surviving copies. Without one, retain the recorded folder so
       // the area still discloses the loss and refuses a partial zoom.
-      if (missing.size < record.paths.length && missing.has(path)) continue
+      if (noSurvivor ? !missing.has(path) : missing.has(path)) continue
       const separator = path.startsWith('/') ? '/' : '\\'
       const parent = path.slice(0, path.lastIndexOf(separator))
       folders.add(direct.has(parent) || prefixes.some(prefix => parent.startsWith(prefix)) ? parent : '')

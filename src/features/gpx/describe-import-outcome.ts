@@ -3,7 +3,16 @@ import type { GpxActionOutcome } from './gpx-store'
 import { hasGpxPositionGap } from './read-gpx-map-projection'
 
 /** Include skips, partial imports and invalid positions in the operator receipt. */
-export function describeImportResult(result: GpxImportOperationResult, context: string): GpxActionOutcome {
+export function describeImportResult(result: GpxImportOperationResult, context: string, retryMapOnly: boolean): GpxActionOutcome {
+  const receipt = receiptForFiles(result, context)
+  const prefix = retryMapOnly && result.outcome === 'empty' ? '' : receipt.message + ' '
+  if (result.mapRetry === 'failed') return { tone: 'problem', message: prefix + 'Map not refreshed. Check the map warning and retry.' }
+  if (result.mapRetry === 'pending') return { tone: 'problem', message: prefix + 'Map refresh still pending.' }
+  if (retryMapOnly && result.mapRetry === 'refreshed') return { tone: 'done', message: 'GPX map refreshed.' }
+  return receipt
+}
+
+function receiptForFiles(result: GpxImportOperationResult, context: string): GpxActionOutcome {
   const skipped = [
     result.unchangedCount && `${result.unchangedCount} unchanged`,
     result.retiredCount && `${result.retiredCount} retired`,

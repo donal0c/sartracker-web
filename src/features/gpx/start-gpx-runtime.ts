@@ -309,13 +309,15 @@ export async function startGpxRuntime(
       if (state.activeMissionId !== missionId) return
       const saved = new Set(copies)
       const omitted = new Set([...ids, ...(state.missingGpxIds ?? []).filter(id => !saved.has(id))])
-      const next = omitted.size || days.length ? JSON.stringify({ ids: [...omitted], days }) : undefined
+      const next = state.statusUnavailable ? JSON.stringify({ only: true, ids: copies.filter(id => !omitted.has(id)), days })
+        : omitted.size || days.length ? JSON.stringify({ ids: [...omitted], days }) : undefined
       if (!awaitingSources && state.mapCountScope !== 'stale' && next === selection && copies === state.savedCopies && (state.omittedTracks === ids ||
         JSON.stringify(ids) === JSON.stringify(state.omittedTracks))) return
       selection = next
       const generation = missionGeneration
       // Withdraw exclusions immediately. Never add anything until a current projection succeeds.
-      const mapImports = state.mapImports.filter(row => !omitted.has(row.id) && !(row.outing_id && days.includes(row.outing_id)))
+      const mapImports = state.mapImports.filter(row => (!state.statusUnavailable || saved.has(row.id)) &&
+        !omitted.has(row.id) && !(row.outing_id && days.includes(row.outing_id)))
       state = { ...state, savedCopies: copies, omittedTracks: ids, omittedDays: days, mapCountScope: 'pending',
         mapImports, mapFiltered: (state.mapFiltered ?? 0) + state.mapImports.length - mapImports.length,
         mapCoverageNotice: 'Updating GPX selection. Some tracks may be missing.' }
@@ -357,7 +359,7 @@ export async function startGpxRuntime(
       state = {
         ...state,
         activeMissionId: missionId,
-        ...(missionId === previousMissionId ? {} : { gpxSources: undefined, unverifiedGpxCount: 0,
+        ...(missionId === previousMissionId ? {} : { gpxSources: undefined, unverifiedGpxCount: 0, statusUnavailable: false,
           missingGpxIds: [], returnedRetiredGpxIds: [], gpxSourceWarning: null }),
         imports: missionId === previousMissionId ? state.imports : [],
         outings: missionId === previousMissionId ? state.outings : [],
@@ -643,7 +645,8 @@ export async function startGpxRuntime(
       if (state.importing || (readingArea && state.areaRoot)) {
         return operationResult('refused')
       }
-      const retryMap = trigger === 'manual' && (state.mapCountScope === 'stale' || !!sourceError)
+      const retrySources = !!sourceError || !!state.statusUnavailable
+      const retryMap = trigger === 'manual' && (state.mapCountScope === 'stale' || retrySources)
       const initialMapRead = mapRefreshToken
       const watchSource = dependencies.watchSource
       if (!retryMap && (watchSource === undefined || state.watchedDirectories.length === 0)) {
@@ -736,10 +739,10 @@ export async function startGpxRuntime(
         return operationResult('stale', imported, failures)
       }
       // With no watches, an explicit retry can still repair the saved status mirror.
-      const complete = (watched.length > 0 || (retryMap && !!sourceError)) && !areaIncomplete && !hadFailure && !failures.length &&
+      const complete = (watched.length > 0 || (retryMap && retrySources)) && !areaIncomplete && !hadFailure && !failures.length &&
         !retiredIssueCount && !omissions.some(Boolean)
       if (complete || imported.length) {
-        if (!await refreshSources(complete, complete ? confirm : undefined) || state.unconfirmedGpxFolders?.length) areaIncomplete = true
+        if (!await refreshSources(complete, complete ? confirm : undefined)) areaIncomplete = true
         if (missionToken !== missionGeneration || areaToken !== areaGeneration) return operationResult('stale', imported, failures)
       }
       publishScanNotices(
@@ -762,7 +765,7 @@ export async function startGpxRuntime(
         retiredIssueCount,
       )
       const result = areaIncomplete ? { ...receipt, areaIncomplete: true } : receipt
-      if (retryMap && sourceError) return { ...result, mapRetry: 'failed' }
+      if (retryMap && (sourceError || state.statusUnavailable)) return { ...result, mapRetry: 'failed' }
       if (!retryMap) return trigger === 'manual' && state.mapCountScope === 'stale'
         ? { ...result, mapRetry: 'failed' } : result
       const isCurrent = () => missionToken === missionGeneration && state.activeMissionId === missionId
@@ -789,6 +792,8 @@ export async function startGpxRuntime(
       if (missionToken !== missionGeneration || state.activeMissionId !== missionId) return true
 
       importPublication += 1
+      const source = state.gpxSources?.[importId]
+      if (source) state = { ...state, gpxSources: { ...state.gpxSources, [importId]: { ...source, retired: true } } }
       state = {
         ...state,
         imports: state.imports.filter((entry) => entry.id !== importId),
@@ -798,7 +803,7 @@ export async function startGpxRuntime(
       }
       publishRuntime()
       await refreshMap(missionId, () => missionToken === missionGeneration && state.activeMissionId === missionId)
-      if (missionToken === missionGeneration) await refreshSources()
+      if (missionToken === missionGeneration) void refreshSources()
       return true
     },
     assignImportToOuting: async (selected, outingId, assignedBy) => {
@@ -860,26 +865,29 @@ export async function startGpxRuntime(
     const token = opening ? missionGeneration : ++sourceRequest
     const current = () => opening ? token === missionGeneration && !sourceVersion : token === sourceRequest
     const readFrom = presentationSequence
+    const publication = importPublication
     try {
       const { version, ...next } = await read(mission, complete, sourceVersion,
         JSON.stringify([state.watchedDirectories, state.areaRoot ?? null]), ...(confirm ? [confirm] : []))
       if (!current()) return false
-      if (version === sourceVersion && (!complete || !sourceError)) return true
+      if (version === sourceVersion && (!complete || !sourceError)) return !state.statusUnavailable
       if (complete) sourceError = ''
       if (version !== sourceVersion) sourceNotice = next.gpxSourceWarning ?? null
       sourceVersion = version
       // An assignment may have committed between the native snapshot and its delivery.
-      if (next.gpxSources && readFrom !== presentationSequence) {
+      if (next.gpxSources && (readFrom !== presentationSequence || publication !== importPublication)) {
         const records = { ...next.gpxSources }
         for (const [id, row] of Object.entries(records)) {
           const current = state.gpxSources?.[id]
-          if (current && current.revision > row.revision && current.canonicalPath === row.canonicalPath) {
+          if (current?.retired && !row.retired) records[id] = current
+          else if (current && current.revision > row.revision && current.canonicalPath === row.canonicalPath) {
             records[id] = { ...row, revision: current.revision, outingId: current.outingId }
           }
         }
         next.gpxSources = records
       }
-      if (next.missingGpxIds && state.savedCopies?.length) {
+      if (state.statusUnavailable !== !!next.statusUnavailable) state = { ...state, savedCopies: [] }
+      if (!next.statusUnavailable && next.missingGpxIds && state.savedCopies?.length) {
         const missing = new Set(next.missingGpxIds)
         state = { ...state, savedCopies: state.savedCopies.filter(id => missing.has(id)) }
       }
@@ -896,7 +904,7 @@ export async function startGpxRuntime(
     }
     await controller.selectTracks!(mission, state.omittedTracks ?? [], state.omittedDays ?? [])
     if (opening ? token === missionGeneration : token === sourceRequest) publishRuntime()
-    return true
+    return !state.statusUnavailable
   }
 
   /** Never substitute a newer row for the one that supplied the operator's controls. */
@@ -1066,7 +1074,7 @@ export async function startGpxRuntime(
         publishRuntime()
         return operationResult('stale')
       }
-      const { importRendererFiles } = await import('./import-renderer-files')
+      const { importRendererFiles, mergeGpxImportsByIdentity, describeRendererImportFailures } = await import('./import-renderer-files')
       const isCurrent = () => missionToken === missionGeneration && state.activeMissionId === missionId
       if (!isCurrent()) return operationResult('stale')
       const { imported, failures, receipts, unchangedCount } = await importRendererFiles(
@@ -1123,17 +1131,6 @@ export async function startGpxRuntime(
       publishRuntime()
       throw error
     }
-  }
-
-  /** Replaces revised projections and appends only genuinely new GPX identities. */
-  function mergeGpxImportsByIdentity(
-    existing: readonly GpxTrackImport[],
-    imported: readonly GpxTrackImport[],
-  ): readonly GpxTrackImport[] {
-    const byId = new Map(existing.map((entry) => [entry.id, entry]))
-    for (const entry of imported) byId.set(entry.id, entry)
-    return [...byId.values()].sort((left, right) =>
-      left.display_name.localeCompare(right.display_name))
   }
 
   async function importPathsIntoRuntime(
@@ -1543,18 +1540,6 @@ function operationResult(
     ...(retiredCount ? { retiredCount } : {}),
     ...(retiredIssueCount ? { retiredIssueCount } : {}),
   }
-}
-
-/** Summarizes renderer-only failures without claiming native durable evidence retention. */
-function describeRendererImportFailures(
-  failures: readonly GpxImportOperationFailure[],
-): string | null {
-  if (failures.length === 0) return null
-  const names = failures.slice(0, 3).map((failure) => `${failure.fileName}: ${failure.reason}`)
-  const suffix = failures.length > names.length
-    ? ` ${failures.length - names.length} additional renderer file failure${failures.length - names.length === 1 ? '' : 's'} were not shown.`
-    : ''
-  return `Could not import ${failures.length} GPX file${failures.length === 1 ? '' : 's'}. Failed-source evidence was not saved by this import path: ${names.join('; ')}.${suffix}`
 }
 
 /** Keeps a multi-directory rescan's partial failure visible after later success. */

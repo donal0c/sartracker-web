@@ -43,7 +43,8 @@ export default function GpxGroups({ missionId }: { missionId: string }) {
     return () => { active = false }
   }, [api, missionId])
 
-  if (!records || !links || failed || gpx.gpxSourceWarning?.startsWith('GPX source status uncertain.') || gpx.activeMissionId !== missionId) {
+  if (!records || !links || failed || (!gpx.statusUnavailable && gpx.gpxSourceWarning?.startsWith('GPX source status uncertain.')) ||
+      gpx.activeMissionId !== missionId) {
     return <p role="status">{problem || gpx.gpxSourceWarning || (failed ? 'Check search area loading.' :
       'Waiting for GPX sources and links. If unavailable, rescan or reopen groups.')}</p>
   }
@@ -64,10 +65,10 @@ export default function GpxGroups({ missionId }: { missionId: string }) {
   const reliable = gpx.mapCountScope === 'mission'
   const linkable = !!folder && groups.has(folder) && folder !== 'shared'
   const unavailable = busy || gpx.loading || gpx.importing || gpx.mapCountScope === 'pending'
-  const canEdit = !unavailable
+  const canEdit = !unavailable && !gpx.statusUnavailable
   const missing = new Set(gpx.missingGpxIds)
   const copies = new Set(gpx.savedCopies)
-  const blocked = (id: string) => missing.has(id) && !copies.has(id)
+  const blocked = (id: string) => (gpx.statusUnavailable || missing.has(id)) && !copies.has(id)
   const available = ids.filter(id => !blocked(id))
   const missingLinks = links.filter(link => link.drawingId && (!byArea.has(link.drawingId) || !groups.has(link.folder)))
   const onPage = Math.min(page, Math.max(0, Math.ceil(ids.length / 25) - 1))
@@ -99,7 +100,9 @@ export default function GpxGroups({ missionId }: { missionId: string }) {
           result.outcome === 'failed' || useGpxStore.getState().unconfirmedGpxFolders?.some(item => item.identity === identity)) {
         throw new Error('GPX folder check incomplete. Check the drive and saved watches, then retry.')
       }
-      recordGpxActionResult(request, { tone: 'done', message: 'GPX folder checked. Review the current file status.' })
+      const remaining = useGpxStore.getState().unconfirmedGpxFolders?.length
+      recordGpxActionResult(request, { tone: 'done', message: remaining
+        ? 'GPX folder checked. Other folders still need verification.' : 'GPX folder checked. Review the current file status.' })
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Could not verify the GPX folder. Check the drive and retry.'
       recordGpxActionResult(request, { tone: 'problem', message })
@@ -133,7 +136,7 @@ export default function GpxGroups({ missionId }: { missionId: string }) {
   function zoom() {
     try {
       const wanted = new Set(ids)
-      if (gpx.mapCountScope !== 'mission' || ids.some(id => !visible.has(id))) {
+      if (gpx.mapCountScope !== 'mission' || ids.some(id => !visible.has(id) || records?.[id]?.unchecked || records?.[id]?.pendingPaths?.length)) {
         throw new Error('Some tracks are hidden or unavailable. Check Layers, days and the GPX map notice.')
       }
       const map = currentGpxMap()
@@ -205,15 +208,16 @@ export default function GpxGroups({ missionId }: { missionId: string }) {
       return <div key={id} className="break-all">
         {source.pendingPaths?.length ? <p className="text-amber-200">File not found. Verify the recorded location.</p> : null}
         {source.unverifiable && <p className="text-amber-200">No file fingerprint. Verify manually.</p>}
-        {source.unchecked && <p className="text-amber-200">File not checked yet. Wait for a complete scan.</p>}
+        {source.unchecked && <p className="text-amber-200">File status unverified. Check all recorded paths.</p>}
         <label><input type="checkbox" checked={!blocked(id) && !omitted.has(id)} disabled={unavailable || blocked(id)}
           onChange={event => choose([id], event.target.checked)} /> {source.displayName}</label>
         {' · '}{source.outingId ? gpx.outings.find(item => item.id === source.outingId)?.label ?? 'Unknown day' : 'No day'}
         {' · '}{!reliable ? 'Map unconfirmed' : visible.has(id) ? 'On map'
-          : blocked(id) ? 'Missing · off map' : omitted.has(id) ? 'Filtered out'
+          : blocked(id) ? gpx.statusUnavailable ? 'Unverified · off map' : 'Missing · off map' : omitted.has(id) ? 'Filtered out'
             : source.outingId && gpx.omittedDays?.includes(source.outingId) ? 'Day hidden'
               : !getEffectiveGpxTracksVisible(layers) || hiddenRows.has(id) ? 'Hidden in Layers' : 'Not drawn'}
-        {missing.has(id) && <div className="text-amber-200">Files missing. Saved evidence only.
+        {(gpx.statusUnavailable || missing.has(id)) && <div className="text-amber-200">
+          {gpx.statusUnavailable ? 'Unverified saved evidence only.' : 'Files missing. Saved evidence only.'}
           <button className={button} disabled={unavailable} onClick={() => {
             if (copies.has(id)) choose([], false, [...copies].filter(item => item !== id))
             else choose([id], true, [...copies, id])
@@ -221,7 +225,7 @@ export default function GpxGroups({ missionId }: { missionId: string }) {
         </div>}
         <details><summary>{source.paths.length > 1 ? source.paths.length + ' copies' : 'Recorded path'}</summary>
           {source.paths.map(path => <p key={path}>{path}{source.missingPaths.includes(path) && ' · missing'}
-            {source.pendingPaths?.includes(path) && ' · unverified'}</p>)}</details>
+            {source.uncheckedPaths?.includes(path) && ' · unverified'}</p>)}</details>
       </div>
     })}
     {onPage > 0 && <button className={button} onClick={() => setPage(onPage - 1)}>Previous tracks</button>}

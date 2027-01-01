@@ -4,6 +4,30 @@ import { startGpxRuntime } from '../../src/features/gpx/start-gpx-runtime'
 import type { GpxTrackImport } from '../../src/infrastructure/mission-store/tauri-mission-store'
 
 describe('startGpxRuntime', () => {
+  it('allows only selected saved copies with unreadable status, with no inheritance on reopen', async () => {
+    const applyRuntime = vi.fn()
+    const listGpxMapProjectionPage = vi.fn().mockResolvedValue({
+      entries: [], totalActive: 2, filtered: 2, undrawn: [], nextCursor: null, truncated: false,
+    })
+    const runtime = await startGpxRuntime({ applyRuntime,
+      gpxStore: { listGpxImports: vi.fn().mockResolvedValue([]), deleteGpxImport: vi.fn(),
+        upsertGpxImport: vi.fn(), listGpxMapProjectionPage },
+      watchedFolderStore: { loadWatchedFolders: vi.fn().mockResolvedValue({ paths: [] }), saveWatchedFolders: vi.fn(),
+        readGpxSources: vi.fn().mockResolvedValue({ version: 'a', statusUnavailable: true, missingGpxIds: [],
+          gpxSourceWarning: 'GPX status requires a newer release.' }) },
+    })
+    const selected = () => JSON.parse(listGpxMapProjectionPage.mock.lastCall?.[0].selection ?? '{}')
+    await runtime.refreshMission('m')
+    expect(selected()).toEqual({ only: true, ids: [], days: [] })
+    await runtime.selectTracks!('m', [], ['Monday'], ['saved'])
+    expect(selected()).toEqual({ only: true, ids: ['saved'], days: ['Monday'] })
+    await runtime.selectTracks!('m', ['saved'], ['Monday'])
+    expect(selected()).toEqual({ only: true, ids: [], days: ['Monday'] })
+    await runtime.refreshMission(null)
+    await runtime.refreshMission('m')
+    expect(selected()).toEqual({ only: true, ids: [], days: [] })
+  })
+
   it('holds a day selection during opening until the first source snapshot, then draws exactly once', async () => {
     let finish!: () => void
     const readGpxSources = vi.fn(() => new Promise<{ version: string }>(resolve => {

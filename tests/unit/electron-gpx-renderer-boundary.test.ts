@@ -368,6 +368,14 @@ describe('GPX renderer containment boundary [DON-274]', () => {
       expect(page.entries.map(row => row.id)).toEqual(['gpx-513'])
       expect(page.totalActive).toBe(514)
       expect(page).toMatchObject({ filtered: 513, truncated: false, nextCursor: null })
+      const saved = listGpxMapProjectionPage(db, { ...input, selection: JSON.stringify({
+        days: ['earlier'], ids: ['gpx-000', 'gpx-512'], only: true,
+      }) })
+      expect(saved.entries.map(row => row.id)).toEqual(['gpx-512'])
+      expect(saved.filtered).toBe(513)
+      expect(listGpxMapProjectionPage(db, { ...input, selection: JSON.stringify({
+        days: [], ids: [], only: true,
+      }) }).entries).toEqual([])
       expect(() => listGpxMapProjectionPage(db, { ...input, selection: '{}' })).toThrow()
       db.close()
     })
