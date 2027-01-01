@@ -1210,6 +1210,43 @@ describe('browser harness store', () => {
     expect(replay.limitations).toContainEqual(expect.objectContaining({ code: 'mission_clock_put_back' }))
   })
 
+  it('names both states when the first run of a repeated time followed Start [audit V5]', async () => {
+    vi.useFakeTimers()
+    const store = getBrowserHarnessStore()
+    vi.setSystemTime(new Date('2026-08-20T10:00:00.000Z'))
+    const mission = await store.createMission({ name: 'Start Counts' })
+    vi.setSystemTime(new Date('2026-08-20T12:00:00.000Z'))
+    await store.pauseMission(mission.id)
+    vi.setSystemTime(new Date('2026-08-20T12:10:00.000Z'))
+    await store.resumeMission(mission.id)
+    vi.setSystemTime(new Date('2026-08-20T11:40:00.000Z'))
+    await store.pauseMission(mission.id)
+    vi.setSystemTime(new Date('2026-08-20T13:00:00.000Z'))
+    const replay = await store.readMissionReplay({
+      missionId: mission.id, selectedTime: '2026-08-20T11:45:00.000Z', timezone: 'Europe/Dublin', trackLimit: 100,
+    })
+    expect(replay.missionLifecycle).toMatchObject({ state: 'uncertain', possible_states: ['active', 'paused'] })
+    expect(replay.limitations).toContainEqual(expect.objectContaining({ code: 'mission_clock_put_back' }))
+  })
+
+  it('reads the clock from when a start was saved, never from a typed start time [audit V5]', async () => {
+    vi.useFakeTimers()
+    const store = getBrowserHarnessStore()
+    const readAfterPause = async (startTime: string | undefined, savedAt: string, pausedAt: string) => {
+      vi.setSystemTime(new Date(savedAt))
+      const mission = await store.createMission({ name: 'Saved Start', ...(startTime === undefined ? {} : { start_time: startTime }) })
+      vi.setSystemTime(new Date(pausedAt))
+      await store.pauseMission(mission.id)
+      vi.setSystemTime(new Date('2026-08-20T15:00:00.000Z'))
+      return (await store.readMissionReplay({
+        missionId: mission.id, selectedTime: '2026-08-20T14:00:00.000Z', timezone: 'Europe/Dublin', trackLimit: 100,
+      })).limitations.some(({ code }) => code === 'mission_clock_put_back')
+    }
+    expect(await readAfterPause('2026-08-20T09:00:00.000Z', '2026-08-20T12:00:00.000Z', '2026-08-20T11:30:00.000Z')).toBe(true)
+    expect(await readAfterPause('2026-08-20T13:00:00.000Z', '2026-08-20T10:00:00.000Z', '2026-08-20T10:30:00.000Z')).toBe(false)
+    expect(await readAfterPause(undefined, '2026-08-20T12:00:00.000Z', '2026-08-20T11:30:00.000Z')).toBe(true)
+  })
+
   it('rejects malformed production replay cursors instead of returning NaN progress [DON-278]', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-08-20T10:00:00.000Z'))

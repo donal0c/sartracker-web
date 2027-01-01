@@ -84,7 +84,7 @@ describe('Replay mission state after the laptop clock is put back [audit V5]', (
     expect(replay.missionLifecycle).not.toHaveProperty('possible_states')
     // Both clock readings, in Irish time, so the operator can choose a later time.
     expect(warningIn(replay)).toMatchObject({ count: 1,
-      message: expect.stringMatching(/13:00:00 GMT\+01:00 at Pause.*12:30:00 GMT\+01:00 at Resume.*later than 27\/08\/2026, 13:00:00/u) })
+      message: expect.stringMatching(/13:00:00\.000 GMT\+01:00 at Pause.*12:30:00\.000 GMT\+01:00 at Resume.*later than 27\/08\/2026, 13:00:00\.000/u) })
   })
 
   it('shows a mission paused on the corrected clock as paused, not still active', async () => {
@@ -103,6 +103,33 @@ describe('Replay mission state after the laptop clock is put back [audit V5]', (
     const replay = await replayAt(at('11:45'))
     expect(replay.missionLifecycle).toMatchObject({ state: 'uncertain', possible_states: ['active', 'paused'] })
     expect(warningIn(replay)).toBeDefined()
+  })
+
+  it('counts a migrated start, whose own save time is unknown, among the possible states', async () => {
+    await step('12:00', 'pauseMission')
+    await step('12:10', 'resumeMission')
+    await step('11:40', 'pauseMission')
+    // The migration ran at 11:00, so the start was already known throughout the first 11:45.
+    await editEvents((db) => db.prepare(`UPDATE mission_events SET recorded_at = ?, recording_completeness = 'legacy_baseline'
+      WHERE event_type = 'mission_created'`).run(at('11:00')))
+    expect((await replayAt(at('11:45'))).missionLifecycle)
+      .toMatchObject({ state: 'uncertain', possible_states: ['active', 'paused'] })
+    expect((await replayAt(at('12:05'))).missionLifecycle).toMatchObject({ state: 'paused' })
+  })
+
+  it('tells apart two clock readings in the same second and gives a cutoff that works', async () => {
+    vi.setSystemTime('2026-08-27T12:00:00.900Z')
+    await store.pauseMission(missionId)
+    vi.setSystemTime('2026-08-27T12:00:00.100Z')
+    await store.resumeMission(missionId)
+    const message = warningIn(await replayAt(at('12:15')))!.message
+    expect(message).toContain('It read 27/08/2026, 13:00:00.900 GMT+01:00 at Pause, then 27/08/2026, 13:00:00.100 GMT+01:00 at Resume.')
+    expect(message).toContain('choose a time later than 27/08/2026, 13:00:00.900 GMT+01:00.')
+    // The cutoff itself is still ambiguous; one millisecond later is the last saved state.
+    expect((await replayAt('2026-08-27T12:00:00.900Z')).missionLifecycle).toMatchObject({ state: 'uncertain' })
+    const after = (await replayAt('2026-08-27T12:00:00.901Z')).missionLifecycle
+    expect(after).toMatchObject({ state: 'active' })
+    expect(after).not.toHaveProperty('possible_states')
   })
 
   it('keeps warning at times outside the recorded overlap, where the exact correction is unknown', async () => {

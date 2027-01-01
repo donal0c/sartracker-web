@@ -151,6 +151,9 @@ type BrowserDrawingVersion = {
   readonly state: BrowserDrawing | SearchArea
 }
 
+/** A harness event with its save time, which a typed mission start does not share. */
+type HarnessMissionEvent = MissionEvent & { readonly recorded_at?: string }
+
 type BrowserHarnessState = {
   readonly trackingHistoryReceipts?: readonly BrowserHistoryReceipt[]
   readonly missions: readonly Mission[]
@@ -170,7 +173,7 @@ type BrowserHarnessState = {
   readonly searchAreas: readonly SearchArea[]
   readonly searchAssignments: readonly SearchAssignment[]
   readonly searchPasses: readonly SearchPass[]
-  readonly missionEvents: readonly MissionEvent[]
+  readonly missionEvents: readonly HarnessMissionEvent[]
   readonly missionArchives: readonly MissionArchiveInfo[]
   readonly archiveCredentialDigests: Readonly<Record<string, BrowserArchiveCredentialDigests>>
   readonly openedPaths: readonly string[]
@@ -225,7 +228,7 @@ export type BrowserArchiveMissionSnapshot = {
   readonly searchAreas: readonly SearchArea[]
   readonly searchAssignments: readonly SearchAssignment[]
   readonly searchPasses: readonly SearchPass[]
-  readonly missionEvents: readonly MissionEvent[]
+  readonly missionEvents: readonly HarnessMissionEvent[]
 }
 
 type BrowserArchiveRecoveryIssuance = {
@@ -538,7 +541,7 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
           name: input.name,
           notes: input.notes ?? null,
           start_time: startTime,
-        }),
+        }, undefined, input.start_time === undefined ? startTime : new Date().toISOString()),
         currentMissionId: mission.id,
         recoverableMissionId: null,
       }
@@ -3757,7 +3760,7 @@ export async function buildBrowserReplay(
 
 /** Reconstructs the lifecycle with the packaged rules. Harness events are kept in save order. */
 function readBrowserReplayLifecycle(
-  events: readonly MissionEvent[],
+  events: readonly HarnessMissionEvent[],
   missionId: string,
   selectedTime: string,
 ): {
@@ -3766,9 +3769,8 @@ function readBrowserReplayLifecycle(
 } {
   const lifecycleEvents = events
     .filter((event) => event.mission_id === missionId && REPLAY_LIFECYCLE_EVENT_TYPES.includes(event.event_type))
-    // The harness keeps no separate save time, so a typed start is never read as a clock.
-    .map((event) => ({ ...event, recorded_at: event.timestamp,
-      recording_completeness: event.event_type === 'mission_created' ? 'legacy_baseline' : 'complete' }))
+    .map((event) => ({ ...event, recorded_at: event.recorded_at ?? event.timestamp,
+      recording_completeness: event.recorded_at === undefined ? 'legacy_baseline' : 'complete' }))
   const { event, states, reversals } = reconstructReplayLifecycle(lifecycleEvents, selectedTime)
   return {
     limitations: reversals.length === 0 ? [] : [createClockReversalLimitation(lifecycleEvents, reversals)],
@@ -5739,13 +5741,14 @@ function isOnRecoveryHold(mission: Mission, events: readonly MissionEvent[]): bo
 }
 
 function appendEvent(
-  events: readonly MissionEvent[],
+  events: readonly HarnessMissionEvent[],
   missionId: string,
   eventType: string,
   timestamp: string,
   details: Record<string, unknown>,
   eventId?: string,
-): readonly MissionEvent[] {
+  recordedAt: string = timestamp,
+): readonly HarnessMissionEvent[] {
   return [
     ...events,
     {
@@ -5754,6 +5757,7 @@ function appendEvent(
       event_type: eventType,
       timestamp,
       details_json: JSON.stringify(details),
+      recorded_at: recordedAt,
     },
   ]
 }

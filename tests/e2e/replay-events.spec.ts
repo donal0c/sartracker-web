@@ -68,4 +68,38 @@ test.describe('Replay of conflicting records', () => {
     await expect(warning).toBeInViewport({ ratio: 1 })
     await page.screenshot({ path: 'tmp/evidence/replay-clock-1180x760.png' })
   })
+
+  test('names both states after Start and keeps milliseconds in the clock warning', async ({ page }) => {
+    await page.route((url) => url.hostname !== '127.0.0.1', (route) => route.abort())
+    await page.clock.setFixedTime('2026-08-27T10:00:00.000Z')
+    await page.goto('/?missionHarness=1')
+    await page.waitForSelector('canvas', { timeout: 15_000 })
+    await openMissionPanel(page)
+    await page.getByTestId('mission-name-input').fill('Start Counts')
+    await page.getByTestId('mission-start-btn').click()
+    await expect(page.getByTestId('mission-control')).toHaveAttribute('data-mission-phase', 'active')
+    for (const time of ['12:00:00.000', '12:10:00.900', '12:10:00.100', '12:20:00.000', '11:40:00.000']) {
+      await page.clock.setFixedTime(`2026-08-27T${time}Z`)
+      await pressPauseResume(page)
+    }
+    await page.clock.setFixedTime('2026-08-27T14:00:00.000Z')
+    await openMissionReview(page)
+    await page.getByRole('button', { name: 'Replay', exact: true }).click()
+    await page.getByTestId('mission-replay-time').fill('2026-08-27T12:45')
+    await page.getByTestId('mission-replay-seek').click()
+
+    const state = page.getByTestId('mission-replay-reconstructed-state')
+    await expect(state).toContainText('lifecycle uncertain: active or paused')
+    const warning = page.getByTestId('mission-replay-limitation-mission_clock_put_back')
+    await expect(warning).toContainText('13:10:00.900 GMT+01:00 at Resume, then 27/08/2026, 13:10:00.100 GMT+01:00 at Pause')
+    await expect(warning).toContainText('choose a time later than 27/08/2026, 13:20:00.000 GMT+01:00.')
+    await warning.scrollIntoViewIfNeeded()
+    await expect(warning).toBeInViewport({ ratio: 1 })
+    await page.screenshot({ path: 'tmp/evidence/replay-start-counts-1180x760.png' })
+
+    // The stated cutoff works: one millisecond later shows only the last saved state.
+    await page.getByTestId('mission-replay-time').fill('2026-08-27T13:20:00.001')
+    await page.getByTestId('mission-replay-seek').click()
+    await expect(state).toContainText('lifecycle paused')
+  })
 })

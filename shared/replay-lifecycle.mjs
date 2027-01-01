@@ -63,6 +63,12 @@ export function reconstructReplayLifecycle(events, selectedTime) {
   const readings = events.map((event) => ({ event, clock: readClock(event) })).filter(({ clock }) => clock !== null)
   const reversals = []
   const states = new Set()
+  // A start with no clock reading of its own still held from when it was known until the next reading.
+  const start = events[0]
+  if (start !== undefined && readClock(start) === null && isKnownAt(start, selectedTime)
+    && readings.length > 0 && selected < readings[0].clock) {
+    states.add(missionLifecycleStateFromEventType(start.event_type))
+  }
   readings.forEach(({ event, clock }, index) => {
     const next = readings[index + 1]
     const putBack = next !== undefined && next.clock < clock
@@ -77,15 +83,18 @@ export function reconstructReplayLifecycle(events, selectedTime) {
   return { event: last, states: reversals.length === 0 ? [lastState] : [...states.add(lastState)], reversals }
 }
 
-/** Explains recorded clock reversals in Irish time, with a time that is later than every reading. */
+/**
+ * Explains recorded clock reversals in Irish time, with the latest reading as the cutoff.
+ * Milliseconds are kept, because two readings can share a second.
+ */
 export function createClockReversalLimitation(events, reversals) {
   const format = (value) => {
     const parts = new Intl.DateTimeFormat('en-IE', {
       timeZone: 'Europe/Dublin', day: '2-digit', month: '2-digit', year: 'numeric',
-      hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23', timeZoneName: 'longOffset',
+      hour: '2-digit', minute: '2-digit', second: '2-digit', fractionalSecondDigits: 3, hourCycle: 'h23', timeZoneName: 'longOffset',
     }).formatToParts(new Date(value))
     const read = (type) => parts.find((part) => part.type === type)?.value ?? ''
-    return `${read('day')}/${read('month')}/${read('year')}, ${read('hour')}:${read('minute')}:${read('second')} ${read('timeZoneName')}`
+    return `${read('day')}/${read('month')}/${read('year')}, ${read('hour')}:${read('minute')}:${read('second')}.${read('fractionalSecond')} ${read('timeZoneName')}`
   }
   const describe = (event) => `${format(readClock(event))} at ${EVENT_LABELS[event.event_type]}`
   const latest = events.map(readClock).filter((clock) => clock !== null).reduce((left, right) => Math.max(left, right))
