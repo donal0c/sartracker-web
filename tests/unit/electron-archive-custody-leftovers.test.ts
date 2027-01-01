@@ -499,11 +499,12 @@ describe('copies left by cancelled archives [DON-477]', () => {
         return {
           get: (...values: unknown[]) => { statements += 1; const row = statement.get(...values); rows += row === undefined ? 0 : 1; return row },
           all: (...values: unknown[]) => { statements += 1; const found = statement.all(...values); rows += found.length; return found },
+          iterate: (...values: unknown[]) => { statements += 1; const found = statement.all(...values); rows += found.length; return found },
         }
       } }
       return { found: listCancelledArchiveLeftovers(counted).length, statements, rows }
     })
-    expect(count()).toEqual({ found: 1, statements: 4, rows: 2 })
+    expect(count()).toEqual({ found: 1, statements: 5, rows: 3 })
     withDatabase(left.userDataPath, (database) => {
       const insert = database.prepare(`INSERT INTO mission_events
         (id, mission_id, event_type, timestamp, details_json, recorded_at, recording_completeness)
@@ -513,7 +514,7 @@ describe('copies left by cancelled archives [DON-477]', () => {
         for (let index = 0; index < 500; index += 1) insert.run(`later-${index}`, left.missionId, at, at)
       })()
     })
-    expect(count()).toEqual({ found: 1, statements: 4, rows: 2 })
+    expect(count()).toEqual({ found: 1, statements: 5, rows: 3 })
   }, 60_000)
 
   it('never touches a copy whose archive stopped for another reason', async () => {
@@ -527,19 +528,45 @@ describe('copies left by cancelled archives [DON-477]', () => {
     }
   }, 60_000)
 
-  it('never touches a copy whose archive is registered', async () => {
+  it.each([
+    ['archive identity', 'id', 'archiveId'],
+    ['operation', 'creation_operation_id', 'operationId'],
+    ['file name', 'relative_path', 'finalRelativePath'],
+    ['original request', 'request_event_id', 'requestEventId'],
+  ])('never touches a copy when a registered archive claims its %s', async (_claim, column, field) => {
     const left = await leaveCopy('ARCHIVE_CANCELLED')
     const { store: first } = await restart(left.userDataPath, () => refuse())
     await closeStore(first)
     withDatabase(left.userDataPath, (database) => {
       const columns = database.prepare('PRAGMA table_info(mission_archives)').all() as { name: string; type: string; notnull: number }[]
-      const values: Record<string, unknown> = { id: left.record.archiveId, mission_id: left.missionId }
+      const values: Record<string, unknown> = { mission_id: left.missionId, [column]: left.record[field] }
       database.pragma('ignore_check_constraints = ON')
       database.pragma('foreign_keys = OFF')
       const required = columns.filter(({ name, notnull }) => notnull === 1 || name in values)
       database.prepare(`INSERT INTO mission_archives (${required.map(({ name }) => name).join(', ')})
         VALUES (${required.map(() => '?').join(', ')})`)
         .run(...required.map(({ name, type }) => values[name] ?? (type === 'INTEGER' ? 1 : `fixture-${name}`)))
+    })
+    const { store, actions } = await restart(left.userDataPath)
+    try {
+      expect(actions).not.toContain('leftover_cleanup')
+      expect(statSync(left.copy).size).toBeGreaterThan(0)
+    } finally {
+      await closeStore(store)
+    }
+  }, 60_000)
+
+  it('never touches a copy when another archive record claims its original request', async () => {
+    const left = await leaveCopy('ARCHIVE_CANCELLED')
+    withDatabase(left.userDataPath, (database) => {
+      const key = `archive_custody_operation:${left.record.operationId}`
+      const { value } = database.prepare('SELECT value FROM metadata WHERE key = ?').get(key) as { value: string }
+      const operationId = '11111111-1111-4111-8111-111111111111'
+      const archiveId = '22222222-2222-4222-8222-222222222222'
+      database.prepare('INSERT INTO metadata (key, value) VALUES (?, ?)').run(
+        `archive_custody_operation:${operationId}`,
+        value.replaceAll(left.record.operationId, operationId).replaceAll(left.record.archiveId, archiveId),
+      )
     })
     const { store, actions } = await restart(left.userDataPath)
     try {
@@ -626,6 +653,52 @@ describe('copies left by cancelled archives [DON-477]', () => {
       expect(statSync(left.copy).size).toBe(0)
       expect(readEvents(left.userDataPath, 'mission_archive_leftover_cleared'))
         .toMatchObject([{ custody_outcome: 'emptied' }])
+    } finally {
+      vi.unstubAllEnvs()
+      logged.mockRestore()
+      await closeStore(store)
+    }
+  }, 60_000)
+
+  it.each([
+    ['just before the emptied file is opened', 'rewrite-staging-before-write-open'],
+    ['while the emptied file is being saved', 'rewrite-staging-during-directory-sync'],
+  ])('never reports a copy as cleared when its bytes return %s', async (_moment, fault) => {
+    const left = await leaveCopy('ARCHIVE_CANCELLED')
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    vi.stubEnv('SARTRACKER_TEST_CUSTODY_FAULT', 'die-after-emptying')
+    let { store } = await restart(left.userDataPath, startWithFaultWorker)
+    try {
+      expect(statSync(left.copy).size).toBe(0)
+      const { ino } = statSync(left.copy)
+      await closeStore(store)
+      vi.stubEnv('SARTRACKER_TEST_CUSTODY_FAULT', fault)
+      ;({ store } = await restart(left.userDataPath, startWithFaultWorker))
+      expect(readFileSync(left.copy, 'utf8')).toBe('unrelated file')
+      expect(statSync(left.copy).ino).toBe(ino)
+      expect(readEvents(left.userDataPath, 'mission_archive_leftover_cleared')).toEqual([])
+      expect(readEvents(left.userDataPath, 'mission_archive_leftover_kept')).toMatchObject([{ custody_outcome: 'changed' }])
+    } finally {
+      vi.unstubAllEnvs()
+      logged.mockRestore()
+      await closeStore(store)
+    }
+  }, 60_000)
+
+  it('reports an emptied copy as kept when another file has appeared in its folder', async () => {
+    const left = await leaveCopy('ARCHIVE_CANCELLED')
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    vi.stubEnv('SARTRACKER_TEST_CUSTODY_FAULT', 'die-after-emptying')
+    let { store } = await restart(left.userDataPath, startWithFaultWorker)
+    try {
+      vi.unstubAllEnvs()
+      await closeStore(store)
+      const other = path.join(path.dirname(left.copy), 'other-file')
+      writeFileSync(other, 'unrelated file')
+      ;({ store } = await restart(left.userDataPath))
+      expect(readFileSync(other, 'utf8')).toBe('unrelated file')
+      expect(readEvents(left.userDataPath, 'mission_archive_leftover_cleared')).toEqual([])
+      expect(readEvents(left.userDataPath, 'mission_archive_leftover_kept')).toHaveLength(1)
     } finally {
       vi.unstubAllEnvs()
       logged.mockRestore()

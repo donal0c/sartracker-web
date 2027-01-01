@@ -132,15 +132,15 @@ function failOneStagingRead(step) {
   })
 }
 
-/** Swaps the staging file for an unrelated one after its hash, just before it is opened for writing. */
-function replaceStagingAfterHash(contents) {
+/** Writes unrelated contents just before staging is opened for writing, in a new file unless `inPlace`. */
+function changeStagingBeforeWriteOpen(contents, inPlace = false) {
   const { archiveDirectory, stagingRelativePath } = workerData.ticket
   const stagingPath = path.join(archiveDirectory, stagingRelativePath)
   let armed = true
   wrap('openSync', (real, candidate, flags, ...args) => {
     if (armed && candidate === stagingPath && (flags & fs.constants.O_RDWR) !== 0) {
       armed = false
-      fs.renameSync(stagingPath, path.join(archiveDirectory, 'moved-aside'))
+      if (!inPlace) fs.renameSync(stagingPath, path.join(archiveDirectory, 'moved-aside'))
       fs.writeFileSync(stagingPath, contents, { mode: 0o600 })
     }
     return real(candidate, flags, ...args)
@@ -192,9 +192,11 @@ if (fault === 'hold-mid-hash') {
 } else if (failedStagingRead !== null) {
   failOneStagingRead(failedStagingRead[1])
 } else if (fault === 'replace-staging-after-last-hash') {
-  replaceStagingAfterHash('unrelated file')
+  changeStagingBeforeWriteOpen('unrelated file')
 } else if (fault === 'empty-staging-after-last-hash') {
-  replaceStagingAfterHash('')
+  changeStagingBeforeWriteOpen('')
+} else if (fault === 'rewrite-staging-before-write-open') {
+  changeStagingBeforeWriteOpen('unrelated file', true)
 } else if (fault === 'replace-staging-at-destruction') {
   beforeDestruction(replaceStagingAtDestruction)
 } else if (fault === 'die-after-emptying') {

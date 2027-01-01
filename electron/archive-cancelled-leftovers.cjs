@@ -2,6 +2,7 @@
 
 const {
   TERMINAL_ARCHIVE_CUSTODY_JOURNAL_PREFIX,
+  hasOtherArchiveCustodyClaim,
   parseJournalValue,
 } = require('./archive-custody-journal.cjs')
 const { deriveArchiveLifecycleEventId } = require('./mission-finalization-boundary.cjs')
@@ -52,16 +53,18 @@ function listCancelledArchiveLeftovers(db) {
       && failure.custody_outcome === 'staging_retained'
       && failure.operation_id === terminal.operationId
       && failure.archive_id === terminal.archiveId
+      && !hasOtherArchiveCustodyClaim(
+        db, terminal.requestEventId, terminal.missionId, terminal.fenceRequestedAt, terminal)
       ? [terminal]
       : []
   })
 }
 
-/** Returns whether any registered archive claims this operation, identity or file name. */
+/** Returns whether any registered archive claims this request, operation, identity or file name. */
 function isArchiveRegistered(db, terminal) {
   return db.prepare(`SELECT 1 FROM mission_archives
-    WHERE id = ? OR creation_operation_id = ? OR relative_path = ?`)
-    .get(terminal.archiveId, terminal.operationId, terminal.finalRelativePath) !== undefined
+    WHERE id = ? OR creation_operation_id = ? OR relative_path = ? OR request_event_id = ?`)
+    .get(terminal.archiveId, terminal.operationId, terminal.finalRelativePath, terminal.requestEventId) !== undefined
 }
 
 /**

@@ -808,11 +808,11 @@ function cleanupStaging(ticket, cancellationFlag, emit) {
   return createResult(ticket, 'removed')
 }
 
-/** Returns whether an earlier attempt already emptied the exact file the journal recorded. */
-function isEmptiedLeftover(ticket, node) {
-  return node.state === 'present' && node.stat.isFile() && node.stat.size === 0n
-    && node.stat.dev.toString() === ticket.expectedFileIdentity.device
-    && node.stat.ino.toString() === ticket.expectedFileIdentity.inode
+/** Returns whether one file is the exact file the journal recorded, and is now empty. */
+function isEmptiedLeftover(ticket, stat) {
+  return stat.isFile() && stat.size === 0n
+    && stat.dev.toString() === ticket.expectedFileIdentity.device
+    && stat.ino.toString() === ticket.expectedFileIdentity.inode
 }
 
 /**
@@ -848,10 +848,10 @@ function emptyProvenLeftover(ticket, cancellationFlag, emit) {
       emit('sync', 'directories', 1, 1)
       return createResult(ticket, 'source_absent')
     }
-    const alreadyEmptied = isEmptiedLeftover(ticket, node)
+    const alreadyEmptied = node.state === 'present' && isEmptiedLeftover(ticket, node.stat)
     let checkedIdentity = null
+    assertPublishOperationDirectory(ticket, true)
     if (!alreadyEmptied) {
-      assertPublishOperationDirectory(ticket, true)
       // Taken before the hash, so a change made while the copy is read is noticed.
       checkedIdentity = requireRegularIdentity(node, [1])
       pinned = verifyCandidate({
@@ -876,6 +876,10 @@ function emptyProvenLeftover(ticket, cancellationFlag, emit) {
     }
     emit('cleanup', 'files', 1, 1)
     syncFileAndDirectories(writable, directories)
+    // Checked last on the open file, so bytes put back at any earlier point are never reported as cleared.
+    if (!isEmptiedLeftover(ticket, fs.fstatSync(writable, { bigint: true }))) {
+      throw new CustodyOutcomeError('changed')
+    }
     emit('sync', 'directories', 1, 1)
     return createResult(ticket, 'emptied')
   } catch (error) {
