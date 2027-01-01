@@ -1,7 +1,29 @@
 import type { GpxImportOperationFailure, GpxImportOperationResult } from './start-gpx-runtime'
+import type { GpxActionOutcome } from './gpx-store'
+import { hasGpxPositionGap } from './read-gpx-map-projection'
+
+/** Include skips, partial imports and invalid positions in the operator receipt. */
+export function describeImportResult(result: GpxImportOperationResult, context: string): GpxActionOutcome {
+  const skipped = [
+    result.unchangedCount && `${result.unchangedCount} unchanged`,
+    result.retiredCount && `${result.retiredCount} retired`,
+  ].filter(Boolean)
+  const detail = result.areaIncomplete && !result.imports.length && !result.failures?.length
+    ? '' : describeImportOutcome(result, context)
+  const message = (result.areaIncomplete ? 'Area scan incomplete. ' : '') + detail + (skipped.length ? ` Skipped ${skipped.join(', ')}.` : '')
+    + (result.retiredIssueCount
+      ? ` ${result.retiredIssueCount} retired file${result.retiredIssueCount === 1 ? ' is' : 's are'} still changed or unreadable. Check retained import issues.`
+      : '')
+  if (result.outcome === 'imported' && result.imports.some(hasGpxPositionGap)) {
+    return { tone: 'problem', message: `${message} GPX gaps. Points with no fix or invalid coordinates were excluded. Check the original tracks.` }
+  }
+  const succeeded = !result.areaIncomplete && !result.retiredIssueCount && (result.outcome === 'empty'
+    || (result.outcome === 'imported' && (result.failures?.length ?? 0) === 0))
+  return { tone: succeeded ? 'done' : 'problem', message }
+}
 
 /** Produces an operator-facing sentence for each explicit import outcome. */
-export function describeImportOutcome(result: GpxImportOperationResult, context: string): string {
+function describeImportOutcome(result: GpxImportOperationResult, context: string): string {
   switch (result.outcome) {
     case 'imported': {
       const tracks = new Set(result.imports.map(entry => entry.id)).size

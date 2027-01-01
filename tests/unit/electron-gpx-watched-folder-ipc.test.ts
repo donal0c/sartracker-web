@@ -573,7 +573,22 @@ describe('watched GPX folders through IPC across a restart [DON-337]', () => {
       const scan = () => bridge.readGpxSources(id, true, '', JSON.stringify([[], null]))
       await writeFile(file + '.backup', JSON.stringify({ version: 1, check: digest('{}'), entries: {} }))
       await writeFile(file, '{')
-      await scan()
+      vi.stubGlobal('sartrackerElectron', bridge)
+      const applyRuntime = vi.fn()
+      const listGpxMapProjectionPage = vi.fn().mockResolvedValue({
+        entries: [], nextCursor: null, truncated: false, totalActive: 0, undrawn: [],
+      })
+      const runtime = await startGpxRuntime({ applyRuntime,
+        gpxStore: { listGpxImports: vi.fn().mockResolvedValue([]), upsertGpxImport: vi.fn(),
+          deleteGpxImport: vi.fn(), listGpxMapProjectionPage },
+        watchedFolderStore: createElectronGpxWatchedFolderStore(),
+      })
+      await runtime.refreshMission(id)
+      expect(applyRuntime.mock.lastCall?.[0]).toMatchObject({ watchedDirectories: [], mapCountScope: 'stale' })
+      expect(listGpxMapProjectionPage).not.toHaveBeenCalled()
+      await expect(runtime.rescanWatchedDirectories(undefined, 'manual')).resolves.toMatchObject({ mapRetry: 'refreshed' })
+      expect(listGpxMapProjectionPage).toHaveBeenCalledOnce()
+      expect(applyRuntime.mock.lastCall?.[0]).toMatchObject({ gpxSourceWarning: null, mapCountScope: 'mission' })
       await expect(bridge.readGpxSources(id)).resolves.toMatchObject({ missingGpxIds: [] })
       await writeFile(file, '{"version":2}')
       await expect(scan()).rejects.toThrow(/newer release/)

@@ -643,7 +643,7 @@ export async function startGpxRuntime(
       if (state.importing || (readingArea && state.areaRoot)) {
         return operationResult('refused')
       }
-      const retryMap = trigger === 'manual' && state.mapCountScope === 'stale'
+      const retryMap = trigger === 'manual' && (state.mapCountScope === 'stale' || !!sourceError)
       const initialMapRead = mapRefreshToken
       const watchSource = dependencies.watchSource
       if (!retryMap && (watchSource === undefined || state.watchedDirectories.length === 0)) {
@@ -735,7 +735,8 @@ export async function startGpxRuntime(
       if (missionToken !== missionGeneration || areaToken !== areaGeneration || watched !== state.watchedDirectories) {
         return operationResult('stale', imported, failures)
       }
-      const complete = watched.length > 0 && !areaIncomplete && !hadFailure && !failures.length &&
+      // With no watches, an explicit retry can still repair the saved status mirror.
+      const complete = (watched.length > 0 || (retryMap && !!sourceError)) && !areaIncomplete && !hadFailure && !failures.length &&
         !retiredIssueCount && !omissions.some(Boolean)
       if (complete || imported.length) {
         if (!await refreshSources(complete, complete ? confirm : undefined) || state.unconfirmedGpxFolders?.length) areaIncomplete = true
@@ -761,12 +762,13 @@ export async function startGpxRuntime(
         retiredIssueCount,
       )
       const result = areaIncomplete ? { ...receipt, areaIncomplete: true } : receipt
+      if (retryMap && sourceError) return { ...result, mapRetry: 'failed' }
       if (!retryMap) return trigger === 'manual' && state.mapCountScope === 'stale'
         ? { ...result, mapRetry: 'failed' } : result
       const isCurrent = () => missionToken === missionGeneration && state.activeMissionId === missionId
       if (!isCurrent()) return operationResult('stale')
       // Changed files already trigger a read. Retry only on request, once for the whole scan.
-      if (mapRefreshToken === initialMapRead && state.mapCountScope === 'stale') {
+      if (mapRefreshToken === initialMapRead && state.mapCountScope !== 'pending') {
         state = { ...state, mapCountScope: 'pending' }
         publishRuntime()
         await refreshMap(missionId, isCurrent)
@@ -885,7 +887,8 @@ export async function startGpxRuntime(
     } catch (error) {
       if (!current()) return false
       const reason = describeWatchError(error)
-      sourceError = 'GPX source status uncertain. ' + reason + (reason.includes('newer release') ? ' ' : ' Rescan watches. ')
+      sourceError = 'GPX source status uncertain. ' + reason + (reason.includes('newer release') ? ' '
+        : state.watchedDirectories.length ? ' Rescan watches. ' : ' Retry GPX map. ')
       state = { ...state, gpxSourceWarning: sourceError + (sourceNotice ?? '') }
       if (awaitingSources) await refreshMap(mission, current)
       publishRuntime()
