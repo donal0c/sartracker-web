@@ -5,6 +5,11 @@ import type { GpxImportSource } from './tauri-gpx-import-source'
  */
 export function createElectronGpxImportSource(): GpxImportSource {
   return {
+    areaFolders: {
+      list: (missionId, root) => getBridge().listGpxAreaFolders(missionId, root),
+      create: (missionId, root, name) => getBridge().createGpxAreaFolder(missionId, root, name),
+      check: (missionId, root, name) => getBridge().checkGpxAreaFolder(missionId, root, name),
+    },
     chooseFilePaths: () => getBridge().chooseGpxFilePaths(),
     chooseDirectoryPath: () => getBridge().chooseGpxDirectoryPath(),
     readFiles: async () => {

@@ -16,6 +16,7 @@
 const fs = require('node:fs/promises')
 const path = require('node:path')
 const { randomUUID } = require('node:crypto')
+const { areaFolderOperation } = require('./gpx-area-folders.cjs')
 
 const WATCHED_FOLDERS_FILE_NAME = 'gpx-watched-folders.json'
 const WATCHED_FOLDERS_BACKUP_FILE_NAME = 'gpx-watched-folders.backup.json'
@@ -68,6 +69,22 @@ function createGpxWatchedFolderStore(options) {
   }
 
   return {
+    /** A write requires this mission's exact saved watch, not a generic readable path. */
+    areaFolder: async (action, mission, root, name) => {
+      const missionId = readMissionId(mission)
+      const file = await serialise(readCurrent)
+      if (file.status !== 'ok') throw new Error(file.message)
+      if (!file.missions[missionId]?.paths.includes(root)) {
+        throw new Error('Save this watched folder for the mission first.')
+      }
+      const attemptId = randomUUID()
+      return areaFolderOperation({
+        action, root, name, userDataPath: options.userDataPath,
+        record: (event) => appendLineDurably(auditPath, {
+          at: new Date().toISOString(), event, attemptId, missionId, root, name,
+        }),
+      })
+    },
     /**
      * Returns the folders saved for a mission; none when nothing was saved.
      * `warning` says when they were recovered from the backup mirror.

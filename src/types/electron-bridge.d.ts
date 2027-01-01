@@ -128,6 +128,9 @@ export type SarTrackerElectronBridge = {
   }>
   readonly listGpxDirectoryPaths: (directoryPath: string) => Promise<readonly string[]>
   readonly listWatchedGpxDirectoryPaths: (directoryPath: string) => Promise<WatchedGpxDirectoryListing>
+  readonly listGpxAreaFolders: (missionId: string, root: string) => Promise<{ names: readonly string[]; incomplete: boolean }>
+  readonly createGpxAreaFolder: (missionId: string, root: string, name: string) => Promise<string>
+  readonly checkGpxAreaFolder: (missionId: string, root: string, name: string) => Promise<string>
   /** Folders saved as watched for a mission; re-allows them for listing after a restart [DON-337]. */
   readonly loadWatchedGpxFolders: (missionId: string) => Promise<{ readonly paths: readonly string[]; readonly warning?: string }>
   /** Replaces the mission's saved watched folders; only folders chosen by the operator are accepted [DON-337]. */

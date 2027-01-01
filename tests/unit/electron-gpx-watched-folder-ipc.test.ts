@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -32,6 +32,9 @@ const { registerGpxWatchedFolderHandlers } = require('../../electron/gpx-watched
 }
 
 type Bridge = {
+  readonly listGpxAreaFolders: (missionId: string, root: string) => Promise<{ names: string[]; incomplete: boolean }>
+  readonly createGpxAreaFolder: (missionId: string, root: string, name: string) => Promise<string>
+  readonly checkGpxAreaFolder: (missionId: string, root: string, name: string) => Promise<string>
   readonly chooseGpxDirectoryPath: () => Promise<string | null>
   readonly loadWatchedGpxFolders: (missionId: string) => Promise<{ readonly paths: readonly string[]; readonly warning?: string }>
   readonly saveWatchedGpxFolders: (input: unknown) => Promise<{ readonly paths: readonly string[]; readonly warning?: string }>
@@ -91,6 +94,112 @@ function startAppRun(userDataPath: string, chosenDirectory: string | null, logge
 }
 
 describe('watched GPX folders through IPC across a restart [DON-337]', () => {
+  it('confirms Windows creation without opening a directory handle and keeps both collision and audit errors [DON-536]', async () => {
+    const profile = await mkdtemp(path.join(tmpdir(), 'gpx-profile-'))
+    const chosen = await mkdtemp(path.join(tmpdir(), 'gpx-drop-'))
+    directories.push(profile, chosen)
+    const fs = await import('node:fs/promises')
+    const root = await fs.realpath(chosen)
+    const open = vi.fn().mockRejectedValue(new Error('Directory handle refused'))
+    const module = { exports: {} as { areaFolderOperation: (input: unknown) => Promise<string> } }
+    runInNewContext(readFileSync('electron/gpx-area-folders.cjs', 'utf8'), {
+      module, Buffer, process: { platform: 'win32' },
+      require: (specifier: string) => specifier === 'node:fs/promises' ? { ...fs, open,
+        opendir: async () => [{ isFile: () => false, isDirectory: () => false, isSymbolicLink: () => false, name: 'possibly child' }],
+      } : createRequire(path.resolve('electron/gpx-area-folders.cjs'))(specifier),
+    })
+    const record = vi.fn(async (event: string) => {
+      if (event === 'gpx_area_folder_failed') throw new Error('Audit unavailable')
+    })
+    const input = { root, name: 'SA1', action: 'create', userDataPath: profile, record }
+    await expect(module.exports.areaFolderOperation(input)).resolves.toBe(path.join(root, 'SA1'))
+    expect(open).not.toHaveBeenCalled()
+    expect(record).toHaveBeenCalledWith('gpx_area_folder_created')
+    await expect(module.exports.areaFolderOperation(input)).rejects.toThrow(/already in use.*record/i)
+    await expect(module.exports.areaFolderOperation({ ...input, action: 'list' })).resolves.toMatchObject({ incomplete: true })
+    const count = record.mock.calls.length
+    await expect(module.exports.areaFolderOperation({ ...input, name: 'Á'.repeat(130) })).rejects.toThrow(/255 bytes/)
+    expect(record.mock.calls).toHaveLength(count)
+  })
+
+  it('leaves storage untouched on an audit refusal or missing volume [DON-536]', async () => {
+    const profile = await mkdtemp(path.join(tmpdir(), 'gpx-profile-'))
+    const root = await mkdtemp(path.join(tmpdir(), 'gpx-drop-'))
+    directories.push(profile, root)
+    const { bridge } = startAppRun(profile, root)
+    await bridge.chooseGpxDirectoryPath()
+    await bridge.saveWatchedGpxFolders({ missionId: 'm', paths: [root] })
+    const audit = path.join(profile, 'gpx-watched-folders-audit.jsonl')
+    await rm(audit)
+    await mkdir(audit)
+    await expect(bridge.createGpxAreaFolder('m', root, 'SA1')).rejects.toThrow(/change record/i)
+    expect(await readdir(root)).toEqual([])
+    await rm(root, { recursive: true })
+    await expect(bridge.listGpxAreaFolders('m', root)).rejects.toThrow(/reconnect/i)
+    await expect(bridge.createGpxAreaFolder('m', root, 'SA1')).rejects.toThrow(/reconnect/i)
+    await expect(readdir(root)).rejects.toThrow()
+    expect((await bridge.loadWatchedGpxFolders('m')).paths).toEqual([root])
+  })
+
+  it('only offers direct folders and never adds watches without selection [DON-536]', async () => {
+    const profile = await mkdtemp(path.join(tmpdir(), 'gpx-profile-'))
+    const root = await mkdtemp(path.join(tmpdir(), 'gpx-drop-'))
+    directories.push(profile, root)
+    const { bridge } = startAppRun(profile, root)
+    await bridge.chooseGpxDirectoryPath()
+    await expect(bridge.createGpxAreaFolder('m', root, 'SA1')).rejects.toThrow(/watch/i)
+    await bridge.saveWatchedGpxFolders({ missionId: 'm', paths: [root] })
+    await expect(bridge.listGpxAreaFolders('other', root)).rejects.toThrow(/watch/i)
+    await mkdir(path.join(root, 'SA1', 'nested'), { recursive: true })
+    await writeFile(path.join(root, 'unallocated.gpx'), '<gpx/>')
+    await expect(bridge.createGpxAreaFolder('m', root, 'SA2')).resolves.toBe(path.join(root, 'SA2'))
+    expect(await readdir(path.join(root, 'SA2'))).toEqual([])
+    await expect(bridge.listGpxAreaFolders('m', root)).resolves.toEqual({ names: ['SA1', 'SA2'], incomplete: false })
+    for (const name of ['SA1', '..', '../out', 'a/b', 'a\\b', ' hidden', 'x.', '.secret']) {
+      await expect(bridge.createGpxAreaFolder('m', root, name)).rejects.toThrow()
+    }
+    expect(await readdir(path.join(root, 'SA1'))).toEqual(['nested'])
+    expect(await readFile(path.join(profile, 'gpx-watched-folders-audit.jsonl'), 'utf8')).toContain('gpx_area_folder_created')
+    const next = startAppRun(profile, null)
+    await expect(next.bridge.loadWatchedGpxFolders('m')).resolves.toEqual({ paths: [root] })
+    const child = await next.bridge.checkGpxAreaFolder('m', root, 'SA2')
+    await next.bridge.saveWatchedGpxFolders({ missionId: 'm', paths: [root, child] })
+    expect((await startAppRun(profile, null).bridge.loadWatchedGpxFolders('m')).paths).toEqual([root, child])
+    await writeFile(path.join(child, 'new.gpx'), '<gpx/>')
+    expect((await next.fileSystem.listWatchedGpxDirectoryPaths(child)).paths).toEqual([path.join(child, 'new.gpx')])
+    await next.bridge.saveWatchedGpxFolders({ missionId: 'm', paths: [child] })
+    const last = startAppRun(profile, null)
+    expect((await last.bridge.loadWatchedGpxFolders('m')).paths).toEqual([child])
+    expect((await last.fileSystem.listWatchedGpxDirectoryPaths(child)).paths).toEqual([path.join(child, 'new.gpx')])
+  })
+
+  it('reports partial discovery and refuses replaced folders, private storage and removed roots [DON-536]', async () => {
+    const profile = await mkdtemp(path.join(tmpdir(), 'gpx-profile-'))
+    const root = await mkdtemp(path.join(tmpdir(), 'gpx-drop-'))
+    directories.push(profile, root)
+    const { bridge } = startAppRun(profile, root)
+    await bridge.chooseGpxDirectoryPath()
+    await bridge.saveWatchedGpxFolders({ missionId: 'm', paths: [root, profile] })
+    await expect(bridge.createGpxAreaFolder('m', profile, 'SA1')).rejects.toThrow()
+    await symlink(profile, path.join(root, 'SA1'), 'junction')
+    await expect(bridge.listGpxAreaFolders('m', root)).resolves.toEqual({ names: [], incomplete: true })
+    await expect(bridge.checkGpxAreaFolder('m', root, 'SA1')).rejects.toThrow()
+    const outside = await mkdtemp(path.join(tmpdir(), 'gpx-other-'))
+    directories.push(outside)
+    await mkdir(path.join(outside, 'nested'))
+    await symlink(outside, path.join(root, 'link'), 'junction')
+    const indirect = path.join(root, 'link', 'nested')
+    await bridge.saveWatchedGpxFolders({ missionId: 'm', paths: [root, indirect] })
+    await expect(bridge.createGpxAreaFolder('m', indirect, 'unintended')).rejects.toThrow()
+    expect(await readdir(path.join(outside, 'nested'))).toEqual([])
+    await Promise.all(Array.from({ length: 101 }, (_, i) => mkdir(path.join(root, 'area-' + i))))
+    const result = await bridge.listGpxAreaFolders('m', root)
+    expect(result.incomplete).toBe(true)
+    expect(result.names).toHaveLength(100)
+    await bridge.saveWatchedGpxFolders({ missionId: 'm', paths: [] })
+    await expect(bridge.checkGpxAreaFolder('m', root, 'area-1')).rejects.toThrow(/watch/i)
+  })
+
   it('saves a chosen folder, and after a restart re-allows it so new files can be listed', async () => {
     const userDataPath = await mkdtemp(path.join(tmpdir(), 'sartracker-watch-profile-'))
     const dropDirectory = await mkdtemp(path.join(tmpdir(), 'sartracker-watch-drop-'))
