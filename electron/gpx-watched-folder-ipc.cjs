@@ -44,6 +44,11 @@ function registerGpxWatchedFolderHandlers(options) {
         return await read(mission, complete, version, scope, confirm)
       } catch (error) {
         await warn('gpx_source_presence_failed', { code: error?.code ?? 'REFUSED' })
+        if (typeof mission === 'string' && mission.length > 0 && mission.length <= 200) {
+          const reason = error?.code && error.code !== 'NEWER' ? 'Check drive and profile access.' : describeError(error)
+          const status = require('./gpx-source-presence.cjs').failedMoveStatus(options.missionStore, mission, reason)
+          if (status) return status
+        }
         if (error?.code === 'NEWER') throw error
         if (error?.code) throw new Error('GPX source check unavailable. Check the drive and profile, then rescan.')
         throw error

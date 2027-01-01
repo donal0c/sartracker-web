@@ -864,6 +864,12 @@ export async function startGpxRuntime(
       const { version, ...next } = await read(mission, complete, sourceVersion,
         JSON.stringify([state.watchedDirectories, state.areaRoot ?? null]), ...(confirm ? [confirm] : []))
       if (!current()) return false
+      if (next.sourceReadError) {
+        sourceVersion = ''
+        sourceNotice = null
+        state = { ...state, gpxSources: undefined, pendingGpxMove: next.pendingGpxMove ?? null }
+        throw new Error(next.sourceReadError)
+      }
       if (version === sourceVersion && (!complete || !sourceError)) return true
       if (complete) sourceError = ''
       if (version !== sourceVersion) sourceNotice = next.gpxSourceWarning ?? null

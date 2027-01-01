@@ -92,7 +92,7 @@ function publish(db, plan) {
 function createGpxMoves(db, { ready, record, afterLink }) {
   const pending = new Map()
   const manual = new Map()
-  let generation = 0
+  let changes = 0
   let preview
   let running
 
@@ -116,7 +116,8 @@ function createGpxMoves(db, { ready, record, afterLink }) {
       ready(missionId, previous.id, true)
       const deferred = { ...previous, deferred: true }
       record(missionId, 'gpx_move_deferred', deferred)
-      manual.set(missionId, deferred)
+      manual.delete(missionId)
+      changes++
       pending.set(missionId, null)
       return { token: previous.token, target: previous.target }
     }
@@ -212,6 +213,7 @@ function createGpxMoves(db, { ready, record, afterLink }) {
       await verifyFolders()
       record(missionId, 'gpx_move_requested', plan)
       pending.set(missionId, plan)
+      changes++
     }
     // Never rename over a destination. A hard link either reserves this exact
     // name exclusively or fails with the original untouched.
@@ -261,7 +263,29 @@ function createGpxMoves(db, { ready, record, afterLink }) {
     }
     if (await stat(stage)) {
       await verifyStage()
-      if (await stat(holding)) {
+      const parked = await stat(holding)
+      if (parked?.isFile() && identity(parked) !== plan.fileId) {
+        // A sync tool replaced the source in the final window before capture.
+        // Restore that file to its visible name exclusively, never over a third file.
+        await verifyFolders()
+        await verifyStage()
+        if (await stat(source)) throw new Error(changed)
+        try { await fs.link(holding, source) }
+        catch (error) {
+          if (error.code === 'EEXIST') throw new Error(changed)
+          throw error
+        }
+        await flush(parent)
+        await verifyStage()
+        const [visible, retained] = await Promise.all([stat(source), stat(holding)])
+        if (visible?.isFile() && retained?.isFile() && identity(visible) === identity(parked) &&
+          identity(retained) === identity(parked) && visible.nlink >= 2n && retained.nlink >= 2n) {
+          await fs.unlink(holding)
+          await flush(stage)
+        }
+        throw new Error(changed)
+      }
+      if (parked) {
         const { stamp, bytes } = await verifyFile(holding, plan, 2)
         await verifyFolders()
         await verifyStage()
@@ -294,17 +318,18 @@ function createGpxMoves(db, { ready, record, afterLink }) {
       record(missionId, 'gpx_move_completed', { token: plan.token, gpx_import_id: id, previous_source_path: source, source_path: target })
     }).immediate()
     pending.set(missionId, null)
+    changes++
     return { token: plan.token, target }
   }
 
   return {
     unfinished,
-    generation: () => generation,
+    generation: () => changes,
     manualRecovery(missionId) {
       if (!manual.has(missionId)) {
-        const last = db.prepare(`SELECT details_json FROM mission_events WHERE mission_id = ?
-          AND event_type = 'gpx_move_deferred' ORDER BY rowid DESC LIMIT 1`).get(missionId)
-        manual.set(missionId, last ? JSON.parse(last.details_json) : null)
+        const records = db.prepare(`SELECT details_json FROM mission_events WHERE mission_id = ?
+          AND event_type = 'gpx_move_deferred' ORDER BY rowid`).iterate(missionId)
+        manual.set(missionId, Array.from(records, row => JSON.parse(row.details_json)))
       }
       return manual.get(missionId)
     },
@@ -312,7 +337,6 @@ function createGpxMoves(db, { ready, record, afterLink }) {
     settled: () => running?.catch(() => undefined) ?? Promise.resolve(),
     run: async (...args) => {
       if (running) throw new Error('Another GPX move is in progress.')
-      generation++
       running = perform(...args)
       try { return await running } finally { running = undefined }
     },

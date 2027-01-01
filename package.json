@@ -18,6 +18,7 @@
     "electron:smoke:official-map-qualification": "node scripts/electron-official-map-qualification-smoke.mjs",
     "electron:smoke:bad-secret": "node scripts/electron-bad-secret-smoke.mjs",
     "electron:smoke:gpx-fidelity": "node scripts/electron-gpx-fidelity-smoke.mjs",
+    "electron:smoke:gpx-moves": "node scripts/electron-gpx-moves-smoke.mjs",
     "electron:smoke:legacy-recovery": "node scripts/electron-legacy-object-recovery-smoke.mjs",
     "electron:smoke:map-freeze": "node scripts/electron-map-freeze-probe.mjs",
     "electron:smoke:mission-store-freeze": "node scripts/electron-mission-store-freeze-probe.mjs",
