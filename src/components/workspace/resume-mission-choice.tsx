@@ -2,6 +2,16 @@ import { useState } from 'react'
 
 import type { Mission } from '../../infrastructure/mission-store/tauri-mission-store'
 
+/** Explains why only Resume is safe after losing a tracking session. */
+export function HistoryRecheckWarning() {
+  return (
+    <p className="mt-2 text-[14px] font-bold text-amber-200" role="alert">
+      Tracking history may be missing. Resume and reconnect to check it before finishing or starting another mission.
+      If the mission stays paused, resume tracking from the Mission panel.
+    </p>
+  )
+}
+
 /**
  * Start screen when the app opens with an unfinished mission (DON-342,
  * SAR-QA-026): Resume is the first and largest choice. Starting a new mission
@@ -46,7 +56,8 @@ export function ResumeMissionChoice(props: {
         Resume {mission.name}
       </button>
 
-      {confirmingNew ? (
+      {mission.history_recheck_required && <HistoryRecheckWarning />}
+      {confirmingNew && !mission.history_recheck_required ? (
         <div aria-label="Confirm starting a new mission" className="border border-amber-300 p-3" data-testid="start-screen-confirm-new" role="group">
           <p className="text-[14px] font-bold">Finish {mission.name} and start a new mission?</p>
           <p className="mt-1 text-[13px] text-stone-300">
@@ -76,7 +87,7 @@ export function ResumeMissionChoice(props: {
         <button
           className="sar-button w-full px-3 py-2 text-[13px] font-bold"
           data-testid="start-screen-start-new-instead"
-          disabled={busy}
+          disabled={busy || mission.history_recheck_required}
           onClick={() => setConfirmingNew(true)}
           type="button"
         >

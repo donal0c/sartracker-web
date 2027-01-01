@@ -69,6 +69,13 @@ it('uses the agreed wording after a genuine unexpected shutdown [DON-284]', asyn
   expect(notice?.textContent).not.toMatch(/was lost/iu)
 })
 
+it('keeps the previous renderer notice without claiming the later quit failed', async () => {
+  const body = await openDiagnostics({ uncleanShutdown: true, rendererRecovered: true, lastCrash: null })
+  const notice = body.querySelector('[data-testid="diagnostics-crash-recovery-notice"]')
+  expect(notice?.textContent).toContain('map window reopened')
+  expect(notice?.textContent).not.toContain('did not close normally')
+})
+
 it('shows no shutdown notice after a clean quit [DON-284]', async () => {
   const body = await openDiagnostics({ uncleanShutdown: false, lastCrash: null })
 

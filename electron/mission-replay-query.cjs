@@ -1,4 +1,5 @@
 const { createHash } = require('node:crypto')
+const { needsHistoryRecheck } = require('./coverage-history-completeness.cjs')
 const { prepareGpxDisplay, displayPredicate, displayWarnings } = require('./gpx-replay-display.cjs')
 const {
   isArchiveBearingDrawing, omitUnreadableBearingMetadata, scrubSessionPaths,
@@ -937,6 +938,14 @@ function readReplayLimitations(
   positionStats = readPositionReplayStats(database, input),
 ) {
   const limitations = []
+  // Sealed archives can predate this operational column and contain no live checkpoints.
+  if (database.prepare("SELECT 1 FROM pragma_table_info('tracking_history_checkpoints') WHERE name = 'recheck_until'").get()
+    && needsHistoryRecheck(database, input.missionId)) {
+    limitations.push({
+      code: 'history_recheck_required',
+      message: 'Tracking history may be missing after an interruption. Resume tracking and reconnect to check it again. The percentage counts loaded points only.',
+    })
+  }
   const hasEventReplayIndex = database.prepare(`SELECT 1 FROM sqlite_master
     WHERE type = 'index' AND name = 'idx_mission_events_replay'`).get() !== undefined
   const hasLegacyEventEnvelope = database.prepare(`SELECT 1 FROM sqlite_master

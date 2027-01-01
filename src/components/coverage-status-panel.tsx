@@ -176,10 +176,13 @@ export function CoverageStatusPanel(props: CoverageStatusPanelProps) {
               ) : null}
               {historyUnreconciled ? (
                 <p className="mt-1" data-testid="coverage-retrieval-warning">
-                  {blockers.has('history_gap_before_finish')
+                  {blockers.has('history_recheck_required')
+                    ? 'Tracking history may be missing after an interruption. Keep tracking active and connected. The app retries automatically. Finish must wait until the check completes. If a tracker stays unavailable, contact support.'
+                    : blockers.has('history_gap_before_finish')
                     ? 'The last part before Finish was not read from the tracking server, so positions from then until Finish may be missing.'
                     : 'Saved history has not been reconciled through the mission window. Completeness is not verified.'}
-                  {!props.dotsOnly && ' Loaded saved evidence remains shown.'} A connection recovery or visibility change does not fill this gap.
+                  {!props.dotsOnly && ' Loaded saved evidence remains shown.'}
+                  {!blockers.has('history_recheck_required') && ' A connection recovery or visibility change does not fill this gap.'}
                 </p>
               ) : null}
             </>

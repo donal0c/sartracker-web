@@ -126,6 +126,15 @@ describe('Electron coverage query', () => {
     expect(readCoverageClaimSnapshot(database, query).blockers).not.toContain('history_reconciliation_incomplete')
   })
 
+  it('carries interrupted history through the coverage worker even when no trackers are selected', () => {
+    seedMissionModel(database)
+    database.exec('UPDATE tracking_history_checkpoints SET recheck_until = requested_until')
+    const query = { missionId: 'mission-1', selectedKeys: [] }
+    const claim = readCoverageClaimSnapshot(database, query)
+    expect(claim.blockers).toEqual(expect.arrayContaining(['history_reconciliation_incomplete', 'history_recheck_required']))
+    expect(normalizeCoverageWorkerResult({ kind: 'claim', ...query }, claim)).toMatchObject({ blockers: claim.blockers })
+  })
+
   it('says so, beside the general gap, when only the stretch before Finish was not read [DON-472]', () => {
     seedMissionModel(database)
     database.exec(`
@@ -461,7 +470,7 @@ function createSchema(database: Database): void {
     CREATE TABLE tracking_history_checkpoints (
       mission_id TEXT NOT NULL, device_id TEXT NOT NULL, history_from TEXT NOT NULL,
       reconciled_until TEXT NOT NULL, updated_at TEXT NOT NULL,
-      requested_until TEXT DEFAULT '2026-08-24T12:00:00.000Z',
+      recheck_until TEXT, requested_until TEXT DEFAULT '2026-08-24T12:00:00.000Z',
       requested_from TEXT DEFAULT '2026-08-24T08:00:00.000Z', PRIMARY KEY (mission_id,device_id)
     );
     CREATE TABLE devices (id TEXT PRIMARY KEY, mission_id TEXT NOT NULL, device_id TEXT NOT NULL);

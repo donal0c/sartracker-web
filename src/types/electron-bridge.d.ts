@@ -66,6 +66,7 @@ export type CrashRecoveryCrash = {
 
 export type CrashRecoveryState = {
   readonly uncleanShutdown: boolean
+  readonly rendererRecovered?: boolean
   readonly lastCrash: CrashRecoveryCrash | null
 }
 

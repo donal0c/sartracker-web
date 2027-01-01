@@ -5248,15 +5248,68 @@ describe('Electron main startup', () => {
       }))
     })
 
-    it('never records a renderer-crash session as a clean exit, even after recovery', async () => {
+    it.each(['later mission', 'recovered mission', 'another power cut'])('keeps the renderer notice separate from the next startup check for %s [DON-531]', async (scenario) => {
+      let shell = createElectronMock(vi.fn(), undefined, true)
+      Module._load = ((request: string, parent: NodeJS.Module | null, isMain: boolean) =>
+        request === 'electron' ? shell : originalLoad(request, parent, isMain)) as typeof Module._load
+      const start = async () => {
+        delete require.cache[require.resolve('../../electron/main.cjs')]
+        require('../../electron/main.cjs')
+        await vi.waitFor(() => expect(shell.BrowserWindow).toHaveBeenCalledOnce())
+      }
+      const call = (channel: string, ...args: unknown[]) => shell.ipcMain.handle.mock.calls
+        .find(([name]) => name === 'sartracker:' + channel)?.[1](createPackagedSenderEvent(), ...args)
+      const from = new Date(Date.now() - 3_600_000).toISOString()
+      const until = new Date().toISOString()
+      const create = async () => {
+        const { id } = await call('mission-store:create-mission', { name: 'Exercise', start_time: from })
+        await call('mission-store:upsert-device', { mission_id: id, device_id: '11', name: 'Exercise 11', color: '#336699', status: 'online' })
+        return id as string
+      }
+      const reconcile = (id: string) => call('mission-store:persist-tracking-positions-bulk', {
+        mission_id: id, positions: [], checkpoints: [{ device_id: '11', history_from: from, reconciled_from: from, reconciled_until: until }],
+      })
+      await start()
+      let missionId: string | undefined
+      if (scenario === 'recovered mission') {
+        missionId = await create()
+        await reconcile(missionId)
+      }
+      const first = shell.BrowserWindow.mock.results[0]!.value
+      first.webContents.on.mock.calls.find(([name]: [string]) => name === 'render-process-gone')[1]({}, { reason: 'crashed', exitCode: 11 })
+      await vi.waitFor(() => expect(reopenNotices(shell)).toBe(1))
+      if (missionId) await expect(call('mission-store:finish-mission', missionId)).rejects.toThrow(/tracking history/i)
+      else missionId = await create()
+      await reconcile(missionId)
+      const replacement = shell.BrowserWindow.mock.results[1]!.value
+      shell.BrowserWindow.getAllWindows.mockReturnValue([replacement])
+      shell.app.on.mock.calls.find(([name]) => name === 'before-quit')?.[1]({ preventDefault: vi.fn() })
+      const sent = () => replacement.webContents.send.mock.calls.find(([name]: [string]) => name === 'sartracker:app-runtime-teardown-requested')
+      await vi.waitFor(() => expect(sent()).toBeDefined())
+      shell.ipcMain.on.mock.calls.find(([name]) => name === 'sartracker:app-runtime-teardown-ready')?.[1](
+        { sender: replacement.webContents }, { requestId: sent()[1].requestId, ok: true })
+      await vi.waitFor(() => expect(shell.app.exit).toHaveBeenCalledWith(0))
+      if (scenario === 'another power cut') writeFileSync(path.join(testUserDataPath, 'crashes', 'active-session'), from)
+      shell = createElectronMock(vi.fn(), undefined, true)
+      await start()
+      const finish = call('mission-store:finish-mission', missionId)
+      if (scenario === 'another power cut') await expect(finish).rejects.toThrow(/tracking history/i)
+      else await expect(finish).resolves.toMatchObject({ status: 'finished' })
+      await expect(call('read-crash-recovery-state')).resolves.toMatchObject({
+        uncleanShutdown: true, rendererRecovered: scenario !== 'another power cut',
+      })
+    })
+
+    it('records a recovered renderer separately once the replacement drains and the store closes', async () => {
       const { electronMock, logs, handlerFor, crashWindow } = await loadWithRendererCrash('linux')
 
       crashWindow(0)({}, { reason: 'crashed', exitCode: 11 })
-      await vi.waitFor(() => expect(electronMock.BrowserWindow).toHaveBeenCalledTimes(2))
+      await vi.waitFor(() => expect(reopenNotices(electronMock)).toBe(1))
+      electronMock.BrowserWindow.getAllWindows.mockReturnValue([electronMock.BrowserWindow.mock.results[1]!.value])
       handlerFor('before-quit')({ preventDefault: vi.fn() })
 
       await vi.waitFor(() => expect(electronMock.app.exit).toHaveBeenCalledWith(0))
-      expect(logs.crashLog.markCleanExit).not.toHaveBeenCalled()
+      expect(logs.crashLog.markCleanExit).toHaveBeenCalledWith({ rendererRecovered: true })
     })
 
     it('does not reopen a window when the crash happens during an app quit', async () => {

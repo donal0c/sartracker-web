@@ -1,4 +1,5 @@
 const fs = require('node:fs/promises')
+const { randomUUID } = require('node:crypto')
 const path = require('node:path')
 const { assertRegularFileOrAbsent } = require('./regular-file-guard.cjs')
 
@@ -9,6 +10,8 @@ const CRASH_DIR_NAME = 'crashes'
 const CRASH_LOG_FILE_NAME = 'crash-log.json'
 const CLEAN_EXIT_FILE_NAME = 'last-clean-exit'
 const ACTIVE_SESSION_FILE_NAME = 'active-session'
+const RECOVERED_RENDERER_TAG = '\nrenderer-recovered:'
+const DRAINED_TAG = '\ndrained:'
 const DEFAULT_MAX_ENTRIES = 10
 
 // `render-process-gone` fires on normal window teardown (`clean-exit`) as well as on
@@ -60,7 +63,8 @@ function createCrashLog(options) {
     readRecent,
     markSessionStart,
     markCleanExit,
-    hadUncleanShutdown,
+    readPreviousSession,
+    hadUncleanShutdown: async () => (await readPreviousSession()).requiresRecovery,
     crashLogPath,
   }
 
@@ -76,6 +80,7 @@ function createCrashLog(options) {
 
   async function recordInternal(input) {
     const entry = {
+      eventId: randomUUID(),
       ts: now(),
       kind: typeof input.kind === 'string' ? input.kind : 'unknown',
       summary: sanitizeText(typeof input.summary === 'string' ? input.summary : ''),
@@ -112,9 +117,17 @@ function createCrashLog(options) {
     return entries
   }
 
-  async function markCleanExit() {
+  async function markCleanExit({ rendererRecovered = false } = {}) {
     await ensureCrashDirectory()
-    await writeFileDurably(cleanExitPath, now())
+    // The operator notice belongs to this completed exit. A crash before
+    // active-session is removed must still trigger the full recovery check.
+    // Keep binding subsequent clean exits to the last fault even after the
+    // notice clears. Wall time alone can put a recovered fault in the future.
+    await writeChain
+    const lastCrash = (await readRecent(1))[0]
+    const tag = rendererRecovered ? RECOVERED_RENDERER_TAG : DRAINED_TAG
+    const marker = now() + tag + (lastCrash?.eventId ?? lastCrash?.ts ?? 'none')
+    await writeFileDurably(cleanExitPath, marker)
     await removeFileDurably(activeSessionPath)
   }
 
@@ -123,28 +136,26 @@ function createCrashLog(options) {
     await writeFileDurably(activeSessionPath, now())
   }
 
-  async function hadUncleanShutdown() {
+  /** Distinguishes a crash followed by a drained replacement from an unfinished session. */
+  async function readPreviousSession() {
     if (await fileExists(activeSessionPath, fileSystem)) {
-      return true
+      return { requiresRecovery: true, rendererRecovered: false }
     }
     const entries = await readAll()
-    if (entries.length === 0) {
-      return false
+    const lastCrash = entries.at(-1)
+    const lastCrashTs = lastCrash?.ts ?? null
+    const lastCleanExit = await readCleanExitMarker()
+    for (const tag of [RECOVERED_RENDERER_TAG, DRAINED_TAG]) {
+      const receipt = lastCleanExit?.split(tag)[1]
+      if (receipt === undefined) continue
+      const matches = receipt === (lastCrash?.eventId ?? lastCrashTs ?? 'none')
+      return { requiresRecovery: !matches, rendererRecovered: matches && tag === RECOVERED_RENDERER_TAG }
     }
-
-    const lastCrashTs = entries[entries.length - 1]?.ts ?? null
-    if (lastCrashTs === null) {
-      return false
+    // Legacy profiles may have a recorded crash without an active marker.
+    return {
+      requiresRecovery: lastCrashTs !== null && (lastCleanExit === null || lastCrashTs > lastCleanExit),
+      rendererRecovered: false,
     }
-
-    const lastCleanExitTs = await readCleanExitTimestamp()
-    if (lastCleanExitTs === null) {
-      // A crash on record but no clean exit ever marked: treat as unclean.
-      return true
-    }
-
-    // Unclean only when the most recent crash happened after the last clean exit.
-    return lastCrashTs > lastCleanExitTs
   }
 
   async function readAll() {
@@ -163,7 +174,7 @@ function createCrashLog(options) {
     }
   }
 
-  async function readCleanExitTimestamp() {
+  async function readCleanExitMarker() {
     try {
       if (!(await assertRegularFileOrAbsent(cleanExitPath, fileSystem))) return null
       const contents = await fileSystem.readFile(cleanExitPath, 'utf8')

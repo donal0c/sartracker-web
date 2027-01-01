@@ -33,7 +33,9 @@ it('must revoke all-mission-history completion when actual history reconciliatio
   expect(schema).toBeDefined()
   database.exec(schema)
   database.exec(`
-    INSERT INTO tracking_history_checkpoints VALUES ('mission-1', '1', '2026-08-24T08:00:00.000Z', '2026-08-24T09:00:00.000Z', '2026-08-24T09:00:00.000Z', '2026-08-24T09:00:00.000Z', '2026-08-24T08:00:00.000Z');
+    INSERT INTO tracking_history_checkpoints
+      (mission_id, device_id, history_from, reconciled_until, updated_at, requested_until, requested_from)
+      VALUES ('mission-1', '1', '2026-08-24T08:00:00.000Z', '2026-08-24T09:00:00.000Z', '2026-08-24T09:00:00.000Z', '2026-08-24T09:00:00.000Z', '2026-08-24T08:00:00.000Z');
     INSERT INTO devices VALUES ('device-row-1', 'mission-1', '1');
     INSERT INTO mission_participants VALUES ('participant-1', 'mission-1', 'device', '1', NULL, NULL);
     INSERT INTO participant_backfill_checkpoints VALUES ('mission-1', 1);
