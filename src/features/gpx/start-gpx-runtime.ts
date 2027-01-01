@@ -268,6 +268,8 @@ export async function startGpxRuntime(
   let readingArea = false
   let sourceVersion = ''
   let sourceRequest = 0
+  let awaitingSources = false
+  let checking: Promise<boolean> | undefined
   let sourceNotice: string | null = null
   let sourceError = ''
   let pendingArea: { root: string | null; missionToken: number } | null = null
@@ -308,15 +310,17 @@ export async function startGpxRuntime(
       const saved = new Set(copies)
       const omitted = new Set([...ids, ...(state.missingGpxIds ?? []).filter(id => !saved.has(id))])
       const next = omitted.size || days.length ? JSON.stringify({ ids: [...omitted], days }) : undefined
-      if (next === selection && copies === state.savedCopies && (state.omittedTracks === ids ||
+      if (!awaitingSources && state.mapCountScope !== 'stale' && next === selection && copies === state.savedCopies && (state.omittedTracks === ids ||
         JSON.stringify(ids) === JSON.stringify(state.omittedTracks))) return
       selection = next
       const generation = missionGeneration
+      // Withdraw exclusions immediately. Never add anything until a current projection succeeds.
+      const mapImports = state.mapImports.filter(row => !omitted.has(row.id) && !(row.outing_id && days.includes(row.outing_id)))
       state = { ...state, savedCopies: copies, omittedTracks: ids, omittedDays: days, mapCountScope: 'pending',
-        mapImports: state.mapImports.filter(row => !omitted.has(row.id) && !(row.outing_id && days.includes(row.outing_id))),
+        mapImports, mapFiltered: (state.mapFiltered ?? 0) + state.mapImports.length - mapImports.length,
         mapCoverageNotice: 'Updating GPX selection. Some tracks may be missing.' }
       publishRuntime()
-      await refreshMap(missionId, () => generation === missionGeneration)
+      await refreshMap(missionId, () => generation === missionGeneration, true)
     },
     retiredTracks: listRetiredGpxPage === undefined || restoreGpxImport === undefined ? null : {
       list: async (missionId, cursor) => {
@@ -342,6 +346,8 @@ export async function startGpxRuntime(
         state = { ...state, omittedTracks: [], omittedDays: [], mapFiltered: 0, savedCopies: [], unconfirmedGpxFolders: [] }
         missionGeneration += 1
         sourceRequest++
+        checking = undefined
+        awaitingSources = false
         sourceVersion = ''
         sourceNotice = null
         sourceError = ''
@@ -435,10 +441,6 @@ export async function startGpxRuntime(
             : state.error,
         }
         publishRuntime()
-        await refreshSources()
-        if (token !== refreshToken || state.activeMissionId !== missionId) return
-        await refreshMap(missionId, () => token === refreshToken && state.activeMissionId === missionId)
-        await savedWatches
       } catch (error) {
         if (token !== refreshToken || state.activeMissionId !== missionId) {
           return
@@ -458,9 +460,12 @@ export async function startGpxRuntime(
           error: appendErrorMessage(state.error, toErrorMessage(error)),
         }
         publishRuntime()
-        await refreshMap(missionId, () => token === refreshToken && state.activeMissionId === missionId)
-        await savedWatches
       }
+      const before = mapRefreshToken
+      await refreshSources()
+      if (token !== refreshToken || state.activeMissionId !== missionId) return
+      if (before === mapRefreshToken) await refreshMap(missionId, () => token === refreshToken && state.activeMissionId === missionId)
+      await savedWatches
     },
     loadNextImports: async () => {
       if (state.activeMissionId === null || nextImportCursor === null || state.loadingMoreImports) return
@@ -829,6 +834,19 @@ export async function startGpxRuntime(
 
   /** A source check never changes layer preferences, retired evidence, or track geometry. */
   async function refreshSources(complete = false, confirm?: string): Promise<boolean> {
+    // Let disk observations commit before a colour or outing refresh reads their mirror.
+    const generation = missionGeneration
+    while (checking) {
+      await checking
+      if (generation !== missionGeneration) return false
+    }
+    const request = readSources(complete, confirm)
+    if (!complete) return request
+    checking = request
+    try { return await request } finally { if (checking === request) checking = undefined }
+  }
+
+  async function readSources(complete: boolean, confirm?: string): Promise<boolean> {
     const read = dependencies.watchedFolderStore?.readGpxSources
     const mission = state.activeMissionId
     if (!mission || !read) return true
@@ -848,12 +866,15 @@ export async function startGpxRuntime(
       state = { ...state, ...next, gpxSourceWarning: sourceError ? sourceError + (sourceNotice ?? '') : sourceNotice }
     } catch (error) {
       if (token !== sourceRequest) return false
-      sourceError = 'GPX source status uncertain. ' + describeWatchError(error) + ' Rescan watches. '
+      const reason = describeWatchError(error)
+      sourceError = 'GPX source status uncertain. ' + reason + (reason.includes('newer release') ? ' ' : ' Rescan watches. ')
       state = { ...state, gpxSourceWarning: sourceError + (sourceNotice ?? '') }
+      if (awaitingSources) await refreshMap(mission, () => token === sourceRequest)
       publishRuntime()
       return false
     }
-    publishRuntime()
+    await controller.selectTracks!(mission, state.omittedTracks ?? [], state.omittedDays ?? [])
+    if (token === sourceRequest) publishRuntime()
     return true
   }
 
@@ -1330,13 +1351,17 @@ export async function startGpxRuntime(
    * Re-reads the whole map projection. On failure the last map stays drawn and the operator is told,
    * so a track never disappears without words [DON-350] [M-87].
    */
-  async function refreshMap(missionId: string, isCurrent: () => boolean): Promise<void> {
+  async function refreshMap(missionId: string, isCurrent: () => boolean, filtering = false): Promise<void> {
     const listMapPage = dependencies.gpxStore.listGpxMapProjectionPage
     if (listMapPage === undefined) return
     const token = ++mapRefreshToken
     const readFrom = presentationSequence
     const stillCurrent = () => token === mapRefreshToken && isCurrent()
     try {
+      // Remember day changes made before the first source snapshot, even if no files are missing.
+      awaitingSources = !!dependencies.watchedFolderStore?.readGpxSources && !sourceVersion && !sourceError
+      if (awaitingSources) return
+      if (!sourceVersion && sourceError) throw new Error(sourceError)
       const projection = await readGpxMapProjection({ listGpxMapProjectionPage: listMapPage }, missionId, stillCurrent, selection)
       if (projection === null || !stillCurrent()) return
       state = {
@@ -1350,7 +1375,10 @@ export async function startGpxRuntime(
       }
     } catch (error) {
       if (!stillCurrent()) return
-      state = { ...state, mapCountScope: 'stale', mapCoverageNotice: describeGpxMapRefreshFailure(state.mapImports.length, toErrorMessage(error)) }
+      const reason = toErrorMessage(error)
+      state = { ...state, mapCountScope: 'stale', mapCoverageNotice: filtering
+        ? 'GPX map not refreshed. Selection unconfirmed. Tracks may be missing. Retry the selection. ' + reason
+        : describeGpxMapRefreshFailure(state.mapImports.length, reason) }
     }
     publishRuntime()
   }

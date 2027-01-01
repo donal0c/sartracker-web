@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { createRequire } from 'node:module'
+import { createHash } from 'node:crypto'
 import { runInNewContext } from 'node:vm'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -486,6 +487,29 @@ describe('watched GPX folders through IPC across a restart [DON-337]', () => {
     } finally { await db.prepareClose(); db.close() }
   })
 
+  it('repairs an empty presence snapshot from its mirror but refuses future versions', async () => {
+    const profile = await mkdtemp(path.join(tmpdir(), 'gpx-empty-'))
+    directories.push(profile)
+    const db = createElectronMissionStore({ userDataPath: profile })
+    try {
+      const { id } = await db.createMission({ name: 'Empty' })
+      const { bridge } = startAppRun(profile, profile, [], db)
+      const digest = (text: string) => createHash('sha256').update(text).digest('hex')
+      const file = path.join(profile, 'gpx-presence-' + digest(id) + '.json')
+      const scan = () => bridge.readGpxSources(id, true, '', JSON.stringify([[], null]))
+      await writeFile(file + '.backup', JSON.stringify({ version: 1, check: digest('{}'), entries: {} }))
+      await writeFile(file, '{')
+      await scan()
+      await expect(bridge.readGpxSources(id)).resolves.toMatchObject({ missingGpxIds: [] })
+      await writeFile(file, '{"version":2}')
+      await expect(scan()).rejects.toThrow(/newer release/)
+      expect(await readFile(file, 'utf8')).toBe('{"version":2}')
+    } finally {
+      await db.prepareClose()
+      db.close()
+    }
+  })
+
   it.each([true, false])('keeps both identities after a copy changes (original changed %s) and watches are removed and re-added [DON-536]', async (originalChanged) => {
     const profile = await mkdtemp(path.join(tmpdir(), 'gpx-profile-'))
     const root = await mkdtemp(path.join(tmpdir(), 'gpx-drop-'))
@@ -523,6 +547,19 @@ describe('watched GPX folders through IPC across a restart [DON-337]', () => {
       await save([])
       expect((await bridge.readGpxSources(missionId)).missingGpxIds?.slice().sort()).toEqual([original, changed].sort())
       await expect(read()).rejects.toThrow(/watches changed/i)
+      const other = await mkdtemp(path.join(tmpdir(), 'gpx-other-'))
+      directories.push(other)
+      const sibling = startAppRun(profile, other, [], db).bridge
+      await sibling.chooseGpxDirectoryPath()
+      await sibling.saveWatchedGpxFolders({ missionId, paths: [other] })
+      const third = path.join(other, 'third.gpx')
+      await writeFile(third, bytes.replace('52.1', '52.3'))
+      await sibling.missionStore.importGpxEvidencePaths({ missionId, paths: [third], skipRetiredSources: true })
+      const retained = await sibling.readGpxSources(missionId, true, '', JSON.stringify([[other], null]))
+      expect(Object.keys(retained.gpxSources!)).toHaveLength(3)
+      expect(retained.missingGpxIds?.slice().sort()).toEqual([original, changed].sort())
+      await save([root])
+      expect((await read()).missingGpxIds?.slice().sort()).toEqual([original, changed].sort())
       await writeFile(originalChanged ? two : one, bytes)
       await save([root])
       expect((await read()).missingGpxIds).toEqual([changed])

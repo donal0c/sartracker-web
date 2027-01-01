@@ -13,11 +13,17 @@ it('keeps duplicates, missing and unallocated distinct across pages without name
     lost: { ...row('/root/SA1/c'), missingPaths: ['/root/SA1/c'] },
     moved: { ...row('/root/SA1/d', '/root/SA10/d'), missingPaths: ['/root/SA1/d'] },
     retired: { ...row('/root/SA1/e'), retired: true },
-  }, ['/root'])
+  }, ['/root'], '/root')
   expect(groups.get('/root/SA1')).toHaveLength(1050)
   expect(groups.get('/root/SA10')).toEqual(['other', 'moved'])
   expect(groups.get('')).toEqual(['loose', 'lost'])
   expect(groups.get('shared')).toEqual(['duplicate'])
+})
+
+it('keeps linked folder keys when the parent watch is replaced by direct child watches', () => {
+  const records = { a: row('/mission/SA1/a'), b: row('/mission/SA10/b') }
+  expect(areaGroups(records, ['/mission/SA1']).get('/mission/SA1')).toEqual(['a'])
+  expect(areaGroups(records, ['/mission/SA1']).get('')).toEqual(['b'])
 })
 
 it('fits every visible segment and refuses invalid or partial bounds', () => {

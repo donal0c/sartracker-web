@@ -51,6 +51,35 @@ async function startRuntime(options: {
 }
 
 describe('watched GPX folders survive a restart [DON-337]', () => {
+  it('keeps the newer-release explanation without instructing the operator to retry a scan', async () => {
+    const { store } = createSavedWatches()
+    const readGpxSources = vi.fn().mockRejectedValue(new Error('GPX source status requires a newer release.'))
+    const { controller, state } = await startRuntime({ watchedFolderStore: Object.assign(store, { readGpxSources }) })
+    await controller.refreshMission('m')
+    expect(state()?.gpxSourceWarning).toContain('newer release')
+    expect(state()?.gpxSourceWarning).not.toMatch(/rescan/i)
+  })
+
+  it('does not let a presentation refresh cancel an in-flight complete presence scan', async () => {
+    const { store } = createSavedWatches({ m: ['/drop'] })
+    let finish!: () => void
+    const readGpxSources = vi.fn().mockResolvedValue({ version: 'a', missingGpxIds: [] })
+    const { controller, state } = await startRuntime({ watchedFolderStore: Object.assign(store, { readGpxSources }) })
+    await controller.refreshMission('m')
+    readGpxSources.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ version: 'b', missingGpxIds: ['lost'] })
+    }))
+    const scan = controller.rescanWatchedDirectories()
+    await vi.waitFor(() => expect(finish).toBeDefined())
+    readGpxSources.mockResolvedValue({ version: 'b', missingGpxIds: ['lost'] })
+    const refresh = controller.refreshMission('m')
+    await new Promise(resolve => setTimeout(resolve, 0))
+    finish()
+    expect(await scan).toMatchObject({ outcome: 'empty' })
+    await refresh
+    expect(state()?.missingGpxIds).toEqual(['lost'])
+  })
+
   it('only confirms absences after every watched location succeeds and drops late mission results [DON-536]', async () => {
     const { store } = createSavedWatches({ m: ['/drop', '/other'] })
     const readGpxSources = vi.fn().mockResolvedValue({ version: 'a', gpxSources: {}, missingGpxIds: [], returnedRetiredGpxIds: [] })

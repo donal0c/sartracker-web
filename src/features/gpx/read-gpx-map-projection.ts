@@ -104,7 +104,7 @@ export function describeGpxMapRefreshFailure(shown: number, reason: string): str
 export function describeGpxMapCoverage(projection: GpxMapProjection): string | null {
   const drawn = projection.entries.length
   if (drawn >= projection.totalActive - (projection.filtered ?? 0) && projection.undrawn.length === 0 && !projection.truncated) {
-    return describeGpxGaps(projection.entries, projection.filtered ? `${projection.filtered} GPX tracks excluded by day, track filter or missing files. Check GPX in Tools.` : null)
+    return describeGpxGaps(projection.entries, projection.filtered ? `${projection.filtered} GPX track${projection.filtered === 1 ? '' : 's'} excluded by day, track filter or missing files. Check GPX in Tools.` : null)
   }
   const parts = [`Map shows ${drawn} of ${projection.totalActive} imported GPX tracks.`]
   if (projection.filtered) parts.push(`${projection.filtered} filtered or missing.`)

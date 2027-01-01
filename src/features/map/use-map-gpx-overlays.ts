@@ -38,6 +38,18 @@ export function useMapGpxOverlays(options: UseMapGpxOverlaysOptions): void {
 
   useEffect(() => {
     const map = options.mapRef.current
+    if (!map) return
+    activeMap = map
+    listeners.forEach(listener => listener())
+    return () => {
+      if (activeMap !== map) return
+      activeMap = null
+      listeners.forEach(listener => listener())
+    }
+  }, [options.mapReadyVersion, options.mapRef])
+
+  useEffect(() => {
+    const map = options.mapRef.current
 
     if (map === null) {
       return
@@ -53,14 +65,7 @@ export function useMapGpxOverlays(options: UseMapGpxOverlaysOptions): void {
       )
     }
 
-    const stop = registerMapOverlaySync(map, 'gpx', 'gpx', synchronizeOverlay)
-    activeMap = map
-    listeners.forEach(listener => listener())
-    return () => {
-      if (activeMap === map) activeMap = null
-      listeners.forEach(listener => listener())
-      stop()
-    }
+    return registerMapOverlaySync(map, 'gpx', 'gpx', synchronizeOverlay)
   }, [
     groupVisibility,
     hiddenImportIds,
