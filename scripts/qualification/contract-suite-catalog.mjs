@@ -65,7 +65,7 @@ const STRICT_RESPONSIVENESS_FILES = Object.freeze([
   'electron-archive-plaintext-sweep-integration', 'electron-archive-registry', 'electron-cleanup-live-write-contention', 'electron-cleanup-retained-gpx',
   'electron-coverage-ledger', 'electron-history-piece-responsiveness', 'electron-mission-evidence-versioning', 'electron-mission-review-read-query-runner',
   'electron-search-operations-page', 'electron-startup-write-responsiveness', 'ingest-anomaly-outbox',
-  'main-event-loop-probe', 'stationary-attention-projection', 'release-responsiveness',
+  'main-event-loop-probe', 'stationary-attention-projection', 'release-responsiveness', 'settings-access-responsiveness',
 ].map((name) => `tests/unit/${name}.test.ts`))
 
 /** Resolve a fixed selection from the exact checkout inventory; empty selections fail closed. */
