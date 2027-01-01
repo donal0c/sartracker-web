@@ -34,6 +34,7 @@ function registerGpxWatchedFolderHandlers(options) {
         return await read(mission, complete, version, scope, confirm)
       } catch (error) {
         await warn('gpx_source_presence_failed', { code: error?.code ?? 'REFUSED' })
+        if (error?.code === 'NEWER') throw error
         if (error?.code) throw new Error('GPX source check unavailable. Check the drive and profile, then rescan.')
         throw error
       }

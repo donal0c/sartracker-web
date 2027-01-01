@@ -39,6 +39,8 @@ it('keeps unallocated, duplicate and missing records available and refuses group
     selectTracks.mockClear()
     expect(buttons.find(button => button.textContent === 'Zoom to group')?.disabled).toBe(true)
     const select = host.querySelector('select')!
+    expect(select.selectedOptions[0]?.textContent).toBe('Unallocated (1)')
+    expect(select.options[0]?.textContent).toBe('All tracks (2)')
     act(() => { select.value = 'shared'; select.dispatchEvent(new Event('change', { bubbles: true })) })
     expect(host.textContent).toContain('2 copies')
     act(() => buttons.find(button => button.textContent === 'Hide group')!.click())

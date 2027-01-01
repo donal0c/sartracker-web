@@ -174,17 +174,21 @@ function createGpxSourceReader({ userDataPath, missionStore, watchedFolderStore,
           JSON.stringify(rows) !== JSON.stringify(missionStore.readGpxSourceRows(missionId, true))) {
           throw new Error('GPX watches or saved tracks changed. Rescan to verify sources.')
         }
-        const ordered = Object.fromEntries(observations.filter(e => entries[e.key]).map(e => [e.key, entries[e.key]]))
+        // An empty catalogue is no evidence that earlier observations should be forgotten.
+        const ordered = observations.length
+          ? Object.fromEntries(observations.filter(e => entries[e.key]).map(e => [e.key, entries[e.key]]))
+          : previous
         const check = digest(JSON.stringify(ordered))
         const payload = { version: 1, check, entries: ordered }
-        if (observations.length && check !== copy?.check) {
+        const persist = observations.length || copy || backup
+        if (persist && check !== copy?.check) {
           await appendLineDurably(file + '.audit', { at: new Date().toISOString(), event: 'source_status_requested', check,
             previous: copy?.check, confirmedLocation: confirm, missing: observations.filter(e => entries[e.key]?.missing).map(e => e.key) })
           if (mainRead.status === 'rejected') await fs.rename(file, file + '.damaged-' + require('node:crypto').randomUUID())
           await writeJsonDurably(file, payload)
           await appendLineDurably(file + '.audit', { at: new Date().toISOString(), event: 'source_status_saved', check })
         }
-        if (observations.length && check !== backup?.check) {
+        if (persist && check !== backup?.check) {
           if (backupRead.status === 'rejected') await fs.rename(file + '.backup', file + '.backup.damaged-' + require('node:crypto').randomUUID())
           await writeJsonDurably(file + '.backup', payload)
         }

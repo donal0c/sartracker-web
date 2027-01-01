@@ -2,9 +2,10 @@ import { folderPrefix } from './gpx-area-folders'
 import type { GpxSourceRecord } from './gpx-source-state'
 
 /** Present a distinct track once. A shared track cannot be hidden on another area's behalf. */
-export function areaGroups(records: Readonly<Record<string, GpxSourceRecord>>, roots: readonly string[]) {
+export function areaGroups(records: Readonly<Record<string, GpxSourceRecord>>, roots: readonly string[], areaRoot?: string | null) {
   const groups = new Map<string, string[]>([['', []], ['shared', []]])
   const prefixes = roots.map(folderPrefix)
+  const direct = new Set(roots.filter(root => root !== areaRoot))
   for (const [id, record] of Object.entries(records)) {
     if (record.retired) continue
     const folders = new Set<string>()
@@ -13,7 +14,7 @@ export function areaGroups(records: Readonly<Record<string, GpxSourceRecord>>, r
       if (missing.has(path)) continue
       const separator = path.startsWith('/') ? '/' : '\\'
       const parent = path.slice(0, path.lastIndexOf(separator))
-      folders.add(prefixes.some(prefix => parent.startsWith(prefix)) ? parent : '')
+      folders.add(direct.has(parent) || prefixes.some(prefix => parent.startsWith(prefix)) ? parent : '')
     }
     const key = folders.size > 1 ? 'shared' : [...folders][0] ?? ''
     const ids = groups.get(key) ?? []

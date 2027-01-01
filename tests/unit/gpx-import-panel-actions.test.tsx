@@ -692,6 +692,7 @@ describe('GPX operator action results [DON-274]', () => {
     await act(async () => {
       (host.querySelector(`[data-testid="${testId}"]`) as HTMLButtonElement).click()
       if (testId === 'gpx-area-open') await import('../../src/components/gpx-area-folders')
+      await vi.dynamicImportSettled()
     })
   }
   /** Reads each refused change the operator can see. */

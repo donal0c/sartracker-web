@@ -31,7 +31,8 @@ export default function GpxGroups({ missionId }: { missionId: string }) {
   const [day, setDay] = useState('*')
   const [page, setPage] = useState(0)
   const records = gpx.gpxSources
-  const groups = useMemo(() => areaGroups(records ?? {}, gpx.watchedDirectories), [records, gpx.watchedDirectories])
+  const groups = useMemo(() => areaGroups(records ?? {}, gpx.watchedDirectories, gpx.areaRoot),
+    [records, gpx.watchedDirectories, gpx.areaRoot])
 
   useEffect(() => {
     let active = true

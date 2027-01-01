@@ -16,7 +16,6 @@ export function GpxRuntimeBridge() {
   const missionPhase = useMissionStore((state) => state.phase)
   const controller = useGpxStore((state) => state.controller)
   const watchedDirectories = useGpxStore((state) => state.watchedDirectories)
-  const missing = useGpxStore(state => state.missingGpxIds)
   const omissions = useCoverageFilterStore(state => state.missionId === missionId ? state.dayOmissions : null)
   const watchResumePending = useGpxStore((state) => state.watchResumePending)
   const outingRevision = useOutingStore((state) => state.outings
@@ -37,7 +36,7 @@ export function GpxRuntimeBridge() {
       void controller?.selectTracks?.(missionId, current.omittedTracks,
         omissions?.filter(day => day.devices === null).map(day => day.id) ?? [])
     }
-  }, [missionId, controller, missing, omissions])
+  }, [missionId, controller, omissions])
 
   // Watches restored after a restart are scanned straight away, not after the first interval [DON-337].
   useEffect(() => {
