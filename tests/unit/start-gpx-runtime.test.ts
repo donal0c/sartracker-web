@@ -12,15 +12,17 @@ describe('startGpxRuntime', () => {
     const listGpxMapProjectionPage = vi.fn().mockResolvedValue({
       entries: [], totalActive: 1, filtered: 1, undrawn: [], nextCursor: null, truncated: false,
     })
+    const applyRuntime = vi.fn()
     const runtime = await startGpxRuntime({
       gpxStore: { listGpxImports: vi.fn().mockResolvedValue([]), deleteGpxImport: vi.fn(),
         upsertGpxImport: vi.fn(), listGpxMapProjectionPage },
       watchedFolderStore: { loadWatchedFolders: vi.fn().mockResolvedValue({ paths: [] }), saveWatchedFolders: vi.fn(),
         readGpxSources },
-      applyRuntime: vi.fn(),
+      applyRuntime,
     })
     const opening = runtime.refreshMission('a')
     await vi.waitFor(() => expect(finish).toBeDefined())
+    expect(applyRuntime.mock.lastCall?.[0].gpxSources).toBeUndefined()
     await runtime.selectTracks!('a', [], ['Monday'])
     expect(listGpxMapProjectionPage).not.toHaveBeenCalled()
     finish()

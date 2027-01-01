@@ -14,9 +14,10 @@ it('keeps duplicates, missing and unallocated distinct across pages without name
     moved: { ...row('/root/SA1/d', '/root/SA10/d'), missingPaths: ['/root/SA1/d'] },
     retired: { ...row('/root/SA1/e'), retired: true },
   }, ['/root'], '/root')
-  expect(groups.get('/root/SA1')).toHaveLength(1050)
+  expect(groups.get('/root/SA1')).toHaveLength(1051)
+  expect(groups.get('/root/SA1')).toContain('lost')
   expect(groups.get('/root/SA10')).toEqual(['other', 'moved'])
-  expect(groups.get('')).toEqual(['loose', 'lost'])
+  expect(groups.get('')).toEqual(['loose'])
   expect(groups.get('shared')).toEqual(['duplicate'])
 })
 
