@@ -52,6 +52,20 @@ async function startRuntime(options: {
 }
 
 describe('watched GPX folders survive a restart [DON-337]', () => {
+  it('clears the drive check error on a successful local read after the last watch is removed', async () => {
+    const { store } = createSavedWatches({ m: ['/a'] })
+    const readGpxSources = vi.fn().mockResolvedValueOnce({ version: '1', missingGpxIds: ['a'], gpxSourceWarning: 'Missing.' })
+      .mockRejectedValueOnce(new Error('Drive removed')).mockResolvedValue({ version: '1' })
+    const { controller, state } = await startRuntime({ watchedFolderStore: Object.assign(store, { readGpxSources }) })
+    await controller.refreshMission('m')
+    await controller.rescanWatchedDirectories()
+    expect(state()?.gpxSourceWarning).toContain('Drive removed')
+    controller.removeWatchedDirectory('/a')
+    await vi.waitFor(() => expect(readGpxSources).toHaveBeenCalledTimes(3))
+    expect(state()?.gpxSourceWarning).toBe('Missing.')
+    expect(state()?.missingGpxIds).toEqual(['a'])
+  })
+
   it('keeps the session copy and clears only a transient source error when status has not changed', async () => {
     const { store } = createSavedWatches({ m: ['/a'] })
     const readGpxSources = vi.fn().mockResolvedValueOnce({ version: '1', statusUnavailable: true, missingGpxIds: [],

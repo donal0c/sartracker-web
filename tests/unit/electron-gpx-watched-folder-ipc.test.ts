@@ -560,6 +560,7 @@ describe('watched GPX folders through IPC across a restart [DON-337]', () => {
     expect(repaired.unconfirmedGpxFolders).toHaveLength(1)
     expect(repaired.missingGpxIds).toEqual([])
     expect(repaired.heldGpxIds).toEqual(['one'])
+    expect(repaired.gpxSourceWarning).not.toContain('may still appear')
     expect((await bridge.readGpxSources('m')).heldGpxIds).toEqual(['one'])
     const damaged = (await readdir(profile)).filter(name => name.includes('.damaged-'))
     expect((await Promise.all(damaged.map(name => readFile(path.join(profile, name), 'utf8')))).sort()).toEqual(['{bad-backup', '{bad-main'])
@@ -572,7 +573,7 @@ describe('watched GPX folders through IPC across a restart [DON-337]', () => {
     expect(await readFile(status, 'utf8')).toBe('{"version":2}')
   })
 
-  it('holds a legacy track without a fingerprint through repair and a fresh app run', async () => {
+  it('keeps fingerprint-free legacy tracks visible with a warning after repair and a fresh app run', async () => {
     const profile = await mkdtemp(path.join(tmpdir(), 'gpx-legacy-'))
     directories.push(profile)
     const start = () => startAppRun(profile, profile, [], {
@@ -585,8 +586,13 @@ describe('watched GPX folders through IPC across a restart [DON-337]', () => {
     await writeFile(file, '{bad-main')
     const before = await bridge.readGpxSources('m')
     const repaired = await bridge.readGpxSources('m', true, '', JSON.stringify([[], null]), before.repairToken!)
-    expect(repaired.heldGpxIds).toEqual(['legacy'])
-    expect((await start().readGpxSources('m')).heldGpxIds).toEqual(['legacy'])
+    for (const result of [repaired, await start().readGpxSources('m')]) {
+      expect(result.heldGpxIds).toEqual([])
+      expect(result.missingGpxIds).toEqual([])
+      expect(result.unverifiedGpxCount).toBe(1)
+      expect(result.gpxSourceWarning).toContain('lack file fingerprints')
+      expect(result.gpxSources?.legacy?.unverifiable).toBe(true)
+    }
   })
 
   it.each(['already', 'during'])('keeps a track retired %s the first scan out of pending warnings', async when => {
