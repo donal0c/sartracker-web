@@ -1,0 +1,68 @@
+import React, { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+const reloadSettings = vi.hoisted(() => vi.fn())
+vi.mock('../../src/features/runtime/app-runtime-controller', () => ({ getAppRuntimeController: () => ({ reloadSettings }) }))
+
+describe('temporary tracking password panel [DON-221]', () => {
+  let root: Root
+  let host: HTMLDivElement
+  let active: boolean
+  let request: ReturnType<typeof vi.fn>
+  const find = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`)
+  async function show(loginFailed: boolean) {
+    const { TemporaryTrackingLogin } = await import('../../src/components/workspace/temporary-tracking-login')
+    await act(async () => root.render(React.createElement(TemporaryTrackingLogin, { loginFailed })))
+  }
+  async function submit(value: string) {
+    const field = find('temporary-login-password') as HTMLInputElement
+    await act(async () => {
+      field.value = value
+      ;(find('temporary-login-submit') as HTMLButtonElement).click()
+    })
+  }
+  beforeEach(() => {
+    active = false
+    request = vi.fn(async (input?: { password: string }) => {
+      if (!input) return { code: active ? 'active' : 'none' }
+      active = input.password === 'synthetic-temporary'
+      return { code: active ? 'active' : 'refused' }
+    })
+    Object.defineProperty(window, 'sartrackerElectron', { configurable: true, value: { temporaryTrackingLogin: request } })
+    reloadSettings.mockReset().mockResolvedValue(undefined)
+    host = document.body.appendChild(document.createElement('div'))
+    root = createRoot(host)
+  })
+  afterEach(() => {
+    act(() => root.unmount())
+    host.remove()
+    Reflect.deleteProperty(window, 'sartrackerElectron')
+  })
+
+  it('stays out of the way while the login works', async () => {
+    await show(false)
+    expect(host.textContent).toBe('')
+  })
+
+  it('reconnects with an accepted password, clears the field and says it is temporary', async () => {
+    await show(true)
+    expect(host.textContent).toMatch(/same.*server and account/iu)
+    await submit('synthetic-wrong')
+    expect(host.querySelector('[role="alert"]')?.textContent).toMatch(/refused/iu)
+    expect((find('temporary-login-password') as HTMLInputElement).value).toBe('')
+    expect(reloadSettings).not.toHaveBeenCalled()
+    await submit('synthetic-temporary')
+    expect(reloadSettings).toHaveBeenCalledWith({ forceConnect: true })
+    await show(false)
+    expect(find('temporary-login-active')?.textContent).toMatch(/until SAR Tracker closes/iu)
+    expect(host.innerHTML).not.toContain('synthetic-temporary')
+  })
+
+  it('says so when tracking cannot reconnect', async () => {
+    reloadSettings.mockRejectedValue(new Error('synthetic failure'))
+    await show(true)
+    await submit('synthetic-temporary')
+    expect(host.querySelector('[role="alert"]')?.textContent).toMatch(/could not reconnect.*press reconnect/iu)
+  })
+})

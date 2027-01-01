@@ -343,14 +343,13 @@ function assertLoginDestination(saved: AppSettings, input: AppSettingsDraft): vo
   if (reusesSavedLogin(saved, input)) throw new Error(LOGIN_DESTINATION_MESSAGE)
 }
 
+/** Keeps one login at most, like Electron, so none outlives the server it was typed for. */
 function updateBrowserSecret(input: AppSettingsDraft): void {
-  if (input.dataSource.clearSecret) {
-    delete browserSecrets[input.dataSource.authMode]
-    return
-  }
-
   const nextSecret = input.dataSource.secretInput.trim()
-  if (nextSecret !== '') {
+  if (!input.dataSource.clearSecret && nextSecret === '') return
+  delete browserSecrets.basic
+  delete browserSecrets.bearer
+  if (!input.dataSource.clearSecret) {
     browserSecrets[input.dataSource.authMode] = nextSecret
   }
 }

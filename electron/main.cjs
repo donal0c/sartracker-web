@@ -110,6 +110,8 @@ const LOAD_SETTINGS_CHANNEL = 'sartracker:load-app-settings'
 const SAVE_SETTINGS_CHANNEL = 'sartracker:save-app-settings'
 const SAVE_ORDINARY_SETTINGS_CHANNEL = 'sartracker:save-ordinary-settings'
 const LOAD_SETTINGS_ACCESS_CHANNEL = 'sartracker:load-settings-access'
+const LOAD_TEMPORARY_LOGIN_CHANNEL = 'sartracker:load-temporary-tracking-login'
+const TEMPORARY_LOGIN_CHANNEL = 'sartracker:temporary-tracking-login'
 const SETTINGS_ACCESS_CHANNEL = 'sartracker:settings-access'
 const TEST_TRACKING_CONNECTION_CHANNEL = 'sartracker:test-tracking-connection'
 const LOAD_RUNTIME_BOOTSTRAP_CHANNEL = 'sartracker:load-runtime-bootstrap-settings'
@@ -1586,6 +1588,24 @@ function registerIpcHandlers(
   missionIpcMain.handle(SETTINGS_ACCESS_CHANNEL, (event, input) => {
     validateIpcSender(event)
     return settingsAccess.request(event.sender, input)
+  })
+  const loginWindows = new WeakSet()
+  ipcMain.handle(LOAD_TEMPORARY_LOGIN_CHANNEL, async (event) => {
+    validateIpcSender(event)
+    return { code: await settingsStore.temporaryLogin.isActive() ? 'active' : 'none' }
+  })
+  // Needs no passphrase: it cannot change the server, the account or anything saved.
+  missionIpcMain.handle(TEMPORARY_LOGIN_CHANNEL, async (event, input) => {
+    validateIpcSender(event)
+    if (!loginWindows.has(event.sender)) {
+      loginWindows.add(event.sender)
+      event.sender.once('destroyed', settingsStore.temporaryLogin.drop)
+    }
+    const reply = await settingsStore.temporaryLogin.use(input?.password)
+    if (reply.code === 'active') {
+      appendRuntimeEvent(runtimeLog, { level: 'warn', event: 'temporary_tracking_login_started', fields: {} })
+    }
+    return reply
   })
   missionIpcMain.handle(SAVE_ORDINARY_SETTINGS_CHANNEL, (event, input) => {
     validateIpcSender(event)

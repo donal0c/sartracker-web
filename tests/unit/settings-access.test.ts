@@ -249,6 +249,49 @@ describe('local settings protection [DON-219, DON-221]', () => {
     })
   })
 
+  it.each([
+    ['the spare copy', [FILES[1]]],
+    ['the marker', [FILES[2]]],
+    ['the spare copy and the marker', [FILES[1], FILES[2]]],
+  ] as const)('never revives a spent passphrase or code when %s could not be saved and the main copy is then lost', async (_label, blocked) => {
+    const code = await setUp(open(), sender())
+    const access = open()
+    const window = sender()
+    const begun = await access.request(window, { action: 'beginRecovery', recoveryCode: code, passphrase: SECOND })
+    const fs = require('node:fs/promises') as typeof import('node:fs/promises')
+    const rename = fs.rename.bind(fs)
+    vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+      if (blocked.some(name => String(to) === file(name))) throw Object.assign(new Error('disk full'), { code: 'ENOSPC' })
+      return rename(from, to)
+    })
+    expect(await access.request(window, { action: 'confirm', ticket: begun.ticket, recoveryCode: begun.recoveryCode }))
+      .toMatchObject({ code: 'done', copyWarning: true })
+    vi.restoreAllMocks()
+    await rm(file(FILES[0]))
+
+    const restarted = open()
+    expect((await unlock(restarted, sender(), FIRST)).code).not.toBe('done')
+    expect((await restarted.request(sender(), { action: 'beginRecovery', recoveryCode: code, passphrase: FIRST })).code).not.toBe('confirm')
+    expect((await restarted.request(sender(), { action: 'beginSetup', passphrase: FIRST })).code).not.toBe('confirm')
+  })
+
+  it('keeps the old passphrase working when the spare copy cannot be retired first', async () => {
+    const code = await setUp(open(), sender())
+    const access = open()
+    const window = sender()
+    const begun = await access.request(window, { action: 'beginRecovery', recoveryCode: code, passphrase: SECOND })
+    const fs = require('node:fs/promises') as typeof import('node:fs/promises')
+    const remove = fs.rm.bind(fs)
+    vi.spyOn(fs, 'rm').mockImplementation(async (target, options) => {
+      if (String(target) === file(FILES[1])) throw Object.assign(new Error('denied'), { code: 'EACCES' })
+      return remove(target, options)
+    })
+    expect(await access.request(window, { action: 'confirm', ticket: begun.ticket, recoveryCode: begun.recoveryCode }))
+      .toMatchObject({ code: 'storage', state: 'locked' })
+    vi.restoreAllMocks()
+    expect(await unlock(open(), sender(), FIRST)).toMatchObject({ code: 'done' })
+  })
+
   describe('damage and loss', () => {
     it.each([FILES[0], FILES[1]])('repairs %s from the good copy and keeps the damaged one', async (name) => {
       await setUp(open(), sender())
@@ -283,6 +326,21 @@ describe('local settings protection [DON-219, DON-221]', () => {
       expect(await access.request(window, { action: 'beginSetup', passphrase: SECOND })).toMatchObject({ code: 'damaged' })
       expect(await unlock(access, window, FIRST)).toMatchObject({ code: 'damaged' })
       expect(await access.request(window, { action: 'beginRecovery', recoveryCode: code, passphrase: SECOND })).toMatchObject({ code: 'damaged' })
+    })
+
+    it('can be set up again only after support moves every protection file away, as documented', async () => {
+      const code = await setUp(open(), sender())
+      const { rename } = require('node:fs/promises') as typeof import('node:fs/promises')
+      await mkdir(file('settings-access-retired-2027-01-01'))
+      const retired = (name: string) => path.join(directory, 'settings-access-retired-2027-01-01', name)
+      await rename(file(FILES[0]), retired(FILES[0]))
+      await rename(file(FILES[1]), retired(FILES[1]))
+      expect(await open().status(sender())).toMatchObject({ state: 'damaged' })
+      await rename(file(FILES[2]), retired(FILES[2]))
+      expect(await open().status(sender())).toMatchObject({ state: 'unconfigured' })
+      await setUp(open(), sender(), SECOND)
+      expect(await unlock(open(), sender(), FIRST)).toMatchObject({ code: 'wrong' })
+      expect(await open().request(sender(), { action: 'beginRecovery', recoveryCode: code, passphrase: FIRST })).toMatchObject({ code: 'wrong' })
     })
 
     it('ends access already granted when the protection files are lost', async () => {

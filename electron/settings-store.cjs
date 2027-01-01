@@ -11,6 +11,7 @@ const { inspectOfficialMapPackageInWorker } = require('./official-map-package-in
 const { decodeOfficialMapTile } = require('./official-map-tile-decoder.cjs')
 const { createMapInstaller } = require('./official-map-install.cjs')
 const { fetchFromSameServer } = require('./traccar-fetch.cjs')
+const { createTemporaryTrackingLogin } = require('./temporary-tracking-login.cjs')
 
 const SETTINGS_FILE_NAME = 'settings.json'
 // A damaged settings.json is renamed to settings.json.corrupt-<timestamp> and
@@ -42,6 +43,7 @@ const DEFAULT_GROUP_URL_ERROR =
 const PROVIDER_URL_CREDENTIALS_ERROR =
   'Provider URL must not include embedded credentials. Enter credentials in the authentication fields.'
 const MAX_PROTECTED_CHANGES = 1_000
+const TEMPORARY_LOGIN_TIMEOUT_MS = 15_000
 const DEFAULT_INTERVAL_SECONDS = 30
 const MIN_INTERVAL_SECONDS = 5
 const MAX_INTERVAL_SECONDS = 3600
@@ -117,9 +119,26 @@ function createElectronSettingsStore(options) {
     }),
   })
 
+  const temporaryLogin = createTemporaryTrackingLogin({
+    readSaved: async () => {
+      const settings = await readPersisted()
+      return { settings, secret: await readSecret(settings.dataSource.authMode, settings.credentialGeneration) }
+    },
+    tryLogin: async (dataSource, secret) => {
+      try {
+        const result = await testTraccarConnection(dataSource, secret, AbortSignal.timeout(TEMPORARY_LOGIN_TIMEOUT_MS))
+        return result.ok ? 'ok' : result.refused ? 'refused' : 'unreachable'
+      } catch {
+        return 'unreachable'
+      }
+    },
+    isSearchRunning: async () => await options.getActiveMission() !== null,
+  })
+
   return {
+    temporaryLogin,
     mapInstaller,
-    loadAppSettings,
+    loadAppSettings: () => loadAppSettings(),
     saveAppSettings,
     saveOrdinarySettings,
     loadRuntimeBootstrapSettings,
@@ -189,8 +208,9 @@ function createElectronSettingsStore(options) {
       .catch(() => undefined)
   }
 
-  async function loadAppSettings() {
-    const persisted = await readPersisted()
+  /** @param {boolean} [holdsQueue] true inside the Save queue, which must never wait for itself */
+  async function loadAppSettings(holdsQueue = false) {
+    const persisted = await readPersisted(holdsQueue)
     persisted.officialMaps.packages = persisted.officialMaps.packages.map(revalidateOfficialMapPackage)
     return toView(
       persisted,
@@ -311,6 +331,8 @@ function createElectronSettingsStore(options) {
         ...(changed.length === 0 ? [] : [{ recordedAt: now().toISOString(), authority: 'local_settings_passphrase', changed }]),
       ].slice(-MAX_PROTECTED_CHANGES)
       if (protectedChanges.length > 0) next.protectedChanges = protectedChanges
+      if (['providerType', 'baseUrl', 'authMode', 'email'].some((key) => previous.dataSource[key] !== next.dataSource[key])
+        || input.dataSource.clearSecret || readOptionalString(input.dataSource.secretInput).trim() !== '') temporaryLogin.drop()
       const credentialGeneration = await updateSecrets(
         input.dataSource,
         previous.credentialGeneration,
@@ -396,13 +418,14 @@ function createElectronSettingsStore(options) {
       ...(previous.settingsRecovery === null ? {} : { settingsRecoveryPending: previous.settingsRecovery }),
     }
     await writeJsonAtomically(settingsPath, next)
-    return loadAppSettings()
+    return loadAppSettings(true)
   }
 
   async function loadRuntimeBootstrapSettings(forceConnect = false) {
     const persisted = await readPersisted()
     const hasUnusedRoots = describeUnusedMissionRoots(persisted.unusedMissionRoots) !== null
-    const secretResult = await readSecret(
+    const temporaryPassword = temporaryLogin.passwordFor(persisted)
+    const secretResult = temporaryPassword !== null ? { value: temporaryPassword } : await readSecret(
       persisted.dataSource.authMode,
       persisted.credentialGeneration,
     )
@@ -467,7 +490,7 @@ function createElectronSettingsStore(options) {
       return { ok: false, message: 'Select the Traccar HTTP provider first.' }
     }
 
-    const secret = await resolveDraftSecret(input.dataSource)
+    const secret = await resolveDraftSecret(input.dataSource, persisted.credentialGeneration)
     if (secret === null) {
       return { ok: false, message: 'A provider secret is required before testing the connection.' }
     }
@@ -476,7 +499,12 @@ function createElectronSettingsStore(options) {
     return savedOnly ? { ...result, message: `Tested the saved connection, not unsaved changes. ${result.message}` } : result
   }
 
-  async function resolveDraftSecret(dataSource) {
+  /**
+   * Reads the login for a connection test. `credentialGeneration` comes from the
+   * same settings read as the address, so a login saved meanwhile for another
+   * server does not match and is refused rather than sent [DON-219].
+   */
+  async function resolveDraftSecret(dataSource, credentialGeneration) {
     if (dataSource.clearSecret) {
       return null
     }
@@ -486,8 +514,7 @@ function createElectronSettingsStore(options) {
       return nextSecret
     }
 
-    const persisted = await readPersisted()
-    const result = await readSecret(dataSource.authMode, persisted.credentialGeneration)
+    const result = await readSecret(dataSource.authMode, credentialGeneration)
     if (result.unsafeReason !== undefined) {
       throw new Error(result.unsafeReason)
     }
@@ -653,12 +680,13 @@ function createElectronSettingsStore(options) {
     await writeJsonAtomically(credentialsPath, next, { mode: CREDENTIAL_FILE_MODE })
   }
 
-  async function testTraccarConnection(dataSource, secret) {
+  async function testTraccarConnection(dataSource, secret, signal) {
     const baseUrl = normalizeBaseUrl(dataSource.baseUrl)
 
     if (dataSource.authMode === 'basic') {
       const sessionResponse = await fetchFn(`${baseUrl}/api/session`, {
         method: 'POST',
+        ...(signal === undefined ? {} : { signal }),
         headers: {
           'Content-Type': 'application/x-www-form-urlencoded',
         },
@@ -669,10 +697,14 @@ function createElectronSettingsStore(options) {
       })
 
       if (!sessionResponse.ok) {
-        return { ok: false, message: `Authentication failed: ${sessionResponse.status}` }
+        return {
+          ok: false, message: `Authentication failed: ${sessionResponse.status}`,
+          ...(signal === undefined ? {} : { refused: isRefusal(sessionResponse) }),
+        }
       }
 
       const devicesResponse = await fetchFn(`${baseUrl}/api/devices`, {
+        ...(signal === undefined ? {} : { signal }),
         headers: {
           Accept: 'application/json',
           Authorization: `Basic ${Buffer.from(`${dataSource.email.trim()}:${secret}`).toString('base64')}`,
@@ -684,6 +716,7 @@ function createElectronSettingsStore(options) {
         message: devicesResponse.ok
           ? 'Connection successful.'
           : `Device fetch failed: ${devicesResponse.status}`,
+        ...(signal === undefined ? {} : { refused: isRefusal(devicesResponse) }),
       }
     }
 
@@ -701,6 +734,11 @@ function createElectronSettingsStore(options) {
         : `Device fetch failed: ${devicesResponse.status}`,
     }
   }
+}
+
+/** True when the server answered and said no to the login itself. */
+function isRefusal(response) {
+  return response.status === 401 || response.status === 403
 }
 
 /**

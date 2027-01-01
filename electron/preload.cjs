@@ -1337,6 +1337,11 @@ contextBridge.exposeInMainWorld('sartrackerElectron', {
   settingsAccess(input) {
     return ipcRenderer.invoke('sartracker:settings-access', input)
   },
+  temporaryTrackingLogin(input) {
+    return input === undefined
+      ? ipcRenderer.invoke('sartracker:load-temporary-tracking-login')
+      : ipcRenderer.invoke('sartracker:temporary-tracking-login', input)
+  },
   saveOrdinarySettings(input) {
     return ipcRenderer.invoke('sartracker:save-ordinary-settings', input)
   },

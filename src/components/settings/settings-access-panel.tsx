@@ -68,7 +68,7 @@ export function SettingsAccessPanel({ status, request }: Pick<SettingsAccess, 'r
     return <Panel tone="warning" title="Protected settings are locked">
       <p>
         The settings protection files on this computer are missing or damaged. Searches, tracking, weather links and
-        coordinate display still work. Contact SAR Tracker support.
+        coordinate display still work. Your team lead must contact SAR Tracker support to set protection up again.
       </p>
     </Panel>
   }
@@ -108,7 +108,7 @@ export function SettingsAccessPanel({ status, request }: Pick<SettingsAccess, 'r
       <p>
         {step === 'setup'
           ? 'The team lead should do this. Choose one passphrase for the people who look after this computer.'
-          : 'Enter the code your team lead kept, then choose a new passphrase. You will get a new code.'}
+          : 'Enter the code your team lead kept, then choose a new passphrase. You will get a new code. If the code is lost too, your team lead must contact SAR Tracker support. There is no other way to unlock these settings.'}
       </p>
       <form className="space-y-3" onSubmit={(event) => void submit(event)} ref={form}>
         {step === 'recover' ? <Secret label="Recovery code" name="code" plain testId="settings-access-old-code" /> : null}

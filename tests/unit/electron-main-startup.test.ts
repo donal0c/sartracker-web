@@ -2824,6 +2824,31 @@ describe('Electron main startup', () => {
       }
     })
 
+    it('accepts a temporary password mid-search while locked, without storing, logging or unlocking anything', async () => {
+      const app = await startProtected()
+      await protect(app)
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => new Response('[]', {
+        status: String(init?.body ?? '').includes('password=synthetic-temporary')
+          || JSON.stringify(init?.headers).includes(Buffer.from('training:synthetic-temporary').toString('base64')) ? 200 : 401,
+      }))
+      expect(await app.invoke('temporary-tracking-login', { password: 'synthetic-temporary' })).toEqual({ code: 'noMission' })
+      await app.invoke('mission-store:create-mission', { name: 'Synthetic search' })
+      const before = [text('settings.json'), text('credentials.json')]
+      expect(await app.invoke('temporary-tracking-login', {
+        password: 'synthetic-temporary', baseUrl: 'https://other.invalid', email: 'other',
+      })).toEqual({ code: 'active' })
+      expect(await app.invoke('load-temporary-tracking-login')).toEqual({ code: 'active' })
+      expect((await app.invoke('load-runtime-bootstrap-settings', true)).trackingConfig)
+        .toEqual({ baseUrl: 'https://team.invalid', email: 'training', password: 'synthetic-temporary' })
+      expect(await app.invoke('load-settings-access')).toMatchObject({ state: 'locked' })
+      expect([text('settings.json'), text('credentials.json')]).toEqual(before)
+      await vi.waitFor(() => expect(text('logs/runtime.log')).toContain('temporary_tracking_login_started'))
+      expect(text('logs/runtime.log')).not.toContain('synthetic-temporary')
+      expect(JSON.stringify(await app.invoke('load-app-settings'))).not.toContain('synthetic-temporary')
+      app.event.sender.emit('destroyed')
+      expect(await app.invoke('load-temporary-tracking-login')).toEqual({ code: 'none' })
+    })
+
     it('checks again just before writing, after slow preparation', async () => {
       const app = await startProtected()
       await protect(app)

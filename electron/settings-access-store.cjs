@@ -4,7 +4,7 @@ const { createHash, randomUUID } = require('node:crypto')
 const fs = require('node:fs/promises')
 const path = require('node:path')
 
-const { syncDirectoryDurably, writeFileDurably } = require('./durable-file.cjs')
+const { removeFileDurably, syncDirectoryDurably, writeFileDurably } = require('./durable-file.cjs')
 
 const COPY_NAMES = Object.freeze(['settings-access.json', 'settings-access.backup.json'])
 // Written last. It outlives the loss of both copies, so lost protection is
@@ -67,6 +67,8 @@ function createSettingsAccessStore({ userDataPath, now = () => new Date() }) {
    * Publishes a new record if the stored one is still `expectedGeneration`
    * (0 when nothing is set up). The first copy is the commit point: once it is
    * in place the change has happened, and later copies only add redundancy.
+   * The old spare copy is retired first, so once the change has happened no
+   * file holding the spent passphrase or recovery code is left to come back.
    *
    * @returns {Promise<{ committed: boolean, healthy: boolean }>}
    */
@@ -76,6 +78,15 @@ function createSettingsAccessStore({ userDataPath, now = () => new Date() }) {
       const current = found.state === 'unconfigured' ? 0 : found.record?.generation
       if (current !== expectedGeneration) return { committed: false, healthy: false }
       const contents = seal(record)
+      if (found.state === 'configured') {
+        // The only remaining copy must be the proven one before the spare goes.
+        if (found.entries[0].seal !== sealOf(found.record)) {
+          await keepDamaged(copies[0], found.entries[0])
+          await writeFileDurably(copies[0], seal(found.record))
+        }
+        await keepDamaged(copies[1], found.entries[1])
+        await removeFileDurably(copies[1])
+      }
       try {
         await writeFileDurably(copies[0], contents)
       } catch (error) {
@@ -88,23 +99,24 @@ function createSettingsAccessStore({ userDataPath, now = () => new Date() }) {
     })
   }
 
-  /** Writes whatever is not already current. Returns false if a copy could not be written. */
+  /**
+   * Writes whatever is not already current, each file on its own so one failure
+   * does not stop the others. Returns false if any could not be written.
+   */
   async function publishCopies(record, entries) {
     const marker = { enrollmentId: record.enrollmentId, generation: record.generation }
-    try {
-      for (const [index, filePath] of copies.entries()) {
-        if (entries[index]?.seal === sealOf(record)) continue
+    let healthy = true
+    // The marker goes first: it is what stops an older copy being believed.
+    for (const [index, filePath, value] of [[2, enrolled, marker], [0, copies[0], record], [1, copies[1], record]]) {
+      if (entries[index]?.seal === sealOf(value)) continue
+      try {
         await keepDamaged(filePath, entries[index])
-        await writeFileDurably(filePath, seal(record))
+        await writeFileDurably(filePath, seal(value))
+      } catch {
+        healthy = false
       }
-      if (entries[2]?.seal !== sealOf(marker)) {
-        await keepDamaged(enrolled, entries[2])
-        await writeFileDurably(enrolled, seal(marker))
-      }
-      return true
-    } catch {
-      return false
     }
+    return healthy
   }
 
   /** Never writes over a file that could not be understood: it is kept beside the repair. */

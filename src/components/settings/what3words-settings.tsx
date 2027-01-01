@@ -3,7 +3,7 @@ import { requestWords, saveKeyFailure, wordMessages, type WordAction } from '../
 import { SettingsGroup } from './settings-fields'
 
 /** Secret entry stays outside the general settings draft, persistence and diagnostics. */
-export function What3wordsSettings({ locked }: { readonly locked: boolean }) {
+export function What3wordsSettings({ locked, onRefused }: { readonly locked: boolean, readonly onRefused: () => void }) {
   const input = useRef<HTMLInputElement>(null)
   const [busy, setBusy] = useState(false)
   const [temporary, setTemporary] = useState(false)
@@ -39,6 +39,7 @@ export function What3wordsSettings({ locked }: { readonly locked: boolean }) {
     setConfirm(false)
     const result = await requestWords(action === 'save' || action === 'session' ? { action, key }
       : action === 'test' ? { action, id: operation.testId! } : { action })
+    if (result.code === 'locked') onRefused()
     if (pending.current !== operation) return
     const status = await requestWords({ action: 'status' })
     if (pending.current !== operation) return

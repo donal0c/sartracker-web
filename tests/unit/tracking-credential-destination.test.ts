@@ -15,6 +15,7 @@ const require = createRequire(import.meta.url)
 type Store = {
   loadAppSettings(): Promise<AppSettings>
   saveAppSettings(input: AppSettingsDraft, options?: { getActiveMission(): Promise<null> }): Promise<AppSettings>
+  saveOrdinarySettings(input: Pick<AppSettingsDraft, 'weather'>): Promise<AppSettings>
   loadRuntimeBootstrapSettings(force: boolean): Promise<RuntimeBootstrapSettings>
   testTrackingConnection(input: AppSettingsDraft): Promise<{ ok: boolean; message: string }>
 }
@@ -109,6 +110,63 @@ describe('a saved tracking login goes only to the server it was saved for [DON-2
     await expect(store.saveAppSettings(edit(damaged, { ...LOGIN, baseUrl: OTHER, secretInput: '' }))).rejects.toThrow(NEEDS_LOGIN)
     await expect(store.testTrackingConnection(edit(damaged, { ...LOGIN, baseUrl: OTHER, secretInput: '' })))
       .rejects.toThrow(NEEDS_LOGIN)
+  })
+
+  it('never sends a login saved during a connection test to the earlier server', async () => {
+    const draft = createSettingsDraft(await store.loadAppSettings())
+    const files = require('node:fs/promises') as typeof import('node:fs/promises')
+    const read = files.readFile.bind(files)
+    const reads: Record<string, number> = {}
+    let saved = false
+    const spy = vi.spyOn(files, 'readFile').mockImplementation((async (...input: Parameters<typeof read>) => {
+      const name = path.basename(String(input[0]))
+      reads[name] = (reads[name] ?? 0) + 1
+      // The other server and its login are saved between the test's own reads.
+      if (!saved && reads[name] === 2) {
+        saved = true
+        await store.saveAppSettings(edit(DEFAULT_APP_SETTINGS, { ...LOGIN, baseUrl: OTHER, secretInput: 'synthetic-new' }))
+      }
+      return read(...input)
+    }) as typeof read)
+    const result = await store.testTrackingConnection(draft).catch((error: Error) => ({ ok: false, message: error.message }))
+    spy.mockRestore()
+    expect(saved).toBe(true)
+    expect(JSON.stringify(fetchFn.mock.calls)).not.toContain('synthetic-new')
+    expect(result.ok).toBe(false)
+  })
+
+  it('cannot block later saves when settings are damaged just after a weather save', async () => {
+    const files = require('node:fs/promises') as typeof import('node:fs/promises')
+    const rename = files.rename.bind(files)
+    let damaged = false
+    const spy = vi.spyOn(files, 'rename').mockImplementation(async (from, to) => {
+      await rename(from, to)
+      if (!damaged && path.basename(String(to)) === 'settings.json') {
+        damaged = true
+        await writeFile(String(to), '{')
+      }
+    })
+    const settle = <T,>(work: Promise<T>) => Promise.race([
+      work.then(() => 'settled', () => 'settled'), new Promise(resolve => setTimeout(() => resolve('blocked'), 1_500)),
+    ])
+    const ordinary = store.saveOrdinarySettings({ weather: { links: [] } })
+    expect(await settle(ordinary)).toBe('settled')
+    spy.mockRestore()
+    expect(await settle(store.saveOrdinarySettings({ weather: { links: [] } }))).toBe('settled')
+  })
+
+  it.each([
+    ['saving a token', { secretInput: 'synthetic-token' }],
+    ['clearing the login', { clearSecret: true }],
+  ] as const)('forgets every browser login after %s for another server', async (_label, change) => {
+    const browserFetch = vi.fn(async () => new Response('[]', { status: 200 }))
+    vi.stubGlobal('fetch', browserFetch)
+    await saveAppSettings(edit(DEFAULT_APP_SETTINGS, LOGIN))
+    const moved = await saveAppSettings(edit(DEFAULT_APP_SETTINGS, { ...LOGIN, secretInput: '', baseUrl: OTHER, authMode: 'bearer', ...change }))
+    await expect(testTrackingConnection(edit(moved, { authMode: 'basic' }))).resolves.toMatchObject({ ok: false })
+    const back = await saveAppSettings(edit(moved, { authMode: 'basic' }))
+    expect(back.dataSource.secretPresent).toBe(false)
+    expect(JSON.stringify(browserFetch.mock.calls)).not.toContain('synthetic-saved')
   })
 
   it('applies the same rule in browser testing mode', async () => {

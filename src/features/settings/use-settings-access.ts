@@ -12,6 +12,8 @@ export type SettingsAccess = {
   readonly locked: boolean
   /** Runs one action, or with no action reads the current state again. */
   readonly request: (action?: SettingsAccessAction) => Promise<SettingsAccessReply>
+  /** Checks again after something outside Settings may have ended access. */
+  readonly refresh: () => void
 }
 
 /**
@@ -21,10 +23,12 @@ export type SettingsAccess = {
 export function useSettingsAccess(active: boolean): SettingsAccess {
   const [status, setStatus] = useState<SettingsAccessStatus | null>(null)
   const latest = useRef(0)
+  const acting = useRef(0)
   const supported = window.sartrackerElectron?.loadSettingsAccess !== undefined
 
   const request = useCallback(async (action?: SettingsAccessAction): Promise<SettingsAccessReply> => {
     const id = ++latest.current
+    if (action) acting.current += 1
     let reply: SettingsAccessReply
     try {
       const bridge = window.sartrackerElectron!
@@ -32,10 +36,29 @@ export function useSettingsAccess(active: boolean): SettingsAccess {
     } catch {
       // No answer is not permission.
       reply = { code: 'failed', state: 'error' }
+    } finally {
+      if (action) acting.current -= 1
     }
     if (id === latest.current) setStatus(reply)
     return reply
   }, [])
+
+  // An action already on its way reports the state it leaves; asking now could
+  // only bring back an older answer.
+  const refresh = useCallback(() => {
+    if (active && supported && acting.current === 0) void request()
+  }, [active, supported, request])
+
+  // Sleep and screen lock end access in the desktop app without this window
+  // doing anything, and its timers can pause while the computer sleeps.
+  useEffect(() => {
+    window.addEventListener('focus', refresh)
+    document.addEventListener('visibilitychange', refresh)
+    return () => {
+      window.removeEventListener('focus', refresh)
+      document.removeEventListener('visibilitychange', refresh)
+    }
+  }, [refresh])
 
   useEffect(() => {
     if (!active || !supported) return
@@ -68,5 +91,5 @@ export function useSettingsAccess(active: boolean): SettingsAccess {
     }
   }, [status, request])
 
-  return { status, request, locked: supported && status?.state !== 'unconfigured' && status?.state !== 'unlocked' }
+  return { status, request, refresh, locked: supported && status?.state !== 'unconfigured' && status?.state !== 'unlocked' }
 }

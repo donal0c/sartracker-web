@@ -50,6 +50,52 @@ async function open(page: Page, state: State) {
 
 const calls = (page: Page) => page.evaluate(() => (window as unknown as { __calls: Calls }).__calls.map(({ action }) => action))
 
+test('offers a temporary password in the Tracking panel when the login fails mid-search [DON-221]', async ({ page }, info) => {
+  await page.route((url) => url.hostname !== '127.0.0.1' && url.hostname !== 'localhost', (route) => route.abort())
+  await page.setViewportSize({ width: 1180, height: 760 })
+  await page.goto('/?missionHarness=1')
+  await openMissionPanel(page)
+  await page.getByTestId('mission-name-input').fill('Synthetic search')
+  await page.getByTestId('mission-start-btn').click()
+  await expect(page.getByTestId('ws-mission-phase')).toContainText('Running')
+  const status = (failed: boolean) => page.evaluate((loginFailed) =>
+    window.__SARTRACKER_BROWSER_HARNESS__!.injectTrackingSnapshot({ devices: [], positions: [], breadcrumbs: [] }, {
+      mode: loginFailed ? 'offline' : 'online', consecutiveFailures: loginFailed ? 1 : 0, recovered: false, lastSuccessAt: null,
+      warning: loginFailed ? 'TRACKING AUTHENTICATION FAILED — check Traccar credentials.' : null,
+      ...(loginFailed ? { warningCodes: ['auth_failed' as const] } : {}),
+    }), failed)
+  await page.evaluate(() => {
+    let active = false
+    Object.defineProperty(window, 'sartrackerElectron', { value: {
+      archiveReview: { supported: false },
+      loadRuntimeBootstrapSettings: async () => ({ autosaveEnabled: false, autosaveIntervalMs: 60_000, trackingPollIntervalMs: 30_000, trackingConfig: null }),
+      temporaryTrackingLogin: async (input?: { password: string }) => {
+        if (!input) return { code: active ? 'active' : 'none' }
+        active = input.password === 'synthetic-temporary'
+        return { code: active ? 'active' : 'refused' }
+      },
+    } })
+  })
+  await status(true)
+  await page.getByTestId('ws-tracking-headline').click()
+  const field = page.getByTestId('temporary-login-password')
+  await field.scrollIntoViewIfNeeded()
+  await expect(field).toBeInViewport({ ratio: 1 })
+  await expect(page.getByTestId('temporary-login-submit')).toBeInViewport({ ratio: 1 })
+  await page.screenshot({ path: info.outputPath('temporary-login.png') })
+  await field.fill('synthetic-wrong')
+  await field.press('Enter')
+  await expect(page.getByTestId('ws-tracking-panel')).toContainText('refused that password')
+  await field.fill('synthetic-temporary')
+  await field.press('Enter')
+  await expect(page.getByTestId('temporary-login-active')).toBeVisible()
+  await status(false)
+  await expect(field).toHaveCount(0)
+  await expect(page.getByTestId('temporary-login-active')).toBeVisible()
+  expect(await page.content()).not.toContain('synthetic-temporary')
+  await page.screenshot({ path: info.outputPath('temporary-active.png') })
+})
+
 test('sets up protection only after the recovery code is typed back [DON-219]', async ({ page }, info) => {
   await open(page, 'unconfigured')
   const panel = page.getByTestId('settings-access')
@@ -115,7 +161,7 @@ test('unlocks with the keyboard, saves a protected change and locks on close [DO
 test('damaged protection stays locked while a search can still be started [DON-221]', async ({ page }, info) => {
   await open(page, 'damaged')
   const panel = page.getByTestId('settings-access')
-  await expect(panel).toContainText('Contact SAR Tracker support')
+  await expect(panel).toContainText('Your team lead must contact SAR Tracker support')
   await expect(panel.locator('button, input')).toHaveCount(0)
   await expect(page.getByTestId('settings-auto-connect')).toBeDisabled()
   await page.screenshot({ path: info.outputPath('damaged.png') })

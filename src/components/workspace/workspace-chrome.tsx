@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { lazy, useEffect, useRef, useState, type ReactNode } from 'react'
 
 import { useDiagnosticsWorkspaceStore } from '../../features/diagnostics/diagnostics-workspace-store'
 import { useLastConfirmedAt, type TrackingCondition, type TrackingHeadline } from '../../features/workspace/tracking-headline'
@@ -13,8 +13,14 @@ import { APP_VERSION } from '../../lib/app-version'
 import { getAppRuntimeController } from '../../features/runtime/app-runtime-controller'
 import { ThemeToggle } from '../theme-toggle'
 import { SimplifiedTrackingStatusPanel } from '../tracking-status-panel'
+import { LazyScreenBoundary } from '../lazy-screen-boundary'
+import { useTrackingStore } from '../../features/tracking/tracking-store'
 import { TrackingProblemWords } from './tracking-problem-words'
 import { CONNECT_WORD } from '../../features/workspace/tracking-problem-labels'
+
+const TemporaryTrackingLogin = lazy(async () => ({
+  default: (await import('./temporary-tracking-login')).TemporaryTrackingLogin,
+}))
 
 const LAST_RECEIVED = 'The last positions received. They may not be where people are now.'
 /** SAR Tracker cannot change a saved start time, so this never sends anyone looking for a way to [audit B4a]. */
@@ -275,6 +281,9 @@ export function TrackingDetails(props: { readonly headline: TrackingHeadline; re
   const canReconnect = headline.condition === 'lost' || headline.condition === 'disconnected' || headline.condition === 'notConnected'
   // Settings opens at Tracking sources, where the password or token is entered.
   const openSettings = useSettingsWorkspaceStore((state) => state.openWorkspace)
+  const searching = useMissionStore((state) => state.phase === 'active' || state.phase === 'paused')
+  const loginFailed = useTrackingStore((state) => state.status.mode !== 'online' && state.status.warningCodes?.some(
+    (code) => code === 'auth_failed' || code === 'tracking_credentials_unreadable') === true)
 
   return (
     <section className="ws-panel-section" data-testid="ws-tracking-panel" ref={sectionRef} tabIndex={-1}>
@@ -314,6 +323,11 @@ export function TrackingDetails(props: { readonly headline: TrackingHeadline; re
           Open Settings: Tracking sources
         </button> : null}
         {reconnectError === null ? null : <p className="sar-inline-alert p-2 text-sm" role="alert">{reconnectError}</p>}
+        {searching && window.sartrackerElectron?.temporaryTrackingLogin ? (
+          <LazyScreenBoundary screen="Temporary tracking password">
+            <TemporaryTrackingLogin loginFailed={loginFailed} />
+          </LazyScreenBoundary>
+        ) : null}
         <SimplifiedTrackingStatusPanel />
       </div>
     </section>

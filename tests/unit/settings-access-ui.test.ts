@@ -189,7 +189,7 @@ describe('Settings protection screen [DON-219] [DON-221]', () => {
   it('offers no way round damaged protection files', async () => {
     status = { state: 'damaged' }
     await show()
-    expect(get('settings-access').textContent).toMatch(/missing or damaged.*support/iu)
+    expect(get('settings-access').textContent).toMatch(/missing or damaged.*team lead must contact SAR Tracker support/iu)
     expect(isLocked('settings-auto-connect')).toBe(true)
     expect(get('settings-access').querySelectorAll('button, input')).toHaveLength(0)
   })
@@ -220,6 +220,7 @@ describe('Settings protection screen [DON-219] [DON-221]', () => {
   it('replaces the passphrase with the recovery code, then shows a new code', async () => {
     await show()
     await press('settings-access-recover')
+    expect(get('settings-access').textContent).toMatch(/code is lost too, your team lead must contact SAR Tracker support/iu)
     await type('settings-access-old-code', 'OLD-CODE')
     await type('settings-access-new', passphrase)
     await type('settings-access-repeat', passphrase)
@@ -238,6 +239,68 @@ describe('Settings protection screen [DON-219] [DON-221]', () => {
     await type('settings-access-passphrase', 'incorrect phrase')
     await press('settings-access-submit')
     expect(get('settings-access-message').textContent).toMatch(/4 seconds/iu)
+  })
+
+  it('keeps Settings open and says so when the coordinate display cannot be saved', async () => {
+    await show()
+    await press('settings-section-mapping')
+    await appears('settings-coordinate-display-tm65')
+    await press('settings-coordinate-display-tm65')
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('QuotaExceededError') })
+    await press('settings-save')
+    expect(onClose).not.toHaveBeenCalled()
+    expect(get('settings-feedback').getAttribute('role')).toBe('alert')
+    expect(get('settings-feedback').textContent).toMatch(/other settings were saved.*coordinate display could not be saved/iu)
+    expect(get('settings-coordinate-display-tm65').getAttribute('aria-pressed')).toBe('true')
+    setItem.mockRestore()
+    await press('settings-save')
+    expect(onClose).toHaveBeenCalledOnce()
+    expect(window.localStorage.getItem('sartracker.ui.coordinate-display-mode')).toBe('tm65_first')
+  })
+
+  it.each(['focus', 'visibilitychange'])('shows the lock after the computer slept, on %s', async (event) => {
+    await show()
+    await unlock()
+    status = { state: 'locked' }
+    await act(async () => { (event === 'focus' ? window : document).dispatchEvent(new Event(event)) })
+    expect(find('settings-access-passphrase')).not.toBeNull()
+    expect(isLocked('settings-auto-connect')).toBe(true)
+  })
+
+  it('does not lose an unlock when the window gains focus while it is being checked', async () => {
+    await show()
+    let answer = () => undefined as void
+    bridge.settingsAccess!.mockImplementationOnce(() => new Promise(resolve => {
+      answer = () => { status = { state: 'unlocked', expiresInMs: 600_000 }; resolve({ code: 'done', ...status }) }
+    }))
+    await unlock()
+    await act(async () => { window.dispatchEvent(new Event('focus')) })
+    await act(async () => { answer() })
+    expect(isLocked('settings-auto-connect')).toBe(false)
+  })
+
+  it('asks for the passphrase when a what3words key change is refused', async () => {
+    bridge.what3words = vi.fn(async (input: { action: string }) => ({ code: input.action === 'save' ? 'locked' : 'idle' }))
+    await show()
+    await unlock()
+    await press('settings-section-mapping')
+    await appears('what3words-key')
+    await type('what3words-key', 'synthetic-key')
+    status = { state: 'locked' }
+    await act(async () => [...document.querySelectorAll('button')].find(b => b.textContent === 'Save or replace key')!.click())
+    await appears('settings-access-passphrase')
+  })
+
+  it('asks for the passphrase when a map import is refused', async () => {
+    bridge.chooseOfficialMapPackagePath = vi.fn(async () => '/synthetic/map.mbtiles')
+    bridge.importOfficialMapPackage = vi.fn(async () => { throw new Error('Protected settings are locked. Enter the settings passphrase, then try again.') })
+    await show()
+    await unlock()
+    await press('settings-section-mapping')
+    await appears('choose-official-map-package')
+    status = { state: 'locked' }
+    await press('choose-official-map-package')
+    await appears('settings-access-passphrase')
   })
 
   it('locks again when Settings closes', async () => {

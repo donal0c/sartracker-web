@@ -26,6 +26,8 @@ type MappingSectionProps = {
   readonly busy: boolean
   /** True while map changes need the passphrase. Checks and viewing stay open. */
   readonly locked: boolean
+  /** Checks the lock again after the desktop app refused a change. */
+  readonly onRefused: () => void
   readonly beginImport: () => AbortSignal | null
   readonly onProgress: (progress: OfficialMapImportProgress | null) => void
   readonly draft: AppSettingsDraft
@@ -228,7 +230,7 @@ export function MappingSection(props: MappingSectionProps) {
           />
         </div>
       </SettingsGroup>
-      <What3wordsSettings locked={props.locked} />
+      <What3wordsSettings locked={props.locked} onRefused={props.onRefused} />
     </>
   )
 
@@ -310,6 +312,7 @@ export function MappingSection(props: MappingSectionProps) {
       }
     } catch (chooseError) {
       if (signal.aborted) return
+      props.onRefused()
       const message = toErrorMessage(chooseError).replace(/^Error invoking remote method '[^']+': Error: /u, '')
       setMapError(message.includes('outside an active mission')
         ? 'Install maps between missions. Check for a running or paused mission and any pending recovery.'

@@ -482,6 +482,7 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
               <MappingSection
                 busy={saving || importing}
                 locked={access.locked}
+                onRefused={access.refresh}
                 beginImport={() => {
                   if (mapRequest.current || useMissionStore.getState().phase !== 'idle') return null
                   const request = new AbortController()
@@ -637,14 +638,16 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
       setSavedBaseUrl(saved.dataSource.baseUrl)
       setRecoveryNotice(saved.settingsRecoveryNotice ?? null)
       setUnusedRootsNotice(saved.unusedMissionRootsNotice ?? null)
-      persistCoordinateDisplayMode(coordinateDisplayMode)
+      const savedMode = readCoordinateDisplayMode()
+      const displaySaved = coordinateDisplayMode === savedMode || persistCoordinateDisplayMode(coordinateDisplayMode)
       const savedDraft = createSettingsDraft(saved)
       setDraft(savedDraft)
-      setBaselineCloseSnapshot(createSettingsCloseSnapshot(savedDraft, coordinateDisplayMode))
+      setBaselineCloseSnapshot(createSettingsCloseSnapshot(savedDraft, displaySaved ? coordinateDisplayMode : savedMode))
       setProtectedBaseline(protectedSnapshot(savedDraft))
       setShowDiscardConfirmation(false)
       const controller = getAppRuntimeController()
-      onClose()
+      if (displaySaved) onClose()
+      else setError('Your other settings were saved, but the coordinate display could not be saved on this computer. Check free disk space and save again, or choose the earlier display.')
       if (isTrackingStopped()) {
         useSettingsApplyStore.getState().reportFailure(
           `Settings were saved but not applied. ${TRACKING_STOPPED_RECONNECT_MESSAGE}`,
@@ -667,7 +670,7 @@ export function SettingsWorkspace({ open, onClose, focusTarget = null }: Setting
     } catch (saveError) {
       setError(toErrorMessage(saveError))
       // Access may have ended while this was saving.
-      if (access.status !== null) void access.request()
+      access.refresh()
     } finally {
       endChange?.()
       setSaving(false)

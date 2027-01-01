@@ -79,7 +79,15 @@ export type SupportBundleExportOptions = {
   readonly timeFrame?: SupportBundleTimeFrame
 }
 
+/** A temporary tracking password is never sent back, only whether one is in use. */
+export type TemporaryLoginReply = {
+  readonly code: 'active' | 'none' | 'invalid' | 'busy' | 'noMission' | 'unavailable'
+    | 'savedWorks' | 'refused' | 'unreachable' | 'changed'
+}
+
 export type SarTrackerElectronBridge = {
+  /** With no input, says whether one is in use. */
+  readonly temporaryTrackingLogin?: (input?: { readonly password: string }) => Promise<TemporaryLoginReply>
   readonly what3words?: import('../features/coordinates/what3words').WordRequest
   readonly checkOfficialMapView?: (request: OfficialMapViewRequest) => Promise<OfficialMapViewQualification>
   readonly onOfficialMapPackagesChanged?: (listener: () => void) => () => void
