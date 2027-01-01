@@ -1,3 +1,4 @@
+import { pruneDayExclusions } from '../outings/day-items'
 import type { Drawing, MissionStore, UpsertDrawingInput } from '../../infrastructure/mission-store/tauri-mission-store'
 import { buildDrawingInput, createDraftFromDrawing } from './drawing-builders'
 import { buildMovedTextLabelDrawingInput } from './drawing-persistence/text-label-drawing-persistence'
@@ -103,6 +104,7 @@ export async function startDrawingRuntime(
   let lastRequestId = 0
   /** The newest list request. Only its answer or failure may change what is shown [DON-465]. */
   let refreshToken = 0
+  let missionSession = 0
   let dialogSession = 0
   let owner: number | null = null
   /** The failure the open dialog is showing beside Save; closing that dialog clears it, as the operator has seen it. */
@@ -115,6 +117,7 @@ export async function startDrawingRuntime(
 
   return {
     refreshMission: async (missionId) => {
+      if (missionId !== state.activeMissionId) missionSession++
       endDialogSession()
       beginDrawingMissionRefresh(state, missionId)
       publishRuntime()
@@ -145,6 +148,7 @@ export async function startDrawingRuntime(
 
       const missionId = state.activeMissionId
       const dialog = state.dialog
+      const session = missionSession
       const requestId = ++lastRequestId
       // Keyed by the drawing, so a later save of the same drawing clears an
       // earlier failure; a drawing not yet saved has only its dialog.
@@ -158,7 +162,7 @@ export async function startDrawingRuntime(
       try {
         const original = dialog.original
         if (original?.type === 'line' || original?.type === 'bearing_line'
-          || original?.type === 'range_ring' || original?.type === 'search_sector') {
+          || original?.type === 'range_ring' || original?.type === 'search_sector' || original?.type === 'search_area') {
           const current = state.drawings.find((drawing) => drawing.id === original.id)
           if (current === undefined || current.updated_at !== original.updated_at
             || current.geometry_json !== original.geometry_json || current.metadata_json !== original.metadata_json
@@ -178,14 +182,15 @@ export async function startDrawingRuntime(
           : await dependencies.drawingStore.upsertDrawing(input)
         dependencies.clearFailure?.(failureKey)
         // Answered after its mission closed: saved there; the open mission is not touched.
-        if (state.activeMissionId !== missionId) return null
+        if (state.activeMissionId !== missionId || session !== missionSession) return null
 
         applyDrawingSaveSuccess(state, drawing, release(requestId))
+        pruneDayExclusions(missionId, 'search_area', drawing.id, drawing)
         publishRuntime()
         return drawing
       } catch (runtimeError) {
         const expected = isExpectedDrawingValidationError(runtimeError)
-        const reason = toErrorMessage(runtimeError)
+        const reason = toErrorMessage(runtimeError).replace(/^Error invoking remote method '[^']+': (?:[A-Za-z]*Error: )?/u, '')
         // Reported whatever has happened since, even a change of mission: a
         // refused save is never silent.
         if (!expected) {
@@ -291,6 +296,7 @@ export async function startDrawingRuntime(
         }
 
         applyDrawingDeleteSuccess(state, drawingId, release(requestId))
+        pruneDayExclusions(missionId, 'search_area', drawingId)
         publishRuntime()
         return true
       } catch (runtimeError) {

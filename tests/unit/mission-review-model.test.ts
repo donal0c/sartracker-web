@@ -16,6 +16,21 @@ import {
 } from '../../src/features/mission-review/mission-review-model'
 
 describe('mission review model', () => {
+  it('distinguishes captured day names, explicit clearance and legacy area saves', () => {
+    const snapshot = buildMissionReviewSnapshot({
+      mission: createMission(), info: createStoreInfo(), devices: [], markers: [],
+      breadcrumbCount: 0, drawings: [], gpxImports: [], layerMetadata: [],
+      events: [
+        createEvent('drawing_created', { name: 'Ridge', search_day_labels: ['Monday', 'Tuesday'] }),
+        createEvent('drawing_updated', { name: 'Ridge', search_day_labels: [] }),
+        createEvent('drawing_updated', { name: 'Ridge' }),
+      ],
+    })
+    expect(snapshot.eventRows[0]?.description).toContain('Monday, Tuesday')
+    expect(snapshot.eventRows[1]?.description).toContain('Search days cleared')
+    expect(snapshot.eventRows[2]?.description).not.toContain('Search days')
+  })
+
   it('keeps entered Irish Grid precision separate from stored ITM in the Marker Log [DON-429]', () => {
     const fromGrid = (reference: string): Marker => {
       const { lat, lon, irishGridE, irishGridN } = createMarkerDraftFromIrishGridReference(reference).coordinates

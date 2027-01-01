@@ -213,6 +213,16 @@ describe('startDrawingRuntime', () => {
       return { runtime, saveNewDrawing, upsertDrawing, answers, drawLine, state: () => applyRuntime.mock.lastCall?.[0] }
     }
 
+    it('never restores an old drawing into a reopened mission [DON-100]', async () => {
+      const { runtime, answers, state } = await withLineDialog()
+      const pending = runtime.saveDialog()
+      await runtime.refreshMission('mission-2')
+      await runtime.refreshMission('mission-1')
+      answers[0].resolve(saved)
+      await pending
+      expect(state().drawings).toEqual([])
+    })
+
     it('sends a new drawing at once, in one call, for the mission it was drawn in', async () => {
       const { runtime, saveNewDrawing, upsertDrawing, answers, state } = await withLineDialog()
       const saving = runtime.saveDialog()
@@ -557,8 +567,9 @@ describe('startDrawingRuntime', () => {
       runtime.beginEdit(drawingB.id)
       const first = runtime.saveDialog().catch(() => undefined)
       runtime.closeDialog()
-      answers[0].reject(new Error('disk unavailable'))
+      answers[0].reject(new Error("Error invoking remote method 'sartracker:mission-store:upsert-drawing': Error: disk unavailable"))
       await first
+      expect(reportFailure.mock.calls[0][0].detail).toContain('(disk unavailable)')
       const failedKey = reportFailure.mock.calls[0][0].key
       clearFailure.mockClear()
 

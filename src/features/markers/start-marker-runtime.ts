@@ -1,3 +1,4 @@
+import { pruneDayExclusions } from '../outings/day-items'
 import type {
   Marker,
   MarkerType,
@@ -57,6 +58,7 @@ export async function startMarkerRuntime(
   let dialog: MarkerDialogState | null = null
   let dialogSessionId = 0
   let refreshToken = 0
+  let missionSession = 0
   const openSavedAttachment = dependencies.attachmentStore.openSaved
 
   publishRuntime()
@@ -64,6 +66,10 @@ export async function startMarkerRuntime(
   return {
     refreshMission: async (missionId) => {
       const token = ++refreshToken
+      if (missionId !== activeMissionId) {
+        missionSession++
+        markers = []
+      }
       // A draft whose save or retire is in flight is not discarded: that result reports itself.
       const discardedDraftNotice = dialog !== null && !persisting && isMarkerDialogDirty(dialog)
         ? describeDiscardedDraft(dialog)
@@ -301,6 +307,7 @@ export async function startMarkerRuntime(
       const missionId = activeMissionId
       const sessionId = dialog.sessionId
       const mode = dialog.mode
+      const session = missionSession
       saving = true
       persisting = true
       error = null
@@ -318,9 +325,10 @@ export async function startMarkerRuntime(
         // The store write stands, but only the mission it was saved to may show it.
         // A refresh to another mission while the save was in flight already replaced
         // the marker list and closed this dialog.
-        const sameMission = activeMissionId === missionId
+        const sameMission = activeMissionId === missionId && missionSession === session
         if (sameMission) {
           markers = upsertMarker(markers, marker)
+          pruneDayExclusions(missionId, 'clue', marker.id, marker)
         }
         void dependencies.recordDiagnosticEvent?.({
           level: 'info',
@@ -343,7 +351,7 @@ export async function startMarkerRuntime(
       } catch (runtimeError) {
         saving = false
         persisting = false
-        error = toErrorMessage(runtimeError)
+        error = toErrorMessage(runtimeError).replace(/^Error invoking remote method '[^']+': (?:[A-Za-z]*Error: )?/u, '')
         publishRuntime()
         throw runtimeError
       }
@@ -372,6 +380,7 @@ export async function startMarkerRuntime(
 
         if (activeMissionId === missionId) {
           markers = markers.filter((marker) => marker.id !== markerId)
+          pruneDayExclusions(missionId, 'clue', markerId)
         }
         if (dialog?.sessionId === sessionId) {
           dialog = null

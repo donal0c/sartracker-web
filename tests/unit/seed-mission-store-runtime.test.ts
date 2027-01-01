@@ -50,6 +50,8 @@ const smallFixtureSha256BySchema = new Map([
   [15, 'fdc57123b3b19a7e869630e701df4fc527f1d686b67f3ff8990a24b6ea47f1fd'],
   // Schema 16 adds only the two audit-event lookup indexes. Rows are identical [audit P5].
   [16, 'c5171c47e69613bd9f68b88f7d41d705dff403c75d2b22b12a63dbcf84466ddc'],
+  // Schema 17 adds nullable day links only, with no inferred assignments [DON-100].
+  [17, '2395e9177d41df89c92d3d73ffec62b4e635b6da18391f7ff955d0ef272f05cd'],
 ])
 
 afterEach(async () => {

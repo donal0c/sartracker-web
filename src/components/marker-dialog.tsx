@@ -1,4 +1,7 @@
-import { useLayoutEffect, useRef, useState, type HTMLAttributes } from 'react'
+import { lazy, Suspense, useLayoutEffect, useRef, useState, type HTMLAttributes } from 'react'
+import { useOutingStore } from '../features/outings/outing-store'
+import { useMissionStore } from '../features/mission/mission-store'
+import { LazyScreenBoundary } from './lazy-screen-boundary'
 
 import { isMarkerDialogDirty, useMarkerStore, type MarkerDialogState } from '../features/markers/marker-store'
 import type { MarkerRuntimeController } from '../features/markers/start-marker-runtime'
@@ -23,6 +26,7 @@ import type { MarkerType } from '../infrastructure/mission-store/tauri-mission-s
 import { DialogOverlay } from './dialog-overlay'
 
 const MARKER_DIALOG_TITLE_ID = 'marker-dialog-title'
+const DayFields = lazy(() => import('./day-fields'))
 
 const MARKER_TYPE_OPTIONS: readonly { value: MarkerType; label: string }[] = [
   { value: 'ipp_lkp', label: 'IPP/LKP' },
@@ -83,6 +87,10 @@ function MarkerDialogBody({ dialog, controller }: {
     closeButtonRef.current?.focus()
   }
   const draft = dialog.draft
+  const [dayReady, setDayReady] = useState(false)
+  const mission = useMissionStore(s => s.currentMission?.id ?? s.governanceMission?.id)
+  const named = useOutingStore(s => s.activeMissionId === mission && !!s.trailOutings?.length)
+  const showDay = draft.type === 'clue' && (named || draft.receivedDay != null)
   const openSavedAttachment = controller.openSavedAttachment
   const canOpenAttachment = openSavedAttachment !== undefined && dialog.mode === 'edit'
     && draft.attachmentPath !== null && draft.attachmentPath === dialog.baselineDraft.attachmentPath
@@ -260,6 +268,14 @@ function MarkerDialogBody({ dialog, controller }: {
 
           {draft.type === 'clue' ? (
             <div className="grid gap-4 md:grid-cols-2">
+              {showDay && <div className="col-span-full min-h-24">
+                <LazyScreenBoundary screen="Day received">
+                  <Suspense fallback={<p role="status">Loading day choices…</p>}>
+                    <DayFields type="clue" id={draft.id} value={draft.receivedDay} entered={draft.enteredAt}
+                      disabled={saving} onReady={setDayReady} change={receivedDay => controller.updateDraft({ receivedDay })} />
+                  </Suspense>
+                </LazyScreenBoundary>
+              </div>}
               <SelectField
                 label="Clue Type"
                 disabled={saving}
@@ -573,13 +589,14 @@ function MarkerDialogBody({ dialog, controller }: {
               <button
                 className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-4 py-2 text-sm text-emerald-100 disabled:opacity-50"
                 data-testid="marker-save-btn"
-                disabled={saving || hasCasualtyErrors || treatmentLogSizeError !== null}
+                disabled={saving || (showDay && !dayReady) || hasCasualtyErrors || treatmentLogSizeError !== null}
                 onClick={() => void controller.saveDraft().catch(() => {
                   // The runtime keeps the draft and displays the save error above.
                 })}
                 type="button"
               >
-                {saving ? 'Saving...' : 'Save'}
+                {saving ? 'Saving...' : draft.type === 'clue' && (draft.receivedDay ?? null) !== (draft.originalDay ?? null)
+                  ? 'Confirm day and save' : 'Save'}
               </button>
             </div>
           </div>

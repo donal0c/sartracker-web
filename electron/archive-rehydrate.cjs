@@ -518,8 +518,11 @@ function rehydrateMissionFromSnapshot(input) {
           const sourceColumns = tableColumns(database, 'correction_snapshot', tableName)
           // Earlier snapshots have no recorded marker source reference.
           const destinationColumns = tableColumns(database, 'main', tableName).filter(
-            (column) => !(snapshotStoreSchema < 15 && tableName === 'markers'
-              && column === 'entered_irish_grid_ref' && !sourceColumns.includes(column)),
+            (column) => sourceColumns.includes(column) || !(
+              (snapshotStoreSchema < 15 && tableName === 'markers' && column === 'entered_irish_grid_ref')
+              || (snapshotStoreSchema < 17 && tableName === 'markers' && column === 'received_day_id')
+              || (snapshotStoreSchema < 17 && tableName === 'drawings' && column === 'search_day_ids_json')
+            ),
           )
           if (destinationColumns.length === 0 || sourceColumns.length === 0
             || destinationColumns.some((column) => !sourceColumns.includes(column))) {

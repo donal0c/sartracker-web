@@ -78,7 +78,7 @@ afterEach(() => {
   temporaryDirectories.clear()
 })
 
-/** Creates a two-mission v13 source with one exact archive-request epoch. */
+/** Creates two v13 mission records in a current store with one exact archive-request epoch. */
 function createTwoMissionSource() {
   const userDataPath = mkdtempSync(path.join(tmpdir(), 'sartracker-archive-scratch-'))
   temporaryDirectories.add(userDataPath)
@@ -215,7 +215,8 @@ describe('mission-scoped archive scratch extraction', () => {
 
     const scratch = new Database(input.scratchDatabasePath, { readonly: true })
     try {
-      expect(scratch.prepare('SELECT id FROM missions').all()).toEqual([{ id: 'mission-a' }])
+      expect(scratch.prepare('SELECT id, schema_version FROM missions').all())
+        .toEqual([{ id: 'mission-a', schema_version: 13 }])
       expect(scratch.prepare('SELECT id FROM positions').all()).toEqual([{ id: 'position-a' }])
       expect(scratch.prepare(`SELECT rowid AS event_rowid, id FROM mission_events
         WHERE id = ?`).get(requestEventId)).toEqual({ event_rowid: 42, id: requestEventId })
@@ -230,11 +231,15 @@ describe('mission-scoped archive scratch extraction', () => {
       expect(scratch.prepare(`SELECT name FROM sqlite_master
         WHERE type = 'trigger' ORDER BY name`).all().map((row: { readonly name: string }) => row.name))
         .toEqual(expectedScratchTriggerNames(true))
-      // The archive keeps format 13 and carries the current store schema.
+      // Format 13 preserves the original mission version inside a schema 17 store.
       expect(scratch.prepare('SELECT key, value FROM metadata ORDER BY key').all()).toEqual([{
         key: 'schema_version',
-        value: '16',
+        value: '17',
       }])
+      for (const [table, column] of [['markers', 'received_day_id'], ['drawings', 'search_day_ids_json']] as const) {
+        expect(scratch.prepare('SELECT type, "notnull", dflt_value FROM pragma_table_info(?) WHERE name = ?')
+          .get(table, column)).toEqual({ type: 'TEXT', notnull: 0, dflt_value: null })
+      }
       expect(scratch.prepare('PRAGMA foreign_key_check').all()).toEqual([])
       expect(scratch.prepare('PRAGMA integrity_check').get()).toEqual({ integrity_check: 'ok' })
     } finally {

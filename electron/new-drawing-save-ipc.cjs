@@ -1,6 +1,6 @@
 const NEW_DRAWING_FIELDS = new Set([
   'id', 'mission_id', 'type', 'name', 'description', 'color', 'label', 'geometry_json', 'metadata_json',
-  'width', 'distance_m', 'display_order', 'temporary_measure',
+  'width', 'distance_m', 'display_order', 'temporary_measure', 'search_day_ids_json',
 ])
 
 /**

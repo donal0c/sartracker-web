@@ -8,6 +8,7 @@ import {
 } from '../drawings/sync-drawing-overlay'
 import { getEffectiveDrawingTypeVisibility } from '../layers/effective-overlay-visibility'
 import { useLayerVisibilityStore } from '../layers/layer-visibility-store'
+import { useVisibleDayItems } from '../outings/day-items'
 import type { RenderableMapId } from '../../lib/map-config'
 import { registerMapOverlaySync } from './register-map-overlay-sync'
 
@@ -21,7 +22,7 @@ type UseMapDrawingOverlaysOptions = {
  * Keeps persisted and in-progress drawing overlays synchronized with the map.
  */
 export function useMapDrawingOverlays(options: UseMapDrawingOverlaysOptions): void {
-  const drawings = useDrawingStore((state) => state.drawings)
+  const drawings = useVisibleDayItems(useDrawingStore((state) => state.drawings))
   const selectedDrawingId = useDrawingStore((state) => state.selectedDrawingId)
   const sketch = useDrawingStore((state) => state.sketch)
   const activeTool = useDrawingStore((state) => state.activeTool)

@@ -73,6 +73,19 @@ describe('drawing builders', () => {
     })
   })
 
+  it('retains the exact saved polygon and custom metadata on a day-only edit [DON-100]', () => {
+    const original = {
+      id: 'a', mission_id: 'm', name: 'Ridge', type: 'search_area', display_order: 0,
+      geometry_json: '{"type":"Polygon", "coordinates":[[[-9,52],[-9.1,52],[-9.1,52.1],[-9,52]], [[-9.08,52.01],[-9.07,52.01],[-9.08,52.02],[-9.08,52.01]]]}',
+      metadata_json: '{"kind":"search_area","custom":"Retain"}', description: null, color: null, label: null,
+    } as Drawing
+    const draft = createDraftFromDrawing(original)
+    if (draft.type !== 'search_area') throw new Error('Expected area')
+    const value = buildDrawingInput({ original, draft: { ...draft, dayLinks: '["day"]' }, displayOrder: 0, missionId: 'm' })
+    expect(value).toMatchObject({ geometry_json: original.geometry_json, metadata_json: original.metadata_json,
+      search_day_ids_json: '["day"]', expected_day: null })
+  })
+
   it('defaults new search areas to a red outline for upland map contrast', () => {
     const draft = createSearchAreaDraft([
       [-9.744, 51.999],

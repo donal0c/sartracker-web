@@ -226,6 +226,9 @@ describe('Mission Replay query IPC ownership [DON-278]', () => {
       irish_grid_e: 480000,
       irish_grid_n: 580000,
       entered_irish_grid_ref: 'V 83219 81074',
+      received_day_id: 'chosen-day',
+      expected_day: 'previous-day',
+      expected_day_revision: 3,
       display_order: 0,
       rendererControlledBlob: 'x'.repeat(64 * 1024 * 1024),
     })
@@ -233,6 +236,8 @@ describe('Mission Replay query IPC ownership [DON-278]', () => {
     expect(markerPayload).toMatchObject({
       mission_id: 'mission-1', type: 'clue', name: 'Bounded clue', description: 'Visible evidence',
       entered_irish_grid_ref: 'V 83219 81074',
+      received_day_id: 'chosen-day', expected_day: 'previous-day',
+      expected_day_revision: 3,
     })
     expect(markerPayload).not.toHaveProperty('rendererControlledBlob')
 
@@ -278,6 +283,14 @@ describe('Mission Replay query IPC ownership [DON-278]', () => {
       ...markerPayload,
       entered_irish_grid_ref: 'V 83219 081074',
     })).rejects.toThrow(/marker entered irish grid ref.*invalid/i)
+    await expect(missionStore.upsertMarker({ ...markerPayload, received_day_id: 'é'.repeat(101) }))
+      .rejects.toThrow(/marker received day id.*invalid/i)
+    await expect(missionStore.upsertDrawing({ search_day_ids_json: 'x'.repeat(32769) }))
+      .rejects.toThrow(/drawing search day ids.*invalid/i)
+    const correction = { mission_id: 'mission-1', id: 'a', type: 'search_area', name: 'Ridge',
+      display_order: 0, geometry_json: '{}', search_day_ids_json: null, expected_day: '["day"]', expected_day_revision: 5 }
+    await missionStore.upsertDrawing(correction)
+    expect(invoke.mock.calls.at(-1)?.[1]).toMatchObject(correction)
 
     await expect(missionStore.upsertDrawing({
       mission_id: 'mission-1',
