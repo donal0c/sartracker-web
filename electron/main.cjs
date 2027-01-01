@@ -1876,6 +1876,7 @@ function registerMissionStoreHandlers(missionStore, fileSystem, archiveReviewSes
       missionId: envelope.missionId,
       paths,
       ...(envelope.skipRetiredSources === true ? { skipRetiredSources: true } : {}),
+      ...(envelope.areaScan === true ? { areaScan: true } : {}),
     })
   })
   registerNewDrawingSaveIpcHandler({

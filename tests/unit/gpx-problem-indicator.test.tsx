@@ -21,6 +21,14 @@ describe('main-screen GPX problem warning [DON-528]', () => {
   })
   afterEach(() => { act(() => root.unmount()); host.remove() })
 
+  it('keeps an incomplete area scan visible across unrelated successes [DON-536]', () => {
+    act(() => useGpxStore.setState({ areaScanWarning: 'Check the drive' }))
+    record('mission-b', 'Second Mission', 'done')
+    expect(warning()?.textContent).toContain('GPX area scan')
+    act(() => useGpxStore.setState({ areaScanWarning: null }))
+    expect(warning()).toBeNull()
+  })
+
   it('names the mission of a failed import, opens the GPX panel, and goes once acknowledged', () => {
     record('mission-a', 'First Mission', 'problem')
     expect(warning()?.textContent).toBe('GPX PROBLEM in mission “First Mission”. Open the GPX panel for details.')

@@ -21,7 +21,7 @@ const { areaFolderOperation } = require('./gpx-area-folders.cjs')
 const WATCHED_FOLDERS_FILE_NAME = 'gpx-watched-folders.json'
 const WATCHED_FOLDERS_BACKUP_FILE_NAME = 'gpx-watched-folders.backup.json'
 const WATCHED_FOLDERS_AUDIT_FILE_NAME = 'gpx-watched-folders-audit.jsonl'
-const WATCHED_FOLDERS_FILE_VERSION = 1
+const WATCHED_FOLDERS_FILE_VERSION = 2
 const MAX_WATCHED_FOLDERS_PER_MISSION = 50
 const MAX_FOLDER_PATH_LENGTH = 4096
 const MAX_MISSION_ID_LENGTH = 200
@@ -77,6 +77,9 @@ function createGpxWatchedFolderStore(options) {
       if (!file.missions[missionId]?.paths.includes(root)) {
         throw new Error('Save this watched folder for the mission first.')
       }
+      if (action === 'scan' && file.missions[missionId].areaRoot !== root) {
+        throw new Error('Enable scanning subfolders for this mission first.')
+      }
       const attemptId = randomUUID()
       return areaFolderOperation({
         action, root, name, userDataPath: options.userDataPath,
@@ -96,9 +99,10 @@ function createGpxWatchedFolderStore(options) {
       const file = await readCurrent()
       if (file.status !== 'ok') throw new Error(file.message)
       const paths = [...(file.missions[id]?.paths ?? [])]
+      const areaRoot = file.missions[id]?.areaRoot
       return file.recoveredFromBackup
-        ? { paths, warning: 'The saved watched-folder list was damaged or missing and was restored from its backup copy. Check the Watched Folders list.' }
-        : { paths }
+        ? { paths, warning: 'The saved watched-folder list was damaged or missing and was restored from its backup copy. Check the Watched Folders list.' + (areaRoot ? ' Preview and enable subfolders again.' : '') }
+        : { paths, ...(areaRoot ? { areaRoot } : {}) }
     }),
     /**
      * Replaces the folders saved for a mission. An empty list forgets them.
@@ -117,12 +121,18 @@ function createGpxWatchedFolderStore(options) {
         throw new Error(`The saved watched-folder list could not be read, so nothing was changed: ${file.reason}.`)
       }
       const previous = file.status === 'ok' ? (file.missions[missionId]?.paths ?? []) : []
+      const previousRoot = file.status === 'ok' && !file.recoveredFromBackup ? file.missions[missionId]?.areaRoot : undefined
+      const areaRoot = input.areaRoot === undefined
+        ? (paths.includes(previousRoot) ? previousRoot : undefined)
+        : readAreaRoot(input.areaRoot, paths)
+      if (areaRoot && !previous.includes(areaRoot)) throw new Error('Save this watched folder before including subfolders.')
+      if (areaRoot) readAreaRoot(areaRoot, paths)
       // Null-prototype maps: a mission id such as "__proto__" stays an ordinary key.
       const next = Object.assign(Object.create(null), file.status === 'ok' ? file.missions : {})
       if (paths.length === 0) {
         delete next[missionId]
       } else {
-        next[missionId] = { paths, updatedAt: new Date().toISOString() }
+        next[missionId] = { paths, updatedAt: new Date().toISOString(), ...(areaRoot ? { areaRoot } : {}) }
       }
       const attemptId = randomUUID()
       const request = {
@@ -132,6 +142,7 @@ function createGpxWatchedFolderStore(options) {
         missionId,
         added: paths.filter((entry) => !previous.includes(entry)),
         removed: previous.filter((entry) => !paths.includes(entry)),
+        ...(previousRoot !== areaRoot ? { previousAreaRoot: previousRoot ?? null, areaRoot: areaRoot ?? null } : {}),
         ...(file.status === 'damaged' ? { previousFile: 'damaged_set_aside' } : {}),
         ...(file.status === 'ok' && file.recoveredFromBackup ? { previousFile: 'restored_from_backup' } : {}),
       }
@@ -144,7 +155,8 @@ function createGpxWatchedFolderStore(options) {
       }
       /** @param {Record<string, unknown>} fields */
       const recordOutcome = (fields) => appendLineDurably(auditPath, { at: new Date().toISOString(), attemptId, missionId, ...fields })
-      const payload = { version: WATCHED_FOLDERS_FILE_VERSION, missions: next }
+      const version = Object.values(next).some(entry => entry.areaRoot) ? WATCHED_FOLDERS_FILE_VERSION : 1
+      const payload = { version, missions: next }
       try {
         if (file.status === 'damaged' || (file.status === 'ok' && file.mainDamaged)) await keepDamagedCopy(filePath)
         await writeJsonDurably(filePath, payload)
@@ -200,7 +212,7 @@ async function readWatchedFoldersFile(filePath) {
       message: 'Saved watched GPX folders were written by a newer version of SAR Tracker and were left unchanged. Update SAR Tracker, or add the folders again with Watch Folder.',
     }
   }
-  if (parsed.version !== WATCHED_FOLDERS_FILE_VERSION || typeof parsed.missions !== 'object' || parsed.missions === null) {
+  if (![1, WATCHED_FOLDERS_FILE_VERSION].includes(parsed.version) || typeof parsed.missions !== 'object' || parsed.missions === null) {
     return { status: 'damaged', message: damagedMessage('the file is damaged') }
   }
   /** @type {Record<string, { paths: string[], updatedAt?: string }>} */
@@ -209,6 +221,7 @@ async function readWatchedFoldersFile(filePath) {
     try {
       const paths = readPaths(entry && entry.paths)
       missions[missionId] = typeof entry.updatedAt === 'string' ? { paths, updatedAt: entry.updatedAt } : { paths }
+      if (parsed.version >= 2 && entry.areaRoot !== undefined) missions[missionId].areaRoot = readAreaRoot(entry.areaRoot, paths)
     } catch {
       return { status: 'damaged', message: damagedMessage('the file is damaged') }
     }
@@ -298,6 +311,20 @@ function readSaveInput(input) {
     throw new Error('Watched GPX folders request is invalid.')
   }
   return { missionId: readMissionId(input.missionId), paths: readPaths(input.paths) }
+}
+
+/** Only a saved watch may be widened. Never import the same child through two watches. */
+function readAreaRoot(value, paths) {
+  if (value === null) return undefined
+  if (typeof value !== 'string' || !paths.includes(value)) throw new Error('Choose a watched folder.')
+  if (paths.some(entry => {
+    if (entry === value) return false
+    const relative = path.relative(value, entry)
+    return !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep)
+  })) {
+    throw new Error('Stop the separate watch on the child folder first. Saved tracks will stay in the mission.')
+  }
+  return value
 }
 
 /** @param {unknown} value */

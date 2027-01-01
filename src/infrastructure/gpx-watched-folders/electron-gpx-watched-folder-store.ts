@@ -9,10 +9,10 @@ export function createElectronGpxWatchedFolderStore(): GpxWatchedFolderStoreBoun
   return {
     loadWatchedFolders: async (missionId) => {
       const saved = await getBridge().loadWatchedGpxFolders(missionId)
-      return { paths: saved.paths, warning: saved.warning ?? null }
+      return { paths: saved.paths, warning: saved.warning ?? null, ...(saved.areaRoot ? { areaRoot: saved.areaRoot } : {}) }
     },
-    saveWatchedFolders: async (missionId, paths) => {
-      const result = await getBridge().saveWatchedGpxFolders({ missionId, paths })
+    saveWatchedFolders: async (missionId, paths, areaRoot) => {
+      const result = await getBridge().saveWatchedGpxFolders({ missionId, paths, ...(areaRoot !== undefined ? { areaRoot } : {}) })
       return { backupWarning: result.warning ?? null }
     },
   }

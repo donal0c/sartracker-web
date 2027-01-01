@@ -57,6 +57,8 @@ export function GpxImportPanel() {
   const mapCountScope = useGpxStore((state) => state.mapCountScope)
   const outings = useGpxStore((state) => state.outings)
   const watchedDirectories = useGpxStore((state) => state.watchedDirectories)
+  const activeTree = useGpxStore(state => state.areaRoot)
+  const scanWarning = useGpxStore(state => state.areaScanWarning)
   const [foldersOpen, setFoldersOpen] = useState(false)
   const [chosenRoot, setChosenRoot] = useState<{ mission: string; path: string } | null>(null)
   const openMissionId = useMissionStore((state) => state.currentMission?.id ?? null)
@@ -201,6 +203,7 @@ export function GpxImportPanel() {
           {status.message}
         </p>
       ) : null}
+      {scanWarning && <p className="mt-3 text-sm font-semibold text-rose-300" role="alert" data-testid="gpx-area-warning">{scanWarning}</p>}
       {watchNotice !== null ? (
         <p
           className={`mt-3 text-sm ${watchNotice.tone === 'problem' ? 'font-semibold text-rose-300' : 'text-emerald-300'}`}
@@ -295,7 +298,7 @@ export function GpxImportPanel() {
           wrapPaths
           items={watchedDirectories.map((directoryPath) => ({
             id: directoryPath,
-            primary: folderName(directoryPath),
+            primary: folderName(directoryPath) + (activeTree === directoryPath ? ' · Includes subfolders' : ''),
             secondary: directoryPath,
             actionLabel: 'Remove',
             onAction: () => {
@@ -626,14 +629,16 @@ function describeImportResult(result: GpxImportOperationResult, context: string)
     result.unchangedCount && `${result.unchangedCount} unchanged`,
     result.retiredCount && `${result.retiredCount} retired`,
   ].filter(Boolean)
-  const message = describeImportOutcome(result, context) + (skipped.length ? ` Skipped ${skipped.join(', ')}.` : '')
+  const detail = result.areaIncomplete && !result.imports.length && !result.failures?.length
+    ? '' : describeImportOutcome(result, context)
+  const message = (result.areaIncomplete ? 'Area scan incomplete. ' : '') + detail + (skipped.length ? ` Skipped ${skipped.join(', ')}.` : '')
     + (result.retiredIssueCount
       ? ` ${result.retiredIssueCount} retired file${result.retiredIssueCount === 1 ? ' is' : 's are'} still changed or unreadable. Check retained import issues.`
       : '')
   if (result.outcome === 'imported' && result.imports.some(hasGpxPositionGap)) {
     return problem(`${message} GPX gaps. Points with no fix or invalid coordinates were excluded. Check the original tracks.`)
   }
-  const succeeded = !result.retiredIssueCount && (result.outcome === 'empty'
+  const succeeded = !result.areaIncomplete && !result.retiredIssueCount && (result.outcome === 'empty'
     || (result.outcome === 'imported' && (result.failures?.length ?? 0) === 0))
   return (succeeded ? done : problem)(message)
 }

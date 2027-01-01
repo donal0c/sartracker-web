@@ -1,3 +1,4 @@
+import { folderPrefix } from './gpx-area-folders'
 import type {
   GpxImportIssue,
   GpxMapProjectionPage,
@@ -50,6 +51,7 @@ type GpxStoreBoundary = Partial<RetiredGpxStore> & {
     readonly missionId: string
     readonly paths: readonly string[]
     readonly skipRetiredSources?: boolean
+    readonly areaScan?: boolean
   }) => Promise<{
     readonly imports: readonly {
       readonly id: string
@@ -75,6 +77,7 @@ export type WatchedGpxDirectoryListing = {
 }
 
 type GpxWatchSourceBoundary = {
+  readonly scanAreaTree?: (missionId: string, root: string) => Promise<{ paths: readonly string[]; warning?: string }>
   readonly listDirectoryFiles: (directoryPath: string) => Promise<readonly GpxImportFileInput[]>
   readonly listDirectoryPaths?: (directoryPath: string) => Promise<readonly string[]>
   /** Lists a watched folder without the 100-file Import Folder cap [DON-350] [M-40]. */
@@ -87,6 +90,7 @@ type GpxWatchSourceBoundary = {
  */
 /** Saved watched folders for one mission, as the store returns them [DON-337]. */
 export type GpxSavedWatches = {
+  readonly areaRoot?: string
   readonly paths: readonly string[]
   readonly warning: string | null
 }
@@ -95,7 +99,7 @@ export type GpxWatchedFolderStoreBoundary = {
   /** The mission's saved folders; `warning` says when they came from the backup copy. */
   readonly loadWatchedFolders: (missionId: string) => Promise<GpxSavedWatches>
   /** `backupWarning` says when the list saved but its backup copy did not. */
-  readonly saveWatchedFolders: (missionId: string, paths: readonly string[]) => Promise<GpxWatchSaveResult>
+  readonly saveWatchedFolders: (missionId: string, paths: readonly string[], areaRoot?: string | null) => Promise<GpxWatchSaveResult>
 }
 
 export type GpxWatchSaveResult = {
@@ -123,7 +127,7 @@ export type GpxImportResult = Pick<GpxTrackImport, 'id'> & {
   readonly metadata_json?: string | null
 }
 
-type PathImportSource = { readonly skipRetiredSources: boolean }
+type PathImportSource = { readonly skipRetiredSources: boolean; readonly areaScan?: boolean }
 
 /** A deliberate reimport can bring a retired track back [DON-309]. */
 const DELIBERATE_IMPORT: PathImportSource = { skipRetiredSources: false }
@@ -138,6 +142,7 @@ export type GpxImportOperationFailure = {
 }
 
 export type GpxImportOperationResult = {
+  readonly areaIncomplete?: boolean
   readonly mapRetry?: 'refreshed' | 'failed' | 'pending'
   readonly unchangedCount?: number
   readonly retiredCount?: number
@@ -158,6 +163,8 @@ export type GpxRuntimeState = {
   readonly imports: readonly GpxTrackImport[]
   readonly outings: readonly Outing[]
   readonly watchedDirectories: readonly string[]
+  readonly areaRoot?: string | null
+  readonly areaScanWarning?: string | null
   /** Plain words about saved watches resumed after a restart; null when none were resumed [DON-337]. */
   readonly watchNotice: GpxWatchNotice | null
   /** Saved watches were restored and have not been scanned yet; the bridge scans them once [DON-337]. */
@@ -200,6 +207,7 @@ export type GpxRuntimeController = {
   readonly importPaths: (paths: readonly string[]) => Promise<GpxImportOperationResult>
   readonly updateImportColor: (selected: GpxTrackImport, color: string) => Promise<GpxTrackImport | null>
   readonly addWatchedDirectory: (directoryPath: string) => Promise<GpxImportOperationResult>
+  readonly setAreaRoot?: (root: string | null) => Promise<void>
   readonly removeWatchedDirectory: (directoryPath: string) => void
   /** Reports each folder's import result before the next folder is scanned. */
   readonly rescanWatchedDirectories: (
@@ -240,6 +248,9 @@ export async function startGpxRuntime(
   let state: GpxRuntimeState = EMPTY_RUNTIME
   let refreshToken = 0
   let missionGeneration = 0
+  let areaGeneration = 0
+  let readingArea: number | null = null
+  let pendingArea: { root: string | null; missionToken: number } | null = null
   // Saves wait for the mission's saved watches to be restored, and run one at
   // a time, each writing that mission's list as it stands then, even after the
   // operator moved to another mission. The mission guard only keeps a stale
@@ -289,6 +300,7 @@ export async function startGpxRuntime(
       const previousMissionId = state.activeMissionId
       if (missionId !== previousMissionId) {
         missionGeneration += 1
+        areaGeneration += 1
         savedPresentations.clear()
       }
       state = {
@@ -297,6 +309,8 @@ export async function startGpxRuntime(
         imports: missionId === previousMissionId ? state.imports : [],
         outings: missionId === previousMissionId ? state.outings : [],
         watchedDirectories: missionId === previousMissionId ? state.watchedDirectories : [],
+        areaRoot: missionId === previousMissionId ? state.areaRoot ?? null : null,
+        areaScanWarning: missionId === previousMissionId ? state.areaScanWarning ?? null : null,
         watchNotice: missionId === previousMissionId ? state.watchNotice : null,
         watchResumePending: missionId === previousMissionId ? state.watchResumePending : false,
         importIssues: missionId === previousMissionId ? state.importIssues : [],
@@ -443,8 +457,47 @@ export async function startGpxRuntime(
       recordSavedPresentation(missionId, missionToken, selected, updatedImport)
       return updatedImport
     },
+    setAreaRoot: async (root) => {
+      const missionId = state.activeMissionId
+      const token = missionGeneration
+      const store = dependencies.watchedFolderStore
+      const paths = state.watchedDirectories
+      if (!missionId || !store || !dependencies.watchSource?.scanAreaTree) throw new Error('GPX area scanning is unavailable.')
+      if (root && paths.some(path => path.startsWith(folderPrefix(root)))) {
+        throw new Error('Stop the separate watch on the child folder first. Saved tracks will stay in this mission.')
+      }
+      const isCurrent = () => token === missionGeneration && paths === state.watchedDirectories
+      const restoration = watchRestoration
+      if (pendingArea?.missionToken === token) throw new Error('Wait for the area watch change to finish.')
+      const request = { root, missionToken: token }
+      pendingArea = request
+      const save = watchSaves.then(async () => {
+        await restoration
+        if (!isCurrent() || (root && (!paths.includes(root) || state.areaRoot))) {
+          throw new Error('The mission or watched folders changed. Check the list and preview again.')
+        }
+        const { backupWarning } = await store.saveWatchedFolders(missionId, paths, root)
+        if (token !== missionGeneration || pendingArea !== request || (root && !state.watchedDirectories.includes(root))) {
+          throw new Error('The mission or watched folder changed during save. Check the watch when reopening the mission.')
+        }
+        areaGeneration++
+        state = { ...state, areaRoot: root, areaScanWarning: root ? 'First area scan pending. Files in subfolders may be missing.' : null,
+          watchResumePending: root !== null || state.watchResumePending,
+          ...(backupWarning ? { watchNotice: { tone: 'problem' as const, message: describeBackupWarning(backupWarning) } } : {}) }
+        publishRuntime()
+      }).finally(() => { if (pendingArea === request) pendingArea = null })
+      // Reopening waits for the write. A failure goes back to the initiating panel.
+      watchSaves = save.catch(() => undefined)
+      latestSaveByMission.set(missionId, watchSaves)
+      return save
+    },
     addWatchedDirectory: async (directoryPath: string) => {
       const normalizedPath = directoryPath.trim()
+      const coveringRoot = state.areaRoot || (pendingArea?.missionToken === missionGeneration && pendingArea.root)
+      if (coveringRoot && normalizedPath.startsWith(folderPrefix(coveringRoot))) {
+        throw new Error('This folder is already included in the area watch. Use Rescan Watches.')
+      }
+      if (normalizedPath === state.areaRoot) return controller.rescanWatchedDirectories()
       if (
         normalizedPath === '' ||
         dependencies.watchSource === undefined
@@ -504,8 +557,12 @@ export async function startGpxRuntime(
         return
       }
 
+      const removingArea = state.areaRoot === normalizedPath
+      if (pendingArea?.missionToken === missionGeneration && pendingArea.root === normalizedPath) pendingArea = null
+      if (removingArea) areaGeneration++
       state = {
         ...state,
+        ...(removingArea ? { areaRoot: null, areaScanWarning: null } : {}),
         watchedDirectories: state.watchedDirectories.filter((path) => path !== normalizedPath),
       }
       publishRuntime()
@@ -522,7 +579,7 @@ export async function startGpxRuntime(
       return await controller.rescanWatchedDirectories()
     },
     rescanWatchedDirectories: async (onFolderImported, trigger = 'automatic') => {
-      if (state.importing) {
+      if (state.importing || readingArea === areaGeneration) {
         return operationResult('refused')
       }
       const retryMap = trigger === 'manual' && state.mapCountScope === 'stale'
@@ -543,15 +600,32 @@ export async function startGpxRuntime(
       // A folder that cannot be opened is named as a folder, not counted as a GPX file [DON-337].
       const folderFailures: string[] = []
       const folderFailureNotices: string[] = []
+      let areaIncomplete = false
       let hadFailure = false
       // Published after every folder, so a later folder's import cannot clear an earlier warning.
       const omissions: (string | null)[] = []
       // One folder that cannot be listed or imported must not stop the others [DON-350] [M-40].
       for (const directoryPath of state.watchedDirectories) {
         if (watchSource === undefined) break
+        const tree = directoryPath === state.areaRoot
+        const areaToken = areaGeneration
         try {
           let result: GpxImportOperationResult
-          if (canListWatchedPaths()) {
+          if (tree) {
+            if (!watchSource.scanAreaTree) throw new Error('GPX area scanning is unavailable.')
+            readingArea = areaToken
+            const listing = await watchSource.scanAreaTree(missionId, directoryPath)
+            if (areaToken !== areaGeneration) return operationResult('stale', imported, failures)
+            if (listing.warning) areaIncomplete = true
+            result = await importPathsIntoRuntime(listing.paths, missionId, missionToken, { skipRetiredSources: true, areaScan: true })
+            if (areaToken !== areaGeneration) return operationResult('stale', imported, failures)
+            const warning = listing.warning ?? (result.outcome === 'failed' || result.outcome === 'refused' || result.failures?.length
+              ? 'Area scan incomplete. Check GPX errors and rescan.' : null)
+            if (state.areaScanWarning !== warning) {
+              state = { ...state, areaScanWarning: warning }
+              publishRuntime()
+            }
+          } else if (canListWatchedPaths()) {
             const listing = await listWatchedPaths(directoryPath)
             if (missionToken !== missionGeneration || state.activeMissionId !== missionId) return operationResult('stale', imported, failures)
             // Recorded before the import, so a failed import cannot drop the over-limit warning.
@@ -576,11 +650,20 @@ export async function startGpxRuntime(
           if (missionToken !== missionGeneration || state.activeMissionId !== missionId) {
             return operationResult('stale', imported, failures)
           }
+          if (tree) {
+            if (areaToken !== areaGeneration) return operationResult('stale', imported, failures)
+            areaIncomplete = true
+            state = { ...state, areaScanWarning: 'Area scan incomplete. ' + describeWatchError(error) + '. Check the drive and rescan.' }
+            publishRuntime()
+            continue
+          }
           // Returned with the file failures; described as a folder, not as a GPX file [DON-337].
           failures.push({ fileName: directoryPath, reason: toErrorMessage(error) })
           folderFailures.push(directoryPath)
           folderFailureNotices.push(describeUnopenableWatchedFolder(directoryPath, error))
           hadFailure = true
+        } finally {
+          if (tree && readingArea === areaToken) readingArea = null
         }
       }
 
@@ -595,14 +678,15 @@ export async function startGpxRuntime(
         missionId,
         missionToken,
       )
-      const result = operationResult(
-        imported.length > 0 ? 'imported' : hadFailure ? 'failed' : 'empty',
+      const receipt = operationResult(
+        imported.length > 0 ? 'imported' : hadFailure || areaIncomplete ? 'failed' : 'empty',
         imported,
         failures,
         unchangedCount,
         retiredCount,
         retiredIssueCount,
       )
+      const result = areaIncomplete ? { ...receipt, areaIncomplete: true } : receipt
       if (!retryMap) return trigger === 'manual' && state.mapCountScope === 'stale'
         ? { ...result, mapRetry: 'failed' } : result
       const isCurrent = () => missionToken === missionGeneration && state.activeMissionId === missionId
@@ -690,10 +774,12 @@ export async function startGpxRuntime(
     // sees them. Another mission's slow save never holds this one up.
     await earlierSaves
     let saved: readonly string[]
+    let areaRoot: string | null
     let loadWarning: string | null
     try {
       const loaded = await store.loadWatchedFolders(missionId)
       saved = loaded.paths
+      areaRoot = loaded.areaRoot ?? null
       loadWarning = loaded.warning
     } catch (error) {
       if (missionToken !== missionGeneration || state.activeMissionId !== missionId) return
@@ -728,6 +814,8 @@ export async function startGpxRuntime(
     state = {
       ...state,
       watchedDirectories,
+      areaRoot,
+      areaScanWarning: areaRoot ? 'First area scan pending. Files in subfolders may be missing.' : null,
       watchNotice: {
         tone: loadWarning === null && saveFailure === null ? 'resumed' : 'problem',
         message: [
@@ -1035,6 +1123,7 @@ export async function startGpxRuntime(
             missionId,
             paths: chunk,
             ...(source.skipRetiredSources ? { skipRetiredSources: true } : {}),
+            ...(source.areaScan ? { areaScan: true } : {}),
           })
         } catch (error) {
           throw describeStoppedChunk(error, {

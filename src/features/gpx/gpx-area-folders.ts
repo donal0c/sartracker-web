@@ -20,7 +20,8 @@ export function groupGpxPage(imports: readonly GpxTrackImport[], root: string | 
   for (const entry of imports) {
     const relative = entry.source_path.startsWith(prefix) ? entry.source_path.slice(prefix.length) : ''
     const parts = relative.split(separator)
-    const group = parts.length === 2 ? parts[0] ?? '' : ''
+    const group = parts.length > 1 && parts.every(part => part && part !== '.' && part !== '..')
+      ? parts.slice(0, -1).join(separator) : ''
     const entries = groups.get(group) ?? []
     entries.push(entry)
     groups.set(group, entries)

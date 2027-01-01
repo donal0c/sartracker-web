@@ -1,4 +1,4 @@
-import { appendFile, mkdtemp, rm, stat, utimes, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, mkdtemp, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { createRequire } from 'node:module'
@@ -38,6 +38,7 @@ type Store = {
     readonly missionId: string
     readonly paths: readonly string[]
     readonly skipRetiredSources?: boolean
+    readonly areaScan?: boolean
   }): Promise<ImportResult>
   listGpxImportIssues(input: { readonly missionId: string; readonly limit?: number }): Promise<{
     readonly entries: readonly Readonly<Record<string, unknown>>[]
@@ -102,6 +103,27 @@ describe('watched GPX rescans and interrupted batches [DON-350]', () => {
       db.close()
     }
   }
+
+  it('keeps area identities and rejects a replaced child before the real worker reads it [DON-536]', async () => {
+    const db = await createStore()
+    const { id: missionId } = await db.createMission({ name: 'GPX tree' })
+    const scan = (paths: string[]) => db.importGpxEvidencePaths({ missionId, paths, areaScan: true, skipRetiredSources: true })
+    const paths = ['SA1', 'SA2'].map(name => path.join(userDataPath!, name, 'track.gpx'))
+    for (const [index, file] of paths.entries()) {
+      await mkdir(path.dirname(file))
+      await writeFile(file, gpxTrack('Alpha', 4, index * 10))
+    }
+    const first = await scan(paths)
+    expect(new Set(first.imports.map(row => row.id)).size).toBe(2)
+    const counts = await countRows(missionId)
+    expect((await scan(paths)).unchanged).toEqual(paths)
+    expect(await countRows(missionId)).toEqual(counts)
+    await symlink(path.dirname(paths[0]!), path.join(userDataPath!, 'swapped'), 'junction')
+    const refused = await scan([path.join(userDataPath!, 'swapped', 'track.gpx')])
+    expect(refused.failures[0]?.reason).toMatch(/link/i)
+    expect(refused.imports).toEqual([])
+    expect((await countRows(missionId)).revisions).toBe(2)
+  })
 
   it('accounts for 45 files across pages, starts red and keeps a chosen colour through revisions', async () => {
     const native = await createStore()

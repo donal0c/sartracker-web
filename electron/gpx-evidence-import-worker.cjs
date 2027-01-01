@@ -67,7 +67,7 @@ async function run() {
           })
         }
         pauseForForcedKill('pending', index)
-        sourceBytes = await readBoundedGpxSource(normalizedPath)
+        sourceBytes = await readBoundedGpxSource(normalizedPath, envelope.areaScan)
         const contentSha256 = createHash('sha256').update(sourceBytes).digest('hex')
         // A watched scan reaches a retired path only when its bytes changed.
         // Refuse before parsing, so malformed new bytes give the same one issue.

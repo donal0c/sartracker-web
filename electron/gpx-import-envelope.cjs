@@ -22,6 +22,7 @@ function validateGpxImportEnvelope(input) {
   return {
     missionId,
     paths: normalizeGpxImportPaths(input.paths),
+    ...(input.areaScan === true ? { areaScan: true } : {}),
     ...(input.skipRetiredSources === true ? { skipRetiredSources: true } : {}),
   }
 }

@@ -32,6 +32,8 @@ const { registerGpxWatchedFolderHandlers } = require('../../electron/gpx-watched
 }
 
 type Bridge = {
+  readonly previewGpxAreaTree: (missionId: string, root: string) => Promise<{ folders: number; files: number; warning?: string; examples: string[] }>
+  readonly scanGpxAreaTree: (missionId: string, root: string) => Promise<{ paths: string[]; warning?: string }>
   readonly listGpxAreaFolders: (missionId: string, root: string) => Promise<{ names: string[]; incomplete: boolean }>
   readonly createGpxAreaFolder: (missionId: string, root: string, name: string) => Promise<string>
   readonly checkGpxAreaFolder: (missionId: string, root: string, name: string) => Promise<string>
@@ -94,6 +96,51 @@ function startAppRun(userDataPath: string, chosenDirectory: string | null, logge
 }
 
 describe('watched GPX folders through IPC across a restart [DON-337]', () => {
+  it('previews a dedicated tree and finds later nested arrivals without escaping links or duplicating watches [DON-536]', async () => {
+    const profile = await mkdtemp(path.join(tmpdir(), 'gpx-profile-'))
+    const root = await mkdtemp(path.join(tmpdir(), 'gpx-drop-'))
+    directories.push(profile, root)
+    const { bridge } = startAppRun(profile, root)
+    await bridge.chooseGpxDirectoryPath()
+    const child = path.join(root, 'SA1')
+    await mkdir(child)
+    const direct = path.join(root, 'same.gpx')
+    const nested = path.join(child, 'same.gpx')
+    await writeFile(direct, 'one')
+    await writeFile(nested, 'two')
+    await bridge.saveWatchedGpxFolders({ missionId: 'm', paths: [root] })
+    await expect(bridge.previewGpxAreaTree('m', root)).resolves.toMatchObject({ folders: 1, files: 2, examples: ['SA1'] })
+    await expect(bridge.scanGpxAreaTree('m', root)).rejects.toThrow(/enable/i)
+    await expect(bridge.saveWatchedGpxFolders({ missionId: 'm', paths: [root, child], areaRoot: root })).rejects.toThrow(/separate watch/i)
+    await bridge.saveWatchedGpxFolders({ missionId: 'm', paths: [root], areaRoot: root })
+    const restarted = startAppRun(profile, null).bridge
+    await expect(restarted.loadWatchedGpxFolders('m')).resolves.toMatchObject({ paths: [root], areaRoot: root })
+    await expect(restarted.scanGpxAreaTree('other', root)).rejects.toThrow(/watch/i)
+    await expect(restarted.scanGpxAreaTree('m', root)).resolves.toMatchObject({ paths: [direct, nested] })
+    await mkdir(path.join(child, 'later'))
+    const later = path.join(child, 'later', 'arrival.GPX')
+    await writeFile(later, 'three')
+    await symlink(profile, path.join(root, 'escape'), 'junction')
+    await symlink(root, path.join(child, 'cycle'), 'junction')
+    const partial = await restarted.scanGpxAreaTree('m', root)
+    expect(partial.paths).toEqual([direct, nested, later])
+    expect(partial.warning).toMatch(/incomplete.*link/i)
+    await restarted.saveWatchedGpxFolders({ missionId: 'm', paths: [root], areaRoot: null })
+    await expect(restarted.scanGpxAreaTree('m', root)).rejects.toThrow(/enable/i)
+    expect(await readFile(direct, 'utf8')).toBe('one')
+  })
+
+  it('bounds recursive scans and reports a partial result at the depth limit [DON-536]', async () => {
+    const profile = await mkdtemp(path.join(tmpdir(), 'gpx-profile-'))
+    const root = await mkdtemp(path.join(tmpdir(), 'gpx-drop-'))
+    directories.push(profile, root)
+    const { bridge } = startAppRun(profile, root)
+    await bridge.chooseGpxDirectoryPath()
+    await bridge.saveWatchedGpxFolders({ missionId: 'm', paths: [root] })
+    await mkdir(path.join(root, 'a/b/c/d/e/f/g/h/i'), { recursive: true })
+    await expect(bridge.previewGpxAreaTree('m', root)).resolves.toMatchObject({ folders: 8, warning: expect.stringMatching(/depth/i) })
+  })
+
   it('confirms Windows creation without opening a directory handle and keeps both collision and audit errors [DON-536]', async () => {
     const profile = await mkdtemp(path.join(tmpdir(), 'gpx-profile-'))
     const chosen = await mkdtemp(path.join(tmpdir(), 'gpx-drop-'))
