@@ -1,8 +1,14 @@
+import type { MissionStorageState } from '../../infrastructure/mission-store/tauri-mission-store'
+
 const ARCHIVE_ERROR_CODE = /^ARCHIVE_[A-Z0-9_]{1,80}$/u
 const ARCHIVE_ERROR_MESSAGE_SUFFIX = /\((ARCHIVE_[A-Z0-9_]{1,80})\)\.?$/u
 export const ARCHIVE_RECOVERY_GUIDANCE = 'Wait for archive recovery. If still blocked, restart SAR Tracker when safe. If the warning persists, export a support bundle and contact support.'
 /** Shown wherever photo or marker records contradict the mission history [DON-468]. */
 export const PHOTO_RECORDS_CONFLICT_GUIDANCE = 'This mission\'s photo or marker records do not match its history, so a photo or marker could be shown in the wrong place. Nothing was changed. Leave the mission files untouched. Export a support bundle and contact support.'
+/** What an operator reads beside "Storage". The stored code for damaged records is never shown [DON-529]. */
+export function missionStorageLabel(state: MissionStorageState): string {
+  return state === 'photo_records_conflict' ? 'Photo or marker records do not match' : state
+}
 export type ArchiveRecoveryCode = 'ARCHIVE_CORRECTION_ATTACHMENT_RECOVERY_REQUIRED' | 'ARCHIVE_REHYDRATE_COMMIT_UNVERIFIED'
   | 'ARCHIVE_PHOTO_RECORDS_CONFLICT'
 

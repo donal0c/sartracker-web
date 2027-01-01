@@ -1,5 +1,6 @@
 import { setMapFilterIfChanged } from '../map/map-style-writes'
 import type maplibregl from 'maplibre-gl'
+import type { ExpressionSpecification } from 'maplibre-gl'
 
 import type {
   Helicopter,
@@ -17,6 +18,11 @@ import { createHelicopterFeatureCollection, helicopterIconId, SLOT_COLORS } from
 export const HELICOPTER_SOURCE_ID = 'mission-helicopters'
 export const HELICOPTER_SYMBOL_LAYER_ID = 'mission-helicopters-symbol'
 export const HELICOPTER_LABEL_LAYER_ID = 'mission-helicopters-label'
+
+/** Picks a label style for a helicopter whose heading is unknown, and keeps the usual one otherwise. */
+function whenHeadingUnknown<T extends string | number>(unknown: T, known: T | ['get', string]): ExpressionSpecification {
+  return ['case', ['==', ['get', 'heading'], null], unknown, known]
+}
 
 export async function syncHelicopterOverlay(
   map: maplibregl.Map,
@@ -53,7 +59,7 @@ export async function syncHelicopterOverlay(
     source: HELICOPTER_SOURCE_ID,
     layout: {
       'text-field': ['get', 'label'],
-      'text-size': 11,
+      'text-size': whenHeadingUnknown(13, 11),
       'text-font': ['Open Sans Semibold', 'Arial Unicode MS Bold'],
       'text-offset': [0, 1.2],
       'text-anchor': 'top',
@@ -61,9 +67,11 @@ export async function syncHelicopterOverlay(
       'text-ignore-placement': true,
     },
     paint: {
-      'text-color': ['get', 'color'],
-      'text-halo-color': '#020617',
-      'text-halo-width': 1.4,
+      // Coloured text on a dark edge is lost over town detail, so the warning is dark on white [DON-529].
+      // Its round marker keeps the slot colour. MapLibre draws an edge of at most a quarter of the text size.
+      'text-color': whenHeadingUnknown('#111827', ['get', 'color']),
+      'text-halo-color': whenHeadingUnknown('#FFFFFF', '#020617'),
+      'text-halo-width': whenHeadingUnknown(3, 1.4),
     },
   })
 

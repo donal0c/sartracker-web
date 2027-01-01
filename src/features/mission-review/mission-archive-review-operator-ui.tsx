@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 
 import type { MissionArchiveInfo } from '../../infrastructure/mission-store/tauri-mission-store'
+import { PHOTO_RECORDS_CONFLICT_GUIDANCE, missionStorageLabel } from '../mission/mission-archive-error'
 import {
   archiveReviewAvailability,
   archiveVerificationRetryAvailability,
@@ -288,8 +289,18 @@ export function MissionArchiveReviewControl(props: MissionArchiveReviewControlPr
               className="mt-1 text-[10px] font-bold uppercase tracking-wider text-stone-400"
               data-testid={`archive-storage-state-${entry.mission.id}`}
             >
-              Storage: {entry.mission.storage_state ?? 'unknown - cleanup unavailable'}
+              Storage: {entry.mission.storage_state === undefined
+                ? 'unknown - cleanup unavailable'
+                : missionStorageLabel(entry.mission.storage_state)}
             </p>
+            {entry.mission.storage_state === 'photo_records_conflict' ? (
+              <p
+                className="mt-2 text-xs leading-relaxed text-amber-200"
+                data-testid={`archive-photo-records-conflict-${entry.mission.id}`}
+              >
+                {PHOTO_RECORDS_CONFLICT_GUIDANCE}
+              </p>
+            ) : null}
             {entry.mission.status === 'finalized'
               && (entry.mission.storage_state === 'live'
                 || entry.mission.storage_state === 'cleanup_in_progress')

@@ -1,3 +1,4 @@
+import { createPropertyExpression, latest } from '@maplibre/maplibre-gl-style-spec'
 import type maplibregl from 'maplibre-gl'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -31,14 +32,14 @@ describe('a helicopter with an unknown heading is never drawn as facing north [D
 
   it('gives every slot a round marker with no pointer, and draws the label that says so', async () => {
     const images = new Map<string, { readonly svg: string }>()
-    const layers = new Map<string, { readonly layout: Record<string, unknown> }>()
+    const layers = new Map<string, { readonly layout: Record<string, unknown>; readonly paint?: Record<string, unknown> }>()
     const map = {
       hasImage: (id: string) => images.has(id),
       addImage: (id: string, image: { readonly svg: string }) => { images.set(id, image) },
       getSource: () => undefined,
       addSource: vi.fn(),
       getLayer: (id: string) => layers.get(id),
-      addLayer: (layer: { readonly id: string; readonly layout: Record<string, unknown> }) => { layers.set(layer.id, layer) },
+      addLayer: (layer: { readonly id: string; readonly layout: Record<string, unknown>; readonly paint?: Record<string, unknown> }) => { layers.set(layer.id, layer) },
       getFilter: () => undefined,
       setFilter: vi.fn(),
     } as unknown as maplibregl.Map
@@ -55,6 +56,29 @@ describe('a helicopter with an unknown heading is never drawn as facing north [D
     expect(layers.get('mission-helicopters-label')?.layout['text-field']).toEqual(['get', 'label'])
     // A null heading is given a number for MapLibre only on the round marker, where turning shows nothing.
     expect(layers.get('mission-helicopters-symbol')?.layout['icon-rotate']).toEqual(['coalesce', ['get', 'heading'], 0])
+
+    // Read over busy map detail: larger dark text on a wide white edge [DON-529].
+    const label = layers.get('mission-helicopters-label')!
+    const style = (heading: number | null) => {
+      const { properties } = createHelicopterFeatureCollection([helicopter({ heading })]).features[0]!
+      const read = (value: unknown, spec: object) => {
+        const parsed = createPropertyExpression(value, spec as never)
+        if (parsed.result !== 'success') throw new Error(JSON.stringify(parsed.value))
+        return String(parsed.value.evaluate({ zoom: 14 }, { type: 'Point', properties: properties! }))
+      }
+      return {
+        color: read(label.paint!['text-color'], latest.paint_symbol['text-color']),
+        halo: read(label.paint!['text-halo-color'], latest.paint_symbol['text-halo-color']),
+        haloWidth: Number(read(label.paint!['text-halo-width'], latest.paint_symbol['text-halo-width'])),
+        size: Number(read(label.layout['text-size'], latest.layout_symbol['text-size'])),
+      }
+    }
+    const known = style(90)
+    const unknownStyle = style(null)
+    expect(unknownStyle).toMatchObject({ color: 'rgba(17,24,39,1)', halo: 'rgba(255,255,255,1)' })
+    expect(unknownStyle.size).toBeGreaterThan(known.size)
+    expect(unknownStyle.haloWidth).toBeGreaterThan(known.haloWidth)
+    expect(known).toEqual({ color: 'rgba(244,63,94,1)', halo: 'rgba(2,6,23,1)', haloWidth: 1.4, size: 11 })
   })
 })
 
