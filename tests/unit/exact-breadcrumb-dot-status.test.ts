@@ -31,6 +31,9 @@ function drawing(input: {
 }
 
 type ExactDotStatusProps = {
+  readonly daysFiltered?: boolean
+  readonly historyPending?: boolean
+  readonly hasRemovedFixes?: boolean
   readonly state:
     | {
         readonly status: 'ready'
@@ -63,6 +66,23 @@ afterEach(() => {
 })
 
 describe('ExactBreadcrumbDotStatus', () => {
+  it.each([true, false])('keeps removal and day warnings with pending history %s', async historyPending => {
+    const component = await loadStatusComponent()
+    render(React.createElement(component, {
+      state: {
+        status: 'ready', history: { blocks: [] }, pagePositionCount: 10, totalPositionCount: 25,
+        fromTimestamp: '2026-08-22T15:10:17.000Z', toTimestamp: '2026-08-22T15:10:18.000Z',
+        hasEarlier: true, hasLater: false,
+      },
+      daysFiltered: true, hasRemovedFixes: true, historyPending,
+      onEarlier: vi.fn(), onLater: vi.fn(), trailDrawing: drawing(),
+    }))
+    const note = getText('[data-testid="exact-breadcrumb-dots-whole-trail-note"]')
+    expect(note).toContain('removed participants')
+    expect(note).toContain('Day filters')
+    if (historyPending) expect(note).toContain('still incomplete')
+  })
+
   it('distinguishes all mission dots from the inspection range [SAR-FIELD-007]', async () => {
     const ExactBreadcrumbDotStatus = await loadStatusComponent()
     render(React.createElement(ExactBreadcrumbDotStatus, {

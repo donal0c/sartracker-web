@@ -129,8 +129,9 @@ export function ExactBreadcrumbDotStatus(props: ExactBreadcrumbDotStatusProps) {
   return (
     <div className="mb-4 border-l-4 border-l-sky-400 bg-sky-400/10 px-3 py-2 text-xs font-medium leading-relaxed text-sky-100">
       <p data-testid="exact-breadcrumb-dots-whole-trail-note" data-trail-line="off" data-trail-dots={dots}>
-        {lineSentence} {props.historyPending ? 'Drawing earlier recorded fixes. Dots are still incomplete.'
-          : props.daysFiltered ? 'Day filters apply to dots. Inspection counts include hidden fixes.' : dotsSentence}
+        {lineSentence} {props.historyPending && 'Drawing earlier recorded fixes. Dots are still incomplete. '}
+        {props.daysFiltered && 'Day filters apply to dots. Inspection counts include hidden fixes. '}
+        {(props.hasRemovedFixes || (!props.historyPending && !props.daysFiltered)) && dotsSentence}
       </p>
       {hiddenTrailElement}
       {/* Machine-read by the packaged exact-dot proofs; keep this exact format. */}

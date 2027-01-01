@@ -1,4 +1,5 @@
 import L from 'leaflet'
+import { createDayFilter, projectDayDots } from '../../src/features/outings/search-day-filter'
 import { LeafletDotHistory } from '../../src/features/map/leaflet-dot-history'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -185,7 +186,8 @@ describe('Leaflet fallback renderer', () => {
         status: 'ready',
         missionId: 'mission-1',
         positions: [exactPosition],
-        history: { blocks: [{ device: 'older', before: true, xy: new Float64Array([-9, 52]) }],
+        history: { blocks: [{ device: 'older', before: true, xy: new Float64Array([-9, 52]),
+          times: Float64Array.of(Date.parse(exactPosition.timestamp) - 1000) }],
           before: exactPosition.timestamp, beforeCount: 1 },
         totalPositionCount: 2,
         pagePositionCount: 1,
@@ -231,6 +233,20 @@ describe('Leaflet fallback renderer', () => {
       .map((layer) => [layer.getLatLng().lat, layer.getLatLng().lng])
     expect(renderedCoordinates).toContainEqual([53.1234567, -8.7654321])
     expect(renderedCoordinates).not.toContainEqual([52, -9.7])
+    const omit = (previous: boolean) => {
+      const time = Date.parse(exactPosition.timestamp)
+      const filter = createDayFilter([{ id: 'm', started_at: new Date(time - (previous ? 2000 : 0)).toISOString(),
+        ended_at: previous ? exactPosition.timestamp : null }], [{ id: 'm', devices: null }])
+      renderLeafletFallbackOverlays(group, { ...input, trackingSnapshot: { ...input.trackingSnapshot, trailDayFilter: filter },
+        exactBreadcrumbDotState: projectDayDots(input.exactBreadcrumbDotState!, filter) })
+      return group.getLayers()
+    }
+    const earlierHidden = omit(true)
+    expect(earlierHidden.some(layer => layer instanceof LeafletDotHistory)).toBe(false)
+    expect(earlierHidden.some(layer => layer instanceof L.CircleMarker && layer.getLatLng().lat === exactPosition.lat)).toBe(true)
+    const recentHidden = omit(false)
+    expect(recentHidden.some(layer => layer instanceof LeafletDotHistory)).toBe(true)
+    expect(recentHidden.some(layer => layer instanceof L.CircleMarker && layer.getLatLng().lat === exactPosition.lat)).toBe(false)
   })
 
   it.each(['newest page', 'earlier page', 'loading', 'unavailable'] as const)(

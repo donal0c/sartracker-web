@@ -8,6 +8,11 @@ import { createBreadcrumbFeatureCollection, createTrackingFeatureCollection } fr
 import type { TrackingSnapshot } from '../../src/features/tracking/tracking-types'
 import { assembleDotHistory } from '../../src/features/tracking/exact-dot-history'
 import { createTrailBoundaries } from '../../shared/trail-path.mjs'
+import { useMapDots, useTrailSnapshot } from '../../src/features/map/use-trail-snapshot'
+import { useMissionStore } from '../../src/features/mission/mission-store'
+import { useOutingStore } from '../../src/features/outings/outing-store'
+import { OutingRuntimeBridge } from '../../src/features/outings/outing-runtime-bridge'
+import { useExactBreadcrumbDotStore } from '../../src/features/tracking/exact-breadcrumb-dot-store'
 
 const start = '2026-03-16T08:00:00.000Z'
 const end = '2026-03-16T18:00:00.000Z'
@@ -23,6 +28,53 @@ const filters = useCoverageFilterStore.getState()
 afterEach(() => {
   filters.resetMission(null)
   vi.unstubAllGlobals()
+})
+
+it('retains the day filter on unchanged mission and summary refreshes, withholding dots while rechecking edits', () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const mission = useMissionStore.getState()
+  const outings = useOutingStore.getState()
+  const dots = useExactBreadcrumbDotStore.getState()
+  const refreshMission = vi.fn()
+  filters.resetMission('one')
+  filters.setDayOmissions('one', [{ id: 'm', devices: null }])
+  useMissionStore.setState({ currentMission: { id: 'one' } as never })
+  useOutingStore.setState({ activeMissionId: 'one', trailOutings: days as never, controller: { refreshMission } as never })
+  useExactBreadcrumbDotStore.setState({ state: { status: 'ready', missionId: 'one', positions: [
+    { device_id: 'a', timestamp: start }, { device_id: 'a', timestamp: next },
+  ] } as never })
+  const root = createRoot(document.createElement('div'))
+  const frames: unknown[][] = []
+  function Probe() {
+    const snapshot = useTrailSnapshot()
+    const view = useMapDots(snapshot)
+    frames.push([snapshot.trailDayFilter, view])
+    return <OutingRuntimeBridge />
+  }
+  try {
+    act(() => root.render(<Probe />))
+    const first = frames.at(-1)!
+    expect(first[1]).toMatchObject({ positions: [{ timestamp: next }] })
+    act(() => {
+      useMissionStore.setState({ currentMission: { id: 'one' } as never })
+      useOutingStore.setState({ fixSummary: {} as never })
+      filters.reconcile('one', manifest as never)
+    })
+    expect(refreshMission).toHaveBeenCalledOnce()
+    expect(frames.length).toBeGreaterThan(1)
+    expect(frames.at(-1)![0]).toBe(first[0])
+    expect(frames.at(-1)![1]).toBe(first[1])
+    act(() => useOutingStore.setState({ trailOutings: null }))
+    expect(frames.at(-1)![1]).toMatchObject({ status: 'loading' })
+    act(() => useOutingStore.setState({ trailOutings: [{ ...days[0], started_at: '2026-03-16T09:00:00Z' }, days[1]] as never }))
+    expect(frames.at(-1)![0]).not.toBe(first[0])
+    expect(frames.at(-1)![1]).toMatchObject({ positions: [{ timestamp: start }, { timestamp: next }] })
+  } finally {
+    act(() => root.unmount())
+    useMissionStore.setState(mission)
+    useOutingStore.setState(outings)
+    useExactBreadcrumbDotStore.setState(dots)
+  }
 })
 
 it('reuses unchanged day lines on redraw and invalidates on fixes, selection, boundaries or style', () => {
