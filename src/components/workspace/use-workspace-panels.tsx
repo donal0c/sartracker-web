@@ -11,6 +11,7 @@ import { CoverageAttentionIndicator } from '../coverage-attention-indicator'
 // 300 ms after Tools opened and pushed the helicopter controls down 476 px,
 // under the pointer (DON-355; same reasoning as the modal screens, DON-229).
 import { GpxImportPanel } from '../gpx-import-panel'
+import { GpxProblemIndicator } from '../gpx-problem-indicator'
 import { HelicopterPanel } from '../helicopter-panel'
 import { LayerFilterPanel } from '../layer-filter-panel'
 import { MissionControlPanel } from '../mission-control-panel'
@@ -177,6 +178,8 @@ export function useWorkspacePanels(input: {
       />
       {/* DON-338 REN-6: the history-line warning stays on screen whenever Tracking is closed. */}
       {visible === 'tracking' ? null : <CoverageAttentionIndicator onOpenTracking={() => setTemporary('tracking')} />}
+      {/* The GPX panel shows these itself; anywhere else a failed import would go unseen [DON-528]. */}
+      {visible === 'tools' ? null : <GpxProblemIndicator onOpenGpx={() => setTemporary('tools')} />}
     </>
   )
 

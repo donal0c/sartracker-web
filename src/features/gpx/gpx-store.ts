@@ -26,8 +26,8 @@ export type GpxActionOutcome = { readonly tone: 'done' | 'problem'; readonly mes
 export type GpxActionResult = GpxActionOutcome & {
   readonly missionId: string | null
   readonly missionName: string | null
-  /** A problem that arrived after another mission was opened, and that nobody has dismissed there. */
-  readonly late: boolean
+  /** A problem not yet seen in its own mission's panel nor dismissed in another's [DON-528]. */
+  readonly unseen: boolean
 }
 
 type GpxStoreState = GpxRuntimeState & {
@@ -98,7 +98,7 @@ export function showGpxActionResult(
 ): void {
   useGpxStore.setState((state) => ({
     actionResults: [...state.actionResults.filter((entry) => entry.missionId !== missionId),
-      { ...outcome, missionId, missionName, late: outcome.tone === 'problem' && state.activeMissionId !== missionId }],
+      { ...outcome, missionId, missionName, unseen: outcome.tone === 'problem' }],
   }))
 }
 
@@ -107,10 +107,10 @@ export function clearGpxActionResult(missionId: string | null): void {
   useGpxStore.setState((state) => ({ actionResults: state.actionResults.filter((entry) => entry.missionId !== missionId) }))
 }
 
-/** Hides another mission's late problem here; that mission still shows it when opened. */
-export function dismissLateGpxProblem(missionId: string | null): void {
+/** Stops a problem being shown outside its own mission, once seen there or dismissed; its own panel keeps it [DON-528]. */
+export function acknowledgeGpxProblem(missionId: string | null): void {
   useGpxStore.setState((state) => ({
-    actionResults: state.actionResults.map((entry) => entry.missionId === missionId ? { ...entry, late: false } : entry),
+    actionResults: state.actionResults.map((entry) => entry.missionId === missionId ? { ...entry, unseen: false } : entry),
   }))
 }
 

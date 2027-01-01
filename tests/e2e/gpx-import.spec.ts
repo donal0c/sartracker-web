@@ -115,6 +115,51 @@ test.describe('M22 GPX import parity', () => {
     })
   })
 
+  test('warns on the main screen about an unseen GPX problem until it is seen or dismissed [DON-528]', async ({ page }) => {
+    await page.setViewportSize({ width: 1180, height: 640 })
+    /** Ends one GPX action with a problem, as a slow import does after its panel closed. */
+    const failImport = (mission: 'open' | 'earlier') => page.evaluate(async (which) => {
+      const gpx = await import('/src/features/gpx/gpx-store.ts')
+      const request = which === 'open'
+        ? gpx.beginGpxAction(gpx.useGpxStore.getState().activeMissionId, 'GPX Mission')
+        : gpx.beginGpxAction('earlier-mission', 'First Mission')
+      gpx.recordGpxActionResult(request, { tone: 'problem', message: 'GPX import could not import 1 GPX file: ridge.gpx: No track points.' })
+    }, mission)
+    const warning = page.getByTestId('gpx-problem-indicator')
+    const closeTools = () => page.getByTestId('ws-tools-panel').getByRole('button', { name: 'Close' }).click()
+    await closeTools()
+    await expect(warning).toHaveCount(0)
+
+    await failImport('open')
+    await expect(warning).toContainText('GPX PROBLEM in this mission')
+    await warning.click()
+    await expect(page.getByTestId('gpx-import-status')).toBeInViewport()
+    await expect(warning).toHaveCount(0)
+    await closeTools()
+    await expect(warning).toHaveCount(0)
+
+    await failImport('earlier')
+    await expect(warning).toContainText('GPX PROBLEM in mission “First Mission”')
+    await expect(warning).toBeInViewport({ ratio: 1 })
+    await captureAndRegister(page, {
+      testId: 'gpx-problem-panel-closed', testName: 'Unseen GPX problem with the panel closed', area: 'layers', severity: 'high',
+      verificationPrompt: 'Below the top bar a warning says GPX PROBLEM in mission “First Mission” and to open the GPX panel. It is fully readable and covers no other warning.',
+      playwrightAssertions: ['Warning names First Mission', 'Warning is fully in view at 1180x640'],
+    })
+    await warning.click()
+    const late = page.getByTestId('gpx-late-problem')
+    await expect(late).toContainText('For mission “First Mission”: GPX import could not import 1 GPX file: ridge.gpx')
+    await expect(late).toBeInViewport({ ratio: 1 })
+    await captureAndRegister(page, {
+      testId: 'gpx-problem-panel-open', testName: 'Another mission\'s GPX problem in the panel', area: 'layers', severity: 'high',
+      verificationPrompt: 'The GPX panel shows a red line starting For mission “First Mission”, naming ridge.gpx and why, with a Dismiss button. It does not point at other details.',
+      playwrightAssertions: ['Late problem names its mission, file and reason', 'Late problem is fully in view at 1180x640'],
+    })
+    await page.getByTestId('gpx-late-problem-dismiss').click()
+    await closeTools()
+    await expect(warning).toHaveCount(0)
+  })
+
   test('renders imported GPX tracks in the panel, layer catalog, review workspace, and map source', async ({
     page,
   }) => {

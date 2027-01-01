@@ -3,7 +3,7 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { GpxImportPanel } from '../../src/components/gpx-import-panel'
-import { applyGpxController, applyGpxRuntime, useGpxStore } from '../../src/features/gpx/gpx-store'
+import { applyGpxController, applyGpxRuntime, beginGpxAction, recordGpxActionResult, useGpxStore } from '../../src/features/gpx/gpx-store'
 import { useMissionStore } from '../../src/features/mission/mission-store'
 import { startGpxRuntime, type GpxImportOperationResult, type GpxRuntimeController } from '../../src/features/gpx/start-gpx-runtime'
 
@@ -304,6 +304,85 @@ describe('GPX operator action results [DON-274]', () => {
     expect(status()).toBe('Rescan found no new GPX files.')
     act(() => useGpxStore.setState({ activeMissionId: 'mission-a' }))
     expect(status()).toBe('GPX import failed: Disk full.')
+  })
+
+  it('names the failed files itself instead of pointing at details of the open mission [DON-528]', async () => {
+    source.chooseFilePaths.mockResolvedValue(['/tracks/a.gpx'])
+    const failures = ['a', 'b', 'c', 'd'].map((name) => ({ fileName: `${name}.gpx`, reason: `Bad ${name}.` }))
+    const finish: ((result: GpxImportOperationResult) => void)[] = []
+    const importPaths = vi.fn(() => new Promise<GpxImportOperationResult>((resolve) => { finish.push(resolve) }))
+    useGpxStore.setState({ controller: { importPaths } as unknown as GpxRuntimeController })
+    act(() => root.render(createElement(GpxImportPanel)))
+    await click('gpx-import-files')
+    act(() => useGpxStore.setState({ activeMissionId: 'mission-b',
+      importIssues: [{ batch_id: 'b', file_name: 'second-mission.gpx', reason: 'Other.', recorded_at: '2026-11-21T10:00:00.000Z' } as never] }))
+    await act(async () => { finish[0]!({ outcome: 'failed', imports: [], failures }) })
+    expect(late()).toEqual(['For another mission: GPX import could not import 4 GPX files: a.gpx: Bad a; b.gpx: Bad b; c.gpx: Bad c; and 1 more.'])
+
+    // Read before the open mission's own retained issues, so the two are not taken for one.
+    const order = [...host.querySelectorAll('[data-testid="gpx-late-problem"], [data-testid="gpx-import-issues"]')]
+    expect(order.map((entry) => entry.getAttribute('data-testid'))).toEqual(['gpx-late-problem', 'gpx-import-issues'])
+
+    await click('gpx-import-files')
+    await act(async () => { finish[1]!({ outcome: 'imported', imports: [{ id: 'x' }], failures: failures.slice(0, 1) }) })
+    expect(status()).toBe('Imported 1 GPX file. 1 file failed: a.gpx: Bad a.')
+  })
+
+  it('stops showing a late problem elsewhere once it was seen in its own mission, through the real runtime [DON-528]', async () => {
+    source.chooseFilePaths.mockResolvedValue(['/tracks/a.gpx'])
+    let finish: () => void = () => { throw new Error('Import was not started') }
+    const controller = await startGpxRuntime({ applyRuntime: applyGpxRuntime, gpxStore: {
+      listGpxImports: vi.fn(async () => []), upsertGpxImport: vi.fn(), deleteGpxImport: vi.fn(),
+      importGpxEvidencePaths: vi.fn(() => new Promise((resolve) => { finish = () => resolve({ imports: [] } as never) })),
+    } as never })
+    applyGpxController(controller)
+    const open = async (id: string) => { await act(async () => {
+      useMissionStore.setState({ currentMission: { id, name: `Search ${id}` } as never })
+      await controller.refreshMission(id)
+    }) }
+    const panel = (shown: boolean) => act(() => root.render(shown ? createElement(GpxImportPanel) : null))
+    await open('mission-a')
+    panel(true)
+    await click('gpx-import-files')
+    await open('mission-b')
+    await act(async () => { finish() })
+    expect(late()).toEqual([expect.stringContaining('For mission “Search mission-a”')])
+
+    // Opening its mission is not enough: with the panel closed nobody has seen it yet.
+    panel(false)
+    await open('mission-a')
+    await open('mission-c')
+    panel(true)
+    expect(late()).toHaveLength(1)
+    await open('mission-a')
+    expect(status()).toContain('mission changed')
+    await open('mission-c')
+    expect(late()).toEqual([])
+    await open('mission-a')
+    expect(status()).toContain('mission changed')
+  })
+
+  it('counts a problem as seen only once its line is in view [DON-528]', async () => {
+    const observers: { callback: IntersectionObserverCallback; target: Element | null }[] = []
+    vi.stubGlobal('IntersectionObserver', class {
+      private readonly entry: (typeof observers)[number]
+      constructor(callback: IntersectionObserverCallback) { this.entry = { callback, target: null }; observers.push(this.entry) }
+      observe(target: Element) { this.entry.target = target }
+      disconnect() { this.entry.target = null }
+    })
+    try {
+      act(() => root.render(createElement(GpxImportPanel)))
+      act(() => recordGpxActionResult(beginGpxAction('mission-a', 'Search A'), { tone: 'problem', message: 'Disk full.' }))
+      const report = (intersectionRatio: number) => act(() => {
+        const live = observers.find((entry) => entry.target === statusLine())!
+        live.callback([{ intersectionRatio } as IntersectionObserverEntry], {} as IntersectionObserver)
+      })
+      report(0)
+      expect(useGpxStore.getState().actionResults[0]?.unseen).toBe(true)
+      report(1)
+      expect(useGpxStore.getState().actionResults[0]?.unseen).toBe(false)
+      expect(status()).toBe('Disk full.')
+    } finally { vi.unstubAllGlobals() }
   })
 
   it('says a coordinator name is too long before an outing is assigned [DON-478]', async () => {
