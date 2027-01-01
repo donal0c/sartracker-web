@@ -181,23 +181,21 @@ export function MapDegradedAlert({ mapHealth, offlineReadiness, discoveryDetail,
       ) : null}
       {gridStatus && <p role="status" data-testid="irish-grid-status"
         className="shrink-0 border border-amber-300 bg-stone-950 px-3 py-1.5 text-xs font-bold text-amber-100">{gridStatus}</p>}
-      {discoveryDetail && (
-        <p role="status" data-testid="discovery-detail-notice"
-          className="shrink-0 border border-amber-300 bg-stone-950 px-3 py-1.5 text-xs font-bold text-amber-100">
-          Discovery · {discoveryDetail}
-        </p>
-      )}
-      {showOfflineWarning ? (
+      {discoveryDetail || showOfflineWarning ? (
         <div
           aria-live="polite"
-          className={`pointer-events-auto border px-3 py-1.5 text-[11px] font-bold shadow-lg shadow-black/40 ${
+          className={`pointer-events-auto shrink-0 border px-3 py-1.5 text-[11px] font-bold shadow-lg shadow-black/40 ${
             offlineReadiness.tone === 'danger'
               ? 'border-rose-300/75 bg-stone-950/95 text-rose-50'
               : 'border-amber-300/70 bg-stone-950/95 text-amber-100'
           }`}
-          data-testid="map-offline-warning"
+          data-testid="map-coverage-notice"
         >
-          {offlineReadiness.label}
+          {discoveryDetail && <span data-testid="discovery-detail-notice">Discovery · {discoveryDetail}</span>}
+          {discoveryDetail && showOfflineWarning && ' '}
+          {showOfflineWarning && <span data-testid="map-offline-warning">
+            {offlineReadiness.label.replace(/^Offline map installed · /u, '')}
+          </span>}
         </div>
       ) : null}
       {overlayWarnings.map((warning) => (

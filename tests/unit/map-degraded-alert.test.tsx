@@ -11,6 +11,20 @@ import { createMapOverlaySyncWarning, type MapHealth } from '../../src/lib/map-h
 import type { OfflineMapReadiness } from '../../src/features/map/offline-map-readiness'
 
 describe('map overlay warning alert', () => {
+  it('keeps missing imagery and unchecked coverage together without hiding a grid fault [DON-534]', () => {
+    const markup = renderToStaticMarkup(
+      <MapDegradedAlert
+        mapHealth={{status: 'ready', message: 'Map loaded'} as MapHealth}
+        gridStatus="Grid unconfirmed"
+        discoveryDetail="Offline imagery missing in places."
+        offlineReadiness={{tone: 'warning', status: 'limited', detail: 'Check View', label: 'Offline map installed · Current view not checked'}}
+      />,
+    )
+    expect(markup).toContain('Grid unconfirmed')
+    expect(markup).toMatch(/map-coverage-notice.*Offline imagery missing in places.*Current view not checked/u)
+    expect(markup).not.toContain('Offline map installed')
+  })
+
   it('shows an overlay-specific alert while basemap health remains independent', () => {
     const warning = createMapOverlaySyncWarning('markers', 'markers')
     const mapHealth = {

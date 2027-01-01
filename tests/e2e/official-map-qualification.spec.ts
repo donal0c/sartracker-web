@@ -215,6 +215,12 @@ test('on a short window the open Maps menu scrolls, and Check View and the field
   await page.getByTestId('basemap-btn-official_discovery_topo').click()
   await page.getByTestId('basemap-menu-toggle').click()
   await expect(page.getByTestId('field-readiness-checklist')).toBeAttached()
+  const details = page.getByText('Offline check details', {exact: true})
+  await expect(details).toBeVisible()
+  expect((await page.getByTestId('basemap-status-section').innerText()).match(/Current view not checked/g)).toHaveLength(1)
+  await expect(page.getByTestId('field-readiness-item-package_ready')).toBeHidden()
+  await details.click()
+  await expect(page.getByTestId('field-readiness-item-package_ready')).toBeVisible()
   const layout = await page.evaluate(() => {
     const panel = document.querySelector('[data-testid="basemap-switcher"]')?.getBoundingClientRect()
     const bar = document.querySelector('[data-testid="coordinate-display"]')?.getBoundingClientRect()

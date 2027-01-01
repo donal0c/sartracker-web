@@ -39,6 +39,8 @@ export function BasemapSwitcher({
   // One menu open at a time: opening Maps closes Map Tools (DON-381).
   const menuOpen = useMapMenuStore((state) => state.open === 'maps')
   const checkingCoverage = coverage?.status === 'checking'
+  const singleVerdict = coverage?.status === 'unchecked' && fieldReadiness?.tone === 'warning'
+    && fieldReadiness.summaryLabel === coverage.label && offlineReadiness?.label.endsWith(coverage.label)
 
   function handleBasemapSelection(basemapId: RenderableMapId): void {
     onBasemapChange(basemapId)
@@ -132,7 +134,7 @@ export function BasemapSwitcher({
                 <span className="text-stone-200">{mapHealth.message}</span>
               </div>
             ) : null}
-            {offlineReadiness !== undefined ? (
+            {offlineReadiness !== undefined && !singleVerdict ? (
               <div className="flex items-center gap-2" data-testid="basemap-offline-readiness">
                 <span
                   className={`h-1.5 w-1.5 shrink-0 rounded-full ${
@@ -149,12 +151,16 @@ export function BasemapSwitcher({
               </div>
             ) : null}
             <p className="text-[10px] font-semibold text-stone-300" data-testid="basemap-grid-note">
-              Offline Discovery includes a 1 km Irish Grid. Printed online lines cannot be switched off.
+              Offline Discovery includes a 1 km Irish Grid when zoomed in. Printed online lines cannot be switched off.
             </p>
             {coverage !== undefined && onCheckCoverage !== undefined ? (
               <div data-testid="basemap-offline-coverage">
                 <div className="grid gap-1">
-                  <span className="font-semibold text-stone-100">{coverage.label}</span>
+                  {singleVerdict ? (
+                    <span className="font-semibold text-stone-100" data-testid="basemap-offline-readiness">
+                      Offline map installed · <span data-testid="field-readiness-verdict">{coverage.label}</span>
+                    </span>
+                  ) : <span className="font-semibold text-stone-100">{coverage.label}</span>}
                   <button
                     className="whitespace-nowrap border border-stone-400 px-2 py-1 text-[10px] font-black uppercase tracking-[0.14em] text-stone-100 transition hover:border-amber-300 hover:bg-white/10 disabled:cursor-wait disabled:opacity-60"
                     data-testid="check-offline-map-coverage"
@@ -169,7 +175,7 @@ export function BasemapSwitcher({
               </div>
             ) : null}
             {fieldReadiness !== undefined ? (
-              <FieldReadinessPanel fieldReadiness={fieldReadiness} />
+              <FieldReadinessPanel fieldReadiness={fieldReadiness} showVerdict={!singleVerdict} />
             ) : null}
           </div>
         </div>
@@ -186,54 +192,61 @@ const FIELD_READINESS_TONE_CLASSES: Record<string, string> = {
 
 function FieldReadinessPanel({
   fieldReadiness,
+  showVerdict,
 }: {
   readonly fieldReadiness: FieldReadinessChecklist
+  readonly showVerdict: boolean
 }) {
   return (
     <div
       className={`mt-1 border px-2.5 py-2 ${FIELD_READINESS_TONE_CLASSES[fieldReadiness.tone] ?? ''}`}
       data-testid="field-readiness-checklist"
     >
-      <div className="flex items-center gap-2">
-        <span
-          className={`h-2 w-2 shrink-0 rounded-full ${
-            fieldReadiness.tone === 'success'
-              ? 'bg-emerald-400'
-              : fieldReadiness.tone === 'warning'
-                ? 'bg-amber-400'
-                : 'bg-rose-400'
-          }`}
-        />
-        <span
-          className="text-[11px] font-bold text-stone-50"
-          data-testid="field-readiness-verdict"
-        >
-          {fieldReadiness.summaryLabel}
-        </span>
-      </div>
-      <p className="mt-1 text-[10px] text-stone-300">{fieldReadiness.summaryDetail}</p>
-      <ul className="mt-2 grid gap-1">
-        {fieldReadiness.items.map((item) => (
-          <li
-            className="flex items-start gap-1.5 text-[10px]"
-            data-testid={`field-readiness-item-${item.id}`}
-            key={item.id}
+      {showVerdict && <>
+        <div className="flex items-center gap-2">
+          <span
+            className={`h-2 w-2 shrink-0 rounded-full ${
+              fieldReadiness.tone === 'success'
+                ? 'bg-emerald-400'
+                : fieldReadiness.tone === 'warning'
+                  ? 'bg-amber-400'
+                  : 'bg-rose-400'
+            }`}
+          />
+          <span
+            className="text-[11px] font-bold text-stone-50"
+            data-testid="field-readiness-verdict"
           >
-            <span className={`mt-0.5 shrink-0 ${item.passed ? 'text-emerald-400' : 'text-rose-400'}`}>
-              {item.passed ? '✓' : '✗'}
-            </span>
-            <span className="text-stone-200">
-              <span className="font-semibold">{item.label}</span>
-              <span className="ml-1 text-stone-400">{item.detail}</span>
-            </span>
-          </li>
-        ))}
-      </ul>
-      {fieldReadiness.lastVerifiedAt !== null ? (
-        <p className="mt-1.5 text-[9px] text-stone-400" data-testid="field-readiness-last-verified">
-          Package verified: {new Date(fieldReadiness.lastVerifiedAt).toLocaleString('en-IE', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
-        </p>
-      ) : null}
+            {fieldReadiness.summaryLabel}
+          </span>
+        </div>
+        <p className="mt-1 text-[10px] text-stone-300">{fieldReadiness.summaryDetail}</p>
+      </>}
+      <details>
+        <summary className="cursor-pointer py-1 font-semibold">Offline check details</summary>
+        <ul className="mt-2 grid gap-1">
+          {fieldReadiness.items.map((item) => (
+            <li
+              className="flex items-start gap-1.5 text-[10px]"
+              data-testid={`field-readiness-item-${item.id}`}
+              key={item.id}
+            >
+              <span className={`mt-0.5 shrink-0 ${item.passed ? 'text-emerald-400' : 'text-rose-400'}`}>
+                {item.passed ? '✓' : '✗'}
+              </span>
+              <span className="text-stone-200">
+                <span className="font-semibold">{item.label}</span>
+                <span className="ml-1 text-stone-400">{item.detail}</span>
+              </span>
+            </li>
+          ))}
+        </ul>
+        {fieldReadiness.lastVerifiedAt !== null ? (
+          <p className="mt-1.5 text-[9px] text-stone-400" data-testid="field-readiness-last-verified">
+            Package verified: {new Date(fieldReadiness.lastVerifiedAt).toLocaleString('en-IE', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
+          </p>
+        ) : null}
+      </details>
     </div>
   )
 }

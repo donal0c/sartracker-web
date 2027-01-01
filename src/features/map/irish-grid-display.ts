@@ -8,7 +8,7 @@ import { drawGrid, gridControls } from './irish-grid-svg'
 export const useIrishGrid = create(() => ({ enabled: true }))
 
 /** Reproject when this camera settles. Never leave a stale line over moving or replaced imagery. */
-export function watchIrishGrid(map: MapLibreMap, report: (message: string) => void) {
+export function watchIrishGrid(map: MapLibreMap, report: (message: string) => void, showZoomHint = true) {
   let overlay: SVGSVGElement | undefined
   let dirty = true
   let lost = false
@@ -54,7 +54,8 @@ export function watchIrishGrid(map: MapLibreMap, report: (message: string) => vo
       const tiles = map.coveringTiles({tileSize: 256, maxzoom: 19, roundZoom: true}).map(id => id.canonical)
       const reason = discoveryGridStatus(source, tiles)
       if (reason) return publish(reason)
-      if (map.getZoom() < 11) return publish('Zoom in for the 1 km Irish Grid.')
+      // The Maps menu explains the zoom threshold. Keep actual grid failures on the map.
+      if (map.getZoom() < 11) return publish(showZoomHint ? 'Zoom in for the 1 km Irish Grid.' : '')
       const bounds = map.getBounds()
       const lines = gridLines({west: bounds.getWest(), east: bounds.getEast(), north: bounds.getNorth(), south: bounds.getSouth()})
       overlay = drawGrid(map, lines)

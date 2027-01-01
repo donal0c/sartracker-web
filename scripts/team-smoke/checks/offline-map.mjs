@@ -59,6 +59,12 @@ export default [
       }, corner)
       if (!aligned) throw new NotTested('Could not position the synthetic 12 × 12 corner.')
       await t('basemap-menu-toggle').click()
+      const status = await t('basemap-status-section').innerText()
+      expectProduct((status.match(/Current view not checked/gu) ?? []).length === 1,
+        'Show the unchecked view once in Maps before checking (DON-534).')
+      await page.getByText('Offline check details', {exact: true}).click()
+      expectProduct(await t('field-readiness-item-package_ready').isVisible(), 'Offline check details did not open.')
+      await page.getByText('Offline check details', {exact: true}).click()
       await t('check-offline-map-coverage').click()
       await verifyDiscoveryView(app)
       await app.stop()
