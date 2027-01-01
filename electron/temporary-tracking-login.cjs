@@ -17,7 +17,8 @@ const MAX_PASSWORD_BYTES = 1_024
  * @param {object} options
  * @param {() => Promise<{ settings: object, secret: { value: string | null, unsafeReason?: string } }>} options.readSaved
  *   the saved settings with the saved login read from the same revision
- * @param {(dataSource: object, secret: string) => Promise<'ok' | 'refused' | 'unreachable'>} options.tryLogin
+ * @param {(dataSource: object, secret: string, beforeSend: () => Promise<void>) => Promise<'ok' | 'refused' | 'unreachable'>} options.tryLogin
+ *   must await `beforeSend` immediately before every request, redirects included
  * @param {() => Promise<boolean>} options.isSearchRunning
  */
 function createTemporaryTrackingLogin({ readSaved, tryLogin, isSearchRunning }) {
@@ -31,14 +32,28 @@ function createTemporaryTrackingLogin({ readSaved, tryLogin, isSearchRunning }) 
     changes += 1
   }
 
-  /** The password to use with these saved settings, if one is active for exactly them. */
+  /**
+   * The password to connect with for these saved settings, if one is active for
+   * exactly them. One the server has since refused is not offered again, so
+   * Reconnect goes back to the saved login.
+   */
   function passwordFor(settings) {
-    if (held !== null && held.identity !== identityOf(settings)) drop()
+    if (held !== null && (held.refused || held.identity !== identityOf(settings))) drop()
     return held?.password ?? null
   }
 
+  /** Whether tracking is still using one. A refused one stays in use until tracking reconnects. */
   async function isActive() {
-    return passwordFor((await readSaved()).settings) !== null
+    const { settings } = await readSaved()
+    if (held !== null && held.identity !== identityOf(settings)) drop()
+    return held !== null
+  }
+
+  /** Learns from tracking's own requests whether the server still takes the password. */
+  function noteReply(request, status) {
+    if (held === null || !carriesLogin(request, held)) return
+    if (status === 401 || status === 403) held.refused = true
+    else if (status < 400) held.refused = false
   }
 
   async function use(input) {
@@ -53,22 +68,46 @@ function createTemporaryTrackingLogin({ readSaved, tryLogin, isSearchRunning }) 
       const identity = identityOf(settings)
       // Nothing saved, or deliberately cleared, is not a login that failed.
       if (identity === null || (secret.value === null && secret.unsafeReason === undefined)) return { code: 'unavailable' }
+      const stillAllowed = async () => {
+        const same = identityOf((await readSaved()).settings) === identity
+        return await isSearchRunning() && same && changes === startedAt
+      }
+      let ended = false
+      // Checked at the moment of sending: the search or the saved login can
+      // change while an earlier request is still waiting for its answer.
+      const beforeSend = async () => {
+        if (await stillAllowed()) return
+        ended = true
+        throw new Error('The temporary tracking password is no longer allowed.')
+      }
       if (secret.value !== null) {
-        const saved = await tryLogin(settings.dataSource, secret.value)
+        const saved = await tryLogin(settings.dataSource, secret.value, beforeSend)
+        if (ended) return { code: 'changed' }
+        if (saved === 'ok') drop()
         if (saved !== 'refused') return { code: saved === 'ok' ? 'savedWorks' : 'unreachable' }
       }
-      const offered = await tryLogin(settings.dataSource, password)
+      const offered = await tryLogin(settings.dataSource, password, beforeSend)
+      if (ended) return { code: 'changed' }
       if (offered !== 'ok') return { code: offered }
-      const unchanged = await isSearchRunning() && identityOf((await readSaved()).settings) === identity
-      if (!unchanged || changes !== startedAt) return { code: 'changed' }
-      held = { identity, password }
+      if (!await stillAllowed()) return { code: 'changed' }
+      held = { identity, account: settings.dataSource.email.trim(), password, refused: false }
       return { code: 'active' }
     } finally {
       checking = false
     }
   }
 
-  return { use, isActive, passwordFor, drop }
+  return { use, isActive, passwordFor, noteReply, drop }
+}
+
+/** True when a tracking request itself carries this account and password, not just a session cookie. */
+function carriesLogin({ headers, body }, { account, password }) {
+  const form = new URLSearchParams(body ?? '')
+  if (form.get('email')?.trim() === account && form.get('password') === password) return true
+  const sent = Object.entries(headers).find(([name]) => name.toLowerCase() === 'authorization')?.[1]
+  // Browsers encode Basic as latin1 and this process as UTF-8.
+  return ['latin1', 'utf8'].some((encoding) =>
+    sent === `Basic ${Buffer.from(`${account}:${password}`, encoding).toString('base64')}`)
 }
 
 /** What the password is tied to, or null when there is no saved username login to replace. */

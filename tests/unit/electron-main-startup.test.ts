@@ -2845,6 +2845,22 @@ describe('Electron main startup', () => {
       await vi.waitFor(() => expect(text('logs/runtime.log')).toContain('temporary_tracking_login_started'))
       expect(text('logs/runtime.log')).not.toContain('synthetic-temporary')
       expect(JSON.stringify(await app.invoke('load-app-settings'))).not.toContain('synthetic-temporary')
+      // The server stops accepting it: the window's own tracking request reveals that.
+      vi.mocked(globalThis.fetch).mockImplementation(async () => new Response('', { status: 401 }))
+      await app.invoke('traccar-http-request', { requestId: '00000000-0000-4000-8000-000000000001', url: 'https://team.invalid/api/session', method: 'POST', headers: {},
+        body: 'email=training&password=synthetic-temporary', timeoutMs: 1_000 })
+      expect((await app.invoke('load-runtime-bootstrap-settings', true)).trackingConfig.password).toBe('synthetic-saved')
+      expect(await app.invoke('load-temporary-tracking-login')).toEqual({ code: 'none' })
+    })
+
+    it('ends a temporary password when its window closes', async () => {
+      const app = await startProtected()
+      await protect(app)
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => new Response('[]', {
+        status: /synthetic-saved|dHJhaW5pbmc6c3ludGhldGljLXNhdmVk/u.test(JSON.stringify([String(init?.body ?? ''), init?.headers])) ? 401 : 200,
+      }))
+      await app.invoke('mission-store:create-mission', { name: 'Synthetic search' })
+      expect(await app.invoke('temporary-tracking-login', { password: 'synthetic-temporary' })).toEqual({ code: 'active' })
       app.event.sender.emit('destroyed')
       expect(await app.invoke('load-temporary-tracking-login')).toEqual({ code: 'none' })
     })

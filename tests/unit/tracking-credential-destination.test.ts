@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   createSettingsDraft, DEFAULT_APP_SETTINGS, type AppSettings, type AppSettingsDraft, type RuntimeBootstrapSettings,
 } from '../../src/features/settings/settings-types'
-import { saveAppSettings, testTrackingConnection } from '../../src/infrastructure/settings-store/tauri-settings-store'
+import { loadRuntimeBootstrapSettings, saveAppSettings, testTrackingConnection } from '../../src/infrastructure/settings-store/tauri-settings-store'
 
 const require = createRequire(import.meta.url)
 type Store = {
@@ -167,6 +167,41 @@ describe('a saved tracking login goes only to the server it was saved for [DON-2
     const back = await saveAppSettings(edit(moved, { authMode: 'basic' }))
     expect(back.dataSource.secretPresent).toBe(false)
     expect(JSON.stringify(browserFetch.mock.calls)).not.toContain('synthetic-saved')
+  })
+
+  it('keeps the earlier browser login with its own server when a new one cannot be stored', async () => {
+    await saveAppSettings(edit(DEFAULT_APP_SETTINGS, LOGIN))
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('QuotaExceededError') })
+    await expect(saveAppSettings(edit(DEFAULT_APP_SETTINGS, { ...LOGIN, baseUrl: OTHER, secretInput: 'synthetic-new' }))).rejects.toThrow('Quota')
+    await expect(saveAppSettings(edit(DEFAULT_APP_SETTINGS, { ...LOGIN, secretInput: '', clearSecret: true }))).rejects.toThrow('Quota')
+    setItem.mockRestore()
+    expect((await loadRuntimeBootstrapSettings(true)).trackingConfig).toEqual({ baseUrl: SAVED, email: 'training', password: 'synthetic-saved' })
+  })
+
+  it('does not send a browser login to a server saved by another tab', async () => {
+    const browserFetch = vi.fn(async () => new Response('[]', { status: 200 }))
+    vi.stubGlobal('fetch', browserFetch)
+    const saved = await saveAppSettings(edit(DEFAULT_APP_SETTINGS, LOGIN))
+    const key = 'sartracker:browser-settings'
+    const stored = JSON.parse(window.localStorage.getItem(key)!)
+    window.localStorage.setItem(key, JSON.stringify({ ...stored, dataSource: { ...stored.dataSource, baseUrl: OTHER } }))
+    expect((await loadRuntimeBootstrapSettings(true)).trackingConfig).toBeNull()
+    await expect(testTrackingConnection(edit(saved, { baseUrl: OTHER }))).resolves.toMatchObject({ ok: false })
+    expect(browserFetch).not.toHaveBeenCalled()
+  })
+
+  it('never pairs a new desktop login with the earlier server when settings cannot be written', async () => {
+    const files = require('node:fs/promises') as typeof import('node:fs/promises')
+    const rename = files.rename.bind(files)
+    const spy = vi.spyOn(files, 'rename').mockImplementation(async (from, to) => {
+      if (path.basename(String(to)) === 'settings.json') throw Object.assign(new Error('disk full'), { code: 'ENOSPC' })
+      return rename(from, to)
+    })
+    await expect(store.saveAppSettings(edit(DEFAULT_APP_SETTINGS, { ...LOGIN, baseUrl: OTHER, secretInput: 'synthetic-new' }))).rejects.toThrow()
+    spy.mockRestore()
+    expect(await store.loadRuntimeBootstrapSettings(true)).toMatchObject({ trackingConfig: null, trackingDisabledCode: 'tracking_credentials_unreadable' })
+    await store.testTrackingConnection(edit(await store.loadAppSettings(), {})).catch(() => undefined)
+    expect(fetchFn).not.toHaveBeenCalled()
   })
 
   it('applies the same rule in browser testing mode', async () => {

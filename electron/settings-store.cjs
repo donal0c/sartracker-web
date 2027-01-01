@@ -103,7 +103,7 @@ function createElectronSettingsStore(options) {
   const legacySecretsPath = path.join(userDataPath, LEGACY_SECRETS_FILE_NAME)
   const credentialsPath = path.join(userDataPath, CREDENTIALS_FILE_NAME)
   const safeStorage = options.safeStorage
-  const fetchFn = (url, init) => fetchFromSameServer(options.fetchFn ?? fetch, url, init)
+  const sendOnce = (url, init) => (options.fetchFn ?? fetch)(url, init)
   const platform = options.platform ?? process.platform
   const now = options.now ?? (() => new Date())
   const decodeTile = options.decodeOfficialMapTile ?? decodeOfficialMapTile
@@ -124,9 +124,11 @@ function createElectronSettingsStore(options) {
       const settings = await readPersisted()
       return { settings, secret: await readSecret(settings.dataSource.authMode, settings.credentialGeneration) }
     },
-    tryLogin: async (dataSource, secret) => {
+    tryLogin: async (dataSource, secret, beforeSend) => {
       try {
-        const result = await testTraccarConnection(dataSource, secret, AbortSignal.timeout(TEMPORARY_LOGIN_TIMEOUT_MS))
+        const result = await testTraccarConnection(dataSource, secret, {
+          signal: AbortSignal.timeout(TEMPORARY_LOGIN_TIMEOUT_MS), beforeSend,
+        })
         return result.ok ? 'ok' : result.refused ? 'refused' : 'unreachable'
       } catch {
         return 'unreachable'
@@ -680,7 +682,12 @@ function createElectronSettingsStore(options) {
     await writeJsonAtomically(credentialsPath, next, { mode: CREDENTIAL_FILE_MODE })
   }
 
-  async function testTraccarConnection(dataSource, secret, signal) {
+  /** `beforeSend` runs before every request, redirects included, and stops it by throwing. */
+  async function testTraccarConnection(dataSource, secret, { signal, beforeSend } = {}) {
+    const fetchFn = (url, init) => fetchFromSameServer(async (...request) => {
+      await beforeSend?.()
+      return sendOnce(...request)
+    }, url, init)
     const baseUrl = normalizeBaseUrl(dataSource.baseUrl)
 
     if (dataSource.authMode === 'basic') {

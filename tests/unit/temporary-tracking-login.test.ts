@@ -14,7 +14,8 @@ type Store = {
   saveAppSettings(input: AppSettingsDraft, options: { getActiveMission(): Promise<unknown> }): Promise<AppSettings>
   saveOrdinarySettings(input: Pick<AppSettingsDraft, 'weather'>): Promise<AppSettings>
   loadRuntimeBootstrapSettings(force: boolean): Promise<RuntimeBootstrapSettings>
-  temporaryLogin: { use(password: unknown): Promise<{ code: string }>; isActive(): Promise<boolean>; drop(): void }
+  temporaryLogin: { use(password: unknown): Promise<{ code: string }>; isActive(): Promise<boolean>; drop(): void
+    noteReply(request: { url: string; headers: Record<string, string>; body: string | null }, status: number): void }
 }
 const { createElectronSettingsStore } = require('../../electron/settings-store.cjs') as {
   createElectronSettingsStore(options: Record<string, unknown>): Store
@@ -141,6 +142,55 @@ describe('temporary tracking password during a search [DON-221]', () => {
     })
     expect(await store.temporaryLogin.use(TEMPORARY)).toEqual({ code: 'changed' })
     expect(await password()).toBe('synthetic-newer')
+  })
+
+  const sentTemporary = () => JSON.stringify(fetchFn.mock.calls).includes(TEMPORARY)
+    || JSON.stringify(fetchFn.mock.calls).includes(Buffer.from(`training:${TEMPORARY}`).toString('base64'))
+
+  it.each<[string, () => Promise<unknown> | void]>([
+    ['the search ends', () => { mission = null }],
+    ['another account is saved', () => save({ email: 'other' })],
+    ['a new login is saved', () => save({ secretInput: 'synthetic-newer' })],
+  ])('is never sent if %s while the saved login is being checked', async (_label, change) => {
+    const answer = fetchFn.getMockImplementation()!
+    fetchFn.mockImplementationOnce(async (...input: unknown[]) => {
+      await change()
+      return answer(...input)
+    })
+    expect(await store.temporaryLogin.use(TEMPORARY)).toEqual({ code: 'changed' })
+    expect(sentTemporary()).toBe(false)
+  })
+
+  it.each([200, 307])('is not sent again if the search ends after its first request was answered with %i', async (status) => {
+    const answer = fetchFn.getMockImplementation()!
+    fetchFn.mockImplementationOnce(answer).mockImplementationOnce(async () => {
+      mission = null
+      return new Response(status === 200 ? '[]' : null, { status, headers: status === 200 ? {} : { location: '/other' } })
+    })
+    expect(await store.temporaryLogin.use(TEMPORARY)).toEqual({ code: 'changed' })
+    expect(fetchFn).toHaveBeenCalledTimes(2)
+  })
+
+  it('is dropped when the saved login turns out to work again', async () => {
+    await store.temporaryLogin.use(TEMPORARY)
+    accepted = 'synthetic-saved'
+    expect(await store.temporaryLogin.use(TEMPORARY)).toEqual({ code: 'savedWorks' })
+    expect(await store.temporaryLogin.isActive()).toBe(false)
+    expect(await password()).toBe('synthetic-saved')
+  })
+
+  it.each([
+    ['sign-in', { url: `${TEAM}/api/session`, headers: {}, body: `email=training&password=${TEMPORARY}` }],
+    ['request', { url: `${TEAM}/api/positions`, headers: { Authorization: `Basic ${Buffer.from(`training:${TEMPORARY}`).toString('base64')}` }, body: null }],
+  ])('goes back to the saved login on Reconnect once the server refused it in a %s', async (_label, sent) => {
+    await store.temporaryLogin.use(TEMPORARY)
+    store.temporaryLogin.noteReply(sent, 503)
+    store.temporaryLogin.noteReply({ ...sent, headers: {}, body: null }, 401)
+    store.temporaryLogin.noteReply({ url: sent.url, headers: {}, body: 'email=training&password=synthetic-saved' }, 401)
+    expect(await password()).toBe(TEMPORARY)
+    store.temporaryLogin.noteReply(sent, 401)
+    expect(await password()).toBe('synthetic-saved')
+    expect(await store.temporaryLogin.isActive()).toBe(false)
   })
 
   it('checks one password at a time', async () => {

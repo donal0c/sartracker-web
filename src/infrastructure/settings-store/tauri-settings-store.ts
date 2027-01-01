@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import {
-  changesTrackingServer, LOGIN_DESTINATION_MESSAGE, reusesLoginElsewhere, SERVER_LOCK_MESSAGE,
+  changesTrackingServer, LOGIN_DESTINATION_MESSAGE, reusesLoginElsewhere, SERVER_LOCK_MESSAGE, trackingServerKey,
 } from '../../../shared/tracking-server.mjs'
 import { useMissionStore } from '../../features/mission/mission-store'
 import { useSettingsApplyStore } from '../../features/settings/settings-apply-store'
@@ -23,7 +23,8 @@ import {
 import { createElectronTraccarFetch } from '../traccar-http/electron-traccar-fetch'
 
 const BROWSER_SETTINGS_STORAGE_KEY = 'sartracker:browser-settings'
-const browserSecrets: Partial<Record<TrackingAuthMode, string>> = {}
+/** The one login typed in this tab, with the only server it may be sent to. */
+let browserLogin: { readonly server: string | null; readonly authMode: TrackingAuthMode; readonly secret: string } | null = null
 let tauriSaveTail = Promise.resolve()
 
 type TestConnectionResult = {
@@ -76,8 +77,9 @@ export async function saveAppSettings(input: AppSettingsDraft): Promise<AppSetti
   }
   assertLoginDestination(readBrowserSettings(), input)
   const next = toBrowserSettings(input)
-  updateBrowserSecret(input)
+  // Storage can refuse. The login changes only once its server is stored.
   window.localStorage.setItem(BROWSER_SETTINGS_STORAGE_KEY, JSON.stringify(withoutBrowserSecretState(next)))
+  updateBrowserSecret(input)
   return notifySettingsUpdated(next)
 }
 
@@ -148,7 +150,7 @@ export async function loadRuntimeBootstrapSettings(
   }
 
   const settings = readBrowserSettings()
-  const secret = browserSecrets[settings.dataSource.authMode]
+  const secret = browserSecretFor(settings.dataSource) ?? undefined
   const hostedUrlError = getHostedTraccarBaseUrlError(
     settings.dataSource.baseUrl,
     createBrowserSettingsValidationContext(),
@@ -263,7 +265,7 @@ function readBrowserSettings(): AppSettings {
       dataSource: {
         ...DEFAULT_APP_SETTINGS.dataSource,
         ...parsed.dataSource,
-        secretPresent: browserSecrets[parsed.dataSource?.authMode as TrackingAuthMode] !== undefined,
+        secretPresent: browserSecretFor({ ...DEFAULT_APP_SETTINGS.dataSource, ...parsed.dataSource }) !== null,
       },
       officialMaps: {
         ...DEFAULT_APP_SETTINGS.officialMaps,
@@ -335,7 +337,7 @@ function toBrowserSettings(input: AppSettingsDraft): AppSettings {
 
 /** The browser and legacy desktop stores follow the same rule as Electron main [DON-219]. */
 function reusesSavedLogin(saved: AppSettings, input: AppSettingsDraft): boolean {
-  return (saved.dataSource.secretPresent || input.dataSource.secretPresent || Object.keys(browserSecrets).length > 0)
+  return (saved.dataSource.secretPresent || input.dataSource.secretPresent || browserLogin !== null)
     && reusesLoginElsewhere(saved.dataSource.baseUrl, input.dataSource)
 }
 
@@ -343,15 +345,17 @@ function assertLoginDestination(saved: AppSettings, input: AppSettingsDraft): vo
   if (reusesSavedLogin(saved, input)) throw new Error(LOGIN_DESTINATION_MESSAGE)
 }
 
+/** The login typed in this tab, if it belongs to exactly this server and sign-in type. */
+function browserSecretFor({ baseUrl, authMode }: Pick<AppSettings['dataSource'], 'baseUrl' | 'authMode'>): string | null {
+  return browserLogin?.authMode === authMode && browserLogin.server === trackingServerKey(baseUrl) ? browserLogin.secret : null
+}
+
 /** Keeps one login at most, like Electron, so none outlives the server it was typed for. */
 function updateBrowserSecret(input: AppSettingsDraft): void {
   const nextSecret = input.dataSource.secretInput.trim()
   if (!input.dataSource.clearSecret && nextSecret === '') return
-  delete browserSecrets.basic
-  delete browserSecrets.bearer
-  if (!input.dataSource.clearSecret) {
-    browserSecrets[input.dataSource.authMode] = nextSecret
-  }
+  const { baseUrl, authMode } = input.dataSource
+  browserLogin = input.dataSource.clearSecret ? null : { server: trackingServerKey(baseUrl), authMode, secret: nextSecret }
 }
 
 function resolveBrowserSecret(input: AppSettingsDraft): string | null {
@@ -364,7 +368,7 @@ function resolveBrowserSecret(input: AppSettingsDraft): string | null {
     return nextSecret
   }
 
-  return browserSecrets[input.dataSource.authMode] ?? null
+  return browserSecretFor(input.dataSource)
 }
 
 function withoutBrowserSecretState(settings: AppSettings): AppSettings {

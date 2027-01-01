@@ -1482,6 +1482,7 @@ function createTraccarHttpRequestHandler(settingsStore, requests) {
         body: request.body,
         signal: controller.signal,
       })
+      settingsStore.temporaryLogin.noteReply(request, response.status)
 
       const contentLength = Number(response.headers.get('content-length'))
       if (Number.isFinite(contentLength) && contentLength > MAX_TRACCAR_PROXY_RESPONSE_BYTES) {

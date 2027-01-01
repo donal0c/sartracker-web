@@ -8,7 +8,7 @@ const MESSAGES: Record<Exclude<TemporaryLoginReply['code'], 'active' | 'none'>, 
   busy: 'Another check is still running. Try again shortly.',
   noMission: 'A temporary password can only be used during a search.',
   unavailable: 'There is no saved username login to replace. Ask your team lead to open Settings.',
-  savedWorks: 'The saved login works again. Press Reconnect.',
+  savedWorks: 'The saved login works again, so SAR Tracker has gone back to it.',
   refused: 'The tracking server refused that password. Check it and try again.',
   unreachable: 'Could not check the password with the tracking server. Check the internet connection and try again.',
   changed: 'The saved login or the search changed during the check. Try again.',
@@ -42,15 +42,16 @@ export function TemporaryTrackingLogin({ loginFailed }: { readonly loginFailed: 
     setMessage(null)
     try {
       const { code } = await request({ password })
-      if (code !== 'active') {
+      if (code !== 'active' && code !== 'savedWorks') {
         setMessage(code === 'none' ? MESSAGES.changed : MESSAGES[code])
         return
       }
-      setActive(true)
+      setActive(code === 'active')
       try {
         await getAppRuntimeController()?.reloadSettings({ forceConnect: true })
+        if (code === 'savedWorks') setMessage(MESSAGES.savedWorks)
       } catch {
-        setMessage('The password was accepted, but tracking could not reconnect. Press Reconnect.')
+        setMessage(`The ${code === 'active' ? 'password was accepted' : 'saved login works again'}, but tracking could not reconnect. Press Reconnect.`)
       }
     } catch {
       setMessage('SAR Tracker could not check the password. Try again.')

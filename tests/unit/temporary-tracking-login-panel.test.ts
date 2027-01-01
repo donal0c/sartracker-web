@@ -59,6 +59,17 @@ describe('temporary tracking password panel [DON-221]', () => {
     expect(host.innerHTML).not.toContain('synthetic-temporary')
   })
 
+  it('goes back to the saved login by itself when that works again', async () => {
+    active = true
+    await show(true)
+    expect(find('temporary-login-active')).not.toBeNull()
+    request.mockResolvedValue({ code: 'savedWorks' })
+    await submit('synthetic-temporary')
+    expect(reloadSettings).toHaveBeenCalledWith({ forceConnect: true })
+    expect(find('temporary-login-active')).toBeNull()
+    expect(host.querySelector('[role="alert"]')?.textContent).toMatch(/saved login works again/iu)
+  })
+
   it('says so when tracking cannot reconnect', async () => {
     reloadSettings.mockRejectedValue(new Error('synthetic failure'))
     await show(true)
