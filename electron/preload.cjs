@@ -1380,6 +1380,20 @@ contextBridge.exposeInMainWorld('sartrackerElectron', {
       projectPr5ScalarForIpc(directoryPath, 'GPX directory path', 4_096),
     )
   },
+  listGpxAreaFolders(missionId, root) {
+    return ipcRenderer.invoke('sartracker:gpx-area-list',
+      projectPr5ScalarForIpc(missionId, 'Mission id', 200), projectPr5ScalarForIpc(root, 'GPX directory path', 4096))
+  },
+  checkGpxAreaFolder(missionId, root, name) {
+    return ipcRenderer.invoke('sartracker:gpx-area-check',
+      projectPr5ScalarForIpc(missionId, 'Mission id', 200), projectPr5ScalarForIpc(root, 'GPX directory path', 4096),
+      projectPr5ScalarForIpc(name, 'Area folder name', 255))
+  },
+  createGpxAreaFolder(missionId, root, name) {
+    return ipcRenderer.invoke('sartracker:gpx-area-create',
+      projectPr5ScalarForIpc(missionId, 'Mission id', 200), projectPr5ScalarForIpc(root, 'GPX directory path', 4096),
+      projectPr5ScalarForIpc(name, 'Area folder name', 255))
+  },
   loadWatchedGpxFolders(missionId) {
     return ipcRenderer.invoke(
       LOAD_WATCHED_GPX_FOLDERS_CHANNEL,

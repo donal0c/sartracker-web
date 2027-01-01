@@ -19,13 +19,32 @@ const SAVE_WATCHED_GPX_FOLDERS_CHANNEL = 'sartracker:save-watched-gpx-folders'
  * @param {{
  *   ipcMain: { handle: (channel: string, listener: (event: unknown, ...args: unknown[]) => unknown) => void },
  *   validateIpcSender: (event: unknown) => void,
- *   watchedFolderStore: { loadWatchedGpxFolders: (missionId: unknown) => Promise<{ paths: string[], warning?: string }>, saveWatchedGpxFolders: (input: unknown) => Promise<{ paths: string[], warning?: string }> },
+ *   watchedFolderStore: { areaFolder: (action: string, mission: unknown, root: unknown, name: unknown) => Promise<unknown>, loadWatchedGpxFolders: (missionId: unknown) => Promise<{ paths: string[], warning?: string }>, saveWatchedGpxFolders: (input: unknown) => Promise<{ paths: string[], warning?: string }> },
  *   fileSystem: { assertWatchableGpxDirectory: (path: string) => void, restoreWatchedGpxDirectory: (path: string) => void },
  *   logEvent: (entry: { level: 'warn', event: string, fields: Record<string, unknown> }) => Promise<unknown> | unknown,
  * }} options
  */
 function registerGpxWatchedFolderHandlers(options) {
   const { ipcMain, validateIpcSender, watchedFolderStore, fileSystem, logEvent } = options
+
+  for (const action of ['list', 'check', 'create']) {
+    ipcMain.handle('sartracker:gpx-area-' + action, async (event, missionId, root, name) => {
+      validateIpcSender(event)
+      try {
+        fileSystem.assertWatchableGpxDirectory(root)
+        return await watchedFolderStore.areaFolder(action, missionId, root, name)
+      } catch (error) {
+        await warn('gpx_area_folder_failed', { action })
+        if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') {
+          throw new Error('The GPX folder is unavailable. Reconnect the drive or check the location, then refresh the folders.')
+        }
+        if (error?.code) {
+          throw new Error('The GPX folder operation could not be confirmed. Check disk space, folder permissions and the drive, then refresh.')
+        }
+        throw error
+      }
+    })
+  }
 
   /**
    * Logs without letting a logging failure hide the original error.

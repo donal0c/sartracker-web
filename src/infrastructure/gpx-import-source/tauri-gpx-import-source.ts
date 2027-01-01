@@ -4,6 +4,11 @@ import { open } from '@tauri-apps/plugin-dialog'
 import type { GpxImportFileInput, WatchedGpxDirectoryListing } from '../../features/gpx/start-gpx-runtime'
 
 export type GpxImportSource = {
+  readonly areaFolders?: {
+    readonly list: (missionId: string, root: string) => Promise<{ names: readonly string[]; incomplete: boolean }>
+    readonly create: (missionId: string, root: string, name: string) => Promise<string>
+    readonly check: (missionId: string, root: string, name: string) => Promise<string>
+  }
   readonly chooseFilePaths: () => Promise<readonly string[]>
   readonly chooseDirectoryPath: () => Promise<string | null>
   readonly readFiles: (paths: readonly string[]) => Promise<readonly GpxImportFileInput[]>

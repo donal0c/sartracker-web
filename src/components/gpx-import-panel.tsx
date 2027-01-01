@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 
 import { createDesktopGpxImportSource } from '../infrastructure/gpx-import-source/desktop-gpx-import-source'
 import { getGpxImportColor } from '../features/gpx/gpx-style'
@@ -23,6 +23,7 @@ import { isTauriRuntimeAvailable } from '../lib/tauri-runtime'
 import { isElectronRuntimeAvailable } from '../lib/desktop-runtime'
 import { ColorPaletteInput } from './color-palette-input'
 import { RetiredGpxTracks } from './retired-gpx-tracks'
+import { folderName, groupGpxPage } from '../features/gpx/gpx-area-folders'
 import { describeGpxMapVisibility, gpxProjectionWarning, type GpxMapVisibility } from '../features/gpx/gpx-map-visibility'
 import { revealGpxImportOnMap, revealNewGpxImportsOnMap } from '../features/gpx/gpx-map-reveal'
 import { useLayerCatalogStore } from '../features/layers/layer-catalog-store'
@@ -32,6 +33,16 @@ import { useMissionStore } from '../features/mission/mission-store'
 import { describeSavedTextOverLimit, SAVED_NAME_LIMIT } from '../lib/saved-text-limit'
 
 const gpxImportSource = createDesktopGpxImportSource()
+
+// Keep the main panel synchronous. Only load the optional folder editor on
+// deliberate opening, with reserved space so Helicopters stays put (DON-355).
+const GpxAreaFolders = lazy(async () => {
+  try {
+    return { default: (await import('./gpx-area-folders')).GpxAreaFolders }
+  } catch {
+    return { default: () => <p role="alert">Area folders could not open. Use Watch Folder to choose a subfolder directly.</p> }
+  }
+})
 
 /**
  * Renders GPX import and watched-folder controls for operational track ingest.
@@ -45,6 +56,13 @@ export function GpxImportPanel() {
   const mapCountScope = useGpxStore((state) => state.mapCountScope)
   const outings = useGpxStore((state) => state.outings)
   const watchedDirectories = useGpxStore((state) => state.watchedDirectories)
+  const [foldersOpen, setFoldersOpen] = useState(false)
+  const [chosenRoot, setChosenRoot] = useState<{ mission: string; path: string } | null>(null)
+  const openMissionId = useMissionStore((state) => state.currentMission?.id ?? null)
+  const areaRoot = !gpxImportSource.areaFolders || activeMissionId === null || openMissionId !== activeMissionId
+    ? null : chosenRoot?.mission === activeMissionId && watchedDirectories.includes(chosenRoot.path)
+      ? chosenRoot.path : watchedDirectories[0] ?? null
+  const groupedImports = useMemo(() => groupGpxPage(imports, areaRoot), [imports, areaRoot])
   const retryMapOnly = watchedDirectories.length === 0 && mapCountScope === 'stale'
   const watchNotice = useGpxStore((state) => state.watchNotice)
   const gpxGroupVisibility = useLayerVisibilityStore((state) => state.groupVisibility)
@@ -60,7 +78,6 @@ export function GpxImportPanel() {
   const allRefusedChanges = useGpxStore((state) => state.refusedChanges)
   // Another mission's refusal must not look like a failure in this one.
   const refusedChanges = allRefusedChanges.filter((refused) => refused.missionId === activeMissionId)
-  const openMissionId = useMissionStore((state) => state.currentMission?.id ?? null)
   const catalogAvailable = useLayerCatalogStore((state) =>
     state.controller !== null && state.missionId === openMissionId && state.root.children.length > 0,
   )
@@ -265,10 +282,11 @@ export function GpxImportPanel() {
       <div className="mt-4 space-y-3">
         <PanelList
           emptyMessage="No watched folders. Use Watch Folder above to auto-import new tracks."
+          wrapPaths
           items={watchedDirectories.map((directoryPath) => ({
             id: directoryPath,
-            primary: directoryPath,
-            secondary: 'Watched directory',
+            primary: folderName(directoryPath),
+            secondary: directoryPath,
             actionLabel: 'Remove',
             onAction: () => {
               controller?.removeWatchedDirectory(directoryPath)
@@ -280,9 +298,35 @@ export function GpxImportPanel() {
           title="Watched Folders"
         />
 
+        {areaRoot !== null && activeMissionId !== null && gpxImportSource.areaFolders && (
+          <div className="space-y-2 text-xs">
+            <button type="button" className="rounded-lg border border-stone-500 bg-stone-800 px-3 py-2 font-semibold"
+              data-testid="gpx-area-open" aria-expanded={foldersOpen} onClick={() => setFoldersOpen(!foldersOpen)}>
+              {foldersOpen ? 'Close area folders' : 'Manage area folders'}
+            </button>
+            <p className="break-all text-stone-300">This page groups tracks by recorded folder under {areaRoot}. Copies can share one track. Other tracks stay under Unallocated.</p>
+            {foldersOpen && <div className="h-80 overflow-y-auto">
+              <Suspense fallback={<p role="status">Opening area folders…</p>}>
+                <GpxAreaFolders key={JSON.stringify([activeMissionId, areaRoot])}
+                  root={areaRoot} roots={watchedDirectories} missionId={activeMissionId}
+                  source={gpxImportSource.areaFolders} disabled={!canImport}
+                  chooseRoot={path => setChosenRoot({ mission: activeMissionId, path })}
+                  watch={async path => {
+                    if (!controller) throw new Error('GPX is not ready. Retry when the mission opens.')
+                    const request = beginRequest(activeMissionId)
+                    const startedAt = operationStart()
+                    const result = await controller.addWatchedDirectory(path)
+                    revealNewGpxImportsOnMap(result, startedAt, activeMissionId)
+                    recordGpxActionResult(request, describeImportResult(result, 'Watching ' + path))
+                  }} />
+              </Suspense>
+            </div>}
+          </div>
+        )}
         <PanelList
           emptyMessage="No GPX tracks imported. Use the buttons above to import files or folders."
-          items={imports.map((entry) => ({
+          items={groupedImports.map(({ entry, heading }) => ({
+            heading,
             id: entry.id,
             primary: entry.display_name,
             secondary: entry.source_path,
@@ -653,10 +697,12 @@ function ActionButton(props: {
 }
 
 function PanelList(props: {
+  readonly wrapPaths?: boolean
   readonly title: string
   readonly testId: string
   readonly emptyMessage: string
   readonly items: readonly {
+    readonly heading?: string | undefined
     readonly id: string
     readonly primary: string
     readonly secondary: string
@@ -692,10 +738,11 @@ function PanelList(props: {
               // Close open controls when a scan changes the file or its contents.
               key={`${item.id}\n${item.secondary}\n${item.revision ?? ''}`}
             >
+              {item.heading && <h4 className="break-all text-xs font-bold text-amber-200">{item.heading}</h4>}
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <p className="truncate text-sm font-medium text-stone-100">{item.primary}</p>
-                  <p className="truncate text-[11px] text-stone-300">{item.secondary}</p>
+                  <p className={(props.wrapPaths ? 'break-all' : 'truncate') + ' text-sm font-medium text-stone-100'}>{item.primary}</p>
+                  <p className={(props.wrapPaths ? 'break-all' : 'truncate') + ' text-[11px] text-stone-300'}>{item.secondary}</p>
                   {item.positionGap && <p className="text-xs font-bold text-amber-200">GPX gaps. No fix or invalid coordinates. Check the original track.</p>}
                   {item.unverified && <p className="text-xs font-bold text-amber-200">Unverified GPX track. The line may cross gaps. Check the original file.</p>}
                 </div>
