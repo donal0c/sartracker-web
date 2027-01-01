@@ -471,7 +471,39 @@ describe('watched GPX folders through IPC across a restart [DON-337]', () => {
       await expect(next.moveGpxFile({ missionId, action: 'resume', token })).rejects.toThrow(/changed/i)
       await rm(path.dirname(target), { recursive: true })
       await rename(path.dirname(target) + '-other', path.dirname(target))
-      await next.moveGpxFile({ missionId, action: 'resume', token })
+      // A watch preflight can have started before Resume, then publish just
+      // as recovery is removing its temporary name. It must wait, not abort recovery.
+      let started!: () => void
+      let release!: () => void
+      const checking = new Promise<void>(resolve => { started = resolve })
+      const held = new Promise<void>(resolve => { release = resolve })
+      const stat = native.stat
+      const pause = vi.spyOn(native, 'stat').mockImplementation((async (file, options) => {
+        if (file === other) {
+          started()
+          await held
+          throw new Error('Simulate file needing verification in worker')
+        }
+        return stat(file, options)
+      }) as typeof native.stat)
+      const unlink = native.unlink
+      const crossing = vi.spyOn(native, 'unlink').mockImplementation(async file => {
+        if (String(file).endsWith('/original')) {
+          release()
+          await new Promise(resolve => setImmediate(resolve))
+        }
+        await unlink(file)
+      })
+      const inflight = scan([other])
+      try {
+        await checking
+        await next.moveGpxFile({ missionId, action: 'resume', token })
+      } finally {
+        release()
+        pause.mockRestore()
+        crossing.mockRestore()
+        expect((await inflight).failures).toEqual([])
+      }
       const state = await next.readGpxSources(missionId)
       expect(state.gpxSourceWarning).toMatch(/waiting for a complete watch scan/i)
       expect((await refresh()).gpxSourceWarning).toBeNull()

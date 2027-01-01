@@ -4019,7 +4019,10 @@ function createElectronMissionStore(options) {
       ? await selectWatchedGpxPathsToImport(db, missionId, requestedPaths, watchedGpxFingerprints, candidate.areaScan === true)
       : { selected: requestedPaths, unchanged: [], retiredCount: 0, retiredIssueCount: 0 }
     const paths = selection.selected
-    // Preflight can yield. Reselect against the outcome of an intervening move.
+    // A resumed move may have started while an unrelated file was being
+    // checked. Let it settle before dispatch. A preview needs no reselection.
+    while (gpxMoves.busy()) await gpxMoves.settled()
+    assertGpxImportAdmissionOpen()
     if (generation !== gpxMoves.generation()) return importGpxEvidencePathsNow(input)
     // Unchanged files are reported apart from imports, so a rescan never looks
     // like new evidence to the renderer [DON-350] [M-37].
