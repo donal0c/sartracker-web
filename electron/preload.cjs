@@ -1417,6 +1417,20 @@ contextBridge.exposeInMainWorld('sartrackerElectron', {
       projectPr5ScalarForIpc(missionId, 'Mission id', 200), projectPr5ScalarForIpc(root, 'GPX directory path', 4096),
       projectPr5ScalarForIpc(name, 'Area folder name', 255))
   },
+  moveGpxFile(input) {
+    const text = projectPr5ScalarForIpc
+    const missionId = text(input?.missionId, 'Mission id', 200)
+    const action = input?.action
+    if (action === 'confirm' || action === 'resume' || action === 'defer') {
+      return ipcRenderer.invoke('sartracker:gpx-move', { missionId, action, token: text(input.token, 'Move token', 36) })
+    }
+    if (action !== 'preview' || !Number.isSafeInteger(input.revision)) throw new Error('Invalid GPX move.')
+    return ipcRenderer.invoke('sartracker:gpx-move', {
+      missionId, action, revision: input.revision, id: text(input.id, 'GPX import', 200),
+      root: text(input.root, 'Area folder', 4096), source: text(input.source, 'GPX file', 4096),
+      folder: input.folder === '' ? '' : text(input.folder, 'GPX destination', 255),
+    })
+  },
   readGpxSources(missionId, complete = false, version = '', scope = '', confirm) {
     if (confirm !== undefined && (typeof confirm !== 'string' || !/^[a-f0-9]{64}$/u.test(confirm))) throw new Error('Invalid GPX location confirmation.')
     if (typeof scope !== 'string' || scope.length > 1_300_000) throw new Error('Invalid GPX watch scope.')

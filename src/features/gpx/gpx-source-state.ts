@@ -13,8 +13,16 @@ export type GpxSourceRecord = {
   readonly outingId: string | null
 }
 
+/** Only the main process retains authority to apply the exact preview. */
+export type GpxFileMove = (input:
+  | { action: 'preview'; missionId: string; id: string; revision: number; source: string; root: string; folder: string }
+  | { action: 'confirm' | 'resume' | 'defer'; missionId: string; token: string }
+) => Promise<{ token: string; target: string }>
+
 /** Machine-local observations never replace the evidence or operator visibility settings. */
 export type GpxSourceState = {
+  readonly sourceReadError?: string
+  readonly pendingGpxMove?: { token: string; source: string; target: string; root: string; holding?: string } | null
   readonly statusUnavailable?: boolean
   readonly repairToken?: string | null
   readonly heldGpxIds?: readonly string[]

@@ -80,6 +80,7 @@ function createGpxWatchedFolderStore(options) {
 
   return {
     watchRevision: () => watchRevision,
+    readingTree: () => readingTree,
     /** A write requires this mission's exact saved watch, not a generic readable path. */
     areaFolder: async (action, mission, root, name) => {
       const missionId = readMissionId(mission)

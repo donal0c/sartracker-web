@@ -665,6 +665,22 @@ function createElectronMissionStore(options) {
   db.pragma('synchronous = FULL')
   db.pragma('foreign_keys = ON')
   const migrationState = migrate(db, archiveDirectory)
+  const gpxMoves = require('./gpx-file-move.cjs').createGpxMoves(db, {
+    ready: (missionId, id, deferring = false) => {
+      assertGpxImportAdmissionOpen()
+      const mission = getActiveMission(db)
+      if (mission?.id !== missionId || mission.storage_state !== 'live' || isOnRecoveryHold(db, mission)) {
+        throw new Error('Open the active mission before moving a GPX file.')
+      }
+      if (!deferring && (activeGpxEvidenceImports.size || queuedGpxEvidenceImports.length || gpxImportWorkerActive)) {
+        throw new Error('Wait for the GPX import to finish and try again.')
+      }
+      ensureWritableMission(db, missionId)
+      assertNoUnsettledLegacyGpxTarget(db, id, missionId, null)
+    },
+    record: (missionId, event, details) => insertEvent(db, missionId, event, now(), details),
+    afterLink: options.gpxMoveAfterLink,
+  })
   const responsiveWriter = createResponsiveMissionWriter(db, {
     onSlowTransaction: (input) => {
       void safeStorageDiagnostic(() => storageDiagnostics?.recordSlowWrite?.(input))
@@ -2128,6 +2144,7 @@ function createElectronMissionStore(options) {
   }
 
   return {
+    gpxMoves,
     prepareClose: async () => {
       coverageShutdownRequested = true
       const backupsSettled = backupCoordinator.prepareClose()
@@ -2158,6 +2175,7 @@ function createElectronMissionStore(options) {
       // Queued watched-folder scans refuse once shutdown is requested; join the
       // running one, including its preflight reads, before the database closes.
       shutdownTasks.push(watchedGpxScanTail)
+      shutdownTasks.push(gpxMoves.settled())
       shutdownTasks.push(responsiveWritesSettled)
       // Log the last partial tracking summary once no further write can add to it [DON-336].
       shutdownTasks.push(responsiveWritesSettled.then(
@@ -3090,7 +3108,10 @@ function createElectronMissionStore(options) {
       verifyAircraftRecord(current, expected, helicopterId)
       return deleteById(db, 'helicopters', helicopterId)
     }).immediate(),
-    upsertGpxImport: async (input) => projectGpxImportForRenderer(upsertGpxEvidence(db, input)),
+    upsertGpxImport: async (input) => {
+      if (typeof input?.mission_id === 'string') gpxMoves.assertAvailable(input.mission_id, [input.source_path], input.id)
+      return projectGpxImportForRenderer(upsertGpxEvidence(db, input))
+    },
     listGpxImports: async (missionId) => readLiveMissionReviewFacet(
       missionId,
       () => all(db, `SELECT * FROM gpx_track_imports
@@ -3111,13 +3132,16 @@ function createElectronMissionStore(options) {
       retired_at: normalizeGpxRendererId(input?.retired_at, 'GPX retirement', 64),
       revision_sequence: input?.revision_sequence,
     }),
-    deleteGpxImport: async (importId, expectedSourcePath, expectedRevision) => retireGpxEvidence(
-      db,
-      normalizeGpxRendererId(importId, 'GPX import'),
-      gpxRetirementFaultInjection,
-      expectedSourcePath,
-      expectedRevision,
-    ),
+    deleteGpxImport: async (importId, expectedSourcePath, expectedRevision) => {
+      gpxMoves.assertEditable(importId)
+      return retireGpxEvidence(
+        db,
+        normalizeGpxRendererId(importId, 'GPX import'),
+        gpxRetirementFaultInjection,
+        expectedSourcePath,
+        expectedRevision,
+      )
+    },
     listGpxImportRevisions: async (importId) => all(
       db,
       `SELECT * FROM gpx_import_revisions
@@ -3160,7 +3184,10 @@ function createElectronMissionStore(options) {
     listGpxImportRevisionPage: async (input) =>
       listGpxImportRevisionProjectionPage(db, input),
     listGpxImportIssues: async (input) => listGpxImportIssues(db, input),
-    updateGpxImportPresentation: async (input) => updateGpxImportPresentation(db, input),
+    updateGpxImportPresentation: async (input) => {
+      gpxMoves.assertEditable(input?.id)
+      return updateGpxImportPresentation(db, input)
+    },
     listGpxAreaLinks: async (missionId) => readLiveMissionReviewFacet(missionId,
       () => require('./gpx-area-links.cjs').readLinks(db, missionId)),
     saveGpxAreaLink: async (input) => db.transaction(() => {
@@ -3168,8 +3195,10 @@ function createElectronMissionStore(options) {
       ensureWritableMission(db, input.missionId)
       return require('./gpx-area-links.cjs').saveLink(db, input, appendEvent)
     })(),
-    assignGpxImportToOuting: async (input) =>
-      projectGpxImportForRenderer(assignGpxEvidenceToOuting(db, input)),
+    assignGpxImportToOuting: async (input) => {
+      gpxMoves.assertEditable(input?.import_id)
+      return projectGpxImportForRenderer(assignGpxEvidenceToOuting(db, input))
+    },
     importGpxEvidencePaths: async (input) => {
       if (input?.skipRetiredSources !== true) return importGpxEvidencePathsNow(input)
       const scan = watchedGpxScanTail.then(() => importGpxEvidencePathsNow(input))
@@ -3394,7 +3423,12 @@ function createElectronMissionStore(options) {
       transitionMission(db, missionId, 'active', 'paused', RECOVERY_HOLD_REASON),
     resumeRecoveredMission: async (missionId) => resumeRecoveredMission(db, missionId),
     finishMission: async (missionId) =>
-      enqueueAttachmentLifecycleOperation(missionId, () => finishMission(db, missionId)),
+      enqueueAttachmentLifecycleOperation(missionId, () => {
+        if (gpxMoves.unfinished(missionId)) {
+          throw new Error('GPX move incomplete. Open Manage area folders and resume or record it for manual recovery before finishing.')
+        }
+        return finishMission(db, missionId)
+      }),
     finalizeMission: async (missionId, custody, operationContext) =>
       enqueueFinalize(missionId, custody, operationContext),
     unlockFinalizedMission: (input) => unlockFinalizedMission(
@@ -3970,16 +4004,31 @@ function createElectronMissionStore(options) {
     if (gpxImportQueueFault !== null) throw gpxImportQueueFault
     ensureWritableMission(db, missionId)
     // Receipts, the worker and the retired lookup all use one normalized identity.
-    const requestedPaths = candidate.paths.map((entry) => normalizeGpxSourcePathIdentity(entry.trim()))
+    while (gpxMoves.busy()) await gpxMoves.settled()
+    assertGpxImportAdmissionOpen()
+    const requested = candidate.paths.map((entry) => normalizeGpxSourcePathIdentity(entry.trim()))
+    const generation = gpxMoves.generation()
+    const reserved = gpxMoves.reservedPaths(missionId)
+    const requestedPaths = requested.filter(file => !reserved.has(file))
+    const deferredPaths = requested.filter(file => reserved.has(file))
+    const skipped = candidate.skipRetiredSources ? [] : deferredPaths.map(sourcePath => ({
+      sourcePath, reason: 'GPX move incomplete. Check the pending move in Manage area folders.',
+    }))
+    const deferred = deferredPaths.length ? { deferredPaths } : {}
     const selection = candidate.skipRetiredSources === true
       ? await selectWatchedGpxPathsToImport(db, missionId, requestedPaths, watchedGpxFingerprints, candidate.areaScan === true)
       : { selected: requestedPaths, unchanged: [], retiredCount: 0, retiredIssueCount: 0 }
     const paths = selection.selected
+    // A resumed move may have started while an unrelated file was being
+    // checked. Let it settle before dispatch. A preview needs no reselection.
+    while (gpxMoves.busy()) await gpxMoves.settled()
+    assertGpxImportAdmissionOpen()
+    if (generation !== gpxMoves.generation()) return importGpxEvidencePathsNow(input)
     // Unchanged files are reported apart from imports, so a rescan never looks
     // like new evidence to the renderer [DON-350] [M-37].
     const { unchanged, retiredCount, retiredIssueCount } = selection
     if (paths.length === 0) {
-      return { imports: [], failures: [], unchanged, retiredCount, retiredIssueCount, dispatchDurationMs: 0 }
+      return { imports: [], failures: skipped, ...deferred, unchanged, retiredCount, retiredIssueCount, dispatchDurationMs: 0 }
     }
     assertGpxImportAdmissionOpen()
     if (gpxImportQueueFault !== null) throw gpxImportQueueFault
@@ -4024,7 +4073,8 @@ function createElectronMissionStore(options) {
     entry.quiesced = Promise.allSettled([entry.completion, entry.workerExited])
     activeGpxEvidenceImports.add(entry)
     entry.quiesced.finally(() => activeGpxEvidenceImports.delete(entry))
-    const reported = Promise.resolve(result).then((value) => ({ ...value, unchanged, retiredCount, retiredIssueCount }))
+    const reported = Promise.resolve(result).then((value) => ({ ...value, ...deferred,
+      ...(skipped.length ? { failures: [...value.failures, ...skipped] } : {}), unchanged, retiredCount, retiredIssueCount }))
     Object.defineProperty(reported, 'workerExited', { value: entry.workerExited })
     return reported
   }
@@ -12360,15 +12410,17 @@ function wasGpxTrackReplacedWhileShared(db, track, afterEventRowid) {
     WHERE import_id = ? ORDER BY revision_sequence LIMIT 1`).get(track.id)
   const sharingPaths = new Set(first === undefined ? [] : [first.source_path])
   const history = db.prepare(`SELECT rowid AS event_rowid, event_type,
+      json_extract(details_json, '$.previous_source_path') AS previous_source_path,
       json_extract(details_json, '$.source_path') AS source_path
     FROM mission_events
     WHERE mission_id = @missionId AND (
-      (event_type IN ('gpx_import_created', 'gpx_import_alias_added', 'gpx_import_updated')
+      (event_type IN ('gpx_import_created', 'gpx_import_alias_added', 'gpx_import_updated', 'gpx_move_completed')
         AND json_extract(details_json, '$.gpx_import_id') = @importId)
       OR (event_type = 'gpx_import_file_separated'
         AND json_extract(details_json, '$.previous_gpx_import_id') = @importId))
     ORDER BY rowid`).all({ missionId: track.mission_id, importId: track.id })
   for (const event of history) {
+    if (event.event_type === 'gpx_move_completed') sharingPaths.delete(event.previous_source_path)
     if (event.event_type === 'gpx_import_file_separated') {
       sharingPaths.delete(event.source_path)
       continue

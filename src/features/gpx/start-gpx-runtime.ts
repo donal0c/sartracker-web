@@ -360,7 +360,7 @@ export async function startGpxRuntime(
         ...state,
         activeMissionId: missionId,
         ...(missionId === previousMissionId ? {} : { gpxSources: undefined, unverifiedGpxCount: 0, statusUnavailable: false,
-          missingGpxIds: [], heldGpxIds: [], repairToken: null, returnedRetiredGpxIds: [], gpxSourceWarning: null }),
+          missingGpxIds: [], heldGpxIds: [], repairToken: null, returnedRetiredGpxIds: [], gpxSourceWarning: null, pendingGpxMove: null }),
         imports: missionId === previousMissionId ? state.imports : [],
         outings: missionId === previousMissionId ? state.outings : [],
         watchedDirectories: missionId === previousMissionId ? state.watchedDirectories : [],
@@ -868,6 +868,12 @@ export async function startGpxRuntime(
       const { version, ...next } = await read(mission, complete, sourceVersion,
         JSON.stringify([state.watchedDirectories, state.areaRoot ?? null]), ...(confirm ? [confirm] : []))
       if (!current()) return false
+      if (next.sourceReadError) {
+        sourceVersion = ''
+        sourceNotice = null
+        state = { ...state, gpxSources: undefined, pendingGpxMove: next.pendingGpxMove ?? null }
+        throw new Error(next.sourceReadError)
+      }
       const checked = complete || !state.watchedDirectories.length
       if (version === sourceVersion) {
         if (checked && sourceError) {

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { GpxImportSource } from '../infrastructure/gpx-import-source/tauri-gpx-import-source'
 import { groupGpxPage } from '../features/gpx/group-gpx-page'
+import { GpxFileMoves } from './gpx-file-moves'
 import { folderName, folderPrefix } from '../features/gpx/gpx-area-folders'
 import { beginGpxAction, recordGpxActionResult, useGpxStore, type GpxActionRequest } from '../features/gpx/gpx-store'
 import { useMissionStore } from '../features/mission/mission-store'
@@ -28,6 +29,7 @@ export function GpxAreaFolders({ missionId, root, roots, source, disabled: unava
 }) {
   const disabled = useMissionStore(readOnly) || unavailable
   const [name, setName] = useState('')
+  const recovery = useGpxStore(state => state.pendingGpxMove)
   const activeTree = useGpxStore(state => state.areaRoot)
   const pending = useGpxStore(state => state.pendingAreaRoot)
   const recursive = activeTree === root
@@ -128,10 +130,14 @@ export function GpxAreaFolders({ missionId, root, roots, source, disabled: unava
       </select>
     </label>
   )
-  if (!root) return picker
+  const fallback = recovery && source.move && (!recursive || root !== recovery.root) &&
+    <GpxFileMoves key={recovery.token} missionId={missionId} root={recovery.root}
+      disabled={disabled || busy} move={source.move} folders={undefined} />
+  if (!root) return <>{picker}{fallback}</>
   return (
     <div className="space-y-2 rounded-xl border border-stone-700 bg-stone-900/30 p-3 text-xs text-stone-100">
       {picker}
+      {fallback}
       <p className="break-all text-stone-300">This page groups tracks by recorded folder under {root}. Copies can share one track. Other tracks stay under Unallocated.</p>
       {pending === root && <>
         <p>Backup recovered. Preview and include subfolders again or keep this watch on the main folder only.</p>
@@ -172,6 +178,8 @@ export function GpxAreaFolders({ missionId, root, roots, source, disabled: unava
       {created && <p role="status" className="break-all">Created {created}.{!recursive && !roots.includes(folderPrefix(root) + created) && ' Choose Watch to import files from it.'}</p>}
       {listing?.incomplete && <p role="alert" className="text-amber-200">Some folders or links are left out. Check names and use Watch Folder to select a folder directly.</p>}
       {listing && !listing.incomplete && !listing.names.length && <p>No subfolders found.</p>}
+      {recursive && !fallback && source.move && <GpxFileMoves key={recovery?.token ?? root} missionId={missionId} root={root} disabled={disabled || busy}
+        move={source.move} folders={listing?.names} />}
       <div className="space-y-1">
         {(listing?.names ?? (created ? [created] : [])).map(child => (
           <div className="flex items-center justify-between gap-2" key={child}>

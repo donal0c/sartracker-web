@@ -134,8 +134,16 @@ function createGpxSourceReader({ userDataPath, missionStore, watchedFolderStore,
     if (typeof missionId !== 'string' || !missionId.trim() || missionId.length > 200 ||
       typeof complete !== 'boolean' || typeof version !== 'string' || version.length > 64) throw new Error('Invalid GPX source request.')
     if (complete && active.has(missionId)) throw new Error('GPX source check in progress. Try again when it finishes.')
-    if (complete) active.add(missionId)
+    const admitted = complete
+    if (admitted) active.add(missionId)
     try {
+      const move = missionStore.gpxMoves.unfinished(missionId)
+      const manual = missionStore.gpxMoves.manualRecovery(missionId)
+      const pendingGpxMove = recoveryPaths(move)
+      const moveNotice = [
+        move ? 'GPX move incomplete. Reserved files skipped. Open Manage area folders and check ' + locations(move) : '',
+        manualWarning(manual),
+      ].filter(Boolean).join(' ')
       const file = path.join(userDataPath, 'gpx-presence-' + digest(missionId) + '.json')
       const watches = await watchedFolderStore.loadWatchedGpxFolders(missionId)
       if (complete && scope !== JSON.stringify([watches.paths, watches.areaRoot ?? null])) {
@@ -178,9 +186,10 @@ function createGpxSourceReader({ userDataPath, missionStore, watchedFolderStore,
           : 'GPX source status unreadable. Check profile access before reopening.'
         const rows = Object.values(sources)
         for (const row of rows) row.unchecked = true
-        const result = { repairToken, statusUnavailable: true, gpxSources: sources, missingGpxIds: [], heldGpxIds: [], returnedRetiredGpxIds: [],
+        const result = { repairToken, statusUnavailable: true, pendingGpxMove, gpxSources: sources, missingGpxIds: [], heldGpxIds: [], returnedRetiredGpxIds: [],
           unconfirmedGpxFolders: [], unverifiedGpxCount: rows.filter(row => !row.retired).length,
-          gpxSourceWarning: reason + ' Unverified tracks are off by default. Review saved copies in GPX groups and days.' }
+          gpxSourceWarning: [reason, moveNotice, 'Unverified tracks are off by default. Review saved copies in GPX groups and days.']
+            .filter(Boolean).join(' ') }
         const current = digest(JSON.stringify(result))
         if (current === version) return { version }
         try {
@@ -215,7 +224,7 @@ function createGpxSourceReader({ userDataPath, missionStore, watchedFolderStore,
             // After damage, keep confirmed losses and require original bytes for any return.
             const prior = previous[entry.key]
             const baseline = repair && !prior?.missing ? { held: true } : prior
-            const result = entry.root
+            const result = entry.root && entry.id !== move?.id
               ? await observe(entry, baseline, volumes.get(entry.root), repair ? undefined : confirm)
               : baseline
             if (result) entries[entry.key] = result
@@ -228,7 +237,7 @@ function createGpxSourceReader({ userDataPath, missionStore, watchedFolderStore,
         // Colour and day assignments do not change file identity or retirement.
         // Publish the latest revision and outing without restarting drive reads.
         const latestRows = missionStore.readGpxSourceRows(missionId, true)
-        if (revision !== watchedFolderStore.watchRevision() || rows.length !== latestRows.length ||
+        if (missionStore.gpxMoves.unfinished(missionId) !== move || revision !== watchedFolderStore.watchRevision() || rows.length !== latestRows.length ||
           rows.some((row, i) => row.id !== latestRows[i].id || row.source_path !== latestRows[i].source_path ||
             row.alias !== latestRows[i].alias || row.content_sha256 !== latestRows[i].content_sha256 ||
             (row.retired_at !== null && row.retired_at !== latestRows[i].retired_at))) {
@@ -286,6 +295,7 @@ function createGpxSourceReader({ userDataPath, missionStore, watchedFolderStore,
       }
       const unverified = Object.values(sources).filter(row => !row.retired && (row.unverifiable || row.pendingPaths || row.unchecked)).length
       const notice = [
+        moveNotice,
         heldGpxIds.length ? 'Some repaired tracks are unverified and off by default. Watch their original folders or choose saved copies.' : '',
         unverified ? 'GPX files unverified for ' + unverified + (unverified === 1 ? ' track.' : ' tracks.') +
           ' Check each track in GPX groups and days.' : '',
@@ -296,14 +306,40 @@ function createGpxSourceReader({ userDataPath, missionStore, watchedFolderStore,
         returned.size ? 'Retired GPX files returned. Check Retired tracks and choose Restore if needed. ' +
           [...returned].slice(0, 3).map(id => sources[id].displayName).join(', ') : '',
       ].filter(Boolean).join(' ')
-      const result = { statusUnavailable: false, repairToken: null, heldGpxIds, gpxSources: sources, missingGpxIds: missing, returnedRetiredGpxIds: [...returned], gpxSourceWarning: notice || null,
+      const result = { statusUnavailable: false, pendingGpxMove, repairToken: null, heldGpxIds, gpxSources: sources, missingGpxIds: missing, returnedRetiredGpxIds: [...returned], gpxSourceWarning: notice || null,
         unconfirmedGpxFolders: [...unconfirmed.values()], unverifiedGpxCount: unverified }
       const current = digest(JSON.stringify(result))
       return current === version ? { version } : { version: current, ...result }
     } finally {
-      if (complete) active.delete(missionId)
+      if (admitted) active.delete(missionId)
     }
   }
 }
 
-module.exports = { createGpxSourceReader }
+/** Only the local mission screen receives recovery paths. */
+function locations(move) {
+  return move.source + ' and ' + move.target + (move.holding ? '. Temporary file may be at ' + move.holding : '')
+}
+
+/** Project recovery controls without transferring the full internal file journal. */
+function recoveryPaths(move) {
+  return move ? { token: move.token, source: move.source, target: move.target, root: move.root, holding: move.holding } : null
+}
+
+/** Later manual decisions cannot clear earlier, still unresolved locations. */
+function manualWarning(records) {
+  return records?.length ? 'GPX manual recovery recorded. Check files before relying on them. ' +
+    records.map((plan, index) => (index + 1) + '. ' + locations(plan)).join(' ') : ''
+}
+
+/** Even a failed status read must leave the local recovery decision accessible. */
+function failedMoveStatus(missionStore, missionId, reason) {
+  const move = missionStore.gpxMoves.unfinished(missionId)
+  const manual = manualWarning(missionStore.gpxMoves.manualRecovery(missionId))
+  if (!move && !manual) return null
+  return { version: '', pendingGpxMove: recoveryPaths(move),
+    sourceReadError: [reason, move && 'Move incomplete. Open Manage area folders and check ' + locations(move), manual]
+      .filter(Boolean).join(' ') }
+}
+
+module.exports = { createGpxSourceReader, failedMoveStatus }

@@ -120,6 +120,24 @@ describe('watched GPX folders survive a restart [DON-337]', () => {
     expect(state()?.missingGpxIds).toEqual(['lost'])
   })
 
+  it('keeps recovery controls but rejects stale source proof when a pending scan fails [DON-536]', async () => {
+    const { store } = createSavedWatches({ m: ['/drop'] })
+    const readGpxSources = vi.fn().mockResolvedValue({ version: 'a', gpxSources: {}, missingGpxIds: ['lost'] })
+    const { controller, state } = await startRuntime({ watchedFolderStore: Object.assign(store, { readGpxSources }) })
+    await controller.refreshMission('m')
+    const pendingGpxMove = { token: 't', root: '/drop', source: '/drop/a.gpx', target: '/drop/A/a.gpx' }
+    readGpxSources.mockResolvedValue({ version: '', pendingGpxMove, sourceReadError: 'GPX watches changed. Move incomplete.' })
+    await expect(controller.rescanWatchedDirectories()).resolves.toMatchObject({ outcome: 'failed' })
+    expect(state()?.gpxSources).toBeUndefined()
+    expect(state()?.pendingGpxMove).toEqual(pendingGpxMove)
+    expect(state()?.gpxSourceWarning).toContain('watches changed')
+    expect(state()?.missingGpxIds).toEqual(['lost'])
+    readGpxSources.mockResolvedValue({ version: 'a', gpxSources: {}, missingGpxIds: ['lost'], pendingGpxMove: null })
+    await controller.rescanWatchedDirectories()
+    expect(state()?.gpxSources).toEqual({})
+    expect(state()?.pendingGpxMove).toBeNull()
+  })
+
   it('keeps the newer-release explanation without instructing the operator to retry a scan', async () => {
     const { store } = createSavedWatches()
     const readGpxSources = vi.fn().mockRejectedValue(new Error('GPX source status requires a newer release.'))
