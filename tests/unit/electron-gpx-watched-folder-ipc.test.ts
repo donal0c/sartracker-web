@@ -176,16 +176,16 @@ describe('watched GPX folders through IPC across a restart [DON-337]', () => {
     }
   })
 
-  it.each(['already', 'during'])('keeps a track retired %s the first scan out of pending warnings', async when => {
+  it.each(['already', 'during', 'legacy during'])('excludes retired tracks from first-scan warnings (%s)', async when => {
     const profile = await mkdtemp(path.join(tmpdir(), 'gpx-retired-'))
     directories.push(profile)
-    let first = when === 'during'
+    let first = when !== 'already'
     const { bridge } = startAppRun(profile, profile, [], {
       readGpxSourceRows: () => {
         const retired = first ? null : 'retired'
         first = false
         return [{ id: 'one', source_path: path.join(profile, 'bad.gpx'), display_name: 'Saved',
-          content_sha256: 'a'.repeat(64), alias: null, retired_at: retired, revision_sequence: 1, outing_id: null }]
+          content_sha256: when === 'legacy during' ? null : 'a'.repeat(64), alias: null, retired_at: retired, revision_sequence: 1, outing_id: null }]
       },
     })
     await bridge.chooseGpxDirectoryPath()

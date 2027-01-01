@@ -140,7 +140,7 @@ export default function GpxGroups({ missionId }: { missionId: string }) {
   function zoom() {
     try {
       const wanted = new Set(ids)
-      if (gpx.mapCountScope !== 'mission' || ids.some(id => !visible.has(id) || records?.[id]?.unchecked || records?.[id]?.pendingPaths?.length)) {
+      if (uncertain || gpx.mapCountScope !== 'mission' || ids.some(id => !visible.has(id) || records?.[id]?.unchecked || records?.[id]?.pendingPaths?.length)) {
         throw new Error('Some tracks are hidden or unavailable. Check Layers, days and the GPX map notice.')
       }
       const map = currentGpxMap()

@@ -291,7 +291,7 @@ function createGpxSourceReader({ userDataPath, missionStore, watchedFolderStore,
           ' Check each track in GPX groups and days.' : '',
         unconfirmed.size ? 'GPX folder changed or files were already absent. Verify the location before confirming.' : '',
         Object.values(sources).some(row => !row.retired && row.unchecked) ? 'Check all recorded paths, including copies outside watches.' : '',
-        Object.values(sources).some(row => row.unverifiable) ? 'Older tracks lack file fingerprints. They can still appear on the map. Check the original files manually.' : '',
+        Object.values(sources).some(row => !row.retired && row.unverifiable) ? 'Older tracks lack file fingerprints. They can still appear on the map. Check the original files manually.' : '',
         missing.length ? missing.length + (missing.length === 1 ? ' GPX track' : ' GPX tracks') + ' missing. Saved tracks stay off the map by default. Check watches and rescan, or review saved copies in GPX groups and days.' : '',
         returned.size ? 'Retired GPX files returned. Check Retired tracks and choose Restore if needed. ' +
           [...returned].slice(0, 3).map(id => sources[id].displayName).join(', ') : '',
