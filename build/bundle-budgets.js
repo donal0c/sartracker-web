@@ -28,8 +28,11 @@ export const BUNDLE_BUDGETS = [
     // first-paint warning code and words (622.7 KB); the bound moves to 625 KB.
     // PRs 224 and 233 each fitted alone but together took main to 625,291
     // bytes; the bound moves to 630 KB. Reducing the file is DON-482's job.
+    // Owner decision (Donal, 31 December 2026): the bound moves to 650 KB so
+    // the remaining audit fixes stop colliding with it; the trim follows on
+    // DON-482.
     pattern: /^index-.*\.js$/,
-    maxBytes: 630_000,
+    maxBytes: 650_000,
     reason: 'Main chunk holds first-paint JS, including Review loaded at startup (PR 76).',
   },
 ]
