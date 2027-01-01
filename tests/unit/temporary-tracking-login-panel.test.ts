@@ -70,6 +70,34 @@ describe('temporary tracking password panel [DON-221]', () => {
     expect(host.querySelector('[role="alert"]')?.textContent).toMatch(/saved login works again/iu)
   })
 
+  it('never suggests a password when the saved login is a token', async () => {
+    request.mockResolvedValue({ code: 'unavailable' })
+    await show(true)
+    expect(request).toHaveBeenCalledWith()
+    expect(host.textContent).toBe('')
+  })
+
+  it('does not show the form before it knows, and says so if it cannot find out', async () => {
+    let fail: (error: Error) => void = () => undefined
+    request.mockReturnValue(new Promise((_resolve, reject) => { fail = reject }))
+    await show(true)
+    expect(find('temporary-login')).toBeNull()
+    await act(async () => fail(new Error('synthetic failure')))
+    expect(find('temporary-login')).toBeNull()
+    expect(host.querySelector('[role="alert"]')?.textContent).toMatch(/could not check/iu)
+  })
+
+  it('follows a change of saved login while the panel is open', async () => {
+    await show(true)
+    expect(find('temporary-login')).not.toBeNull()
+    request.mockResolvedValue({ code: 'unavailable' })
+    await act(async () => { window.dispatchEvent(new Event('sartracker:settings-updated')) })
+    expect(find('temporary-login')).toBeNull()
+    request.mockResolvedValue({ code: 'none' })
+    await act(async () => { window.dispatchEvent(new Event('sartracker:settings-updated')) })
+    expect(find('temporary-login')).not.toBeNull()
+  })
+
   it('says so when tracking cannot reconnect', async () => {
     reloadSettings.mockRejectedValue(new Error('synthetic failure'))
     await show(true)

@@ -86,7 +86,7 @@ export type TemporaryLoginReply = {
 }
 
 export type SarTrackerElectronBridge = {
-  /** With no input, says whether one is in use. */
+  /** With no input, says whether one is in use, or cannot be because the saved login is not a username login. */
   readonly temporaryTrackingLogin?: (input?: { readonly password: string }) => Promise<TemporaryLoginReply>
   readonly what3words?: import('../features/coordinates/what3words').WordRequest
   readonly checkOfficialMapView?: (request: OfficialMapViewRequest) => Promise<OfficialMapViewQualification>

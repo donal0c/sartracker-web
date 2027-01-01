@@ -333,8 +333,6 @@ function createElectronSettingsStore(options) {
         ...(changed.length === 0 ? [] : [{ recordedAt: now().toISOString(), authority: 'local_settings_passphrase', changed }]),
       ].slice(-MAX_PROTECTED_CHANGES)
       if (protectedChanges.length > 0) next.protectedChanges = protectedChanges
-      if (['providerType', 'baseUrl', 'authMode', 'email'].some((key) => previous.dataSource[key] !== next.dataSource[key])
-        || input.dataSource.clearSecret || readOptionalString(input.dataSource.secretInput).trim() !== '') temporaryLogin.drop()
       const credentialGeneration = await updateSecrets(
         input.dataSource,
         previous.credentialGeneration,
@@ -345,6 +343,10 @@ function createElectronSettingsStore(options) {
       await writeJsonAtomically(settingsPath, next, {
         beforeRename: () => mapInstaller.checkCandidate(candidate),
       })
+      // Only a stored change ends a temporary password: after a failed save it
+      // may be all that keeps tracking connected [DON-221].
+      if (['providerType', 'baseUrl', 'authMode', 'email'].some((key) => previous.dataSource[key] !== next.dataSource[key])
+        || input.dataSource.clearSecret || readOptionalString(input.dataSource.secretInput).trim() !== '') temporaryLogin.drop()
       if (gap !== null) {
         logSettingsEvent({
           level: 'warn',

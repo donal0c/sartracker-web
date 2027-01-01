@@ -2853,6 +2853,17 @@ describe('Electron main startup', () => {
       expect(await app.invoke('load-temporary-tracking-login')).toEqual({ code: 'none' })
     })
 
+    it('tells the window that a saved token cannot be replaced by a temporary password', async () => {
+      const app = await startProtected()
+      await protect(app)
+      await app.invoke('settings-access', { action: 'unlock', passphrase })
+      expect(await app.invoke('load-temporary-tracking-login')).toEqual({ code: 'none' })
+      const saved = await app.invoke('load-app-settings')
+      await app.invoke('save-app-settings', { ...saved,
+        dataSource: { ...saved.dataSource, authMode: 'bearer', secretInput: 'synthetic-token', clearSecret: false } })
+      expect(await app.invoke('load-temporary-tracking-login')).toEqual({ code: 'unavailable' })
+    })
+
     it('ends a temporary password when its window closes', async () => {
       const app = await startProtected()
       await protect(app)

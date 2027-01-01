@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import fs, { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -14,7 +14,7 @@ type Store = {
   saveAppSettings(input: AppSettingsDraft, options: { getActiveMission(): Promise<unknown> }): Promise<AppSettings>
   saveOrdinarySettings(input: Pick<AppSettingsDraft, 'weather'>): Promise<AppSettings>
   loadRuntimeBootstrapSettings(force: boolean): Promise<RuntimeBootstrapSettings>
-  temporaryLogin: { use(password: unknown): Promise<{ code: string }>; isActive(): Promise<boolean>; drop(): void
+  temporaryLogin: { use(password: unknown): Promise<{ code: string }>; status(): Promise<string>; drop(): void
     noteReply(request: { url: string; headers: Record<string, string>; body: string | null }, status: number): void }
 }
 const { createElectronSettingsStore } = require('../../electron/settings-store.cjs') as {
@@ -61,7 +61,7 @@ describe('temporary tracking password during a search [DON-221]', () => {
     expect(await store.temporaryLogin.use(TEMPORARY)).toEqual({ code: 'active' })
     expect((await store.loadRuntimeBootstrapSettings(true)).trackingConfig)
       .toEqual({ baseUrl: TEAM, email: 'training', password: TEMPORARY })
-    expect(await store.temporaryLogin.isActive()).toBe(true)
+    expect(await store.temporaryLogin.status()).toBe('active')
     expect(new Set(fetchFn.mock.calls.map(([url]) => new URL(url).origin))).toEqual(new Set([TEAM]))
     expect(fetchFn.mock.calls.filter(([url]) => url.endsWith('/session'))
       .map(([, init]) => new URLSearchParams(init.body).get('email'))).toEqual(['training', 'training'])
@@ -112,10 +112,48 @@ describe('temporary tracking password during a search [DON-221]', () => {
   ])('is dropped by %s and does not come back', async (_label, change) => {
     await store.temporaryLogin.use(TEMPORARY)
     await save(change)
-    expect(await store.temporaryLogin.isActive()).toBe(false)
+    expect(await store.temporaryLogin.status()).not.toBe('active')
     expect(await password()).not.toBe(TEMPORARY)
     await save({ providerType: 'traccar_http', baseUrl: TEAM, email: 'training', secretInput: 'synthetic-saved' })
     expect(await password()).toBe('synthetic-saved')
+  })
+
+  it.each<[string, Partial<AppSettingsDraft['dataSource']>]>([
+    ['another account', { email: 'other' }],
+    ['a new password', { secretInput: 'synthetic-newer' }],
+    ['a cleared login', { clearSecret: true }],
+    ['tracking turned off', { providerType: 'none' }],
+  ])('survives a save of %s that could not be stored, and ends when one is', async (_label, change) => {
+    await store.temporaryLogin.use(TEMPORARY)
+    const settings = path.join(directory, 'settings.json')
+    const saved = await readFile(settings, 'utf8')
+    const rename = fs.rename.bind(fs)
+    const failing = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+      if (to === settings) throw Object.assign(new Error('synthetic full disk'), { code: 'ENOSPC' })
+      return rename(from, to)
+    })
+    await expect(save(change)).rejects.toThrow()
+    expect(failing.mock.calls.some(([, to]) => to === settings)).toBe(true)
+    failing.mockRestore()
+    expect(await readFile(settings, 'utf8')).toBe(saved)
+    expect(await store.temporaryLogin.status()).toBe('active')
+    expect((await store.loadRuntimeBootstrapSettings(true)).trackingConfig)
+      .toEqual({ baseUrl: TEAM, email: 'training', password: TEMPORARY })
+    await save(change)
+    expect(await store.temporaryLogin.status()).not.toBe('active')
+    expect(await password()).not.toBe(TEMPORARY)
+  })
+
+  it('says whether the saved login is a kind that can be replaced', async () => {
+    expect(await store.temporaryLogin.status()).toBe('none')
+    await writeFile(path.join(directory, 'credentials.json'), '{')
+    expect(await store.temporaryLogin.status()).toBe('none')
+    await save({ authMode: 'bearer', secretInput: 'synthetic-token' })
+    expect(await store.temporaryLogin.status()).toBe('unavailable')
+    await writeFile(path.join(directory, 'credentials.json'), '{')
+    expect(await store.temporaryLogin.status()).toBe('unavailable')
+    await save({ authMode: 'basic', clearSecret: true })
+    expect(await store.temporaryLogin.status()).toBe('unavailable')
   })
 
   it('stays through unrelated saves, and ends when the app closes', async () => {
@@ -124,7 +162,7 @@ describe('temporary tracking password during a search [DON-221]', () => {
     await save({}, { missionDefaults: { ...DEFAULT_APP_SETTINGS.missionDefaults, adminRoster: ['Synthetic Admin'] } })
     expect(await password()).toBe(TEMPORARY)
     store = open()
-    expect(await store.temporaryLogin.isActive()).toBe(false)
+    expect(await store.temporaryLogin.status()).not.toBe('active')
     expect(await password()).toBe('synthetic-saved')
   })
 
@@ -175,7 +213,7 @@ describe('temporary tracking password during a search [DON-221]', () => {
     await store.temporaryLogin.use(TEMPORARY)
     accepted = 'synthetic-saved'
     expect(await store.temporaryLogin.use(TEMPORARY)).toEqual({ code: 'savedWorks' })
-    expect(await store.temporaryLogin.isActive()).toBe(false)
+    expect(await store.temporaryLogin.status()).not.toBe('active')
     expect(await password()).toBe('synthetic-saved')
   })
 
@@ -190,7 +228,7 @@ describe('temporary tracking password during a search [DON-221]', () => {
     expect(await password()).toBe(TEMPORARY)
     store.temporaryLogin.noteReply(sent, 401)
     expect(await password()).toBe('synthetic-saved')
-    expect(await store.temporaryLogin.isActive()).toBe(false)
+    expect(await store.temporaryLogin.status()).not.toBe('active')
   })
 
   it('checks one password at a time', async () => {

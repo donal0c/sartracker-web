@@ -1593,7 +1593,7 @@ function registerIpcHandlers(
   const loginWindows = new WeakSet()
   ipcMain.handle(LOAD_TEMPORARY_LOGIN_CHANNEL, async (event) => {
     validateIpcSender(event)
-    return { code: await settingsStore.temporaryLogin.isActive() ? 'active' : 'none' }
+    return { code: await settingsStore.temporaryLogin.status() }
   })
   // Needs no passphrase: it cannot change the server, the account or anything saved.
   missionIpcMain.handle(TEMPORARY_LOGIN_CHANNEL, async (event, input) => {

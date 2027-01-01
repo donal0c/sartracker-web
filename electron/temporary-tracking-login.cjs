@@ -42,11 +42,16 @@ function createTemporaryTrackingLogin({ readSaved, tryLogin, isSearchRunning }) 
     return held?.password ?? null
   }
 
-  /** Whether tracking is still using one. A refused one stays in use until tracking reconnects. */
-  async function isActive() {
-    const { settings } = await readSaved()
+  /**
+   * `active` while tracking uses one (a refused one stays in use until tracking
+   * reconnects), `unavailable` when the saved login is not one it could replace,
+   * otherwise `none`.
+   */
+  async function status() {
+    const { settings, secret } = await readSaved()
     if (held !== null && held.identity !== identityOf(settings)) drop()
-    return held !== null
+    if (held !== null) return 'active'
+    return replaceableIdentity(settings, secret) === null ? 'unavailable' : 'none'
   }
 
   /** Learns from tracking's own requests whether the server still takes the password. */
@@ -65,9 +70,8 @@ function createTemporaryTrackingLogin({ readSaved, tryLogin, isSearchRunning }) 
       if (!await isSearchRunning()) return { code: 'noMission' }
       const startedAt = changes
       const { settings, secret } = await readSaved()
-      const identity = identityOf(settings)
-      // Nothing saved, or deliberately cleared, is not a login that failed.
-      if (identity === null || (secret.value === null && secret.unsafeReason === undefined)) return { code: 'unavailable' }
+      const identity = replaceableIdentity(settings, secret)
+      if (identity === null) return { code: 'unavailable' }
       const stillAllowed = async () => {
         const same = identityOf((await readSaved()).settings) === identity
         return await isSearchRunning() && same && changes === startedAt
@@ -97,7 +101,7 @@ function createTemporaryTrackingLogin({ readSaved, tryLogin, isSearchRunning }) 
     }
   }
 
-  return { use, isActive, passwordFor, noteReply, drop }
+  return { use, status, passwordFor, noteReply, drop }
 }
 
 /** True when a tracking request itself carries this account and password, not just a session cookie. */
@@ -108,6 +112,11 @@ function carriesLogin({ headers, body }, { account, password }) {
   // Browsers encode Basic as latin1 and this process as UTF-8.
   return ['latin1', 'utf8'].some((encoding) =>
     sent === `Basic ${Buffer.from(`${account}:${password}`, encoding).toString('base64')}`)
+}
+
+/** The saved login a password could stand in for. Nothing saved, or deliberately cleared, is not a login that failed. */
+function replaceableIdentity(settings, secret) {
+  return secret.value === null && secret.unsafeReason === undefined ? null : identityOf(settings)
 }
 
 /** What the password is tied to, or null when there is no saved username login to replace. */

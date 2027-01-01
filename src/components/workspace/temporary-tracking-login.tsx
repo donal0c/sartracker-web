@@ -20,16 +20,26 @@ const MESSAGES: Record<Exclude<TemporaryLoginReply['code'], 'active' | 'none'>, 
  * it and says while one is in use [DON-221].
  */
 export function TemporaryTrackingLogin({ loginFailed }: { readonly loginFailed: boolean }) {
-  const [active, setActive] = useState(false)
+  const [login, setLogin] = useState<'checking' | 'active' | 'none' | 'unavailable' | 'failed'>('checking')
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<string | null>(null)
   const input = useRef<HTMLInputElement>(null)
+  /** Counts checks, so a slow answer never replaces a newer one. */
+  const latest = useRef(0)
 
   useEffect(() => {
-    let current = true
-    void window.sartrackerElectron?.temporaryTrackingLogin?.().then(
-      (reply) => { if (current) setActive(reply.code === 'active') }, () => undefined)
-    return () => { current = false }
+    const check = () => {
+      const mine = latest.current += 1
+      void window.sartrackerElectron?.temporaryTrackingLogin?.().then(({ code }) => {
+        if (mine === latest.current) setLogin(code === 'active' || code === 'unavailable' ? code : 'none')
+      }, () => { if (mine === latest.current) setLogin('failed') })
+    }
+    check()
+    window.addEventListener('sartracker:settings-updated', check)
+    return () => {
+      latest.current += 1
+      window.removeEventListener('sartracker:settings-updated', check)
+    }
   }, [loginFailed])
 
   async function submit(event: FormEvent) {
@@ -44,9 +54,14 @@ export function TemporaryTrackingLogin({ loginFailed }: { readonly loginFailed: 
       const { code } = await request({ password })
       if (code !== 'active' && code !== 'savedWorks') {
         setMessage(code === 'none' ? MESSAGES.changed : MESSAGES[code])
+        if (code === 'unavailable') {
+          latest.current += 1
+          setLogin(code)
+        }
         return
       }
-      setActive(code === 'active')
+      latest.current += 1
+      setLogin(code === 'active' ? code : 'none')
       try {
         await getAppRuntimeController()?.reloadSettings({ forceConnect: true })
         if (code === 'savedWorks') setMessage(MESSAGES.savedWorks)
@@ -62,12 +77,12 @@ export function TemporaryTrackingLogin({ loginFailed }: { readonly loginFailed: 
 
   return (
     <>
-      {active ? (
+      {login === 'active' ? (
         <p className="sar-inline-alert my-2 p-2 text-sm" data-testid="temporary-login-active" role="status">
           Using a temporary tracking password until SAR Tracker closes. Ask your team lead to save the new password in Settings.
         </p>
       ) : null}
-      {loginFailed ? (
+      {loginFailed && (login === 'active' || login === 'none') ? (
         <form className="my-2 space-y-2" data-testid="temporary-login" onSubmit={(event) => void submit(event)}>
           <label className="block text-sm">
             <strong className="block">Temporary tracking password</strong>
@@ -79,6 +94,11 @@ export function TemporaryTrackingLogin({ loginFailed }: { readonly loginFailed: 
             {busy ? 'Checking…' : 'Use until SAR Tracker closes'}
           </button>
         </form>
+      ) : null}
+      {loginFailed && login === 'failed' ? (
+        <p className="sar-inline-alert p-2 text-sm" role="alert">
+          SAR Tracker could not check the saved tracking login. Close this Tracking panel and open it again.
+        </p>
       ) : null}
       {message === null ? null : <p className="sar-inline-alert p-2 text-sm" role="alert">{message}</p>}
     </>

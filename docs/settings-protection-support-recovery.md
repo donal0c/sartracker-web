@@ -6,8 +6,8 @@ steps together. The same steps apply when the app says the protection files are
 missing or damaged.
 
 Searches, live tracking, weather links and coordinate display work throughout.
-If the tracking login fails during a search, use the temporary tracking password
-in the Tracking panel. Never do this recovery during a search.
+If a username and password login fails during a search, use the temporary
+tracking password in the Tracking panel. It cannot replace a token. Never do this recovery during a search.
 
 ## Before starting
 
