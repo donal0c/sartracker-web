@@ -52,6 +52,21 @@ async function startRuntime(options: {
 }
 
 describe('watched GPX folders survive a restart [DON-337]', () => {
+  it('reports the confirmed folder independently while another folder still needs a decision', async () => {
+    const { store } = createSavedWatches({ m: ['/a', '/b'] })
+    const a = { root: '/a', identity: 'a' }, b = { root: '/b', identity: 'b' }
+    const readGpxSources = vi.fn().mockResolvedValueOnce({ version: '1', unconfirmedGpxFolders: [a,b] })
+      .mockResolvedValue({ version: '2', unconfirmedGpxFolders: [b], missingGpxIds: ['lost'] })
+    const { controller, state } = await startRuntime({ watchedFolderStore: Object.assign(store, { readGpxSources }) })
+    await controller.refreshMission('m')
+    const confirmed = await controller.rescanWatchedDirectories(undefined, 'manual', 'a')
+    expect(confirmed.outcome).toBe('empty')
+    expect(confirmed.areaIncomplete).toBeFalsy()
+    expect(state()?.unconfirmedGpxFolders).toEqual([b])
+    expect(state()?.missingGpxIds).toEqual(['lost'])
+    expect((await controller.rescanWatchedDirectories(undefined, 'manual')).areaIncomplete).toBeFalsy()
+  })
+
   it('opens the saved snapshot immediately even when the automatic drive scan wins the startup race', async () => {
     const { store } = createSavedWatches({ m: ['/drop'] })
     let finish!: () => void

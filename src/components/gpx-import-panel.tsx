@@ -70,6 +70,7 @@ export function GpxImportPanel() {
   const scanWarning = useGpxStore(state => state.areaScanWarning)
   const pendingMove = useGpxStore(state => state.pendingGpxMove)
   const sourceWarning = useGpxStore(state => state.gpxSourceWarning)
+  const uncertain = useGpxStore(state => state.statusUnavailable)
   const [foldersOpen, setFoldersOpen] = useState(false)
   const [groupsOpen, setGroupsOpen] = useState(false)
   const [chosenRoot, setChosenRoot] = useState<{ mission: string; path: string; group: typeof groupGpxPage } | null>(null)
@@ -79,7 +80,7 @@ export function GpxImportPanel() {
   const groupedImports = useMemo(() => areaRoot && chosenRoot ? chosenRoot.group(imports, areaRoot)
     : imports.map(entry => ({ entry, heading: undefined })), [imports, areaRoot, chosenRoot])
   const retryMapOnly = watchedDirectories.length === 0 &&
-    (mapCountScope === 'stale' || sourceWarning?.startsWith('GPX source status uncertain.'))
+    (mapCountScope === 'stale' || uncertain || sourceWarning?.startsWith('GPX source status uncertain.'))
   const watchNotice = useGpxStore((state) => state.watchNotice)
   const gpxGroupVisibility = useLayerVisibilityStore((state) => state.groupVisibility)
   const hiddenGpxImportIds = useLayerVisibilityStore((state) => state.hiddenGpxImportIds)
@@ -358,8 +359,9 @@ export function GpxImportPanel() {
             actionLabel: 'Retire',
             onAction: () => void handleDeleteImport(entry),
             mapVisibility: describeGpxMapVisibility(entry.id, gpxGroupVisibility, hiddenGpxImportIds),
-            savedCopy: !!copies?.includes(entry.id),
-            mapWarning: missing?.includes(entry.id) && !copies?.includes(entry.id)
+            savedCopy: copies?.includes(entry.id) ? uncertain ? 'Unverified' : 'Files missing' : '',
+            mapWarning: uncertain && !copies?.includes(entry.id) ? 'Unverified. Off map. Check GPX groups.'
+              : missing?.includes(entry.id) && !copies?.includes(entry.id)
               ? 'Files missing. Hidden until verified or a saved copy is selected.'
               : entry.outing_id && days?.includes(entry.outing_id) ? 'Day hidden in Layers.'
                 : omitted?.includes(entry.id) ? 'Filtered in GPX groups.'
@@ -513,12 +515,7 @@ export function GpxImportPanel() {
       }
       const result = await controller.rescanWatchedDirectories(reveal, 'manual')
       reveal(result)
-      const receipt = await describeImportResult(result, 'Rescan')
-      const prefix = retryMapOnly && result.outcome === 'empty' ? '' : receipt.message + ' '
-      recordGpxActionResult(request, result.mapRetry === 'failed'
-        ? problem(prefix + 'Map not refreshed. Check the map warning and retry.')
-        : result.mapRetry === 'pending' ? problem(prefix + 'Map refresh still pending.')
-        : retryMapOnly && result.mapRetry === 'refreshed' ? done('GPX map refreshed.') : receipt)
+      recordGpxActionResult(request, await describeImportResult(result, 'Rescan', retryMapOnly))
     } catch (error) {
       recordGpxActionResult(request, problem(`Rescan failed: ${toErrorMessage(error)}`))
     }
@@ -639,11 +636,11 @@ function problem(message: string): GpxActionOutcome {
 }
 
 /** Gives an import result its words and tone; anything left out or not run is a problem, never a success. */
-async function describeImportResult(result: GpxImportOperationResult, context: string): Promise<GpxActionOutcome> {
+async function describeImportResult(result: GpxImportOperationResult, context: string, retryMapOnly = false): Promise<GpxActionOutcome> {
   // Only deliberate import actions need detailed receipts. Never describe a completed write as failed.
   const receipt = await import('../features/gpx/describe-import-outcome').catch(() => null)
   if (!receipt) return problem('GPX result unavailable. Check tracks and import issues before retrying.')
-  return receipt.describeImportResult(result, context)
+  return receipt.describeImportResult(result, context, retryMapOnly)
 }
 
 /** Converts an import failure into safe text for the status line. */
@@ -691,7 +688,7 @@ function PanelList(props: {
     readonly onAction: () => void
     readonly mapVisibility?: GpxMapVisibility
     readonly mapWarning?: string | null
-    readonly savedCopy?: boolean
+    readonly savedCopy?: string
     readonly positionGap?: boolean
     readonly unverified?: boolean
     readonly onShowOnMap?: () => void
@@ -732,7 +729,7 @@ function PanelList(props: {
               </div>
               {item.mapVisibility !== undefined ? (
                 <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]" data-testid={`gpx-map-visibility-${item.id}`}>
-                  {item.savedCopy && <span className="font-semibold text-amber-200">Saved copy enabled. Files missing.</span>}
+                  {item.savedCopy && <span className="font-semibold text-amber-200">Saved copy enabled. {item.savedCopy}.</span>}
                   {item.mapWarning ? (
                     <span className="font-semibold text-amber-200">{item.mapWarning}</span>
                   ) : item.mapVisibility === 'on_map' ? (

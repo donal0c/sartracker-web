@@ -2595,8 +2595,8 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
       const active = state.gpxImports
         .filter((entry) => entry.mission_id === missionId && entry.retired_at == null)
         .sort(compareBrowserGpxProjectionOrder)
-      const filter = input.selection ? JSON.parse(input.selection) as { days: string[]; ids: string[] } : null
-      const eligible = filter ? active.filter(row => !filter.ids.includes(row.id) &&
+      const filter = input.selection ? JSON.parse(input.selection) as { days: string[]; ids: string[]; only?: boolean } : null
+      const eligible = filter ? active.filter(row => filter.ids.includes(row.id) === !!filter.only &&
         (!row.outing_id || !filter.days.includes(row.outing_id))) : active
       return {
         entries: eligible.slice(0, 512).map(stripBrowserGpxRetainedBytes),

@@ -221,7 +221,8 @@ function listGpxMapProjectionPage(db, input) {
       }
       filters.push(JSON.stringify(list))
     }
-    clause = ' AND id NOT IN (SELECT value FROM json_each(?)) AND (outing_id IS NULL OR outing_id NOT IN (SELECT value FROM json_each(?)))'
+    const membership = selection.only === true ? 'IN' : 'NOT IN'
+    clause = ` AND id ${membership} (SELECT value FROM json_each(?)) AND (outing_id IS NULL OR outing_id NOT IN (SELECT value FROM json_each(?)))`
     eligible = db.prepare(`SELECT COUNT(*) AS n FROM gpx_track_imports WHERE ${ACTIVE_GPX_IMPORT_PREDICATE}${clause}`).get(missionId, ...filters).n
   }
   const counts = eligible === totalActive ? {} : { filtered: totalActive - eligible }

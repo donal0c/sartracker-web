@@ -122,7 +122,7 @@ async function exercise(mode) {
       await control('gpx-move-resume').click()
       await control('gpx-import-status').filter({ hasText: 'Moved GPX file' }).waitFor()
       await control('gpx-import-list').filter({ hasText: 'SA1/SA1-Team.gpx' }).waitFor()
-      await control('gpx-source-warning').filter({ hasText: 'Waiting for a complete watch scan' }).waitFor()
+      await control('gpx-source-warning').filter({ hasText: 'GPX files unverified' }).waitFor()
       await control('gpx-area-list').click()
       const option = control('gpx-move-source').locator('option').filter({ hasText: 'SA1-Team.gpx' })
       await proof('gpx-move-source', 'unverified')
