@@ -97,7 +97,7 @@ function createGpxMoves(db, { ready, record, afterLink }) {
   }
 
   /** A superseded or revoked choice cannot turn into a different move. */
-  async function perform(request, watches, sender, fileSystem) {
+  async function perform(request, watches, sender, fileSystem, readSources) {
     const { action, missionId } = request
     if (typeof missionId !== 'string' || !missionId || missionId.length > 200) throw new Error('Invalid GPX mission.')
     const previous = unfinished(missionId)
@@ -127,6 +127,15 @@ function createGpxMoves(db, { ready, record, afterLink }) {
     const watch = await watches.loadWatchedGpxFolders(missionId)
     if (watch.areaRoot !== root || watch.warning) throw new Error('Enable this mission’s subfolders and preview again.')
     fileSystem.assertWatchableGpxDirectory(root)
+    if (!resume) {
+      // A file can reappear while a stale panel still offers it for moving.
+      // Let the normal scan reconcile it before acting on either pathname.
+      const status = await readSources(missionId, false, '')
+      if (status.gpxSources?.[id]?.missingPaths.includes(source) ||
+        status.unconfirmedGpxFolders?.some(location => location.root === root)) {
+        throw new Error('Check the GPX drive and rescan the watched folder before moving this file.')
+      }
+    }
     // Reuse the private-profile and drive-root checks on the actual directory.
     if (folder) await watches.areaFolder('check', missionId, root, folder)
     else await watches.areaFolder('check', missionId, root, path.relative(root, source).split(path.sep)[0])

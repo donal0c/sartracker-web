@@ -140,6 +140,13 @@ describe('watched GPX folders through IPC across a restart [DON-337]', () => {
       const input = { missionId, root, source, folder: 'SA1', id, revision: 1 }
       const preview = () => bridge.moveGpxFile({ ...input, action: 'preview' })
       const confirm = (token: string) => bridge.moveGpxFile({ missionId, action: 'confirm', token })
+      const refresh = () => bridge.readGpxSources(missionId, true, '', JSON.stringify([[root], root]))
+      await refresh()
+      await rename(source, source + '.away')
+      expect((await refresh()).gpxSources![id!]!.missingPaths).toEqual([source])
+      await rename(source + '.away', source)
+      await expect(preview()).rejects.toThrow(/rescan/i)
+      await refresh()
       const first = await preview()
       expect(first.target).toBe(target)
       await expect(readFile(target)).rejects.toMatchObject({ code: 'ENOENT' })
