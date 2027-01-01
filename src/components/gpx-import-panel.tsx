@@ -23,7 +23,7 @@ import { isTauriRuntimeAvailable } from '../lib/tauri-runtime'
 import { isElectronRuntimeAvailable } from '../lib/desktop-runtime'
 import { ColorPaletteInput } from './color-palette-input'
 import { RetiredGpxTracks } from './retired-gpx-tracks'
-import { describeGpxMapVisibility, type GpxMapVisibility } from '../features/gpx/gpx-map-visibility'
+import { describeGpxMapVisibility, gpxProjectionWarning, type GpxMapVisibility } from '../features/gpx/gpx-map-visibility'
 import { revealGpxImportOnMap, revealNewGpxImportsOnMap } from '../features/gpx/gpx-map-reveal'
 import { useLayerCatalogStore } from '../features/layers/layer-catalog-store'
 import { useLayerVisibilitySaveStore } from '../features/layers/layer-visibility-save-store'
@@ -73,12 +73,7 @@ export function GpxImportPanel() {
   const [assignmentActor, setAssignmentActor] = useState('')
   const actorTooLong = describeSavedTextOverLimit('Coordinator name', assignmentActor, SAVED_NAME_LIMIT)
 
-  // Listed tracks the map projection could not draw; only marked once the map knows it is short.
-  const notDrawnIds = useMemo(() => {
-    if (mapImportTotal <= mapImports.length) return new Set<string>()
-    const drawn = new Set(mapImports.map((entry) => entry.id))
-    return new Set(imports.filter((entry) => !drawn.has(entry.id)).map((entry) => entry.id))
-  }, [imports, mapImportTotal, mapImports])
+  const mapById = useMemo(() => new Map(mapImports.map(entry => [entry.id, entry])), [mapImports])
 
   const desktopAvailable = isTauriRuntimeAvailable() || isElectronRuntimeAvailable()
   const canImport = controller !== null && desktopAvailable && !loading && !importing
@@ -300,9 +295,9 @@ export function GpxImportPanel() {
             actionLabel: 'Retire',
             onAction: () => void handleDeleteImport(entry),
             mapVisibility: describeGpxMapVisibility(entry.id, gpxGroupVisibility, hiddenGpxImportIds),
-            notDrawn: notDrawnIds.has(entry.id),
-            positionGap: hasGpxPositionGap(entry) || mapImports.some(track => track.id === entry.id && hasGpxPositionGap(track)),
-            unverified: mapImports.some(track => track.id === entry.id && track.positionUnverified),
+            mapWarning: gpxProjectionWarning(entry, mapById.get(entry.id), mapCountScope),
+            positionGap: hasGpxPositionGap(entry) || hasGpxPositionGap(mapById.get(entry.id) ?? {}),
+            unverified: mapById.get(entry.id)?.positionUnverified === true,
             onShowOnMap: () => revealGpxImportOnMap(entry.id, entry.mission_id),
             showOnMapDisabled: visibilitySaving || !catalogAvailable || entry.mission_id !== openMissionId,
           }))}
@@ -572,11 +567,14 @@ function describeImportResult(result: GpxImportOperationResult, context: string)
     result.retiredCount && `${result.retiredCount} retired`,
   ].filter(Boolean)
   const message = describeImportOutcome(result, context) + (skipped.length ? ` Skipped ${skipped.join(', ')}.` : '')
+    + (result.retiredIssueCount
+      ? ` ${result.retiredIssueCount} retired file${result.retiredIssueCount === 1 ? ' is' : 's are'} still changed or unreadable. Check retained import issues.`
+      : '')
   if (result.outcome === 'imported' && result.imports.some(hasGpxPositionGap)) {
     return problem(`${message} GPX gaps. Points with no fix or invalid coordinates were excluded. Check the original tracks.`)
   }
-  const succeeded = result.outcome === 'empty'
-    || (result.outcome === 'imported' && (result.failures?.length ?? 0) === 0)
+  const succeeded = !result.retiredIssueCount && (result.outcome === 'empty'
+    || (result.outcome === 'imported' && (result.failures?.length ?? 0) === 0))
   return (succeeded ? done : problem)(message)
 }
 
@@ -666,8 +664,7 @@ function PanelList(props: {
     readonly actionLabel: string
     readonly onAction: () => void
     readonly mapVisibility?: GpxMapVisibility
-    /** The map could not draw this track; the map notice says why [DON-350]. */
-    readonly notDrawn?: boolean
+    readonly mapWarning?: string | null
     readonly positionGap?: boolean
     readonly unverified?: boolean
     readonly onShowOnMap?: () => void
@@ -707,8 +704,8 @@ function PanelList(props: {
               </div>
               {item.mapVisibility !== undefined ? (
                 <div className="flex items-center justify-between gap-3 text-[11px]" data-testid={`gpx-map-visibility-${item.id}`}>
-                  {item.notDrawn === true ? (
-                    <span className="font-semibold text-amber-200">Not drawn on map (see the notice on the map)</span>
+                  {item.mapWarning ? (
+                    <span className="font-semibold text-amber-200">{item.mapWarning}</span>
                   ) : item.mapVisibility === 'on_map' ? (
                     <span className="text-stone-300">On map</span>
                   ) : (

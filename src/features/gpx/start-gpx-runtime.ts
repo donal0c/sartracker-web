@@ -62,6 +62,7 @@ type GpxStoreBoundary = Partial<RetiredGpxStore> & {
     /** Watched paths whose bytes match their live import; nothing was written for them [DON-350]. */
     readonly unchanged?: readonly string[]
     readonly retiredCount?: number
+    readonly retiredIssueCount?: number
     readonly failures?: readonly { readonly sourcePath: string; readonly reason: string }[]
     readonly dispatchDurationMs: number
   }>
@@ -139,6 +140,7 @@ export type GpxImportOperationFailure = {
 export type GpxImportOperationResult = {
   readonly unchangedCount?: number
   readonly retiredCount?: number
+  readonly retiredIssueCount?: number
   readonly outcome: GpxImportOperationOutcome
   readonly imports: readonly GpxImportResult[]
   readonly failures?: readonly GpxImportOperationFailure[]
@@ -490,7 +492,7 @@ export async function startGpxRuntime(
       if (missionId === null || missionToken !== missionGeneration || state.activeMissionId !== missionId) {
         return operationResult('stale')
       }
-      return await importFilesIntoRuntime(files, missionId, missionToken)
+      return await importFilesIntoRuntime(files, missionId, missionToken, WATCHED_FOLDER_SCAN)
     },
     removeWatchedDirectory: (directoryPath: string) => {
       const normalizedPath = directoryPath.trim()
@@ -529,6 +531,7 @@ export async function startGpxRuntime(
       const imported: GpxImportResult[] = []
       let unchangedCount = 0
       let retiredCount = 0
+      let retiredIssueCount = 0
       const failures: GpxImportOperationFailure[] = []
       // A folder that cannot be opened is named as a folder, not counted as a GPX file [DON-337].
       const folderFailures: string[] = []
@@ -549,11 +552,12 @@ export async function startGpxRuntime(
           } else {
             const files = await dependencies.watchSource.listDirectoryFiles(directoryPath)
             if (missionToken !== missionGeneration || state.activeMissionId !== missionId) return operationResult('stale', imported, failures)
-            result = await importFilesIntoRuntime(files, missionId, missionToken)
+            result = await importFilesIntoRuntime(files, missionId, missionToken, WATCHED_FOLDER_SCAN)
           }
           imported.push(...result.imports)
           unchangedCount += result.unchangedCount ?? 0
           retiredCount += result.retiredCount ?? 0
+          retiredIssueCount += result.retiredIssueCount ?? 0
           if (result.failures !== undefined) failures.push(...result.failures)
           hadFailure ||= result.outcome === 'failed'
           if (result.outcome === 'refused' || result.outcome === 'stale') {
@@ -589,6 +593,7 @@ export async function startGpxRuntime(
         failures,
         unchangedCount,
         retiredCount,
+        retiredIssueCount,
       )
     },
     deleteImport: async (selected) => {
@@ -768,6 +773,7 @@ export async function startGpxRuntime(
     files: readonly GpxImportFileInput[],
     expectedMissionId: string | null = state.activeMissionId,
     expectedMissionToken: number = missionGeneration,
+    source: PathImportSource = DELIBERATE_IMPORT,
   ): Promise<GpxImportOperationResult> {
     if (
       expectedMissionId === null
@@ -820,6 +826,9 @@ export async function startGpxRuntime(
           : [[entry.source_path, entry.content_sha256] as const]),
       )
       const imported: GpxTrackImport[] = []
+      // Receipts count files. Only changed tracks replace list rows and trigger a map refresh.
+      const receipts: GpxImportResult[] = []
+      let unchangedCount = 0
       const failures: GpxImportOperationFailure[] = []
 
       for (const file of files) {
@@ -837,8 +846,13 @@ export async function startGpxRuntime(
           if (missionToken !== missionGeneration || state.activeMissionId !== missionId) {
             return operationResult('stale', imported, failures)
           }
-          if (importedHashByPath.get(file.sourcePath) === contentSha256) continue
-          if (existingByHash.has(contentSha256)) continue
+          const sameBytes = importedHashByPath.get(file.sourcePath) === contentSha256
+            ? existingAtPath : existingByHash.get(contentSha256)
+          if (sameBytes !== undefined) {
+            if (source.skipRetiredSources && sameBytes.source_path === file.sourcePath) unchangedCount++
+            else receipts.push({ id: sameBytes.id, metadata_json: sameBytes.metadata_json, duplicate: true })
+            continue
+          }
           const samePath = existingAtPath
           const nextImport = await dependencies.gpxStore.upsertGpxImport({
             ...(samePath === undefined ? {} : { id: samePath.id }),
@@ -872,10 +886,18 @@ export async function startGpxRuntime(
           if (missionToken !== missionGeneration || state.activeMissionId !== missionId) {
             return operationResult('stale', imported, failures)
           }
+          // A matching track can be on another page, visible only to the store.
+          if ('duplicate' in nextImport && nextImport.duplicate === true) {
+            if (source.skipRetiredSources && nextImport.source_path === file.sourcePath) unchangedCount++
+            else receipts.push({ id: nextImport.id, metadata_json: nextImport.metadata_json, duplicate: true })
+            continue
+          }
+          if (samePath?.content_sha256) existingByHash.delete(samePath.content_sha256)
           existingByPath.set(nextImport.source_path, nextImport)
           if (nextImport.content_sha256 != null) existingByHash.set(nextImport.content_sha256, nextImport)
           importedHashByPath.set(file.sourcePath, contentSha256)
           imported.push(nextImport)
+          receipts.push(nextImport)
         } catch (error) {
           if (missionToken !== missionGeneration || state.activeMissionId !== missionId) {
             return operationResult('stale', imported, failures)
@@ -916,9 +938,10 @@ export async function startGpxRuntime(
         await refreshMap(missionId, () => missionToken === missionGeneration && state.activeMissionId === missionId)
       }
       return operationResult(
-        imported.length > 0 ? 'imported' : failures.length > 0 ? 'failed' : 'empty',
-        imported,
+        receipts.length > 0 ? 'imported' : failures.length > 0 ? 'failed' : 'empty',
+        receipts,
         failures,
+        unchangedCount,
       )
     } catch (error) {
       if (state.activeMissionId !== missionId || missionToken !== missionGeneration) return operationResult('stale')
@@ -975,6 +998,7 @@ export async function startGpxRuntime(
     let finishedPaths = 0
     let unchangedCount = 0
     let retiredCount = 0
+    let retiredIssueCount = 0
     try {
       // One admitted import, sent in store-sized chunks, so a large watched folder is not refused [M-40].
       // A chunk that throws stops the rest: a stalled or crashed worker is likely to fail again, and
@@ -1001,6 +1025,7 @@ export async function startGpxRuntime(
         finishedPaths += chunk.length
         unchangedCount += result.unchanged?.length ?? 0
         retiredCount += result.retiredCount ?? 0
+        retiredIssueCount += result.retiredIssueCount ?? 0
         imports.push(...result.imports)
         if ('failures' in result && Array.isArray(result.failures)) nativeFailures.push(...result.failures)
       }
@@ -1045,6 +1070,7 @@ export async function startGpxRuntime(
         })),
         unchangedCount,
         retiredCount,
+        retiredIssueCount,
       )
     } catch (error) {
       if (!isCurrent()) return operationResult('stale')
@@ -1326,12 +1352,14 @@ function operationResult(
   failures?: readonly GpxImportOperationFailure[],
   unchangedCount = 0,
   retiredCount = 0,
+  retiredIssueCount = 0,
 ): GpxImportOperationResult {
   return {
     outcome, imports,
     ...(failures?.length ? { failures } : {}),
     ...(unchangedCount ? { unchangedCount } : {}),
     ...(retiredCount ? { retiredCount } : {}),
+    ...(retiredIssueCount ? { retiredIssueCount } : {}),
   }
 }
 

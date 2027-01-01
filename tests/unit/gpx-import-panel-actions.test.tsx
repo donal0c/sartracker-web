@@ -200,6 +200,24 @@ describe('GPX operator action results [DON-274]', () => {
     expect(refusals()).toEqual(['The colour of Current was not changed. Moved.'])
   })
 
+  it('keeps already-reported retired file problems visible on repeated scans [DON-533]', async () => {
+    const rescanWatchedDirectories = vi.fn()
+      .mockResolvedValueOnce({ outcome: 'empty', imports: [], retiredIssueCount: 1 })
+      .mockResolvedValueOnce({ outcome: 'imported', imports: [{id: 'ok'}], retiredIssueCount: 2 })
+      .mockResolvedValueOnce({ outcome: 'empty', imports: [], retiredCount: 1 })
+    useGpxStore.setState({ controller: { rescanWatchedDirectories } as unknown as GpxRuntimeController })
+    act(() => root.render(createElement(GpxImportPanel)))
+    for (const count of [1, 2]) {
+      await click('gpx-rescan-watches')
+      expect(statusLine()?.getAttribute('role')).toBe('alert')
+      expect(status()).toContain(`${count} retired`)
+      expect(status()).toContain('changed or unreadable')
+    }
+    await click('gpx-rescan-watches')
+    expect(statusLine()?.getAttribute('role')).toBe('status')
+    expect(status()).toContain('Skipped 1 retired')
+  })
+
   it('separates duplicate files, skips and failures from the track count [DON-533]', async () => {
     const rescanWatchedDirectories = vi.fn().mockResolvedValue({
       outcome: 'imported', imports: [{ id: 'a' }, { id: 'a', duplicate: true }, { id: 'b', restored: true }],

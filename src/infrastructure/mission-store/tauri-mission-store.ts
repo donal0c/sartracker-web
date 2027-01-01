@@ -1473,6 +1473,7 @@ export type MissionStore = Partial<RetiredGpxStore> & {
     /** Watched paths whose bytes already back a live import; nothing was written for them. */
     readonly unchanged?: readonly string[]
     readonly retiredCount?: number
+    readonly retiredIssueCount?: number
     readonly dispatchDurationMs: number
   }>
   readonly upsertSearchArea?: (input: Readonly<Record<string, unknown>>) => Promise<SearchArea>

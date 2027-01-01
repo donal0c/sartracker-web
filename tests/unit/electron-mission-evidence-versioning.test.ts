@@ -4046,6 +4046,7 @@ describe('mission evidence versioning [DON-277]', () => {
         missionId: mission.id, paths: [retiredPath], skipRetiredSources: true,
       })
       expect(repeated.failures ?? []).toEqual([])
+      expect(repeated).toMatchObject({ retiredCount: 0, retiredIssueCount: 1 })
     }
     expect(await countFailures()).toBe(failuresBefore + 1)
 
@@ -4075,6 +4076,7 @@ describe('mission evidence versioning [DON-277]', () => {
     }
     expect(oversizedScans.flatMap((result) => result.failures ?? []))
       .toEqual([{ sourcePath: retiredPath, reason: expect.stringMatching(/8 MiB/u) }])
+    expect(oversizedScans[1]).toMatchObject({ retiredCount: 0, retiredIssueCount: 1 })
     expect(await countFailures()).toBe(failuresBefore + 3)
 
   })

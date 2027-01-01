@@ -2644,7 +2644,8 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
             throw new Error('The same retained GPX bytes cannot change evidence fields; parsed points differ from the retained revision.')
           }
         }
-        return existingImport
+        // A receipt flag only. Never persist it in the track or its revision.
+        return { ...existingImport, duplicate: true }
       }
       const now = new Date().toISOString()
       const revisionSequence = existingImport === null

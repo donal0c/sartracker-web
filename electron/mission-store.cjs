@@ -3933,13 +3933,13 @@ function createElectronMissionStore(options) {
     const requestedPaths = candidate.paths.map((entry) => normalizeGpxSourcePathIdentity(entry.trim()))
     const selection = candidate.skipRetiredSources === true
       ? await selectWatchedGpxPathsToImport(db, missionId, requestedPaths, watchedGpxFingerprints)
-      : { selected: requestedPaths, unchanged: [], retiredCount: 0 }
+      : { selected: requestedPaths, unchanged: [], retiredCount: 0, retiredIssueCount: 0 }
     const paths = selection.selected
     // Unchanged files are reported apart from imports, so a rescan never looks
     // like new evidence to the renderer [DON-350] [M-37].
-    const { unchanged, retiredCount } = selection
+    const { unchanged, retiredCount, retiredIssueCount } = selection
     if (paths.length === 0) {
-      return { imports: [], failures: [], unchanged, retiredCount, dispatchDurationMs: 0 }
+      return { imports: [], failures: [], unchanged, retiredCount, retiredIssueCount, dispatchDurationMs: 0 }
     }
     assertGpxImportAdmissionOpen()
     if (gpxImportQueueFault !== null) throw gpxImportQueueFault
@@ -3983,7 +3983,7 @@ function createElectronMissionStore(options) {
     entry.quiesced = Promise.allSettled([entry.completion, entry.workerExited])
     activeGpxEvidenceImports.add(entry)
     entry.quiesced.finally(() => activeGpxEvidenceImports.delete(entry))
-    const reported = Promise.resolve(result).then((value) => ({ ...value, unchanged, retiredCount }))
+    const reported = Promise.resolve(result).then((value) => ({ ...value, unchanged, retiredCount, retiredIssueCount }))
     Object.defineProperty(reported, 'workerExited', { value: entry.workerExited })
     return reported
   }
@@ -13042,6 +13042,7 @@ async function selectWatchedGpxPathsToImport(db, missionId, paths, fingerprints 
   const selected = []
   const unchanged = []
   let retiredCount = 0
+  let retiredIssueCount = 0
   for (const normalizedPath of paths) {
     const retired = readRetiredGpxSource(db, missionId, normalizedPath)
     if (retired === undefined) {
@@ -13065,12 +13066,13 @@ async function selectWatchedGpxPathsToImport(db, missionId, paths, fingerprints 
       reason = error instanceof Error ? error.message : String(error)
     }
     if (hasReportedGpxFailure(db, missionId, normalizedPath, contentSha256, reason)) {
-      retiredCount++
+      // Avoid another alert record for identical evidence, but this scan is still incomplete.
+      retiredIssueCount++
       continue
     }
     selected.push(normalizedPath)
   }
-  return { selected, unchanged, retiredCount }
+  return { selected, unchanged, retiredCount, retiredIssueCount }
 }
 
 /**
