@@ -1,9 +1,10 @@
 import { useGpxStore, type GpxActionResult } from '../features/gpx/gpx-store'
 
 /**
- * Compact warning in the awareness strip that a GPX action ended with a problem
+ * One-line warning at the top of the map that a GPX action ended with a problem
  * nobody has seen yet, shown whenever the GPX panel is closed [DON-528]. It
  * stays until the problem is seen in its own mission or dismissed in the panel.
+ * A long mission name is cut short, never the rest; the panel has the full text.
  */
 export function GpxProblemIndicator(props: { readonly onOpenGpx: () => void }) {
   const actionResults = useGpxStore((state) => state.actionResults)
@@ -12,18 +13,21 @@ export function GpxProblemIndicator(props: { readonly onOpenGpx: () => void }) {
   const [first] = problems
   if (first === undefined) return null
 
+  const where = problems.length === 1
+    ? `GPX PROBLEM in ${describeMission(first, activeMissionId)}.`
+    : `GPX PROBLEMS in ${problems.length} missions.`
   return (
     <button
       aria-live="polite"
-      className="sar-status-chip-warning max-w-[32rem] border-l-4 px-3 py-2 text-left text-xs font-bold leading-snug"
+      className="ws-gpx-problem"
+      data-map-interaction-boundary="true"
       data-testid="gpx-problem-indicator"
       onClick={props.onOpenGpx}
+      title={where}
       type="button"
     >
-      {problems.length === 1
-        ? `GPX PROBLEM in ${describeMission(first, activeMissionId)}.`
-        : `GPX PROBLEMS in ${problems.length} missions.`}
-      {' '}Open the GPX panel for details.
+      <span className="min-w-0 truncate">{where}</span>
+      <span className="shrink-0">{' '}Open the GPX panel for details.</span>
     </button>
   )
 }
