@@ -34,6 +34,9 @@ type Store = {
 const { createElectronMissionStore } = require('../../electron/mission-store.cjs') as {
   createElectronMissionStore(options: { readonly userDataPath: string }): Store
 }
+const { backfillLegacyEventProvenance } = require('../../electron/mission-event-provenance-backfill.cjs') as {
+  backfillLegacyEventProvenance(db: InstanceType<typeof Database>, migrationTime: string): { readonly remaining: number }
+}
 
 const at = (time: string) => `2026-08-27T${time}:00.000Z`
 const WARNING = 'mission_clock_put_back'
@@ -130,6 +133,37 @@ describe('Replay mission state after the laptop clock is put back [audit V5]', (
     const after = (await replayAt('2026-08-27T12:00:00.901Z')).missionLifecycle
     expect(after).toMatchObject({ state: 'active' })
     expect(after).not.toHaveProperty('possible_states')
+  })
+
+  it('gives migrated missions a cutoff at which their last saved state is already known', async () => {
+    await step('12:00', 'pauseMission')
+    await step('11:30', 'resumeMission')
+    await step('12:30', 'finishMission')
+    // An older app saved no record times. Run the real migration over such rows at 13:00.
+    await editEvents((db) => {
+      db.exec('UPDATE mission_events SET recorded_at = NULL, recording_completeness = NULL')
+      db.prepare(`INSERT OR REPLACE INTO legacy_event_provenance_backfill_state
+        (table_name, scanned_through_id, scan_target_id, updated_at)
+        VALUES ('mission_events', NULL, (SELECT CAST(MAX(rowid) AS TEXT) FROM mission_events), ?)`).run(at('13:00'))
+      expect(backfillLegacyEventProvenance(db, at('13:00'))).toEqual({ remaining: 0 })
+    })
+    // None of these records was available to Replay before the migration.
+    const early = await replayAt(at('12:31'))
+    expect(early.missionLifecycle).toBeNull()
+    expect(warningIn(early)!.message).toContain('choose a time later than 27/08/2026, 14:00:00.000 GMT+01:00.')
+    const after = (await replayAt('2026-08-27T13:00:00.001Z')).missionLifecycle
+    expect(after).toMatchObject({ state: 'finished' })
+    expect(after).not.toHaveProperty('possible_states')
+  })
+
+  it('does not push the cutoff to a migration or typed start the last saved state does not depend on', async () => {
+    await step('12:00', 'pauseMission')
+    await step('11:30', 'resumeMission')
+    // A start typed for a later time, migrated before the live changes: the cutoff must not be a future time.
+    await editEvents((db) => db.prepare(`UPDATE mission_events SET timestamp = ?, recorded_at = ?,
+      recording_completeness = 'legacy_baseline' WHERE event_type = 'mission_created'`).run(at('23:00'), at('11:00')))
+    expect(warningIn(await replayAt(at('12:15')))!.message).toContain('later than 27/08/2026, 13:00:00.000 GMT+01:00.')
+    expect((await replayAt('2026-08-27T12:00:00.001Z')).missionLifecycle).toMatchObject({ state: 'active' })
   })
 
   it('keeps warning at times outside the recorded overlap, where the exact correction is unknown', async () => {

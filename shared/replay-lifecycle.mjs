@@ -84,8 +84,10 @@ export function reconstructReplayLifecycle(events, selectedTime) {
 }
 
 /**
- * Explains recorded clock reversals in Irish time, with the latest reading as the cutoff.
- * Milliseconds are kept, because two readings can share a second.
+ * Explains recorded clock reversals in Irish time, with a cutoff after which only the
+ * last saved state is shown: later than every reading, and than when that state became
+ * known to Replay, which for a migrated event is the migration. Milliseconds are kept,
+ * because two readings can share a second.
  */
 export function createClockReversalLimitation(events, reversals) {
   const format = (value) => {
@@ -97,14 +99,16 @@ export function createClockReversalLimitation(events, reversals) {
     return `${read('day')}/${read('month')}/${read('year')}, ${read('hour')}:${read('minute')}:${read('second')}.${read('fractionalSecond')} ${read('timeZoneName')}`
   }
   const describe = (event) => `${format(readClock(event))} at ${EVENT_LABELS[event.event_type]}`
-  const latest = events.map(readClock).filter((clock) => clock !== null).reduce((left, right) => Math.max(left, right))
+  const last = events.at(-1)
+  const cutoff = [...events.map(readClock), Date.parse(last.timestamp), Date.parse(last.recorded_at ?? '')]
+    .filter((time) => time !== null && !Number.isNaN(time)).reduce((left, right) => Math.max(left, right))
   const listed = reversals.slice(0, MAX_LISTED_REVERSALS)
     .map(({ before, after }) => `It read ${describe(before)}, then ${describe(after)}.`)
   const more = reversals.length - listed.length
   return {
     code: 'mission_clock_put_back',
     message: `The laptop clock was put back during this mission. ${listed.join(' ')}${more > 0
-      ? ` This happened ${more} more ${more === 1 ? 'time' : 'times'}.` : ''} Some clock times may have happened twice, so the mission state shown for them may be only one of two. To see the last saved state, choose a time later than ${format(latest)}.`,
+      ? ` This happened ${more} more ${more === 1 ? 'time' : 'times'}.` : ''} Some clock times may have happened twice, so the mission state shown for them may be only one of two. To see the last saved state, choose a time later than ${format(cutoff)}.`,
     count: reversals.length,
   }
 }
