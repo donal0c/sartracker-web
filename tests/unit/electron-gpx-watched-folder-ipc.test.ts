@@ -43,7 +43,7 @@ const { registerGpxWatchedFolderHandlers } = require('../../electron/gpx-watched
 }
 
 type Bridge = {
-  readGpxSources: (mission: string, complete?: boolean, version?: string, scope?: string) => Promise<import('../../src/features/gpx/gpx-source-state').GpxSourceState & { version: string }>
+  readGpxSources: (mission: string, complete?: boolean, version?: string, scope?: string, confirm?: string) => Promise<import('../../src/features/gpx/gpx-source-state').GpxSourceState & { version: string }>
   missionStore: {
     importGpxEvidencePaths: (input: unknown) => Promise<{ imports: unknown[]; failures: { reason: string }[] }>
   }
@@ -116,7 +116,50 @@ function startAppRun(userDataPath: string, chosenDirectory: string | null, logge
 }
 
 describe('watched GPX folders through IPC across a restart [DON-337]', () => {
-  it('keeps both identities after a copy changes and watches are removed and re-added [DON-536]', async () => {
+  it('requires a current location decision on a replacement and preserves confirmed loss on replug [DON-536]', async () => {
+    const profile = await mkdtemp(path.join(tmpdir(), 'gpx-drive-'))
+    const root = await mkdtemp(path.join(tmpdir(), 'gpx-mounted-'))
+    directories.push(profile, root, root + '-old', root + '-replacement')
+    const db = createElectronMissionStore({ userDataPath: profile })
+    try {
+      const { id } = await db.createMission({ name: 'Synthetic returned volume' })
+      const { bridge } = startAppRun(profile, root, [], db)
+      const scope = JSON.stringify([[root], null])
+      const scan = (confirm?: string) => bridge.readGpxSources(id, true, '', scope, confirm)
+      await bridge.chooseGpxDirectoryPath()
+      await bridge.saveWatchedGpxFolders({ missionId: id, paths: [root] })
+      const file = path.join(root, 'track.gpx')
+      const bytes = '<gpx version="1.1"><trk><trkseg><trkpt lat="52" lon="-9"/><trkpt lat="52.1" lon="-9"/></trkseg></trk></gpx>'
+      await writeFile(file, bytes)
+      await bridge.missionStore.importGpxEvidencePaths({ missionId: id, paths: [file] })
+      const initial = scan()
+      await expect(scan()).rejects.toThrow(/in progress/)
+      const [track] = Object.keys((await initial).gpxSources!)
+      await rename(root, root + '-old')
+      await mkdir(root)
+      const replacement = await scan()
+      expect(replacement.missingGpxIds).toEqual([])
+      const previousIdentity = replacement.unconfirmedGpxFolders![0]!.identity
+      await rename(root, root + '-replacement')
+      await mkdir(root)
+      await expect(scan(previousIdentity)).rejects.toThrow(/changed again/)
+      const next = startAppRun(profile, null, [], db).bridge
+      await next.loadWatchedGpxFolders(id)
+      expect((await next.readGpxSources(id)).unconfirmedGpxFolders).toEqual(replacement.unconfirmedGpxFolders)
+      const latest = await next.readGpxSources(id, true, '', scope)
+      expect(latest.missingGpxIds).toEqual([])
+      expect((await next.readGpxSources(id, true, '', scope, latest.unconfirmedGpxFolders![0]!.identity)).missingGpxIds).toEqual([track])
+      await rm(root, { recursive: true })
+      await rename(root + '-replacement', root)
+      const result = await next.readGpxSources(id, true, '', scope)
+      expect(result.missingGpxIds).toEqual([track])
+      expect(result.unconfirmedGpxFolders).toEqual([])
+      await writeFile(file, bytes)
+      expect((await next.readGpxSources(id, true, '', scope)).missingGpxIds).toEqual([])
+    } finally { await db.prepareClose(); db.close() }
+  })
+
+  it.each([true, false])('keeps both identities after a copy changes (original changed %s) and watches are removed and re-added [DON-536]', async (originalChanged) => {
     const profile = await mkdtemp(path.join(tmpdir(), 'gpx-profile-'))
     const root = await mkdtemp(path.join(tmpdir(), 'gpx-drop-'))
     directories.push(profile, root)
@@ -136,12 +179,12 @@ describe('watched GPX folders through IPC across a restart [DON-337]', () => {
       const scan = () => bridge.missionStore.importGpxEvidencePaths({ missionId, paths: [one, two], skipRetiredSources: true })
       await scan()
       const [original] = Object.keys((await read()).gpxSources!)
-      await writeFile(two, bytes.replace('52.1', '52.2'))
+      await writeFile(originalChanged ? one : two, bytes.replace('52.1', '52.2'))
       expect((await scan()).failures).toEqual([])
       const rows = (await read()).gpxSources!
       const changed = Object.keys(rows).find(id => id !== original)!
-      expect(rows[original!]!.paths).toEqual([one])
-      expect(rows[changed]!.paths).toEqual([two])
+      expect(rows[original!]!.paths).toEqual([originalChanged ? two : one])
+      expect(rows[changed]!.paths).toEqual([originalChanged ? one : two])
       await rm(one)
       await rm(two)
       expect((await read()).missingGpxIds?.slice().sort()).toEqual([original, changed].sort())
@@ -151,9 +194,9 @@ describe('watched GPX folders through IPC across a restart [DON-337]', () => {
       expect((await read()).missingGpxIds?.slice().sort()).toEqual([original, changed].sort())
       expect((await readdir(profile)).some(name => name.startsWith(status + '.damaged-'))).toBe(true)
       await save([])
-      expect((await bridge.readGpxSources(missionId)).missingGpxIds).toEqual([])
+      expect((await bridge.readGpxSources(missionId)).missingGpxIds?.slice().sort()).toEqual([original, changed].sort())
       await expect(read()).rejects.toThrow(/watches changed/i)
-      await writeFile(one, bytes)
+      await writeFile(originalChanged ? two : one, bytes)
       await save([root])
       expect((await read()).missingGpxIds).toEqual([changed])
     } finally {
@@ -195,7 +238,10 @@ describe('watched GPX folders through IPC across a restart [DON-337]', () => {
       expect(partial.gpxSources![track]!.missingPaths).toEqual([one])
       await rename(root, root + '-offline')
       await mkdir(root)
-      await expect(read(id, true)).rejects.toThrow(/changed|drive/i)
+      const replacement = await read(id, true)
+      expect(replacement.missingGpxIds).toEqual([])
+      expect(replacement.gpxSourceWarning).toMatch(/changed/i)
+      expect(replacement.unconfirmedGpxFolders?.[0]?.root).toBe(root)
       await rm(root, { recursive: true })
       await expect(read(id, true)).rejects.toThrow(/drive|unavailable/i)
       expect((await read(id)).missingGpxIds).toEqual([])
@@ -206,6 +252,11 @@ describe('watched GPX folders through IPC across a restart [DON-337]', () => {
       const afterRestart = (complete = false) => next.readGpxSources(id, complete, '', JSON.stringify([[root], root]))
       await next.loadWatchedGpxFolders(id)
       expect((await afterRestart()).missingGpxIds).toEqual([track])
+      await rename(root, root + '-offline')
+      await mkdir(root)
+      expect((await afterRestart(true)).missingGpxIds).toEqual([track])
+      await rm(root, { recursive: true })
+      await rename(root + '-offline', root)
       await writeFile(one, 'wrong bytes')
       await expect(afterRestart(true)).rejects.toThrow(/changed/i)
       expect((await afterRestart()).missingGpxIds).toEqual([track])

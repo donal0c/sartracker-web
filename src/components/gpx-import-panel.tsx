@@ -62,6 +62,7 @@ export function GpxImportPanel() {
   const omitted = useGpxStore(state => state.omittedTracks)
   const days = useGpxStore(state => state.omittedDays)
   const missing = useGpxStore(state => state.missingGpxIds)
+  const copies = useGpxStore(state => state.savedCopies)
   const mapCountScope = useGpxStore((state) => state.mapCountScope)
   const outings = useGpxStore((state) => state.outings)
   const watchedDirectories = useGpxStore((state) => state.watchedDirectories)
@@ -355,7 +356,8 @@ export function GpxImportPanel() {
             actionLabel: 'Retire',
             onAction: () => void handleDeleteImport(entry),
             mapVisibility: describeGpxMapVisibility(entry.id, gpxGroupVisibility, hiddenGpxImportIds),
-            mapWarning: missing?.includes(entry.id) ? 'All recorded files missing.'
+            mapWarning: missing?.includes(entry.id) ? copies?.includes(entry.id)
+              ? 'Saved copy enabled. Original files missing. Check GPX groups.' : 'Files missing. Hidden until verified or a saved copy is selected.'
               : entry.outing_id && days?.includes(entry.outing_id) ? 'Day hidden in Layers.'
                 : omitted?.includes(entry.id) ? 'Filtered in GPX groups.'
                   : gpxProjectionWarning(entry, mapById.get(entry.id), mapCountScope),

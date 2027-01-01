@@ -15,7 +15,9 @@ it('keeps unallocated, duplicate and missing records available and refuses group
   const selectTracks = vi.fn()
   const before = useGpxStore.getState()
   const mission = useMissionStore.getState()
-  const controller = { selectTracks, areaLinks: { listGpxAreaLinks: async () => [] } } as unknown as GpxRuntimeController
+  const controller = { selectTracks, areaLinks: { listGpxAreaLinks: async () => [
+    { folder: '/files/old', revision: 'r1', drawingId: 'old' },
+  ] } } as unknown as GpxRuntimeController
   const source = { displayName: 'Sample', canonicalPath: '/files/a', paths: ['/files/a'], missingPaths: [],
     revision: 1, outingId: null, retired: false }
   try {
@@ -27,6 +29,14 @@ it('keeps unallocated, duplicate and missing records available and refuses group
     await act(async () => root.render(<GpxGroups missionId="m"/>))
     expect(host.textContent).toContain('1 unallocated · 1 shared')
     const buttons = [...host.querySelectorAll('button')]
+    expect(buttons.find(button => button.textContent === 'Unlink')?.disabled).toBe(false)
+    expect(buttons.find(button => button.textContent === 'Show group')?.disabled).toBe(true)
+    expect(host.querySelector('input')?.checked).toBe(false)
+    expect(host.querySelector('input')?.disabled).toBe(true)
+    expect(host.textContent).toContain('Show saved copy for this session')
+    act(() => buttons.find(button => button.textContent === 'Show saved copy for this session')!.click())
+    expect(selectTracks).toHaveBeenCalledWith('m', [], ['day'], ['a'])
+    selectTracks.mockClear()
     expect(buttons.find(button => button.textContent === 'Zoom to group')?.disabled).toBe(true)
     const select = host.querySelector('select')!
     act(() => { select.value = 'shared'; select.dispatchEvent(new Event('change', { bubbles: true })) })
