@@ -1007,6 +1007,7 @@ function createReplayDatabase(databasePath = ':memory:'): InstanceType<typeof Da
       VALUES (1, 1, 1, 9007199254740991, 9007199254740991,
         '2026-08-27T00:00:00.000Z');
     CREATE TABLE gpx_import_revisions (
+      metadata_json TEXT, source_bytes_base64 TEXT,
       import_id TEXT, mission_id TEXT, revision_sequence INTEGER,
       source_revision_sequence INTEGER, recorded_at TEXT,
       source_path TEXT, file_name TEXT, display_name TEXT, content_sha256 TEXT,

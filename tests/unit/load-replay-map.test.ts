@@ -33,6 +33,14 @@ function emptyReplay(): MissionReplayReadResult {
 }
 
 describe('replay map loading [DON-215]', () => {
+  it('names unverified GPX positions beside the Replay map [DON-527]', async () => {
+    const publish = vi.fn()
+    const message = 'Older GPX positions could not be verified.'
+    const first = { ...emptyReplay(), limitations: [{ code: 'gpx_position_unverified', message }] }
+    await loadReplayMap({ first, store: {}, requestId: () => 'request', isCurrent: () => true,
+      publish, createProjector: recordingProjector().createProjector })
+    expect(publish).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'partial', message: expect.stringContaining(message) }))
+  })
   it.each([false, true])('reports a worker failure during a page read, after a track batch=%s [DON-428]', async (hasTracks) => {
     const first = { ...emptyReplay(), tracks: hasTracks ? [track('first')] : [], totalTrackCount: hasTracks ? 1 : 0,
       totalObjectCount: 2, nextObjectCursor: 'next' }

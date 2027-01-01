@@ -3,7 +3,7 @@ const { createHash } = require('node:crypto')
 const { parentPort, threadId, workerData } = require('node:worker_threads')
 
 const Database = require('better-sqlite3')
-const { SaxesParser } = require('saxes')
+const { parseGpxEvidence } = require('./gpx-evidence-parser.cjs')
 const {
   RETIRED_GPX_CHANGED_MESSAGE,
   finishGpxImportBatch,
@@ -101,6 +101,7 @@ async function run() {
             rejectionCount: parsed.rejections.length,
             timingClass: parsed.timingClass,
             workerParsed: true,
+            positionGapCount: parsed.positionGapCount,
           }),
           content_sha256: contentSha256,
           source_bytes_base64: sourceBytesBase64,
@@ -116,6 +117,7 @@ async function run() {
         }, beforeWrite)
         imports.push({
           id: stored.id,
+          positionGapCount: parsed.positionGapCount,
           mission_id: stored.mission_id,
           source_path: stored.source_path,
           file_name: stored.file_name,
@@ -132,6 +134,8 @@ async function run() {
       } catch (error) {
         const reason = error instanceof TypeError && /encoded data/u.test(error.message)
           ? 'GPX source is not valid UTF-8.'
+          : error instanceof Error && error.message.startsWith('The same retained GPX bytes cannot change evidence fields')
+            ? 'The saved GPX evidence differs from this reading of the same file. The original is unchanged. Check the saved track for gaps.'
           : error instanceof Error ? error.message : String(error)
         await beforeWrite()
         recordGpxImportFailure(database, {
@@ -176,154 +180,6 @@ function requireDurableGpxWrites(database) {
     console.error('GPX storage check failed.', error)
     throw new Error('SAR Tracker cannot confirm safe storage for this import. Keep the original GPX files and check the disk before retrying.')
   }
-}
-
-/** Parses ordered GPX evidence with explicit point/segment rejection provenance. */
-function parseGpxEvidence(contents, fileName, scalarParsers) {
-  const parser = new SaxesParser({ xmlns: true })
-  const segments = []
-  const points = []
-  const rejections = []
-  let trackName = null
-  let trackPointStart = 0
-  let segmentIndex = -1
-  let pointIndex = -1
-  let segmentPoints = null
-  let point = null
-  let capture = null
-  let capturedText = ''
-  const frames = []
-  let namespace = null
-
-  // Throw immediately: saxes must never recover into a partially accepted document.
-  parser.on('error', () => { throw new Error(`GPX file could not be parsed: ${fileName}`) })
-  parser.on('doctype', () => { throw new Error('GPX document type is not supported.') })
-  parser.on('opentag', (tag) => {
-    const parent = frames.at(-1)
-    if (capture !== null) {
-      const field = { 'track-name': 'name', elevation: 'ele', timestamp: 'time' }[capture]
-      throw new Error(`GPX ${field} must be a single text value.`)
-    }
-    if (parent === undefined) {
-      if (tag.local !== 'gpx' || !['', 'http://www.topografix.com/GPX/1/0', 'http://www.topografix.com/GPX/1/1'].includes(tag.uri)) {
-        throw new Error('GPX document root is not supported.')
-      }
-      namespace = tag.uri
-    }
-    const expectedParent = { trk: 'gpx', trkseg: 'trk', trkpt: 'trkseg', name: 'trk', ele: 'trkpt', time: 'trkpt' }
-    const name = tag.uri === namespace && (parent === undefined || parent.name === expectedParent[tag.local])
-      ? tag.local : null
-    const opaqueExtension = parent?.opaqueExtension === true || tag.local === 'extensions'
-    if (!opaqueExtension && ['trk', 'trkseg', 'trkpt'].includes(tag.local) && name === null) {
-      throw new Error(`GPX ${tag.uri !== namespace ? 'namespace_mismatch' : 'non_canonical_structure'}: ${tag.local}.`)
-    }
-    if (['name', 'ele', 'time'].includes(name)) {
-      if (parent.scalars.has(name)) throw new Error(`GPX ${name} must be a single text value.`)
-      parent.scalars.add(name)
-    }
-    frames.push({ name, scalars: new Set(), opaqueExtension })
-    if (name === 'trk') { trackName = null; trackPointStart = points.length }
-    if (name === 'trkseg') {
-      segmentIndex += 1
-      pointIndex = -1
-      segmentPoints = []
-    }
-    if (name === 'trkpt') {
-      pointIndex += 1
-      point = { latSource: attributeValue(tag.attributes.lat), lonSource: attributeValue(tag.attributes.lon), elevationSource: null, timestampSource: null }
-    }
-    if (name === 'name' && point === null && segmentPoints === null) beginCapture('track-name')
-    if (name === 'ele' && point !== null) beginCapture('elevation')
-    if (name === 'time' && point !== null) beginCapture('timestamp')
-  })
-  parser.on('text', (value) => { if (capture !== null) capturedText += value })
-  parser.on('cdata', (value) => { if (capture !== null) capturedText += value })
-  parser.on('closetag', () => {
-    const { name } = frames.pop()
-    if (name === 'name' && capture === 'track-name') {
-      trackName = capturedText.trim() || null
-      endCapture()
-    }
-    if (name === 'ele' && capture === 'elevation' && point !== null) {
-      point.elevationSource = capturedText.trim()
-      endCapture()
-    }
-    if (name === 'time' && capture === 'timestamp' && point !== null) {
-      point.timestampSource = capturedText.trim()
-      endCapture()
-    }
-    if (name === 'trkpt' && point !== null && segmentPoints !== null) {
-      const parsedPoint = normalizePoint(
-        point,
-        trackName,
-        segmentIndex,
-        pointIndex,
-        rejections,
-        scalarParsers,
-      )
-      if (parsedPoint !== null) {
-        points.push(parsedPoint)
-        segmentPoints.push([parsedPoint.lon, parsedPoint.lat])
-      }
-      point = null
-    }
-    if (name === 'trkseg' && segmentPoints !== null) {
-      if (segmentPoints.length >= 2) segments.push(segmentPoints)
-      else rejections.push({ kind: 'segment', segment_index: segmentIndex, point_index: null, reason: 'insufficient_segment_points', source_value: String(segmentPoints.length) })
-      segmentPoints = null
-    }
-    if (name === 'trk') {
-      for (let index = trackPointStart; index < points.length; index += 1) points[index].track_name = trackName
-    }
-  })
-  try {
-    parser.write(contents).close()
-  } catch (error) {
-    throw withGpxRejections(error, rejections)
-  }
-  if (segments.length === 0) {
-    throw withGpxRejections(
-      new Error('GPX file does not contain any track segments.'),
-      rejections,
-    )
-  }
-  const dated = points.filter((entry) => entry.timestamp !== null).length
-  return {
-    geometryJson: JSON.stringify({ type: 'MultiLineString', coordinates: segments }),
-    trackCount: segments.length,
-    points,
-    rejections,
-    timingClass: dated === 0 ? 'undated' : dated === points.length ? 'fully_dated' : 'partially_dated',
-  }
-
-  function beginCapture(nextCapture) { capture = nextCapture; capturedText = '' }
-  function endCapture() { capture = null; capturedText = '' }
-}
-
-/** Adds already-observed parser rejections to a source-level failure without changing its reason. */
-function withGpxRejections(error, rejections) {
-  const failure = error instanceof Error ? error : new Error(String(error))
-  failure.gpxRejections = rejections.map((entry) => ({ ...entry }))
-  return failure
-}
-
-function normalizePoint(source, trackName, segmentIndex, pointIndex, rejections, scalarParsers) {
-  const lat = scalarParsers.parseGpxDecimal(source.latSource)
-  const lon = scalarParsers.parseGpxDecimal(source.lonSource)
-  if (lat === null || lon === null || lat < -90 || lat > 90 || lon < -180 || lon > 180) {
-    rejections.push({ kind: 'point', segment_index: segmentIndex, point_index: pointIndex, reason: 'invalid_coordinates', source_value: `lat=${source.latSource ?? ''};lon=${source.lonSource ?? ''}` })
-    return null
-  }
-  const elevation = scalarParsers.parseGpxDecimal(source.elevationSource)
-  if (source.elevationSource !== null && elevation === null) rejections.push({ kind: 'point', segment_index: segmentIndex, point_index: pointIndex, reason: 'invalid_elevation', source_value: source.elevationSource })
-  const timestamp = scalarParsers.parseExplicitGpxTimestamp(source.timestampSource)
-  if (source.timestampSource !== null && timestamp === null) rejections.push({ kind: 'point', segment_index: segmentIndex, point_index: pointIndex, reason: 'invalid_timestamp', source_value: source.timestampSource })
-  return { segment_index: segmentIndex, point_index: pointIndex, track_name: trackName, lat, lon, elevation, timestamp }
-}
-
-function attributeValue(value) {
-  if (typeof value === 'string') return value
-  return typeof value?.value === 'string' ? value.value : null
 }
 
 function validatePath(value) {

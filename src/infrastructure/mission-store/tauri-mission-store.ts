@@ -430,6 +430,8 @@ export type Drawing = {
 }
 
 export type GpxTrackImport = {
+  readonly positionGapCount?: number
+  readonly positionUnverified?: boolean
   readonly id: string
   readonly mission_id: string
   readonly source_path: string
