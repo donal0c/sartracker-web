@@ -1,4 +1,5 @@
 import { useGpxStore, type GpxActionResult } from '../features/gpx/gpx-store'
+import { FIRST_SCAN } from '../features/gpx/start-gpx-runtime'
 
 /**
  * One-line warning at the top of the map that a GPX action ended with a problem
@@ -9,11 +10,13 @@ import { useGpxStore, type GpxActionResult } from '../features/gpx/gpx-store'
 export function GpxProblemIndicator(props: { readonly onOpenGpx: () => void }) {
   const actionResults = useGpxStore((state) => state.actionResults)
   const activeMissionId = useGpxStore((state) => state.activeMissionId)
+  const areaWarning = useGpxStore(state => state.areaScanWarning)
   const problems = actionResults.filter((entry) => entry.unseen)
   const [first] = problems
-  if (first === undefined) return null
+  if (first === undefined && !areaWarning) return null
 
-  const where = problems.length === 1
+  const where = areaWarning && !first && areaWarning === FIRST_SCAN ? 'Checking GPX subfolders. Tracks may be missing.'
+    : areaWarning ? 'GPX area scan needs attention.' + (first ? ' Other GPX problems.' : '') : first && problems.length === 1
     ? `GPX PROBLEM in ${describeMission(first, activeMissionId)}.`
     : `GPX PROBLEMS in ${problems.length} missions.`
   return (

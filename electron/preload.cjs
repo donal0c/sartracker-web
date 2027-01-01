@@ -461,6 +461,7 @@ function projectGpxEvidencePathsForIpc(input) {
     }
     output.skipRetiredSources = input.skipRetiredSources
   }
+  if (input.areaScan === true) output.areaScan = true
   return output
 }
 
@@ -1386,6 +1387,14 @@ contextBridge.exposeInMainWorld('sartrackerElectron', {
       projectPr5ScalarForIpc(directoryPath, 'GPX directory path', 4_096),
     )
   },
+  previewGpxAreaTree(missionId, root) {
+    return ipcRenderer.invoke('sartracker:gpx-area-preview',
+      projectPr5ScalarForIpc(missionId, 'Mission id', 200), projectPr5ScalarForIpc(root, 'GPX directory path', 4096))
+  },
+  scanGpxAreaTree(missionId, root) {
+    return ipcRenderer.invoke('sartracker:gpx-area-scan',
+      projectPr5ScalarForIpc(missionId, 'Mission id', 200), projectPr5ScalarForIpc(root, 'GPX directory path', 4096))
+  },
   listGpxAreaFolders(missionId, root) {
     return ipcRenderer.invoke('sartracker:gpx-area-list',
       projectPr5ScalarForIpc(missionId, 'Mission id', 200), projectPr5ScalarForIpc(root, 'GPX directory path', 4096))
@@ -1411,6 +1420,7 @@ contextBridge.exposeInMainWorld('sartrackerElectron', {
       throw new Error('Watched GPX folders are invalid.')
     }
     return ipcRenderer.invoke(SAVE_WATCHED_GPX_FOLDERS_CHANNEL, {
+      ...(input.areaRoot === undefined ? {} : { areaRoot: input.areaRoot === null ? null : projectPr5ScalarForIpc(input.areaRoot, 'Area folder', 4096) }),
       missionId: projectPr5ScalarForIpc(input.missionId, 'Mission id', 200),
       paths: input.paths.map((directoryPath) => projectPr5ScalarForIpc(directoryPath, 'GPX directory path', 4_096)),
     })

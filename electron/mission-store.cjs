@@ -3940,7 +3940,7 @@ function createElectronMissionStore(options) {
     // Receipts, the worker and the retired lookup all use one normalized identity.
     const requestedPaths = candidate.paths.map((entry) => normalizeGpxSourcePathIdentity(entry.trim()))
     const selection = candidate.skipRetiredSources === true
-      ? await selectWatchedGpxPathsToImport(db, missionId, requestedPaths, watchedGpxFingerprints)
+      ? await selectWatchedGpxPathsToImport(db, missionId, requestedPaths, watchedGpxFingerprints, candidate.areaScan === true)
       : { selected: requestedPaths, unchanged: [], retiredCount: 0, retiredIssueCount: 0 }
     const paths = selection.selected
     // Unchanged files are reported apart from imports, so a rescan never looks
@@ -3978,6 +3978,7 @@ function createElectronMissionStore(options) {
       missionId,
       paths,
       ...(candidate.skipRetiredSources === true ? { skipRetiredSources: true } : {}),
+      ...(candidate.areaScan === true ? { areaScan: true } : {}),
       batchId,
       receiptsStarted: true,
       faultInjection: options.gpxEvidenceImportFaultInjection,
@@ -13076,7 +13077,7 @@ function assignGpxEvidenceToOuting(db, input) {
  * goes to the worker, so new evidence is never hidden. Reads use the worker's
  * 8 MiB bound; paths arrive already normalized.
  */
-async function selectWatchedGpxPathsToImport(db, missionId, paths, fingerprints = null) {
+async function selectWatchedGpxPathsToImport(db, missionId, paths, fingerprints = null, areaScan = false) {
   const selected = []
   const unchanged = []
   let retiredCount = 0
@@ -13084,7 +13085,7 @@ async function selectWatchedGpxPathsToImport(db, missionId, paths, fingerprints 
   for (const normalizedPath of paths) {
     const retired = readRetiredGpxSource(db, missionId, normalizedPath)
     if (retired === undefined) {
-      if (await isUnchangedLiveGpxSource(db, missionId, normalizedPath, fingerprints)) {
+      if (await isUnchangedLiveGpxSource(db, missionId, normalizedPath, fingerprints, areaScan)) {
         unchanged.push(normalizedPath)
       } else {
         selected.push(normalizedPath)
@@ -13094,7 +13095,7 @@ async function selectWatchedGpxPathsToImport(db, missionId, paths, fingerprints 
     let contentSha256 = null
     let reason = RETIRED_GPX_CHANGED_MESSAGE
     try {
-      const bytes = await readBoundedGpxSource(normalizedPath)
+      const bytes = await readBoundedGpxSource(normalizedPath, areaScan)
       contentSha256 = createHash('sha256').update(bytes).digest('hex')
       if (contentSha256 === retired.content_sha256) {
         retiredCount++
@@ -13121,7 +13122,7 @@ async function selectWatchedGpxPathsToImport(db, missionId, paths, fingerprints 
  * worker. A read failure is left to the worker, which records it visibly
  * [DON-350] [M-38].
  */
-async function isUnchangedLiveGpxSource(db, missionId, sourcePath, fingerprints) {
+async function isUnchangedLiveGpxSource(db, missionId, sourcePath, fingerprints, areaScan) {
   const live = readLiveGpxSourceHash(db, missionId, sourcePath)
   if (live === undefined) return false
   const stat = await fs.stat(sourcePath).catch(() => null)
@@ -13141,7 +13142,7 @@ async function isUnchangedLiveGpxSource(db, missionId, sourcePath, fingerprints)
   let contentSha256
   let after
   try {
-    contentSha256 = createHash('sha256').update(await readBoundedGpxSource(sourcePath)).digest('hex')
+    contentSha256 = createHash('sha256').update(await readBoundedGpxSource(sourcePath, areaScan)).digest('hex')
     after = await fs.stat(sourcePath)
   } catch {
     fingerprints?.delete(key)

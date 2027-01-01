@@ -27,7 +27,7 @@ const SAVE_WATCHED_GPX_FOLDERS_CHANNEL = 'sartracker:save-watched-gpx-folders'
 function registerGpxWatchedFolderHandlers(options) {
   const { ipcMain, validateIpcSender, watchedFolderStore, fileSystem, logEvent } = options
 
-  for (const action of ['list', 'check', 'create']) {
+  for (const action of ['list', 'check', 'create', 'preview', 'scan']) {
     ipcMain.handle('sartracker:gpx-area-' + action, async (event, missionId, root, name) => {
       validateIpcSender(event)
       try {

@@ -8,7 +8,7 @@ import { useMissionStore } from '../../src/features/mission/mission-store'
 import { startGpxRuntime, type GpxImportOperationResult, type GpxRuntimeController } from '../../src/features/gpx/start-gpx-runtime'
 
 const source = vi.hoisted(() => ({ chooseFilePaths: vi.fn(), chooseDirectoryPath: vi.fn(), listDirectoryPaths: vi.fn(),
-  areaFolders: { list: vi.fn(), create: vi.fn(), check: vi.fn() } }))
+  areaFolders: { list: vi.fn(), create: vi.fn(), check: vi.fn(), preview: vi.fn() } }))
 vi.mock('../../src/infrastructure/gpx-import-source/desktop-gpx-import-source', () => ({ createDesktopGpxImportSource: () => source }))
 vi.mock('../../src/lib/desktop-runtime', () => ({ isElectronRuntimeAvailable: () => true }))
 vi.mock('../../src/lib/tauri-runtime', () => ({ isTauriRuntimeAvailable: () => false }))
@@ -26,12 +26,22 @@ describe('GPX operator action results [DON-274]', () => {
     host = document.createElement('div')
     document.body.append(host)
     root = createRoot(host)
-    useGpxStore.setState({ activeMissionId: 'mission-a', imports: [], outings: [], watchedDirectories: ['/tracks'],
+    useGpxStore.setState({ activeMissionId: 'mission-a', imports: [], outings: [], watchedDirectories: ['/tracks'], areaRoot: null, areaScanWarning: null,
       importIssues: [], importPageNumber: 1, hasMoreImports: false, loadingMoreImports: false,
       hasMoreImportIssues: false, importing: false, loading: false, error: null, controller: null, refusedChanges: [], actionResults: [] })
     useMissionStore.setState({ currentMission: null, phase: 'active' })
   })
   afterEach(() => { act(() => root.unmount()); host.remove() })
+
+  it('distinguishes a partial scope from an individual GPX file import failure [DON-536]', async () => {
+    const rescanWatchedDirectories = vi.fn().mockResolvedValue({ outcome: 'empty', imports: [], areaIncomplete: true, unchangedCount: 4 })
+    useGpxStore.setState({ controller: { rescanWatchedDirectories } as unknown as GpxRuntimeController })
+    act(() => root.render(createElement(GpxImportPanel)))
+    await click('gpx-rescan-watches')
+    expect(status()).toContain('Area scan incomplete')
+    expect(status()).not.toContain('could not import 1 GPX file')
+    expect(status()).toContain('4 unchanged')
+  })
 
   it('disables area changes on recovery and rejects a repeatedly clicked watch after controller replacement [DON-536]', async () => {
     let finish!: (name: string) => void
@@ -99,6 +109,64 @@ describe('GPX operator action results [DON-274]', () => {
     expect(status()).toContain('Watch cancelled')
   })
 
+  it('drops a preview when switching roots, switching back or replacing the controller [DON-536]', async () => {
+    const setAreaRoot = vi.fn()
+    source.areaFolders.preview.mockResolvedValue({ files: 9, folders: 1, examples: ['Hill'] })
+    useMissionStore.setState({ currentMission: { id: 'mission-a', name: 'Search', status: 'active' } as never })
+    useGpxStore.setState({ watchedDirectories: ['/tracks', '/archive'], controller: { setAreaRoot } as unknown as GpxRuntimeController })
+    act(() => root.render(createElement(GpxImportPanel)))
+    await click('gpx-area-open')
+    await selectAreaRoot('/tracks')
+    await click('gpx-area-preview')
+    expect(host.textContent).toContain('9 GPX files')
+    await selectAreaRoot('/archive')
+    expect(host.querySelector('[data-testid="gpx-area-enable"]')).toBeNull()
+    expect(host.textContent).not.toContain('9 GPX files')
+    await selectAreaRoot('/tracks')
+    expect(host.querySelector('[data-testid="gpx-area-enable"]')).toBeNull()
+    await click('gpx-area-preview')
+    act(() => useGpxStore.setState({ controller: { setAreaRoot } as unknown as GpxRuntimeController }))
+    expect(host.querySelector('[data-testid="gpx-area-enable"]')).toBeNull()
+    expect(setAreaRoot).not.toHaveBeenCalled()
+  })
+
+  it('offers an explicit flat-only choice for a recovered watch [DON-536]', async () => {
+    const setAreaRoot = vi.fn(async () => useGpxStore.setState({ pendingAreaRoot: null }))
+    useMissionStore.setState({ currentMission: { id: 'mission-a', name: 'Search', status: 'active' } as never })
+    useGpxStore.setState({ pendingAreaRoot: '/tracks', controller: { setAreaRoot } as unknown as GpxRuntimeController })
+    act(() => root.render(createElement(GpxImportPanel)))
+    await click('gpx-area-open')
+    await selectAreaRoot('/tracks')
+    expect(host.textContent).toContain('Keep main folder only')
+    await click('gpx-area-decline')
+    expect(setAreaRoot).toHaveBeenCalledWith(null)
+    expect(host.textContent).not.toContain('Keep main folder only')
+  })
+
+  it('previews tree scope and requires a separate confirmation before watching current and future areas [DON-536]', async () => {
+    const setAreaRoot = vi.fn(async (path: string | null) => useGpxStore.setState({ areaRoot: path }))
+    source.areaFolders.preview.mockResolvedValue({ files: 9, folders: 3, examples: ['SA1', 'SA2', 'SA2/late'], warning: 'Incomplete links' })
+    useMissionStore.setState({ currentMission: { id: 'mission-a', name: 'Search', status: 'active' } as never })
+    useGpxStore.setState({ controller: { setAreaRoot } as unknown as GpxRuntimeController })
+    act(() => root.render(createElement(GpxImportPanel)))
+    await click('gpx-area-open')
+    await selectAreaRoot('/tracks')
+    expect(host.querySelector('[data-testid="gpx-area-enable"]')).toBeNull()
+    await click('gpx-area-preview')
+    expect(host.textContent).toContain('9 GPX files')
+    expect(host.textContent).toContain('SA2/late')
+    expect(host.textContent).toContain('Incomplete links')
+    expect(setAreaRoot).not.toHaveBeenCalled()
+    await click('gpx-area-enable')
+    expect(setAreaRoot).toHaveBeenCalledWith('/tracks')
+    await click('gpx-area-open')
+    expect(host.textContent).toContain('Includes subfolders')
+    await click('gpx-area-open')
+    await selectAreaRoot('/tracks')
+    await click('gpx-area-disable')
+    expect(setAreaRoot).toHaveBeenCalledWith(null)
+  })
+
   /** Choose a root explicitly. No row order may nominate the target of an on-disk write. */
   async function selectAreaRoot(path: string) {
     const select = host.querySelector('[data-testid="gpx-area-root"]') as HTMLSelectElement
@@ -145,7 +213,7 @@ describe('GPX operator action results [DON-274]', () => {
     useMissionStore.setState({ currentMission: { id: 'mission-a', name: 'Search', status: 'active' } as never })
     useGpxStore.setState({ controller: { addWatchedDirectory } as unknown as GpxRuntimeController,
       watchedDirectories: ['/tracks/SA1', '/tracks'],
-      imports: ['/tracks/SA1/a.gpx', '/tracks/b.gpx', '/tracks2/SA1/else.gpx'].map((source_path, i) => ({
+      imports: ['/tracks/SA1/a.gpx', '/tracks/b.gpx', '/tracks2/SA1/else.gpx', '/tracks/SA2/Late/same.gpx'].map((source_path, i) => ({
         id: 'track-' + i, mission_id: 'mission-a', source_path, file_name: 'track.gpx', display_name: 'Team ' + i,
         geometry_json: '{"type":"MultiLineString","coordinates":[]}', metadata_json: null,
         imported_at: '2026-11-21T10:00:00.000Z', updated_at: '2026-11-21T10:00:00.000Z',
@@ -159,7 +227,7 @@ describe('GPX operator action results [DON-274]', () => {
     expect(host.querySelector('[data-testid="gpx-area-create"]')).toBeNull()
     await selectAreaRoot('/tracks')
     expect(list.textContent).toMatch(/Unallocated.*Team 1.*Team 2.*SA1.*Team 0/)
-    expect([...list.querySelectorAll('h4')].map(heading => heading.textContent)).toEqual(['Unallocated', 'Folder · SA1'])
+    expect([...list.querySelectorAll('h4')].map(heading => heading.textContent)).toEqual(['Unallocated', 'Folder · SA1', 'Folder · SA2/Late'])
     await click('gpx-area-list')
     expect(host.textContent).toContain('Some folders')
     const field = host.querySelector('[data-testid="gpx-area-name"]') as HTMLInputElement
@@ -215,6 +283,7 @@ describe('GPX operator action results [DON-274]', () => {
     await act(async () => { finish({ outcome: 'imported', imports: [{ id: 'a' }] }) })
     expect(status()).toContain('Retry after it finishes')
     expect(status()).not.toContain('found no new')
+    expect(useGpxStore.getState().actionResults[0]?.tone).toBe('problem')
   })
 
   it('does not dispatch a held chooser selection into another mission', async () => {

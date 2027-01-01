@@ -2,6 +2,7 @@
 
 const fs = require('node:fs/promises')
 const path = require('node:path')
+const { scanAreaTree } = require('./gpx-area-scan.cjs')
 
 /** One plain folder name. Avoid normalized paths that would watch a different folder. */
 function allowedName(root, name) {
@@ -33,6 +34,7 @@ async function areaFolderOperation({ root, name, action, userDataPath, record })
     || path.parse(resolved).root === resolved) {
     throw new Error('Choose a dedicated local GPX folder outside application storage. Drive roots, links and redirected paths such as mapped drives cannot be verified.')
   }
+  if (action === 'preview' || action === 'scan') return scanAreaTree(root, action === 'preview')
   if (action === 'list') {
     const names = []
     let incomplete = false

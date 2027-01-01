@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { GpxProblemIndicator } from '../../src/components/gpx-problem-indicator'
+import { FIRST_SCAN } from '../../src/features/gpx/start-gpx-runtime'
 import { acknowledgeGpxProblem, beginGpxAction, recordGpxActionResult, useGpxStore } from '../../src/features/gpx/gpx-store'
 
 describe('main-screen GPX problem warning [DON-528]', () => {
@@ -20,6 +21,16 @@ describe('main-screen GPX problem warning [DON-528]', () => {
     act(() => root.render(createElement(GpxProblemIndicator, { onOpenGpx: openGpx })))
   })
   afterEach(() => { act(() => root.unmount()); host.remove() })
+
+  it('keeps an incomplete area scan visible across unrelated successes [DON-536]', () => {
+    act(() => useGpxStore.setState({ areaScanWarning: FIRST_SCAN }))
+    expect(warning()?.textContent).toContain('Checking GPX subfolders')
+    act(() => useGpxStore.setState({ areaScanWarning: 'Check the drive' }))
+    record('mission-b', 'Second Mission', 'done')
+    expect(warning()?.textContent).toContain('GPX area scan')
+    act(() => useGpxStore.setState({ areaScanWarning: null }))
+    expect(warning()).toBeNull()
+  })
 
   it('names the mission of a failed import, opens the GPX panel, and goes once acknowledged', () => {
     record('mission-a', 'First Mission', 'problem')

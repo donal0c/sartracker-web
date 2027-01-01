@@ -111,6 +111,7 @@ export type CoreFeatureRuntimeMissionStore = Pick<
 >
 
 export type GpxWatchSource = {
+  readonly scanAreaTree?: (missionId: string, root: string) => Promise<{ paths: readonly string[]; warning?: string }>
   readonly listDirectoryFiles: (
     directoryPath: string,
   ) => Promise<readonly GpxImportFileInput[]>

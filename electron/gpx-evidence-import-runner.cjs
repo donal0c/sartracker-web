@@ -39,6 +39,7 @@ function runGpxEvidenceImportInWorker(input) {
         missionId: envelope.missionId,
         paths: envelope.paths,
         ...(envelope.skipRetiredSources === true ? { skipRetiredSources: true } : {}),
+        ...(envelope.areaScan === true ? { areaScan: true } : {}),
         batchId: input.batchId ?? randomUUID(),
         receiptsStarted: input.receiptsStarted === true,
         pauseAfter: normalizePauseAfter(input.faultInjection?.pauseAfter),
