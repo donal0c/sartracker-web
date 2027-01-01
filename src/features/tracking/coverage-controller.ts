@@ -89,6 +89,7 @@ export type CoverageState =
     }
 
 type CoverageContext = {
+  readonly dayOmissions?: readonly import('../outings/search-day-filter').DayOmission[]
   readonly missionId: string | null
   readonly rendererGeneration: string
   readonly omittedDeviceIds?: readonly string[]
@@ -1554,7 +1555,7 @@ function expectedSelectionKeySet(
   manifest: CoverageManifest | null,
   context: CoverageOmissions,
 ): string {
-  if (context.omittedDeviceIds.length === 0 && context.omittedPeriodKeys.length === 0) {
+  if (!context.dayOmissions?.length && context.omittedDeviceIds.length === 0 && context.omittedPeriodKeys.length === 0) {
     return '*'
   }
   return selectedKeySet(manifest === null
@@ -1564,7 +1565,7 @@ function expectedSelectionKeySet(
 
 /** Creates a stable identity for normalized omission predicates. */
 function omissionSet(context: CoverageOmissions): string {
-  return JSON.stringify([context.omittedDeviceIds, context.omittedPeriodKeys])
+  return JSON.stringify([context.omittedDeviceIds, context.omittedPeriodKeys, context.dayOmissions])
 }
 
 /** Copies, de-duplicates, and orders renderer omission predicates. */
@@ -1573,6 +1574,7 @@ function normalizeContext(context: CoverageContext): NormalizedCoverageContext {
     missionId: context.missionId,
     rendererGeneration: context.rendererGeneration,
     omittedDeviceIds: [...new Set(context.omittedDeviceIds ?? [])].sort(),
+    dayOmissions: context.dayOmissions ?? [],
     omittedPeriodKeys: [...new Set(context.omittedPeriodKeys ?? [])].sort(),
   }
 }

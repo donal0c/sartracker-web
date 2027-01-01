@@ -67,6 +67,7 @@ type CoverageOverlayRegistry = {
 }
 
 type CoverageOverlayFilters = {
+  readonly dayOmissions?: readonly import('../outings/search-day-filter').DayOmission[]
   /** Suppress history geometry without losing the saved line selection. */
   readonly dotsOnly?: boolean
   readonly omittedDeviceIds: readonly string[]
@@ -166,6 +167,7 @@ export async function syncCoverageOverlay(
   overlaysByMap.set(map, registry)
   const requestSequence = ++registry.nextRequestSequence
   registry.latestFilters = {
+    dayOmissions: filters.dayOmissions ?? [],
     dotsOnly: filters.dotsOnly === true,
     omittedDeviceIds: [...filters.omittedDeviceIds],
     omittedPeriodKeys: [...filters.omittedPeriodKeys],
@@ -559,6 +561,7 @@ function applyCoverageFilters(
   const omissionFilter = buildCoverageLayerFilter(
     filters.omittedDeviceIds,
     filters.omittedPeriodKeys,
+    filters.dayOmissions,
   )
   const geometryFilters: ExpressionSpecification[] = [
     HISTORY_LINE, ['==', ['geometry-type'], 'Point'], HISTORY_GAP,

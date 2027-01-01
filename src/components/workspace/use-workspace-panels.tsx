@@ -5,6 +5,7 @@ import { persistFullMap, readStoredFullMap } from '../../features/workspace/full
 import { panelOpenByDefault, panelSide, type PanelArrangement } from '../../features/workspace/panel-arrangement'
 import { useTrackingHeadline } from '../../features/workspace/tracking-headline'
 import { useMissionStore } from '../../features/mission/mission-store'
+import { useCoverageFilterStore } from '../../features/tracking/coverage-filter-store'
 import { selectWorkspaceHideBlockedReason } from '../../features/mission/workspace-hide-blocked-reason'
 import { CoverageAttentionIndicator } from '../coverage-attention-indicator'
 // Loaded with the app, not on demand: the lazily loaded section arrived about
@@ -42,6 +43,8 @@ export function useWorkspacePanels(input: {
   const { arrangement, decisionOpen, actionError } = input
   const side = panelSide(arrangement)
   const phase = useMissionStore((state) => state.phase)
+  const missionId = useMissionStore(state => state.currentMission?.id)
+  const filtered = useCoverageFilterStore(state => state.missionId === missionId && state.dayOmissions.length > 0)
   const governanceMission = useMissionStore((state) => state.governanceMission)
   const people = usePeopleRows()
   const attentionCount = countPeopleNeedingAttention(people)
@@ -147,6 +150,7 @@ export function useWorkspacePanels(input: {
       </button>
       <button aria-pressed={visible === 'layers'} className="ws-bar-button" data-testid="ws-toggle-layers" onClick={() => showBase('layers')} type="button">
         Layers
+        {filtered && <span className="ws-badge" data-testid="ws-days-filtered">Days filtered</span>}
       </button>
       {!running || !panelOpenByDefault(arrangement) ? null : (
         <button

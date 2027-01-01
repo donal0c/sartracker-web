@@ -15,6 +15,7 @@ import {
 type CoverageStatusPanelProps = {
   readonly state: CoverageState
   readonly omittedDeviceCount: number
+  readonly daysFiltered?: boolean
   readonly omittedOutingCount: number
   readonly unassignedOmitted: boolean
   readonly onRetry: () => void
@@ -58,6 +59,7 @@ export function CoverageStatusPanel(props: CoverageStatusPanelProps) {
   const completenessUnverified = props.state.status !== 'complete' &&
     summary.drawnFixCount >= summary.totalFixCount
   const omissions = props.omittedDeviceCount + props.omittedOutingCount +
+    (props.daysFiltered ? 1 : 0) +
     (props.unassignedOmitted ? 1 : 0)
   // A failure or a stall outranks every temporary waiting message: the
   // operator must not read "still working" when the line has stopped
@@ -98,7 +100,7 @@ export function CoverageStatusPanel(props: CoverageStatusPanelProps) {
         <div>
           <p className="font-bold uppercase tracking-[0.08em]">Mission history coverage</p>
           {props.dotsOnly && (
-            <p className="mt-1">History lines are hidden. Outing filters affect lines only. Use the trail switches to hide a person’s dots.</p>
+            <p className="mt-1">History lines are hidden. Outing filters affect lines only. Use the trail switches to hide a person’s dots. Search days applies to both.</p>
           )}
           {failed ? null : stalled ? (
             <p className="mt-1 font-bold" data-testid="coverage-stalled">
@@ -140,6 +142,7 @@ export function CoverageStatusPanel(props: CoverageStatusPanelProps) {
             </p>
           ) : attentionShown || (props.dotsOnly && props.state.status === 'complete') ? null : props.state.status === 'complete' ? (
             <CompleteSummary
+              daysFiltered={props.daysFiltered === true}
               historyNote={historyNote}
               omittedDeviceCount={props.omittedDeviceCount}
               omittedOutingCount={props.omittedOutingCount}
@@ -312,6 +315,7 @@ function FetchParticipantHistory(props: {
 }
 
 function CompleteSummary(props: {
+  readonly daysFiltered: boolean
   /** What may be missing from finished history; '' when nothing is known to be. */
   readonly historyNote: string
   readonly omittedDeviceCount: number
@@ -321,7 +325,7 @@ function CompleteSummary(props: {
   /** The sentence about current positions, which is never "live" while tracking is not [DON-375]. */
   readonly freshness: string
 }) {
-  const omitted = props.omittedDeviceCount + props.omittedOutingCount > 0 ||
+  const omitted = props.daysFiltered || props.omittedDeviceCount + props.omittedOutingCount > 0 ||
     props.unassignedOmitted
   return (
     <div className="mt-1" data-testid="coverage-complete">
@@ -341,11 +345,13 @@ function CompleteSummary(props: {
 }
 
 function formatOmissionSummary(props: {
+  readonly daysFiltered?: boolean
   readonly omittedDeviceCount: number
   readonly omittedOutingCount: number
   readonly unassignedOmitted: boolean
 }): string {
   const scopes = [
+    ...(props.daysFiltered ? ['Trails excluded in Search days'] : []),
     ...(props.omittedDeviceCount === 0
       ? []
       : [formatCount(props.omittedDeviceCount, 'device')]),

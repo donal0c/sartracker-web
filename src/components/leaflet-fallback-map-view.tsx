@@ -22,9 +22,8 @@ import {
 import { useLayerVisibilityStore } from '../features/layers/layer-visibility-store'
 import { useDrawingStore } from '../features/drawings/drawing-store'
 import { useMarkerStore } from '../features/markers/marker-store'
-import { useTrailSnapshot } from '../features/map/use-trail-snapshot'
+import { useMapDots, useTrailSnapshot } from '../features/map/use-trail-snapshot'
 import { useTrackingStylePreferences } from '../features/tracking/tracking-style-store'
-import { useExactBreadcrumbDotStore } from '../features/tracking/exact-breadcrumb-dot-store'
 import {
   createLeafletBasemapLayer,
   createLeafletFallbackMap,
@@ -70,7 +69,7 @@ export function LeafletFallbackMapView() {
   const trackingSnapshot = useTrailSnapshot()
   const targetId = useMapTargetStore(state => state.activeTarget?.id)
   const trackingStyle = useTrackingStylePreferences()
-  const exactBreadcrumbDotState = useExactBreadcrumbDotStore((state) => state.state)
+  const exactBreadcrumbDotState = useMapDots(trackingSnapshot)
   const markers = useMarkerStore((state) => state.markers)
   const drawings = useDrawingStore((state) => state.drawings)
   const selectedDrawingId = useDrawingStore((state) => state.selectedDrawingId)

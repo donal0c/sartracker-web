@@ -1,4 +1,7 @@
 import { useMemo } from 'react'
+import { createDayFilter, projectDayDots } from '../outings/search-day-filter'
+import { useCoverageFilterStore } from '../tracking/coverage-filter-store'
+import { useExactBreadcrumbDotStore } from '../tracking/exact-breadcrumb-dot-store'
 import { createTrailBoundaries } from '../../../shared/trail-path.mjs'
 import { useMissionStore } from '../mission/mission-store'
 import { useOutingStore } from '../outings/outing-store'
@@ -39,6 +42,21 @@ export function useTrailSnapshot(): TrackingSnapshot {
     pauses ?? [], outings ?? [], participants ?? [], events ?? [], checkpoints ?? [],
     [...(saved ?? []), ...(live ?? [])],
   ), [pauses, outings, participants, events, checkpoints, saved, live])
-  return useMemo(() => ({ ...snapshot, trailBoundaries, trailBoundariesPending }),
-    [snapshot, trailBoundaries, trailBoundariesPending])
+  const omissions = useCoverageFilterStore(state => state.missionId === id ? state.dayOmissions : null)
+  const trailDayFilter = useMemo(() => outings && omissions ? createDayFilter(outings, omissions) : null,
+    [outings, omissions])
+  return useMemo(() => ({ ...snapshot, trailBoundaries, trailBoundariesPending, trailDayFilter }),
+    [snapshot, trailBoundaries, trailBoundariesPending, trailDayFilter])
+}
+
+/** Both renderers use the same dot projection, independent of evidence inspection. */
+export function useMapDots(snapshot: TrackingSnapshot) {
+  const state = useExactBreadcrumbDotStore(store => store.state)
+  const missionId = useMissionStore(s => s.currentMission?.id ?? null)
+  const missing = useOutingStore(s => s.activeMissionId !== missionId || s.trailOutings === null)
+  const filtered = useCoverageFilterStore(s => s.missionId === missionId && s.dayOmissions.length > 0)
+  const filter = snapshot.trailDayFilter
+  return useMemo(() => filtered && missing && state.status === 'ready'
+    ? { status: 'loading' as const, missionId: state.missionId }
+    : projectDayDots(state, filter ?? null), [state, filter, filtered, missing])
 }

@@ -96,6 +96,8 @@ describe('exact SQLite-backed breadcrumb dots', () => {
     const next = query(db, { ...input, history })
     expect(next.history.reused).toBe(1)
     expect(next.history.blocks.flatMap((b: { xy: Float64Array }) => [...b.xy])).toEqual([-9, 2, -9, 3])
+    expect(next.history.blocks.flatMap((b: { times: Float64Array }) => [...b.times]))
+      .toEqual([Date.parse(start) + 1000, Date.parse(start) + 1000])
     db.prepare("UPDATE positions SET timestamp_source = 'fix' WHERE id = '5'").run()
     insert.run('7', '7', 7, start, 'fix')
     const reset = query(db, { ...input, history })

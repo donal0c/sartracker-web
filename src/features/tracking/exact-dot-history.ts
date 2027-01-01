@@ -1,5 +1,6 @@
-/** Coordinates only. The inspection page remains the source of fix metadata. */
+/** Position pairs with matching fix times for day selection. */
 export type DotBlock = {
+  readonly times?: Float64Array
   readonly device: string
   readonly before: boolean
   readonly xy: Float64Array
@@ -61,7 +62,9 @@ export function assembleDotHistory(
   let count = delta.reused
   let beforeCount = delta.reuseBoth && previous ? previous.beforeCount : delta.reused
   for (const block of delta.blocks) {
-    const { device, xy } = block
+    const { device, xy, times } = block
+    if (times && (!ArrayBuffer.isView(times) || times.BYTES_PER_ELEMENT !== 8 ||
+      times.length * 2 !== xy.length || !times.every(Number.isFinite))) throw new Error('Invalid recorded dot times.')
     if (!device || !ArrayBuffer.isView(xy) || xy.BYTES_PER_ELEMENT !== 8 || xy.length % 2 || !xy.length || xy.length > 4096) {
       throw new Error('Invalid exact dot block.')
     }
@@ -72,11 +75,17 @@ export function assembleDotHistory(
     if (block.before) beforeCount += xy.length / 2
     const index = tails.get(key(block))
     const current = index === undefined ? undefined : blocks[index]?.xy
-    if (index !== undefined && current && current.length + xy.length <= 4096) {
+    const priorTimes = index === undefined ? undefined : blocks[index]?.times
+    if (index !== undefined && current && current.length + xy.length <= 4096 && !!times === !!priorTimes) {
       const merged = new Float64Array(current.length + xy.length)
       merged.set(current)
       merged.set(xy, current.length)
-      blocks[index] = { ...block, xy: merged }
+      if (times && priorTimes) {
+        const joined = new Float64Array(merged.length / 2)
+        joined.set(priorTimes)
+        joined.set(times, priorTimes.length)
+        blocks[index] = { ...block, xy: merged, times: joined }
+      } else blocks[index] = { ...block, xy: merged }
     } else {
       if (xy.length < 4096) tails.set(key(block), blocks.length)
       // Earlier/Later and backfills rebuild a partition. Reuse unchanged
@@ -84,6 +93,7 @@ export function assembleDotHistory(
       // upload from the first point each time.
       const old = byDevice.get(key(block))?.shift()
       blocks.push(old && old.device === device && old.before === block.before &&
+        !!old.times === !!times && (!times || times.every((v, i) => old.times?.[i] === v)) &&
         old.xy.length === xy.length && old.xy.every((value, i) => xy[i] === value) ? old : block)
     }
   }

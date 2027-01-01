@@ -184,10 +184,12 @@ function readOutsidePage(db, query, start, devices, page, total) {
         ORDER BY timestamp`)
       for (const device of devices) {
         let xy = []
+        let times = []
         let before = true
         const flush = () => {
-          if (xy.length) blocks.push({ device, before, xy: Float64Array.from(xy) })
+          if (xy.length) blocks.push({ device, before, xy: Float64Array.from(xy), times: Float64Array.from(times) })
           xy = []
+          times = []
         }
         for (const row of select.iterate(query.missionId, device, lower, ...(upper === null ? [] : [upper]))) {
           throwIfAborted(query.signal)
@@ -201,6 +203,7 @@ function readOutsidePage(db, query, start, devices, page, total) {
           if (isBefore !== before || xy.length === 4096) flush()
           before = isBefore
           xy.push(row.lon, row.lat)
+          times.push(Date.parse(row.timestamp))
           count++
           if (before) beforeCount++
         }

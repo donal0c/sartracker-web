@@ -4,7 +4,7 @@ import { openMissionSections } from './mission-sections'
 import { openParticipantPickers } from './workspace-panels'
 
 /** Creates the deterministic participant, outing, and Unassigned coverage scenario. */
-export async function seedCoverageMission(page: Page, includeLine = false): Promise<void> {
+export async function seedCoverageMission(page: Page, includeLine = false, includeOutsideLine = false): Promise<void> {
   await page.goto('/?missionHarness=1&missionModel=1&coverage=1')
   await page.getByTestId('app-title').waitFor({ state: 'visible', timeout: 15_000 })
   await page.waitForSelector('canvas', { timeout: 20_000 })
@@ -39,7 +39,7 @@ export async function seedCoverageMission(page: Page, includeLine = false): Prom
   await expect(page.getByTestId('mission-control')).toHaveAttribute('data-mission-phase', 'active')
   await completeParticipantBackfill(page)
 
-  await injectCoverageSnapshot(page, 'unassigned', -60)
+  await injectCoverageSnapshot(page, 'unassigned', -60, includeOutsideLine)
   await openMissionSections(page, ['outings'])
   await page.getByTestId('outing-label-input').fill('Ridge sweep')
   await page.getByTestId('outing-start-btn').click()
@@ -103,7 +103,7 @@ async function injectCoverageSnapshot(
       device_cache_stale: false,
     }))
     const next = includeLine ? positions.map((fix) => ({
-      ...fix, id: 'later-' + fix.id, lat: fix.lat + 0.001,
+      ...fix, id: 'later-' + fix.id, lat: fix.lat + (identity === 'unassigned' ? -0.001 : 0.001),
       timestamp: new Date(Date.parse(fix.timestamp) + 10_000).toISOString(),
     })) : []
     const breadcrumbs = [...positions, ...next]

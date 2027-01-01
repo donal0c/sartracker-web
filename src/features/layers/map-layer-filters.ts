@@ -11,8 +11,15 @@ import type {
 export function buildCoverageLayerFilter(
   omittedDeviceIds: readonly string[],
   omittedPeriodKeys: readonly string[],
+  days: readonly import('../outings/search-day-filter').DayOmission[] = [],
 ): ExpressionSpecification | null {
   const filters: ExpressionSpecification[] = []
+  for (const day of days) {
+    const hidden: ExpressionSpecification = ['all', ['==', ['get', 'period_kind'], 'outing'],
+      ['==', ['get', 'period_id'], day.id]]
+    if (day.devices !== null) hidden.push(['in', ['get', 'device_id'], ['literal', [...day.devices]]])
+    filters.push(['!', hidden])
+  }
   if (omittedDeviceIds.length > 0) {
     filters.push([
       '!', ['in', ['get', 'device_id'], ['literal', [...omittedDeviceIds]]],

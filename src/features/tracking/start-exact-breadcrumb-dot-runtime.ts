@@ -120,6 +120,7 @@ export function startExactBreadcrumbDotRuntime(
         if (input.signal.aborted) {
           throw createAbortError()
         }
+        if (page.history?.blocks.some(block => !block.times)) throw new Error('Recorded dot times unavailable.')
         cached = assembleDotHistory(previous, page.history, page.fromTimestamp, page.totalPositionCount - page.positions.length)
         return {
           ...page,

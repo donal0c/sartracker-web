@@ -29,6 +29,56 @@ function renderedTracks(page: Page) {
 }
 
 test.describe('complete mission-history coverage [DON-275]', () => {
+  test('search days narrow trails on the map without removing people or outside fixes [DON-100]', async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 1180, height: 760 })
+    await seedMission(page, true, true)
+    await openWorkspacePanel(page, 'tracking')
+    await expect(page.getByTestId('coverage-status-panel')).toContainText('All mission history shown')
+    await openWorkspacePanel(page, 'layers')
+    await page.evaluate(() => { window.__SARTRACKER_MAP__!.jumpTo({ center: [-9.741, 52.011], zoom: 14 }) })
+    const both = ['alpha', 'bravo']
+    const drawn = () => page.evaluate(() => {
+      const map = window.__SARTRACKER_MAP__!
+      if (!map.loaded()) return null
+      const layers = map.getStyle().layers.map(l => l.id).filter(id => /^coverage-.*-line$/u.test(id))
+      const rows = map.queryRenderedFeatures({ layers })
+      const ids = (kind: string) => [...new Set(rows.filter(f => f.properties.period_kind === kind).map(f => f.properties.device_id))].sort()
+      return { named: ids('outing'), outside: ids('unassigned') }
+    })
+    await expect.poll(drawn).toEqual({ named: both, outside: both })
+    const panel = page.getByTestId('search-days')
+    await panel.getByRole('button', { name: /Trackers/u }).click()
+    await panel.getByLabel(/Ridge sweep · Alpha Team/u).uncheck()
+    await expect(page.getByTestId('ws-days-filtered')).toBeInViewport()
+    await expect.poll(drawn).toEqual({ named: ['bravo'], outside: both })
+    await expect.poll(() => renderedTracks(page)).toMatchObject({ lines: ['bravo'] })
+    await page.screenshot({ path: testInfo.outputPath('day-selected.png') })
+    await openWorkspacePanel(page, 'tracking')
+    await expect(page.getByTestId('coverage-status-panel')).toContainText('All selected history shown')
+    await openWorkspacePanel(page, 'layers')
+    await panel.getByLabel('Ridge sweep', { exact: true }).click()
+    await panel.getByLabel('Ridge sweep', { exact: true }).uncheck()
+    await expect.poll(drawn).toEqual({ named: [], outside: both })
+    await expect.poll(() => renderedTracks(page)).toMatchObject({ lines: [] })
+    await openWorkspacePanel(page, 'people')
+    await page.getByTestId('open-devices-workspace').click()
+    await page.getByTestId('breadcrumb-mode-dots').click()
+    await page.keyboard.press('Escape')
+    await openWorkspacePanel(page, 'layers')
+    const points = () => page.evaluate(() => {
+      const map = window.__SARTRACKER_MAP__!
+      if (!map.loaded()) return null
+      const ids = (layer: string) => [...new Set(map.queryRenderedFeatures(map.project([-9.74, 52.011]),
+        { layers: [layer] }).map(f => f.properties.deviceId))]
+      return { people: ids('tracking-devices-circle'), dots: ids('tracking-breadcrumbs-dots') }
+    })
+    await expect.poll(() => renderedTracks(page)).toMatchObject({ dots: both })
+    await expect.poll(points).toEqual({ people: ['alpha'], dots: [] })
+    await panel.getByRole('button', { name: 'Show all days' }).click()
+    await expect(page.getByTestId('ws-days-filtered')).toHaveCount(0)
+    await expect.poll(points).toEqual({ people: ['alpha'], dots: ['alpha'] })
+  })
+
   test('guides operators from an outing to personal and display choices [DON-413]', async ({ page }) => {
     await page.setViewportSize({ width: 1024, height: 680 })
     await seedMission(page, true)

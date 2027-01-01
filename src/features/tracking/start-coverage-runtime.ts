@@ -148,6 +148,7 @@ export function startCoverageRuntime(
       missionId,
       rendererGeneration,
       omittedDeviceIds: filters.omittedDeviceIds,
+      dayOmissions: filters.dayOmissions,
       omittedPeriodKeys: filters.omittedPeriodKeys,
     })
   }

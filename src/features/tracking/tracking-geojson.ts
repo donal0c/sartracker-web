@@ -133,6 +133,7 @@ export function createTrackingFeatureCollectionDataKey(
     getObjectIdentityToken(snapshot.breadcrumbs),
     JSON.stringify(snapshot.gpsJumpDeviceIds),
     snapshot.trailBoundaries?.key,
+    snapshot.trailDayFilter ? getObjectIdentityToken(snapshot.trailDayFilter) : '',
     !!snapshot.trailBoundariesPending,
     gapThresholdMs,
     createTrackingStyleFeatureKey(style),
@@ -224,6 +225,11 @@ export function createBreadcrumbFeatureCollection(
   // Missing mission lists can hide a deliberate break even between nearby
   // fixes. Current markers and exact dots are independent of these lines.
   if (snapshot.trailBoundariesPending) return { type: 'FeatureCollection', features: [] }
+  const filter = snapshot.trailDayFilter
+  if (filter) {
+    const breadcrumbs = snapshot.breadcrumbs.filter(p => filter.allows(p.device_id, Date.parse(p.timestamp)))
+    return createBreadcrumbFeatureCollection({ ...snapshot, breadcrumbs, trailDayFilter: null }, gapThresholdMs, style)
+  }
   const cachedFeatures = getCachedBreadcrumbLineFeatures(
     snapshot,
     gapThresholdMs,

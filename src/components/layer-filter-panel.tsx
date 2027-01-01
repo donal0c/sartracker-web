@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react'
+import { lazy, useEffect, useMemo, useState } from 'react'
+import { LazyScreenBoundary } from './lazy-screen-boundary'
 
 import { useLayerCatalogStore } from '../features/layers/layer-catalog-store'
 import type { LayerCatalogNode } from '../features/layers/layer-catalog-tree'
@@ -26,6 +27,8 @@ import { useTrackingStyleStore } from '../features/tracking/tracking-style-store
 import { useMissionStore } from '../features/mission/mission-store'
 import { useTrackingStore } from '../features/tracking/tracking-store'
 import { COVERAGE_GROUP_NODE_ID, isCoverageNodeId, TRACKING_GROUP_NODE_ID } from '../features/layers/layer-catalog-ids'
+
+const MissionSearchDays = lazy(async () => ({ default: (await import('./search-day-controls')).MissionSearchDays }))
 
 /**
  * Renders the operational layer tree and feature inspection workspace.
@@ -219,6 +222,7 @@ export function LayerFilterPanel({ onCollapseWorkspace, collapseDisabledReason =
                   )}
                 </div>
               )}
+              {openMissionId && <LazyScreenBoundary screen="Search days"><MissionSearchDays missionId={openMissionId} /></LazyScreenBoundary>}
               {catalogLoading && filteredRoot.children.length === 0 ? (
                 <EmptyState message="Syncing layer catalog..." />
               ) : filteredRoot.children.length === 0 ? (

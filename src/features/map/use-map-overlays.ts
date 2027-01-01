@@ -10,9 +10,8 @@ import { useMarkerStore } from '../markers/marker-store'
 import { syncMarkerOverlay } from '../markers/sync-marker-overlay'
 import { useMissionStore } from '../mission/mission-store'
 import { syncTrackingOverlay } from '../tracking/sync-tracking-overlay'
-import { useExactBreadcrumbDotStore } from '../tracking/exact-breadcrumb-dot-store'
 import { useTrackingStylePreferences } from '../tracking/tracking-style-store'
-import { useTrailSnapshot } from './use-trail-snapshot'
+import { useMapDots, useTrailSnapshot } from './use-trail-snapshot'
 import { useTrackingMapUpdateStore } from '../tracking/tracking-map-update-store'
 import { useWithheldTrails } from '../tracking/suspect-fixes'
 import { useCoverageStore } from '../tracking/coverage-store'
@@ -61,16 +60,18 @@ export function useMapOverlays(options: UseMapOverlaysOptions): void {
   const markerState = useMarkerStore((state) => state.markers)
   const missionId = useMissionStore((state) => state.currentMission?.id ?? null)
   const trackingStyle = useTrackingStylePreferences()
-  const exactBreadcrumbDotState = useExactBreadcrumbDotStore((state) => state.state)
+  const exactBreadcrumbDotState = useMapDots(trackingSnapshot)
   const attentionByDevice = useStationaryAttentionStore((state) => state.byDevice)
   const coverageState = useCoverageStore((state) => state.state)
   const withheldTrails = useWithheldTrails(coverageState)
   const coverageController = useCoverageStore((state) => state.controller)
   const omittedCoverageDeviceIds = useCoverageFilterStore((state) => state.omittedDeviceIds)
   const omittedCoveragePeriodKeys = useCoverageFilterStore((state) => state.omittedPeriodKeys)
+  const dayOmissions = useCoverageFilterStore(state => state.dayOmissions)
   // Only the catalog and the selected keys decide what the map draws; other
   // coverage churn must not restart an in-flight source load [DON-338 REN-3].
   const coverageSyncInputs = selectCoverageOverlaySyncInputs(coverageState, missionId, {
+    dayOmissions,
     omittedDeviceIds: omittedCoverageDeviceIds,
     omittedPeriodKeys: omittedCoveragePeriodKeys,
   })
@@ -142,11 +143,13 @@ export function useMapOverlays(options: UseMapOverlaysOptions): void {
           coverageController.notifyRendererDetached(catalog)
         }
         activation = await syncCoverageOverlay(map, catalog, {
+          dayOmissions,
           dotsOnly: trackingStyle.breadcrumbTrailMode === 'dots',
           omittedDeviceIds: omittedCoverageDeviceIds.concat(JSON.parse(withheldTrails) as string[]),
           omittedPeriodKeys: omittedCoveragePeriodKeys,
         }, signal)
         await coverageController?.notifySelectionApplied(selectCoverageChunkKeys(manifest, {
+          dayOmissions,
           omittedDeviceIds: omittedCoverageDeviceIds,
           omittedPeriodKeys: omittedCoveragePeriodKeys,
         }))
@@ -183,6 +186,7 @@ export function useMapOverlays(options: UseMapOverlaysOptions): void {
     coverageCatalog,
     trackingStyle.breadcrumbTrailMode,
     coverageSelectionSignature,
+    dayOmissions,
     withheldTrails,
     coverageController,
     omittedCoverageDeviceIds,
