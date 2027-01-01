@@ -80,6 +80,7 @@ const {
 const {
   ACTIVE_ARCHIVE_CUSTODY_JOURNAL_KEY,
   hasOtherArchiveCustodyClaim,
+  readExactArchiveRequestDetails,
   createArchiveCustodyJournal,
 } = require('./archive-custody-journal.cjs')
 const { createCancelledArchiveLeftoverCleanup } = require('./archive-cancelled-leftovers.cjs')
@@ -8303,27 +8304,8 @@ function assertEncryptedArchiveRequestIdentity(db, input) {
   }
   const fence = db.prepare(`SELECT requested_at FROM mission_finalization_fences
     WHERE mission_id = ?`).get(input.missionId)
-  const event = db.prepare(`SELECT rowid AS event_rowid, id, mission_id, event_type,
-      timestamp, details_json FROM mission_events WHERE id = ?`).get(input.requestEventId)
-  let details = null
-  try { details = JSON.parse(event?.details_json ?? 'null') } catch {}
-  if (fence?.requested_at !== input.requestedAt
-    || event?.id !== input.requestEventId
-    || Number(event?.event_rowid) !== input.requestEventRowid
-    || event?.mission_id !== input.missionId
-    || event?.event_type !== (input.archiveKind === 'finalized'
-      ? 'mission_finalize_requested'
-      : 'mission_archive_requested')
-    || event?.timestamp !== input.requestedAt
-    || details?.archive_id !== input.archiveId
-    || details?.operation_id !== input.operationId
-    || details?.archive_kind !== input.archiveKind
-    || details?.archive_relative_path !== `${input.archiveId}.sararch`
-    || !Number.isSafeInteger(details?.cleanup_membership_generation)
-    || details.cleanup_membership_generation < 0
-    || details?.protected_finalization_epoch !== input.protectedFinalizationEpoch
-    || details?.previous_archive_id !== input.previousArchiveId
-    || details?.previous_archive_sha256 !== input.previousArchiveSha256) {
+  const details = readExactArchiveRequestDetails(db, input)
+  if (fence?.requested_at !== input.requestedAt || details === null) {
     throw new Error('Mission archive request or evidence fence changed before custody transition.')
   }
   return details

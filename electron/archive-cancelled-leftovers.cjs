@@ -4,6 +4,7 @@ const {
   TERMINAL_ARCHIVE_CUSTODY_JOURNAL_PREFIX,
   hasOtherArchiveCustodyClaim,
   parseJournalValue,
+  readExactArchiveRequestDetails,
 } = require('./archive-custody-journal.cjs')
 const { deriveArchiveLifecycleEventId } = require('./mission-finalization-boundary.cjs')
 
@@ -27,37 +28,43 @@ function readRequestFailure(db, terminal) {
   }
 }
 
-/**
- * Lists copies proven to belong to a cancelled archive that was never registered.
- *
- * Damaged history, other causes and copies already dealt with are left out, so nothing uncertain
- * is ever offered for clearing.
- */
-function listCancelledArchiveLeftovers(db) {
-  const rows = db.prepare(`SELECT key, value FROM metadata WHERE key GLOB ?
+/** Lists the records of archives that stopped and kept their copy. Nothing is proven about them yet. */
+function listRetainedCopyKeys(db) {
+  return db.prepare(`SELECT key FROM metadata WHERE key GLOB ?
     AND value LIKE '%"state":"staging_retained"%'`).all(TERMINAL_ARCHIVE_CUSTODY_JOURNAL_PREFIX + '*')
-  return rows.flatMap(({ key, value }) => {
-    let terminal
-    try {
-      terminal = parseJournalValue(value, 'terminal')
-    } catch {
-      return []
-    }
-    if (key !== TERMINAL_ARCHIVE_CUSTODY_JOURNAL_PREFIX + terminal.operationId
-      || terminal.state !== 'staging_retained'
-      || db.prepare('SELECT 1 FROM mission_events WHERE id = ?')
-        .get(deriveLeftoverEventId(terminal.archiveId)) !== undefined
-      || isArchiveRegistered(db, terminal)) return []
-    const failure = readRequestFailure(db, terminal)
-    return failure?.error_code === 'ARCHIVE_CANCELLED'
-      && failure.custody_outcome === 'staging_retained'
-      && failure.operation_id === terminal.operationId
-      && failure.archive_id === terminal.archiveId
-      && !hasOtherArchiveCustodyClaim(
-        db, terminal.requestEventId, terminal.missionId, terminal.fenceRequestedAt, terminal)
-      ? [terminal]
-      : []
-  })
+    .map(({ key }) => key)
+}
+
+/**
+ * Reads one copy only if it provably belongs to a cancelled archive that was never registered.
+ *
+ * Damaged history, other causes and copies already dealt with return null, so nothing uncertain is
+ * ever offered for clearing. Call it immediately before clearing, never ahead of other custody work.
+ */
+function readCancelledArchiveLeftover(db, key) {
+  const value = db.prepare('SELECT value FROM metadata WHERE key = ?').get(key)?.value
+  let terminal
+  try {
+    terminal = parseJournalValue(value, 'terminal')
+  } catch {
+    return null
+  }
+  if (key !== TERMINAL_ARCHIVE_CUSTODY_JOURNAL_PREFIX + terminal.operationId
+    || terminal.state !== 'staging_retained'
+    || db.prepare('SELECT 1 FROM mission_events WHERE id = ?')
+      .get(deriveLeftoverEventId(terminal.archiveId)) !== undefined
+    || isArchiveRegistered(db, terminal)
+    // The checks for competing claims mean nothing unless the recorded request is the real one.
+    || readExactArchiveRequestDetails(db, { ...terminal, requestedAt: terminal.fenceRequestedAt }) === null) return null
+  const failure = readRequestFailure(db, terminal)
+  return failure?.error_code === 'ARCHIVE_CANCELLED'
+    && failure.custody_outcome === 'staging_retained'
+    && failure.operation_id === terminal.operationId
+    && failure.archive_id === terminal.archiveId
+    && !hasOtherArchiveCustodyClaim(
+      db, terminal.requestEventId, terminal.missionId, terminal.fenceRequestedAt, terminal)
+    ? terminal
+    : null
 }
 
 /** Returns whether any registered archive claims this request, operation, identity or file name. */
@@ -114,12 +121,14 @@ function createCancelledArchiveLeftoverCleanup({ db, archiveCustodyJournal, runW
   /** Clears each copy in turn until none is left or the pass is stopped. */
   async function run(signal) {
     if (db.prepare("SELECT 1 FROM missions WHERE status IN ('active', 'paused') LIMIT 1").get() !== undefined) return
-    for (const terminal of listCancelledArchiveLeftovers(db)) {
+    for (const key of listRetainedCopyKeys(db)) {
       if (signal.aborted) return
       try {
-        await clear(terminal, signal)
+        // Proven here, not for the whole list up front: a claim can arrive while another copy is checked.
+        const terminal = readCancelledArchiveLeftover(db, key)
+        if (terminal !== null) await clear(terminal, signal)
       } catch (error) {
-        // The record could not be written. The next start finds the copy, or its absence, again.
+        // The database could not be read or written. The next start finds the copy, or its absence, again.
         if (!signal.aborted) reportFailure(readFailureCode(error))
       }
     }
@@ -160,4 +169,4 @@ function reportFailure(code) {
   console.error(`A copy left by a cancelled archive could not be cleared or recorded (${code}). It will be tried again at the next start.`)
 }
 
-module.exports = { createCancelledArchiveLeftoverCleanup, listCancelledArchiveLeftovers }
+module.exports = { createCancelledArchiveLeftoverCleanup, listRetainedCopyKeys, readCancelledArchiveLeftover }

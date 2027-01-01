@@ -9,7 +9,7 @@ const require = createRequire(import.meta.url)
 const Database = require('better-sqlite3')
 const { canonicalJson } = require('../../electron/archive-container.cjs')
 const { startArchiveCustodyOperation } = require('../../electron/archive-custody-operation-runner.cjs')
-const { listCancelledArchiveLeftovers } = require('../../electron/archive-cancelled-leftovers.cjs')
+const { listRetainedCopyKeys, readCancelledArchiveLeftover } = require('../../electron/archive-cancelled-leftovers.cjs')
 const { createElectronMissionStore } = require('../../electron/mission-store.cjs') as {
   readonly createElectronMissionStore: (options: Readonly<Record<string, unknown>>) => MissionStore
 }
@@ -81,7 +81,7 @@ async function leaveCopy(code: string | undefined, settle = true, count = 1) {
   const archives = path.join(userDataPath, 'archives')
   const copies = records.map((record: { temporaryRelativePath: string }) => path.join(archives, record.temporaryRelativePath))
   expect(copies.map((copy: string) => existsSync(copy))).toEqual(Array(count).fill(true))
-  return { userDataPath, missionId: id, record: records[0], archives, copy: copies[0] as string, copies: copies as string[] }
+  return { userDataPath, missionId: id, record: records[0], records, archives, copy: copies[0] as string, copies: copies as string[] }
 }
 
 /** Stores the exact lock that versions before the cancel fix wrote for an unpublished archive. */
@@ -229,6 +229,20 @@ describe('archive locks left by earlier versions [DON-477]', () => {
 })
 
 type Left = Awaited<ReturnType<typeof leaveCopy>>
+
+/** Registers an archive that shares only the given fields with a cancelled one, through its own connection. */
+function claimInRegistry(left: Left, claim: Record<string, unknown>) {
+  withDatabase(left.userDataPath, (database) => {
+    const columns = database.prepare('PRAGMA table_info(mission_archives)').all() as { name: string; type: string; notnull: number }[]
+    const values: Record<string, unknown> = { mission_id: left.missionId, ...claim }
+    database.pragma('ignore_check_constraints = ON')
+    database.pragma('foreign_keys = OFF')
+    const required = columns.filter(({ name, notnull }) => notnull === 1 || name in values)
+    database.prepare(`INSERT INTO mission_archives (${required.map(({ name }) => name).join(', ')})
+      VALUES (${required.map(() => '?').join(', ')})`)
+      .run(...required.map(({ name, type }) => values[name] ?? (type === 'INTEGER' ? 1 : `fixture-${name}`)))
+  })
+}
 
 describe('copies left by cancelled archives [DON-477]', () => {
   it('clears a proven cancelled copy once, with an audit event', async () => {
@@ -502,9 +516,9 @@ describe('copies left by cancelled archives [DON-477]', () => {
           iterate: (...values: unknown[]) => { statements += 1; const found = statement.all(...values); rows += found.length; return found },
         }
       } }
-      return { found: listCancelledArchiveLeftovers(counted).length, statements, rows }
+      return { found: listRetainedCopyKeys(counted).filter((key: string) => readCancelledArchiveLeftover(counted, key) !== null).length, statements, rows }
     })
-    expect(count()).toEqual({ found: 1, statements: 5, rows: 3 })
+    expect(count()).toEqual({ found: 1, statements: 7, rows: 5 })
     withDatabase(left.userDataPath, (database) => {
       const insert = database.prepare(`INSERT INTO mission_events
         (id, mission_id, event_type, timestamp, details_json, recorded_at, recording_completeness)
@@ -514,7 +528,7 @@ describe('copies left by cancelled archives [DON-477]', () => {
         for (let index = 0; index < 500; index += 1) insert.run(`later-${index}`, left.missionId, at, at)
       })()
     })
-    expect(count()).toEqual({ found: 1, statements: 5, rows: 3 })
+    expect(count()).toEqual({ found: 1, statements: 7, rows: 5 })
   }, 60_000)
 
   it('never touches a copy whose archive stopped for another reason', async () => {
@@ -537,16 +551,7 @@ describe('copies left by cancelled archives [DON-477]', () => {
     const left = await leaveCopy('ARCHIVE_CANCELLED')
     const { store: first } = await restart(left.userDataPath, () => refuse())
     await closeStore(first)
-    withDatabase(left.userDataPath, (database) => {
-      const columns = database.prepare('PRAGMA table_info(mission_archives)').all() as { name: string; type: string; notnull: number }[]
-      const values: Record<string, unknown> = { mission_id: left.missionId, [column]: left.record[field] }
-      database.pragma('ignore_check_constraints = ON')
-      database.pragma('foreign_keys = OFF')
-      const required = columns.filter(({ name, notnull }) => notnull === 1 || name in values)
-      database.prepare(`INSERT INTO mission_archives (${required.map(({ name }) => name).join(', ')})
-        VALUES (${required.map(() => '?').join(', ')})`)
-        .run(...required.map(({ name, type }) => values[name] ?? (type === 'INTEGER' ? 1 : `fixture-${name}`)))
-    })
+    claimInRegistry(left, { [column]: left.record[field] })
     const { store, actions } = await restart(left.userDataPath)
     try {
       expect(actions).not.toContain('leftover_cleanup')
@@ -572,6 +577,51 @@ describe('copies left by cancelled archives [DON-477]', () => {
     try {
       expect(actions).not.toContain('leftover_cleanup')
       expect(statSync(left.copy).size).toBeGreaterThan(0)
+    } finally {
+      await closeStore(store)
+    }
+  }, 60_000)
+
+  it.each([
+    ['original request', 'request_event_id', 'requestEventId'],
+    ['operation', 'creation_operation_id', 'operationId'],
+  ])('keeps a waiting copy when its %s is claimed while another copy is checked', async (_claim, column, field) => {
+    const left = await leaveCopy('ARCHIVE_CANCELLED', true, 2)
+    const contents = new Map(left.copies.map((copy) => [copy, readFileSync(copy)]))
+    let waiting: string | undefined
+    const { store, actions } = await restart(left.userDataPath, (input) => {
+      const operation = startArchiveCustodyOperation(input)
+      if (waiting === undefined) {
+        const index = left.copies.findIndex((copy) => !copy.endsWith(input.ticket.stagingRelativePath))
+        waiting = left.copies[index] as string
+        claimInRegistry(left, { [column]: left.records[index][field] })
+      }
+      return operation
+    })
+    try {
+      expect(actions).toEqual(['leftover_cleanup'])
+      expect(readFileSync(waiting as string).equals(contents.get(waiting as string) as Buffer)).toBe(true)
+      expect(readEvents(left.userDataPath, 'mission_archive_leftover_cleared')).toHaveLength(1)
+    } finally {
+      await closeStore(store)
+    }
+  }, 60_000)
+
+  it.each([
+    ['request identity', 'requestEventId', '11111111-1111-4111-8111-111111111111', true],
+    ['request position', 'requestEventRowid', 1, false],
+    ['request time', 'fenceRequestedAt', '2020-01-01T00:00:00.000Z', false],
+  ])('never touches a copy whose record has the wrong %s', async (_kind, field, wrong, claimed) => {
+    const left = await leaveCopy('ARCHIVE_CANCELLED')
+    const before = readFileSync(left.copy)
+    withDatabase(left.userDataPath, (database) => database.prepare('UPDATE metadata SET value = ? WHERE key = ?')
+      .run(canonicalJson({ ...left.record, [field]: wrong }), `archive_custody_operation:${left.record.operationId}`))
+    if (claimed) claimInRegistry(left, { request_event_id: left.record.requestEventId })
+    const { store, actions } = await restart(left.userDataPath)
+    try {
+      expect(actions).not.toContain('leftover_cleanup')
+      expect(readFileSync(left.copy).equals(before)).toBe(true)
+      expect(readEvents(left.userDataPath, 'mission_archive_leftover_cleared')).toEqual([])
     } finally {
       await closeStore(store)
     }

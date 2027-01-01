@@ -875,6 +875,32 @@ function hasOtherArchiveCustodyClaim(db, requestId, missionId, requestedAt, term
   return false
 }
 
+/** Reads the details of one archive request, or null unless the recorded event matches it in every field. */
+function readExactArchiveRequestDetails(db, input) {
+  const event = db.prepare(`SELECT rowid AS event_rowid, id, mission_id, event_type,
+      timestamp, details_json FROM mission_events WHERE id = ?`).get(input.requestEventId)
+  let details = null
+  try { details = JSON.parse(event?.details_json ?? 'null') } catch {}
+  return event?.id === input.requestEventId
+    && Number(event.event_rowid) === input.requestEventRowid
+    && event.mission_id === input.missionId
+    && event.event_type === (input.archiveKind === 'finalized'
+      ? 'mission_finalize_requested'
+      : 'mission_archive_requested')
+    && event.timestamp === input.requestedAt
+    && details?.archive_id === input.archiveId
+    && details.operation_id === input.operationId
+    && details.archive_kind === input.archiveKind
+    && details.archive_relative_path === `${input.archiveId}.sararch`
+    && Number.isSafeInteger(details.cleanup_membership_generation)
+    && details.cleanup_membership_generation >= 0
+    && details.protected_finalization_epoch === input.protectedFinalizationEpoch
+    && details.previous_archive_id === input.previousArchiveId
+    && details.previous_archive_sha256 === input.previousArchiveSha256
+    ? details
+    : null
+}
+
 /** Creates the metadata-backed single-active-operation custody state machine. */
 function createArchiveCustodyJournal({
   db,
@@ -1486,4 +1512,5 @@ module.exports = {
   TERMINAL_ARCHIVE_CUSTODY_JOURNAL_PREFIX,
   hasOtherArchiveCustodyClaim,
   parseJournalValue,
+  readExactArchiveRequestDetails,
 }
