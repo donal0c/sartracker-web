@@ -357,7 +357,8 @@ export async function startGpxRuntime(
       state = {
         ...state,
         activeMissionId: missionId,
-        ...(missionId === previousMissionId ? {} : { gpxSources: {}, missingGpxIds: [], returnedRetiredGpxIds: [], gpxSourceWarning: null, pendingGpxMove: null }),
+        ...(missionId === previousMissionId ? {} : { gpxSources: undefined, unverifiedGpxCount: 0,
+          missingGpxIds: [], returnedRetiredGpxIds: [], gpxSourceWarning: null, pendingGpxMove: null }),
         imports: missionId === previousMissionId ? state.imports : [],
         outings: missionId === previousMissionId ? state.outings : [],
         watchedDirectories: missionId === previousMissionId ? state.watchedDirectories : [],
@@ -462,7 +463,7 @@ export async function startGpxRuntime(
         publishRuntime()
       }
       const before = mapRefreshToken
-      await refreshSources()
+      if (!checking || !sourceVersion) await refreshSources()
       if (token !== refreshToken || state.activeMissionId !== missionId) return
       if (before === mapRefreshToken) await refreshMap(missionId, () => token === refreshToken && state.activeMissionId === missionId)
       await savedWatches
@@ -509,7 +510,6 @@ export async function startGpxRuntime(
       }
       publishRuntime()
       recordSavedPresentation(missionId, missionToken, selected, updatedImport)
-      await refreshSources()
       return updatedImport
     },
     setAreaRoot: async (root) => {
@@ -814,8 +814,11 @@ export async function startGpxRuntime(
       }))
       if (!state.imports.some((entry) => matchesSelection(entry, selected))) return updated
       recordSavedPresentation(missionId, missionToken, selected, updated)
-      await refreshSources()
       if (token !== refreshToken || state.activeMissionId !== missionId) return updated
+      const source = state.gpxSources?.[selected.id]
+      if (source) state = { ...state, gpxSources: { ...state.gpxSources, [selected.id]: {
+        ...source, outingId: updated.outing_id ?? null, revision: updated.revision_sequence ?? source.revision,
+      } } }
       state = {
         ...state,
         imports: state.imports.map((entry) => entry.id === updated.id ? updated : entry),
@@ -834,9 +837,9 @@ export async function startGpxRuntime(
 
   /** A source check never changes layer preferences, retired evidence, or track geometry. */
   async function refreshSources(complete = false, confirm?: string): Promise<boolean> {
-    // Let disk observations commit before a colour or outing refresh reads their mirror.
+    // Let disk observations commit before another source check reads their mirror.
     const generation = missionGeneration
-    while (checking) {
+    while (checking && (complete || sourceVersion)) {
       await checking
       if (generation !== missionGeneration) return false
     }
@@ -850,31 +853,46 @@ export async function startGpxRuntime(
     const read = dependencies.watchedFolderStore?.readGpxSources
     const mission = state.activeMissionId
     if (!mission || !read) return true
-    const token = ++sourceRequest
+    // The local snapshot may finish before a slow first scan, never supersede it.
+    const opening = !complete && !sourceVersion
+    const token = opening ? missionGeneration : ++sourceRequest
+    const current = () => opening ? token === missionGeneration && !sourceVersion : token === sourceRequest
+    const readFrom = presentationSequence
     try {
       const { version, ...next } = await read(mission, complete, sourceVersion,
         JSON.stringify([state.watchedDirectories, state.areaRoot ?? null]), ...(confirm ? [confirm] : []))
-      if (token !== sourceRequest) return false
+      if (!current()) return false
       if (version === sourceVersion && (!complete || !sourceError)) return true
       if (complete) sourceError = ''
       if (version !== sourceVersion) sourceNotice = next.gpxSourceWarning ?? null
       sourceVersion = version
+      // An assignment may have committed between the native snapshot and its delivery.
+      if (next.gpxSources && readFrom !== presentationSequence) {
+        const records = { ...next.gpxSources }
+        for (const [id, row] of Object.entries(records)) {
+          const current = state.gpxSources?.[id]
+          if (current && current.revision > row.revision && current.canonicalPath === row.canonicalPath) {
+            records[id] = { ...row, revision: current.revision, outingId: current.outingId }
+          }
+        }
+        next.gpxSources = records
+      }
       if (next.missingGpxIds && state.savedCopies?.length) {
         const missing = new Set(next.missingGpxIds)
         state = { ...state, savedCopies: state.savedCopies.filter(id => missing.has(id)) }
       }
       state = { ...state, ...next, gpxSourceWarning: sourceError ? sourceError + (sourceNotice ?? '') : sourceNotice }
     } catch (error) {
-      if (token !== sourceRequest) return false
+      if (!current()) return false
       const reason = describeWatchError(error)
       sourceError = 'GPX source status uncertain. ' + reason + (reason.includes('newer release') ? ' ' : ' Rescan watches. ')
       state = { ...state, gpxSourceWarning: sourceError + (sourceNotice ?? '') }
-      if (awaitingSources) await refreshMap(mission, () => token === sourceRequest)
+      if (awaitingSources) await refreshMap(mission, current)
       publishRuntime()
       return false
     }
     await controller.selectTracks!(mission, state.omittedTracks ?? [], state.omittedDays ?? [])
-    if (token === sourceRequest) publishRuntime()
+    if (opening ? token === missionGeneration : token === sourceRequest) publishRuntime()
     return true
   }
 

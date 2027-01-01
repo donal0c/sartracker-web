@@ -444,6 +444,70 @@ describe('watched GPX folders through IPC across a restart [DON-337]', () => {
     }
   })
 
+  it('warns for legacy tracks without fingerprints and allows presentation-only revisions during a scan', async () => {
+    const profile = await mkdtemp(path.join(tmpdir(), 'gpx-legacy-'))
+    const root = await mkdtemp(path.join(tmpdir(), 'gpx-empty-'))
+    directories.push(profile, root)
+    let revision = 0
+    const { bridge } = startAppRun(profile, root, [], {
+      readGpxSourceRows: () => [{ id: 'legacy', source_path: path.join(root, 'old.gpx'), display_name: 'Old',
+        content_sha256: null, alias: null, retired_at: null, revision_sequence: ++revision,
+        outing_id: revision === 1 ? null : 'Monday' }],
+    })
+    await bridge.chooseGpxDirectoryPath()
+    await bridge.saveWatchedGpxFolders({ missionId: 'old', paths: [root] })
+    const result = await bridge.readGpxSources('old', true, '', JSON.stringify([[root], null]))
+    expect(result.gpxSources?.legacy).toMatchObject({ unverifiable: true, revision: 2, outingId: 'Monday' })
+    expect(result.gpxSourceWarning).toContain('lack file fingerprints')
+    expect(result.missingGpxIds).toEqual([])
+    expect(result.unconfirmedGpxFolders).toEqual([])
+  })
+
+  it('shows first-seen absence until explicit verification and never applies old confirmation to a newly absent file', async () => {
+    const profile = await mkdtemp(path.join(tmpdir(), 'gpx-upgrade-'))
+    const root = await mkdtemp(path.join(tmpdir(), 'gpx-empty-watch-'))
+    directories.push(profile, root)
+    const db = createElectronMissionStore({ userDataPath: profile })
+    try {
+      const { id } = await db.createMission({ name: 'Before upgrade' })
+      const { bridge } = startAppRun(profile, root, [], db)
+      const scope = JSON.stringify([[root], null])
+      await bridge.chooseGpxDirectoryPath()
+      await bridge.saveWatchedGpxFolders({ missionId: id, paths: [root] })
+      const file = path.join(root, 'gone.gpx')
+      const bytes = '<gpx version="1.1"><trk><trkseg><trkpt lat="52" lon="-9"/><trkpt lat="52.1" lon="-9"/></trkseg></trk></gpx>'
+      await writeFile(file, bytes)
+      await bridge.missionStore.importGpxEvidencePaths({ missionId: id, paths: [file] })
+      await rm(file)
+      const beforeScan = await bridge.readGpxSources(id)
+      expect(beforeScan.gpxSourceWarning).toMatch(/unverified/i)
+      expect(beforeScan.unconfirmedGpxFolders).toEqual([])
+      const pending = await bridge.readGpxSources(id, true, '', scope)
+      const [track] = Object.keys(pending.gpxSources!)
+      expect(pending.missingGpxIds).toEqual([])
+      expect(pending.gpxSourceWarning).toMatch(/unverified/i)
+      expect(pending.gpxSources![track!]).toMatchObject({ pendingPaths: [file] })
+      const next = startAppRun(profile, root, [], db).bridge
+      await next.loadWatchedGpxFolders(id)
+      const check = (confirm?: string) => next.readGpxSources(id, true, '', scope, confirm)
+      expect((await next.readGpxSources(id)).unconfirmedGpxFolders).toEqual(pending.unconfirmedGpxFolders)
+      expect((await check()).missingGpxIds).toEqual([])
+      const second = path.join(root, 'second.gpx')
+      await writeFile(second, bytes.replace('52.1', '52.2'))
+      await next.missionStore.importGpxEvidencePaths({ missionId: id, paths: [second] })
+      await rm(second)
+      const result = await check(pending.unconfirmedGpxFolders![0]!.identity)
+      expect(result.missingGpxIds).toEqual([track])
+      expect(result.unconfirmedGpxFolders).toHaveLength(1)
+      await writeFile(second, 'wrong')
+      await expect(check()).rejects.toThrow(/changed/i)
+      await writeFile(second, bytes.replace('52.1', '52.2'))
+      expect((await check()).unconfirmedGpxFolders).toEqual([])
+      await writeFile(file, bytes)
+      expect((await check()).missingGpxIds).toEqual([])
+    } finally { await db.prepareClose(); db.close() }
+  })
+
   it('requires a current location decision on a replacement and preserves confirmed loss on replug [DON-536]', async () => {
     const profile = await mkdtemp(path.join(tmpdir(), 'gpx-drive-'))
     const root = await mkdtemp(path.join(tmpdir(), 'gpx-mounted-'))

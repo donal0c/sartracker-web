@@ -22,11 +22,18 @@ it('keeps unallocated, duplicate and missing records available and refuses group
     revision: 1, outingId: null, retired: false }
   try {
     useMissionStore.setState({ currentMission: { id: 'm' } as Mission })
-    useGpxStore.setState({ activeMissionId: 'm', controller, watchedDirectories: ['/files'], omittedDays: ['day'],
+    useGpxStore.setState({ activeMissionId: 'm', controller, watchedDirectories: ['/files'], areaRoot: '/files', omittedDays: ['day'],
       gpxSourceWarning: '1 GPX track missing from watched folders.', missingGpxIds: ['a'],
       gpxSources: { a: { ...source, missingPaths: source.paths },
         b: { ...source, canonicalPath: '/files/D/b', paths: ['/files/D/b', '/files/E/b'] } } })
     await act(async () => root.render(<GpxGroups missionId="m"/>))
+    const ready = useGpxStore.getState()
+    act(() => useGpxStore.setState({ gpxSources: undefined, gpxSourceWarning: null }))
+    expect(host.textContent).toContain('Waiting for GPX sources')
+    expect(host.textContent).not.toContain('0 active')
+    act(() => useGpxStore.setState({ gpxSources: {} }))
+    expect(host.textContent).toContain('0 active across all pages')
+    act(() => useGpxStore.setState(ready))
     expect(host.textContent).toContain('1 unallocated · 1 shared')
     const buttons = [...host.querySelectorAll('button')]
     expect(buttons.find(button => button.textContent === 'Unlink')?.disabled).toBe(false)

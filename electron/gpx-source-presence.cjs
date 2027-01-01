@@ -57,11 +57,11 @@ async function observe(entry, previous, volume, unconfirmed, confirm) {
     stat = await fs.lstat(source, { bigint: true })
   } catch (error) {
     if (error.code !== 'ENOENT') throw error
-    if (!previous) return undefined
-    if (volume.id !== previous.volume && volume.id !== confirm) {
-      // Reconnecting never proves absence. Preserve an earlier confirmed loss. A
-      // new loss needs the operator to identify this exact replacement location.
-      if (previous.missing) return previous
+    // At upgrade, or after a drive change, only confirm losses already shown
+    // for this exact location. Newly absent files require their own review.
+    const confirmed = confirm === volume.id && previous?.pending === confirm
+    if (volume.id !== previous?.volume && !confirmed) {
+      if (previous?.missing) return previous
       unconfirmed.set(root, { root, identity: volume.id })
       return { ...previous, pending: volume.id }
     }
@@ -122,7 +122,10 @@ function createGpxSourceReader({ userDataPath, missionStore, watchedFolderStore,
           missingPaths: [], retired: row.retired_at !== null, revision: row.revision_sequence,
           displayName: row.display_name, outingId: row.outing_id }
         if (row.alias) record.paths.push(row.alias)
-        if (!row.content_sha256) continue
+        if (!row.content_sha256) {
+          if (!record.retired && coveringWatch(row.source_path, watches)) record.unverifiable = true
+          continue
+        }
         for (const source of [row.source_path, row.alias]) {
           if (!source) continue
           if (inputs.has(source)) {
@@ -173,10 +176,17 @@ function createGpxSourceReader({ userDataPath, missionStore, watchedFolderStore,
           const latest = await identify(root)
           if (latest.id !== volume.id || latest.changed !== volume.changed) throw new Error('GPX folder changed during the scan. Retry.')
         }
-        if (missionStore.gpxMoves.unfinished(missionId) !== move || revision !== watchedFolderStore.watchRevision() ||
-          JSON.stringify(rows) !== JSON.stringify(missionStore.readGpxSourceRows(missionId, true))) {
+        // Colour and day assignments do not change file identity or retirement.
+        // Publish the latest revision and outing without restarting drive reads.
+        const latestRows = missionStore.readGpxSourceRows(missionId, true)
+        if (missionStore.gpxMoves.unfinished(missionId) !== move || revision !== watchedFolderStore.watchRevision() || rows.length !== latestRows.length ||
+          rows.some((row, i) => row.id !== latestRows[i].id || row.source_path !== latestRows[i].source_path ||
+            row.alias !== latestRows[i].alias || row.content_sha256 !== latestRows[i].content_sha256 ||
+            row.retired_at !== latestRows[i].retired_at)) {
           throw new Error('GPX watches or saved tracks changed. Rescan to verify sources.')
         }
+        for (const row of latestRows) Object.assign(sources[row.id], { revision: row.revision_sequence,
+          outingId: row.outing_id, displayName: row.display_name })
         // An empty catalogue is no evidence that earlier observations should be forgotten.
         const ordered = observations.length
           ? Object.fromEntries(observations.filter(e => entries[e.key]).map(e => [e.key, entries[e.key]]))
@@ -201,22 +211,29 @@ function createGpxSourceReader({ userDataPath, missionStore, watchedFolderStore,
       const returned = new Set()
       for (const { key, source, id, retired, root } of observations) {
         const entry = (complete ? entries : previous)[key]
+        if (root && !entry && !retired) sources[id].unchecked = true
+        if (entry?.pending) (sources[id].pendingPaths ??= []).push(source)
         if (root && entry?.pending) unconfirmed.set(root, { root, identity: entry.pending })
         if (entry?.missing) sources[id].missingPaths.push(source)
         if (retired && entry?.retired === retired && entry.returned) returned.add(id)
       }
       const missing = Object.keys(sources).filter(id => !sources[id].retired && sources[id].paths.length === sources[id].missingPaths.length)
+      const unverified = Object.values(sources).filter(row => row.unverifiable || row.pendingPaths || row.unchecked).length
       const notice = [
         move ? 'GPX move incomplete. Reserved files skipped. Open Manage area folders and check ' + locations(move) : '',
         manual ? 'GPX manual recovery recorded. Check files before relying on them. Latest locations: ' + locations(manual) : '',
-        unconfirmed.size ? 'GPX folder changed. Previous status retained. Verify the location in GPX groups and days.' : '',
+        unverified ? 'GPX files unverified for ' + unverified + (unverified === 1 ? ' track.' : ' tracks.') +
+          ' Saved tracks may still appear on the map. Check GPX groups and days.' : '',
+        unconfirmed.size ? 'GPX folder changed or files were already absent. Verify the location before confirming.' : '',
+        Object.values(sources).some(row => row.unchecked) ? 'Waiting for a complete watch scan.' : '',
+        Object.values(sources).some(row => row.unverifiable) ? 'Older tracks lack file fingerprints. Check the original files manually.' : '',
         missing.length ? missing.length + (missing.length === 1 ? ' GPX track' : ' GPX tracks') + ' missing. Saved tracks stay off the map by default. Check watches and rescan, or review saved copies in GPX groups and days.' : '',
         returned.size ? 'Retired GPX files returned. Check Retired tracks and choose Restore if needed. ' +
           [...returned].slice(0, 3).map(id => sources[id].displayName).join(', ') : '',
       ].filter(Boolean).join(' ')
       const pendingGpxMove = move ? { token: move.token, source: move.source, target: move.target, root: move.root, holding: move.holding } : null
       const result = { gpxSources: sources, missingGpxIds: missing, returnedRetiredGpxIds: [...returned], gpxSourceWarning: notice || null,
-        pendingGpxMove, unconfirmedGpxFolders: [...unconfirmed.values()] }
+        pendingGpxMove, unconfirmedGpxFolders: [...unconfirmed.values()], unverifiedGpxCount: unverified }
       const current = digest(JSON.stringify(result))
       return current === version ? { version } : { version: current, ...result }
     } catch (error) {

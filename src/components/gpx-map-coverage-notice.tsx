@@ -14,10 +14,10 @@ const formatNoticeReserve = (heightPx: number) => `calc(${heightPx}px + 0.5rem)`
  * out in full.
  */
 export function GpxMapCoverageNotice() {
-  const notice = useGpxStore(state => state.savedCopies?.length
-    ? 'Saved GPX copies enabled. Files missing. Do not assume coverage. ' + (state.mapCoverageNotice ?? '')
-    : state.unconfirmedGpxFolders?.length ? 'GPX folder changed. Check saved tracks. ' + (state.mapCoverageNotice ?? '')
-      : state.mapCoverageNotice)
+  const notice = useGpxStore(state => (
+    (state.unverifiedGpxCount ? 'GPX files unverified. Check Tools. ' : '') +
+    (state.savedCopies?.length ? 'Saved GPX copies enabled. Files missing. Do not assume coverage. ' : '') +
+    (state.mapCoverageNotice ?? '')) || null)
   const noticeRef = useRef<HTMLDivElement>(null)
   usePublishMapOverlayHeight(noticeRef, GPX_NOTICE_RESERVE_VAR, formatNoticeReserve)
   if (notice === null) return null

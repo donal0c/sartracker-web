@@ -3,6 +3,9 @@ export type GpxSourceRecord = {
   readonly canonicalPath: string
   readonly paths: readonly string[]
   readonly missingPaths: readonly string[]
+  readonly pendingPaths?: readonly string[]
+  readonly unverifiable?: boolean
+  readonly unchecked?: boolean
   readonly retired: boolean
   readonly revision: number
   readonly displayName: string
@@ -20,7 +23,8 @@ export type GpxSourceState = {
   readonly pendingGpxMove?: { token: string; source: string; target: string; root: string; holding?: string } | null
   readonly unconfirmedGpxFolders?: readonly { root: string; identity: string }[]
   readonly savedCopies?: readonly string[]
-  readonly gpxSources?: Readonly<Record<string, GpxSourceRecord>>
+  readonly gpxSources?: Readonly<Record<string, GpxSourceRecord>> | undefined
+  readonly unverifiedGpxCount?: number
   readonly missingGpxIds?: readonly string[]
   readonly returnedRetiredGpxIds?: readonly string[]
   readonly gpxSourceWarning?: string | null

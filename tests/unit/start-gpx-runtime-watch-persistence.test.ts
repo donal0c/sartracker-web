@@ -20,6 +20,7 @@ function createSavedWatches(initial: Record<string, readonly string[]> = {}) {
 }
 
 async function startRuntime(options: {
+  readonly listGpxImports?: ReturnType<typeof vi.fn>
   readonly scanAreaTree?: (mission: string, root: string) => Promise<{ paths: readonly string[]; warning?: string }>
   readonly watchedFolderStore?: GpxWatchedFolderStoreBoundary
   readonly listWatchedDirectoryPaths?: (path: string) => Promise<{ paths: readonly string[]; omittedCount: number }>
@@ -33,7 +34,7 @@ async function startRuntime(options: {
     }))
   const controller = await startGpxRuntime({
     gpxStore: {
-      listGpxImports: vi.fn().mockResolvedValue([]),
+      listGpxImports: options.listGpxImports ?? vi.fn().mockResolvedValue([]),
       upsertGpxImport: vi.fn(),
       deleteGpxImport: vi.fn(),
       importGpxEvidencePaths,
@@ -51,6 +52,28 @@ async function startRuntime(options: {
 }
 
 describe('watched GPX folders survive a restart [DON-337]', () => {
+  it('opens the saved snapshot immediately even when the automatic drive scan wins the startup race', async () => {
+    const { store } = createSavedWatches({ m: ['/drop'] })
+    let finish!: () => void
+    const readGpxSources = vi.fn((_id, complete) => complete ? new Promise(resolve => {
+      finish = () => resolve({ version: 'b', missingGpxIds: ['lost'] })
+    }) : Promise.resolve({ version: 'a', gpxSources: {}, missingGpxIds: [] }))
+    let release!: () => void
+    const listGpxImports = vi.fn(() => new Promise(resolve => { release = () => resolve([]) }))
+    const { controller, state } = await startRuntime({ listGpxImports, watchedFolderStore: Object.assign(store, { readGpxSources }) })
+    let opened = false
+    const opening = controller.refreshMission('m').then(() => { opened = true })
+    await vi.waitFor(() => expect(state()?.watchResumePending).toBe(true))
+    const disk = controller.resumeWatchedDirectories()
+    await vi.waitFor(() => expect(finish).toBeDefined())
+    release()
+    try {
+      await vi.waitFor(() => expect(opened).toBe(true), { timeout: 200 })
+      expect(state()?.gpxSources).toEqual({})
+    } finally { finish(); await Promise.all([opening, disk]) }
+    expect(state()?.missingGpxIds).toEqual(['lost'])
+  })
+
   it('keeps the newer-release explanation without instructing the operator to retry a scan', async () => {
     const { store } = createSavedWatches()
     const readGpxSources = vi.fn().mockRejectedValue(new Error('GPX source status requires a newer release.'))
@@ -72,9 +95,9 @@ describe('watched GPX folders survive a restart [DON-337]', () => {
     const scan = controller.rescanWatchedDirectories()
     await vi.waitFor(() => expect(finish).toBeDefined())
     readGpxSources.mockResolvedValue({ version: 'b', missingGpxIds: ['lost'] })
-    const refresh = controller.refreshMission('m')
-    await new Promise(resolve => setTimeout(resolve, 0))
-    finish()
+    let opened = false
+    const refresh = controller.refreshMission('m').then(() => { opened = true })
+    try { await vi.waitFor(() => expect(opened).toBe(true), { timeout: 200 }) } finally { finish() }
     expect(await scan).toMatchObject({ outcome: 'empty' })
     await refresh
     expect(state()?.missingGpxIds).toEqual(['lost'])

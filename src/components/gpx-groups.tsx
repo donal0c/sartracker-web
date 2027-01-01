@@ -156,8 +156,9 @@ export default function GpxGroups({ missionId }: { missionId: string }) {
   return <section className="space-y-2 py-2 text-xs text-stone-100">
     <p>{all.length} active across all pages · {groups.get('')?.length} unallocated · {groups.get('shared')?.length} shared across folders</p>
     <p>Tick to include in this session. Layers and hidden days still apply. Tracks do not prove coverage.</p>
-    {gpx.unconfirmedGpxFolders?.map(item => <div key={item.identity} className="break-all text-amber-200">
-      <p>Drive or folder changed. Check this is the correct location before accepting missing files. {item.root}</p>
+    {gpx.unconfirmedGpxFolders?.map(item => <div key={item.identity} className="text-amber-200">
+      <p>Files unverified. Check the drive and folder. Confirming hides tracks with no remaining copies from the map.</p>
+      <p className="break-all">{item.root}</p>
       <button className={button} disabled={unavailable} onClick={() => void confirmLocation(item.identity)}>Confirm this folder and rescan</button>
     </div>)}
     {problem && <p role="alert" className="text-amber-200">{problem}</p>}
@@ -197,6 +198,9 @@ export default function GpxGroups({ missionId }: { missionId: string }) {
     {ids.slice(onPage * 25, onPage * 25 + 25).map(id => {
       const source = records[id]!
       return <div key={id} className="break-all">
+        {source.pendingPaths?.length ? <p className="text-amber-200">File not found. Verify the recorded location.</p> : null}
+        {source.unverifiable && <p className="text-amber-200">No file fingerprint. Verify manually.</p>}
+        {source.unchecked && <p className="text-amber-200">File not checked yet. Wait for a complete scan.</p>}
         <label><input type="checkbox" checked={!blocked(id) && !omitted.has(id)} disabled={unavailable || blocked(id)}
           onChange={event => choose([id], event.target.checked)} /> {source.displayName}</label>
         {' · '}{source.outingId ? gpx.outings.find(item => item.id === source.outingId)?.label ?? 'Unknown day' : 'No day'}
@@ -211,7 +215,8 @@ export default function GpxGroups({ missionId }: { missionId: string }) {
           }}>{copies.has(id) ? 'Stop showing saved copy' : 'Show saved copy for this session'}</button>
         </div>}
         <details><summary>{source.paths.length > 1 ? source.paths.length + ' copies' : 'Recorded path'}</summary>
-          {source.paths.map(path => <p key={path}>{path}{source.missingPaths.includes(path) && ' · missing'}</p>)}</details>
+          {source.paths.map(path => <p key={path}>{path}{source.missingPaths.includes(path) && ' · missing'}
+            {source.pendingPaths?.includes(path) && ' · unverified'}</p>)}</details>
       </div>
     })}
     {onPage > 0 && <button className={button} onClick={() => setPage(onPage - 1)}>Previous tracks</button>}
