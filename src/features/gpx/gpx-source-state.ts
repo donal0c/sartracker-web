@@ -18,6 +18,8 @@ export type GpxFileMove = (input:
 /** Machine-local observations never replace the evidence or operator visibility settings. */
 export type GpxSourceState = {
   readonly pendingGpxMove?: { token: string; source: string; target: string; root: string } | null
+  readonly unconfirmedGpxFolders?: readonly { root: string; identity: string }[]
+  readonly savedCopies?: readonly string[]
   readonly gpxSources?: Readonly<Record<string, GpxSourceRecord>>
   readonly missingGpxIds?: readonly string[]
   readonly returnedRetiredGpxIds?: readonly string[]

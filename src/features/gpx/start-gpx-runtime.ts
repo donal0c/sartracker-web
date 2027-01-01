@@ -101,7 +101,7 @@ export type GpxSavedWatches = {
 }
 
 export type GpxWatchedFolderStoreBoundary = {
-  readonly readGpxSources?: (mission: string, complete: boolean, version: string, scope: string) => Promise<GpxSourceState & { version: string }>
+  readonly readGpxSources?: (mission: string, complete: boolean, version: string, scope: string, confirm?: string) => Promise<GpxSourceState & { version: string }>
   /** The mission's saved folders; `warning` says when they came from the backup copy. */
   readonly loadWatchedFolders: (missionId: string) => Promise<GpxSavedWatches>
   /** `backupWarning` says when the list saved but its backup copy did not. */
@@ -209,7 +209,7 @@ type StartGpxRuntimeDependencies = {
 
 export type GpxRuntimeController = {
   readonly areaLinks?: Pick<MissionStore, 'listGpxAreaLinks' | 'saveGpxAreaLink'>
-  readonly selectTracks?: (missionId: string, ids: readonly string[], days: readonly string[]) => Promise<void>
+  readonly selectTracks?: (missionId: string, ids: readonly string[], days: readonly string[], copies?: readonly string[]) => Promise<void>
   readonly retiredTracks: {
     readonly list: (missionId: string, cursor?: string) => Promise<RetiredGpxPage>
     readonly restore: (target: GpxRestoreTarget) => Promise<void>
@@ -227,6 +227,7 @@ export type GpxRuntimeController = {
   readonly rescanWatchedDirectories: (
     onFolderImported?: (result: GpxImportOperationResult) => void,
     trigger?: 'manual' | 'automatic',
+    confirm?: string,
   ) => Promise<GpxImportOperationResult>
   /** Scans watches restored after a restart once, so new files import straight away [DON-337]. */
   readonly resumeWatchedDirectories: () => Promise<GpxImportOperationResult>
@@ -302,15 +303,16 @@ export async function startGpxRuntime(
     ...(dependencies.gpxStore.listGpxAreaLinks && dependencies.gpxStore.saveGpxAreaLink ? { areaLinks: {
       listGpxAreaLinks: dependencies.gpxStore.listGpxAreaLinks, saveGpxAreaLink: dependencies.gpxStore.saveGpxAreaLink,
     } } : {}),
-    selectTracks: async (missionId, ids, days) => {
+    selectTracks: async (missionId, ids, days, copies = state.savedCopies ?? []) => {
       if (state.activeMissionId !== missionId) return
-      const omitted = new Set([...ids, ...state.missingGpxIds ?? []])
+      const saved = new Set(copies)
+      const omitted = new Set([...ids, ...(state.missingGpxIds ?? []).filter(id => !saved.has(id))])
       const next = omitted.size || days.length ? JSON.stringify({ ids: [...omitted], days }) : undefined
-      if (next === selection && (state.omittedTracks === ids ||
+      if (next === selection && copies === state.savedCopies && (state.omittedTracks === ids ||
         JSON.stringify(ids) === JSON.stringify(state.omittedTracks))) return
       selection = next
       const generation = missionGeneration
-      state = { ...state, omittedTracks: ids, omittedDays: days, mapCountScope: 'pending',
+      state = { ...state, savedCopies: copies, omittedTracks: ids, omittedDays: days, mapCountScope: 'pending',
         mapImports: state.mapImports.filter(row => !omitted.has(row.id) && !(row.outing_id && days.includes(row.outing_id))),
         mapCoverageNotice: 'Updating GPX selection. Some tracks may be missing.' }
       publishRuntime()
@@ -337,7 +339,7 @@ export async function startGpxRuntime(
       const previousMissionId = state.activeMissionId
       if (missionId !== previousMissionId) {
         selection = undefined
-        state = { ...state, omittedTracks: [], omittedDays: [], mapFiltered: 0 }
+        state = { ...state, omittedTracks: [], omittedDays: [], mapFiltered: 0, savedCopies: [], unconfirmedGpxFolders: [] }
         missionGeneration += 1
         sourceRequest++
         sourceVersion = ''
@@ -632,7 +634,7 @@ export async function startGpxRuntime(
       publishRuntime()
       return await controller.rescanWatchedDirectories()
     },
-    rescanWatchedDirectories: async (onFolderImported, trigger = 'automatic') => {
+    rescanWatchedDirectories: async (onFolderImported, trigger = 'automatic', confirm) => {
       if (state.importing || (readingArea && state.areaRoot)) {
         return operationResult('refused')
       }
@@ -731,7 +733,7 @@ export async function startGpxRuntime(
       const complete = watched.length > 0 && !areaIncomplete && !hadFailure && !failures.length &&
         !retiredIssueCount && !omissions.some(Boolean)
       if (complete || imported.length) {
-        if (!await refreshSources(complete)) areaIncomplete = true
+        if (!await refreshSources(complete, complete ? confirm : undefined) || state.unconfirmedGpxFolders?.length) areaIncomplete = true
         if (missionToken !== missionGeneration || areaToken !== areaGeneration) return operationResult('stale', imported, failures)
       }
       publishScanNotices(
@@ -826,19 +828,23 @@ export async function startGpxRuntime(
   return controller
 
   /** A source check never changes layer preferences, retired evidence, or track geometry. */
-  async function refreshSources(complete = false): Promise<boolean> {
+  async function refreshSources(complete = false, confirm?: string): Promise<boolean> {
     const read = dependencies.watchedFolderStore?.readGpxSources
     const mission = state.activeMissionId
     if (!mission || !read) return true
     const token = ++sourceRequest
     try {
       const { version, ...next } = await read(mission, complete, sourceVersion,
-        JSON.stringify([state.watchedDirectories, state.areaRoot ?? null]))
+        JSON.stringify([state.watchedDirectories, state.areaRoot ?? null]), ...(confirm ? [confirm] : []))
       if (token !== sourceRequest) return false
       if (version === sourceVersion && (!complete || !sourceError)) return true
       if (complete) sourceError = ''
       if (version !== sourceVersion) sourceNotice = next.gpxSourceWarning ?? null
       sourceVersion = version
+      if (next.missingGpxIds && state.savedCopies?.length) {
+        const missing = new Set(next.missingGpxIds)
+        state = { ...state, savedCopies: state.savedCopies.filter(id => missing.has(id)) }
+      }
       state = { ...state, ...next, gpxSourceWarning: sourceError ? sourceError + (sourceNotice ?? '') : sourceNotice }
     } catch (error) {
       if (token !== sourceRequest) return false

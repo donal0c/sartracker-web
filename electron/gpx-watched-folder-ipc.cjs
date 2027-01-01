@@ -38,10 +38,10 @@ function registerGpxWatchedFolderHandlers(options) {
       }
     })
     const read = require('./gpx-source-presence.cjs').createGpxSourceReader(options)
-    ipcMain.handle('sartracker:gpx-sources', async (event, mission, complete, version, scope) => {
+    ipcMain.handle('sartracker:gpx-sources', async (event, mission, complete, version, scope, confirm) => {
       validateIpcSender(event)
       try {
-        return await read(mission, complete, version, scope)
+        return await read(mission, complete, version, scope, confirm)
       } catch (error) {
         await warn('gpx_source_presence_failed', { code: error?.code ?? 'REFUSED' })
         if (error?.code) throw new Error('GPX source check unavailable. Check the drive and profile, then rescan.')
