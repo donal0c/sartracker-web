@@ -69,7 +69,8 @@ export function GpxImportPanel() {
   const activeTree = useGpxStore(state => state.areaRoot)
   const scanWarning = useGpxStore(state => state.areaScanWarning)
   const sourceWarning = useGpxStore(state => state.gpxSourceWarning)
-  const uncertain = useGpxStore(state => state.statusUnavailable)
+  const held = useGpxStore(state => state.statusUnavailable ? null : state.heldGpxIds)
+  const uncertain = (id: string) => held === null || held?.includes(id)
   const [foldersOpen, setFoldersOpen] = useState(false)
   const [groupsOpen, setGroupsOpen] = useState(false)
   const [chosenRoot, setChosenRoot] = useState<{ mission: string; path: string; group: typeof groupGpxPage } | null>(null)
@@ -79,7 +80,7 @@ export function GpxImportPanel() {
   const groupedImports = useMemo(() => areaRoot && chosenRoot ? chosenRoot.group(imports, areaRoot)
     : imports.map(entry => ({ entry, heading: undefined })), [imports, areaRoot, chosenRoot])
   const retryMapOnly = watchedDirectories.length === 0 &&
-    (mapCountScope === 'stale' || uncertain || sourceWarning?.startsWith('GPX source status uncertain.'))
+    mapCountScope === 'stale'
   const watchNotice = useGpxStore((state) => state.watchNotice)
   const gpxGroupVisibility = useLayerVisibilityStore((state) => state.groupVisibility)
   const hiddenGpxImportIds = useLayerVisibilityStore((state) => state.hiddenGpxImportIds)
@@ -358,8 +359,8 @@ export function GpxImportPanel() {
             actionLabel: 'Retire',
             onAction: () => void handleDeleteImport(entry),
             mapVisibility: describeGpxMapVisibility(entry.id, gpxGroupVisibility, hiddenGpxImportIds),
-            savedCopy: copies?.includes(entry.id) ? uncertain ? 'Unverified' : 'Files missing' : '',
-            mapWarning: uncertain && !copies?.includes(entry.id) ? 'Unverified. Off map. Check GPX groups.'
+            savedCopy: copies?.includes(entry.id) ? uncertain(entry.id) ? 'Unverified' : 'Files missing' : '',
+            mapWarning: uncertain(entry.id) && !copies?.includes(entry.id) ? 'Unverified. Off map. Check GPX groups.'
               : missing?.includes(entry.id) && !copies?.includes(entry.id)
               ? 'Files missing. Hidden until verified or a saved copy is selected.'
               : entry.outing_id && days?.includes(entry.outing_id) ? 'Day hidden in Layers.'

@@ -68,7 +68,9 @@ export default function GpxGroups({ missionId }: { missionId: string }) {
   const canEdit = !unavailable && !gpx.statusUnavailable
   const missing = new Set(gpx.missingGpxIds)
   const copies = new Set(gpx.savedCopies)
-  const blocked = (id: string) => (gpx.statusUnavailable || missing.has(id)) && !copies.has(id)
+  const held = new Set(gpx.heldGpxIds)
+  const unverified = (id: string) => gpx.statusUnavailable || held.has(id)
+  const blocked = (id: string) => (unverified(id) || missing.has(id)) && !copies.has(id)
   const available = ids.filter(id => !blocked(id))
   const missingLinks = links.filter(link => link.drawingId && (!byArea.has(link.drawingId) || !groups.has(link.folder)))
   const onPage = Math.min(page, Math.max(0, Math.ceil(ids.length / 25) - 1))
@@ -96,12 +98,14 @@ export default function GpxGroups({ missionId }: { missionId: string }) {
     setBusy(true)
     try {
       const result = await gpx.controller.rescanWatchedDirectories(undefined, 'manual', identity)
+      const repair = identity === gpx.repairToken
+      const latest = useGpxStore.getState()
       if (result.outcome === 'refused' || result.outcome === 'stale' || result.areaIncomplete ||
-          result.outcome === 'failed' || useGpxStore.getState().unconfirmedGpxFolders?.some(item => item.identity === identity)) {
+          result.outcome === 'failed' || latest.statusUnavailable || latest.unconfirmedGpxFolders?.some(item => item.identity === identity)) {
+        if (repair) throw new Error('GPX file status not repaired. Check the drive and file warnings, then retry.')
         throw new Error('GPX folder check incomplete. Check the drive and saved watches, then retry.')
       }
-      const remaining = useGpxStore.getState().unconfirmedGpxFolders?.length
-      recordGpxActionResult(request, { tone: 'done', message: remaining
+      recordGpxActionResult(request, { tone: 'done', message: repair ? 'GPX file status repaired. Review unverified tracks.' : latest.unconfirmedGpxFolders?.length
         ? 'GPX folder checked. Other folders still need verification.' : 'GPX folder checked. Review the current file status.' })
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Could not verify the GPX folder. Check the drive and retry.'
@@ -162,6 +166,10 @@ export default function GpxGroups({ missionId }: { missionId: string }) {
   return <section className="space-y-2 py-2 text-xs text-stone-100">
     <p>{all.length} active across all pages · {groups.get('')?.length} unallocated · {groups.get('shared')?.length} shared across folders</p>
     <p>Tick to include in this session. Layers and hidden days still apply. Tracks do not prove coverage.</p>
+    {gpx.repairToken && <div className="text-amber-200">
+      <p>Repair keeps damaged files and checks watched originals. Unverified tracks stay off unless you select a saved copy.</p>
+      <button className={button} disabled={unavailable} onClick={() => void confirmLocation(gpx.repairToken!)}>Repair GPX file status</button>
+    </div>}
     {gpx.unconfirmedGpxFolders?.map(item => <div key={item.identity} className="text-amber-200">
       <p>Files unverified. Check the drive and folder. Confirming hides tracks with no remaining copies from the map.</p>
       <p className="break-all">{item.root}</p>
@@ -213,11 +221,11 @@ export default function GpxGroups({ missionId }: { missionId: string }) {
           onChange={event => choose([id], event.target.checked)} /> {source.displayName}</label>
         {' · '}{source.outingId ? gpx.outings.find(item => item.id === source.outingId)?.label ?? 'Unknown day' : 'No day'}
         {' · '}{!reliable ? 'Map unconfirmed' : visible.has(id) ? 'On map'
-          : blocked(id) ? gpx.statusUnavailable ? 'Unverified · off map' : 'Missing · off map' : omitted.has(id) ? 'Filtered out'
+          : blocked(id) ? unverified(id) ? 'Unverified · off map' : 'Missing · off map' : omitted.has(id) ? 'Filtered out'
             : source.outingId && gpx.omittedDays?.includes(source.outingId) ? 'Day hidden'
               : !getEffectiveGpxTracksVisible(layers) || hiddenRows.has(id) ? 'Hidden in Layers' : 'Not drawn'}
-        {(gpx.statusUnavailable || missing.has(id)) && <div className="text-amber-200">
-          {gpx.statusUnavailable ? 'Unverified saved evidence only.' : 'Files missing. Saved evidence only.'}
+        {(unverified(id) || missing.has(id)) && <div className="text-amber-200">
+          {unverified(id) ? 'Unverified saved evidence only.' : 'Files missing. Saved evidence only.'}
           <button className={button} disabled={unavailable} onClick={() => {
             if (copies.has(id)) choose([], false, [...copies].filter(item => item !== id))
             else choose([id], true, [...copies, id])

@@ -2,7 +2,7 @@
 
 const fs = require('node:fs/promises')
 const path = require('node:path')
-const { createHash } = require('node:crypto')
+const { createHash, randomUUID } = require('node:crypto')
 const { matchesGpxPath } = require('./gpx-area-scan.cjs')
 const { readBoundedGpxSource } = require('./gpx-source-reader.cjs')
 const { appendLineDurably, writeJsonDurably } = require('./gpx-watched-folder-store.cjs')
@@ -79,22 +79,44 @@ async function observe(entry, previous, volume, confirm) {
 
 /** A damaged local hint must never silently become an empty or authoritative baseline. */
 async function readCopy(file) {
-  let value
+  let value, raw
   try {
-    value = JSON.parse(await fs.readFile(file, 'utf8'))
+    raw = await fs.readFile(file)
+    value = JSON.parse(raw.toString('utf8'))
   } catch (error) {
     if (error.code === 'ENOENT') return null
     if (!(error instanceof SyntaxError)) throw error
-    throw new Error('GPX source status is damaged. Check the profile and rescan.')
+    throw Object.assign(new Error('Damaged status.'), { damaged: digest(raw) })
   }
   if (value?.version > 1) throw Object.assign(new Error('GPX source status requires a newer release.'), { code: 'NEWER' })
   if (value?.version !== undefined && value.version !== 1) {
     throw Object.assign(new Error('Unsupported GPX source status.'), { code: 'UNSUPPORTED' })
   }
-  if (value?.version !== 1 || !value.entries || value.check !== digest(JSON.stringify(value.entries))) {
-    throw new Error('GPX source status could not be verified. Check the profile and rescan.')
+  if (value?.version !== 1 || !value.entries || typeof value.entries !== 'object' ||
+      Array.isArray(value.entries) || value.check !== digest(JSON.stringify(value.entries))) {
+    throw Object.assign(new Error('Damaged status.'), { damaged: digest(raw) })
   }
   return value
+}
+
+/** Bind a repair to the two exact local copies shown to the operator. */
+async function readPair(file, missionId) {
+  const reads = await Promise.allSettled([readCopy(file), readCopy(file + '.backup')])
+  const failed = reads.filter(result => result.status === 'rejected')
+  const [copy, backup] = reads.map(result => result.status === 'fulfilled' ? result.value : null)
+  const broken = failed.length > 0 || copy?.check !== backup?.check
+  const repairToken = broken && failed.every(result => result.reason.damaged)
+    ? digest(JSON.stringify([missionId, ...reads.map(result => result.value?.check ?? result.reason?.damaged)]))
+    : null
+  return { copy, backup, failed, broken, repairToken, reads }
+}
+
+/** Leave the original in place until the atomic replacement succeeds, even with no other mirror. */
+async function preserveStatus(file) {
+  const target = file + '.damaged-' + randomUUID()
+  await fs.copyFile(file, target, fs.constants.COPYFILE_EXCL)
+  const handle = await fs.open(target, 'r+')
+  try { await handle.sync() } finally { await handle.close() }
 }
 
 /** One snapshot per mission. Never hold the watch-settings queue across disk I/O. */
@@ -130,7 +152,6 @@ function createGpxSourceReader({ userDataPath, missionStore, watchedFolderStore,
         if (row.alias) record.paths.push(row.alias)
         if (!row.content_sha256) {
           if (!record.retired && coveringWatch(row.source_path, watches)) record.unverifiable = true
-          continue
         }
         for (const source of [row.source_path, row.alias]) {
           if (!source) continue
@@ -138,26 +159,25 @@ function createGpxSourceReader({ userDataPath, missionStore, watchedFolderStore,
             if (inputs.get(source).id !== row.id) throw new Error('GPX source identities conflict. Check the original files.')
             continue
           }
-          const root = coveringWatch(source, watches)
+          const root = row.content_sha256 ? coveringWatch(source, watches) : undefined
           inputs.set(source, { source, root, id: row.id, hash: row.content_sha256, retired: row.retired_at,
             key: digest(JSON.stringify([row.id, source, row.content_sha256])) })
         }
       }
-      const [mainRead, backupRead] = await snapshot(missionId, () => Promise.allSettled([readCopy(file), readCopy(file + '.backup')]))
-      const copy = mainRead.status === 'fulfilled' ? mainRead.value : null
-      const backup = backupRead.status === 'fulfilled' ? backupRead.value : null
-      const failed = [mainRead, backupRead].filter(result => result.status === 'rejected')
+      const { copy, backup, failed, broken, repairToken, reads } = await snapshot(missionId, () => readPair(file, missionId))
+      const [mainRead, backupRead] = reads
       const newer = failed.some(result => result.reason.code === 'NEWER')
-      if (failed.some(result => result.reason.code) || (failed.length && !copy && !backup) ||
-        (!complete && (failed.length || copy?.check !== backup?.check))) {
+      const repair = complete && !!repairToken && repairToken === confirm
+      if (broken && !repair) {
         // A read-only catalogue is safe even if no presence facts can be trusted.
         // The renderer must explicitly opt in to each saved copy for this session.
         const reason = newer ? 'GPX source status requires a newer release.'
           : failed.some(result => result.reason.code === 'UNSUPPORTED') ? 'Unsupported GPX source status. Use a compatible release.'
-          : 'GPX source status damaged or unreadable. ' + (watches.paths.length ? 'Rescan watches.' : 'Retry GPX map.')
+          : repairToken ? 'GPX source status damaged. Open GPX groups and days to repair file status.'
+          : 'GPX source status unreadable. Check profile access before reopening.'
         const rows = Object.values(sources)
         for (const row of rows) row.unchecked = true
-        const result = { statusUnavailable: true, gpxSources: sources, missingGpxIds: [], returnedRetiredGpxIds: [],
+        const result = { repairToken, statusUnavailable: true, gpxSources: sources, missingGpxIds: [], heldGpxIds: [], returnedRetiredGpxIds: [],
           unconfirmedGpxFolders: [], unverifiedGpxCount: rows.filter(row => !row.retired).length,
           gpxSourceWarning: reason + ' Unverified tracks are off by default. Review saved copies in GPX groups and days.' }
         const current = digest(JSON.stringify(result))
@@ -185,15 +205,18 @@ function createGpxSourceReader({ userDataPath, missionStore, watchedFolderStore,
           fileSystem.assertWatchableGpxDirectory(root)
           volumes.set(root, await identify(root))
         }
-        if (confirm && ![...volumes.values()].some(volume => volume.id === confirm)) {
+        if (confirm && !repair && ![...volumes.values()].some(volume => volume.id === confirm)) {
           throw new Error('GPX folder changed again. Check the drive and rescan.')
         }
         // A bounded batch avoids both sequential drive latency and a stat storm.
         for (let i = 0; i < observations.length; i += 8) {
           await Promise.all(observations.slice(i, i + 8).map(async entry => {
+            // After damage, keep confirmed losses and require original bytes for any return.
+            const prior = previous[entry.key]
+            const baseline = repair && !prior?.missing ? { held: true } : prior
             const result = entry.root
-              ? await observe(entry, previous[entry.key], volumes.get(entry.root), confirm)
-              : previous[entry.key]
+              ? await observe(entry, baseline, volumes.get(entry.root), repair ? undefined : confirm)
+              : baseline
             if (result) entries[entry.key] = result
           }))
         }
@@ -218,25 +241,34 @@ function createGpxSourceReader({ userDataPath, missionStore, watchedFolderStore,
           : previous
         const check = digest(JSON.stringify(ordered))
         const payload = { version: 1, check, entries: ordered }
-        const persist = observations.length || copy || backup
+        const persist = repair || observations.length || copy || backup
         if (persist && (check !== copy?.check || check !== backup?.check)) await snapshot(missionId, async () => {
+          const current = await readPair(file, missionId)
+          if (current.repairToken !== repairToken || current.copy?.check !== copy?.check ||
+              current.backup?.check !== backup?.check || current.broken !== broken) {
+            throw new Error('GPX status changed during the scan. Reopen GPX groups before continuing.')
+          }
           if (check !== copy?.check) {
             await appendLineDurably(file + '.audit', { at: new Date().toISOString(), event: 'source_status_requested', check,
               previous: copy?.check, confirmedLocation: confirm, missing: observations.filter(e => entries[e.key]?.missing).map(e => e.key) })
-            if (mainRead.status === 'rejected') await fs.rename(file, file + '.damaged-' + require('node:crypto').randomUUID())
+            if (repair && (copy || mainRead.status === 'rejected')) await preserveStatus(file)
             await writeJsonDurably(file, payload)
             await appendLineDurably(file + '.audit', { at: new Date().toISOString(), event: 'source_status_saved', check })
           }
           if (check !== backup?.check) {
-            if (backupRead.status === 'rejected') await fs.rename(file + '.backup', file + '.backup.damaged-' + require('node:crypto').randomUUID())
+            if (repair && (backup || backupRead.status === 'rejected')) await preserveStatus(file + '.backup')
             await writeJsonDurably(file + '.backup', payload)
           }
         })
       }
       const returned = new Set()
+      const held = new Set()
+      const verified = new Set()
       for (const { key, source, id, retired, root } of observations) {
         const entry = (complete ? entries : previous)[key]
         if (!sources[id].retired) {
+          if (entry?.held) held.add(id)
+          if (entry?.volume && !entry.missing && !entry.pending && !entry.held) verified.add(id)
           if (root && !entry) sources[id].unchecked = true
           if (entry?.pending) (sources[id].pendingPaths ??= []).push(source)
           if (root && entry?.pending) unconfirmed.set(root, { root, identity: entry.pending })
@@ -246,11 +278,14 @@ function createGpxSourceReader({ userDataPath, missionStore, watchedFolderStore,
         if (retired && entry?.retired === retired && entry.returned) returned.add(id)
       }
       const missing = Object.keys(sources).filter(id => !sources[id].retired && sources[id].paths.length === sources[id].missingPaths.length)
+      const heldGpxIds = [...held].filter(id => !verified.has(id))
+      for (const id of heldGpxIds) sources[id].unchecked = true
       for (const row of Object.values(sources)) {
         if (row.missingPaths.length && row.uncheckedPaths?.length) row.unchecked = true
       }
       const unverified = Object.values(sources).filter(row => !row.retired && (row.unverifiable || row.pendingPaths || row.unchecked)).length
       const notice = [
+        heldGpxIds.length ? 'Some repaired tracks are unverified and off by default. Watch their original folders or choose saved copies.' : '',
         unverified ? 'GPX files unverified for ' + unverified + (unverified === 1 ? ' track.' : ' tracks.') +
           ' Saved tracks may still appear on the map. Check GPX groups and days.' : '',
         unconfirmed.size ? 'GPX folder changed or files were already absent. Verify the location before confirming.' : '',
@@ -260,7 +295,7 @@ function createGpxSourceReader({ userDataPath, missionStore, watchedFolderStore,
         returned.size ? 'Retired GPX files returned. Check Retired tracks and choose Restore if needed. ' +
           [...returned].slice(0, 3).map(id => sources[id].displayName).join(', ') : '',
       ].filter(Boolean).join(' ')
-      const result = { statusUnavailable: false, gpxSources: sources, missingGpxIds: missing, returnedRetiredGpxIds: [...returned], gpxSourceWarning: notice || null,
+      const result = { statusUnavailable: false, repairToken: null, heldGpxIds, gpxSources: sources, missingGpxIds: missing, returnedRetiredGpxIds: [...returned], gpxSourceWarning: notice || null,
         unconfirmedGpxFolders: [...unconfirmed.values()], unverifiedGpxCount: unverified }
       const current = digest(JSON.stringify(result))
       return current === version ? { version } : { version: current, ...result }

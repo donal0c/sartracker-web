@@ -17,10 +17,19 @@ describe('main-screen GPX problem warning [DON-528]', () => {
     host = document.createElement('div')
     document.body.append(host)
     root = createRoot(host)
-    useGpxStore.setState({ activeMissionId: 'mission-b', actionResults: [] })
+    useGpxStore.setState({ activeMissionId: 'mission-b', actionResults: [], areaScanWarning: null, gpxSourceWarning: null })
     act(() => root.render(createElement(GpxProblemIndicator, { onOpenGpx: openGpx })))
   })
   afterEach(() => { act(() => root.unmount()); host.remove() })
+
+  it('distinguishes simultaneous file and area warnings even with another unseen issue', () => {
+    act(() => useGpxStore.setState({ gpxSourceWarning: 'Retired file returned', areaScanWarning: 'Scan incomplete' }))
+    record('mission-a', 'First Mission', 'problem')
+    expect(warning()?.textContent).toContain('GPX files')
+    expect(warning()?.textContent).toContain('area scan')
+    expect(warning()?.textContent).toContain('Other GPX problems')
+    act(() => useGpxStore.setState({ gpxSourceWarning: null, areaScanWarning: null }))
+  })
 
   it('keeps an incomplete area scan visible across unrelated successes [DON-536]', () => {
     act(() => useGpxStore.setState({ areaScanWarning: FIRST_SCAN }))

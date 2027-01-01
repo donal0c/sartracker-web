@@ -16,6 +16,8 @@ export type GpxSourceRecord = {
 /** Machine-local observations never replace the evidence or operator visibility settings. */
 export type GpxSourceState = {
   readonly statusUnavailable?: boolean
+  readonly repairToken?: string | null
+  readonly heldGpxIds?: readonly string[]
   readonly unconfirmedGpxFolders?: readonly { root: string; identity: string }[]
   readonly savedCopies?: readonly string[]
   readonly gpxSources?: Readonly<Record<string, GpxSourceRecord>> | undefined
