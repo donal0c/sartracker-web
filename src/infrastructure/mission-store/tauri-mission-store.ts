@@ -250,8 +250,8 @@ export type ParticipantBackfillCheckpoint = {
   readonly reconciled_until: string
   readonly completed: number
   readonly updated_at: string
-  /** 1 when the server sent nothing for any of the finished download [DON-472]. */
-  readonly server_had_none?: number
+  /** Whether the server sent nothing for all, or for part, of a finished download [DON-472]. */
+  readonly server_had_none?: 'all' | 'part' | null
 }
 
 /** Unusable rows in one newly settled period of participant history. */

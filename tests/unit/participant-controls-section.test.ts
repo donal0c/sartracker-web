@@ -607,9 +607,9 @@ describe('ParticipantControlsSection [DON-271]', () => {
       it('says the server had none instead of "loaded" [DON-472]', () => {
         const none = (deviceId: string) => ({
           mission_id: 'mission-1', traccar_device_id: deviceId, window_from: earlier.effective_from, window_to: earlier.added_at,
-          reconciled_until: earlier.added_at, completed: 1, updated_at: earlier.added_at, server_had_none: 1,
+          reconciled_until: earlier.added_at, completed: 1, updated_at: earlier.added_at, server_had_none: 'all' as const,
         })
-        useParticipantStore.setState({ backfillCheckpoints: [none('1'), none('4'), { ...none('5'), server_had_none: 0 }] })
+        useParticipantStore.setState({ backfillCheckpoints: [none('1'), none('4'), { ...none('5'), server_had_none: null }] })
         const lines = finishedLines('simplified', [])
         expect(lines).toEqual([
           'Earlier positions: the tracking server had none',
@@ -624,7 +624,7 @@ describe('ParticipantControlsSection [DON-271]', () => {
       ] as const)('says both when one group member had positions left out and another had none, %s [DON-472]', (variant, start) => {
         useParticipantStore.setState({ backfillCheckpoints: ['1', '4', '5'].map((deviceId) => ({
           mission_id: 'mission-1', traccar_device_id: deviceId, window_from: earlier.effective_from, window_to: earlier.added_at,
-          reconciled_until: earlier.added_at, completed: 1, updated_at: earlier.added_at, server_had_none: deviceId === '5' ? 1 : 0,
+          reconciled_until: earlier.added_at, completed: 1, updated_at: earlier.added_at, server_had_none: deviceId === '5' ? 'all' as const : null,
         })) })
         const line = finishedLines(variant, [leftOut('4')])[1]
         expect(line).toBe(`${start} some positions were left out for 1 person (see the Tracking panel); the tracking server had none for 1`)

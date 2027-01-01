@@ -731,8 +731,8 @@
             could not be loaded</em>. While it keeps trying, the same line adds <em>Last try failed</em> and the
             reason, for example <em>the tracking server took too long to answer</em>.
             <strong>Earlier positions: the tracking server had none</strong> means the download finished but no
-            position came back. If someone was added more than once and only some downloads were empty, it adds
-            <em>for at least part of the time</em>. It does not mean the person was not there; check with the team.
+            position came back. If the server sent positions for some of the time but nothing for the rest (the
+            app asks for up to two hours at once), it adds <em>for at least part of the time</em>. It does not mean the person was not there; check with the team.
             Unusable rows in the server's history (marked invalid, at 0,0, or with no time) do not hold this up.
             The app leaves them out of the trail, keeps them as evidence and saves the good fixes. The Tracking
             panel then shows <strong>EARLIER POSITIONS LEFT OUT</strong> with the device's name and times, and
@@ -1060,7 +1060,7 @@
               <tr><td><strong>All mission history shown</strong></td><td>Complete for every selected participant and outing.</td></tr>
               <tr><td><strong>All selected history shown</strong></td><td>Complete for what is ticked, but you have left some people or outings out (see Layers below).</td></tr>
               <tr><td><strong>Mission history has finished loading, but some positions were left out</strong></td><td>The server sent rows the app could not use, or the database refused some. See <strong>EARLIER POSITIONS LEFT OUT</strong> in the Tracking panel for who and when. It also says so when the app has not checked, or could not check.</td></tr>
-              <tr><td><strong>Mission history has finished loading; the tracking server had none for 1 device</strong></td><td>Nothing is left to fetch, but the server sent no earlier positions for that many devices. The Participants list says who. It does not mean they were not there; check with the team. If it says <em>the app has not yet confirmed that the tracking server had positions for everyone</em>, the app could not yet read its participant list. Check the Participants list for an error, and do not treat the history as complete until this clears.</td></tr>
+              <tr><td><strong>Mission history has finished loading; the tracking server had none for 1 device</strong></td><td>Nothing is left to fetch, but the server sent no earlier positions for that many devices. The Participants list says who. It does not mean they were not there; check with the team. If it says <em>the app has not yet confirmed that the tracking server had positions for everyone</em>, the app could not yet read its participant list, or that list is behind. Check the Participants list for an error, and do not treat the history as complete until this clears.</td></tr>
               <tr><td><strong>The last part before Finish was not read from the tracking server</strong></td><td>Everything the app had asked for was read, but nothing between then and Finish was. Positions from that time may be missing from the trail. It can be a few seconds, or longer if tracking stopped before Finish. Check with the team where people were at the end.</td></tr>
               <tr><td><strong>Participant history is still being added</strong></td><td>Wait. Live positions are unaffected. Finish stays refused until it completes.</td></tr>
               <tr><td><strong>Updating — the newest positions are being added to the history line</strong></td><td>Normal while people are moving. The earlier line is drawn; the count shows how many fixes are drawn so far. Nothing to do.</td></tr>

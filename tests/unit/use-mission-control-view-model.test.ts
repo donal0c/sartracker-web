@@ -836,7 +836,7 @@ describe('useMissionControlViewModel', () => {
         window_from: '2026-05-17T08:00:00.000Z', window_to: '2026-05-17T09:00:00.000Z',
       }] }, backfillCheckpoints: [
         { ...historyCheckpoint('1', '2026-05-17T08:00:00.000Z'), completed: 1 },
-        { ...historyCheckpoint('2', '2026-05-17T08:00:00.000Z'), completed: 1, server_had_none: 1 },
+        { ...historyCheckpoint('2', '2026-05-17T08:00:00.000Z'), completed: 1, server_had_none: 'all' as const },
       ] })
       mocks.getAppRuntimeController.mockReturnValue({ retryParticipantHistory: vi.fn().mockResolvedValue({ kind: 'complete' }) })
       const { getModel } = renderHook()
@@ -855,7 +855,7 @@ describe('useMissionControlViewModel', () => {
       const { getModel } = renderHook()
       await act(async () => getModel().confirmFinish())
       act(() => useParticipantStore.setState({
-        backfillCheckpoints: [{ ...historyCheckpoint('1', '2026-05-17T08:00:00.000Z'), completed: 1, server_had_none: 1 }],
+        backfillCheckpoints: [{ ...historyCheckpoint('1', '2026-05-17T08:00:00.000Z'), completed: 1, server_had_none: 'all' as const }],
       }))
       await act(async () => getModel().retryHistoryFetch())
 

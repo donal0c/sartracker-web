@@ -6,8 +6,8 @@ import type { ParticipantRuntimeState } from './participant-store'
 type SavedDownloads = Pick<ParticipantRuntimeState, 'activeMissionId' | 'boundariesLoaded' | 'backfillCheckpoints'>
 
 /**
- * Says for whom a finished history download came back empty, so "loaded" never
- * claims a trail the server did not send.
+ * Says for whom a finished history download, or any request within it, came back
+ * empty, so "loaded" never claims a trail the server did not send.
  *
  * @param checkpoints the saved history downloads
  * @param missionId the mission being described
@@ -23,10 +23,12 @@ export function describeServerHadNone(
 ): string | null {
   if (deviceIds === null) return null
   const rows = checkpoints.filter((row) => row.mission_id === missionId && deviceIds?.includes(row.traccar_device_id) !== false)
-  const empty = new Set(rows.filter((row) => row.server_had_none === 1).map((row) => row.traccar_device_id))
+  const empty = new Set(rows.filter((row) => row.server_had_none).map((row) => row.traccar_device_id))
   if (empty.size === 0) return null
   // Someone added twice can have one download with positions and one without.
-  const partly = rows.some((row) => row.server_had_none !== 1 && empty.has(row.traccar_device_id))
+  // A download of no length, from being added "from now", asked for nothing.
+  const partly = rows.some((row) => empty.has(row.traccar_device_id) &&
+    row.server_had_none !== 'all' && row.window_from !== row.window_to)
   return `the tracking server had none${partly ? ' for at least part of the time' : ''}${who === undefined ? '' : ` for ${who(empty.size)}`}`
 }
 
@@ -44,7 +46,7 @@ export function isHistoryListFinished(saved: SavedDownloads, missionId: string |
 
 /**
  * For a whole mission whose history has finished loading: who the server had
- * nothing for, or that the app cannot tell yet.
+ * nothing for, and whether the app cannot yet tell for everyone.
  *
  * @param saved the participant store
  * @param missionId the mission being described
@@ -54,9 +56,9 @@ export function isHistoryListFinished(saved: SavedDownloads, missionId: string |
 export function describeMissionHadNone(
   saved: SavedDownloads, missionId: string | null, who: (count: number) => string,
 ): string | null {
-  return describeServerHadNone(saved.backfillCheckpoints, missionId, undefined, who) ??
-    (isHistoryListFinished(saved, missionId) ? null
-      : 'the app has not yet confirmed that the tracking server had positions for everyone')
+  const none = describeServerHadNone(saved.backfillCheckpoints, missionId, undefined, who)
+  if (isHistoryListFinished(saved, missionId)) return none
+  return `${none === null ? '' : `${none}; `}the app has not yet confirmed that the tracking server had positions for everyone`
 }
 
 /**

@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -26,6 +25,7 @@ const DatabaseConstructor = require('better-sqlite3') as new (file: string, opti
 const { createElectronMissionStore } = require('../../electron/mission-store.cjs') as {
   readonly createElectronMissionStore: (options: { readonly userDataPath: string }) => MissionStore & { readonly close: () => void }
 }
+const { LIST_BACKFILL_CHECKPOINTS_SQL } = require('../../electron/participant-store.cjs') as { readonly LIST_BACKFILL_CHECKPOINTS_SQL: string }
 const { findCoverageHistoryGap } = require('../../electron/coverage-history-completeness.cjs') as {
   readonly findCoverageHistoryGap: (database: unknown, missionId: string, devices: readonly string[]) => 'incomplete' | 'before_finish' | null
 }
@@ -92,8 +92,8 @@ describe('an empty history answer [DON-472]', () => {
     store.close()
     const reopened = open()
     const checkpoints = await reopened.listParticipantBackfillCheckpoints!(mission.id)
-    expect(checkpoints.map((row) => [row.traccar_device_id, row.completed, row.server_had_none ?? 0]))
-      .toEqual([['1', 1, 1], ['2', 1, 0]])
+    expect(checkpoints.map((row) => [row.traccar_device_id, row.completed, row.server_had_none]))
+      .toEqual([['1', 1, 'all'], ['2', 1, null]])
     expect(describeServerHadNone(checkpoints, mission.id)).toBe('the tracking server had none')
     expect(describeServerHadNone(checkpoints, mission.id, ['2'])).toBeNull()
     expect(describeServerHadNone(checkpoints, 'another-mission')).toBeNull()
@@ -106,35 +106,49 @@ describe('an empty history answer [DON-472]', () => {
   })
 
   it.each([
-    ['nothing at all', [], 1],
-    ['positions only at the start', [0], 0],
-    ['positions only at the end', [2], 0],
-  ] as const)('covers a download made in several requests that returned %s', async (_name, answered, none) => {
+    ['nothing at all', [], 'all', 'the tracking server had none'],
+    ['positions only at the start', [0], 'part', 'the tracking server had none for at least part of the time'],
+    ['positions only in the middle', [1], 'part', 'the tracking server had none for at least part of the time'],
+    ['positions only at the end', [2], 'part', 'the tracking server had none for at least part of the time'],
+    ['positions every time', [0, 1, 2], null, null],
+  ] as const)('covers a download made in several requests that returned %s', async (_name, answered, none, note) => {
     const { store, mission, open } = await missionWithHistoryToFetch(['1'], 5)
     let request = 0
     await download(store, mission.id, (_deviceId, from) => (answered as readonly number[]).includes(request++) ? [fix('1', '10', from)] : [])
     expect(request).toBe(3)
     store.close()
-    expect(await open().listParticipantBackfillCheckpoints!(mission.id)).toMatchObject([{ completed: 1, server_had_none: none }])
+    const reopened = open()
+    const checkpoints = await reopened.listParticipantBackfillCheckpoints!(mission.id)
+    expect(checkpoints).toMatchObject([{ completed: 1, server_had_none: none }])
+    expect(describeServerHadNone(checkpoints, mission.id)).toBe(note)
+    expect(describeParticipantSection({
+      participants: await reopened.listMissionParticipants!(mission.id),
+      historyExclusions: { missionId: mission.id, devices: [] }, backfillCheckpoints: checkpoints,
+      membershipNotices: [], envelopeWarning: null, rosterError: null, error: null,
+    }).summary).toBe(`1 device · ${note === null ? 'history complete' : `history finished, ${note} for 1 device`}`)
+    // Every empty answer keeps its own period, whatever came before it.
+    const periods = (await reopened.listMissionEvents(mission.id)).filter((event) => event.event_type === 'participant_history_none_received')
+    expect(periods).toHaveLength(3 - answered.length)
   })
 
   it('is not hidden by an earlier download for the same radio that did return positions', () => {
-    const row = (server_had_none: number, window_from: string) => ({
+    const row = (server_had_none: 'all' | 'part' | null, window_from: string) => ({
       mission_id: 'mission-1', traccar_device_id: '1', window_from, window_to: '', reconciled_until: '', completed: 1, updated_at: '', server_had_none,
     })
-    expect(describeServerHadNone([row(0, 'a'), row(1, 'b')], 'mission-1', ['1'])).toBe('the tracking server had none for at least part of the time')
-    expect(describeServerHadNone([row(1, 'a'), row(1, 'b')], 'mission-1', ['1'])).toBe('the tracking server had none')
+    expect(describeServerHadNone([row(null, 'a'), row('all', 'b')], 'mission-1', ['1'])).toBe('the tracking server had none for at least part of the time')
+    expect(describeServerHadNone([row('all', 'a'), row('all', 'b')], 'mission-1', ['1'])).toBe('the tracking server had none')
+    // Added "from now": a download of no length asked for nothing, so it returned nothing.
+    expect(describeServerHadNone([row(null, ''), row('all', 'b')], 'mission-1', ['1'])).toBe('the tracking server had none')
   })
 
-  it('is found with one key lookup per download, never by reading positions or every event', async () => {
-    const source = readFileSync('electron/participant-store.cjs', 'utf8')
-    const sql = /`(SELECT checkpoint\.\*[^`]+)`/u.exec(source)?.[1] ?? ''
+  it('is found with at most two key lookups per download, never by reading positions or every event', async () => {
     const { mission, userDataPath } = await missionWithHistoryToFetch(['1'])
     const database = new DatabaseConstructor(path.join(userDataPath, 'mission-store.sqlite'), { readonly: true })
     try {
-      const plan = database.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(mission.id).map((step) => step.detail)
+      const plan = database.prepare(`EXPLAIN QUERY PLAN ${LIST_BACKFILL_CHECKPOINTS_SQL}`).all(mission.id).map((step) => step.detail)
       expect(plan.filter((detail) => /positions|events?\b/u.test(detail))).toEqual([
         expect.stringMatching(/^SEARCH event USING (COVERING )?INDEX sqlite_autoindex_mission_events_1 \(id=\?\)$/u),
+        expect.stringMatching(/^SEARCH event USING (COVERING )?INDEX sqlite_autoindex_mission_events_1 \(id>\? AND id<\?\)$/u),
       ])
     } finally {
       database.close()
@@ -315,7 +329,7 @@ describe('the coverage panel [DON-472]', () => {
   })
 
   /** One saved download in the participant list. */
-  const row = (window_from: string, completed: number, server_had_none = 0, traccar_device_id = '1') => ({
+  const row = (window_from: string, completed: number, server_had_none: 'all' | null = null, traccar_device_id = '1') => ({
     mission_id: 'mission-1', traccar_device_id, window_from, window_to: '', reconciled_until: '', completed, updated_at: '', server_had_none,
   })
   /** Publishes a participant list that was read for mission-1. */
@@ -364,6 +378,16 @@ describe('the coverage panel [DON-472]', () => {
     expect(completeText()).toContain('All mission history shown')
   })
 
+  it.each([
+    ['is behind the store for another radio', [row('a', 1, 'all'), row('a', 0, null, '2')], {}],
+    ['could not be refreshed', [row('a', 1, 'all'), row('a', 1, null, '2')], { boundariesLoaded: false }],
+  ])('says who the server had none for and that the rest is unconfirmed while the list %s', (_name, rows, state) => {
+    publish(rows, state)
+    show(finished())
+    expect(completeText()).toContain('Mission history has finished loading; the tracking server had none for 1 device; '
+      + 'the app has not yet confirmed that the tracking server had positions for everyone.')
+  })
+
   it('withholds the all-clear when the real list cannot be refreshed after an empty download', async () => {
     const { store, mission } = await missionWithHistoryToFetch(['1'])
     let failing = false
@@ -393,7 +417,7 @@ describe('the coverage panel [DON-472]', () => {
   it('says both when one radio had positions left out and the server had none for another', () => {
     const leftOut = { traccar_device_id: '1', device_name: null, rejected_count: 1, has_period_without_usable_fix: 0 as const, window_from: '', window_to: '' }
     const historyExclusions = { missionId: 'mission-1', devices: [leftOut] }
-    publish([row('a', 1), row('a', 1, 1, '2')], { historyExclusions })
+    publish([row('a', 1), row('a', 1, 'all', '2')], { historyExclusions })
     show(finished())
     expect(completeText()).toContain('Mission history has finished loading, but some positions were left out (see the Tracking panel); '
       + 'the tracking server had none for 1 device.')
@@ -408,7 +432,7 @@ describe('the coverage panel [DON-472]', () => {
   })
 
   it('does not say all history is shown when the server had none for someone', () => {
-    publish([row('a', 1, 1)])
+    publish([row('a', 1, 'all')])
     show(finished())
     expect(completeText()).toContain('Mission history has finished loading; the tracking server had none for 1 device.')
   })
