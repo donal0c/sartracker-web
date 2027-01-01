@@ -3,11 +3,41 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
 import GpxGroups from '../../src/components/gpx-groups'
+import * as overlays from '../../src/features/map/use-map-gpx-overlays'
 import { useGpxStore } from '../../src/features/gpx/gpx-store'
 import { useDrawingStore } from '../../src/features/drawings/drawing-store'
 import { useMissionStore } from '../../src/features/mission/mission-store'
 import type { GpxRuntimeController } from '../../src/features/gpx/start-gpx-runtime'
 import type { Mission } from '../../src/infrastructure/mission-store/tauri-mission-store'
+
+it('refuses partial zoom when a scan added another map track but could not refresh the groups', async () => {
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+  const host = document.createElement('div')
+  const root = createRoot(host)
+  const before = useGpxStore.getState()
+  const map = { resize: vi.fn(), jumpTo: vi.fn(), cameraForBounds: () => ({ zoom: 9 }),
+    getContainer: () => ({ clientWidth: 800, clientHeight: 600 }), project: () => ({ x: 100, y: 100 }) }
+  const spy = vi.spyOn(overlays, 'currentGpxMap').mockReturnValue(map as never)
+  try {
+    const controller = { areaLinks: { listGpxAreaLinks: async () => [] } } as unknown as GpxRuntimeController
+    useGpxStore.setState({ activeMissionId: 'm', controller, watchedDirectories: [], mapCountScope: 'mission',
+      gpxSourceWarning: 'GPX source status uncertain. Drive missing.',
+      mapImports: ['a', 'b'].map((id, i) => ({ id, geometry_json: JSON.stringify({
+        type: 'MultiLineString', coordinates: [[[-9, 52 + i], [-9, 52.1 + i]]],
+      }) } as never)),
+      gpxSources: { a: { displayName: 'Sample', canonicalPath: '/files/a', paths: ['/files/a'],
+        missingPaths: [], revision: 1, outingId: null, retired: false } } })
+    await act(async () => root.render(<GpxGroups missionId="m"/>))
+    const zoom = [...host.querySelectorAll('button')].find(button => button.textContent === 'Zoom to group')!
+    act(() => zoom.click())
+    expect(map.jumpTo).not.toHaveBeenCalled()
+    expect(host.textContent).toContain('Some tracks are hidden or unavailable')
+  } finally {
+    act(() => root.unmount())
+    spy.mockRestore()
+    useGpxStore.setState(before, true)
+  }
+})
 
 it.each(['/files/SA1', 'area:ridge'])('requires a new choice when %s disappears and allows All tracks immediately', async key => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true
