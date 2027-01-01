@@ -513,6 +513,7 @@ export type Helicopter = {
 }
 
 export type UpsertHelicopterInput = {
+  readonly expected?: Helicopter | null
   readonly id?: string | null
   readonly mission_id: string
   readonly slot_key: HelicopterSlotKey
@@ -1408,7 +1409,7 @@ export type MissionStore = Partial<RetiredGpxStore> & {
   readonly deleteDrawing: (drawingId: string) => Promise<boolean>
   readonly upsertHelicopter: (input: UpsertHelicopterInput) => Promise<Helicopter>
   readonly listHelicopters: (missionId: string) => Promise<readonly Helicopter[]>
-  readonly deleteHelicopter: (helicopterId: string) => Promise<boolean>
+  readonly deleteHelicopter: (helicopterId: string, expected: Helicopter) => Promise<boolean>
   readonly upsertGpxImport: (input: UpsertGpxTrackImportInput) => Promise<GpxTrackImport>
   readonly listGpxImports: (missionId: string) => Promise<readonly GpxTrackImport[]>
   readonly listGpxImportPage?: (input: {
@@ -1586,8 +1587,8 @@ export function createTauriMissionStore(): MissionStore {
     upsertHelicopter: (input) => invoke<Helicopter>('upsert_helicopter', { input }),
     listHelicopters: (missionId) =>
       invoke<readonly Helicopter[]>('list_helicopters', { missionId }),
-    deleteHelicopter: (helicopterId) =>
-      invoke<boolean>('delete_helicopter', { helicopterId }),
+    deleteHelicopter: (helicopterId, expected) =>
+      invoke<boolean>('delete_helicopter', { helicopterId, expected }),
     upsertGpxImport: (input) => invoke<GpxTrackImport>('upsert_gpx_import', { input }),
     listGpxImports: (missionId) =>
       invoke<readonly GpxTrackImport[]>('list_gpx_imports', { missionId }),

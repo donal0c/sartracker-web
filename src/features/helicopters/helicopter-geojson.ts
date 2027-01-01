@@ -1,4 +1,5 @@
 import type { FeatureCollection, Point } from 'geojson'
+import { validAircraftHeading } from '../../../shared/helicopter-record.mjs'
 
 import type {
   Helicopter,
@@ -33,9 +34,9 @@ export function createHelicopterFeatureCollection(
         helicopterId: helicopter.id,
         slotKey: helicopter.slot_key,
         callSign: helicopter.call_sign,
-        label: helicopter.heading === null ? `${helicopter.call_sign}\nHeading unknown` : helicopter.call_sign,
-        heading: helicopter.heading,
-        iconId: helicopterIconId(helicopter.slot_key, helicopter.heading !== null),
+        label: validAircraftHeading(helicopter.heading) ? helicopter.call_sign : `${helicopter.call_sign}\nHeading unknown`,
+        heading: validAircraftHeading(helicopter.heading) ? helicopter.heading : null,
+        iconId: helicopterIconId(helicopter.slot_key, validAircraftHeading(helicopter.heading)),
         color: SLOT_COLORS[helicopter.slot_key],
       },
     })),

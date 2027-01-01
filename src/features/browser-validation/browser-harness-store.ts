@@ -1,3 +1,4 @@
+import { validAircraftHeading, verifyAircraftRecord } from '../../../shared/helicopter-record.mjs'
 import { normalizeLegacyRosterAttestation, readLegacyRosterAttestation, type LegacyRosterAttestationInput } from '../../../shared/legacy-roster-attestation.mjs'
 import { normalizeMarkerGridReference, retainMarkerGridReference } from '../../../shared/marker-grid-reference.mjs'
 import type {
@@ -413,7 +414,7 @@ export type BrowserHarnessStore = {
   readonly deleteDrawing: (drawingId: string) => Promise<boolean>
   readonly listHelicopters: (missionId: string) => Promise<readonly Helicopter[]>
   readonly upsertHelicopter: (input: UpsertHelicopterInput) => Promise<Helicopter>
-  readonly deleteHelicopter: (helicopterId: string) => Promise<boolean>
+  readonly deleteHelicopter: (helicopterId: string, expected: Helicopter) => Promise<boolean>
   readonly listGpxImports: (missionId: string) => Promise<readonly GpxTrackImport[]>
   readonly listGpxImportPage: (input: {
     readonly missionId: string
@@ -2479,6 +2480,10 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
           throw new Error(`Helicopter ${field} must be a finite number, or blank if it is not known.`)
         }
       }
+      if (observation.heading !== null && !validAircraftHeading(observation.heading)) {
+        throw new Error('Helicopter heading must be between 0 and 360 degrees, or blank.')
+      }
+      verifyAircraftRecord(existingHelicopter, input.expected, input.id)
       const lastUpdate = input.last_update !== undefined && input.last_update !== null
         ? parseHelicopterLastUpdate(input.last_update)
         : input.last_update === undefined && existingHelicopter !== null
@@ -2518,13 +2523,14 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
       save()
       return helicopter
     },
-    deleteHelicopter: async (helicopterId) => {
+    deleteHelicopter: async (helicopterId, expected) => {
       const helicopter = state.helicopters.find((candidate) => candidate.id === helicopterId)
       if (helicopter === undefined) {
         return false
       }
 
       ensureMissionMutable(helicopter.mission_id, state.missions)
+      verifyAircraftRecord(helicopter, expected, helicopterId)
       state = {
         ...state,
         helicopters: state.helicopters.filter((entry) => entry.id !== helicopterId),

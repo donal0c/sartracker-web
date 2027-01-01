@@ -81,6 +81,7 @@ it('cannot bring back a deleted aircraft by typing during Clear and revealing th
   let finish!: () => void
   clear.mockReturnValueOnce(new Promise((resolve) => { finish = () => resolve(true) }))
   act(() => control('clear').click())
+  act(() => control('confirm-clear').click())
   const locked = control('call-sign').matches(':disabled')
   if (!locked) edit('Replacement')
   await act(async () => finish())
@@ -97,6 +98,7 @@ it('keeps only the clearing slot locked, including after reopening the panel', a
   let finish!: () => void
   clear.mockReturnValueOnce(new Promise((resolve) => { finish = () => resolve(true) }))
   act(() => control('clear').click())
+  act(() => control('confirm-clear').click())
   act(() => root.render(null))
   act(() => root.render(createElement(HelicopterPanel)))
   act(() => control('toggle').click())
@@ -112,7 +114,8 @@ it('keeps only the clearing slot locked, including after reopening the panel', a
 
 it('retains the edit and reports a refused deletion', async () => {
   clear.mockResolvedValueOnce(false)
-  await act(async () => control('clear').click())
+  act(() => control('clear').click())
+  await act(async () => control('confirm-clear').click())
   expect(control('call-sign').value).toBe('Draft')
   expect(host.textContent).toContain('Could not clear this helicopter')
   expect(control('call-sign').matches(':disabled')).toBe(false)
@@ -134,12 +137,14 @@ it('keeps later edits when the earlier save completes', async () => {
 it.each(['save', 'clear'])('shows a failed %s and keeps the edit for retry', async (action) => {
   const operation = action === 'save' ? save : clear
   operation.mockRejectedValueOnce(new Error('Write failed'))
-  await act(async () => control(action).click())
+  if (action === 'clear') act(() => control('clear').click())
+  await act(async () => control(action === 'clear' ? 'confirm-clear' : action).click())
   expect(host.textContent).toContain('Write failed')
   expect(control('call-sign').matches(':disabled')).toBe(false)
   expect(control('call-sign').value).toBe('Draft')
   operation.mockResolvedValueOnce(action === 'save' ? { ...assigned, call_sign: 'Saved' } : true)
-  await act(async () => control(action).click())
+  if (action === 'clear') act(() => control('clear').click())
+  await act(async () => control(action === 'clear' ? 'confirm-clear' : action).click())
   expect(host.textContent).not.toContain('Write failed')
   if (action === 'save') expect(control('call-sign').value).toBe('Saved')
   else expect(control('call-sign')).toBeNull()

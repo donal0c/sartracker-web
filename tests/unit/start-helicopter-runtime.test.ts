@@ -124,7 +124,10 @@ describe('startHelicopterRuntime', () => {
         message: expect.stringContaining('disk full'),
       }))
       if (destination === 'stay') expect(app.state()).toMatchObject({ saving: false, error: 'disk full' })
-      else expect(app.state()).toBe(before)
+      else if (destination === 'back') {
+        expect(before.loading).toBe(true)
+        expect(app.state()).toMatchObject({ loading: false, helicopters: [app.first] })
+      } else expect(app.state()).toBe(before)
     })
 
     it('a late success removes no warning: a newer change to the same aircraft may have failed since', async () => {
