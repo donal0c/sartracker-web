@@ -11,6 +11,16 @@ import { startGpxRuntime, type GpxRuntimeState } from '../../src/features/gpx/st
 import { createElectronGpxWatchedFolderStore } from '../../src/infrastructure/gpx-watched-folders/electron-gpx-watched-folder-store'
 
 const require = createRequire(import.meta.url)
+const { registerGpxEvidenceImportHandler } = require('../../electron/gpx-evidence-import-ipc.cjs') as {
+  registerGpxEvidenceImportHandler: (options: unknown) => void
+}
+const { createElectronMissionStore } = require('../../electron/mission-store.cjs') as {
+  createElectronMissionStore: (options: { userDataPath: string }) => {
+    createMission: (input: { name: string }) => Promise<{ id: string }>
+    prepareClose: () => Promise<void>
+    close: () => void
+  }
+}
 
 type Handler = (event: unknown, ...args: unknown[]) => unknown
 type Listing = { readonly paths: readonly string[]; readonly omittedCount: number }
@@ -32,6 +42,9 @@ const { registerGpxWatchedFolderHandlers } = require('../../electron/gpx-watched
 }
 
 type Bridge = {
+  missionStore: {
+    importGpxEvidencePaths: (input: unknown) => Promise<{ imports: unknown[]; failures: { reason: string }[] }>
+  }
   readonly previewGpxAreaTree: (missionId: string, root: string) => Promise<{ folders: number; files: number; warning?: string; examples: string[] }>
   readonly scanGpxAreaTree: (missionId: string, root: string) => Promise<{ paths: string[]; warning?: string }>
   readonly listGpxAreaFolders: (missionId: string, root: string) => Promise<{ names: string[]; incomplete: boolean }>
@@ -52,7 +65,7 @@ afterEach(async () => {
  * Starts one "app run": a fresh main-process file system, store and handlers on
  * the same profile, reached through the real sandboxed preload.
  */
-function startAppRun(userDataPath: string, chosenDirectory: string | null, logged: unknown[] = []) {
+function startAppRun(userDataPath: string, chosenDirectory: string | null, logged: unknown[] = [], missionStore?: unknown) {
   const handlers = new Map<string, Handler>()
   const fileSystem = createElectronFileSystem({
     userDataPath,
@@ -61,6 +74,11 @@ function startAppRun(userDataPath: string, chosenDirectory: string | null, logge
     getBrowserWindow: () => null,
   })
   handlers.set('sartracker:choose-gpx-directory-path', () => fileSystem.chooseGpxDirectoryPath())
+  if (missionStore) registerGpxEvidenceImportHandler({
+    ipcMain: { handle: (channel: string, handler: Handler) => handlers.set(channel, handler) },
+    channel: 'sartracker:mission-store:import-gpx-evidence-paths',
+    validateIpcSender: () => undefined, fileSystem, missionStore,
+  })
   registerGpxWatchedFolderHandlers({
     ipcMain: { handle: (channel: string, handler: Handler) => handlers.set(channel, handler) },
     validateIpcSender: () => undefined,
@@ -96,6 +114,85 @@ function startAppRun(userDataPath: string, chosenDirectory: string | null, logge
 }
 
 describe('watched GPX folders through IPC across a restart [DON-337]', () => {
+  it('imports a nested GPX through preload, real IPC validation and worker, retaining the area check [DON-536]', async () => {
+    const profile = await mkdtemp(path.join(tmpdir(), 'gpx-profile-'))
+    const root = await mkdtemp(path.join(tmpdir(), 'gpx-drop-'))
+    directories.push(profile, root)
+    const db = createElectronMissionStore({ userDataPath: profile })
+    try {
+      const { id: missionId } = await db.createMission({ name: 'Synthetic area' })
+      const { bridge } = startAppRun(profile, root, [], db)
+      await bridge.chooseGpxDirectoryPath()
+      const area = path.join(root, 'Cnoc Árd')
+      await mkdir(area)
+      await writeFile(path.join(area, 'Éire.gpx'), '<gpx version="1.1"><trk><trkseg><trkpt lat="52" lon="-9"/><trkpt lat="52.1" lon="-9"/></trkseg></trk></gpx>')
+      await bridge.saveWatchedGpxFolders({ missionId, paths: [root] })
+      await bridge.previewGpxAreaTree(missionId, root)
+      await bridge.saveWatchedGpxFolders({ missionId, paths: [root], areaRoot: root })
+      const reopened = startAppRun(profile, null, [], db).bridge
+      await reopened.loadWatchedGpxFolders(missionId)
+      const { paths } = await reopened.scanGpxAreaTree(missionId, root)
+      expect(paths.map(file => file.normalize())).toEqual([path.join(area, 'Éire.gpx')])
+      const scan = (paths: string[]) => reopened.missionStore.importGpxEvidencePaths({ missionId, paths, areaScan: true, skipRetiredSources: true })
+      const result = await scan(paths)
+      expect(result.failures).toEqual([])
+      expect(result.imports).toHaveLength(1)
+      await symlink(area, path.join(root, 'redirect'), 'junction')
+      const refused = await scan([path.join(root, 'redirect', path.basename(paths[0]!))])
+      expect(refused.failures[0]?.reason).toMatch(/link/i)
+      expect(refused.imports).toHaveLength(0)
+    } finally {
+      await db.prepareClose()
+      db.close()
+    }
+  })
+
+  it('keeps recovery visible and scanning off for every mission until confirmed or declined [DON-536]', async () => {
+    const profile = await mkdtemp(path.join(tmpdir(), 'gpx-profile-'))
+    const root = await mkdtemp(path.join(tmpdir(), 'gpx-drop-'))
+    directories.push(profile, root)
+    const { bridge } = startAppRun(profile, root)
+    await bridge.chooseGpxDirectoryPath()
+    for (const missionId of ['a', 'b']) {
+      await bridge.saveWatchedGpxFolders({ missionId, paths: [root] })
+      await bridge.saveWatchedGpxFolders({ missionId, paths: [root], areaRoot: root })
+    }
+    await writeFile(path.join(profile, 'gpx-watched-folders.json'), '{')
+    await bridge.saveWatchedGpxFolders({ missionId: 'a', paths: [root] })
+    const next = startAppRun(profile, null).bridge
+    for (const mission of ['b', 'a']) {
+      const saved = await next.loadWatchedGpxFolders(mission)
+      expect(saved).not.toHaveProperty('areaRoot')
+      expect(saved).toHaveProperty('pendingAreaRoot', root)
+      await expect(next.scanGpxAreaTree(mission, root)).rejects.toThrow(/enable/i)
+    }
+    await next.saveWatchedGpxFolders({ missionId: 'a', paths: [root], areaRoot: null })
+    await next.previewGpxAreaTree('b', root)
+    await next.saveWatchedGpxFolders({ missionId: 'b', paths: [root], areaRoot: root })
+    const restart = startAppRun(profile, null).bridge
+    await expect(restart.loadWatchedGpxFolders('a')).resolves.toEqual({ paths: [root] })
+    await expect(restart.loadWatchedGpxFolders('b')).resolves.toEqual({ paths: [root], areaRoot: root })
+  })
+
+  it('checks time between empty directories and caps the GPX list at 2000 [DON-536]', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'gpx-drop-'))
+    directories.push(root)
+    await mkdir(path.join(root, 'Hill'))
+    const module = { exports: {} as { scanAreaTree: (root: string, preview: boolean) => Promise<{warning?: string; paths: string[]}> } }
+    const now = vi.fn().mockReturnValue(0)
+    runInNewContext(readFileSync('electron/gpx-area-scan.cjs', 'utf8'), { require, module, process, Buffer, performance: { now } })
+    for (let i = 0; i < 2001; i += 50) {
+      await Promise.all(Array.from({ length: Math.min(50, 2001 - i) }, (_, j) => writeFile(path.join(root, (i+j) + '.gpx'), '')))
+    }
+    const capped = await module.exports.scanAreaTree(root, false)
+    expect(capped.paths).toHaveLength(2000)
+    expect(capped.warning).toMatch(/file/i)
+    const empty = path.join(root, 'Hill')
+    await mkdir(path.join(empty, 'A'))
+    now.mockReturnValueOnce(0).mockReturnValueOnce(0).mockReturnValueOnce(0).mockReturnValue(16000)
+    expect((await module.exports.scanAreaTree(empty, false)).warning).toMatch(/time/i)
+  })
+
   it('previews a dedicated tree and finds later nested arrivals without escaping links or duplicating watches [DON-536]', async () => {
     const profile = await mkdtemp(path.join(tmpdir(), 'gpx-profile-'))
     const root = await mkdtemp(path.join(tmpdir(), 'gpx-drop-'))

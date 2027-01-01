@@ -51,6 +51,62 @@ async function startRuntime(options: {
 }
 
 describe('watched GPX folders survive a restart [DON-337]', () => {
+  it('keeps a recovered scope warning through unrelated saves until explicitly resolved [DON-536]', async () => {
+    const { store } = createSavedWatches()
+    vi.mocked(store.loadWatchedFolders).mockResolvedValue({ paths: ['/drop'], warning: null, pendingAreaRoot: '/drop' })
+    const scanAreaTree = vi.fn()
+    const runtime = await startRuntime({ watchedFolderStore: store, scanAreaTree })
+    await runtime.controller.refreshMission('m')
+    await runtime.controller.resumeWatchedDirectories()
+    await runtime.controller.addWatchedDirectory('/other')
+    expect(scanAreaTree).not.toHaveBeenCalled()
+    expect(runtime.state()?.areaScanWarning).toContain('/drop')
+    await runtime.controller.setAreaRoot!(null)
+    expect(runtime.state()?.areaScanWarning).toBeNull()
+    expect(runtime.state()?.pendingAreaRoot).toBeNull()
+  })
+
+  it.each(['disable', 'remove'])('stops after the admitted chunk on %s and frees the importer [DON-536]', async action => {
+    const { store } = createSavedWatches({ m: ['/drop'] })
+    let finish!: () => void
+    const worker = vi.fn().mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ imports: [{ id: 'admitted' }] })
+    })).mockResolvedValue({ imports: [] })
+    const scanAreaTree = vi.fn().mockResolvedValue({ paths: Array.from({ length: 201 }, (_, i) => '/drop/A/' + i + '.gpx') })
+    const runtime = await startRuntime({ watchedFolderStore: store, scanAreaTree, importGpxEvidencePaths: worker })
+    await runtime.controller.refreshMission('m')
+    await runtime.controller.setAreaRoot!('/drop')
+    const publish = vi.fn()
+    const scan = runtime.controller.rescanWatchedDirectories(publish)
+    await vi.waitFor(() => expect(finish).toBeDefined())
+    if (action === 'remove') runtime.controller.removeWatchedDirectory('/drop')
+    else await runtime.controller.setAreaRoot!(null)
+    finish()
+    await expect(scan).resolves.toMatchObject({ outcome: 'stale' })
+    expect(worker).toHaveBeenCalledOnce()
+    expect(publish).not.toHaveBeenCalled()
+    expect(runtime.state()?.importing).toBe(false)
+    expect(runtime.state()?.error).toMatch(/stopped/i)
+  })
+
+  it('does not overlap tree scans when another watch is listed first [DON-536]', async () => {
+    const { store } = createSavedWatches({ m: ['/other', '/drop'] })
+    let finish!: () => void
+    const scanAreaTree = vi.fn().mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ paths: [] })
+    })).mockResolvedValue({ paths: [] })
+    const runtime = await startRuntime({ watchedFolderStore: store, scanAreaTree })
+    await runtime.controller.refreshMission('m')
+    await runtime.controller.setAreaRoot!('/drop')
+    const first = runtime.controller.rescanWatchedDirectories()
+    const second = runtime.controller.rescanWatchedDirectories(undefined, 'manual')
+    await vi.waitFor(() => expect(finish).toBeDefined())
+    finish()
+    await first
+    await expect(second).resolves.toMatchObject({ outcome: 'refused' })
+    expect(scanAreaTree).toHaveBeenCalledOnce()
+  })
+
   it('restores a pending area scan and keeps an unrelated watch change in sync while enabling [DON-536]', async () => {
     const { store } = createSavedWatches({ m: ['/drop'] })
     let finish!: () => void

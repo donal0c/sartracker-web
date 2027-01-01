@@ -73,7 +73,7 @@ const {
 } = require('./archive-cleanup-startup.cjs')
 const { createElectronFileSystem } = require('./file-system.cjs')
 const { withTestMapPackageDialog } = require('./test-map-package-dialog.cjs')
-const { validateGpxImportEnvelope } = require('./gpx-import-envelope.cjs')
+const { registerGpxEvidenceImportHandler } = require('./gpx-evidence-import-ipc.cjs')
 const { createElectronOfficialMapProxy } = require('./official-map-proxy.cjs')
 const { createCrashLog, isRendererFaultReason } = require('./crash-log.cjs')
 const { createStartupEvidenceService } = require('./startup-evidence-service.cjs')
@@ -1868,16 +1868,9 @@ function registerMissionStoreHandlers(missionStore, fileSystem, archiveReviewSes
     missionStore,
     validateIpcSender,
   })
-  missionIpcMain.handle(MISSION_STORE_CHANNELS.importGpxEvidencePaths, async (event, input) => {
-    validateIpcSender(event)
-    const envelope = validateGpxImportEnvelope(input)
-    const paths = await fileSystem.validateGpxEvidencePaths(envelope.paths)
-    return missionStore.importGpxEvidencePaths({
-      missionId: envelope.missionId,
-      paths,
-      ...(envelope.skipRetiredSources === true ? { skipRetiredSources: true } : {}),
-      ...(envelope.areaScan === true ? { areaScan: true } : {}),
-    })
+  registerGpxEvidenceImportHandler({
+    ipcMain: missionIpcMain, channel: MISSION_STORE_CHANNELS.importGpxEvidencePaths,
+    validateIpcSender, fileSystem, missionStore,
   })
   registerNewDrawingSaveIpcHandler({
     ipcMain: missionIpcMain,

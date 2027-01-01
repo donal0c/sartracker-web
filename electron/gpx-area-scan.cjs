@@ -24,6 +24,7 @@ async function scanAreaTree(root, preview) {
   let folders = 0
   const deadline = performance.now() + 15_000
   directories: for (const { directory, depth } of queue) {
+    if (performance.now() > deadline) { problems.add('time limit'); break }
     try {
       const current = await fs.lstat(directory, { bigint: true })
       if (!current.isDirectory() || !matchesGpxPath(directory, await fs.realpath(directory))) {
@@ -63,6 +64,7 @@ async function scanAreaTree(root, preview) {
           paths.push(source)
         }
       }
+      if (performance.now() > deadline) { problems.add('time limit'); break }
     } catch (error) {
       if (!depth) throw error
       problems.add('unreadable folder')

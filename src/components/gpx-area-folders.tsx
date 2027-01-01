@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { GpxImportSource } from '../infrastructure/gpx-import-source/tauri-gpx-import-source'
+import { groupGpxPage } from '../features/gpx/group-gpx-page'
 import { folderName, folderPrefix } from '../features/gpx/gpx-area-folders'
 import { beginGpxAction, recordGpxActionResult, useGpxStore, type GpxActionRequest } from '../features/gpx/gpx-store'
 import { useMissionStore } from '../features/mission/mission-store'
@@ -22,14 +23,16 @@ export function GpxAreaFolders({ missionId, root, roots, source, disabled: unava
   readonly roots: readonly string[]
   readonly source: NonNullable<GpxImportSource['areaFolders']>
   readonly disabled: boolean
-  readonly chooseRoot: (path: string) => void
+  readonly chooseRoot: (selection: { mission: string; path: string; group: typeof groupGpxPage } | null) => void
   readonly watch: (path: string, request: GpxActionRequest) => Promise<void>
 }) {
   const disabled = useMissionStore(readOnly) || unavailable
   const [name, setName] = useState('')
   const activeTree = useGpxStore(state => state.areaRoot)
+  const pending = useGpxStore(state => state.pendingAreaRoot)
   const recursive = activeTree === root
-  const [preview, setPreview] = useState<Awaited<ReturnType<typeof source.preview>> | null>(null)
+  const [snapshot, setPreview] = useState<{ root: string; missionId: string; result: Awaited<ReturnType<typeof source.preview>> } | null>(null)
+  const preview = snapshot?.root === root && snapshot.missionId === missionId ? snapshot.result : null
   const [listing, setListing] = useState<{ names: readonly string[]; incomplete: boolean } | null>(null)
   const [created, setCreated] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -40,16 +43,22 @@ export function GpxAreaFolders({ missionId, root, roots, source, disabled: unava
     ? 'Shorten the folder name. Use up to 255 bytes for the name and 4096 bytes for the full path.' : null
   const generation = useRef(0)
   useEffect(() => {
+    const expire = () => { generation.current++ }
+    const invalidate = () => { expire(); setPreview(null) }
     const unsubscribe = useGpxStore.subscribe((next, prev) => {
-      if (next.activeMissionId !== prev.activeMissionId || next.controller !== prev.controller
-        || !next.watchedDirectories.includes(root)) generation.current++
+      if (next.activeMissionId !== prev.activeMissionId || !next.watchedDirectories.includes(root)) {
+        invalidate()
+        chooseRoot(null)
+      } else if (next.controller !== prev.controller) invalidate()
     })
     const stop = useMissionStore.subscribe((next, prev) => {
-      if (next.currentMission?.id !== prev.currentMission?.id || readOnly(next)) generation.current++
+      if (next.currentMission?.id !== prev.currentMission?.id) {
+        invalidate()
+        chooseRoot(null)
+      } else if (readOnly(next)) invalidate()
     })
-    const invalidate = () => { generation.current++ }
-    return () => { invalidate(); unsubscribe(); stop() }
-  }, [root])
+    return () => { expire(); unsubscribe(); stop() }
+  }, [root, missionId, chooseRoot])
 
   /** Keep failures tied to the initiating mission even if the user closed the panel. */
   async function run(action: 'list' | 'create' | 'watch' | 'preview' | 'enable' | 'disable', child = '') {
@@ -65,7 +74,7 @@ export function GpxAreaFolders({ missionId, root, roots, source, disabled: unava
       if (action === 'preview') {
         setPreview(null)
         const result = await source.preview(missionId, root)
-        if (current()) setPreview(result)
+        if (current()) setPreview({ root, missionId, result })
       } else if (action === 'enable' || action === 'disable') {
         const save = useGpxStore.getState().controller?.setAreaRoot
         if (!save || (action === 'enable' && !preview)) throw new Error('Preview the watched folder again.')
@@ -109,7 +118,11 @@ export function GpxAreaFolders({ missionId, root, roots, source, disabled: unava
   const picker = (
     <label className="block font-semibold">Area folders under
       <select className={field + ' mt-1 w-full'} disabled={busy || disabled} value={root}
-        data-testid="gpx-area-root" onChange={event => chooseRoot(event.target.value)}>
+        data-testid="gpx-area-root" onChange={event => {
+          setPreview(null)
+          const path = event.target.value
+          chooseRoot(path ? { mission: missionId, path, group: groupGpxPage } : null)
+        }}>
         <option value="">Choose a watched folder…</option>
         {roots.map(path => <option key={path} value={path}>{folderName(path)} · {path}</option>)}
       </select>
@@ -119,13 +132,20 @@ export function GpxAreaFolders({ missionId, root, roots, source, disabled: unava
   return (
     <div className="space-y-2 rounded-xl border border-stone-700 bg-stone-900/30 p-3 text-xs text-stone-100">
       {picker}
+      <p className="break-all text-stone-300">This page groups tracks by recorded folder under {root}. Copies can share one track. Other tracks stay under Unallocated.</p>
+      {pending === root && <>
+        <p>Backup recovered. Preview and include subfolders again or keep this watch on the main folder only.</p>
+        <button type="button" className={button} disabled={disabled || busy} data-testid="gpx-area-decline"
+          onClick={() => void run('disable')}>Keep main folder only</button>
+      </>}
       {recursive ? <>
         <p>Watching this folder and its subfolders, including new ones. Scans start every 30 seconds when available.</p>
         <button type="button" className={button} disabled={disabled || busy} data-testid="gpx-area-disable"
           onClick={() => void run('disable')}>Stop including subfolders</button>
       </> : <>
         <p>Subfolders need separate watches unless you include them here.</p>
-        {activeTree ? <p className="break-all">Already including subfolders under {activeTree}.</p> :
+        {pending && pending !== root ? <p className="break-all">Review the recovered folder first: {pending}</p> :
+          activeTree ? <p className="break-all">Already including subfolders under {activeTree}.</p> :
           <button type="button" className={button} disabled={disabled || busy} data-testid="gpx-area-preview"
             onClick={() => void run('preview')}>Preview all subfolders</button>}
         {!activeTree && preview && <div className="space-y-2 border-l-2 border-stone-500 pl-2">

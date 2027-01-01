@@ -23,7 +23,8 @@ import { isTauriRuntimeAvailable } from '../lib/tauri-runtime'
 import { isElectronRuntimeAvailable } from '../lib/desktop-runtime'
 import { ColorPaletteInput } from './color-palette-input'
 import { RetiredGpxTracks } from './retired-gpx-tracks'
-import { folderName, groupGpxPage } from '../features/gpx/gpx-area-folders'
+import type { groupGpxPage } from '../features/gpx/group-gpx-page'
+import { folderName } from '../features/gpx/gpx-area-folders'
 import { describeGpxMapVisibility, gpxProjectionWarning, type GpxMapVisibility } from '../features/gpx/gpx-map-visibility'
 import { revealGpxImportOnMap, revealNewGpxImportsOnMap } from '../features/gpx/gpx-map-reveal'
 import { useLayerCatalogStore } from '../features/layers/layer-catalog-store'
@@ -60,21 +61,12 @@ export function GpxImportPanel() {
   const activeTree = useGpxStore(state => state.areaRoot)
   const scanWarning = useGpxStore(state => state.areaScanWarning)
   const [foldersOpen, setFoldersOpen] = useState(false)
-  const [chosenRoot, setChosenRoot] = useState<{ mission: string; path: string } | null>(null)
+  const [chosenRoot, setChosenRoot] = useState<{ mission: string; path: string; group: typeof groupGpxPage } | null>(null)
   const openMissionId = useMissionStore((state) => state.currentMission?.id ?? null)
   const areaRoot = foldersOpen && chosenRoot?.mission === activeMissionId && openMissionId === activeMissionId
     && watchedDirectories.includes(chosenRoot.path) ? chosenRoot.path : null
-  useEffect(() => {
-    if (!chosenRoot) return
-    const unsubscribe = useGpxStore.subscribe(next => {
-      if (next.activeMissionId !== chosenRoot.mission || !next.watchedDirectories.includes(chosenRoot.path)) setChosenRoot(null)
-    })
-    const stop = useMissionStore.subscribe(next => {
-      if (next.currentMission?.id !== chosenRoot.mission) setChosenRoot(null)
-    })
-    return () => { unsubscribe(); stop() }
-  }, [chosenRoot])
-  const groupedImports = useMemo(() => groupGpxPage(imports, areaRoot), [imports, areaRoot])
+  const groupedImports = useMemo(() => areaRoot && chosenRoot ? chosenRoot.group(imports, areaRoot)
+    : imports.map(entry => ({ entry, heading: undefined })), [imports, areaRoot, chosenRoot])
   const retryMapOnly = watchedDirectories.length === 0 && mapCountScope === 'stale'
   const watchNotice = useGpxStore((state) => state.watchNotice)
   const gpxGroupVisibility = useLayerVisibilityStore((state) => state.groupVisibility)
@@ -317,21 +309,12 @@ export function GpxImportPanel() {
               data-testid="gpx-area-open" aria-expanded={foldersOpen} onClick={() => { setChosenRoot(null); setFoldersOpen(!foldersOpen) }}>
               {foldersOpen ? 'Close area folders' : 'Manage area folders'}
             </button>
-            {areaRoot && <p className="break-all text-stone-300">This page groups tracks by recorded folder under {areaRoot}. Copies can share one track. Other tracks stay under Unallocated.</p>}
             {foldersOpen && <div className="h-80 overflow-y-auto">
               <Suspense fallback={<p role="status">Opening area folders…</p>}>
                 <GpxAreaFolders key={JSON.stringify([activeMissionId, areaRoot])}
                   root={areaRoot ?? ''} roots={watchedDirectories} missionId={activeMissionId}
                   source={gpxImportSource.areaFolders} disabled={!canImport}
-                  chooseRoot={path => setChosenRoot(path ? { mission: activeMissionId, path } : null)}
-                  watch={async (path, request) => {
-                    const liveController = useGpxStore.getState().controller
-                    if (!liveController || liveController !== controller) throw new Error('GPX is not ready. Retry when the mission opens.')
-                    const startedAt = operationStart()
-                    const result = await liveController.addWatchedDirectory(path)
-                    revealNewGpxImportsOnMap(result, startedAt, activeMissionId)
-                    recordGpxActionResult(request, describeImportResult(result, 'Watching ' + path))
-                  }} />
+                  chooseRoot={setChosenRoot} watch={watchPath} />
               </Suspense>
             </div>}
           </div>
@@ -456,6 +439,14 @@ export function GpxImportPanel() {
     }
   }
 
+  async function watchPath(path: string, request: GpxActionRequest) {
+    if (!controller || useGpxStore.getState().controller !== controller) throw new Error('GPX is not ready. Retry when the mission opens.')
+    const startedAt = operationStart()
+    const result = await controller.addWatchedDirectory(path)
+    revealNewGpxImportsOnMap(result, startedAt, request.missionId)
+    recordGpxActionResult(request, describeImportResult(result, 'Watching ' + path))
+  }
+
   async function handleWatchFolder(): Promise<void> {
     if (controller === null) {
       return
@@ -470,10 +461,7 @@ export function GpxImportPanel() {
         recordGpxActionResult(request, describeImportResult({ outcome: 'stale', imports: [] }, `Watching ${directoryPath}`))
         return
       }
-      const startedAt = operationStart()
-      const result = await controller.addWatchedDirectory(directoryPath)
-      revealNewGpxImportsOnMap(result, startedAt, missionAtRequest)
-      recordGpxActionResult(request, describeImportResult(result, `Watching ${directoryPath}`))
+      await watchPath(directoryPath, request)
     } catch (error) {
       recordGpxActionResult(request, problem(`Watch folder failed: ${toErrorMessage(error)}`))
     }
