@@ -3943,6 +3943,8 @@ async function getInitialPersistedBreadcrumbs(
         timestamp,
         timestamp_source: 'fix',
         fix_time_unverified: false,
+        ...('trail_jump_before' in position && (position.trail_jump_before === 'endpoint' || position.trail_jump_before === 'span')
+          ? { trail_jump_before: position.trail_jump_before } : {}),
         data_origin: position.data_origin ?? 'live',
         cache_age_seconds: null,
         device_cache_stale: false,

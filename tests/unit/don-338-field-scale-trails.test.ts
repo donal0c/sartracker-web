@@ -282,12 +282,12 @@ function writeMinimalCoverageStore(databasePath: string, fixCount: number): void
   const db = new Database(databasePath)
   db.exec(TRAIL_BOUNDARY_TABLES)
   db.exec(`CREATE TABLE positions (id TEXT PRIMARY KEY, mission_id TEXT, device_id TEXT, source_position_id TEXT,
-      timestamp TEXT, lat REAL, lon REAL, data_origin TEXT, timestamp_source TEXT);
+      timestamp TEXT, lat REAL, lon REAL, data_origin TEXT, timestamp_source TEXT, accuracy REAL);
     CREATE INDEX idx_positions_mission_device_timestamp ON positions(mission_id, device_id, timestamp);
     CREATE TABLE outings (id TEXT PRIMARY KEY, mission_id TEXT, label TEXT, started_at TEXT, ended_at TEXT);
     CREATE TABLE coverage_chunks (mission_id TEXT, device_id TEXT, period_kind TEXT, period_id TEXT, content_rev INTEGER,
       PRIMARY KEY (mission_id, device_id, period_kind, period_id));`)
-  const insert = db.prepare('INSERT INTO positions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+  const insert = db.prepare('INSERT INTO positions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)')
   const start = Date.parse('2026-01-10T06:00:00.000Z')
   db.transaction(() => {
     for (let index = 0; index < fixCount; index += 1) {

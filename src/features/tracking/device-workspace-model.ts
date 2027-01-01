@@ -7,10 +7,12 @@ import {
 } from './ingest-health'
 import type { DeviceStationaryAttention } from './stationary-attention-store'
 import { selectNewestKnownFixes } from './newest-known-fix'
+import { gpsJumpDevices } from './gps-jump'
 import { formatOperatorLocalTimestamp } from './operator-time'
 import { describeTrackingFeed, type TrackingFeedTone } from './persistent-tracking-health'
 
 export type DeviceWorkspaceRow = {
+  readonly gpsJump?: boolean
   readonly rosterWarning?: string
   readonly deviceId: string
   readonly name: string
@@ -72,13 +74,11 @@ export function buildDeviceWorkspaceRows(
   connectionMode: TrackingConnectionStatus['mode'] = 'online',
   unlisted: ReadonlyMap<string, string> = new Map(),
 ): readonly DeviceWorkspaceRow[] {
-  const latestPositionByDevice = new Map(
-    // Same newest-known-fix choice as the map marker, so list and marker never disagree.
-    selectNewestKnownFixes(snapshot.positions, snapshot.breadcrumbs).map(
-      (position) => [position.device_id, position] as const,
-    ),
-  )
+  // Same newest-known-fix choice as the map marker, so list and marker never disagree.
+  const selected = selectNewestKnownFixes(snapshot.positions, snapshot.breadcrumbs)
+  const latestPositionByDevice = new Map(selected.map(position => [position.device_id, position]))
   const unconfirmedCurrentDeviceIds = new Set(snapshot.unconfirmedCurrentDeviceIds)
+  const jumps = gpsJumpDevices(snapshot, undefined, selected)
 
   return [...snapshot.devices]
     .map((device) => {
@@ -89,6 +89,7 @@ export function buildDeviceWorkspaceRows(
       const confirmed = connectionMode === 'online' && !rosterWarning && !unconfirmedCurrentDeviceIds.has(device.device_id)
       return {
         deviceId: device.device_id,
+        ...(jumps.has(device.device_id) ? { gpsJump: true } : {}),
         ...(rosterWarning ? { rosterWarning } : {}),
         name: device.name,
         status: confirmed ? device.status : 'unknown' as const,
@@ -239,6 +240,7 @@ export function buildDeviceWorkspaceSummary(
       'Tracking feed healthy.',
       (phase === 'active' || phase === 'paused') && rows.some((row) => !row.hasFix),
       rows.some(row => row.rosterWarning),
+      rows.some(row => row.gpsJump),
     ),
   }
 }

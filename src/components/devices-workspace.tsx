@@ -394,6 +394,7 @@ function DevicesWorkspaceContent(props: {
                     testId={`device-fix-time-${selectedRow.deviceId}`}
                   />
                   <Detail label="Source" value={selectedRow.sourceDisplay} />
+                  {selectedRow.gpsJump ? <Detail label="GPS jump" value="Verify position by radio" /> : null}
                   {selectedRow.ingestWarning === null ? null : (
                     <Detail label="Position Data" value={selectedRow.ingestWarning} />
                   )}
@@ -542,8 +543,9 @@ function DeviceRow({ zoomRef, ...props }: {
   // the full row below the actions and keep them associated with the name.
   const warningId = useId()
   const warningClass = `mt-1 text-[10px] font-bold uppercase tracking-wide text-amber-300 ${compact ? 'break-words' : 'truncate'}`
-  const warnings = props.row.stationaryAttention || props.row.ingestWarning !== null ? (
+  const warnings = props.row.gpsJump || props.row.stationaryAttention || props.row.ingestWarning !== null ? (
     <div className={compact ? 'col-span-full min-w-0' : undefined} id={warningId}>
+      {props.row.gpsJump ? <p className={warningClass}>GPS jump</p> : null}
       {props.row.stationaryAttention ? (
         <p
           className={warningClass}

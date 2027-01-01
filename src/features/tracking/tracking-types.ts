@@ -55,6 +55,8 @@ export type NormalizedTrackingPosition = {
   readonly device_cache_stale: boolean
   /** Older cache selectors could space displayed fixes further apart than recorded. */
   readonly trail_spacing_unverified?: true
+  /** Display only. The thinned interval before this fix spans a suspected jump. */
+  readonly trail_jump_before?: 'endpoint' | 'span'
 }
 
 export type BreadcrumbDeviceBudget = {
@@ -78,6 +80,8 @@ export type BreadcrumbSnapshotMetadata = {
 }
 
 export type TrackingSnapshot = {
+  /** Presentation only. Also covers successive live reports while history is unavailable. */
+  readonly gpsJumpDeviceIds?: readonly string[]
   /** Map projection only. Never persist as position evidence. */
   readonly trailBoundaries?: import('../../../shared/trail-path.mjs').TrailBoundaries
   /** Withhold live lines until both mission lists are available. */

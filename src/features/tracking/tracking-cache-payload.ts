@@ -121,10 +121,12 @@ export async function limitTrackingCacheBreadcrumbs(
 
   const thinned: CacheDeviceThinning[] = []
   const retainedPositions = new Set<NormalizedTrackingPosition>()
+  // Keep the original poll order even for copies marked with a new break.
+  const replacements = new Map<NormalizedTrackingPosition, NormalizedTrackingPosition>()
   let thinningWork = 0
   for (let index = 0; index < deviceTrails.length; index += 1) {
     const [deviceId, trail] = deviceTrails[index]!
-    const result = thinDeviceTrailToBudget(trail, quotas[index]!)
+    const result = thinDeviceTrailToBudget(trail, quotas[index]!, replacements)
     for (const position of result.positions) retainedPositions.add(position)
     thinned.push({
       deviceId,
@@ -143,6 +145,7 @@ export async function limitTrackingCacheBreadcrumbs(
   for (let index = 0; index < breadcrumbs.length; index += 1) {
     const position = breadcrumbs[index]!
     if (retainedPositions.has(position)) retained.push(position)
+    else if (replacements.has(position)) retained.push(replacements.get(position)!)
     if ((index + 1) % TRACKING_CACHE_SELECTION_WORK_CHUNK === 0) {
       await yieldControl()
     }
@@ -382,6 +385,8 @@ function normalizeCachedPosition(
         Date.parse(timestamp) - Date.parse(entry.clock_conflict_received_at) > FIX_TIME_AHEAD_TOLERANCE_MS
         ? { clock_conflict_received_at: entry.clock_conflict_received_at } : {}),
       ...(entry.trail_spacing_unverified === true ? { trail_spacing_unverified: true as const } : {}),
+      ...(entry.trail_jump_before === 'endpoint' || entry.trail_jump_before === 'span'
+        ? { trail_jump_before: entry.trail_jump_before } : {}),
       source: readOptionalString(entry.source, 'Cached tracking source'),
       data_origin: 'cache',
       cache_age_seconds: readOptionalFiniteNumber(

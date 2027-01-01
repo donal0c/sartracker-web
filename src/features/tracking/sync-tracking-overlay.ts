@@ -535,6 +535,7 @@ function syncIncrementalTrackingSource(
   )
   // History can supply the newest marker fix even when the current poll is unchanged.
   const deviceFeaturesChanged = changedBreadcrumbDeviceIds.size > 0 ||
+    JSON.stringify(previous.snapshot.gpsJumpDeviceIds) !== JSON.stringify(snapshot.gpsJumpDeviceIds) ||
     previous.snapshot.devices !== snapshot.devices ||
     previous.snapshot.positions !== snapshot.positions ||
     previous.attentionKey !== attentionKey

@@ -1,9 +1,11 @@
 import { sourceProvenance, type DeviceWorkspaceRow } from '../tracking/device-workspace-model'
+import { GPS_JUMP_WARNING } from '../tracking/gps-jump'
 import { DEFAULT_DEVICE_STALE_THRESHOLD_MS, FIX_TIME_AHEAD_TOLERANCE_MS } from '../tracking/tracking-snapshot-health'
 
 export type PersonTone = 'ok' | 'attention'
 
 export type PersonRow = {
+  readonly gpsJump?: boolean
   readonly deviceId: string
   readonly name: string
   readonly lastContact: string
@@ -69,6 +71,7 @@ function describePerson(row: DeviceWorkspaceRow, time: ReturnType<typeof describ
   // The age of the position being drawn, never of the last contact with the device.
   const { age, uncertain } = time
   const notes: string[] = []
+  if (row.gpsJump) notes.push(GPS_JUMP_WARNING)
   if (row.rosterWarning) notes.push(row.rosterWarning)
   // SAR-QA-016: a stationary warning stays visible until movement clears it.
   if (row.stationaryAttention) {
@@ -96,7 +99,7 @@ function describePerson(row: DeviceWorkspaceRow, time: ReturnType<typeof describ
   if (pausedOwnProblem !== null) notes.push(pausedOwnProblem)
   if (row.ingestWarning !== null) notes.push('bad position report rejected')
   if (notes.length > 0) {
-    const ownProblem = row.rosterWarning || quietBeforeStop || pausedOwnProblem !== null || uncertain || row.ingestWarning !== null || (live && sourceProvenance(row) !== 'Last known')
+    const ownProblem = row.gpsJump || row.rosterWarning || quietBeforeStop || pausedOwnProblem !== null || uncertain || row.ingestWarning !== null || (live && sourceProvenance(row) !== 'Last known')
     const urgency = row.stationaryAttention ? (row.attentionAcknowledged ? 1 : 0) : ownProblem ? 2 : SHARED_OUTAGE_URGENCY
     return { statusText: notes.join(' · '), tone: 'attention', urgency, onlyPaused: paused && !live && urgency === SHARED_OUTAGE_URGENCY }
   }
@@ -118,6 +121,7 @@ export function buildPeopleRows(
     const { age, warning, uncertain } = time
     const lastKnown = !liveness.live || row.dataOrigin === 'cache' || row.currentUnconfirmed || row.rosterWarning
     const notes = [
+      row.gpsJump ? GPS_JUMP_WARNING : null,
       row.rosterWarning,
       lastKnown ? 'Last known' : row.status === 'offline' ? 'Offline' : row.status === 'unknown' ? 'Not confirmed' : null,
       time.staleReport ? 'Out of date report' : warning && !uncertain ? 'Out of date' : null,
@@ -125,6 +129,7 @@ export function buildPeopleRows(
     ].filter(Boolean)
     return {
       deviceId: row.deviceId,
+      ...(row.gpsJump ? { gpsJump: true } : {}),
       name: row.name,
       // Traccar device lastUpdate only. A successful poll or a GPS fix is not a contact time.
       lastContact: row.lastSeenDisplay === 'N/A' ? 'Unknown' : row.lastSeenDisplay,

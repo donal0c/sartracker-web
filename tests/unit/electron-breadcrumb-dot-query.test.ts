@@ -832,6 +832,7 @@ function createDatabase(databasePath: string, initialize = true) {
         source_position_id TEXT,
         lat REAL NOT NULL,
         lon REAL NOT NULL,
+        accuracy REAL,
         timestamp TEXT NOT NULL,
         data_origin TEXT NOT NULL,
         timestamp_source TEXT DEFAULT 'fix',

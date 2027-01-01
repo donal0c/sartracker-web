@@ -63,8 +63,8 @@ it('keeps bends after days of jitter, including SQLite reload [SAR-FIELD-007]', 
   expect(result.metadata.deviceBudgets[0]!.targetGeometryErrorSatisfied).toBe(false)
   const db = new Database(':memory:')
   try {
-    db.exec('CREATE TABLE positions(mission_id, device_id, source_position_id, timestamp, lat, lon, timestamp_source)')
-    const insert = db.prepare("INSERT INTO positions VALUES ('m', '7', ?, ?, ?, ?, 'fix')")
+    db.exec('CREATE TABLE positions(mission_id, device_id, source_position_id, timestamp, lat, lon, timestamp_source, accuracy)')
+    const insert = db.prepare("INSERT INTO positions VALUES ('m', '7', ?, ?, ?, ?, 'fix', NULL)")
     db.transaction(() => {
       for (const p of raw) insert.run(p.id, p.timestamp, p.lat, p.lon)
     })()

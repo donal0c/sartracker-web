@@ -1,6 +1,7 @@
 import type { MissionRuntimePhase } from '../mission/mission-store'
 import type { TrackingConnectionStatus } from './tracking-types'
 import { isCriticalTrackingTrustWarning } from './tracking-trust-warning'
+import { GPS_JUMP_WARNING } from './gps-jump'
 
 /** Describes connection trust without equating a reachable feed with fresh positions. */
 export function describeTrackingHealth(status: TrackingConnectionStatus, phase: MissionRuntimePhase, staleCount: number, unverifiedCount = 0): { label: string; tone: 'success' | 'warning' | 'neutral' | 'alert' } {
@@ -57,9 +58,10 @@ export function describeTrackingFeed(
   healthyText: string,
   awaitingPositions = false,
   unlisted = false,
+  gpsJump = false,
 ): { readonly headline: string; readonly tone: TrackingFeedTone } {
   const roster = 'Check the device roster'
-  const withRoster = (text: string) => unlisted ? `${text} · ${roster}` : text
+  const withRoster = (text: string) => [text, unlisted && roster, gpsJump && GPS_JUMP_WARNING].filter(Boolean).join(' · ')
   if (status.warning !== null) {
     return { headline: withRoster(status.warning), tone: status.mode === 'offline' || isCriticalTrackingTrustWarning(status.warning) ? 'alert' : 'warning' }
   }
@@ -67,11 +69,11 @@ export function describeTrackingFeed(
   if (status.mode === 'offline') return { headline: withRoster(freshness === null ? 'Tracking offline.' : `Tracking offline · ${freshness}`), tone: 'alert' }
   if (status.mode !== 'online') {
     return freshness === null
-      ? { headline: withRoster('Tracking not connected.'), tone: unlisted ? 'warning' : 'neutral' }
+      ? { headline: withRoster('Tracking not connected.'), tone: unlisted || gpsJump ? 'warning' : 'neutral' }
       : { headline: withRoster(`Tracking not connected · ${freshness}`), tone: 'warning' }
   }
   if (freshness !== null) return { headline: withRoster(`Feed connected · ${freshness}`), tone: 'warning' }
-  if (unlisted) return { headline: roster, tone: 'warning' }
+  if (unlisted || gpsJump) return { headline: withRoster(''), tone: 'warning' }
   if (awaitingPositions) return { headline: AWAITING_POSITIONS, tone: 'warning' }
   return { headline: healthyText, tone: 'success' }
 }
