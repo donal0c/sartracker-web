@@ -202,7 +202,7 @@ const {
   normalizeCoverageInvalidationDrain,
   recordAcceptedCoveragePositions,
 } = require('./coverage-ledger.cjs')
-const { withdrawOpenMissionHistoryClaims } = require('./coverage-history-completeness.cjs')
+const { needsHistoryRecheck, withdrawOpenMissionHistoryClaims } = require('./coverage-history-completeness.cjs')
 const { installLiveOnlyIndexes } = require('./live-only-indexes.cjs')
 
 // 14 added GPX restoration and its replay visibility history [DON-309].
@@ -4952,6 +4952,17 @@ function migrate(db, archiveDirectory) {
     // Existing targets stay unknown until a real request or acknowledged chunk supplies one.
     ensureColumnExists(db, 'tracking_history_checkpoints', 'requested_until', 'TEXT')
     ensureColumnExists(db, 'tracking_history_checkpoints', 'requested_from', 'TEXT')
+    if (!columnExists(db, 'tracking_history_checkpoints', 'recheck_until')) {
+      db.exec('ALTER TABLE tracking_history_checkpoints ADD COLUMN recheck_until TEXT')
+      // Earlier builds stamped the rewind and its audit event with the same
+      // timestamp. Carry over those untouched withdrawals only. Other gaps
+      // are not evidence of an interruption.
+      db.exec(`UPDATE tracking_history_checkpoints AS checkpoint SET recheck_until = requested_until
+        WHERE mission_id IN (SELECT id FROM missions WHERE status IN ('active', 'paused'))
+          AND reconciled_until = history_from AND requested_until > history_from
+          AND EXISTS (SELECT 1 FROM mission_events AS event WHERE event.mission_id = checkpoint.mission_id
+            AND event.timestamp = checkpoint.updated_at AND event.event_type = 'tracking_history_recheck_required')`)
+    }
     ensureColumnExists(db, 'markers', 'updated_by', 'TEXT')
     ensureColumnExists(db, 'markers', 'coordinator_ids', 'TEXT')
     ensureColumnExists(db, 'markers', 'attachment_path', 'TEXT')
@@ -6593,6 +6604,7 @@ function withTrailPauses(db, mission) {
   const pauses = readTrailPauses(db, mission.id)
   const suspectFixes = readSuspectFixes(db, mission.id)
   return { ...mission, ...(pauses.length ? { trail_pauses: pauses } : {}),
+    ...(needsHistoryRecheck(db, mission.id) ? { history_recheck_required: true } : {}),
     ...(suspectFixes.length ? { suspect_fixes: suspectFixes } : {}) }
 }
 
@@ -6706,6 +6718,9 @@ function finishMission(db, missionId) {
   const additionalPausedSeconds =
     mission.status === 'paused' ? calculatePausedSeconds(mission.pause_time, timestamp) : 0
   const transaction = db.transaction(() => {
+    if (needsHistoryRecheck(db, missionId)) {
+      throw new Error('Tracking history may be missing after an interruption. Resume tracking and reconnect to the server so the app can check it again before Finish. If a tracker stays unavailable, contact support.')
+    }
     const incompleteBackfillCount = db.prepare(`SELECT COUNT(*) AS count
       FROM participant_backfill_checkpoints
       WHERE mission_id = ? AND completed = 0`)
@@ -9594,7 +9609,7 @@ function persistTrackingHistoryBatch(
     'SELECT id FROM devices WHERE mission_id = ? AND device_id = ?',
   )
   const readCheckpoint = db.prepare(
-    `SELECT history_from, reconciled_until
+    `SELECT history_from, reconciled_until, recheck_until
      FROM tracking_history_checkpoints
      WHERE mission_id = ? AND device_id = ?`,
   )
@@ -9630,6 +9645,7 @@ function persistTrackingHistoryBatch(
     }
 
     let historyChanged = false
+    let completedRecheck = false
     for (const request of input.requests ?? []) {
       const deviceId = typeof request?.device_id === 'string' ? request.device_id.trim() : ''
       if (!deviceId || deviceExists.get(input.mission_id, deviceId) === undefined) throw new Error('History request device is unavailable.')
@@ -9674,6 +9690,8 @@ function persistTrackingHistoryBatch(
         )
       }
       const existing = readCheckpoint.get(input.mission_id, deviceId)
+      // An unbounded cursor cannot prove that the interrupted span was reread.
+      if (existing?.recheck_until != null && checkpoint.reconciled_from === undefined) continue
       let establishesEarlierPrefix = false
       // Only an acknowledged contiguous interval can move the evidence frontier.
       if (checkpoint.reconciled_from !== undefined) {
@@ -9715,9 +9733,14 @@ function persistTrackingHistoryBatch(
         now(),
       )
       historyChanged = true
+      completedRecheck ||= existing?.recheck_until != null && storedReconciledUntil >= existing.recheck_until
       db.prepare(`UPDATE tracking_history_checkpoints SET requested_until = MAX(COALESCE(requested_until, ?), ?),
+        recheck_until = CASE WHEN reconciled_until >= recheck_until THEN NULL ELSE recheck_until END,
         requested_from = MIN(COALESCE(requested_from, ?), ?) WHERE mission_id = ? AND device_id = ?`)
         .run(reconciledUntil, reconciledUntil, historyFrom, historyFrom, input.mission_id, deviceId)
+    }
+    if (completedRecheck && !needsHistoryRecheck(db, input.mission_id)) {
+      appendEvent(db, input.mission_id, 'tracking_history_recheck_completed', {}, now())
     }
     if (historyChanged) bumpCoverageChangeSequence(db, input.mission_id, now())
   })

@@ -153,7 +153,7 @@ export async function loadReplayMap(input: {
     const evidenceChanged = changedBeforeDrawing || changedWhileDrawing
     const hasLimitations = limitations.length > 0 || data.limitations.length > 0
     // The full limitation list is below the filters, out of view while inspecting the map.
-    const positionWarnings = limitations.filter(entry => entry.code.startsWith('gpx_position_'))
+    const positionWarnings = limitations.filter(entry => entry.code.startsWith('gpx_position_') || entry.code === 'history_recheck_required')
     const showOtherWarnings = limitations.length > positionWarnings.length || data.limitations.length > 0
     const message = hasLimitations
       ? [...positionWarnings.map(entry => entry.message), ...(showOtherWarnings ? ['Map loaded with evidence limitations; see the warnings below.'] : [])].join(' ')

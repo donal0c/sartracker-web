@@ -27,6 +27,11 @@ afterEach(() => {
 })
 
 describe('coverage status panel [DON-275]', () => {
+  it('keeps the interruption warning visible beside a stalled map', () => {
+    render(state('partial', { blockers: ['history_reconciliation_incomplete', 'history_recheck_required'], stalled: true }))
+    expect(host.textContent).toContain('Tracking history may be missing')
+    expect(host.textContent).toContain('Finish')
+  })
   it.each(['complete', 'partial', 'error'] as const)('never claims hidden history is shown in dots mode (%s)', (status) => {
     render(state(status), { dotsOnly: true })
     expect(host.textContent).toContain('History lines are hidden')

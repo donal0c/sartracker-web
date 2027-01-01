@@ -204,6 +204,7 @@ function readCoverageClaimSnapshot(database, input) {
   if (historyGap !== null) blockers.push('history_reconciliation_incomplete')
   // Added beside the general blocker, never instead of it, to say what is missing [DON-472].
   if (historyGap === 'before_finish') blockers.push('history_gap_before_finish')
+  if (historyGap === 'interrupted') blockers.push('history_recheck_required')
   for (const key of input.selectedKeys) {
     const identity = createChunkMapKey(key.device_id, key.period_kind, key.period_id)
     const chunk = allowedKeys.has(identity)

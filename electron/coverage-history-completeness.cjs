@@ -5,13 +5,15 @@
  *
  * Returns null when all of it was read; 'before_finish' when every device was
  * read through everything the app asked for or holds, and only the stretch from
- * there to Finish, however long, was not; and 'incomplete' for anything else [DON-472].
+ * there to Finish, however long, was not; 'interrupted' for a pending reread
+ * after renderer loss, and 'incomplete' for anything else [DON-472].
  */
 function findCoverageHistoryGap(database, missionId, inventoryDeviceIds) {
   const mission = database.prepare('SELECT start_time, pause_time, finish_time FROM missions WHERE id = ?').get(missionId)
   if (mission === undefined) return 'incomplete'
-  const checkpoints = database.prepare(`SELECT device_id, history_from, reconciled_until, requested_from, requested_until
+  const checkpoints = database.prepare(`SELECT device_id, history_from, reconciled_until, requested_from, requested_until, recheck_until
     FROM tracking_history_checkpoints WHERE mission_id = ?`).all(missionId)
+  if (checkpoints.some(row => row.recheck_until !== null)) return 'interrupted'
   const chunks = database.prepare(`SELECT device_id, min_ts, max_ts FROM coverage_chunks
     WHERE mission_id = ?`).all(missionId)
   const byDevice = new Map(checkpoints.map((checkpoint) => [checkpoint.device_id, checkpoint]))
@@ -44,6 +46,12 @@ function hasUnreconciledCoverageHistory(database, missionId, inventoryDeviceIds)
   return findCoverageHistoryGap(database, missionId, inventoryDeviceIds) !== null
 }
 
+/** Checks only the frozen ranges from an interrupted session, never the moving live edge. */
+function needsHistoryRecheck(database, missionId) {
+  return database.prepare(`SELECT 1 FROM tracking_history_checkpoints
+    WHERE mission_id = ? AND recheck_until IS NOT NULL LIMIT 1`).get(missionId) !== undefined
+}
+
 /**
  * Withdraws the claim that open missions' saved history is complete, after a
  * window or app was lost. A reply it had received but not saved may be missing
@@ -53,16 +61,22 @@ function hasUnreconciledCoverageHistory(database, missionId, inventoryDeviceIds)
  * Returns the number of devices affected, per mission.
  */
 function withdrawOpenMissionHistoryClaims(database, updatedAt) {
+  // Even a first request without an answer may have had a reply in memory.
+  // Freeze the pre-loss target so subsequent live requests cannot move it.
+  const start = 'MIN(history_from, COALESCE(requested_from, history_from))'
+  const target = 'MAX(reconciled_until, COALESCE(requested_until, reconciled_until), COALESCE(recheck_until, reconciled_until))'
+  const changed = `(${target} > ${start} AND
+    (reconciled_until > ${start} OR recheck_until IS NULL OR recheck_until < ${target}))`
   const affected = database.prepare(`SELECT checkpoint.mission_id, COUNT(*) AS device_count
     FROM tracking_history_checkpoints AS checkpoint
     JOIN missions ON missions.id = checkpoint.mission_id
-    WHERE missions.status IN ('active', 'paused') AND checkpoint.reconciled_until > checkpoint.history_from
+    WHERE missions.status IN ('active', 'paused') AND ${changed}
     GROUP BY checkpoint.mission_id`).all()
   const withdraw = database.prepare(`UPDATE tracking_history_checkpoints
-    SET reconciled_until = history_from, updated_at = ?
-    WHERE mission_id = ? AND reconciled_until > history_from`)
+    SET recheck_until = ${target}, history_from = ${start}, reconciled_until = ${start}, updated_at = ?
+    WHERE mission_id = ? AND ${changed}`)
   for (const { mission_id: missionId } of affected) withdraw.run(updatedAt, missionId)
   return affected.map((row) => ({ missionId: row.mission_id, deviceCount: row.device_count }))
 }
 
-module.exports = { findCoverageHistoryGap, hasUnreconciledCoverageHistory, withdrawOpenMissionHistoryClaims }
+module.exports = { findCoverageHistoryGap, hasUnreconciledCoverageHistory, needsHistoryRecheck, withdrawOpenMissionHistoryClaims }

@@ -21,6 +21,8 @@ export type Mission = {
   readonly start_time: string
   readonly pause_time: string | null
   readonly trail_pauses?: readonly string[]
+  /** Recovery-screen snapshot only. The store checks again atomically at Finish. */
+  readonly history_recheck_required?: boolean
   readonly suspect_fixes?: readonly import('../../../shared/trail-path.mjs').SuspectFix[]
   readonly finish_time: string | null
   readonly paused_seconds: number

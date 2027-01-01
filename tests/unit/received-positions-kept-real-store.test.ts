@@ -5,8 +5,12 @@ import { createRequire } from 'node:module'
 import { Worker } from 'node:worker_threads'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { ResumeMissionChoice } from '../../src/components/workspace/resume-mission-choice'
 
 import { useMissionStore } from '../../src/features/mission/mission-store'
+import type { Mission, MissionReplayReadResult, PersistTrackingHistoryBatchInput } from '../../src/infrastructure/mission-store/tauri-mission-store'
 import {
   createPollingManager,
   type PollingManager,
@@ -26,6 +30,12 @@ import type { NormalizedTrackingPosition, TrackingSnapshot } from '../../src/fea
 type BulkInput = { readonly mission_id: string; readonly positions: readonly unknown[] }
 type DeliveryStore = Parameters<typeof createRejectionEvidenceDelivery>[0]['missionStore']
 type RealStore = {
+  readonly getRecoverableMission: () => Promise<Mission | null>
+  readonly holdMissionForRecovery: (id: string) => Promise<Mission>
+  readonly resumeRecoveredMission: (id: string) => Promise<Mission>
+  readonly finishMission: (id: string) => Promise<Mission>
+  readonly readMissionReplay: (input: { missionId: string; selectedTime: string; trackLimit: number }) => Promise<MissionReplayReadResult>
+  readonly persistTrackingHistoryBatch: (input: PersistTrackingHistoryBatchInput) => Promise<unknown>
   readonly close: () => void
   readonly prepareClose: () => Promise<void>
   readonly getActiveMission: () => Promise<{ readonly id: string } | null>
@@ -49,6 +59,7 @@ type RealStore = {
   }[]>
 }
 type SqliteReader = {
+  readonly exec: (sql: string) => unknown
   readonly prepare: (sql: string) => { readonly get: (...values: unknown[]) => unknown; readonly all: (...values: unknown[]) => unknown[] }
   readonly close: () => void
 }
@@ -457,7 +468,7 @@ describe('positions already received from the tracking server [DON-462]', () => 
 
   // A re-check covers history already marked complete, so the stored request
   // target alone shows no gap. Main withdraws the claim when it finds the crash.
-  it('shows history may be missing after a crash in a re-check, until the next run saves it', async () => {
+  it.each([false, true])('shows history may be missing after a crash in a re-check, until the next run saves it (upgrade=%s)', async (upgrade) => {
     const startedAt = Date.now()
     const tracking = await startTracking({
       missionHours: 1,
@@ -487,7 +498,33 @@ describe('positions already received from the tracking server [DON-462]', () => 
     await reopened.withdrawOpenMissionHistoryClaims()
     const events = await reopened.listMissionEvents(tracking.missionId)
     expect(events.filter(({ event_type }) => event_type === 'tracking_history_recheck_required')).toHaveLength(1)
+    const id = tracking.missionId
+    const replay = (store: RealStore) => store.readMissionReplay({ missionId: id, selectedTime: new Date().toISOString(), trackLimit: 100 })
+    const mission = await reopened.holdMissionForRecovery(id)
+    expect(mission).toMatchObject({ history_recheck_required: true })
+    const screen = document.createElement('div')
+    screen.innerHTML = renderToStaticMarkup(createElement(ResumeMissionChoice, {
+      mission, busy: false, onStartNew: vi.fn(), onResume: vi.fn(),
+    }))
+    expect(screen.textContent).toMatch(/tracking history may be missing/i)
+    expect(screen.querySelector<HTMLButtonElement>('[data-testid=start-screen-start-new-instead]')?.disabled).toBe(true)
+    expect(screen.querySelector<HTMLButtonElement>('[data-testid=start-screen-resume-btn]')?.disabled).toBe(false)
+    expect((await replay(reopened)).limitations.map(item => item.code)).toContain('history_recheck_required')
+    await expect(reopened.finishMission(id)).rejects.toThrow(/tracking history/i)
     await closeStore(reopened)
+
+    if (upgrade) {
+      // Earlier builds saved the reset and its matching audit event without the new target.
+      const old = new Database(path.join(crashed, 'mission-store.sqlite'), { readonly: false })
+      try { old.exec('ALTER TABLE tracking_history_checkpoints DROP COLUMN recheck_until') } finally { old.close() }
+    }
+
+    // Neither another cold start nor the act of resuming proves the reply was saved.
+    const cold = createElectronMissionStore({ userDataPath: crashed })
+    expect(await cold.getRecoverableMission()).toMatchObject({ history_recheck_required: true })
+    await cold.resumeRecoveredMission(id)
+    await expect(cold.finishMission(id)).rejects.toThrow(/tracking history/i)
+    await closeStore(cold)
 
     const restarted = await startTracking({
       missionHours: 1,
@@ -498,7 +535,46 @@ describe('positions already received from the tracking server [DON-462]', () => 
     })
     await vi.waitFor(async () => { await expect(restarted.savedIds()).resolves.toEqual(['late-upload']) }, { timeout: 10_000 })
     await vi.waitFor(() => { expect(restarted.historyMayBeMissing()).toBe(false) }, { timeout: 10_000 })
+    expect((await replay(restarted.store)).limitations.map(item => item.code)).not.toContain('history_recheck_required')
+    await expect(restarted.store.finishMission(id)).resolves.toMatchObject({ status: 'finished' })
   }, 30_000)
+
+  it.each([false, true])('only an interruption requires the original ranges to be reread (loss=%s)', async (loss) => {
+    const userDataPath = await mkdtemp(path.join(tmpdir(), 'sartracker-history-resume-'))
+    cleanups.push(() => rm(userDataPath, { recursive: true, force: true }))
+    const store = createElectronMissionStore({ userDataPath })
+    cleanups.push(() => closeStore(store))
+    const start = new Date(Date.now() - HOUR_MS).toISOString()
+    const middle = new Date(Date.now() - 30 * 60_000).toISOString()
+    const end = new Date(Date.now() - 10 * 60_000).toISOString()
+    const { id } = await store.createMission({ name: 'Interrupted history', start_time: start })
+    const devices = ['present', 'away']
+    for (const device_id of devices) {
+      await store.upsertDevice({ mission_id: id, device_id, name: device_id, color: '#336699', status: 'online' })
+    }
+    const save = (device_id: string, reconciled_from: string, reconciled_until: string) =>
+      store.persistTrackingHistoryBatch({ mission_id: id, positions: [],
+        checkpoints: [{ device_id, history_from: start, reconciled_from, reconciled_until }] })
+    await save('present', start, end)
+    // The second tracker was interrupted even before its first answer.
+    await store.persistTrackingHistoryBatch({ mission_id: id, positions: [], checkpoints: [],
+      requests: [{ device_id: 'away', history_from: start, requested_until: end }] })
+    if (loss) {
+      await store.withdrawOpenMissionHistoryClaims()
+      await save('present', start, end)
+      await save('away', middle, end) // detached suffix
+      await store.persistTrackingHistoryBatch({ mission_id: id, positions: [],
+        checkpoints: [{ device_id: 'away', history_from: start, reconciled_until: end }] }) // unknown start
+      await expect(store.finishMission(id)).rejects.toThrow(/tracking history/i)
+      await save('away', start, middle)
+      await expect(store.finishMission(id)).rejects.toThrow(/tracking history/i)
+      await store.persistTrackingHistoryBatch({ mission_id: id, positions: [], checkpoints: [],
+        requests: [{ device_id: 'away', history_from: start, requested_until: new Date().toISOString() }] })
+      await save('away', middle, end)
+    }
+    // Ordinary later requests and the tail before Finish do not extend the recovery hold.
+    await expect(store.finishMission(id)).resolves.toMatchObject({ status: 'finished' })
+  })
 
   it.each([
     ['while a background worker is writing', false],

@@ -34,6 +34,7 @@ export function MissionReplayTab(props: {
   readonly replay: MissionReplayRuntimeState
 }) {
   const result = props.replay.result
+  const recheck = result?.limitations.find(item => item.code === 'history_recheck_required')
   const [liveDefaultTime, setLiveDefaultTime] = useState(props.missionEndTime)
   const acceptedSelectedTime = result?.selectedTime
     ?? props.replay.selectedTime
@@ -67,6 +68,7 @@ export function MissionReplayTab(props: {
   const localTimeChoices = readDublinChoices(selectedLocalTime)
 
   return <div className="space-y-4" data-testid="mission-replay-workspace">
+    {recheck && <p className="rounded-xl border border-amber-400/40 bg-amber-400/10 p-4 text-sm text-amber-100" data-testid="mission-replay-limitation-history_recheck_required" role="alert">{recheck.message}</p>}
     <section className="rounded-2xl border border-sky-400/40 bg-sky-400/10 p-5">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
@@ -145,7 +147,7 @@ export function MissionReplayTab(props: {
           {result.nextCursor !== null ? <button className="rounded-lg border border-stone-600 bg-stone-800 px-3 py-2 text-xs text-stone-100" data-testid="mission-replay-load-more" disabled={props.replay.loadingMore} onClick={() => void props.controller?.loadNextReplayChunk()} type="button">{props.replay.loadingMore ? 'Loading next exact page…' : 'Later exact page'}</button> : null}
         </div>
       </section>
-      {result.limitations.map((item) => <p className="rounded-xl border border-amber-400/40 bg-amber-400/10 p-4 text-sm text-amber-100" data-testid={`mission-replay-limitation-${item.code}`} key={item.code}><strong>Evidence limitation:</strong> {item.message}</p>)}
+      {result.limitations.filter(item => item !== recheck).map((item) => <p className="rounded-xl border border-amber-400/40 bg-amber-400/10 p-4 text-sm text-amber-100" data-testid={`mission-replay-limitation-${item.code}`} key={item.code}><strong>Evidence limitation:</strong> {item.message}</p>)}
       <div className="grid gap-4 md:grid-cols-4">
         <Metric label="Versioned objects" value={result.totalObjectCount} />
         <Metric label="Outing states" value={result.objectTypeCounts.outing ?? 0} />

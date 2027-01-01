@@ -1,6 +1,6 @@
 import { lazy, Suspense, useLayoutEffect, useState, type ReactNode } from 'react'
 
-import { ResumeMissionChoice } from './workspace/resume-mission-choice'
+import { HistoryRecheckWarning, ResumeMissionChoice } from './workspace/resume-mission-choice'
 
 import { useMissionControlViewModel, type HistoryRetryState } from '../features/mission/use-mission-control-view-model'
 import { formatMissionDuration } from '../features/mission/mission-timers'
@@ -638,11 +638,13 @@ export function MissionControlPanel({
             <p>{recoverableMission.name}</p>
             <p>Started: {new Date(recoverableMission.start_time).toLocaleString()}</p>
           </div>
-          <p className="mt-3 text-[12px] leading-relaxed text-amber-100">
-            A recoverable mission was found after a reload or interrupted session. Resume it
-            to continue the same operational record, or start fresh only if this is not the
-            current incident.
-          </p>
+          {recoverableMission.history_recheck_required ? <HistoryRecheckWarning /> : (
+            <p className="mt-3 text-[12px] leading-relaxed text-amber-100">
+              A recoverable mission was found after a reload or interrupted session. Resume it
+              to continue the same operational record, or start fresh only if this is not the
+              current incident.
+            </p>
+          )}
           <p className="mt-2 text-[12px] leading-relaxed text-amber-100">
             A mission that was running carries on. A mission you had paused stays paused
             until you resume it from the mission panel.
@@ -658,7 +660,7 @@ export function MissionControlPanel({
             </button>
             <button
               className="flex-1 bg-stone-800 px-3 py-2 text-[12px] font-semibold text-stone-200 hover:bg-stone-700 disabled:cursor-not-allowed disabled:opacity-40"
-              disabled={Boolean(trackingStoppedNote)}
+              disabled={Boolean(trackingStoppedNote) || recoverableMission.history_recheck_required}
               onClick={() => void startFresh()}
               type="button"
             >

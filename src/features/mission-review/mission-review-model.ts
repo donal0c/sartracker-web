@@ -579,6 +579,8 @@ const EVENT_TITLES: Record<
   mission_paused: { title: 'Mission Paused', description: 'Mission paused.' },
   mission_resumed: { title: 'Mission Resumed', description: 'Mission resumed.' },
   mission_finished: { title: 'Mission Finished', description: 'Mission finished.' },
+  tracking_history_recheck_required: { title: 'Tracking interrupted', description: 'Positions may be missing. The interrupted history needs checking again.' },
+  tracking_history_recheck_completed: { title: 'Tracking history checked again', description: 'The app reread the interrupted intervals from the tracking server.' },
   mission_backup_synced: { title: 'Backup Synced', description: 'Backup snapshot refreshed.' },
   mission_backup_integrity_failed: { title: 'Backup Refused', description: 'A backup copy failed its integrity check; the last good backup was kept.' },
   mission_archived: { title: 'Archive Created', description: null },

@@ -25,6 +25,7 @@ export const COVERAGE_INCOMPLETE_ATTENTION_MS = 180_000
 export const ATTENTION_BLOCKERS: ReadonlySet<string> = new Set([
   'history_reconciliation_incomplete',
   'history_gap_before_finish',
+  'history_recheck_required',
   'ingest_health_degraded',
   'renderer_evidence_degraded',
 ])

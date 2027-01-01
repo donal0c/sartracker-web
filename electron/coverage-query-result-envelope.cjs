@@ -12,6 +12,7 @@ const COVERAGE_BLOCKERS = new Set([
   'backfill_incomplete',
   'history_reconciliation_incomplete',
   'history_gap_before_finish',
+  'history_recheck_required',
   'chunk_missing',
   'chunk_not_fresh',
 ])
