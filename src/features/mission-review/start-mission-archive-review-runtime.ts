@@ -10,8 +10,8 @@ import type {
   MissionStore,
 } from '../../infrastructure/mission-store/tauri-mission-store'
 import { sameMissionArchiveImmutableIdentity } from '../mission/mission-archive-identity'
-import { verificationReason } from '../mission/archive-failure-guidance'
-import { ARCHIVE_RECOVERY_GUIDANCE, archiveRecoveryGuidance, isCorrectionRecoveryBlocked, readMissionArchiveErrorCode } from '../mission/mission-archive-error'
+import { firstFailureNote, verificationReason } from '../mission/archive-failure-guidance'
+import { ARCHIVE_RECOVERY_GUIDANCE, archiveRecoveryGuidance, isCorrectionRecoveryBlocked, readFirstArchiveFailureCode, readMissionArchiveErrorCode } from '../mission/mission-archive-error'
 import { readMissionCorrectionEvidenceRecoveryFailure } from '../tracking/ingest-evidence-finalization-boundary'
 
 export type MissionArchiveReviewSession = ArchiveReviewPublicSession
@@ -875,6 +875,7 @@ export async function startMissionArchiveReviewRuntime(
           const code = readMissionArchiveErrorCode(error)
           if (code === 'ARCHIVE_REHYDRATE_CLEANUP_REQUIRED') {
             restoreFailure = `Archive correction was interrupted. ${ARCHIVE_RECOVERY_GUIDANCE}`
+              + firstFailureNote(readFirstArchiveFailureCode(error))
           } else if (code === 'ARCHIVE_REHYDRATE_ATTACHMENT_INVALID') {
             restoreFailure = 'Archive correction restore failed safely. The archived photos or their records could not be confirmed. Nothing was changed and the mission is still locked. Leave the mission files untouched. Export a support bundle and contact support.'
           } else if (isCorrectionRecoveryBlocked(code)) {

@@ -1665,7 +1665,13 @@
             <li>If you cancel, or saving fails, before the archive is sealed, the mission normally stays <strong>FINISHED</strong>
               and you can press <strong>Archive &amp; Lock</strong> again. You will get a fresh recovery code. If saving
               fails every time, stop retrying, leave all files in place and contact support. If SAR Tracker
-              says <strong>Archive recovery needs review</strong>, leave all files in place and contact support.</li>
+              says <strong>Archive recovery needs review</strong>, leave all files in place and contact support. If the message
+              also says <strong>The first problem was</strong>, pass on both codes.</li>
+            <li>A cancelled archive can leave an unfinished copy on the computer. SAR Tracker checks it the next time it starts with
+              no mission running, and clears it to free its space only if it is exactly the cancelled copy. An empty file stays in its place. Any other file is left untouched. Review records the result.
+              If the copy cannot be cleared, Review says so and SAR Tracker tries again at the next start.</li>
+            <li>Some earlier versions stopped all archiving after a cancel. SAR Tracker checks for this when it starts. If the
+              unfinished copy is intact, archiving works again and the copy is kept. If not, archiving stays blocked: leave all files in place and contact support.</li>
             <li>If the archive may be damaged or evidence checks keep failing, leave all files in place and contact support.</li>
           </ul>
           <figure class="screenshot narrow">

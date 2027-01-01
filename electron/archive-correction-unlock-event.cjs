@@ -94,11 +94,14 @@ function isCorrectionRelocationLedger(authority, relocations, missionId) {
 /**
  * Requires each restored photo to have one original, each original to have one restored
  * photo carrying its name, and each side to use one attachment folder of this mission,
- * written as the archive reader itself requires.
+ * written as the archive reader itself requires. Behind a linked folder, earlier versions
+ * restored photos under the resolved folder while new photos used the configured one, so
+ * photos from an earlier restore and photos the app saved may each have their own [DON-477].
+ * The mission history must then account for both: see provesPreviousFolders.
  */
 function hasConsistentPaths(missionId, relocations) {
   const sources = new Map()
-  const previousFolders = new Set()
+  const previousFolders = { restored: new Set(), saved: new Set() }
   const replacementFolders = new Set()
   for (const { previous, replacement } of relocations) {
     const source = previous.attachment_path
@@ -107,12 +110,41 @@ function hasConsistentPaths(missionId, relocations) {
     if (known !== undefined) continue
     if (![source, replacement.attachment_path].every((value) => isArchivedPath(value, missionId))) return false
     sources.set(replacement.attachment_path, source)
-    previousFolders.add(folderOf(source))
+    previousFolders[isCorrectionAttachmentTargetName(fileName(source)) ? 'restored' : 'saved'].add(folderOf(source))
     replacementFolders.add(folderOf(replacement.attachment_path))
     if (!isCorrectionAttachmentNameFrom(fileName(replacement.attachment_path), fileName(source))) return false
   }
   return new Set(sources.values()).size === sources.size
-    && previousFolders.size === 1 && replacementFolders.size === 1
+    && Object.values(previousFolders).every((folders) => folders.size <= 1) && replacementFolders.size === 1
+}
+
+/**
+ * Requires two different previous folders to be ones that the mission history recorded. Each
+ * photo from an earlier restore must have exactly the path that restore saved, and the photos the
+ * app saved must be in the folder used by this restore or in one an earlier restore read from.
+ */
+function provesPreviousFolders(database, missionId, unlockEventRowid, relocations) {
+  const restored = new Set()
+  let savedFolder = null
+  for (const { previous: { attachment_path: photo } } of relocations) {
+    if (isCorrectionAttachmentTargetName(fileName(photo))) restored.add(photo)
+    else savedFolder = folderOf(photo)
+  }
+  if (savedFolder === null || [...restored].every((photo) => folderOf(photo) === savedFolder)) return true
+  let isSavedFolderKnown = folderOf(relocations[0].replacement.attachment_path) === savedFolder
+  for (const { details_json: detailsJson } of database.prepare(`SELECT details_json FROM mission_events
+    WHERE mission_id = ? AND event_type = 'mission_unlocked' AND rowid < ? ORDER BY rowid DESC`)
+    .iterate(missionId, unlockEventRowid)) {
+    const earlier = parseBoundedMissionEventDetails('mission_unlocked', detailsJson, missionId)
+      ?.attachment_reference_relocations
+    if (!Array.isArray(earlier)) continue
+    for (const relocation of earlier) {
+      if (!isRelocatedPath(relocation?.previous) || !isRelocatedPath(relocation.replacement)) continue
+      restored.delete(relocation.replacement.attachment_path)
+      isSavedFolderKnown ||= folderOf(relocation.previous.attachment_path) === savedFolder
+    }
+  }
+  return restored.size === 0 && isSavedFolderKnown
 }
 
 /** Applies the archive reader's own rule for a photo path recorded on any platform. */
@@ -158,6 +190,7 @@ function matchesRestoredReferences(database, missionId, unlockEventRowid, reloca
         && reference.relativePath === (replacement.relative_path ?? null)
     })
     && matchesSavedAttachmentIds(database, missionId, unlockEventRowid, relocations)
+    && provesPreviousFolders(database, missionId, unlockEventRowid, relocations)
 }
 
 /**
@@ -439,6 +472,7 @@ module.exports = {
   matchesRestoredReferences,
   parseBoundedEventAuthority,
   parseBoundedMissionEventDetails,
+  provesPreviousFolders,
   serializeCorrectionUnlockDetails,
   summarizeOversizedCorrectionUnlock,
 }

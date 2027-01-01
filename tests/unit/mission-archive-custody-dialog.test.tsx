@@ -209,6 +209,18 @@ describe('MissionArchiveCustodyDialog [DON-248]', () => {
     expect(document.querySelector('[data-testid="archive-restart-custody"]')).toBeNull()
   })
 
+  it('names the first problem when archive recovery also failed [DON-477]', async () => {
+    render(createProps({
+      finalize: vi.fn().mockRejectedValue(new Error(
+        'untrusted detail (first failure ARCHIVE_DISK_FULL) (ARCHIVE_CUSTODY_RECOVERY_REQUIRED).')),
+    }))
+    enterValidPassphrase()
+    await issueAndConfirmRecoveryCode()
+    await clickAndFlush('archive-finalize')
+    expect(readDialogText()).toMatch(/recovery needs review.*first problem.*disk was full.*code ARCHIVE_DISK_FULL/iu)
+    expect(readDialogText()).not.toMatch(/untrusted detail/iu)
+  })
+
   it('requires a new code when desktop confirmation is no longer valid [DON-446]', async () => {
     render(createProps({
       finalize: vi.fn().mockRejectedValue(new Error('untrusted detail (ARCHIVE_RECOVERY_ISSUANCE_INVALID).')),

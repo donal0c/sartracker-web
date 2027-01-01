@@ -80,8 +80,10 @@ const {
 const {
   ACTIVE_ARCHIVE_CUSTODY_JOURNAL_KEY,
   hasOtherArchiveCustodyClaim,
+  readExactArchiveRequestDetails,
   createArchiveCustodyJournal,
 } = require('./archive-custody-journal.cjs')
+const { createCancelledArchiveLeftoverCleanup } = require('./archive-cancelled-leftovers.cjs')
 const {
   hasCorrectionAttachmentCustody,
 } = require('./archive-correction-custody.cjs')
@@ -790,6 +792,13 @@ function createElectronMissionStore(options) {
     archiveDirectory,
     runCustodyOperation: (ticket, signal) => archiveCustodyOperationRunner({ ticket, signal }),
   })
+  const archiveLeftoverCleanup = createCancelledArchiveLeftoverCleanup({
+    db,
+    archiveCustodyJournal,
+    runWrite: (execute) => responsiveWriter.run(execute),
+    insertEvent: (eventId, missionId, eventType, details) =>
+      insertEventWithId(db, eventId, missionId, eventType, now(), details),
+  })
   const archiveCleanupCredentialRunner = options.startArchiveCleanupCredentialCheck
     ?? startArchiveCleanupCredentialCheck
   const archiveCleanupWorkerRunner = options.startArchiveCleanupWorker
@@ -1239,7 +1248,7 @@ function createElectronMissionStore(options) {
         settleArchiveCustodyRecovery()
         return
       }
-      if (archiveCustodyJournal.hasBlockingConflict()
+      if ((archiveCustodyJournal.hasBlockingConflict() && !archiveCustodyJournal.hasEarlierVersionLock())
         || activeJournalRequestIntegrityIsInvalid(db)) {
         archiveCustodyRecoveryFailure = 'ARCHIVE_CUSTODY_RECOVERY_REQUIRED'
         db.prepare(`INSERT INTO metadata (key, value) VALUES (
@@ -1250,14 +1259,17 @@ function createElectronMissionStore(options) {
         return
       }
       archiveCustodyRecoveryController = new AbortController()
-      archiveCustodyRecoveryActive = recoverInterruptedArchiveCustody({
+      const { signal } = archiveCustodyRecoveryController
+      archiveCustodyRecoveryActive = archiveCustodyJournal.releaseEarlierVersionLock({ signal }, (terminal) => {
+        recordArchiveLockReleaseWithinTransaction(db, terminal)
+      }).then(() => recoverInterruptedArchiveCustody({
         db,
         archiveDirectory,
         archiveRegistry,
         archiveCustodyJournal,
         archiveLegacyPredecessorHashRunner,
-        signal: archiveCustodyRecoveryController.signal,
-      }).then(() => {
+        signal,
+      })).then(() => {
         if (archiveCustodyJournal.hasBlockingConflict()
           || hasUnsettledJournalArchiveFence(db)) {
           archiveCustodyRecoveryFailure = 'ARCHIVE_CUSTODY_RECOVERY_REQUIRED'
@@ -1295,6 +1307,14 @@ function createElectronMissionStore(options) {
   scheduleLegacyArchiveRegistryBackfill()
   scheduleArchiveRegistryReconciliation()
   scheduleArchiveCustodyRecovery()
+  // Leftover copies never hold up archive work: this pass starts only after recovery has settled.
+  let archiveLeftoverCleanupStopped = false
+  void archiveCustodyRecoverySettled.then(() => new Promise((resolve) => {
+    setTimeout(resolve, LEGACY_ARCHIVE_REGISTRY_BACKFILL_DELAY_MS)
+  })).then(async () => {
+    if (storeClosed || archiveLeftoverCleanupStopped || archiveCustodyRecoveryFailure !== null) return
+    await archiveLeftoverCleanup.start()
+  }).finally(() => options.onArchiveLeftoverCleanupSettled?.())
   const evidenceVersionStore = createMissionEvidenceVersionStore({
     db,
     faultInjection: options.evidenceVersionFaultInjection ?? {},
@@ -2180,6 +2200,8 @@ function createElectronMissionStore(options) {
         archiveCustodyRecoveryController?.abort()
         shutdownTasks.push(archiveCustodyRecoveryActive)
       }
+      archiveLeftoverCleanupStopped = true
+      if (archiveLeftoverCleanup.isActive()) shutdownTasks.push(archiveLeftoverCleanup.stop())
       if (archiveRegistryReconciliationActive !== null) {
         archiveRegistryReconciliationController?.abort()
         shutdownTasks.push(archiveRegistryReconciliationActive)
@@ -2255,7 +2277,7 @@ function createElectronMissionStore(options) {
       if (activeArchiveLifecycles.size > 0 || activeArchiveWorkerOperations.size > 0) {
         throw new Error('Cannot close the mission store while archive custody work is active; call prepareClose first.')
       }
-      if (archiveCustodyRecoveryActive !== null) {
+      if (archiveCustodyRecoveryActive !== null || archiveLeftoverCleanup.isActive()) {
         throw new Error('Cannot close the mission store while archive custody recovery is active; call prepareClose first.')
       }
       storeClosed = true
@@ -2355,6 +2377,8 @@ function createElectronMissionStore(options) {
     },
     createMission: async (input) => {
       await preemptArchiveCorrectionForOperationalStart()
+      // A callout comes first: any copy not yet cleared waits for the next start.
+      void archiveLeftoverCleanup.stop()
       const mission = createMission(db, input)
       await safeStorageDiagnostic(() =>
         storageDiagnostics?.startMission(missionCounterContext(mission)),
@@ -7761,7 +7785,8 @@ async function finalizeMissionWithEncryptedArchive(input) {
         'Mission archive creation stopped and custody recovery requires review before retrying.',
       )
       failure.code = 'ARCHIVE_CUSTODY_RECOVERY_REQUIRED'
-      failure.cause = settlementError
+      failure.firstFailureCode = stableArchiveFailureCode(error, 'ARCHIVE_CREATE_FAILED')
+      failure.cause = new AggregateError([error, settlementError], 'Archive creation and its recovery both failed.')
       throw failure
     }
     if (settlement?.state === 'conflict') {
@@ -7769,6 +7794,7 @@ async function finalizeMissionWithEncryptedArchive(input) {
         'Mission archive custody conflict requires explicit review before retrying.',
       )
       failure.code = 'ARCHIVE_CUSTODY_RECOVERY_REQUIRED'
+      failure.firstFailureCode = stableArchiveFailureCode(error, 'ARCHIVE_CREATE_FAILED')
       failure.cause = error
       throw failure
     }
@@ -7910,6 +7936,18 @@ async function recoverInterruptedArchiveCustody(input) {
     throw error
   }
   return settlement
+}
+
+/** Records why one earlier version's lock could go, and settles the request it was holding. */
+function recordArchiveLockReleaseWithinTransaction(db, terminal) {
+  // The old lock never recorded why its archive stopped, so no cancellation is claimed.
+  recordArchiveFailureWithinTransaction(db, terminal, 'ARCHIVE_CREATE_INTERRUPTED')
+  appendEvent(db, terminal.missionId, 'mission_archive_lock_released', {
+    archive_id: terminal.archiveId,
+    operation_id: terminal.operationId,
+    released_error_code: terminal.lastErrorCode,
+    custody_outcome: terminal.state,
+  })
 }
 
 /** Older stores could commit a terminal failure while leaving its exact fence behind. */
@@ -8266,27 +8304,8 @@ function assertEncryptedArchiveRequestIdentity(db, input) {
   }
   const fence = db.prepare(`SELECT requested_at FROM mission_finalization_fences
     WHERE mission_id = ?`).get(input.missionId)
-  const event = db.prepare(`SELECT rowid AS event_rowid, id, mission_id, event_type,
-      timestamp, details_json FROM mission_events WHERE id = ?`).get(input.requestEventId)
-  let details = null
-  try { details = JSON.parse(event?.details_json ?? 'null') } catch {}
-  if (fence?.requested_at !== input.requestedAt
-    || event?.id !== input.requestEventId
-    || Number(event?.event_rowid) !== input.requestEventRowid
-    || event?.mission_id !== input.missionId
-    || event?.event_type !== (input.archiveKind === 'finalized'
-      ? 'mission_finalize_requested'
-      : 'mission_archive_requested')
-    || event?.timestamp !== input.requestedAt
-    || details?.archive_id !== input.archiveId
-    || details?.operation_id !== input.operationId
-    || details?.archive_kind !== input.archiveKind
-    || details?.archive_relative_path !== `${input.archiveId}.sararch`
-    || !Number.isSafeInteger(details?.cleanup_membership_generation)
-    || details.cleanup_membership_generation < 0
-    || details?.protected_finalization_epoch !== input.protectedFinalizationEpoch
-    || details?.previous_archive_id !== input.previousArchiveId
-    || details?.previous_archive_sha256 !== input.previousArchiveSha256) {
+  const details = readExactArchiveRequestDetails(db, input)
+  if (fence?.requested_at !== input.requestedAt || details === null) {
     throw new Error('Mission archive request or evidence fence changed before custody transition.')
   }
   return details
