@@ -3,6 +3,7 @@ import { useLayoutEffect, useRef, useState } from 'react'
 import type { MapHealth } from '../lib/map-health'
 import type { OfflineMapReadiness } from '../features/map/offline-map-readiness'
 import { useDrawingStore } from '../features/drawings/drawing-store'
+import { useHelicopterStore } from '../features/helicopters/helicopter-store'
 import { clearDrawingFailure, describeDrawingFailure, describeDrawingFailureParts, describeFailureCount, type DrawingFailure, useLayerVisibilitySaveStore } from '../features/layers/layer-visibility-save-store'
 import { useMissionStore } from '../features/mission/mission-store'
 import { MAP_ALERTS_HEIGHT_VAR, usePublishMapOverlayHeight } from './map-overlay-space'
@@ -33,6 +34,7 @@ export function MapDegradedAlert({ mapHealth, offlineReadiness, discoveryDetail,
   const drawingLoadError = useDrawingStore((state) => state.loadError)
   const drawingsLoading = useDrawingStore((state) => state.loading)
   const drawingController = useDrawingStore((state) => state.controller)
+  const aircraftMissing = useHelicopterStore((state) => state.loadError != null)
   // Drawing and helicopter changes that could not be saved, one note each, shown here for the same reason [DON-406].
   const drawingFailures = useLayerVisibilitySaveStore((state) => state.drawingFailures)
   const missionId = useMissionStore((state) => state.currentMission?.id ?? null)
@@ -86,7 +88,7 @@ export function MapDegradedAlert({ mapHealth, offlineReadiness, discoveryDetail,
     </div>
   )
 
-  if (!showMapDegraded && !showOfflineWarning && !discoveryDetail && !gridStatus && overlayWarnings.length === 0
+  if (!aircraftMissing && !showMapDegraded && !showOfflineWarning && !discoveryDetail && !gridStatus && overlayWarnings.length === 0
     && startupMapNotice === null && drawingError === null && drawingLoadError === null && drawingFailures.length === 0) {
     return announcer
   }
@@ -102,15 +104,16 @@ export function MapDegradedAlert({ mapHealth, offlineReadiness, discoveryDetail,
       role="region"
       tabIndex={0}
     >
-      {drawingError === null && drawingLoadError === null ? null : (
+      {drawingError === null && drawingLoadError === null && !aircraftMissing ? null : (
         // Sticky at the top of the list, so it is in view however far the warnings have been scrolled (DON-381).
         // It is the only pinned alert (DON-406). Missing drawings are named in it in three words, on the same
         // line, so a later failure that scrolls the list cannot hide them; the note below says the rest [DON-493].
         <p
           className="pointer-events-auto sticky top-0 z-10 shrink-0 border border-rose-300/75 bg-stone-950 px-3 py-1.5 text-left text-xs font-bold text-rose-50 shadow-lg shadow-black/40"
-          data-testid={drawingError === null ? 'drawings-missing-pinned' : 'drawing-error'}
+          data-testid={drawingError !== null ? 'drawing-error' : drawingLoadError !== null ? 'drawings-missing-pinned' : 'aircraft-missing-pinned'}
           role="alert"
         >
+          {aircraftMissing ? <span>Aircraft list unavailable. Map may be incomplete. Retry in Layers → Add GPX, helicopters. </span> : null}
           {drawingLoadError === null ? null : <span data-testid="drawings-missing">Saved drawings missing. </span>}
           {drawingError === null ? null : `Map Tools error: ${drawingError}`}
         </p>

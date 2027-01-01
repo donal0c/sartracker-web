@@ -469,6 +469,8 @@ type ElectronMissionStore = {
   }) => Promise<{ readonly id: string }>
   readonly deleteDrawing: (drawingId: string) => Promise<boolean>
   readonly upsertHelicopter: (input: {
+    readonly expected?: HelicopterRow
+    readonly id?: string
     readonly mission_id: string
     readonly slot_key: string
     readonly call_sign: string
@@ -479,7 +481,7 @@ type ElectronMissionStore = {
     readonly heading?: number | null
     readonly last_update?: unknown
   }) => Promise<HelicopterRow>
-  readonly deleteHelicopter: (helicopterId: string) => Promise<boolean>
+  readonly deleteHelicopter: (helicopterId: string, expected: HelicopterRow) => Promise<boolean>
   readonly upsertGpxImport: (input: {
     readonly id?: string
     readonly mission_id: string
@@ -4230,8 +4232,8 @@ describe('electron mission store', () => {
     await store.deleteDrawing(drawing.id)
 
     const helicopter = await store.upsertHelicopter({ mission_id: mission.id, ...SAMPLE_HELICOPTER })
-    await store.upsertHelicopter({ mission_id: mission.id, ...SAMPLE_HELICOPTER, call_sign: 'Rescue 116' })
-    await store.deleteHelicopter(helicopter.id)
+    const changed = await store.upsertHelicopter({ mission_id: mission.id, ...SAMPLE_HELICOPTER, call_sign: 'Rescue 116', expected: helicopter, id: helicopter.id })
+    await store.deleteHelicopter(helicopter.id, changed)
 
     const gpx = await store.upsertGpxImport({ mission_id: mission.id, ...SAMPLE_GPX })
     await store.updateGpxImportPresentation({
@@ -4284,7 +4286,7 @@ describe('electron mission store', () => {
       vi.setSystemTime(new Date(NOON))
       await store.upsertMarker({ mission_id: mission.id, ...SAMPLE_MARKER })
       vi.setSystemTime(new Date(TWO))
-      return { store, mission, input, saved }
+      return { store, mission, input: { ...input, expected: saved, id: saved.id }, saved }
     }
 
     it('stamps a moved position with the save time and lists it last in the audit history', async () => {
@@ -4361,9 +4363,10 @@ describe('electron mission store', () => {
       database.prepare("UPDATE helicopters SET last_update = '14:30' WHERE mission_id = ?").run(mission.id)
       database.close()
 
-      await expect(store.upsertHelicopter({ ...input, call_sign: 'Rescue 116' }))
-        .resolves.toMatchObject({ call_sign: 'Rescue 116', last_update: '14:30', updated_at: TWO })
-      await expect(store.upsertHelicopter({ ...input, lat: 52.2 }))
+      const [legacy] = await store.listHelicopters(mission.id)
+      const edited = await store.upsertHelicopter({ ...input, expected: legacy, call_sign: 'Rescue 116' })
+      expect(edited).toMatchObject({ call_sign: 'Rescue 116', last_update: '14:30', updated_at: TWO })
+      await expect(store.upsertHelicopter({ ...input, expected: edited, lat: 52.2 }))
         .resolves.toMatchObject({ lat: 52.2, last_update: TWO })
     })
   })
@@ -4469,7 +4472,7 @@ describe('electron mission store', () => {
 
     await expect(store.deleteMarker(marker.id)).rejects.toThrow(/finished mission/)
     await expect(store.deleteDrawing(drawing.id)).rejects.toThrow(/finished mission/)
-    await expect(store.deleteHelicopter(helicopter.id)).rejects.toThrow(/finished mission/)
+    await expect(store.deleteHelicopter(helicopter.id, helicopter)).rejects.toThrow(/finished mission/)
     await expect(store.deleteGpxImport(gpx.id, SAMPLE_GPX.source_path, 1)).rejects.toThrow(/finished mission/)
 
     // The locked records must survive the refused deletes.

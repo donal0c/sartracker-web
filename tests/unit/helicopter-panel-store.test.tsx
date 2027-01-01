@@ -104,6 +104,81 @@ afterEach(async () => {
   await rm(directory, { recursive: true, force: true })
 })
 
+it('keeps occupancy unknown and prevents writes until a full retry succeeds [DON-525]', async () => {
+  const controller = useHelicopterStore.getState().controller!
+  const saved = await store.listHelicopters(missionId)
+  const alert = mountAlert(missionId)
+  vi.spyOn(store, 'listHelicopters').mockRejectedValueOnce(new Error('read failed'))
+  await act(async () => { await controller.refreshMission(missionId) })
+  expect(host.textContent).not.toMatch(/0 ACTIVE|No helicopters assigned|slots free|EMPTY/)
+  expect(host.textContent).toContain('read failed')
+  expect(alert.text()).toContain('Aircraft list unavailable')
+  await expect(controller.upsertSlot({ slot_key: 'slot_1', call_sign: 'C', lat: 53, lon: -9 })).resolves.toBeNull()
+  await expect(controller.clearSlot('slot_1')).resolves.toBe(false)
+  await act(async () => { host.querySelector<HTMLButtonElement>('[data-testid="helicopter-retry"]')!.click() })
+  expect(host.textContent).toContain('1 ACTIVE')
+  expect(alert.text()).not.toContain('Aircraft list unavailable')
+  alert.unmount()
+  expect(await store.listHelicopters(missionId)).toEqual(saved)
+})
+
+it('refuses an occupied slot even if an old client believes it is free [DON-525]', async () => {
+  await expect(store.upsertHelicopter({
+    mission_id: missionId, slot_key: 'slot_1', call_sign: 'C', lat: 53, lon: -9,
+  })).rejects.toThrow(/changed/)
+})
+
+it('blocks stale updates and clears even with identical save times, retaining the draft [DON-525]', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => undefined)
+  const [original] = await store.listHelicopters(missionId)
+  edit('lat', '52.4')
+  vi.setSystemTime(new Date(TEN))
+  const updated = await store.upsertHelicopter({ ...original!, expected: original, lat: 52.3 })
+  expect(updated.updated_at).toBe(original!.updated_at)
+  const events = await store.listMissionEvents(missionId)
+  await pressSave()
+  expect(control('lat').value).toBe('52.4')
+  expect(control('save').disabled).toBe(true)
+  expect(control('clear').disabled).toBe(true)
+  expect(host.textContent).toContain('52.3')
+  await expect(store.deleteHelicopter(original!.id, original!)).rejects.toThrow(/changed/)
+  expect(await store.listMissionEvents(missionId)).toEqual(events)
+  expect(await store.listHelicopters(missionId)).toEqual([updated])
+  act(() => control('discard').click())
+  expect(control('lat').value).toBe('52.3')
+  expect(control('save').disabled).toBe(false)
+})
+
+it('gives a replacement its own identity and prevents resurrection after clear [DON-525]', async () => {
+  const [original] = await store.listHelicopters(missionId)
+  await store.deleteHelicopter(original!.id, original!)
+  await expect(store.upsertHelicopter({ ...original!, expected: original })).rejects.toThrow(/changed/)
+  const replacement = await store.upsertHelicopter({
+    mission_id: missionId, slot_key: 'slot_1', call_sign: 'C', lat: 53, lon: -9, heading: 360,
+  })
+  expect(replacement.id).not.toBe(original!.id)
+  expect(replacement.heading).toBe(360)
+  await expect(store.upsertHelicopter({ ...original!, expected: original })).rejects.toThrow(/changed/)
+  expect(await store.listHelicopters(missionId)).toEqual([replacement])
+})
+
+it('does not interpret hexadecimal or exponent text as a bearing', () => {
+  for (const value of ['0x10', '1e2']) {
+    edit('heading', value)
+    expect(control('save').disabled).toBe(true)
+  }
+  edit('heading', '359.5')
+  expect(control('save').disabled).toBe(false)
+})
+
+it.each([-1, 361, 999])('refuses impossible heading %s [DON-525]', async heading => {
+  edit('heading', String(heading))
+  expect(control('save').disabled).toBe(true)
+  await expect(store.upsertHelicopter({
+    mission_id: missionId, slot_key: 'slot_2', call_sign: 'B', lat: 53, lon: -9, heading,
+  })).rejects.toThrow(/heading/i)
+})
+
 it.each([
   ['altitude', '900ft', 'Altitude'],
   ['speed', '80kt', 'Speed'],
@@ -156,6 +231,7 @@ it('keeps an impossible historical Last Update and marks it unverified in Review
   const database = new Database(path.join(directory, 'mission-store.sqlite'))
   database.prepare('UPDATE helicopters SET last_update = ? WHERE mission_id = ?').run(recorded, missionId)
   database.close()
+  await act(() => useHelicopterStore.getState().controller!.refreshMission(missionId))
   edit('call-sign', 'Rescue 116')
   await pressSave()
   await expect(store.listHelicopters(missionId)).resolves.toMatchObject([
@@ -280,7 +356,11 @@ it('a save that was recorded but whose answer was lost is never described as unc
   expect(alert.text()).toContain('may or may not have been recorded')
   expect(alert.text()).not.toMatch(/Nothing was changed|Not saved|was not saved|Review/)
 
-  // What the note asks for works: saving the current position is confirmed, and the panel matches the store.
+  // A read, never an automatic retry, establishes what was saved. Preserve the draft for comparison.
+  expect(control('save').disabled).toBe(true)
+  expect(control('lat').value).toBe('52.2')
+  expect(await store.listMissionEvents(missionId)).toHaveLength(events + 1)
+  act(() => control('discard').click())
   expect(alert.text()).toContain('With its mission open, save its current position to be sure.')
   await pressSave()
   expect(useHelicopterStore.getState().helicopters).toEqual(await store.listHelicopters(missionId))
@@ -291,13 +371,13 @@ it('a save that was recorded but whose answer was lost is never described as unc
 it.each([
   ['after opening the mission again', true],
   ['straight away', false],
-])('retrying a clear whose answer was lost says what the store answered then, and stays true when the aircraft is saved again %s [DON-466]', async (_when, reopenFirst) => {
+])('a lost clear reply is reconciled before the aircraft is saved again %s [DON-466]', async (_when, reopenFirst) => {
   vi.spyOn(console, 'error').mockImplementation(() => undefined)
   let lose = true
   const controller = await startHelicopterRuntime({
     applyRuntime: applyHelicopterRuntime,
-    helicopterStore: { ...store, deleteHelicopter: async (id) => {
-      const deleted = await store.deleteHelicopter(id)
+    helicopterStore: { ...store, deleteHelicopter: async (id, expected) => {
+      const deleted = await store.deleteHelicopter(id, expected)
       if (!lose) return deleted
       lose = false
       throw new Error('answer lost')
@@ -308,8 +388,10 @@ it.each([
   act(() => useHelicopterStore.setState({ controller }))
   expand()
   const alert = mountAlert(missionId)
+  act(() => control('clear').click())
+  expect(await store.listHelicopters(missionId)).toHaveLength(1)
   const pressClear = () => act(async () => {
-    control('clear').click()
+    control('confirm-clear').click()
     while (useHelicopterStore.getState().saving) await new Promise((resolve) => setImmediate(resolve))
   })
   const deletions = async () => (await store.listMissionEvents(missionId)).filter((event) => event.event_type === 'helicopter_deleted')
@@ -320,14 +402,8 @@ it.each([
   expect(alert.text()).toContain('Clear not confirmed: Rescue 118')
   expect(alert.text()).toContain('may or may not have been recorded')
 
-  await pressClear()
-  expect(await deletions()).toHaveLength(1)
-  // The aircraft is still drawn, as before this change, so the note says that marker is out of date.
-  expect(useHelicopterStore.getState().helicopters).toHaveLength(1)
-  expect(alert.text()).toContain('Clear not confirmed: Rescue 118')
-  expect(alert.text()).toContain('An earlier clear may already have removed it.')
-  expect(alert.text()).toContain('is out of date')
-  expect(alert.text()).not.toMatch(/Nothing was changed|Not cleared|Review/)
+  expect(useHelicopterStore.getState().helicopters).toHaveLength(0)
+  expect(control('clear')).toBeNull()
 
   const reopen = async () => {
     await act(async () => { await controller.refreshMission(null) })
@@ -336,10 +412,9 @@ it.each([
   if (reopenFirst) {
     await reopen()
     expect(useHelicopterStore.getState().helicopters).toEqual([])
-    // Empty slots stay hidden until the operator asks for one.
-    act(() => host.querySelector<HTMLButtonElement>('[data-testid="helicopter-add-slot"]')!.click())
-    expand()
   }
+  act(() => host.querySelector<HTMLButtonElement>('[data-testid="helicopter-add-slot"]')!.click())
+  if (!control('lat')) expand()
 
   // Saved again at a new position: the store and the map's list agree, and the older note must not contradict them.
   edit('call-sign', 'Rescue 118')
@@ -349,9 +424,7 @@ it.each([
   const saved = await store.listHelicopters(missionId)
   expect(saved).toMatchObject([{ call_sign: 'Rescue 118', lat: 52.4, lon: -9.5 }])
   expect(useHelicopterStore.getState().helicopters).toEqual(saved)
-  expect(alert.text()).toContain('At the time of this clear, it was not in the saved mission.')
-  expect(alert.text()).toContain('If it has not been saved again since, a marker still on the map is out of date')
-  expect(alert.text()).not.toContain('It is not in the saved mission')
+  expect(alert.text()).toContain('Clear not confirmed: Rescue 118')
   await reopen()
   expect(useHelicopterStore.getState().helicopters).toEqual(saved)
   alert.unmount()

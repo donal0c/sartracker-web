@@ -1471,12 +1471,18 @@
             There are four slots: Rescue 118, Rescue 115, Air Corps 1, Air Corps 2. Open a slot to enter
             call sign, HEX ID, latitude, longitude, altitude, speed, heading and last update. It needs a call
             sign and a valid latitude and longitude before it saves. Slots in use always stay visible.
-            <strong>Save slot</strong> and <strong>Clear</strong> affect only that aircraft.
+            If assignments are unknown, aircraft may be missing from the map. Press <strong>Retry helicopter list</strong>
+            and wait for the full list before editing.
+            Use <strong>Save slot</strong> for an empty slot and <strong>Update aircraft</strong> for an existing aircraft.
+            <strong>Correct same aircraft</strong> changes a call sign or HEX ID on that record.
+            To replace it, press <strong>Clear</strong>, check the aircraft name, confirm, then add a new aircraft.
+            If the saved record changes while you edit, copy any draft details you need, discard the draft
+            and check the latest saved details before editing again.
             While a slot clears, you can still type in the other slots.
             If a save or clear fails, a yellow note at the bottom right of the map says <em>Save not confirmed</em> or
             <em>Clear not confirmed</em> with the call sign and the reason; a save also gives its latitude and longitude.
-            The change may or may not have been recorded, and until the mission is opened again or the app restarts, the map
-            may still show the aircraft as it was before. With that mission open, save the aircraft's current position to be sure,
+            The change may or may not have been recorded. The app checks the list again.
+            With that mission open, check the saved details and save the aircraft's current position if needed,
             or clear it again if it still shows and should be gone. If the note says the aircraft was not in the saved mission
             at the time of the clear, an earlier clear may already have removed it; the note stays as a record even if you save
             that aircraft again. The line above the notes then says changes
@@ -1488,7 +1494,8 @@
           </p>
           <p>
             On the map, a helicopter with a heading is a pointer turned to that heading. If you leave
-            <strong>Heading</strong> blank, it is a round marker labelled <em>Heading unknown</em>. A heading of 0 is north.
+            <strong>Heading</strong> blank, it is a round marker labelled <em>Heading unknown</em>.
+            Enter 0 to 360 degrees. Both 0 and 360 point north. Older readings outside this range show as unknown on the map.
           </p>
           <p>
             <strong>Last Update</strong> is when the aircraft was seen at that position. If you change the
