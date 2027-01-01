@@ -4,10 +4,13 @@ import type {
   CoverageManifest,
 } from '../../infrastructure/mission-store/tauri-mission-store'
 import { coveragePeriodKey } from './coverage-filter-selection'
+import type { DayOmission } from '../outings/search-day-filter'
 
 export { coveragePeriodKey, selectCoverageChunkKeys } from './coverage-filter-selection'
 
 export type CoverageFilterState = {
+  readonly dayOmissions: readonly DayOmission[]
+  readonly setDayOmissions: (missionId: string, value: readonly DayOmission[]) => void
   readonly missionId: string | null
   readonly omittedDeviceIds: readonly string[]
   readonly omittedPeriodKeys: readonly string[]
@@ -18,6 +21,7 @@ export type CoverageFilterState = {
 }
 
 const EMPTY_FILTERS = {
+  dayOmissions: [] as readonly DayOmission[],
   missionId: null,
   omittedDeviceIds: [] as readonly string[],
   omittedPeriodKeys: [] as readonly string[],
@@ -26,9 +30,10 @@ const EMPTY_FILTERS = {
 /** Stores mission-keyed renderer omissions; it has no persistence adapter. */
 export const useCoverageFilterStore = create<CoverageFilterState>((set) => ({
   ...EMPTY_FILTERS,
+  setDayOmissions: (missionId, dayOmissions) => set(state => state.missionId === missionId ? { dayOmissions } : state),
   reconcile: (missionId, manifest) => set((state) => {
     if (state.missionId !== missionId) {
-      return { missionId, omittedDeviceIds: [], omittedPeriodKeys: [] }
+      return { ...EMPTY_FILTERS, missionId }
     }
     const deviceIds = new Set(manifest.chunks.map((chunk) => chunk.key.device_id))
     const periodKeys = new Set(manifest.chunks.map((chunk) => coveragePeriodKey(chunk.key)))
@@ -41,7 +46,7 @@ export const useCoverageFilterStore = create<CoverageFilterState>((set) => ({
   }),
   resetMission: (missionId) => set((state) => state.missionId === missionId
     ? state
-    : { missionId, omittedDeviceIds: [], omittedPeriodKeys: [] }),
+    : { ...EMPTY_FILTERS, missionId }),
   setDeviceVisibility: (deviceId, visible) => set((state) => ({
     omittedDeviceIds: updateOmission(state.omittedDeviceIds, deviceId, visible),
   })),

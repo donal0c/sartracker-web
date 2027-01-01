@@ -80,6 +80,8 @@ export type BreadcrumbSnapshotMetadata = {
 }
 
 export type TrackingSnapshot = {
+  /** Map projection only. Never apply to the location or alert inputs. */
+  readonly trailDayFilter?: import('../outings/search-day-filter').DayFilter | null
   /** Presentation only. Also covers successive live reports while history is unavailable. */
   readonly gpsJumpDeviceIds?: readonly string[]
   /** Map projection only. Never persist as position evidence. */

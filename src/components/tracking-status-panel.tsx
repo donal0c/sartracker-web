@@ -229,6 +229,7 @@ function TrackingDetails(props: TrackingStatusPanelProps & {
   const missionCoverageState = selectCoverageStateForMission(coverageState, missionId)
   const coverageController = useCoverageStore((state) => state.controller)
   const omittedDeviceIds = useCoverageFilterStore((state) => state.omittedDeviceIds)
+  const daysFiltered = useCoverageFilterStore(s => s.missionId === missionId && s.dayOmissions.length > 0)
   const omittedCoverageDeviceCount = resolveMissionHistoryOmissions(
     [...new Set(missionCoverageState.status === 'inactive' ? [] : missionCoverageState.manifest?.chunks.map((chunk) => chunk.key.device_id) ?? [])], omittedDeviceIds).length
   const omittedCoverageOutingCount = useCoverageFilterStore(
@@ -399,8 +400,12 @@ function TrackingDetails(props: TrackingStatusPanelProps & {
       )}
 
       {props.children}
+      {daysFiltered && <p className={warningClass} data-testid="search-days-filtered">
+        Search day filters are on. Some trails may be hidden. Check Layers → Search days.
+      </p>}
 
       <CoverageStatusPanel
+        daysFiltered={daysFiltered}
         state={missionCoverageState}
         omittedDeviceCount={omittedCoverageDeviceCount}
         omittedOutingCount={omittedCoverageOutingCount}
@@ -428,6 +433,7 @@ function TrackingDetails(props: TrackingStatusPanelProps & {
       )}
       {breadcrumbTrailMode === 'dots' ? (
         <ExactBreadcrumbDotStatus
+          daysFiltered={daysFiltered}
           historyPending={historyPending}
           hasRemovedFixes={hasRemovedFixes}
           {...(exactBreadcrumbDotController ? { onRetry: exactBreadcrumbDotController.retry } : {})}
@@ -454,7 +460,7 @@ function TrackingDetails(props: TrackingStatusPanelProps & {
           }`}
           data-testid="breadcrumb-display-summary"
         >
-          Trail display simplified: showing{' '}
+          {daysFiltered ? 'Trail display simplified before day filters. Retained ' : 'Trail display simplified: showing '}
           {snapshot.breadcrumbMetadata.totalRetained.toLocaleString()} of at least{' '}
           {snapshot.breadcrumbMetadata.totalObserved.toLocaleString()} known fixes across the
           full route.{' '}

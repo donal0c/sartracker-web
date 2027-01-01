@@ -510,6 +510,7 @@ function syncIncrementalTrackingSource(
     previous === undefined ||
     previous.source !== source ||
     previous.snapshot.trailBoundaries?.key !== snapshot.trailBoundaries?.key ||
+    previous.snapshot.trailDayFilter !== snapshot.trailDayFilter ||
     previous.snapshot.trailBoundariesPending !== snapshot.trailBoundariesPending ||
     previous.styleKey !== styleKey ||
     typeof source.updateData !== 'function'

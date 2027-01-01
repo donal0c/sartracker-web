@@ -5,6 +5,7 @@ import type {
 } from '../../infrastructure/mission-store/tauri-mission-store'
 
 export type CoverageOmissions = {
+  readonly dayOmissions?: readonly import('../outings/search-day-filter').DayOmission[]
   readonly omittedDeviceIds: readonly string[]
   readonly omittedPeriodKeys: readonly string[]
 }
@@ -14,12 +15,15 @@ export function selectCoverageManifestChunks(
   manifest: CoverageManifest,
   filters: CoverageOmissions,
 ): readonly CoverageManifestChunk[] {
-  if (filters.omittedDeviceIds.length === 0 && filters.omittedPeriodKeys.length === 0) {
+  if (!filters.dayOmissions?.length && filters.omittedDeviceIds.length === 0 && filters.omittedPeriodKeys.length === 0) {
     return manifest.chunks
   }
   const omittedDevices = new Set(filters.omittedDeviceIds)
   const omittedPeriods = new Set(filters.omittedPeriodKeys)
+  const hidden = new Map(filters.dayOmissions?.map(day => [day.id, day.devices === null ? null : new Set(day.devices)]))
   return manifest.chunks.filter((chunk) =>
+    (chunk.key.period_kind !== 'outing' || !hidden.has(chunk.key.period_id) ||
+      hidden.get(chunk.key.period_id)?.has(chunk.key.device_id) === false) &&
     !omittedDevices.has(chunk.key.device_id) &&
     !omittedPeriods.has(coveragePeriodKey(chunk.key)))
 }
@@ -29,7 +33,7 @@ export function selectCoverageChunkKeys(
   manifest: CoverageManifest | null,
   filters: CoverageOmissions,
 ): readonly CoverageChunkKey[] | undefined {
-  if (filters.omittedDeviceIds.length === 0 && filters.omittedPeriodKeys.length === 0) {
+  if (!filters.dayOmissions?.length && filters.omittedDeviceIds.length === 0 && filters.omittedPeriodKeys.length === 0) {
     return undefined
   }
   if (manifest === null) return []
