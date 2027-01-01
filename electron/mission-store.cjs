@@ -3136,6 +3136,13 @@ function createElectronMissionStore(options) {
       listGpxImportRevisionProjectionPage(db, input),
     listGpxImportIssues: async (input) => listGpxImportIssues(db, input),
     updateGpxImportPresentation: async (input) => updateGpxImportPresentation(db, input),
+    listGpxAreaLinks: async (missionId) => readLiveMissionReviewFacet(missionId,
+      () => require('./gpx-area-links.cjs').readLinks(db, missionId)),
+    saveGpxAreaLink: async (input) => db.transaction(() => {
+      if (getActiveMission(db)?.id !== input?.missionId) throw new Error('Reopen the active mission before linking a GPX folder.')
+      ensureWritableMission(db, input.missionId)
+      return require('./gpx-area-links.cjs').saveLink(db, input, appendEvent)
+    })(),
     assignGpxImportToOuting: async (input) =>
       projectGpxImportForRenderer(assignGpxEvidenceToOuting(db, input)),
     importGpxEvidencePaths: async (input) => {

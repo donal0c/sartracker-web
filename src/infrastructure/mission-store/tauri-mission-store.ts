@@ -488,6 +488,7 @@ export type GpxImportPage = {
 
 /** One page of the mission-wide GPX map projection [DON-350] [M-87]. */
 export type GpxMapProjectionPage = {
+  readonly filtered?: number
   readonly entries: readonly GpxTrackImport[]
   readonly nextCursor: string | null
   /** Active imports in the mission, drawn or not. */
@@ -1159,7 +1160,13 @@ export type NewDrawingShown = {
   readonly catalogEntries: readonly LayerCatalogMetadataEntry[]
 }
 
+export type GpxAreaLink = { readonly folder: string; readonly drawingId: string | null; readonly revision: string }
+
 export type MissionStore = Partial<RetiredGpxStore> & {
+  readonly listGpxAreaLinks?: (missionId: string) => Promise<readonly GpxAreaLink[]>
+  readonly saveGpxAreaLink?: (input: Omit<GpxAreaLink, 'revision'> & {
+    readonly missionId: string; readonly expected: string | null
+  }) => Promise<readonly GpxAreaLink[]>
   readonly info: () => Promise<MissionStoreInfo>
   readonly syncBackup: (trigger?: string) => Promise<string>
   readonly createMissionArchive?: (missionId: string) => Promise<MissionArchiveInfo>
@@ -1430,6 +1437,7 @@ export type MissionStore = Partial<RetiredGpxStore> & {
   }) => Promise<GpxImportPage>
   /** Every active import, thinned to a share of one mission-wide map budget; drain all pages [DON-350]. */
   readonly listGpxMapProjectionPage?: (input: {
+    readonly selection?: string
     readonly missionId: string
     readonly cursor?: string
   }) => Promise<GpxMapProjectionPage>

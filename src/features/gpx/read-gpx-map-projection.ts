@@ -8,6 +8,7 @@ const MAX_MAP_PROJECTION_PAGES = 64
 
 type GpxMapReadBoundary = {
   readonly listGpxMapProjectionPage: (input: {
+    readonly selection?: string
     readonly missionId: string
     readonly cursor?: string
   }) => Promise<GpxMapProjectionPage>
@@ -17,6 +18,7 @@ export type GpxUndrawnTrack = { readonly id: string; readonly display_name: stri
 
 /** Every active import the map can draw, with the ones it cannot named [DON-350] [M-87]. */
 export type GpxMapProjection = {
+  readonly filtered?: number
   readonly entries: readonly GpxTrackImport[]
   readonly undrawn: readonly GpxUndrawnTrack[]
   readonly totalActive: number
@@ -31,6 +33,7 @@ export async function readGpxMapProjection(
   store: GpxMapReadBoundary,
   missionId: string,
   isCurrent: () => boolean = () => true,
+  selection?: string,
 ): Promise<GpxMapProjection | null> {
   if (!isCurrent()) return null
   const entries: GpxTrackImport[] = []
@@ -41,6 +44,7 @@ export async function readGpxMapProjection(
   for (let page = 0; page < MAX_MAP_PROJECTION_PAGES; page += 1) {
     const result = await store.listGpxMapProjectionPage({
       missionId,
+      ...(selection ? { selection } : {}),
       ...(cursor === undefined ? {} : { cursor }),
     })
     if (!isCurrent()) return null
@@ -48,7 +52,8 @@ export async function readGpxMapProjection(
     undrawn.push(...(result.undrawn ?? []))
     totalActive = result.totalActive
     truncated ||= result.truncated
-    if (result.nextCursor === null) return { entries, undrawn, totalActive, truncated }
+    if (result.nextCursor === null) return { entries, undrawn, totalActive, truncated,
+      ...(result.filtered ? { filtered: result.filtered } : {}) }
     if (result.nextCursor === cursor) throw new Error('GPX map page cursor did not advance.')
     cursor = result.nextCursor
   }
@@ -98,8 +103,11 @@ export function describeGpxMapRefreshFailure(shown: number, reason: string): str
  */
 export function describeGpxMapCoverage(projection: GpxMapProjection): string | null {
   const drawn = projection.entries.length
-  if (drawn >= projection.totalActive && projection.undrawn.length === 0 && !projection.truncated) return describeGpxGaps(projection.entries, null)
+  if (drawn >= projection.totalActive - (projection.filtered ?? 0) && projection.undrawn.length === 0 && !projection.truncated) {
+    return describeGpxGaps(projection.entries, projection.filtered ? `${projection.filtered} GPX tracks excluded by day, track filter or missing files. Check GPX in Tools.` : null)
+  }
   const parts = [`Map shows ${drawn} of ${projection.totalActive} imported GPX tracks.`]
+  if (projection.filtered) parts.push(`${projection.filtered} filtered or missing.`)
   if (projection.undrawn.length > 0) {
     const names = projection.undrawn.slice(0, 3).map((track) => track.display_name).join(', ')
     const more = projection.undrawn.length > 3 ? ` and ${projection.undrawn.length - 3} more` : ''

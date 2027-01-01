@@ -16,7 +16,7 @@ const {
   readonly MAP_TOTAL_BYTE_BUDGET: number
   readonly listGpxMapProjectionPage: (
     db: TestDatabase,
-    input: { readonly missionId: string; readonly cursor?: string },
+    input: { readonly missionId: string; readonly cursor?: string; readonly selection?: string },
   ) => {
     readonly entries: readonly Readonly<Record<string, unknown>>[]
     readonly nextCursor: string | null
@@ -354,6 +354,21 @@ describe('GPX renderer containment boundary [DON-274]', () => {
       const source = JSON.parse(geometries[0]!) as { coordinates: number[][][] }
       expect(first.coordinates[0]![0]).toEqual(source.coordinates[0]![0])
       expect(first.coordinates[0]!.at(-1)).toEqual(source.coordinates[0]!.at(-1))
+      db.close()
+    })
+
+    it('applies day and individual choices before the cap and leaves unassigned tracks available', () => {
+      const db = new Database(':memory:')
+      db.exec(SCHEMA)
+      const tiny = '{"type":"MultiLineString","coordinates":[[[-9.7,52],[-9.71,52.01]]]}'
+      seedImports(db, Array.from({ length: 514 }, () => tiny))
+      db.exec("UPDATE gpx_track_imports SET outing_id='earlier' WHERE id < 'gpx-512'")
+      const input = { missionId: 'mission-1', selection: JSON.stringify({ days: ['earlier'], ids: ['gpx-512'] }) }
+      const page = listGpxMapProjectionPage(db, input)
+      expect(page.entries.map(row => row.id)).toEqual(['gpx-513'])
+      expect(page.totalActive).toBe(514)
+      expect(page).toMatchObject({ filtered: 513, truncated: false, nextCursor: null })
+      expect(() => listGpxMapProjectionPage(db, { ...input, selection: '{}' })).toThrow()
       db.close()
     })
 

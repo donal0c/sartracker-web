@@ -37,6 +37,9 @@ const gpxImportSource = createDesktopGpxImportSource()
 
 // Keep the main panel synchronous. Only load the optional folder editor on
 // deliberate opening, with reserved space so Helicopters stays put (DON-355).
+const GpxGroups = lazy(() => import('./gpx-groups').catch(() => ({
+  default: () => <p role="alert">Cannot load GPX groups. Restart when safe.</p>,
+})))
 const GpxAreaFolders = lazy(async () => {
   try {
     return { default: (await import('./gpx-area-folders')).GpxAreaFolders }
@@ -55,12 +58,17 @@ export function GpxImportPanel() {
   const imports = useGpxStore((state) => state.imports)
   const mapImports = useGpxStore((state) => state.mapImports)
   const mapImportTotal = useGpxStore((state) => state.mapImportTotal)
+  const filtered = useGpxStore(state => state.mapFiltered ?? 0)
+  const omitted = useGpxStore(state => state.omittedTracks)
+  const days = useGpxStore(state => state.omittedDays)
+  const missing = useGpxStore(state => state.missingGpxIds)
   const mapCountScope = useGpxStore((state) => state.mapCountScope)
   const outings = useGpxStore((state) => state.outings)
   const watchedDirectories = useGpxStore((state) => state.watchedDirectories)
   const activeTree = useGpxStore(state => state.areaRoot)
   const scanWarning = useGpxStore(state => state.areaScanWarning)
   const [foldersOpen, setFoldersOpen] = useState(false)
+  const [groupsOpen, setGroupsOpen] = useState(false)
   const [chosenRoot, setChosenRoot] = useState<{ mission: string; path: string; group: typeof groupGpxPage } | null>(null)
   const openMissionId = useMissionStore((state) => state.currentMission?.id ?? null)
   const areaRoot = foldersOpen && chosenRoot?.mission === activeMissionId && openMissionId === activeMissionId
@@ -107,7 +115,7 @@ export function GpxImportPanel() {
       const onMap = mapImports.filter((entry) =>
         describeGpxMapVisibility(entry.id, gpxGroupVisibility, hiddenGpxImportIds) === 'on_map').length
       const hidden = mapImports.length - onMap
-      const notDrawn = Math.max(0, mapImportTotal - mapImports.length)
+      const notDrawn = Math.max(0, mapImportTotal - mapImports.length - filtered)
       const paged = hasMoreImports || importPageNumber > 1
       const page = `Page ${importPageNumber} · ${imports.length} track${imports.length === 1 ? '' : 's'} on this page`
       const watched = `${watchedDirectories.length} watched`
@@ -116,9 +124,9 @@ export function GpxImportPanel() {
       const total = mapCountScope === 'mission' && (paged || mapImportTotal !== imports.length)
         ? `${mapImportTotal} active track${mapImportTotal === 1 ? '' : 's'}`
         : paged ? 'This page' : `${imports.length} listed`
-      return `${total} · ${onMap} on map${hidden > 0 ? `, ${hidden} hidden in Layers` : ''}${notDrawn > 0 ? `, ${notDrawn} not drawn` : ''}${paged ? ` · ${page}` : ''} · ${watched}`
+      return `${total} · ${onMap} on map${hidden > 0 ? `, ${hidden} hidden in Layers` : ''}${filtered ? `, ${filtered} filtered or missing` : ''}${notDrawn > 0 ? `, ${notDrawn} not drawn` : ''}${paged ? ` · ${page}` : ''} · ${watched}`
     },
-    [gpxGroupVisibility, hasMoreImports, hiddenGpxImportIds, importPageNumber, imports.length, mapCountScope, mapImportTotal, mapImports, watchedDirectories.length],
+    [filtered, gpxGroupVisibility, hasMoreImports, hiddenGpxImportIds, importPageNumber, imports.length, mapCountScope, mapImportTotal, mapImports, watchedDirectories.length],
   )
 
   return (
@@ -319,6 +327,15 @@ export function GpxImportPanel() {
             </div>}
           </div>
         )}
+        {controller?.areaLinks && activeMissionId && activeMissionId === openMissionId && <div>
+          <button type="button" className="sar-button-secondary" aria-expanded={groupsOpen}
+            onClick={() => setGroupsOpen(!groupsOpen)}>GPX groups and days</button>
+          {groupsOpen && <div className="h-80 overflow-y-auto">
+            <Suspense fallback={<p role="status">Opening GPX groups…</p>}>
+              <GpxGroups key={activeMissionId} missionId={activeMissionId} />
+            </Suspense>
+          </div>}
+        </div>}
         <PanelList
           emptyMessage="No GPX tracks imported. Use the buttons above to import files or folders."
           items={groupedImports.map(({ entry, heading }) => ({
@@ -336,7 +353,10 @@ export function GpxImportPanel() {
             actionLabel: 'Retire',
             onAction: () => void handleDeleteImport(entry),
             mapVisibility: describeGpxMapVisibility(entry.id, gpxGroupVisibility, hiddenGpxImportIds),
-            mapWarning: gpxProjectionWarning(entry, mapById.get(entry.id), mapCountScope),
+            mapWarning: missing?.includes(entry.id) ? 'All recorded files missing.'
+              : entry.outing_id && days?.includes(entry.outing_id) ? 'Day hidden in Layers.'
+                : omitted?.includes(entry.id) ? 'Filtered in GPX groups.'
+                  : gpxProjectionWarning(entry, mapById.get(entry.id), mapCountScope),
             positionGap: hasGpxPositionGap(entry) || hasGpxPositionGap(mapById.get(entry.id) ?? {}),
             unverified: mapById.get(entry.id)?.positionUnverified === true,
             onShowOnMap: () => revealGpxImportOnMap(entry.id, entry.mission_id),

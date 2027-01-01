@@ -14,6 +14,14 @@ type UseMapGpxOverlaysOptions = {
   readonly mapReadyVersion: number
 }
 
+let activeMap: maplibregl.Map | null = null
+
+/** This fallback has no GPX overlay. Do not send a delayed zoom to a replacement map. */
+export function zoomGpx(bounds: [[number, number], [number, number]]) {
+  if (!activeMap) throw new Error('GPX map unavailable. Return to the main map.')
+  activeMap.fitBounds(bounds, { padding: 48, maxZoom: 16, duration: 0 })
+}
+
 /**
  * Keeps GPX overlays synchronized with the current style and layer visibility.
  */
@@ -39,7 +47,12 @@ export function useMapGpxOverlays(options: UseMapGpxOverlaysOptions): void {
       )
     }
 
-    return registerMapOverlaySync(map, 'gpx', 'gpx', synchronizeOverlay)
+    const stop = registerMapOverlaySync(map, 'gpx', 'gpx', synchronizeOverlay)
+    activeMap = map
+    return () => {
+      if (activeMap === map) activeMap = null
+      stop()
+    }
   }, [
     groupVisibility,
     hiddenImportIds,

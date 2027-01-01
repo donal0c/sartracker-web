@@ -4,6 +4,37 @@ import { startGpxRuntime } from '../../src/features/gpx/start-gpx-runtime'
 import type { GpxTrackImport } from '../../src/infrastructure/mission-store/tauri-mission-store'
 
 describe('startGpxRuntime', () => {
+  it('filters before reading a page, ignores stale replies, avoids unchanged redraws and resets on reopen', async () => {
+    const applyRuntime = vi.fn()
+    const active = { entries: [{ id: 'm1', mission_id: 'a', outing_id: 'earlier' }], totalActive: 1,
+      undrawn: [], nextCursor: null, truncated: false }
+    const excluded = { ...active, entries: [], filtered: 1 }
+    const listGpxMapProjectionPage = vi.fn().mockResolvedValue(active)
+    const runtime = await startGpxRuntime({
+      gpxStore: { listGpxImports: vi.fn().mockResolvedValue([]), deleteGpxImport: vi.fn(),
+        upsertGpxImport: vi.fn(), listGpxMapProjectionPage },
+      applyRuntime,
+    })
+    await runtime.refreshMission('a')
+    let release!: () => void
+    listGpxMapProjectionPage.mockImplementationOnce(() => new Promise(resolve => { release = () => resolve(active) }))
+    const previous = runtime.selectTracks!('a', [], ['earlier'])
+    expect(applyRuntime.mock.lastCall?.[0].mapImports).toEqual([])
+    const omitted = ['m1']
+    listGpxMapProjectionPage.mockResolvedValueOnce(excluded)
+    await runtime.selectTracks!('a', omitted, [])
+    expect(JSON.parse(listGpxMapProjectionPage.mock.lastCall?.[0].selection)).toEqual({ days: [], ids: ['m1'] })
+    release()
+    await previous
+    await runtime.selectTracks!('a', omitted, [])
+    expect(listGpxMapProjectionPage).toHaveBeenCalledTimes(3)
+    expect(applyRuntime.mock.lastCall?.[0]).toMatchObject({ mapImports: [], mapFiltered: 1, omittedTracks: omitted })
+    await runtime.refreshMission(null)
+    await runtime.refreshMission('a')
+    expect(listGpxMapProjectionPage.mock.lastCall?.[0]).toEqual({ missionId: 'a' })
+    expect(applyRuntime.mock.lastCall?.[0]).toMatchObject({ omittedTracks: [], mapImports: active.entries })
+  })
+
   it('rejects a stale restore selection and never refreshes the previous mission [DON-323]', async () => {
     let finish!: () => void
     const restoreGpxImport = vi.fn(() => new Promise<void>((resolve) => { finish = resolve }))

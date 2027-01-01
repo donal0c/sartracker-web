@@ -223,6 +223,8 @@ const MISSION_STORE_CHANNELS = {
   readMissionReplayFilterPage: 'sartracker:mission-store:read-mission-replay-filter-page',
   finishMissionReplayMapLoad: 'sartracker:mission-store:finish-mission-replay-map-load',
   assignGpxImportToOuting: 'sartracker:mission-store:assign-gpx-import-to-outing',
+  listGpxAreaLinks: 'sartracker:mission-store:list-gpx-area-links',
+  saveGpxAreaLink: 'sartracker:mission-store:save-gpx-area-link',
   cancelMissionReplay: 'sartracker:mission-store:cancel-mission-replay',
   listIngestAnomalies: 'sartracker:mission-store:list-ingest-anomalies',
   recordIngestRejections: 'sartracker:mission-store:record-ingest-rejections',

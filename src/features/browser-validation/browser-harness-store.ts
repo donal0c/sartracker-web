@@ -430,6 +430,7 @@ export type BrowserHarnessStore = {
     readonly nextCursor: string | null
   }>
   readonly listGpxMapProjectionPage: (input: {
+    readonly selection?: string
     readonly missionId: string
     readonly cursor?: string
   }) => Promise<GpxMapProjectionPage>
@@ -2594,11 +2595,15 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
       const active = state.gpxImports
         .filter((entry) => entry.mission_id === missionId && entry.retired_at == null)
         .sort(compareBrowserGpxProjectionOrder)
+      const filter = input.selection ? JSON.parse(input.selection) as { days: string[]; ids: string[] } : null
+      const eligible = filter ? active.filter(row => !filter.ids.includes(row.id) &&
+        (!row.outing_id || !filter.days.includes(row.outing_id))) : active
       return {
-        entries: active.slice(0, 512).map(stripBrowserGpxRetainedBytes),
+        entries: eligible.slice(0, 512).map(stripBrowserGpxRetainedBytes),
+        ...(eligible.length === active.length ? {} : { filtered: active.length - eligible.length }),
         undrawn: [],
         totalActive: active.length,
-        truncated: active.length > 512,
+        truncated: eligible.length > 512,
         nextCursor: null,
       }
     },
