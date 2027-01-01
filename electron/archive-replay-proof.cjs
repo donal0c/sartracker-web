@@ -4,6 +4,7 @@ const { createHash } = require('node:crypto')
 
 const { canonicalJson } = require('./archive-container.cjs')
 const {
+  createReplayObjectIndex,
   readMissionReplayFilterPage,
   readMissionReplayObjectChunk,
   readMissionReplayState,
@@ -160,7 +161,9 @@ function digestReplaySample(db, missionId, selectedTime, isCancelled, onPage, ve
     objectLimit: OBJECT_PAGE_LIMIT,
     ...(versionOrder === undefined ? {} : { versionOrder }),
   }
-  const state = readMissionReplayState(db, input)
+  // The caller's transaction pins one snapshot, so every page of this sample can share one ranking.
+  const objectIndex = createReplayObjectIndex()
+  const state = readMissionReplayState(db, input, undefined, objectIndex)
   const semanticHash = createHash('sha256')
   updateSemanticDigest(semanticHash, 'state', normalizeReplayState(state))
   let trackCount = 0
@@ -235,7 +238,7 @@ function digestReplaySample(db, missionId, selectedTime, isCancelled, onPage, ve
       ...input,
       objectCursor: nextObjectCursor,
       replayGeneration: state.replayGeneration,
-    })
+    }, undefined, objectIndex)
     for (const object of page.objects) {
       updateSemanticDigest(semanticHash, 'object', object)
       objectCount += 1
