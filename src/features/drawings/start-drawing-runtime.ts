@@ -68,6 +68,8 @@ type StartDrawingRuntimeDependencies = {
 
 export type DrawingRuntimeController = {
   readonly refreshMission: (missionId: string | null) => Promise<void>
+  /** Reads the open mission's drawings again after they failed to load, leaving the tool, shape and form in use alone [DON-493]. */
+  readonly retryLoad: () => Promise<void>
   readonly setActiveTool: (tool: DrawingTool) => void
   readonly cancelActiveTool: () => void
   readonly appendSketchPoint: (lon: number, lat: number) => void
@@ -113,26 +115,16 @@ export async function startDrawingRuntime(
 
   return {
     refreshMission: async (missionId) => {
-      const token = ++refreshToken
       endDialogSession()
       beginDrawingMissionRefresh(state, missionId)
       publishRuntime()
-
-      if (missionId === null) {
-        return
-      }
-
-      try {
-        const drawings = await dependencies.drawingStore.listDrawings(missionId)
-        if (token !== refreshToken) return
-        applyDrawingMissionRefreshSuccess(state, drawings)
-        publishRuntime()
-      } catch (runtimeError) {
-        if (token !== refreshToken) return
-        applyDrawingMissionRefreshFailure(state, toErrorMessage(runtimeError))
-        publishRuntime()
-        throw runtimeError
-      }
+      await loadDrawings(missionId)
+    },
+    retryLoad: async () => {
+      if (state.activeMissionId === null || state.loadError === null || state.loading) return
+      state.loading = true
+      publishRuntime()
+      await loadDrawings(state.activeMissionId)
     },
     setActiveTool: (tool) => edit(() => setActiveDrawingTool(state, tool)),
     cancelActiveTool: () => edit(() => cancelActiveDrawingTool(state)),
@@ -317,6 +309,23 @@ export async function startDrawingRuntime(
       selectDrawing(state, drawingId)
       publishRuntime()
     },
+  }
+
+  /** Reads one mission's drawings. Only the newest request's answer or failure changes what is shown [DON-465]. */
+  async function loadDrawings(missionId: string | null): Promise<void> {
+    const token = ++refreshToken
+    if (missionId === null) return
+    try {
+      const drawings = await dependencies.drawingStore.listDrawings(missionId)
+      if (token !== refreshToken) return
+      applyDrawingMissionRefreshSuccess(state, drawings)
+      publishRuntime()
+    } catch (runtimeError) {
+      if (token !== refreshToken) return
+      applyDrawingMissionRefreshFailure(state, toErrorMessage(runtimeError))
+      publishRuntime()
+      throw runtimeError
+    }
   }
 
   /**

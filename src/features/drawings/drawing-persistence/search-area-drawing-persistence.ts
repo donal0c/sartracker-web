@@ -3,8 +3,8 @@ import { geodesicPolygonArea } from '../drawing-math'
 import type { SearchAreaDrawingDraft } from '../drawing-types'
 import {
   assertValidName,
+  DrawingInputValidationError,
   normalizeHexColor,
-  normalizeOptionalNumber,
   normalizeOptionalText,
   parsePersistedDrawing,
   parseRequiredPositiveInteger,
@@ -12,13 +12,50 @@ import {
   toMutableCoordinate,
 } from './shared'
 
+const PERCENT_PATTERN = /^([+-]?(?:\d+\.?\d*|\.\d+))\s*%?$/
+
 /**
- * Builds the persisted payload for a search-area drawing draft.
+ * Reads a typed probability: blank means none recorded, a trailing % is
+ * accepted, and anything that is not a number from 0 to 100 is refused rather
+ * than saved as blank [DON-490].
+ */
+function parseProbabilityPercent(value: string): number | null {
+  const typed = value.trim()
+  if (typed === '') return null
+  const digits = PERCENT_PATTERN.exec(typed)?.[1]
+  if (digits === undefined) {
+    throw new DrawingInputValidationError(`POA % must be a number from 0 to 100, such as 80 or 80%. "${typed}" was not saved.`)
+  }
+  const percent = Number(digits)
+  if (percent < 0 || percent > 100) {
+    throw new DrawingInputValidationError(`POA % must be between 0 and 100. "${typed}" was not saved.`)
+  }
+  return percent
+}
+
+/**
+ * Returns the probability to save. One the operator did not touch is kept as
+ * stored, so an older area holding an impossible value can still take other
+ * edits [DON-490].
+ */
+function resolveProbabilityPercent(draft: SearchAreaDrawingDraft, original: Drawing | undefined): number | null {
+  if (original?.type === 'search_area' && original.id === draft.id
+    && createSearchAreaDraftFromDrawing(original).poaPercent === draft.poaPercent) {
+    const { metadata } = parsePersistedDrawing(original)
+    return metadata?.kind === 'search_area' ? metadata.poaPercent ?? null : null
+  }
+  return parseProbabilityPercent(draft.poaPercent)
+}
+
+/**
+ * Builds the persisted payload for a search-area drawing draft. `original` is
+ * the saved drawing being edited, if any.
  */
 export function buildSearchAreaDrawingInput(
   missionId: string,
   displayOrder: number,
   draft: SearchAreaDrawingDraft,
+  original?: Drawing,
 ) {
   assertValidName(draft.name)
   const ring = closeRing(draft.points)
@@ -42,7 +79,7 @@ export function buildSearchAreaDrawingInput(
       kind: 'search_area',
       team: normalizeOptionalText(draft.team),
       status: draft.status,
-      poaPercent: normalizeOptionalNumber(draft.poaPercent),
+      poaPercent: resolveProbabilityPercent(draft, original),
       terrain: normalizeOptionalText(draft.terrain),
       notes: normalizeOptionalText(draft.notes),
       areaSqM,

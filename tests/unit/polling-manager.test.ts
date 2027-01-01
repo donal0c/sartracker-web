@@ -2764,6 +2764,67 @@ describe('polling manager', () => {
     poller.stop()
   })
 
+  it.each([
+    ['reloads the same mission once on resume', 'mission-a', 1],
+    ['owes nothing to a different mission opened instead', 'mission-b', 0],
+  ])('after a pause discards saved live fixes, %s [DON-499]', async (_name, nextMission, owedReloads) => {
+    const currentTime = new Date('2026-04-06T02:00:00.000Z')
+    let missionId = 'mission-a'
+    let pollingMode: 'active' | 'paused' = 'active'
+    const [fast, slow] = [NORMALIZED_DEVICES[0]!, { ...NORMALIZED_DEVICES[0]!, device_id: 'slow-tracker' }]
+    const slowAnswer = createDeferred<readonly NormalizedTrackingPosition[]>()
+    const fixes = [{
+      ...NORMALIZED_BREADCRUMBS[0]!, device_id: fast.device_id, timestamp: '2026-04-06T01:59:00.000Z',
+    }]
+    let slowAsked = false
+    const getCanonicalBreadcrumbs = vi.fn().mockResolvedValue({
+      positions: fixes, totalObservedByDevice: {}, selectionMetadataByDevice: {},
+    })
+    const poller = createPollingManager(createClient({
+      getDevices: vi.fn().mockResolvedValue([fast, slow]),
+      getCurrentPositions: vi.fn().mockResolvedValue([]),
+      getBreadcrumbs: vi.fn((deviceId: string) => {
+        if (deviceId === fast.device_id) return Promise.resolve(fixes)
+        if (slowAsked) return Promise.resolve([])
+        slowAsked = true
+        return slowAnswer.promise
+      }),
+    }), {
+      intervalMs: 30_000,
+      staleThresholdMs: 5 * 60 * 1_000,
+      getPollingMode: () => pollingMode,
+      getHistoryResetKey: () => missionId,
+      // An empty history span: its catch-up settles at once, with one reload per mission.
+      getInitialBreadcrumbFrom: () => currentTime,
+      getInitialBreadcrumbs: async () => [],
+      getCanonicalBreadcrumbs,
+      persistHistoryChunk: vi.fn(async (input: TrackingHistoryChunkPersistenceInput) => keptAll(input)),
+      onSnapshot: vi.fn(),
+      onStatusChange: vi.fn(),
+      now: () => currentTime,
+      logger: { warn: vi.fn() },
+    })
+
+    poller.start()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(slowAsked).toBe(true)
+    pollingMode = 'paused'
+    slowAnswer.resolve([])
+    await vi.advanceTimersByTimeAsync(0)
+    getCanonicalBreadcrumbs.mockClear()
+
+    missionId = nextMission
+    pollingMode = 'active'
+    poller.requestPollNow()
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(90_000)
+
+    const catchUpReloads = nextMission === 'mission-a' ? 0 : 1
+    expect(getCanonicalBreadcrumbs.mock.calls.map(([id]) => id))
+      .toEqual(Array.from({ length: owedReloads + catchUpReloads }, () => nextMission))
+    await poller.stop()
+  })
+
   it('aborts stale canonical work on mission replacement and stop', async () => {
     const currentTime = new Date('2026-04-06T02:00:00.000Z')
     let missionId = 'mission-a'
