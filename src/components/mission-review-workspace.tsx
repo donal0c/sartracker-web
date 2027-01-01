@@ -33,6 +33,12 @@ import type {
 type ReviewTab = 'mission-details' | 'replay' | 'search-operations' | 'marker-log' | 'layer-console'
 
 const MISSION_REVIEW_WORKSPACE_TITLE_ID = 'mission-review-workspace-title'
+const reviewSectionClass = 'rounded-2xl border border-stone-800 bg-stone-900/30 p-5'
+const reviewLabelClass = 'text-[10px] font-bold uppercase tracking-wider text-stone-400'
+const reviewHeadingClass = 'text-[11px] font-bold uppercase tracking-wider text-stone-400'
+const reviewActionClass = 'rounded-lg border border-stone-600 bg-stone-800 px-3 py-2 text-xs font-semibold text-stone-200 disabled:opacity-50'
+const reviewHeaderClass = 'flex items-start justify-between gap-3'
+const reviewDescriptionClass = 'mt-2 text-sm leading-relaxed text-stone-300'
 
 const MissionArchiveReviewBanner = lazy(async () => ({
   default: (await import('../features/mission-review/mission-archive-review-operator-ui'))
@@ -281,7 +287,7 @@ export function MissionReviewWorkspace() {
         onClose={() => void handleWorkspaceClose()}
         actions={
           <button
-            className="rounded-lg border border-stone-600 bg-stone-800 px-3 py-2 text-xs font-semibold text-stone-200 disabled:opacity-50"
+            className={reviewActionClass}
             data-testid="mission-review-refresh"
             disabled={controller === null || refreshing}
             onClick={() => {
@@ -339,7 +345,7 @@ export function MissionReviewWorkspace() {
           */}
           <aside className={`border-r border-stone-800 px-5 py-5 ${docked ? 'hidden' : ''}`}>
             <div className="rounded-2xl border border-stone-800 bg-stone-900/30 p-4">
-              <p className="text-[11px] font-bold uppercase tracking-wider text-stone-400">
+              <p className={reviewHeadingClass}>
                 Mission Selector
               </p>
               <input
@@ -853,8 +859,8 @@ function MissionDetailsTab(props: {
       </div>
 
       <div className={`grid gap-5 ${props.compact ? '' : 'lg:grid-cols-[minmax(0,1.2fr)_minmax(22rem,0.8fr)]'}`}>
-        <section className="rounded-2xl border border-stone-800 bg-stone-900/30 p-5">
-          <h3 className="text-[11px] font-bold uppercase tracking-wider text-stone-400">
+        <section className={reviewSectionClass}>
+          <h3 className={reviewHeadingClass}>
             Mission Details
           </h3>
           <dl className="mt-4 grid gap-3 text-sm text-stone-300 sm:grid-cols-2">
@@ -878,14 +884,14 @@ function MissionDetailsTab(props: {
             <DetailRow label="Event Count" value={String(props.summary.eventCount)} />
           </dl>
           <div className="mt-4 rounded-xl border border-stone-800 bg-stone-950/40 p-4">
-            <p className="text-[10px] font-bold uppercase tracking-wider text-stone-400">Notes</p>
-            <p className="mt-2 text-sm leading-relaxed text-stone-300">{props.summary.noteSummary}</p>
+            <p className={reviewLabelClass}>Notes</p>
+            <p className={reviewDescriptionClass}>{props.summary.noteSummary}</p>
           </div>
         </section>
 
-        <section className="rounded-2xl border border-stone-800 bg-stone-900/30 p-5">
+        <section className={reviewSectionClass}>
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <h3 className="text-[11px] font-bold uppercase tracking-wider text-stone-400">
+            <h3 className={reviewHeadingClass}>
               Audit Log
             </h3>
             <label
@@ -917,7 +923,7 @@ function MissionDetailsTab(props: {
           <div className="mt-4 max-h-[38rem] space-y-3 overflow-y-auto" data-testid="mission-review-event-log">
             {props.events.map((event) => (
               <div className="rounded-xl border border-stone-800 bg-stone-950/30 p-4" key={event.id}>
-                <div className="flex items-start justify-between gap-3">
+                <div className={reviewHeaderClass}>
                   <div>
                     <p className="font-semibold text-stone-100">{event.title}</p>
                     <p className="mt-1 text-xs text-stone-400">{event.timestampDisplay}</p>
@@ -926,7 +932,7 @@ function MissionDetailsTab(props: {
                     {event.eventType}
                   </span>
                 </div>
-                <p className="mt-2 text-sm leading-relaxed text-stone-300">{event.description}</p>
+                <p className={reviewDescriptionClass}>{event.description}</p>
                 <div className="mt-3 flex gap-2">
                   {props.allowOpenPaths && resolveEventPath(event) !== null ? (
                     <button
@@ -970,7 +976,7 @@ function MarkerLogTab(props: {
 
   return (
     <div className={`grid grid-cols-1 gap-5 ${props.compact ? '' : 'lg:grid-cols-[minmax(0,1.2fr)_minmax(22rem,0.8fr)]'}`}>
-      <section className="rounded-2xl border border-stone-800 bg-stone-900/30 p-5">
+      <section className={reviewSectionClass}>
         <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_10rem]">
           <input
             className="rounded-lg border border-stone-700 bg-stone-950 px-3 py-2 text-xs text-stone-100 placeholder:text-stone-700 outline-none focus:border-amber-500/50"
@@ -1028,14 +1034,14 @@ function MarkerLogTab(props: {
         </div>
       </section>
 
-      <aside className="rounded-2xl border border-stone-800 bg-stone-900/30 p-5" data-testid="mission-review-marker-detail">
+      <aside className={reviewSectionClass} data-testid="mission-review-marker-detail">
         {selectedMarker === null ? (
           <EmptyState message="Select a marker to inspect it." />
         ) : (
           <>
-            <div className="flex items-start justify-between gap-3">
+            <div className={reviewHeaderClass}>
               <div>
-                <p className="text-[10px] font-bold uppercase tracking-wider text-stone-400">
+                <p className={reviewLabelClass}>
                   Selected Marker
                 </p>
                 <h3 className="mt-1 text-xl font-semibold text-stone-100">
@@ -1047,7 +1053,7 @@ function MarkerLogTab(props: {
               </div>
               <button
                 aria-describedby={props.zoomBlockedReason === null ? undefined : 'mission-review-zoom-blocked'}
-                className="rounded-lg border border-stone-600 bg-stone-800 px-3 py-2 text-xs font-semibold text-stone-200 disabled:opacity-50"
+                className={reviewActionClass}
                 data-testid="mission-review-marker-zoom"
                 disabled={props.zoomBlockedReason !== null}
                 onClick={props.onZoomMarker}
@@ -1089,7 +1095,7 @@ function MarkerLogTab(props: {
             <PathStatus error={props.pathError} feedback={props.pathFeedback} />
 
             <div className="mt-5 rounded-2xl border border-stone-800 bg-stone-950/30 p-4">
-              <p className="text-[10px] font-bold uppercase tracking-wider text-stone-400">
+              <p className={reviewLabelClass}>
                 Marker History
               </p>
               <div className="mt-3 space-y-3" data-testid="mission-review-marker-history">
@@ -1098,13 +1104,13 @@ function MarkerLogTab(props: {
                 ) : (
                   selectedMarker.historyRows.map((event) => (
                     <div className="rounded-xl border border-stone-800 bg-stone-950/40 p-3" key={event.id}>
-                      <div className="flex items-start justify-between gap-3">
+                      <div className={reviewHeaderClass}>
                         <p className="font-semibold text-stone-100">{event.title}</p>
                         <span className="font-mono text-[11px] text-stone-400">
                           {event.timestampDisplay}
                         </span>
                       </div>
-                      <p className="mt-2 text-sm leading-relaxed text-stone-300">
+                      <p className={reviewDescriptionClass}>
                         {event.description}
                       </p>
                     </div>
@@ -1135,7 +1141,7 @@ function ArchivedAttachmentLedger(props: {
       className="mt-4 rounded-2xl border border-sky-400/30 bg-sky-400/5 p-4"
       data-testid="mission-review-archived-attachment-ledger"
     >
-      <div className="flex items-start justify-between gap-3">
+      <div className={reviewHeaderClass}>
         <div>
           <p className="text-[10px] font-bold uppercase tracking-wider text-sky-200">
             Archived Attachment History
@@ -1195,8 +1201,8 @@ function LayerConsoleTab(props: {
 }) {
   return (
     <div className="space-y-4">
-      <div className="rounded-2xl border border-stone-800 bg-stone-900/30 p-5">
-        <p className="text-[11px] font-bold uppercase tracking-wider text-stone-400">
+      <div className={reviewSectionClass}>
+        <p className={reviewHeadingClass}>
           Layer Console Summary
         </p>
         <p className="mt-2 text-sm leading-relaxed text-stone-400">
@@ -1207,7 +1213,7 @@ function LayerConsoleTab(props: {
 
       <div className="grid gap-4 xl:grid-cols-2">
         {props.layerRoot.children.map((group) => (
-          <section className="rounded-2xl border border-stone-800 bg-stone-900/30 p-5" key={group.id}>
+          <section className={reviewSectionClass} key={group.id}>
             <div className="flex items-center justify-between gap-3">
               <h3 className="font-semibold text-stone-100">{group.displayLabel}</h3>
               <span className="rounded-full border border-stone-700 px-2 py-1 text-[10px] uppercase tracking-wider text-stone-400">
@@ -1256,7 +1262,7 @@ function TabButton(props: {
 function SummaryCard(props: { readonly label: string; readonly value: string }) {
   return (
     <div className="rounded-xl border border-stone-800 bg-stone-950/40 p-4">
-      <p className="text-[10px] font-bold uppercase tracking-wider text-stone-400">{props.label}</p>
+      <p className={reviewLabelClass}>{props.label}</p>
       <p className="mt-2 font-mono text-xl font-bold text-stone-100">{props.value}</p>
     </div>
   )
@@ -1265,7 +1271,7 @@ function SummaryCard(props: { readonly label: string; readonly value: string }) 
 function DetailRow(props: { readonly label: string; readonly value: string }) {
   return (
     <div className="rounded-xl border border-stone-800 bg-stone-950/20 p-3">
-      <dt className="text-[10px] font-bold uppercase tracking-wider text-stone-400">{props.label}</dt>
+      <dt className={reviewLabelClass}>{props.label}</dt>
       <dd className="mt-1 break-all font-mono text-sm text-stone-200">{props.value}</dd>
     </div>
   )

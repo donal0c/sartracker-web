@@ -23,6 +23,7 @@ import { TRACKING_STOPPED_RECONNECT_MESSAGE } from '../features/tracking/stopped
 import { isTrackingStopped, useTrackingStore } from '../features/tracking/tracking-store'
 import { useEnrolledRoster } from '../features/participants/use-enrolled-roster'
 import { useMissionStore } from '../features/mission/mission-store'
+import { useTrackingHeadline, withTopBarAlarm } from '../features/workspace/tracking-headline'
 import { formatDevicePositionDisplay } from '../features/tracking/device-position-display'
 import { useIngestHealthStore } from '../features/tracking/ingest-health-store'
 import { useLayerVisibilityStore } from '../features/layers/layer-visibility-store'
@@ -104,10 +105,11 @@ function DevicesWorkspaceContent(props: {
     ),
     [attentionByDevice, hiddenDeviceIds, ingestHealth, trackingSnapshot, trackingStatus.mode, unlisted],
   )
-  const summary = useMemo(
-    () => buildDeviceWorkspaceSummary(rows, trackingStatus, phase),
-    [rows, trackingStatus, phase],
-  )
+  const topBar = useTrackingHeadline()
+  const summary = useMemo(() => {
+    const devices = buildDeviceWorkspaceSummary(rows, trackingStatus, phase)
+    return { ...devices, ...withTopBarAlarm(devices, topBar) }
+  }, [rows, topBar, trackingStatus, phase])
 
   const filteredRows = useMemo(
     () => filterDeviceWorkspaceRows(rows, activeFilter, deviceQuery),
@@ -392,6 +394,7 @@ function DevicesWorkspaceContent(props: {
                     testId={`device-fix-time-${selectedRow.deviceId}`}
                   />
                   <Detail label="Source" value={selectedRow.sourceDisplay} />
+                  {selectedRow.gpsJump ? <Detail label="GPS jump" value="Verify position by radio" /> : null}
                   {selectedRow.ingestWarning === null ? null : (
                     <Detail label="Position Data" value={selectedRow.ingestWarning} />
                   )}
@@ -540,8 +543,9 @@ function DeviceRow({ zoomRef, ...props }: {
   // the full row below the actions and keep them associated with the name.
   const warningId = useId()
   const warningClass = `mt-1 text-[10px] font-bold uppercase tracking-wide text-amber-300 ${compact ? 'break-words' : 'truncate'}`
-  const warnings = props.row.stationaryAttention || props.row.ingestWarning !== null ? (
+  const warnings = props.row.gpsJump || props.row.stationaryAttention || props.row.ingestWarning !== null ? (
     <div className={compact ? 'col-span-full min-w-0' : undefined} id={warningId}>
+      {props.row.gpsJump ? <p className={warningClass}>GPS jump</p> : null}
       {props.row.stationaryAttention ? (
         <p
           className={warningClass}

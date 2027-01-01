@@ -1,5 +1,5 @@
 const { createHash } = require('node:crypto')
-const { hasUnreconciledCoverageHistory } = require('./coverage-history-completeness.cjs')
+const { findCoverageHistoryGap } = require('./coverage-history-completeness.cjs')
 
 const { compareStringsByCodeUnit } = require('./deterministic-string-order.cjs')
 const { resolveCoveragePeriod } = require('./coverage-period-resolver.cjs')
@@ -200,9 +200,10 @@ function readCoverageClaimSnapshot(database, input) {
   if (mission?.enumerated !== 1) blockers.push('not_enumerated')
   if (pendingInvalidation) blockers.push('pending_invalidation')
   if (backfillIncomplete) blockers.push('backfill_incomplete')
-  if (hasUnreconciledCoverageHistory(database, input.missionId, readCoverageDeviceUniverse(database, input.missionId))) {
-    blockers.push('history_reconciliation_incomplete')
-  }
+  const historyGap = findCoverageHistoryGap(database, input.missionId, readCoverageDeviceUniverse(database, input.missionId))
+  if (historyGap !== null) blockers.push('history_reconciliation_incomplete')
+  // Added beside the general blocker, never instead of it, to say what is missing [DON-472].
+  if (historyGap === 'before_finish') blockers.push('history_gap_before_finish')
   for (const key of input.selectedKeys) {
     const identity = createChunkMapKey(key.device_id, key.period_kind, key.period_id)
     const chunk = allowedKeys.has(identity)
@@ -463,7 +464,9 @@ function readCoverageRows(database, input) {
 }
 
 /** Builds the indexed outing or Unassigned logical-chunk statement. */
-function createCoverageRowsQuery(database, missionId, key, cursor = null, limit = null) {
+function createCoverageRowsQuery(database, missionId, key, cursor = null, limit = null, forTrail = false) {
+  // Only tile drawing needs accuracy. Keep the existing paged evidence contract.
+  const accuracy = forTrail ? ', position.accuracy' : ''
   const cursorSql = cursor === null
     ? ''
     : ' AND (position.timestamp > ? OR (position.timestamp = ? AND position.id > ?))'
@@ -481,7 +484,7 @@ function createCoverageRowsQuery(database, missionId, key, cursor = null, limit 
     const endParams = outing.ended_at === null ? [] : [outing.ended_at]
     return {
       statement: database.prepare(`SELECT position.id, position.source_position_id,
-          position.device_id, position.timestamp, position.lat, position.lon, position.data_origin
+          position.device_id, position.timestamp, position.lat, position.lon, position.data_origin${accuracy}
         FROM positions AS position
         WHERE position.mission_id = ? AND position.device_id = ?
           AND position.timestamp_source = 'fix' AND (position.lat <> 0 OR position.lon <> 0)
@@ -502,7 +505,7 @@ function createCoverageRowsQuery(database, missionId, key, cursor = null, limit 
   }
   return {
     statement: database.prepare(`SELECT position.id, position.source_position_id,
-        position.device_id, position.timestamp, position.lat, position.lon, position.data_origin
+        position.device_id, position.timestamp, position.lat, position.lon, position.data_origin${accuracy}
       FROM positions AS position
       WHERE position.mission_id = ? AND position.device_id = ?
         AND position.timestamp_source = 'fix' AND (position.lat <> 0 OR position.lon <> 0)${cursorSql}

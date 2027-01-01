@@ -3,6 +3,7 @@ import type { TrackingConnectionStatus, TrackingSnapshot } from '../features/tra
 import { describeCurrentPositionsFreshness } from '../features/tracking/current-positions-freshness'
 import { POSITION_CONFLICT_GUIDANCE } from '../features/tracking/store-write-outcome'
 import { useTrackingStore } from '../features/tracking/tracking-store'
+import { gpsJumpDevices } from '../features/tracking/gps-jump'
 import { resolveMissionHistoryOmissions } from '../features/layers/breadcrumb-coverage-visibility'
 import { isCriticalTrackingTrustWarning } from '../features/tracking/tracking-trust-warning'
 import { describeTrackingFeed, describeTrackingFreshness } from '../features/tracking/persistent-tracking-health'
@@ -27,6 +28,7 @@ import { CoverageStatusPanel } from './coverage-status-panel'
 import { getAppRuntimeController } from '../features/runtime/app-runtime-controller'
 import { PARTICIPANT_HISTORY_RETRY_NOT_CONNECTED } from '../features/tracking/participant-history-retry'
 import { useMissionStore } from '../features/mission/mission-store'
+import { useTrackingHeadline, withTopBarAlarm } from '../features/workspace/tracking-headline'
 import { selectCoverageStateForMission } from '../features/tracking/mission-coverage-scope'
 import type { NormalizedTrackingPosition } from '../features/tracking/tracking-types'
 import { formatOperatorLocalTimestamp } from '../features/tracking/operator-time'
@@ -68,11 +70,27 @@ export function SimplifiedTrackingStatusPanel(props: Omit<TrackingStatusPanelPro
   )
 }
 
+const warningClass = 'mb-4 border-l-4 border-l-amber-400 bg-amber-400/15 px-3 py-2 text-xs font-medium leading-relaxed text-amber-100'
+
+function TrackingCounter({ label, count, color = 'text-stone-100', last = false }: {
+  label: string
+  count: number
+  color?: string
+  last?: boolean
+}) {
+  return (
+    <div className={last ? 'px-3 py-3' : 'border-r border-[var(--sar-line)] px-3 py-3'}>
+      <span className="block text-[10px] font-bold uppercase tracking-[0.12em] text-stone-300">{label}</span>
+      <span className={`mt-1 block text-lg font-black ${color}`}>{count}</span>
+    </div>
+  )
+}
+
 /** Standard controls, roster summary and counters surround the same safety details. */
 function StandardTrackingStatusPanel(props: TrackingStatusPanelProps) {
   const { snapshot, unlisted } = useEnrolledRoster()
   const readout = useTrackingReadout(snapshot)
-  const { status, criticalTrustWarning, unverifiedFixTimePositions } = readout
+  const { status: feed, criticalTrustWarning, unverifiedFixTimePositions } = readout
   const openWorkspace = useDeviceWorkspaceStore((state) => state.openWorkspace)
   const stationaryAttentionCount = useStationaryAttentionStore((state) =>
     Object.values(state.byDevice).filter((attention) => attention.state === 'attention').length,
@@ -80,22 +98,30 @@ function StandardTrackingStatusPanel(props: TrackingStatusPanelProps) {
   const staleDeviceCount = snapshot.positions.filter((position) => position.device_cache_stale).length
   const unverifiedFixTimeCount = unverifiedFixTimePositions.length
   const cachedDeviceCount = snapshot.positions.filter((position) => position.data_origin === 'cache').length
+  // Compose the local jump warning with connectivity and freshness. Leave
+  // the raw feed in the shared readout alone for diagnostics.
+  const status = gpsJumpDevices(snapshot).size > 0
+    ? { ...feed, warning: describeTrackingFeed(feed, staleDeviceCount, unverifiedFixTimeCount, '', false, false, true).headline }
+    : feed
   const modeLabel = getTrackingModeLabel(status)
   // Online with old or unverified positions is not healthy: same rule as the
   // Devices header and the top bar [M-20].
   const freshnessWarning = describeTrackingFreshness(staleDeviceCount, unverifiedFixTimeCount)
-  const feedHealthy = !unlisted.size && status.mode === 'online' && !criticalTrustWarning && status.warning === null && freshnessWarning === null
+  // An alarm in the top bar is never contradicted here [DON-471].
+  const topBar = useTrackingHeadline()
+  const alarmed = topBar.tone === 'alert'
+  const feedHealthy = !alarmed && !unlisted.size && status.mode === 'online' && !criticalTrustWarning && status.warning === null && freshnessWarning === null
   // Connection-aware words for old positions: never "Feed connected" while
   // tracking is offline or not connected [DON-358].
-  const feedMessage = !unlisted.size && freshnessWarning === null && status.warning === null
+  const feedMessage = !alarmed && !unlisted.size && freshnessWarning === null && status.warning === null
     ? null
-    : describeTrackingFeed(status, staleDeviceCount, unverifiedFixTimeCount, '', false, unlisted.size > 0)
+    : withTopBarAlarm(describeTrackingFeed(status, staleDeviceCount, unverifiedFixTimeCount, '', false, unlisted.size > 0), topBar)
   const modeChipClassName =
     feedHealthy
       ? 'sar-status-chip-success'
-      : status.mode === 'online' && !criticalTrustWarning
+      : status.mode === 'online' && !criticalTrustWarning && !alarmed
         ? 'sar-status-chip-warning'
-      : status.mode === 'offline' || criticalTrustWarning
+      : status.mode === 'offline' || criticalTrustWarning || alarmed
         ? 'sar-status-chip-alert'
         : 'sar-status-chip-neutral'
 
@@ -116,9 +142,9 @@ function StandardTrackingStatusPanel(props: TrackingStatusPanelProps) {
             className={`h-2 w-2 rounded-full ${
               feedHealthy
                 ? 'bg-emerald-300'
-                : status.mode === 'online' && !criticalTrustWarning
+                : status.mode === 'online' && !criticalTrustWarning && !alarmed
                   ? 'bg-amber-300'
-                : status.mode === 'offline' || criticalTrustWarning
+                : status.mode === 'offline' || criticalTrustWarning || alarmed
                   ? 'bg-red-200 animate-pulse shadow-[0_0_10px_rgba(248,113,113,0.85)]'
                   : 'bg-stone-300'
             }`}
@@ -148,7 +174,7 @@ function StandardTrackingStatusPanel(props: TrackingStatusPanelProps) {
       <TrackingDetails {...props} readout={readout}>
         {stationaryAttentionCount === 0 ? null : (
           <p
-            className="mb-4 border-l-4 border-l-amber-400 bg-amber-400/15 px-3 py-2 text-xs font-medium leading-relaxed text-amber-100"
+            className={warningClass}
             data-testid="stationary-attention-summary"
           >
             STATIONARY ATTENTION — {stationaryAttentionCount}{' '}
@@ -161,22 +187,10 @@ function StandardTrackingStatusPanel(props: TrackingStatusPanelProps) {
         className="grid grid-cols-4 border border-[var(--sar-line)] bg-[var(--sar-panel-sunken)] font-mono text-[13px] tracking-tight text-stone-100"
         data-testid="tracking-counters"
       >
-        <div className="border-r border-[var(--sar-line)] px-3 py-3">
-          <span className="block text-[10px] font-bold uppercase tracking-[0.12em] text-stone-300">Devices</span>
-          <span className="mt-1 block text-lg font-black text-stone-100">{snapshot.devices.length}</span>
-        </div>
-        <div className="border-r border-[var(--sar-line)] px-3 py-3">
-          <span className="block text-[10px] font-bold uppercase tracking-[0.12em] text-stone-300">Fixes</span>
-          <span className="mt-1 block text-lg font-black text-stone-100">{snapshot.positions.length}</span>
-        </div>
-        <div className="border-r border-[var(--sar-line)] px-3 py-3">
-          <span className="block text-[10px] font-bold uppercase tracking-[0.12em] text-stone-300">Cache</span>
-          <span className="mt-1 block text-lg font-black text-amber-400">{cachedDeviceCount}</span>
-        </div>
-        <div className="px-3 py-3">
-          <span className="block text-[10px] font-bold uppercase tracking-[0.12em] text-stone-300">Stale</span>
-          <span className={`mt-1 block text-lg font-black ${staleDeviceCount > 0 ? 'text-rose-300' : 'text-stone-200'}`}>{staleDeviceCount}</span>
-        </div>
+        <TrackingCounter label="Devices" count={snapshot.devices.length} />
+        <TrackingCounter label="Fixes" count={snapshot.positions.length} />
+        <TrackingCounter label="Cache" count={cachedDeviceCount} color="text-amber-400" />
+        <TrackingCounter label="Stale" count={staleDeviceCount} color={staleDeviceCount > 0 ? 'text-rose-300' : 'text-stone-200'} last />
       </div>
 
       <div className="mt-4 space-y-3 border-t border-[var(--sar-line)] pt-4">
@@ -320,7 +334,7 @@ function TrackingDetails(props: TrackingStatusPanelProps & {
 
       {ingestHealth.totalRejected === 0 ? null : (
         <p
-          className="mb-4 border-l-4 border-l-amber-400 bg-amber-400/15 px-3 py-2 text-xs font-medium leading-relaxed text-amber-100"
+          className={warningClass}
           data-testid="current-position-ingest-warning"
         >
           POSITION DATA WARNING — {ingestHealth.totalRejected}{' '}
@@ -350,7 +364,7 @@ function TrackingDetails(props: TrackingStatusPanelProps & {
 
       {evidenceHealth.conflictCount === 0 ? null : (
         <p
-          className="mb-4 border-l-4 border-l-amber-400 bg-amber-400/15 px-3 py-2 text-xs font-medium leading-relaxed text-amber-100"
+          className={warningClass}
           data-testid="position-conflict-warning"
         >
           POSITION SOURCE CONFLICT — {evidenceHealth.conflictCount}{' '}
@@ -361,7 +375,7 @@ function TrackingDetails(props: TrackingStatusPanelProps & {
 
       {unverifiedFixTimeCount === 0 ? null : (
         <p
-          className="mb-4 border-l-4 border-l-amber-400 bg-amber-400/15 px-3 py-2 text-xs font-medium leading-relaxed text-amber-100"
+          className={warningClass}
           data-testid="fix-time-unverified-warning"
         >
           FIX TIME UNVERIFIED — {unverifiedFixTimeCount}{' '}
@@ -374,7 +388,7 @@ function TrackingDetails(props: TrackingStatusPanelProps & {
 
       {aheadOfClockCount === 0 ? null : (
         <p
-          className="mb-4 border-l-4 border-l-amber-400 bg-amber-400/15 px-3 py-2 text-xs font-medium leading-relaxed text-amber-100"
+          className={warningClass}
           data-testid="fix-time-ahead-warning"
         >
           FIX TIME AHEAD OF THIS LAPTOP — {aheadOfClockCount}{' '}

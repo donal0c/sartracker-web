@@ -24,6 +24,7 @@ export const COVERAGE_INCOMPLETE_ATTENTION_MS = 180_000
 /** Blockers that mean history cannot be trusted until someone acts or storage recovers. */
 export const ATTENTION_BLOCKERS: ReadonlySet<string> = new Set([
   'history_reconciliation_incomplete',
+  'history_gap_before_finish',
   'ingest_health_degraded',
   'renderer_evidence_degraded',
 ])

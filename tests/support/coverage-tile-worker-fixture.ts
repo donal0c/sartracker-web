@@ -21,6 +21,7 @@ export type FixtureFix = {
   readonly timestamp: string
   readonly lat: number
   readonly lon: number
+  readonly accuracy?: number
 }
 
 export type FixtureOuting = {
@@ -61,7 +62,7 @@ export async function createFixtureDatabase(
     CREATE TABLE outings (id TEXT PRIMARY KEY, mission_id TEXT, started_at TEXT, ended_at TEXT);
     CREATE TABLE positions (
       id TEXT PRIMARY KEY, mission_id TEXT, device_id TEXT, source_position_id TEXT,
-      timestamp TEXT, lat REAL, lon REAL,
+      timestamp TEXT, lat REAL, lon REAL, accuracy REAL,
       timestamp_source TEXT NOT NULL DEFAULT 'fix', data_origin TEXT NOT NULL DEFAULT 'live'
     );
     CREATE INDEX idx_positions_mission_device_timestamp
@@ -84,12 +85,12 @@ export async function createFixtureDatabase(
     insertFixes: (fixes) => {
       const writer = new Database(databasePath)
       const insert = writer.prepare(`INSERT INTO positions
-        (id, mission_id, device_id, source_position_id, timestamp, lat, lon)
-        VALUES (?, ?, ?, ?, ?, ?, ?)`)
+        (id, mission_id, device_id, source_position_id, timestamp, lat, lon, accuracy)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
       writer.transaction(() => {
         for (const fix of fixes) {
           insert.run(fix.id, MISSION_ID, fix.deviceId, fix.sourcePositionId,
-            fix.timestamp, fix.lat, fix.lon)
+            fix.timestamp, fix.lat, fix.lon, fix.accuracy ?? null)
         }
       })()
       writer.close()

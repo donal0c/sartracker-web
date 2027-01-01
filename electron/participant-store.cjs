@@ -8,7 +8,20 @@ const {
 } = require('../shared/participant-backfill-completeness.mjs')
 
 const HISTORY_ROWS_LEFT_OUT_EVENT = 'participant_history_rows_left_out'
+const HISTORY_NONE_RECEIVED_EVENT = 'participant_history_none_received'
 const MAX_LEFT_OUT_EDGE_KEYS = 256
+// ';' sorts straight after ':', so each range holds every empty answer to one download.
+const NONE_ID_SQL = `'participant-history-none:' || checkpoint.mission_id || ':' || checkpoint.traccar_device_id
+  || ':' || checkpoint.window_from`
+const LIST_BACKFILL_CHECKPOINTS_SQL = `SELECT checkpoint.*, CASE
+    WHEN checkpoint.completed <> 1 THEN NULL
+    WHEN EXISTS (SELECT 1 FROM mission_events AS event
+      WHERE event.id = ${NONE_ID_SQL} || ':' || checkpoint.window_to) THEN 'all'
+    WHEN EXISTS (SELECT 1 FROM mission_events AS event
+      WHERE event.id > ${NONE_ID_SQL} || ':' AND event.id < ${NONE_ID_SQL} || ';') THEN 'part'
+  END AS server_had_none
+  FROM participant_backfill_checkpoints AS checkpoint
+  WHERE checkpoint.mission_id = ? ORDER BY traccar_device_id ASC, window_from ASC`
 
 /** Creates the transactional mission participant subsystem. */
 function createParticipantStore(options) {
@@ -392,6 +405,18 @@ function createParticipantStore(options) {
             })
           }
         }
+        const settledUntil = existing?.reconciled_until ?? windowFrom
+        if (input?.received_none === true && reconciledUntil > settledUntil) {
+          // Every empty answer is kept. Its id says whether all before it were
+          // empty too, so one that reaches the window end covers all of it.
+          const allSoFar = settledUntil === windowFrom
+            || hasReceivedNoneUntil(db, mission.id, deviceId, windowFrom, settledUntil)
+          insertAudit(db, mission.id, HISTORY_NONE_RECEIVED_EVENT, updatedAt, {
+            traccar_device_id: deviceId,
+            window_from: settledUntil,
+            window_to: reconciledUntil,
+          }, `${historyNoneEventId(mission.id, deviceId, windowFrom, reconciledUntil)}${allSoFar ? '' : ':part'}`)
+        }
         if (completed === 1 && existing?.completed !== 1) {
           insertAudit(db, mission.id, 'participant_backfill_completed', updatedAt, {
             traccar_device_id: deviceId,
@@ -404,10 +429,14 @@ function createParticipantStore(options) {
       return transaction()
     },
 
+    /**
+     * Lists history downloads, marking a finished one for which the server sent
+     * nothing for 'all' or 'part' of its period. That is at most two key lookups
+     * per finished download, whatever the size of the mission [DON-472].
+     */
     listParticipantBackfillCheckpoints(missionId) {
       requireMission(db, missionId)
-      return db.prepare(`SELECT * FROM participant_backfill_checkpoints
-        WHERE mission_id = ? ORDER BY traccar_device_id ASC, window_from ASC`).all(missionId)
+      return db.prepare(LIST_BACKFILL_CHECKPOINTS_SQL).all(missionId)
     },
 
     /** Sums, per device, the history rows that settled backfill had to leave out. */
@@ -429,6 +458,17 @@ function createParticipantStore(options) {
         ORDER BY left_out.device_id ASC`).all(missionId, HISTORY_ROWS_LEFT_OUT_EVENT, missionId)
     },
   }
+}
+
+/** The fixed id of the record that a history download had returned nothing at all up to one time. */
+function historyNoneEventId(missionId, deviceId, windowFrom, until) {
+  return `participant-history-none:${missionId}:${deviceId}:${windowFrom}:${until}`
+}
+
+/** Whether every answer to one history download so far, up to its saved cursor, was empty. */
+function hasReceivedNoneUntil(db, missionId, deviceId, windowFrom, until) {
+  return db.prepare('SELECT 1 FROM mission_events WHERE id = ?')
+    .get(historyNoneEventId(missionId, deviceId, windowFrom, until)) !== undefined
 }
 
 /** Reads the optional count of unusable rows in a settled history period. */
@@ -1006,6 +1046,7 @@ function insertAudit(db, missionId, eventType, timestamp, details, eventId = ran
 }
 
 module.exports = {
+  LIST_BACKFILL_CHECKPOINTS_SQL,
   assertMissionParticipantBackfillComplete,
   createParticipantStore,
   insertBackfillCheckpoint,

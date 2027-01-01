@@ -607,6 +607,13 @@ describe('a parked tracker stays visible at every zoom [DON-488]', () => {
     return { build: catalog.builds[0]!, read }
   }
 
+  it.each([8, 800])('earlier trail checks both GPS accuracy radii (%i m) before joining reports [DON-524]', async accuracy => {
+    const fixes = [0, 1].map(i => ({ ...fix('alpha', i, i * 1000, 52.1 + i * 0.01, -9.7), accuracy }))
+    const { build, read } = await publishDevice(fixes)
+    expect(build).toMatchObject({ fixCount: 2, fixDigest: digestFixes(fixes) })
+    expect((await read(52.1, -9.7, 9)).map(f => f.type)).toEqual(accuracy === 8 ? [POINT, POINT] : [LINE])
+  })
+
   it('draws identical positions as one dot at every zoom, without changing the recorded evidence', async () => {
     const fixes = [0, 1, 2].map((minute) => fix('parked', minute, minute * MINUTE, 52.1, -9.7))
     const { build, read } = await publishDevice(fixes)

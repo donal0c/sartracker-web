@@ -1,8 +1,20 @@
-import { useMemo, useRef, useState } from 'react'
+import { useMemo, useState } from 'react'
 
 import { createDesktopGpxImportSource } from '../infrastructure/gpx-import-source/desktop-gpx-import-source'
 import { getGpxImportColor } from '../features/gpx/gpx-style'
-import { clearRefusedGpxChange, dismissRefusedGpxChanges, recordRefusedGpxChange, useGpxStore } from '../features/gpx/gpx-store'
+import {
+  beginGpxAction,
+  clearGpxActionResult,
+  clearRefusedGpxChange,
+  dismissLateGpxProblem,
+  dismissRefusedGpxChanges,
+  recordGpxActionResult,
+  recordRefusedGpxChange,
+  showGpxActionResult,
+  useGpxStore,
+  type GpxActionOutcome,
+  type GpxActionRequest,
+} from '../features/gpx/gpx-store'
 import type { GpxImportOperationResult } from '../features/gpx/start-gpx-runtime'
 import type { GpxTrackImport } from '../infrastructure/mission-store/tauri-mission-store'
 import { isTauriRuntimeAvailable } from '../lib/tauri-runtime'
@@ -15,6 +27,7 @@ import { useLayerCatalogStore } from '../features/layers/layer-catalog-store'
 import { useLayerVisibilitySaveStore } from '../features/layers/layer-visibility-save-store'
 import { useLayerVisibilityStore } from '../features/layers/layer-visibility-store'
 import { useMissionStore } from '../features/mission/mission-store'
+import { describeSavedTextOverLimit, SAVED_NAME_LIMIT } from '../lib/saved-text-limit'
 
 const gpxImportSource = createDesktopGpxImportSource()
 
@@ -49,9 +62,12 @@ export function GpxImportPanel() {
   )
   const visibilitySaving = useLayerVisibilitySaveStore((state) => state.pending > 0)
   const visibilityError = useLayerVisibilitySaveStore((state) => state.error?.missionId === openMissionId ? state.error.message : null)
-  const [statusMessage, setStatusMessage] = useState<string | null>(null)
+  // A result is shown in its own mission; a late problem is also shown elsewhere, apart and named [DON-473].
+  const actionResults = useGpxStore((state) => state.actionResults)
+  const status = actionResults.find((entry) => entry.missionId === activeMissionId)
+  const lateProblems = actionResults.filter((entry) => entry.late && entry.missionId !== activeMissionId)
   const [assignmentActor, setAssignmentActor] = useState('')
-  const statusRequest = useRef(0)
+  const actorTooLong = describeSavedTextOverLimit('Coordinator name', assignmentActor, SAVED_NAME_LIMIT)
 
   // Listed tracks the map projection could not draw; only marked once the map knows it is short.
   const notDrawnIds = useMemo(() => {
@@ -197,27 +213,45 @@ export function GpxImportPanel() {
           </button>
         </div>
       ) : null}
-      {statusMessage !== null ? (
-        <p className="mt-3 text-sm text-emerald-300" data-testid="gpx-import-status">
-          {statusMessage}
+      {lateProblems.map((late) => (
+        <div className="mt-3 text-sm font-semibold text-rose-300" data-testid="gpx-late-problem" key={late.missionId ?? ''} role="alert">
+          <p>{late.missionName === null ? 'For another mission' : `For mission “${late.missionName}”`}: {late.message}</p>
+          <button
+            className="mt-2 rounded-lg border border-stone-500 bg-stone-800 px-2 py-1 text-[11px] font-semibold text-stone-100"
+            data-testid="gpx-late-problem-dismiss"
+            onClick={() => dismissLateGpxProblem(late.missionId)}
+            type="button"
+          >
+            Dismiss
+          </button>
+        </div>
+      ))}
+      {status !== undefined ? (
+        <p
+          className={`mt-3 text-sm ${status.tone === 'problem' ? 'font-semibold text-rose-300' : 'text-emerald-300'}`}
+          data-testid="gpx-import-status"
+          role={status.tone === 'problem' ? 'alert' : 'status'}
+        >
+          {status.message}
         </p>
       ) : null}
       {controller?.retiredTracks && openMissionId !== null && activeMissionId === openMissionId && (
         <RetiredGpxTracks key={openMissionId} missionId={openMissionId} tracks={controller.retiredTracks}
           beginRestore={() => {
-            const request = ++statusRequest.current
-            setStatusMessage(null)
-            return (name) => setStatusForRequest(request, `Restored GPX track ${name}.`)
+            const request = beginRequest(openMissionId)
+            clearGpxActionResult(openMissionId)
+            return (name) => recordGpxActionResult(request, done(`Restored GPX track ${name}.`))
           }} />
       )}
       <input
         className="mt-3 w-full rounded-lg border border-stone-700 bg-stone-950 px-3 py-2 text-xs text-stone-100"
         data-testid="gpx-outing-assigned-by"
-        maxLength={120}
+        maxLength={SAVED_NAME_LIMIT}
         onChange={(event) => setAssignmentActor(event.target.value)}
         placeholder="Coordinator name for outing assignments"
         value={assignmentActor}
       />
+      {actorTooLong !== null ? <p className="mt-1 text-xs text-rose-300" role="alert">{actorTooLong}</p> : null}
 
       <div className="mt-4 space-y-3">
         <PanelList
@@ -229,7 +263,8 @@ export function GpxImportPanel() {
             actionLabel: 'Remove',
             onAction: () => {
               controller?.removeWatchedDirectory(directoryPath)
-              setStatusMessage(`Stopped watching ${directoryPath}`)
+              // Not a new request: an import still reading its folder must be able to report a failure after this.
+              showGpxActionResult({ missionId: activeMissionId, missionName: null }, done(`Stopped watching ${directoryPath}`))
             },
           }))}
           testId="gpx-watch-list"
@@ -247,7 +282,7 @@ export function GpxImportPanel() {
             onColorChange: (color) => void handleColorChange(entry, color),
             outingId: entry.outing_id ?? '',
             outings,
-            outingAssignmentDisabled: assignmentActor.trim() === '',
+            outingAssignmentDisabled: assignmentActor.trim() === '' || actorTooLong !== null,
             onOutingChange: (outingId: string) => void handleAssignOuting(entry, outingId),
             actionLabel: 'Retire',
             onAction: () => void handleDeleteImport(entry),
@@ -302,13 +337,13 @@ export function GpxImportPanel() {
       return
     }
 
-    const request = ++statusRequest.current
     const missionAtRequest = useGpxStore.getState().activeMissionId
+    const request = beginRequest(missionAtRequest)
     try {
       const paths = await gpxImportSource.chooseFilePaths()
       if (paths.length === 0) return
       if (hasMissionChanged(missionAtRequest)) {
-        setStatusForRequest(request, describeImportResult({ outcome: 'stale', imports: [] }, 'GPX import'))
+        recordGpxActionResult(request, describeImportResult({ outcome: 'stale', imports: [] }, 'GPX import'))
         return
       }
       const startedAt = operationStart()
@@ -316,9 +351,9 @@ export function GpxImportPanel() {
         ? await controller.importPaths(paths)
         : await importFilesForMission(paths, missionAtRequest)
       revealNewGpxImportsOnMap(result, startedAt, missionAtRequest)
-      setStatusForRequest(request, describeImportResult(result, 'GPX import'))
+      recordGpxActionResult(request, describeImportResult(result, 'GPX import'))
     } catch (error) {
-      setStatusForRequest(request, `GPX import failed: ${toErrorMessage(error)}`)
+      recordGpxActionResult(request, problem(`GPX import failed: ${toErrorMessage(error)}`))
     }
   }
 
@@ -327,13 +362,13 @@ export function GpxImportPanel() {
       return
     }
 
-    const request = ++statusRequest.current
     const missionAtRequest = useGpxStore.getState().activeMissionId
+    const request = beginRequest(missionAtRequest)
     try {
       const directoryPath = await gpxImportSource.chooseDirectoryPath()
       if (directoryPath === null) return
       if (hasMissionChanged(missionAtRequest)) {
-        setStatusForRequest(request, describeImportResult({ outcome: 'stale', imports: [] }, `GPX folder ${directoryPath}`))
+        recordGpxActionResult(request, describeImportResult({ outcome: 'stale', imports: [] }, `GPX folder ${directoryPath}`))
         return
       }
       let result: GpxImportOperationResult
@@ -347,9 +382,9 @@ export function GpxImportPanel() {
           : await controller.importFiles(files)
       }
       revealNewGpxImportsOnMap(result, startedAt, missionAtRequest)
-      setStatusForRequest(request, describeImportResult(result, `GPX folder ${directoryPath}`))
+      recordGpxActionResult(request, describeImportResult(result, `GPX folder ${directoryPath}`))
     } catch (error) {
-      setStatusForRequest(request, `GPX folder import failed: ${toErrorMessage(error)}`)
+      recordGpxActionResult(request, problem(`GPX folder import failed: ${toErrorMessage(error)}`))
     }
   }
 
@@ -358,21 +393,21 @@ export function GpxImportPanel() {
       return
     }
 
-    const request = ++statusRequest.current
     const missionAtRequest = useGpxStore.getState().activeMissionId
+    const request = beginRequest(missionAtRequest)
     try {
       const directoryPath = await gpxImportSource.chooseDirectoryPath()
       if (directoryPath === null) return
       if (hasMissionChanged(missionAtRequest)) {
-        setStatusForRequest(request, describeImportResult({ outcome: 'stale', imports: [] }, `Watching ${directoryPath}`))
+        recordGpxActionResult(request, describeImportResult({ outcome: 'stale', imports: [] }, `Watching ${directoryPath}`))
         return
       }
       const startedAt = operationStart()
       const result = await controller.addWatchedDirectory(directoryPath)
       revealNewGpxImportsOnMap(result, startedAt, missionAtRequest)
-      setStatusForRequest(request, describeImportResult(result, `Watching ${directoryPath}`))
+      recordGpxActionResult(request, describeImportResult(result, `Watching ${directoryPath}`))
     } catch (error) {
-      setStatusForRequest(request, `Watch folder failed: ${toErrorMessage(error)}`)
+      recordGpxActionResult(request, problem(`Watch folder failed: ${toErrorMessage(error)}`))
     }
   }
 
@@ -381,8 +416,8 @@ export function GpxImportPanel() {
       return
     }
 
-    const request = ++statusRequest.current
     const missionAtRequest = useGpxStore.getState().activeMissionId
+    const request = beginRequest(missionAtRequest)
     try {
       const startedAt = operationStart()
       const offered = new Set<string>()
@@ -395,9 +430,9 @@ export function GpxImportPanel() {
       }
       const result = await controller.rescanWatchedDirectories(reveal)
       reveal(result)
-      setStatusForRequest(request, describeImportResult(result, 'Rescan'))
+      recordGpxActionResult(request, describeImportResult(result, 'Rescan'))
     } catch (error) {
-      setStatusForRequest(request, `Rescan failed: ${toErrorMessage(error)}`)
+      recordGpxActionResult(request, problem(`Rescan failed: ${toErrorMessage(error)}`))
     }
   }
 
@@ -407,14 +442,14 @@ export function GpxImportPanel() {
       return
     }
 
-    const request = ++statusRequest.current
+    const request = beginRequest(missionId)
     try {
       const didDelete = await controller.deleteImport(selected)
       clearRefusedGpxChange(`retire:${importId}`)
-      setStatusForRequest(request,
-        didDelete
+      recordGpxActionResult(request,
+        done(didDelete
           ? `Retired GPX import ${displayName}. Its evidence remains in mission history.`
-          : `GPX import ${displayName} was already retired.`,
+          : `GPX import ${displayName} was already retired.`),
       )
     } catch (error) {
       recordRefusedGpxChange({ key: `retire:${importId}`, missionId, message: `GPX import ${displayName} was not retired. ${toErrorMessage(error)}` })
@@ -435,20 +470,22 @@ export function GpxImportPanel() {
   async function handleAssignOuting(selected: GpxTrackImport, outingId: string): Promise<void> {
     const { id: importId, mission_id: missionId, display_name: displayName } = selected
     if (controller === null || outingId === '' || assignmentActor.trim() === '') return
-    const request = ++statusRequest.current
+    const request = beginRequest(missionId)
     try {
       const updated = await controller.assignImportToOuting(selected, outingId, assignmentActor)
       if (updated !== null) clearRefusedGpxChange(`outing:${importId}`)
-      setStatusForRequest(request, updated === null
-        ? 'GPX outing assignment was unavailable.'
-        : `Assigned ${updated.display_name} to the selected outing as a new evidence revision.`)
+      recordGpxActionResult(request, updated === null
+        ? problem('GPX outing assignment was unavailable.')
+        : done(`Assigned ${updated.display_name} to the selected outing as a new evidence revision.`))
     } catch (error) {
       recordRefusedGpxChange({ key: `outing:${importId}`, missionId, message: `${displayName} was not assigned to the outing. ${toErrorMessage(error)}` })
     }
   }
 
-  function setStatusForRequest(request: number, message: string): void {
-    if (request === statusRequest.current) setStatusMessage(message)
+  /** Starts an action for a mission, keeping the name of the open one for a late problem. */
+  function beginRequest(missionId: string | null): GpxActionRequest {
+    const open = useMissionStore.getState().currentMission
+    return beginGpxAction(missionId, open !== null && open.id === missionId ? open.name : null)
   }
 
   /** Checks that an awaited picker or file read still belongs to the active mission. */
@@ -477,8 +514,23 @@ export function GpxImportPanel() {
   }
 }
 
-/** Produces an operator-facing status for each explicit import outcome. */
-function describeImportResult(result: GpxImportOperationResult, context: string): string {
+function done(message: string): GpxActionOutcome {
+  return { tone: 'done', message }
+}
+
+function problem(message: string): GpxActionOutcome {
+  return { tone: 'problem', message }
+}
+
+/** Gives an import result its words and tone; anything left out or not run is a problem, never a success. */
+function describeImportResult(result: GpxImportOperationResult, context: string): GpxActionOutcome {
+  const succeeded = result.outcome === 'empty'
+    || (result.outcome === 'imported' && (result.failures?.length ?? 0) === 0)
+  return (succeeded ? done : problem)(describeImportOutcome(result, context))
+}
+
+/** Produces an operator-facing sentence for each explicit import outcome. */
+function describeImportOutcome(result: GpxImportOperationResult, context: string): string {
   switch (result.outcome) {
     case 'imported': {
       const imported = `${result.imports.length} GPX file${result.imports.length === 1 ? '' : 's'}`

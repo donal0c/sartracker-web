@@ -5,6 +5,7 @@ import type { MarkerRuntimeController } from '../features/markers/start-marker-r
 import {
   appendTreatmentUpdate,
   getCasualtyValidationErrors,
+  getMarkerTextLimitErrors,
   getTreatmentLogByteLength,
   MAX_CASUALTY_TREATMENT_LOG_BYTES,
   type CasualtyRequiredField,
@@ -110,6 +111,7 @@ function MarkerDialogBody({ dialog, controller }: {
   }
 
   const casualtyErrors = getCasualtyValidationErrors(draft)
+  const tooLong = getMarkerTextLimitErrors(draft)
   const hasCasualtyErrors = casualtyErrors.length > 0
   const isMissingField = (field: CasualtyRequiredField): boolean => casualtyErrors.includes(field)
   const treatmentLogBytes = getTreatmentLogByteLength(draft.treatment)
@@ -197,7 +199,7 @@ function MarkerDialogBody({ dialog, controller }: {
               label="Name"
               maxLength={120}
               disabled={saving}
-              error={isMissingField('name') ? 'Required' : undefined}
+              error={isMissingField('name') ? 'Required' : tooLong.name ?? undefined}
               onChange={(value) => controller.updateDraft({ name: value })}
               testId="marker-name-input"
               value={draft.name}
@@ -206,6 +208,7 @@ function MarkerDialogBody({ dialog, controller }: {
               label="Description"
               maxLength={2_000}
               disabled={saving}
+              error={tooLong.description ?? undefined}
               onChange={(value) => controller.updateDraft({ description: value })}
               testId="marker-description-input"
               value={draft.description}
@@ -228,6 +231,7 @@ function MarkerDialogBody({ dialog, controller }: {
               label="Updated By"
               maxLength={120}
               disabled={saving}
+              error={tooLong.updatedBy ?? undefined}
               onChange={(value) => controller.updateDraft({ updatedBy: value })}
               testId="marker-updated-by-input"
               value={draft.updatedBy}
@@ -236,6 +240,7 @@ function MarkerDialogBody({ dialog, controller }: {
               label="Coordinator IDs"
               maxLength={2_000}
               disabled={saving}
+              error={tooLong.coordinatorIds ?? undefined}
               onChange={(value) => controller.updateDraft({ coordinatorIds: value })}
               testId="marker-coordinator-ids-input"
               value={draft.coordinatorIds}
@@ -275,6 +280,7 @@ function MarkerDialogBody({ dialog, controller }: {
                 label="Found By"
                 maxLength={120}
                 disabled={saving}
+                error={tooLong.foundBy ?? undefined}
                 onChange={(value) => controller.updateDraft({ foundBy: value })}
                 testId="marker-found-by-input"
                 value={draft.foundBy}
@@ -327,6 +333,7 @@ function MarkerDialogBody({ dialog, controller }: {
                 label="Found By"
                 maxLength={120}
                 disabled={saving}
+                error={tooLong.foundBy ?? undefined}
                 onChange={(value) => controller.updateDraft({ foundBy: value })}
                 testId="marker-found-by-input"
                 value={draft.foundBy}

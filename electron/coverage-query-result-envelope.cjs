@@ -11,6 +11,7 @@ const COVERAGE_BLOCKERS = new Set([
   'pending_invalidation',
   'backfill_incomplete',
   'history_reconciliation_incomplete',
+  'history_gap_before_finish',
   'chunk_missing',
   'chunk_not_fresh',
 ])

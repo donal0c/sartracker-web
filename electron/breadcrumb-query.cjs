@@ -21,6 +21,7 @@ const SOURCE_POSITION_ID_INDEX = 1
 const TIMESTAMP_INDEX = 2
 const LATITUDE_INDEX = 3
 const LONGITUDE_INDEX = 4
+const ACCURACY_INDEX = 5
 
 /** Returns a deterministic, bounded, whole-route breadcrumb representation. */
 function listBreadcrumbPositions(db, missionId, perDeviceLimit) {
@@ -42,7 +43,7 @@ function listBreadcrumbPositionsFromReadSnapshot(db, missionId, perDeviceLimit) 
     )
     .all(missionId)
   const selectDevicePositions = db.prepare(
-    `SELECT rowid, source_position_id, timestamp, lat, lon FROM positions
+    `SELECT rowid, source_position_id, timestamp, lat, lon, accuracy FROM positions
      WHERE mission_id = ? AND device_id = ? AND timestamp_source = 'fix' AND (lat <> 0 OR lon <> 0)
      ORDER BY timestamp ASC, rowid ASC`,
   )
@@ -70,6 +71,7 @@ function listBreadcrumbPositionsFromReadSnapshot(db, missionId, perDeviceLimit) 
             position.timestamp,
             position.lat,
             position.lon,
+            position.accuracy,
           ]
       if (!isValidCompactPosition(compact)) {
         droppedPositionCount += 1
@@ -90,8 +92,9 @@ function listBreadcrumbPositionsFromReadSnapshot(db, missionId, perDeviceLimit) 
       : fetchPositionRowsByRowId(db, missionId, selection.rowIds)
     // A loop, not push(...rows): every mandatory point is kept, so the
     // selection can exceed the engine's argument limit [DON-338].
-    for (const row of selectedRows) {
-      if (row) positions.push(row)
+    for (const [index, row] of selectedRows.entries()) {
+      const cut = selection.cuts?.get(index)
+      if (row) positions.push(cut ? { ...row, trail_jump_before: cut } : row)
     }
     deviceSelections.push({
       device_id: total.device_id,
@@ -217,12 +220,14 @@ function retainCompactPositionRowsAcrossWindow(
   const shape = selectTrailShape(
     unique.map(row => ({
       lat: row[LATITUDE_INDEX], lon: row[LONGITUDE_INDEX], ms: Date.parse(row[TIMESTAMP_INDEX]),
+      accuracy: row[ACCURACY_INDEX],
     })),
     maxPositions,
     MAX_THINNED_SPACING_MS,
   )
   return {
     rowIds: shape.indices.map(i => unique[i][ROW_ID_INDEX]),
+    cuts: new Map(shape.indices.flatMap((i, index) => shape.cuts.has(i) ? [[index, shape.cuts.get(i)]] : [])),
     geometryErrorBoundMetres: shape.geometryErrorBoundMetres,
     timeBucketWidthMs: null,
     spatialBucketWidthDegrees: null,

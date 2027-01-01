@@ -416,7 +416,7 @@ export async function startGpxRuntime(
         mapImports: state.mapImports.map((entry) =>
           matchesSelection(entry, selected) ? { ...entry, metadata_json: updatedImport.metadata_json } : entry,
         ),
-        error: null,
+        // A saved colour says nothing about an earlier import error, so that error stays [DON-473].
       }
       publishRuntime()
       recordSavedPresentation(missionId, missionToken, selected, updatedImport)
@@ -615,7 +615,6 @@ export async function startGpxRuntime(
           matchesSelection(entry, selected)
             ? { ...entry, ...presentationOf(updated) }
             : entry),
-        error: null,
       }
       publishRuntime()
       return updated

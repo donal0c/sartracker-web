@@ -1,3 +1,4 @@
+import type { TrackingFeedTone } from '../tracking/persistent-tracking-health'
 import { useEffect, useMemo, useState } from 'react'
 
 import { useLayerVisibilityStore } from '../layers/layer-visibility-store'
@@ -21,6 +22,7 @@ import {
   type StationaryCheckOffSummary,
 } from '../tracking/stationary-check-off'
 import { useTrackingStore } from '../tracking/tracking-store'
+import { gpsJumpDevices } from '../tracking/gps-jump'
 import { useTrackingMapUpdateStore } from '../tracking/tracking-map-update-store'
 import { isCriticalTrackingTrustWarning } from '../tracking/tracking-trust-warning'
 import { useMissionClockProblem, type MissionClockProblem } from './mission-clock-problem'
@@ -222,8 +224,9 @@ export function describeTrackingHeadline(input: TrackingHeadlineInput): Tracking
 
 function decideTrackingHeadline(input: {
   readonly rosterProblem?: string | undefined
+  readonly jumpCount?: number
   readonly awaitingPositions?: boolean
-  readonly status: TrackingConnectionStatus
+  readonly status: TrackingConnectionStatus & { readonly historyClockWarning?: true | undefined }
   readonly phase: MissionRuntimePhase
   readonly positions: readonly NormalizedTrackingPosition[]
   readonly ingestRejected: number
@@ -246,13 +249,15 @@ function decideTrackingHeadline(input: {
 }): TrackingHeadline {
   const { status, phase, positions, stationaryCount, notedCount, hiddenLocationCount, allLocationsHidden } = input
   const staleCount = positions.filter((position) => position.device_cache_stale).length
-  const unverifiedCount = positions.filter((position) => position.fix_time_unverified === true).length
+  const unverifiedCount = positions.filter(position => position.fix_time_unverified ||
+    (position.fix_time_suspect && !position.fix_time_ahead_of_clock)).length
   const health = describeTrackingHealth(status, phase, staleCount, unverifiedCount)
 
   const paused = phase === 'paused'
   // The pause leads the headline, so its own notice is dropped; anything sent with it stays.
   const shown = withoutPauseNotice(status, paused)
   const issues: string[] = []
+  if (input.jumpCount) issues.push('Verify the GPS jump by radio · open People')
   if (input.mapUpdateFailed) issues.push(MAP_NOT_UPDATING_ISSUE)
   const clockAlarm = clockAlarmOf(input.missionClock)
   const clock = clockAlarm === null ? null : describeMissionClock(clockAlarm)
@@ -272,7 +277,9 @@ function decideTrackingHeadline(input: {
   if (checkOffLine !== null) issues.push(checkOffLine)
   // Keep the full safety count. A timestamp ahead of the laptop cannot establish an old fix.
   const aheadCount = positions.filter(position => position.device_cache_stale && position.fix_time_ahead_of_clock).length
-  const oldCount = staleCount - aheadCount
+  const oldCount = positions.filter(position => position.device_cache_stale && !position.fix_time_ahead_of_clock &&
+    !position.fix_time_suspect && !(position.timestamp_source === 'fix' && position.fix_time_unverified)).length
+  if (status.historyClockWarning) issues.push('A trail has a suspect position time and no current position. Confirm the location by radio')
   if (oldCount > 0) issues.push(`${oldCount} ${oldCount === 1 ? 'position' : 'positions'} out of date`)
   if (aheadCount > 0) issues.push(`${aheadCount} position ${aheadCount === 1 ? 'time' : 'times'} ahead of laptop clock`)
   if (unverifiedCount > 0) issues.push(`${unverifiedCount} position ${unverifiedCount === 1 ? 'time' : 'times'} not verified`)
@@ -299,6 +306,7 @@ function decideTrackingHeadline(input: {
     issues.push('Check the roster in People')
   }
   if (input.mapUpdateFailed) name(MAP_NOT_UPDATING_WORD, PROBLEM_RANK.mapNotUpdating)
+  if (input.jumpCount) name(`${input.jumpCount} GPS jump${input.jumpCount === 1 ? '' : 's'}`, PROBLEM_RANK.conflicting)
   if (clock !== null) name(clock.word, PROBLEM_RANK.clock)
   if (notYet > 0) name(`${notYet} not recorded yet`, PROBLEM_RANK.notRecordedYet)
   if (evidenceFailed) name('Record not saved', PROBLEM_RANK.record)
@@ -307,6 +315,7 @@ function decideTrackingHeadline(input: {
     if (!(lost && entry.word.startsWith('Offline'))) name(entry.word, entry.rank)
   }
   if (staleCount > 0) name(`${staleCount} stale`, PROBLEM_RANK.stale)
+  if (status.historyClockWarning) name('Check trail time', PROBLEM_RANK.stale)
   if (stationaryCount > 0) name(`${stationaryCount} not moving`, PROBLEM_RANK.notMoving)
   if (checkOffCount > 0) name(`${checkOffCount} not-moving off`, PROBLEM_RANK.notMovingOff)
   if (input.ingestRejected > 0) name(`${input.ingestRejected} rejected`, PROBLEM_RANK.rejected)
@@ -443,8 +452,11 @@ function decideTrackingHeadline(input: {
 export function useTrackingHeadline(awaitingPositions = false): TrackingHeadline {
   const { unlisted, confirmed } = useEnrolledDevices()
   const rosterProblem = unlisted.size ? `${unlisted.size} ${confirmed ? 'not listed' : 'roster unconfirmed'}` : undefined
-  const status = useTrackingStore((state) => state.status)
+  const connection = useTrackingStore((state) => state.status)
+  const historyClockWarning = useTrackingStore(state => state.snapshot.historyClockWarning)
+  const status = useMemo(() => ({ ...connection, historyClockWarning }), [connection, historyClockWarning])
   const positions = useTrackingStore((state) => state.snapshot.positions)
+  const jumpCount = useTrackingStore(state => gpsJumpDevices(state.snapshot).size)
   const phase = useMissionStore((state) => state.phase)
   const missionId = useMissionStore((state) => state.currentMission?.id ?? null)
   const ingest = useIngestHealthStore((state) => state.summary)
@@ -485,12 +497,32 @@ export function useTrackingHeadline(awaitingPositions = false): TrackingHeadline
   [checkOffGateOpen, checkOffGateOpenedAtMs, checkOffGraceMs, checkOffSinceByDevice, nowMs, positions, stationaryShown, status.warningCodes])
 
   return useMemo(() => describeTrackingHeadline({
-    awaitingPositions, rosterProblem,
+    awaitingPositions, rosterProblem, jumpCount,
     status, phase, positions, ingestRejected: ingest.totalRejected, evidenceState: evidence.state,
     evidenceLossAcknowledged: evidence.acknowledgedLoss !== undefined, conflictCount: evidence.conflictCount,
     stationaryCount, notedCount, stationaryCheckOff, coverage, trailProblem, hiddenLocationCount, allLocationsHidden, mapUpdateFailed, missionClock,
   }),
-  [allLocationsHidden, awaitingPositions, rosterProblem, mapUpdateFailed, missionClock, coverage, trailProblem, evidence.acknowledgedLoss, evidence.conflictCount, evidence.state, hiddenLocationCount, ingest.totalRejected, notedCount, phase, positions, stationaryCheckOff, stationaryCount, status])
+  [allLocationsHidden, awaitingPositions, rosterProblem, jumpCount, mapUpdateFailed, missionClock, coverage, trailProblem, evidence.acknowledgedLoss, evidence.conflictCount, evidence.state, hiddenLocationCount, ingest.totalRejected, notedCount, phase, positions, stationaryCheckOff, stationaryCount, status])
+}
+
+/**
+ * Keeps another screen's tracking line in step with the top bar, so it never
+ * says the feed is healthy under an alarm [DON-471]. The alarm leads, and the
+ * feed's own problem stays beside it.
+ *
+ * @param feed the screen's own line about the feed
+ * @param top what the top bar shows
+ * @returns the line and tone to show
+ */
+export function withTopBarAlarm(
+  feed: { readonly headline: string; readonly tone: TrackingFeedTone },
+  top: Pick<TrackingHeadline, 'tone' | 'text' | 'alarm'>,
+): { readonly headline: string; readonly tone: TrackingFeedTone } {
+  if (top.tone === 'alert') {
+    const alarm = top.alarm ?? top.text
+    return { headline: feed.tone === 'success' ? alarm : `${alarm} · ${feed.headline}`, tone: 'alert' }
+  }
+  return feed.tone === 'success' && top.tone === 'warning' ? { headline: top.text, tone: 'warning' } : feed
 }
 
 /**
