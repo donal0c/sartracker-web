@@ -1,4 +1,5 @@
 const fs = require('node:fs/promises')
+const { randomUUID } = require('node:crypto')
 const path = require('node:path')
 const { assertRegularFileOrAbsent } = require('./regular-file-guard.cjs')
 
@@ -10,6 +11,7 @@ const CRASH_LOG_FILE_NAME = 'crash-log.json'
 const CLEAN_EXIT_FILE_NAME = 'last-clean-exit'
 const ACTIVE_SESSION_FILE_NAME = 'active-session'
 const RECOVERED_RENDERER_TAG = '\nrenderer-recovered:'
+const DRAINED_TAG = '\ndrained:'
 const DEFAULT_MAX_ENTRIES = 10
 
 // `render-process-gone` fires on normal window teardown (`clean-exit`) as well as on
@@ -78,6 +80,7 @@ function createCrashLog(options) {
 
   async function recordInternal(input) {
     const entry = {
+      eventId: randomUUID(),
       ts: now(),
       kind: typeof input.kind === 'string' ? input.kind : 'unknown',
       summary: sanitizeText(typeof input.summary === 'string' ? input.summary : ''),
@@ -118,13 +121,12 @@ function createCrashLog(options) {
     await ensureCrashDirectory()
     // The operator notice belongs to this completed exit. A crash before
     // active-session is removed must still trigger the full recovery check.
-    let marker = now()
-    if (rendererRecovered) {
-      // Bind the receipt to the last observed record. A later fault without
-      // a start marker must still count, even if the clock moved backwards.
-      const lastCrash = (await readRecent(1))[0]
-      marker += RECOVERED_RENDERER_TAG + (lastCrash?.ts ?? 'none')
-    }
+    // Keep binding subsequent clean exits to the last fault even after the
+    // notice clears. Wall time alone can put a recovered fault in the future.
+    await writeChain
+    const lastCrash = (await readRecent(1))[0]
+    const tag = rendererRecovered ? RECOVERED_RENDERER_TAG : DRAINED_TAG
+    const marker = now() + tag + (lastCrash?.eventId ?? lastCrash?.ts ?? 'none')
     await writeFileDurably(cleanExitPath, marker)
     await removeFileDurably(activeSessionPath)
   }
@@ -140,12 +142,14 @@ function createCrashLog(options) {
       return { requiresRecovery: true, rendererRecovered: false }
     }
     const entries = await readAll()
-    const lastCrashTs = entries[entries.length - 1]?.ts ?? null
+    const lastCrash = entries.at(-1)
+    const lastCrashTs = lastCrash?.ts ?? null
     const lastCleanExit = await readCleanExitMarker()
-    const receipt = lastCleanExit?.split(RECOVERED_RENDERER_TAG)[1]
-    if (receipt !== undefined) {
-      const rendererRecovered = receipt === (lastCrashTs ?? 'none')
-      return { requiresRecovery: !rendererRecovered, rendererRecovered }
+    for (const tag of [RECOVERED_RENDERER_TAG, DRAINED_TAG]) {
+      const receipt = lastCleanExit?.split(tag)[1]
+      if (receipt === undefined) continue
+      const matches = receipt === (lastCrash?.eventId ?? lastCrashTs ?? 'none')
+      return { requiresRecovery: !matches, rendererRecovered: matches && tag === RECOVERED_RENDERER_TAG }
     }
     // Legacy profiles may have a recorded crash without an active marker.
     return {

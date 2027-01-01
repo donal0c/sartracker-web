@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { createRequire } from 'node:module'
@@ -193,6 +193,35 @@ describe('electron crash log', () => {
     await log.markSessionStart()
     await log.markCleanExit()
     await expect(log.readPreviousSession()).resolves.toEqual({ requiresRecovery: false, rendererRecovered: false })
+  })
+
+  it('does not reopen the same crash after the clock moves back and a second normal quit', async () => {
+    userDataPath = await mkdtemp(path.join(tmpdir(), 'sartracker-clock-recovery-'))
+    let time = '2027-01-01T15:00:00.000Z'
+    const log = createCrashLog({ userDataPath, now: () => time })
+    await log.markSessionStart()
+    await log.record({ kind: 'render-process-gone', summary: 'crashed' })
+    time = '2027-01-01T14:00:00.000Z'
+    await log.markCleanExit({ rendererRecovered: true })
+    await expect(log.readPreviousSession()).resolves.toEqual({ requiresRecovery: false, rendererRecovered: true })
+    await log.markSessionStart()
+    time = '2027-01-01T14:10:00.000Z'
+    await log.markCleanExit()
+    await expect(log.readPreviousSession()).resolves.toEqual({ requiresRecovery: false, rendererRecovered: false })
+    // A genuinely new fault may even repeat the old timestamp and summary.
+    time = '2027-01-01T15:00:00.000Z'
+    await log.record({ kind: 'render-process-gone', summary: 'crashed' })
+    await expect(log.readPreviousSession()).resolves.toEqual({ requiresRecovery: true, rendererRecovered: false })
+  })
+
+  it('still checks legacy crash records against timestamp-only clean exits', async () => {
+    const log = await createLog()
+    await log.record({ kind: 'uncaughtException', summary: 'legacy' })
+    const marker = path.join(userDataPath!, 'crashes', 'last-clean-exit')
+    await writeFile(marker, '2025-12-31T23:59:59.000Z')
+    await expect(log.hadUncleanShutdown()).resolves.toBe(true)
+    await writeFile(marker, '2026-01-02T00:00:00.000Z')
+    await expect(log.hadUncleanShutdown()).resolves.toBe(false)
   })
 
   it('detects a hard process loss without relying on a crash callback', async () => {
