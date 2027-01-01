@@ -24,6 +24,10 @@ export function dayAssociation(input, existing, belongs) {
   const prior = existing?.[field] ?? null
   if (!clue && input.type !== 'search_area') {
     if (input.received_day_id != null || input.search_day_ids_json != null) throw new Error('Only clues and search areas have day links.')
+    // Saving another type removes any clue link. A stale form must not silently clear it.
+    if (existing?.received_day_id != null && input.expected_day_revision !== existing.day_revision) {
+      throw new Error('Search day changed. Reopen this item before correcting it.')
+    }
     return null
   }
   const value = input[field] === undefined ? prior : input[field]

@@ -6,8 +6,42 @@ import { join } from 'node:path'
 import Database from 'better-sqlite3'
 import { it, expect, vi } from 'vitest'
 import type { MissionStore } from '../../src/infrastructure/mission-store/tauri-mission-store'
+import { buildMarkerSaveInput, changeMarkerDraftType, createMarkerDraftFromMarker } from '../../src/features/markers/marker-draft'
 
 const { createElectronMissionStore } = createRequire(import.meta.url)('../../electron/mission-store.cjs')
+
+it.each(['hazard', 'ipp_lkp', 'casualty'] as const)('converts %s to a dated clue and back without losing history or accepting stale edits', async type => {
+  const userDataPath = await mkdtemp(join(tmpdir(), 'day-transition-'))
+  const store = createElectronMissionStore({ userDataPath }) as MissionStore & { close(): void }
+  try {
+    const start_time = '2026-03-16T08:00:00Z'
+    const { id: missionId } = await store.createMission({ name: 'Training', start_time })
+    const day = await store.createOuting!({ mission_id: missionId, label: 'Monday', started_at: start_time })
+    const saved = await store.upsertMarker({ mission_id: missionId, type, name: 'Point', lat: 52, lon: -9,
+      irish_grid_e: 483194, irish_grid_n: 581135, display_order: 0, condition: 'Stable', evacuation_priority: 'Priority 2' })
+    const [opened] = await store.listMarkers(missionId)
+    const before = createMarkerDraftFromMarker(opened!)
+    const convert = buildMarkerSaveInput({ missionId, displayOrder: 0,
+      draft: { ...changeMarkerDraftType(before, 'clue'), receivedDay: day.id } })
+    const clue = await store.upsertMarker(convert)
+    expect(clue).toMatchObject({ type: 'clue', received_day_id: day.id, created_at: saved.created_at })
+    const leave = buildMarkerSaveInput({ missionId, displayOrder: 0,
+      draft: { ...changeMarkerDraftType(createMarkerDraftFromMarker(clue), type), condition: 'Stable', evacuationPriority: 'Priority 2' } })
+    expect(leave.received_day_id).toBeUndefined()
+    const reverted = await store.upsertMarker(leave)
+    expect(reverted).toMatchObject({ type, received_day_id: null, created_at: saved.created_at })
+    await expect(store.upsertMarker(convert)).rejects.toThrow(/changed/i)
+    await store.upsertMarker({ ...convert, expected_day_revision: reverted.day_revision! })
+    await expect(store.upsertMarker(leave)).rejects.toThrow(/changed/i)
+    const db = new Database(join(userDataPath, 'mission-store.sqlite'), { readonly: true })
+    try {
+      expect(db.prepare("SELECT json_extract(state_json,'$.received_day_id') FROM mission_object_versions WHERE object_type='marker' ORDER BY version_sequence").pluck().all()).toEqual([null, day.id, null, day.id])
+    } finally { db.close() }
+  } finally {
+    store.close()
+    await rm(userDataPath, { recursive: true, force: true })
+  }
+})
 
 it('keeps Tuesday entry, corrects the received day, validates associations and retains one reused area [DON-100]', async () => {
   const userDataPath = await mkdtemp(join(tmpdir(), 'day-items-'))

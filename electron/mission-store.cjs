@@ -10194,11 +10194,14 @@ function upsertById(db, table, input, defaults) {
 /** Indexed edit token only. Do not copy it into evidence snapshots or infer it from wall time. */
 function evidenceSelect(table) {
   if (table !== 'markers' && table !== 'drawings') return `SELECT * FROM ${table}`
-  const [kind, type] = table === 'markers' ? ['marker', 'clue'] : ['drawing', 'search_area']
-  return `SELECT *, CASE WHEN type = '${type}' THEN (
+  // Every marker can become a clue in one edit. Drawing types are fixed in the editor.
+  const kind = table === 'markers' ? 'marker' : 'drawing'
+  const revision = `(
     SELECT COALESCE(MAX(v.version_sequence), 0) FROM mission_object_versions v
     WHERE v.mission_id = ${table}.mission_id AND v.object_type = '${kind}' AND v.object_id = ${table}.id
-  ) END AS day_revision FROM ${table}`
+  )`
+  const projection = table === 'markers' ? revision : `CASE WHEN type = 'search_area' THEN ${revision} END`
+  return `SELECT *, ${projection} AS day_revision FROM ${table}`
 }
 
 function stripUnusedDayRevision(row) {

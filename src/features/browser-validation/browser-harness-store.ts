@@ -2234,7 +2234,7 @@ export function getBrowserHarnessStore(): BrowserHarnessStore {
       const now = new Date().toISOString()
       const marker = {
         id: existingMarker?.id ?? normalizedInput.id ?? createId('marker'),
-        ...(input.type === 'clue' ? { day_revision: (existingMarker?.day_revision ?? 0) + 1 } : {}),
+        day_revision: (existingMarker?.day_revision ?? 0) + 1,
         received_day_id: dayAssociation(input, existingMarker, id =>
           state.outings.some(day => day.id === id && day.mission_id === normalizedInput.mission_id)),
         mission_id: normalizedInput.mission_id,
