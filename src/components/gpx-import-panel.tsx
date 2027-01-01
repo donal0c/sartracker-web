@@ -45,6 +45,7 @@ export function GpxImportPanel() {
   const mapCountScope = useGpxStore((state) => state.mapCountScope)
   const outings = useGpxStore((state) => state.outings)
   const watchedDirectories = useGpxStore((state) => state.watchedDirectories)
+  const retryMapOnly = watchedDirectories.length === 0 && mapCountScope === 'stale'
   const watchNotice = useGpxStore((state) => state.watchNotice)
   const gpxGroupVisibility = useLayerVisibilityStore((state) => state.groupVisibility)
   const hiddenGpxImportIds = useLayerVisibilityStore((state) => state.hiddenGpxImportIds)
@@ -137,8 +138,8 @@ export function GpxImportPanel() {
           testId="gpx-watch-folder"
         />
         <ActionButton
-          disabled={controller === null || importing || watchedDirectories.length === 0}
-          label="Rescan Watches"
+          disabled={controller === null || importing || (!retryMapOnly && watchedDirectories.length === 0)}
+          label={retryMapOnly ? 'Retry GPX map' : 'Rescan Watches'}
           onClick={() => void handleRescan()}
           testId="gpx-rescan-watches"
         />
@@ -438,9 +439,14 @@ export function GpxImportPanel() {
         const registered = revealNewGpxImportsOnMap({ ...result, imports }, startedAt, missionAtRequest)
         for (const id of registered) offered.add(id)
       }
-      const result = await controller.rescanWatchedDirectories(reveal)
+      const result = await controller.rescanWatchedDirectories(reveal, 'manual')
       reveal(result)
-      recordGpxActionResult(request, describeImportResult(result, 'Rescan'))
+      const receipt = describeImportResult(result, 'Rescan')
+      const prefix = retryMapOnly && result.outcome === 'empty' ? '' : receipt.message + ' '
+      recordGpxActionResult(request, result.mapRetry === 'failed'
+        ? problem(prefix + 'Map not refreshed. Check the map warning and retry.')
+        : result.mapRetry === 'pending' ? problem(prefix + 'Map refresh still pending.')
+        : retryMapOnly && result.mapRetry === 'refreshed' ? done('GPX map refreshed.') : receipt)
     } catch (error) {
       recordGpxActionResult(request, problem(`Rescan failed: ${toErrorMessage(error)}`))
     }

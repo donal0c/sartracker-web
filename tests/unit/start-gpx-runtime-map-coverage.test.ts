@@ -215,6 +215,52 @@ describe('GPX runtime map coverage and watched rescans [DON-350]', () => {
     )
   })
 
+  it('discards a delayed manual map recovery after switching away and back [DON-533]', async () => {
+    const applyRuntime = vi.fn()
+    let finish!: () => void
+    const store = pagedStore(thirty.slice(0, 1))
+    store.listGpxMapProjectionPage.mockRejectedValueOnce(new Error('Busy'))
+      .mockImplementationOnce(() => new Promise(resolve => {
+        finish = () => resolve({ entries: [], undrawn: [], totalActive: 0, truncated: false, nextCursor: null })
+      }))
+    const runtime = await startGpxRuntime({ gpxStore: store, applyRuntime })
+    await runtime.refreshMission('mission-1')
+    const retry = runtime.rescanWatchedDirectories(undefined, 'manual')
+    expect(lastRuntime(applyRuntime).mapCountScope).toBe('pending')
+    await runtime.refreshMission(null)
+    await runtime.refreshMission('mission-1')
+    finish()
+    expect((await retry).outcome).toBe('stale')
+    expect(lastRuntime(applyRuntime)).toMatchObject({ mapCountScope: 'mission', mapImportTotal: 1 })
+  })
+
+  it('only a manual rescan retries a stale map when no watched files changed [DON-533]', async () => {
+    const applyRuntime = vi.fn()
+    const files = thirty.map(row => row.source_path)
+    const importGpxEvidencePaths = vi.fn().mockResolvedValue({
+      imports: [], failures: [], unchanged: files, dispatchDurationMs: 1,
+    })
+    const store = pagedStore(thirty, { importGpxEvidencePaths })
+    store.listGpxMapProjectionPage.mockRejectedValueOnce(new Error('Busy'))
+    const controller = await startGpxRuntime({
+      gpxStore: store,
+      watchSource: { listDirectoryFiles: vi.fn(), listDirectoryPaths: vi.fn().mockResolvedValue(files) },
+      applyRuntime,
+    })
+    await controller.refreshMission('mission-1')
+    await controller.loadNextImports()
+    await controller.addWatchedDirectory('/watch')
+    await controller.rescanWatchedDirectories()
+    expect(store.listGpxMapProjectionPage).toHaveBeenCalledTimes(1)
+    expect(lastRuntime(applyRuntime).mapCountScope).toBe('stale')
+    await controller.rescanWatchedDirectories(undefined, 'manual')
+    expect(lastRuntime(applyRuntime)).toMatchObject({ mapCountScope: 'mission', mapImportTotal: 30, importPageNumber: 2 })
+    expect(store.listGpxMapProjectionPage).toHaveBeenCalledTimes(3)
+    await controller.rescanWatchedDirectories(undefined, 'manual')
+    expect(store.listGpxMapProjectionPage).toHaveBeenCalledTimes(3)
+    expect(store.listGpxImportPage).toHaveBeenCalledTimes(2)
+  })
+
   it('keeps the operator on list page 2 when a rescan finds only unchanged files [M-37]', async () => {
     const applyRuntime = vi.fn()
     const importGpxEvidencePaths = vi.fn()

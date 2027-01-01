@@ -138,6 +138,7 @@ export type GpxImportOperationFailure = {
 }
 
 export type GpxImportOperationResult = {
+  readonly mapRetry?: 'refreshed' | 'failed' | 'pending'
   readonly unchangedCount?: number
   readonly retiredCount?: number
   readonly retiredIssueCount?: number
@@ -201,7 +202,10 @@ export type GpxRuntimeController = {
   readonly addWatchedDirectory: (directoryPath: string) => Promise<GpxImportOperationResult>
   readonly removeWatchedDirectory: (directoryPath: string) => void
   /** Reports each folder's import result before the next folder is scanned. */
-  readonly rescanWatchedDirectories: (onFolderImported?: (result: GpxImportOperationResult) => void) => Promise<GpxImportOperationResult>
+  readonly rescanWatchedDirectories: (
+    onFolderImported?: (result: GpxImportOperationResult) => void,
+    trigger?: 'manual' | 'automatic',
+  ) => Promise<GpxImportOperationResult>
   /** Scans watches restored after a restart once, so new files import straight away [DON-337]. */
   readonly resumeWatchedDirectories: () => Promise<GpxImportOperationResult>
   readonly deleteImport: (selected: GpxTrackImport) => Promise<boolean>
@@ -517,11 +521,14 @@ export async function startGpxRuntime(
       publishRuntime()
       return await controller.rescanWatchedDirectories()
     },
-    rescanWatchedDirectories: async (onFolderImported) => {
+    rescanWatchedDirectories: async (onFolderImported, trigger = 'automatic') => {
       if (state.importing) {
         return operationResult('refused')
       }
-      if (dependencies.watchSource === undefined || state.watchedDirectories.length === 0) {
+      const retryMap = trigger === 'manual' && state.mapCountScope === 'stale'
+      const initialMapRead = mapRefreshToken
+      const watchSource = dependencies.watchSource
+      if (!retryMap && (watchSource === undefined || state.watchedDirectories.length === 0)) {
         return operationResult('empty')
       }
 
@@ -541,6 +548,7 @@ export async function startGpxRuntime(
       const omissions: (string | null)[] = []
       // One folder that cannot be listed or imported must not stop the others [DON-350] [M-40].
       for (const directoryPath of state.watchedDirectories) {
+        if (watchSource === undefined) break
         try {
           let result: GpxImportOperationResult
           if (canListWatchedPaths()) {
@@ -550,7 +558,7 @@ export async function startGpxRuntime(
             omissions.push(describeOmittedWatchedFiles(directoryPath, listing.omittedCount))
             result = await importPathsIntoRuntime(listing.paths, missionId, missionToken, WATCHED_FOLDER_SCAN)
           } else {
-            const files = await dependencies.watchSource.listDirectoryFiles(directoryPath)
+            const files = await watchSource.listDirectoryFiles(directoryPath)
             if (missionToken !== missionGeneration || state.activeMissionId !== missionId) return operationResult('stale', imported, failures)
             result = await importFilesIntoRuntime(files, missionId, missionToken, WATCHED_FOLDER_SCAN)
           }
@@ -587,7 +595,7 @@ export async function startGpxRuntime(
         missionId,
         missionToken,
       )
-      return operationResult(
+      const result = operationResult(
         imported.length > 0 ? 'imported' : hadFailure ? 'failed' : 'empty',
         imported,
         failures,
@@ -595,6 +603,19 @@ export async function startGpxRuntime(
         retiredCount,
         retiredIssueCount,
       )
+      if (!retryMap) return trigger === 'manual' && state.mapCountScope === 'stale'
+        ? { ...result, mapRetry: 'failed' } : result
+      const isCurrent = () => missionToken === missionGeneration && state.activeMissionId === missionId
+      if (!isCurrent()) return operationResult('stale')
+      // Changed files already trigger a read. Retry only on request, once for the whole scan.
+      if (mapRefreshToken === initialMapRead && state.mapCountScope === 'stale') {
+        state = { ...state, mapCountScope: 'pending' }
+        publishRuntime()
+        await refreshMap(missionId, isCurrent)
+      }
+      if (!isCurrent()) return operationResult('stale')
+      return { ...result, mapRetry: state.mapCountScope === 'mission' ? 'refreshed'
+        : state.mapCountScope === 'pending' ? 'pending' : 'failed' }
     },
     deleteImport: async (selected) => {
       const { id: importId, mission_id: missionId } = selected
@@ -836,7 +857,10 @@ export async function startGpxRuntime(
           return operationResult('stale', imported, failures)
         }
         const existingAtPath = existingByPath.get(file.sourcePath)
-        if (existingAtPath !== undefined && existingAtPath.content_sha256 == null) continue
+        if (existingAtPath !== undefined && existingAtPath.content_sha256 == null) {
+          failures.push({ fileName: file.fileName, reason: 'Cannot compare this file with the older import. Check the original track. Nothing was replaced.' })
+          continue
+        }
         try {
           const parsed = parseGpxFile(file)
           const contentSha256 = await digestGpxSource({

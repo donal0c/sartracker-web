@@ -56,6 +56,19 @@ describe('startGpxRuntime', () => {
     expect(await runtime.rescanWatchedDirectories()).toMatchObject({ retiredCount: 2, retiredIssueCount: 4 })
   })
 
+  it('reports a legacy renderer path with no fingerprint without replacing it or claiming a duplicate [DON-533]', async () => {
+    const prior = createStoredImport('old', 'm')
+    const upsertGpxImport = vi.fn()
+    const runtime = await startGpxRuntime({
+      gpxStore: { listGpxImports: vi.fn().mockResolvedValue([prior]), upsertGpxImport, deleteGpxImport: vi.fn() },
+      applyRuntime: vi.fn(),
+    })
+    await runtime.refreshMission('m')
+    const result = await runtime.importFiles([createImportFile(prior.source_path, prior.file_name)])
+    expect(result).toMatchObject({ outcome: 'failed', failures: [{ fileName: 'old.gpx', reason: expect.stringMatching(/cannot compare/i) }] })
+    expect(upsertGpxImport).not.toHaveBeenCalled()
+  })
+
   it('imports files for the active mission and skips path duplicates', async () => {
     const applyRuntime = vi.fn()
     const upsertImport = vi.fn().mockImplementation(async (input) => ({

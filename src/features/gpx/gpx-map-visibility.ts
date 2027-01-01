@@ -19,7 +19,10 @@ export function gpxProjectionWarning(
   if (projected.revision_sequence !== listed.revision_sequence || projected.content_sha256 !== listed.content_sha256) {
     return 'The map has a different version of this track. Do not rely on it.'
   }
-  return scope === 'stale' ? 'Map not refreshed. Check this track before relying on it.' : null
+  // The last good projection is still drawn. A matching saved version can still be shown or hidden.
+  const verified = listed.revision_sequence != null && /^[a-f0-9]{64}$/iu.test(listed.content_sha256 ?? '')
+    && !projected.positionUnverified
+  return scope === 'stale' && !verified ? 'Map not refreshed. Check this track before relying on it.' : null
 }
 
 /**
