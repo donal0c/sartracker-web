@@ -1,4 +1,3 @@
-import { hasGpxPositionGap } from '../gpx/read-gpx-map-projection'
 import { normalizeLegacyRosterAttestation, readLegacyRosterAttestation, type LegacyRosterAttestationInput } from '../../../shared/legacy-roster-attestation.mjs'
 import { normalizeMarkerGridReference, retainMarkerGridReference } from '../../../shared/marker-grid-reference.mjs'
 import type {
@@ -95,6 +94,7 @@ import {
 } from '../helicopters/helicopter-observation-time'
 import { evaluateParticipantBackfill, indexSelectionMembership } from '../../../shared/participant-backfill-completeness.mjs'
 import { recordBrowserHistoryReceipts, type BrowserHistoryReceipt } from './browser-history-receipts'
+import { hasGpxPositionGap } from '../gpx/read-gpx-map-projection'
 
 const MAX_SEARCH_OPERATION_ID_LENGTH = 200
 const MAX_SEARCH_OPERATION_LINK_COUNT = 200

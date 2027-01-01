@@ -33,6 +33,35 @@ const cases = [
   ['<fix xmlns="urn:vendor">none</fix>', null],
 ] as const
 
+it('keeps unverifiable old positions visible with explicit warnings on both maps [DON-527]', async () => {
+  const userDataPath = await mkdtemp(path.join(tmpdir(), 'gpx-unverified-'))
+  const store = createElectronMissionStore({ userDataPath })
+  try {
+    const { id: missionId } = await store.createMission({ name: 'GPX unverified' })
+    const file = path.join(userDataPath, 'old.gpx')
+    await writeFile(file, source(''))
+    await store.importGpxEvidencePaths({ missionId, paths: [file] })
+    const db = new Database((await store.info()).database_path)
+    try {
+      for (const table of ['gpx_import_revisions', 'gpx_track_imports']) {
+        db.prepare(`UPDATE ${table} SET source_bytes_base64=NULL, metadata_json=NULL`).run()
+      }
+    } finally { db.close() }
+    for (let read = 0; read < 2; read++) {
+      const page = await store.listGpxMapProjectionPage({ missionId })
+      expect(JSON.parse(page.entries[0].geometry_json).coordinates[0]).toHaveLength(5)
+      expect(describeGpxMapCoverage(page)).toContain('Unverified GPX tracks')
+      const replay = await store.readMissionReplay({ missionId, selectedTime: new Date().toISOString(), trackLimit: 100 })
+      expect(replay.tracks).toHaveLength(5)
+      expect(replay.limitations).toContainEqual(expect.objectContaining({ code: 'gpx_position_unverified' }))
+    }
+  } finally {
+    await store.prepareClose()
+    store.close()
+    await rm(userDataPath, { recursive: true, force: true })
+  }
+})
+
 it('keeps bounded old-source decisions across a cold worker and repeated pages [DON-527]', () => {
   const db = new Database(':memory:')
   try {

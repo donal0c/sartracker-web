@@ -19,7 +19,15 @@ function createSavedGpxMapReader(databasePath) {
       else sources.push({ id, revision, hash, key })
     }
     if (sources.length) {
-      await checkPage(databasePath, sources, results)
+      try {
+        await checkPage(databasePath, sources, results)
+      } catch (error) {
+        console.error('GPX source check failed.', error)
+        // Keep verified splits, and visibly distinguish the old tracks the worker could not finish.
+        for (const { id } of sources) {
+          if (!results.has(id)) results.set(id, { unverified: true })
+        }
+      }
       for (const { id, key } of sources) {
         const result = results.get(id)
         if (!result || cache.has(key)) continue
