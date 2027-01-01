@@ -486,6 +486,12 @@ function projectMissionCreateForIpc(input) {
     throw new Error('Mission name is required and must fit within 1,024 UTF-8 bytes.')
   }
   const output = { name }
+  if (input.first_day !== undefined) {
+    if (typeof input.first_day !== 'string' || input.first_day.length > 120 || !input.first_day.trim()) {
+      throw new Error('Enter a search day name of up to 120 characters.')
+    }
+    output.first_day = input.first_day
+  }
   if (input.start_time !== undefined) {
     if (typeof input.start_time !== 'string' || input.start_time.length > 64) {
       throw new Error('Mission start time is invalid.')
@@ -1524,7 +1530,7 @@ contextBridge.exposeInMainWorld('sartrackerElectron', {
         .filter(([methodName]) => !REPLAY_STORE_METHODS.has(methodName)
           && !BOUNDED_EVIDENCE_STORE_METHODS.has(methodName)
           && !ARCHIVE_STORE_METHODS.has(methodName)
-          && methodName !== 'createMission')
+          && methodName !== 'createMission' && methodName !== 'resumeMission')
         .map(([methodName, channel]) => [
           methodName,
           (...args) => ipcRenderer.invoke(channel, ...args),
@@ -1575,6 +1581,24 @@ contextBridge.exposeInMainWorld('sartrackerElectron', {
         MISSION_STORE_CHANNELS.createMission,
         projectMissionCreateForIpc(input),
       )],
+      ['resumeMission', (missionId, day) => {
+        if (day === undefined) return ipcRenderer.invoke(MISSION_STORE_CHANNELS.resumeMission, missionId)
+        const next = { previous: null }
+        if (!day || typeof day.label !== 'string' || day.label.length > 120 || !day.label.trim()) {
+          throw new Error('Enter a search day name of up to 120 characters.')
+        }
+        next.label = day.label
+        copyPr5String(day, next, 'pauseEventId', 'Search day', 200)
+        if (day.previous !== null) {
+          if (!day.previous || typeof day.previous !== 'object') throw new Error('Check the previous search day.')
+          next.previous = {}
+          for (const key of ['id', 'mission_id', 'started_at', 'created_at', 'updated_at', 'label', 'ended_at']) {
+            copyPr5String(day.previous, next.previous, key, 'Previous search day', 512)
+          }
+        }
+        return ipcRenderer.invoke(MISSION_STORE_CHANNELS.resumeMission,
+          projectPr5ScalarForIpc(missionId, 'Mission id', 200), next)
+      }],
       ['finalizeMission', (missionId, custody) => ipcRenderer.invoke(
         MISSION_STORE_CHANNELS.finalizeMission,
         projectArchiveCreateForIpc(missionId, custody),

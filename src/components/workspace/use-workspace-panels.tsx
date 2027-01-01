@@ -245,7 +245,7 @@ export function useWorkspacePanels(input: {
   </>
 
   // Drawn across the top of the map, never above the side panel, so nothing moves under the pointer.
-  const alarm = <TrackingAlarm headline={headline} onOpenTracking={openTrackingAdvice} />
+  const alarm = <TrackingAlarm headline={headline} onOpenTracking={openTrackingAdvice} decisionOpen={decisionOpen} />
 
   return { top, alarm, side: panel, overMap, slotSide: side }
 }

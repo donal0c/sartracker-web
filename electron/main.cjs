@@ -1948,7 +1948,7 @@ function normalizeMissionCreateForIpc(input) {
   if (input === null || typeof input !== 'object' || Array.isArray(input)) {
     throw new Error('Mission creation input is invalid.')
   }
-  const allowedKeys = new Set(['name', 'start_time', 'notes'])
+  const allowedKeys = new Set(['name', 'start_time', 'notes', 'first_day'])
   for (const key of Object.keys(input)) {
     if (!allowedKeys.has(key)) {
       throw new Error('Mission creation input contains an unsupported field.')
@@ -1961,6 +1961,12 @@ function normalizeMissionCreateForIpc(input) {
     throw new Error(`Mission name is required and must fit within ${MAX_MISSION_NAME_BYTES} UTF-8 bytes.`)
   }
   const output = { name }
+  if (input.first_day !== undefined) {
+    if (typeof input.first_day !== 'string' || input.first_day.length > 120 || !input.first_day.trim()) {
+      throw new Error('Enter a search day name of up to 120 characters.')
+    }
+    output.first_day = input.first_day
+  }
   if (input.start_time !== undefined) {
     if (typeof input.start_time !== 'string'
       || Buffer.byteLength(input.start_time, 'utf8') > MAX_MISSION_START_TIME_BYTES

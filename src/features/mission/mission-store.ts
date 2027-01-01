@@ -22,6 +22,7 @@ const DEFAULT_GOVERNANCE_RUNTIME: MissionGovernanceRuntimeState = {
 }
 
 export type MissionStoreState = MissionRuntimeState & MissionGovernanceRuntimeState & {
+  readonly newDayPause: string | null
   readonly controller: MissionRuntimeController | null
   readonly governanceController: MissionGovernanceController | null
   readonly applyRuntime: (runtime: MissionRuntimeState) => void
@@ -37,11 +38,13 @@ const IDLE_RUNTIME: MissionRuntimeState = {
 }
 
 export const useMissionStore = create<MissionStoreState>((set) => ({
+  newDayPause: null,
   ...IDLE_RUNTIME,
   ...DEFAULT_GOVERNANCE_RUNTIME,
   controller: null,
   governanceController: null,
-  applyRuntime: (runtime) => set(runtime),
+  applyRuntime: (runtime) => set(state => ({ ...runtime, newDayPause:
+    runtime.currentMission?.pause_event_id === state.newDayPause ? state.newDayPause : null })),
   applyGovernanceRuntime: (runtime) => set(runtime),
   applyController: (controller) => set({ controller }),
   applyGovernanceController: (controller) => set({ governanceController: controller }),
@@ -51,7 +54,7 @@ export const useMissionStore = create<MissionStoreState>((set) => ({
  * Applies mission runtime state outside React render code.
  */
 export function applyMissionRuntime(runtime: MissionRuntimeState): void {
-  useMissionStore.setState(runtime)
+  useMissionStore.getState().applyRuntime(runtime)
 }
 
 /**

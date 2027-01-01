@@ -1,0 +1,46 @@
+import { expect, test } from '@playwright/test'
+import { openMissionPanel, openWorkspacePanel, pressPauseResume } from './helpers/workspace-panels'
+
+test('only a deliberate new day separates outings and hides older trails [DON-100]', async ({ page }, info) => {
+  await page.setViewportSize({ width: 1180, height: 760 })
+  const monday = '2026-03-16T08:00:00.000Z'
+  const evening = '2026-03-16T18:00:00.000Z'
+  const tuesday = '2026-03-17T08:00:00.000Z'
+  await page.clock.setFixedTime(new Date(monday))
+  await page.goto('/?missionHarness=1&missionModel=1&coverage=1')
+  await openMissionPanel(page)
+  await page.getByTestId('mission-name-input').fill('Training search')
+  await page.getByTestId('mission-first-day').fill('Monday')
+  await page.getByTestId('mission-start-btn').click()
+  await expect(page.getByTestId('mission-control')).toHaveAttribute('data-mission-phase', 'active')
+  await page.clock.setFixedTime(new Date(evening))
+  await pressPauseResume(page)
+  await expect(page.getByTestId('ws-alarm-new-day')).toBeInViewport()
+  await page.clock.setFixedTime(new Date(tuesday))
+  const days = () => page.evaluate(() => JSON.parse(sessionStorage.getItem('sartracker:browser-harness')!).outings)
+  await openWorkspacePanel(page, 'layers')
+  await page.getByTestId('ws-alarm-new-day').click()
+  await expect(page.getByTestId('new-search-day-name')).toBeVisible()
+  await page.getByTestId('new-search-day-name').fill('Tuesday')
+  await page.keyboard.press('Escape')
+  await expect(page.getByTestId('new-search-day')).toHaveCount(0)
+  expect(await days()).toMatchObject([{ label: 'Monday', started_at: monday, ended_at: null }])
+  await openMissionPanel(page)
+  await page.getByTestId('mission-new-day').click()
+  await page.getByTestId('confirm-new-search-day').click()
+  await expect(page.getByTestId('new-search-day')).toContainText('Enter a name')
+  await page.getByTestId('new-search-day-name').fill('Tuesday')
+  await page.screenshot({ path: info.outputPath('day-choice.png') })
+  await page.getByTestId('confirm-new-search-day').click()
+  await expect(page.getByTestId('mission-control')).toHaveAttribute('data-mission-phase', 'active')
+  expect(await days()).toMatchObject([{ label: 'Monday', started_at: monday, ended_at: evening },
+    { label: 'Tuesday', started_at: tuesday, ended_at: null }])
+  await openWorkspacePanel(page, 'layers')
+  await expect(page.getByTestId('search-days').getByLabel('Monday')).not.toBeChecked()
+  await expect(page.getByTestId('search-days').getByLabel('Tuesday')).toBeChecked()
+  await page.screenshot({ path: info.outputPath('day-resumed.png') })
+  await pressPauseResume(page)
+  await page.getByTestId('ws-alarm-resume').click()
+  await expect(page.getByTestId('mission-control')).toHaveAttribute('data-mission-phase', 'active')
+  expect(await days()).toHaveLength(2)
+})

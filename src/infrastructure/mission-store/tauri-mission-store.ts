@@ -20,6 +20,8 @@ export type Mission = {
   readonly status: MissionStatus
   readonly start_time: string
   readonly pause_time: string | null
+  /** Current operator pause, projected only for a deliberate new-day decision. */
+  readonly pause_event_id?: string
   readonly trail_pauses?: readonly string[]
   readonly suspect_fixes?: readonly import('../../../shared/trail-path.mjs').SuspectFix[]
   readonly finish_time: string | null
@@ -998,9 +1000,16 @@ export type MissionReviewReadResult = {
 }
 
 export type CreateMissionInput = {
+  readonly first_day?: string
   readonly name: string
   readonly start_time?: string
   readonly notes?: string | null
+}
+
+export type StartSearchDay = {
+  readonly label: string
+  readonly pauseEventId: string
+  readonly previous: Outing | null
 }
 
 export type UpsertDeviceInput = {
@@ -1495,7 +1504,7 @@ export type MissionStore = Partial<RetiredGpxStore> & {
   readonly getActiveMission: () => Promise<Mission | null>
   readonly getRecoverableMission: () => Promise<Mission | null>
   readonly pauseMission: (missionId: string) => Promise<Mission>
-  readonly resumeMission: (missionId: string) => Promise<Mission>
+  readonly resumeMission: (missionId: string, day?: StartSearchDay) => Promise<Mission>
   /** Pauses a mission found running at startup, recorded as a recovery hold (DON-283). */
   readonly holdMissionForRecovery: (missionId: string) => Promise<Mission>
   /** Lifts a recovery hold; a mission the operator paused before the crash stays paused. */
@@ -1539,7 +1548,8 @@ export function createTauriMissionStore(): MissionStore {
       throw new Error('Mission live-store archival is available only in the Electron application.')
     },
     cancelMissionArchiveOperation: async () => false,
-    createMission: (input) => invoke<Mission>('create_mission', { input }),
+    createMission: (input) => input.first_day === undefined ? invoke<Mission>('create_mission', { input })
+      : Promise.reject(new Error('Start a named search day in the Electron app.')),
     upsertDevice: (input) => invoke<Device>('upsert_device', { input }),
     getDevice: (missionId, deviceId) => invoke<Device>('get_device', { missionId, deviceId }),
     listDevices: (missionId) => invoke<readonly Device[]>('list_devices', { missionId }),
@@ -1606,7 +1616,8 @@ export function createTauriMissionStore(): MissionStore {
     getActiveMission: () => invoke<Mission | null>('get_active_mission'),
     getRecoverableMission: () => invoke<Mission | null>('get_recoverable_mission'),
     pauseMission: (missionId) => invoke<Mission>('pause_mission', { missionId }),
-    resumeMission: (missionId) => invoke<Mission>('resume_mission', { missionId }),
+    resumeMission: (missionId, day) => day === undefined ? invoke<Mission>('resume_mission', { missionId })
+      : Promise.reject(new Error('Start a new search day in the Electron app.')),
     // The retired Tauri backend has no recovery-hold record, so it keeps the
     // pre-DON-283 behaviour: hold is a plain pause and recovery Resume resumes.
     holdMissionForRecovery: (missionId) => invoke<Mission>('pause_mission', { missionId }),

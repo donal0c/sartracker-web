@@ -2382,7 +2382,7 @@ function createElectronMissionStore(options) {
       await preemptArchiveCorrectionForOperationalStart()
       // A callout comes first: any copy not yet cleared waits for the next start.
       void archiveLeftoverCleanup.stop()
-      const mission = createMission(db, input)
+      const mission = createMission(db, input, outingStore)
       await safeStorageDiagnostic(() =>
         storageDiagnostics?.startMission(missionCounterContext(mission)),
       )
@@ -3349,7 +3349,15 @@ function createElectronMissionStore(options) {
         }
       }),
     pauseMission: async (missionId) => transitionMission(db, missionId, 'active', 'paused', undefined, onCoverageChanged),
-    resumeMission: async (missionId) => transitionMission(db, missionId, 'paused', 'active', undefined, onCoverageChanged),
+    resumeMission: async (missionId, day) => day === undefined
+      ? transitionMission(db, missionId, 'paused', 'active', undefined, onCoverageChanged)
+      : runCoverageMutation(missionId, () => db.transaction(() => {
+          const mission = readStoredMission(db, missionId)
+          const stamp = now()
+          startSearchDay(db, outingStore, mission, day, stamp)
+          // Only the outer coverage writer may announce a committed change.
+          return transitionMission(db, missionId, 'paused', 'active', undefined, () => {}, stamp)
+        })()),
     holdMissionForRecovery: async (missionId) =>
       transitionMission(db, missionId, 'active', 'paused', RECOVERY_HOLD_REASON),
     resumeRecoveredMission: async (missionId) => resumeRecoveredMission(db, missionId),
@@ -6543,7 +6551,7 @@ function validateSqliteDatabaseFile(databasePath, label) {
   }
 }
 
-function createMission(db, input) {
+function createMission(db, input, outingStore) {
   if (typeof input?.name !== 'string'
     || input.name.trim() === ''
     || Buffer.byteLength(input.name, 'utf8') > MAX_MISSION_NAME_BYTES
@@ -6566,6 +6574,9 @@ function createMission(db, input) {
       notes: input.notes ?? null,
       start_time: startTime,
     })
+    if (input.first_day !== undefined) {
+      outingStore.createOuting({ mission_id: id, label: input.first_day, started_at: startTime })
+    }
   })
   transaction()
   return getMission(db, id)
@@ -6592,7 +6603,8 @@ function withTrailPauses(db, mission) {
   if (!mission) return mission
   const pauses = readTrailPauses(db, mission.id)
   const suspectFixes = readSuspectFixes(db, mission.id)
-  return { ...mission, ...(pauses.length ? { trail_pauses: pauses } : {}),
+  const pause = operatorPauseId(db, mission)
+  return { ...mission, ...(pause ? { pause_event_id: pause } : {}), ...(pauses.length ? { trail_pauses: pauses } : {}),
     ...(suspectFixes.length ? { suspect_fixes: suspectFixes } : {}) }
 }
 
@@ -6659,13 +6671,39 @@ function isOnRecoveryHold(db, mission) {
   }
 }
 
-function transitionMission(db, missionId, requiredStatus, nextStatus, reason, onCoverageChanged) {
+/** Identify a single operator pause even when the laptop clock repeats a time. */
+function operatorPauseId(db, mission) {
+  if (mission.status !== 'paused' || !mission.pause_time) return null
+  const event = db.prepare(`SELECT id, details_json FROM mission_events WHERE mission_id = ?
+    AND timestamp = ? AND event_type = 'mission_paused' ORDER BY rowid DESC LIMIT 1`).get(mission.id, mission.pause_time)
+  if (!event) return null
+  try { return JSON.parse(event.details_json)?.reason === undefined ? event.id : null }
+  catch { return null }
+}
+
+/** Recheck the exact pause and open outing before touching any day or mission state. */
+function startSearchDay(db, outings, mission, day, stamp) {
+  if (!day || typeof day.pauseEventId !== 'string' || operatorPauseId(db, mission) !== day.pauseEventId) {
+    throw new Error('The pause changed. Check Mission before starting another day.')
+  }
+  if (!(Date.parse(stamp) >= Date.parse(mission.pause_time))) {
+    throw new Error('The clock is earlier than the pause. Check the time or continue the same day.')
+  }
+  const active = db.prepare('SELECT * FROM outings WHERE mission_id = ? AND ended_at IS NULL').get(mission.id)
+  if (active ? !['id', 'mission_id', 'started_at', 'created_at', 'updated_at', 'label', 'ended_at']
+    .every(key => active[key] === day.previous?.[key]) : day.previous !== null) {
+    throw new Error('The open outing changed. Check Mission → Outings and try again.')
+  }
+  if (active) outings.endOuting({ mission_id: mission.id, outing_id: active.id, ended_at: mission.pause_time })
+  outings.createOuting({ mission_id: mission.id, label: day.label, started_at: stamp })
+}
+
+function transitionMission(db, missionId, requiredStatus, nextStatus, reason, onCoverageChanged, timestamp = now()) {
   assertArchiveCorrectionWriterIdleForDatabase(db, missionId)
   const mission = getMission(db, missionId)
   if (mission.status !== requiredStatus) {
     throw new Error(`Cannot transition mission with status '${mission.status}'.`)
   }
-  const timestamp = now()
   const pauseTime = nextStatus === 'paused' ? timestamp : null
   const eventType = nextStatus === 'paused' ? 'mission_paused' : 'mission_resumed'
   const additionalPausedSeconds =
