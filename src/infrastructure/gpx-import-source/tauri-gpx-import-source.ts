@@ -6,6 +6,7 @@ import type { GpxImportFileInput, WatchedGpxDirectoryListing } from '../../featu
 export type GpxImportSource = {
   readonly scanAreaTree?: (missionId: string, root: string) => Promise<{ paths: readonly string[]; warning?: string }>
   readonly areaFolders?: {
+    readonly move?: import('../../features/gpx/gpx-source-state').GpxFileMove
     readonly preview: (missionId: string, root: string) => Promise<{ folders: number; files: number; examples: string[]; warning?: string }>
     readonly list: (missionId: string, root: string) => Promise<{ names: readonly string[]; incomplete: boolean }>
     readonly create: (missionId: string, root: string, name: string) => Promise<string>

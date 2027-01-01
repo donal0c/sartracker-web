@@ -27,6 +27,16 @@ const SAVE_WATCHED_GPX_FOLDERS_CHANNEL = 'sartracker:save-watched-gpx-folders'
 function registerGpxWatchedFolderHandlers(options) {
   const { ipcMain, validateIpcSender, watchedFolderStore, fileSystem, logEvent } = options
   if (options.missionStore) {
+    ipcMain.handle('sartracker:gpx-move', async (event, input) => {
+      validateIpcSender(event)
+      try {
+        return await options.missionStore.gpxMoves.run(input, watchedFolderStore, event.sender, fileSystem)
+      } catch (error) {
+        await warn('gpx_move_failed', { code: error?.code ?? 'REFUSED' })
+        if (error?.code) throw new Error('GPX move could not be verified. Check both folders and drive permissions before trying again.')
+        throw error
+      }
+    })
     const read = require('./gpx-source-presence.cjs').createGpxSourceReader(options)
     ipcMain.handle('sartracker:gpx-sources', async (event, mission, complete, version, scope) => {
       validateIpcSender(event)
@@ -45,6 +55,9 @@ function registerGpxWatchedFolderHandlers(options) {
       validateIpcSender(event)
       try {
         fileSystem.assertWatchableGpxDirectory(root)
+        if ((action === 'scan' || action === 'preview') && options.missionStore?.gpxMoves?.busy()) {
+          throw new Error('GPX move in progress. Rescan when it finishes.')
+        }
         return await watchedFolderStore.areaFolder(action, missionId, root, name)
       } catch (error) {
         await warn('gpx_area_folder_failed', { action, code: /^[A-Z0-9_]{1,30}$/.test(error?.code ?? '') ? error.code : 'REFUSED' })

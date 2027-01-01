@@ -8,7 +8,7 @@ import { useMissionStore } from '../../src/features/mission/mission-store'
 import { startGpxRuntime, type GpxImportOperationResult, type GpxRuntimeController } from '../../src/features/gpx/start-gpx-runtime'
 
 const source = vi.hoisted(() => ({ chooseFilePaths: vi.fn(), chooseDirectoryPath: vi.fn(), listDirectoryPaths: vi.fn(),
-  areaFolders: { list: vi.fn(), create: vi.fn(), check: vi.fn(), preview: vi.fn() } }))
+  areaFolders: { list: vi.fn(), create: vi.fn(), check: vi.fn(), preview: vi.fn(), move: vi.fn() } }))
 vi.mock('../../src/infrastructure/gpx-import-source/desktop-gpx-import-source', () => ({ createDesktopGpxImportSource: () => source }))
 vi.mock('../../src/lib/desktop-runtime', () => ({ isElectronRuntimeAvailable: () => true }))
 vi.mock('../../src/lib/tauri-runtime', () => ({ isTauriRuntimeAvailable: () => false }))
@@ -32,6 +32,36 @@ describe('GPX operator action results [DON-274]', () => {
     useMissionStore.setState({ currentMission: null, phase: 'active' })
   })
   afterEach(() => { act(() => root.unmount()); host.remove() })
+
+  it('only moves a selected alias after suggestion, preview and explicit confirmation [DON-536]', async () => {
+    const refreshMission = vi.fn()
+    const track = { canonicalPath: '/tracks/Original.gpx', paths: ['/tracks/Original.gpx', '/tracks/SA1-Team.gpx'],
+      missingPaths: [], retired: false, revision: 3, displayName: 'Team', outingId: null }
+    useMissionStore.setState({ currentMission: { id: 'mission-a', name: 'Search', status: 'active' } as never })
+    useGpxStore.setState({ controller: { refreshMission } as unknown as GpxRuntimeController, areaRoot: '/tracks', gpxSources: { a: track } })
+    source.areaFolders.list.mockResolvedValue({ names: ['SA10', 'SA1'], incomplete: false })
+    source.areaFolders.move.mockResolvedValue({ token: 'challenge', target: '/tracks/SA1/SA1-Team.gpx' })
+    act(() => root.render(createElement(GpxImportPanel)))
+    await click('gpx-area-open')
+    await selectAreaRoot('/tracks')
+    await click('gpx-area-list')
+    const select = host.querySelector('[data-testid="gpx-move-source"]') as HTMLSelectElement
+    await act(async () => { select.value = '/tracks/SA1-Team.gpx'; select.dispatchEvent(new Event('change', { bubbles: true })) })
+    expect(host.textContent).toContain('Suggest SA1')
+    expect(host.textContent).not.toContain('Suggest SA10')
+    await click('gpx-move-suggest')
+    expect(source.areaFolders.move).not.toHaveBeenCalled()
+    await click('gpx-move-preview')
+    expect(source.areaFolders.move).toHaveBeenCalledExactlyOnceWith({ action: 'preview', missionId: 'mission-a',
+      root: '/tracks', source: '/tracks/SA1-Team.gpx', folder: 'SA1', id: 'a', revision: 3 })
+    await click('gpx-move-cancel')
+    expect(source.areaFolders.move).toHaveBeenCalledTimes(1)
+    await click('gpx-move-preview')
+    await click('gpx-move-confirm')
+    expect(source.areaFolders.move).toHaveBeenLastCalledWith({ action: 'confirm', missionId: 'mission-a', token: 'challenge' })
+    expect(refreshMission).toHaveBeenCalledWith('mission-a')
+    act(() => useGpxStore.setState({ gpxSources: {}, areaRoot: null }))
+  })
 
   it('keeps disk-sync warnings separate from the watch and result messages [DON-536]', () => {
     useGpxStore.setState({ gpxSourceWarning: 'A retired track returned. Choose Restore.', areaScanWarning: 'Check the drive' })

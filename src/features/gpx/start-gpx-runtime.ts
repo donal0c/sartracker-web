@@ -349,7 +349,7 @@ export async function startGpxRuntime(
       state = {
         ...state,
         activeMissionId: missionId,
-        ...(missionId === previousMissionId ? {} : { gpxSources: {}, missingGpxIds: [], returnedRetiredGpxIds: [], gpxSourceWarning: null }),
+        ...(missionId === previousMissionId ? {} : { gpxSources: {}, missingGpxIds: [], returnedRetiredGpxIds: [], gpxSourceWarning: null, pendingGpxMove: null }),
         imports: missionId === previousMissionId ? state.imports : [],
         outings: missionId === previousMissionId ? state.outings : [],
         watchedDirectories: missionId === previousMissionId ? state.watchedDirectories : [],

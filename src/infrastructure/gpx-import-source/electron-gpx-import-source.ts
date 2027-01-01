@@ -7,6 +7,7 @@ export function createElectronGpxImportSource(): GpxImportSource {
   return {
     scanAreaTree: (missionId, root) => getBridge().scanGpxAreaTree(missionId, root),
     areaFolders: {
+      move: input => getBridge().moveGpxFile(input),
       preview: (missionId, root) => getBridge().previewGpxAreaTree(missionId, root),
       list: (missionId, root) => getBridge().listGpxAreaFolders(missionId, root),
       create: (missionId, root, name) => getBridge().createGpxAreaFolder(missionId, root, name),

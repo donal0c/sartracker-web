@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { GpxImportSource } from '../infrastructure/gpx-import-source/tauri-gpx-import-source'
 import { groupGpxPage } from '../features/gpx/group-gpx-page'
+import { GpxFileMoves } from './gpx-file-moves'
 import { folderName, folderPrefix } from '../features/gpx/gpx-area-folders'
 import { beginGpxAction, recordGpxActionResult, useGpxStore, type GpxActionRequest } from '../features/gpx/gpx-store'
 import { useMissionStore } from '../features/mission/mission-store'
@@ -172,6 +173,8 @@ export function GpxAreaFolders({ missionId, root, roots, source, disabled: unava
       {created && <p role="status" className="break-all">Created {created}.{!recursive && !roots.includes(folderPrefix(root) + created) && ' Choose Watch to import files from it.'}</p>}
       {listing?.incomplete && <p role="alert" className="text-amber-200">Some folders or links are left out. Check names and use Watch Folder to select a folder directly.</p>}
       {listing && !listing.incomplete && !listing.names.length && <p>No subfolders found.</p>}
+      {recursive && source.move && <GpxFileMoves missionId={missionId} root={root} disabled={disabled || busy}
+        move={source.move} folders={listing?.names} />}
       <div className="space-y-1">
         {(listing?.names ?? (created ? [created] : [])).map(child => (
           <div className="flex items-center justify-between gap-2" key={child}>

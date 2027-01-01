@@ -96,8 +96,11 @@ function createGpxSourceReader({ userDataPath, missionStore, watchedFolderStore,
     if (typeof missionId !== 'string' || !missionId.trim() || missionId.length > 200 ||
       typeof complete !== 'boolean' || typeof version !== 'string' || version.length > 64) throw new Error('Invalid GPX source request.')
     if (complete && active.has(missionId)) throw new Error('GPX source check in progress. Try again when it finishes.')
-    if (complete) active.add(missionId)
+    const admitted = complete
+    if (admitted) active.add(missionId)
     try {
+      const move = missionStore.gpxMoves.unfinished(missionId)
+      if (move) complete = false
       const file = path.join(userDataPath, 'gpx-presence-' + digest(missionId) + '.json')
       const watches = await watchedFolderStore.loadWatchedGpxFolders(missionId)
       if (complete && scope !== JSON.stringify([watches.paths, watches.areaRoot ?? null])) {
@@ -150,7 +153,7 @@ function createGpxSourceReader({ userDataPath, missionStore, watchedFolderStore,
           const latest = await identify(root)
           if (latest.id !== volume.id || latest.changed !== volume.changed) throw new Error('GPX folder changed during the scan. Retry.')
         }
-        if (revision !== watchedFolderStore.watchRevision() ||
+        if (missionStore.gpxMoves.unfinished(missionId) || revision !== watchedFolderStore.watchRevision() ||
           JSON.stringify(rows) !== JSON.stringify(missionStore.readGpxSourceRows(missionId, true))) {
           throw new Error('GPX watches or saved tracks changed. Rescan to verify sources.')
         }
@@ -179,15 +182,25 @@ function createGpxSourceReader({ userDataPath, missionStore, watchedFolderStore,
       }
       const missing = Object.keys(sources).filter(id => !sources[id].retired && sources[id].paths.length === sources[id].missingPaths.length)
       const notice = [
+        move ? 'GPX move incomplete. Open Manage area folders and check ' + move.source + ' and ' + move.target : '',
         missing.length ? missing.length + (missing.length === 1 ? ' GPX track' : ' GPX tracks') + ' missing from watched folders. Saved evidence retained. Check the drive and rescan.' : '',
         returned.size ? 'Retired GPX files returned. Check Retired tracks and choose Restore if needed. ' +
           [...returned].slice(0, 3).map(id => sources[id].displayName).join(', ') : '',
       ].filter(Boolean).join(' ')
-      const result = { gpxSources: sources, missingGpxIds: missing, returnedRetiredGpxIds: [...returned], gpxSourceWarning: notice || null }
+      const pendingGpxMove = move ? { token: move.token, source: move.source, target: move.target, root: move.root } : null
+      const result = { gpxSources: sources, missingGpxIds: missing, returnedRetiredGpxIds: [...returned], gpxSourceWarning: notice || null, pendingGpxMove }
       const current = digest(JSON.stringify(result))
       return current === version ? { version } : { version: current, ...result }
+    } catch (error) {
+      const interrupted = missionStore.gpxMoves.unfinished(missionId)
+      if (interrupted) {
+        const { source, target, root, token } = interrupted
+        return { version: 'pending-' + token, pendingGpxMove: { source, target, root, token },
+          gpxSourceWarning: 'GPX source status uncertain. Move incomplete. Check the drive and both locations: ' + source + ' and ' + target }
+      }
+      throw error
     } finally {
-      if (complete) active.delete(missionId)
+      if (admitted) active.delete(missionId)
     }
   }
 }

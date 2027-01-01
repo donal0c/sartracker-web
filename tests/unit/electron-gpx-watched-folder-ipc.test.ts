@@ -15,7 +15,7 @@ const { registerGpxEvidenceImportHandler } = require('../../electron/gpx-evidenc
   registerGpxEvidenceImportHandler: (options: unknown) => void
 }
 const { createElectronMissionStore } = require('../../electron/mission-store.cjs') as {
-  createElectronMissionStore: (options: { userDataPath: string }) => {
+  createElectronMissionStore: (options: { userDataPath: string; gpxMoveAfterLink?: () => Promise<void> }) => {
     createMission: (input: { name: string }) => Promise<{ id: string }>
     deleteGpxImport: (id: string, path: string, revision: number) => Promise<boolean>
     prepareClose: () => Promise<void>
@@ -43,6 +43,7 @@ const { registerGpxWatchedFolderHandlers } = require('../../electron/gpx-watched
 }
 
 type Bridge = {
+  moveGpxFile: (request: unknown) => Promise<{ token: string; target: string }>
   readGpxSources: (mission: string, complete?: boolean, version?: string, scope?: string) => Promise<import('../../src/features/gpx/gpx-source-state').GpxSourceState & { version: string }>
   missionStore: {
     importGpxEvidencePaths: (input: unknown) => Promise<{ imports: unknown[]; failures: { reason: string }[] }>
@@ -116,6 +117,153 @@ function startAppRun(userDataPath: string, chosenDirectory: string | null, logge
 }
 
 describe('watched GPX folders through IPC across a restart [DON-337]', () => {
+  it('moves only a confirmed alias and refuses stale previews and occupied destinations [DON-536]', async () => {
+    const profile = await mkdtemp(path.join(tmpdir(), 'gpx-profile-'))
+    const root = await mkdtemp(path.join(tmpdir(), 'gpx-drop-'))
+    directories.push(profile, root)
+    const db = createElectronMissionStore({ userDataPath: profile })
+    try {
+      const { id: missionId } = await db.createMission({ name: 'Alias move' })
+      const { bridge } = startAppRun(profile, root, [], db)
+      const original = path.join(root, 'first.gpx')
+      const source = path.join(root, 'SA1-Fána.gpx')
+      const target = path.join(root, 'SA1', path.basename(source))
+      const bytes = '<gpx version="1.1"><trk><trkseg><trkpt lat="52" lon="-9"/><trkpt lat="52.1" lon="-9"/></trkseg></trk></gpx>'
+      await mkdir(path.dirname(target))
+      await writeFile(original, bytes)
+      await writeFile(source, bytes)
+      await bridge.chooseGpxDirectoryPath()
+      await bridge.saveWatchedGpxFolders({ missionId, paths: [root] })
+      await bridge.saveWatchedGpxFolders({ missionId, paths: [root], areaRoot: root })
+      await bridge.missionStore.importGpxEvidencePaths({ missionId, paths: [original, source] })
+      const [id] = Object.keys((await bridge.readGpxSources(missionId)).gpxSources!)
+      const input = { missionId, root, source, folder: 'SA1', id, revision: 1 }
+      const preview = () => bridge.moveGpxFile({ ...input, action: 'preview' })
+      const confirm = (token: string) => bridge.moveGpxFile({ missionId, action: 'confirm', token })
+      const first = await preview()
+      expect(first.target).toBe(target)
+      await expect(readFile(target)).rejects.toMatchObject({ code: 'ENOENT' })
+      await writeFile(target, 'collision')
+      await expect(confirm(first.token)).rejects.toThrow(/in use|exists/i)
+      expect(await readFile(target, 'utf8')).toBe('collision')
+      await rm(target)
+      await expect(confirm(first.token)).rejects.toThrow(/preview/i)
+      const replaced = await preview()
+      await rename(source, source + '.kept')
+      await writeFile(source, bytes)
+      await expect(confirm(replaced.token)).rejects.toThrow(/changed/i)
+      const renamed = await preview()
+      await rename(path.dirname(target), path.dirname(target) + '-other')
+      await mkdir(path.dirname(target))
+      await expect(confirm(renamed.token)).rejects.toThrow(/changed/i)
+      const revoked = await preview()
+      await bridge.saveWatchedGpxFolders({ missionId, paths: [root], areaRoot: null })
+      await bridge.saveWatchedGpxFolders({ missionId, paths: [root], areaRoot: root })
+      await expect(confirm(revoked.token)).rejects.toThrow(/changed|preview/i)
+      await confirm((await preview()).token)
+      await expect(readFile(source)).rejects.toMatchObject({ code: 'ENOENT' })
+      expect(await readFile(target, 'utf8')).toBe(bytes)
+      expect(await readFile(original, 'utf8')).toBe(bytes)
+      const moved = (await bridge.readGpxSources(missionId)).gpxSources!
+      expect(Object.keys(moved)).toEqual([id])
+      expect(moved[id!]).toMatchObject({ canonicalPath: original, paths: [original, target], displayName: 'first' })
+      const back = await bridge.moveGpxFile({ ...input, action: 'preview', source: target, folder: '' })
+      expect(back.target).toBe(source)
+      const native = require('node:fs/promises') as typeof import('node:fs/promises')
+      const denySync = vi.spyOn(native, 'open').mockRejectedValueOnce(Object.assign(new Error('Unsupported'), { code: 'ENOTSUP' }))
+      try {
+        await expect(bridge.moveGpxFile({ ...input, action: 'preview', source: target, folder: '' })).rejects.toThrow(/copy.*rescan/i)
+      } finally { denySync.mockRestore() }
+      const retry = await bridge.moveGpxFile({ ...input, action: 'preview', source: target, folder: '' })
+      const refuseLink = vi.spyOn(native, 'link').mockRejectedValueOnce(Object.assign(new Error('Unsupported'), { code: 'ENOTSUP' }))
+      try {
+        await expect(confirm(retry.token)).rejects.toThrow(/copy.*rescan/i)
+      } finally { refuseLink.mockRestore() }
+      expect(await readFile(target, 'utf8')).toBe(bytes)
+      await expect(readFile(source)).rejects.toMatchObject({ code: 'ENOENT' })
+      expect((await bridge.readGpxSources(missionId)).pendingGpxMove).toBeNull()
+    } finally {
+      await db.prepareClose()
+      db.close()
+    }
+  })
+
+  it('holds a move across restart and never removes a replaced source [DON-536]', async () => {
+    const profile = await mkdtemp(path.join(tmpdir(), 'gpx-profile-'))
+    const root = await mkdtemp(path.join(tmpdir(), 'gpx-drop-'))
+    directories.push(profile, root)
+    let checkBusy: () => Promise<void>
+    let db = createElectronMissionStore({ userDataPath: profile, gpxMoveAfterLink: async () => {
+      await checkBusy()
+      throw new Error('Interrupted')
+    } })
+    try {
+      const { id: missionId } = await db.createMission({ name: 'Pending move' })
+      const { bridge } = startAppRun(profile, root, [], db)
+      checkBusy = async () => {
+        await expect(bridge.scanGpxAreaTree(missionId, root)).rejects.toThrow(/move in progress/i)
+      }
+      const source = path.join(root, 'SA1-A.gpx')
+      const target = path.join(root, 'SA1', path.basename(source))
+      const bytes = '<gpx version="1.1"><trk><trkseg><trkpt lat="52" lon="-9"/><trkpt lat="52.1" lon="-9"/></trkseg></trk></gpx>'
+      await mkdir(path.dirname(target))
+      await writeFile(source, bytes)
+      await bridge.chooseGpxDirectoryPath()
+      await bridge.saveWatchedGpxFolders({ missionId, paths: [root] })
+      await bridge.saveWatchedGpxFolders({ missionId, paths: [root], areaRoot: root })
+      const alias = path.join(root, 'second-copy.gpx')
+      await writeFile(alias, bytes)
+      await bridge.missionStore.importGpxEvidencePaths({ missionId, paths: [source, alias] })
+      const [id] = Object.keys((await bridge.readGpxSources(missionId)).gpxSources!)
+      const { token } = await bridge.moveGpxFile({ missionId, root, source, folder: 'SA1', id, revision: 1, action: 'preview' })
+      await expect(bridge.moveGpxFile({ missionId, action: 'confirm', token })).rejects.toThrow(/interrupted/i)
+      await db.prepareClose()
+      db.close()
+      db = createElectronMissionStore({ userDataPath: profile })
+      const next = startAppRun(profile, null, [], db).bridge
+      await next.loadWatchedGpxFolders(missionId)
+      expect((await next.readGpxSources(missionId)).gpxSourceWarning).toMatch(/move.*incomplete/i)
+      await expect(next.missionStore.importGpxEvidencePaths({ missionId, paths: [target], skipRetiredSources: true })).rejects.toThrow(/move/i)
+      await expect(next.missionStore.importGpxEvidencePaths({ missionId, paths: [alias] })).rejects.toThrow(/move/i)
+      await rename(source, source + '.saved')
+      await writeFile(source, 'replacement')
+      await expect(next.moveGpxFile({ missionId, action: 'resume', token })).rejects.toThrow(/changed/i)
+      expect(await readFile(source, 'utf8')).toBe('replacement')
+      await rm(source)
+      await rename(source + '.saved', source)
+      const native = require('node:fs/promises') as typeof import('node:fs/promises')
+      const originalStat = native.lstat
+      const failAfterMkdir = vi.spyOn(native, 'lstat').mockImplementation((async (file, options) => {
+        if (String(file).includes('.sar-gpx-')) throw new Error('Crash before journalling')
+        return originalStat(file, options)
+      }) as typeof native.lstat)
+      try {
+        await expect(next.moveGpxFile({ missionId, action: 'resume', token })).rejects.toThrow(/journalling/i)
+      } finally { failAfterMkdir.mockRestore() }
+      const refuseCleanup = vi.spyOn(native, 'unlink').mockRejectedValueOnce(new Error('Crash before cleanup'))
+      try {
+        await expect(next.moveGpxFile({ missionId, action: 'resume', token })).rejects.toThrow(/cleanup/i)
+      } finally { refuseCleanup.mockRestore() }
+      expect(await readFile(target, 'utf8')).toBe(bytes)
+      expect((await next.readGpxSources(missionId)).pendingGpxMove?.token).toBe(token)
+      await rename(path.dirname(target), path.dirname(target) + '-other')
+      await mkdir(path.dirname(target))
+      await expect(next.moveGpxFile({ missionId, action: 'resume', token })).rejects.toThrow(/changed/i)
+      await rm(path.dirname(target), { recursive: true })
+      await rename(path.dirname(target) + '-other', path.dirname(target))
+      await next.moveGpxFile({ missionId, action: 'resume', token })
+      const state = await next.readGpxSources(missionId)
+      expect(state.gpxSourceWarning).toBeNull()
+      expect(state.gpxSources![id!]!.paths).toEqual([target, alias])
+      expect(await readFile(target, 'utf8')).toBe(bytes)
+      expect((await native.stat(target)).nlink).toBe(1)
+      await expect(readFile(source)).rejects.toMatchObject({ code: 'ENOENT' })
+    } finally {
+      await db.prepareClose()
+      db.close()
+    }
+  })
+
   it('keeps both identities after a copy changes and watches are removed and re-added [DON-536]', async () => {
     const profile = await mkdtemp(path.join(tmpdir(), 'gpx-profile-'))
     const root = await mkdtemp(path.join(tmpdir(), 'gpx-drop-'))

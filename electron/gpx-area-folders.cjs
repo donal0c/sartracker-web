@@ -105,4 +105,4 @@ async function verifyAreaFolder(child, resolved, name) {
   return child
 }
 
-module.exports = { areaFolderOperation }
+module.exports = { areaFolderOperation, allowedName }
