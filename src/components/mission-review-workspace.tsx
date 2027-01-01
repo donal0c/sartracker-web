@@ -332,7 +332,8 @@ export function MissionReviewWorkspace() {
             Refresh are bound to the running mission above. Full-screen modal Review
             (no live mission) keeps the selector for cross-mission audit.
           */}
-          <aside className={`border-r border-stone-800 px-5 py-5 ${docked ? 'hidden' : ''}`}>
+          {/* Scrolls by itself: a grid that hides its overflow cut the archive advice off on a short screen [DON-529]. */}
+          <aside className={`min-h-0 overflow-y-auto border-r border-stone-800 px-5 py-5 ${docked ? 'hidden' : ''}`}>
             <div className="rounded-2xl border border-stone-800 bg-stone-900/30 p-4">
               <p className={reviewHeadingClass}>
                 Mission Selector
